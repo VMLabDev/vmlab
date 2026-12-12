@@ -276,6 +276,13 @@ pub struct Output {
     pub rt: u32,
     pub location: u32,
     pub class: Class,
+    /// The components the program writes into the render target, bit `c`
+    /// for component `c` (GZ31i): those of its `st_tile`s' masks, or all
+    /// four when it reads the tile, whose output then holds the whole
+    /// tile. A `st_tile` keeps the channels outside its mask in the tile,
+    /// so the host attachment takes only these, and a component the
+    /// program neither loads nor stores keeps what the attachment held.
+    pub mask: u32,
 }
 
 /// An image of the module: a sampled texture, a tile or a written image.
@@ -1553,6 +1560,7 @@ impl<'a> Tx<'a> {
         let out_ty = vec4(class);
         let var = self.output(rt, class)?;
         let mask = ins.modifier("mask").unwrap_or(0);
+        self.writes_components(rt, mask);
         let old = self.m.emit(op::LOAD, &out_ty, &[var]);
         let mut new = self.tile_texel(&value, mask, class, old)?;
         // A mask of some samples, or one in a register (the samples of an
@@ -1573,6 +1581,14 @@ impl<'a> Tx<'a> {
         }
         self.m.emit_void(op::STORE, &[var, new]);
         Ok(())
+    }
+
+    /// Add the components of `mask` to those the module writes into render
+    /// target `rt` ([`Output::mask`]).
+    fn writes_components(&mut self, rt: u32, mask: u32) {
+        if let Some(o) = self.iface.outputs.iter_mut().find(|o| o.rt == rt) {
+            o.mask |= mask & 0xf;
+        }
     }
 
     /// The texel `old` with the components of `mask` from the registers of
@@ -1654,6 +1670,7 @@ impl<'a> Tx<'a> {
                     rt,
                     location: rt,
                     class,
+                    mask: 0,
                 });
                 v
             }

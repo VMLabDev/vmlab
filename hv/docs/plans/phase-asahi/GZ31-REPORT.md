@@ -263,6 +263,168 @@ GZ28_DIR=/home/vmlab/src/stc/b2071 hv/docs/plans/phase-asahi/measure/gz28/run.sh
 slices one after the other and resumes a slice that the timeout cut after
 its last recorded case.
 
+## GZ31i: a sampled `A2B10G10R10_SINT`, a masked tile store, and E1 of GZ31d (card #2093)
+
+Codes `F1` to `F4` belong to this section.
+
+- **F1. `A2B10G10R10_SINT_PACK32` is widened at upload.** RADV
+  (RAPHAEL_MENDOCINO) has no `SAMPLED_IMAGE` for that format, so the six
+  `blit_image` cases of GZ31c's table that read it were refused ("samples
+  no image of A2B10G10R10_SINT_PACK32"). A texture of one sample of that
+  format is now uploaded as `R16G16B16A16_SINT`, each channel
+  sign-extended from its 10 or 2 bits on the host CPU
+  (`sampling::Decoded::Rgb10a2Sint`, `widen_rgb10a2_sint`), as GH6 does
+  for ETC2 and GH15 for ASTC. The values a shader reads are the same, and
+  a custom border is still packed in the guest's channels. Not
+  conditional on the device: no format query, and the refusals stay
+  before the device opens (GD8). A storage image keeps its raw format
+  (`host_format` is unchanged), as it is written back word for word, and a
+  multisampled texture too, as the pass that fills it renders its raw
+  format. Test: `a_sampled_a2b10g10r10_sint_texture_is_widened_to_r16g16b16a16_sint`
+  (`sampling_tests.rs`).
+- **F2. E2 of GZ31d was a `st_tile` with a partial mask.** The images of
+  the case (`VMLAB_HV_TEST_APPLE_GZ28_IMAGES`) differ only where the
+  quad of the second state is drawn: red and alpha are 0 where the
+  reference keeps the clear colour's (result `00ff0000`, reference
+  `63ff00ff`). That quad's colour write mask is G and B, and its colour
+  is `src * SRC1_ALPHA - dst * ZERO`, so the blend reads nothing of the
+  destination. Mesa's compiler then stores G and B alone with a `st_tile`
+  of mask `yz`, and loads no tile, as the tile of `a1r5g5b5` masks natively
+  (`agx_tilebuffer_supports_mask`, read for facts under D3). The
+  translator started the colour output at 0 and the host attachment's
+  write mask was all of RGBA, so the components outside the mask were
+  written as 0. The other dual-source cases load the tile (their factors
+  read the destination) or store every channel, which is why only this
+  one failed.
+- **F3. The fix.** Each colour output of a translated fragment program
+  records the components it writes (`translate::Output::mask`): the
+  union of its `st_tile` masks, or all four when the program reads the
+  tile, whose output then holds all of it. The draw's pipeline gives each
+  render target that write mask (`vulkan::write_mask`, from
+  `draw::Shader::writes`), so a component outside it keeps what the
+  attachment held, as the tile does. A target the shader does not name
+  takes every component, as before. Tests:
+  `an_output_writes_the_components_of_its_stores_or_all_when_it_reads_the_tile`
+  (`frag_tests.rs`) and
+  `a_render_target_takes_only_the_components_its_shader_writes`
+  (`target_tests.rs`).
+- **F4. The rerun.** On helios in `/home/vmlab/src/stc/b2093` (assets
+  copied from `b2086/assets`), RADV `renderD129` under
+  `win3d-gpu-AMD1.lock`, lavapipe (Mesa 26.3.1) in its container. No Xid
+  and no lost device. The lines are in `measure/gz31i/`.
+
+| Run | Code | Cases | Pass | Fail |
+|---|---|---|---|---|
+| RADV, `api` | `08b9d0557` | 12 | 12 | 0 |
+| lavapipe, `api` | `08b9d0557` | 12 | 9 | 3 |
+| RADV, `pipeline.monolithic` | `08b9d0557` | 203 | 199 | 4 |
+| lavapipe, `pipeline.monolithic` | `08b9d0557` | 203 | 199 | 4 |
+
+The 12 of `api` are the six blits of E1 of GZ31d (no line of C3 now) and
+the six of F1. All pass on RADV. On lavapipe the three of them that blit
+into `E5B9G9R9_UFLOAT_PACK32` are E3 of GZ31d, refused by name. The 12
+passed on RADV at `b001e32a4` too, before F3.
+
+The 203 of `pipeline.monolithic` are every case of GZ31's 403 that was
+not NotSupported, E2 among them, so that the change of every draw's write
+mask is checked against the cases that passed before: the 139 that
+passed in GZ31 pass, E2 passes on both devices, and all 165 of `blend`
+pass. The four that fail are four `attachment_feedback_loop_layout`
+stencil cases that failed in GZ31 too, on GZ9b's refusal of a fragment
+shader that writes the stencil reference (C6). Case time on RADV 958.9 s,
+the slowest case 8.1 s.
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2093 GZ28_NAMES=/home/vmlab/src/stc/b2093/api.names hv/docs/plans/phase-asahi/measure/gz28/run.sh api 0
+GZ28_DIR=/home/vmlab/src/stc/b2093 GZ28_NAMES=/home/vmlab/src/stc/b2093/pipeline.names hv/docs/plans/phase-asahi/measure/gz28/run.sh pipeline.monolithic 0
+```
+
+and the same with `GZ28_LAVAPIPE=1`. `api.names` holds the six cases of
+`measure/gz31d/api.txt.gz` with C3's line and the six of
+`measure/gz31/gz31c-api.txt.gz` with F1's refusal; `pipeline.names` the
+cases of `measure/gz31/pipeline.monolithic.txt.gz` whose result is not
+NotSupported.
+
+## GZ31d: C4 and C5 fixed, and their cases rerun (card #2084)
+
+Codes `E1` to `E4` belong to this section.
+
+**What changed** (`vmlab-hv-devices`, `apple/agx`):
+
+- **C4.** Every renderable format of a render target has a host colour
+  attachment now (`vulkan::host_format`). The formats GZ31 found without
+  one were three, in 214 cases: `R9G9B9E5` float (channels 39, 83
+  cases), `R5G5B5A1` (channels 14) in both orders, and `R4G4B4A4`
+  (channels 12) in both orders. Each takes the host format of its bits,
+  channel 0 in the low bits: `E5B9G9R9_UFLOAT_PACK32`, `A1R5G5B5_UNORM_PACK16`,
+  `A4B4G4R4_UNORM_PACK16` and `A4R4G4B4_UNORM_PACK16`. `R5G5B5A1` with red
+  in the low bits (Vulkan's `A1B5G5R5`, not in Vulkan 1.3) is the host's
+  `A1R5G5B5` with red and blue swapped at load and at store
+  (`Format::swap_host`, in `Target::load`, `Target::store` and the solid
+  tiles of `Target::load_meta`). Whether the device renders to the host
+  format is asked at each job (`colour_attachments`): where it does not,
+  the job is refused by name.
+- **C5.** The swizzles were `[3, 0, 1, 2]` and `[3, 2, 1, 0]` on the 4-bit
+  channels, 94 cases: Vulkan's `B4G4R4A4` and `R4G4B4A4`, alpha in the low
+  bits, whose PBE names alpha in memory channel 0 (the PBE's swizzle is the
+  component of each memory channel, GZ28n L5). They are formats of their
+  own (`Format::alpha_first`), whose host formats are
+  `B4G4R4A4_UNORM_PACK16` and `R4G4B4A4_UNORM_PACK16`. Other orders, and
+  alpha first on channels of another width, are still refused by name.
+- **Tests** (`target_tests.rs`):
+  `every_renderable_format_has_a_host_colour_attachment`,
+  `red_in_the_low_bits_of_r5g5b5a1_is_swapped_with_blue_at_store_and_load`,
+  `the_4_bit_formats_with_alpha_in_the_low_bits_are_stored`, and the two
+  formats with alpha first in GZ26's proof
+  `every_attachment_format_is_loaded_exactly_as_it_was_stored` (58 formats).
+
+**The rerun.** The 308 cases with a line of C4 or C5 anywhere among their
+lines of vmlab-hv, not only as the first (269 of `api`, 39 of
+`pipeline.monolithic`; hence 308 and not the card's 300), by
+`GZ28_NAMES`, on helios in
+`/home/vmlab/src/stc/b2084` on the code at `e6e8bb1a7`, on RADV
+`renderD129` (RAPHAEL_MENDOCINO) and on lavapipe (Mesa 26.3.1) in its
+container. The lines are in `measure/gz31d/`, as in GZ31.
+
+| Run | Cause | Cases | Pass | Fail |
+|---|---|---|---|---|
+| RADV | C4 | 214 | 209 | 5 |
+| RADV | C5 | 94 | 92 | 2 |
+| lavapipe | C4 | 214 | 127 | 87 |
+| lavapipe | C5 | 94 | 90 | 4 |
+
+No case of either run has a line of C4 or C5. What is left:
+
+- **E1.** Six of `api` on RADV (four C4, two C5) are blits from
+  `a2b10g10r10` or `a2r10g10b10`: each fails on C3's line ("load: the format
+  rgb10a2 converts, which only i8, i16 and i32 do not"), in the kernel
+  that reads the source. The same six fail so on lavapipe.
+- **E2.** One case of `pipeline.monolithic` fails with no line of the
+  model on both devices:
+  `blend.dual_source.format.a1r5g5b5_unorm_pack16.output_variable.states.color_1ms1c_ca_add_alpha_1msa_cc_max-color_s1a_z_sub_alpha_sa_sc_add-color_da_da_max_alpha_s1a_cc_rsub-color_da_1ms1a_max_alpha_da_o_max`
+  ("Image mismatch"). The other 38 dual-source cases, `a1r5g5b5` ones among
+  them, pass. Not looked into.
+- **E3.** Lavapipe renders to no `E5B9G9R9_UFLOAT_PACK32` (its features are
+  `SAMPLED_IMAGE | BLIT_SRC | SAMPLED_IMAGE_FILTER_LINEAR | TRANSFER_SRC |
+  TRANSFER_DST`), so the 80 `R9G9B9E5` cases that fail there are
+  refused by name ("which llvmpipe ... does not render to"). RADV renders
+  to it and they pass.
+- **E4.** Lavapipe has no colour framebuffer and no image of 2 samples
+  (GZ26b2c's and GZ26b2d's refusals): four `clear_color_attachment` cases
+  of `sample_count_2` (two C4, two C5).
+
+Commands, as vmlab on helios from the checkout of the branch (the assets
+were copied from `b2082/assets`, as `b2071` was no longer on helios; they
+are the same pinned build):
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2084 GZ28_NAMES=/home/vmlab/src/stc/b2084/api.names hv/docs/plans/phase-asahi/measure/gz28/run.sh api 0
+GZ28_DIR=/home/vmlab/src/stc/b2084 GZ28_NAMES=/home/vmlab/src/stc/b2084/pipeline.names hv/docs/plans/phase-asahi/measure/gz28/run.sh pipeline.monolithic 0
+```
+
+and the same with `GZ28_LAVAPIPE=1`. The name lists are the cases of
+`measure/gz31/` with any line that names C4 or C5.
+
 ## GZ31a: the rerun of C1 (card #2081)
 
 Cause. Mesa's Vulkan driver views one level of a block-compressed image
@@ -312,6 +474,204 @@ GZ28_DIR=/home/vmlab/src/stc/b2081 GZ28_NAMES=/home/vmlab/src/stc/b2081/c1-names
 
 `c1-names.txt` holds the cases of `api.txt.gz` with an `@H` line that
 contains "a view of levels".
+
+## GZ31e: the smaller causes of C6 (card #2085)
+
+The causes of C6 in the order of their counts, each fixed with a test or
+named with its cause, then the 74 cases of C6 rerun. Codes `E1` to `E8`
+are new and belong to this section.
+
+- **E1. A linear layered render target** (40 `blit_image` cases into a
+  linear image). Mesa's Vulkan driver gives the PBE of a view of a linear
+  image whose view type is an array the extended word of a linear 2D
+  array (`pack_pbe` of `hk_image_view.c`, read for facts under D3): its
+  layers, less 1, and its layer stride, less 128 and in 128 bytes, with no
+  acceleration buffer, also for the 2D end-of-tile store of one layer. Fix:
+  `target::decode_pbe` reads that word into the view's layers and its
+  `View::linear_layer_stride`, which `Target::tree` lays out. Tests:
+  `a_linear_layered_target_stores_each_layer_a_layer_stride_on` and the
+  form "linear, 3 layers" of
+  `every_attachment_format_is_loaded_exactly_as_it_was_stored`
+  (`target_tests.rs`). Rerun: 38 pass; the other 2 (`a1b5g5r5_unorm_pack16`
+  targets) now stop at C4.
+- **E2. `image_to_image` copies wrong with no line** (21). Each copied into
+  `b10g11r11_ufloat_pack32` (20) or from it into `e5b9g9r9_ufloat_pack32`
+  (1). Mesa's copy kernel (`hk_cmd_meta.c`) unpacks the source's bits as
+  R11G11B10 floats and stores them through the imageblock, and deqp-vk
+  checks the copy bitwise. The model wrote that image as a host storage
+  image of `B10G11R11_UFLOAT_PACK32`, whose conversion on RADV does not
+  give the bits back. Fix: a written R11G11B10 image of a kernel is
+  reached by address (`compute.rs`), and the `rg11b10f` encode of
+  `translate/texel.rs` is integer steps on the float's bits, rounded once,
+  a denormal and a NaN's payload kept. Tests:
+  `every_value_of_the_packed_float_round_trips_bit_for_bit`
+  (`texel_tests.rs`) and `a_store_of_rg11b10f_is_exact_on_nans_denormals_and_ties`
+  (`kernel_tests.rs`, the module run by the executor). Rerun: the 20 into
+  R11G11B10 pass. **Not found**: the copy of `b10g11r11` into `e5b9g9r9`
+  (`core.image_to_image.all_formats.color.2d_to_2d`, `optimal_general`)
+  still differs, with no line; copies from other formats into `e5b9g9r9`
+  pass.
+- **E3. A render of several layers whose end-of-tile program stores one
+  layer** (6). All six are depth or stencil clears of several layers with
+  no colour attachment, so the end-of-tile program stores no target. Fix:
+  `vulkan::render_layers` gives a render of no render target the layers of
+  its vertex job. Test:
+  `a_render_of_no_render_target_draws_the_layers_of_its_vertex_job`
+  (`tilebuffer_tests.rs`). Rerun: the six now stop at the refusal named
+  next, so they still fail. **Cause**: a render of several layers with a
+  depth or stencil buffer, which the renderer does not draw (GZ26b2b's
+  refusal); that is a feature for a card of its own.
+- **E4. A fragment shader that writes the stencil reference** (4,
+  `attachment_feedback_loop_layout`). The translation already gives it
+  `FragStencilRefEXT` (GH5); only the draw refused it (GZ9b). Fix: the
+  draw takes it, and a host without `VK_EXT_shader_stencil_export` refuses
+  it by name. Test:
+  `a_fragment_shader_that_writes_the_stencil_reference_replaces_with_its_value`
+  (`render_tests.rs`): Mesa's `zs_emit` of the stencil (`vary.jsonl`,
+  `stencil`) ahead of the uniform colour, the stencil test replacing with
+  the reference; the left half takes the value the shader writes, the
+  right half keeps its pattern. Rerun: 4 pass.
+- **E5. A solid tile whose colours differ** (2, `d32_sfloat_s8_uint`
+  33 by 128). With `GZ28_LOG` at debug, the case's first compute job held
+  the copy kernels that upload both planes and then `libagx_fast_clear`
+  of their tiles. The copy wrote a host storage image, the fast clear
+  stored by address, and a wait writes GD4's copies back before the
+  images, so the image's stale texels landed over the clear inside the
+  image and the copies past its edge kept it. Fix: in `compute::run` a
+  launch that stores, after a launch that wrote a storage image since the
+  job's host copies were last taken, waits first and forgets them. Rerun:
+  2 pass. GZ31b (#2082) found the same cause from C2 and fixed it the
+  same way, a superset of this rule, on `next` first; the merge of this
+  card keeps GZ31b's rule and its test
+  `a_launch_that_stores_follows_the_write_back_of_the_images_before_it`
+  in place of this card's.
+- **E6. One `pipeline.monolithic` case with no line**
+  (`blend.dual_source...r16g16b16a16_unorm...color_1ms1c_ca_add_alpha_1msa_cc_max-...`).
+  deqp-vk logs a difference of 1 in red and alpha, so some pixels are
+  wrong, not imprecise. **Not found**; the other dual-source cases of the
+  sample pass.
+- **E7.** `api.external.memory.opaque_fd...send_over_socket` (no line,
+  "Failed to create socket pair") is the guest's environment, not the
+  model, and was not rerun.
+- **E8. The cause of E5 is also C2's.** `hk_CmdClearColorImage` is the
+  same fast clear (`hk_cmd_clear.c`). The 385 cases of C2 (373
+  `clear_color_image` and 12 `clear_depth_stencil_image`) were run once on
+  the same code, and all 385 pass (the table at the end of this section).
+  Whether a card for C2 is still needed is the leader's call.
+
+Rerun of the 74 cases of C6 (`c6-names.txt` on helios: the cases of
+`api.txt.gz` and `pipeline.monolithic.txt.gz` whose first line names one of
+these causes, the 21 `image_to_image` and the one `dual_source` case with
+no line), on the code at `514ade510`, on RADV `renderD129` under
+`win3d-gpu-AMD1.lock`, `timeout 1800` per run, in the work folder
+`/home/vmlab/src/stc/b2085` (assets copied from `b2084/assets`, because
+`b2071/assets` was gone), on 2026-12-12:
+
+| Cause | Cases | Pass | Fail | Fail by |
+|---|---|---|---|---|
+| E1 linear layered target | 40 | 38 | 2 | C4 (`a1b5g5r5`) |
+| E2 `image_to_image` | 21 | 20 | 1 | not found |
+| E3 end-of-tile of one layer | 6 | 0 | 6 | GZ26b2b's layered depth refusal |
+| E4 stencil reference | 4 | 4 | 0 | |
+| E5 solid tile | 2 | 2 | 0 | |
+| E6 `dual_source` | 1 | 0 | 1 | not found |
+| **all** | 74 | 64 | 10 | |
+
+The tests of `apple::agx` ran on lavapipe in the container of MD15
+(llvmpipe, LLVM 23.1.5, guest RAM by udmabuf, `VMLAB_HV_TEST_REQUIRE_VULKAN`
+set) on `9123e5663`: 419 passed, 0 failed, 1 ignored; the stencil
+reference test drew there, and the four tests skipped are those of 2
+samples, which llvmpipe does not render.
+
+The case time was 72 s for the 74 cases. No device was lost and no line
+names one or an Xid. The lines by case are in `measure/gz31/c6-rerun.txt.gz`
+(the `@H` lines at INFO that are not channel errors left out).
+
+```
+GZ28_PRINT=1 GZ28_DIR=/home/vmlab/src/stc/b2085 GZ28_NAMES=/home/vmlab/src/stc/b2085/c6-names.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh api 0 400 1
+GZ28_PRINT=1 GZ28_DIR=/home/vmlab/src/stc/b2085 GZ28_NAMES=/home/vmlab/src/stc/b2085/c6-names.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh pipeline.monolithic 0 400 1
+```
+
+The run of C2's 385 cases (`c2-names.txt` on helios: the cases of
+`api.txt.gz` with no line of vmlab-hv in `clear_color_image` and
+`clear_depth_stencil_image`), on the same code, GPU and lock, in one run of
+731 s, 339 s of it in the cases:
+
+| Group | Cases | Pass | Fail |
+|---|---|---|---|
+| api.image_clearing.core | 183 | 183 | 0 |
+| api.image_clearing.dedicated_allocation | 202 | 202 | 0 |
+| **all** | 385 | 385 | 0 |
+
+No line of vmlab-hv names a warning or a device lost. The lines by case
+are in `measure/gz31/c2-gz31e.txt.gz`.
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2085 GZ28_NAMES=/home/vmlab/src/stc/b2085/c2-names.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh api 0 400 1
+```
+
+## GZ31b: C2 fixed (card #2082)
+
+Measured on helios on 2026-12-12 in the work folder
+`/home/vmlab/src/stc/b2082`, on RADV `renderD129` with
+`measure/gz28/run.sh api 0` and `GZ28_NAMES` naming the cases. The folder
+`b2071/assets` was no longer on helios and no other `deqp-vk.img` was
+found there, so `run.sh assets` built the assets again in `b2082/assets`,
+as D4 did. No device was lost and no line of any run names one or an Xid.
+
+**The cause.** The test records, in one command buffer, `vkCmdFillBuffer`
+of its staging buffer with zero, `vkCmdCopyBufferToImage` of it into the
+image, then `vkCmdClearColorImage` (or `vkCmdClearDepthStencilImage`), then
+the read back. Mesa's Vulkan driver makes each of the first three a kernel
+of one compute job (`hk_cmd_clear.c`): the copy writes the image through
+its PBE slot, and the clear is `libagx_fill_uint4` for a level that is not
+compressed and `libagx_fast_clear` for one that is, both of which store
+the packed colour by address, whatever the format. The model held the
+copied image as a host storage image of the job (GZ16) and wrote it back
+to guest memory at the job's wait, the bytes that differ from guest
+memory: so the zeros of the copy landed over the colour of the clear, and
+every case read back zero (`Color:(0, 0, 0, 0)`, or alpha 1 for a format
+without alpha; depth 0, stencil 0). That is the same for each format kind
+(unorm, snorm, float, int, sRGB, packed, depth and stencil), as the clear
+is a fill of bytes. The cases that passed before fit: a format the host
+binds no storage image of (`a1r5g5b5`, `a1b5g5r5`) is written by address
+(GZ16c), which waits around the copy, and the `clamp_input` cases expect
+zero.
+
+**The fix** (`compute.rs`, `run`): before a launch that stores by address,
+the job waits and forgets the host storage images it holds, so they are
+written back before the stores; and a launch with a storage image after a
+launch that stored waits first, as its image is read from guest memory
+when it is recorded. Two launches that store, with no image between them,
+still run with no wait between them. The test
+`a_launch_that_stores_follows_the_write_back_of_the_images_before_it`
+(`cdm_tests.rs`) records a copy into an image, the driver's
+`libagx_fill_uint4` and a copy again, and holds the waits and the forget
+between them.
+
+**The rerun** (`measure/gz31b/c2-rerun.txt.gz`): the 385 cases of C2,
+373 `clear_color_image` and 12 `clear_depth_stencil_image`, all **Pass**,
+341 s of case time, no line of vmlab-hv but the two INFO lines of the
+start.
+
+**No regression in `api.image_clearing`** (`measure/gz31b/image_clearing.txt.gz`,
+every line of vmlab-hv kept): the 2,238 cases of the GZ31 sample of the
+group again, 1,944 s in one run.
+
+| Run | Pass | Fail | NotSupported |
+|---|---|---|---|
+| GZ31 | 384 | 470 | 1,384 |
+| GZ31b | 771 | 83 | 1,384 |
+
+No case went from Pass to Fail. 387 went from Fail to Pass: the 385 of
+C2 and 2 more. The 83 that still fail each have a line of vmlab-hv, of
+causes already carded: C3 (`rgb10a2` converts) 33 on loads and 14 on
+stores, C4 (no host colour attachment) 22, C5 (a swizzle the renderer
+does not store) 8, C6 (a render of several layers whose end-of-tile
+program stores one layer) 6.
 
 ## GZ31c: the `rgb10a2` conversion of a kernel's load and store (C3, #2083)
 

@@ -21,6 +21,13 @@ fn byte(n: usize, seed: u64) -> u8 {
     (x >> 32) as u8
 }
 
+fn linear_stride(t: &Target) -> u32 {
+    match t.layout {
+        Layout::Linear { stride } => stride,
+        Layout::GpuTiled => unreachable!("a linear target"),
+    }
+}
+
 fn gpu(format: Format, width: u32, height: u32, view: View) -> Target {
     Target {
         index: 0,
@@ -58,9 +65,21 @@ fn forms(format: Format) -> Vec<(&'static str, Target)> {
         page_aligned_layers: true,
         ..View::PLAIN
     };
+    // GZ31e: a linear 2D array, its layers a stride past the rows' that
+    // the extended word names.
+    let linear_layers = Target {
+        view: View {
+            layers: 3,
+            linear_layer_stride: (u64::from(linear_stride(&linear)) * 21).next_multiple_of(0x80)
+                + 0x100,
+            ..View::PLAIN
+        },
+        ..linear
+    };
     let meta = Some(0x2_0000_0000);
     vec![
         ("linear", linear),
+        ("linear, 3 layers", linear_layers),
         ("GPU-tiled", gpu(format, 100, 70, View::PLAIN)),
         ("level 2 of 7", gpu(format, 25, 17, level)),
         ("3 layers", gpu(format, 40, 24, layered)),
@@ -144,8 +163,8 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
     let formats = Format::all();
     assert_eq!(
         formats.len(),
-        56,
-        "the renderable formats of ail_pixel_format"
+        58,
+        "the renderable formats of ail_pixel_format, and the two 4-bit ones with alpha first"
     );
     let mut checked = 0;
     for (n, format) in formats.iter().enumerate() {
@@ -194,7 +213,7 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 56 * 9);
+    assert_eq!(checked, 58 * 10);
 }
 
 /// A sample of a multisampled pixel is beside the pixel's others, and the
@@ -238,6 +257,59 @@ fn the_samples_of_a_pixel_are_side_by_side_in_a_tile_of_the_whole_pixel() {
         (32, 32),
         "16-byte pixels"
     );
+}
+
+/// GZ31e: the end-of-tile PBE that Mesa's Vulkan driver writes for a
+/// view of a linear image whose view type is an array (`pack_pbe`) has
+/// the extended word of a linear 2D array, with no acceleration buffer:
+/// its layers and layer stride. A layered store puts each layer a layer
+/// stride on, a 2D store of it is its first layer, and the bytes between
+/// the layers keep their values.
+#[test]
+fn a_linear_layered_target_stores_each_layer_a_layer_stride_on() {
+    let format = Format::Rgba8Unorm;
+    let stride = 16 * 4 + 32;
+    let layer_stride = 0x80 * 12;
+    let t = Target {
+        view: View {
+            layers: 4,
+            linear_layer_stride: layer_stride,
+            ..View::PLAIN
+        },
+        ..Target::plain(0, format, Layout::Linear { stride }, 16, 9, 0x1_0000_0000)
+    };
+    let mut pbe = target::encode_target_pbe(&t);
+    assert_eq!(pbe[15] >> 7, 1, "the extended bit");
+    let ext = u64::from_le_bytes(pbe[16..].try_into().unwrap());
+    assert_eq!(ext & 0x7ff, 3, "Depth (linear), less 1");
+    assert_eq!(ext >> 11 & 0x7ff_ffff, (layer_stride - 0x80) >> 7);
+    assert_eq!(target::decode_pbe(0, &pbe), Ok(t));
+    let tree = t.tree().unwrap();
+    assert_eq!(tree.layer_stride, layer_stride);
+    assert_eq!(
+        t.span() as u64,
+        3 * layer_stride + u64::from(stride) * 8 + 16 * 4
+    );
+    let mut guest = vec![0u8; t.span()];
+    let packed: Vec<u8> = (0..t.packed_size()).map(|i| byte(i, 3)).collect();
+    t.store(&packed, &mut guest);
+    for z in 0..4usize {
+        for y in 0..9usize {
+            let row = &guest[z * layer_stride as usize + y * stride as usize..][..16 * 4];
+            let want = &packed[(z * 9 + y) * 16 * 4..][..16 * 4];
+            assert_eq!(row, want, "layer {z}, row {y}");
+        }
+        let gap = z * layer_stride as usize + stride as usize * 8 + 16 * 4;
+        let end = (gap + layer_stride as usize - stride as usize * 8 - 16 * 4).min(guest.len());
+        assert!(guest[gap..end].iter().all(|b| *b == 0), "past layer {z}");
+    }
+    // The 2D end-of-tile store of a view of one layer of it (the
+    // dimension of `HK_DESC_USAGE_BG_EOT`): its first layer.
+    pbe[0] = (pbe[0] & 0xf0) | 2;
+    let first = target::decode_pbe(0, &pbe).unwrap();
+    assert_eq!(first.view.layers, 1);
+    assert_eq!(first.view.linear_layer_stride, layer_stride);
+    assert_eq!(first.offset(3, 2), 2 * stride as usize + 3 * 4);
 }
 
 /// A layer of a view is a layer stride after the one before it, and a
@@ -571,26 +643,82 @@ fn the_tilebuffer_layout_of_eight_attachments_is_mesas() {
     assert!(why.starts_with("render target 4 does not fit"), "{why}");
 }
 
-/// The formats with no host colour attachment, which the renderer refuses
-/// by name. A layered attachment is a host image of its layers (GZ26b2b)
-/// and a multisampled one a host image of its samples (GZ26b2c).
+/// GZ31d C4: every renderable format has a host colour attachment, and
+/// the formats GZ31 found without one take the host format of their bits,
+/// channel 0 in the low bits, as Vulkan's packed formats name them from the
+/// high bits. Whether the device renders to it is asked at the job.
 #[test]
-fn the_formats_without_a_host_colour_attachment_are_named() {
+fn every_renderable_format_has_a_host_colour_attachment() {
+    use ash::vk::Format as F;
     let without: Vec<Format> = Format::all()
         .into_iter()
         .filter(|f| vulkan::host_format(*f).is_none())
         .collect();
-    let expect = [
-        Format::of(values::R4G4B4A4, values::UNORM, false, false),
-        Format::of(values::R4G4B4A4, values::UNORM, false, true),
-        Format::of(values::R5G5B5A1, values::UNORM, false, false),
-        Format::of(values::R5G5B5A1, values::UNORM, false, true),
-        Format::of(values::R9G9B9E5, values::FLOAT, false, false),
-    ];
-    assert_eq!(without.len(), expect.len(), "{without:?}");
-    for f in expect {
-        assert!(without.contains(&f), "{f:?}");
+    assert_eq!(without, Vec::<Format>::new());
+    let a4 = |bgra| {
+        Format::of(values::R4G4B4A4, values::UNORM, false, bgra)
+            .with_alpha_first()
+            .unwrap()
+    };
+    for (format, host) in [
+        (
+            Format::of(values::R4G4B4A4, values::UNORM, false, false),
+            F::A4B4G4R4_UNORM_PACK16,
+        ),
+        (
+            Format::of(values::R4G4B4A4, values::UNORM, false, true),
+            F::A4R4G4B4_UNORM_PACK16,
+        ),
+        (a4(false), F::B4G4R4A4_UNORM_PACK16),
+        (a4(true), F::R4G4B4A4_UNORM_PACK16),
+        (
+            Format::of(values::R5G5B5A1, values::UNORM, false, false),
+            F::A1R5G5B5_UNORM_PACK16,
+        ),
+        (
+            Format::of(values::R5G5B5A1, values::UNORM, false, true),
+            F::A1R5G5B5_UNORM_PACK16,
+        ),
+        (
+            Format::of(values::R9G9B9E5, values::FLOAT, false, false),
+            F::E5B9G9R9_UFLOAT_PACK32,
+        ),
+    ] {
+        assert_eq!(vulkan::host_format(format), Some(host), "{format:?}");
     }
+}
+
+/// GZ31d C4: `R5G5B5A1` with red in the low bits is the host's `A1R5G5B5`
+/// with red and blue swapped at store and at load; every other bit, and
+/// the order of `B5G5R5A1`, stays as it is.
+#[test]
+fn red_in_the_low_bits_of_r5g5b5a1_is_swapped_with_blue_at_store_and_load() {
+    let rgb = Format::of(values::R5G5B5A1, values::UNORM, false, false);
+    let bgr = Format::of(values::R5G5B5A1, values::UNORM, false, true);
+    assert!(rgb.host_swaps() && !bgr.host_swaps());
+    let t = Target::plain(0, rgb, Layout::Linear { stride: 4 }, 2, 1, 0);
+    // Host A1R5G5B5: red at bits 10 to 14, green 5 to 9, blue 0 to 4.
+    let host: Vec<u8> = [0x7c00u16, 0x8000 | 0x03e0 | 0x0005]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    let mut guest = vec![0u8; t.span()];
+    t.store(&host, &mut guest);
+    let words: Vec<u16> = guest
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|w| u16::from_le_bytes(*w))
+        .collect();
+    // Guest: red at bits 0 to 4, blue at 10 to 14.
+    assert_eq!(words, vec![0x001f, 0x8000 | 0x03e0 | 0x1400]);
+    let mut back = vec![0u8; t.packed_size()];
+    t.load(&guest, &mut back);
+    assert_eq!(back, host);
+    let plain = Target::plain(0, bgr, Layout::Linear { stride: 4 }, 2, 1, 0);
+    let mut guest = vec![0u8; plain.span()];
+    plain.store(&host, &mut guest);
+    assert_eq!(guest, host);
 }
 
 /// The descriptor's own refusals of what the driver's attachments add: a
@@ -695,4 +823,60 @@ fn a_job_with_no_target_takes_its_samples_from_its_sample_locations() {
     }
     let why = target::samples_of_locations(0x1234).unwrap_err();
     assert!(why.contains("sample locations 0x1234"), "{why}");
+}
+
+/// GZ31d C5: Vulkan's `R4G4B4A4` and `B4G4R4A4`, alpha in the low bits,
+/// are PBEs of the 4-bit channels with alpha in memory channel 0, the
+/// swizzles `[3, 2, 1, 0]` and `[3, 0, 1, 2]` (the component of each memory
+/// channel, GZ28n L5). They decode to the formats with alpha first and
+/// encode back to the same swizzle; another order, or alpha first on
+/// channels of other widths, is still refused by name.
+#[test]
+fn the_4_bit_formats_with_alpha_in_the_low_bits_are_stored() {
+    let pbe = |channels, swizzle| {
+        target::encode_pbe(
+            channels,
+            values::UNORM,
+            swizzle,
+            64,
+            64,
+            0,
+            Layout::GpuTiled,
+        )
+    };
+    for (swizzle, bgra) in [([3, 2, 1, 0], true), ([3, 0, 1, 2], false)] {
+        let t = target::decode_pbe(0, &pbe(values::R4G4B4A4, swizzle))
+            .unwrap_or_else(|why| panic!("{swizzle:?}: {why}"));
+        let want = Format::of(values::R4G4B4A4, values::UNORM, false, bgra)
+            .with_alpha_first()
+            .unwrap();
+        assert_eq!(t.format, want, "{swizzle:?}");
+        assert_eq!(t.format.pbe_swizzle(), swizzle);
+        assert_eq!(target::decode_pbe(0, &target::encode_target_pbe(&t)), Ok(t));
+    }
+    for (channels, swizzle) in [
+        (values::R4G4B4A4, [3, 1, 0, 2]),
+        (values::R4G4B4A4, [1, 2, 3, 0]),
+        (values::R5G5B5A1, [3, 2, 1, 0]),
+        (values::R8G8B8A8, [3, 0, 1, 2]),
+    ] {
+        let why = target::decode_pbe(0, &pbe(channels, swizzle)).unwrap_err();
+        assert!(
+            why.contains("a swizzle the renderer does not store"),
+            "{channels:#x} {swizzle:?}: {why}"
+        );
+    }
+    assert!(Format::Rgba8Unorm.with_alpha_first().is_err());
+}
+
+/// GZ31i: a render target takes the components the fragment shader writes
+/// into it, and one the shader does not name every component.
+#[test]
+fn a_render_target_takes_only_the_components_its_shader_writes() {
+    use ash::vk::ColorComponentFlags as C;
+    let writes = [(0, 0b0110), (2, 0b1111)];
+    assert_eq!(vulkan::write_mask(&writes, 0), C::G | C::B);
+    assert_eq!(vulkan::write_mask(&writes, 1), C::RGBA);
+    assert_eq!(vulkan::write_mask(&writes, 2), C::RGBA);
+    assert_eq!(vulkan::write_mask(&[(0, 0)], 0), C::empty());
 }

@@ -420,6 +420,51 @@ fn a_store_of_a_packed_float_format_converts_three_components_into_one_word() {
     }
 }
 
+/// GZ31e: the module's encode of `rg11b10f` is the model's on the values
+/// where a conversion through half floats would differ: a NaN of a
+/// payload, a denormal of the format, a tie, a value past the largest and
+/// below the least denormal, a negative value and an infinity.
+#[test]
+fn a_store_of_rg11b10f_is_exact_on_nans_denormals_and_ties() {
+    let sets: [[f32; 3]; 4] = [
+        [
+            f32::from_bits(0x7fa0_0000),
+            2f32.powi(-20),
+            f32::from_bits(0x7f88_0000),
+        ],
+        [1.0 + 1.0 / 128.0, 1.5 * 2f32.powi(-20), 1.0e6],
+        [2f32.powi(-22), -2.0, f32::INFINITY],
+        [65024.0, 0.75 * 2f32.powi(-14), f32::from_bits(1)],
+    ];
+    let format = crate::translate::TexelFormat::isa_packed("rg11b10f").unwrap();
+    let wants = [
+        0x7d0 | 1 << 11 | (0x3e0 | 2) << 22,
+        0x3c0 | 2 << 11 | 0x3df << 22,
+        0x3e0 << 22,
+        0x7bf | 0x30 << 11,
+    ];
+    for (floats, want) in sets.iter().zip(wants) {
+        let model = format.encode([
+            floats[0].to_bits(),
+            floats[1].to_bits(),
+            floats[2].to_bits(),
+            0,
+        ])[0];
+        assert_eq!(model, want, "{floats:?}: the model");
+        let mut code = GRID_X.to_vec();
+        for (r, f) in floats.iter().enumerate() {
+            code.extend(ldimm(4 + r as u8, f.to_bits()));
+        }
+        code.extend(BASE_LO);
+        code.extend(BASE_HI);
+        code.extend(store_packed(12));
+        code.extend(STOP);
+        let mut m = Memory::new(true);
+        run(&code, [4, 1, 1], [1, 1, 1], [3, 1, 1], &mut m);
+        assert_eq!(m.page[&DEVICE_PAGE], want, "{floats:?}: the module");
+    }
+}
+
 /// GZ31c: a store of `r4_r5_r6_r7` as one element of `rgb10a2` (format 8,
 /// bit 48 of the field "7:9 48"), mask `xyzw`, at `OUT + 4 * r0`: R, G and
 /// B unorm of 10 bits and A of 2, R in the low bits, each clamped to 0 to 1

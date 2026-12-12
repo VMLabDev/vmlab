@@ -1112,6 +1112,16 @@ type DrawKey = (
     u32,
 );
 
+/// The host write mask of render target `rt` (GZ31i): the components of
+/// `writes` (bit `c` for component `c`, `translate::Output::mask`) where
+/// the fragment shader names `rt`, else every component.
+pub fn write_mask(writes: &[(u32, u32)], rt: u32) -> vk::ColorComponentFlags {
+    match writes.iter().find(|(r, _)| *r == rt) {
+        Some((_, mask)) => vk::ColorComponentFlags::from_raw(mask & 0xf),
+        None => vk::ColorComponentFlags::RGBA,
+    }
+}
+
 /// The host form of a job's depth and stencil attachment (GZ9b): its format
 /// and aspects, and where each aspect's values are in the job's buffer of
 /// them, tightly packed rows.
@@ -1463,13 +1473,18 @@ unsafe impl vk::ExtendsDeviceCreateInfo for Maintenance8Features {}
 /// every layer of the render, each no more than every view holds; one
 /// that stores one layer draws one, and a render of more layers is
 /// refused by name. The layers of a view past the render's are loaded and
-/// stored back unchanged.
+/// stored back unchanged. GZ31e: a render that stores no render target
+/// (a depth or stencil buffer alone) has no store to be of one layer or of
+/// layers, so it draws the layers of its vertex job.
 pub fn render_layers(
     targets: &[Target],
     layered: bool,
     vertex: Option<u32>,
 ) -> Result<u32, String> {
     let fewest = targets.iter().map(|t| t.view.layers).min().unwrap_or(1);
+    if targets.is_empty() {
+        return Ok(vertex.unwrap_or(1).max(1));
+    }
     if !layered {
         return match vertex {
             Some(n) if n > 1 => Err(format!(
@@ -1917,9 +1932,17 @@ fn zs_without_draws(users: &mut UserVm, slot: u32, z: &ZsPlan) -> Result<(), Str
 }
 
 /// The host format of a render target's format, whose texels have the
-/// bytes of the guest's in memory, or `None` where the renderer has none:
-/// the packed 16-bit formats with alpha, whose host formats are not core
-/// Vulkan 1.0, and the shared exponent, which no host renders to (GZ26).
+/// bytes of the guest's in memory, but for the one conversion at load and
+/// store that [`Format::host_swaps`] names, or `None` where the renderer
+/// has none.
+///
+/// GZ31d C4: the packed 16-bit formats with alpha and the shared exponent
+/// take the host formats of their bits, channel 0 in the low bits, as
+/// Vulkan's packed formats name them from the high bits. `R5G5B5A1` with
+/// red in the low bits is the host's `A1R5G5B5`, red and blue swapped at
+/// load and store, as its own (`A1B5G5R5`) is not Vulkan 1.3's. Whether
+/// the device renders to one is asked when the job runs
+/// ([`VulkanRenderer`]'s check of its attachments).
 pub fn host_format(format: Format) -> Option<vk::Format> {
     use target::values::*;
     use vk::Format as F;
@@ -2025,6 +2048,20 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
         (R11G11B10, _, _) => by_kind(None, None, None, None, Some(F::B10G11R11_UFLOAT_PACK32)),
         (R5G6B5, _, false) => by_kind(Some(F::B5G6R5_UNORM_PACK16), None, None, None, None),
         (R5G6B5, _, true) => by_kind(Some(F::R5G6B5_UNORM_PACK16), None, None, None, None),
+        (R5G5B5A1, false, _) => by_kind(Some(F::A1R5G5B5_UNORM_PACK16), None, None, None, None),
+        (R4G4B4A4, false, bgra) => by_kind(
+            Some(match (format.alpha_first, bgra) {
+                (false, false) => F::A4B4G4R4_UNORM_PACK16,
+                (false, true) => F::A4R4G4B4_UNORM_PACK16,
+                (true, false) => F::B4G4R4A4_UNORM_PACK16,
+                (true, true) => F::R4G4B4A4_UNORM_PACK16,
+            }),
+            None,
+            None,
+            None,
+            None,
+        ),
+        (R9G9B9E5, false, _) => by_kind(None, None, None, None, Some(F::E5B9G9R9_UFLOAT_PACK32)),
         _ => None,
     }
 }
@@ -3169,6 +3206,7 @@ impl Gpu {
                 None,
                 false,
                 true,
+                &[],
                 samples,
             )
         }
@@ -3180,7 +3218,8 @@ impl Gpu {
     /// when `cull` is set. With `zs`, the depth and stencil attachment
     /// formats (`UNDEFINED` for none), the depth and stencil state is
     /// dynamic too (GZ9b). The attachments have `samples` samples
-    /// (GZ26b2c).
+    /// (GZ26b2c). `writes` are the components `frag` writes into each
+    /// render target it names ([`write_mask`]).
     #[allow(clippy::too_many_arguments)]
     unsafe fn pipeline_of(
         &self,
@@ -3194,6 +3233,7 @@ impl Gpu {
         zs: Option<(vk::Format, vk::Format)>,
         provoking_last: bool,
         colour_writes: bool,
+        writes: &[(u32, u32)],
         samples: u32,
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract: handles of this live device and
@@ -3235,12 +3275,15 @@ impl Gpu {
             }
             let multisample = vk::PipelineMultisampleStateCreateInfo::default()
                 .rasterization_samples(sample_count(samples));
-            let blend: Vec<_> = formats
-                .iter()
-                .map(|_| {
+            // GZ31i: a target takes only the components the fragment
+            // shader writes into it, as a `st_tile` keeps the others in
+            // the tile.
+            let blend: Vec<_> = (0u32..)
+                .zip(formats)
+                .map(|(rt, _)| {
                     vk::PipelineColorBlendAttachmentState::default().color_write_mask(
                         if colour_writes {
-                            vk::ColorComponentFlags::RGBA
+                            write_mask(writes, rt)
                         } else {
                             vk::ColorComponentFlags::empty()
                         },
@@ -3599,6 +3642,8 @@ impl Gpu {
             // GZ26b2c: what a multisampled render pass does not take.
             let checked =
                 checked.and_then(|()| self.multisampled(targets, samples, program, zs.as_ref()));
+            // GZ31d C4: a host format that is not core's colour attachment.
+            let checked = checked.and_then(|()| self.colour_attachments(targets));
             let layered = layers > 1
                 || plan.is_some_and(|p| {
                     p.draws
@@ -3703,6 +3748,15 @@ impl Gpu {
                 {
                     Err(format!(
                         "a fragment shader that reads the primitive ID, which needs geometryShader, which {} lacks (GZ30e)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.stencil_export
+                        && plan.draws.iter().any(|d| plan.shaders[d.fs].stencil_ref) =>
+                {
+                    Err(format!(
+                        "a fragment shader that writes the stencil reference, which needs VK_EXT_shader_stencil_export, which {} lacks (GZ31e)",
                         self.name
                     ))
                 }
@@ -6441,6 +6495,7 @@ impl Gpu {
                     Some(zs),
                     provoking_last,
                     colour_writes && !fs.is_none(),
+                    &fs.writes,
                     samples,
                 )?;
                 Ok(())
@@ -6856,6 +6911,30 @@ impl Gpu {
         Ok(())
     }
 
+    /// Whether the device renders to, copies to and from each target's
+    /// host format (GZ31d C4): the packed 16-bit formats and the shared
+    /// exponent are colour attachments only where the device says so.
+    fn colour_attachments(&self, targets: &[Target]) -> Result<(), String> {
+        let need = vk::FormatFeatureFlags::COLOR_ATTACHMENT
+            | vk::FormatFeatureFlags::TRANSFER_SRC
+            | vk::FormatFeatureFlags::TRANSFER_DST;
+        for t in targets {
+            let format = vk_format(t.format);
+            // SAFETY: the physical device belongs to the live instance.
+            let props = unsafe {
+                self.instance
+                    .get_physical_device_format_properties(self.physical, format)
+            };
+            if !props.optimal_tiling_features.contains(need) {
+                return Err(format!(
+                    "render target {}: {format:?}, which {} does not render to ({:?})",
+                    t.index, self.name, props.optimal_tiling_features
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// What a multisampled depth and stencil attachment needs (GZ26b2d):
     /// its upload and read-back move each aspect through a one-sample
     /// image of its samples side by side ([`zs_wide_format`]), which the
@@ -7032,6 +7111,7 @@ impl Gpu {
                     Some(formats),
                     false,
                     true,
+                    &[],
                     samples,
                 )?,
                 ZsPass::GatherDepth => {

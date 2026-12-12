@@ -16,7 +16,8 @@
 //! `A4B4G4R4`. ETC2 and EAC are decoded on the host's CPU by GH6 to RGBA8
 //! and to 16-bit channels, and ASTC LDR by GH15 to 16-bit UNORM or sRGB
 //! RGBA8; BC is the host's block format where the device samples it, else
-//! refused by name.
+//! refused by name. A sampled `A2B10G10R10_SINT_PACK32`, which RADV does
+//! not sample, is widened on the CPU to `R16G16B16A16_SINT` (GZ31i).
 //!
 //! The sampler. Filters, the mip filter, wraps and the level-of-detail range
 //! as the host's; `Mip filter` none is the host's base level only (a
@@ -108,14 +109,19 @@ pub enum Chan {
     Float(u8),
 }
 
-/// A block format that no host samples, decoded on the host CPU before
-/// the upload: ETC2 and EAC by GH6 (`etc.rs`), ASTC LDR by GH15
-/// (`astc.rs`). GZ1 measured that neither RADV nor lavapipe samples
-/// either, so the decode is not conditional on the device.
+/// A format that no host samples, decoded on the host CPU before the
+/// upload: ETC2 and EAC by GH6 (`etc.rs`), ASTC LDR by GH15 (`astc.rs`),
+/// and `A2B10G10R10_SINT_PACK32` (GZ31i), which RADV samples no image of
+/// (GZ31c), widened to `R16G16B16A16_SINT` with the same values. GZ1
+/// measured that neither RADV nor lavapipe samples ETC2 or ASTC, so no
+/// decode is conditional on the device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Decoded {
     Etc(Etc),
     Astc(Astc),
+    /// The signed 10-bit channels and 2-bit alpha of a 32-bit word, red in
+    /// the low bits, each sign-extended to a 16-bit channel.
+    Rgb10a2Sint,
 }
 
 impl Decoded {
@@ -124,6 +130,7 @@ impl Decoded {
         match self {
             Decoded::Etc(e) => e.pixel_bytes(),
             Decoded::Astc(a) => a.pixel_bytes(),
+            Decoded::Rgb10a2Sint => 8,
         }
     }
 
@@ -133,7 +140,39 @@ impl Decoded {
         match self {
             Decoded::Etc(e) => super::etc::decode_host(tree, e, host),
             Decoded::Astc(a) => super::astc::decode_host(tree, a, host),
+            Decoded::Rgb10a2Sint => widen_rgb10a2_sint(host),
         }
+    }
+}
+
+/// The host form of an image of `A2B10G10R10_SINT_PACK32` as
+/// `R16G16B16A16_SINT` (GZ31i): word by word, each channel sign-extended
+/// from its 10 or 2 bits to 16. The host form has no padding, so the
+/// levels and layers stay in their order.
+pub fn widen_rgb10a2_sint(host: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(host.len() * 2);
+    for w in host.as_chunks::<4>().0 {
+        let w = u32::from_le_bytes(*w);
+        for (shift, bits) in [(0, 10), (10, 10), (20, 10), (30, 2)] {
+            let v = ((w >> shift) << (32 - bits)) as i32 >> (32 - bits);
+            out.extend_from_slice(&(v as i16).to_le_bytes());
+        }
+    }
+    out
+}
+
+/// The format a texture of one sample is uploaded as: `f`, but for a
+/// format no host samples that is widened on the host CPU (GZ31i). A
+/// storage image keeps its raw format, as it is written back word for
+/// word.
+fn sampled_format(f: HostFormat) -> HostFormat {
+    match (f.format, f.decoded) {
+        (vk::Format::A2B10G10R10_SINT_PACK32, None) => HostFormat {
+            format: vk::Format::R16G16B16A16_SINT,
+            decoded: Some(Decoded::Rgb10a2Sint),
+            ..f
+        },
+        _ => f,
     }
 }
 
@@ -405,8 +444,8 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
 }
 
 /// Why the host device `device` cannot take a texture of host format
-/// `format`. ETC2 and ASTC never reach a device: they are decoded on the
-/// host CPU (GH6, GH15).
+/// `format`. ETC2, ASTC and `A2B10G10R10_SINT_PACK32` never reach a
+/// device: they are decoded on the host CPU (GH6, GH15, GZ31i).
 pub fn not_sampled(device: &str, format: vk::Format) -> String {
     format!("{device} samples no image of {format:?}")
 }
@@ -500,6 +539,8 @@ pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImag
             return Err("a depth comparison of a multisampled texture".into());
         }
         format = depth_format(format)?;
+    } else if samples == 1 {
+        format = sampled_format(format);
     }
     if samples > 1 && format.decoded.is_some() {
         return Err("a multisampled texture of a block format".into());

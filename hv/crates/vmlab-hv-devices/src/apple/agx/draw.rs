@@ -141,9 +141,10 @@
 //! topology are given to the host by [`index_data`]: a list without its
 //! restarts and the vertices each interrupts, a strip or a fan with them.
 //!
-//! What GZ9c does not draw is refused by name (GD8): a fragment shader that
-//! writes the stencil reference, what [`sampling`] refuses of a texture or
-//! a sampler.
+//! What GZ9c does not draw is refused by name (GD8): what [`sampling`]
+//! refuses of a texture or a sampler. A fragment shader that writes the
+//! stencil reference is drawn with the host's `FragStencilRefEXT` (GZ31e),
+//! and refused by name on a host without `VK_EXT_shader_stencil_export`.
 //! Every count has a limit and every guest read goes through the job's
 //! context (GR8).
 //!
@@ -216,6 +217,12 @@ pub struct Shader {
     /// The render targets a fragment shader reads as input attachments
     /// (GZ9b).
     pub attachments: Vec<u32>,
+    /// The render targets a fragment shader writes, each with the
+    /// components it writes (GZ31i, `translate::Output::mask`): the host
+    /// attachment's write mask, so a component outside a `st_tile`'s mask
+    /// keeps what the tile held. A target not listed takes every
+    /// component.
+    pub writes: Vec<(u32, u32)>,
     /// Those of [`Shader::attachments`] that the job does not store, with
     /// the class of the shader's writes of them (GZ25d): the tile offset
     /// of an attachment whose `storeOp` is DONT_CARE, which the shader
@@ -264,6 +271,10 @@ pub struct Shader {
     /// `translate::Interface::primitive_id`): its draw needs the host's
     /// `geometryShader`.
     pub primitive_id: bool,
+    /// A fragment shader that writes the stencil reference (`zs_emit` of
+    /// the stencil, `FragStencilRefEXT`, GZ31e): its draw needs the host's
+    /// `VK_EXT_shader_stencil_export`.
+    pub stencil_ref: bool,
 }
 
 impl Shader {
@@ -282,6 +293,7 @@ impl Shader {
             heap: Vec::new(),
             push: false,
             attachments: Vec::new(),
+            writes: Vec::new(),
             unstored: Vec::new(),
             varyings: Vec::new(),
             flat_last: false,
@@ -295,6 +307,7 @@ impl Shader {
             layer: false,
             sample_offsets: false,
             primitive_id: false,
+            stencil_ref: false,
         }
     }
 
@@ -1889,11 +1902,6 @@ fn build(
                     "{what} at {va:#x} writes an image, which a draw does not"
                 ));
             }
-            if i.writes_stencil {
-                return Err(format!(
-                    "{what} at {va:#x} writes the stencil reference, which GZ9b does not draw"
-                ));
-            }
             // GZ25d: a read of a tile offset that no stored attachment
             // has is of the render target number its writes were given,
             // which the host makes an attachment that is not written back.
@@ -1970,6 +1978,7 @@ fn build(
     Ok(Shader {
         push: i.push_bytes != 0,
         attachments: i.attachments.iter().map(|a| a.slot).collect(),
+        writes: i.outputs.iter().map(|o| (o.rt, o.mask)).collect(),
         unstored,
         varyings,
         flat_last: cf.1,
@@ -1988,6 +1997,7 @@ fn build(
         layer: i.layer,
         sample_offsets: i.sample_offsets,
         primitive_id: i.primitive_id,
+        stencil_ref: i.writes_stencil,
     })
 }
 
