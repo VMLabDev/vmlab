@@ -1,0 +1,17 @@
+dEQP-VK.renderpasses.renderpass1.dedicated_allocation.attachment.4.562
+dEQP-VK.renderpasses.renderpass1.dedicated_allocation.attachment.8.682
+dEQP-VK.renderpasses.renderpass1.dedicated_allocation.attachment_allocation.grow.83
+dEQP-VK.renderpasses.renderpass1.dedicated_allocation.attachment_allocation.input_output.10
+dEQP-VK.renderpasses.renderpass1.dedicated_allocation.attachment_allocation.roll.10
+dEQP-VK.renderpasses.renderpass1.suballocation.attachment.3.231
+dEQP-VK.renderpasses.renderpass1.suballocation.attachment.4.551
+dEQP-VK.renderpasses.renderpass2.dedicated_allocation.attachment.4.544
+dEQP-VK.renderpasses.renderpass2.dedicated_allocation.attachment.4.584
+dEQP-VK.renderpasses.renderpass2.dedicated_allocation.attachment.8.624
+dEQP-VK.renderpasses.renderpass2.dedicated_allocation.attachment.8.704
+dEQP-VK.renderpasses.renderpass2.dedicated_allocation.attachment.8.744
+dEQP-VK.renderpasses.renderpass2.suballocation.attachment.4.562
+dEQP-VK.renderpasses.renderpass2.suballocation.attachment.8.682
+dEQP-VK.renderpasses.renderpass2.suballocation.attachment_allocation.grow.83
+dEQP-VK.renderpasses.renderpass2.suballocation.attachment_allocation.input_output.10
+dEQP-VK.renderpasses.renderpass2.suballocation.attachment_allocation.roll.10
