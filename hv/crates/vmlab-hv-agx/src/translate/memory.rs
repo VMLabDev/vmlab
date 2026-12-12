@@ -52,6 +52,9 @@ const SCOPE_DEVICE: u32 = 1;
 const SCOPE_WORKGROUP: u32 = 2;
 /// `AcquireRelease | UniformMemory | WorkgroupMemory`.
 const BARRIER_SEMANTICS: u32 = 0x8 | 0x40 | 0x100;
+const OP_MEMORY_BARRIER: u16 = 225;
+/// `AcquireRelease | UniformMemory | ImageMemory`.
+const MEMORY_BARRIER_SEMANTICS: u32 = 0x8 | 0x40 | 0x800;
 const OP_ATOMIC_EXCHANGE: u16 = 229;
 const OP_ATOMIC_COMPARE_EXCHANGE: u16 = 230;
 const OP_ATOMIC_AND: u16 = 240;
@@ -427,6 +430,14 @@ impl Tx<'_> {
             t.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at])
         };
         self.atomic_at(cond, ptr, SCOPE_DEVICE, opcode, &operands, &dest)
+    }
+
+    /// GZ31p (M4): a memory barrier of a fragment shader, the host's
+    /// `OpMemoryBarrier` of the device's scope over its memory and images.
+    pub(super) fn memory_barrier(&mut self) {
+        let scope = self.m.constant_u32(SCOPE_DEVICE);
+        let semantics = self.m.constant_u32(MEMORY_BARRIER_SEMANTICS);
+        self.m.emit_void(OP_MEMORY_BARRIER, &[scope, semantics]);
     }
 
     pub(super) fn barrier(&mut self) -> Result<(), String> {
