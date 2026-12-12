@@ -10,8 +10,9 @@ use super::*;
 use crate::exec::{self, Env, Sample};
 use crate::program::from_parts;
 use crate::translate::{
-    Bindings, Class, HEAP_BINDING, KERNEL_PUSH_BYTES, Stage, computed_samples, descriptors,
-    translate,
+    AddressImage, Bindings, Channel, ChannelKind, Class, Encoding, HEAP_BINDING,
+    KERNEL_PUSH_BYTES, Stage, TexelFormat, TexelLayout, TexelTiling, computed_samples,
+    descriptors, translate,
 };
 
 const SMPF_MEMORY: &str = "31814000c8620f4a01000000";
@@ -929,4 +930,112 @@ fn a_sample_past_the_bytes_a_tag_holds_is_refused_by_name() {
     let p = from_parts(&main, None).unwrap();
     let e = translate(&p, Stage::Fragment, &bindings(Computed::Probe)).unwrap_err();
     assert!(e.why.contains("a key's tag holds"), "{e}");
+}
+
+// GZ31z (U3 of GZ31t): an `imgw` whose PBE descriptor is at the base in
+// `du22` plus an offset the program computes, as Mesa's Vulkan driver
+// writes a storage image of `descriptorset_random` whose offset the
+// preamble computes into `u26`: `mov r1, u26` and the `imgw` of
+// `r8_r9_r10_r11` at (`r6`, `r7`) through `du22` plus `r1`.
+
+/// `mov r1, u26`.
+const MOV_R1_U26: &str = "7e05b4098000";
+/// `imgw r8_r9_r10_r11, du22, r1, r6, 0, 2d`.
+const IMGW_COMPUTED: &str = "f1a18c80c24a0b00";
+/// The image the PBE descriptor names: 4 by 4 texels of four bytes.
+const IMG: u64 = 0x9000_0000;
+
+fn computed_imgw() -> crate::program::Program {
+    let s: String = [MOV_R1_U26, IMGW_COMPUTED, STOP].concat();
+    let main: Vec<u8> = (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect();
+    from_parts(&main, None).unwrap()
+}
+
+fn pbe_uniforms(offset: u32) -> Vec<u32> {
+    let mut u = vec![0u32; 28];
+    u[22] = SET as u32;
+    u[23] = (SET >> 32) as u32;
+    u[26] = offset;
+    u
+}
+
+fn pbe_image() -> AddressImage {
+    let chan = |shift| {
+        Some(Channel {
+            kind: ChannelKind::Uint,
+            bits: 8,
+            shift,
+        })
+    };
+    AddressImage {
+        slot: COMPUTED_PBE_SLOT,
+        format: TexelFormat {
+            bytes: 4,
+            encoding: Encoding::Channels([chan(0), chan(8), chan(16), chan(24)]),
+            srgb: false,
+            store_swizzle: [0, 1, 2, 3],
+            load_swizzle: [0, 1, 2, 3],
+        },
+        layout: TexelLayout {
+            base: IMG,
+            layer_stride: 64,
+            bytes: 4,
+            width: 4,
+            height: 4,
+            layers: 1,
+            tiling: TexelTiling::Linear { stride: 16 },
+            samples: 1,
+        },
+    }
+}
+
+#[test]
+fn an_imgw_at_an_offset_the_program_computes_takes_the_probe_and_its_image() {
+    let p = computed_imgw();
+    assert_eq!(computed_samples(&p).unwrap(), 1);
+    let e = translate(&p, Stage::Kernel, &kernel_bindings(Computed::Refused)).unwrap_err();
+    assert!(e.why.contains("PBE descriptor at an offset the program computes"), "{e}");
+    assert!(e.why.contains("ran no probe"), "{e}");
+
+    // The probe puts the key of the PBE descriptor, with the tag of the
+    // `imgw` at byte 6 and the PBE bit, and writes nothing.
+    let t = translate(&p, Stage::Kernel, &kernel_bindings(Computed::Probe)).unwrap();
+    let device = Device::new(&[]);
+    for i in 0..16 {
+        device.words.borrow_mut().insert(IMG + 4 * i, 0xdead_beef);
+    }
+    run_kernel(&t.spirv, &device, &pbe_uniforms(0x40));
+    let keys = device.raw_slots();
+    assert_eq!(keys.len(), 1);
+    let key = keys[0];
+    assert!(key_is_pbe(key), "{key:#x}");
+    assert_eq!(key_address(key), SET + 0x40);
+    assert_eq!(key_tag(key) & 0xfff, 3);
+    assert_eq!(device.word(IMG), 0xdead_beef, "the probe wrote");
+
+    // The real launch writes the texel at (0, 0) of the key's image by
+    // address; another offset writes nothing and counts a miss.
+    let mut b = kernel_bindings(Computed::Table {
+        images: 0,
+        samplers: 0,
+        class: Class::Float,
+    });
+    b.computed_pbes = vec![(key, COMPUTED_PBE_SLOT)];
+    b.address_images = vec![pbe_image()];
+    let t = translate(&p, Stage::Kernel, &b).unwrap();
+    let device = Device::new(&[EMPTY_KEY]);
+    for i in 0..16 {
+        device.words.borrow_mut().insert(IMG + 4 * i, 0xdead_beef);
+    }
+    run_kernel(&t.spirv, &device, &pbe_uniforms(0x40));
+    assert_eq!(device.word(IMG), 0, "the texel of the key's image");
+    assert_eq!(device.word(IMG + 4), 0xdead_beef);
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+    device.words.borrow_mut().insert(IMG, 0xdead_beef);
+    run_kernel(&t.spirv, &device, &pbe_uniforms(0x80));
+    assert_eq!(device.word(IMG), 0xdead_beef, "a key the probe did not see");
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 1);
 }

@@ -154,6 +154,10 @@ pub(super) struct Found {
     /// slot of each such `imgw` by its part and offset.
     pub heap_images: Vec<HeapImage>,
     pub heap_slots: HashMap<(bool, usize), u32>,
+    /// GZ31z: the `imgw`s whose PBE descriptor is at the base in this
+    /// uniform pair plus an offset the program computes, by their part and
+    /// offset: rung 2 of an image write.
+    pub computed_pbes: HashMap<(bool, usize), u16>,
     /// The level of each image load (`rw`) whose level register the trace
     /// knows by [`constant_in_reach`], by its part and offset (GZ26b4: a
     /// fragment program's load of a spilled render target comes after the
@@ -170,7 +174,7 @@ impl Found {
     /// computes: a draw or a launch of it runs the probe first (GZ24,
     /// GZ28v).
     pub fn has_computed(&self) -> bool {
-        !self.computed.is_empty() || !self.computed_slots.is_empty()
+        !self.computed.is_empty() || !self.computed_slots.is_empty() || !self.computed_pbes.is_empty()
     }
 
     /// Whether the state slot `slot` (a sampler's when `sampler`) is
@@ -258,7 +262,7 @@ pub fn memory_image_loads(program: &Program) -> Result<Vec<u32>, TranslateError>
 /// offset the preamble computes (GZ28v): a draw or a launch of such a
 /// program runs its probe first.
 pub fn computed_samples(program: &Program) -> Result<usize, TranslateError> {
-    find(program).map(|f| f.computed.len() + f.computed_slots.len())
+    find(program).map(|f| f.computed.len() + f.computed_slots.len() + f.computed_pbes.len())
 }
 
 /// Whether `op` is a control flow instruction, after which the trace knows
@@ -556,10 +560,9 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                 // GZ16e: a base the program writes, or an offset the trace
                 // does not know, is left for the `imgw` to refuse.
                 let base = ins.srcs[1];
-                let known = if base.kind == Kind::Uniform
-                    && base.size == 64
-                    && !trace.writes_uniform(&base)
-                {
+                let base_known =
+                    base.kind == Kind::Uniform && base.size == 64 && !trace.writes_uniform(&base);
+                let known = if base_known {
                     trace
                         .value(&ins.srcs[2], preamble, here)
                         .or_else(|| {
@@ -586,6 +589,14 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                         });
                     }
                     found.heap_slots.insert((preamble, ins.offset), s);
+                } else if base_known && matches!(ins.srcs[2].kind, Kind::Reg | Kind::Uniform) {
+                    // GZ31z (U3 of GZ31t): an offset the program computes
+                    // (`descriptorset_random`'s preamble computes it into a
+                    // uniform) takes the probe and the image by address of
+                    // each key it puts (`computed.rs`).
+                    found
+                        .computed_pbes
+                        .insert((preamble, ins.offset), base.value as u16);
                 }
                 continue;
             }

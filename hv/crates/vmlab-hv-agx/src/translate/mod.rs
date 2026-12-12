@@ -80,7 +80,8 @@ pub use computed::{
     COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST,
     PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, PROBE_TRIES, PUSH_KERNEL_LOOKUP, PUSH_KERNEL_PROBE,
     PUSH_LOOKUP, PUSH_PROBE, SAMPLER_KEY, SAMPLER_TABLE_BINDING, TABLE_BINDING, TableTag,
-    key_address, key_tag, probe_slot, table_entries,
+    COMPUTED_PBE_SLOT, MAX_COMPUTED_PBES, key_address, key_is_pbe, key_tag, probe_slot,
+    table_entries,
 };
 pub use flow::MEMORY_STEPS;
 pub use frag::{CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID};
@@ -268,6 +269,10 @@ pub struct Bindings {
     /// the probe. A sample whose tag is not here takes the class of
     /// [`Computed::Table`].
     pub table_classes: Vec<(u16, Class)>,
+    /// GZ31z: the key of each PBE descriptor that an `imgw` at an offset
+    /// the program computes put in the probe's set, with the slot of its
+    /// image by address in [`Bindings::address_images`] (U3 of GZ31t).
+    pub computed_pbes: Vec<(u64, u32)>,
     /// #1889: a vertex or fragment shader of a draw counts the steps of its
     /// loops against a budget of the submission, as a kernel always does
     /// (#1882): a program with a loop then takes [`STEPS_PUSH_BYTES`] of
@@ -1259,8 +1264,15 @@ impl<'a> Tx<'a> {
             // The probe form of a program (GZ24, GD18 rung 2) leaves out
             // every store, atomic, tile write and image write; an atomic's
             // old value reads 0.
+            // GZ31z: but an `imgw` at an offset the program computes puts
+            // its key.
             Op::Store | Op::StTile | Op::Imgw | Op::Imgwblk
-                if self.bindings.computed == Computed::Probe => {}
+                if self.bindings.computed == Computed::Probe
+                    && !(ins.op == Op::Imgw
+                        && self
+                            .found
+                            .computed_pbes
+                            .contains_key(&(self.in_preamble, ins.offset))) => {}
             Op::Atomic | Op::Latomic if self.bindings.computed == Computed::Probe => {
                 let d = ins.dests[0];
                 if d.kind != Kind::None {

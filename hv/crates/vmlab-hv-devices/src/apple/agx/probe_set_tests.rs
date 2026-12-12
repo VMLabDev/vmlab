@@ -134,6 +134,7 @@ fn a_table_takes_a_class_per_tag_and_refuses_one_tag_of_two() {
         textures: vec![descriptor(0), descriptor(3), descriptor(0)],
         tags: vec![4, 9, 4],
         samplers: Vec::new(),
+        pbes: Vec::new(),
     };
     assert_eq!(
         draw::table_classes(&table).unwrap(),
@@ -433,6 +434,7 @@ fn each_element_of_a_table_is_a_view_of_the_type_of_its_tag() {
         ],
         tags: vec![3, 9],
         samplers: Vec::new(),
+        pbes: Vec::new(),
     };
     assert_eq!(
         draw::table_classes(&table).unwrap(),
@@ -495,6 +497,7 @@ fn a_computed_load_of_an_image_the_program_writes_is_refused() {
         textures: vec![table_texture(Dimension::D2, 2, at)],
         tags: vec![3],
         samplers: Vec::new(),
+        pbes: Vec::new(),
     };
     let interface = |load| vmlab_hv_agx::translate::Interface {
         table_images: 1,

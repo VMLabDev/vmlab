@@ -671,6 +671,16 @@ fn translate_kernel(
     for (ts, image) in &heap {
         found.push((*ts, *image, true, [0, 1, 2, 3]));
     }
+    // GZ31z (U3 of GZ31t): and each PBE descriptor at a computed offset
+    // that the launch's probe found, by address too.
+    let mut computed_pbes = Vec::new();
+    if let Some((t, _)) = table {
+        for (key, at, image) in draw::computed_pbes(t, &what)? {
+            found.push((at, image, true, [0, 1, 2, 3]));
+            computed_pbes.push((key, at));
+        }
+    }
+    bindings.computed_pbes = computed_pbes;
     // GZ31e: a written image of the packed float R11G11B10 is reached by
     // address too, its texels encoded in the kernel bit for bit
     // (`translate::TexelFormat::encode`): Mesa's copy into it is a bitwise
@@ -686,7 +696,8 @@ fn translate_kernel(
     // GZ26b2e: a multisampled image has no storage image of the host;
     // every image of such a kernel is reached by address.
     let multisampled = found.iter().any(|(_, image, _, _)| image.shape.samples > 1);
-    let by_address = flush || unbound || multisampled || !heap.is_empty();
+    let by_address =
+        flush || unbound || multisampled || !heap.is_empty() || !bindings.computed_pbes.is_empty();
     // GZ18c: the extent of each written image of a kernel with an
     // imageblock, which its `imgwblk` does not write past.
     if imageblock {

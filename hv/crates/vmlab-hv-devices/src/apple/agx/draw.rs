@@ -2025,6 +2025,17 @@ fn build(
             &program,
             &format!("{what} at {va:#x}"),
         )?);
+        // GZ31z: the images of the PBE descriptors at computed offsets.
+        if let Some(table) = table {
+            for (key, at, image) in computed_pbes(table, &format!("{what} at {va:#x}"))? {
+                bindings.address_images.push(
+                    image
+                        .address_image(at, [0, 1, 2, 3])
+                        .map_err(|e| format!("{what} at {va:#x}: the PBE of key {key:#x}: {e}"))?,
+                );
+                bindings.computed_pbes.push((key, at));
+            }
+        }
     }
     // GZ31j: a vertex shader's storage images, by address.
     if stage == Stage::Vertex {
@@ -2370,7 +2381,11 @@ pub fn written_images(bindings: &Bindings, program: &vmlab_hv_agx::program::Prog
     bindings
         .address_images
         .iter()
-        .filter(|a| written.contains(&a.slot) || heap.iter().any(|h| h.slot == a.slot))
+        .filter(|a| {
+            written.contains(&a.slot)
+                || heap.iter().any(|h| h.slot == a.slot)
+                || bindings.computed_pbes.iter().any(|(_, s)| *s == a.slot)
+        })
         .map(|a| a.layout.base)
         .collect()
 }
@@ -2635,6 +2650,10 @@ pub struct Table {
     /// GZ31z: the tag of each texture's key (`translate::key_tag`): the
     /// sample that read it.
     pub tags: Vec<u16>,
+    /// GZ31z (U3 of GZ31t): the PBE descriptor at each key of an `imgw` at
+    /// an offset the program computes (`translate::key_is_pbe`), with its
+    /// key.
+    pub pbes: Vec<(u64, [u8; image::PBE_SIZE])>,
     pub samplers: Vec<[u8; SAMPLER_SIZE]>,
 }
 
@@ -2645,7 +2664,14 @@ pub struct Table {
 pub fn read_table(users: &mut UserVm, slot: u32, keys: &[u64]) -> Result<Table, String> {
     let mut table = Table::default();
     for key in keys {
-        if key & translate::SAMPLER_KEY != 0 {
+        if translate::key_is_pbe(*key) {
+            let at = translate::key_address(*key);
+            let mut bytes = [0u8; image::PBE_SIZE];
+            users.read(slot, at, &mut bytes).map_err(|f| {
+                format!("the PBE descriptor at a computed offset at {at:#x}: {f}")
+            })?;
+            table.pbes.push((*key, bytes));
+        } else if key & translate::SAMPLER_KEY != 0 {
             let at = key & !translate::SAMPLER_KEY;
             let mut bytes = [0u8; SAMPLER_SIZE];
             users.read(slot, at, &mut bytes).map_err(|f| {
@@ -2670,7 +2696,11 @@ pub fn read_table(users: &mut UserVm, slot: u32, keys: &[u64]) -> Result<Table, 
 
 /// The sorted keys of a table padded with [`translate::EMPTY_KEY`] to
 /// [`translate::table_entries`], at least one (GZ24).
+///
+/// GZ31z: the keys of PBE descriptors are not among them: an `imgw` finds
+/// its image by address by a key the translation holds.
 pub fn padded_keys(mut keys: Vec<u64>) -> Vec<u64> {
+    keys.retain(|k| !translate::key_is_pbe(*k));
     if keys.is_empty() {
         keys.push(translate::EMPTY_KEY);
     }
@@ -2781,6 +2811,27 @@ pub fn table_parts(
         };
         out.textures
             .push(one().map_err(|e| format!("{what}, computed texture {n}: {e}"))?);
+    }
+    Ok(out)
+}
+
+/// GZ31z (U3 of GZ31t): the image by address of each PBE descriptor of
+/// `table`, at a slot from `translate::COMPUTED_PBE_SLOT`, with its key:
+/// the images an `imgw` at an offset the program computes writes.
+pub fn computed_pbes(table: &Table, what: &str) -> Result<Vec<(u64, u32, WrittenImage)>, String> {
+    if table.pbes.len() > translate::MAX_COMPUTED_PBES as usize {
+        return Err(format!(
+            "{what}: {} PBE descriptors at computed offsets, past the {}",
+            table.pbes.len(),
+            translate::MAX_COMPUTED_PBES
+        ));
+    }
+    let mut out = Vec::new();
+    for (n, (key, bytes)) in table.pbes.iter().enumerate() {
+        let at = translate::key_address(*key);
+        let image = image::decode_pbe(bytes)
+            .map_err(|e| format!("{what}: the PBE descriptor at a computed offset at {at:#x}: {e}"))?;
+        out.push((*key, translate::COMPUTED_PBE_SLOT + n as u32, image));
     }
     Ok(out)
 }
