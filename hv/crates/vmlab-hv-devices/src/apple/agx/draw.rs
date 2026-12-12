@@ -432,6 +432,11 @@ pub struct Raster {
     /// host's `depthClipEnable` and `depthClampEnable`.
     pub depth_clip: bool,
     pub depth_clamp: bool,
+    /// A draw of lines whose `Cull` word sets `Primitive MSAA`, which
+    /// Mesa's Vulkan driver sets for the lines of
+    /// `VK_LINE_RASTERIZATION_MODE_BRESENHAM` alone (`hk_cmd_draw.c`):
+    /// the host draws Bresenham lines.
+    pub bresenham: bool,
 }
 
 impl Default for Raster {
@@ -443,6 +448,7 @@ impl Default for Raster {
             line_width: 1.0,
             depth_clip: true,
             depth_clamp: false,
+            bresenham: false,
         }
     }
 }
@@ -457,13 +463,16 @@ impl Default for Raster {
 /// !depth_clip` in `hk_cmd_draw.c` and `agx_state.c`), and a word of
 /// neither, which no driver writes, is taken as a depth clip. The host
 /// clamps to the viewport's depth range, which Mesa's Vulkan driver gives
-/// as the scissor's `Min Z` and `Max Z` of a draw that clamps. Read for
-/// facts under D3 at `mesa-26.1`.
+/// as the scissor's `Min Z` and `Max Z` of a draw that clamps. A draw of
+/// lines whose `Cull` word sets `Primitive MSAA` is of Bresenham lines
+/// ([`Raster::bresenham`]). Read for facts under D3 at `mesa-26.1`.
 pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<Raster, String> {
     let mut raster = Raster::default();
     if let Some(cull) = ppp.part(Part::Cull) {
         raster.depth_clamp = cull.flag("Depth clamp");
         raster.depth_clip = cull.flag("Depth clip") || !raster.depth_clamp;
+        raster.bresenham = cull.flag("Primitive MSAA")
+            && matches!(topology, Topology::Lines | Topology::LineStrip);
     }
     let Some(face) = ppp.part(Part::FrontFace) else {
         return Ok(raster);

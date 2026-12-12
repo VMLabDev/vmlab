@@ -1121,6 +1121,7 @@ struct HostRaster {
     polygon: vk::PolygonMode,
     depth_clip: bool,
     depth_clamp: bool,
+    bresenham: bool,
 }
 
 impl HostRaster {
@@ -1129,6 +1130,7 @@ impl HostRaster {
         polygon: vk::PolygonMode::FILL,
         depth_clip: true,
         depth_clamp: false,
+        bresenham: false,
     };
 
     /// The host form of a draw's [`draw::Raster`].
@@ -1141,6 +1143,7 @@ impl HostRaster {
             },
             depth_clip: r.depth_clip,
             depth_clamp: r.depth_clamp,
+            bresenham: r.bresenham,
         }
     }
 }
@@ -1443,6 +1446,9 @@ struct Features {
     /// `VK_EXT_depth_clip_enable`: a draw whose depth clip is not the
     /// opposite of its depth clamp (GZ31k).
     depth_clip_enable: bool,
+    /// `VK_EXT_line_rasterization` with `bresenhamLines`: a draw of
+    /// Bresenham lines (GZ31k).
+    bresenham: bool,
     /// `fillModeNonSolid`: a draw of triangles in the polygon mode `Line`
     /// or `Point` (GZ31k).
     fill_non_solid: bool,
@@ -2566,6 +2572,7 @@ impl Gpu {
             let mut fbias = vk::PhysicalDeviceDepthBiasControlFeaturesEXT::default();
             let mut fseam = vk::PhysicalDeviceNonSeamlessCubeMapFeaturesEXT::default();
             let mut fclip = vk::PhysicalDeviceDepthClipEnableFeaturesEXT::default();
+            let mut flines = vk::PhysicalDeviceLineRasterizationFeaturesEXT::default();
             let (int64, base) = {
                 let mut features = vk::PhysicalDeviceFeatures2::default()
                     .push_next(&mut f12)
@@ -2574,7 +2581,8 @@ impl Gpu {
                     .push_next(&mut fprovoking)
                     .push_next(&mut fbias)
                     .push_next(&mut fseam)
-                    .push_next(&mut fclip);
+                    .push_next(&mut fclip)
+                    .push_next(&mut flines);
                 instance.get_physical_device_features2(physical, &mut features);
                 (features.features.shader_int64, features.features)
             };
@@ -2648,6 +2656,8 @@ impl Gpu {
                 depth_clamp: base.depth_clamp != 0,
                 depth_clip_enable: has(ash::ext::depth_clip_enable::NAME)
                     && fclip.depth_clip_enable != 0,
+                bresenham: has(ash::ext::line_rasterization::NAME)
+                    && flines.bresenham_lines != 0,
                 fill_non_solid: base.fill_mode_non_solid != 0,
                 wide_lines: (base.wide_lines != 0).then_some(props.limits.line_width_range[1]),
                 clip_distances: if base.shader_clip_distance != 0 {
@@ -2686,6 +2696,9 @@ impl Gpu {
             }
             if features.depth_clip_enable {
                 extensions.push(ash::ext::depth_clip_enable::NAME.as_ptr());
+            }
+            if features.bresenham {
+                extensions.push(ash::ext::line_rasterization::NAME.as_ptr());
             }
             if features.depth_bias_float {
                 extensions.push(ash::ext::depth_bias_control::NAME.as_ptr());
@@ -2739,6 +2752,8 @@ impl Gpu {
                 vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
             let mut eclip =
                 vk::PhysicalDeviceDepthClipEnableFeaturesEXT::default().depth_clip_enable(true);
+            let mut elines =
+                vk::PhysicalDeviceLineRasterizationFeaturesEXT::default().bresenham_lines(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
                 .dynamic_rendering_local_read(true);
             let mut ebias = vk::PhysicalDeviceDepthBiasControlFeaturesEXT::default()
@@ -2769,6 +2784,9 @@ impl Gpu {
             }
             if features.depth_clip_enable {
                 info = info.push_next(&mut eclip);
+            }
+            if features.bresenham {
+                info = info.push_next(&mut elines);
             }
             if features.depth_bias_float {
                 info = info.push_next(&mut ebias);
@@ -3356,6 +3374,13 @@ impl Gpu {
             if rasterize.depth_clip == rasterize.depth_clamp {
                 raster = raster.push_next(&mut clip);
             }
+            // GZ31k: Bresenham lines (`VK_EXT_line_rasterization`, which
+            // the plan's check asks for).
+            let mut lines = vk::PipelineRasterizationLineStateCreateInfoEXT::default()
+                .line_rasterization_mode(vk::LineRasterizationModeEXT::BRESENHAM);
+            if rasterize.bresenham {
+                raster = raster.push_next(&mut lines);
+            }
             let multisample = vk::PipelineMultisampleStateCreateInfo::default()
                 .rasterization_samples(sample_count(samples));
             // GZ31i: a target takes only the components the fragment
@@ -3752,6 +3777,14 @@ impl Gpu {
                 {
                     Err(format!(
                         "a draw that clamps its depth or does not clip it, which needs depthClamp and VK_EXT_depth_clip_enable, which {} lacks (GZ31k)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.bresenham && plan.draws.iter().any(|d| d.raster.bresenham) =>
+                {
+                    Err(format!(
+                        "a draw of Bresenham lines, which needs VK_EXT_line_rasterization's bresenhamLines, which {} lacks (GZ31k)",
                         self.name
                     ))
                 }

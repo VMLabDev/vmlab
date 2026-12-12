@@ -358,3 +358,24 @@ fn the_cull_word_names_the_depth_clip_and_the_depth_clamp() {
         );
     }
 }
+
+/// GZ31k: a draw of lines whose `Cull` word sets `Primitive MSAA`, as Mesa
+/// writes Bresenham lines, is of Bresenham lines; the bit means nothing
+/// for a draw of points or triangles.
+#[test]
+fn primitive_msaa_names_the_bresenham_lines_of_a_draw_of_lines() {
+    use super::cmdbuf::by_name;
+    use super::draw::{Topology, raster};
+    use super::vdm::{Part, PppState};
+    let mut ppp = PppState::default();
+    for msaa in [0, 1] {
+        let cull = by_name("Cull").pack(&[("Depth clip", 1), ("Primitive MSAA", msaa)]);
+        ppp.parts.insert(Part::Cull, cull);
+        for topology in [Topology::Lines, Topology::LineStrip] {
+            assert_eq!(raster(topology, &ppp).unwrap().bresenham, msaa == 1);
+        }
+        for topology in [Topology::Points, Topology::Triangles] {
+            assert!(!raster(topology, &ppp).unwrap().bresenham);
+        }
+    }
+}
