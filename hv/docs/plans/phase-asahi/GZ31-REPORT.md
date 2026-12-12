@@ -351,7 +351,8 @@ first (MD15) and then on RADV `renderD129` under `win3d-gpu-AMD1.lock`
   runs Mesa's `read_write` kernel, which doubles an rgba32f texel of
   random words, against the GLSL on the executor, which does not flush.
   Its reference now holds the zero of its sign where the GLSL wrote a
-  denormal into a 32-bit float channel. The gate's sample of GZ28
+  denormal into a 32-bit float channel. After that, on `bf8cde713`
+  (`b2130-devlvp.sh apple::agx`): 441 passed, 0 failed, 1 ignored. The gate's sample of GZ28
   (`run.sh sample`) on lavapipe on `6ccb370e9`: 61 cases, all pass.
 - **W9. R3 is not lavapipe's.** Both vertex cases fail on RADV as on
   lavapipe before the fixes, and pass on both after.
