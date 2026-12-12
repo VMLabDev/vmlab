@@ -666,12 +666,12 @@ fn mesas_multisampled_spilled_render_targets_are_written_a_sample_at_a_time() {
 /// copies from the descriptor set. Its instructions as Mesa wrote them
 /// (the log of the debug run of GZ28e), the colour arithmetic shortened
 /// to halving blue and alpha. Without an image by address it is refused
-/// by name; with the images `draw::fragment_storage_images` makes of the
+/// by name; with the images `draw::storage_images` makes of the
 /// two descriptors, the pixel's texel of its layer is read and written in
 /// guest memory, at the place `Miptree::offset` gives, and no other word.
 #[test]
 fn a_fragment_shader_loads_and_stores_a_storage_image_by_address() {
-    use super::draw::{SlotDescriptors, fragment_storage_images};
+    use super::draw::{SlotDescriptors, storage_images};
     use super::image_tests::{pair, shape};
     use super::miptree::{Miptree, Tiling};
     use vmlab_hv_agx::program::from_parts;
@@ -722,7 +722,7 @@ fn a_fragment_shader_loads_and_stores_a_storage_image_by_address() {
         classes: Vec::new(),
         samplers: HashMap::new(),
     };
-    let images = fragment_storage_images(&found, &program, "the test").unwrap();
+    let images = storage_images(&found, &program, "the test").unwrap();
     assert_eq!(
         images.iter().map(|a| a.slot).collect::<Vec<_>>(),
         [1, 0],
@@ -805,4 +805,92 @@ fn a_fragment_shader_loads_and_stores_a_storage_image_by_address() {
         .filter(|(a, w)| before.get(a) != Some(w))
         .count();
     assert_eq!(changed, 3, "the three texels only");
+}
+
+/// GZ31j: the vertex shader of dEQP's `memory.pipeline_barrier.all.*`
+/// loads a storage image (an `smpi` marked `rw`) through state slot 0.
+/// Written here as Mesa writes the fragment shader's load of GZ28e, the
+/// texel at (the vertex number, 0) of layer 0 made the position. Without
+/// an image by address it is refused by name, as the vertex shader of the
+/// case was in GZ31f; with the image [`draw::storage_images`] makes of
+/// the descriptor, each vertex reads its texel from guest memory.
+#[test]
+fn a_vertex_shader_loads_a_storage_image_by_address() {
+    use super::draw::{SlotDescriptors, storage_images};
+    use super::image_tests::{pair, shape};
+    use super::miptree::{Miptree, Tiling};
+    use vmlab_hv_agx::program::from_parts;
+
+    const ADDRESS: u64 = 0x12_3456_0000;
+    let main: Vec<u8> = [
+        "7e218a0a8000",     // mov r8, $r5: the vertex number
+        "622500000000",     // ldimm r9, 0
+        "622900000000",     // ldimm r10, 0
+        "71015018006b2f00", // smpi r0_r1_r2_r3, ts0, ss0, ^r8, u12l, rw, 2d_array, xyzw, lod_min, a
+        "3800",             // wait a
+        "11008080",         // st_var r0, 0
+        "11048180",         // st_var r1, 1
+        "11088280",         // st_var r2, 2
+        "110c8380",         // st_var r3, 3
+        "8800",             // stop
+    ]
+    .iter()
+    .flat_map(|s| bytes(s))
+    .collect();
+    let program = from_parts(&main, None).unwrap();
+    let image_shape = shape(Tiling::Gpu, 4, 8, 8, 3);
+    let (_, texture) = pair(image_shape, Dimension::D2Array, 0x28, 0, 0);
+    let tree = Miptree::new(image_shape).unwrap();
+
+    let mut bindings = Bindings::default();
+    let e = translate(&program, Stage::Vertex, &bindings).expect_err("no image by address");
+    assert!(e.to_string().contains("rw outside a fetch"), "{e}");
+
+    let found = SlotDescriptors {
+        textures: HashMap::from([(0, texture[..].try_into().unwrap())]),
+        classes: Vec::new(),
+        samplers: HashMap::new(),
+    };
+    let images = storage_images(&found, &program, "the test").unwrap();
+    assert_eq!(images.iter().map(|a| a.slot).collect::<Vec<_>>(), [0]);
+    bindings.address_images = images;
+    let t = translate(&program, Stage::Vertex, &bindings).unwrap();
+    let i = &t.interface;
+    assert!(!i.stores, "it writes no guest memory");
+    assert!(
+        i.images.is_empty() && i.textures.is_empty(),
+        "no host image"
+    );
+    assert_eq!(i.push_bytes, PUSH_BYTES, "the address table only");
+
+    let pages: HashSet<u64> = (ADDRESS..ADDRESS + tree.size)
+        .step_by(PAGE as usize)
+        .collect();
+    let memory = Memory::new(pages);
+    let texel = |x: u32| -> [u8; 4] { [(x * 16) as u8, 40, (2 * x + 100) as u8, 255] };
+    for x in 0..8 {
+        memory.put(ADDRESS + tree.offset(0, 0, x, 0), &texel(x));
+    }
+    let uniforms = vec![0u32; (i.uniform_halves as usize).div_ceil(2).max(8)];
+    let push = [TABLE as u32, 0, ZERO as u32, 0];
+    let none = |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("no host image access") };
+    for v in [0u32, 3, 7] {
+        let read = |a: u64| memory.word(a);
+        let env = Env {
+            frag_coord: [0.0; 4],
+            sample_id: 0,
+            invocation: [0; 3],
+            uniforms: &uniforms,
+            fetch: &none,
+            read: &none,
+            inputs: &exec::no_inputs,
+            sample: &exec::no_samples,
+            vertex: [v, 0],
+            push: &push,
+            memory: &read,
+        };
+        let fx = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("vertex {v}: {e}"));
+        let want = texel(v).map(|c| (f32::from(c) / 255.0).to_bits());
+        assert_eq!(fx.position, Some(want), "vertex {v}: its texel");
+    }
 }

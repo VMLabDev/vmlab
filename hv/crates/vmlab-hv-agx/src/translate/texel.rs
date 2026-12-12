@@ -385,6 +385,41 @@ impl TexelFormat {
         })
     }
 
+    /// GZ31j: the normalised format of a `load` of the ISA (`u8norm`,
+    /// `s8norm`, `u16norm`, `s16norm`), or `None` for another, as the
+    /// format of one component: an element of 1 or 2 bytes, its one
+    /// channel a unorm or snorm of 8 or 16 bits. Each component of the
+    /// mask is the next element, as for `i8` and `i16`. Mesa's VS prolog
+    /// loads an 8-bit or 16-bit normalised attribute so
+    /// (`agx_nir_lower_vbo`). A unorm channel reads its value over its
+    /// largest, a snorm one its value over its largest positive value and
+    /// at least -1, Vulkan's conversions.
+    pub fn isa_norm(isa_format: &str) -> Option<TexelFormat> {
+        let (kind, bits) = match isa_format {
+            "u8norm" => (ChannelKind::Unorm, 8),
+            "s8norm" => (ChannelKind::Snorm, 8),
+            "u16norm" => (ChannelKind::Unorm, 16),
+            "s16norm" => (ChannelKind::Snorm, 16),
+            _ => return None,
+        };
+        Some(TexelFormat {
+            bytes: bits / 8,
+            encoding: Encoding::Channels([
+                Some(Channel {
+                    kind,
+                    bits,
+                    shift: 0,
+                }),
+                None,
+                None,
+                None,
+            ]),
+            srgb: false,
+            store_swizzle: [0, 1, 2, 3],
+            load_swizzle: [0, SWIZZLE_ZERO, SWIZZLE_ZERO, SWIZZLE_ONE],
+        })
+    }
+
     /// The class of the values the shader holds.
     pub fn class(&self) -> Class {
         match self.encoding {
