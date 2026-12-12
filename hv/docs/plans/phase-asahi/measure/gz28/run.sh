@@ -27,6 +27,11 @@
 # GZ28_PRINT=1 prints each case's output and the end of its .qpa log into
 # the run's log (card #1969); GZ28_VALIDATE=1 adds Khronos validation with
 # GPU-assisted checks to a lavapipe run, its messages in results/vvl-<time>.txt.
+# GZ28_BATCH is the count of cases run by one start of deqp-vk, from a
+# case file (GZ31x, #2131): 0, the default, runs the whole slice in one
+# start, and 1 starts deqp-vk once a case, as every run before GZ31x did
+# (and as VMLAB_HV_TEST_APPLE_GZ28_IMAGES needs). A case that ends its start (a crash, a lost
+# device) is named, and the cases after it run in a new start (`@N` lines).
 # The guest console takes the kernel's emergencies alone while the cases
 # run (GZ31n, #2107): the kernel's lines of a case are its `@K` lines, and a
 # kernel line that still cut a line of the console is an `@C` line, which
@@ -98,6 +103,7 @@ for line in sys.stdin:
 		-e TEST="$test" -e GZ28_TIMEOUT="${GZ28_TIMEOUT:-1800}" -e OUT="lavapipe-$what-$from-$stamp.txt" -e STAMP="$stamp" \
 		-e VALIDATE="${GZ28_VALIDATE:-}" -e HVLOG="${VMLAB_HV_LOG:-}" \
 		-e VMLAB_HV_TEST_APPLE_GZ28_PRINT="${GZ28_PRINT:-}" \
+		-e VMLAB_HV_TEST_APPLE_GZ28_BATCH="${GZ28_BATCH:-0}" \
 		-e NAMES="${GZ28_NAMES:+/in/names.txt}" -e CASES="${GZ28_CASES:+/in/cases.txt}" \
 		-v "$b/results:/out" -v "$(realpath "$gpu"):/in/linux.macho:ro" \
 		-v "$(realpath "$deqp"):/in/deqp.img:ro" -v "$names:/in/names.txt:ro" \
@@ -142,6 +148,7 @@ VMLAB_HV_BIN=$b/target/release/vmlab-hv VMLAB_HV_TEST_APPLE_GZ22_LINUX="$gpu" \
 	VMLAB_HV_TEST_APPLE_GZ28_NAMES="${GZ28_NAMES:-}" \
 	VMLAB_HV_TEST_APPLE_GZ28_CASES="${GZ28_CASES:-}" \
 	VMLAB_HV_TEST_APPLE_GZ28_PRINT="${GZ28_PRINT:-}" \
+	VMLAB_HV_TEST_APPLE_GZ28_BATCH="${GZ28_BATCH:-0}" \
 	VMLAB_HV_TEST_APPLE_GZ28_OUT="$b/results/$what-$from-$stamp.txt" \
 	VK_DRIVER_FILES=/usr/share/vulkan/icd.d/radeon_icd.json \
 	flock -w 3600 /home/vmlab/src/stc/win3d-gpu-AMD1.lock timeout 1800 \

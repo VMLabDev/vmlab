@@ -404,7 +404,6 @@ result and the budget of that case in the first run.
 | `vec4.u8.bit_field_insert_offset64_count32_frag` | 4,296,032,256 | past 524,288 | 1340.5 | Fail, refused by the count | Fail under 235,968,768 |
 | `vec4.u8.bitwise_and_frag` | 356,515,840 | 43,520 | 407.1 | Pass | Fail under 158,262,528 |
 
-
 ### Commands
 
 On helios, as vmlab, from a checkout of the branch, with the assets at
@@ -420,6 +419,397 @@ The 37 names are the `type.*_frag` cases of
 runs the first, `b2135-each.sh <stream> 3` the second for each case of
 `b2135/full-names.txt`, `b2135-table.py` reads a `.txt` into the rows,
 and `b2135-devlvp.sh <filter>` runs the device tests on lavapipe.
+
+## GZ31w: fma under a denormal float control (R2, M5), and the two float-control vertex cases (R3, card #2130)
+
+Codes `W1` to `W9` belong to this section; `R2` and `R3` are those of
+GZ31q, `M5` that of GZ31g and `P6` that of GZ31p. No Apple file is in the
+repo or in CI (C2). The card ran the cases on lavapipe in the container
+first (MD15) and then on RADV `renderD129` under `win3d-gpu-AMD1.lock`
+(three runs of 124 to 146 s each, the lock taken at once).
+
+- **W1. R2 was fixed by GZ31p.** `opfma.fp16.vec3.rte.denorm_preserve.float_controls`
+  passes on `next` at `efcbc5755` on lavapipe and on RADV. GZ31q's run
+  was on `54bdf2bce`, before GZ31p's `half_fma` (#2113) merged. No change
+  was needed for it.
+- **W2. M5's fp32 case is RADV's split of `Fma`, which the model asked
+  for.** On RADV the case printed
+  `fma(0x1.fffffep+127, 0x1.fffffep+127, -inf) got: -nan, expected: -inf`
+  and 15 more like it: a product past the largest float with an infinite
+  addend of the other sign. The translator wrote the AGX's `ffma` as
+  GLSL.std.450 `Fma`, which Mesa's SPIR-V front end makes `ffma_weak`
+  (Vulkan gives `Fma` the precision of an `OpFMul` and an `OpFAdd`), and
+  RADV splits it on a chip with `v_mad_f32`
+  (`nir_float_muladd_support_prefers_split`, `ac_nir.c`): RAPHAEL_MENDOCINO
+  is one. The rounded product is an infinity, and the sum a NaN. Neither
+  candidate of P6 was the cause. Lavapipe fuses `Fma`, so the case passed
+  there.
+- **W3. The fix of M5.** The AGX's `ffma` is fused. Where the host has
+  `VK_KHR_shader_fma` with `shaderFmaFloat32` (RADV, ANV and NVK do,
+  lavapipe does not), the device enables it, and every translated module
+  goes to the host with each GLSL `Fma` replaced by the `OpFmaKHR` of
+  `SPV_KHR_fma` (`spirv::fuse_fma`, `Gpu::host_module`), which is fused.
+  Ids and operands do not change. The capability `FMAKHR` and the
+  extension come first in the module. A host without the feature takes
+  the module as before. A first try, a guard that computed again where
+  the host's `Fma` of two finite sources was not finite, fixed the
+  infinities but not the rounding: on RADV the case then failed on
+  `fma(0x1.fffffep+127, 0x1.fffffep-1, -0x1.fffffep+127)` (`-0x1p+104`
+  for `-0x1.fffffep+103`), the rounding of a split product. So the guard
+  was taken out for `OpFmaKHR`.
+- **W4. The cause of the denormal vertex case.** The AGX's float
+  instructions flush 32-bit denormal results ("AGX generally flushes FP32
+  denorms", `agx_nir_lower_fminmax.c`). Mesa's `fmax` is an `fcmpsel`,
+  which does not flush, and then an `fadd` of -0.0, which does. The
+  translation kept the host's denormal, so `max` of two denormals gave
+  `0x000003f0` for 0. The compute case of the same name
+  (`compute.float_controls.fp32.input_args.denorm_max_denorm_flush_to_zero`)
+  failed the same way on both hosts. It was added to the run. So the
+  cause is the model's, not lavapipe's (GX5).
+- **W5. The fix of W4.** `flush_denormal` (`translate/alu.rs`) turns a
+  denormal result of each float operation with a 32-bit destination into
+  the zero of its sign. Its sources are left as they are: Vulkan lets
+  `DenormFlushToZero` keep a denormal source. A 16-bit result keeps a
+  subnormal half. P6's flush had broken `vk_sample`'s two sparse tests:
+  Mesa's border emulation mixes the residency code with `fadd` and
+  `ffma`, and the code 1 is a denormal as a float, which the flush made
+  0, resident. The code of a tile that is not resident is now
+  `NOT_RESIDENT` (`0x3f800001`, bit 0 set in a normal float,
+  `translate/residency.rs`). Mesa's driver only tests bit 0 (`iand` 1) and
+  combines codes with `ior`.
+- **W6. The cause of the `refract` case.** With an argument of infinity,
+  Mesa's program computes `0.0 * inf` in an `ffma` and has an `fmul` by
+  0.0. The SPIR-V of the translation had no float control, so the host's
+  compiler took `0 * x` as 0. The NaN of the dot product was lost, and the
+  result was `inf` where dEQP wants a NaN. The compute case of the same
+  name failed the same way on lavapipe. The program came from a
+  diagnostic run that logged every translated program, with a patch that
+  is not committed.
+- **W7. The fix of W6.** Every module declares `SignedZeroInfNanPreserve`
+  of 32 bits (`SPV_KHR_float_controls`, core in Vulkan 1.2), as the AGX
+  keeps them (`hk` names them preserved). The module's halves are 32-bit
+  floats, so 32 bits covers them. The device logs a warning on a host
+  without `shaderSignedZeroInfNanPreserveFloat32`. RADV and lavapipe have
+  it.
+- **W8. Tests.** `tests/alu.rs`:
+  `a_32_bit_float_result_flushes_its_denormals` (Mesa's `fmax` of two
+  denormals, a denormal and a negative denormal times 1, the least normal
+  float, and a subnormal half), `a_module_takes_the_fused_fma_of_spv_khr_fma`
+  (the rewrite of Mesa's `ffma` program and its results on the overflow
+  triples of W2, where the same module split by hand gives a NaN), and
+  `a_module_preserves_signed_zeros_infinities_and_nans`. The executor
+  runs `OpFmaKHR`. `vk_sample`'s sparse tests now pass with the flush.
+  The tests of `vmlab-hv-agx` on helios: all pass, `cargo fmt --check`
+  and `cargo clippy -D warnings` of `vmlab-hv-agx` and `vmlab-hv-devices`
+  are clean.
+  On lavapipe in the container the tests of `apple::agx` found one
+  reference that kept a denormal:
+  `image_address_tests::a_load_by_address_reads_each_format_from_its_miptree_offset`
+  runs Mesa's `read_write` kernel, which doubles an rgba32f texel of
+  random words, against the GLSL on the executor, which does not flush.
+  Its reference now holds the zero of its sign where the GLSL wrote a
+  denormal into a 32-bit float channel. After that, on `bf8cde713`
+  (`b2130-devlvp.sh apple::agx`): 441 passed, 0 failed, 1 ignored. The gate's sample of GZ28
+  (`run.sh sample`) on lavapipe on `6ccb370e9`: 61 cases, all pass.
+- **W9. R3 is not lavapipe's.** Both vertex cases fail on RADV as on
+  lavapipe before the fixes, and pass on both after.
+
+**The rerun.** Before: on `1076ac3e8` (`efcbc5755` of `next` plus the case
+list). After: on `6ccb370e9`. All ran on helios on 2026-12-12 in
+`/home/vmlab/src/stc/b2130`, with assets copied from `gpu-assets`, on
+lavapipe (Mesa 26.3.1, `vulkan-swrast 1:26.3.1-3`) in its container and
+on RADV (Mesa 26.2.6, `vulkan-radeon 3:26.2.6-1`, AMD Ryzen 9 9950X
+graphics, RAPHAEL_MENDOCINO). The cases are the five of
+`measure/gz31w/cases.txt`. A case took 18 to 24 s on either host. No
+case lost the device, and no Xid appeared. The lines are in
+`measure/gz31w/<host>-before.txt.gz`, `<host>-first.txt.gz` (`6647cb306`,
+with the guard of W3) and `<host>-after.txt.gz`.
+
+| Case | lavapipe before | RADV before | lavapipe after | RADV after |
+|---|---|---|---|---|
+| `compute.opfma.fp16.vec3.rte.denorm_preserve.float_controls` (R2) | Pass | Pass | Pass | Pass |
+| `compute.opfma.fp32.vec3.undef.denorm_flush.float_controls` (M5) | Pass | Fail | Pass | Pass |
+| `graphics.float_controls.fp32.input_args.denorm_max_denorm_flush_to_zero_vert` (R3) | Fail | Fail | Pass | Pass |
+| `graphics.float_controls2.fp32.input_args.refract_testedWithout_NotNaN_OR_NotInf_arg1_inf_arg2_unused_res_nan_deco_vert` (R3) | Fail | Fail | Pass | Pass |
+| `compute.float_controls.fp32.input_args.denorm_max_denorm_flush_to_zero` (W4) | Fail | Fail | Pass | Pass |
+
+On `6647cb306` all five passed on lavapipe, and on RADV all except M5's
+fp32 case (W3).
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2130 GZ28_LAVAPIPE=1 GZ28_PRINT=1 \
+  GZ28_CASES=$PWD/hv/docs/plans/phase-asahi/measure/gz31w/cases.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh spirv_assembly 0 100000 1
+GZ28_DIR=/home/vmlab/src/stc/b2130 GZ28_PRINT=1 \
+  GZ28_CASES=$PWD/hv/docs/plans/phase-asahi/measure/gz31w/cases.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh spirv_assembly 0 100000 1
+```
+
+The second command is the RADV run: `run.sh` takes the lock for at most
+30 minutes. `GZ28_CASES` needs an absolute path, because `run.sh` changes
+to `hv` first.
+
+## GZ31v: compute robustness with no line (S5), null descriptors (S8), the memory barrier of S7 and the smaller lines of `binding_model` (S6, card #2128)
+
+Codes `V1` to `V13` belong to this section; `S1` to `S8` are those of
+GZ31h. No Apple file is in the repo or in CI (C2). The card ran on
+lavapipe only, in the container of MD15: no host GPU and no lock.
+
+- **V1. The cases.** The 37 cases of `robustness` whose first line in
+  GZ31h was not S1's (S5's 22, S7's 8, S8's 6 and the one "no entry at
+  level N" of `buffer_access.compute.texel_copy`), the 23 of S6 in
+  `binding_model`, and the one of GZ26b2b in
+  `renderpasses.dynamic_rendering`, in `measure/gz31v/cases-<group>.txt`.
+- **V2. Before.** On helios on 2026-12-13, in the work folder
+  `/home/vmlab/src/stc/b2128`, on lavapipe in the archlinux container
+  (`GZ28_LAVAPIPE=1`, `vulkan-swrast 1:26.3.1-3`), at `c01de25fb` (the
+  `next` the card started from and the case lists), with the assets of
+  `/home/vmlab/src/stc/gpu-assets` copied. `robustness`: 31 pass and 6
+  fail. Every case of S5 and of S7 passes, and so does the `texel_copy`
+  case. The 6 that fail are S8's, each with its line. `binding_model`: 8
+  pass and 15 fail. `renderpasses.dynamic_rendering`: the one case fails
+  with GZ26b2b's line. The lines are in
+  `measure/gz31v/lavapipe-before-<group>.txt.gz`.
+- **V3. S7 is fixed in `next`.** GZ31p (#2113, P3) made Mesa's memory
+  barrier sequence in a fragment shader the host's `OpMemoryBarrier`. No
+  case of the 8 logs the line now, and all 8 pass on lavapipe. Nothing was
+  left to fix.
+- **V4. The cause of S5, by reading.** All 22 pass on lavapipe before any
+  change, so the cause is not in the translation alone and could not be
+  shown on this card, which used no GPU. Mesa's Vulkan driver leaves the
+  bounds of an image access to the hardware, which reads zero and writes
+  nothing outside the image: a texel fetch or image load at a layer or
+  level outside the view, and any access of a texel buffer or a
+  multisampled store outside its image, is sent to the coordinate 0xFFF0
+  (`agx_nir_lower_texture.c`, `lower_image_load_robustness`,
+  `lower_robustness`, and `libagx_lower_txf_robustness` in
+  `libagx/texture.cl`, "hardware-level robustness2 behaviour"). The
+  translation keeps that coordinate, and the host device was created with
+  no robustness feature, so the host's result there was undefined.
+  Lavapipe reads zero. A GPU that clamps an array layer (a cube array's
+  layers) or reads past the one row of a 1D image's 2D host image gives
+  other texels: the 18 cases of `image_robustness` are the `1d` storage
+  images and `cube_array` sampled images, which are exactly these
+  accesses.
+- **V5. The fix of S5.** The host device is created with
+  `robustImageAccess2` (`VK_EXT_robustness2`) where it has it, else with
+  `robustImageAccess` (Vulkan 1.3), and with neither only where it has
+  neither (`vulkan::robust_images`, `Features::robust_images`). Test:
+  `render_tests::the_host_device_bounds_image_accesses_with_the_strongest_robustness_it_has`.
+  The 4 compute cases of storage and uniform buffers (`pipeline_robustness`
+  2, `robustness2` 2) read buffers by address, which no host feature
+  bounds. They pass on lavapipe, and their RADV failure is not traced.
+- **V6. The cause of S8.** Mesa writes a null descriptor of a sampled
+  image as one R8 texel at the zero page (`AGX_ZERO_PAGE_ADDRESS`, `1 <<
+  32`) with every channel the constant 0, of dimension 1D whatever the
+  binding declares (`agx_set_null_texture`). The model compared that
+  dimension with the SPIR-V declaration and refused a 3D, cube or cube
+  array binding, and a multisampled one.
+- **V7. The fix of S8.** `sampling::null_texture` takes a texture at the
+  zero page whose channels are all the constant 0 as a null descriptor and
+  shapes it as the binding declares: one texel a layer in the GPU tiling
+  (six layers for a cube, so the layers stay in the zero page), four
+  samples for a multisampled binding, of the class the binding samples.
+  `draw::sampled` and the table of computed textures take it so, and
+  write its descriptor again in that shape, so the texture cache, which
+  keys a conversion by the descriptor, keeps one host image per shape.
+  Test:
+  `sampling_tests::a_null_descriptor_reads_zero_in_any_dimension_and_as_a_multisampled_texture`
+  (every dimension, arrayed or not, multisampled, and each class: the
+  host image and its view, every channel `ZERO`, the texels in the zero
+  page, and the descriptor written again decodes to the same texture).
+- **V8. After.** The same three lists at `d84dbbd86` (the two fixes), in
+  `measure/gz31v/lavapipe-<group>.txt.gz`. The device tests of
+  `apple::agx` on lavapipe (`b2128-devlvp.sh apple::agx::`) at
+  `d84dbbd86`: 443 passed, 0 failed, 1 ignored.
+
+| Cases | Before: pass | Before: fail | After: pass | After: fail |
+|---|---|---|---|---|
+| S5 (`robustness`, no line) | 22 | 0 | 22 | 0 |
+| S7 (`robustness`, a memory barrier) | 8 | 0 | 8 | 0 |
+| S8 (`robustness2`, a null descriptor) | 0 | 6 | 2 | 4 |
+| `buffer_access.compute.texel_copy` (no entry at level 0) | 1 | 0 | 1 | 0 |
+| S6 (`binding_model`) | 8 | 15 | 8 | 15 |
+| GZ26b2b (`renderpasses.dynamic_rendering`) | 0 | 1 | 0 | 1 |
+
+  The 4 of S8 that still fail: `samples_4.2d.comp` stops at the next
+  refusal, "the texture at 0x100000000: a multisampled texture in a
+  kernel". The `3d`, `cube` and `cube_array` `.frag` cases fail with no
+  line. A sweep of the `r32f` null sampled images of every dimension
+  (`measure/gz31v/cases-null-sweep.txt`, at `3e7a6edde`, which differs
+  from `d84dbbd86` only in the class of a null texture that a binding
+  samples as an integer) passes every `comp` case and the `1d`, `1d_array`,
+  `2d` and `2d_array` `.frag` cases, and fails the `3d`, `cube` and
+  `cube_array` `.frag` cases (`lavapipe-null-sweep-robustness.txt.gz`; the
+  `vert` cases are NotSupported). The fragment program of the `3d` case
+  has a `query_lod` of the slot. That is the first candidate, not shown.
+- **V9. S6 and GZ26b2b, by count.** The 23 cases at `c01de25fb`: 8 pass
+  at the start already: the 6 of `mutable_descriptor` and the 2 of
+  `descriptorset_random` whose image had no entry at level 0, fixed by M3
+  of GZ31p. Of the 15 that fail, both before and after:
+  - 8 `descriptorset_random` fragment shaders, "a storage image of state
+    slot N, which no state store fills" (`draw::storage_images`), and 1
+    kernel, "no texture word and no state store names state slot N"
+    (`compute::descriptor`), are one cause, from the debug log of one of
+    each (`GZ28_LOG=warn,vmlab_hv_devices::apple::agx=debug`). The
+    preamble loads an index from a buffer, computes the offset of an
+    element of an array of storage images from it (`load r0, du0, 61`;
+    `imul r0, r0, 48`; `iadd r1, r0, 120`) and copies the PBE descriptor
+    at that offset into a state slot (`load ts0, du2, r1`), which an
+    `imgw` then writes. A state store at an offset the preamble computes
+    is taken by the probe and the table (GZ28v) only for a sample. An
+    image write or a load through such a slot is not: the probe puts no
+    key for it, and the real draw has no descriptor for the slot. Not
+    fixed. A fix gives the probe a key of an image slot and takes the
+    slot's one descriptor from it.
+  - 5 draws and 1 kernel, "the descriptor of a texture at a computed
+    offset at X: no entry at level N", or GX16's line in one of them
+    after: U1 of GZ31t, a computed load whose offset is a texel of a
+    computed load (rung 3 of GD18). GX16's case of GZ31h is one of these
+    6.
+  - 1, GZ26b2b's "a render of 4 layers with a depth or stencil buffer,
+    which the renderer does not draw yet": the renderer still draws no
+    layered depth or stencil buffer. Not changed.
+
+### The causes for the leader to card
+
+- **V10. An image write through a state slot that a state store fills at
+  an offset the preamble computes** (V9, 9 cases of
+  `descriptorset_random`): the probe and the table of GZ28v for `imgw` and
+  `rw` loads.
+- **V11. A null descriptor of a 3D or cube sampled image in a fragment
+  shader** (V8, 3 of `robustness2`): wrong results with no line. The
+  first candidate is the `query_lod` of the slot.
+- **V12. A multisampled texture in a kernel** (V8, 1 of `robustness2`,
+  a null descriptor of `samples_4`).
+- **V13. S5 on a GPU.** V5's fix is in the model for every driver, and
+  the 22 cases pass on lavapipe before and after it. They were not rerun
+  on RADV.
+
+### Commands
+
+On helios, as vmlab, with the assets at `/home/vmlab/src/stc/b2128/assets`:
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2128 GZ28_LAVAPIPE=1 GZ28_CASES=hv/docs/plans/phase-asahi/measure/gz31v/cases-<group>.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh <group> 0 100000 1
+```
+
+`b2128-after.sh apple::agx::` on helios brings `b2128/src` to the newest
+`card-2128`, runs the device tests of that filter on lavapipe and then
+the three lists.
+
+## GZ31x: a slice of cases in one start of `deqp-vk` (R4 of GZ31q, card #2131)
+
+Codes `X1` to `X8` are new and belong to this section. No model code
+changed. No Apple file is in the repo or in CI (C2).
+
+- **X1. What changed.** The runner of GZ28
+  (`deqp_vk_cases_each_give_a_result` in `s1_apple.rs`) runs the cases of
+  a slice in one start of `deqp-vk`, from a case file
+  (`--deqp-caselist-file`) that it writes in the guest, and still gives
+  one `@R` and one `@T` line a case. `VMLAB_HV_TEST_APPLE_<row>_BATCH`
+  is the count of cases a start: 1, or unset, is the old mode of one start
+  a case, and 0 runs the whole slice in one start. `measure/gz28/run.sh`
+  passes `GZ28_BATCH`, 0 by default; `GZ28_BATCH=1` gives the old mode.
+  `@T` of a case is now the host time from its `Test case` line to the
+  next; a new line `@S <first case> <seconds>` is the start of `deqp-vk`
+  before its first case. `table.py` reads `@R` and `@H` only and is
+  unchanged.
+- **X2. A case that ends its start.** `deqp-vk` ends its session after a
+  `DeviceLost` result (`--deqp-terminate-on-device-lost` is on by
+  default, `tcuTestSessionExecutor.cpp`) and after a `ResourceError`. The
+  runner (`settle_start`) records the cases of a start up to the first one
+  with no result (a crash) or with `DeviceLost`, `ResourceError`, `Crash`
+  or `Timeout`; that case is named on stderr, each case of the start that
+  did not run, or ran after it, gets a line `@N <case> <the case that
+  ended the start>`, and a new start runs them. A start that ran fewer
+  cases than it was given with none of these was ended by its last case.
+  A start that ran no case records its first case with no result, so each
+  start moves on. The runner did not know the result word `DeviceLost`
+  before (a lost device gave `NoResult`); it does now. Unit tests:
+  `a_start_of_deqp_vk_is_settled_case_by_case`,
+  `the_cases_of_a_start_of_deqp_vk_are_read_in_order` and
+  `a_case_file_is_written_in_short_lines`. No case of the four runs of X4
+  lost the device or crashed `deqp-vk`, so the restart ran in the unit
+  tests only.
+- **X3. What a case of a start keeps.** The lines of vmlab-hv (`@H`) go
+  with the case whose `Test case` line came last before them, and the
+  kernel's ring (`dmesg -c`, `@K`), read after the start, with the case
+  that ended it, or the last. `VMLAB_HV_TEST_APPLE_<row>_IMAGES` needs the
+  old mode and says so. `_PRINT` prints each start's output and the end of
+  its `.qpa` log.
+- **X4. What ran.** On helios on 2026-12-13, in the work folder
+  `/home/vmlab/src/stc/b2131`, on the code at `ee7306963`, on lavapipe in
+  the throwaway archlinux container (`GZ28_LAVAPIPE=1`: `vulkan-swrast`
+  and `mesa` 26.3.1-3, `vulkan-icd-loader` 1.4.363.0-1), no host GPU, no
+  render node and no lock (MD15). The assets are a copy of
+  `/home/vmlab/src/stc/gpu-assets`. `spirv_assembly 0 100 80` (100 cases,
+  the first 100 of GZ31q's sample) and `api 0 300 1000` (300 cases, one in
+  1,000 of 322,237), each with `GZ28_BATCH=1` and with `GZ28_BATCH=0`,
+  the four runs side by side. The lines (`@R`, `@T`, `@S`, `@N`) are in
+  `measure/gz31/gz31x-<group>-one-a-start.txt.gz` and
+  `measure/gz31/gz31x-<group>-one-start.txt.gz`.
+
+### The times
+
+| Cases | Mode | Starts | Wall time of the run | Case time (`@T`) | Start (`@S`) | Mean `@T` |
+|---|---|---|---|---|---|---|
+| 100 of `spirv_assembly` | one start a case | 100 | 1,967 s | 1,919.5 s | (in `@T`) | 19.20 s |
+| 100 of `spirv_assembly` | one start | 1 | 68 s | 7.9 s | 19.0 s | 0.08 s |
+| 300 of `api` | one start a case | 300 | 295 s | 161.8 s | (in `@T`) | 0.54 s |
+| 300 of `api` | one start | 1 | 144 s | 27.5 s | 0.8 s | 0.09 s |
+
+The wall time is that of `run.sh` (the build, the boot, the case list read
+from the image, and for one start the case file written, a line of names
+at a time). R4 holds: a case of `spirv_assembly` took 17.1 to 24.7 s
+alone, and the start that takes it is 19.0 s once; the 100 cases ran in
+68 s of wall time instead of 1,967 s, 29 times faster. The start of
+`deqp-vk` for `api` is short (0.8 s), and its cases ran in 144 s instead
+of 295 s; the rest of the 144 s is the boot and the case list of 322,237
+names.
+
+### The results
+
+- **X5. `spirv_assembly`: the same.** The 100 cases give the same result
+  both ways: 65 Pass and 35 NotSupported. `opfma.fp16.vec3.rte.denorm_preserve.float_controls`,
+  the one Fail of these cases in GZ31q, passes both ways: GZ31p (#2113)
+  fixed it after GZ31q ran.
+- **X6. `api`: one case differs, and not by the mode.** 299 of the 300
+  give the same result both ways (91 Pass, 205 NotSupported and 3 Fail).
+  `api.image_clearing.dedicated_allocation.clear_color_attachment.single_layer.a2r10g10b10_unorm_pack32_64x11_clamp_input_sample_count_2`
+  passes in a start of its own and fails in the start of 300 ("Color value
+  mismatch! Ref:(0, 0, 0, 0) ... Color:(0.599218, 0.608993, 0.14565,
+  1)"). In both runs vmlab-hv refused the render with a channel error:
+  llvmpipe has no colour framebuffer and no image of 2 samples (GZ26b2c,
+  GZ26b2d). So the case reads memory that the refused render never wrote,
+  whose content depends on what ran before in the process. Run alone in
+  one start (`GZ28_NAMES`, `GZ28_BATCH=0`) it passes again. It is
+  lavapipe's sample count, not the mode: on a host with 2 samples the
+  render runs.
+- **X7. Cases that read memory no render wrote** can differ between the
+  two modes in the same way: in one start a case's memory can hold what
+  an earlier case wrote, where a fresh process has zeroes. X6 is the only
+  such case in these 400.
+- **X8. The order.** In one start `deqp-vk` runs the cases in the order
+  of its test tree, not of the case file; the runner records them in the
+  order they ran, and the `@R` lines are the same set.
+
+### Commands
+
+On helios, as vmlab, from a checkout of the branch, with the assets at
+`<work folder>/assets`:
+
+```
+GZ28_LAVAPIPE=1 GZ28_TIMEOUT=5400 GZ28_DIR=<work folder> GZ28_BATCH=1 hv/docs/plans/phase-asahi/measure/gz28/run.sh spirv_assembly 0 100 80
+GZ28_LAVAPIPE=1 GZ28_TIMEOUT=5400 GZ28_DIR=<work folder> GZ28_BATCH=0 hv/docs/plans/phase-asahi/measure/gz28/run.sh spirv_assembly 0 100 80
+GZ28_LAVAPIPE=1 GZ28_TIMEOUT=5400 GZ28_DIR=<work folder> GZ28_BATCH=1 hv/docs/plans/phase-asahi/measure/gz28/run.sh api 0 300 1000
+GZ28_LAVAPIPE=1 GZ28_TIMEOUT=5400 GZ28_DIR=<work folder> GZ28_BATCH=0 hv/docs/plans/phase-asahi/measure/gz28/run.sh api 0 300 1000
+```
+
+The helper `b2131-measure.sh <list> <from> <count> <every>` on helios ran
+the two modes of one group side by side, and `b2131-compare.py <old>
+<new>` compared their `@R` lines.
 
 ## GZ31u: the background program's load of an attachment that is not stored (S3), and the empty sample mask of a multisample resolve (S4, card #2127)
 

@@ -1621,7 +1621,10 @@ impl Gpu {
             (|| -> VkResult<()> {
                 k.module = self
                     .device
-                    .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(spirv), None)
+                    .create_shader_module(
+                        &vk::ShaderModuleCreateInfo::default().code(&self.host_module(spirv)),
+                        None,
+                    )
                     .map_err(vkerr("vkCreateShaderModule of a translated kernel"))?;
                 let mut bindings = vec![
                     vk::DescriptorSetLayoutBinding::default()
