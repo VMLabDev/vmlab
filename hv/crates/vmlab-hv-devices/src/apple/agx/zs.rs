@@ -30,8 +30,8 @@
 use super::cmdbuf::{Unpacked, by_name};
 use super::image::Decompressed;
 use super::miptree::{self, Element, Miptree, Shape};
-use super::target::{Target, View};
 use super::queue::ZsWords;
+use super::target::{Target, View};
 use super::vdm::{Part, PppState, Read};
 
 /// A comparison of the depth or the stencil test (`ZS Func`).
