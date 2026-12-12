@@ -750,6 +750,16 @@ impl Tx<'_> {
         let r = match ins.op {
             Op::Fadd | Op::Hadd => self.m.emit(op::F_ADD, &f, &[src[0], src[1]]),
             Op::Fmul | Op::Hmul => self.m.emit(op::F_MUL, &f, &[src[0], src[1]]),
+            // GZ31p (M5): a half fma of half sources rounds once, to the
+            // half (`half_fma`).
+            Op::Hfma
+                if ins
+                    .srcs
+                    .iter()
+                    .all(|s| s.kind == Kind::Fimm || s.size == 16) =>
+            {
+                self.half_fma(src[0], src[1], src[2])
+            }
             Op::Ffma | Op::Hfma => self.ext(num::GLSL_FMA, &[src[0], src[1], src[2]]),
             Op::Floor => self.ext(num::GLSL_FLOOR, &[src[0]]),
             Op::Ceil => self.ext(num::GLSL_CEIL, &[src[0]]),
@@ -817,6 +827,58 @@ impl Tx<'_> {
             self.flush_denormal(r)
         };
         self.write_float(&d, r, sat).ok_or_else(|| "dest".into())
+    }
+
+    /// GZ31p (M5): `a * b + c` of three halves (as exact floats) as a float
+    /// that [`Self::float_to_half`] rounds to the half nearest the exact
+    /// value, as the AGX's `hfma` does. The product of two halves is exact
+    /// in a float, so a float fma rounds only the sum, but that rounding
+    /// and the half's after it are two: a sum just past a half's midpoint
+    /// that the float rounds onto the midpoint then rounds to even. The
+    /// sum is rounded to odd instead (its error by Knuth's two-sum, the
+    /// float moved one place toward the exact value where it is inexact
+    /// and even), which a later rounding to 13 bits fewer rounds
+    /// correctly. Each operation is `NoContraction`, which keeps the host
+    /// from fusing or reordering the two-sum.
+    pub(super) fn half_fma(&mut self, a: Id, b: Id, c: Id) -> Id {
+        let f = Type::Float;
+        let u = u32_type();
+        let bool_ = Type::Bool;
+        let exact = |tx: &mut Self, opcode: u16, x: Id, y: Id| {
+            let r = tx.m.emit(opcode, &f, &[x, y]);
+            tx.m.decorate(r, num::DEC_NO_CONTRACTION, &[]);
+            r
+        };
+        let p = exact(self, op::F_MUL, a, b);
+        let s = exact(self, op::F_ADD, p, c);
+        let bb = exact(self, op::F_SUB, s, p);
+        let sa = exact(self, op::F_SUB, s, bb);
+        let ea = exact(self, op::F_SUB, p, sa);
+        let eb = exact(self, op::F_SUB, c, bb);
+        let err = exact(self, op::F_ADD, ea, eb);
+        let zero = self.m.constant_f32(0.0);
+        let nothing = self.m.emit(op::F_ORD_EQUAL, &bool_, &[err, zero]);
+        let inf = self.m.emit(op::IS_INF, &bool_, &[s]);
+        let nan = self.m.emit(op::IS_NAN, &bool_, &[s]);
+        let special = self.m.emit(op::LOGICAL_OR, &bool_, &[inf, nan]);
+        let keep = self.m.emit(op::LOGICAL_OR, &bool_, &[nothing, special]);
+        let bits = self.m.emit(op::BITCAST, &u, &[s]);
+        let one = self.m.constant_u32(1);
+        let low = self.m.emit(op::BITWISE_AND, &u, &[bits, one]);
+        let odd = self.m.emit(op::I_EQUAL, &bool_, &[low, one]);
+        let keep = self.m.emit(op::LOGICAL_OR, &bool_, &[keep, odd]);
+        // Away from zero where the error has the sum's sign.
+        let err_bits = self.m.emit(op::BITCAST, &u, &[err]);
+        let signs = self.m.emit(op::BITWISE_XOR, &u, &[bits, err_bits]);
+        let sign = self.m.constant_u32(0x8000_0000);
+        let signs = self.m.emit(op::BITWISE_AND, &u, &[signs, sign]);
+        let zero_u = self.m.constant_u32(0);
+        let away = self.m.emit(op::I_EQUAL, &bool_, &[signs, zero_u]);
+        let up = self.m.emit(op::I_ADD, &u, &[bits, one]);
+        let down = self.m.emit(op::I_SUB, &u, &[bits, one]);
+        let moved = self.m.emit(op::SELECT, &u, &[away, up, down]);
+        let r = self.m.emit(op::SELECT, &u, &[keep, bits, moved]);
+        self.m.emit(op::BITCAST, &f, &[r])
     }
 
     /// GZ31p (M5): a denormal float `f` as the zero of its sign, any other
