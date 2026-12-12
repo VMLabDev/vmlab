@@ -2103,8 +2103,7 @@ fn build(
         Some(table) => table_parts(
             i,
             table,
-            &written_images(&bindings, &program)
-                .map_err(|e| format!("{what} at {va:#x}: {e}"))?,
+            &written_images(&bindings, &program).map_err(|e| format!("{what} at {va:#x}: {e}"))?,
             &format!("{what} at {va:#x}"),
         )?,
         None => TableParts::default(),

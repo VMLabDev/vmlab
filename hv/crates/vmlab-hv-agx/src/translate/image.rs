@@ -207,9 +207,7 @@ impl Tx<'_> {
         } else if texture.kind == Kind::Ts && self.found.computed_slot(false, texture.value as u32)
         {
             if self.in_preamble {
-                return Err(
-                    "an imgw in the preamble of a slot filled at a computed offset".into(),
-                );
+                return Err("an imgw in the preamble of a slot filled at a computed offset".into());
             }
             Some(KeyFrom::Slot(texture.value as u32))
         } else {
