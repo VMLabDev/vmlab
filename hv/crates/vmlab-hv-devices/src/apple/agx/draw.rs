@@ -73,10 +73,13 @@
 //!   vertex of the flat varyings;
 //! - the point size is the last index of the UVS, after the user varyings
 //!   (`enum uvs_group` of Mesa: position, varyings, point size), so the
-//!   VDM state's output count names it; an `Output Select` of clip
-//!   distances is refused by name. GZ26b2b: an `Output Select` of a
+//!   VDM state's output count names it. GZ26b2b: an `Output Select` of a
 //!   viewport and a render target is the layer and viewport word, after
-//!   the point size, whose low half is the host's `Layer`;
+//!   the point size, whose low half is the host's `Layer`. GZ31k: an
+//!   `Output Select` of clip distance planes 0 to n less one is the n user
+//!   clip distances, the last indices of the UVS, which are the host's
+//!   `ClipDistance` ([`clip_planes`]); planes that are not 0 to n less one
+//!   are refused by name;
 //! - the depth and stencil state of each draw ([`zs::state`]) as host
 //!   dynamic state, and the depth and stencil buffers of the job
 //!   ([`zs::Buffers`]): a draw that tests or writes either gives the render
@@ -263,6 +266,10 @@ pub struct Shader {
     pub table_samplers: Vec<HostSampler>,
     /// A vertex shader that writes `Layer` (GZ26b2b).
     pub layer: bool,
+    /// The user clip distances a vertex shader writes to `ClipDistance`
+    /// (GZ31k): its draw needs the host's `shaderClipDistance` and as many
+    /// `maxClipDistances`.
+    pub clip_distances: u32,
     /// The shader samples at a texel offset it computes, outside a gather
     /// (GZ28c, `translate::Interface::sample_offsets`): its draw needs
     /// the host's `VK_KHR_maintenance8`.
@@ -305,6 +312,7 @@ impl Shader {
             table_blank: None,
             table_samplers: Vec::new(),
             layer: false,
+            clip_distances: 0,
             sample_offsets: false,
             primitive_id: false,
             stencil_ref: false,
@@ -403,6 +411,86 @@ pub struct Cull {
     pub front_ccw: bool,
 }
 
+/// How the host fills a draw's triangles (GZ31k): the `Polygon mode` of
+/// the front `Fragment face` word, which Mesa's Vulkan driver writes from
+/// the pipeline's `VkPolygonMode`, whose values it has
+/// (`translate_polygon_mode` of `hk_cmd_draw.c`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PolygonMode {
+    Fill,
+    Line,
+    Point,
+}
+
+/// How the host rasterizes a draw (GZ31k, [`raster`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Raster {
+    pub polygon: PolygonMode,
+    /// The width of its lines, in pixels.
+    pub line_width: f32,
+    /// The `Depth clip` and the `Depth clamp` of the `Cull` word: the
+    /// host's `depthClipEnable` and `depthClampEnable`.
+    pub depth_clip: bool,
+    pub depth_clamp: bool,
+    /// A draw of lines whose `Cull` word sets `Primitive MSAA`, which
+    /// Mesa's Vulkan driver sets for the lines of
+    /// `VK_LINE_RASTERIZATION_MODE_BRESENHAM` alone (`hk_cmd_draw.c`):
+    /// the host draws Bresenham lines.
+    pub bresenham: bool,
+}
+
+impl Default for Raster {
+    /// A filled draw of lines one pixel wide, clipped in depth, which is
+    /// what the host draws with no state.
+    fn default() -> Raster {
+        Raster {
+            polygon: PolygonMode::Fill,
+            line_width: 1.0,
+            depth_clip: true,
+            depth_clamp: false,
+            bresenham: false,
+        }
+    }
+}
+
+/// How the host rasterizes a draw of `topology` (GZ31k). The polygon mode
+/// and the line width are the front `Fragment face` word's: a draw of
+/// points or lines fills nothing, so its polygon mode is `Fill`, and the
+/// line width is a 4:4 fixed point number less one sixteenth
+/// (`agx_pack_line_width` of Mesa's `agx_helpers.h`), 1 when the state
+/// has no such word. The depth clip and the depth clamp are the `Cull`
+/// word's: Mesa's drivers set exactly one of them (`depth_clamp =
+/// !depth_clip` in `hk_cmd_draw.c` and `agx_state.c`), and a word of
+/// neither, which no driver writes, is taken as a depth clip. The host
+/// clamps to the viewport's depth range, which Mesa's Vulkan driver gives
+/// as the scissor's `Min Z` and `Max Z` of a draw that clamps. A draw of
+/// lines whose `Cull` word sets `Primitive MSAA` is of Bresenham lines
+/// ([`Raster::bresenham`]). Read for facts under D3 at `mesa-26.1`.
+pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<Raster, String> {
+    let mut raster = Raster::default();
+    if let Some(cull) = ppp.part(Part::Cull) {
+        raster.depth_clamp = cull.flag("Depth clamp");
+        raster.depth_clip = cull.flag("Depth clip") || !raster.depth_clamp;
+        raster.bresenham = cull.flag("Primitive MSAA")
+            && matches!(topology, Topology::Lines | Topology::LineStrip);
+    }
+    let Some(face) = ppp.part(Part::FrontFace) else {
+        return Ok(raster);
+    };
+    raster.polygon = match (topology, face.get("Polygon mode")) {
+        (Topology::Points | Topology::Lines | Topology::LineStrip, _) | (_, 0) => PolygonMode::Fill,
+        (_, 1) => PolygonMode::Line,
+        (_, 2) => PolygonMode::Point,
+        (_, other) => {
+            return Err(format!(
+                "the polygon mode {other:#x}, which no driver writes"
+            ));
+        }
+    };
+    raster.line_width = (face.get("Line width") + 1) as f32 / 16.0;
+    Ok(raster)
+}
+
 /// The index buffer of a draw, copied from guest memory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IndexData {
@@ -452,6 +540,9 @@ pub struct Draw {
     pub depth_bias: Option<zs::DepthBias>,
     /// The host's provoking vertex is the last (GZ9c).
     pub provoking_last: bool,
+    /// How the host fills the draw's triangles, the width of its lines,
+    /// and its depth clip and clamp (GZ31k, [`raster`]).
+    pub raster: Raster,
     /// The sorted keys of the draw's table of computed textures, padded
     /// with [`translate::EMPTY_KEY`] to [`translate::table_entries`]; empty
     /// for a draw with no table (GZ24).
@@ -510,6 +601,14 @@ impl Draw {
     /// Whether the draw tests or writes depth.
     pub fn uses_depth(&self) -> bool {
         self.zs.depth_compare != Compare::Always || self.zs.depth_write
+    }
+
+    /// Whether the host draws lines for the draw (GZ31k): a draw of lines,
+    /// or of triangles in the polygon mode `Line`, whose width is then
+    /// [`Raster::line_width`].
+    pub fn draws_lines(&self) -> bool {
+        matches!(self.topology, Topology::Lines | Topology::LineStrip)
+            || self.raster.polygon == PolygonMode::Line
     }
 }
 
@@ -1169,6 +1268,7 @@ fn one(
     };
     let state = zs::state(&d.ppp)?;
     let occlusion = occlusion(&d.ppp)?;
+    let raster = raster(topology, &d.ppp)?;
     let depth_bias = if state.depth_bias {
         Some(depth_bias(users, slot, fragment, d)?)
     } else {
@@ -1177,11 +1277,10 @@ fn one(
     // GZ26b2b: the layer and viewport word, which Mesa selects as both
     // the viewport and the render target (`agx_nir_lower_uvs`).
     let mut layered = false;
+    let mut clip = 0;
     if let Some(o) = d.ppp.part(Part::OutputSelect) {
-        let clip = (0..16).any(|n| o.flag(&format!("Clip distance plane {n}")));
-        if clip {
-            return Err("an Output Select of clip distances, which GZ9b does not draw".into());
-        }
+        // GZ31k: the user clip distances.
+        clip = clip_planes(|n| o.flag(&format!("Clip distance plane {n}")))?;
         layered = o.flag("Viewport target") || o.flag("Render target");
     }
     // GZ28d: the viewports of the draw. A vertex shader that writes no
@@ -1230,21 +1329,27 @@ fn one(
         .ok_or("no vertex outputs in the VDM state")?;
     // The layer and viewport word follows the point size (`enum
     // uvs_group` of Mesa's `agx_uvs.h`: position, varyings, point size,
-    // layer and viewport, clip distances), so with clip distances refused
-    // it is the last index of the UVS, and the point size the one before.
+    // layer and viewport, clip distances), so it is the index before the
+    // clip distances (GZ31k), which are the last of the UVS, and the point
+    // size the one before it.
+    let clip_first = outputs
+        .checked_sub(clip)
+        .filter(|first| *first >= 4 || clip == 0)
+        .ok_or_else(|| format!("{clip} clip distances in a UVS of {outputs} outputs"))?;
     let layer = if layered {
-        Some(outputs.checked_sub(1).ok_or("a UVS of no outputs")?)
+        Some(clip_first.checked_sub(1).ok_or("a UVS of no outputs")?)
     } else {
         None
     };
     let point_size = match d.ppp.part(Part::OutputSelect) {
         Some(o) if !o.flag("Point size") => None,
         _ => Some(
-            outputs
+            clip_first
                 .checked_sub(1 + u32::from(layered))
                 .ok_or("a UVS of no outputs")?,
         ),
     };
+    let clip = (clip != 0).then_some((clip_first, clip));
     let vs = shader(
         users,
         slot,
@@ -1256,6 +1361,7 @@ fn one(
         Link::Vertex {
             point_size,
             layer,
+            clip,
             outputs,
         },
         vs_extended,
@@ -1322,7 +1428,7 @@ fn one(
             }
         }
         return Err(format!(
-            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?} and the layer at {layer:?})",
+            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?}, the layer at {layer:?} and the clip distances at {clip:?})",
             missing.0, missing.1
         ));
     }
@@ -1390,6 +1496,7 @@ fn one(
         zs: state,
         depth_bias,
         provoking_last: shaders[fs].flat_last,
+        raster,
         keys: Vec::new(),
         occlusion,
     }))
@@ -1634,6 +1741,23 @@ fn depth_bias(
     Ok(zs::DepthBias { integer, ..b })
 }
 
+/// The user clip distances of an Output Select whose plane `n` is
+/// `plane(n)` (GZ31k): the count of planes, 0 to that count less one.
+/// Mesa names planes 0 to the count less one (`agx_nir_lower_uvs`), so
+/// where the distance of another set of planes sits in the UVS is not
+/// known, and such a set is refused by name.
+pub fn clip_planes(plane: impl Fn(u32) -> bool) -> Result<u32, String> {
+    let planes: Vec<u32> = (0..16).filter(|n| plane(*n)).collect();
+    let count = planes.len() as u32;
+    if planes.iter().zip(0..).any(|(n, want)| *n != want) {
+        return Err(format!(
+            "an Output Select of the clip distance planes {planes:?}, which are not 0 to {}",
+            count - 1
+        ));
+    }
+    Ok(count)
+}
+
 /// What a shader of a draw is linked by (GZ9b): a vertex shader by the UVS
 /// index of its point size, a fragment shader by its coefficient binding
 /// table.
@@ -1646,6 +1770,9 @@ enum Link {
     Vertex {
         point_size: Option<u32>,
         layer: Option<u32>,
+        /// GZ31k: the UVS index of the first user clip distance and the
+        /// count of them.
+        clip: Option<(u32, u32)>,
         outputs: u32,
     },
     /// A fragment shader: its coefficient binding table and its entries,
@@ -1712,9 +1839,13 @@ fn shader(
             Link::Vertex {
                 point_size,
                 layer,
+                clip,
                 outputs,
             } => {
-                u64::from(outputs) << 32
+                // GZ31k: the clip distances' count is enough, as they are
+                // the last indices of the UVS.
+                u64::from(clip.map_or(0, |c| c.1)) << 48
+                    | u64::from(outputs) << 32
                     | layer.map_or(0xffff, u64::from) << 16
                     | point_size.map_or(0xffff, u64::from)
             }
@@ -1820,10 +1951,12 @@ fn build(
         Link::Vertex {
             point_size,
             layer,
+            clip,
             outputs,
         } => Bindings {
             uvs_point_size: point_size,
             uvs_layer: layer,
+            uvs_clip: clip,
             uvs_outputs: outputs,
             textures: found.classes.clone(),
             heap_samplers,
@@ -1999,6 +2132,7 @@ fn build(
         table_blank,
         table_samplers,
         layer: i.layer,
+        clip_distances: i.clip_distances,
         sample_offsets: i.sample_offsets,
         primitive_id: i.primitive_id,
         stencil_ref: i.writes_stencil,

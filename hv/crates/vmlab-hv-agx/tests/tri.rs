@@ -324,6 +324,7 @@ fn vertex_bindings(p: &Value) -> Bindings {
     Bindings {
         uvs_point_size: Some(num(p, "uvs_size") as u32 - 1),
         uvs_layer: None,
+        uvs_clip: None,
         uvs_outputs: num(p, "uvs_size") as u32,
         ..Bindings::default()
     }

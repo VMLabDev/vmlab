@@ -1098,7 +1098,8 @@ struct DrawPipeline {
 /// What a draw pipeline is cached by: the two modules, the attachment
 /// formats, the depth and stencil formats, the topology, the primitive
 /// restart, the push constants, the last vertex as the provoking one, the
-/// probe and the samples of the attachments (GZ26b2c).
+/// probe, the samples of the attachments (GZ26b2c) and the polygon mode
+/// (GZ31k).
 type DrawKey = (
     Vec<u32>,
     Vec<u32>,
@@ -1110,7 +1111,42 @@ type DrawKey = (
     bool,
     bool,
     u32,
+    HostRaster,
 );
+
+/// How a host pipeline rasterizes (GZ31k): the polygon mode of its
+/// triangles, and its depth clip and depth clamp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct HostRaster {
+    polygon: vk::PolygonMode,
+    depth_clip: bool,
+    depth_clamp: bool,
+    bresenham: bool,
+}
+
+impl HostRaster {
+    /// Filled triangles, clipped in depth: the renderer's own pipelines.
+    const FILL: HostRaster = HostRaster {
+        polygon: vk::PolygonMode::FILL,
+        depth_clip: true,
+        depth_clamp: false,
+        bresenham: false,
+    };
+
+    /// The host form of a draw's [`draw::Raster`].
+    fn of(r: &draw::Raster) -> HostRaster {
+        HostRaster {
+            polygon: match r.polygon {
+                draw::PolygonMode::Fill => vk::PolygonMode::FILL,
+                draw::PolygonMode::Line => vk::PolygonMode::LINE,
+                draw::PolygonMode::Point => vk::PolygonMode::POINT,
+            },
+            depth_clip: r.depth_clip,
+            depth_clamp: r.depth_clamp,
+            bresenham: r.bresenham,
+        }
+    }
+}
 
 /// The host write mask of render target `rt` (GZ31i): the components of
 /// `writes` (bit `c` for component `c`, `translate::Output::mask`) where
@@ -1402,6 +1438,23 @@ struct Features {
     /// vertex shader, the background program's of a layered render pass
     /// and a draw's that writes the layer (GZ26b2b).
     output_layer: bool,
+    /// `maxClipDistances` when the device has `shaderClipDistance`, else
+    /// 0: the user clip distances of a draw's vertex shader (GZ31k).
+    clip_distances: u32,
+    /// `depthClamp`: a draw that clamps its depth (GZ31k).
+    depth_clamp: bool,
+    /// `VK_EXT_depth_clip_enable`: a draw whose depth clip is not the
+    /// opposite of its depth clamp (GZ31k).
+    depth_clip_enable: bool,
+    /// `VK_EXT_line_rasterization` with `bresenhamLines`: a draw of
+    /// Bresenham lines (GZ31k).
+    bresenham: bool,
+    /// `fillModeNonSolid`: a draw of triangles in the polygon mode `Line`
+    /// or `Point` (GZ31k).
+    fill_non_solid: bool,
+    /// `wideLines`, with the most of `lineWidthRange`: a draw of lines
+    /// wider than one pixel (GZ31k).
+    wide_lines: Option<f32>,
     /// `multiViewport`, with `maxViewports`: a draw of several viewports
     /// (GZ28d).
     multi_viewport: Option<u32>,
@@ -2535,6 +2588,8 @@ impl Gpu {
             let mut fprovoking = vk::PhysicalDeviceProvokingVertexFeaturesEXT::default();
             let mut fbias = vk::PhysicalDeviceDepthBiasControlFeaturesEXT::default();
             let mut fseam = vk::PhysicalDeviceNonSeamlessCubeMapFeaturesEXT::default();
+            let mut fclip = vk::PhysicalDeviceDepthClipEnableFeaturesEXT::default();
+            let mut flines = vk::PhysicalDeviceLineRasterizationFeaturesEXT::default();
             let (int64, base) = {
                 let mut features = vk::PhysicalDeviceFeatures2::default()
                     .push_next(&mut f12)
@@ -2542,7 +2597,9 @@ impl Gpu {
                     .push_next(&mut fborder)
                     .push_next(&mut fprovoking)
                     .push_next(&mut fbias)
-                    .push_next(&mut fseam);
+                    .push_next(&mut fseam)
+                    .push_next(&mut fclip)
+                    .push_next(&mut flines);
                 instance.get_physical_device_features2(physical, &mut features);
                 (features.features.shader_int64, features.features)
             };
@@ -2613,6 +2670,17 @@ impl Gpu {
                 fragment_stores: base.fragment_stores_and_atomics != 0,
                 occlusion_precise: base.occlusion_query_precise != 0,
                 output_layer: f12.shader_output_layer != 0 && f12.shader_output_viewport_index != 0,
+                depth_clamp: base.depth_clamp != 0,
+                depth_clip_enable: has(ash::ext::depth_clip_enable::NAME)
+                    && fclip.depth_clip_enable != 0,
+                bresenham: has(ash::ext::line_rasterization::NAME) && flines.bresenham_lines != 0,
+                fill_non_solid: base.fill_mode_non_solid != 0,
+                wide_lines: (base.wide_lines != 0).then_some(props.limits.line_width_range[1]),
+                clip_distances: if base.shader_clip_distance != 0 {
+                    props.limits.max_clip_distances
+                } else {
+                    0
+                },
                 multi_viewport: (base.multi_viewport != 0).then_some(props.limits.max_viewports),
                 colour_attachments: props.limits.max_color_attachments,
                 sample_rate_shading: base.sample_rate_shading != 0,
@@ -2641,6 +2709,12 @@ impl Gpu {
             }
             if features.provoking_last {
                 extensions.push(ash::ext::provoking_vertex::NAME.as_ptr());
+            }
+            if features.depth_clip_enable {
+                extensions.push(ash::ext::depth_clip_enable::NAME.as_ptr());
+            }
+            if features.bresenham {
+                extensions.push(ash::ext::line_rasterization::NAME.as_ptr());
             }
             if features.depth_bias_float {
                 extensions.push(ash::ext::depth_bias_control::NAME.as_ptr());
@@ -2681,6 +2755,10 @@ impl Gpu {
                 .vertex_pipeline_stores_and_atomics(features.vertex_stores)
                 .occlusion_query_precise(features.occlusion_precise)
                 .multi_viewport(features.multi_viewport.is_some())
+                .shader_clip_distance(features.clip_distances != 0)
+                .fill_mode_non_solid(features.fill_non_solid)
+                .depth_clamp(features.depth_clamp)
+                .wide_lines(features.wide_lines.is_some())
                 .sample_rate_shading(features.sample_rate_shading)
                 .shader_image_gather_extended(base.shader_image_gather_extended != 0)
                 .geometry_shader(features.primitive_id);
@@ -2688,6 +2766,10 @@ impl Gpu {
                 .non_seamless_cube_map(true);
             let mut eprovoking =
                 vk::PhysicalDeviceProvokingVertexFeaturesEXT::default().provoking_vertex_last(true);
+            let mut eclip =
+                vk::PhysicalDeviceDepthClipEnableFeaturesEXT::default().depth_clip_enable(true);
+            let mut elines =
+                vk::PhysicalDeviceLineRasterizationFeaturesEXT::default().bresenham_lines(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
                 .dynamic_rendering_local_read(true);
             let mut ebias = vk::PhysicalDeviceDepthBiasControlFeaturesEXT::default()
@@ -2715,6 +2797,12 @@ impl Gpu {
             }
             if features.provoking_last {
                 info = info.push_next(&mut eprovoking);
+            }
+            if features.depth_clip_enable {
+                info = info.push_next(&mut eclip);
+            }
+            if features.bresenham {
+                info = info.push_next(&mut elines);
             }
             if features.depth_bias_float {
                 info = info.push_next(&mut ebias);
@@ -3225,6 +3313,7 @@ impl Gpu {
                 true,
                 &[],
                 samples,
+                HostRaster::FILL,
             )
         }
     }
@@ -3236,7 +3325,9 @@ impl Gpu {
     /// formats (`UNDEFINED` for none), the depth and stencil state is
     /// dynamic too (GZ9b). The attachments have `samples` samples
     /// (GZ26b2c). `writes` are the components `frag` writes into each
-    /// render target it names ([`write_mask`]).
+    /// render target it names ([`write_mask`]). GZ31k: the pipeline
+    /// rasterizes as `rasterize` says, and with `cull` the line width is
+    /// dynamic too.
     #[allow(clippy::too_many_arguments)]
     unsafe fn pipeline_of(
         &self,
@@ -3252,6 +3343,7 @@ impl Gpu {
         colour_writes: bool,
         writes: &[(u32, u32)],
         samples: u32,
+        rasterize: HostRaster,
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -3282,13 +3374,28 @@ impl Gpu {
             let mut provoking =
                 vk::PipelineRasterizationProvokingVertexStateCreateInfoEXT::default()
                     .provoking_vertex_mode(vk::ProvokingVertexModeEXT::LAST_VERTEX);
+            let mut clip = vk::PipelineRasterizationDepthClipStateCreateInfoEXT::default()
+                .depth_clip_enable(rasterize.depth_clip);
             let mut raster = vk::PipelineRasterizationStateCreateInfo::default()
-                .polygon_mode(vk::PolygonMode::FILL)
+                .polygon_mode(rasterize.polygon)
+                .depth_clamp_enable(rasterize.depth_clamp)
                 .cull_mode(vk::CullModeFlags::NONE)
                 .line_width(1.0);
             // GZ9c: GL's provoking vertex, the last.
             if provoking_last {
                 raster = raster.push_next(&mut provoking);
+            }
+            // GZ31k: a depth clip that is not the depth clamp's opposite
+            // (`VK_EXT_depth_clip_enable`, which the plan's check asks for).
+            if rasterize.depth_clip == rasterize.depth_clamp {
+                raster = raster.push_next(&mut clip);
+            }
+            // GZ31k: Bresenham lines (`VK_EXT_line_rasterization`, which
+            // the plan's check asks for).
+            let mut lines = vk::PipelineRasterizationLineStateCreateInfoEXT::default()
+                .line_rasterization_mode(vk::LineRasterizationModeEXT::BRESENHAM);
+            if rasterize.bresenham {
+                raster = raster.push_next(&mut lines);
             }
             let multisample = vk::PipelineMultisampleStateCreateInfo::default()
                 .rasterization_samples(sample_count(samples));
@@ -3313,7 +3420,11 @@ impl Gpu {
                 vk::DynamicState::SCISSOR_WITH_COUNT,
             ];
             if cull {
-                dynamic.extend([vk::DynamicState::CULL_MODE, vk::DynamicState::FRONT_FACE]);
+                dynamic.extend([
+                    vk::DynamicState::CULL_MODE,
+                    vk::DynamicState::FRONT_FACE,
+                    vk::DynamicState::LINE_WIDTH,
+                ]);
             }
             if zs.is_some() {
                 dynamic.extend([
@@ -3673,6 +3784,71 @@ impl Gpu {
                     "a layered render pass, which needs shaderOutputLayer, which {} lacks (GZ26b2b)",
                     self.name
                 )),
+                Some(plan)
+                    if plan.draws.iter().any(|d| {
+                        (d.raster.depth_clamp && !self.features.depth_clamp)
+                            || (d.raster.depth_clip == d.raster.depth_clamp
+                                && !self.features.depth_clip_enable)
+                    }) =>
+                {
+                    Err(format!(
+                        "a draw that clamps its depth or does not clip it, which needs depthClamp and VK_EXT_depth_clip_enable, which {} lacks (GZ31k)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.bresenham && plan.draws.iter().any(|d| d.raster.bresenham) =>
+                {
+                    Err(format!(
+                        "a draw of Bresenham lines, which needs VK_EXT_line_rasterization's bresenhamLines, which {} lacks (GZ31k)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if plan
+                        .draws
+                        .iter()
+                        .any(|d| d.raster.polygon != draw::PolygonMode::Fill)
+                        && !self.features.fill_non_solid =>
+                {
+                    Err(format!(
+                        "a draw in the polygon mode Line or Point, which needs fillModeNonSolid, which {} lacks (GZ31k)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if plan.draws.iter().any(|d| {
+                        d.draws_lines()
+                            && d.raster.line_width != 1.0
+                            && self.features.wide_lines.is_none()
+                    }) =>
+                {
+                    Err(format!(
+                        "a draw of lines {} pixels wide, which needs wideLines, which {} lacks (GZ31k)",
+                        plan.draws
+                            .iter()
+                            .filter(|d| d.draws_lines())
+                            .map(|d| d.raster.line_width)
+                            .fold(1.0, f32::max),
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if plan
+                        .draws
+                        .iter()
+                        .any(|d| plan.shaders[d.vs].clip_distances > self.features.clip_distances) =>
+                {
+                    Err(format!(
+                        "a draw of {} user clip distances, which needs shaderClipDistance and as many maxClipDistances, which {} lacks (GZ31k)",
+                        plan.draws
+                            .iter()
+                            .map(|d| plan.shaders[d.vs].clip_distances)
+                            .max()
+                            .unwrap_or(0),
+                        self.name
+                    ))
+                }
                 Some(plan)
                     if plan.draws.iter().any(|d| {
                         d.viewports.len() > 1
@@ -6310,6 +6486,7 @@ impl Gpu {
                 d.provoking_last,
                 probe,
                 samples,
+                HostRaster::of(&d.raster),
             )
         };
         let keys: Vec<DrawKey> = plan.draws.iter().map(key).collect();
@@ -6351,6 +6528,7 @@ impl Gpu {
                     k.7,
                     !k.8,
                     samples,
+                    k.10,
                 )?
             };
             self.draws.insert(k, p);
@@ -6376,6 +6554,7 @@ impl Gpu {
         provoking_last: bool,
         colour_writes: bool,
         samples: u32,
+        rasterize: HostRaster,
     ) -> VkResult<DrawPipeline> {
         let mut p = DrawPipeline {
             vs: vk::ShaderModule::null(),
@@ -6514,6 +6693,7 @@ impl Gpu {
                     colour_writes && !fs.is_none(),
                     &fs.writes,
                     samples,
+                    rasterize,
                 )?;
                 Ok(())
             })()
@@ -6590,6 +6770,15 @@ impl Gpu {
                 cull |= vk::CullModeFlags::BACK;
             }
             d.cmd_set_cull_mode(cb, cull);
+            // GZ31k: the width of the draw's lines, at most the host's
+            // widest, as Vulkan clamps it; 1 on a host without `wideLines`,
+            // which the plan's check refuses when the draw has wider lines.
+            d.cmd_set_line_width(
+                cb,
+                self.features
+                    .wide_lines
+                    .map_or(1.0, |most| draw.raster.line_width.min(most)),
+            );
             // `Front face CCW` is gallium's counter-clockwise, rows counted
             // down as the host counts them, under a viewport that gives the
             // host the guest's framebuffer coordinates (`draw.rs`).
@@ -7130,6 +7319,7 @@ impl Gpu {
                     true,
                     &[],
                     samples,
+                    HostRaster::FILL,
                 )?,
                 ZsPass::GatherDepth => {
                     self.graphics(self.zs_gather_depth, self.ms_layout, &[formats.0], 1)?
