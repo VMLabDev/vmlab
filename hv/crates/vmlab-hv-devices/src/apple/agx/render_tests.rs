@@ -4489,10 +4489,10 @@ fn a_kernel_reads_and_writes_a_texel_buffer_whose_last_row_does_not_map() {
     let after = read_pages(&scene);
     for x in 0..16u32 {
         let add = [x as f32, 0.0, 0.5, 1.0];
-        for c in 0..4 {
-            let at = (16 * x + 4 * c as u32) as usize;
+        for (c, (t, add)) in texel(x).iter().zip(add).enumerate() {
+            let at = 16 * x as usize + 4 * c;
             let v = f32::from_le_bytes(after[at..at + 4].try_into().unwrap());
-            assert_eq!(v, texel(x)[c] * 2.0 + add[c], "element {x} component {c}");
+            assert_eq!(v, t * 2.0 + add, "element {x} component {c}");
         }
     }
     assert_eq!(

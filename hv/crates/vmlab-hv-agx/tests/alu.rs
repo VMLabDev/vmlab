@@ -1045,12 +1045,13 @@ fn fused_half(a: u16, b: u16, c: u16) -> u16 {
     f16_bits(f)
 }
 
-/// GZ31p (M5): a 16-bit `ffma` (the AGX's `hfma`) rounds the exact `a * b
-/// + c` to the nearest half once, as dEQP's `opfma.fp16` of `rte` wants,
-/// not the float fma's sum again: `(1 + 2^-10) + (1 + 2^-10) (1 - 2^-10)
-/// 2^-11` is `1 + 2^-10 + 2^-11 - 2^-31`, just short of the midpoint
-/// after `1 + 2^-10`, which a float rounds onto the midpoint and the half
-/// then to even, `1 + 2^-9`. Then a sweep of triples by a fixed generator
+/// GZ31p (M5): a 16-bit `ffma` (the AGX's `hfma`) rounds the exact
+/// `a * b + c` to the nearest half once, as dEQP's `opfma.fp16` of `rte`
+/// wants, not the float fma's sum again: the sum of `1 + 2^-10` and the
+/// product of `1 + 2^-10` and `(1 - 2^-10) 2^-11` is
+/// `1 + 2^-10 + 2^-11 - 2^-31`, just short of the midpoint after
+/// `1 + 2^-10`, which a float rounds onto the midpoint and the half then
+/// to even, `1 + 2^-9`. Then a sweep of triples by a fixed generator
 /// against the reference.
 #[test]
 fn a_half_fma_rounds_the_exact_value_once() {
