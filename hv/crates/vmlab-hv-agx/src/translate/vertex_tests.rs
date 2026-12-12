@@ -6,7 +6,7 @@ use super::*;
 use crate::exec::{self, Effects, Env};
 use crate::isa::{DecodeError, decode_one};
 use crate::program::from_parts;
-use crate::translate::{Bindings, Stage, TexelFormat, translate};
+use crate::translate::{Bindings, ChannelKind, Stage, TexelFormat, translate};
 
 /// `load r8_r9_r10_r11, du0, r0, lsl 2, i32, xyzw, a`, the vertex fetch of
 /// the VS prolog for an attribute of four floats with a stride of 16.
@@ -96,6 +96,7 @@ fn bindings() -> Bindings {
     Bindings {
         uvs_point_size: Some(4),
         uvs_layer: None,
+        uvs_clip: None,
         ..Bindings::default()
     }
 }
@@ -281,14 +282,187 @@ fn a_load_in_a_compute_program_is_refused() {
 
 #[test]
 fn a_load_of_a_format_that_converts_is_refused_by_name() {
-    // Format 4, u8norm: bit 9 of the format field "7:9 48".
+    // Format 3, f16: bits 7 and 8 of the format field "7:9 48".
     let mut bytes = LOAD4;
-    set_bit(&mut bytes, 8, false);
-    set_bit(&mut bytes, 9, true);
+    set_bit(&mut bytes, 7, true);
     let program = from_parts(&fetch_program(&bytes), None).unwrap();
     let e = translate(&program, Stage::Vertex, &bindings()).unwrap_err();
     assert_eq!(e.op, "load");
-    assert!(e.why.contains("u8norm"), "{e}");
+    assert!(e.why.contains("f16"), "{e}");
+}
+
+/// GZ31j: `LOAD4` with the ISA format `format` in the field "7:9 48".
+fn load4_of(format: u32) -> [u8; 8] {
+    let mut bytes = LOAD4;
+    for (k, bit) in [7usize, 8, 9, 48].into_iter().enumerate() {
+        set_bit(&mut bytes, bit, format & (1 << k) != 0);
+    }
+    bytes
+}
+
+#[test]
+fn a_load_of_a_normalised_format_converts_each_element() {
+    // Formats 4 to 7. Vertex v's element is at v << 2 elements (`lsl 2`),
+    // four components after it, one element each: bytes 4v to 4v + 3 for
+    // the 8-bit formats, the halves of words 2v and 2v + 1 for the 16-bit
+    // ones. The words hold the largest, the smallest and a middle value
+    // of each channel, and of a snorm channel its most negative value,
+    // which reads -1 as the value one above it does.
+    let words: [u32; 8] = [
+        0x8180_7fff,
+        0x0001_00ff,
+        0x7fff_ffff,
+        0x8001_0000,
+        0x8000_0001,
+        0x0000_ffff,
+        0x0000_0000,
+        0x1234_8765,
+    ];
+    let memory = Memory::new(VA, |i| words[i % 8]);
+    for (format, name, kind, bits) in [
+        (4u32, "u8norm", ChannelKind::Unorm, 8u32),
+        (5, "s8norm", ChannelKind::Snorm, 8),
+        (6, "u16norm", ChannelKind::Unorm, 16),
+        (7, "s16norm", ChannelKind::Snorm, 16),
+    ] {
+        let bytes = load4_of(format);
+        let ins = decode_one(&bytes, 0).unwrap();
+        assert!(
+            ins.disasm(0).contains(&format!("lsl 2, {name}, xyzw")),
+            "{}",
+            ins.disasm(0)
+        );
+        let f = TexelFormat::isa_norm(name).unwrap();
+        f.check().unwrap();
+        assert_eq!(f.bytes, bits / 8, "{name}");
+        let program = from_parts(&fetch_program(&bytes), None).unwrap();
+        let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+        for v in 0..4u32 {
+            let raw: [u32; 4] = std::array::from_fn(|c| {
+                let at = (4 * v + c as u32) * bits / 8;
+                let word = words[(at / 4) as usize % 8];
+                (word >> (8 * (at % 4))) & ((1u64 << bits) - 1) as u32
+            });
+            // Vulkan's conversions, written out apart from the model.
+            let want = raw.map(|r| {
+                let x = match kind {
+                    ChannelKind::Unorm => r as f32 / ((1u64 << bits) - 1) as f32,
+                    _ => {
+                        let s = ((r << (32 - bits)) as i32) >> (32 - bits);
+                        (s as f32 / ((1u32 << (bits - 1)) - 1) as f32).max(-1.0)
+                    }
+                };
+                x.to_bits()
+            });
+            let fx = run(&t.spirv, &uniforms(VA), &memory, v).unwrap();
+            assert_eq!(fx.position, Some(want), "{name}, vertex {v}");
+            for c in 0..4 {
+                assert_eq!(
+                    f.decode([raw[c], 0, 0, 0])[0],
+                    want[c],
+                    "{name}, vertex {v}, component {c}, the model"
+                );
+            }
+        }
+    }
+}
+
+/// The float of the IEEE half float `h`, written out apart from the model.
+fn half_to_f32(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exponent = i32::from((h >> 10) & 0x1f);
+    let mantissa = f32::from(h & 0x3ff);
+    assert_ne!(exponent, 0x1f, "{h:#06x} is not finite");
+    sign * match exponent {
+        0 => mantissa * 2f32.powi(-24),
+        e => (1.0 + mantissa / 1024.0) * 2f32.powi(e - 15),
+    }
+}
+
+#[test]
+fn a_load_of_a_normalised_format_into_16_bit_registers_converts_to_half_floats() {
+    // N1 of #2099 (card GZ31n): `LOAD4` with bit 49, the 32-bit size of
+    // the registers, clear is `load r8l_r8h_r9l_r9h`, the path of
+    // `translate/vertex.rs` that converts each normalised element to a
+    // half float. The `st_var` of r8 and r9 then carries the four halves,
+    // the first component in r8's low half. The words are those of
+    // `a_load_of_a_normalised_format_converts_each_element`.
+    let words: [u32; 8] = [
+        0x8180_7fff,
+        0x0001_00ff,
+        0x7fff_ffff,
+        0x8001_0000,
+        0x8000_0001,
+        0x0000_ffff,
+        0x0000_0000,
+        0x1234_8765,
+    ];
+    let memory = Memory::new(VA, |i| words[i % 8]);
+    for (format, name, kind, bits) in [
+        (4u32, "u8norm", ChannelKind::Unorm, 8u32),
+        (5, "s8norm", ChannelKind::Snorm, 8),
+        (6, "u16norm", ChannelKind::Unorm, 16),
+        (7, "s16norm", ChannelKind::Snorm, 16),
+    ] {
+        let mut bytes = load4_of(format);
+        set_bit(&mut bytes, 49, false);
+        let ins = decode_one(&bytes, 0).unwrap();
+        let d = ins.dests[0];
+        assert_eq!((d.kind, d.value, d.size, d.count), (Kind::Reg, 16, 16, 4));
+        assert!(
+            ins.disasm(0).contains(&format!(
+                "load     r8l_r8h_r9l_r9h, du0, r0, lsl 2, {name}, xyzw"
+            )),
+            "{}",
+            ins.disasm(0)
+        );
+        let program = from_parts(&fetch_program(&bytes), None).unwrap();
+        let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+        let mut exact = 0;
+        for v in 0..4u32 {
+            let raw: [u32; 4] = std::array::from_fn(|c| {
+                let at = (4 * v + c as u32) * bits / 8;
+                let word = words[(at / 4) as usize % 8];
+                (word >> (8 * (at % 4))) & ((1u64 << bits) - 1) as u32
+            });
+            let want = raw.map(|r| match kind {
+                ChannelKind::Unorm => f64::from(r) / ((1u64 << bits) - 1) as f64,
+                _ => {
+                    let s = ((r << (32 - bits)) as i32) >> (32 - bits);
+                    (f64::from(s) / f64::from((1u32 << (bits - 1)) - 1)).max(-1.0)
+                }
+            });
+            let fx = run(&t.spirv, &uniforms(VA), &memory, v).unwrap();
+            let p = fx.position.unwrap();
+            let halves = [
+                p[0] as u16,
+                (p[0] >> 16) as u16,
+                p[1] as u16,
+                (p[1] >> 16) as u16,
+            ];
+            for c in 0..4 {
+                let got = f64::from(half_to_f32(halves[c]));
+                // Within half a step of a half float at the value: the
+                // nearest half, whichever way a tie goes.
+                let step = if want[c].abs() < 2f64.powi(-14) {
+                    2f64.powi(-24)
+                } else {
+                    2f64.powi(want[c].abs().log2().floor() as i32 - 10)
+                };
+                assert!(
+                    (got - want[c]).abs() <= step / 2.0,
+                    "{name}, vertex {v}, component {c}: {:#06x} is {got}, not {}",
+                    halves[c],
+                    want[c]
+                );
+                if [1.0, -1.0, 0.0].contains(&want[c]) {
+                    assert_eq!(got, want[c], "{name}, vertex {v}, component {c}");
+                    exact += 1;
+                }
+            }
+        }
+        assert!(exact > 0, "{name}: the words give 1, -1 or 0");
+    }
 }
 
 /// GZ28r: the words of three vertices, each of the format's three
@@ -572,6 +746,85 @@ fn st_var_with_its_index_in_a_register_writes_the_output_of_that_index() {
     // Without the draw's UVS size there is no output to choose from.
     let e = translate(&program, Stage::Vertex, &bindings_without_size()).unwrap_err();
     assert!(e.why.contains("no UVS size"), "{e}");
+}
+
+/// GZ31k: the user clip distances, the last group of Mesa's UVS (`enum
+/// uvs_group`: after the point size), are the host's `ClipDistance`, one
+/// element a plane; a plane the program does not write is 0, and none of
+/// them is a user varying. Without the binding the indices are user
+/// varyings and there is no `ClipDistance`.
+#[test]
+fn st_var_of_a_clip_distance_writes_its_plane_of_clip_distance() {
+    // ldimm r0, -1.0; st_var r0, 6 (plane 1); the position's w; the point
+    // size.
+    let mut code = Vec::new();
+    code.extend([0x62, 0x01, 0x00, 0x00, 0x80, 0xbf]); // ldimm r0, -1.0
+    code.extend([0x11, 0x00, 0x86, 0x80]); // st_var r0, 6
+    code.extend(LDIMM_R0_ONE);
+    code.extend([0x11, 0x00, 0x83, 0x80]); // st_var r0, 3
+    code.extend(ST_VAR_R0_4_LAST);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    assert!(
+        program.main[1].disasm(0x6).ends_with("st_var   r0, 6"),
+        "{}",
+        program.main[1].disasm(0x6)
+    );
+    let clipped = Bindings {
+        uvs_clip: Some((5, 3)),
+        ..bindings()
+    };
+    let t = translate(&program, Stage::Vertex, &clipped).unwrap();
+    assert_eq!(t.interface.clip_distances, 3);
+    assert!(
+        t.interface.varyings.is_empty(),
+        "{:?}",
+        t.interface.varyings
+    );
+    let memory = Memory::new(VA, |_| 0);
+    let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
+    assert_eq!(fx.clip_distances, Some(vec![0, (-1.0f32).to_bits(), 0]));
+    assert_eq!(fx.point_size, Some(1.0f32.to_bits()));
+    // Without the binding, index 6 is a user varying.
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    assert_eq!(t.interface.clip_distances, 0);
+    assert_eq!(t.interface.varyings, vec![6]);
+    let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
+    assert_eq!(fx.clip_distances, None);
+}
+
+/// GZ31k: a `st_var` whose index is in a register writes the clip
+/// distance of the plane at that index, and no user varying is made for
+/// the clip distances' indices.
+#[test]
+fn st_var_with_its_index_in_a_register_writes_the_clip_distance_of_that_index() {
+    // ldimm r8, 2.0 and st_var r8, r5l: the UVS index is the vertex number.
+    // The UVS: the position (0 to 3), a user varying (4), the point size
+    // (5) and two clip distances (6 and 7).
+    let code = [
+        0x62, 0x21, 0x00, 0x00, 0x00, 0x40, // ldimm r8, 2.0
+        0x11, 0x20, 0x0a, 0x80, // st_var r8, r5l
+        0x88, 0x00,
+    ];
+    let program = from_parts(&code, None).unwrap();
+    let bindings = Bindings {
+        uvs_point_size: Some(5),
+        uvs_clip: Some((6, 2)),
+        uvs_outputs: 8,
+        ..Bindings::default()
+    };
+    let t = translate(&program, Stage::Vertex, &bindings).unwrap();
+    assert_eq!(t.interface.varyings, vec![4]);
+    assert_eq!(t.interface.clip_distances, 2);
+    let two = 2.0f32.to_bits();
+    let memory = Memory::new(VA, |_| 0);
+    for vertex in [4u32, 5, 6, 7, 8] {
+        let fx = run(&t.spirv, &[0], &memory, vertex).unwrap();
+        let want: Vec<u32> = (6..8)
+            .map(|index| if vertex == index { two } else { 0 })
+            .collect();
+        assert_eq!(fx.clip_distances, Some(want), "vertex {vertex}");
+    }
 }
 
 #[test]

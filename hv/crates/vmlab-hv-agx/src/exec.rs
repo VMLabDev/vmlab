@@ -102,6 +102,7 @@ pub const PRIMITIVE_ID: u32 = 5;
 /// `Position`, `PointSize`, `VertexIndex` and `InstanceIndex` of SPIR-V.
 const BUILTIN_POSITION: u32 = 0;
 const BUILTIN_POINT_SIZE: u32 = 1;
+const BUILTIN_CLIP_DISTANCE: u32 = 3;
 const BUILTIN_VERTEX_INDEX: u32 = 42;
 const BUILTIN_INSTANCE_INDEX: u32 = 43;
 /// The push constant storage class and `OpConvertUToPtr`.
@@ -317,6 +318,8 @@ pub struct Effects {
     pub layer: Option<u32>,
     /// The `ViewportIndex` a vertex invocation wrote (GZ28d).
     pub viewport: Option<u32>,
+    /// The `ClipDistance` array a vertex invocation wrote, as bits (GZ31k).
+    pub clip_distances: Option<Vec<u32>>,
 }
 
 #[derive(Clone, Debug)]
@@ -2316,6 +2319,9 @@ fn run_parsed(
             BUILTIN_POINT_SIZE => effects.point_size = Some(v.bits32()),
             num::BUILTIN_LAYER => effects.layer = Some(v.bits32()),
             num::BUILTIN_VIEWPORT_INDEX => effects.viewport = Some(v.bits32()),
+            BUILTIN_CLIP_DISTANCE => {
+                effects.clip_distances = Some(v.parts()?.iter().map(Val::bits32).collect());
+            }
             b => return Err(ExecError(format!("output built-in {b}"))),
         }
     }

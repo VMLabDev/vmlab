@@ -597,8 +597,12 @@ impl Tx<'_> {
         // table of `hk_usc_upload_spilled_rt_descs`: the device names an
         // image by address for its slot, which the draws before it wrote.
         // GZ28e: so does a storage image it loads through a state slot,
-        // which the draw names by address too.
-        if fetch && self.stage == Stage::Fragment && self.address_image(slot).is_some() {
+        // which the draw names by address too. GZ31j: and so does a
+        // vertex shader's, as dEQP's `memory.pipeline_barrier` loads one.
+        if fetch
+            && matches!(self.stage, Stage::Fragment | Stage::Vertex)
+            && self.address_image(slot).is_some()
+        {
             return self.image_read_address(ins, slot);
         }
         if image_load && !(fetch && self.stage == Stage::Kernel) {

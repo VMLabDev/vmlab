@@ -196,6 +196,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         table_blank: None,
         table_samplers: Vec::new(),
         layer: false,
+        clip_distances: 0,
         sample_offsets: false,
         primitive_id: false,
         stencil_ref: false,
@@ -234,6 +235,7 @@ pub(super) fn a_draw(vs: usize, fs: usize) -> Draw {
         },
         depth_bias: None,
         provoking_last: false,
+        raster: draw::Raster::default(),
         keys: Vec::new(),
         occlusion: None,
     }

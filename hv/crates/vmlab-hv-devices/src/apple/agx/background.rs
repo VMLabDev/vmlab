@@ -391,6 +391,7 @@ pub fn background(
         varyings: Vec::new(),
         uvs_point_size: None,
         uvs_layer: None,
+        uvs_clip: None,
         uvs_outputs: 0,
         uvs_varyings: false,
         // GZ26b3: a clear of a 32-bit float target copies the words.
@@ -405,6 +406,8 @@ pub fn background(
             .filter(|t| class(t.format) == Class::Sint)
             .map(|t| t.index)
             .collect(),
+        // The background program stores every component.
+        target_components: Vec::new(),
         local_size: [0; 3],
         heap_samplers: 0,
         bound_samplers: 0,
@@ -526,10 +529,12 @@ pub fn end_of_tile(
         varyings: Vec::new(),
         uvs_point_size: None,
         uvs_layer: None,
+        uvs_clip: None,
         uvs_outputs: 0,
         uvs_varyings: false,
         float_targets: Vec::new(),
         sint_targets: Vec::new(),
+        target_components: Vec::new(),
         heap_samplers: 0,
         bound_samplers: 0,
         local_size: [0; 3],

@@ -274,3 +274,160 @@ fn the_object_type_names_the_origin_of_the_point_coordinate() {
         }
     }
 }
+
+/// GZ31k: an Output Select of clip distance planes 0 to n less one is n
+/// user clip distances, and of none is 0; planes that are not 0 to n less
+/// one are refused by name, as where their distances sit is not known.
+#[test]
+fn the_clip_planes_of_an_output_select_are_0_to_a_count() {
+    use super::draw::clip_planes;
+    assert_eq!(clip_planes(|_| false), Ok(0));
+    for count in 1..=8u32 {
+        assert_eq!(clip_planes(|n| n < count), Ok(count));
+    }
+    let e = clip_planes(|n| n == 1).unwrap_err();
+    assert!(e.contains("planes [1]"), "{e}");
+    let e = clip_planes(|n| n == 0 || n == 2).unwrap_err();
+    assert!(e.contains("planes [0, 2]"), "{e}");
+}
+
+/// GZ31k: the polygon mode and the line width of a draw are the front
+/// `Fragment face` word's: the mode `VkPolygonMode`'s values for a draw
+/// of triangles and `Fill` for a draw of points or lines, the width a 4:4
+/// fixed point number less one sixteenth, and `Fill` at width 1 with no
+/// word. The value 3 has no name in the table, so the PPP state never
+/// holds it (`Struct::unpack`).
+#[test]
+fn the_fragment_face_names_the_polygon_mode_and_the_line_width() {
+    use super::cmdbuf::by_name;
+    use super::draw::{PolygonMode, Raster, Topology, raster};
+    use super::vdm::{Part, PppState};
+    let face = |mode: u64, width: u64| {
+        by_name("Fragment face").pack(&[("Polygon mode", mode), ("Line width", width)])
+    };
+    let of = |polygon, line_width| Raster {
+        polygon,
+        line_width,
+        ..Raster::default()
+    };
+    let mut ppp = PppState::default();
+    assert_eq!(raster(Topology::Triangles, &ppp), Ok(Raster::default()));
+    assert_eq!(Raster::default(), of(PolygonMode::Fill, 1.0));
+    for (mode, want) in [
+        (0, PolygonMode::Fill),
+        (1, PolygonMode::Line),
+        (2, PolygonMode::Point),
+    ] {
+        ppp.parts.insert(Part::FrontFace, face(mode, 15));
+        assert_eq!(raster(Topology::Triangles, &ppp), Ok(of(want, 1.0)));
+        assert_eq!(raster(Topology::TriangleStrip, &ppp), Ok(of(want, 1.0)));
+        for topology in [Topology::Points, Topology::Lines, Topology::LineStrip] {
+            assert_eq!(raster(topology, &ppp), Ok(of(PolygonMode::Fill, 1.0)));
+        }
+    }
+    // Mesa's `agx_pack_line_width`: 5 pixels is 79, 16 and more 255.
+    ppp.parts.insert(Part::FrontFace, face(1, 79));
+    assert_eq!(
+        raster(Topology::Lines, &ppp),
+        Ok(of(PolygonMode::Fill, 5.0))
+    );
+    ppp.parts.insert(Part::FrontFace, face(1, 255));
+    assert_eq!(
+        raster(Topology::Triangles, &ppp),
+        Ok(of(PolygonMode::Line, 16.0))
+    );
+}
+
+/// GZ31k: the depth clip and the depth clamp of a draw are the `Cull`
+/// word's, which Mesa's drivers set one of; a word of neither clips.
+#[test]
+fn the_cull_word_names_the_depth_clip_and_the_depth_clamp() {
+    use super::cmdbuf::by_name;
+    use super::draw::{Topology, raster};
+    use super::vdm::{Part, PppState};
+    let mut ppp = PppState::default();
+    for ((clip, clamp), want) in [
+        ((1, 0), (true, false)),
+        ((0, 1), (false, true)),
+        ((0, 0), (true, false)),
+        ((1, 1), (true, true)),
+    ] {
+        let cull = by_name("Cull").pack(&[
+            ("Flat shading vertex", 3),
+            ("Depth clip", clip),
+            ("Depth clamp", clamp),
+        ]);
+        ppp.parts.insert(Part::Cull, cull);
+        let r = raster(Topology::Triangles, &ppp).unwrap();
+        assert_eq!(
+            (r.depth_clip, r.depth_clamp),
+            want,
+            "clip {clip}, clamp {clamp}"
+        );
+    }
+}
+
+/// GZ31k: a draw of lines whose `Cull` word sets `Primitive MSAA`, as Mesa
+/// writes Bresenham lines, is of Bresenham lines; the bit means nothing
+/// for a draw of points or triangles.
+#[test]
+fn primitive_msaa_names_the_bresenham_lines_of_a_draw_of_lines() {
+    use super::cmdbuf::by_name;
+    use super::draw::{Topology, raster};
+    use super::vdm::{Part, PppState};
+    let mut ppp = PppState::default();
+    for msaa in [0, 1] {
+        let cull = by_name("Cull").pack(&[
+            ("Flat shading vertex", 3),
+            ("Depth clip", 1),
+            ("Primitive MSAA", msaa),
+        ]);
+        ppp.parts.insert(Part::Cull, cull);
+        for topology in [Topology::Lines, Topology::LineStrip] {
+            assert_eq!(raster(topology, &ppp).unwrap().bresenham, msaa == 1);
+        }
+        for topology in [Topology::Points, Topology::Triangles] {
+            assert!(!raster(topology, &ppp).unwrap().bresenham);
+        }
+    }
+}
+
+/// N1 of #2100 (card GZ31n): a draw of triangles in polygon mode `Line`
+/// whose `Cull` word sets `Primitive MSAA` is drawn in the host's default
+/// line mode, as the hardware draws the triangles of Mesa's Vulkan driver
+/// there, which sets the bit for an object type of line alone
+/// ([`super::draw::Raster::bresenham`]); the same word on a draw of lines
+/// is of Bresenham lines.
+#[test]
+fn a_draw_of_triangles_in_polygon_mode_line_keeps_the_default_line_mode() {
+    use super::cmdbuf::by_name;
+    use super::draw::{PolygonMode, Topology, raster};
+    use super::vdm::{Part, PppState};
+    let mut ppp = PppState::default();
+    ppp.parts.insert(
+        Part::Cull,
+        by_name("Cull").pack(&[
+            ("Flat shading vertex", 3),
+            ("Depth clip", 1),
+            ("Primitive MSAA", 1),
+        ]),
+    );
+    ppp.parts.insert(
+        Part::FrontFace,
+        by_name("Fragment face").pack(&[("Polygon mode", 1), ("Line width", 15)]),
+    );
+    for topology in [
+        Topology::Triangles,
+        Topology::TriangleStrip,
+        Topology::TriangleFan,
+    ] {
+        let r = raster(topology, &ppp).unwrap();
+        assert_eq!(r.polygon, PolygonMode::Line, "{topology:?}");
+        assert!(!r.bresenham, "{topology:?}");
+    }
+    for topology in [Topology::Lines, Topology::LineStrip] {
+        let r = raster(topology, &ppp).unwrap();
+        assert_eq!(r.polygon, PolygonMode::Fill, "{topology:?}");
+        assert!(r.bresenham, "{topology:?}");
+    }
+}

@@ -14,13 +14,13 @@
 //! - [`read_scissor`] and [`read_depth_bias`]: an entry of the job's
 //!   scissor and depth bias arrays (`isp_scissor_base`, `isp_dbias_base`),
 //!   which a draw names by index.
-//! - [`meta_tree`], [`check_plain`]: the metadata of a compressed buffer
+//! - [`meta_tree`], [`load_meta`]: the metadata of a compressed buffer
 //!   (GZ9c). The model loads and stores a compressed buffer in the form of
 //!   GD6 (`GZ10-REPORT.md`, F3): its values in the buffer's GPU tiling, each
 //!   16 by 16 tile marked uncompressed, which is what a tile so marked
 //!   holds. A load accepts a tile whose metadata is that mode or zero, the
-//!   metadata of a fresh buffer, and refuses a tile in any other mode,
-//!   which only a GPU that compresses writes.
+//!   metadata of a fresh buffer, and decodes a solid tile, the clear of
+//!   Mesa's driver (GZ31l).
 //!
 //! The fields are those of Mesa's `genxml/cmdbuf.xml` through our table.
 //! How they are filled is Mesa's GL driver (`agx_pipe.c`, `agx_state.c`,
@@ -28,8 +28,10 @@
 //! state is GZ7's.
 
 use super::cmdbuf::{Unpacked, by_name};
+use super::image::Decompressed;
 use super::miptree::{self, Element, Miptree, Shape};
 use super::queue::ZsWords;
+use super::target::{Target, View};
 use super::vdm::{Part, PppState, Read};
 
 /// A comparison of the depth or the stencil test (`ZS Func`).
@@ -416,44 +418,42 @@ pub fn meta_size(tree: &Miptree) -> usize {
     tree.metadata.as_ref().map_or(0, |m| m.size as usize)
 }
 
-/// Whether the buffer whose metadata is `meta` holds its values plainly:
-/// every tile is marked uncompressed, or zero as a fresh buffer is. A tile
-/// marked solid is refused by name: the model does not decode a compressed
-/// tile (GD8). GZ28l (F10, the rule of GZ28j): a tile in any other mode is
-/// memory the buffer never wrote, as the model writes only plain tiles,
-/// whose values Vulkan leaves undefined, so it is read as a plain one and
-/// counted. Gives those tiles, for the caller to log.
-pub fn check_plain(tree: &Miptree, meta: &[u8], what: &str) -> Result<usize, String> {
-    let Some(m) = &tree.metadata else {
-        return Ok(0);
-    };
-    let bytes = tree.shape.element.bytes;
-    let refused = || format!("a compressed {what} buffer of {bytes}-byte values");
-    let plain = miptree::uncompressed_tile_word(bytes).ok_or_else(refused)?;
-    let solid = miptree::solid_tile_word(bytes).ok_or_else(refused)?;
-    let &(_, w, h) = m
-        .levels
-        .first()
-        .ok_or("a compressed buffer with no metadata")?;
-    let mut undefined = 0;
-    for y in 0..h {
-        for x in 0..w {
-            let at = tree.metadata_offset(0, 0, x, y).unwrap() as usize;
-            let word = meta
-                .get(at..at + 8)
-                .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
-                .ok_or_else(|| format!("the {what} buffer's metadata is short"))?;
-            if word == solid {
-                return Err(format!(
-                    "a compressed {what} buffer whose tile ({x}, {y}) is solid, which the model does not decode"
-                ));
-            }
-            if word != 0 && word != plain {
-                undefined += 1;
-            }
-        }
+/// GZ31l: the values of the compressed buffer `image` (the depth or the
+/// stencil buffer as a target, [`super::draw::ZsPlan::image`]) whose
+/// metadata is `meta`, into `packed`, which [`Target::load`] filled from
+/// the buffer's memory `guest`. A tile marked uncompressed, or zero as
+/// fresh metadata is, holds its values plainly. A tile marked solid holds
+/// one value, eight copies of it at the start of the tile, as Mesa's
+/// clear of a compressed image writes it (`libagx_fast_clear`), which
+/// fills the tile: the metadata is that of a render target's, whose
+/// solid tiles [`Target::load_meta`] decodes. GZ28l (F10, the rule of
+/// GZ28j): a tile in any other mode is memory the buffer never wrote, as
+/// the model writes only plain tiles, whose values Vulkan leaves undefined,
+/// so it is read as a plain one and counted. A solid tile whose copies
+/// differ and a short metadata buffer are refused by name. Gives the solid
+/// and the undefined tiles.
+pub fn load_meta(
+    image: &Target,
+    meta: &[u8],
+    guest: &[u8],
+    packed: &mut [u8],
+    what: &str,
+) -> Result<Decompressed, String> {
+    let bytes = image.format.bytes() as u32;
+    if miptree::uncompressed_tile_word(bytes).is_none() {
+        return Err(format!("a compressed {what} buffer of {bytes}-byte values"));
     }
-    Ok(undefined)
+    let image = Target {
+        view: View {
+            meta: Some(0),
+            ..image.view
+        },
+        ..*image
+    };
+    let named = format!("render target {}", image.index);
+    image
+        .load_meta(guest, meta, packed)
+        .map_err(|e| e.replacen(&named, &format!("the {what} buffer"), 1))
 }
 
 #[cfg(test)]
@@ -791,37 +791,152 @@ mod tests {
         assert_eq!((z.compressed, z.meta_store), (false, None));
     }
 
+    /// A buffer of `bytes`-byte values as [`super::super::draw::ZsPlan::image`]
+    /// gives it, filled with a pattern, and the packed values
+    /// [`Target::load`] makes of it.
+    fn buffer(bytes: u32, width: u32, height: u32, samples: u32) -> (Target, Vec<u8>, Vec<u8>) {
+        use super::super::target::{Format, Layout};
+        let format = match bytes {
+            1 => Format::R8Unorm,
+            2 => Format::R8G8Unorm,
+            _ => Format::R32Float,
+        };
+        let image = Target {
+            index: 0,
+            format,
+            layout: Layout::GpuTiled,
+            width,
+            height,
+            address: 0x10_0000,
+            view: View {
+                samples,
+                ..View::PLAIN
+            },
+        };
+        let guest: Vec<u8> = (0..image.span()).map(|i| (i * 7 + 3) as u8).collect();
+        let mut packed = vec![0u8; image.packed_size()];
+        image.load(&guest, &mut packed);
+        (image, guest, packed)
+    }
+
     #[test]
-    fn metadata_marked_uncompressed_or_zero_is_plain_another_mode_undefined_and_solid_refused() {
+    fn metadata_marked_uncompressed_or_zero_is_plain_and_another_mode_undefined() {
         let tree = meta_tree(4, 128, 64).unwrap();
         let mut meta = vec![0u8; meta_size(&tree)];
         // 8 by 4 tiles of 16 by 16, a cache line at least.
         assert_eq!(meta.len(), 256);
-        check_plain(&tree, &meta, "depth").unwrap();
+        let (image, guest, loaded) = buffer(4, 128, 64, 1);
+        let mut packed = loaded.clone();
+        let none = load_meta(&image, &meta, &guest, &mut packed, "depth").unwrap();
+        assert_eq!(none, Decompressed::default());
+        assert_eq!(packed, loaded);
         tree.mark_uncompressed(&mut meta);
         assert!(
             meta.chunks(8)
                 .all(|w| w == 0x7f7f_7f7f_7f7f_7f7fu64.to_le_bytes())
         );
-        check_plain(&tree, &meta, "depth").unwrap();
-        assert_eq!(check_plain(&tree, &meta, "depth"), Ok(0));
+        let plain = load_meta(&image, &meta, &guest, &mut packed, "depth").unwrap();
+        assert_eq!(plain, Decompressed::default());
+        assert_eq!(packed, loaded);
         // GZ28l (F10): a word neither plain nor solid is memory the buffer
-        // never wrote, read as plain and counted; a solid one is refused.
+        // never wrote, read as plain and counted.
         let at = tree.metadata_offset(0, 0, 5, 2).unwrap() as usize;
         meta[at] = 0x01;
         let other = tree.metadata_offset(0, 0, 1, 3).unwrap() as usize;
         meta[other..other + 8].copy_from_slice(b"ascii!!\0");
-        assert_eq!(check_plain(&tree, &meta, "depth"), Ok(2));
-        meta[at..at + 8].copy_from_slice(&miptree::solid_tile_word(4).unwrap().to_le_bytes());
-        let e = check_plain(&tree, &meta, "depth").unwrap_err();
-        assert!(e.contains("tile (5, 2) is solid"), "{e}");
-        let e = check_plain(&tree, &meta[..16], "depth").unwrap_err();
-        assert!(e.contains("metadata is short"), "{e}");
+        let found = load_meta(&image, &meta, &guest, &mut packed, "depth").unwrap();
+        assert_eq!((found.solid, found.undefined), (0, 2));
+        assert_eq!(packed, loaded);
+        let e = load_meta(&image, &meta[..16], &guest, &mut packed, "depth").unwrap_err();
+        assert_eq!(e, "the depth buffer: the metadata is short");
         // A stencil buffer's values are a byte.
         let s = meta_tree(1, 32, 32).unwrap();
         let mut meta = vec![0u8; meta_size(&s)];
         s.mark_uncompressed(&mut meta);
         assert_eq!(&meta[..8], &0x1f1f_1f1f_1f1f_1f1fu64.to_le_bytes());
-        check_plain(&s, &meta, "stencil").unwrap();
+    }
+
+    /// GZ31l: a solid tile of a compressed stencil buffer, Mesa's clear of
+    /// one (`libagx_fast_clear`), holds its value eight times at the start
+    /// of the tile, which the load gives every value of the tile; the
+    /// other tiles keep the values of their memory. Copies that differ are
+    /// refused by name.
+    #[test]
+    fn a_solid_tile_of_a_compressed_stencil_buffer_is_its_value() {
+        let (image, mut guest, loaded) = buffer(1, 40, 20, 1);
+        let tree = meta_tree(1, 40, 20).unwrap();
+        let mut meta = vec![0u8; meta_size(&tree)];
+        tree.mark_uncompressed(&mut meta);
+        // Tile (2, 1), the corner, cut by the edge to 8 by 4 values.
+        let at = tree.metadata_offset(0, 0, 2, 1).unwrap() as usize;
+        meta[at..at + 8].copy_from_slice(&miptree::solid_tile_word(1).unwrap().to_le_bytes());
+        let first = image.offset(32, 16);
+        guest[first..first + 8].fill(0x5a);
+        let mut packed = loaded.clone();
+        let found = load_meta(&image, &meta, &guest, &mut packed, "stencil").unwrap();
+        assert_eq!((found.solid, found.undefined), (1, 0));
+        for y in 0..20 {
+            for x in 0..40 {
+                let at = (y * 40 + x) as usize;
+                let want = if x >= 32 && y >= 16 { 0x5a } else { loaded[at] };
+                assert_eq!(packed[at], want, "({x}, {y})");
+            }
+        }
+        guest[first + 7] = 0x5b;
+        let e = load_meta(&image, &meta, &guest, &mut packed, "stencil").unwrap_err();
+        assert_eq!(
+            e,
+            "the stencil buffer: the solid tile (2, 1) of layer 0 holds copies that differ"
+        );
+    }
+
+    /// GZ31l: of a 4-sample buffer, the metadata is of the buffer in
+    /// samples, a pixel 2 by 2 of them, so a solid tile is 8 by 8 pixels,
+    /// each sample of each the tile's value; and a solid tile of a depth
+    /// buffer is its depth.
+    #[test]
+    fn a_solid_tile_of_a_4_sample_stencil_or_a_depth_buffer_is_its_value() {
+        let (image, mut guest, loaded) = buffer(1, 16, 16, 4);
+        let tree = meta_tree(1, 32, 32).unwrap();
+        let mut meta = vec![0u8; meta_size(&tree)];
+        let at = tree.metadata_offset(0, 0, 1, 0).unwrap() as usize;
+        meta[at..at + 8].copy_from_slice(&miptree::solid_tile_word(1).unwrap().to_le_bytes());
+        // Eight pixels of four samples at the start of the tile.
+        let first = image.offset(8, 0);
+        guest[first..first + 32].fill(0x07);
+        let mut packed = loaded.clone();
+        let found = load_meta(&image, &meta, &guest, &mut packed, "stencil").unwrap();
+        assert_eq!(found.solid, 1);
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                let at = (y * 16 + x) as usize * 4;
+                let solid = x >= 8 && y < 8;
+                for s in 0..4 {
+                    let want = if solid { 0x07 } else { loaded[at + s] };
+                    assert_eq!(packed[at + s], want, "({x}, {y}) sample {s}");
+                }
+            }
+        }
+        let (image, mut guest, loaded) = buffer(4, 32, 32, 1);
+        let tree = meta_tree(4, 32, 32).unwrap();
+        let mut meta = vec![0u8; meta_size(&tree)];
+        let at = tree.metadata_offset(0, 0, 0, 1).unwrap() as usize;
+        meta[at..at + 8].copy_from_slice(&miptree::solid_tile_word(4).unwrap().to_le_bytes());
+        let first = image.offset(0, 16);
+        for k in 0..8 {
+            guest[first + 4 * k..first + 4 * k + 4].copy_from_slice(&0.75f32.to_le_bytes());
+        }
+        let mut packed = loaded.clone();
+        load_meta(&image, &meta, &guest, &mut packed, "depth").unwrap();
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                let at = (y * 32 + x) as usize * 4;
+                if y >= 16 && x < 16 {
+                    assert_eq!(&packed[at..at + 4], &0.75f32.to_le_bytes(), "({x}, {y})");
+                } else {
+                    assert_eq!(&packed[at..at + 4], &loaded[at..at + 4], "({x}, {y})");
+                }
+            }
+        }
     }
 }

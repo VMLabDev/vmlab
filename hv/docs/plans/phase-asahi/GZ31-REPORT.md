@@ -263,6 +263,370 @@ GZ28_DIR=/home/vmlab/src/stc/b2071 hv/docs/plans/phase-asahi/measure/gz28/run.sh
 slices one after the other and resumes a slice that the timeout cut after
 its last recorded case.
 
+## GZ31k: user clip distances, and the rasterization state behind the failures with no line (card #2100)
+
+Codes `M1` to `M9` belong to this section. No Apple file is in the repo or
+in CI (C2). Asahi and Mesa sources were read for facts only (D3), at
+`mesa-26.1` (`src/asahi/lib/agx_nir_lower_uvs.c`, `agx_uvs.h`,
+`agx_helpers.h`, `src/asahi/vulkan/hk_cmd_draw.c`,
+`hk_physical_device.c`, `src/asahi/compiler/agx_nir_lower_cull_distance.c`).
+The card is on lavapipe only: every case below ran in the lavapipe
+container (MD15), none on the host GPU.
+
+- **M1. User clip distances (13 of the 14 `clipping` failures).** Mesa
+  puts the clip distances last in the UVS (`enum uvs_group`: position,
+  varyings, point size, layer and viewport, clip distances), one index a
+  plane, and names planes 0 to the count less one in the Output Select
+  (`clip_distance_plane_N = sizes[UVS_CLIP_DIST] > N`). The renderer now
+  reads the count from the Output Select (`draw::clip_planes`; a set of
+  planes that is not 0 to n less one is refused by name, as where its
+  distances sit is not known), places the layer word and the point size
+  before them, and gives the translation the first index and the count
+  (`Bindings::uvs_clip`). The vertex module writes each to its element of
+  the host's `ClipDistance` (capability `ClipDistance`, each 0 until the
+  program writes it, also through a `st_var` whose index is in a
+  register). A draw needs `shaderClipDistance` and as many
+  `maxClipDistances`, refused by name otherwise. Cull distances need
+  nothing more: Mesa's Vulkan driver lowers them to varyings and a
+  discard in the fragment prolog (`agx_nir_lower_cull_distance`), which
+  the model already runs, and the `clip_cull_distance` cases pass.
+- **M2. `clip_volume.depth_clip.triangle_list_with_adjacency`: the depth
+  clip and the depth clamp of the `Cull` word.** The case draws across the
+  near and far planes with `depthClipEnable` false and depth clamp off.
+  Mesa's Vulkan driver writes `Depth clip` from `depthClipEnable` and
+  `Depth clamp` as its opposite; the renderer ignored both and the host
+  always clipped. Now `draw::raster` reads them and the host pipeline takes
+  `depthClampEnable` and, where the two are not opposites,
+  `VK_EXT_depth_clip_enable`'s `depthClipEnable`. A word of neither, which
+  no driver writes, clips. The host clamps to the viewport's depth range,
+  as Mesa's Vulkan driver gives the scissor's `Min Z` and `Max Z` of a
+  draw that clamps.
+- **M3. `rasterization.culling.back_triangles_reverse_point` and
+  `front_triangles_line`: the polygon mode.** The `Polygon mode` of the
+  front `Fragment face` word is `VkPolygonMode` (`translate_polygon_mode`);
+  the host pipeline was always `FILL`. It now takes the draw's mode for a
+  draw of triangles (`fillModeNonSolid`, refused by name without it), in
+  the pipeline's key.
+- **M4. `rasterization.primitives.no_stipple.bresenham_lines_with_adjacency_wide`:
+  the line width and Bresenham lines.** The `Line width` of that word is a
+  4:4 fixed point width less one sixteenth (`agx_pack_line_width`); the
+  host drew every line one pixel wide. It is now dynamic state of every
+  draw (`wideLines`, at most the host's widest). With the width alone the
+  case still failed: the host drew wide lines as rectangles. Mesa's Vulkan
+  driver sets the `Cull` word's `Primitive MSAA` for the lines of
+  `VK_LINE_RASTERIZATION_MODE_BRESENHAM` alone, so a draw of lines with
+  that bit is drawn with `VK_EXT_line_rasterization`'s Bresenham mode.
+- **M5. Tests.** In the translator (`vertex_tests.rs`):
+  `st_var_of_a_clip_distance_writes_its_plane_of_clip_distance`,
+  `st_var_with_its_index_in_a_register_writes_the_clip_distance_of_that_index`,
+  through the SPIR-V interpreter, which now reports `ClipDistance`. In
+  the renderer (`draw_bindings_tests.rs`):
+  `the_clip_planes_of_an_output_select_are_0_to_a_count`,
+  `the_fragment_face_names_the_polygon_mode_and_the_line_width`,
+  `the_cull_word_names_the_depth_clip_and_the_depth_clamp`,
+  `primitive_msaa_names_the_bresenham_lines_of_a_draw_of_lines`. Against
+  the host (`render_tests.rs`, on lavapipe in the container, MD15):
+  `a_user_clip_distance_clips_the_triangle_where_it_is_negative`,
+  `a_draw_in_the_polygon_mode_line_draws_the_edges_of_its_triangles` and
+  `a_draw_that_clamps_its_depth_draws_what_a_depth_clip_removes`. The
+  merge bar has no host GPU, so the last three run there only as far as
+  they find no device.
+- **M6. Where.** On helios on 2026-12-12, in the work folder
+  `/home/vmlab/src/stc/b2100`, lavapipe (Mesa 26.3.1, llvmpipe) in its
+  container, by `measure/gz28/run.sh` with `GZ28_LAVAPIPE=1`. The assets
+  were copied from `b2087/assets` once card #2087 had built them. No Xid
+  and no lost device. The lines are in `measure/gz31k/` (the `@R`, `@T`
+  and `@H` lines, the `@H` lines at the level INFO that are not channel
+  errors left out, as GZ31 did).
+- **M7. The cases of the causes, before and after.** The 16 cases of
+  GZ31f's `clipping` sample and its 3 failing `rasterization` cases, at
+  `next` (`caf8ab87f`) and on the card's code (`1a692f663`; the later
+  commits change tests only):
+
+| Run | Code | Cases | Pass | Fail | Case time |
+|---|---|---|---|---|---|
+| `clipping`, before | `caf8ab87f` | 16 | 2 | 14 | 23.7 s |
+| `clipping`, after | `1a692f663` | 16 | 16 | 0 | 27.4 s |
+| the 3 of `rasterization`, before | `caf8ab87f` | 3 | 0 | 3 | 6.5 s |
+| the 3 of `rasterization`, after | `1a692f663` | 3 | 3 | 0 | 5.2 s |
+
+Before, the failures are the ones GZ31f found on RADV, on lavapipe too:
+13 with the line of M1 (here each also as a channel error) and the four
+with no line of vmlab-hv. The commit `0d406a8e2` (M1 to M3, before M4) passed
+the 16 and two of the three, and failed `bresenham_lines_with_adjacency_wide`
+with no line, which M4's Bresenham mode then fixed.
+
+- **M8. The regression rerun.** The changes reach every draw's pipeline
+  (its polygon mode, depth clip and clamp, line width and line mode), so
+  the cases of GZ31f's samples that were not NotSupported ran again on
+  the card's code: all of `rasterization` (158, of which GZ31f passed 155
+  on RADV) and of `pipeline.monolithic` at one in 200 (648 of 1,491).
+
+| Group | Cases | Pass | Fail | Case time |
+|---|---|---|---|---|
+| rasterization | 158 | 158 | 0 | 173.0 s |
+| pipeline.monolithic (one in 200) | 648 | 608 | 40 | 3,197.7 s |
+
+No case of `rasterization` fails. Of `pipeline.monolithic`, against
+GZ31f on RADV: 593 pass on both, 19 fail on both (on the lines of C6
+and the other causes GZ31f lists: converting vertex formats, sample
+locations, a compressed stencil buffer, and one multisample case with no
+line, as in GZ31f), and 15 that failed in GZ31f pass now. Those are of
+the formats and masks of GZ31i's write mask and its
+`A2B10G10R10_SINT` upload (#2093, merged after GZ31f's code), most
+likely fixed there, none of them a case of clip, polygon, line or depth
+state. The 21 that passed in GZ31f and fail here are lavapipe's
+refusals by name, none of this card: 17 of `R8_SRGB` and `R8G8_SRGB`,
+which llvmpipe neither samples nor renders to, and 4 render passes of 2
+samples, which it does not give every colour framebuffer. The slowest
+case took 21.6 s.
+
+- **M9. Commands.**
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2100 GZ28_LAVAPIPE=1 GZ28_CASES=/home/vmlab/src/stc/b2100/b2100-clipping.txt hv/docs/plans/phase-asahi/measure/gz28/run.sh clipping 0 100000 1
+GZ28_DIR=/home/vmlab/src/stc/b2100 GZ28_LAVAPIPE=1 GZ28_CASES=/home/vmlab/src/stc/b2100/b2100-rasterization.txt hv/docs/plans/phase-asahi/measure/gz28/run.sh rasterization 0 100000 1
+GZ28_DIR=/home/vmlab/src/stc/b2100 GZ28_LAVAPIPE=1 GZ28_TIMEOUT=7200 hv/docs/plans/phase-asahi/measure/gz28/run.sh clipping 0 100000 20
+GZ28_DIR=/home/vmlab/src/stc/b2100 GZ28_LAVAPIPE=1 GZ28_TIMEOUT=7200 GZ28_CASES=/home/vmlab/src/stc/b2100/b2100-rast-all.txt hv/docs/plans/phase-asahi/measure/gz28/run.sh rasterization 0 100000 1
+GZ28_DIR=/home/vmlab/src/stc/b2100 GZ28_LAVAPIPE=1 GZ28_TIMEOUT=7200 GZ28_CASES=/home/vmlab/src/stc/b2100/b2100-pm.txt hv/docs/plans/phase-asahi/measure/gz28/run.sh pipeline.monolithic 0 1000000 1
+```
+
+`b2100-clipping.txt` names the 16 cases of `measure/gz31/gz31f-clipping.txt.gz`,
+`b2100-rasterization.txt` its 3 failing cases of
+`gz31f-rasterization.txt.gz`, `b2100-rast-all.txt` the 158 cases of that
+file and `b2100-pm.txt` the 648 of `gz31f-pipeline.monolithic.txt.gz`,
+each whose result is not NotSupported. The host tests ran by the helper
+`b2100-devlvp.sh` on helios (the lavapipe container of `b2085-lvp.sh`).
+
+## GZ31l: the render target formats and swizzles, a solid stencil tile, and the stencil reference (card #2101)
+
+Codes `L1` to `L7` belong to this section. No Apple file is in the repo or
+in CI (C2). The card ran on lavapipe only, in the container of MD15: no
+host GPU and no lock.
+
+- **L1. No render target format or swizzle is left.** GZ31f ran on
+  `fad0b2fa4`, before GZ31d (#2084) and GZ31e (#2085) were merged. Its 11
+  cases of K3 and K5 (the card counted 12 and 2) are of three formats and
+  two swizzles, all of them GZ31d's: `R5G5B5A1` with blue in the low bits
+  (channels 14, `bgra` true: `a1r5g5b5_unorm_pack16`, 6 cases), `R4G4B4A4`
+  in both orders (channels 12: `a4b4g4r4` and `a4r4g4b4`, 3 cases), and
+  the alpha-first swizzles `[3, 0, 1, 2]` and `[3, 2, 1, 0]` of the 4-bit
+  channels (`b4g4r4a4`, `r4g4b4a4`, 2 cases). Nothing was added for them.
+- **L2. A solid tile of a compressed depth or stencil buffer is decoded.**
+  The load of a compressed depth or stencil buffer refused a tile whose
+  metadata is solid (`zs::check_plain`). It is the fast clear of Mesa's
+  driver, as on a render target: the value eight times at the start of
+  the tile. `zs::load_meta` (in place of `check_plain`) gives the buffer,
+  as a target, the decode of a render target's solid tiles
+  (`Target::load_meta`), so each value of the tile, each sample of a
+  multisampled buffer, is the tile's value. A tile neither plain nor solid
+  is still read as plain (F10), and copies that differ are refused by
+  name. This also decodes a solid tile of a compressed depth buffer (the
+  other K7 line of the same group).
+- **L3. Tests.** `zs.rs`:
+  `a_solid_tile_of_a_compressed_stencil_buffer_is_its_value` (a corner
+  tile cut by the edge, and copies that differ),
+  `a_solid_tile_of_a_4_sample_stencil_or_a_depth_buffer_is_its_value`,
+  and `metadata_marked_uncompressed_or_zero_is_plain_and_another_mode_undefined`
+  in place of the test of `check_plain`. `render_tests.rs`:
+  `a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_solid_tile_is_decoded`
+  renders a job that loads a compressed depth buffer with one solid tile
+  of 0.75 and checks that every pixel of that tile stores 0.75 and every
+  other pixel its value.
+- **L4. The stencil reference.** GZ31e's draw of a fragment shader that
+  writes the stencil reference (`VK_EXT_shader_stencil_export`) is the fix
+  of the K7 line: the three cases with it no longer name it, and in
+  `random_111` deqp-vk verifies the depth and the stencil attachment.
+  Nothing was added for it.
+
+**The rerun.** The 14 cases of `measure/gz31l/cases.txt` (every case of
+`gz31f-pipeline.monolithic.txt.gz` with a line of K3, K5, the solid
+stencil tile or the stencil reference), on helios on 2026-12-12, in
+`/home/vmlab/src/stc/b2101` (assets copied from `b2087/assets`), on
+`3afad4e2b`, on lavapipe (Mesa 26.3.1, `vulkan-swrast 1:26.3.1-3`) in its
+container, one run of 193 s, 90 s of it in the cases. The lines are in
+`measure/gz31l/lavapipe-pipeline.monolithic.txt.gz`.
+
+| Cause | Cases | Pass | Fail |
+|---|---|---|---|
+| K3 render target format | 9 | 9 | 0 |
+| K5 swizzle | 2 | 2 | 0 |
+| solid stencil tile and stencil reference (`ds_resolve_sample_zero`) | 1 | 1 | 0 |
+| stencil reference (`random_111`) | 1 | 0 | 1 |
+| solid depth tile and stencil reference (`random_191`) | 1 | 0 | 1 |
+| **all** | 14 | 12 | 2 |
+
+What is left:
+
+- **L5. `random_111`**
+  (`multisample.misc.dynamic_rendering.multi_renderpass...random_111`)
+  fails with no line of vmlab-hv: "Verification failed for color
+  attachment 3 for 4503 pixel(s)", the `r16g16b16a16_sint` attachment;
+  colour attachments 1 and 2, the depth and the stencil pass. A new cause,
+  not looked into.
+- **L6. `random_191`** is refused by lavapipe: "a render pass of 2
+  samples, which llvmpipe ... does not give every colour framebuffer
+  (GZ26b2c)", as GZ31d's E4. Before it, four textures fail on "a solid
+  tile (0, 0) of level 0, layer 0 of a multisampled image": a compressed
+  multisampled image sampled with a solid tile, which
+  `Miptree::resolve_compression` refuses. A cause of its own, for the
+  leader to card. Its depth tile no longer fails.
+- **L7. The tests of `apple::agx` on lavapipe** (`measure/gz6/run.sh`'s
+  lavapipe half, without its RADV run, by `b2101-gz6.sh` on helios), on
+  `146f46cec`: 425 passed, 0 failed, 1 ignored, the new tests among them.
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2101 GZ28_LAVAPIPE=1 GZ28_NAMES=hv/docs/plans/phase-asahi/measure/gz31l/cases.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh pipeline.monolithic 0
+```
+
+## GZ31m: an integer attachment of a partial write mask (L5), and a solid tile of a multisampled texture (L6, card #2106)
+
+Codes `N1` to `N6` belong to this section. No Apple file is in the repo or
+in CI (C2). The card ran on lavapipe only, in the container of MD15: no
+host GPU and no lock.
+
+- **N1. The cause of L5.** In `random_111` the `r16g16b16a16_sint`
+  attachment is written one channel per pass, red, green, then blue,
+  through the colour write mask of each pass (blending off), and it moves
+  between render targets 2, 3 and 1. Mesa's fragment program stores the
+  channel with a masked `st_tile`, and since GZ31i the output takes the
+  store's components, so the host pipeline's `colorWriteMask` is that one
+  channel. Probes of one pixel showed the first pass correct, the second
+  pass loading the target correctly, and the store after it holding green
+  with red, blue and alpha zero. A pipeline whose mask for the target was
+  empty still wrote it at attachment 3, while the mask was kept at
+  attachment 2: lavapipe wrote every component of the `R16G16B16A16_SINT`
+  attachment whose write mask was partial at attachment indices 1 and 3.
+  This is what was seen, and llvmpipe's source was not traced to the
+  line. The deqp image of the attachment then had only the last pass's
+  channel, so all 4,503 pixels (79 by 57) failed.
+- **N2. The fix of L5.** The model no longer depends on the host's
+  partial write mask for an integer target. `Bindings::target_components`
+  gives the translator the component count of each render target's format
+  (`draw.rs`). When the `st_tile`s of a fragment program write only some
+  of the components of a `Uint` or `Sint` target, the output starts at the
+  target's value: it is read as an input attachment, as `tile_prologue`
+  reads a tile the program loads (`frag.rs`, the new `load_tile`).
+  The output then holds every component and its mask is all four, so the
+  host attachment takes the whole value. A float target, a store of every
+  component and a target with no known format are as before.
+- **N3. The fix of L6.** `Miptree::resolve_compression` decodes a solid
+  tile of a multisampled compressed image as GZ28a does for one sample.
+  A tile is 16 by 16 samples, which is 8 by 8 pixels of 4 samples and 16
+  by 8 of 2. Mesa's `libagx_fast_clear` writes the colour into every
+  sample of the tile's first 8 pixels, so each sample of each pixel of the
+  tile becomes that colour. Copies that differ are refused by name.
+- **N4. Tests.** `translate::frag::tests::a_partial_store_into_an_integer_target_loads_the_target_and_writes_all`
+  checks five cases. A partial store into an integer target of 4, 3 or
+  2 components reads one input attachment and writes all four. A target
+  of unknown format keeps the store's mask, and so do a full store and a
+  float target. `texture_tests::a_solid_tile_of_a_multisampled_texture_is_its_colour_in_every_sample`
+  covers 4 and 2 samples on a 40 by 20 image. It uses an inner solid tile
+  and a tile cut by the edge, checks every sample of every pixel, and
+  checks the refusal of copies that differ. The tests of `apple::agx` on
+  lavapipe (`b2106-devlvp.sh apple::agx`, as `measure/gz6/run.sh`'s
+  lavapipe half) on `b8d516fe4`: 434 passed, 0 failed, 1 ignored.
+
+**The rerun.** Before: on `3ca507aa6` (the `next` the card started from).
+After: on `b8d516fe4`. Both ran on helios on 2026-12-12, in
+`/home/vmlab/src/stc/b2106` (assets copied from `b2087/assets`), on
+lavapipe (Mesa 26.3.1, `vulkan-swrast 1:26.3.1-3`) in its container. The
+cases are the two of the card, and the 20 cases of the same format set
+(`r8g8b8a8_unorm_r16g16b16a16_sfloat_r16g16b16a16_sint_d32_sfloat_s8_uint`)
+in both groups, `multi_renderpass` and `dynamic_rendering.multi_renderpass`
+(`measure/gz31m/cases.txt`). The lines are in
+`measure/gz31m/lavapipe-before-pipeline.monolithic.txt.gz` and
+`measure/gz31m/lavapipe-pipeline.monolithic.txt.gz`. The after runs took
+113 s for the two cases and 204 s for the 20.
+
+| Cases | Before: pass | Before: fail | After: pass | After: fail |
+|---|---|---|---|---|
+| `random_111` (dynamic rendering, L5) | 0 | 1 | 1 | 0 |
+| the 20 of the format set (both `random_111` among them) | 2 | 18 | 20 | 0 |
+| `random_191` (L6) | 0 | 1 | 0 | 1 |
+
+Before, 16 of the 18 failed on colour attachment 3 and `random_79` (both
+groups) failed on attachments 1 and 2. Every one is the integer
+attachment of a pass with a partial mask.
+
+What is left:
+
+- **N5. `random_191`** is still refused by lavapipe, as before (GZ31l's
+  L6). The solid tile line ("a solid tile (0, 0) of level 0, layer 0 of a
+  multisampled image") is gone. Its four textures now stop at the host:
+  "a texture of `R32_SFLOAT` (and `R8G8B8A8_UNORM`, `R16G16B16A16_SINT`,
+  `R16G16B16A16_SFLOAT`) of 2 samples, which llvmpipe ... has no host
+  image of", beside the 2-sample render pass of GZ26b2c. Both are limits
+  of llvmpipe. The case needs a GPU that has 2-sample images, and this
+  card did not use one.
+- **N6. The fix is in the model for every driver.** A program with a
+  partial store into an integer target now reads the target as an input
+  attachment. This costs a read where the host honours the mask. Nothing
+  was measured on a GPU: this card did not use the host GPU.
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2106 GZ28_LAVAPIPE=1 GZ28_NAMES=hv/docs/plans/phase-asahi/measure/gz31m/cases.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh pipeline.monolithic 0
+```
+
+## GZ31j: normalised vertex loads and a vertex shader's image load (K1 and K7's `smpi`, card #2099)
+
+Codes `J1` to `J4` are new and belong to this section. No Apple file is
+in the repo or in CI (C2).
+
+- **J1. The normalised formats of a `load`.** `TexelFormat::isa_norm`
+  (`texel.rs`) gives `u8norm`, `s8norm`, `u16norm` and `s16norm` as the
+  format of one component: an element of 1 or 2 bytes whose one channel
+  is a unorm or snorm of 8 or 16 bits. A `load` (`vertex.rs`) reads each
+  component of the mask from the next element, as it does for `i8` and
+  `i16`, and converts it with the conversion images by address already
+  had (`decode_texel`): a unorm channel over its largest value, a snorm
+  channel over its largest positive value and at least -1, Vulkan's
+  rules. A 16-bit register takes the half float, as for the packed
+  formats of GZ28r and GZ31c. `f16` and the other formats that convert
+  are still refused by name. Test:
+  `a_load_of_a_normalised_format_converts_each_element`
+  (`vertex_tests.rs`), the four formats over four vertices with the
+  largest, smallest, middle and most negative values, against
+  Vulkan's conversions written out in the test, the translated module
+  and the model (`TexelFormat::decode`).
+- **J2. A vertex shader's storage image load.** The vertex shader of
+  `memory.pipeline_barrier.all.8192_vertex_buffer_stride_4` loads a
+  storage image through a state slot (an `smpi` marked `rw`). As GZ28e
+  did for a fragment shader, the draw now names each storage image of a
+  vertex shader's state slots by address (`draw::storage_images`, the
+  former `fragment_storage_images`), and the translation reads the texel
+  from guest memory (`sample.rs`, and `texel.rs`, whose read by address
+  refused every stage but a kernel and a fragment program). A vertex
+  shader's `imgw` stays refused by name. Test:
+  `a_vertex_shader_loads_a_storage_image_by_address` (`spill_tests.rs`),
+  the refusal without the image by address and each vertex's texel with
+  it.
+- **J3. The assets.** Copied from `b2087/assets`, which card #2087 built
+  with `run.sh assets` on 2026-12-12.
+- **J4. The rerun.** The 15 cases of the two causes in GZ31f (14 of K1 in
+  `pipeline.monolithic.vertex_input`, the `smpi` case of K7 in `memory`)
+  were rerun on helios on 2026-12-12 in the work folder
+  `/home/vmlab/src/stc/b2099`, on lavapipe in the archlinux container
+  (`GZ28_LAVAPIPE=1`, Mesa 26.3.1, MD15), at `452a61824`. No host GPU and
+  no lock. All 15 pass. No case logs a line of vmlab-hv at the level WARN.
+  84.6 s of case time, the slowest case 7.7 s. The lines are in
+  `measure/gz31/gz31j-pipeline.monolithic.txt.gz` and
+  `measure/gz31/gz31j-memory.txt.gz`.
+
+| Group | Cases | Pass | Fail |
+|---|---|---|---|
+| memory.pipeline_barrier | 1 | 1 | 0 |
+| pipeline.monolithic.vertex_input | 14 | 14 | 0 |
+| **all** | 15 | 15 | 0 |
+
+```
+GZ28_LAVAPIPE=1 GZ28_DIR=<work folder> GZ28_NAMES=<the 14 names> measure/gz28/run.sh pipeline.monolithic
+GZ28_LAVAPIPE=1 GZ28_DIR=<work folder> GZ28_NAMES=<the 1 name> measure/gz28/run.sh memory
+python3 measure/gz28/table.py measure/gz31/gz31j-pipeline.monolithic.txt.gz 3
+```
+
 ## GZ31i: a sampled `A2B10G10R10_SINT`, a masked tile store, and E1 of GZ31d (card #2093)
 
 Codes `F1` to `F4` belong to this section.

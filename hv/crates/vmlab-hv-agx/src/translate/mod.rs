@@ -190,6 +190,15 @@ pub struct Bindings {
     /// program clears an `rgba8i` or `rg32i` target so, and a fragment
     /// shader writes an `ivec` output so.
     pub sint_targets: Vec<u32>,
+    /// The components of the format of each render target, by render
+    /// target (GZ31m). A fragment program whose `st_tile`s write only some
+    /// of the components of an integer target loads the target's value
+    /// first, as it loads a tile it reads (`frag.rs`), so that its output
+    /// holds every component and the host attachment takes all of them:
+    /// lavapipe wrote every component of an integer attachment whose write
+    /// mask was partial (L5 of GZ31l). A target not named here keeps the
+    /// components outside the stores by the host's write mask alone.
+    pub target_components: Vec<(u32, u32)>,
     /// The coefficient register bindings of a fragment program (GF15).
     pub varyings: Vec<CfBinding>,
     /// The `slot` of a binding of [`Bindings::varyings`] is a UVS index,
@@ -207,6 +216,13 @@ pub struct Bindings {
     /// bits and the viewport its high 16; the module writes the layer to
     /// `Layer`.
     pub uvs_layer: Option<u32>,
+    /// The user clip distances of a vertex program (GZ31k): the UVS index
+    /// of the distance of plane 0 and the count of planes, each next
+    /// plane at the next index. Mesa puts them last in the UVS (`enum
+    /// uvs_group` of `agx_uvs.h`) and names planes 0 to the count less one
+    /// in the Output Select (`agx_nir_lower_uvs`). The module writes them
+    /// to the host's `ClipDistance`, an array of the count.
+    pub uvs_clip: Option<(u32, u32)>,
     /// The size of the UVS of a vertex program, from the VDM state: the
     /// indices a `st_var` whose index is a register may write (GZ18b); 0
     /// when it is not known.
@@ -383,6 +399,10 @@ pub struct Interface {
     /// it: the host's `shaderOutputLayer`, through
     /// `SPV_EXT_shader_viewport_index_layer`.
     pub layer: bool,
+    /// The clip distances a vertex program writes to `ClipDistance`
+    /// (GZ31k): the size of the array, 0 for none. It needs the host's
+    /// `shaderClipDistance` and as many `maxClipDistances`.
+    pub clip_distances: u32,
     /// A fragment program reads `PrimitiveId` (GZ30e: coefficient source
     /// 3, [`SLOT_PRIMITIVE_ID`]): the `Geometry` capability, which needs
     /// the host's `geometryShader`.
