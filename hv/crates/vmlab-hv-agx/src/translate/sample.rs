@@ -420,7 +420,10 @@ impl Tx<'_> {
         let slot = match (heap.kind, texture.kind) {
             (Kind::None, Kind::Ts) => texture.value as u32,
             (Kind::Uniform, Kind::Reg)
-                if !self.in_preamble && self.found.computed.contains_key(&ins.offset) =>
+                if self
+                    .found
+                    .computed
+                    .contains_key(&(self.in_preamble, ins.offset)) =>
             {
                 return Err("a level query of a texture at an offset the thread computes".into());
             }
@@ -549,13 +552,14 @@ impl Tx<'_> {
         // its key (`computed.rs`); it has no slot.
         // GZ28v: so is a state slot that a state store filled at an
         // offset the preamble computes, by the key the store kept.
+        // GZ31s: a sample of the preamble too, at an offset the preamble
+        // computes.
         let computed = match (heap.kind, texture.kind) {
-            (Kind::Uniform, Kind::Reg) if !self.in_preamble => self
+            (Kind::Uniform, Kind::Reg) => self
                 .found
                 .computed
-                .get(&ins.offset)
-                .copied()
-                .map(KeyFrom::Memory),
+                .get(&(self.in_preamble, ins.offset))
+                .map(|(base, _)| KeyFrom::Memory(*base)),
             (Kind::None, Kind::Ts) if self.found.computed_slot(false, texture.value as u32) => {
                 if self.in_preamble {
                     return Err(
