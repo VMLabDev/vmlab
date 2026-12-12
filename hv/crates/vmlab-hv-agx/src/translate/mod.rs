@@ -499,8 +499,10 @@ pub fn translate(
     if bindings.computed == Computed::Refused
         && let Some((part, offset, op)) = found.first_computed()
     {
-        let why = if op == "smpf" {
+        let why = if part == "main" {
             "a texture at an offset the thread computes, and the draw ran no probe (rung 2 of GD18, GZ24)"
+        } else if matches!(op, "smpf" | "smpi") {
+            "a texture at an offset that the preamble computes, and the draw ran no probe (rung 2 of GD18, GZ31s)"
         } else {
             "a descriptor offset that the preamble computes, and the draw ran no probe (rung 2 of GD18, GZ28v)"
         };
@@ -1315,14 +1317,16 @@ impl<'a> Tx<'a> {
                         Some(2) => self.layer_id(),
                         // GZ26b4: the coverage of a program that writes
                         // a multisampled spilled render target by
-                        // address (`internal_coverage_mask`). An
-                        // invocation runs for one sample here, so its
-                        // coverage is that sample's bit.
+                        // address (`internal_coverage_mask`): the
+                        // invocation's sample, unless `sample_mask`
+                        // killed it (S4 of GZ31h, `frag::coverage`).
+                        Some(60) if self.stage == Stage::Fragment => self.coverage(),
                         // GZ26b2d: `input_sample_mask`, the samples the
                         // invocation covers, which Mesa's read of a
                         // multisampled input attachment walks: its own
-                        // sample's bit, for the same reason.
-                        Some(60 | 124) if self.stage == Stage::Fragment => self.sample_bit(),
+                        // sample's bit, as an invocation runs for one
+                        // sample here.
+                        Some(124) if self.stage == Stage::Fragment => self.sample_bit(),
                         // GZ28: whether the invocation is not a helper,
                         // Mesa's `load_helper_invocation`.
                         Some(63) if self.stage == Stage::Fragment => self.active_thread(),

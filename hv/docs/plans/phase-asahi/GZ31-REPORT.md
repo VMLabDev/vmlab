@@ -375,6 +375,196 @@ The helper `b2131-measure.sh <list> <from> <count> <every>` on helios ran
 the two modes of one group side by side, and `b2131-compare.py <old>
 <new>` compared their `@R` lines.
 
+## GZ31u: the background program's load of an attachment that is not stored (S3), and the empty sample mask of a multisample resolve (S4, card #2127)
+
+Codes `V1` to `V7` belong to this section. Its sources are S3 and S4 of
+GZ31h. No Apple file is in the repo or in CI (C2). The card ran on
+lavapipe only, in the container of MD15: no host GPU and no lock.
+
+- **V1. The cause of S3.** Mesa's `hk_build_bg_eot` loads every colour
+  attachment of load op `LOAD` from texture slot `2 * rt`, whether the
+  render pass stores it or not, and its end-of-tile program stores only
+  the attachments of store op `STORE` (or with a resolve). Since F3 of
+  GZ26b, the load of an attachment that is not stored is bound to an image
+  of no contents and its write is discarded. That image took one class for
+  all such loads, the class of the discarded writes, and when the
+  discarded writes had more than one class (an `r32_uint` attachment and
+  an `r8g8b8a8_unorm` one, both loaded and neither stored) the class was
+  none, and the program was refused with "texture slot N is not the load
+  of a stored render target". The `attachment` and `attachment_allocation`
+  cases have random formats and load and store ops, so it was those.
+- **V2. The fix of S3** (`background.rs`). Each load of an attachment that
+  is not stored takes the class the discarded number already has (the
+  number `discard_map` gave its write), else the class of the first
+  discarded write, else float, and the host makes that image of that
+  class. What the load samples is never seen, as its write is discarded,
+  so only the class of the image and of the sample must agree.
+- **V3. The cause of S4.** The cases write four colour attachments of one
+  format. Every failing case of 4 samples is of a format of 8 or more tile
+  bytes a sample (`r16g16b16a16`, `r32g32`, `r32g32b32a32`, and
+  `a2b10g10r10_uint`, which the tile keeps as four `i16`). Mesa's
+  tilebuffer layout (`agx_build_tilebuffer_layout`) spills an attachment
+  that would make a tile of 16 by 16 pixels larger than
+  `MAX_BYTES_PER_TILE` (32,767 bytes): of 8-byte samples at 4 samples the
+  fourth (32 bytes times 256 pixels times 4 samples), of 16-byte samples
+  more. The fragment program writes a spilled target by address with
+  `imgw`, one sample at a time, only where
+  `internal_coverage_mask` has the sample (`store_memory` of
+  `agx_nir_lower_tilebuffer.c`). The deqp shader writes `gl_SampleMask`
+  from a push constant, which the program applies with `sample_mask` at
+  its start. The translator gave `internal_coverage_mask` as the
+  invocation's sample bit, without the samples `sample_mask` killed, so a
+  mask of 0 still wrote the spilled target, and so did every mask without
+  sample 0 into sample 0. The cases of 4-byte formats spill nothing and
+  passed. A debug log of one failing and one passing case showed the
+  difference: the failing case's draws "store" through a PBE descriptor,
+  and the program of the test's draw (`r16g16b16a16_uint`) stores three
+  tile offsets with `st_tile` and the fourth target with `imgw`, after a
+  read of `internal_coverage_mask` that follows `sample_mask r0l, r0h`.
+- **V4. The fix of S4** (`translate/frag.rs`, `coverage`). In a fragment
+  program `internal_coverage_mask` is the invocation's sample bit less the
+  killed mask of `sample_mask` (GH5). `input_sample_mask`, the
+  rasteriser's coverage, stays the sample's bit.
+- **V5. Tests.** `render_tests::loads_of_two_unstored_attachments_of_different_classes_are_discarded`
+  loads an `r32_uint` attachment from slot 0 into tile offset 0 and an
+  `r8g8b8a8_unorm` one from slot 2 into offset 4, with render target 2 the
+  only one stored, and checks that each load is bound to the number of its
+  discarded write, of its class; before, it was refused.
+  `translate::kernel::tests::the_coverage_mask_drops_the_samples_sample_mask_killed`
+  runs `sample_mask 255, 0` and `sample_mask 4, 0` before a read of
+  `internal_coverage_mask` and of `input_sample_mask` in the executor:
+  the first gives 0 for a killed sample and the sample's bit for a live
+  one, the second the sample's bit. The tests of `apple::agx` on lavapipe
+  (`b2127-devlvp.sh apple::agx`) on `7b96286a5`: 441 passed, 0 failed, 1
+  ignored.
+- **V6. The cases of 2 samples are not shown.** llvmpipe has no image of 2
+  samples ("a texture of ... of 2 samples, which llvmpipe ... has no host
+  image of", GZ26b2c), so every 2-sample case of the lists fails on
+  lavapipe before and after, the 6 of S4 among them (S4's 18 of GZ31h are
+  12 of 4 samples and 6 of 2). The 2-sample cases of S4 are of 16-byte
+  formats, which spill at 2 samples too, so they are of the same cause;
+  they need a GPU with 2-sample images, and this card used none.
+- **V7. The fix is in the model for every driver.** Neither fix depends on
+  the host.
+
+**The rerun.** Before: on `de0f66f15` (the `next` the card started from,
+with the case lists). After: on `7b96286a5`. Both ran on helios on
+2026-12-12, in `/home/vmlab/src/stc/b2127` (assets copied from
+`gpu-assets`), on lavapipe (Mesa 26.3.1, `vulkan-swrast 1:26.3.1-3`) in its
+container. The cases are the 28 of GZ31h with S3's line (22 failures and 6
+that passed with it), the 18 of S4, and the 125 `multisample_resolve`
+cases of GZ31h that passed, as a check (`measure/gz31u/cases-<group>.txt`,
+by set in `cases-s3-`, `cases-s4-` and `cases-s4-pass-<group>.txt`). The
+lines are in `measure/gz31u/lavapipe-before-<group>.txt.gz` and
+`measure/gz31u/lavapipe-<group>.txt.gz`. The after runs took 256 s and
+165 s.
+
+| Cases | Before: pass | Before: fail | After: pass | After: fail |
+|---|---|---|---|---|
+| S3 | 6 | 22 | 28 | 0 |
+| S4 of 4 samples | 0 | 12 | 12 | 0 |
+| S4 of 2 samples (V6) | 0 | 6 | 0 | 6 |
+| passing `multisample_resolve` of GZ31h, 4 samples | 49 | 0 | 49 | 0 |
+| passing `multisample_resolve` of GZ31h, 2 samples (V6) | 3 | 73 | 3 | 73 |
+
+After, no line of vmlab-hv names the background program, and no case
+changed from pass to fail. The only lines at WARN are the 2-sample limits
+of llvmpipe and one slow job.
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2127 GZ28_LAVAPIPE=1 GZ28_PRINT=1 \
+  GZ28_CASES=hv/docs/plans/phase-asahi/measure/gz31u/cases-renderpasses.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh renderpasses 0 100000 1
+GZ28_DIR=/home/vmlab/src/stc/b2127 GZ28_LAVAPIPE=1 GZ28_PRINT=1 \
+  GZ28_CASES=hv/docs/plans/phase-asahi/measure/gz31u/cases-renderpasses.dynamic_rendering.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh renderpasses.dynamic_rendering 0 100000 1
+```
+
+The debug log of V3 is `GZ28_LOG=info,vmlab_hv_devices::apple::agx=debug`
+with `GZ28_CASES=hv/docs/plans/phase-asahi/measure/gz31u/diag-s4.txt`.
+
+## GZ31s: a descriptor offset that the preamble computes in `smpi` and `smpf` (S1 of GZ31h, card #2125)
+
+Codes `U1` to `U5` belong to this section; `S1` to `S8` are those of
+GZ31h. No Apple file is in the repo or in CI (C2).
+
+- **U1. The cause.** Mesa's Vulkan driver hoists a sample whose descriptor
+  index is uniform into the preamble: the preamble computes the offset into
+  the descriptor set from a uniform and samples in the memory form there
+  (`smpi` of a texel buffer, `smpf` of a texture), with the base in a
+  uniform pair. `bindless::find` took a computed offset of the memory form
+  in the main part only (rung 2, GZ24) and a computed state store (GZ28v),
+  and refused a sample of the preamble by the line of S1.
+- **U2. The fix.** The translated preamble runs in each thread of the
+  module, as GZ28v's state stores do, so such a sample takes rung 2 as one
+  of the main part does. `Found::computed` is keyed by the part and the
+  offset and keeps the instruction; `sample.rs` takes the key of a sample
+  of either part from the base and the offset register, the probe puts it
+  into its set, and the real draw or launch samples or fetches the element
+  of the table that holds it. A refusal without a probe names the
+  instruction and its part ("a texture at an offset that the preamble
+  computes, and the draw ran no probe"). Vertex and fragment shaders and
+  kernels take the same path.
+- **U3. The tests** (`computed_tests.rs`):
+  `a_sample_of_the_preamble_at_an_offset_the_preamble_computes_takes_the_probe`
+  (`smpf` and `smpi`, the refusal in all three stages and the keys of the
+  probe), `the_real_draw_takes_the_texture_of_a_preamble_sample_from_its_table`
+  (a sample and a fetch take their table element, a key the probe did not
+  see counts a miss) and
+  `a_kernel_takes_a_preamble_sample_at_an_offset_the_preamble_computes`.
+  `bindless_tests.rs`'s refusal of such a sample became
+  `a_sample_in_memory_at_an_offset_the_preamble_computes_takes_the_probe`.
+- **U4. The rerun.** The 184 cases whose first line in GZ31h was S1's
+  (183 of `binding_model`, 1 of `robustness`) were rerun on lavapipe in the
+  container (MD15) on helios on 2026-12-12, in the work folder
+  `/home/vmlab/src/stc/b2125`, on the code at `79c3f4519` (the fix; the
+  later commits only format and rename tests), with the assets of
+  `/home/vmlab/src/stc/gpu-assets` copied, by
+  `GZ28_LAVAPIPE=1 GZ28_NAMES=<the names> measure/gz28/run.sh <group>`
+  (lavapipe of `vulkan-swrast 1:26.3.1-3`). 91 Pass and 93 Fail; no case
+  logs S1's line now, none was without a result and no line was cut by
+  the kernel. Case time 346 s, the slowest case 5.8 s
+  (`shader_access.primary_cmd_buf.bind.uniform_texel_buffer.tess_eval.multiple_descriptor_sets.multiple_contiguous_descriptors.offset_zero`).
+  The lines are in `measure/gz31/gz31s-lavapipe.txt.gz` (the `@H` lines
+  at the level INFO that are not channel errors left out, as GZ31 did).
+- **U5. What the 93 failures stop at now.** Each is a later cause that S1
+  hid, all of them causes GZ31h named already or limits of rung 2's one
+  table (below). None is a wrong result without a line.
+
+| Group | Cases | Pass | Fail |
+|---|---|---|---|
+| binding_model.descriptorset_random | 91 | 13 | 78 |
+| binding_model.mutable_descriptor | 57 | 42 | 15 |
+| binding_model.shader_access | 35 | 35 | 0 |
+| robustness.buffer_access | 1 | 1 | 0 |
+| **all** | 184 | 91 | 93 |
+
+| First line of vmlab-hv (with or without the `channel error` prefix) | Cases | Groups |
+|---|---|---|
+| draw N: the fragment shader at X: preamble offset X: smpi: rw outside a fetch of a kernel (S2) | 29 | `descriptorset_random` 29 |
+| draw N: the fragment shader at X: a storage image of state slot N, which no state store fills (S6) | 22 | `descriptorset_random` 22 |
+| the kernel of the launch at X: no texture word and no state store names state slot N (S6) | 19 | `mutable_descriptor` 15, `descriptorset_random` 4 |
+| draw N: the fragment shader at X: main offset X: smpi: rw outside a fetch of a kernel (S2) | 6 | `descriptorset_random` 6 |
+| draw N or the kernel of the launch at X: the descriptor of a texture at a computed offset at X: no entry at level N (S6) | 9 | `descriptorset_random` 9 |
+| the kernel of the launch at X: textures at computed offsets of two classes, Sint and Float (or Float and Sint), which one table of one image type does not hold | 3 | `descriptorset_random` 3 |
+| draw N: the fragment shader at X: main offset X: smpi: the table of computed textures sampled as two kinds of image | 2 | `descriptorset_random` 2 |
+| draw N or the kernel of the launch at X: main offset X: imgw: a PBE descriptor from the heap with no image by address | 3 | `descriptorset_random` 3 |
+
+The last three are new to the sample: rung 2 keeps one table of one image
+type and one class per module (GZ24), and a `descriptorset_random` shader
+that indexes sampled images of two classes or two types by computed
+offsets is refused by name. A PBE descriptor from the heap at an offset no
+trace knows (GZ16e) is refused by the `imgw`.
+
+```
+GZ28_LAVAPIPE=1 GZ28_DIR=<work folder> GZ28_NAMES=<the 183 names> measure/gz28/run.sh binding_model
+GZ28_LAVAPIPE=1 GZ28_DIR=<work folder> GZ28_NAMES=<the 1 name> measure/gz28/run.sh robustness
+```
+
+The names are the cases of `gz31h-binding_model.txt.gz` and
+`gz31h-robustness.txt.gz` whose first `@H` line holds "a descriptor
+offset that the preamble computes".
+
 ## GZ31t: a read-write image access in a fragment shader (S2, card #2126)
 
 Codes `T1` to `T7` belong to this section. No Apple file is in the repo or
