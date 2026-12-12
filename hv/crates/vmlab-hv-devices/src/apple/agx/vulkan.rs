@@ -1510,9 +1510,10 @@ struct Features {
 /// behaviour". The translation keeps that coordinate, so without a
 /// robustness feature the host's result is undefined: lavapipe reads
 /// zero, a GPU that clamps an array layer reads a texel of the last layer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum RobustImages {
     /// Neither feature: the host's own behaviour outside an image.
+    #[default]
     None,
     /// `robustImageAccess` (Vulkan 1.3): zero, or an alpha of one.
     Access,
