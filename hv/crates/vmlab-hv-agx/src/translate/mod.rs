@@ -77,7 +77,8 @@ pub use bindless::{
 };
 pub use bindless::{computed_samples, computed_state_slots};
 pub use computed::{
-    COMPUTED_PBE_SLOT, COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY, MAX_COMPUTED_PBES,
+    COMPUTED_LOAD_SLOT, COMPUTED_PBE_SLOT, COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY,
+    MAX_COMPUTED_LOADS, MAX_COMPUTED_PBES,
     MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST, PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT,
     PROBE_TRIES, PUSH_KERNEL_LOOKUP, PUSH_KERNEL_PROBE, PUSH_LOOKUP, PUSH_PROBE, SAMPLER_KEY,
     SAMPLER_TABLE_BINDING, TABLE_BINDING, TableTag, key_address, key_is_pbe, key_tag, probe_slot,
@@ -273,6 +274,13 @@ pub struct Bindings {
     /// the program computes put in the probe's set, with the slot of its
     /// image by address in [`Bindings::address_images`] (U3 of GZ31t).
     pub computed_pbes: Vec<(u64, u32)>,
+    /// GZ32g (N1 of GZ31t): the key of each texture of the table whose
+    /// image the program also writes by address, with the slot of its
+    /// image by address in [`Bindings::address_images`]. A load (`rw`) at
+    /// a computed offset of such a key reads the texel in guest memory,
+    /// so it sees the program's own stores, where the table's host copy
+    /// was made before the draw.
+    pub computed_loads: Vec<(u64, u32)>,
     /// #1889: a vertex or fragment shader of a draw counts the steps of its
     /// loops against a budget of the submission, as a kernel always does
     /// (#1882): a program with a loop then takes [`STEPS_PUSH_BYTES`] of

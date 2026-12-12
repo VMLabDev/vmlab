@@ -133,6 +133,7 @@ fn a_table_takes_a_class_per_tag_and_refuses_one_tag_of_two() {
     let table = draw::Table {
         textures: vec![descriptor(0), descriptor(3), descriptor(0)],
         tags: vec![4, 9, 4],
+        keys: Vec::new(),
         samplers: Vec::new(),
         pbes: Vec::new(),
     };
@@ -433,6 +434,7 @@ fn each_element_of_a_table_is_a_view_of_the_type_of_its_tag() {
             table_texture(Dimension::D2Array, 3, 0x16_0000_0000),
         ],
         tags: vec![3, 9],
+        keys: Vec::new(),
         samplers: Vec::new(),
         pbes: Vec::new(),
     };
@@ -457,7 +459,7 @@ fn each_element_of_a_table_is_a_view_of_the_type_of_its_tag() {
         ],
         ..Default::default()
     };
-    let parts = draw::table_parts(&i, &table, &[], "the draw").unwrap();
+    let parts = draw::table_parts(&i, &table, &[], &[], "the draw").unwrap();
     let got: Vec<(u32, vk::ImageViewType, u32)> = parts
         .textures
         .iter()
@@ -476,13 +478,13 @@ fn each_element_of_a_table_is_a_view_of_the_type_of_its_tag() {
         table_tags: Vec::new(),
         ..i.clone()
     };
-    assert!(draw::table_parts(&one, &table, &[], "the draw").is_err());
+    assert!(draw::table_parts(&one, &table, &[], &[], "the draw").is_err());
     // A key whose tag no sample of the program has is refused by name.
     let other = draw::Table {
         tags: vec![3, 11],
         ..table.clone()
     };
-    let e = draw::table_parts(&i, &other, &[], "the draw").unwrap_err();
+    let e = draw::table_parts(&i, &other, &[], &[], "the draw").unwrap_err();
     assert!(e.contains("which no sample of the program has"), "{e}");
 }
 
@@ -496,6 +498,7 @@ fn a_computed_load_of_an_image_the_program_writes_is_refused() {
     let table = draw::Table {
         textures: vec![table_texture(Dimension::D2, 2, at)],
         tags: vec![3],
+        keys: Vec::new(),
         samplers: Vec::new(),
         pbes: Vec::new(),
     };
@@ -509,12 +512,69 @@ fn a_computed_load_of_an_image_the_program_writes_is_refused() {
         }],
         ..Default::default()
     };
-    let e = draw::table_parts(&interface(true), &table, &[at], "the draw").unwrap_err();
+    let e = draw::table_parts(&interface(true), &table, &[at], &[], "the draw").unwrap_err();
     assert!(e.contains("which the program also writes"), "{e}");
     assert!(e.contains("computed texture 0"), "{e}");
     // Inside the image's span.
-    let e = draw::table_parts(&interface(true), &table, &[at + 64], "the draw").unwrap_err();
+    let e = draw::table_parts(&interface(true), &table, &[at + 64], &[], "the draw").unwrap_err();
     assert!(e.contains("also writes"), "{e}");
-    draw::table_parts(&interface(false), &table, &[at], "the draw").unwrap();
-    draw::table_parts(&interface(true), &table, &[0x40_0000_0000], "the draw").unwrap();
+    draw::table_parts(&interface(false), &table, &[at], &[], "the draw").unwrap();
+    draw::table_parts(&interface(true), &table, &[0x40_0000_0000], &[], "the draw").unwrap();
+}
+
+/// GZ32g (N1 of GZ31t): a texture of the table whose image the program
+/// writes is an image by address at a slot from `COMPUTED_LOAD_SLOT`, with
+/// its key, and a load of that key is no longer refused; a texture whose
+/// image the program does not write has none, and a load of a written
+/// image whose key has none stays refused by name.
+#[test]
+fn a_computed_load_of_an_image_the_program_writes_reads_it_by_address() {
+    use super::texture::Dimension;
+    use vmlab_hv_agx::translate::{COMPUTED_LOAD_SLOT, MAX_COMPUTED_LOADS};
+    let (at, other) = (0x15_0000_0000, 0x16_0000_0000);
+    let key = |a: u64| a | 3 << 40;
+    let table = draw::Table {
+        textures: vec![
+            table_texture(Dimension::D2, 2, at),
+            table_texture(Dimension::D2, 2, other),
+        ],
+        tags: vec![3, 3],
+        keys: vec![key(0x40), key(0x58)],
+        samplers: Vec::new(),
+        pbes: Vec::new(),
+    };
+    let loads = draw::computed_loads(&table, &[at + 64]);
+    assert_eq!(loads.len(), 1);
+    let (k, slot, image) = loads[0];
+    assert_eq!((k, slot), (key(0x40), COMPUTED_LOAD_SLOT));
+    assert_eq!((image.slot, image.layout.base), (COMPUTED_LOAD_SLOT, at));
+    assert!(draw::computed_loads(&table, &[0x40_0000_0000]).is_empty());
+
+    let tag = vmlab_hv_agx::translate::TableTag {
+        tag: 3,
+        image: table_image(1, false, Class::Uint),
+        load: true,
+    };
+    let i = vmlab_hv_agx::translate::Interface {
+        table_images: 2,
+        table_image: Some(table_image(1, false, Class::Uint)),
+        table_tags: vec![tag],
+        ..Default::default()
+    };
+    let by_address: Vec<(u64, u32)> = loads.iter().map(|(k, s, _)| (*k, *s)).collect();
+    let parts = draw::table_parts(&i, &table, &[at + 64], &by_address, "the draw").unwrap();
+    assert_eq!(parts.textures.len(), 2, "the table keeps its elements");
+    let e = draw::table_parts(&i, &table, &[at + 64], &[], "the draw").unwrap_err();
+    assert!(e.contains("which the program also writes"), "{e}");
+    // The other image, written too, past the most a draw names by address.
+    let many = draw::Table {
+        textures: vec![table.textures[0]; MAX_COMPUTED_LOADS as usize + 1],
+        tags: vec![3; MAX_COMPUTED_LOADS as usize + 1],
+        keys: (0..=u64::from(MAX_COMPUTED_LOADS)).map(|n| key(8 * n)).collect(),
+        ..table.clone()
+    };
+    assert_eq!(
+        draw::computed_loads(&many, &[at]).len(),
+        MAX_COMPUTED_LOADS as usize
+    );
 }

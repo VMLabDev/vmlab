@@ -801,7 +801,7 @@ fn translate_kernel(
             keys: draw::padded_keys(keys.to_vec()),
             // A kernel's load of an image it writes reads the table's copy,
             // as before GZ31z (GZ31t T5): no address is checked.
-            parts: draw::table_parts(i, t, &[], &what)?,
+            parts: draw::table_parts(i, t, &[], &[], &what)?,
         },
         None => KernelComputed::None,
     };

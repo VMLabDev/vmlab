@@ -316,7 +316,7 @@ impl Tx<'_> {
 
     /// The shape of an image load, and the refusal of what a load of an
     /// image does not take.
-    fn image_load_shape(&mut self, ins: &Instr) -> Result<Shape, String> {
+    pub(super) fn image_load_shape(&mut self, ins: &Instr) -> Result<Shape, String> {
         let (lod, zs) = (ins.srcs[4], ins.srcs[5]);
         if zs.kind != Kind::None {
             return Err("a load of a written image with an offset".into());

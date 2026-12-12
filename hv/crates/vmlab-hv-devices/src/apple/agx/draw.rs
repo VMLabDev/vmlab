@@ -2016,6 +2016,13 @@ fn build(
                 );
                 bindings.computed_pbes.push((key, at));
             }
+            // GZ32g (N1 of GZ31t): the textures of the table whose image
+            // the program also writes, by address, for a load of them.
+            let written = written_images(&bindings, &program);
+            for (key, at, image) in computed_loads(table, &written) {
+                bindings.address_images.push(image);
+                bindings.computed_loads.push((key, at));
+            }
         }
     }
     // GZ31j: a vertex shader's storage images, by address.
@@ -2104,6 +2111,7 @@ fn build(
             i,
             table,
             &written_images(&bindings, &program),
+            &bindings.computed_loads,
             &format!("{what} at {va:#x}"),
         )?,
         None => TableParts::default(),
@@ -2650,6 +2658,8 @@ pub struct Table {
     /// GZ31z: the tag of each texture's key (`translate::key_tag`): the
     /// sample that read it.
     pub tags: Vec<u16>,
+    /// GZ32g: the key of each texture, with its tag.
+    pub keys: Vec<u64>,
     /// GZ31z (U3 of GZ31t): the PBE descriptor at each key of an `imgw` at
     /// an offset the program computes (`translate::key_is_pbe`), with its
     /// key.
@@ -2689,6 +2699,7 @@ pub fn read_table(users: &mut UserVm, slot: u32, keys: &[u64]) -> Result<Table, 
             })?;
             table.textures.push(bytes);
             table.tags.push(translate::key_tag(*key));
+            table.keys.push(*key);
         }
     }
     Ok(table)
@@ -2754,10 +2765,13 @@ pub struct TableParts {
 /// image the program also writes, at an address of `written`, is refused
 /// by name: the load reads the table's host copy, made before the draw,
 /// so it would not see the program's own stores (N1 of GZ31t).
+/// GZ32g: unless its key is among `by_address`, the keys
+/// ([`computed_loads`]) whose load reads the image by address.
 pub fn table_parts(
     i: &translate::Interface,
     table: &Table,
     written: &[u64],
+    by_address: &[(u64, u32)],
     what: &str,
 ) -> Result<TableParts, String> {
     let mut out = TableParts {
@@ -2793,7 +2807,12 @@ pub fn table_parts(
             }
             let (descriptor, texture) = null_shaped(*descriptor, &element)?;
             let tree = texture.miptree()?;
+            let loaded_by_address = table
+                .keys
+                .get(n)
+                .is_some_and(|k| by_address.iter().any(|(b, _)| b == k));
             if used.is_some_and(|u| u.load)
+                && !loaded_by_address
                 && let Some(w) = written
                     .iter()
                     .find(|w| (texture.address..texture.address + tree.size).contains(w))
@@ -2815,6 +2834,46 @@ pub fn table_parts(
             .push(one().map_err(|e| format!("{what}, computed texture {n}: {e}"))?);
     }
     Ok(out)
+}
+
+/// GZ32g (N1 of GZ31t): the image by address of each texture of `table`
+/// whose image holds an address of `written`, at a slot from
+/// `translate::COMPUTED_LOAD_SLOT`, with its key: a load (`rw`) at a
+/// computed offset of such a key reads guest memory, so it sees the
+/// program's own stores (`Bindings::computed_loads`). A texture that is
+/// no image by address, or past `translate::MAX_COMPUTED_LOADS`, has none,
+/// and a load of it stays refused by name ([`table_parts`]); a sample of
+/// it reads the table's copy as before.
+pub fn computed_loads(
+    table: &Table,
+    written: &[u64],
+) -> Vec<(u64, u32, translate::AddressImage)> {
+    let mut out = Vec::new();
+    for (n, bytes) in table.textures.iter().enumerate() {
+        let Some(&key) = table.keys.get(n) else {
+            continue;
+        };
+        if out.len() >= translate::MAX_COMPUTED_LOADS as usize {
+            break;
+        }
+        let at = translate::COMPUTED_LOAD_SLOT + out.len() as u32;
+        let one = || -> Result<Option<translate::AddressImage>, String> {
+            let t = texture::decode_texture(bytes)?;
+            let tree = t.miptree()?;
+            if !written
+                .iter()
+                .any(|w| (t.address..t.address + tree.size).contains(w))
+            {
+                return Ok(None);
+            }
+            let image = WrittenImage::from_texture(&t)?;
+            image.address_image(at, t.swizzle).map(Some)
+        };
+        if let Ok(Some(image)) = one() {
+            out.push((key, at, image));
+        }
+    }
+    out
 }
 
 /// GZ31z (U3 of GZ31t): the image by address of each PBE descriptor of

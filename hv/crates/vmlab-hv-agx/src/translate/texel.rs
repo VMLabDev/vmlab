@@ -1396,6 +1396,21 @@ impl Tx<'_> {
         coord: &Operand,
         s: Shape,
     ) -> Result<(), String> {
+        let (texel, class) = self.texel_by_address(img, coord, s)?;
+        let mask = ins.modifier("mask").unwrap_or(0);
+        self.put_texel(&ins.dests[0], mask, class, texel)
+    }
+
+    /// The texel of the image by address `img` at the coordinate `coord`
+    /// of shape `s`, zero outside the level, and its class: what
+    /// [`Tx::image_read_by_address`] puts. GZ32g: a load at a computed
+    /// offset of an image the program writes takes it too.
+    pub(super) fn texel_by_address(
+        &mut self,
+        img: &AddressImage,
+        coord: &Operand,
+        s: Shape,
+    ) -> Result<(Id, Class), String> {
         // GZ31j: a vertex shader loads a storage image by address too; it
         // writes none so.
         if self.stage != super::Stage::Vertex {
@@ -1427,8 +1442,7 @@ impl Tx<'_> {
             });
         }
         let texel = self.m.emit(op::COMPOSITE_CONSTRUCT, &vec4(class), &parts);
-        let mask = ins.modifier("mask").unwrap_or(0);
-        self.put_texel(&ins.dests[0], mask, class, texel)
+        Ok((texel, class))
     }
 }
 

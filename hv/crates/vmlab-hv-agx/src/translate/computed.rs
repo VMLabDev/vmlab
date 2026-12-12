@@ -116,6 +116,11 @@ pub const TAG_PART_BYTES: usize = 2 << 13;
 /// them.
 pub const COMPUTED_PBE_SLOT: u32 = 1024;
 pub const MAX_COMPUTED_PBES: u32 = 64;
+/// GZ32g: the first slot of the images by address of the textures of a
+/// table that a load reads and the program writes
+/// ([`Bindings::computed_loads`](super::Bindings)), and the most of them.
+pub const COMPUTED_LOAD_SLOT: u32 = COMPUTED_PBE_SLOT + MAX_COMPUTED_PBES;
+pub const MAX_COMPUTED_LOADS: u32 = 64;
 
 /// The tag of a texture's key (GZ31z): which sample put it.
 pub fn key_tag(key: u64) -> u16 {
@@ -303,6 +308,63 @@ impl Tx<'_> {
                 Ok(())
             }
         }
+    }
+
+    /// GZ32g (N1 of GZ31t): the texel of a load (`rw`) at a computed
+    /// offset whose key is `key`, of the sample of `tag`: `texel`, the
+    /// fetch of the table's host copy, except where the key is one the
+    /// renderer names by address ([`Bindings::computed_loads`](super::Bindings)),
+    /// whose texel is read from guest memory, as GZ28e loads a slot the
+    /// draw names, so the load sees what the program wrote before it.
+    /// Each is a selection on the key; the lookup of the table counted
+    /// the miss of a key it does not hold.
+    pub(super) fn load_computed_by_address(
+        &mut self,
+        ins: &crate::isa::Instr,
+        key: Id,
+        tag: u16,
+        class: super::Class,
+        texel: Id,
+    ) -> Result<Id, String> {
+        let mine: Vec<(u64, u32)> = self
+            .bindings
+            .computed_loads
+            .iter()
+            .filter(|(k, _)| key_tag(*k) == tag)
+            .copied()
+            .collect();
+        if mine.is_empty() {
+            return Ok(texel);
+        }
+        let s = self.image_load_shape(ins)?;
+        let t = super::vec4(class);
+        let var = self.m.variable(num::SC_PRIVATE, &t);
+        self.m.emit_void(op::STORE, &[var, texel]);
+        let b = Type::Bool;
+        for (k, slot) in mine {
+            let img = self.address_image(slot).ok_or_else(|| {
+                format!("the loaded texture of key {k:#x} has no image by address")
+            })?;
+            if img.format.class() != class {
+                return Err(format!(
+                    "the loaded texture of key {k:#x} by address is of the class {:?}, and the load of {class:?}",
+                    img.format.class()
+                ));
+            }
+            let want = self.m.constant_u64(k);
+            let here = self.m.emit(op::I_EQUAL, &b, &[key, want]);
+            let then = self.m.id();
+            let merge = self.m.id();
+            self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+            self.m
+                .emit_void(op::BRANCH_CONDITIONAL, &[here, then, merge]);
+            self.m.label(then);
+            let (read, _) = self.texel_by_address(&img, &ins.srcs[3], s)?;
+            self.m.emit_void(op::STORE, &[var, read]);
+            self.m.emit_void(op::BRANCH, &[merge]);
+            self.m.label(merge);
+        }
+        Ok(self.m.emit(op::LOAD, &t, &[var]))
     }
 
     /// The class of the textures of a computed sample's tag (GZ31z).
