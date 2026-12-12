@@ -458,6 +458,11 @@ impl exec::DeviceMemory for KernelDevice<'_> {
 /// words after the words of a kernel.
 fn run_kernel(spirv: &[u32], device: &Device, uniforms: &[u32]) -> Vec<Sample> {
     let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    // The address table and the zero bytes ([`map_page`]).
+    push[0] = ADDRESS_TABLE as u32;
+    push[1] = (ADDRESS_TABLE >> 32) as u32;
+    push[2] = ZERO_BYTES as u32;
+    push[3] = (ZERO_BYTES >> 32) as u32;
     // A global size of one thread, no bound of its steps.
     push[4] = 1;
     push[6] = 1;
@@ -478,14 +483,7 @@ fn run_kernel(spirv: &[u32], device: &Device, uniforms: &[u32]) -> Vec<Sample> {
         device,
         asked: RefCell::new(Vec::new()),
     };
-    exec::dispatch(spirv, &grid, uniforms, &push, &mut memory).unwrap_or_else(|e| {
-        panic!(
-            "{e:?}; the words at the start of memory: {:?}",
-            (0..4u64)
-                .map(|i| device.words.borrow().get(&(0x200 + 0x10 * i)).copied())
-                .collect::<Vec<_>>()
-        )
-    });
+    exec::dispatch(spirv, &grid, uniforms, &push, &mut memory).unwrap();
     memory.asked.into_inner()
 }
 
@@ -952,6 +950,26 @@ const IMGW_COMPUTED: &str = "f1a18c80c24a0b00";
 /// The image the PBE descriptor names: 4 by 4 texels of four bytes.
 const IMG: u64 = 0x9000_0000;
 
+/// The address table of GD4 a kernel reaches guest memory through, and
+/// its eight zero bytes.
+const ADDRESS_TABLE: u64 = 0x1000_0000;
+const ZERO_BYTES: u64 = 0x2000_0000;
+
+/// Map the 16 KiB page of `va` to itself in the address table of
+/// `device`, as the renderer maps a page of guest memory to its host copy.
+fn map_page(device: &Device, va: u64) {
+    use crate::translate::{TABLE_SECOND, TABLE_TOP};
+    let mut w = device.words.borrow_mut();
+    let mut put = |at: u64, v: u64| {
+        w.insert(at, v as u32);
+        w.insert(at + 4, (v >> 32) as u32);
+    };
+    let second = ADDRESS_TABLE + 8 * TABLE_TOP;
+    put(ADDRESS_TABLE + 8 * ((va >> 25) & (TABLE_TOP - 1)), second);
+    put(second + 8 * ((va >> 14) & (TABLE_SECOND - 1)), va & !0x3fff);
+    put(ZERO_BYTES, 0);
+}
+
 fn computed_imgw() -> crate::program::Program {
     let s: String = [MOV_R1_U26, IMGW_COMPUTED, STOP].concat();
     let main: Vec<u8> = (0..s.len())
@@ -1014,7 +1032,6 @@ fn an_imgw_at_an_offset_the_program_computes_takes_the_probe_and_its_image() {
     for i in 0..16 {
         device.words.borrow_mut().insert(IMG + 4 * i, 0xdead_beef);
     }
-    eprintln!("the probe");
     run_kernel(&t.spirv, &device, &pbe_uniforms(0x40));
     let keys = device.raw_slots();
     assert_eq!(keys.len(), 1);
@@ -1034,8 +1051,8 @@ fn an_imgw_at_an_offset_the_program_computes_takes_the_probe_and_its_image() {
     b.computed_pbes = vec![(key, COMPUTED_PBE_SLOT)];
     b.address_images = vec![pbe_image()];
     let t = translate(&p, Stage::Kernel, &b).unwrap();
-    eprintln!("the real launch");
     let device = Device::new(&[EMPTY_KEY]);
+    map_page(&device, IMG);
     for i in 0..16 {
         device.words.borrow_mut().insert(IMG + 4 * i, 0xdead_beef);
     }
