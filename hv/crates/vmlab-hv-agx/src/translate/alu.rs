@@ -814,18 +814,6 @@ impl Tx<'_> {
             }
             _ => return Err("not a float operation of slice 3".into()),
         };
-        // GZ31p (M5): the AGX flushes a denormal 32-bit result of a float
-        // instruction to a zero of its sign ("Floating-point instructions
-        // flush denormals", `agx_nir_lower_fminmax.c`; Mesa's `hk` names
-        // 32-bit denormals flushed and not preserved), where a host that
-        // keeps them returned the denormal. The half operations keep
-        // theirs, and a 32-bit denormal is a zero half all the same.
-        let half = matches!(ins.op, Op::Hadd | Op::Hmul | Op::Hfma);
-        let r = if half || d.size == 16 {
-            r
-        } else {
-            self.flush_denormal(r)
-        };
         self.write_float(&d, r, sat).ok_or_else(|| "dest".into())
     }
 
@@ -879,20 +867,5 @@ impl Tx<'_> {
         let moved = self.m.emit(op::SELECT, &u, &[away, up, down]);
         let r = self.m.emit(op::SELECT, &u, &[keep, bits, moved]);
         self.m.emit(op::BITCAST, &f, &[r])
-    }
-
-    /// GZ31p (M5): a denormal float `f` as the zero of its sign, any other
-    /// value kept, in integer operations.
-    pub(super) fn flush_denormal(&mut self, f: Id) -> Id {
-        let u = u32_type();
-        let bits = self.m.emit(op::BITCAST, &u, &[f]);
-        let exponent = self.m.constant_u32(0x7f80_0000);
-        let sign = self.m.constant_u32(0x8000_0000);
-        let zero = self.m.constant_u32(0);
-        let e = self.m.emit(op::BITWISE_AND, &u, &[bits, exponent]);
-        let tiny = self.m.emit(op::I_EQUAL, &Type::Bool, &[e, zero]);
-        let signed = self.m.emit(op::BITWISE_AND, &u, &[bits, sign]);
-        let r = self.m.emit(op::SELECT, &u, &[tiny, signed, bits]);
-        self.m.emit(op::BITCAST, &Type::Float, &[r])
     }
 }

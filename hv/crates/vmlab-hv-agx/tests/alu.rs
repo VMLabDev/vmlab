@@ -1087,23 +1087,3 @@ fn a_half_fma_rounds_the_exact_value_once() {
     }
     eprintln!("{fixed} of the triples round differently through a float fma");
 }
-
-/// GZ31p (M5): a 32-bit float instruction gives a zero of its sign for a
-/// denormal result, as the AGX does; a normal result keeps its value.
-#[test]
-fn a_float_instruction_flushes_a_denormal_result() {
-    let mul = corpus_program("fmul", 32);
-    let least = f32::MIN_POSITIVE.to_bits();
-    let half = 0.5f32.to_bits();
-    for (a, want) in [
-        (least, 0),
-        ((-f32::MIN_POSITIVE).to_bits(), 0x8000_0000),
-        ((4.0 * f32::MIN_POSITIVE).to_bits(), (2.0 * f32::MIN_POSITIVE).to_bits()),
-    ] {
-        let got = run(&mul, [a, half, 0, 0], 0, 0).unwrap()[0];
-        assert_eq!(got, want, "{a:#x} * 0.5");
-    }
-    let fma = corpus_program("ffma", 32);
-    let got = run(&fma, [least, half, 0, 0], 0, 0).unwrap()[0];
-    assert_eq!(got, 0, "fma of a denormal result");
-}
