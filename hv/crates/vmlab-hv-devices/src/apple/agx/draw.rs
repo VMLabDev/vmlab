@@ -73,10 +73,13 @@
 //!   vertex of the flat varyings;
 //! - the point size is the last index of the UVS, after the user varyings
 //!   (`enum uvs_group` of Mesa: position, varyings, point size), so the
-//!   VDM state's output count names it; an `Output Select` of clip
-//!   distances is refused by name. GZ26b2b: an `Output Select` of a
+//!   VDM state's output count names it. GZ26b2b: an `Output Select` of a
 //!   viewport and a render target is the layer and viewport word, after
-//!   the point size, whose low half is the host's `Layer`;
+//!   the point size, whose low half is the host's `Layer`. GZ31k: an
+//!   `Output Select` of clip distance planes 0 to n less one is the n user
+//!   clip distances, the last indices of the UVS, which are the host's
+//!   `ClipDistance` ([`clip_planes`]); planes that are not 0 to n less one
+//!   are refused by name;
 //! - the depth and stencil state of each draw ([`zs::state`]) as host
 //!   dynamic state, and the depth and stencil buffers of the job
 //!   ([`zs::Buffers`]): a draw that tests or writes either gives the render
@@ -263,6 +266,10 @@ pub struct Shader {
     pub table_samplers: Vec<HostSampler>,
     /// A vertex shader that writes `Layer` (GZ26b2b).
     pub layer: bool,
+    /// The user clip distances a vertex shader writes to `ClipDistance`
+    /// (GZ31k): its draw needs the host's `shaderClipDistance` and as many
+    /// `maxClipDistances`.
+    pub clip_distances: u32,
     /// The shader samples at a texel offset it computes, outside a gather
     /// (GZ28c, `translate::Interface::sample_offsets`): its draw needs
     /// the host's `VK_KHR_maintenance8`.
@@ -305,6 +312,7 @@ impl Shader {
             table_blank: None,
             table_samplers: Vec::new(),
             layer: false,
+            clip_distances: 0,
             sample_offsets: false,
             primitive_id: false,
             stencil_ref: false,
@@ -1177,11 +1185,10 @@ fn one(
     // GZ26b2b: the layer and viewport word, which Mesa selects as both
     // the viewport and the render target (`agx_nir_lower_uvs`).
     let mut layered = false;
+    let mut clip = 0;
     if let Some(o) = d.ppp.part(Part::OutputSelect) {
-        let clip = (0..16).any(|n| o.flag(&format!("Clip distance plane {n}")));
-        if clip {
-            return Err("an Output Select of clip distances, which GZ9b does not draw".into());
-        }
+        // GZ31k: the user clip distances.
+        clip = clip_planes(|n| o.flag(&format!("Clip distance plane {n}")))?;
         layered = o.flag("Viewport target") || o.flag("Render target");
     }
     // GZ28d: the viewports of the draw. A vertex shader that writes no
@@ -1230,21 +1237,27 @@ fn one(
         .ok_or("no vertex outputs in the VDM state")?;
     // The layer and viewport word follows the point size (`enum
     // uvs_group` of Mesa's `agx_uvs.h`: position, varyings, point size,
-    // layer and viewport, clip distances), so with clip distances refused
-    // it is the last index of the UVS, and the point size the one before.
+    // layer and viewport, clip distances), so it is the index before the
+    // clip distances (GZ31k), which are the last of the UVS, and the point
+    // size the one before it.
+    let clip_first = outputs
+        .checked_sub(clip)
+        .filter(|first| *first >= 4 || clip == 0)
+        .ok_or_else(|| format!("{clip} clip distances in a UVS of {outputs} outputs"))?;
     let layer = if layered {
-        Some(outputs.checked_sub(1).ok_or("a UVS of no outputs")?)
+        Some(clip_first.checked_sub(1).ok_or("a UVS of no outputs")?)
     } else {
         None
     };
     let point_size = match d.ppp.part(Part::OutputSelect) {
         Some(o) if !o.flag("Point size") => None,
         _ => Some(
-            outputs
+            clip_first
                 .checked_sub(1 + u32::from(layered))
                 .ok_or("a UVS of no outputs")?,
         ),
     };
+    let clip = (clip != 0).then_some((clip_first, clip));
     let vs = shader(
         users,
         slot,
@@ -1256,6 +1269,7 @@ fn one(
         Link::Vertex {
             point_size,
             layer,
+            clip,
             outputs,
         },
         vs_extended,
@@ -1322,7 +1336,7 @@ fn one(
             }
         }
         return Err(format!(
-            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?} and the layer at {layer:?})",
+            "the fragment shader reads the varying at location {}, component {}, which the vertex shader does not write (it writes {written:?}, of a UVS of {outputs} with the point size at {point_size:?}, the layer at {layer:?} and the clip distances at {clip:?})",
             missing.0, missing.1
         ));
     }
@@ -1634,6 +1648,23 @@ fn depth_bias(
     Ok(zs::DepthBias { integer, ..b })
 }
 
+/// The user clip distances of an Output Select whose plane `n` is
+/// `plane(n)` (GZ31k): the count of planes, 0 to that count less one.
+/// Mesa names planes 0 to the count less one (`agx_nir_lower_uvs`), so
+/// where the distance of another set of planes sits in the UVS is not
+/// known, and such a set is refused by name.
+pub fn clip_planes(plane: impl Fn(u32) -> bool) -> Result<u32, String> {
+    let planes: Vec<u32> = (0..16).filter(|n| plane(*n)).collect();
+    let count = planes.len() as u32;
+    if planes.iter().zip(0..).any(|(n, want)| *n != want) {
+        return Err(format!(
+            "an Output Select of the clip distance planes {planes:?}, which are not 0 to {}",
+            count - 1
+        ));
+    }
+    Ok(count)
+}
+
 /// What a shader of a draw is linked by (GZ9b): a vertex shader by the UVS
 /// index of its point size, a fragment shader by its coefficient binding
 /// table.
@@ -1646,6 +1677,9 @@ enum Link {
     Vertex {
         point_size: Option<u32>,
         layer: Option<u32>,
+        /// GZ31k: the UVS index of the first user clip distance and the
+        /// count of them.
+        clip: Option<(u32, u32)>,
         outputs: u32,
     },
     /// A fragment shader: its coefficient binding table and its entries,
@@ -1712,9 +1746,13 @@ fn shader(
             Link::Vertex {
                 point_size,
                 layer,
+                clip,
                 outputs,
             } => {
-                u64::from(outputs) << 32
+                // GZ31k: the clip distances' count is enough, as they are
+                // the last indices of the UVS.
+                u64::from(clip.map_or(0, |c| c.1)) << 48
+                    | u64::from(outputs) << 32
                     | layer.map_or(0xffff, u64::from) << 16
                     | point_size.map_or(0xffff, u64::from)
             }
@@ -1820,10 +1858,12 @@ fn build(
         Link::Vertex {
             point_size,
             layer,
+            clip,
             outputs,
         } => Bindings {
             uvs_point_size: point_size,
             uvs_layer: layer,
+            uvs_clip: clip,
             uvs_outputs: outputs,
             textures: found.classes.clone(),
             heap_samplers,
@@ -1995,6 +2035,7 @@ fn build(
         table_blank,
         table_samplers,
         layer: i.layer,
+        clip_distances: i.clip_distances,
         sample_offsets: i.sample_offsets,
         primitive_id: i.primitive_id,
         stencil_ref: i.writes_stencil,

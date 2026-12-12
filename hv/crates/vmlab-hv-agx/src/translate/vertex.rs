@@ -81,6 +81,9 @@ pub const KEPT_PAGES: usize = 4;
 /// `Position` and `PointSize` of SPIR-V.
 const BUILTIN_POSITION: u32 = 0;
 const BUILTIN_POINT_SIZE: u32 = 1;
+/// `ClipDistance` and its capability (GZ31k).
+const BUILTIN_CLIP_DISTANCE: u32 = 3;
+const CAP_CLIP_DISTANCE: u32 = 32;
 const BUILTIN_LAYER: u32 = num::BUILTIN_LAYER;
 const BUILTIN_VIEWPORT_INDEX: u32 = num::BUILTIN_VIEWPORT_INDEX;
 const BUILTIN_VERTEX_INDEX: u32 = 42;
@@ -115,6 +118,8 @@ pub(super) struct VertexState {
     layer: Option<Id>,
     /// `ViewportIndex`, from the high half of that word (GZ28d).
     viewport: Option<Id>,
+    /// `ClipDistance`, the array of the user clip distances (GZ31k).
+    clip: Option<Id>,
     push: Option<Id>,
     /// The output of each user varying, by UVS index.
     varyings: std::collections::BTreeMap<u32, Id>,
@@ -164,6 +169,7 @@ impl Tx<'_> {
         let mut position = false;
         let mut point_size = false;
         let mut layer = false;
+        let mut clip = false;
         let mut user = std::collections::BTreeSet::new();
         for ins in code.iter().filter(|i| i.op == Op::StVar) {
             let index = ins.srcs[1];
@@ -173,9 +179,11 @@ impl Tx<'_> {
                 position = true;
                 point_size |= self.bindings.uvs_point_size.is_some();
                 layer |= self.bindings.uvs_layer.is_some();
+                clip |= self.bindings.uvs_clip.is_some();
                 for at in 4..self.bindings.uvs_outputs.min(UVS_LIMIT) {
                     if Some(at) != self.bindings.uvs_point_size
                         && Some(at) != self.bindings.uvs_layer
+                        && self.clip_plane(at).is_none()
                     {
                         user.insert(at);
                     }
@@ -188,6 +196,8 @@ impl Tx<'_> {
                 point_size = true;
             } else if Some(at) == self.bindings.uvs_layer {
                 layer = true;
+            } else if self.clip_plane(at).is_some() {
+                clip = true;
             } else if (4..UVS_LIMIT).contains(&at) {
                 user.insert(at);
             }
@@ -239,6 +249,32 @@ impl Tx<'_> {
             self.vs.viewport = Some(v);
             self.iface.layer = true;
         }
+        // GZ31k: the user clip distances, each 0 until the program writes
+        // it, which clips nothing.
+        if let (true, Some((_, planes))) = (clip, self.bindings.uvs_clip) {
+            self.m.capability(CAP_CLIP_DISTANCE);
+            let t = Type::Array(Box::new(Type::Float), planes);
+            let v = self.builtin_output(&t, BUILTIN_CLIP_DISTANCE);
+            let zero = self.m.constant_f32(0.0);
+            let zeros = self.m.constant_composite(&t, &vec![zero; planes as usize]);
+            self.m.emit_void(op::STORE, &[v, zeros]);
+            self.vs.clip = Some(v);
+            self.iface.clip_distances = planes;
+        }
+    }
+
+    /// The clip plane whose distance is at UVS index `at`, when the draw
+    /// has user clip distances there (GZ31k).
+    fn clip_plane(&self, at: u32) -> Option<u32> {
+        let (first, planes) = self.bindings.uvs_clip?;
+        at.checked_sub(first).filter(|plane| *plane < planes)
+    }
+
+    /// A pointer to the distance of clip plane `plane` in `ClipDistance`.
+    fn clip_pointer(&mut self, var: Id, plane: u32) -> Id {
+        let ptr_t = Type::Pointer(num::SC_OUTPUT, Box::new(Type::Float));
+        let at = self.m.constant_u32(plane);
+        self.m.emit(op::ACCESS_CHAIN, &ptr_t, &[var, at])
     }
 
     pub(super) fn st_var(&mut self, ins: &Instr) -> Result<(), String> {
@@ -277,6 +313,13 @@ impl Tx<'_> {
             self.m.emit_void(op::STORE, &[var, layer]);
             let var = self.vs.viewport.ok_or("no viewport output")?;
             self.m.emit_void(op::STORE, &[var, viewport]);
+            return Ok(());
+        }
+        // GZ31k: the distance of a user clip plane.
+        if let Some(plane) = self.clip_plane(index) {
+            let var = self.vs.clip.ok_or("no clip distance output")?;
+            let ptr = self.clip_pointer(var, plane);
+            self.m.emit_void(op::STORE, &[ptr, f]);
             return Ok(());
         }
         match self.vs.varyings.get(&index) {
@@ -322,6 +365,14 @@ impl Tx<'_> {
         let mut scalars: Vec<(u32, Id)> = self.vs.varyings.iter().map(|(k, v)| (*k, *v)).collect();
         if let (Some(k), Some(v)) = (self.bindings.uvs_point_size, self.vs.point_size) {
             scalars.push((k, v));
+        }
+        // GZ31k: each user clip distance, through its element of
+        // `ClipDistance`.
+        if let (Some((first, planes)), Some(clip)) = (self.bindings.uvs_clip, self.vs.clip) {
+            for plane in 0..planes {
+                let ptr = self.clip_pointer(clip, plane);
+                scalars.push((first + plane, ptr));
+            }
         }
         for (k, var) in scalars {
             let kc = self.m.constant_u32(k);

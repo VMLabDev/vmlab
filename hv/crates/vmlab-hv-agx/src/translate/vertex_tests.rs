@@ -96,6 +96,7 @@ fn bindings() -> Bindings {
     Bindings {
         uvs_point_size: Some(4),
         uvs_layer: None,
+        uvs_clip: None,
         ..Bindings::default()
     }
 }
@@ -572,6 +573,84 @@ fn st_var_with_its_index_in_a_register_writes_the_output_of_that_index() {
     // Without the draw's UVS size there is no output to choose from.
     let e = translate(&program, Stage::Vertex, &bindings_without_size()).unwrap_err();
     assert!(e.why.contains("no UVS size"), "{e}");
+}
+
+/// GZ31k: the user clip distances, the last group of Mesa's UVS (`enum
+/// uvs_group`: after the point size), are the host's `ClipDistance`, one
+/// element a plane; a plane the program does not write is 0, and none of
+/// them is a user varying. Without the binding the indices are user
+/// varyings and there is no `ClipDistance`.
+#[test]
+fn st_var_of_a_clip_distance_writes_its_plane_of_clip_distance() {
+    // ldimm r0, -1.0; st_var r0, 6 (plane 1); the position's w; the point
+    // size.
+    let mut code = Vec::new();
+    code.extend([0x62, 0x01, 0x00, 0x00, 0x80, 0xbf]); // ldimm r0, -1.0
+    code.extend([0x11, 0x00, 0x86, 0x80]); // st_var r0, 6
+    code.extend(LDIMM_R0_ONE);
+    code.extend([0x11, 0x00, 0x83, 0x80]); // st_var r0, 3
+    code.extend(ST_VAR_R0_4_LAST);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    assert!(
+        program.main[1].disasm(0x6).ends_with("st_var   r0, 6"),
+        "{}",
+        program.main[1].disasm(0x6)
+    );
+    let clipped = Bindings {
+        uvs_clip: Some((5, 3)),
+        ..bindings()
+    };
+    let t = translate(&program, Stage::Vertex, &clipped).unwrap();
+    assert_eq!(t.interface.clip_distances, 3);
+    assert!(t.interface.varyings.is_empty(), "{:?}", t.interface.varyings);
+    let memory = Memory::new(VA, |_| 0);
+    let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
+    assert_eq!(
+        fx.clip_distances,
+        Some(vec![0, (-1.0f32).to_bits(), 0])
+    );
+    assert_eq!(fx.point_size, Some(1.0f32.to_bits()));
+    // Without the binding, index 6 is a user varying.
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    assert_eq!(t.interface.clip_distances, 0);
+    assert_eq!(t.interface.varyings, vec![6]);
+    let fx = run(&t.spirv, &[0], &memory, 0).unwrap();
+    assert_eq!(fx.clip_distances, None);
+}
+
+/// GZ31k: a `st_var` whose index is in a register writes the clip
+/// distance of the plane at that index, and no user varying is made for
+/// the clip distances' indices.
+#[test]
+fn st_var_with_its_index_in_a_register_writes_the_clip_distance_of_that_index() {
+    // ldimm r8, 2.0 and st_var r8, r5l: the UVS index is the vertex number.
+    // The UVS: the position (0 to 3), a user varying (4), the point size
+    // (5) and two clip distances (6 and 7).
+    let code = [
+        0x62, 0x21, 0x00, 0x00, 0x00, 0x40, // ldimm r8, 2.0
+        0x11, 0x20, 0x0a, 0x80, // st_var r8, r5l
+        0x88, 0x00,
+    ];
+    let program = from_parts(&code, None).unwrap();
+    let bindings = Bindings {
+        uvs_point_size: Some(5),
+        uvs_clip: Some((6, 2)),
+        uvs_outputs: 8,
+        ..Bindings::default()
+    };
+    let t = translate(&program, Stage::Vertex, &bindings).unwrap();
+    assert_eq!(t.interface.varyings, vec![4]);
+    assert_eq!(t.interface.clip_distances, 2);
+    let two = 2.0f32.to_bits();
+    let memory = Memory::new(VA, |_| 0);
+    for vertex in [4u32, 5, 6, 7, 8] {
+        let fx = run(&t.spirv, &[0], &memory, vertex).unwrap();
+        let want: Vec<u32> = (6..8)
+            .map(|index| if vertex == index { two } else { 0 })
+            .collect();
+        assert_eq!(fx.clip_distances, Some(want), "vertex {vertex}");
+    }
 }
 
 #[test]

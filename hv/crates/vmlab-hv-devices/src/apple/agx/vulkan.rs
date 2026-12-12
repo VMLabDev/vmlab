@@ -1402,6 +1402,9 @@ struct Features {
     /// vertex shader, the background program's of a layered render pass
     /// and a draw's that writes the layer (GZ26b2b).
     output_layer: bool,
+    /// `maxClipDistances` when the device has `shaderClipDistance`, else
+    /// 0: the user clip distances of a draw's vertex shader (GZ31k).
+    clip_distances: u32,
     /// `multiViewport`, with `maxViewports`: a draw of several viewports
     /// (GZ28d).
     multi_viewport: Option<u32>,
@@ -2596,6 +2599,11 @@ impl Gpu {
                 fragment_stores: base.fragment_stores_and_atomics != 0,
                 occlusion_precise: base.occlusion_query_precise != 0,
                 output_layer: f12.shader_output_layer != 0 && f12.shader_output_viewport_index != 0,
+                clip_distances: if base.shader_clip_distance != 0 {
+                    props.limits.max_clip_distances
+                } else {
+                    0
+                },
                 multi_viewport: (base.multi_viewport != 0).then_some(props.limits.max_viewports),
                 colour_attachments: props.limits.max_color_attachments,
                 sample_rate_shading: base.sample_rate_shading != 0,
@@ -2664,6 +2672,7 @@ impl Gpu {
                 .vertex_pipeline_stores_and_atomics(features.vertex_stores)
                 .occlusion_query_precise(features.occlusion_precise)
                 .multi_viewport(features.multi_viewport.is_some())
+                .shader_clip_distance(features.clip_distances != 0)
                 .sample_rate_shading(features.sample_rate_shading)
                 .shader_image_gather_extended(base.shader_image_gather_extended != 0)
                 .geometry_shader(features.primitive_id);
@@ -3656,6 +3665,22 @@ impl Gpu {
                     "a layered render pass, which needs shaderOutputLayer, which {} lacks (GZ26b2b)",
                     self.name
                 )),
+                Some(plan)
+                    if plan
+                        .draws
+                        .iter()
+                        .any(|d| plan.shaders[d.vs].clip_distances > self.features.clip_distances) =>
+                {
+                    Err(format!(
+                        "a draw of {} user clip distances, which needs shaderClipDistance and as many maxClipDistances, which {} lacks (GZ31k)",
+                        plan.draws
+                            .iter()
+                            .map(|d| plan.shaders[d.vs].clip_distances)
+                            .max()
+                            .unwrap_or(0),
+                        self.name
+                    ))
+                }
                 Some(plan)
                     if plan.draws.iter().any(|d| {
                         d.viewports.len() > 1

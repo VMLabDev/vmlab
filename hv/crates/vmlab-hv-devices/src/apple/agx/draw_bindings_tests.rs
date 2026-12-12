@@ -274,3 +274,19 @@ fn the_object_type_names_the_origin_of_the_point_coordinate() {
         }
     }
 }
+
+/// GZ31k: an Output Select of clip distance planes 0 to n less one is n
+/// user clip distances, and of none is 0; planes that are not 0 to n less
+/// one are refused by name, as where their distances sit is not known.
+#[test]
+fn the_clip_planes_of_an_output_select_are_0_to_a_count() {
+    use super::draw::clip_planes;
+    assert_eq!(clip_planes(|_| false), Ok(0));
+    for count in 1..=8u32 {
+        assert_eq!(clip_planes(|n| n < count), Ok(count));
+    }
+    let e = clip_planes(|n| n == 1).unwrap_err();
+    assert!(e.contains("planes [1]"), "{e}");
+    let e = clip_planes(|n| n == 0 || n == 2).unwrap_err();
+    assert!(e.contains("planes [0, 2]"), "{e}");
+}
