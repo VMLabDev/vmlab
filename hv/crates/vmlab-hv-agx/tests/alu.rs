@@ -696,6 +696,7 @@ fn bindings() -> Bindings {
         computed: Default::default(),
         table_classes: Vec::new(),
         computed_pbes: Vec::new(),
+        computed_loads: Vec::new(),
         count_steps: false,
         imageblock: None,
         point_coord: Default::default(),

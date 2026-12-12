@@ -1230,3 +1230,146 @@ fn an_image_load_through_a_slot_filled_at_a_computed_offset_fetches_from_the_tab
     run_load(&t.spirv, &device, 128);
     assert_eq!(device.word(PROBE + PROBE_MISSES), 1);
 }
+
+// GZ32g (N1 of GZ31t, B8 of GZ32b): a fragment program that writes an
+// image by an `imgw` at a computed offset and then loads that image at a
+// computed offset, as `descriptorset_random`'s storage images do. The
+// load read the table's host copy, made before the draw; a key that the
+// renderer names by address (`Bindings::computed_loads`) reads the texel
+// in guest memory, so it sees the program's own store.
+
+/// `ldimm r8, 7`: the texel the first `imgw` writes.
+const LDIMM_R8_7: &str = "622107000000";
+
+/// `mov r1, u26`, `mov r5, u10`, the coordinate (3, 0), the texel 7 in
+/// `r8`, its `imgw` at `du22 + r1`, the load of `du8 + r5` into `r8`, and
+/// the `imgw` of what it loaded at the same place.
+fn write_then_load() -> crate::program::Program {
+    let main = bytes(&[
+        MOV_R1_U26,
+        MOV_R5,
+        LDIMM_R6_3,
+        LDIMM_R7_0,
+        LDIMM_R8_7,
+        IMGW_COMPUTED,
+        SMPI_RW_DU8_R5,
+        WAIT_A,
+        IMGW_COMPUTED,
+        STOP,
+    ]);
+    from_parts(&main, None).unwrap()
+}
+
+/// Run the fragment module of [`write_then_load`]: the PBE descriptor at
+/// `SET + 0x40`, the loaded texture's at `SET + offset`, the address table
+/// in the push words, and a fetch of the table that gives 0x55.
+fn run_write_then_load(spirv: &[u32], device: &Device, offset: u32) {
+    let mut uniforms = pbe_uniforms(0x40);
+    uniforms.resize(32, 0);
+    uniforms[8] = SET as u32;
+    uniforms[9] = (SET >> 32) as u32;
+    uniforms[10] = offset;
+    let push = [
+        ADDRESS_TABLE as u32,
+        (ADDRESS_TABLE >> 32) as u32,
+        ZERO_BYTES as u32,
+        (ZERO_BYTES >> 32) as u32,
+        LOOKUP as u32,
+        (LOOKUP >> 32) as u32,
+        PROBE as u32,
+        (PROBE >> 32) as u32,
+    ];
+    let read = |a: u64| device.words.borrow().get(&a).copied();
+    let store = |a: u64, v: u32| {
+        let mut w = device.words.borrow_mut();
+        match w.get_mut(&a) {
+            Some(slot) => {
+                *slot = v;
+                true
+            }
+            None => false,
+        }
+    };
+    let fetch = |_: u32, _: u32, _: u32, _: u32| [0x55u32; 4];
+    let none = |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("no storage image") };
+    let env = Env {
+        frag_coord: [0.5, 0.5, 0.0, 1.0],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &uniforms,
+        fetch: &fetch,
+        read: &none,
+        inputs: &exec::no_inputs,
+        vertex: [0; 2],
+        push: &push,
+        memory: &read,
+        sample: &exec::no_samples,
+    };
+    exec::run_device(spirv, &env, &store).unwrap();
+}
+
+/// The texel at (3, 0) of the image at `IMG`, after a run of `t` with the
+/// image's words at 0xdeadbeef.
+fn written_then_loaded(t: &crate::translate::Translation, keys: &[u64], offset: u32) -> u32 {
+    let device = Device::new(keys);
+    map_page(&device, IMG);
+    for i in 0..16 {
+        device.words.borrow_mut().insert(IMG + 4 * i, 0xdead_beef);
+    }
+    run_write_then_load(&t.spirv, &device, offset);
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+    device.word(IMG + 12)
+}
+
+#[test]
+fn a_computed_load_of_an_image_the_program_writes_reads_the_written_texel() {
+    let p = write_then_load();
+    let t = translate(&p, Stage::Fragment, &bindings(Computed::Probe)).unwrap();
+    let device = Device::new(&[]);
+    run_write_then_load(&t.spirv, &device, 0x80);
+    let keys = device.raw_slots();
+    let pbes: Vec<u64> = keys.iter().copied().filter(|k| key_is_pbe(*k)).collect();
+    let loads: Vec<u64> = keys.iter().copied().filter(|k| !key_is_pbe(*k)).collect();
+    assert_eq!(pbes.len(), 2, "two imgw, two tags: {keys:#x?}");
+    assert_eq!(loads.len(), 1, "{keys:#x?}");
+    let load = loads[0];
+    assert_eq!(key_address(load), SET + 0x80);
+
+    let mut b = bindings(Computed::Table {
+        images: 1,
+        samplers: 0,
+        class: Class::Uint,
+    });
+    b.computed_pbes = vec![
+        (pbes[0], COMPUTED_PBE_SLOT),
+        (pbes[1], COMPUTED_PBE_SLOT + 1),
+    ];
+    b.address_images = vec![
+        pbe_image(),
+        AddressImage {
+            slot: COMPUTED_PBE_SLOT + 1,
+            ..pbe_image()
+        },
+    ];
+    // Before GZ32g: the load fetches the table's copy, 0x55, which the
+    // second `imgw` writes.
+    let before = translate(&p, Stage::Fragment, &b).unwrap();
+    assert_eq!(written_then_loaded(&before, &[load], 0x80) & 0xff, 0x55);
+
+    // The key named by address: the load reads the 7 the first `imgw`
+    // wrote, and the second writes it again.
+    b.computed_loads = vec![(load, COMPUTED_LOAD_SLOT)];
+    b.address_images.push(AddressImage {
+        slot: COMPUTED_LOAD_SLOT,
+        ..pbe_image()
+    });
+    let t = translate(&p, Stage::Fragment, &b).unwrap();
+    assert_eq!(written_then_loaded(&t, &[load], 0x80) & 0xff, 7);
+
+    // A load of another key of the table reads the table's copy.
+    let other = load + 0x40;
+    let mut b2 = b.clone();
+    b2.computed_loads = vec![(other, COMPUTED_LOAD_SLOT)];
+    let t = translate(&p, Stage::Fragment, &b2).unwrap();
+    assert_eq!(written_then_loaded(&t, &[load], 0x80) & 0xff, 0x55);
+}
