@@ -3220,6 +3220,149 @@ fn endless_triangle_scene(scissor: [u64; 4]) -> Scene {
 /// asserted.
 #[test]
 fn one_thread_of_a_draw_at_up_to_a_threads_most_steps_is_stopped_by_its_own_budget() {
+    one_thread_of_a_draw_at_its_budgets("GZ32i", endless_triangle_scene);
+}
+
+/// The loop of [`endless_loads_scene`] ahead of Mesa's fragment shader of
+/// the uniform colour: `ldimm r1, 0`, then `r2` the index of the first
+/// word of [`CHAIN`] and `dr4` the address [`USC_PAGE`], and a loop whose
+/// head is [`endless_loop`]'s `iadd r1, r1.sx, 0`, whose `while r2, 0,
+/// 1, ine` holds while the word loaded last is not 0, and whose body is
+/// [`CHAIN_LOADS`] times `load r2, dr4, r2, i32, x`: each load's address
+/// is the word the load before it read. The loop's `jmp_exec_any` goes
+/// back to its head and `pop_exec` ends it, as in [`LOOP_101`].
+fn chain_loop() -> Vec<u8> {
+    let ldimm = |n: u8, bits: u32| {
+        let b = bits.to_le_bytes();
+        vec![0x62, 1 | (4 * n), b[0], b[1], b[2], b[3]]
+    };
+    let mut code = ldimm(1, 0);
+    code.extend(ldimm(2, (CHAIN[0].0 / 4) as u32));
+    code.extend(ldimm(4, USC_PAGE as u32));
+    code.extend(ldimm(5, (USC_PAGE >> 32) as u32));
+    let head = code.len();
+    let endless = endless_loop();
+    code.extend(&endless[LOOP_101[0].len()..LOOP_101[0].len() + LOOP_101[1].len()]);
+    code.extend(WHILE_R2_NOT_ZERO);
+    for _ in 0..CHAIN_LOADS {
+        code.extend(LOAD_R2_AT_R2);
+    }
+    let back = (head as i64 - code.len() as i64) as i32;
+    code.extend([0x00, 0xc0]);
+    code.extend(back.to_le_bytes());
+    code.extend(LOOP_101[11]);
+    code
+}
+
+/// `while r2, 0, 1, ine`: [`LOOP_101`]'s `while r1, 101, 1, slt` with
+/// its first source `r2` (bits 16 to 25), its second the immediate 0
+/// (bits 28 to 37 and 40 and 41) and its condition `ine` (bits 13 to 15
+/// and 8).
+const WHILE_R2_NOT_ZERO: [u8; 6] = [0x52, 0x0d, 0x44, 0x02, 0x00, 0x00];
+
+/// `load r2, dr4, r2, i32, x`: the word at `dr4 + 4 * r2`, the index
+/// zero-extended, into `r2` (the layout of `vmlab-hv-agx`'s
+/// `kernel_tests::STORE` with the opcode of a load).
+const LOAD_R2_AT_R2: [u8; 8] = [0x05, 0x11, 0x48, 0x06, 0x00, 0xc0, 0x12, 0x00];
+
+/// The loads of a pass of [`chain_loop`]: three, each with a place of its
+/// own of `vmlab-hv-agx`'s `KEPT_PAGES` (four), and an odd count, so that
+/// each load reads the other page of [`CHAIN`] than in the pass before
+/// and walks the address table at every pass.
+const CHAIN_LOADS: usize = 3;
+
+/// The words of the chain (offset from [`USC_PAGE`], value): two words in
+/// two pages, each the index (in words from [`USC_PAGE`]) of the other.
+/// The first is past the scene's programs and buffers in the USC page, the
+/// second at the end of the eighth page, past the tiled target, which
+/// starts in the fifth.
+const CHAIN: [(u64, u32); 2] = [(0x3f00, 0x7fc0), (7 * uat::PAGE + 0x3f00, 0xfc0)];
+
+/// [`chain_loop`] decodes as its doc says: the four `ldimm`s, the head's
+/// `iadd`, `while r2, 0, 1, ine`, the loads of `r2` at `dr4 + 4 * r2`, a
+/// jump back to the head and `pop_exec`.
+#[test]
+fn the_chain_loop_decodes_as_its_doc_says() {
+    use vmlab_hv_agx::isa::{Kind, Op, decode_one};
+    let code = chain_loop();
+    let mut at = 0;
+    let mut ops = Vec::new();
+    while at < code.len() {
+        let ins = decode_one(&code, at).unwrap();
+        eprintln!("{}", ins.disasm(at));
+        match ins.op {
+            Op::Load => {
+                let (dest, base, index) = (ins.dests[0], ins.srcs[0], ins.srcs[1]);
+                assert_eq!((dest.kind, dest.value, dest.size), (Kind::Reg, 4, 32));
+                assert_eq!((base.kind, base.value, base.size), (Kind::Reg, 8, 64));
+                assert_eq!((index.kind, index.value, index.sx), (Kind::Reg, 4, false));
+                assert_eq!(ins.modifier("mask"), Some(1));
+                assert_eq!(ins.modifier("shift"), Some(0));
+                assert!(ins.disasm(at).contains("i32, x"), "{}", ins.disasm(at));
+            }
+            Op::WhileIcmp => {
+                assert_eq!((ins.srcs[0].kind, ins.srcs[0].value), (Kind::Reg, 4));
+                assert_eq!((ins.srcs[1].kind, ins.srcs[1].value), (Kind::Imm, 0));
+                assert!(ins.disasm(at).ends_with("ine"), "{}", ins.disasm(at));
+            }
+            Op::JmpAny => {
+                let offset = ins.immediate("offset").unwrap() as u32 as i32;
+                assert_eq!(at as i64 + i64::from(offset), 24, "the head");
+            }
+            _ => {}
+        }
+        ops.push(ins.op);
+        at += ins.len();
+    }
+    let mut want = vec![Op::Ldimm32; 4];
+    want.extend([Op::Iadd, Op::WhileIcmp]);
+    want.extend([Op::Load; CHAIN_LOADS]);
+    want.extend([Op::JmpAny, Op::PopExec]);
+    assert_eq!(ops, want);
+}
+
+/// The triangle of [`endless_triangle_scene`] with [`chain_loop`] in its
+/// fragment shader in place of [`endless_loop`] (GZ32j), and the words of
+/// [`CHAIN`] in guest memory.
+fn endless_loads_scene(scissor: [u64; 4]) -> Scene {
+    assert_eq!(uat::PAGE, 0x4000);
+    assert_eq!(u64::from(CHAIN[0].1) * 4, CHAIN[1].0);
+    assert_eq!(u64::from(CHAIN[1].1) * 4, CHAIN[0].0);
+    let vertices = [[-0.9, -0.8], [-0.1, -0.8], [-0.5, 0.8]];
+    let scene = triangle_scene_drawn(&vertices, false, scissor, true);
+    let (code, _) = tri_program("uniform");
+    let mut looped = chain_loop();
+    looped.extend(code);
+    write(&scene, FS_CODE, &looped);
+    for (offset, value) in CHAIN {
+        write(&scene, USC_PAGE + offset, &value.to_le_bytes());
+    }
+    scene
+}
+
+/// GZ32j (the open point of GZ32i): the same as
+/// [`one_thread_of_a_draw_at_up_to_a_threads_most_steps_is_stopped_by_its_own_budget`]
+/// with a fragment shader whose every step but two of a pass is a load
+/// through the address table ([`chain_loop`]): each load's address is the
+/// word the one before read, in the other page, so every load walks the
+/// table and none can start before the one before it ends. The words
+/// never read 0, so the loop ends only by the thread's budget; a chain
+/// that broke would end it, and the job would not be refused. `GZ32j`
+/// lines; no time is asserted. On RADV most renders of such a loop end
+/// at once with their pixel 0 (L5 of GZ32j in `GZ31-REPORT.md`), and
+/// this test fails there until that is fixed.
+#[test]
+fn one_thread_of_a_draw_whose_steps_load_through_the_address_table_is_stopped_by_its_own_budget() {
+    one_thread_of_a_draw_at_its_budgets("GZ32j", endless_loads_scene);
+}
+
+/// The draw of `scene` under a scissor of one pixel and of 8 by 8 pixels
+/// inside the triangle, at a tenth of [`super::cdm::MAX_THREAD_STEPS`] and
+/// then 2, 4, 6, 8 and 10 tenths, each refused by one thread's budget, by
+/// name, and never by the render's count; a line `label` a render with
+/// its time, and the raising stops after a render past
+/// [`super::cdm::SUBMISSION_BOUND_NS`].
+fn one_thread_of_a_draw_at_its_budgets(label: &str, scene: fn([u64; 4]) -> Scene) {
     let (x, y) = (
         u64::from(((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32),
         u64::from(((-0.3f32 + 1.0) / 2.0 * HEIGHT as f32) as u32),
@@ -3228,7 +3371,7 @@ fn one_thread_of_a_draw_at_up_to_a_threads_most_steps_is_stopped_by_its_own_budg
         for tenths in [1u64, 2, 4, 6, 8, 10] {
             let steps = super::cdm::MAX_THREAD_STEPS * tenths / 10;
             let (left, top) = (x - side / 2, y - side / 2);
-            let scene = endless_triangle_scene([left, top, left + side, top + side]);
+            let scene = scene([left, top, left + side, top + side]);
             let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
             if open(&mut renderer).is_none() {
                 return;
@@ -3238,7 +3381,7 @@ fn one_thread_of_a_draw_at_up_to_a_threads_most_steps_is_stopped_by_its_own_budg
             let notes = run_job_to(&scene, &mut renderer, false);
             let took = renderer.last_render_time().expect("the render ran");
             eprintln!(
-                "GZ32i: {} fragments, a thread's budget of {steps} steps ({tenths} tenths of 2^23): {} us on the host, {} us on the device",
+                "{label}: {} fragments, a thread's budget of {steps} steps ({tenths} tenths of 2^23): {} us on the host, {} us on the device",
                 side * side,
                 took.host_ns / 1000,
                 took.device_ns

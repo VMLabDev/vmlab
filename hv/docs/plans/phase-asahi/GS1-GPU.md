@@ -2141,6 +2141,12 @@ second time, which GD30 uses, not for how long it may run.
   budget in about 8,000 threads, and of one thread of a draw at 2^23
   steps. GZ31s measures both, on lavapipe first and then once on
   `renderD129` under the lock, if GQ15 allows it.
+  Card #2161 measured a thread of a draw whose steps are loads through
+  the address table (section GZ32j of `GZ31-REPORT.md`): 85.7 ms at
+  2^23 steps on RADV's device, the rate of the integer loop of GZ32i
+  because `MEMORY_STEPS` weighs each access, so the bound holds and no
+  budget changed. On RADV most renders of a fragment loop with a live
+  load ended at once with their pixel 0 (L5 there), which is open.
 - **GU26.** Whether a render in parts gives the same bytes as the whole
   render on lavapipe and on RADV. GZ31t tests it first.
 - **GU27.** How long the guest's driver waits for a render job. The
