@@ -7940,3 +7940,20 @@ fn a_rendering_ends_after_each_draw_whose_vertex_shader_stores() {
     assert!(!(0..=2).any(|n| plain.resumes_before(n)));
     assert!(!plain.stores());
 }
+
+/// GZ31v (S5): a host device bounds image accesses as the AGX does, with
+/// `robustImageAccess2` where it has `VK_EXT_robustness2` and the feature,
+/// else with `robustImageAccess`, and with neither only where it has
+/// neither.
+#[test]
+fn the_host_device_bounds_image_accesses_with_the_strongest_robustness_it_has() {
+    use vulkan::{RobustImages, robust_images};
+    assert_eq!(robust_images(true, true, true), RobustImages::Access2);
+    assert_eq!(robust_images(true, true, false), RobustImages::Access2);
+    // The feature without the extension, or the extension without the
+    // feature, is not robustness2.
+    assert_eq!(robust_images(false, true, true), RobustImages::Access);
+    assert_eq!(robust_images(true, false, true), RobustImages::Access);
+    assert_eq!(robust_images(true, false, false), RobustImages::None);
+    assert_eq!(robust_images(false, false, false), RobustImages::None);
+}
