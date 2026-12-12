@@ -1013,6 +1013,20 @@ pub fn ranges(
     Ok(out)
 }
 
+/// GZ31p (M3): the bytes of the `size` at `va` of context `slot` before
+/// the first page that does not map; all of them when every page maps.
+pub fn mapped_prefix(users: &mut UserVm, slot: u32, va: u64, size: u64) -> u64 {
+    let end = va.saturating_add(size);
+    let mut at = va;
+    while at < end {
+        if users.translate(slot, at).is_err() {
+            break;
+        }
+        at = (at | (uat::PAGE - 1)).saturating_add(1).min(end);
+    }
+    at - va
+}
+
 /// Write back each byte of the copies of `table` that differs from
 /// `before`, the copies as they were at the last write-back (GD4's
 /// fallback), and remember them as they are now. The other bytes of a page

@@ -477,6 +477,26 @@ impl WrittenImage {
         a.0 < b.1 && b.0 < a.1
     }
 
+    /// GZ31p (M3): the image is the linear 2D image of
+    /// [`texture::TEXTURE_BUFFER_WIDTH`] elements a row that Mesa's Vulkan
+    /// driver makes of a texel buffer (`hk_buffer_view.c`), whose last row
+    /// runs past the buffer into memory that need not map. A PBE names no
+    /// count of elements (only a texture descriptor has `Buffer size
+    /// (sw)`), so a reader takes the bytes that map ([`Self::miptree`]'s
+    /// span up to the first page that does not); a shader writes no element
+    /// at or past the count (`agx_nir_lower_texture.c` sends such an index
+    /// out of the image).
+    pub fn texel_buffer(&self) -> bool {
+        self.dimension == Dimension::D2
+            && self.shape.tiling == Tiling::Linear
+            && self.shape.width == texture::TEXTURE_BUFFER_WIDTH
+            && self.shape.layers == 1
+            && self.shape.samples == 1
+            && !self.shape.mipmapped
+            && !self.shape.element.is_block()
+            && self.level == 0
+    }
+
     /// The class of the values a kernel stores (`sampling::class`).
     pub fn class(&self) -> Class {
         sampling::class(self.kind)

@@ -150,6 +150,7 @@ pub mod num {
     pub const DEC_BLOCK: u32 = 2;
     pub const DEC_ARRAY_STRIDE: u32 = 6;
     pub const DEC_BUILTIN: u32 = 11;
+    pub const DEC_NO_CONTRACTION: u32 = 42;
     pub const DEC_NO_PERSPECTIVE: u32 = 13;
     pub const DEC_FLAT: u32 = 14;
     pub const DEC_COMPONENT: u32 = 31;
