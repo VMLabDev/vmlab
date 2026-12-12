@@ -492,6 +492,8 @@ fn each_element_of_a_table_is_a_view_of_the_type_of_its_tag() {
 /// before the draw, so a load of an image the program also writes is
 /// refused by name; a sample of it, or a load of another image, is not.
 #[test]
+// Each `written` is a slice of one address range, not of the range's values.
+#[allow(clippy::single_range_in_vec_init)]
 fn a_computed_load_of_an_image_the_program_writes_is_refused() {
     use super::texture::Dimension;
     let at = 0x15_0000_0000;
@@ -512,14 +514,27 @@ fn a_computed_load_of_an_image_the_program_writes_is_refused() {
         }],
         ..Default::default()
     };
-    let e = draw::table_parts(&interface(true), &table, &[at], &[], "the draw").unwrap_err();
+    let e = draw::table_parts(&interface(true), &table, &[at..at + 4], &[], "the draw").unwrap_err();
     assert!(e.contains("which the program also writes"), "{e}");
     assert!(e.contains("computed texture 0"), "{e}");
     // Inside the image's span.
-    let e = draw::table_parts(&interface(true), &table, &[at + 64], &[], "the draw").unwrap_err();
+    let e =
+        draw::table_parts(&interface(true), &table, &[at + 64..at + 68], &[], "the draw").unwrap_err();
     assert!(e.contains("also writes"), "{e}");
-    draw::table_parts(&interface(false), &table, &[at], &[], "the draw").unwrap();
-    draw::table_parts(&interface(true), &table, &[0x40_0000_0000], &[], "the draw").unwrap();
+    draw::table_parts(&interface(false), &table, &[at..at + 4], &[], "the draw").unwrap();
+    draw::table_parts(
+        &interface(true),
+        &table,
+        &[0x40_0000_0000..0x40_0000_0004], &[],
+        "the draw",
+    )
+    .unwrap();
+    // GZ32e (N3 of #2136): a written image that starts before the texture
+    // and reaches into it overlaps it; one that ends at its base does not.
+    let e =
+        draw::table_parts(&interface(true), &table, &[at - 0x100..at + 4], &[], "the draw").unwrap_err();
+    assert!(e.contains("also writes"), "{e}");
+    draw::table_parts(&interface(true), &table, &[at - 0x100..at], &[], "the draw").unwrap();
 }
 
 /// GZ32g (N1 of GZ31t): a texture of the table whose image the program
@@ -543,12 +558,12 @@ fn a_computed_load_of_an_image_the_program_writes_reads_it_by_address() {
         samplers: Vec::new(),
         pbes: Vec::new(),
     };
-    let loads = draw::computed_loads(&table, &[at + 64]);
+    let loads = draw::computed_loads(&table, &[at + 64..at + 68]);
     assert_eq!(loads.len(), 1);
     let (k, slot, image) = loads[0];
     assert_eq!((k, slot), (key(0x40), COMPUTED_LOAD_SLOT));
     assert_eq!((image.slot, image.layout.base), (COMPUTED_LOAD_SLOT, at));
-    assert!(draw::computed_loads(&table, &[0x40_0000_0000]).is_empty());
+    assert!(draw::computed_loads(&table, &[0x40_0000_0000..0x40_0000_0004]).is_empty());
 
     let tag = vmlab_hv_agx::translate::TableTag {
         tag: 3,
@@ -562,9 +577,9 @@ fn a_computed_load_of_an_image_the_program_writes_reads_it_by_address() {
         ..Default::default()
     };
     let by_address: Vec<(u64, u32)> = loads.iter().map(|(k, s, _)| (*k, *s)).collect();
-    let parts = draw::table_parts(&i, &table, &[at + 64], &by_address, "the draw").unwrap();
+    let parts = draw::table_parts(&i, &table, &[at + 64..at + 68], &by_address, "the draw").unwrap();
     assert_eq!(parts.textures.len(), 2, "the table keeps its elements");
-    let e = draw::table_parts(&i, &table, &[at + 64], &[], "the draw").unwrap_err();
+    let e = draw::table_parts(&i, &table, &[at + 64..at + 68], &[], "the draw").unwrap_err();
     assert!(e.contains("which the program also writes"), "{e}");
     // The other image, written too, past the most a draw names by address.
     let many = draw::Table {
@@ -576,7 +591,99 @@ fn a_computed_load_of_an_image_the_program_writes_reads_it_by_address() {
         ..table.clone()
     };
     assert_eq!(
-        draw::computed_loads(&many, &[at]).len(),
+        draw::computed_loads(&many, &[at..at + 4]).len(),
         MAX_COMPUTED_LOADS as usize
     );
+}
+
+/// GZ32e (N3 of #2136): the range of a written image by address runs
+/// from its base to the end of its last layer, a tiled level's last row of
+/// tiles included, so a write that starts before a loaded texture is seen
+/// to reach into it.
+#[test]
+fn the_span_of_a_written_image_covers_its_last_row_and_layer() {
+    use vmlab_hv_agx::translate::{TexelLayout, TexelTiling};
+    let linear = TexelLayout {
+        base: 0x1000,
+        layer_stride: 0x400,
+        bytes: 4,
+        width: 4,
+        height: 3,
+        layers: 2,
+        tiling: TexelTiling::Linear { stride: 32 },
+        samples: 1,
+    };
+    // One layer stride, two rows of 32 bytes and the four texels of the
+    // last row.
+    assert_eq!(
+        draw::written_span(&linear),
+        0x1000..0x1000 + 0x400 + 64 + 16
+    );
+    let tiled = TexelLayout {
+        tiling: TexelTiling::Tiled {
+            tile: (4, 4),
+            across: 2,
+        },
+        width: 8,
+        height: 5,
+        layers: 1,
+        samples: 2,
+        ..linear
+    };
+    // Two rows of two tiles of 16 pixels of two 4-byte samples.
+    assert_eq!(draw::written_span(&tiled), 0x1000..0x1000 + 2 * 2 * 16 * 8);
+}
+
+/// GZ32e (N2 of #2136): the PBE descriptors at computed offsets of a
+/// draw's table give a shader of either stage their images by address and
+/// their keys, so a vertex shader's `imgw` at a computed offset writes its
+/// image as a fragment shader's does.
+#[test]
+fn a_shader_of_either_stage_takes_the_images_of_the_computed_pbes() {
+    use super::image::{PBE_SIZE, WrittenImage, encode_pbe};
+    use super::miptree::{Element, Shape, Tiling};
+    use super::texture::Dimension;
+    use vmlab_hv_agx::translate::{Bindings, COMPUTED_PBE_SLOT};
+    let at = 0x15_0000_0000;
+    let image = WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x28,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: at,
+        shape: Shape {
+            tiling: Tiling::Gpu,
+            element: Element::pixel(4),
+            width: 8,
+            height: 8,
+            layers: 1,
+            mipmapped: false,
+            mipmapped_z: false,
+            min_levels: 0,
+            stride_levels: 0,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+            samples: 1,
+        },
+    };
+    let bytes: [u8; PBE_SIZE] = encode_pbe(&image)[..].try_into().unwrap();
+    // The key of a vertex shader's `imgw` (tag bits 14 and 12).
+    let key = (0x5003u64 << 48) | 0x12_3456_0040;
+    let table = draw::Table {
+        textures: Vec::new(),
+        tags: Vec::new(),
+        keys: Vec::new(),
+        pbes: vec![(key, bytes)],
+        samplers: Vec::new(),
+    };
+    let mut b = Bindings::default();
+    draw::bind_computed_pbes(&mut b, &table, "the vertex shader").unwrap();
+    assert_eq!(b.computed_pbes, vec![(key, COMPUTED_PBE_SLOT)]);
+    assert_eq!(b.address_images.len(), 1);
+    assert_eq!(b.address_images[0].slot, COMPUTED_PBE_SLOT);
+    assert_eq!(b.address_images[0].layout.base, at);
 }

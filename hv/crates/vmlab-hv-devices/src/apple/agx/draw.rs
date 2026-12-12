@@ -157,6 +157,7 @@
 //! nothing copied.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use vmlab_hv_agx::translate::{self, Bindings, Class, Computed, Stage};
 
@@ -2006,28 +2007,24 @@ fn build(
             &program,
             &format!("{what} at {va:#x}"),
         )?);
-        // GZ31z: the images of the PBE descriptors at computed offsets.
-        if let Some(table) = table {
-            for (key, at, image) in computed_pbes(table, &format!("{what} at {va:#x}"))? {
-                bindings.address_images.push(
-                    image
-                        .address_image(at, [0, 1, 2, 3])
-                        .map_err(|e| format!("{what} at {va:#x}: the PBE of key {key:#x}: {e}"))?,
-                );
-                bindings.computed_pbes.push((key, at));
-            }
-            // GZ32g (N1 of GZ31t): the textures of the table whose image
-            // the program also writes, by address, for a load of them.
+    }
+    // GZ31j: a vertex shader's storage images, by address.
+    if stage == Stage::Vertex {
+        bindings.address_images = storage_images(&found, &program, &format!("{what} at {va:#x}"))?;
+    }
+    // GZ31z: the images of the PBE descriptors at computed offsets; GZ32e
+    // (N2 of #2136): a vertex shader's too.
+    if let Some(table) = table {
+        bind_computed_pbes(&mut bindings, table, &format!("{what} at {va:#x}"))?;
+        // GZ32g (N1 of GZ31t): the textures of the table whose image a
+        // fragment program also writes, by address, for a load of them.
+        if stage == Stage::Fragment {
             let written = written_images(&bindings, &program);
             for (key, at, image) in computed_loads(table, &written) {
                 bindings.address_images.push(image);
                 bindings.computed_loads.push((key, at));
             }
         }
-    }
-    // GZ31j: a vertex shader's storage images, by address.
-    if stage == Stage::Vertex {
-        bindings.address_images = storage_images(&found, &program, &format!("{what} at {va:#x}"))?;
     }
     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
@@ -2360,11 +2357,15 @@ pub fn storage_images(
     Ok(out)
 }
 
-/// GZ31z: the base addresses of the images a shader writes by address
+/// GZ31z: the address ranges of the images a shader writes by address
 /// (`bindings.address_images`): the spilled render targets and the
 /// storage images of its `imgw`s, so a load at a computed offset of one of
-/// them is refused ([`table_parts`]).
-pub fn written_images(bindings: &Bindings, program: &vmlab_hv_agx::program::Program) -> Vec<u64> {
+/// them is refused ([`table_parts`]). GZ32e: each range is
+/// [`written_span`]'s, not the base alone.
+pub fn written_images(
+    bindings: &Bindings,
+    program: &vmlab_hv_agx::program::Program,
+) -> Vec<Range<u64>> {
     let (written, _) = super::compute::image_slots(program);
     let heap = translate::heap_images(program).unwrap_or_default();
     bindings
@@ -2375,8 +2376,36 @@ pub fn written_images(bindings: &Bindings, program: &vmlab_hv_agx::program::Prog
                 || heap.iter().any(|h| h.slot == a.slot)
                 || bindings.computed_pbes.iter().any(|(_, s)| *s == a.slot)
         })
-        .map(|a| a.layout.base)
+        .map(|a| written_span(&a.layout))
         .collect()
+}
+
+/// GZ32e (N3 of #2136): the addresses a level of an image by address may
+/// occupy, from its base to the end of its last layer: the last row of a
+/// linear level, the last row of tiles of a tiled one. A tiled level's
+/// padding past its texels is in the range, which only widens the check
+/// it serves.
+pub fn written_span(l: &translate::TexelLayout) -> Range<u64> {
+    let pixel = u64::from(l.bytes) * u64::from(l.samples);
+    let level = match l.tiling {
+        translate::TexelTiling::Linear { stride } => {
+            u64::from(l.height.saturating_sub(1)) * u64::from(stride) + u64::from(l.width) * pixel
+        }
+        translate::TexelTiling::Tiled {
+            tile: (tw, th),
+            across,
+        } => {
+            u64::from(l.height.div_ceil(th.max(1)))
+                * u64::from(across)
+                * u64::from(tw)
+                * u64::from(th)
+                * pixel
+        }
+    };
+    let end = u64::from(l.layers.saturating_sub(1))
+        .saturating_mul(l.layer_stride)
+        .saturating_add(level);
+    l.base..l.base.saturating_add(end)
 }
 
 /// The [`SlotDescriptors`] of `program` and its USC `words`, read from
@@ -2762,7 +2791,7 @@ pub struct TableParts {
 ///
 /// GZ31z: element `i` is a view of the image type of the tag of key `i`
 /// (`translate::Interface::table_tags`). A load (`rw`) of a texture whose
-/// image the program also writes, at an address of `written`, is refused
+/// image the program also writes, in a range of `written`, is refused
 /// by name: the load reads the table's host copy, made before the draw,
 /// so it would not see the program's own stores (N1 of GZ31t).
 /// GZ32g: unless its key is among `by_address`, the keys
@@ -2770,7 +2799,7 @@ pub struct TableParts {
 pub fn table_parts(
     i: &translate::Interface,
     table: &Table,
-    written: &[u64],
+    written: &[Range<u64>],
     by_address: &[(u64, u32)],
     what: &str,
 ) -> Result<TableParts, String> {
@@ -2811,15 +2840,18 @@ pub fn table_parts(
                 .keys
                 .get(n)
                 .is_some_and(|k| by_address.iter().any(|(b, _)| b == k));
+            // GZ32e (N3 of #2136): a written image that starts before the
+            // texture and reaches into it overlaps it too.
+            let span = texture.address..texture.address.saturating_add(tree.size);
             if used.is_some_and(|u| u.load)
                 && !loaded_by_address
                 && let Some(w) = written
                     .iter()
-                    .find(|w| (texture.address..texture.address + tree.size).contains(w))
+                    .find(|w| w.start < span.end && span.start < w.end)
             {
                 return Err(format!(
-                    "a load at a computed offset of the image at {:#x}, which the program also writes (at {w:#x}): the load reads the table's copy from before the draw, which holds none of the program's stores",
-                    texture.address
+                    "a load at a computed offset of the image at {:#x}, which the program also writes (at {:#x} to {:#x}): the load reads the table's copy from before the draw, which holds none of the program's stores",
+                    texture.address, w.start, w.end
                 ));
             }
             let host = sampling::host_image(&texture, &tree, &element)?;
@@ -2837,14 +2869,17 @@ pub fn table_parts(
 }
 
 /// GZ32g (N1 of GZ31t): the image by address of each texture of `table`
-/// whose image holds an address of `written`, at a slot from
+/// whose image overlaps a range of `written`, at a slot from
 /// `translate::COMPUTED_LOAD_SLOT`, with its key: a load (`rw`) at a
 /// computed offset of such a key reads guest memory, so it sees the
 /// program's own stores (`Bindings::computed_loads`). A texture that is
 /// no image by address, or past `translate::MAX_COMPUTED_LOADS`, has none,
 /// and a load of it stays refused by name ([`table_parts`]); a sample of
 /// it reads the table's copy as before.
-pub fn computed_loads(table: &Table, written: &[u64]) -> Vec<(u64, u32, translate::AddressImage)> {
+pub fn computed_loads(
+    table: &Table,
+    written: &[Range<u64>],
+) -> Vec<(u64, u32, translate::AddressImage)> {
     let mut out = Vec::new();
     for (n, bytes) in table.textures.iter().enumerate() {
         let Some(&key) = table.keys.get(n) else {
@@ -2857,9 +2892,10 @@ pub fn computed_loads(table: &Table, written: &[u64]) -> Vec<(u64, u32, translat
         let one = || -> Result<Option<translate::AddressImage>, String> {
             let t = texture::decode_texture(bytes)?;
             let tree = t.miptree()?;
+            let span = t.address..t.address.saturating_add(tree.size);
             if !written
                 .iter()
-                .any(|w| (t.address..t.address + tree.size).contains(w))
+                .any(|w| w.start < span.end && span.start < w.end)
             {
                 return Ok(None);
             }
@@ -2871,6 +2907,26 @@ pub fn computed_loads(table: &Table, written: &[u64]) -> Vec<(u64, u32, translat
         }
     }
     out
+}
+
+/// GZ31z: the image by address of each PBE descriptor of `table` at a
+/// computed offset, and its key, in `bindings`, so that an `imgw` at that
+/// offset writes it. GZ32e (N2 of #2136): a vertex shader's as a fragment
+/// shader's; without them the vertex shader's `imgw` wrote nothing.
+pub fn bind_computed_pbes(
+    bindings: &mut Bindings,
+    table: &Table,
+    what: &str,
+) -> Result<(), String> {
+    for (key, at, image) in computed_pbes(table, what)? {
+        bindings.address_images.push(
+            image
+                .address_image(at, [0, 1, 2, 3])
+                .map_err(|e| format!("{what}: the PBE of key {key:#x}: {e}"))?,
+        );
+        bindings.computed_pbes.push((key, at));
+    }
+    Ok(())
 }
 
 /// GZ31z (U3 of GZ31t): the image by address of each PBE descriptor of
