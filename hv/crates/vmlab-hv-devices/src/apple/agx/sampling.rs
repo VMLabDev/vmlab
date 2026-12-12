@@ -507,6 +507,60 @@ impl HostImage {
     }
 }
 
+/// Mesa's zero page (`AGX_ZERO_PAGE_ADDRESS`), which the driver binds in
+/// every context: a null descriptor's texture names it.
+pub const ZERO_PAGE: u64 = 1 << 32;
+
+/// GZ31v (S8): `t` shaped as `image` declares it when `t` is a null
+/// descriptor, else `None`. Mesa writes a null texture as one R8 texel at
+/// the zero page with every channel the constant 0 (`agx_set_null_texture`),
+/// whatever image the binding declares, so it reads zero in any dimension
+/// and as a multisampled texture too. The shape here is one texel a layer
+/// in the GPU tiling (a cube's six faces fit in the zero page; a twiddled
+/// image's layers are a page each), of the class the binding samples, and
+/// the swizzle keeps every channel 0.
+pub fn null_texture(t: &Texture, image: &Image) -> Option<Texture> {
+    if t.address != ZERO_PAGE || t.sparse || t.swizzle != [5; 4] {
+        return None;
+    }
+    let (dimension, layers) = match (image.dim, image.arrayed) {
+        (DIM_2D, false) => (Dimension::D2, 1),
+        (DIM_2D, true) => (Dimension::D2Array, 1),
+        (DIM_3D, _) => (Dimension::D3, 1),
+        (DIM_CUBE, false) => (Dimension::Cube, 6),
+        (DIM_CUBE, true) => (Dimension::CubeArray, 6),
+        _ => return None,
+    };
+    let mut null = *t;
+    null.dimension = dimension;
+    // Mesa's type is "don't care": the class the binding samples it as.
+    null.kind = match image.class {
+        Class::Uint => 2,
+        Class::Sint => 3,
+        Class::Float => 0,
+    };
+    null.first_level = 0;
+    null.last_level = 0;
+    null.acceleration = None;
+    null.shape = super::miptree::Shape {
+        tiling: super::miptree::Tiling::Gpu,
+        element: super::miptree::Element::pixel(1),
+        width: 1,
+        height: 1,
+        layers,
+        mipmapped: false,
+        mipmapped_z: dimension == Dimension::D3,
+        min_levels: 0,
+        stride_levels: 0,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: if image.ms { 4 } else { 1 },
+    };
+    Some(null)
+}
+
 /// The host image of `t`, whose miptree is `tree`, for a program that
 /// samples it as `image`.
 pub fn host_image(t: &Texture, tree: &Miptree, image: &Image) -> Result<HostImage, String> {
