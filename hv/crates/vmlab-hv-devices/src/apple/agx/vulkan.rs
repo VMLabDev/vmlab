@@ -1523,6 +1523,12 @@ struct Features {
     /// `VK_KHR_shader_fma` and `shaderFmaFloat32`: a translated module's
     /// `Fma` is the fused `OpFmaKHR` (GZ31w, `spirv::fuse_fma`).
     fused_fma: bool,
+    /// `shaderSignedZeroInfNanPreserveFloat32`, a property of Vulkan 1.2's
+    /// float controls: a translated module keeps its
+    /// `SignedZeroInfNanPreserve` (GZ31w, R3). Without it the module goes
+    /// to the host without the mode, or is refused where its result
+    /// depends on the mode (GZ32d, `spirv::without_float_preserve`).
+    float_preserve: bool,
     /// How the host bounds an image access outside its image (GZ31v, S5,
     /// [`robust_images`]).
     robust_images: RobustImages,
@@ -2419,17 +2425,30 @@ pub(super) fn device_lost(why: &str) -> bool {
     why.contains(&vk::Result::ERROR_DEVICE_LOST.to_string())
 }
 
+/// A translated module as a host takes it: with `fused_fma`, each `Fma`
+/// the fused `OpFmaKHR` (GZ31w, M5, `spirv::fuse_fma`), and without
+/// `float_preserve` (`shaderSignedZeroInfNanPreserveFloat32`) with no
+/// `SignedZeroInfNanPreserve`, or refused where the module's result
+/// depends on it (GZ32d, `spirv::without_float_preserve`).
+pub(crate) fn host_module(
+    words: &[u32],
+    fused_fma: bool,
+    float_preserve: bool,
+) -> Result<Cow<'_, [u32]>, String> {
+    let mut module = Cow::Borrowed(words);
+    if !float_preserve {
+        module = Cow::Owned(vmlab_hv_agx::spirv::without_float_preserve(words)?);
+    }
+    if fused_fma && let Some(fused) = vmlab_hv_agx::spirv::fuse_fma(&module) {
+        module = Cow::Owned(fused);
+    }
+    Ok(module)
+}
+
 impl Gpu {
-    /// A translated module as this host takes it: with `fused_fma`, each
-    /// `Fma` the fused `OpFmaKHR` (GZ31w, M5, `spirv::fuse_fma`).
-    pub(super) fn host_module<'a>(&self, words: &'a [u32]) -> Cow<'a, [u32]> {
-        if self.features.fused_fma
-            && let Some(fused) = vmlab_hv_agx::spirv::fuse_fma(words)
-        {
-            Cow::Owned(fused)
-        } else {
-            Cow::Borrowed(words)
-        }
+    /// A translated module as this host takes it ([`host_module`]).
+    pub(super) fn host_module<'a>(&self, words: &'a [u32]) -> VkResult<Cow<'a, [u32]>> {
+        host_module(words, self.features.fused_fma, self.features.float_preserve)
     }
 
     /// Open the device of `node`, check GH1 and GH2, and import guest RAM.
@@ -2737,11 +2756,14 @@ impl Gpu {
                     props.api_version
                 ));
             }
-            // GZ31w (R3): every translated module asks the host to keep
-            // signed zeros, infinities and NaNs of 32 bits.
-            if v12.shader_signed_zero_inf_nan_preserve_float32 == 0 {
+            // GZ31w (R3), GZ32d: a translated module keeps signed zeros,
+            // infinities and NaNs of 32 bits only where the host has the
+            // float control; elsewhere a module whose result depends on it
+            // is refused (`host_module`).
+            let float_preserve = v12.shader_signed_zero_inf_nan_preserve_float32 != 0;
+            if !float_preserve {
                 log::warn!(
-                    "apple/agx: {name} lacks shaderSignedZeroInfNanPreserveFloat32: its compiler may fold a NaN or an infinity of a translated shader (GZ31w)"
+                    "apple/agx: {name} lacks shaderSignedZeroInfNanPreserveFloat32: a translated shader goes to it without SignedZeroInfNanPreserve, and one whose result depends on it is refused (GZ32d)"
                 );
             }
             let mut f12 = vk::PhysicalDeviceVulkan12Features::default();
@@ -2873,6 +2895,7 @@ impl Gpu {
                 sample_offsets: maintenance8 && base.shader_image_gather_extended != 0,
                 primitive_id: base.geometry_shader != 0,
                 fused_fma,
+                float_preserve,
                 robust_images: robust_images(robustness2, access2, f13.robust_image_access != 0),
             };
             let mut extensions = Vec::new();
@@ -6328,7 +6351,7 @@ impl Gpu {
                 guest.module = self
                     .device
                     .create_shader_module(
-                        &vk::ShaderModuleCreateInfo::default().code(&self.host_module(&bg.spirv)),
+                        &vk::ShaderModuleCreateInfo::default().code(&self.host_module(&bg.spirv)?),
                         None,
                     )
                     .map_err(vkerr("vkCreateShaderModule of a translated program"))?;
@@ -6780,7 +6803,7 @@ impl Gpu {
                 let module = |code: &[u32]| {
                     self.device
                         .create_shader_module(
-                            &vk::ShaderModuleCreateInfo::default().code(&self.host_module(code)),
+                            &vk::ShaderModuleCreateInfo::default().code(&self.host_module(code)?),
                             None,
                         )
                         .map_err(vkerr("vkCreateShaderModule of a translated shader"))
