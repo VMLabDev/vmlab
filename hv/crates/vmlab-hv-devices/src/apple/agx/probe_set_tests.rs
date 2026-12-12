@@ -490,6 +490,8 @@ fn each_element_of_a_table_is_a_view_of_the_type_of_its_tag() {
 /// before the draw, so a load of an image the program also writes is
 /// refused by name; a sample of it, or a load of another image, is not.
 #[test]
+// Each `written` is a slice of one address range, not of the range's values.
+#[allow(clippy::single_range_in_vec_init)]
 fn a_computed_load_of_an_image_the_program_writes_is_refused() {
     use super::texture::Dimension;
     let at = 0x15_0000_0000;
