@@ -4495,7 +4495,11 @@ fn a_kernel_reads_and_writes_a_texel_buffer_whose_last_row_does_not_map() {
             assert_eq!(v, texel(x)[c] * 2.0 + add[c], "element {x} component {c}");
         }
     }
-    assert_eq!(&after[16 * 16..], &before[16 * 16..], "the pages past the buffer");
+    assert_eq!(
+        &after[16 * 16..],
+        &before[16 * 16..],
+        "the pages past the buffer"
+    );
 }
 
 /// GR11 and GD14 on a device (GZ16b): a compute job of two launches over

@@ -1078,7 +1078,10 @@ fn a_half_fma_rounds_the_exact_value_once() {
         let want = fused_half(a, b, c);
         let got = run(&fma, [u32::from(a), u32::from(b), u32::from(c), 0], 0, 0).unwrap()[0];
         if f16_value(want).is_nan() {
-            assert!(f16_value(got as u16).is_nan(), "{a:#x} {b:#x} {c:#x}: {got:#x}");
+            assert!(
+                f16_value(got as u16).is_nan(),
+                "{a:#x} {b:#x} {c:#x}: {got:#x}"
+            );
             continue;
         }
         let float = f16_bits(f16_value(a).mul_add(f16_value(b), f16_value(c)));
