@@ -152,6 +152,7 @@ fn bindings(p: &Value) -> Bindings {
         count_steps: false,
         imageblock: None,
         point_coord: Default::default(),
+        null_textures: Vec::new(),
     }
 }
 

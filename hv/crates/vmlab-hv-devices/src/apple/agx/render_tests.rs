@@ -8084,3 +8084,101 @@ fn the_host_device_bounds_image_accesses_with_the_strongest_robustness_it_has() 
     assert_eq!(robust_images(true, false, false), RobustImages::None);
     assert_eq!(robust_images(false, false, false), RobustImages::None);
 }
+
+/// GZ32c (V12): a kernel takes a null descriptor (Mesa's
+/// `agx_set_null_texture`) of a multisampled binding: an image of four
+/// samples whose view reads 0 in every channel, made on the device with no
+/// texel written and no read of guest memory. A multisampled texture that
+/// is not a null descriptor is still refused by name, as a kernel's job
+/// records no pass to fill it (GZ26b2d).
+#[test]
+fn a_kernel_takes_a_null_descriptor_of_a_multisampled_texture_and_refuses_another() {
+    use super::draw::TextureUse;
+    use super::miptree::{Element, Shape, Tiling};
+    use super::sampling::{self, ZERO_PAGE};
+    use super::texture::{Dimension, Texture, encode_texture};
+    use ash::vk;
+    use vmlab_hv_agx::translate::{Class, Image};
+
+    let scene = Scene::new();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    // What Mesa writes: one twiddled R8 texel at the zero page, every
+    // channel the constant 0, 1D.
+    let null = Texture {
+        dimension: Dimension::D1,
+        channels: 0x00,
+        kind: 0,
+        swizzle: [5; 4],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: ZERO_PAGE,
+        acceleration: None,
+        sparse: false,
+        shape: Shape {
+            tiling: Tiling::Twiddled,
+            element: Element::pixel(1),
+            width: 1,
+            height: 1,
+            layers: 1,
+            mipmapped: false,
+            mipmapped_z: false,
+            min_levels: 0,
+            stride_levels: 0,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+            samples: 1,
+        },
+    };
+    let use_of = |t: &Texture, declared: &Image| {
+        let tree = t.miptree().unwrap();
+        let image = sampling::host_image(t, &tree, declared).unwrap();
+        let mut descriptor = [0u8; super::texture::TEXTURE_SIZE];
+        descriptor.copy_from_slice(&encode_texture(t));
+        TextureUse {
+            binding: declared.binding,
+            descriptor,
+            texture: *t,
+            image,
+        }
+    };
+    for class in [Class::Float, Class::Uint, Class::Sint] {
+        let declared = Image {
+            slot: 0,
+            binding: 1,
+            class,
+            ms: true,
+            dim: 1,
+            arrayed: false,
+            depth: false,
+        };
+        let shaped = sampling::null_texture(&null, &declared).unwrap();
+        let t = use_of(&shaped, &declared);
+        assert_eq!(t.image.samples, 4);
+        assert_eq!(t.image.components, [vk::ComponentSwizzle::ZERO; 4]);
+        renderer
+            .kernel_texture(&mut users, fuzzing::VM_SLOT, &t)
+            .unwrap_or_else(|e| panic!("{class:?}: {e}"));
+        // The same image of four samples, at another address and with its
+        // channels, is not a null descriptor.
+        let mut other = shaped;
+        other.address = 0x15_0000_0000;
+        other.swizzle = [0, 1, 2, 3];
+        let t = use_of(&other, &declared);
+        let err = renderer
+            .kernel_texture(&mut users, fuzzing::VM_SLOT, &t)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "the texture at 0x1500000000: a multisampled texture in a kernel",
+            "{class:?}"
+        );
+    }
+}

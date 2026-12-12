@@ -370,6 +370,7 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
                 count_steps: false,
                 imageblock: None,
                 point_coord: Default::default(),
+                null_textures: Vec::new(),
             };
             let stage = if op == "store" {
                 Stage::Compute
@@ -674,6 +675,7 @@ fn the_result_check_catches_a_program_of_another_format() {
         count_steps: false,
         imageblock: None,
         point_coord: Default::default(),
+        null_textures: Vec::new(),
     };
     let t = translate(&program, Stage::Fragment, &bindings).unwrap();
     let caught = std::panic::catch_unwind(|| check_result(&t, &narrow_key, "mutant"));
