@@ -3204,3 +3204,21 @@ fn a_kernel_with_a_descriptor_at_a_computed_offset_runs_its_probe_first() {
     assert!(parts.textures.is_empty() && parts.blank.is_some());
     assert_eq!(parts.samplers.len(), 1);
 }
+
+/// GZ32a (GU25): the budget of a render pinned for a measurement is a
+/// decimal count of steps, held to one step and to the render's most, and
+/// anything else pins nothing.
+#[test]
+fn a_pinned_render_budget_is_a_count_of_steps_within_the_renders_most() {
+    assert_eq!(cdm::pinned_render_steps(None), None);
+    assert_eq!(cdm::pinned_render_steps(Some("")), None);
+    assert_eq!(cdm::pinned_render_steps(Some("a tenth")), None);
+    assert_eq!(cdm::pinned_render_steps(Some("-1")), None);
+    assert_eq!(cdm::pinned_render_steps(Some("429496729")), Some(429_496_729));
+    assert_eq!(cdm::pinned_render_steps(Some(" 429496729\n")), Some(429_496_729));
+    assert_eq!(cdm::pinned_render_steps(Some("0")), Some(1));
+    assert_eq!(
+        cdm::pinned_render_steps(Some("8589934592")),
+        Some(cdm::MAX_RENDER_STEPS)
+    );
+}
