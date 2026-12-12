@@ -248,6 +248,81 @@ fn an_etc_texture_is_copied_from_its_decoded_pixels() {
 }
 
 #[test]
+fn a_sampled_a2b10g10r10_sint_texture_is_widened_to_r16g16b16a16_sint() {
+    // GZ31i: RADV samples no image of A2B10G10R10_SINT_PACK32, so a
+    // sampled one is uploaded as R16G16B16A16_SINT with the same values.
+    let t = texture(shape(4, 4, 2, true), Dimension::D2Array, 0x26, 3);
+    assert_eq!(
+        host_format(&t).unwrap().format,
+        vk::Format::A2B10G10R10_SINT_PACK32,
+        "the raw format stays the one a storage image is written back as"
+    );
+    let tree = Miptree::new(t.shape).unwrap();
+    let h = host_image(&t, &tree, &image(1, true, Class::Sint)).unwrap();
+    assert_eq!(
+        (h.format.format, h.format.decoded, h.format.class()),
+        (
+            vk::Format::R16G16B16A16_SINT,
+            Some(Decoded::Rgb10a2Sint),
+            Class::Sint
+        )
+    );
+    assert_eq!(
+        h.format.chans,
+        [
+            Chan::Sint(10),
+            Chan::Sint(10),
+            Chan::Sint(10),
+            Chan::Sint(2)
+        ],
+        "a custom border is packed in the guest's channels"
+    );
+    // Levels of 4, 2 and 1 pixels a side, two layers, 8 bytes a pixel.
+    let copies = super::sampling::copies(&tree, &h);
+    let offsets: Vec<u64> = copies.iter().map(|c| c.offset).collect();
+    assert_eq!(offsets, vec![0, 256, 320]);
+    // Each channel sign-extended: the extremes of 10 bits, -1, and the
+    // four values of the 2-bit alpha.
+    let word = |r: u32, g: u32, b: u32, a: u32| (r | g << 10 | b << 20 | a << 30).to_le_bytes();
+    let host: Vec<u8> = [
+        word(0x200, 0x1ff, 0x3ff, 0b10),
+        word(0, 1, 0x3fe, 0b01),
+        word(0x3ff, 0x200, 0x1ff, 0b11),
+        word(0, 0, 0, 0),
+    ]
+    .concat();
+    let wide = Decoded::Rgb10a2Sint.decode_host(&tree, &host);
+    let values: Vec<i16> = wide
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect();
+    assert_eq!(
+        values,
+        vec![
+            -512, 511, -1, -2, //
+            0, 1, -2, 1, //
+            -1, -512, 511, -1, //
+            0, 0, 0, 0,
+        ]
+    );
+    // A multisampled texture is filled by a pass of its raw format and
+    // keeps it.
+    let mut s = shape(4, 4, 1, false);
+    s.samples = 4;
+    let ms = texture(s, Dimension::D2, 0x26, 3);
+    let tree = Miptree::new(ms.shape).unwrap();
+    let mut msi = image(1, false, Class::Sint);
+    msi.ms = true;
+    let h = host_image(&ms, &tree, &msi).unwrap();
+    assert_eq!(
+        (h.format.format, h.format.decoded),
+        (vk::Format::A2B10G10R10_SINT_PACK32, None)
+    );
+}
+
+#[test]
 fn a_texture_unlike_the_programs_declaration_is_refused_by_name() {
     let t = texture(shape(16, 16, 6, false), Dimension::Cube, 0x28, 0);
     let tree = Miptree::new(t.shape).unwrap();
