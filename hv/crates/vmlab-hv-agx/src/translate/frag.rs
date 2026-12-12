@@ -640,53 +640,81 @@ impl Tx<'_> {
                 .find(|s| s.op == Op::StTile && s.immediate("offset") == Some(u64::from(offset)))
                 .map(|s| self.store_class(s.modifier("format").unwrap_or(0), rt))
                 .unwrap_or_else(|| self.integer_class(ins.modifier("format").unwrap_or(0), rt));
-            let out = self
-                .output(rt, class)
+            self.load_tile(rt, class)
                 .map_err(|w| outside(ins, "main", w))?;
-            let ms = self.bindings.samples > 1;
-            self.m.capability(num::CAP_INPUT_ATTACHMENT);
-            let ty = Type::Subpass {
-                sampled_type: Box::new(class_type(class)),
-                ms,
-            };
-            let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &ty);
-            let binding = super::INPUT_ATTACHMENT_BINDING + rt;
-            self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
-            self.m.decorate(var, num::DEC_BINDING, &[binding]);
-            self.m.decorate(var, num::DEC_INPUT_ATTACHMENT_INDEX, &[rt]);
-            self.iface.attachments.push(super::Image {
-                slot: rt,
-                binding,
-                class,
-                ms,
-                dim: num::DIM_SUBPASS_DATA,
-                arrayed: false,
-                depth: false,
-            });
-            let image = self.m.emit(op::LOAD, &ty, &[var]);
-            let int = Type::Int {
-                width: 32,
-                signed: true,
-            };
-            let zero = self.m.constant_i32(0);
-            let v2 = Type::Vector(Box::new(int.clone()), 2);
-            let origin = self.m.constant_composite(&v2, &[zero, zero]);
-            let value = if ms {
-                let s = self.sample_id_value();
-                self.m.emit(
-                    op::IMAGE_READ,
-                    &vec4(class),
-                    &[image, origin, num::IMAGE_OPERANDS_SAMPLE, s],
-                )
-            } else {
-                self.m.emit(op::IMAGE_READ, &vec4(class), &[image, origin])
-            };
-            self.m.emit_void(op::STORE, &[out, value]);
-            // The output holds the whole tile now, so all of it goes back.
-            self.writes_components(rt, 0xf);
-            self.fs.subpasses.insert(rt, var);
         }
         Ok(())
+    }
+
+    /// Load the colour output of render target `rt`, of `class`, from the
+    /// render target's input attachment, so that the output holds the
+    /// whole tile and all of it goes back.
+    fn load_tile(&mut self, rt: u32, class: Class) -> Result<(), String> {
+        let out = self.output(rt, class)?;
+        let ms = self.bindings.samples > 1;
+        self.m.capability(num::CAP_INPUT_ATTACHMENT);
+        let ty = Type::Subpass {
+            sampled_type: Box::new(class_type(class)),
+            ms,
+        };
+        let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &ty);
+        let binding = super::INPUT_ATTACHMENT_BINDING + rt;
+        self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
+        self.m.decorate(var, num::DEC_BINDING, &[binding]);
+        self.m.decorate(var, num::DEC_INPUT_ATTACHMENT_INDEX, &[rt]);
+        self.iface.attachments.push(super::Image {
+            slot: rt,
+            binding,
+            class,
+            ms,
+            dim: num::DIM_SUBPASS_DATA,
+            arrayed: false,
+            depth: false,
+        });
+        let image = self.m.emit(op::LOAD, &ty, &[var]);
+        let int = Type::Int {
+            width: 32,
+            signed: true,
+        };
+        let zero = self.m.constant_i32(0);
+        let v2 = Type::Vector(Box::new(int.clone()), 2);
+        let origin = self.m.constant_composite(&v2, &[zero, zero]);
+        let value = if ms {
+            let s = self.sample_id_value();
+            self.m.emit(
+                op::IMAGE_READ,
+                &vec4(class),
+                &[image, origin, num::IMAGE_OPERANDS_SAMPLE, s],
+            )
+        } else {
+            self.m.emit(op::IMAGE_READ, &vec4(class), &[image, origin])
+        };
+        self.m.emit_void(op::STORE, &[out, value]);
+        // The output holds the whole tile now, so all of it goes back.
+        self.writes_components(rt, 0xf);
+        self.fs.subpasses.insert(rt, var);
+        Ok(())
+    }
+
+    /// Whether the `st_tile`s of `code` at tile offset `offset` write only
+    /// some of the components of render target `rt`'s format
+    /// ([`super::Bindings::target_components`]); `false` where its format
+    /// is not known.
+    fn partial_store(&self, code: &[Instr], offset: u32, rt: u32) -> bool {
+        let Some(&(_, components)) = self
+            .bindings
+            .target_components
+            .iter()
+            .find(|(r, _)| *r == rt)
+        else {
+            return false;
+        };
+        let full = (1u32 << components.min(4)) - 1;
+        let written = code
+            .iter()
+            .filter(|i| i.op == Op::StTile && i.immediate("offset") == Some(u64::from(offset)))
+            .fold(0, |m, i| m | i.modifier("mask").unwrap_or(0) as u32);
+        written & full != full
     }
 
     pub(super) fn ld_tile(&mut self, ins: &Instr) -> Result<(), String> {
@@ -772,6 +800,17 @@ impl Tx<'_> {
                 continue;
             }
             let class = self.store_class(ins.modifier("format").unwrap_or(0), rt);
+            // GZ31m (L5 of GZ31l): an integer target whose stores write
+            // only some of its format's components starts at the target's
+            // value, as a tile the program reads does, so that the output
+            // holds every component and the host attachment takes all of
+            // them. lavapipe wrote every component of an integer attachment
+            // whose write mask was partial.
+            if class != Class::Float && self.partial_store(code, offset, rt) {
+                self.load_tile(rt, class)
+                    .map_err(|w| outside(ins, "main", w))?;
+                continue;
+            }
             let out = self
                 .output(rt, class)
                 .map_err(|w| outside(ins, "main", w))?;

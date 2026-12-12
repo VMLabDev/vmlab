@@ -1986,6 +1986,11 @@ fn build(
                 .filter(|t| background::class(t.format) == Class::Sint)
                 .map(|t| t.index)
                 .collect(),
+            // GZ31m: a partial store into an integer target loads it first.
+            target_components: targets
+                .iter()
+                .map(|t| (t.index, t.format.components()))
+                .collect(),
             textures: found.classes.clone(),
             heap_samplers,
             ..Bindings::default()
