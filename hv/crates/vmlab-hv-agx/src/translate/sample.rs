@@ -792,6 +792,8 @@ impl Tx<'_> {
         // real draw samples the element of the table that holds the key,
         // and zero where none does (GX16).
         let mut hit = None;
+        // GZ32g: the key and tag of a computed load in the real draw.
+        let mut load_key = None;
         // GZ28v: the probe puts the key of a computed sampler into its set
         // too, and gives zero as well.
         if self.bindings.computed == super::Computed::Probe
@@ -824,6 +826,9 @@ impl Tx<'_> {
                 let (index, h) = self.table_lookup(key, images, samplers, false);
                 self.count_miss(h);
                 hit = Some(h);
+                if image_load {
+                    load_key = Some((key, tag));
+                }
                 self.table_image(&image_t, images, index, tag, class, image_load)?
             }
             (Some(_), super::Computed::Refused) => {
@@ -1146,6 +1151,14 @@ impl Tx<'_> {
                 let h4 = self.m.emit(op::COMPOSITE_CONSTRUCT, &b4, &[h, h, h, h]);
                 self.m.emit(op::SELECT, &vec4(class), &[h4, texel, zero])
             }
+            None => texel,
+        };
+        // GZ32g (N1 of GZ31t): a load of an image the program writes reads
+        // it by address, not the table's copy from before the draw. It is
+        // read before the texel is written: the destination may overlap
+        // the coordinate.
+        let texel = match load_key {
+            Some((key, tag)) => self.load_computed_by_address(ins, key, tag, class, texel)?,
             None => texel,
         };
         let mask = ins.modifier("mask").unwrap_or(0);
