@@ -7448,7 +7448,7 @@ impl Tally {
 fn case_file_commands(names: &[&str], path: &str, budget: usize) -> Vec<String> {
     let mut commands = Vec::new();
     let mut words = String::new();
-    let mut flush = |words: &mut String, commands: &mut Vec<String>| {
+    let flush = |words: &mut String, commands: &mut Vec<String>| {
         let to = if commands.is_empty() { ">" } else { ">>" };
         commands.push(format!("printf '%s\\n'{words} {to}{path}"));
         words.clear();
