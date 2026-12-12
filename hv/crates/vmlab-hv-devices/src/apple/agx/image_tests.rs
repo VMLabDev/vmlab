@@ -411,7 +411,10 @@ fn a_texel_buffers_count_is_read_from_the_texture_beside_its_pbe() {
         ..t
     };
     assert_eq!(image.buffer_elements(&texture(other, 20_000, 0)), None);
-    let other = Texture { channels: 0x28, ..t };
+    let other = Texture {
+        channels: 0x28,
+        ..t
+    };
     assert_eq!(image.buffer_elements(&texture(other, 20_000, 0)), None);
     let mut one_row = sh;
     one_row.height = 1;

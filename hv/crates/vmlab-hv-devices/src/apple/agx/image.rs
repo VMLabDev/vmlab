@@ -469,7 +469,9 @@ impl WrittenImage {
         }
         let span = |w: &WrittenImage| {
             let end = match w.miptree() {
-                Ok(t) => w.address.saturating_add(t.through_level(w.level).size.max(1)),
+                Ok(t) => w
+                    .address
+                    .saturating_add(t.through_level(w.level).size.max(1)),
                 Err(_) => u64::MAX,
             };
             (w.address, end)
