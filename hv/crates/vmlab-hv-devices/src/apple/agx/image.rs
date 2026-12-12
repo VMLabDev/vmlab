@@ -452,6 +452,31 @@ impl WrittenImage {
         Ok(tree)
     }
 
+    /// GZ31o (M1, M2 of `GZ31-REPORT.md`): `other` is another view of
+    /// texels of this view, in another format or layout: the same level,
+    /// and spans of guest memory that meet, with a descriptor that differs
+    /// in any field. A job holds one host storage image for each view
+    /// (`vulkan_kernels.rs`), so a write through one is seen through the
+    /// other only by way of guest memory: a write-back, then a fresh read.
+    /// The views of two levels hold distinct texels and do not alias; a
+    /// view whose layout cannot be read aliases what it meets at its first
+    /// byte.
+    pub fn aliases(&self, other: &WrittenImage) -> bool {
+        if self == other || self.level != other.level {
+            return false;
+        }
+        let span = |w: &WrittenImage| {
+            let len = w
+                .miptree()
+                .map(|t| t.through_level(w.level).size)
+                .unwrap_or(1)
+                .max(1);
+            (w.address, w.address.saturating_add(len))
+        };
+        let (a, b) = (span(self), span(other));
+        a.0 < b.1 && b.0 < a.1
+    }
+
     /// The class of the values a kernel stores (`sampling::class`).
     pub fn class(&self) -> Class {
         sampling::class(self.kind)

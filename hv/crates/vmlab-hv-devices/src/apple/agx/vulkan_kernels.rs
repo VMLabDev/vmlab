@@ -52,7 +52,10 @@
 //!   the dispatch; at each wait every image a dispatch since the last wait
 //!   wrote is copied out and written back in its layout, only the bytes
 //!   that differ from guest memory, and the ranges are given to the
-//!   renderer, whose texture cache drops what they cover. At most
+//!   renderer, whose texture cache drops what they cover. A launch that
+//!   names another view of an image the job holds, in another format or
+//!   layout, follows a wait and the drop of the job's images (GZ31o,
+//!   `compute::run`), so it reads that view from guest memory. At most
 //!   [`MAX_JOB_IMAGE_BYTES`] of images a job (GR8). A format the host does
 //!   not bind as a storage image is refused by name (GH10).
 //!
@@ -386,9 +389,14 @@ impl<'a> Dispatches<'a> {
         let what =
             |e: String| format!("the image at {:#x} (slot {}): {e}", u.image.address, u.slot);
         if let Some(h) = self.images.get_mut(&key) {
-            if h.info.shape != u.image.shape || h.info.channels != u.image.channels {
+            // GZ31o: `compute::run` writes back and forgets the images
+            // before a launch that views one in another format or layout
+            // (`WrittenImage::aliases`), so two views here are two
+            // descriptors of one launch. Any field counts: the kind and the
+            // dimension choose the host image's format and view too.
+            if h.info != u.image {
                 return Err(what(
-                    "two descriptors in one job name it with two layouts or formats".into(),
+                    "two descriptors of one launch name it with two layouts or formats".into(),
                 ));
             }
             h.dirty |= u.written;
