@@ -570,7 +570,9 @@ fn a_computed_load_of_an_image_the_program_writes_reads_it_by_address() {
     let many = draw::Table {
         textures: vec![table.textures[0]; MAX_COMPUTED_LOADS as usize + 1],
         tags: vec![3; MAX_COMPUTED_LOADS as usize + 1],
-        keys: (0..=u64::from(MAX_COMPUTED_LOADS)).map(|n| key(8 * n)).collect(),
+        keys: (0..=u64::from(MAX_COMPUTED_LOADS))
+            .map(|n| key(8 * n))
+            .collect(),
         ..table.clone()
     };
     assert_eq!(

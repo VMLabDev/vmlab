@@ -1314,7 +1314,10 @@ fn a_computed_load_of_an_image_the_program_writes_reads_the_written_texel() {
         samplers: 0,
         class: Class::Uint,
     });
-    b.computed_pbes = vec![(pbes[0], COMPUTED_PBE_SLOT), (pbes[1], COMPUTED_PBE_SLOT + 1)];
+    b.computed_pbes = vec![
+        (pbes[0], COMPUTED_PBE_SLOT),
+        (pbes[1], COMPUTED_PBE_SLOT + 1),
+    ];
     b.address_images = vec![
         pbe_image(),
         AddressImage {

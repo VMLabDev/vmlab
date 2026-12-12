@@ -2844,10 +2844,7 @@ pub fn table_parts(
 /// no image by address, or past `translate::MAX_COMPUTED_LOADS`, has none,
 /// and a load of it stays refused by name ([`table_parts`]); a sample of
 /// it reads the table's copy as before.
-pub fn computed_loads(
-    table: &Table,
-    written: &[u64],
-) -> Vec<(u64, u32, translate::AddressImage)> {
+pub fn computed_loads(table: &Table, written: &[u64]) -> Vec<(u64, u32, translate::AddressImage)> {
     let mut out = Vec::new();
     for (n, bytes) in table.textures.iter().enumerate() {
         let Some(&key) = table.keys.get(n) else {
