@@ -376,7 +376,7 @@ fn the_misses_of_a_launch_are_taken_at_each_submission() {
 }
 
 /// GZ31z: a texture descriptor of `dimension` and `kind` at `address`,
-/// of 8 by 8 texels of four bytes and two layers.
+/// of 8 by 8 texels of four bytes, two layers for an array.
 fn table_texture(
     dimension: super::texture::Dimension,
     kind: u64,
@@ -388,7 +388,11 @@ fn table_texture(
         element: Element::pixel(4),
         width: 8,
         height: 8,
-        layers: 2,
+        layers: if dimension == super::texture::Dimension::D2Array {
+            2
+        } else {
+            1
+        },
         mipmapped: false,
         mipmapped_z: false,
         min_levels: 0,
@@ -505,8 +509,8 @@ fn a_computed_load_of_an_image_the_program_writes_is_refused() {
     let e = draw::table_parts(&interface(true), &table, &[at], "the draw").unwrap_err();
     assert!(e.contains("which the program also writes"), "{e}");
     assert!(e.contains("computed texture 0"), "{e}");
-    // Inside the image's span, a later layer.
-    let e = draw::table_parts(&interface(true), &table, &[at + 256], "the draw").unwrap_err();
+    // Inside the image's span.
+    let e = draw::table_parts(&interface(true), &table, &[at + 64], "the draw").unwrap_err();
     assert!(e.contains("also writes"), "{e}");
     draw::table_parts(&interface(false), &table, &[at], "the draw").unwrap();
     draw::table_parts(&interface(true), &table, &[0x40_0000_0000], "the draw").unwrap();

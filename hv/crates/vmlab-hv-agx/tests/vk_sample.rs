@@ -727,10 +727,16 @@ fn pick_pixels() -> Vec<(u32, u32, u32)> {
 /// coordinate a bias of 1 doubles, and the twin of an emulated border.
 fn pick_reference(name: &str, x: u32, y: u32, i: u32, keys: &[u64], set: Set) -> Want {
     let (u, v) = ((x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0);
-    let index = keys
+    // GZ31z: a key for each of the two samples, by their tags: the
+    // sample's first, then its twin's.
+    let at: Vec<u32> = keys
         .iter()
-        .position(|k| key_address(*k) == pick_key(name, i))
-        .expect("the key is in the table") as u32;
+        .enumerate()
+        .filter(|(_, k)| key_address(**k) == pick_key(name, i))
+        .map(|(n, _)| n as u32)
+        .collect();
+    let index = *at.first().expect("the key is in the table");
+    let twin = *at.get(1).unwrap_or(&index);
     let mut a = Sample::new(
         SampleKind::Explicit,
         TABLE_BINDING + index,
@@ -754,6 +760,7 @@ fn pick_reference(name: &str, x: u32, y: u32, i: u32, keys: &[u64], set: Set) ->
     let (samples, colour) = if set.clamp >= 0 {
         let entry = (set.clamp as u32).wrapping_sub(HEAP_FIRST_HANDLE);
         let mut b = a.clone();
+        b.image = TABLE_BINDING + twin;
         b.sampler = Some(HEAP_BINDING + entry.min(HEAP - 1));
         let rb = f(&b);
         let c = [0, 1, 2, 3].map(|k| bc[k] * (ra[k] - rb[k]) + rb[k]);
@@ -926,7 +933,10 @@ fn a_pick_of_64_textures_takes_the_probe_then_the_table() {
             assert_eq!(want.len(), 48);
             // GZ31z: the keys carry the tag of the one sample.
             let probed = host.probed();
-            if probed.iter().map(|k| key_address(*k)).collect::<Vec<_>>() != want {
+            let mut addresses: Vec<u64> = probed.iter().map(|k| key_address(*k)).collect();
+            addresses.sort_unstable();
+            addresses.dedup();
+            if addresses != want {
                 failures.push(format!(
                     "{name} {set:?}: probed {probed:x?}, want {want:x?}"
                 ));
