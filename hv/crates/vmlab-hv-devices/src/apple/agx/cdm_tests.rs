@@ -3214,8 +3214,14 @@ fn a_pinned_render_budget_is_a_count_of_steps_within_the_renders_most() {
     assert_eq!(cdm::pinned_render_steps(Some("")), None);
     assert_eq!(cdm::pinned_render_steps(Some("a tenth")), None);
     assert_eq!(cdm::pinned_render_steps(Some("-1")), None);
-    assert_eq!(cdm::pinned_render_steps(Some("429496729")), Some(429_496_729));
-    assert_eq!(cdm::pinned_render_steps(Some(" 429496729\n")), Some(429_496_729));
+    assert_eq!(
+        cdm::pinned_render_steps(Some("429496729")),
+        Some(429_496_729)
+    );
+    assert_eq!(
+        cdm::pinned_render_steps(Some(" 429496729\n")),
+        Some(429_496_729)
+    );
     assert_eq!(cdm::pinned_render_steps(Some("0")), Some(1));
     let past = Some("8589934592");
     assert_eq!(cdm::pinned_render_steps(past), Some(cdm::MAX_RENDER_STEPS));

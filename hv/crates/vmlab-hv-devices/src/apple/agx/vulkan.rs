@@ -4479,8 +4479,12 @@ impl Gpu {
         );
         let budget = self.render_steps;
         if !self.render_pinned {
-            self.render_steps =
-                super::cdm::next_budget(budget, super::cdm::MAX_RENDER_STEPS, took.budget_ns(), over);
+            self.render_steps = super::cdm::next_budget(
+                budget,
+                super::cdm::MAX_RENDER_STEPS,
+                took.budget_ns(),
+                over,
+            );
         }
         if self.render_steps != budget {
             log::debug!(
