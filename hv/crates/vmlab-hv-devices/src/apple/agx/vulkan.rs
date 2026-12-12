@@ -1499,6 +1499,43 @@ struct Features {
     /// `VK_KHR_shader_fma` and `shaderFmaFloat32`: a translated module's
     /// `Fma` is the fused `OpFmaKHR` (GZ31w, `spirv::fuse_fma`).
     fused_fma: bool,
+    /// How the host bounds an image access outside its image (GZ31v, S5,
+    /// [`robust_images`]).
+    robust_images: RobustImages,
+}
+
+/// GZ31v (S5): the robustness the host device's images are created under.
+/// Mesa's Vulkan driver leaves the bounds of an image access to the
+/// hardware, which reads zero and writes nothing outside the image: it
+/// sends a texel fetch or image load at a layer or level past the view,
+/// and any access of a texel buffer or a multisampled store past its
+/// image, to the coordinate 0xFFF0 (`agx_nir_lower_texture.c`,
+/// `libagx_lower_txf_robustness`), "hardware-level robustness2
+/// behaviour". The translation keeps that coordinate, so without a
+/// robustness feature the host's result is undefined: lavapipe reads
+/// zero, a GPU that clamps an array layer reads a texel of the last layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RobustImages {
+    /// Neither feature: the host's own behaviour outside an image.
+    #[default]
+    None,
+    /// `robustImageAccess` (Vulkan 1.3): zero, or an alpha of one.
+    Access,
+    /// `robustImageAccess2` of `VK_EXT_robustness2`: zero, the hardware's.
+    Access2,
+}
+
+/// The [`RobustImages`] of a host device: `robustImageAccess2` where it has
+/// `VK_EXT_robustness2` (`robustness2`) with the feature (`access2`), else
+/// `robustImageAccess` where it has that (`access`).
+pub(crate) fn robust_images(robustness2: bool, access2: bool, access: bool) -> RobustImages {
+    if robustness2 && access2 {
+        RobustImages::Access2
+    } else if access {
+        RobustImages::Access
+    } else {
+        RobustImages::None
+    }
 }
 
 /// `VkPhysicalDeviceMaintenance8FeaturesKHR` (GZ28c), which the `ash` of
@@ -2727,6 +2764,13 @@ impl Gpu {
                 instance.get_physical_device_features2(physical, &mut features);
                 fma.float32 != 0
             };
+            let robustness2 = has(ash::ext::robustness2::NAME);
+            let access2 = robustness2 && {
+                let mut r2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default();
+                let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut r2);
+                instance.get_physical_device_features2(physical, &mut features);
+                r2.robust_image_access2 != 0
+            };
             let features = Features {
                 anisotropy: (base.sampler_anisotropy != 0)
                     .then_some(props.limits.max_sampler_anisotropy),
@@ -2781,6 +2825,7 @@ impl Gpu {
                 sample_offsets: maintenance8 && base.shader_image_gather_extended != 0,
                 primitive_id: base.geometry_shader != 0,
                 fused_fma,
+                robust_images: robust_images(robustness2, access2, f13.robust_image_access != 0),
             };
             let mut extensions = Vec::new();
             if local_read {
@@ -2820,6 +2865,9 @@ impl Gpu {
             if features.fused_fma {
                 extensions.push(SHADER_FMA_NAME.as_ptr());
             }
+            if features.robust_images == RobustImages::Access2 {
+                extensions.push(ash::ext::robustness2::NAME.as_ptr());
+            }
             let mut e12 = vk::PhysicalDeviceVulkan12Features::default()
                 .buffer_device_address(true)
                 .sampler_mirror_clamp_to_edge(features.mirror_clamp)
@@ -2827,7 +2875,11 @@ impl Gpu {
                 .shader_sampled_image_array_non_uniform_indexing(features.computed)
                 .shader_output_layer(features.output_layer)
                 .shader_output_viewport_index(features.output_layer);
-            let mut e13 = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
+            let mut e13 = vk::PhysicalDeviceVulkan13Features::default()
+                .dynamic_rendering(true)
+                .robust_image_access(features.robust_images != RobustImages::None);
+            let mut erobust =
+                vk::PhysicalDeviceRobustness2FeaturesEXT::default().robust_image_access2(true);
             let mut eborder = vk::PhysicalDeviceCustomBorderColorFeaturesEXT::default()
                 .custom_border_colors(true)
                 .custom_border_color_without_format(true);
@@ -2894,6 +2946,9 @@ impl Gpu {
             }
             if features.depth_bias_float {
                 info = info.push_next(&mut ebias);
+            }
+            if features.robust_images == RobustImages::Access2 {
+                info = info.push_next(&mut erobust);
             }
             let mut em8 = Maintenance8Features::new(true);
             if features.sample_offsets {
