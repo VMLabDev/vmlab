@@ -7350,6 +7350,24 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         return;
     };
     let mut n = 0;
+    // GZ31n (#2107): the guest kernel shares the console with the shell,
+    // and a line of it (`random: crng init done`) cut into a command or a
+    // result line loses the case. The console takes the kernel's
+    // emergencies alone from here on; the kernel's lines of each case are
+    // read from its ring after the case (`@K`). The boot keeps the
+    // console's level: its lines name the driver that bound.
+    let quiet = shell(
+        &mut machine,
+        &mut serial,
+        &mut n,
+        "echo 1 >/proc/sys/kernel/printk && dmesg -c >/dev/null; \
+         echo printk level $(cut -f1 /proc/sys/kernel/printk)",
+    );
+    assert!(
+        quiet.contains("printk level 1"),
+        "the console's log level is not 1\n{quiet}\n{}",
+        machine.diagnostics()
+    );
     let listed = shell(
         &mut machine,
         &mut serial,
@@ -7429,6 +7447,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
     let mut lines: Vec<String> = Vec::new();
     let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
     let mut missing = Vec::new();
+    let mut cut = Vec::new();
     for name in &names {
         // #1951 (F7 of GZ28): the host time of each case, so that a slow
         // case is named by the run rather than by the timeout that ends it.
@@ -7466,6 +7485,25 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
             .into_iter()
             .find(|(case, _)| case == *name)
             .map(|(_, result)| result);
+        // GZ31n: a kernel line on the console in spite of the level, by
+        // the case whose output it came into, and the kernel's lines of
+        // the case from its ring.
+        for (line, inside) in kernel_lines_in(&out) {
+            if inside {
+                eprintln!("{row} {name}: the kernel cut a line of the console: {line}");
+                cut.push(format!("{name}: {line}"));
+                lines.push(format!("@C {name} {line}"));
+            } else {
+                lines.push(format!("@K {name} {line}"));
+            }
+        }
+        let ring = shell(&mut machine, &mut serial, &mut n, "dmesg -c");
+        lines.extend(
+            ring.lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(|line| format!("@K {name} {line}")),
+        );
         let now = gpu_lines(&machine);
         let new = now[seen.min(now.len())..].to_vec();
         seen = now.len();
@@ -7492,16 +7530,89 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         lines.clear();
     }
     eprintln!(
-        "{row} baseline {list}: {} of {} cases gave a result: {counts:?}",
+        "{row} baseline {list}: {} of {} cases gave a result: {counts:?}; {} lines cut by the kernel",
         names.len() - missing.len(),
-        names.len()
+        names.len(),
+        cut.len()
     );
     assert!(
         missing.is_empty(),
-        "cases gave no result: {missing:#?}\n{}",
+        "cases gave no result: {missing:#?}\nkernel lines cut into the console: {cut:#?}\n{}",
         machine.diagnostics()
     );
     machine.quit();
+}
+
+/// GZ31n: the kernel's lines in text of the guest console, each from its
+/// time stamp (`[   12.345678] `, `CONFIG_PRINTK_TIME` of the stage's
+/// configuration) to the end of its line, and whether it came inside a
+/// line of the shell's: text other than blanks before its stamp.
+fn kernel_lines_in(out: &str) -> Vec<(String, bool)> {
+    // The length of a stamp at the start of `s`: `[`, blanks, digits, `.`,
+    // six digits, `]`.
+    fn stamp(s: &str) -> Option<usize> {
+        let b = s.as_bytes();
+        let mut i = 1;
+        if b.first() != Some(&b'[') {
+            return None;
+        }
+        while b.get(i) == Some(&b' ') {
+            i += 1;
+        }
+        let digits = i;
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        if i == digits || b.get(i) != Some(&b'.') {
+            return None;
+        }
+        i += 1;
+        let fraction = i;
+        while b.get(i).is_some_and(u8::is_ascii_digit) {
+            i += 1;
+        }
+        (i - fraction == 6 && b.get(i) == Some(&b']')).then_some(i + 1)
+    }
+    let mut found = Vec::new();
+    for line in out.lines() {
+        let line = line.trim_end_matches('\r');
+        let mut at = 0;
+        while let Some(k) = line[at..].find('[') {
+            let start = at + k;
+            if stamp(&line[start..]).is_some() {
+                let inside = !line[..start].trim().is_empty();
+                found.push((line[start..].trim_end().to_string(), inside));
+                break;
+            }
+            at = start + 1;
+        }
+    }
+    found
+}
+
+/// GZ31n (#2107): the kernel lines of a console, whole or cut into a line
+/// of the shell, as the runner of [`deqp_vk_cases_each_give_a_result`]
+/// reads them; the cut of #2087 and of GZ28h among them.
+#[test]
+fn a_kernel_line_cut_into_the_console_is_found() {
+    let out = "\
+Test case 'dEQP-VK.api.smoke.triangle'..
+  Pass (Rendering succeeded)
+[   17.123456] random: crng init done
+Test case 'dEQP-VK.glsl.loops.special.do_while_uniform_iterations.c[   23.000001] random: crng init done
+onditional_break_vertex'..\r
+  Pass[  101.250000] asahi 0000:00:00.0: fault
+ [ 2.5] not a stamp [x] [12.34567] neither
+";
+    assert_eq!(
+        kernel_lines_in(out),
+        vec![
+            ("[   17.123456] random: crng init done".to_string(), false),
+            ("[   23.000001] random: crng init done".to_string(), true),
+            ("[  101.250000] asahi 0000:00:00.0: fault".to_string(), true),
+        ]
+    );
+    assert!(kernel_lines_in("Test case 'a'..\n  Pass (ok)\n").is_empty());
 }
 
 /// GZ25b (S2 of `hv/docs/plans/phase-asahi/GZ25-REPORT.md`, the seam of
