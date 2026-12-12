@@ -484,3 +484,49 @@ fn a_view_whose_layout_cannot_be_read_aliases_each_view_after_it() {
     };
     assert!(!unreadable.aliases(&other_level));
 }
+
+/// U4 of GZ31t: a storage view of level 1 of a mipmapped 3D image
+/// (dEQP's `shader_access.*.storage_image.*.3d_base_mip`). Its texture
+/// descriptor names the base sides and depth and the first level, so the
+/// image by address is the level's: its sides and its slices minified,
+/// at the level's offset, the slices as far apart as the image's.
+#[test]
+fn a_loaded_view_of_a_later_level_of_a_mipmapped_3d_image_is_its_level() {
+    let mut s = shape(Tiling::Gpu, 4, 16, 16, 8);
+    s.mipmapped = true;
+    s.mipmapped_z = true;
+    let texture = Texture {
+        dimension: Dimension::D3,
+        channels: 0x28,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 1,
+        last_level: 1,
+        address: ADDRESS,
+        acceleration: None,
+        sparse: false,
+        shape: s,
+    };
+    let w = WrittenImage::from_texture(&texture).unwrap();
+    assert_eq!((w.dimension, w.level), (Dimension::D3, 1));
+    let tree = Miptree::new(s).unwrap();
+    let image = w.address_image(0, [0, 1, 2, 3]).unwrap();
+    let l = &image.layout;
+    assert_eq!((l.width, l.height, l.layers), (8, 8, 4));
+    assert_eq!(l.base, ADDRESS + tree.levels[1].offset);
+    assert_eq!(l.layer_stride, tree.layer_stride);
+    // Level 0 of the same image stays the base level.
+    let base = WrittenImage::from_texture(&Texture {
+        first_level: 0,
+        last_level: 0,
+        ..texture
+    })
+    .unwrap()
+    .address_image(0, [0, 1, 2, 3])
+    .unwrap();
+    assert_eq!(
+        (base.layout.width, base.layout.layers, base.layout.base),
+        (16, 8, ADDRESS)
+    );
+}
