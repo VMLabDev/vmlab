@@ -517,7 +517,8 @@ pub const ZERO_PAGE: u64 = 1 << 32;
 /// whatever image the binding declares, so it reads zero in any dimension
 /// and as a multisampled texture too. The shape here is one texel a layer
 /// in the GPU tiling (a cube's six faces fit in the zero page; a twiddled
-/// image's layers are a page each), and the swizzle keeps every channel 0.
+/// image's layers are a page each), of the class the binding samples, and
+/// the swizzle keeps every channel 0.
 pub fn null_texture(t: &Texture, image: &Image) -> Option<Texture> {
     if t.address != ZERO_PAGE || t.sparse || t.swizzle != [5; 4] {
         return None;
@@ -532,6 +533,12 @@ pub fn null_texture(t: &Texture, image: &Image) -> Option<Texture> {
     };
     let mut null = *t;
     null.dimension = dimension;
+    // Mesa's type is "don't care": the class the binding samples it as.
+    null.kind = match image.class {
+        Class::Uint => 2,
+        Class::Sint => 3,
+        Class::Float => 0,
+    };
     null.first_level = 0;
     null.last_level = 0;
     null.acceleration = None;
