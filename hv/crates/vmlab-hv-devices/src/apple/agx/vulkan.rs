@@ -420,6 +420,21 @@ impl VulkanRenderer {
         self.gpu.as_ref().map(|gpu| gpu.resumes)
     }
 
+    /// The view of a kernel's texture `t` in context `slot`, made, submitted
+    /// and freed, once the device is open: for a test of what a kernel's
+    /// texture needs (GZ32c, V12).
+    #[cfg(test)]
+    pub fn kernel_texture(
+        &mut self,
+        users: &mut UserVm,
+        slot: u32,
+        t: &super::draw::TextureUse,
+    ) -> Result<(), String> {
+        self.open()?;
+        let gpu = self.gpu.as_mut().expect("open");
+        kernels::Dispatches::texture_alone(gpu, users, slot, t)
+    }
+
     /// Open the device now; the error says why it does not.
     pub fn open(&mut self) -> Result<&Gpu, String> {
         if let Some(why) = &self.failed {

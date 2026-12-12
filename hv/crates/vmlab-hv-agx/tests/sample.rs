@@ -162,6 +162,7 @@ fn bindings(p: &Value) -> Bindings {
         count_steps: false,
         imageblock: None,
         point_coord: Default::default(),
+        null_textures: Vec::new(),
     }
 }
 
@@ -828,6 +829,73 @@ fn a_level_query_asks_the_host_for_the_level_at_the_coordinate() {
     }
     let _ = std::fs::remove_dir_all(&dir);
     println!("GZ28t level queries: {points} points checked, spirv-val {val}");
+}
+
+/// GZ32c (V11): a level query of a texture slot that the bindings name
+/// as a null descriptor (`Bindings::null_textures`) is `(0, 0)` in its
+/// first two components, of every dimension, biased or not, and asks the
+/// host nothing: robustness2 has every query of a null descriptor read 0,
+/// where the host's one-texel image would answer a cube's face coordinate
+/// with a negative level.
+#[test]
+fn a_level_query_of_a_null_descriptor_reads_zero() {
+    let val = spirv_val_present();
+    let dir = std::env::temp_dir().join(format!("vmlab-agx-qlod-null-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let cases: [(&str, Option<u8>); 6] = [
+        ("tex_2d", None),
+        ("tex_2d_array", None),
+        ("tex_3d", None),
+        ("tex_cube", None),
+        ("bias", None),
+        ("bias", Some(6)),
+    ];
+    let mut points = 0;
+    for (name, dim) in cases {
+        let what = format!("{name} as dim {dim:?}");
+        let (p, program) = level_query(name, dim);
+        let mut b = bindings(&p);
+        b.null_textures = b.textures.iter().map(|(ts, _)| *ts).collect();
+        assert!(!b.null_textures.is_empty(), "{what}");
+        let t = translate(&program, Stage::Fragment, &b).unwrap_or_else(|e| panic!("{what}: {e}"));
+        if val {
+            spirv_val(&t.spirv, &dir, &format!("qlod_null_{name}_{dim:?}"))
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+        }
+        for u in UNIFORMS {
+            let words = u.words();
+            for &(x, y) in &PIXELS {
+                let asked: RefCell<Vec<Sample>> = RefCell::new(Vec::new());
+                let sample = |q: &Sample| {
+                    asked.borrow_mut().push(q.clone());
+                    answer(q)
+                };
+                let none = |_, _, _, _| [0u32; 4];
+                let fc = [x as f32 + 0.5, y as f32 + 0.5, 0.0, RHW];
+                let env = Env {
+                    frag_coord: fc,
+                    sample_id: 0,
+                    invocation: [x, y, 0],
+                    uniforms: &words,
+                    fetch: &none,
+                    read: &none,
+                    inputs: &input,
+                    sample: &sample,
+                    vertex: [0; 2],
+                    push: &[],
+                    memory: &exec::no_memory,
+                };
+                let e = exec::run(&t.spirv, &env).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let at = format!("{what} at ({x}, {y}) {u:?}");
+                assert!(asked.borrow().is_empty(), "{at}: {:?}", asked.borrow());
+                let out = e.outputs.get(&0).copied().unwrap_or([1; 4]);
+                assert_eq!(out, [0; 4], "{at}");
+                points += 1;
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("GZ32c null level queries: {points} points checked, spirv-val {val}");
 }
 
 /// The `smpf` (or `smpi`) of corpus program `name` alone after `prefix`, its `wait`,
