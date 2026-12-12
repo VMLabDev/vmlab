@@ -8133,7 +8133,8 @@ fn a_module_has_the_preserve_mode_only_on_a_host_with_the_feature() {
             assert_eq!(&*host, &words[..]);
         }
     }
-    let plain = vulkan::host_module(&module(false), false, false).unwrap();
+    let words = module(false);
+    let plain = vulkan::host_module(&words, false, false).unwrap();
     assert!(!has_mode(&plain));
     let why = vulkan::host_module(&module(true), false, false).unwrap_err();
     assert!(why.contains("an OpIsNan"), "{why}");
