@@ -3180,6 +3180,84 @@ fn a_draw_of_few_fragments_past_the_old_share_is_drawn_and_one_past_the_count_is
     assert!(!notes.iter().any(|n| n.contains("(#1889)")), "{notes:?}");
 }
 
+/// [`LOOP_101`] with its count's `iadd r1, r1.sx, 1` made `iadd r1,
+/// r1.sx, 0` (the immediate of its second source, bit 28, cleared): `r1`
+/// stays 0, under the `while`'s 101, and the loop never ends. A thread of
+/// it runs until its budget of steps stops it.
+fn endless_loop() -> Vec<u8> {
+    let mut code = LOOP_101.concat();
+    let iadd = LOOP_101[0].len();
+    assert_eq!(&code[iadd..iadd + 4], &[0x0e, 0x05, 0x42, 0x16]);
+    code[iadd + 3] = 0x06;
+    code
+}
+
+/// The triangle of [`looping_triangle_scene`] with [`endless_loop`] in
+/// its fragment shader, drawn under the scissor `[min x, min y, max x,
+/// max y]`.
+fn endless_triangle_scene(scissor: [u64; 4]) -> Scene {
+    let vertices = [[-0.9, -0.8], [-0.1, -0.8], [-0.5, 0.8]];
+    let scene = triangle_scene_drawn(&vertices, false, scissor, true);
+    let (code, _) = tri_program("uniform");
+    let mut looped = endless_loop();
+    looped.extend(code);
+    scene
+        .memory
+        .write_slice(&looped, GuestAddress(more_phys(FS_CODE)))
+        .unwrap();
+    scene
+}
+
+/// GZ32i (GU25's second half): one thread of a draw at up to a thread's
+/// most steps, [`super::cdm::MAX_THREAD_STEPS`] (2^23). The fragment
+/// shader loops forever, so each thread runs until its budget stops it:
+/// under a scissor of one pixel and of 8 by 8 pixels inside the triangle,
+/// at a tenth of 2^23 and then 2, 4, 6, 8 and 10 tenths, each job is
+/// refused by one thread's budget, by name, and never by the render's
+/// count, which the few fragments stay under. Each render's time on the
+/// host and on the device is printed (`GZ32i` lines); the raising stops
+/// after a render past [`super::cdm::SUBMISSION_BOUND_NS`]. No time is
+/// asserted.
+#[test]
+fn one_thread_of_a_draw_at_up_to_a_threads_most_steps_is_stopped_by_its_own_budget() {
+    let (x, y) = (
+        u64::from(((-0.5f32 + 1.0) / 2.0 * WIDTH as f32) as u32),
+        u64::from(((-0.3f32 + 1.0) / 2.0 * HEIGHT as f32) as u32),
+    );
+    for side in [1u64, 8] {
+        for tenths in [1u64, 2, 4, 6, 8, 10] {
+            let steps = super::cdm::MAX_THREAD_STEPS * tenths / 10;
+            let (left, top) = (x - side / 2, y - side / 2);
+            let scene = endless_triangle_scene([left, top, left + side, top + side]);
+            let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+            if open(&mut renderer).is_none() {
+                return;
+            }
+            renderer.set_render_steps(super::cdm::MAX_RENDER_STEPS);
+            renderer.set_draw_thread_steps(steps);
+            let notes = run_job_to(&scene, &mut renderer, false);
+            let took = renderer.last_render_time().expect("the render ran");
+            eprintln!(
+                "GZ32i: {} fragments, a thread's budget of {steps} steps ({tenths} tenths of 2^23): {} us on the host, {} us on the device",
+                side * side,
+                took.host_ns / 1000,
+                took.device_ns
+                    .map_or_else(|| "no time".to_string(), |ns| (ns / 1000).to_string())
+            );
+            assert!(
+                notes.iter().any(|n| n.contains(&format!(
+                    "a thread of draw 0 ran past its {steps} steps of one submission (#1889)"
+                ))),
+                "{notes:?}"
+            );
+            assert!(!notes.iter().any(|n| n.contains("(#1908)")), "{notes:?}");
+            if took.budget_ns() > super::cdm::SUBMISSION_BOUND_NS {
+                break;
+            }
+        }
+    }
+}
+
 /// #1908 on a device: overdraw. Under a render budget of 1,000 steps a
 /// pixel, a thread's budget (a kernel thread's most since GD28 of GZ31y)
 /// is past the loop's 909 steps, so no thread stops by its own budget. One layer of the looping triangle (about 1,100

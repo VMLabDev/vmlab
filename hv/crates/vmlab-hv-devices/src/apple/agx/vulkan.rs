@@ -413,6 +413,13 @@ impl VulkanRenderer {
         }
     }
 
+    /// GZ32i: the time of the last render's submission, on the host and
+    /// on the device, once the device is open and a render has run.
+    #[cfg(test)]
+    pub fn last_render_time(&self) -> Option<super::cdm::SubmissionTime> {
+        self.gpu.as_ref().and_then(|gpu| gpu.last_render)
+    }
+
     /// The submissions in which a kernel's saved thread went on (#1912),
     /// once the device is open.
     #[cfg(test)]
@@ -1799,6 +1806,10 @@ pub struct Gpu {
     /// a test of a kernel with no loop.
     #[cfg(test)]
     save_always: bool,
+    /// GZ32i: the time of the last render's submission, for a test that
+    /// prints it.
+    #[cfg(test)]
+    last_render: Option<super::cdm::SubmissionTime>,
     /// The steps all the threads of the draws of one render may take, from
     /// the rate of the renders before (#1889, `cdm::next_budget`).
     render_steps: u64,
@@ -2561,6 +2572,8 @@ impl Gpu {
                 resumes: 0,
                 #[cfg(test)]
                 save_always: false,
+                #[cfg(test)]
+                last_render: None,
                 render_steps: pinned.unwrap_or(super::cdm::MAX_RENDER_STEPS),
                 render_pinned: pinned.is_some(),
                 draw_thread_steps: super::cdm::MAX_THREAD_STEPS,
@@ -4480,6 +4493,10 @@ impl Gpu {
     ) -> Result<(), String> {
         // #1908: the host time of every render's submission, as a kernel's
         // is traced (#1882), and #1928 the device's.
+        #[cfg(test)]
+        {
+            self.last_render = Some(took);
+        }
         let Some((plan, status)) = plan.zip(buffers.steps_status) else {
             log::debug!(
                 "apple/agx: a render of {} draws took {} us on the host{}",
