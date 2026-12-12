@@ -610,9 +610,8 @@ impl Tx<'_> {
         // (the fall through below): Mesa's Vulkan driver loads an element
         // of an array of storage images so (dEQP's
         // `binding_model.descriptorset_random`).
-        let computed_load = fetch
-            && matches!(computed, Some(KeyFrom::Memory(_)))
-            && self.stage == Stage::Fragment;
+        let computed_load =
+            fetch && matches!(computed, Some(KeyFrom::Memory(_))) && self.stage == Stage::Fragment;
         if image_load && !(fetch && self.stage == Stage::Kernel) && !computed_load {
             return Err("rw outside a fetch of a kernel".into());
         }
