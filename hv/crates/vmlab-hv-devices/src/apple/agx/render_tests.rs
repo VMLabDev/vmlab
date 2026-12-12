@@ -3193,7 +3193,8 @@ fn endless_loop() -> Vec<u8> {
 }
 
 /// The triangle of [`looping_triangle_scene`] with [`endless_loop`] in
-/// its fragment shader, drawn under the scissor `[x, y, width, height]`.
+/// its fragment shader, drawn under the scissor `[min x, min y, max x,
+/// max y]`.
 fn endless_triangle_scene(scissor: [u64; 4]) -> Scene {
     let vertices = [[-0.9, -0.8], [-0.1, -0.8], [-0.5, 0.8]];
     let scene = triangle_scene_drawn(&vertices, false, scissor, true);
@@ -3226,7 +3227,8 @@ fn one_thread_of_a_draw_at_up_to_a_threads_most_steps_is_stopped_by_its_own_budg
     for side in [1u64, 8] {
         for tenths in [1u64, 2, 4, 6, 8, 10] {
             let steps = super::cdm::MAX_THREAD_STEPS * tenths / 10;
-            let scene = endless_triangle_scene([x - side / 2, y - side / 2, side, side]);
+            let (left, top) = (x - side / 2, y - side / 2);
+            let scene = endless_triangle_scene([left, top, left + side, top + side]);
             let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
             if open(&mut renderer).is_none() {
                 return;
