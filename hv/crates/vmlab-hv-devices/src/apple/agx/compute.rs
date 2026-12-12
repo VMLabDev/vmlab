@@ -114,6 +114,11 @@ pub struct ImageUse {
     pub slot: u32,
     pub image: WrittenImage,
     pub written: bool,
+    /// GZ31r: the elements of a texel buffer from the image's address, read
+    /// from its texture descriptor (`texture::buffer_elements`,
+    /// [`WrittenImage::buffer_elements`]): the host image reads and writes
+    /// back no byte past them. `None` for every other image.
+    pub elements: Option<u64>,
 }
 
 /// One launch as the device records it: the translated kernel of its local
@@ -455,6 +460,24 @@ fn descriptor(
         .ok_or_else(|| format!("{what}: no texture word and no state store names state slot {ts}"))
 }
 
+/// GZ31r: the elements of the texel buffer whose PBE `image` state slot
+/// `ts` holds, from the texture descriptor before it in guest memory
+/// ([`WrittenImage::buffer_elements`]). `None` when the slot's descriptor
+/// came from no address, or the bytes before it do not read or are not
+/// the texture of a texel buffer of the same image.
+fn pbe_buffer_elements(
+    users: &mut UserVm,
+    vm_slot: u32,
+    slots: &draw::SlotDescriptors,
+    ts: u32,
+    image: &WrittenImage,
+) -> Option<u64> {
+    let at = slots.sources.get(&ts)?.checked_sub(TEXTURE_SIZE as u64)?;
+    let mut texture = [0u8; TEXTURE_SIZE];
+    users.read(vm_slot, at, &mut texture).ok()?;
+    image.buffer_elements(&texture)
+}
+
 /// The dispatch of `kernel`: its program translated as a kernel of its
 /// launch's local size (GZ14b), the uniforms its USC words fill, and its
 /// images (GZ16): the PBE descriptor of each slot an `imgw` writes, and the
@@ -566,11 +589,16 @@ fn translate_kernel(
     let mut found = Vec::new();
     // GZ28b: the compressed images among them.
     let mut decompress = Vec::new();
+    // GZ31r: the elements of each texel buffer among them, by slot.
+    let mut buffers = HashMap::new();
     for &ts in &written {
         let bytes = descriptor(&slots, ts, &what)?;
         let (image, compressed) =
             image::decode_written(&bytes).map_err(|e| format!("{what}: slot {ts}: {e}"))?;
         decompress.extend(compressed);
+        if let Some(n) = pbe_buffer_elements(users, job.vm_slot, &slots, ts, &image) {
+            buffers.insert(ts, n);
+        }
         found.push((ts, image, true, [0, 1, 2, 3]));
     }
     for &ts in &loaded {
@@ -629,6 +657,9 @@ fn translate_kernel(
             c.tree().map_err(|e| format!("{what}: slot {ts}: {e}"))?;
             decompress.push(c);
         }
+        if let Some(n) = texture::buffer_elements(&bytes, &t) {
+            buffers.insert(ts, n);
+        }
         found.push((ts, image, false, t.swizzle));
     }
     // GZ16e: each PBE descriptor from the texture table, at the base the
@@ -683,6 +714,7 @@ fn translate_kernel(
                     slot: ts,
                     image,
                     written: true,
+                    elements: buffers.get(&ts).copied(),
                 });
                 continue;
             }
@@ -701,6 +733,7 @@ fn translate_kernel(
                         slot: ts,
                         image,
                         written: false,
+                        elements: buffers.get(&ts).copied(),
                     });
                 }
             }

@@ -458,43 +458,56 @@ impl WrittenImage {
     /// in any field. A job holds one host storage image for each view
     /// (`vulkan_kernels.rs`), so a write through one is seen through the
     /// other only by way of guest memory: a write-back, then a fresh read.
-    /// The views of two levels hold distinct texels and do not alias; a
-    /// view whose layout cannot be read aliases what it meets at its first
-    /// byte.
+    /// The views of two levels hold distinct texels and do not alias. A
+    /// view whose layout cannot be read has no size to bound it (GZ31r), so
+    /// it spans all the memory from its first byte: it aliases each view of
+    /// its level that meets it there or starts later, and the wait and the
+    /// fresh read cost time, where a missed alias would lose a write.
     pub fn aliases(&self, other: &WrittenImage) -> bool {
         if self == other || self.level != other.level {
             return false;
         }
         let span = |w: &WrittenImage| {
-            let len = w
-                .miptree()
-                .map(|t| t.through_level(w.level).size)
-                .unwrap_or(1)
-                .max(1);
-            (w.address, w.address.saturating_add(len))
+            let end = match w.miptree() {
+                Ok(t) => w
+                    .address
+                    .saturating_add(t.through_level(w.level).size.max(1)),
+                Err(_) => u64::MAX,
+            };
+            (w.address, end)
         };
         let (a, b) = (span(self), span(other));
         a.0 < b.1 && b.0 < a.1
     }
 
-    /// GZ31p (M3): the image is the linear 2D image of
-    /// [`texture::TEXTURE_BUFFER_WIDTH`] elements a row that Mesa's Vulkan
-    /// driver makes of a texel buffer (`hk_buffer_view.c`), whose last row
-    /// runs past the buffer into memory that need not map. A PBE names no
-    /// count of elements (only a texture descriptor has `Buffer size
-    /// (sw)`), so a reader takes the bytes that map ([`Self::miptree`]'s
-    /// span up to the first page that does not); a shader writes no element
-    /// at or past the count (`agx_nir_lower_texture.c` sends such an index
-    /// out of the image).
-    pub fn texel_buffer(&self) -> bool {
-        self.dimension == Dimension::D2
-            && self.shape.tiling == Tiling::Linear
-            && self.shape.width == texture::TEXTURE_BUFFER_WIDTH
-            && self.shape.layers == 1
-            && self.shape.samples == 1
-            && !self.shape.mipmapped
-            && !self.shape.element.is_block()
+    /// GZ31r: the elements of a texel buffer this written image is, read
+    /// from `texture`, the texture descriptor beside its PBE. Mesa's Vulkan
+    /// driver keeps a storage image's two descriptors together, the texture
+    /// first (`hk_storage_image_descriptor`), and a texel buffer's texture
+    /// names its count of elements, which its PBE does not
+    /// ([`texture::buffer_elements`]; `hk_buffer_view.c`). The PBE of a
+    /// texel buffer is the linear 2D image of
+    /// [`texture::TEXTURE_BUFFER_WIDTH`] elements a row, whose last row runs
+    /// past the buffer into memory that need not map (GZ31p, M3); a shader
+    /// writes no element at or past the count (`agx_nir_lower_texture.c`).
+    /// `None` when the texture is not a texel buffer's, or not this image's:
+    /// another address, format or size. A real image of that width has a
+    /// texture whose count is zero (`hk_image_view.c`), so it is read whole.
+    pub fn buffer_elements(&self, texture: &[u8]) -> Option<u64> {
+        let t = texture::decode_texture(texture).ok()?;
+        let same = self.dimension == Dimension::D2
             && self.level == 0
+            && self.shape.layers == 1
+            && !self.shape.mipmapped
+            && t.address == self.address
+            && t.channels == self.channels
+            && t.shape.tiling == self.shape.tiling
+            && t.shape.element == self.shape.element
+            && (t.shape.width, t.shape.height) == (self.shape.width, self.shape.height);
+        if !same {
+            return None;
+        }
+        texture::buffer_elements(texture, &t)
     }
 
     /// The class of the values a kernel stores (`sampling::class`).

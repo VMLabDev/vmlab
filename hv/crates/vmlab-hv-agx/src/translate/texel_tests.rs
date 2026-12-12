@@ -340,3 +340,31 @@ fn every_value_of_the_packed_float_round_trips_bit_for_bit() {
     assert_eq!(one(f32::from_bits(0x7f80_0001)), 0x7c1);
     assert_eq!(one(f32::NEG_INFINITY), 0);
 }
+
+/// GZ31r: the cause of `image.queue_transfer.*.e5b9g9r9_ufloat_pack32`.
+/// Mesa's Vulkan driver copies a buffer into an `E5B9G9R9` image and back
+/// through floats (`hk_cmd_meta.c`: `canonical_format_pipe` keeps
+/// `R9G9B9E5_FLOAT`, "minifloat formats are the unfortunate exception"),
+/// and dEQP fills the buffer with random bytes. A word whose largest
+/// mantissa lacks its top bit holds values a smaller exponent holds too,
+/// and the store writes that smaller one, as `EXT_texture_shared_exponent`
+/// gives it: the values come back, the bits do not, and dEQP compares the
+/// bits. Mesa's own CI expects the 15 cases to fail on the chip
+/// (`src/asahi/ci/asahi-agx2-fails.txt`).
+#[test]
+fn a_shared_exponent_word_comes_back_in_its_canonical_form() {
+    let f = TexelFormat::isa_packed("rgb9e5").unwrap();
+    let word = |r: u32, g: u32, b: u32, e: u32| r | g << 9 | b << 18 | e << 27;
+    // 1, 2 and 3 sixteenths, at exponent 20 and at exponent 13.
+    let loose = word(1, 2, 3, 20);
+    let canonical = word(128, 256, 384, 13);
+    let values = f.decode([loose, 0, 0, 0]);
+    assert_eq!(
+        values[..3],
+        [0.0625f32, 0.125, 0.1875].map(f32::to_bits),
+        "the values of the loose word"
+    );
+    assert_eq!(f.decode([canonical, 0, 0, 0])[..3], values[..3]);
+    assert_eq!(f.encode(values)[0], canonical, "the store's word");
+    assert_eq!(f.encode(f.decode([canonical, 0, 0, 0]))[0], canonical);
+}
