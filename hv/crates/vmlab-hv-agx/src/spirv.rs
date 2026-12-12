@@ -405,9 +405,7 @@ pub fn without_float_preserve(words: &[u32]) -> Result<Vec<u32>, String> {
     let opcode = |w: &[u32]| (w[0] & 0xffff) as u16;
     let float_controls = string_words("SPV_KHR_float_controls");
     let other_control = instructions.iter().any(|w| {
-        opcode(w) == op::CAPABILITY
-            && w.len() == 2
-            && num::CAP_FLOAT_CONTROLS_OTHER.contains(&w[1])
+        opcode(w) == op::CAPABILITY && w.len() == 2 && num::CAP_FLOAT_CONTROLS_OTHER.contains(&w[1])
     });
     let mut out = words[..5].to_vec();
     for w in instructions {
@@ -512,7 +510,9 @@ fn needs_float_preserve(instructions: &[&[u32]]) -> Option<String> {
             }
             op::FMA_KHR if w.len() == 6 => {
                 if zero(&zeros, w[3]) || zero(&zeros, w[4]) || pos_zero(&zeros, w[5]) {
-                    return Some(at("an OpFmaKHR of a constant zero factor or of the addend +0"));
+                    return Some(at(
+                        "an OpFmaKHR of a constant zero factor or of the addend +0",
+                    ));
                 }
             }
             _ => {}
@@ -899,12 +899,20 @@ mod tests {
         assert!(!has(&plain, op::EXTENSION, &ext));
         assert_eq!(opcodes(&plain).len(), opcodes(&words).len() - 3);
         assert_eq!(plain[..5], words[..5]);
-        assert!(has(&plain, op::EXECUTION_MODE, &[num::MODE_LOCAL_SIZE, 1, 1, 1]));
+        assert!(has(
+            &plain,
+            op::EXECUTION_MODE,
+            &[num::MODE_LOCAL_SIZE, 1, 1, 1]
+        ));
         // Another float control keeps the extension.
         let mut other = float_module(|_, _, _| {});
         let at = 5 + 2;
         other.splice(at..at, [(2 << 16) | u32::from(op::CAPABILITY), 4464]);
-        assert!(has(&without_float_preserve(&other).unwrap(), op::EXTENSION, &ext));
+        assert!(has(
+            &without_float_preserve(&other).unwrap(),
+            op::EXTENSION,
+            &ext
+        ));
     }
 
     /// GZ32d: a module that has an operation a compiler folds when it
@@ -1011,7 +1019,10 @@ mod tests {
         for (body, what) in refused {
             let why = without_float_preserve(&float_module(body)).unwrap_err();
             assert!(why.contains(what), "{why}");
-            assert!(why.contains("shaderSignedZeroInfNanPreserveFloat32"), "{why}");
+            assert!(
+                why.contains("shaderSignedZeroInfNanPreserveFloat32"),
+                "{why}"
+            );
         }
         // The same zeros where the fold is exact under IEEE: `x + -0`,
         // `x - +0`, `-0 - x`, the addend -0 of an `Fma`, and operations of
