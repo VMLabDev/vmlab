@@ -2191,6 +2191,9 @@ O3 or O4.
   `GZ31-REPORT.md`): a render at its whole budget took 54.5 ms to 75.3 ms
   on RADV's device, 30 pass and 7 are refused by the count, and GU25's
   second half, one thread at 2^23 steps, is still not measured.
+  Card #2157 measured it (section GZ32i of `GZ31-REPORT.md`): one
+  thread of a draw at 2^23 steps of integer arithmetic took 86 ms to
+  89 ms on RADV's device, under `SUBMISSION_BOUND_NS`.
 - **GQ16. Is GZ31t built?** O1: yes, after GZ31s. O2: no, the refusal
   stays for a render past its budget: 5 or 6 of the 37, about 400 to 480
   cases of the list (*est.*), and more on a host whose budget shrank.
