@@ -1239,3 +1239,36 @@ fn a_module_preserves_signed_zeros_infinities_and_nans() {
     let got = run(&t, [0, f32::INFINITY.to_bits(), 0, 0], 0, 0).unwrap()[0];
     assert!(f32::from_bits(got).is_nan(), "{got:#x}");
 }
+
+/// GZ32d (N1 of #2130): for a host without
+/// `shaderSignedZeroInfNanPreserveFloat32` Mesa's `fmul` goes without the
+/// mode and computes the same, and Mesa's `fmax`, whose condition takes a
+/// NaN source as the one not chosen (`OpIsNan`), is refused by name.
+#[test]
+fn a_module_for_a_host_without_the_preserve_feature_has_no_preserve_mode() {
+    use vmlab_hv_agx::spirv::{num, op, without_float_preserve};
+    let t = corpus_program("fmul", 32);
+    let opcode = |w: &[u32]| (w[0] & 0xffff) as u16;
+    let mode = num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE;
+    let has_mode = |words: &[u32]| {
+        instructions(words)
+            .iter()
+            .any(|w| opcode(w) == op::EXECUTION_MODE && w[2] == mode)
+    };
+    assert!(has_mode(&t.spirv));
+    let plain = Translation {
+        stage: t.stage,
+        spirv: without_float_preserve(&t.spirv).unwrap(),
+        interface: t.interface.clone(),
+    };
+    assert!(!has_mode(&plain.spirv));
+    assert!(
+        !instructions(&plain.spirv)
+            .iter()
+            .any(|w| opcode(w) == op::CAPABILITY && w[1] == num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE)
+    );
+    let u = [3.0f32.to_bits(), (-0.5f32).to_bits(), 0, 0];
+    assert_eq!(run(&plain, u, 0, 0), run(&t, u, 0, 0));
+    let why = without_float_preserve(&corpus_program("fmax", 32).spirv).unwrap_err();
+    assert!(why.contains("an OpIsNan"), "{why}");
+}

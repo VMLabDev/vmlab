@@ -8084,3 +8084,58 @@ fn the_host_device_bounds_image_accesses_with_the_strongest_robustness_it_has() 
     assert_eq!(robust_images(true, false, false), RobustImages::None);
     assert_eq!(robust_images(false, false, false), RobustImages::None);
 }
+
+/// GZ32d (N1 of #2130): a translated module keeps `SignedZeroInfNanPreserve`
+/// on a host that has `shaderSignedZeroInfNanPreserveFloat32` and goes
+/// without it on one that does not, where a module whose result depends
+/// on the mode is refused by name.
+#[test]
+fn a_module_has_the_preserve_mode_only_on_a_host_with_the_feature() {
+    use vmlab_hv_agx::spirv::{Module, Type, num, op};
+    let module = |nan_check: bool| {
+        let mut m = Module::new();
+        m.capability(num::CAP_SHADER);
+        m.capability(num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE);
+        m.extension("SPV_KHR_float_controls");
+        let var = m.variable(num::SC_PRIVATE, &Type::Float);
+        let x = m.emit(op::LOAD, &Type::Float, &[var]);
+        let two = m.constant_f32(2.0);
+        m.emit(op::F_MUL, &Type::Float, &[x, two]);
+        if nan_check {
+            m.emit(op::IS_NAN, &Type::Bool, &[x]);
+        }
+        m.finish(
+            num::MODEL_GL_COMPUTE,
+            &[],
+            &[
+                vec![num::MODE_LOCAL_SIZE, 1, 1, 1],
+                vec![num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 32],
+            ],
+        )
+    };
+    let has_mode = |words: &[u32]| {
+        let mut i = 5;
+        let mut found = false;
+        while i < words.len() {
+            let n = (words[i] >> 16) as usize;
+            let w = &words[i..i + n];
+            found |= (w[0] & 0xffff) as u16 == op::EXECUTION_MODE
+                && w[2] == num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE;
+            i += n;
+        }
+        found
+    };
+    for nan_check in [false, true] {
+        let words = module(nan_check);
+        for fused_fma in [false, true] {
+            let host = vulkan::host_module(&words, fused_fma, true).unwrap();
+            assert!(has_mode(&host));
+            assert_eq!(&*host, &words[..]);
+        }
+    }
+    let plain = vulkan::host_module(&module(false), false, false).unwrap();
+    assert!(!has_mode(&plain));
+    let why = vulkan::host_module(&module(true), false, false).unwrap_err();
+    assert!(why.contains("an OpIsNan"), "{why}");
+    assert!(why.contains("shaderSignedZeroInfNanPreserveFloat32"), "{why}");
+}

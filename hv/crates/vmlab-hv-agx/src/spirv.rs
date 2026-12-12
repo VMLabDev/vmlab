@@ -106,6 +106,7 @@ pub mod op {
     pub const DPDY: u16 = 208;
     pub const F_MOD: u16 = 141;
     pub const CONSTANT_COMPOSITE: u16 = 44;
+    pub const CONSTANT_NULL: u16 = 46;
     pub const LOOP_MERGE: u16 = 246;
     pub const SELECTION_MERGE: u16 = 247;
     pub const LABEL: u16 = 248;
@@ -148,6 +149,9 @@ pub mod num {
     /// (core in Vulkan 1.2), the capability and the execution mode.
     pub const CAP_SIGNED_ZERO_INF_NAN_PRESERVE: u32 = 4466;
     pub const MODE_SIGNED_ZERO_INF_NAN_PRESERVE: u32 = 4461;
+    /// The other capabilities of `SPV_KHR_float_controls`: `DenormPreserve`,
+    /// `DenormFlushToZero`, `RoundingModeRTE` and `RoundingModeRTZ`.
+    pub const CAP_FLOAT_CONTROLS_OTHER: [u32; 4] = [4464, 4465, 4467, 4468];
     /// `FMAKHR` of `SPV_KHR_fma` (GZ31w).
     pub const CAP_FMA_KHR: u32 = 6030;
     pub const SC_UNIFORM_CONSTANT: u32 = 0;
@@ -305,6 +309,26 @@ pub struct Module {
     addressing: u32,
 }
 
+/// Each instruction of `words`, a module, checked to lie inside it; `None`
+/// where the module is shorter than its header or an instruction runs past
+/// its end.
+fn instructions(words: &[u32]) -> Option<Vec<&[u32]>> {
+    if words.len() < 5 {
+        return None;
+    }
+    let mut instructions = Vec::new();
+    let mut i = 5;
+    while i < words.len() {
+        let n = (words[i] >> 16) as usize;
+        if n == 0 || i + n > words.len() {
+            return None;
+        }
+        instructions.push(&words[i..i + n]);
+        i += n;
+    }
+    Some(instructions)
+}
+
 /// GZ31w (M5): `words`, a module of the translator, with each
 /// GLSL.std.450 `Fma` the `OpFmaKHR` of `SPV_KHR_fma`, or `None` where it
 /// has no `Fma`. The AGX's `ffma` is fused, but Vulkan gives `Fma` the
@@ -318,20 +342,7 @@ pub struct Module {
 /// types and the operands are the same: only the instruction changes,
 /// and the capability and the extension go in front.
 pub fn fuse_fma(words: &[u32]) -> Option<Vec<u32>> {
-    if words.len() < 5 {
-        return None;
-    }
-    // Each instruction, checked to lie inside the module.
-    let mut instructions = Vec::new();
-    let mut i = 5;
-    while i < words.len() {
-        let n = (words[i] >> 16) as usize;
-        if n == 0 || i + n > words.len() {
-            return None;
-        }
-        instructions.push(&words[i..i + n]);
-        i += n;
-    }
+    let instructions = instructions(words)?;
     let name = string_words("GLSL.std.450");
     let glsl = instructions.iter().find(|w| {
         w[0] & 0xffff == u32::from(op::EXT_INST_IMPORT) && w.len() > 2 && w[2..] == name[..]
@@ -360,6 +371,154 @@ pub fn fuse_fma(words: &[u32]) -> Option<Vec<u32>> {
         }
     }
     Some(out)
+}
+
+/// GZ32d (N1 of #2130): `words`, a module of the translator, as a host
+/// without `shaderSignedZeroInfNanPreserveFloat32` may take it: with no
+/// `SignedZeroInfNanPreserve`, neither the execution mode nor the
+/// capability, and with no `SPV_KHR_float_controls` where no other
+/// capability of it is left. Vulkan does not allow the mode on such a host.
+///
+/// Without the mode the host may take a float operation as if no source
+/// and no result were a NaN, an infinity or a zero of the negative sign,
+/// and the AGX keeps all three. So a module is refused, by the instruction,
+/// where it has one of the operations that a compiler folds under that
+/// assumption (Mesa's `nir_opt_algebraic` gates each on the mode): an
+/// `OpIsNan` or an `OpIsInf` (false), a float comparison of a value with
+/// itself, a multiply or an `Fma` with a constant zero factor (`0 * x` as
+/// 0, the fold of W6 of GZ31w), an add of the constant +0 or an `Fma` of
+/// that addend (`x + 0` as `x`, which loses -0), a subtract from the
+/// constant +0 or of the constant -0, a subtract of a value from itself or
+/// an add of a value and its negation (0), and a divide of the constant
+/// zero or of a value by itself. A module with none of them is the same
+/// computation under either rule as far as a fold of one instruction
+/// reaches: a host that folds over several instructions after it has
+/// propagated constants is not covered.
+pub fn without_float_preserve(words: &[u32]) -> Result<Vec<u32>, String> {
+    let instructions =
+        instructions(words).ok_or("a translated module whose instructions run past its end")?;
+    if let Some(why) = needs_float_preserve(&instructions) {
+        return Err(format!(
+            "a translated module needs SignedZeroInfNanPreserve, which the host lacks (shaderSignedZeroInfNanPreserveFloat32): {why} (GZ32d)"
+        ));
+    }
+    let opcode = |w: &[u32]| (w[0] & 0xffff) as u16;
+    let float_controls = string_words("SPV_KHR_float_controls");
+    let other_control = instructions.iter().any(|w| {
+        opcode(w) == op::CAPABILITY
+            && w.len() == 2
+            && num::CAP_FLOAT_CONTROLS_OTHER.contains(&w[1])
+    });
+    let mut out = words[..5].to_vec();
+    for w in instructions {
+        let dropped = match opcode(w) {
+            op::CAPABILITY => w[1..] == [num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE],
+            op::EXTENSION => !other_control && w[1..] == float_controls[..],
+            op::EXECUTION_MODE => w.len() == 4 && w[2] == num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE,
+            _ => false,
+        };
+        if !dropped {
+            out.extend_from_slice(w);
+        }
+    }
+    Ok(out)
+}
+
+/// The first instruction of `instructions` whose result a host may change
+/// without `SignedZeroInfNanPreserve`, by a fold of that instruction
+/// ([`without_float_preserve`]), in words; `None` where there is none.
+fn needs_float_preserve(instructions: &[&[u32]]) -> Option<String> {
+    // The width of each scalar float type, and the vectors of them.
+    let mut widths: HashMap<Id, u32> = HashMap::new();
+    let mut vectors: HashMap<Id, u32> = HashMap::new();
+    // Each float constant that is a zero, by whether it is -0.
+    let mut zeros: HashMap<Id, bool> = HashMap::new();
+    // The source of each `OpFNegate`.
+    let mut negated: HashMap<Id, Id> = HashMap::new();
+    let mut glsl = None;
+    let glsl_name = string_words("GLSL.std.450");
+    let zero = |zeros: &HashMap<Id, bool>, id: Id| zeros.contains_key(&id);
+    let pos_zero = |zeros: &HashMap<Id, bool>, id: Id| zeros.get(&id) == Some(&false);
+    let neg_zero = |zeros: &HashMap<Id, bool>, id: Id| zeros.get(&id) == Some(&true);
+    for (n, w) in instructions.iter().enumerate() {
+        let at = |what: &str| format!("{what}, instruction {n} (result %{})", w[2]);
+        match (w[0] & 0xffff) as u16 {
+            op::TYPE_FLOAT if w.len() >= 3 => {
+                widths.insert(w[1], w[2]);
+            }
+            op::TYPE_VECTOR if w.len() == 4 => {
+                if let Some(width) = widths.get(&w[2]) {
+                    vectors.insert(w[1], *width);
+                }
+            }
+            op::CONSTANT if w.len() >= 4 => {
+                if let Some(&width) = widths.get(&w[1]) {
+                    let value = u64::from(w[3]) | w.get(4).map_or(0, |h| u64::from(*h) << 32);
+                    let sign = 1u64 << (width.clamp(1, 64) - 1);
+                    if value & !sign == 0 {
+                        zeros.insert(w[2], value & sign != 0);
+                    }
+                }
+            }
+            op::CONSTANT_COMPOSITE if w.len() >= 4 && vectors.contains_key(&w[1]) => {
+                let first = zeros.get(&w[3]).copied();
+                if let Some(negative) = first
+                    && w[3..].iter().all(|c| zeros.get(c) == Some(&negative))
+                {
+                    zeros.insert(w[2], negative);
+                }
+            }
+            op::CONSTANT_NULL if w.len() == 3 => {
+                if widths.contains_key(&w[1]) || vectors.contains_key(&w[1]) {
+                    zeros.insert(w[2], false);
+                }
+            }
+            op::EXT_INST_IMPORT if w.len() > 2 && w[2..] == glsl_name[..] => glsl = Some(w[1]),
+            op::F_NEGATE if w.len() == 4 => {
+                negated.insert(w[2], w[3]);
+            }
+            op::IS_NAN if w.len() == 4 => return Some(at("an OpIsNan")),
+            op::IS_INF if w.len() == 4 => return Some(at("an OpIsInf")),
+            // `OpFOrdEqual` to `OpFUnordGreaterThanEqual`.
+            180..=191 if w.len() == 5 && w[3] == w[4] => {
+                return Some(at("a float comparison of a value with itself"));
+            }
+            op::F_MUL if w.len() == 5 && (zero(&zeros, w[3]) || zero(&zeros, w[4])) => {
+                return Some(at("a multiply by the constant zero"));
+            }
+            op::F_ADD if w.len() == 5 => {
+                if pos_zero(&zeros, w[3]) || pos_zero(&zeros, w[4]) {
+                    return Some(at("an add of the constant +0"));
+                }
+                if negated.get(&w[4]) == Some(&w[3]) || negated.get(&w[3]) == Some(&w[4]) {
+                    return Some(at("an add of a value and its negation"));
+                }
+            }
+            op::F_SUB if w.len() == 5 => {
+                if pos_zero(&zeros, w[3]) || neg_zero(&zeros, w[4]) {
+                    return Some(at("a subtract from the constant +0 or of the constant -0"));
+                }
+                if w[3] == w[4] {
+                    return Some(at("a subtract of a value from itself"));
+                }
+            }
+            op::F_DIV if w.len() == 5 && (w[3] == w[4] || zero(&zeros, w[3])) => {
+                return Some(at("a divide of the constant zero or of a value by itself"));
+            }
+            op::EXT_INST if w.len() == 8 && Some(w[3]) == glsl && w[4] == num::GLSL_FMA => {
+                if zero(&zeros, w[5]) || zero(&zeros, w[6]) || pos_zero(&zeros, w[7]) {
+                    return Some(at("an Fma of a constant zero factor or of the addend +0"));
+                }
+            }
+            op::FMA_KHR if w.len() == 6 => {
+                if zero(&zeros, w[3]) || zero(&zeros, w[4]) || pos_zero(&zeros, w[5]) {
+                    return Some(at("an OpFmaKHR of a constant zero factor or of the addend +0"));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 impl Module {
@@ -684,5 +843,211 @@ mod tests {
         assert_eq!(words[0], 0x0723_0203);
         assert_eq!(words[1], 0x0001_0000);
         assert!(words[3] > 1);
+    }
+
+    /// A module of the translator's form whose body `body` builds from two
+    /// loaded floats, with `SignedZeroInfNanPreserve` as `finish` of
+    /// `translate` declares it.
+    fn float_module(body: impl FnOnce(&mut Module, Id, Id)) -> Vec<u32> {
+        let mut m = Module::new();
+        m.capability(num::CAP_SHADER);
+        m.capability(num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE);
+        m.extension("SPV_KHR_float_controls");
+        let var = m.variable(num::SC_PRIVATE, &Type::Float);
+        let x = m.emit(op::LOAD, &Type::Float, &[var]);
+        let y = m.emit(op::LOAD, &Type::Float, &[var]);
+        body(&mut m, x, y);
+        m.finish(
+            num::MODEL_GL_COMPUTE,
+            &[],
+            &[
+                vec![num::MODE_LOCAL_SIZE, 1, 1, 1],
+                vec![num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 32],
+            ],
+        )
+    }
+
+    fn opcodes(words: &[u32]) -> Vec<&[u32]> {
+        instructions(words).unwrap()
+    }
+
+    /// GZ32d (N1 of #2130): for a host without
+    /// `shaderSignedZeroInfNanPreserveFloat32` the module loses the mode,
+    /// its capability and `SPV_KHR_float_controls`, and keeps every other
+    /// instruction.
+    #[test]
+    fn a_module_for_a_host_without_the_float_control_has_no_preserve_mode() {
+        let words = float_module(|m, x, y| {
+            let one = m.constant_f32(1.0);
+            let p = m.emit(op::F_MUL, &Type::Float, &[x, y]);
+            m.emit(op::F_ADD, &Type::Float, &[p, one]);
+        });
+        let has = |words: &[u32], opcode: u16, operands: &[u32]| {
+            opcodes(words)
+                .iter()
+                .any(|w| (w[0] & 0xffff) as u16 == opcode && w[1..].ends_with(operands))
+        };
+        let mode = [num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 32];
+        let cap = [num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE];
+        let ext = string_words("SPV_KHR_float_controls");
+        assert!(has(&words, op::EXECUTION_MODE, &mode));
+        assert!(has(&words, op::CAPABILITY, &cap));
+        assert!(has(&words, op::EXTENSION, &ext));
+        let plain = without_float_preserve(&words).unwrap();
+        assert!(!has(&plain, op::EXECUTION_MODE, &mode));
+        assert!(!has(&plain, op::CAPABILITY, &cap));
+        assert!(!has(&plain, op::EXTENSION, &ext));
+        assert_eq!(opcodes(&plain).len(), opcodes(&words).len() - 3);
+        assert_eq!(plain[..5], words[..5]);
+        assert!(has(&plain, op::EXECUTION_MODE, &[num::MODE_LOCAL_SIZE, 1, 1, 1]));
+        // Another float control keeps the extension.
+        let mut other = float_module(|_, _, _| {});
+        let at = 5 + 2;
+        other.splice(at..at, [(2 << 16) | u32::from(op::CAPABILITY), 4464]);
+        assert!(has(&without_float_preserve(&other).unwrap(), op::EXTENSION, &ext));
+    }
+
+    /// GZ32d: a module that has an operation a compiler folds when it
+    /// takes no source and no result as a NaN, an infinity or -0 is
+    /// refused by that operation, and one with the zero that does not
+    /// change the result is not.
+    #[test]
+    fn a_module_whose_result_depends_on_the_preserve_mode_is_refused_by_name() {
+        type Body = fn(&mut Module, Id, Id);
+        let refused: [(Body, &str); 13] = [
+            (
+                |m, x, _| {
+                    m.emit(op::IS_NAN, &Type::Bool, &[x]);
+                },
+                "an OpIsNan",
+            ),
+            (
+                |m, x, _| {
+                    m.emit(op::IS_INF, &Type::Bool, &[x]);
+                },
+                "an OpIsInf",
+            ),
+            (
+                |m, x, _| {
+                    m.emit(op::F_ORD_EQUAL, &Type::Bool, &[x, x]);
+                },
+                "a float comparison of a value with itself",
+            ),
+            (
+                |m, x, _| {
+                    let z = m.constant_f32(0.0);
+                    m.emit(op::F_MUL, &Type::Float, &[x, z]);
+                },
+                "a multiply by the constant zero",
+            ),
+            (
+                |m, x, _| {
+                    let z = m.constant_f32(-0.0);
+                    m.emit(op::F_MUL, &Type::Float, &[z, x]);
+                },
+                "a multiply by the constant zero",
+            ),
+            (
+                |m, x, _| {
+                    let z = m.constant_f32(0.0);
+                    let v = Type::Vector(Box::new(Type::Float), 2);
+                    let zz = m.constant_composite(&v, &[z, z]);
+                    let xx = m.emit(op::COMPOSITE_CONSTRUCT, &v, &[x, x]);
+                    m.emit(op::F_MUL, &v, &[xx, zz]);
+                },
+                "a multiply by the constant zero",
+            ),
+            (
+                |m, x, _| {
+                    let z = m.constant_f32(0.0);
+                    m.emit(op::F_ADD, &Type::Float, &[x, z]);
+                },
+                "an add of the constant +0",
+            ),
+            (
+                |m, x, _| {
+                    let n = m.emit(op::F_NEGATE, &Type::Float, &[x]);
+                    m.emit(op::F_ADD, &Type::Float, &[n, x]);
+                },
+                "an add of a value and its negation",
+            ),
+            (
+                |m, x, _| {
+                    let z = m.constant_f32(-0.0);
+                    m.emit(op::F_SUB, &Type::Float, &[x, z]);
+                },
+                "a subtract from the constant +0 or of the constant -0",
+            ),
+            (
+                |m, x, _| {
+                    m.emit(op::F_SUB, &Type::Float, &[x, x]);
+                },
+                "a subtract of a value from itself",
+            ),
+            (
+                |m, x, _| {
+                    let z = m.constant_f32(0.0);
+                    m.emit(op::F_DIV, &Type::Float, &[z, x]);
+                },
+                "a divide of the constant zero or of a value by itself",
+            ),
+            (
+                |m, x, y| {
+                    let z = m.constant_f32(0.0);
+                    let glsl = m.glsl();
+                    let ty = Type::Float;
+                    m.emit(op::EXT_INST, &ty, &[glsl, num::GLSL_FMA, x, y, z]);
+                },
+                "an Fma of a constant zero factor or of the addend +0",
+            ),
+            (
+                |m, x, y| {
+                    let z = m.constant_f32(0.0);
+                    m.emit(op::FMA_KHR, &Type::Float, &[z, x, y]);
+                },
+                "an OpFmaKHR of a constant zero factor or of the addend +0",
+            ),
+        ];
+        for (body, what) in refused {
+            let why = without_float_preserve(&float_module(body)).unwrap_err();
+            assert!(why.contains(what), "{why}");
+            assert!(why.contains("shaderSignedZeroInfNanPreserveFloat32"), "{why}");
+        }
+        // The same zeros where the fold is exact under IEEE: `x + -0`,
+        // `x - +0`, `-0 - x`, the addend -0 of an `Fma`, and operations of
+        // two different values.
+        let kept: [Body; 6] = [
+            |m, x, _| {
+                let z = m.constant_f32(-0.0);
+                m.emit(op::F_ADD, &Type::Float, &[x, z]);
+            },
+            |m, x, _| {
+                let z = m.constant_f32(0.0);
+                m.emit(op::F_SUB, &Type::Float, &[x, z]);
+            },
+            |m, x, _| {
+                let z = m.constant_f32(-0.0);
+                m.emit(op::F_SUB, &Type::Float, &[z, x]);
+            },
+            |m, x, y| {
+                let z = m.constant_f32(-0.0);
+                let glsl = m.glsl();
+                m.emit(op::EXT_INST, &Type::Float, &[glsl, num::GLSL_FMA, x, y, z]);
+            },
+            |m, x, y| {
+                m.emit(op::F_SUB, &Type::Float, &[x, y]);
+                m.emit(op::F_DIV, &Type::Float, &[x, y]);
+                m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[x, y]);
+            },
+            |m, x, _| {
+                // A zero of an integer type is not a float zero.
+                let z = m.constant_u32(0);
+                let f = m.emit(op::BITCAST, &Type::Float, &[z]);
+                m.emit(op::F_MUL, &Type::Float, &[x, f]);
+            },
+        ];
+        for body in kept {
+            without_float_preserve(&float_module(body)).unwrap();
+        }
     }
 }
