@@ -4145,11 +4145,19 @@ fn a_launch_of_more_groups_on_an_axis_than_the_host_runs_in_parts() {
 /// takes two passes a submission, so thread 15's loop of 16 passes, the
 /// last the one that leaves it, goes on over eight submissions. Every place holds what the loop computes, no
 /// place past the global size is written, and no job is refused.
+/// GZ31o (M2): the same with `OUT` in GD4's copies, which the job's last
+/// wait writes back though the launch left no command buffer to submit.
 #[test]
 fn a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission() {
+    for mode in [ImportMode::Auto, ImportMode::Copy] {
+        a_loop_goes_on_in_the_next_submission(mode);
+    }
+}
+
+fn a_loop_goes_on_in_the_next_submission(mode: ImportMode) {
     use super::cdm_tests::Stream;
     let (scene, lists) = compute_scene(memfd_memory(), &["loop"]);
-    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
     if open(&mut renderer).is_none() {
         return;
     }
@@ -4171,7 +4179,7 @@ fn a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission() {
         "the job took {:?} on the host, {resumed} submissions resumed",
         started.elapsed()
     );
-    assert!(resumed >= 7, "{resumed} submissions resumed");
+    assert!(resumed >= 7, "{mode:?}: {resumed} submissions resumed");
     let got = out_words(&scene, 64);
     for (i, g) in got.iter().enumerate() {
         let x = i as u32;
@@ -4180,7 +4188,7 @@ fn a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission() {
         } else {
             UNWRITTEN
         };
-        assert_eq!(*g, want, "OUT[{i}]");
+        assert_eq!(*g, want, "{mode:?}: OUT[{i}]");
     }
 }
 
@@ -4225,21 +4233,28 @@ fn the_cache_of_kernel_pipelines_has_a_limit() {
 /// texel through the storage image it writes, so every texel comes back as
 /// twice what the guest put there plus (x, y, 0.5, 1), read through GZ10's
 /// conversion of the image's layout, and no byte of the page past the
-/// image changes.
+/// image changes. GZ31o (M2): the same where the launch has a save area
+/// (#1912) and so is submitted as it is recorded: the wait after it still
+/// writes the image back.
 #[test]
 fn a_kernel_writes_an_image_back_in_its_layout() {
     use super::cdm_tests::{Stream, img_program};
     use super::image::{WrittenImage, encode_pbe};
     use super::miptree::{Element, Miptree, Shape, Tiling};
     use super::texture::{Dimension, Texture, encode_texture};
-    for (tiling, mode) in [
-        (Tiling::Gpu, ImportMode::Auto),
-        (Tiling::Linear, ImportMode::Copy),
+    for (tiling, mode, save) in [
+        (Tiling::Gpu, ImportMode::Auto, false),
+        (Tiling::Linear, ImportMode::Copy, false),
+        (Tiling::Gpu, ImportMode::Auto, true),
+        (Tiling::Linear, ImportMode::Copy, true),
     ] {
         let (scene, _) = compute_scene(memfd_memory(), &[]);
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
         if open(&mut renderer).is_none() {
             return;
+        }
+        if save {
+            renderer.set_save_always();
         }
         let shape = Shape {
             tiling,
@@ -4351,7 +4366,10 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
                 for c in 0..4 {
                     let want = texel(x, y)[c] * 2.0 + add[c];
                     let v = f32::from_le_bytes(got[at + 4 * c..at + 4 * c + 4].try_into().unwrap());
-                    assert_eq!(v, want, "{tiling:?}: texel ({x}, {y}) component {c}");
+                    assert_eq!(
+                        v, want,
+                        "{tiling:?}, save {save}: texel ({x}, {y}) component {c}"
+                    );
                 }
             }
         }

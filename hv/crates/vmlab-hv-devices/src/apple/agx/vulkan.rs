@@ -393,6 +393,16 @@ impl VulkanRenderer {
         }
     }
 
+    /// GZ31o: give every launch a save area (#1912), once the device is
+    /// open, so that each is submitted as it is recorded, as a launch whose
+    /// threads save themselves is.
+    #[cfg(test)]
+    pub fn set_save_always(&mut self) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.save_always = true;
+        }
+    }
+
     /// The submissions in which a kernel's saved thread went on (#1912),
     /// once the device is open.
     #[cfg(test)]
@@ -1678,6 +1688,11 @@ pub struct Gpu {
     step_most: u64,
     /// The submissions in which a saved thread went on (#1912).
     resumes: u64,
+    /// GZ31o: every launch gets a save area, as one whose threads save
+    /// themselves does (#1912), and so is submitted as it is recorded: for
+    /// a test of a kernel with no loop.
+    #[cfg(test)]
+    save_always: bool,
     /// The steps all the threads of the draws of one render may take, from
     /// the rate of the renders before (#1889, `cdm::render_thread_budget`).
     render_steps: u64,
@@ -2391,6 +2406,8 @@ impl Gpu {
                 step_budget: super::cdm::MAX_THREAD_STEPS,
                 step_most: super::cdm::MAX_THREAD_STEPS,
                 resumes: 0,
+                #[cfg(test)]
+                save_always: false,
                 render_steps: super::cdm::MAX_RENDER_STEPS,
                 timestamps: vk::QueryPool::null(),
                 timestamp_ns: 0.0,
