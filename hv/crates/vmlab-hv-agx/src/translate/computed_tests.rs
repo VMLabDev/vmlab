@@ -478,7 +478,14 @@ fn run_kernel(spirv: &[u32], device: &Device, uniforms: &[u32]) -> Vec<Sample> {
         device,
         asked: RefCell::new(Vec::new()),
     };
-    exec::dispatch(spirv, &grid, uniforms, &push, &mut memory).unwrap();
+    exec::dispatch(spirv, &grid, uniforms, &push, &mut memory).unwrap_or_else(|e| {
+        panic!(
+            "{e:?}; the words at the start of memory: {:?}",
+            (0..4u64)
+                .map(|i| device.words.borrow().get(&(0x200 + 0x10 * i)).copied())
+                .collect::<Vec<_>>()
+        )
+    });
     memory.asked.into_inner()
 }
 
@@ -1007,6 +1014,7 @@ fn an_imgw_at_an_offset_the_program_computes_takes_the_probe_and_its_image() {
     for i in 0..16 {
         device.words.borrow_mut().insert(IMG + 4 * i, 0xdead_beef);
     }
+    eprintln!("the probe");
     run_kernel(&t.spirv, &device, &pbe_uniforms(0x40));
     let keys = device.raw_slots();
     assert_eq!(keys.len(), 1);
@@ -1026,6 +1034,7 @@ fn an_imgw_at_an_offset_the_program_computes_takes_the_probe_and_its_image() {
     b.computed_pbes = vec![(key, COMPUTED_PBE_SLOT)];
     b.address_images = vec![pbe_image()];
     let t = translate(&p, Stage::Kernel, &b).unwrap();
+    eprintln!("the real launch");
     let device = Device::new(&[EMPTY_KEY]);
     for i in 0..16 {
         device.words.borrow_mut().insert(IMG + 4 * i, 0xdead_beef);
