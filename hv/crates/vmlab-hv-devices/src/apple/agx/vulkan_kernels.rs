@@ -52,7 +52,10 @@
 //!   the dispatch; at each wait every image a dispatch since the last wait
 //!   wrote is copied out and written back in its layout, only the bytes
 //!   that differ from guest memory, and the ranges are given to the
-//!   renderer, whose texture cache drops what they cover. At most
+//!   renderer, whose texture cache drops what they cover. A launch that
+//!   names another view of an image the job holds, in another format or
+//!   layout, follows a wait and the drop of the job's images (GZ31o,
+//!   `compute::run`), so it reads that view from guest memory. At most
 //!   [`MAX_JOB_IMAGE_BYTES`] of images a job (GR8). A format the host does
 //!   not bind as a storage image is refused by name (GH10).
 //!
@@ -157,6 +160,10 @@ pub(super) struct Dispatches<'a> {
     /// The command buffer being recorded, and how many dispatches it holds.
     cb: vk::CommandBuffer,
     recorded: usize,
+    /// GZ31o (M2): a part of a launch was submitted since the last wait
+    /// (#1882, #1912), so the wait has images and copies to write back
+    /// even when no command buffer is left to submit.
+    submitted: bool,
     /// The uniform buffers and descriptor pools of the recorded dispatches:
     /// freed after the wait.
     held: Vec<Allocation>,
@@ -198,6 +205,7 @@ impl<'a> Dispatches<'a> {
             launches: Vec::new(),
             cb: vk::CommandBuffer::null(),
             recorded: 0,
+            submitted: false,
             held: Vec::new(),
             pools: Vec::new(),
             textures: Vec::new(),
@@ -264,6 +272,7 @@ impl<'a> Dispatches<'a> {
             }
             self.texture_bytes = 0;
             self.recorded = 0;
+            self.submitted = false;
             self.launches.clear();
             self.probe_map = None;
             self.misses.clear();
@@ -404,9 +413,14 @@ impl<'a> Dispatches<'a> {
         let what =
             |e: String| format!("the image at {:#x} (slot {}): {e}", u.image.address, u.slot);
         if let Some(h) = self.images.get_mut(&key) {
-            if h.info.shape != u.image.shape || h.info.channels != u.image.channels {
+            // GZ31o: `compute::run` writes back and forgets the images
+            // before a launch that views one in another format or layout
+            // (`WrittenImage::aliases`), so two views here are two
+            // descriptors of one launch. Any field counts: the kind and the
+            // dimension choose the host image's format and view too.
+            if h.info != u.image {
                 return Err(what(
-                    "two descriptors in one job name it with two layouts or formats".into(),
+                    "two descriptors of one launch name it with two layouts or formats".into(),
                 ));
             }
             h.dirty |= u.written;
@@ -1168,7 +1182,15 @@ impl<'a> Dispatches<'a> {
             push[48..56].copy_from_slice(&status.to_le_bytes());
             // #1912: the save area of a kernel whose threads save
             // themselves past their budget, zeroed: no thread has saved.
-            let save = match cdm::save_bytes(dispatch.grid.global, dispatch.resume_bytes) {
+            #[cfg(test)]
+            let resume_bytes = if self.gpu.save_always {
+                dispatch.resume_bytes.max(4)
+            } else {
+                dispatch.resume_bytes
+            };
+            #[cfg(not(test))]
+            let resume_bytes = dispatch.resume_bytes;
+            let save = match cdm::save_bytes(dispatch.grid.global, resume_bytes) {
                 Some(bytes) => {
                     let area = self.gpu.host_buffer(bytes)?;
                     std::ptr::write_bytes(area.map, 0, bytes as usize);
@@ -1323,6 +1345,7 @@ impl<'a> Dispatches<'a> {
                 .free_command_buffers(self.gpu.pool, &[self.cb]);
             self.cb = vk::CommandBuffer::null();
             self.recorded = 0;
+            self.submitted = true;
             waited
         }
     }
@@ -1483,7 +1506,19 @@ impl compute::Dispatcher for Dispatches<'_> {
 
     fn wait(&mut self, users: &mut UserVm) -> Result<(), String> {
         if self.cb == vk::CommandBuffer::null() {
-            return Ok(());
+            if !self.submitted {
+                return Ok(());
+            }
+            // GZ31o (M2 of `GZ31-REPORT.md`): a launch whose threads save
+            // themselves was submitted as it was recorded (#1912), and
+            // left no command buffer. The images it wrote are copied out
+            // and written back, and GD4's copies too, all the same: before,
+            // the wait returned here, and a later launch or job read the
+            // image from guest memory as it was before the launch (dEQP's
+            // `synchronization` kernels of one thread that loops over a
+            // storage image).
+            // SAFETY: a command buffer of this live device, begun.
+            unsafe { self.begin()? };
         }
         // SAFETY: the command buffer is this device's and recording; its
         // objects are freed only after the wait.

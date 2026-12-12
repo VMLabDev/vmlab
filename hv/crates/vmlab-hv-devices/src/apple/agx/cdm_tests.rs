@@ -2423,6 +2423,160 @@ fn a_launch_that_stores_follows_the_write_back_of_the_images_before_it() {
     assert!(r.events[0].starts_with("dispatch") && r.events[1].starts_with("dispatch"));
 }
 
+/// GZ31o (M1, M2 of `GZ31-REPORT.md`): Mesa copies into an image through
+/// a view in a format of its own, and deqp-vk's `format_reinterpret` then
+/// loads it through a view in another, in one job. The job holds a host
+/// storage image for each view, read from guest memory when it is made: a
+/// second view in a format with other channels was refused ("two
+/// descriptors in one job"), and one with other values of the same
+/// channels (a kind) took the first view's image and its format, a wrong
+/// result with no line. So a launch with another view of an image the job
+/// holds waits for the launches before it and forgets the images, which
+/// writes the first view back to guest memory before the second is read
+/// from it. The same view again, and a view of another level, need
+/// neither.
+#[test]
+fn a_launch_with_another_view_of_a_held_image_follows_its_write_back() {
+    use super::compute;
+    use super::fuzzing::{self, Scene};
+    use super::image::{WrittenImage, encode_pbe};
+    use super::miptree::{Element, Shape, Tiling};
+    use super::queue::{Job, pipe};
+    use super::target::{encode_texture_word, usc};
+    use super::texture::{Dimension, Texture, encode_texture};
+    use super::uat::{PAGE, UserVm};
+    use vm_memory::{Bytes, GuestAddress};
+
+    let scene = Scene::new();
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    };
+    let stream = fuzzing::UVA + 2 * PAGE;
+    let words = fuzzing::UVA + 3 * PAGE;
+    let heap = fuzzing::UVA + 4 * PAGE;
+    let image_va = fuzzing::UVA + 6 * PAGE;
+    let shape = Shape {
+        tiling: Tiling::Gpu,
+        element: Element::pixel(4),
+        width: 16,
+        height: 16,
+        layers: 1,
+        mipmapped: true,
+        mipmapped_z: false,
+        min_levels: 0,
+        stride_levels: 0,
+        linear_stride: 0,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 1,
+    };
+    let view = WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x21,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: image_va,
+        shape,
+    };
+    // The views: the copy's (r32 uint), the same again, the load's in
+    // another kind of the same channels (r32 sint), one in other channels
+    // (rg16), and the copy's view of level 1.
+    let views = [
+        view,
+        view,
+        WrittenImage { kind: 3, ..view },
+        WrittenImage {
+            channels: 0x23,
+            ..view
+        },
+        WrittenImage { level: 1, ..view },
+    ];
+    assert!(!views[0].aliases(&views[1]));
+    assert!(views[0].aliases(&views[2]) && views[2].aliases(&views[3]));
+    assert!(!views[0].aliases(&views[4]) && !views[3].aliases(&views[4]));
+    let (store, main) = img_program("store_2d_r32ui");
+    let store_code = words + 0x400;
+    write(store_code, &store);
+    let mut s = Stream::new();
+    s.first_barrier();
+    let mut launches = Vec::new();
+    for (i, v) in views.iter().enumerate() {
+        // Each launch its own table of a texture and a PBE descriptor, and
+        // its own word list.
+        let table_at = heap + 0x100 * i as u64;
+        let tex = encode_texture(&Texture {
+            dimension: Dimension::D2,
+            channels: v.channels,
+            kind: v.kind,
+            swizzle: [0, 1, 2, 3],
+            srgb: false,
+            first_level: v.level,
+            last_level: v.level,
+            address: image_va,
+            acceleration: None,
+            sparse: false,
+            shape,
+        });
+        let mut table = [tex, encode_pbe(v)].concat();
+        table.resize(0x100, 0);
+        write(table_at, &table);
+        let list_at = words + 0x40 * i as u64;
+        let mut list = vec![usc::SHADER, 0];
+        list.extend_from_slice(&((store_code + main - fuzzing::UVA) as u32).to_le_bytes());
+        list.extend_from_slice(&encode_texture_word(0, 2, table_at));
+        list.extend_from_slice(&[usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+        write(list_at, &list);
+        launches.push((s.words.len(), list_at));
+        s.direct([16, 8, 1], [8, 8, 1]).barrier();
+    }
+    s.terminate();
+    for (at, list) in launches {
+        s.words[at + 4..at + 8].copy_from_slice(&pack(
+            "CDM Launch Word 1",
+            &[("Pipeline", list - fuzzing::UVA)],
+        ));
+    }
+    write(stream, &s.words);
+    let job = Job {
+        pipe: pipe::COMPUTE,
+        command: 0,
+        vm_slot: fuzzing::VM_SLOT,
+        stream,
+        usc_base: fuzzing::UVA,
+        attachments: Vec::new(),
+        fragment: None,
+        sampler_heap: 0,
+        sampler_count: 0,
+        layers: 1,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let mut r = Recorder::default();
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
+    let kinds: Vec<&str> = r
+        .events
+        .iter()
+        .map(|e| e.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "dispatch", "dispatch", "wait", "forget", "dispatch", "wait", "forget", "dispatch",
+            "dispatch", "wait"
+        ],
+        "{:?}",
+        r.events
+    );
+    let seen: Vec<WrittenImage> = r.dispatches.iter().map(|d| d.images[0].image).collect();
+    assert_eq!(seen, views);
+}
+
 /// The code of the kernel `name` of the Vulkan kernel corpus (#1843,
 /// `vmlab-hv-agx/tests/corpus/vk_kernel.jsonl`): the bytes of its main
 /// part and of its preamble, from Mesa's disassembly.
