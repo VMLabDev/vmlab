@@ -2297,12 +2297,24 @@ pub fn spilled_images(
 /// GZ31j: a vertex shader loads one so too (dEQP's
 /// `memory.pipeline_barrier.all`, an image load of the vertex's texel). A
 /// vertex shader's `imgw` stays refused by the translation.
+///
+/// GZ31t: and a load in the memory form, at a base and an offset the
+/// translation knows (`translate::memory_image_loads`), is of the slot
+/// from `MEMORY_SLOT` whose descriptor `slot_descriptors` read: Mesa's
+/// Vulkan driver loads a storage image or a storage texel buffer so in a
+/// fragment shader's preamble (dEQP's `binding_model.shader_access` and
+/// `descriptor_copy.graphics`).
 pub fn storage_images(
     found: &SlotDescriptors,
     program: &vmlab_hv_agx::program::Program,
     what: &str,
 ) -> Result<Vec<translate::AddressImage>, String> {
-    let (written, loaded) = super::compute::image_slots(program);
+    let (written, mut loaded) = super::compute::image_slots(program);
+    for ts in translate::memory_image_loads(program).map_err(|e| format!("{what}: {e}"))? {
+        if !loaded.contains(&ts) {
+            loaded.push(ts);
+        }
+    }
     let bytes = |ts: u32| {
         found.textures.get(&ts).ok_or_else(|| {
             format!("{what}: a storage image of state slot {ts}, which no state store fills")
