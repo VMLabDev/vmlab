@@ -7788,9 +7788,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                 &mut machine,
                 &mut serial,
                 &mut n,
-                &format!(
-                    "{deqp} --deqp-caselist-file=/tmp/batch.txt; echo deqp-vk exit $?; cd /"
-                ),
+                &format!("{deqp} --deqp-caselist-file=/tmp/batch.txt; echo deqp-vk exit $?; cd /"),
                 |machine, so_far| {
                     let started = so_far.matches("Test case '").count();
                     if stamps.len() < started {
@@ -7807,7 +7805,10 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                     &mut n,
                     "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' | tail -n 80",
                 );
-                eprintln!("== start {starts} of {} cases ==\n{out}\n{log}", given.len());
+                eprintln!(
+                    "== start {starts} of {} cases ==\n{out}\n{log}",
+                    given.len()
+                );
             }
             let ring = shell(&mut machine, &mut serial, &mut n, "dmesg -c");
             let now = gpu_lines(&machine);
@@ -7866,10 +7867,16 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                 left.push_front(name);
             }
         }
-        eprintln!("{row} {list}: {} cases in {starts} starts of deqp-vk", names.len());
+        eprintln!(
+            "{row} {list}: {} cases in {starts} starts of deqp-vk",
+            names.len()
+        );
     }
     let Tally {
-        counts, missing, cut, ..
+        counts,
+        missing,
+        cut,
+        ..
     } = tally;
     eprintln!(
         "{row} baseline {list}: {} of {} cases gave a result: {counts:?}; {} lines cut by the kernel",
@@ -8001,10 +8008,7 @@ fn a_start_of_deqp_vk_is_settled_case_by_case() {
         }
     );
     // A run that went on after a lost device: what ran after it is not kept.
-    let on = [
-        ("a", Some("DeviceLost (lost)")),
-        ("b", Some("Fail (lost)")),
-    ];
+    let on = [("a", Some("DeviceLost (lost)")), ("b", Some("Fail (lost)"))];
     assert_eq!(
         settle_start(&given, &ran(&on)),
         Settled {
@@ -8088,7 +8092,10 @@ deqp-vk exit 139
     assert_eq!(
         deqp_results(out),
         vec![
-            ("dEQP-VK.a.one".to_string(), "Pass (Rendering succeeded)".to_string()),
+            (
+                "dEQP-VK.a.one".to_string(),
+                "Pass (Rendering succeeded)".to_string()
+            ),
             (
                 "dEQP-VK.a.two".to_string(),
                 "DeviceLost (VK_ERROR_DEVICE_LOST)".to_string()
