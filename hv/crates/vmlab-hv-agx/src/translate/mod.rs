@@ -207,6 +207,13 @@ pub struct Bindings {
     /// bits and the viewport its high 16; the module writes the layer to
     /// `Layer`.
     pub uvs_layer: Option<u32>,
+    /// The user clip distances of a vertex program (GZ31k): the UVS index
+    /// of the distance of plane 0 and the count of planes, each next
+    /// plane at the next index. Mesa puts them last in the UVS (`enum
+    /// uvs_group` of `agx_uvs.h`) and names planes 0 to the count less one
+    /// in the Output Select (`agx_nir_lower_uvs`). The module writes them
+    /// to the host's `ClipDistance`, an array of the count.
+    pub uvs_clip: Option<(u32, u32)>,
     /// The size of the UVS of a vertex program, from the VDM state: the
     /// indices a `st_var` whose index is a register may write (GZ18b); 0
     /// when it is not known.
@@ -383,6 +390,10 @@ pub struct Interface {
     /// it: the host's `shaderOutputLayer`, through
     /// `SPV_EXT_shader_viewport_index_layer`.
     pub layer: bool,
+    /// The clip distances a vertex program writes to `ClipDistance`
+    /// (GZ31k): the size of the array, 0 for none. It needs the host's
+    /// `shaderClipDistance` and as many `maxClipDistances`.
+    pub clip_distances: u32,
     /// A fragment program reads `PrimitiveId` (GZ30e: coefficient source
     /// 3, [`SLOT_PRIMITIVE_ID`]): the `Geometry` capability, which needs
     /// the host's `geometryShader`.

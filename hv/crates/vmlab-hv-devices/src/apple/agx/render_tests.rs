@@ -2588,6 +2588,244 @@ fn two_viewport_scene(word: Option<u32>) -> Scene {
     scene
 }
 
+/// GZ31k: the triangle scene's one triangle (clip x -0.5 to 0.5, y -0.5
+/// to 0.5), its vertex shader Mesa's `pos2` with `st_var r8, 5` after the
+/// position's x: the x of each vertex is the distance of user clip plane
+/// 0, the UVS index after the point size, which the `Output Select` names
+/// when `clip` holds. Without it, index 5 is outside the UVS of 5 and the
+/// shader is Mesa's own.
+fn clip_distance_scene(clip: bool) -> Scene {
+    raster_scene(clip, 0, 15, (0, 0), 0.0)
+}
+
+/// [`clip_distance_scene`] with the front `Fragment face` word's `Polygon
+/// mode` `polygon` and `Line width` `width`, the `Cull` word's `Depth
+/// clip` and `Depth clamp` `depth`, and every vertex at clip z `z`
+/// (GZ31k).
+fn raster_scene(clip: bool, polygon: u64, width: u64, depth: (u64, u64), z: f32) -> Scene {
+    use super::vdm_tests::{Stream, header, pack};
+    let vertices = [[-0.5, -0.5], [0.5, -0.5], [0.0, 0.5]];
+    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    if !clip && polygon == 0 && width == 15 && depth == (0, 0) && z == 0.0 {
+        return scene;
+    }
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    let rel = |va: u64| va - fuzzing::UVA;
+    // Mesa's `pos2` writes the clip z from its uniform `clip_z`.
+    let (_, p) = tri_program("pos2");
+    let half = p["clip_z"].as_u64().unwrap();
+    write(VS_UNIFORMS + 2 * half, &z.to_bits().to_le_bytes());
+    if clip {
+        let (code, p) = tri_program("pos2");
+        assert!(p["main_disasm"].as_str().unwrap().contains("12: 11208080"));
+        // `st_var r8, 0` ends at byte 0x16.
+        let mut code = code;
+        code.splice(0x16..0x16, [0x11, 0x20, 0x85, 0x80]); // st_var r8, 5
+        assert!(code.len() as u64 <= FS_CODE - VS_CODE);
+        write(VS_CODE, &code);
+    }
+    let f = |v: f32| u64::from(v.to_bits());
+    let (w, h) = (WIDTH as f32, HEIGHT as f32);
+    let mut flags = vec![
+        ("Fragment control", 1),
+        ("Fragment front face", 1),
+        ("Fragment back face", 1),
+        ("Depth bias/scissor", 1),
+        ("Viewport", 1),
+        ("Viewport count", 1),
+        ("Cull", 1),
+        ("Fragment shader", 1),
+    ];
+    if clip {
+        flags.push(("Output select", 1));
+    }
+    let mut record = vec![
+        header(&flags),
+        pack("Fragment control", &[("Scissor enable", 1)]),
+        pack(
+            "Fragment face",
+            &[
+                ("Depth function", 7),
+                ("Disable depth write", 1),
+                ("Polygon mode", polygon),
+                ("Line width", width),
+            ],
+        ),
+        pack(
+            "Fragment face",
+            &[("Depth function", 7), ("Disable depth write", 1)],
+        ),
+        pack("Depth bias/Scissor", &[("Scissor", 0)]),
+        pack("Viewport control", &[]),
+        pack(
+            "Viewport",
+            &[
+                ("Translate X", f(w / 2.0)),
+                ("Scale X", f(w / 2.0)),
+                ("Translate Y", f(h / 2.0)),
+                ("Scale Y", f(h / 2.0)),
+                ("Translate Z", f(0.5)),
+                ("Scale Z", f(0.5)),
+            ],
+        ),
+    ];
+    if clip {
+        record.push(pack(
+            "Output Select",
+            &[("Point size", 1), ("Clip distance plane 0", 1)],
+        ));
+    }
+    record.extend([
+        pack(
+            "Cull",
+            &[
+                ("Flat shading vertex", 3),
+                ("Depth clip", depth.0),
+                ("Depth clamp", depth.1),
+            ],
+        ),
+        pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
+        pack("Fragment Shader Word 1", &[("Pipeline", rel(FS_WORDS))]),
+        pack("Fragment Shader Word 2", &[]),
+        pack("Fragment Shader Word 3", &[]),
+    ]);
+    let record = record.concat();
+    write(RECORDS, &record);
+    let mut s = Stream::new();
+    s.barrier(false)
+        .vertex_shader(rel(VS_WORDS), if clip { 6 } else { 5 })
+        .ppp((RECORDS, record.len() as u64 / 4));
+    s.draw(6, 3, 0);
+    s.terminate();
+    write(STREAM, &s.words);
+    scene
+}
+
+/// GZ31k: a draw of a user clip distance on the host. The distance of
+/// plane 0 is each vertex's x, so the host clips away the half of the
+/// triangle left of x = 0 and draws the right; without the `Output
+/// Select` the whole triangle is drawn.
+#[test]
+fn a_user_clip_distance_clips_the_triangle_where_it_is_negative() {
+    let mut renderer = VulkanRenderer::new(clip_distance_scene(false).memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    let (left, right, outside) = (at(-0.2, -0.25), at(0.2, -0.25), at(0.9, 0.9));
+    for (clip, drawn, clear) in [
+        (false, vec![left, right], vec![outside]),
+        (true, vec![right], vec![left, outside]),
+    ] {
+        let scene = clip_distance_scene(clip);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "clip {clip}: {notes:?}");
+        for (x, y) in drawn {
+            let got = pixel_at(&scene, x, y);
+            assert!(
+                near(got, TRI_COLOUR),
+                "clip {clip}: drawn at ({x}, {y}): {got:?}"
+            );
+        }
+        for (x, y) in clear {
+            let got = pixel_at(&scene, x, y);
+            assert!(
+                near(got, COLOUR),
+                "clip {clip}: clear at ({x}, {y}): {got:?}"
+            );
+        }
+    }
+}
+
+/// GZ31k: a draw of triangles in the polygon mode `Line` on the host
+/// draws the triangle's edges, as wide as the `Line width` names, and
+/// leaves its inside; in `Fill` the inside is drawn too.
+#[test]
+fn a_draw_in_the_polygon_mode_line_draws_the_edges_of_its_triangles() {
+    let mut renderer = VulkanRenderer::new(
+        raster_scene(false, 0, 15, (0, 0), 0.0).memory.clone(),
+        node(),
+    );
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    // The middle of the bottom edge, a pixel row inside it, the inside and
+    // a point outside the triangle.
+    let (edge, near_edge, inside, outside) =
+        (at(0.0, -0.5), at(0.0, -0.47), at(0.0, -0.1), at(0.9, 0.9));
+    // Fill; Line 4 pixels wide (63); Line 1 pixel wide.
+    for (polygon, width, drawn, clear) in [
+        (0, 15, vec![near_edge, inside], vec![outside]),
+        (1, 63, vec![edge, near_edge], vec![inside, outside]),
+        (1, 15, vec![], vec![near_edge, inside, outside]),
+    ] {
+        let scene = raster_scene(false, polygon, width, (0, 0), 0.0);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "mode {polygon}: {notes:?}");
+        for (x, y) in drawn {
+            let got = pixel_at(&scene, x, y);
+            assert!(
+                near(got, TRI_COLOUR),
+                "mode {polygon}, width {width}: drawn at ({x}, {y}): {got:?}"
+            );
+        }
+        for (x, y) in clear {
+            let got = pixel_at(&scene, x, y);
+            assert!(
+                near(got, COLOUR),
+                "mode {polygon}, width {width}: clear at ({x}, {y}): {got:?}"
+            );
+        }
+    }
+}
+
+/// GZ31k: a triangle in front of the near plane (clip z -0.5) on the
+/// host: a draw that clips its depth (the `Cull` word's `Depth clip`, and
+/// a word of neither) draws none of it, and one that clamps instead
+/// (`Depth clamp`, as Mesa writes a pipeline of `depthClipEnable` false)
+/// draws it. Inside the planes both draw it.
+#[test]
+fn a_draw_that_clamps_its_depth_draws_what_a_depth_clip_removes() {
+    let mut renderer = VulkanRenderer::new(
+        raster_scene(false, 0, 15, (0, 0), 0.0).memory.clone(),
+        node(),
+    );
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let inside = (WIDTH / 2, 3 * HEIGHT / 8);
+    for (depth, z, drawn) in [
+        ((1, 0), -0.5, false),
+        ((0, 0), -0.5, false),
+        ((0, 1), -0.5, true),
+        ((1, 0), 0.5, true),
+        ((0, 1), 0.5, true),
+    ] {
+        let scene = raster_scene(false, 0, 15, depth, z);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{depth:?} at {z}: {notes:?}");
+        let got = pixel_at(&scene, inside.0, inside.1);
+        let want = if drawn { TRI_COLOUR } else { COLOUR };
+        assert!(near(got, want), "{depth:?} at {z}: {got:?}");
+    }
+}
+
 /// GZ28d: a draw of two viewports on the host. Its vertex shader's
 /// viewport index (the high half of the layer and viewport word) picks
 /// the viewport and with it the scissor, entry `index + 1` of the job's

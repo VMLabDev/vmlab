@@ -143,6 +143,7 @@ fn bindings(p: &Value) -> Bindings {
         varyings,
         uvs_point_size: None,
         uvs_layer: None,
+        uvs_clip: None,
         uvs_outputs: 0,
         uvs_varyings: false,
         float_targets: Vec::new(),
