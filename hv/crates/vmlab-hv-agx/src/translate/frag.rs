@@ -713,7 +713,7 @@ impl Tx<'_> {
         let written = code
             .iter()
             .filter(|i| i.op == Op::StTile && i.immediate("offset") == Some(u64::from(offset)))
-            .fold(0, |m, i| m | i.modifier("mask").unwrap_or(0) as u32);
+            .fold(0, |m, i| m | i.modifier("mask").unwrap_or(0));
         written & full != full
     }
 
