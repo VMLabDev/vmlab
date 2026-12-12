@@ -6,7 +6,7 @@ use super::*;
 use crate::exec::{self, Effects, Env};
 use crate::isa::{DecodeError, decode_one};
 use crate::program::from_parts;
-use crate::translate::{Bindings, Stage, TexelFormat, translate};
+use crate::translate::{Bindings, ChannelKind, Stage, TexelFormat, translate};
 
 /// `load r8_r9_r10_r11, du0, r0, lsl 2, i32, xyzw, a`, the vertex fetch of
 /// the VS prolog for an attribute of four floats with a stride of 16.
@@ -282,14 +282,89 @@ fn a_load_in_a_compute_program_is_refused() {
 
 #[test]
 fn a_load_of_a_format_that_converts_is_refused_by_name() {
-    // Format 4, u8norm: bit 9 of the format field "7:9 48".
+    // Format 3, f16: bits 7 and 8 of the format field "7:9 48".
     let mut bytes = LOAD4;
-    set_bit(&mut bytes, 8, false);
-    set_bit(&mut bytes, 9, true);
+    set_bit(&mut bytes, 7, true);
     let program = from_parts(&fetch_program(&bytes), None).unwrap();
     let e = translate(&program, Stage::Vertex, &bindings()).unwrap_err();
     assert_eq!(e.op, "load");
-    assert!(e.why.contains("u8norm"), "{e}");
+    assert!(e.why.contains("f16"), "{e}");
+}
+
+/// GZ31j: `LOAD4` with the ISA format `format` in the field "7:9 48".
+fn load4_of(format: u32) -> [u8; 8] {
+    let mut bytes = LOAD4;
+    for (k, bit) in [7usize, 8, 9, 48].into_iter().enumerate() {
+        set_bit(&mut bytes, bit, format & (1 << k) != 0);
+    }
+    bytes
+}
+
+#[test]
+fn a_load_of_a_normalised_format_converts_each_element() {
+    // Formats 4 to 7. Vertex v's element is at v << 2 elements (`lsl 2`),
+    // four components after it, one element each: bytes 4v to 4v + 3 for
+    // the 8-bit formats, the halves of words 2v and 2v + 1 for the 16-bit
+    // ones. The words hold the largest, the smallest and a middle value
+    // of each channel, and of a snorm channel its most negative value,
+    // which reads -1 as the value one above it does.
+    let words: [u32; 8] = [
+        0x8180_7fff,
+        0x0001_00ff,
+        0x7fff_ffff,
+        0x8001_0000,
+        0x8000_0001,
+        0x0000_ffff,
+        0x0000_0000,
+        0x1234_8765,
+    ];
+    let memory = Memory::new(VA, |i| words[i % 8]);
+    for (format, name, kind, bits) in [
+        (4u32, "u8norm", ChannelKind::Unorm, 8u32),
+        (5, "s8norm", ChannelKind::Snorm, 8),
+        (6, "u16norm", ChannelKind::Unorm, 16),
+        (7, "s16norm", ChannelKind::Snorm, 16),
+    ] {
+        let bytes = load4_of(format);
+        let ins = decode_one(&bytes, 0).unwrap();
+        assert!(
+            ins.disasm(0).contains(&format!("lsl 2, {name}, xyzw")),
+            "{}",
+            ins.disasm(0)
+        );
+        let f = TexelFormat::isa_norm(name).unwrap();
+        f.check().unwrap();
+        assert_eq!(f.bytes, bits / 8, "{name}");
+        let program = from_parts(&fetch_program(&bytes), None).unwrap();
+        let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+        for v in 0..4u32 {
+            let raw: [u32; 4] = std::array::from_fn(|c| {
+                let at = (4 * v + c as u32) * bits / 8;
+                let word = words[(at / 4) as usize % 8];
+                (word >> (8 * (at % 4))) & ((1u64 << bits) - 1) as u32
+            });
+            // Vulkan's conversions, written out apart from the model.
+            let want = raw.map(|r| {
+                let x = match kind {
+                    ChannelKind::Unorm => r as f32 / ((1u64 << bits) - 1) as f32,
+                    _ => {
+                        let s = ((r << (32 - bits)) as i32) >> (32 - bits);
+                        (s as f32 / ((1u32 << (bits - 1)) - 1) as f32).max(-1.0)
+                    }
+                };
+                x.to_bits()
+            });
+            let fx = run(&t.spirv, &uniforms(VA), &memory, v).unwrap();
+            assert_eq!(fx.position, Some(want), "{name}, vertex {v}");
+            for c in 0..4 {
+                assert_eq!(
+                    f.decode([raw[c], 0, 0, 0])[0],
+                    want[c],
+                    "{name}, vertex {v}, component {c}, the model"
+                );
+            }
+        }
+    }
 }
 
 /// GZ28r: the words of three vertices, each of the format's three

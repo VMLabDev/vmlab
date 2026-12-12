@@ -124,7 +124,7 @@
 //!   depth units of 0 to 1 for each unit of `glPolygonOffset` on a
 //!   `Z16_UNORM` buffer, which the model gives as the hardware would;
 //! - a compressed depth or stencil buffer, loaded and stored in the form of
-//!   GD6 with its metadata ([`zs::check_plain`]).
+//!   GD6 with its metadata, its solid tiles decoded ([`zs::load_meta`]).
 //!
 //! GZ24 adds the textures at an offset the thread computes (rungs 2 and 3
 //! of GD18, `vmlab_hv_agx::translate::computed`). A shader with such a
@@ -2002,11 +2002,15 @@ fn build(
             spilled_images(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
         // GZ28e: the storage images it loads and writes through state
         // slots, by address too.
-        bindings.address_images.extend(fragment_storage_images(
+        bindings.address_images.extend(storage_images(
             &found,
             &program,
             &format!("{what} at {va:#x}"),
         )?);
+    }
+    // GZ31j: a vertex shader's storage images, by address.
+    if stage == Stage::Vertex {
+        bindings.address_images = storage_images(&found, &program, &format!("{what} at {va:#x}"))?;
     }
     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
@@ -2271,7 +2275,11 @@ pub fn spilled_images(
 /// watch of the texture cache. Mesa's Vulkan driver never compresses a
 /// storage image (`hk_image.c`), so a compressed one is refused by name, as
 /// is one in sparse mode.
-pub fn fragment_storage_images(
+///
+/// GZ31j: a vertex shader loads one so too (dEQP's
+/// `memory.pipeline_barrier.all`, an image load of the vertex's texel). A
+/// vertex shader's `imgw` stays refused by the translation.
+pub fn storage_images(
     found: &SlotDescriptors,
     program: &vmlab_hv_agx::program::Program,
     what: &str,

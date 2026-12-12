@@ -1769,27 +1769,47 @@ fn unstored_format(class: Class) -> vk::Format {
     }
 }
 
-/// GZ9c: the metadata at `meta` of a compressed buffer the job loads, which
-/// must say the buffer holds its values plainly ([`zs::check_plain`]). A
-/// tile neither plain nor solid is read as plain, with one debug line
-/// (GZ28l, F10).
-fn zs_meta_check(
+/// GZ9c: the metadata at `meta` of a compressed buffer the job loads.
+fn zs_meta_read(
     users: &mut UserVm,
     slot: u32,
     z: &ZsPlan,
     stencil: bool,
     meta: u64,
-) -> Result<(), String> {
+) -> Result<Vec<u8>, String> {
     let what = if stencil { "stencil" } else { "depth" };
     let tree = z.meta_tree(stencil)?;
     let mut bytes = vec![0u8; zs::meta_size(&tree)];
     users
         .read(slot, meta, &mut bytes)
         .map_err(|f| format!("the {what} buffer's metadata at {meta:#x}: {f}"))?;
-    let undefined = zs::check_plain(&tree, &bytes, what)?;
-    if undefined > 0 {
+    Ok(bytes)
+}
+
+/// The values of a buffer the job loads, from its memory `span`, into
+/// `packed`: of a compressed one, whose metadata is at `meta`, its solid
+/// tiles decoded (GZ31l) and a tile neither plain nor solid read as plain,
+/// with one debug line (GZ28l, F10).
+fn zs_load_values(
+    users: &mut UserVm,
+    slot: u32,
+    z: &ZsPlan,
+    stencil: bool,
+    meta: Option<u64>,
+    (image, span): (&Target, &[u8]),
+    packed: &mut [u8],
+) -> Result<(), String> {
+    image.load(span, packed);
+    let Some(meta) = meta else {
+        return Ok(());
+    };
+    let what = if stencil { "stencil" } else { "depth" };
+    let bytes = zs_meta_read(users, slot, z, stencil, meta)?;
+    let found = zs::load_meta(image, &bytes, span, packed, what)?;
+    if found.undefined > 0 {
         log::debug!(
-            "the {what} buffer (metadata at {meta:#x}): {undefined} tiles whose metadata is neither plain nor solid, memory the buffer never wrote, read as plain (undefined values, F10)"
+            "the {what} buffer (metadata at {meta:#x}): {} tiles whose metadata is neither plain nor solid, memory the buffer never wrote, read as plain (undefined values, F10)",
+            found.undefined
         );
     }
     Ok(())
@@ -1826,8 +1846,8 @@ fn zs_meta_mark(
 
 /// Fill the job's buffer of depth and stencil values at `map` from guest
 /// memory, for the aspects the job loads: a 16-bit depth that the host holds
-/// as a float is converted. A compressed buffer is loaded when its metadata
-/// says its values are plain (GZ9c).
+/// as a float is converted. A compressed buffer is loaded through its
+/// metadata (GZ9c), its solid tiles decoded (GZ31l).
 ///
 /// # Safety
 ///
@@ -1842,12 +1862,10 @@ unsafe fn zs_load(
     // SAFETY: the function's contract: every write stays in `host.size`.
     let out = unsafe { std::slice::from_raw_parts_mut(map, host.size) };
     if let Some(address) = z.buffers.depth.and_then(|b| b.load).filter(|_| host.depth) {
-        if let Some(meta) = z.buffers.depth.and_then(|b| b.meta_load) {
-            zs_meta_check(users, slot, z, false, meta)?;
-        }
+        let meta = z.buffers.depth.and_then(|b| b.meta_load);
         let (image, span) = zs_span(users, slot, z, false, address)?;
         let mut packed = vec![0u8; image.packed_size()];
-        image.load(&span, &mut packed);
+        zs_load_values(users, slot, z, false, meta, (&image, &span), &mut packed)?;
         if z.buffers.depth_format == DepthFormat::Unorm16 && host.depth_texel == 4 {
             for (v, o) in packed
                 .as_chunks::<2>()
@@ -1868,11 +1886,10 @@ unsafe fn zs_load(
         .and_then(|b| b.load)
         .filter(|_| host.stencil)
     {
-        if let Some(meta) = z.buffers.stencil.and_then(|b| b.meta_load) {
-            zs_meta_check(users, slot, z, true, meta)?;
-        }
+        let meta = z.buffers.stencil.and_then(|b| b.meta_load);
         let (image, span) = zs_span(users, slot, z, true, address)?;
-        image.load(&span, &mut out[host.stencil_at..]);
+        let packed = &mut out[host.stencil_at..];
+        zs_load_values(users, slot, z, true, meta, (&image, &span), packed)?;
     }
     Ok(())
 }

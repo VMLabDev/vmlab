@@ -4619,10 +4619,10 @@ fn a_job_with_no_draws_stores_its_cleared_or_loaded_depth_buffer() {
 /// GZ9c: a compressed depth buffer is stored in the form of GD6, its values
 /// in the GPU tiling and every tile of its metadata marked uncompressed, and
 /// loaded back from that form or from fresh metadata; a solid tile is
-/// refused by name, and (GZ28l, F10) a tile in another mode, memory the
+/// decoded (GZ31l), and (GZ28l, F10) a tile in another mode, memory the
 /// buffer never wrote, is loaded as plain.
 #[test]
-fn a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_compressed_tile_is_refused() {
+fn a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_solid_tile_is_decoded() {
     let scene = no_draw_scene(false, 0.25, true);
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     let notes = run_job(&scene, &mut renderer);
@@ -4651,20 +4651,46 @@ fn a_compressed_depth_buffer_is_stored_marked_uncompressed_and_a_compressed_tile
     let notes = run_job(&scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
     assert!(stored_depths(&scene).iter().all(|d| *d == 0.5));
-    // A solid tile.
+    // GZ31l: a solid tile, its depth eight times at its start, is that
+    // depth in each of its pixels.
     let scene = no_draw_scene(true, 0.25, true);
     scene
         .memory
         .write_slice(&[0x03u8; 8], GuestAddress(more_phys(META + 8)))
         .unwrap();
+    let image = Target {
+        index: 0,
+        format: Format::R32Float,
+        layout: Layout::GpuTiled,
+        width: WIDTH,
+        height: HEIGHT,
+        address: DEPTH,
+        view: target::View::PLAIN,
+    };
+    let tree = super::zs::meta_tree(4, WIDTH, HEIGHT).unwrap();
+    let (tx, ty) = (0..8)
+        .flat_map(|y| (0..8).map(move |x| (x, y)))
+        .find(|&(x, y)| tree.metadata_offset(0, 0, x, y) == Some(8))
+        .unwrap();
+    let first = image.offset(tx * 16, ty * 16);
+    scene
+        .memory
+        .write_slice(
+            &0.75f32.to_le_bytes().repeat(8),
+            GuestAddress(more_phys(DEPTH + first as u64)),
+        )
+        .unwrap();
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    let notes = run_job_to(&scene, &mut renderer, false);
-    assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("is solid, which the model does not decode")),
-        "{notes:?}"
-    );
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let depths = stored_depths(&scene);
+    for y in 0..HEIGHT {
+        for x in 0..WIDTH {
+            let solid = x / 16 == tx && y / 16 == ty;
+            let want = if solid { 0.75 } else { 0.5 };
+            assert_eq!(depths[(y * WIDTH + x) as usize], want, "({x}, {y})");
+        }
+    }
 }
 
 /// GZ25d (R2 of `GZ25c-REPORT.md`): a depth bias on a 16-bit depth buffer

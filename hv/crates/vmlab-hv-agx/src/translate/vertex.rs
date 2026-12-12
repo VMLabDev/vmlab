@@ -27,11 +27,13 @@
 //!   or 0. A GPU address that maps nothing reads 0, through the zero bytes,
 //!   with no branch, so the lookup stays straight code. A component at an
 //!   address that is not a multiple of four is put together from the two
-//!   words around it. The formats that convert (`u8norm`, `f16` and the
-//!   others) are refused by name. Mesa's VS prolog loads float and 32-bit
-//!   attributes as `i32`, which a triangle's position is, but an 8-bit or
-//!   16-bit normalized attribute with the converting format
-//!   (`agx_nir_lower_vbo`), which is later work.
+//!   words around it. Mesa's VS prolog loads float and 32-bit attributes
+//!   as `i32`, which a triangle's position is, and an 8-bit or 16-bit
+//!   normalized attribute with the converting format (`agx_nir_lower_vbo`):
+//!   GZ31j converts `u8norm`, `s8norm`, `u16norm` and `s16norm`, an element
+//!   of 1 or 2 bytes for each component, to a float of 32 or 16 bits as the
+//!   registers are (GZ28r and GZ31c the packed formats). `f16` and the
+//!   other formats that convert are refused by name.
 //! - **`st_var`** (GF15): the outputs of a vertex shader are numbered in
 //!   the UVS. Mesa's `agx_nir_lower_uvs` puts the position first, at 0 to
 //!   3, and the point size after it when the shader writes one, which the
@@ -458,17 +460,23 @@ impl Tx<'_> {
         // rgb10a2) is one 32-bit element whose channels convert to floats,
         // of 32 or 16 bits as the registers are.
         let packed = format.and_then(super::TexelFormat::isa_packed);
+        // GZ31j: a normalised format is one element of 1 or 2 bytes for
+        // each component, which converts to a float.
+        let norm = format.and_then(super::TexelFormat::isa_norm);
         let size: u64 = match format {
             Some("i8") => 1,
             Some("i16") => 2,
             Some("i32") => 4,
             _ if packed.is_some() => 4,
-            other => {
-                return Err(format!(
-                    "the format {} converts, which only i8, i16 and i32 do not",
-                    other.unwrap_or("?")
-                ));
-            }
+            other => match &norm {
+                Some(f) => u64::from(f.bytes),
+                None => {
+                    return Err(format!(
+                        "the format {} converts, which only i8, i16, i32, the normalised formats and the packed ones do not",
+                        other.unwrap_or("?")
+                    ));
+                }
+            },
         };
         if dest.kind != Kind::Reg || (dest.size == 16 && size == 4 && packed.is_none()) {
             return Err("a 32-bit element into 16-bit registers".into());
@@ -518,7 +526,19 @@ impl Tx<'_> {
                 None => {
                     let k = self.m.constant_u64(c * size);
                     let at = self.m.emit(op::I_ADD, &w, &[element, k]);
-                    self.read_bytes(at, size)
+                    let raw = self.read_bytes(at, size);
+                    match &norm {
+                        Some(f) => {
+                            let x = self.decode_texel(f, &[raw])[0];
+                            if dest.size == 16 {
+                                let x = self.m.emit(op::BITCAST, &Type::Float, &[x]);
+                                self.half(x)
+                            } else {
+                                x
+                            }
+                        }
+                        None => raw,
+                    }
                 }
             };
             self.write(&dest, n, v).ok_or("dest")?;
