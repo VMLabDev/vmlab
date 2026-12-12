@@ -705,7 +705,8 @@ impl Tx<'_> {
                 .find(|(ts, _)| *ts == slot)
                 .map(|(_, c)| *c)
                 .ok_or_else(|| format!("no binding for ts{slot}"))?,
-            (Some(_), super::Computed::Table { class, .. }) => class,
+            // GZ31z: the class of the textures of the sample's tag.
+            (Some(_), super::Computed::Table { .. }) => self.tag_class(self.sample_tag()?),
             // The probe samples nothing: its texel is zero of any class.
             (Some(_), _) => Class::Float,
         };
@@ -791,7 +792,7 @@ impl Tx<'_> {
             && (computed.is_some() || computed_sampler.is_some())
         {
             if let Some(from) = computed {
-                let key = self.key_of(from, &texture)?;
+                let (key, _) = self.tagged_key(from, &texture)?;
                 self.probe_key(key);
             }
             if let Some(ss) = computed_sampler {
@@ -813,11 +814,11 @@ impl Tx<'_> {
                     images, samplers, ..
                 },
             ) => {
-                let key = self.key_of(from, &texture)?;
+                let (key, tag) = self.tagged_key(from, &texture)?;
                 let (index, h) = self.table_lookup(key, images, samplers, false);
                 self.count_miss(h);
                 hit = Some(h);
-                self.table_image(&image_t, images, index)?
+                self.table_image(&image_t, images, index, tag, class, image_load)?
             }
             (Some(_), super::Computed::Refused) => {
                 return Err("a texture at a computed offset, and no probe".into());

@@ -570,9 +570,13 @@ fn translate_kernel(
         Some((t, _)) => translate::Computed::Table {
             images: t.textures.len() as u32,
             samplers: t.samplers.len() as u32,
-            class: draw::table_class(&t.textures).map_err(|e| format!("{what}: {e}"))?,
+            class: draw::table_class(&t.textures),
         },
     };
+    // GZ31z: the class of each computed sample's textures.
+    if let Some((t, _)) = table {
+        bindings.table_classes = draw::table_classes(t).map_err(|e| format!("{what}: {e}"))?;
+    }
     let probe = bindings.computed == translate::Computed::Probe;
     let all = || {
         kernel
@@ -776,7 +780,9 @@ fn translate_kernel(
         _ if probe => KernelComputed::Probe,
         Some((t, keys)) => KernelComputed::Table {
             keys: draw::padded_keys(keys.to_vec()),
-            parts: draw::table_parts(i, t, &what)?,
+            // A kernel's load of an image it writes reads the table's copy,
+            // as before GZ31z (GZ31t T5): no address is checked.
+            parts: draw::table_parts(i, t, &[], &what)?,
         },
         None => KernelComputed::None,
     };

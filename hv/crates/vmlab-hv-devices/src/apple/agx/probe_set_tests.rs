@@ -116,14 +116,35 @@ fn descriptor(kind: u8) -> [u8; TEXTURE_SIZE] {
 }
 
 #[test]
-fn a_table_is_of_one_class_or_refused_by_name() {
-    assert_eq!(draw::table_class(&[]).unwrap(), Class::Float);
+fn a_table_takes_a_class_per_tag_and_refuses_one_tag_of_two() {
+    // The samplers' class: the textures' one class, else Float (GZ31z).
+    assert_eq!(draw::table_class(&[]), Class::Float);
     assert_eq!(
-        draw::table_class(&[descriptor(2), descriptor(2)]).unwrap(),
+        draw::table_class(&[descriptor(2), descriptor(2)]),
         Class::Uint
     );
-    assert_eq!(draw::table_class(&[descriptor(0)]).unwrap(), Class::Float);
-    let e = draw::table_class(&[descriptor(0), descriptor(3)]).unwrap_err();
+    assert_eq!(draw::table_class(&[descriptor(0)]), Class::Float);
+    assert_eq!(
+        draw::table_class(&[descriptor(0), descriptor(3)]),
+        Class::Float
+    );
+    // GZ31z: two samples, one of float and one of sint textures, take a
+    // class each (U2 of GZ31t).
+    let table = draw::Table {
+        textures: vec![descriptor(0), descriptor(3), descriptor(0)],
+        tags: vec![4, 9, 4],
+        samplers: Vec::new(),
+    };
+    assert_eq!(
+        draw::table_classes(&table).unwrap(),
+        vec![(4, Class::Float), (9, Class::Sint)]
+    );
+    // One sample that reads both is still refused by name.
+    let table = draw::Table {
+        tags: vec![4, 4, 4],
+        ..table
+    };
+    let e = draw::table_classes(&table).unwrap_err();
     assert!(e.contains("two classes, Float and Sint"), "{e}");
 }
 

@@ -38,8 +38,8 @@ use vmlab_hv_agx::translate::{
     Bindings, Class, Computed, DescriptorKind, EMPTY_KEY, HEAP_BINDING, HEAP_FIRST_HANDLE,
     PROBE_BYTES, PROBE_LOST, PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, RESIDENCY_WORDS,
     ResidencyLevel, SAMPLER_BINDING, Stage, TABLE_BINDING, TABLE_SECOND, TABLE_TOP,
-    TEXTURE_BINDING, computed_samples, cube_face, descriptors, residency_block, table_entries,
-    translate,
+    TEXTURE_BINDING, computed_samples, cube_face, descriptors, key_address, residency_block,
+    table_entries, translate,
 };
 
 /// The programs of the corpus at mesa-26.3.1 (fec8830e): the nine of
@@ -729,7 +729,7 @@ fn pick_reference(name: &str, x: u32, y: u32, i: u32, keys: &[u64], set: Set) ->
     let (u, v) = ((x as f32 + 0.5) / 64.0, (y as f32 + 0.5) / 64.0);
     let index = keys
         .iter()
-        .position(|k| *k == pick_key(name, i))
+        .position(|k| key_address(*k) == pick_key(name, i))
         .expect("the key is in the table") as u32;
     let mut a = Sample::new(
         SampleKind::Explicit,
@@ -924,8 +924,9 @@ fn a_pick_of_64_textures_takes_the_probe_then_the_table() {
             want.sort_unstable();
             want.dedup();
             assert_eq!(want.len(), 48);
+            // GZ31z: the keys carry the tag of the one sample.
             let probed = host.probed();
-            if probed != want {
+            if probed.iter().map(|k| key_address(*k)).collect::<Vec<_>>() != want {
                 failures.push(format!(
                     "{name} {set:?}: probed {probed:x?}, want {want:x?}"
                 ));

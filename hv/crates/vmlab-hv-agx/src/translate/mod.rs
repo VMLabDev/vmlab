@@ -79,8 +79,8 @@ pub use bindless::{
 pub use computed::{
     COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST,
     PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, PROBE_TRIES, PUSH_KERNEL_LOOKUP, PUSH_KERNEL_PROBE,
-    PUSH_LOOKUP, PUSH_PROBE, SAMPLER_KEY, SAMPLER_TABLE_BINDING, TABLE_BINDING, probe_slot,
-    table_entries,
+    PUSH_LOOKUP, PUSH_PROBE, SAMPLER_KEY, SAMPLER_TABLE_BINDING, TABLE_BINDING, TableTag,
+    key_address, key_tag, probe_slot, table_entries,
 };
 pub use flow::MEMORY_STEPS;
 pub use frag::{CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID};
@@ -263,6 +263,11 @@ pub struct Bindings {
     /// and 3 of GD18, GZ24): refused, the probe form, or the real draw
     /// with its table.
     pub computed: Computed,
+    /// GZ31z: the class of the textures that each computed sample reads,
+    /// by its tag ([`key_tag`]), as the renderer found them at the keys of
+    /// the probe. A sample whose tag is not here takes the class of
+    /// [`Computed::Table`].
+    pub table_classes: Vec<(u16, Class)>,
     /// #1889: a vertex or fragment shader of a draw counts the steps of its
     /// loops against a budget of the submission, as a kernel always does
     /// (#1882): a program with a loop then takes [`STEPS_PUSH_BYTES`] of
@@ -349,7 +354,14 @@ pub struct Interface {
     pub table_images: u32,
     /// The image type of every element of that table, its binding
     /// [`TABLE_BINDING`] (GZ24); `None` when the module declares none.
+    /// GZ31z: the image type of the first array the module declares,
+    /// which the blank element of a table with no texture takes.
     pub table_image: Option<Image>,
+    /// GZ31z: the image type each computed sample takes the elements of
+    /// its keys as, by its tag: the module declares one array of each
+    /// image type at [`TABLE_BINDING`], all of [`Interface::table_images`]
+    /// elements, so a table holds textures of several classes and types.
+    pub table_tags: Vec<TableTag>,
     /// The size of the array of the table's samplers at
     /// [`SAMPLER_TABLE_BINDING`] (GZ28v); 0 when the module declares none.
     pub table_samplers: u32,
@@ -668,9 +680,9 @@ struct Tx<'a> {
     samplers: HashMap<u32, Id>,
     /// The array of the sampler heap, when a sample takes one (GZ23).
     heap: Option<Id>,
-    /// The array of the table of computed textures and its image type
-    /// (GZ24).
-    table: Option<(Id, Type)>,
+    /// The arrays of the table of computed textures, one of each image
+    /// type (GZ24, GZ31z).
+    table: Vec<(Type, Id)>,
     /// The array of the table's samplers (GZ28v).
     sampler_table: Option<Id>,
     /// The key that each state store at a computed offset kept, by
@@ -842,7 +854,7 @@ impl<'a> Tx<'a> {
             textures: HashMap::new(),
             samplers: HashMap::new(),
             heap: None,
-            table: None,
+            table: Vec::new(),
             sampler_table: None,
             slot_keys: HashMap::new(),
             memory: HashMap::new(),
