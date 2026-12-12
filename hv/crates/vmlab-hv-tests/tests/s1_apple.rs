@@ -7507,11 +7507,11 @@ fn settle_start<'a>(given: &[&'a str], ran: &[(String, Option<String>)]) -> Sett
             break;
         }
     }
-    if records.is_empty() {
-        if let Some(first) = given.first() {
-            records.push((first.to_string(), None));
-            bad = Some(first.to_string());
-        }
+    if records.is_empty()
+        && let Some(first) = given.first()
+    {
+        records.push((first.to_string(), None));
+        bad = Some(first.to_string());
     }
     let again: Vec<&str> = given
         .iter()
