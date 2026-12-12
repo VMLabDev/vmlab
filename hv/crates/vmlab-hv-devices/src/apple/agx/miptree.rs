@@ -764,9 +764,11 @@ impl Miptree {
     /// it, is the colour at its first texel in every texel; the clear
     /// writes that colour into the first 8 texels of the tile, one for each
     /// 8 by 4 subtile, and which copy a subtile reads is not known, so a
-    /// solid tile whose copies differ is refused, as is a solid tile of a
-    /// multisampled image, by name: the model does not decode the GPU's
-    /// compression (GD6).
+    /// solid tile whose copies differ is refused by name: the model does
+    /// not decode the GPU's compression (GD6). A solid tile of a
+    /// multisampled image (GZ31m) is the colour in every sample of each
+    /// of its pixels, its tile 16 by 16 samples and its copies every
+    /// sample of the first 8 pixels.
     ///
     /// GZ28j (F10): a word that is neither plain nor solid is memory the
     /// image never wrote, as the model is the only writer of compressed
@@ -790,6 +792,17 @@ impl Miptree {
         let solid = solid_tile_word(bytes)
             .ok_or_else(|| format!("a compressed image of {bytes}-byte pixels"))?;
         let n = bytes as usize;
+        // GZ31m (L6): the tiles of a multisampled image are 16 by 16
+        // samples, so 8 by 8 pixels of 4 samples and 16 by 8 of 2, and
+        // `libagx_fast_clear` writes the colour into every sample of the
+        // tile's first 8 pixels.
+        let samples = self.shape.samples as usize;
+        let (pw, ph) = match self.shape.samples {
+            4 => (8, 8),
+            2 => (16, 8),
+            _ => (16, 16),
+        };
+        let copies = 8 * samples;
         let mut undefined = 0;
         // GZ28y: a level that is not compressed has plain texels.
         for (level, &(_, tw, th)) in m.levels.iter().enumerate().take(m.compressed) {
@@ -807,21 +820,20 @@ impl Miptree {
                             continue;
                         }
                         let tile = format!("tile ({tx}, {ty}) of level {level}, layer {z}");
-                        if self.shape.samples > 1 {
-                            return Err(format!("a solid {tile} of a multisampled image"));
-                        }
-                        let (x0, y0) = (tx * 16, ty * 16);
+                        let (x0, y0) = (tx * pw, ty * ph);
                         let first = self.offset(level as u32, z, x0, y0) as usize;
                         let colour = guest[first..first + n].to_vec();
-                        if (1..8).any(|k| guest[first + k * n..first + (k + 1) * n] != colour[..]) {
+                        if (1..copies).any(|k| guest[first + k * n..first + (k + 1) * n] != colour[..]) {
                             return Err(format!(
-                                "a solid {tile} whose 8 colours differ, which the model does not decode (GD6)"
+                                "a solid {tile} whose {copies} colours differ, which the model does not decode (GD6)"
                             ));
                         }
-                        for y in y0..(y0 + 16).min(lv.height_el) {
-                            for x in x0..(x0 + 16).min(lv.width_el) {
+                        for y in y0..(y0 + ph).min(lv.height_el) {
+                            for x in x0..(x0 + pw).min(lv.width_el) {
                                 let o = self.offset(level as u32, z, x, y) as usize;
-                                guest[o..o + n].copy_from_slice(&colour);
+                                for s in guest[o..o + n * samples].chunks_exact_mut(n) {
+                                    s.copy_from_slice(&colour);
+                                }
                             }
                         }
                     }
