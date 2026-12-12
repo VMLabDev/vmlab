@@ -456,3 +456,44 @@ fn an_output_writes_the_components_of_its_stores_or_all_when_it_reads_the_tile()
     let t = translate(&program, Stage::Fragment, &b).unwrap();
     assert_eq!(t.interface.outputs[0].mask, 0b1111);
 }
+
+/// `st_tile r0_r1, 0, 255, 0, i32, yz` (GZ31m): a store of the green and
+/// blue components of a 32-bit integer target.
+const STORE_I32_YZ: &str = "0901000260fc0003";
+
+/// GZ31m (L5 of GZ31l): a store of some components of an integer target
+/// whose format has more starts from the target's value, read as an input
+/// attachment, and writes all four, so the host attachment's write mask is
+/// full; lavapipe wrote every component of an integer attachment whose
+/// mask was partial. A store of every component of the format, a float
+/// target and a target whose format is not known keep the store's mask.
+#[test]
+fn a_partial_store_into_an_integer_target_loads_the_target_and_writes_all() {
+    let shape = |main: &[&str], components: Vec<(u32, u32)>| -> (u32, usize) {
+        let b = Bindings {
+            target_components: components,
+            ..bindings(Vec::new())
+        };
+        let program = from_parts(&hex(main), None).unwrap();
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        assert_eq!(t.interface.outputs.len(), 1, "{main:?}");
+        (t.interface.outputs[0].mask, t.interface.attachments.len())
+    };
+    let partial = ["480c0000", STORE_I32_YZ, "8800"];
+    // An integer target of four components: loaded, all four written.
+    assert_eq!(shape(&partial, vec![(0, 4)]), (0b1111, 1));
+    // Of three: the store misses red, so it loads too.
+    assert_eq!(shape(&partial, vec![(0, 3)]), (0b1111, 1));
+    // Of two components, red and green: the store misses red.
+    assert_eq!(shape(&partial, vec![(0, 2)]), (0b1111, 1));
+    // A target whose format is not known keeps the store's mask.
+    assert_eq!(shape(&partial, Vec::new()), (0b0110, 0));
+    assert_eq!(shape(&partial, vec![(1, 4)]), (0b0110, 0));
+    // A store of every component reads nothing.
+    assert_eq!(shape(&[STORE], vec![(0, 4)]), (0b1111, 0));
+    // A float target (`u8norm`) keeps its mask.
+    assert_eq!(
+        shape(&["480c0000", STORE_YZ, "8800"], vec![(0, 4)]),
+        (0b0110, 0)
+    );
+}

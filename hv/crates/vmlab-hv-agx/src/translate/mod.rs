@@ -190,6 +190,15 @@ pub struct Bindings {
     /// program clears an `rgba8i` or `rg32i` target so, and a fragment
     /// shader writes an `ivec` output so.
     pub sint_targets: Vec<u32>,
+    /// The components of the format of each render target, by render
+    /// target (GZ31m). A fragment program whose `st_tile`s write only some
+    /// of the components of an integer target loads the target's value
+    /// first, as it loads a tile it reads (`frag.rs`), so that its output
+    /// holds every component and the host attachment takes all of them:
+    /// lavapipe wrote every component of an integer attachment whose write
+    /// mask was partial (L5 of GZ31l). A target not named here keeps the
+    /// components outside the stores by the host's write mask alone.
+    pub target_components: Vec<(u32, u32)>,
     /// The coefficient register bindings of a fragment program (GF15).
     pub varyings: Vec<CfBinding>,
     /// The `slot` of a binding of [`Bindings::varyings`] is a UVS index,
