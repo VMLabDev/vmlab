@@ -391,3 +391,43 @@ fn primitive_msaa_names_the_bresenham_lines_of_a_draw_of_lines() {
         }
     }
 }
+
+/// N1 of #2100 (card GZ31n): a draw of triangles in polygon mode `Line`
+/// whose `Cull` word sets `Primitive MSAA` is drawn in the host's default
+/// line mode, as the hardware draws the triangles of Mesa's Vulkan driver
+/// there, which sets the bit for an object type of line alone
+/// ([`super::draw::Raster::bresenham`]); the same word on a draw of lines
+/// is of Bresenham lines.
+#[test]
+fn a_draw_of_triangles_in_polygon_mode_line_keeps_the_default_line_mode() {
+    use super::cmdbuf::by_name;
+    use super::draw::{PolygonMode, Topology, raster};
+    use super::vdm::{Part, PppState};
+    let mut ppp = PppState::default();
+    ppp.parts.insert(
+        Part::Cull,
+        by_name("Cull").pack(&[
+            ("Flat shading vertex", 3),
+            ("Depth clip", 1),
+            ("Primitive MSAA", 1),
+        ]),
+    );
+    ppp.parts.insert(
+        Part::FrontFace,
+        by_name("Fragment face").pack(&[("Polygon mode", 1), ("Line width", 15)]),
+    );
+    for topology in [
+        Topology::Triangles,
+        Topology::TriangleStrip,
+        Topology::TriangleFan,
+    ] {
+        let r = raster(topology, &ppp).unwrap();
+        assert_eq!(r.polygon, PolygonMode::Line, "{topology:?}");
+        assert!(!r.bresenham, "{topology:?}");
+    }
+    for topology in [Topology::Lines, Topology::LineStrip] {
+        let r = raster(topology, &ppp).unwrap();
+        assert_eq!(r.polygon, PolygonMode::Fill, "{topology:?}");
+        assert!(r.bresenham, "{topology:?}");
+    }
+}
