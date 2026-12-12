@@ -4145,11 +4145,19 @@ fn a_launch_of_more_groups_on_an_axis_than_the_host_runs_in_parts() {
 /// takes two passes a submission, so thread 15's loop of 16 passes, the
 /// last the one that leaves it, goes on over eight submissions. Every place holds what the loop computes, no
 /// place past the global size is written, and no job is refused.
+/// GZ31o (M2): the same with `OUT` in GD4's copies, which the job's last
+/// wait writes back though the launch left no command buffer to submit.
 #[test]
 fn a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission() {
+    for mode in [ImportMode::Auto, ImportMode::Copy] {
+        a_loop_goes_on_in_the_next_submission(mode);
+    }
+}
+
+fn a_loop_goes_on_in_the_next_submission(mode: ImportMode) {
     use super::cdm_tests::Stream;
     let (scene, lists) = compute_scene(memfd_memory(), &["loop"]);
-    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
     if open(&mut renderer).is_none() {
         return;
     }
@@ -4171,7 +4179,7 @@ fn a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission() {
         "the job took {:?} on the host, {resumed} submissions resumed",
         started.elapsed()
     );
-    assert!(resumed >= 7, "{resumed} submissions resumed");
+    assert!(resumed >= 7, "{mode:?}: {resumed} submissions resumed");
     let got = out_words(&scene, 64);
     for (i, g) in got.iter().enumerate() {
         let x = i as u32;
@@ -4180,7 +4188,7 @@ fn a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission() {
         } else {
             UNWRITTEN
         };
-        assert_eq!(*g, want, "OUT[{i}]");
+        assert_eq!(*g, want, "{mode:?}: OUT[{i}]");
     }
 }
 
@@ -4225,21 +4233,28 @@ fn the_cache_of_kernel_pipelines_has_a_limit() {
 /// texel through the storage image it writes, so every texel comes back as
 /// twice what the guest put there plus (x, y, 0.5, 1), read through GZ10's
 /// conversion of the image's layout, and no byte of the page past the
-/// image changes.
+/// image changes. GZ31o (M2): the same where the launch has a save area
+/// (#1912) and so is submitted as it is recorded: the wait after it still
+/// writes the image back.
 #[test]
 fn a_kernel_writes_an_image_back_in_its_layout() {
     use super::cdm_tests::{Stream, img_program};
     use super::image::{WrittenImage, encode_pbe};
     use super::miptree::{Element, Miptree, Shape, Tiling};
     use super::texture::{Dimension, Texture, encode_texture};
-    for (tiling, mode) in [
-        (Tiling::Gpu, ImportMode::Auto),
-        (Tiling::Linear, ImportMode::Copy),
+    for (tiling, mode, save) in [
+        (Tiling::Gpu, ImportMode::Auto, false),
+        (Tiling::Linear, ImportMode::Copy, false),
+        (Tiling::Gpu, ImportMode::Auto, true),
+        (Tiling::Linear, ImportMode::Copy, true),
     ] {
         let (scene, _) = compute_scene(memfd_memory(), &[]);
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
         if open(&mut renderer).is_none() {
             return;
+        }
+        if save {
+            renderer.set_save_always();
         }
         let shape = Shape {
             tiling,
@@ -4351,7 +4366,10 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
                 for c in 0..4 {
                     let want = texel(x, y)[c] * 2.0 + add[c];
                     let v = f32::from_le_bytes(got[at + 4 * c..at + 4 * c + 4].try_into().unwrap());
-                    assert_eq!(v, want, "{tiling:?}: texel ({x}, {y}) component {c}");
+                    assert_eq!(
+                        v, want,
+                        "{tiling:?}, save {save}: texel ({x}, {y}) component {c}"
+                    );
                 }
             }
         }
@@ -4367,6 +4385,173 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
         );
         eprintln!("{tiling:?} in {mode:?}: {changed} bytes written back");
     }
+}
+
+/// GZ31p (M3) on a device: a storage texel buffer, the linear 2D image of
+/// `TEXTURE_BUFFER_WIDTH` rgba32f elements a row Mesa's Vulkan driver makes
+/// of one, whose row runs 256 KiB past its address where only `OUT`'s two
+/// pages map. Mesa's `read_write` kernel over its first 16 elements runs:
+/// the image is read and written back up to the last page that maps, each
+/// element comes back as twice what the guest put there plus (x, 0, 0.5,
+/// 1), and no other byte of the two pages changes (the second holds the
+/// descriptors, inside the row but past the buffer). Before GZ31p the read
+/// of the whole row failed on its first unmapped page. GZ31r: the count of
+/// 16 elements is the texture descriptor's, beside the PBE, as Mesa's
+/// driver writes a storage texel buffer's (`hk_buffer_view.c`).
+#[test]
+fn a_kernel_reads_and_writes_a_texel_buffer_whose_last_row_does_not_map() {
+    let Some((run, before, after)) = read_write_over_a_long_row(16) else {
+        return;
+    };
+    run.unwrap_or_else(|e| panic!("{e}"));
+    for x in 0..16u32 {
+        let add = [x as f32, 0.0, 0.5, 1.0];
+        for (c, (t, add)) in long_row_texel(x).iter().zip(add).enumerate() {
+            let at = 16 * x as usize + 4 * c;
+            let v = f32::from_le_bytes(after[at..at + 4].try_into().unwrap());
+            assert_eq!(v, t * 2.0 + add, "element {x} component {c}");
+        }
+    }
+    assert_eq!(
+        &after[16 * 16..],
+        &before[16 * 16..],
+        "the pages past the buffer"
+    );
+}
+
+/// GZ31r on a device: the image of GZ31p's texel buffer test, its width
+/// `TEXTURE_BUFFER_WIDTH`, but a real image: its texture descriptor names
+/// no count of elements, as Mesa's driver writes an image view's
+/// (`hk_image_view.c`). Its width does not make it a texel buffer: it is
+/// read whole, and its first page that does not map fails the job by name,
+/// and no byte of guest memory changes.
+#[test]
+fn a_real_image_as_wide_as_a_texel_buffer_is_read_whole() {
+    let Some((run, before, after)) = read_write_over_a_long_row(0) else {
+        return;
+    };
+    let e = run.expect_err("a real image past the mapped pages");
+    assert!(e.contains(&format!("the image at {OUT_VA:#x}")), "{e}");
+    assert_eq!(after, before, "guest memory");
+}
+
+/// GZ31p's element `x` of the texel buffer.
+fn long_row_texel(x: u32) -> [f32; 4] {
+    [x as f32 + 0.25, 3.0, 1.0, 2.0]
+}
+
+/// Mesa's `read_write` kernel over the first 16 elements of a linear rgba32f
+/// image of `TEXTURE_BUFFER_WIDTH` a row at `OUT`, its texture descriptor
+/// naming `elements` (`Buffer size (sw)`, 0 for none) and its PBE beside
+/// it in `OUT`'s second page: the job's result and `OUT`'s pages before
+/// and after it. `None` without a device.
+#[allow(clippy::type_complexity)]
+fn read_write_over_a_long_row(elements: u64) -> Option<(Result<(), String>, Vec<u8>, Vec<u8>)> {
+    use super::cdm_tests::{Stream, img_program};
+    use super::image::{WrittenImage, encode_pbe};
+    use super::miptree::{Element, Miptree, Shape, Tiling};
+    use super::texture::{Dimension, TEXTURE_BUFFER_WIDTH, Texture, encode_texture};
+    let (scene, _) = compute_scene(memfd_memory(), &[]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer)?;
+    let shape = Shape {
+        tiling: Tiling::Linear,
+        element: Element::pixel(16),
+        width: TEXTURE_BUFFER_WIDTH,
+        height: 1,
+        layers: 1,
+        mipmapped: false,
+        mipmapped_z: false,
+        min_levels: 0,
+        stride_levels: 0,
+        linear_stride: 16 * TEXTURE_BUFFER_WIDTH,
+        linear_layer_stride: 0,
+        page_aligned_layers: false,
+        compressed: false,
+        samples: 1,
+    };
+    let tree = Miptree::new(shape).unwrap();
+    assert!(tree.size > OUT_PAGES * uat::PAGE, "{}", tree.size);
+    let texel = long_row_texel;
+    let read_pages = |scene: &Scene| {
+        (0..OUT_PAGES)
+            .flat_map(|p| {
+                let mut page = vec![0u8; uat::PAGE as usize];
+                scene
+                    .memory
+                    .read_slice(&mut page, GuestAddress(out_phys(OUT_VA + p * uat::PAGE)))
+                    .unwrap();
+                page
+            })
+            .collect::<Vec<u8>>()
+    };
+    let mut first = vec![0u8; 16 * 16];
+    for x in 0..16u32 {
+        for (c, v) in texel(x).iter().enumerate() {
+            let at = (16 * x + 4 * c as u32) as usize;
+            first[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+    scene
+        .memory
+        .write_slice(&first, GuestAddress(out_phys(OUT_VA)))
+        .unwrap();
+    // The buffer's texture descriptor at slot 0 and its PBE at slot 1, in
+    // OUT's second page.
+    let heap = OUT_VA + uat::PAGE;
+    let mut tex = encode_texture(&Texture {
+        dimension: Dimension::D2,
+        channels: 0x38,
+        kind: 4,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: OUT_VA,
+        acceleration: None,
+        sparse: false,
+        shape,
+    });
+    super::cmdbuf::set_bits(&mut tex, 128, 32, elements);
+    let pbe = encode_pbe(&WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x38,
+        kind: 4,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: OUT_VA,
+        shape,
+    });
+    scene
+        .memory
+        .write_slice(&[tex, pbe].concat(), GuestAddress(out_phys(heap)))
+        .unwrap();
+    let before = read_pages(&scene);
+    let (code, main) = img_program("read_write");
+    let code_va = CS_USC + 0x40;
+    let mut list = vec![target::usc::SHADER, 0];
+    list.extend_from_slice(&((code_va + main - fuzzing::UVA) as u32).to_le_bytes());
+    list.extend_from_slice(&target::encode_texture_word(0, 2, heap));
+    list.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+    list.extend_from_slice(&[target::usc::NO_PRESHADER, 0]);
+    for (va, bytes) in [(CS_USC, &list), (code_va, &code)] {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+            .unwrap();
+    }
+    let mut s = Stream::new();
+    s.first_barrier();
+    let a = s.words.len();
+    s.direct([16, 1, 1], [8, 1, 1]).barrier().terminate();
+    put_stream(&scene, s.words.clone(), &[(a, CS_USC - fuzzing::UVA)]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let run = renderer
+        .run(&compute_job(), &mut users)
+        .map_err(|e| e.to_string());
+    Some((run, before, read_pages(&scene)))
 }
 
 /// GR11 and GD14 on a device (GZ16b): a compute job of two launches over

@@ -96,10 +96,25 @@ fn an_unknown_barrier_outside_mesas_sequence_is_refused_by_name() {
 
 #[test]
 fn local_memory_atomics_and_barriers_are_refused_outside_a_kernel() {
-    for part in [&BARRIER[..], &LATOMIC[..], &LLOAD[..], &SEQUENCE[0][..]] {
+    for part in [&BARRIER[..], &LATOMIC[..], &LLOAD[..]] {
         let e = translate_code(&code(&[part, &STOP]), Stage::Fragment).unwrap_err();
         assert!(e.contains("outside a kernel"), "{e}");
     }
+    let e = translate_code(&code(&[&SEQUENCE[0], &STOP]), Stage::Vertex).unwrap_err();
+    assert!(e.contains("outside a kernel or a fragment shader"), "{e}");
+}
+
+/// GZ31p (M4): a fragment shader's memory barriers, Mesa's device-wide
+/// sequence of `device_scope_access.comp_draw`, are each the host's
+/// `OpMemoryBarrier` of the device's scope; a kernel's stay nothing.
+#[test]
+fn a_fragment_shaders_memory_barrier_is_the_hosts() {
+    let mut parts: Vec<&[u8]> = SEQUENCE.iter().map(|b| &b[..]).collect();
+    parts.push(&STOP);
+    let words = translate_code(&code(&parts), Stage::Fragment).unwrap();
+    assert_eq!(count(&words, OP_MEMORY_BARRIER), SEQUENCE.len());
+    let words = translate_code(&code(&parts), Stage::Kernel).unwrap();
+    assert_eq!(count(&words, OP_MEMORY_BARRIER), 0);
 }
 
 /// GZ28w: a fragment shader's atomic on a storage buffer is a draw's
