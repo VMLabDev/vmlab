@@ -514,25 +514,39 @@ fn a_computed_load_of_an_image_the_program_writes_is_refused() {
         }],
         ..Default::default()
     };
-    let e = draw::table_parts(&interface(true), &table, &[at..at + 4], &[], "the draw").unwrap_err();
+    let e =
+        draw::table_parts(&interface(true), &table, &[at..at + 4], &[], "the draw").unwrap_err();
     assert!(e.contains("which the program also writes"), "{e}");
     assert!(e.contains("computed texture 0"), "{e}");
     // Inside the image's span.
-    let e =
-        draw::table_parts(&interface(true), &table, &[at + 64..at + 68], &[], "the draw").unwrap_err();
+    let e = draw::table_parts(
+        &interface(true),
+        &table,
+        &[at + 64..at + 68],
+        &[],
+        "the draw",
+    )
+    .unwrap_err();
     assert!(e.contains("also writes"), "{e}");
     draw::table_parts(&interface(false), &table, &[at..at + 4], &[], "the draw").unwrap();
     draw::table_parts(
         &interface(true),
         &table,
-        &[0x40_0000_0000..0x40_0000_0004], &[],
+        &[0x40_0000_0000..0x40_0000_0004],
+        &[],
         "the draw",
     )
     .unwrap();
     // GZ32e (N3 of #2136): a written image that starts before the texture
     // and reaches into it overlaps it; one that ends at its base does not.
-    let e =
-        draw::table_parts(&interface(true), &table, &[at - 0x100..at + 4], &[], "the draw").unwrap_err();
+    let e = draw::table_parts(
+        &interface(true),
+        &table,
+        &[at - 0x100..at + 4],
+        &[],
+        "the draw",
+    )
+    .unwrap_err();
     assert!(e.contains("also writes"), "{e}");
     draw::table_parts(&interface(true), &table, &[at - 0x100..at], &[], "the draw").unwrap();
 }
@@ -577,7 +591,8 @@ fn a_computed_load_of_an_image_the_program_writes_reads_it_by_address() {
         ..Default::default()
     };
     let by_address: Vec<(u64, u32)> = loads.iter().map(|(k, s, _)| (*k, *s)).collect();
-    let parts = draw::table_parts(&i, &table, &[at + 64..at + 68], &by_address, "the draw").unwrap();
+    let parts =
+        draw::table_parts(&i, &table, &[at + 64..at + 68], &by_address, "the draw").unwrap();
     assert_eq!(parts.textures.len(), 2, "the table keeps its elements");
     let e = draw::table_parts(&i, &table, &[at + 64..at + 68], &[], "the draw").unwrap_err();
     assert!(e.contains("which the program also writes"), "{e}");
