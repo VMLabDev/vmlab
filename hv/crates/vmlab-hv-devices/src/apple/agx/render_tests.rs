@@ -3275,10 +3275,7 @@ const CHAIN_LOADS: usize = 3;
 /// two pages, each the index (in words from [`USC_PAGE`]) of the other.
 /// The first is past the scene's programs and buffers in the USC page, the
 /// second at the end of the eighth page, past the tiled target, which
-/// starts in the fifth. GZ32j: on RADV a word at the same offset of the
-/// fourth or the sixth page read another value than the one written (the
-/// chain broke and the loop ended), and one in the third, the seventh
-/// or the eighth did not.
+/// starts in the fifth.
 const CHAIN: [(u64, u32); 2] = [(0x3f00, 0x7fc0), (7 * uat::PAGE + 0x3f00, 0xfc0)];
 
 /// [`chain_loop`] decodes as its doc says: the four `ldimm`s, the head's
@@ -3351,7 +3348,9 @@ fn endless_loads_scene(scissor: [u64; 4]) -> Scene {
 /// table and none can start before the one before it ends. The words
 /// never read 0, so the loop ends only by the thread's budget; a chain
 /// that broke would end it, and the job would not be refused. `GZ32j`
-/// lines; no time is asserted.
+/// lines; no time is asserted. On RADV most renders of such a loop end
+/// at once with their pixel 0 (L5 of GZ32j in `GZ31-REPORT.md`), and
+/// this test fails there until that is fixed.
 #[test]
 fn one_thread_of_a_draw_whose_steps_load_through_the_address_table_is_stopped_by_its_own_budget()
 {
