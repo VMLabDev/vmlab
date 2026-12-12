@@ -993,3 +993,101 @@ fn a_half_converts_exactly_and_a_float_to_the_nearest_even_half() {
         }
     }
 }
+
+/// The translation of Mesa's program of `name` of `bits` bits, as a
+/// fragment program.
+fn corpus_program(name: &str, bits: u64) -> Translation {
+    let p = lines("alu.jsonl")
+        .into_iter()
+        .find(|p| p["name"] == name && num(p, "bits") == bits)
+        .unwrap_or_else(|| panic!("no {name} of {bits} bits"));
+    translate(&program_of(&p).unwrap(), Stage::Fragment, &bindings()).unwrap()
+}
+
+/// GZ31p (M5): the half nearest `a * b + c` of three halves, rounded once.
+/// The product is exact in a double and the sum's error is Knuth's
+/// two-sum; the sum rounded to odd in a double and then in a float keeps
+/// what a rounding to the nearest half needs.
+fn fused_half(a: u16, b: u16, c: u16) -> u16 {
+    let (a, b, c) = (
+        f64::from(f16_value(a)),
+        f64::from(f16_value(b)),
+        f64::from(f16_value(c)),
+    );
+    let p = a * b;
+    let s = p + c;
+    if !s.is_finite() {
+        return f16_bits(s as f32);
+    }
+    let bb = s - p;
+    let err = (p - (s - bb)) + (c - bb);
+    let odd64 = |x: f64, err: f64| -> f64 {
+        if err == 0.0 || x.to_bits() & 1 == 1 {
+            return x;
+        }
+        let away = (x < 0.0) == (err < 0.0);
+        f64::from_bits(if away {
+            x.to_bits() + 1
+        } else {
+            x.to_bits() - 1
+        })
+    };
+    let s = odd64(s, err);
+    let f = s as f32;
+    let rest = s - f64::from(f);
+    let f = if rest == 0.0 || f.to_bits() & 1 == 1 {
+        f
+    } else if (f < 0.0) == (rest < 0.0) {
+        f32::from_bits(f.to_bits() + 1)
+    } else {
+        f32::from_bits(f.to_bits() - 1)
+    };
+    f16_bits(f)
+}
+
+/// GZ31p (M5): a 16-bit `ffma` (the AGX's `hfma`) rounds the exact
+/// `a * b + c` to the nearest half once, as dEQP's `opfma.fp16` of `rte`
+/// wants, not the float fma's sum again: the sum of `1 + 2^-10` and the
+/// product of `1 + 2^-10` and `(1 - 2^-10) 2^-11` is
+/// `1 + 2^-10 + 2^-11 - 2^-31`, just short of the midpoint after
+/// `1 + 2^-10`, which a float rounds onto the midpoint and the half then
+/// to even, `1 + 2^-9`. Then a sweep of triples by a fixed generator
+/// against the reference.
+#[test]
+fn a_half_fma_rounds_the_exact_value_once() {
+    let fma = corpus_program("ffma", 16);
+    let h = |v: f32| f16_bits(v);
+    let (a, b, c) = (
+        h(1.0 + 2f32.powi(-10)),
+        h((1.0 - 2f32.powi(-10)) * 2f32.powi(-11)),
+        h(1.0 + 2f32.powi(-10)),
+    );
+    assert_eq!(f16_value(b), (1.0 - 2f32.powi(-10)) * 2f32.powi(-11));
+    let float = f16_bits(f16_value(a).mul_add(f16_value(b), f16_value(c)));
+    assert_eq!(float, 0x3c02, "through a float fma");
+    assert_eq!(fused_half(a, b, c), 0x3c01, "the reference");
+    let got = run(&fma, [u32::from(a), u32::from(b), u32::from(c), 0], 0, 0).unwrap()[0];
+    assert_eq!(got, 0x3c01, "the translation");
+    let mut x = 0x2468_ace1u32;
+    let mut next = || {
+        x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (x >> 16) as u16
+    };
+    let mut fixed = 0;
+    for _ in 0..20_000 {
+        let (a, b, c) = (next(), next(), next());
+        let want = fused_half(a, b, c);
+        let got = run(&fma, [u32::from(a), u32::from(b), u32::from(c), 0], 0, 0).unwrap()[0];
+        if f16_value(want).is_nan() {
+            assert!(
+                f16_value(got as u16).is_nan(),
+                "{a:#x} {b:#x} {c:#x}: {got:#x}"
+            );
+            continue;
+        }
+        let float = f16_bits(f16_value(a).mul_add(f16_value(b), f16_value(c)));
+        fixed += usize::from(float != want);
+        assert_eq!(got, u32::from(want), "fma({a:#06x}, {b:#06x}, {c:#06x})");
+    }
+    eprintln!("{fixed} of the triples round differently through a float fma");
+}

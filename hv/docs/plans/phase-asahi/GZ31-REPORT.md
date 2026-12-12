@@ -263,6 +263,192 @@ GZ28_DIR=/home/vmlab/src/stc/b2071 hv/docs/plans/phase-asahi/measure/gz28/run.sh
 slices one after the other and resumes a slice that the timeout cut after
 its last recorded case.
 
+## GZ31r: the sign of a texel buffer, the span of an unreadable view, and the `e5b9g9r9` copies (card #2120)
+
+Codes `R1` to `R6` belong to this section. Its sources are the review note
+F3 of #2113 and the review note of #2112. No Apple file is in the repo or
+in CI (C2). The card ran on lavapipe only, in the container of MD15: no
+host GPU and no lock.
+
+- **R1. The texel buffer is known by its count, not by its width.** GZ31p
+  took any linear 2D image of 16,384 elements a row as a texel buffer
+  (`WrittenImage::texel_buffer`) and read its unmapped pages as zero, so a
+  real image of that width with a page that did not map read zero where
+  the fault should be named. Mesa's Vulkan driver keeps a storage
+  descriptor as a texture and then a PBE (`hk_storage_image_descriptor`),
+  and a buffer view's texture names its count of elements in
+  `Buffer size (sw)` (`hk_buffer_view.c`). An image view's texture leaves
+  that word zero when it is not extended (`hk_image_view.c`). The PBE of a
+  texel buffer and the PBE of a real image of that width are the same
+  fields. So `draw::slot_descriptors` now keeps the address that each
+  slot's descriptor was read from. For a written image,
+  `WrittenImage::buffer_elements` reads the texture descriptor 24 bytes
+  before the PBE and takes its count when that texture is a texel buffer's
+  (`texture::buffer_elements`, the test of GZ28r's `read_span`) of the same
+  address, format, width and height. A loaded image takes its count from
+  its own texture. `ImageUse::elements` carries the count, and
+  `image_span` reads and writes back that many elements. Every other image
+  is read whole, and an unmapped page of it fails the job by name.
+  `vulkan::mapped_prefix` is gone.
+- **R2. An unreadable view spans to the end of memory.** In
+  `WrittenImage::aliases` a view whose layout cannot be read had a span of
+  one byte, so it missed a view of the same level that starts later in its
+  memory. It now spans from its address to the end of the address space.
+  The cost of an alias found by mistake is a wait and a new read. The cost
+  of an alias that is missed is a lost write. `from_texture` and
+  `decode_written` refuse such a layout first, so no case reaches it.
+- **R3. The cause of `image.queue_transfer.2d.16x15x16.e5b9g9r9_ufloat_pack32`.**
+  All 15 `queue_transfer` cases of `e5b9g9r9` fail on lavapipe. The
+  `b10g11r11` and `r32_uint` cases of each extent pass. dEQP fills the
+  buffer with random bytes (`fillRandomNoNaN` has no case for the format),
+  copies it into the image and back, and compares the bytes. Mesa copies
+  the format through floats (`hk_cmd_meta.c`: `canonical_format_pipe`
+  keeps `R9G9B9E5_FLOAT`, "minifloat formats are the unfortunate
+  exception"). A word whose largest mantissa lacks its top bit holds values
+  that a smaller exponent also holds, and the store writes the smaller
+  exponent. The values come back, but the bits do not. Mesa's own CI lists
+  all 15 cases as expected failures on the chip
+  (`src/asahi/ci/asahi-agx2-fails.txt` at Mesa `fec8830e9`). The model
+  does what the chip does, so this is not a fault and has no fix.
+- **R4. Tests.** `image_tests::a_texel_buffers_count_is_read_from_the_texture_beside_its_pbe`
+  covers the count, a real image of the same width (no count), a count
+  that the height does not hold, and the texture of another image.
+  `image_tests::a_view_whose_layout_cannot_be_read_aliases_each_view_after_it`
+  covers R2. On a device, `render_tests::a_kernel_reads_and_writes_a_texel_buffer_whose_last_row_does_not_map`
+  now writes the count in the texture beside the PBE, as Mesa does.
+  `render_tests::a_real_image_as_wide_as_a_texel_buffer_is_read_whole` runs
+  the same kernel on the same image with no count. The job fails and names
+  the image, and no byte of guest memory changes. `vmlab-hv-agx`'s
+  `texel_tests::a_shared_exponent_word_comes_back_in_its_canonical_form`
+  shows R3's re-encoding. The tests of `apple::agx` on lavapipe in the
+  container (`b2120-devlvp.sh apple::agx`, on `12bde221d`): 440 passed, 0
+  failed, 1 ignored.
+- **R5. The rerun.** On `0070ec27b` (R1, R2 and the test of R3 on
+  `next` at `27cef2db6`), on helios on 2026-12-12, in
+  `/home/vmlab/src/stc/b2120` (the assets copied from `b2114/assets`), on
+  lavapipe (Mesa 26.3.1) in its container. GZ31o's 192 cases
+  (`measure/gz31o/cases.txt`): 130 of 131 `image` cases pass, and all 61
+  `synchronization` cases pass. The one failure is R3's case, as after
+  GZ31o. GZ31p's cases (`measure/gz31p/cases-image.txt` and
+  `cases-spirv_assembly.txt`): 29 of 29 and 2 of 2 pass, and no line names
+  a refusal. The only warning is the 2.3 s job of the fp16 `opfma` case,
+  as in GZ31p. The runs took 337 s, 168 s, 157 s and 79 s. The lines are
+  in `measure/gz31r/lavapipe-gz31o-<group>.txt.gz` and
+  `lavapipe-gz31p-<group>.txt.gz`.
+
+  ```
+  GZ28_DIR=/home/vmlab/src/stc/b2120 GZ28_LAVAPIPE=1 GZ28_NAMES=$PWD/hv/docs/plans/phase-asahi/measure/gz31o/cases.txt \
+    hv/docs/plans/phase-asahi/measure/gz28/run.sh image 0
+  GZ28_DIR=/home/vmlab/src/stc/b2120 GZ28_LAVAPIPE=1 GZ28_CASES=$PWD/hv/docs/plans/phase-asahi/measure/gz31p/cases-image.txt \
+    hv/docs/plans/phase-asahi/measure/gz28/run.sh image 0 100000 1
+  ```
+
+  The run of the 45 `queue_transfer` cases of `e5b9g9r9`, `b10g11r11` and
+  `r32_uint` in each class and extent (R3) is on `12bde221d`: all 15 of
+  `e5b9g9r9` fail, and the 30 others pass.
+- **R6. Nothing was measured on a GPU.** This card did not use the host
+  GPU.
+
+## GZ31o: two views of one storage image in one job (M1), and the write-back after a launch that saves itself (M2, card #2112)
+
+Codes `P1` to `P7` belong to this section, and `M1` and `M2` are those of
+GZ31g. No Apple file is in the repo or in CI (C2). The card ran on
+lavapipe only, in the container of MD15: no host GPU and no lock.
+
+- **P1. The cause of M1.** A compute job holds one host storage image for
+  each image its launches name, found by the address of the view and its
+  level (`vulkan_kernels.rs`, `host_image`). Mesa copies into an image
+  through a view in a format of its own (a `D2Array` view of `uint` kind,
+  as the debug lines of the rerun showed: `R8G8B8A8_UINT` for an
+  `r8g8b8a8_unorm` image), and the next launch of the same job, deqp-vk's
+  load or store, names the image in the test's format. A second view with
+  other channels was refused by name ("two descriptors in one job ...").
+- **P2. The same cause behind most of M2's image cases.** The check
+  compared the layout and the channels only. A second view with the same
+  channels and another kind (`r16g16_uint` read as `r16g16_snorm`), or
+  another dimension, took the host image of the first view and its
+  format, and the kernel read or wrote the texels in the wrong format:
+  "Image comparison failed" with no line of vmlab-hv.
+- **P3. The fix of M1.** `WrittenImage::aliases` says that two
+  descriptors view the same texels in two forms: the same level, spans of
+  guest memory that meet, and any field that differs. `compute::run`
+  keeps the descriptors of the images the job holds. Before a launch that
+  names another view of one of them, it waits for the launches before it
+  and forgets the images, so the first view is written back to guest
+  memory and the second is read from there. A write through one view is
+  then seen through the other. The same view again, and a view of another
+  level, need neither. In `host_image` any field that differs is now
+  refused by name ("two descriptors of one launch ..."), which only two
+  views in one launch can reach. That was not seen in the rerun.
+- **P4. The cause of M2's `synchronization` cases.** deqp-vk's
+  synchronization kernels run one thread that loops over the whole
+  storage image. Such a kernel's threads save themselves (#1912), so its
+  launch is submitted as it is recorded and leaves no command buffer. The
+  wait after it returned at once when no command buffer was left, so the
+  images the launch wrote were never copied out and written back, and
+  neither were GD4's copies. The copy or the launch after it, or the next
+  job, read the image as it was before. The debug lines of
+  `op.single_queue.barrier.write_image_compute_read_copy_image_to_buffer`
+  showed the image written by the launch and no write-back of it before
+  the copy.
+- **P5. The fix of M2.** `Dispatches` notes a submission of a part since
+  the last wait. The wait then begins an empty command buffer, copies the
+  written images out, and writes them and the copies back as usual.
+- **P6. Tests.**
+  `cdm_tests::a_launch_with_another_view_of_a_held_image_follows_its_write_back`
+  runs five launches of one image: the same view twice, a view of another
+  kind, one of other channels, and one of level 1. It checks
+  `WrittenImage::aliases` and the waits and forgets of `compute::run`
+  between them (no device). Two tests on a device now cover P5.
+  `render_tests::a_kernel_writes_an_image_back_in_its_layout` also runs
+  each case with a save area for every launch (a test switch, so that each
+  launch is submitted as it is recorded). `render_tests::a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission`
+  also runs with `OUT` in GD4's copies. On lavapipe in the container, both
+  fail without P5 and pass with it (`b2112-unit.sh`, on `93269ed00`).
+  The tests of `apple::agx` on lavapipe in the container, with
+  `VMLAB_HV_TEST_REQUIRE_VULKAN` set, on `93269ed00`: 436 passed, 0
+  failed, 1 ignored.
+- **P7. Left.** `image.queue_transfer.2d.16x15x16.e5b9g9r9_ufloat_pack32`
+  of M2 still fails ("Transfer queue test") with no line. It failed the
+  same way before, and it is not a storage-image case. Nine `format_reinterpret`
+  cases of M1 passed on lavapipe before the fix, where they failed on
+  RADV; the format of each is packed (`e5b9g9r9`, `r4g4b4a4`,
+  `b5g6r5`). This was not traced. The fixes change no rule of the model
+  for a GPU, and nothing was measured on one: this card did not use the
+  host GPU.
+
+**The rerun.** The 192 cases of M1 and M2 as GZ31g found them on RADV
+(`measure/gz31o/cases.txt`; 88 and 43 of `image`, 6 and 55 of
+`synchronization`). Before: on `54bdf2bce` (the `next` the card started
+from). With P3 alone: on `befb65224`. After: on `93269ed00`. All ran on
+helios on 2026-12-12, in `/home/vmlab/src/stc/b2112` (assets built there,
+the kernel copied from `b2088/assets` after a download was refused with
+HTTP 429), on lavapipe (Mesa 26.3.1, `vulkan-swrast 1:26.3.1-3`) in its
+container. The lines are in `measure/gz31o/lavapipe-before-<group>.txt.gz`,
+`lavapipe-m1-<group>.txt.gz` and `lavapipe-<group>.txt.gz`. The after
+runs took 351 s for the 131 cases of `image` and 178 s for the 61 of
+`synchronization`, each with a build and a boot. No case was left without
+a result.
+
+| Cases | Before: pass | Before: fail | P3 alone: pass | P3 alone: fail | After: pass | After: fail |
+|---|---|---|---|---|---|---|
+| M1, `image` | 9 | 79 | 88 | 0 | 88 | 0 |
+| M1, `synchronization` | 0 | 6 | 0 | 6 | 6 | 0 |
+| M2, `image` | 0 | 43 | 42 | 1 | 42 | 1 |
+| M2, `synchronization` | 0 | 55 | 0 | 55 | 55 | 0 |
+| all | 9 | 183 | 130 | 62 | 191 | 1 |
+
+Before, the 79 and the 6 failed on the refusal of M1, and the 43 and the
+55 with no line. With P3 alone the 6 of M1's `synchronization` lost the
+refusal and failed with no line, as the 55 did.
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2112 GZ28_LAVAPIPE=1 GZ28_NAMES=hv/docs/plans/phase-asahi/measure/gz31o/cases.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh image 0
+GZ28_DIR=/home/vmlab/src/stc/b2112 GZ28_LAVAPIPE=1 GZ28_NAMES=hv/docs/plans/phase-asahi/measure/gz31o/cases.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh synchronization 0
+```
+
 ## GZ31k: user clip distances, and the rasterization state behind the failures with no line (card #2100)
 
 Codes `M1` to `M9` belong to this section. No Apple file is in the repo or
@@ -568,6 +754,121 @@ What is left:
 ```
 GZ28_DIR=/home/vmlab/src/stc/b2106 GZ28_LAVAPIPE=1 GZ28_NAMES=hv/docs/plans/phase-asahi/measure/gz31m/cases.txt \
   hv/docs/plans/phase-asahi/measure/gz28/run.sh pipeline.monolithic 0
+```
+
+## GZ31p: a texel buffer in a kernel (M3), a memory barrier in a fragment shader (M4), and a half fma (M5, card #2113)
+
+Codes `P1` to `P8` belong to this section. No Apple file is in the repo or
+in CI (C2). The card ran on lavapipe only, in the container of MD15: no
+host GPU and no lock.
+
+- **P1. The cause of M3.** All 24 cases (and
+  `format_reinterpret.buffer.r32g32b32a32_uint_r32g32b32a32_sfloat`, which
+  had the line and passed on RADV) use a storage texel buffer. Mesa's
+  Vulkan driver makes a texel buffer a linear 2D image of
+  `TEXTURE_BUFFER_WIDTH` (16,384) elements a row and the rows its elements
+  fill (`hk_buffer_view.c`), so the last row runs past the buffer. GZ28r
+  reads a sampled texel buffer up to its last element (`read_span`), but a
+  kernel's storage image (`vulkan_kernels.rs`, `host_image`) read the
+  whole layout, up to 256 KiB past the buffer's address, and failed on the
+  first page that did not map. A PBE descriptor has no count of elements
+  (only a texture descriptor has `Buffer size (sw)`).
+- **P2. The fix of M3.** `WrittenImage::texel_buffer` names that shape
+  (2D, linear, 16,384 wide, one layer, one level, one sample, no block
+  format). A host storage image of such an image is read and written back
+  up to the first page that does not map (`vulkan::mapped_prefix`,
+  `image_span`). The rest reads zero and is never written. Mesa's shader
+  writes no element at or past the count, so no byte past the buffer
+  changes. An image that maps no byte is read whole as before, which names
+  the fault.
+- **P3. The fix of M4.** The four `device_scope_access.comp_draw` cases
+  have Mesa's device-wide memory barrier sequence (GX13) in a fragment
+  shader, which the translator refused. In a fragment shader each of
+  these instructions is now the host's `OpMemoryBarrier` of the device's
+  scope with `AcquireRelease | UniformMemory | ImageMemory`
+  (`translate/memory.rs`, `memory_barrier`). In a kernel they stay
+  nothing, and in a vertex shader they are refused by name ("a memory
+  barrier outside a kernel or a fragment shader").
+- **P4. The cause of the fp16 case of M5.** The before run printed
+  `fma(0x5c01, 0x4200, 0x807f) got 0x6202, expected 0x6201`, and 15 more
+  like it (dEQP stops at 16): 256.25 times 3, less a subnormal half, is just below 768.75,
+  the midpoint between the halves 768.5 and 769. The translator computed
+  `hfma` as a float fma and then rounded to a half. The float rounded the
+  sum onto the midpoint, and the half rounded that to even, 769. The
+  product of two halves is exact in a float, so the second rounding was
+  the error.
+- **P5. The fix of the fp16 case.** `half_fma` (`translate/alu.rs`) takes
+  `hfma` of half sources as the float sum with its error by Knuth's
+  two-sum, rounded to odd: the float moves one place toward the exact
+  value where it is inexact and even. A float has 13 bits more than a
+  half, so the rounding to the half after it is the correct one. Each of
+  its operations is `NoContraction`, so the host neither fuses nor
+  reorders the two-sum. A 32-bit `ffma` and an `hfma` of a 32-bit source
+  are as before.
+- **P6. The fp32 case of M5 is not a fault of the model on lavapipe.**
+  `opfma.fp32.vec3.undef.denorm_flush.float_controls` passes on lavapipe
+  before and after. It failed on RADV in GZ31g, which this card could not
+  use. The AGX flushes 32-bit denormals ("Floating-point instructions
+  flush denormals", `agx_nir_lower_fminmax.c`; `hk` names 32-bit
+  denormals flushed, not preserved). The translator keeps them, and so the
+  float rules of the host decide. A flush of every 32-bit denormal result
+  was tried. It broke `vk_sample`'s two sparse tests: Mesa's `lod_min`
+  path takes the residency code through `fadd` and `ffma`, and the model
+  gives that code as a small integer, which is a denormal as a float
+  (GZ27b). So the flush was taken out. Flushing as the AGX does needs a
+  residency code that is not a denormal first. The RADV failure is still
+  not traced: its signed zeros, infinities and NaNs under
+  `SignedZeroInfNanPreserve` are one candidate, and the denormals are
+  another.
+- **P7. Tests.**
+  `render_tests::a_kernel_reads_and_writes_a_texel_buffer_whose_last_row_does_not_map`
+  runs Mesa's `read_write` kernel on a device over the first 16 elements
+  of an rgba32f texel buffer whose row runs 256 KiB past `OUT`'s two
+  mapped pages. It checks each element and checks that no other byte of
+  the two pages changes. `memory_tests::a_fragment_shaders_memory_barrier_is_the_hosts`
+  checks that Mesa's sequence of seven gives seven `OpMemoryBarrier` in a
+  fragment shader and none in a kernel. `tests/alu.rs`'s
+  `a_half_fma_rounds_the_exact_value_once` runs Mesa's 16-bit `ffma`
+  program on a triple that a float fma rounds wrongly, and on 20,000
+  triples of a fixed generator, against a reference rounded once. The
+  tests of `apple::agx` on lavapipe (`b2113-devlvp.sh apple::agx`) on
+  `73f989a1e`: 436 passed, 0 failed, 1 ignored. The tests of
+  `vmlab-hv-agx`: all pass.
+- **P8. The fixes are in the model for every driver.** Nothing was
+  measured on a GPU, because this card did not use the host GPU.
+
+**The rerun.** Before: on `54bdf2bce` (the `next` the card started from).
+After: on `73f989a1e`. Both ran on helios on 2026-12-12, in
+`/home/vmlab/src/stc/b2113` (the assets built there by `run.sh assets`,
+the kernel's tarball copied from `b2088/assets` after its download got
+HTTP 429), on lavapipe (Mesa 26.3.1, `vulkan-swrast 1:26.3.1-3`) in its
+container. The cases are the 29 of GZ31g whose first line was M3's or M4's
+(`measure/gz31p/cases-image.txt`) and the two of M5
+(`measure/gz31p/cases-spirv_assembly.txt`). The lines are in
+`measure/gz31p/lavapipe-before-<group>.txt.gz` and
+`measure/gz31p/lavapipe-<group>.txt.gz`. The after runs took 109 s and
+80 s.
+
+| Cases | Before: pass | Before: fail | After: pass | After: fail |
+|---|---|---|---|---|
+| M3: `format_reinterpret.buffer` | 1 | 15 | 16 | 0 |
+| M3: `load_store.with_format`, `store.with_format`, `qualifiers.restrict` | 0 | 9 | 9 | 0 |
+| M4: `device_scope_access.comp_draw` | 0 | 4 | 4 | 0 |
+| M5: `opfma.fp16.vec3.rte.denorm_preserve.float_controls` | 0 | 1 | 1 | 0 |
+| M5: `opfma.fp32.vec3.undef.denorm_flush.float_controls` | 1 | 0 | 1 | 0 |
+
+Before, each of the 29 image cases had the line of its cause, the one
+that passed too: "no entry at level N" in 25 cases and "a memory barrier
+outside a kernel" in 4. After, neither line appears. The only warning
+after is in the fp16 case, before and after alike: one compute job took
+2.1 s on llvmpipe, the guest's firmware timeout fired, the driver
+recovered, and the case still ran to its result.
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2113 GZ28_LAVAPIPE=1 GZ28_CASES=hv/docs/plans/phase-asahi/measure/gz31p/cases-image.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh image 0 100000 1
+GZ28_DIR=/home/vmlab/src/stc/b2113 GZ28_LAVAPIPE=1 GZ28_CASES=hv/docs/plans/phase-asahi/measure/gz31p/cases-spirv_assembly.txt GZ28_PRINT=1 \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh spirv_assembly 0 100000 1
 ```
 
 ## GZ31j: normalised vertex loads and a vertex shader's image load (K1 and K7's `smpi`, card #2099)
