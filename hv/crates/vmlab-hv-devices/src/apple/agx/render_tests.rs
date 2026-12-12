@@ -3352,8 +3352,7 @@ fn endless_loads_scene(scissor: [u64; 4]) -> Scene {
 /// at once with their pixel 0 (L5 of GZ32j in `GZ31-REPORT.md`), and
 /// this test fails there until that is fixed.
 #[test]
-fn one_thread_of_a_draw_whose_steps_load_through_the_address_table_is_stopped_by_its_own_budget()
-{
+fn one_thread_of_a_draw_whose_steps_load_through_the_address_table_is_stopped_by_its_own_budget() {
     one_thread_of_a_draw_at_its_budgets("GZ32j", endless_loads_scene);
 }
 
