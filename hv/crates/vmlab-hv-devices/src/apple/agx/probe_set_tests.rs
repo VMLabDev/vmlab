@@ -557,6 +557,7 @@ fn a_computed_load_of_an_image_the_program_writes_is_refused() {
 /// image the program does not write has none, and a load of a written
 /// image whose key has none stays refused by name.
 #[test]
+#[allow(clippy::single_range_in_vec_init)]
 fn a_computed_load_of_an_image_the_program_writes_reads_it_by_address() {
     use super::texture::Dimension;
     use vmlab_hv_agx::translate::{COMPUTED_LOAD_SLOT, MAX_COMPUTED_LOADS};
