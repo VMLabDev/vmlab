@@ -1802,6 +1802,9 @@ pub struct Gpu {
     /// The steps all the threads of the draws of one render may take, from
     /// the rate of the renders before (#1889, `cdm::next_budget`).
     render_steps: u64,
+    /// GZ32a: the budget of a render is pinned by
+    /// [`super::cdm::RENDER_STEPS_ENV`], and no render sizes it.
+    render_pinned: bool,
     /// The steps one thread of a draw may take in one submission (GD28 of
     /// GZ31y): [`super::cdm::MAX_THREAD_STEPS`], less in a test of the
     /// refusal of one thread.
@@ -2500,6 +2503,21 @@ impl Gpu {
                 local_read,
                 features,
             } = selected;
+            // GZ32a (GU25): a budget of a render pinned for a measurement.
+            let value = std::env::var(super::cdm::RENDER_STEPS_ENV).ok();
+            let pinned = super::cdm::pinned_render_steps(value.as_deref());
+            match (pinned, value) {
+                (Some(steps), _) => {
+                    log::info!("apple/agx: the budget of a render's steps is pinned at {steps}");
+                }
+                (None, Some(value)) => {
+                    log::warn!(
+                        "apple/agx: {} is not a count of steps: {value:?}",
+                        super::cdm::RENDER_STEPS_ENV
+                    );
+                }
+                (None, None) => {}
+            }
             let depth_bias2 = features
                 .depth_bias_float
                 .then(|| ash::ext::depth_bias_control::Device::new(&instance, &device));
@@ -2543,7 +2561,8 @@ impl Gpu {
                 resumes: 0,
                 #[cfg(test)]
                 save_always: false,
-                render_steps: super::cdm::MAX_RENDER_STEPS,
+                render_steps: pinned.unwrap_or(super::cdm::MAX_RENDER_STEPS),
+                render_pinned: pinned.is_some(),
                 draw_thread_steps: super::cdm::MAX_THREAD_STEPS,
                 timestamps: vk::QueryPool::null(),
                 timestamp_ns: 0.0,
@@ -4497,8 +4516,14 @@ impl Gpu {
             if over { ", refused" } else { "" }
         );
         let budget = self.render_steps;
-        self.render_steps =
-            super::cdm::next_budget(budget, super::cdm::MAX_RENDER_STEPS, took.budget_ns(), over);
+        if !self.render_pinned {
+            self.render_steps = super::cdm::next_budget(
+                budget,
+                super::cdm::MAX_RENDER_STEPS,
+                took.budget_ns(),
+                over,
+            );
+        }
         if self.render_steps != budget {
             log::debug!(
                 "apple/agx: the budget of a render's steps is now {}, after a submission of {} us",
