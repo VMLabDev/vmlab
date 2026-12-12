@@ -121,7 +121,7 @@
 //! No test has a time limit of its own: each waits for its line, or for the
 //! machine to end.
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -1175,6 +1175,81 @@ fn shell(machine: &mut Running, serial: &mut UnixStream, n: &mut u32, command: &
     log[from..to].to_string()
 }
 
+/// Follow the append-only serial log from just before sending a command.
+/// The file keeps the offset. Keep raw bytes across polls so even a split
+/// UTF-8 character decodes as it would in a single read.
+struct WatchedLog {
+    file: std::fs::File,
+    bytes: Vec<u8>,
+}
+
+impl WatchedLog {
+    fn start(path: &Path) -> Self {
+        let mut file = std::fs::File::open(path).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        Self {
+            file,
+            bytes: Vec::new(),
+        }
+    }
+
+    fn poll(&mut self, begin: &str, end: &str, mut each: impl FnMut(&str)) -> Option<String> {
+        self.file.read_to_end(&mut self.bytes).unwrap();
+        let log = String::from_utf8_lossy(&self.bytes);
+        let (_, output) = log.rsplit_once(begin)?;
+        if let Some((out, _)) = output.split_once(end) {
+            each(out);
+            return Some(out.to_owned());
+        }
+        each(output);
+        None
+    }
+}
+
+#[test]
+fn watched_deqp_output_survives_split_lines_and_a_restart() {
+    let mut serial = tempfile::NamedTempFile::new().unwrap();
+    serial.write_all(b"old output\n").unwrap();
+    let mut log = WatchedLog::start(serial.path());
+    let mut counts = Vec::new();
+    let mut stamp = |out: &str| counts.push(out.matches("Test case '").count());
+    for chunk in [
+        "echo @@B$((1))@@\n@@B1",
+        "@@\nTest ca",
+        "se 'dEQP-VK.a'..\n  Pass (OK)\nTest case 'dEQP-VK.b'..\n  Device",
+        "",
+        "Lost (error)\n@@E",
+    ] {
+        serial.write_all(chunk.as_bytes()).unwrap();
+        assert!(log.poll("@@B1@@", "@@E1@@", &mut stamp).is_none());
+    }
+    serial.write_all(b"1@@\nprompt").unwrap();
+    let out = log.poll("@@B1@@", "@@E1@@", stamp).unwrap();
+    assert_eq!(counts, [0, 2, 2, 2, 2]);
+    assert_eq!(
+        out,
+        "\nTest case 'dEQP-VK.a'..\n  Pass (OK)\nTest case 'dEQP-VK.b'..\n  DeviceLost (error)\n"
+    );
+    let results = |text: &str| {
+        deqp_cases(text)
+            .into_iter()
+            .map(|case| (case.name, case.result))
+            .collect::<Vec<_>>()
+    };
+    let first = settle_start(&["dEQP-VK.a", "dEQP-VK.b", "dEQP-VK.c"], &results(&out));
+    assert_eq!(first.bad.as_deref(), Some("dEQP-VK.b"));
+    assert_eq!(first.again, ["dEQP-VK.c"]);
+
+    let mut log = WatchedLog::start(serial.path());
+    let restart = b"@@B2@@\nTest case 'dEQP-VK.c'..\n  Pass (OK)\n@@E2@@";
+    serial.write_all(restart).unwrap();
+    let out = log.poll("@@B2@@", "@@E2@@", |_| {}).unwrap();
+    assert_eq!(log.bytes, restart);
+    let last = settle_start(&first.again, &results(&out));
+    assert_eq!(last.records, [("dEQP-VK.c".into(), Some("Pass (OK)".into()))]);
+    assert!(last.again.is_empty());
+}
+
 /// [`shell`] for a command that runs long: `each` is called with the
 /// machine and the output so far, every 100 ms while the command runs and
 /// once with the whole output (GZ31x: the host time of each case of a
@@ -1189,18 +1264,13 @@ fn shell_watched(
     *n += 1;
     let (begin, end) = (format!("@@B{}@@", *n), format!("@@E{}@@", *n));
     let line = format!("echo @@B$(({}))@@; {command}; echo @@E$(({}))@@\n", *n, *n);
+    let mut log = WatchedLog::start(&machine.serial_log);
     serial.write_all(line.as_bytes()).unwrap();
     loop {
-        let log = machine.serial();
-        if let Some(from) = log.rfind(&begin).map(|at| at + begin.len()) {
-            if let Some(to) = log[from..].find(&end) {
-                let out = log[from..from + to].to_string();
-                each(machine, &out);
-                return out;
-            }
-            each(machine, &log[from..]);
+        if let Some(out) = log.poll(&begin, &end, |out| each(machine, out)) {
+            return out;
         }
-        if log.contains("Kernel panic") {
+        if String::from_utf8_lossy(&log.bytes).contains("Kernel panic") {
             panic!("the guest kernel panicked\n{}", machine.diagnostics());
         }
         if machine.child.0.try_wait().unwrap().is_some() {
