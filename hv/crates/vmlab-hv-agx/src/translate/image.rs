@@ -66,6 +66,7 @@
 //! a state slot, which the draw names by address. In a fragment program
 //! every other `imgw` is refused by name.
 
+use super::computed::KeyFrom;
 use super::sample::{Shape, shape};
 use super::{Class, Image, TEXTURE_BINDING, Tx, class_type, descriptor_set, vec4};
 use crate::isa::{Instr, Kind, Operand};
@@ -191,9 +192,24 @@ impl Tx<'_> {
         // image whose PBE descriptor is from the heap, the table that
         // `hk_usc_upload_spilled_rt_descs` binds; any other `imgw` is a
         // kernel's.
+        // GZ31z (U3 of GZ31t): a PBE descriptor at an offset the program
+        // computes; GZ32b: or through a state slot that a state store
+        // filled at an offset the preamble computes. Both take the probe
+        // and the images by address of their keys.
+        let computed = if heap.kind != Kind::None {
+            self.found
+                .computed_pbes
+                .get(&(self.in_preamble, ins.offset))
+                .map(|&base| KeyFrom::Memory(base))
+        } else if texture.kind == Kind::Ts && self.found.computed_slot(false, texture.value as u32)
+        {
+            Some(KeyFrom::Slot(texture.value as u32))
+        } else {
+            None
+        };
         match self.stage {
             super::Stage::Kernel => {}
-            super::Stage::Fragment if heap.kind != Kind::None => {}
+            super::Stage::Fragment if heap.kind != Kind::None || computed.is_some() => {}
             // GZ28e: a storage image the draw names by address.
             super::Stage::Fragment
                 if texture.kind == Kind::Ts
@@ -220,15 +236,8 @@ impl Tx<'_> {
         }
         let dim = ins.modifier("dim").unwrap_or(u32::MAX);
         let s = Self::address_shape(dim)?;
-        // GZ31z (U3 of GZ31t): a PBE descriptor at an offset the program
-        // computes, by the probe and the images by address of its keys.
-        if heap.kind != Kind::None
-            && let Some(&base) = self
-                .found
-                .computed_pbes
-                .get(&(self.in_preamble, ins.offset))
-        {
-            return self.imgw_computed(base, &texture, |t, img| {
+        if let Some(from) = computed {
+            return self.imgw_computed(from, &texture, |t, img| {
                 t.imgw_by_address(img, &value, &coord, s)
             });
         }

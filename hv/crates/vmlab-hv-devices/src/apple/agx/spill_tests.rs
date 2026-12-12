@@ -1073,3 +1073,52 @@ fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_addres
         assert_eq!(got, want, "({x}, {y}): the sum of the two texels at (6, 0)");
     }
 }
+
+/// GZ32b (V10 of GZ31v): a storage image that a fragment shader writes
+/// (`imgw`) or loads (`smpi` marked `rw`) through a state slot that a
+/// state store of the preamble fills at an offset the preamble computes
+/// (`mov r4, u10` and `load ts0, du4, r4`, as `descriptorset_random`'s
+/// preamble copies an element of an array of storage images) has no
+/// descriptor before the draw: it is the probe's key's. So
+/// `draw::storage_images` names no image of the slot, where it refused
+/// "a storage image of state slot 0, which no state store fills", and the
+/// translation takes the probe.
+#[test]
+fn a_storage_image_through_a_slot_filled_at_a_computed_offset_is_the_probes() {
+    use super::draw::{SlotDescriptors, storage_images};
+    use vmlab_hv_agx::program::from_parts;
+    use vmlab_hv_agx::translate::{Computed, computed_samples, computed_state_slots};
+
+    let pre: Vec<u8> = [
+        "7e1194098000",     // mov r4, u10
+        "ed00102000000010", // load ts0, du4, r4, a
+        "8800",             // stop
+    ]
+    .iter()
+    .flat_map(|s| bytes(s))
+    .collect();
+    for access in [
+        "f1a18c80004a0000",         // imgw r8_r9_r10_r11, ts0, r6, 0, 2d
+        "71a10c20006a210000100000", // smpi r8, ts0, ss0, r6, u48l, rw, 2d, x, lod_min, a
+    ] {
+        let main: Vec<u8> = [access, "8800"].iter().flat_map(|s| bytes(s)).collect();
+        let program = from_parts(&main, Some(&pre)).unwrap();
+        assert_eq!(computed_state_slots(&program).unwrap(), vec![0], "{access}");
+        assert_eq!(computed_samples(&program).unwrap(), 1, "{access}");
+        let found = SlotDescriptors {
+            textures: HashMap::new(),
+            sources: HashMap::new(),
+            classes: Vec::new(),
+            samplers: HashMap::new(),
+        };
+        let images = storage_images(&found, &program, "the test").unwrap();
+        assert!(images.is_empty(), "{access}");
+        let bindings = Bindings {
+            samples: 1,
+            computed: Computed::Probe,
+            ..Bindings::default()
+        };
+        let t = translate(&program, Stage::Fragment, &bindings).unwrap();
+        assert!(t.interface.computed, "{access}");
+    }
+}

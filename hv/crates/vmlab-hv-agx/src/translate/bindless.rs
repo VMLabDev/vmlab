@@ -185,6 +185,19 @@ impl Found {
         self.computed_slots.contains_key(&(sampler, slot))
     }
 
+    /// Whether the `imgw` `ins` of its part takes its PBE descriptor at an
+    /// offset the program computes: from the heap (GZ31z), or through a
+    /// state slot that a state store filled at an offset the preamble
+    /// computes (GZ32b).
+    pub fn imgw_computed(&self, preamble: bool, ins: &Instr) -> bool {
+        let (heap, texture) = (ins.srcs[1], ins.srcs[2]);
+        if heap.kind != Kind::None {
+            self.computed_pbes.contains_key(&(preamble, ins.offset))
+        } else {
+            texture.kind == Kind::Ts && self.computed_slot(false, texture.value as u32)
+        }
+    }
+
     /// The first instruction that takes a descriptor at a computed offset,
     /// in the order of the code (the preamble first), for a refusal by
     /// name: its part, its offset and its name.
@@ -256,6 +269,23 @@ pub fn memory_image_loads(program: &Program) -> Result<Vec<u32>, TranslateError>
             }
         }
     }
+    Ok(out)
+}
+
+/// GZ32b (V10 of GZ31v): the texture state slots of `program` that a state
+/// store fills at an offset the preamble computes (GZ28v). Their
+/// descriptors are the keys of the probe and not read before the draw: an
+/// `imgw` through one writes the image by address of the key's PBE
+/// descriptor, and an image load (`rw`) through one fetches the table's
+/// host copy, so the renderer names no image of the slot itself.
+pub fn computed_state_slots(program: &Program) -> Result<Vec<u32>, TranslateError> {
+    let mut out: Vec<u32> = find(program)?
+        .computed_slots
+        .keys()
+        .filter(|(sampler, _)| !sampler)
+        .map(|(_, slot)| *slot)
+        .collect();
+    out.sort_unstable();
     Ok(out)
 }
 
