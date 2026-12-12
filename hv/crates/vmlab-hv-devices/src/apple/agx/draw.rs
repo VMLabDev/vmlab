@@ -2791,14 +2791,10 @@ pub fn table_parts(
             }
             let (descriptor, texture) = null_shaped(*descriptor, &element)?;
             let tree = texture.miptree()?;
-            // GZ32b: the bytes its elements take, not the padding of its
-            // last level or layer, which the next image of a descriptor
-            // set's memory can start inside (`Miptree::through_level`).
-            let span = tree.through_level(tree.levels.len() as u32 - 1).size;
             if used.is_some_and(|u| u.load)
                 && let Some(w) = written
                     .iter()
-                    .find(|w| (texture.address..texture.address + span).contains(w))
+                    .find(|w| (texture.address..texture.address + tree.size).contains(w))
             {
                 return Err(format!(
                     "a load at a computed offset of the image at {:#x}, which the program also writes (at {w:#x}): the load reads the table's copy from before the draw, which holds none of the program's stores",
