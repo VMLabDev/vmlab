@@ -466,10 +466,10 @@ fn needs_float_preserve(instructions: &[&[u32]]) -> Option<String> {
                     zeros.insert(w[2], negative);
                 }
             }
-            op::CONSTANT_NULL if w.len() == 3 => {
-                if widths.contains_key(&w[1]) || vectors.contains_key(&w[1]) {
-                    zeros.insert(w[2], false);
-                }
+            op::CONSTANT_NULL
+                if w.len() == 3 && (widths.contains_key(&w[1]) || vectors.contains_key(&w[1])) =>
+            {
+                zeros.insert(w[2], false);
             }
             op::EXT_INST_IMPORT if w.len() > 2 && w[2..] == glsl_name[..] => glsl = Some(w[1]),
             op::F_NEGATE if w.len() == 4 => {
@@ -503,17 +503,21 @@ fn needs_float_preserve(instructions: &[&[u32]]) -> Option<String> {
             op::F_DIV if w.len() == 5 && (w[3] == w[4] || zero(&zeros, w[3])) => {
                 return Some(at("a divide of the constant zero or of a value by itself"));
             }
-            op::EXT_INST if w.len() == 8 && Some(w[3]) == glsl && w[4] == num::GLSL_FMA => {
-                if zero(&zeros, w[5]) || zero(&zeros, w[6]) || pos_zero(&zeros, w[7]) {
-                    return Some(at("an Fma of a constant zero factor or of the addend +0"));
-                }
+            op::EXT_INST
+                if w.len() == 8
+                    && Some(w[3]) == glsl
+                    && w[4] == num::GLSL_FMA
+                    && (zero(&zeros, w[5]) || zero(&zeros, w[6]) || pos_zero(&zeros, w[7])) =>
+            {
+                return Some(at("an Fma of a constant zero factor or of the addend +0"));
             }
-            op::FMA_KHR if w.len() == 6 => {
-                if zero(&zeros, w[3]) || zero(&zeros, w[4]) || pos_zero(&zeros, w[5]) {
-                    return Some(at(
-                        "an OpFmaKHR of a constant zero factor or of the addend +0",
-                    ));
-                }
+            op::FMA_KHR
+                if w.len() == 6
+                    && (zero(&zeros, w[3]) || zero(&zeros, w[4]) || pos_zero(&zeros, w[5])) =>
+            {
+                return Some(at(
+                    "an OpFmaKHR of a constant zero factor or of the addend +0",
+                ));
             }
             _ => {}
         }
