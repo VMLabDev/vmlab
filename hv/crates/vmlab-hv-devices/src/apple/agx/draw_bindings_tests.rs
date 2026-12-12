@@ -327,9 +327,15 @@ fn the_fragment_face_names_the_polygon_mode_and_the_line_width() {
     }
     // Mesa's `agx_pack_line_width`: 5 pixels is 79, 16 and more 255.
     ppp.parts.insert(Part::FrontFace, face(1, 79));
-    assert_eq!(raster(Topology::Lines, &ppp), Ok(of(PolygonMode::Fill, 5.0)));
+    assert_eq!(
+        raster(Topology::Lines, &ppp),
+        Ok(of(PolygonMode::Fill, 5.0))
+    );
     ppp.parts.insert(Part::FrontFace, face(1, 255));
-    assert_eq!(raster(Topology::Triangles, &ppp), Ok(of(PolygonMode::Line, 16.0)));
+    assert_eq!(
+        raster(Topology::Triangles, &ppp),
+        Ok(of(PolygonMode::Line, 16.0))
+    );
 }
 
 /// GZ31k: the depth clip and the depth clamp of a draw are the `Cull`

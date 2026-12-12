@@ -2656,8 +2656,7 @@ impl Gpu {
                 depth_clamp: base.depth_clamp != 0,
                 depth_clip_enable: has(ash::ext::depth_clip_enable::NAME)
                     && fclip.depth_clip_enable != 0,
-                bresenham: has(ash::ext::line_rasterization::NAME)
-                    && flines.bresenham_lines != 0,
+                bresenham: has(ash::ext::line_rasterization::NAME) && flines.bresenham_lines != 0,
                 fill_non_solid: base.fill_mode_non_solid != 0,
                 wide_lines: (base.wide_lines != 0).then_some(props.limits.line_width_range[1]),
                 clip_distances: if base.shader_clip_distance != 0 {
