@@ -1091,3 +1091,126 @@ fn a_half_fma_rounds_the_exact_value_once() {
     }
     eprintln!("{fixed} of the triples round differently through a float fma");
 }
+
+/// GZ31w (R3): a float operation of 32 bits flushes a denormal result to
+/// the zero of its sign, as the AGX does, and Mesa's `fmax` (an `fcmpsel`
+/// and then an `fadd` of -0.0, `agx_nir_lower_fminmax.c`) relies on it:
+/// dEQP's `denorm_max_denorm_flush_to_zero` wants 0 of the maximum of two
+/// denormals. A normal result is kept, the least normal float included,
+/// and a 16-bit result keeps a subnormal half.
+#[test]
+fn a_32_bit_float_result_flushes_its_denormals() {
+    let den = 0x0000_03f0u32;
+    let one = 1.0f32.to_bits();
+    let fmax = corpus_program("fmax", 32);
+    let got = run(&fmax, [den, den, 0, 0], 0, 0).unwrap()[0];
+    assert_eq!(got & 0x7fff_ffff, 0, "fmax of two denormals: {got:#x}");
+    let fmul = corpus_program("fmul", 32);
+    let got = run(&fmul, [den, one, 0, 0], 0, 0).unwrap()[0];
+    assert_eq!(got & 0x7fff_ffff, 0, "a denormal times 1: {got:#x}");
+    let got = run(&fmul, [(-f32::from_bits(den)).to_bits(), one, 0, 0], 0, 0).unwrap()[0];
+    assert_eq!(got, 0x8000_0000, "a negative denormal times 1: {got:#x}");
+    let least = f32::MIN_POSITIVE.to_bits();
+    assert_eq!(run(&fmul, [least, one, 0, 0], 0, 0).unwrap()[0], least);
+    let fadd = corpus_program("fadd", 32);
+    let got = run(&fadd, [1.5f32.to_bits(), 2.25f32.to_bits(), 0, 0], 0, 0).unwrap()[0];
+    assert_eq!(f32::from_bits(got), 3.75);
+    let hmul = corpus_program("fmul", 16);
+    let half_one = u32::from(f16_bits(1.0));
+    assert_eq!(run(&hmul, [1, half_one, 0, 0], 0, 0).unwrap()[0], 1);
+}
+
+/// `words` with each GLSL `Fma` an `OpFMul` and an `OpFAdd`, as a host
+/// whose `Fma` is not fused runs it (RADV on a chip that prefers
+/// `v_mad_f32`).
+fn split_fma(words: &[u32]) -> Vec<u32> {
+    use vmlab_hv_agx::spirv::{num, op};
+    let mut out = words[..5].to_vec();
+    let mut i = 5;
+    while i < words.len() {
+        let n = (words[i] >> 16) as usize;
+        let w = &words[i..i + n];
+        if w[0] & 0xffff == u32::from(op::EXT_INST) && n == 8 && w[4] == num::GLSL_FMA {
+            let t = out[3];
+            out[3] += 1;
+            out.extend([(5 << 16) | u32::from(op::F_MUL), w[1], t, w[5], w[6]]);
+            out.extend([(5 << 16) | u32::from(op::F_ADD), w[1], w[2], t, w[7]]);
+        } else {
+            out.extend_from_slice(w);
+        }
+        i += n;
+    }
+    out
+}
+
+/// GZ31w (M5): the AGX's `ffma` is fused, and on a host whose `Fma` is a
+/// multiply and an add the translation still gives it where the product
+/// of two finite sources overflows: dEQP's
+/// `opfma.fp32.vec3.undef.denorm_flush.float_controls` failed on RADV with
+/// `fma(0x1.fffffep+127, 0x1.fffffep+127, -inf)` a NaN for -inf. Each
+/// triple runs on the module as it is and on it with every `Fma` split.
+#[test]
+fn a_fused_fma_survives_a_host_that_splits_it() {
+    let max = f32::MAX;
+    assert!((max * max + f32::NEG_INFINITY).is_nan(), "split by hand");
+    let fused = corpus_program("ffma", 32);
+    let mut split = corpus_program("ffma", 32);
+    split.spirv = split_fma(&split.spirv);
+    assert!(split.spirv.len() > fused.spirv.len(), "no Fma was split");
+    let cases = [
+        (max, max, f32::NEG_INFINITY, f32::NEG_INFINITY),
+        (max, -max, f32::INFINITY, f32::INFINITY),
+        (max, 2.0, -max, max),
+        (-max, 1.5, max, -max * 0.5),
+        (max, max, 1.0, f32::INFINITY),
+        (1.5, 2.0, 0.25, 3.25),
+        (f32::INFINITY, 0.0, 1.0, f32::NAN),
+    ];
+    for (a, b, c, want) in cases {
+        let reference = a.mul_add(b, c);
+        assert!(
+            reference.to_bits() == want.to_bits() || (reference.is_nan() && want.is_nan()),
+            "the reference of fma({a}, {b}, {c})"
+        );
+        for (t, how) in [(&fused, "fused"), (&split, "split")] {
+            let got = run(t, [a.to_bits(), b.to_bits(), c.to_bits(), 0], 0, 0).unwrap()[0];
+            let got = f32::from_bits(got);
+            assert!(
+                got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
+                "{how}: fma({a:e}, {b:e}, {c:e}) gave {got:e}, want {want:e}"
+            );
+        }
+    }
+}
+
+/// GZ31w (R3): every module keeps signed zeros, infinities and NaNs
+/// (`SignedZeroInfNanPreserve` of 32 bits), so the host may not fold
+/// Mesa's `fmul x, 0.0` to 0: `refract` of an infinite argument is a NaN.
+#[test]
+fn a_module_preserves_signed_zeros_infinities_and_nans() {
+    use vmlab_hv_agx::spirv::{num, op};
+    let t = corpus_program("fmul", 32);
+    let w = &t.spirv;
+    let mut i = 5;
+    let (mut cap, mut mode) = (false, false);
+    while i < w.len() {
+        let n = (w[i] >> 16) as usize;
+        let opcode = w[i] & 0xffff;
+        if opcode == u32::from(op::CAPABILITY)
+            && w[i + 1] == num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE
+        {
+            cap = true;
+        }
+        if opcode == u32::from(op::EXECUTION_MODE)
+            && w[i + 2] == num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE
+            && w[i + 3] == 32
+        {
+            mode = true;
+        }
+        i += n;
+    }
+    assert!(cap && mode, "capability {cap}, execution mode {mode}");
+    // The executor keeps the NaN of `0 * inf`.
+    let got = run(&t, [0, f32::INFINITY.to_bits(), 0, 0], 0, 0).unwrap()[0];
+    assert!(f32::from_bits(got).is_nan(), "{got:#x}");
+}

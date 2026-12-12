@@ -142,6 +142,10 @@ pub mod num {
     pub const MODE_ORIGIN_UPPER_LEFT: u32 = 7;
     pub const MODE_LOCAL_SIZE: u32 = 17;
     pub const MODE_DEPTH_REPLACING: u32 = 12;
+    /// GZ31w (R3): `SignedZeroInfNanPreserve` of `SPV_KHR_float_controls`
+    /// (core in Vulkan 1.2), the capability and the execution mode.
+    pub const CAP_SIGNED_ZERO_INF_NAN_PRESERVE: u32 = 4466;
+    pub const MODE_SIGNED_ZERO_INF_NAN_PRESERVE: u32 = 4461;
     pub const SC_UNIFORM_CONSTANT: u32 = 0;
     pub const SC_INPUT: u32 = 1;
     pub const SC_UNIFORM: u32 = 2;

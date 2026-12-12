@@ -760,7 +760,7 @@ impl Tx<'_> {
             {
                 self.half_fma(src[0], src[1], src[2])
             }
-            Op::Ffma | Op::Hfma => self.ext(num::GLSL_FMA, &[src[0], src[1], src[2]]),
+            Op::Ffma | Op::Hfma => self.fused_fma(src[0], src[1], src[2]),
             Op::Floor => self.ext(num::GLSL_FLOOR, &[src[0]]),
             Op::Ceil => self.ext(num::GLSL_CEIL, &[src[0]]),
             Op::Trunc => self.ext(num::GLSL_TRUNC, &[src[0]]),
@@ -814,7 +814,80 @@ impl Tx<'_> {
             }
             _ => return Err("not a float operation of slice 3".into()),
         };
+        // GZ31w (R3): a 32-bit result flushes its denormals.
+        let r = if d.size == 32 {
+            self.flush_denormal(r)
+        } else {
+            r
+        };
         self.write_float(&d, r, sat).ok_or_else(|| "dest".into())
+    }
+
+    /// GZ31w (R3): `f` with a denormal as the zero of its sign. The AGX's
+    /// float instructions flush 32-bit denormals (Mesa's
+    /// `agx_nir_lower_fminmax.c`, read for facts under D3: "AGX generally
+    /// flushes FP32 denorms"), and Mesa's compiler relies on it: an `fmin`
+    /// or `fmax` is an `fcmpsel`, which does not flush, followed by an
+    /// `fadd` of -0.0 that does. The host keeps denormals, so the
+    /// translation flushes the result of each float operation of 32 bits.
+    /// Its sources are as the host takes them (Vulkan lets a flushing
+    /// implementation keep a denormal source).
+    pub(super) fn flush_denormal(&mut self, f: Id) -> Id {
+        let u = u32_type();
+        let bits = self.m.emit(op::BITCAST, &u, &[f]);
+        let exp = self.m.constant_u32(0x7f80_0000);
+        let sign = self.m.constant_u32(0x8000_0000);
+        let zero = self.m.constant_u32(0);
+        let e = self.m.emit(op::BITWISE_AND, &u, &[bits, exp]);
+        let small = self.m.emit(op::I_EQUAL, &Type::Bool, &[e, zero]);
+        let signed_zero = self.m.emit(op::BITWISE_AND, &u, &[bits, sign]);
+        let r = self.m.emit(op::SELECT, &u, &[small, signed_zero, bits]);
+        self.m.emit(op::BITCAST, &Type::Float, &[r])
+    }
+
+    /// GZ31w (M5): `a * b + c` as one operation where the product of two
+    /// finite sources overflows. The host's `Fma` may be a multiply and an
+    /// add (Vulkan inherits its precision from `OpFMul` and `OpFAdd`; RADV
+    /// splits it on chips that prefer `v_mad_f32`, Mesa's
+    /// `nir_float_muladd_support_prefers_split`), and then a product past
+    /// the largest float is an infinity, which an infinite `c` of the
+    /// other sign makes a NaN, and which a finite `c` cannot bring back.
+    /// The AGX's `ffma` is fused: with `a` and `b` finite it is `c` when
+    /// `c` is infinite, and otherwise the sum of half the product and
+    /// half of `c`, doubled, where the host's result is not finite. Each
+    /// scaling is by a power of two and exact (a product that overflows
+    /// has no source below 1, and a `c` that the halving rounds is far
+    /// below the product). Elsewhere the host's `Fma` is taken as it is.
+    pub(super) fn fused_fma(&mut self, a: Id, b: Id, c: Id) -> Id {
+        let f = Type::Float;
+        let bool_ = Type::Bool;
+        let exact = |tx: &mut Self, opcode: u16, x: Id, y: Id| {
+            let r = tx.m.emit(opcode, &f, &[x, y]);
+            tx.m.decorate(r, num::DEC_NO_CONTRACTION, &[]);
+            r
+        };
+        let finite = |tx: &mut Self, x: Id| {
+            let inf = tx.m.emit(op::IS_INF, &bool_, &[x]);
+            let nan = tx.m.emit(op::IS_NAN, &bool_, &[x]);
+            let special = tx.m.emit(op::LOGICAL_OR, &bool_, &[inf, nan]);
+            tx.m.emit(op::LOGICAL_NOT, &bool_, &[special])
+        };
+        let r = self.ext(num::GLSL_FMA, &[a, b, c]);
+        let fa = finite(self, a);
+        let fb = finite(self, b);
+        let fr = finite(self, r);
+        let sources = self.m.emit(op::LOGICAL_AND, &bool_, &[fa, fb]);
+        let lost = self.m.emit(op::LOGICAL_NOT, &bool_, &[fr]);
+        let wrong = self.m.emit(op::LOGICAL_AND, &bool_, &[sources, lost]);
+        let half = self.m.constant_f32(0.5);
+        let two = self.m.constant_f32(2.0);
+        let a2 = exact(self, op::F_MUL, a, half);
+        let c2 = exact(self, op::F_MUL, c, half);
+        let r2 = self.ext(num::GLSL_FMA, &[a2, b, c2]);
+        let r2 = exact(self, op::F_MUL, r2, two);
+        let c_inf = self.m.emit(op::IS_INF, &bool_, &[c]);
+        let fixed = self.m.emit(op::SELECT, &f, &[c_inf, c, r2]);
+        self.m.emit(op::SELECT, &f, &[wrong, fixed, r])
     }
 
     /// GZ31p (M5): `a * b + c` of three halves (as exact floats) as a float
