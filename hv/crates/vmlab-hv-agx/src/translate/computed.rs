@@ -202,8 +202,6 @@ impl Tx<'_> {
         }
     }
 
-    /// The key of a computed sample: the 64-bit base in the uniform pair
-    /// at `base` plus the offset register.
     /// GZ31z: the tag of the sample being translated: the stage, the part
     /// and its offset.
     pub(super) fn sample_tag(&self) -> Result<u16, String> {
@@ -311,6 +309,8 @@ impl Tx<'_> {
             .map_or(fallback, |(_, c)| *c)
     }
 
+    /// The key of a computed sample: the 64-bit base in the uniform pair
+    /// at `base` plus the offset register.
     pub(super) fn computed_key(&mut self, base: u16, offset: &Operand) -> Result<Id, String> {
         let w = u64_type();
         let pair = Operand {
