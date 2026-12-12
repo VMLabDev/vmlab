@@ -7543,10 +7543,10 @@ fn settle_start<'a>(given: &[&'a str], ran: &[(String, Option<String>)]) -> Sett
 /// case gave a result (a crash of `deqp-vk` gives none), and appends `@R
 /// <case> <result>`, `@T <case> <seconds the case took on the host>` and
 /// `@H <case> <line of vmlab-hv>` for each case to
-/// `VMLAB_HV_TEST_APPLE_<row>_OUT` when it is set; a start of more than
-/// one case adds `@S <first case> <seconds from the command to the first
-/// case>` (the start of `deqp-vk`) and `@N <case> <the case that ended the
-/// start>` for each case run again. With `VMLAB_HV_TEST_APPLE_<row>_PRINT`
+/// `VMLAB_HV_TEST_APPLE_<row>_OUT` when it is set. In batch mode every
+/// start, even one with a single case, adds `@S <first case> <seconds
+/// from the command to the first case>`. Each case run again gets
+/// `@N <case> <the case that ended the start>`. With `VMLAB_HV_TEST_APPLE_<row>_PRINT`
 /// set it prints the output of each start and the end of its log (the
 /// `.qpa` file). With `VMLAB_HV_TEST_APPLE_<row>_NAMES`, a file of the
 /// host with one case a line, only the cases of the list it names are
