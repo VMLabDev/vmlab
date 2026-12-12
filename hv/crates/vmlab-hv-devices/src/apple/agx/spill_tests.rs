@@ -1005,6 +1005,16 @@ fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_addres
         images.iter().map(|a| a.slot).collect::<Vec<_>>(),
         [MEMORY_SLOT, MEMORY_SLOT + 1]
     );
+    // N2 of GZ31t: a slot of the memory form with no descriptor is named
+    // as such, not as a state slot.
+    let e = storage_images(&SlotDescriptors::default(), &program, "the test").unwrap_err();
+    assert!(
+        e.contains(&format!(
+            "a storage image loaded in the memory form (slot {MEMORY_SLOT}), whose descriptor no trace read"
+        )),
+        "{e}"
+    );
+    assert!(!e.contains("state store"), "{e}");
     bindings.address_images = images;
     let t = translate(&program, Stage::Fragment, &bindings).unwrap();
     let i = &t.interface;
