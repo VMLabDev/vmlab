@@ -235,8 +235,7 @@ pub(super) fn a_draw(vs: usize, fs: usize) -> Draw {
         },
         depth_bias: None,
         provoking_last: false,
-        polygon: draw::PolygonMode::Fill,
-        line_width: 1.0,
+        raster: draw::Raster::default(),
         keys: Vec::new(),
         occlusion: None,
     }

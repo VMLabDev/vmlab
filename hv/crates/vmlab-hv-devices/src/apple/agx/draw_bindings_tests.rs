@@ -299,37 +299,62 @@ fn the_clip_planes_of_an_output_select_are_0_to_a_count() {
 #[test]
 fn the_fragment_face_names_the_polygon_mode_and_the_line_width() {
     use super::cmdbuf::by_name;
-    use super::draw::{PolygonMode, Topology, raster};
+    use super::draw::{PolygonMode, Raster, Topology, raster};
     use super::vdm::{Part, PppState};
     let face = |mode: u64, width: u64| {
         by_name("Fragment face").pack(&[("Polygon mode", mode), ("Line width", width)])
     };
+    let of = |polygon, line_width| Raster {
+        polygon,
+        line_width,
+        ..Raster::default()
+    };
     let mut ppp = PppState::default();
-    assert_eq!(
-        raster(Topology::Triangles, &ppp),
-        Ok((PolygonMode::Fill, 1.0))
-    );
+    assert_eq!(raster(Topology::Triangles, &ppp), Ok(Raster::default()));
+    assert_eq!(Raster::default(), of(PolygonMode::Fill, 1.0));
     for (mode, want) in [
         (0, PolygonMode::Fill),
         (1, PolygonMode::Line),
         (2, PolygonMode::Point),
     ] {
         ppp.parts.insert(Part::FrontFace, face(mode, 15));
-        assert_eq!(raster(Topology::Triangles, &ppp), Ok((want, 1.0)));
-        assert_eq!(raster(Topology::TriangleStrip, &ppp), Ok((want, 1.0)));
+        assert_eq!(raster(Topology::Triangles, &ppp), Ok(of(want, 1.0)));
+        assert_eq!(raster(Topology::TriangleStrip, &ppp), Ok(of(want, 1.0)));
         for topology in [Topology::Points, Topology::Lines, Topology::LineStrip] {
-            assert_eq!(raster(topology, &ppp), Ok((PolygonMode::Fill, 1.0)));
+            assert_eq!(raster(topology, &ppp), Ok(of(PolygonMode::Fill, 1.0)));
         }
     }
     // Mesa's `agx_pack_line_width`: 5 pixels is 79, 16 and more 255.
     ppp.parts.insert(Part::FrontFace, face(1, 79));
-    assert_eq!(raster(Topology::Lines, &ppp), Ok((PolygonMode::Fill, 5.0)));
+    assert_eq!(raster(Topology::Lines, &ppp), Ok(of(PolygonMode::Fill, 5.0)));
     ppp.parts.insert(Part::FrontFace, face(1, 255));
-    assert_eq!(
-        raster(Topology::Triangles, &ppp),
-        Ok((PolygonMode::Line, 16.0))
-    );
+    assert_eq!(raster(Topology::Triangles, &ppp), Ok(of(PolygonMode::Line, 16.0)));
     ppp.parts.insert(Part::FrontFace, face(3, 15));
     let e = raster(Topology::Triangles, &ppp).unwrap_err();
     assert!(e.contains("polygon mode 0x3"), "{e}");
+}
+
+/// GZ31k: the depth clip and the depth clamp of a draw are the `Cull`
+/// word's, which Mesa's drivers set one of; a word of neither clips.
+#[test]
+fn the_cull_word_names_the_depth_clip_and_the_depth_clamp() {
+    use super::cmdbuf::by_name;
+    use super::draw::{Topology, raster};
+    use super::vdm::{Part, PppState};
+    let mut ppp = PppState::default();
+    for ((clip, clamp), want) in [
+        ((1, 0), (true, false)),
+        ((0, 1), (false, true)),
+        ((0, 0), (true, false)),
+        ((1, 1), (true, true)),
+    ] {
+        let cull = by_name("Cull").pack(&[("Depth clip", clip), ("Depth clamp", clamp)]);
+        ppp.parts.insert(Part::Cull, cull);
+        let r = raster(Topology::Triangles, &ppp).unwrap();
+        assert_eq!(
+            (r.depth_clip, r.depth_clamp),
+            want,
+            "clip {clip}, clamp {clamp}"
+        );
+    }
 }

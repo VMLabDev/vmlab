@@ -2595,16 +2595,18 @@ fn two_viewport_scene(word: Option<u32>) -> Scene {
 /// when `clip` holds. Without it, index 5 is outside the UVS of 5 and the
 /// shader is Mesa's own.
 fn clip_distance_scene(clip: bool) -> Scene {
-    raster_scene(clip, 0, 15)
+    raster_scene(clip, 0, 15, (0, 0), 0.0)
 }
 
 /// [`clip_distance_scene`] with the front `Fragment face` word's `Polygon
-/// mode` `polygon` and `Line width` `width` (GZ31k).
-fn raster_scene(clip: bool, polygon: u64, width: u64) -> Scene {
+/// mode` `polygon` and `Line width` `width`, the `Cull` word's `Depth
+/// clip` and `Depth clamp` `depth`, and every vertex at clip z `z`
+/// (GZ31k).
+fn raster_scene(clip: bool, polygon: u64, width: u64, depth: (u64, u64), z: f32) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let vertices = [[-0.5, -0.5], [0.5, -0.5], [0.0, 0.5]];
     let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
-    if !clip && polygon == 0 && width == 15 {
+    if !clip && polygon == 0 && width == 15 && depth == (0, 0) && z == 0.0 {
         return scene;
     }
     let write = |va: u64, bytes: &[u8]| {
@@ -2614,6 +2616,10 @@ fn raster_scene(clip: bool, polygon: u64, width: u64) -> Scene {
             .unwrap();
     };
     let rel = |va: u64| va - fuzzing::UVA;
+    // Mesa's `pos2` writes the clip z from its uniform `clip_z`.
+    let (_, p) = tri_program("pos2");
+    let half = p["clip_z"].as_u64().unwrap();
+    write(VS_UNIFORMS + 2 * half, &z.to_bits().to_le_bytes());
     if clip {
         let (code, p) = tri_program("pos2");
         assert!(p["main_disasm"].as_str().unwrap().contains("12: 11208080"));
@@ -2675,7 +2681,14 @@ fn raster_scene(clip: bool, polygon: u64, width: u64) -> Scene {
         ));
     }
     record.extend([
-        pack("Cull", &[("Flat shading vertex", 3)]),
+        pack(
+            "Cull",
+            &[
+                ("Flat shading vertex", 3),
+                ("Depth clip", depth.0),
+                ("Depth clamp", depth.1),
+            ],
+        ),
         pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
         pack("Fragment Shader Word 1", &[("Pipeline", rel(FS_WORDS))]),
         pack("Fragment Shader Word 2", &[]),
@@ -2739,7 +2752,10 @@ fn a_user_clip_distance_clips_the_triangle_where_it_is_negative() {
 /// leaves its inside; in `Fill` the inside is drawn too.
 #[test]
 fn a_draw_in_the_polygon_mode_line_draws_the_edges_of_its_triangles() {
-    let mut renderer = VulkanRenderer::new(raster_scene(false, 0, 15).memory.clone(), node());
+    let mut renderer = VulkanRenderer::new(
+        raster_scene(false, 0, 15, (0, 0), 0.0).memory.clone(),
+        node(),
+    );
     if open(&mut renderer).is_none() {
         return;
     }
@@ -2759,7 +2775,7 @@ fn a_draw_in_the_polygon_mode_line_draws_the_edges_of_its_triangles() {
         (1, 63, vec![edge, near_edge], vec![inside, outside]),
         (1, 15, vec![], vec![near_edge, inside, outside]),
     ] {
-        let scene = raster_scene(false, polygon, width);
+        let scene = raster_scene(false, polygon, width, (0, 0), 0.0);
         let notes = run_job(&scene, &mut renderer);
         assert!(notes.is_empty(), "mode {polygon}: {notes:?}");
         for (x, y) in drawn {
@@ -2776,6 +2792,37 @@ fn a_draw_in_the_polygon_mode_line_draws_the_edges_of_its_triangles() {
                 "mode {polygon}, width {width}: clear at ({x}, {y}): {got:?}"
             );
         }
+    }
+}
+
+/// GZ31k: a triangle in front of the near plane (clip z -0.5) on the
+/// host: a draw that clips its depth (the `Cull` word's `Depth clip`, and
+/// a word of neither) draws none of it, and one that clamps instead
+/// (`Depth clamp`, as Mesa writes a pipeline of `depthClipEnable` false)
+/// draws it. Inside the planes both draw it.
+#[test]
+fn a_draw_that_clamps_its_depth_draws_what_a_depth_clip_removes() {
+    let mut renderer = VulkanRenderer::new(
+        raster_scene(false, 0, 15, (0, 0), 0.0).memory.clone(),
+        node(),
+    );
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let inside = (WIDTH / 2, 3 * HEIGHT / 8);
+    for (depth, z, drawn) in [
+        ((1, 0), -0.5, false),
+        ((0, 0), -0.5, false),
+        ((0, 1), -0.5, true),
+        ((1, 0), 0.5, true),
+        ((0, 1), 0.5, true),
+    ] {
+        let scene = raster_scene(false, 0, 15, depth, z);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{depth:?} at {z}: {notes:?}");
+        let got = pixel_at(&scene, inside.0, inside.1);
+        let want = if drawn { TRI_COLOUR } else { COLOUR };
+        assert!(near(got, want), "{depth:?} at {z}: {got:?}");
     }
 }
 

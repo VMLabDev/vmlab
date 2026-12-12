@@ -422,17 +422,53 @@ pub enum PolygonMode {
     Point,
 }
 
-/// The polygon mode and the line width of a draw of `topology` (GZ31k),
-/// from the front `Fragment face` word: a draw of points or lines fills
-/// nothing, so its polygon mode is `Fill`. The line width is a 4:4 fixed
-/// point number less one sixteenth (`agx_pack_line_width` of Mesa's
-/// `agx_helpers.h`), 1 when the state has no such word. Read for facts
-/// under D3 at `mesa-26.1`.
-pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<(PolygonMode, f32), String> {
+/// How the host rasterizes a draw (GZ31k, [`raster`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Raster {
+    pub polygon: PolygonMode,
+    /// The width of its lines, in pixels.
+    pub line_width: f32,
+    /// The `Depth clip` and the `Depth clamp` of the `Cull` word: the
+    /// host's `depthClipEnable` and `depthClampEnable`.
+    pub depth_clip: bool,
+    pub depth_clamp: bool,
+}
+
+impl Default for Raster {
+    /// A filled draw of lines one pixel wide, clipped in depth, which is
+    /// what the host draws with no state.
+    fn default() -> Raster {
+        Raster {
+            polygon: PolygonMode::Fill,
+            line_width: 1.0,
+            depth_clip: true,
+            depth_clamp: false,
+        }
+    }
+}
+
+/// How the host rasterizes a draw of `topology` (GZ31k). The polygon mode
+/// and the line width are the front `Fragment face` word's: a draw of
+/// points or lines fills nothing, so its polygon mode is `Fill`, and the
+/// line width is a 4:4 fixed point number less one sixteenth
+/// (`agx_pack_line_width` of Mesa's `agx_helpers.h`), 1 when the state
+/// has no such word. The depth clip and the depth clamp are the `Cull`
+/// word's: Mesa's drivers set exactly one of them (`depth_clamp =
+/// !depth_clip` in `hk_cmd_draw.c` and `agx_state.c`), and a word of
+/// neither, which no driver writes, is taken as a depth clip. The host
+/// clamps to the viewport's depth range, which Mesa's Vulkan driver gives
+/// as the scissor's `Min Z` and `Max Z` of a draw that clamps. Read for
+/// facts under D3 at `mesa-26.1`.
+pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<Raster, String> {
+    let mut raster = Raster::default();
+    if let Some(cull) = ppp.part(Part::Cull) {
+        raster.depth_clamp = cull.flag("Depth clamp");
+        raster.depth_clip = cull.flag("Depth clip") || !raster.depth_clamp;
+    }
     let Some(face) = ppp.part(Part::FrontFace) else {
-        return Ok((PolygonMode::Fill, 1.0));
+        return Ok(raster);
     };
-    let polygon = match (topology, face.get("Polygon mode")) {
+    raster.polygon = match (topology, face.get("Polygon mode")) {
         (Topology::Points | Topology::Lines | Topology::LineStrip, _) | (_, 0) => PolygonMode::Fill,
         (_, 1) => PolygonMode::Line,
         (_, 2) => PolygonMode::Point,
@@ -442,8 +478,8 @@ pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<(PolygonMode, f
             ));
         }
     };
-    let width = (face.get("Line width") + 1) as f32 / 16.0;
-    Ok((polygon, width))
+    raster.line_width = (face.get("Line width") + 1) as f32 / 16.0;
+    Ok(raster)
 }
 
 /// The index buffer of a draw, copied from guest memory.
@@ -495,10 +531,9 @@ pub struct Draw {
     pub depth_bias: Option<zs::DepthBias>,
     /// The host's provoking vertex is the last (GZ9c).
     pub provoking_last: bool,
-    /// How the host fills the draw's triangles, and the width of its
-    /// lines (GZ31k, [`raster`]).
-    pub polygon: PolygonMode,
-    pub line_width: f32,
+    /// How the host fills the draw's triangles, the width of its lines,
+    /// and its depth clip and clamp (GZ31k, [`raster`]).
+    pub raster: Raster,
     /// The sorted keys of the draw's table of computed textures, padded
     /// with [`translate::EMPTY_KEY`] to [`translate::table_entries`]; empty
     /// for a draw with no table (GZ24).
@@ -561,10 +596,10 @@ impl Draw {
 
     /// Whether the host draws lines for the draw (GZ31k): a draw of lines,
     /// or of triangles in the polygon mode `Line`, whose width is then
-    /// [`Draw::line_width`].
+    /// [`Raster::line_width`].
     pub fn draws_lines(&self) -> bool {
         matches!(self.topology, Topology::Lines | Topology::LineStrip)
-            || self.polygon == PolygonMode::Line
+            || self.raster.polygon == PolygonMode::Line
     }
 }
 
@@ -1224,7 +1259,7 @@ fn one(
     };
     let state = zs::state(&d.ppp)?;
     let occlusion = occlusion(&d.ppp)?;
-    let (polygon, line_width) = raster(topology, &d.ppp)?;
+    let raster = raster(topology, &d.ppp)?;
     let depth_bias = if state.depth_bias {
         Some(depth_bias(users, slot, fragment, d)?)
     } else {
@@ -1452,8 +1487,7 @@ fn one(
         zs: state,
         depth_bias,
         provoking_last: shaders[fs].flat_last,
-        polygon,
-        line_width,
+        raster,
         keys: Vec::new(),
         occlusion,
     }))
