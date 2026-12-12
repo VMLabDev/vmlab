@@ -513,7 +513,8 @@ fn a_computed_load_of_an_image_the_program_writes_is_refused() {
     assert!(e.contains("which the program also writes"), "{e}");
     assert!(e.contains("computed texture 0"), "{e}");
     // Inside the image's span.
-    let e = draw::table_parts(&interface(true), &table, &[at + 64..at + 68], "the draw").unwrap_err();
+    let e =
+        draw::table_parts(&interface(true), &table, &[at + 64..at + 68], "the draw").unwrap_err();
     assert!(e.contains("also writes"), "{e}");
     draw::table_parts(&interface(false), &table, &[at..at + 4], "the draw").unwrap();
     draw::table_parts(
@@ -525,8 +526,8 @@ fn a_computed_load_of_an_image_the_program_writes_is_refused() {
     .unwrap();
     // GZ32e (N3 of #2136): a written image that starts before the texture
     // and reaches into it overlaps it; one that ends at its base does not.
-    let e = draw::table_parts(&interface(true), &table, &[at - 0x100..at + 4], "the draw")
-        .unwrap_err();
+    let e =
+        draw::table_parts(&interface(true), &table, &[at - 0x100..at + 4], "the draw").unwrap_err();
     assert!(e.contains("also writes"), "{e}");
     draw::table_parts(&interface(true), &table, &[at - 0x100..at], "the draw").unwrap();
 }
@@ -550,7 +551,10 @@ fn the_span_of_a_written_image_covers_its_last_row_and_layer() {
     };
     // One layer stride, two rows of 32 bytes and the four texels of the
     // last row.
-    assert_eq!(draw::written_span(&linear), 0x1000..0x1000 + 0x400 + 64 + 16);
+    assert_eq!(
+        draw::written_span(&linear),
+        0x1000..0x1000 + 0x400 + 64 + 16
+    );
     let tiled = TexelLayout {
         tiling: TexelTiling::Tiled {
             tile: (4, 4),

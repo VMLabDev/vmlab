@@ -2379,8 +2379,7 @@ pub fn written_span(l: &translate::TexelLayout) -> Range<u64> {
     let pixel = u64::from(l.bytes) * u64::from(l.samples);
     let level = match l.tiling {
         translate::TexelTiling::Linear { stride } => {
-            u64::from(l.height.saturating_sub(1)) * u64::from(stride)
-                + u64::from(l.width) * pixel
+            u64::from(l.height.saturating_sub(1)) * u64::from(stride) + u64::from(l.width) * pixel
         }
         translate::TexelTiling::Tiled {
             tile: (tw, th),
@@ -2852,7 +2851,11 @@ pub fn table_parts(
 /// computed offset, and its key, in `bindings`, so that an `imgw` at that
 /// offset writes it. GZ32e (N2 of #2136): a vertex shader's as a fragment
 /// shader's; without them the vertex shader's `imgw` wrote nothing.
-pub fn bind_computed_pbes(bindings: &mut Bindings, table: &Table, what: &str) -> Result<(), String> {
+pub fn bind_computed_pbes(
+    bindings: &mut Bindings,
+    table: &Table,
+    what: &str,
+) -> Result<(), String> {
     for (key, at, image) in computed_pbes(table, what)? {
         bindings.address_images.push(
             image
