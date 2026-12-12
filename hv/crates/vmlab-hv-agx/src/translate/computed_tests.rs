@@ -541,14 +541,7 @@ const SMPI_RW_DU8_R5: &str = "71a10c20ca6a210004100000";
 const WAIT_A: &str = "3800";
 
 fn computed_load() -> crate::program::Program {
-    let main = bytes(&[
-        MOV_R5,
-        LDIMM_R6_3,
-        LDIMM_R7_0,
-        SMPI_RW_DU8_R5,
-        WAIT_A,
-        STOP,
-    ]);
+    let main = bytes(&[MOV_R5, LDIMM_R6_3, LDIMM_R7_0, SMPI_RW_DU8_R5, WAIT_A, STOP]);
     from_parts(&main, None).unwrap()
 }
 
@@ -618,7 +611,10 @@ fn a_fragment_shaders_image_load_at_a_computed_offset_fetches_from_the_table() {
     assert!(t.interface.computed);
     let device = Device::new(&[]);
     for i in [2u32, 0, 5, 2] {
-        assert!(run_load(&t.spirv, &device, 32 * i).is_empty(), "the probe loaded");
+        assert!(
+            run_load(&t.spirv, &device, 32 * i).is_empty(),
+            "the probe loaded"
+        );
     }
     let mut keys = device.slots();
     keys.sort_unstable();
@@ -641,7 +637,11 @@ fn a_fragment_shaders_image_load_at_a_computed_offset_fetches_from_the_table() {
     let device = Device::new(&keys);
     for (i, offset) in [0u32, 64, 160].into_iter().enumerate() {
         let asked = run_load(&t.spirv, &device, offset);
-        assert_eq!(asked, [[TABLE_BINDING + i as u32, 3, 0, 0]], "offset {offset}");
+        assert_eq!(
+            asked,
+            [[TABLE_BINDING + i as u32, 3, 0, 0]],
+            "offset {offset}"
+        );
     }
     assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
 }
