@@ -3348,9 +3348,10 @@ fn endless_loads_scene(scissor: [u64; 4]) -> Scene {
 /// table and none can start before the one before it ends. The words
 /// never read 0, so the loop ends only by the thread's budget; a chain
 /// that broke would end it, and the job would not be refused. `GZ32j`
-/// lines; no time is asserted. On RADV most renders of such a loop end
-/// at once with their pixel 0 (L5 of GZ32j in `GZ31-REPORT.md`), and
-/// this test fails there until that is fixed.
+/// lines; no time is asserted. On RADV most renders of such a loop ended
+/// at once with their pixel 0 (L5 of GZ32j in `GZ31-REPORT.md`): the loop
+/// read `r0l` before anything wrote it, which GZ32k (#2164) fixed in the
+/// translation.
 #[test]
 fn one_thread_of_a_draw_whose_steps_load_through_the_address_table_is_stopped_by_its_own_budget() {
     one_thread_of_a_draw_at_its_budgets("GZ32j", endless_loads_scene);
