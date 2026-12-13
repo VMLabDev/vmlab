@@ -823,10 +823,10 @@ fn store_after_zs_emit(
 /// The instructions of a `zs_emit` of every sample with the depth `depth`.
 fn zs_emit_of(depth: f32) -> Vec<String> {
     vec![
-        "62040100".into(),                         // ldimm r1l, 1
-        "7e023f20840c".into(),                     // and r0h, 255, r1l
+        "62040100".into(),                          // ldimm r1l, 1
+        "7e023f20840c".into(),                      // and r0h, 255, r1l
         format!("6209{}", hex_le(depth.to_bits())), // ldimm r2, depth
-        "41020420".into(),                         // zs_emit r0h, r2
+        "41020420".into(),                          // zs_emit r0h, r2
     ]
 }
 
@@ -848,27 +848,27 @@ fn store_after(
         .iter()
         .map(String::as_str)
         .chain([
-        "f2001004",         // mov $r0l, thread_in_grid_x
-        "f2021104",         // mov $r0h, thread_in_grid_y
-        "fe11c0088000",     // mov $r4, ^r0l
-        "fe15c1088000",     // mov $r5, ^r0h
-        "f2190200",         // mov $r6, threadgroup_in_grid_z
-        "7e21c80a8000",     // mov r8, ^r4
-        "7e258a0a8000",     // mov r9, $r5
-        "7e298c0a8000",     // mov r10, $r6
-        "71015018006b2f00", // smpi r0_r1_r2_r3, ts0, ss0, ^r8, u12l, rw, 2d_array, xyzw, lod_min, a
-        "3800",             // wait a
-        "9a9dc6020200",     // fmul $r7, ^r3, 0.5
-        "9a89c4020200",     // fmul $r2, ^r2, 0.5
-        "7e31800a8000",     // mov r12, $r0
-        "7e35820a8000",     // mov r13, $r1
-        "7e39840a8000",     // mov r14, $r2
-        "7e3d4e0a8000",     // mov r15, r7
-        "f131d080014b",     // imgw r12_r13_r14_r15, ts1, ^r8, 0, 2d_array
-        "8800",             // stop
-    ])
-    .flat_map(bytes)
-    .collect();
+            "f2001004",         // mov $r0l, thread_in_grid_x
+            "f2021104",         // mov $r0h, thread_in_grid_y
+            "fe11c0088000",     // mov $r4, ^r0l
+            "fe15c1088000",     // mov $r5, ^r0h
+            "f2190200",         // mov $r6, threadgroup_in_grid_z
+            "7e21c80a8000",     // mov r8, ^r4
+            "7e258a0a8000",     // mov r9, $r5
+            "7e298c0a8000",     // mov r10, $r6
+            "71015018006b2f00", // smpi r0_r1_r2_r3, ts0, ss0, ^r8, u12l, rw, 2d_array, xyzw, lod_min, a
+            "3800",             // wait a
+            "9a9dc6020200",     // fmul $r7, ^r3, 0.5
+            "9a89c4020200",     // fmul $r2, ^r2, 0.5
+            "7e31800a8000",     // mov r12, $r0
+            "7e35820a8000",     // mov r13, $r1
+            "7e39840a8000",     // mov r14, $r2
+            "7e3d4e0a8000",     // mov r15, r7
+            "f131d080014b",     // imgw r12_r13_r14_r15, ts1, ^r8, 0, 2d_array
+            "8800",             // stop
+        ])
+        .flat_map(bytes)
+        .collect();
     let program = from_parts(&main, None).unwrap();
     let image_shape = shape(Tiling::Gpu, 4, 8, 8, 3);
     let (pbe, texture) = pair(image_shape, Dimension::D2Array, 0x28, 0, 0);
