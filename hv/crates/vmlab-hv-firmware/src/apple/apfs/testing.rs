@@ -326,7 +326,7 @@ pub fn drec(parent: u64, name: &str, file_id: u64, mode: u16, hashed: bool) -> (
     n.push(0);
     let mut k = jkey(parent, volume::APFS_TYPE_DIR_REC);
     if hashed {
-        let hash = volume::name_hash(&n).expect("an ASCII name");
+        let hash = volume::name_hash(&n, false).expect("a UTF-8 name");
         k.extend((n.len() as u32 | (hash << 10)).to_le_bytes());
     } else {
         k.extend((n.len() as u16).to_le_bytes());
@@ -360,8 +360,11 @@ pub fn file_extent(private_id: u64, logical: u64, len: u64, phys: u64) -> (Vec<u
     (k, v)
 }
 
-fn sort(records: &mut [(Vec<u8>, Vec<u8>)]) {
-    records.sort_by(|a, b| volume::fs_key_order(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
+/// Sort the records of a volume whose directory entry keys are `hashed`
+/// or plain.
+pub fn sort(records: &mut [(Vec<u8>, Vec<u8>)], hashed: bool) {
+    let order = volume::fs_key_order(hashed);
+    records.sort_by(|a, b| order(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
 }
 
 /// The records of the system volume: the root directory, the private
@@ -378,7 +381,7 @@ pub fn system_records() -> Vec<(Vec<u8>, Vec<u8>)> {
         drec(2, "private-dir", 3, volume::S_IFDIR, true),
         xattr(17, "com.apple.fs.symlink", b"hello.txt\0"),
     ];
-    sort(&mut r);
+    sort(&mut r, true);
     r
 }
 
@@ -401,7 +404,7 @@ pub fn preboot_records(file_len: u64) -> Vec<(Vec<u8>, Vec<u8>)> {
         drec(16, "root_hash.img4", 17, volume::S_IFREG, false),
         file_extent(17, 0, BS as u64, PRE_DATA),
     ];
-    sort(&mut r);
+    sort(&mut r, false);
     r
 }
 
@@ -428,7 +431,13 @@ fn volume_sb(
     b[704..704 + name.len()].copy_from_slice(name.as_bytes());
     put16(&mut b, 964, role);
     if let Some((integrity, fext)) = sealed {
-        put64(&mut b, 56, volume::APFS_INCOMPAT_SEALED_VOLUME);
+        // Normalization-insensitive: its directory entry keys are hashed
+        // (O4).
+        put64(
+            &mut b,
+            56,
+            volume::APFS_INCOMPAT_SEALED_VOLUME | volume::APFS_INCOMPAT_NORMALIZATION_INSENSITIVE,
+        );
         put64(&mut b, 1024, integrity);
         put64(&mut b, 1032, fext);
         put32(&mut b, 1040, OBJ_PHYSICAL | OBJECT_TYPE_BTREE);
@@ -567,7 +576,7 @@ pub fn container_with(edit: impl FnOnce(&mut Vec<(Vec<u8>, Vec<u8>)>)) -> Sparse
     img.block_mut(PRE_DATA)[..file.len()].copy_from_slice(&file);
     let mut records = preboot_records(file.len() as u64);
     edit(&mut records);
-    sort(&mut records);
+    sort(&mut records, false);
     let (lk, lv) = longest(&records);
     let pre_root = node(&NodeSpec {
         header: Some(NodeHeader {

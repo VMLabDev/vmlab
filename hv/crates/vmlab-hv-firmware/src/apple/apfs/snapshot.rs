@@ -38,7 +38,7 @@ pub const SNAP_NAME_KEY_LEN: usize = 10;
 /// The size of `j_snap_name_val_t` (page 119).
 pub const SNAP_NAME_VAL_LEN: usize = 8;
 /// The identifier of every snapshot name key: page 119 says `~0ULL`,
-/// which `obj_id_and_type` holds as its 60 bits (O38, N5).
+/// which `obj_id_and_type` holds as its 60 bits (O42, N5).
 pub const SNAP_NAME_OID: u64 = OBJ_ID_MASK;
 /// The longest name, its null character included (N5).
 pub const SNAP_NAME_MAX: usize = 256;
@@ -178,7 +178,7 @@ impl Volume {
             return Ok(Vec::new());
         }
         // Page 55 calls the tree virtual and the volume names it physical
-        // (N7); the reader takes the storage the volume names (O37).
+        // (N7); the reader takes the storage the volume names (O41).
         let storage = Self::storage(self.sb.snap_meta_tree_type);
         let omap = self.omap_for(storage);
         let (addr, root) = c.tree_root(self.sb.snap_meta_tree_oid, storage, omap)?;

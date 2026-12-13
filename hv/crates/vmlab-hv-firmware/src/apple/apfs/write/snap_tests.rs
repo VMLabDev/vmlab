@@ -13,7 +13,7 @@ use super::super::volume::{
     self as rvolume, APFS_TYPE_SNAP_NAME, APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, S_IFREG, Volume,
 };
 use super::btree::{self, TreeSpec};
-use super::volume::{VolumeSpec, dir_inode, empty_records, jkey, snapshot_records};
+use super::volume::{VolumeSpec, dir_inode, jkey, snapshot_records};
 use super::{ContainerSpec, Image, XID, put16, put32, put64, write};
 
 const BS: u32 = 4096;
@@ -41,8 +41,7 @@ fn spec(volumes: Vec<VolumeSpec>) -> ContainerSpec {
 
 /// The root holding `hello.txt`, one block at [`FILE_BLOCK`].
 fn file_records() -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut r = empty_records(TIME);
-    r[0] = dir_inode(2, 1, 0o755, 1, TIME);
+    let mut r = super::tests::bare(false, 1);
     r.push(testing::inode(
         16,
         2,
@@ -62,6 +61,7 @@ fn group(snapshot: Option<&str>) -> Vec<VolumeSpec> {
         VolumeSpec {
             group: g,
             records: Some(file_records()),
+            normalization_insensitive: false,
             snapshot: snapshot.map(str::to_string),
             ..VolumeSpec::new("Macintosh HD", APFS_VOL_ROLE_SYSTEM, [1; 16])
         },
