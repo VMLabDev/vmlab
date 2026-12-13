@@ -339,11 +339,59 @@ fn a_compressed_firmlink_list_is_read() {
         (11, stored(0xff)),
     ] {
         assert_eq!(
-            compressed_list(kind, n, &data).unwrap(),
+            compressed_list(kind, n, &data, None).unwrap(),
             want,
             "kind {kind}"
         );
     }
+    // In the resource fork: a table of offsets, then the chunks.
+    let fork = |pieces: &[Vec<u8>]| {
+        let mut at = 4 * (pieces.len() as u32 + 1);
+        let mut out = at.to_le_bytes().to_vec();
+        for p in pieces {
+            at += p.len() as u32;
+            out.extend(at.to_le_bytes());
+        }
+        for p in pieces {
+            out.extend_from_slice(p);
+        }
+        out
+    };
+    for (kind, piece) in [
+        (8, stored(0x06)),
+        (12, stored(0xff)),
+        (12, super::super::super::testing::lzfse_raw(LIST)),
+    ] {
+        let f = fork(&[piece]);
+        assert_eq!(
+            compressed_list(kind, n, &[], Some(&f)).unwrap(),
+            want,
+            "kind {kind}"
+        );
+    }
+    // Two chunks: 64 KiB and the rest.
+    let big: Vec<u8> = (0..70_000u32).map(|i| (i % 251) as u8).collect();
+    let f = fork(&[
+        [&[0x06][..], &big[..64 << 10]].concat(),
+        [&[0x06][..], &big[64 << 10..]].concat(),
+    ]);
+    let attr = [
+        &DECMPFS_MAGIC.to_le_bytes()[..],
+        &8u32.to_le_bytes(),
+        &(big.len() as u64).to_le_bytes(),
+    ]
+    .concat();
+    assert_eq!(decompressed(&attr, Some(&f), 1 << 20).unwrap(), big);
+    let mut short = f.clone();
+    short.truncate(f.len() - 10);
+    let e = decompressed(&attr, Some(&short), 1 << 20).unwrap_err();
+    assert!(e.contains("chunk 1"), "{e}");
+    let mut bad = f.clone();
+    bad[0] = 4;
+    let e = decompressed(&attr, Some(&bad), 1 << 20).unwrap_err();
+    assert!(e.contains("chunk table"), "{e}");
+    let e = decompressed(&attr, None, 1 << 20).unwrap_err();
+    assert!(e.contains("no resource fork"), "{e}");
     for (kind, size, data, why) in [
         (4, n, LIST.to_vec(), "kind 4"),
         (2, n, LIST.to_vec(), "unknown decmpfs kind 2"),
