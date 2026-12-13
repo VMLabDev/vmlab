@@ -28,6 +28,7 @@ const CUT_NOTE: &[u8] = b"[vmlab-hv: older serial output was dropped at the log 
 /// written here, which is how far one writer can take the file past the cap.
 pub struct CappedLog {
     file: File,
+    line_target: Option<&'static str>,
     cap: u64,
     since_check: u64,
 }
@@ -43,11 +44,19 @@ impl CappedLog {
             .open(path)?;
         let mut log = Self {
             file,
+            line_target: None,
             cap,
             since_check: 0,
         };
         log.cut_if_over()?;
         Ok(log)
+    }
+
+    /// Correlate console lines with device diagnostics without copying guest
+    /// text into the host log. The UART writes one byte at a time.
+    pub(crate) fn trace_lines(mut self, target: &'static str) -> Self {
+        self.line_target = Some(target);
+        self
     }
 
     fn cut_if_over(&mut self) -> io::Result<()> {
@@ -73,6 +82,13 @@ impl CappedLog {
 impl Write for CappedLog {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let written = self.file.write(buf)?;
+        if let Some(target) = self.line_target
+            && buf[..written].ends_with(b"\n")
+            && crate::diagnostics::report::stderr_enabled(log::Level::Trace, target)
+            && let Ok(metadata) = self.file.metadata()
+        {
+            log::trace!(target: target, "{}", metadata.len());
+        }
         self.since_check += written as u64;
         if self.since_check >= (self.cap / 16).max(1) {
             // The bytes are in the file: a cut that fails costs the cap, not

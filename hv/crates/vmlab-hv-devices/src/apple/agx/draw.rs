@@ -636,9 +636,53 @@ pub struct ZsPlan {
     /// several holds a pixel's samples side by side, as a multisampled
     /// render target does.
     pub samples: u32,
+    /// The layers of the render (GZ32q): each layer of a buffer is one of
+    /// [`ZsPlan::image`] at its own address, [`zs::Buffer::layer_stride`]
+    /// bytes after the layer before, and its metadata
+    /// [`zs::Buffer::meta_layer_stride`] bytes after the layer before's.
+    pub layers: u32,
 }
 
 impl ZsPlan {
+    /// The plan of a render of `layers` layers (GZ32q). Refused by name: a
+    /// layered multisampled buffer, which the host's read-back of samples
+    /// does not draw by layer, and a buffer whose layers overlap, by its
+    /// values or its metadata.
+    pub fn of_layers(self, layers: u32) -> Result<ZsPlan, String> {
+        if layers <= 1 {
+            return Ok(ZsPlan { layers: 1, ..self });
+        }
+        if self.samples > 1 {
+            return Err(format!(
+                "a render of {layers} layers with a depth or stencil buffer of {} samples, which the renderer does not draw by layer (GZ32q)",
+                self.samples
+            ));
+        }
+        for (what, stencil, b) in [
+            ("depth", false, self.buffers.depth),
+            ("stencil", true, self.buffers.stencil),
+        ] {
+            let Some(b) = b else { continue };
+            let span = self.image(stencil, 0).span() as u64;
+            if b.layer_stride < span {
+                return Err(format!(
+                    "a {what} buffer of {layers} layers {:#x} bytes apart, under the {span:#x} bytes of a layer",
+                    b.layer_stride
+                ));
+            }
+            if b.compressed {
+                let meta = zs::meta_size(&self.meta_tree(stencil)?) as u64;
+                if b.meta_layer_stride < meta {
+                    return Err(format!(
+                        "a compressed {what} buffer of {layers} layers whose metadata is {:#x} bytes apart, under the {meta:#x} bytes of a layer's",
+                        b.meta_layer_stride
+                    ));
+                }
+            }
+        }
+        Ok(ZsPlan { layers, ..self })
+    }
+
     /// The buffer in guest memory of the depth (`stencil` false) or the
     /// stencil, as an image of the GPU tiling: a target of the bytes of a
     /// value, for [`Target::load`] and [`Target::store`].
@@ -1105,6 +1149,7 @@ pub fn zs_plan(fragment: &Fragment, plan: &Plan, samples: u32) -> Result<Option<
         width: fragment.width,
         height: fragment.height,
         samples,
+        layers: 1,
     };
     for (what, b) in [("depth", buffers.depth), ("stencil", buffers.stencil)] {
         let Some(b) = b else { continue };
