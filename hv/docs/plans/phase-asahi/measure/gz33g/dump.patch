@@ -1,0 +1,51 @@
+diff --git a/hv/crates/vmlab-hv-devices/src/apple/agx/compute.rs b/hv/crates/vmlab-hv-devices/src/apple/agx/compute.rs
+index 3403330f4..701386fd5 100644
+--- a/hv/crates/vmlab-hv-devices/src/apple/agx/compute.rs
++++ b/hv/crates/vmlab-hv-devices/src/apple/agx/compute.rs
+@@ -369,6 +369,8 @@ impl KernelCache {
+             return Ok(c.translation.clone());
+         }
+         self.counts.misses += 1;
++        // GZ33g measurement only (not committed): every kernel translated.
++        super::draw::gz33g_dump(&format!("kernel {code:?} local {:?}", bindings.local_size), program);
+         let t = translate::translate(program, Stage::Kernel, bindings)?;
+         if self.len >= MAX_CACHED_KERNELS {
+             self.by_code.clear();
+diff --git a/hv/crates/vmlab-hv-devices/src/apple/agx/draw.rs b/hv/crates/vmlab-hv-devices/src/apple/agx/draw.rs
+index 3c9cb3eb5..922d70f56 100644
+--- a/hv/crates/vmlab-hv-devices/src/apple/agx/draw.rs
++++ b/hv/crates/vmlab-hv-devices/src/apple/agx/draw.rs
+@@ -2117,6 +2117,8 @@ fn build(
+             }
+         }
+     }
++    // GZ33g measurement only (not committed): every draw program translated.
++    gz33g_dump(&format!("{what} at {va:#x} {stage:?}"), &program);
+     let t = translate::translate(&program, stage, &bindings).map_err(|e| {
+         // The refused program as Mesa's disassembler prints it, for whoever
+         // asks the log for it (GZ24: the GL driver's seam).
+@@ -2800,6 +2802,24 @@ pub fn sampled(
+ /// A program at the debug level, in chunks of 24 lines that the log keeps
+ /// whole: each instruction with its offset and bytes, `how` naming why
+ /// (GZ18b: a program that stores; GZ26b3: one refused).
++/// GZ33g measurement only (not committed): a program at WARN, in Mesa's syntax.
++pub fn gz33g_dump(what: &str, program: &vmlab_hv_agx::program::Program) {
++    let mut lines = Vec::new();
++    for (part, code) in [
++        ("preamble", program.preamble.as_deref()),
++        ("main", Some(&program.main[..])),
++    ] {
++        let mut at = 0;
++        for ins in code.unwrap_or_default() {
++            lines.push(format!("{part} {}", ins.disasm(at)));
++            at += ins.len();
++        }
++    }
++    for (n, chunk) in lines.chunks(40).enumerate() {
++        log::warn!("apple/agx: gz33g: {what} ({n}):\n{}", chunk.join("\n"));
++    }
++}
++
+ pub fn log_program(what: &str, how: &str, program: &vmlab_hv_agx::program::Program) {
+     if !log::log_enabled!(log::Level::Debug) {
+         return;

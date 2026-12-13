@@ -444,9 +444,9 @@ pub fn meta_size(tree: &Miptree) -> usize {
 /// solid tiles [`Target::load_meta`] decodes. GZ28l (F10, the rule of
 /// GZ28j): a tile in any other mode is memory the buffer never wrote, as
 /// the model writes only plain tiles, whose values Vulkan leaves undefined,
-/// so it is read as a plain one and counted. A solid tile whose copies
-/// differ and a short metadata buffer are refused by name. Gives the solid
-/// and the undefined tiles.
+/// so it is read as a plain one and counted, and so is a solid tile whose
+/// copies differ (GZ33j). A short metadata buffer is refused by name.
+/// Gives the solid and the undefined tiles.
 pub fn load_meta(
     image: &Target,
     meta: &[u8],
@@ -885,7 +885,7 @@ mod tests {
     /// one (`libagx_fast_clear`), holds its value eight times at the start
     /// of the tile, which the load gives every value of the tile; the
     /// other tiles keep the values of their memory. Copies that differ are
-    /// refused by name.
+    /// memory the buffer never wrote, read as plain (GZ33j).
     #[test]
     fn a_solid_tile_of_a_compressed_stencil_buffer_is_its_value() {
         let (image, mut guest, loaded) = buffer(1, 40, 20, 1);
@@ -907,12 +907,15 @@ mod tests {
                 assert_eq!(packed[at], want, "({x}, {y})");
             }
         }
+        // GZ33j (C7 of GZ33c): copies that differ are memory the buffer
+        // never wrote, read as plain and counted.
         guest[first + 7] = 0x5b;
-        let e = load_meta(&image, &meta, &guest, &mut packed, "stencil").unwrap_err();
-        assert_eq!(
-            e,
-            "the stencil buffer: the solid tile (2, 1) of layer 0 holds copies that differ"
-        );
+        let mut plain = vec![0u8; loaded.len()];
+        image.load(&guest, &mut plain);
+        let mut packed = plain.clone();
+        let found = load_meta(&image, &meta, &guest, &mut packed, "stencil").unwrap();
+        assert_eq!((found.solid, found.undefined), (0, 1));
+        assert_eq!(packed, plain);
     }
 
     /// GZ31l: of a 4-sample buffer, the metadata is of the buffer in

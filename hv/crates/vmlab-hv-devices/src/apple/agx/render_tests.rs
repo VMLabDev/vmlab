@@ -6547,6 +6547,21 @@ fn spill_scene(draws: &[([[f32; 2]; 3], [f32; 4])]) -> Scene {
 /// [`spill_scene`] with the fragment program `fs_code` and the PBE
 /// descriptor `pbe` of attachment 7 in the table.
 fn spill_scene_with(draws: &[([[f32; 2]; 3], [f32; 4])], fs_code: &[u8], pbe: &[u8]) -> Scene {
+    let draws: Vec<SpillDraw> = draws
+        .iter()
+        .map(|(t, colour)| (t.to_vec(), *colour, None))
+        .collect();
+    spill_scene_of(&draws, fs_code, pbe)
+}
+
+/// A draw of [`spill_scene_of`]: its triangles as a list, its colour, and
+/// the visibility mode (2 counting, 3 boolean) and slot of its occlusion
+/// query, if any.
+type SpillDraw = (Vec<[f32; 2]>, [f32; 4], Option<(u64, u64)>);
+
+/// [`spill_scene_with`] with draws of any number of triangles, each with
+/// its occlusion query, if any (GZ33i).
+fn spill_scene_of(draws: &[SpillDraw], fs_code: &[u8], pbe: &[u8]) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
     let write = |va: u64, bytes: &[u8]| {
@@ -6556,7 +6571,7 @@ fn spill_scene_with(draws: &[([[f32; 2]; 3], [f32; 4])], fs_code: &[u8], pbe: &[
             .unwrap();
     };
     let rel = |va: u64| va - fuzzing::UVA;
-    let vertices: Vec<[f32; 2]> = draws.iter().flat_map(|(t, _)| *t).collect();
+    let vertices: Vec<[f32; 2]> = draws.iter().flat_map(|(t, _, _)| t.clone()).collect();
     let (code, p) = tri_program("pos2");
     write(VS_CODE, &code);
     let mut halves = [0u16; 32];
@@ -6609,7 +6624,8 @@ fn spill_scene_with(draws: &[([[f32; 2]; 3], [f32; 4])], fs_code: &[u8], pbe: &[
     let mut s = Stream::new();
     s.barrier(false).vertex_shader(rel(VS_WORDS), 5);
     let mut records = RECORDS;
-    for (n, (_, colour)) in draws.iter().enumerate() {
+    let mut first = 0u64;
+    for (n, (triangles, colour, query)) in draws.iter().enumerate() {
         // The draw's uniforms: the table at u0, its colour at u11, u13, u8
         // and u9 (the program's red, green, blue and alpha).
         let uniforms = FS_UNIFORMS + 0x80 * n as u64;
@@ -6634,7 +6650,8 @@ fn spill_scene_with(draws: &[([[f32; 2]; 3], [f32; 4])], fs_code: &[u8], pbe: &[
                 None,
             ),
         );
-        let record = [
+        let (mode, index) = query.unwrap_or((0, 0));
+        let mut record = [
             header(&[
                 ("Fragment control", 1),
                 ("Fragment front face", 1),
@@ -6644,8 +6661,12 @@ fn spill_scene_with(draws: &[([[f32; 2]; 3], [f32; 4])], fs_code: &[u8], pbe: &[
                 ("Viewport count", 1),
                 ("Cull", 1),
                 ("Fragment shader", 1),
+                ("Occlusion query", u64::from(query.is_some())),
             ]),
-            pack("Fragment control", &[("Scissor enable", 1)]),
+            pack(
+                "Fragment control",
+                &[("Scissor enable", 1), ("Visibility mode", mode)],
+            ),
             pack(
                 "Fragment face",
                 &[("Depth function", 7), ("Disable depth write", 1)],
@@ -6674,9 +6695,14 @@ fn spill_scene_with(draws: &[([[f32; 2]; 3], [f32; 4])], fs_code: &[u8], pbe: &[
             pack("Fragment Shader Word 3", &[]),
         ]
         .concat();
+        if query.is_some() {
+            record.extend(pack("Fragment occlusion query", &[("Index", index)]));
+        }
         write(records, &record);
+        let count = triangles.len() as u64;
         s.ppp((records, record.len() as u64 / 4))
-            .draw(6, 3, 3 * n as u64);
+            .draw(6, count, first);
+        first += count;
         records += (record.len() as u64).next_multiple_of(16);
     }
     s.terminate();
@@ -6758,6 +6784,103 @@ fn overlapping_draws_into_a_spilled_render_target_keep_their_order_in_each_impor
             }
         }
     }
+}
+
+/// GZ33i (C9 of GZ33d, dEQP's `query_pool.concurrent_queries`): an
+/// occlusion query of a draw whose fragment shader writes a spilled render
+/// target by address, which the renderer draws a primitive at a time in
+/// renderings of their own. The counting query of a quad of two triangles
+/// on the left half of the frame adds exactly its 3,500 samples, the sum
+/// of a host query for each triangle, and the boolean query of a triangle
+/// on the right sets its slot to 1. Two draws: the scene has the words of
+/// two fragment programs. The colours reach the spilled target.
+#[test]
+fn an_occlusion_query_of_a_draw_into_a_spilled_render_target_sums_its_primitives() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    let quad = vec![
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, -1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+    ];
+    let inside = vec![[0.5, -0.5], [0.9, -0.5], [0.7, 0.5]];
+    let scene = spill_scene_of(
+        &[(quad, RED, Some((2, 0))), (inside, BLUE, Some((3, 1)))],
+        &spill_fs_code(),
+        &spill_pbe(),
+    );
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
+    let before: [u64; 3] = [1000, 0, 0xaaaa];
+    let bytes: Vec<u8> = before.iter().flat_map(|v| v.to_le_bytes()).collect();
+    scene
+        .memory
+        .write_slice(&bytes, GuestAddress(more_phys(QUERIES)))
+        .unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.timing().unwrap().draws, 2);
+    let got: Vec<u64> = (0..3).map(|n| query_slot(&scene, n)).collect();
+    assert_eq!(got, [1000 + u64::from(WIDTH / 2 * HEIGHT), 1, 0xaaaa]);
+    assert!(near(spilled_at(&scene, 10, 10), RED));
+    assert!(near(spilled_at(&scene, 10, HEIGHT - 10), RED));
+    assert!(near(spilled_at(&scene, WIDTH * 17 / 20, HEIGHT / 2), BLUE));
+    assert_eq!(spilled_at(&scene, WIDTH - 5, 5), [0xee; 4]);
+}
+
+/// GZ33i: the host queries of a draw. None without an occlusion query;
+/// one for each primitive of each instance of a draw whose fragment shader
+/// stores or reads the depth and stencil attachment, of a list topology,
+/// and at least one; else one.
+#[test]
+fn a_draw_drawn_a_primitive_at_a_time_has_a_host_query_for_each_primitive() {
+    use super::draw::{Occlusion, Plan, Topology};
+    use super::probe_set_tests::{a_draw, shader};
+    let mut storing = shader(false, false);
+    storing.stores = true;
+    let mut reading = shader(false, false);
+    reading.depth_input = true;
+    let plan = Plan {
+        shaders: vec![shader(false, false), storing, reading],
+        draws: Vec::new(),
+        zs: None,
+        occlusion_base: 0,
+    };
+    let query = Some(Occlusion {
+        counting: true,
+        index: 0,
+    });
+    let draw = |fs: usize, topology: Topology, count: u32, instances: u32, q: bool| {
+        let mut d = a_draw(0, fs);
+        d.topology = topology;
+        d.count = count;
+        d.instances = instances;
+        d.occlusion = if q { query } else { None };
+        d
+    };
+    // (fragment shader, topology, vertices, instances, query, host queries)
+    for (fs, topology, count, instances, q, want) in [
+        (1, Topology::Triangles, 6, 1, false, 0),
+        (0, Topology::Triangles, 6, 2, true, 1),
+        (1, Topology::Triangles, 6, 1, true, 2),
+        (1, Topology::Triangles, 7, 3, true, 6),
+        (2, Topology::Lines, 8, 1, true, 4),
+        (1, Topology::Points, 0, 1, true, 1),
+        (1, Topology::TriangleStrip, 6, 1, true, 1),
+    ] {
+        let d = draw(fs, topology, count, instances, q);
+        assert_eq!(plan.host_queries(&d), want, "{fs} {topology:?} {count}");
+    }
+    assert!(plan.renders_apart(&draw(1, Topology::Triangles, 3, 1, false)));
+    assert!(!plan.renders_apart(&draw(1, Topology::TriangleStrip, 3, 1, false)));
+    assert!(!plan.renders_apart(&draw(0, Topology::Triangles, 3, 1, false)));
 }
 
 // ---------------------------------------------------------------------
@@ -8531,8 +8654,17 @@ const CAPTURE_STORE: [u8; 8] = [0x45, 0x41, 0x04, 0x0e, 0x10, 0xc4, 0x32, 0x00];
 /// `second` with `pos2` reading its vertices from [`CAPTURED`], which
 /// holds zeros before the job: drawn from what the first draw stored it
 /// covers the first, drawn from what was there before it is a point and
-/// covers nothing.
-fn capture_scene(triangle: [[f32; 2]; 3], first: [f32; 4], second: [f32; 4]) -> Scene {
+/// covers nothing. GZ33h: `discard` sets the `Cull` word's `Rasterizer
+/// discard` of each draw, and gives a draw that discards a viewport of
+/// zeros; `positionless` makes the first draw's program the load and the
+/// store alone, which writes no position.
+fn capture_scene(
+    triangle: [[f32; 2]; 3],
+    first: [f32; 4],
+    second: [f32; 4],
+    discard: [bool; 2],
+    positionless: bool,
+) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
     let write = |va: u64, bytes: &[u8]| {
@@ -8547,10 +8679,17 @@ fn capture_scene(triangle: [[f32; 2]; 3], first: [f32; 4], second: [f32; 4]) -> 
         &pos2[8..16],
         &[0x05, 0x41, 0x00, 0x0e, 0x00, 0xc4, 0x32, 0x00]
     );
-    // The load and its wait, the store, then the rest of `pos2`.
+    // The load and its wait, the store, then the rest of `pos2`; GZ33h:
+    // with `positionless`, the `stop` at 0x38 and its padding instead, a
+    // program that writes no output at all.
     let mut capture = pos2[..0x12].to_vec();
     capture.extend(CAPTURE_STORE);
-    capture.extend(&pos2[0x12..]);
+    if positionless {
+        assert_eq!(&pos2[0x38..0x3a], &[0x88, 0x00]);
+        capture.extend(&pos2[0x38..]);
+    } else {
+        capture.extend(&pos2[0x12..]);
+    }
     let vertex = |code_at: u64, code: &[u8], uniforms: u64, words: u64, vbo: u64| {
         write(code_at, code);
         let mut halves = [0u16; 32];
@@ -8647,18 +8786,31 @@ fn capture_scene(triangle: [[f32; 2]; 3], first: [f32; 4], second: [f32; 4]) -> 
             ),
             pack("Depth bias/Scissor", &[("Scissor", 0)]),
             pack("Viewport control", &[]),
+            // GZ33h: a draw that discards has the viewport of zeros that
+            // Mesa's Vulkan driver programs for a pipeline with none.
+            if discard[n] {
+                pack("Viewport", &[])
+            } else {
+                pack(
+                    "Viewport",
+                    &[
+                        ("Translate X", f(w / 2.0)),
+                        ("Scale X", f(w / 2.0)),
+                        ("Translate Y", f(h / 2.0)),
+                        ("Scale Y", f(h / 2.0)),
+                        ("Translate Z", f(0.5)),
+                        ("Scale Z", f(0.5)),
+                    ],
+                )
+            },
             pack(
-                "Viewport",
+                "Cull",
                 &[
-                    ("Translate X", f(w / 2.0)),
-                    ("Scale X", f(w / 2.0)),
-                    ("Translate Y", f(h / 2.0)),
-                    ("Scale Y", f(h / 2.0)),
-                    ("Translate Z", f(0.5)),
-                    ("Scale Z", f(0.5)),
+                    ("Front face CCW", 0),
+                    ("Flat shading vertex", 3),
+                    ("Rasterizer discard", u64::from(discard[n])),
                 ],
             ),
-            pack("Cull", &[("Front face CCW", 0), ("Flat shading vertex", 3)]),
             pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
             pack("Fragment Shader Word 1", &[("Pipeline", rel(words))]),
             pack("Fragment Shader Word 2", &[]),
@@ -8703,7 +8855,7 @@ fn a_buffer_that_a_vertex_shader_captures_is_drawn_again_in_the_same_job() {
     let inside = [at(-0.1, -0.3), at(-0.5, -0.7), at(0.3, -0.7), at(-0.1, 0.4)];
     let outside = [at(-0.9, 0.9), at(0.9, 0.9), at(0.8, -0.3)];
     for mode in [ImportMode::Auto, ImportMode::Copy] {
-        let scene = capture_scene(triangle, RED, GREEN);
+        let scene = capture_scene(triangle, RED, GREEN, [false; 2], false);
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
         let Some(imported) = open(&mut renderer) else {
             return;
@@ -8731,6 +8883,72 @@ fn a_buffer_that_a_vertex_shader_captures_is_drawn_again_in_the_same_job() {
             );
         }
     }
+}
+
+/// GZ33h (C7 of GZ33d): a draw under `Rasterizer discard` still runs its
+/// vertex shader when that shader stores, as Mesa's Vulkan driver writes
+/// the transform feedback in the vertex shader of a draw that may
+/// rasterize nothing. Both draws of the capture scene discard: the
+/// captured buffer holds the triangle, no pixel changes, and the second
+/// draw, whose vertex shader stores nothing, is not drawn at all. With
+/// the first draw alone discarding, the second draws the captured
+/// triangle in its colour, and the first's colour is nowhere. A first
+/// draw whose program writes no position, as Mesa's rasterization shader
+/// of a draw that discards may not, still captures under the discard, and
+/// is refused by name when it rasterizes.
+#[test]
+fn a_draw_under_rasterizer_discard_runs_the_stores_of_its_vertex_shader() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    let triangle = [[-0.8, -0.8], [0.6, -0.8], [-0.1, 0.8]];
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    let inside = [at(-0.1, -0.3), at(-0.5, -0.7), at(0.3, -0.7), at(-0.1, 0.4)];
+    let cases = [
+        ([true, true], false, 1, COLOUR),
+        ([true, false], false, 2, GREEN),
+        ([true, true], true, 1, COLOUR),
+    ];
+    for (discard, positionless, draws, colour) in cases {
+        let scene = capture_scene(triangle, RED, GREEN, discard, positionless);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{discard:?} {positionless}: {notes:?}");
+        assert_eq!(renderer.timing().unwrap().draws, draws, "{discard:?}");
+        let captured: Vec<f32> = read(&scene, CAPTURED, 24)
+            .chunks(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert_eq!(
+            captured,
+            triangle.concat(),
+            "{discard:?}: the captured buffer"
+        );
+        for (x, y) in inside {
+            let got = pixel_at(&scene, x, y);
+            assert!(
+                near(got, colour),
+                "{discard:?}: inside at ({x}, {y}): {got:?}"
+            );
+        }
+    }
+    let scene = capture_scene(triangle, RED, GREEN, [false; 2], true);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes.iter().any(|n| n.contains("writes no position")),
+        "{notes:?}"
+    );
 }
 
 /// GZ30a: the draws of a job begin a new rendering after a draw whose
