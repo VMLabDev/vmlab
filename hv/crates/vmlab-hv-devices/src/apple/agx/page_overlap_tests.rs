@@ -340,3 +340,48 @@ fn mapped_ranges_join_adjacent_pages_and_sort_them() {
             .is_empty()
     );
 }
+
+/// #2247 (N1 of GZ33l): a table base with bits 47 to 40 set, and a context
+/// number in bits 63 to 48. The overlap check, the translations and the
+/// walk of every page read the same tables through it, so the check sees
+/// two views that alias one memory through such a base.
+#[test]
+fn a_table_base_with_bits_above_the_output_address_names_the_same_tables_for_every_walk() {
+    let mut t = Tables::new();
+    t.map_run(VA, 40, 3);
+    t.map_run(VA + 16 * PAGE, 41, 2);
+    let at = GuestAddress(TTBS + u64::from(SLOT) * 16);
+    t.memory
+        .write_obj(t.l2 | (0xab << 40) | (5 << 48) | 1, at)
+        .unwrap();
+    assert_eq!(super::uat::table_base(0xffab_0000_0000_4001), 0x4000);
+
+    let mut users = t.users();
+    let p = |page: u64| PHYS + page * PAGE;
+    for (i, page) in [(0, 40), (1, 41), (2, 42), (16, 41), (17, 42)] {
+        assert_eq!(users.translate(SLOT, VA + i * PAGE + 8), Ok(p(page) + 8));
+    }
+    assert_eq!(
+        users.mapped_ranges(SLOT, VA, VA + 18 * PAGE),
+        vec![(p(40), p(43))]
+    );
+    let (pages, complete) = users.pages(SLOT, 100).unwrap();
+    assert!(complete);
+    assert_eq!(
+        pages,
+        vec![
+            (VA, p(40)),
+            (VA + PAGE, p(41)),
+            (VA + 2 * PAGE, p(42)),
+            (VA + 16 * PAGE, p(41)),
+            (VA + 17 * PAGE, p(42)),
+        ]
+    );
+
+    // The two views alias pages 41 and 42: both checks say so.
+    let (a, b) = (span(0, 3), span(16, 2));
+    assert!(old_check(&mut t.users(), a, b));
+    assert!(spans_share_pages(&mut t.users(), SLOT, a, b));
+    assert!(spans_share_pages(&mut t.users(), SLOT, b, a));
+    assert!(!spans_share_pages(&mut t.users(), SLOT, span(0, 1), b));
+}

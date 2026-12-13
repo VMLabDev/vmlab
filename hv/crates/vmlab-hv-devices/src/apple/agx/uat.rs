@@ -40,7 +40,18 @@ pub const CONTEXTS: usize = 64;
 /// The low bit of a table base says that it is valid; the context number
 /// is in bits 63 to 48.
 const TTB_VALID: u64 = 1;
-const TTB_ADDRESS: u64 = ((1 << 48) - 1) & !(PAGE - 1);
+
+/// The first table that a table base names: its bits of [`OUTPUT`], as the
+/// walk takes the address of every table below it (#2247). The context
+/// number in bits 63 to 48, bits 47 to 40 and the low bits are not of the
+/// address. Every reader of the tables takes a base through this one
+/// helper, so a guest that sets bits 47 to 40 cannot make one walk read
+/// other tables than another: the overlap check of a launch
+/// ([`UserVm::mapped_ranges`]) and the translations of its accesses see the
+/// same pages.
+pub fn table_base(ttb: u64) -> u64 {
+    ttb & OUTPUT
+}
 
 /// Why a VA does not reach RAM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +90,7 @@ pub fn translate(memory: &GuestMemory, ttb: u64, va: u64) -> Result<u64, Fault> 
 /// [`translate`], adding to `reads` each entry of a table it reads.
 fn walk(memory: &GuestMemory, ttb: u64, va: u64, reads: &mut u64) -> Result<u64, Fault> {
     let va = va & ((1 << VA_BITS) - 1);
-    let mut table = ttb & OUTPUT;
+    let mut table = table_base(ttb);
     for level in (0..3u32).rev() {
         let shift = PAGE_BITS + level * LEVEL_BITS;
         let index = (va >> shift) & ((1 << LEVEL_BITS) - 1);
@@ -122,7 +133,7 @@ impl KernelVm {
         if ttb & TTB_VALID == 0 {
             return Err(Fault::NoTable);
         }
-        Ok(ttb & TTB_ADDRESS)
+        Ok(table_base(ttb))
     }
 
     /// The physical address of the kernel VA `va`.
@@ -292,7 +303,7 @@ impl UserVm {
             return Ok(phys | (va & (PAGE - 1)));
         }
         let ttb = self.ttb0(slot)?;
-        let phys = walk(&self.memory, ttb & TTB_ADDRESS, page, &mut self.table_reads)?;
+        let phys = walk(&self.memory, table_base(ttb), page, &mut self.table_reads)?;
         if self.cache.len() >= CACHED_PAGES {
             self.cache.clear();
         }
@@ -365,7 +376,7 @@ impl UserVm {
     /// outside RAM ends the walk below it. `limit` bounds the pages (GR8):
     /// the flag is `false` when the context has more.
     pub fn pages(&self, slot: u32, limit: usize) -> Result<(Vec<(u64, u64)>, bool), Fault> {
-        let ttb = self.ttb0(slot)? & TTB_ADDRESS;
+        let ttb = table_base(self.ttb0(slot)?);
         let mut out = Vec::new();
         let entries = |table: u64| -> Vec<(u64, u64)> {
             let mut raw = vec![0u8; PAGE as usize];
@@ -427,7 +438,7 @@ impl UserVm {
         let Ok(ttb) = self.ttb0(slot) else {
             return out;
         };
-        self.ranges_below(ttb & TTB_ADDRESS, 2, start, end, &mut out);
+        self.ranges_below(table_base(ttb), 2, start, end, &mut out);
         out.sort_unstable();
         let mut merged: Vec<(u64, u64)> = Vec::with_capacity(out.len());
         for (first, last) in out {
