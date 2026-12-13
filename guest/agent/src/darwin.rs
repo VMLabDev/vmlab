@@ -193,7 +193,10 @@ const NOT_THE_AGENT: [&str; 2] = ["cu.debug-console", "cu.Bluetooth-Incoming-Por
 /// name order, the console and Bluetooth aside. Which name Apple's serial
 /// driver gives the second port is MU6, for a boot (MC5) to answer: this
 /// rule takes whatever it is.
-pub fn apple_silicon_port<'a>(names: impl IntoIterator<Item = &'a str>, agent: &str) -> Option<String> {
+pub fn apple_silicon_port<'a>(
+    names: impl IntoIterator<Item = &'a str>,
+    agent: &str,
+) -> Option<String> {
     let own = format!("cu.{agent}");
     let mut others: Vec<&str> = Vec::new();
     for name in names {
@@ -218,18 +221,28 @@ mod tests {
     fn the_apple_silicon_port_is_the_second_serial_port() {
         let agent = "vmlab.agent.0";
         assert_eq!(
-            apple_silicon_port(["cu.debug-console", "cu.uart2", "cu.vmlab.agent.0"], agent).as_deref(),
+            apple_silicon_port(["cu.debug-console", "cu.uart2", "cu.vmlab.agent.0"], agent)
+                .as_deref(),
             Some("cu.vmlab.agent.0")
         );
         assert_eq!(
             apple_silicon_port(
-                ["tty.uart2", "cu.debug-console", "cu.uart2", "cu.Bluetooth-Incoming-Port", "null"],
+                [
+                    "tty.uart2",
+                    "cu.debug-console",
+                    "cu.uart2",
+                    "cu.Bluetooth-Incoming-Port",
+                    "null"
+                ],
                 agent
             )
             .as_deref(),
             Some("cu.uart2")
         );
-        assert_eq!(apple_silicon_port(["cu.debug-console", "tty.debug-console"], agent), None);
+        assert_eq!(
+            apple_silicon_port(["cu.debug-console", "tty.debug-console"], agent),
+            None
+        );
     }
 
     const TAHOE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
