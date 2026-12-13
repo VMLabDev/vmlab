@@ -854,6 +854,32 @@ impl Plan {
         fs.depth_input || fs.stencil_input
     }
 
+    /// GZ33i (C9 of GZ33d): whether the renderer draws `d` a primitive at
+    /// a time in renderings of their own, a rendering begun again before
+    /// its primitives: a fragment shader that stores a spilled render
+    /// target by address (GZ26b4) or reads the depth and stencil
+    /// attachment (GZ33c), of a list topology.
+    pub fn renders_apart(&self, d: &Draw) -> bool {
+        (self.shaders[d.fs].stores || self.reads_zs_of(d))
+            && primitive_vertices(d.topology).is_some()
+    }
+
+    /// GZ33i (C9 of GZ33d): the host occlusion queries of `d`, in the
+    /// order of its primitives. None without a query. A host query does
+    /// not span two renderings, so a draw drawn in renderings of their own
+    /// ([`Plan::renders_apart`]) has one for each primitive of each
+    /// instance, and at least one, and the guest's query is their sum.
+    /// Any other draw has one.
+    pub fn host_queries(&self, d: &Draw) -> u32 {
+        match (d.occlusion, primitive_vertices(d.topology)) {
+            (None, _) => 0,
+            (Some(_), Some(each)) if self.renders_apart(d) => {
+                (d.count / each).saturating_mul(d.instances).max(1)
+            }
+            (Some(_), _) => 1,
+        }
+    }
+
     /// GZ33c: whether a draw's fragment shader does.
     pub fn reads_zs(&self) -> bool {
         self.draws.iter().any(|d| self.reads_zs_of(d))
