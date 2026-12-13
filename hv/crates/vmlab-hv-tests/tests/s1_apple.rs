@@ -8017,7 +8017,9 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                     .collect::<Vec<_>>(),
                 deqp_start_finished(&out),
             );
-            let kept = settled.records.len();
+            // The kernel's ring goes with the last case that ran, not with
+            // a case the binary lacks (N4 of GZ33o).
+            let kept = settled.records.len().min(ran.len().max(1));
             for (i, (name, result)) in settled.records.iter().enumerate() {
                 let last = i + 1 == kept;
                 let at = stamps.get(i).copied().unwrap_or(ended);
