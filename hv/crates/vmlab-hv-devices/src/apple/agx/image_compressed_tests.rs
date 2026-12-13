@@ -595,3 +595,89 @@ fn a_loaded_view_past_its_sides_levels_is_laid_out_up_to_its_level() {
     assert!(tree2.size >= last && tree2.size >= 2 * sides.layer_stride);
     assert!(tree2.size <= sides.layer_stride + tree.layer_stride);
 }
+
+/// GZ32r (B2 of GZ32n): a fragment shader's read-write load of a
+/// compressed texture, the multisampled input attachment of dEQP's
+/// `multisample.misc.multi_subpass`, which `from_texture` refused. The
+/// load takes the image in the layout of one that is not compressed, with
+/// the texture's metadata to decompress it by, and the decompressed level
+/// holds the texels a reader through the metadata sees
+/// (`Miptree::resolve_compression`): a solid tile's colour in every
+/// sample of its pixels, and a plain tile's own bytes.
+#[test]
+fn a_loaded_compressed_texture_is_read_after_it_is_decompressed() {
+    let mut s = shape(4, 32, 16, 1);
+    s.samples = 4;
+    s.compressed = true;
+    let t = Texture {
+        dimension: Dimension::D2,
+        channels: 0x28,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: ADDRESS,
+        acceleration: Some(META),
+        sparse: false,
+        shape: s,
+    };
+    let e = WrittenImage::from_texture(&t).unwrap_err();
+    assert!(e.contains("compressed"), "{e}");
+
+    let (image, c) = WrittenImage::loaded(&t).unwrap();
+    let plain = Texture {
+        acceleration: None,
+        shape: Shape {
+            compressed: false,
+            ..s
+        },
+        ..t
+    };
+    assert_eq!(image, WrittenImage::from_texture(&plain).unwrap());
+    assert!(!image.shape.compressed && image.shape.samples == 4);
+    let c = c.expect("the metadata of a compressed texture");
+    assert_eq!((c.image, c.meta), (image, META));
+
+    // A texture that is not compressed has none.
+    assert_eq!(WrittenImage::loaded(&plain).unwrap(), (image, None));
+
+    // The tiles of 4 samples are 8 by 8 pixels: the level of 32 by 16 has
+    // 4 by 2. Tile (1, 0) is solid, its colour in every sample of its
+    // first 8 pixels; tile (2, 1) is plain; the rest are zero, fresh.
+    let tree = c.tree().unwrap();
+    let m = tree.metadata.as_ref().unwrap();
+    assert_eq!((m.levels[0].1, m.levels[0].2), (4, 2));
+    let mut guest = noise(tree.size as usize, 11);
+    let mut meta = vec![0u8; m.size as usize];
+    let colour = [0x12, 0x34, 0x56, 0x78];
+    let first = tree.offset(0, 0, 8, 0) as usize;
+    guest[first..first + 8 * 4 * 4].copy_from_slice(&colour.repeat(8 * 4));
+    set_word(&tree, &mut meta, 0, 0, 1, 0, solid_tile_word(4).unwrap());
+    let plain_word = miptree::uncompressed_tile_word(4).unwrap();
+    set_word(&tree, &mut meta, 0, 0, 2, 1, plain_word);
+    let mut seen = guest.clone();
+    assert_eq!(tree.resolve_compression(&mut seen, &meta), Ok(0));
+
+    let n = c.decompress(&tree, &mut guest, &mut meta).unwrap();
+    assert_eq!(
+        n,
+        Decompressed {
+            solid: 1,
+            undefined: 0
+        }
+    );
+    assert!(guest == seen, "the texels the load reads");
+    let at = tree.offset(0, 0, 15, 7) as usize;
+    assert_eq!(guest[at..at + 16], colour.repeat(4)[..]);
+    for (tx, ty) in [(0, 0), (1, 0), (2, 1), (3, 1)] {
+        let at = tree.metadata_offset(0, 0, tx, ty).unwrap() as usize;
+        assert_eq!(meta[at..at + 8], plain_word.to_le_bytes());
+    }
+    // The load's layout is the decompressed one: the texel the image by
+    // address reads at (15, 7) is the one decompressed there.
+    assert_eq!(
+        image.miptree().unwrap().offset(0, 0, 15, 7),
+        tree.offset(0, 0, 15, 7)
+    );
+}
