@@ -1,0 +1,22 @@
+diff --git a/hv/crates/vmlab-hv-tests/tests/s1_apple.rs b/hv/crates/vmlab-hv-tests/tests/s1_apple.rs
+index 239afe1a7..eb7054ab3 100644
+--- a/hv/crates/vmlab-hv-tests/tests/s1_apple.rs
++++ b/hv/crates/vmlab-hv-tests/tests/s1_apple.rs
+@@ -7856,7 +7856,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
+                     &mut machine,
+                     &mut serial,
+                     &mut n,
+-                    "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' | tail -n 80",
++                    "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' | tail -n 600",
+                 );
+                 eprintln!("== {name} ==\n{out}\n{log}");
+             }
+@@ -7958,7 +7958,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
+                     &mut machine,
+                     &mut serial,
+                     &mut n,
+-                    "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' | tail -n 80",
++                    "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' | tail -n 600",
+                 );
+                 eprintln!(
+                     "== start {starts} of {} cases ==\n{out}\n{log}",

@@ -40,7 +40,18 @@ pub const CONTEXTS: usize = 64;
 /// The low bit of a table base says that it is valid; the context number
 /// is in bits 63 to 48.
 const TTB_VALID: u64 = 1;
-const TTB_ADDRESS: u64 = ((1 << 48) - 1) & !(PAGE - 1);
+
+/// The first table that a table base names: its bits of [`OUTPUT`], as the
+/// walk takes the address of every table below it (#2247). The context
+/// number in bits 63 to 48, bits 47 to 40 and the low bits are not of the
+/// address. Every reader of the tables takes a base through this one
+/// helper, so a guest that sets bits 47 to 40 cannot make one walk read
+/// other tables than another: the overlap check of a launch
+/// ([`UserVm::mapped_ranges`]) and the translations of its accesses see the
+/// same pages.
+pub fn table_base(ttb: u64) -> u64 {
+    ttb & OUTPUT
+}
 
 /// Why a VA does not reach RAM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,12 +84,18 @@ impl std::fmt::Display for Fault {
 /// The page of `va` in the tables at `ttb`: the physical address of the
 /// byte.
 pub fn translate(memory: &GuestMemory, ttb: u64, va: u64) -> Result<u64, Fault> {
+    walk(memory, ttb, va, &mut 0)
+}
+
+/// [`translate`], adding to `reads` each entry of a table it reads.
+fn walk(memory: &GuestMemory, ttb: u64, va: u64, reads: &mut u64) -> Result<u64, Fault> {
     let va = va & ((1 << VA_BITS) - 1);
-    let mut table = ttb & OUTPUT;
+    let mut table = table_base(ttb);
     for level in (0..3u32).rev() {
         let shift = PAGE_BITS + level * LEVEL_BITS;
         let index = (va >> shift) & ((1 << LEVEL_BITS) - 1);
         let at = table + index * 8;
+        *reads += 1;
         let entry = memory
             .read_obj::<u64>(GuestAddress(at))
             .map_err(|_| Fault::NotRam(at))?;
@@ -116,7 +133,7 @@ impl KernelVm {
         if ttb & TTB_VALID == 0 {
             return Err(Fault::NoTable);
         }
-        Ok(ttb & TTB_ADDRESS)
+        Ok(table_base(ttb))
     }
 
     /// The physical address of the kernel VA `va`.
@@ -213,6 +230,10 @@ pub struct UserVm {
     /// The context and its table base that the cache holds pages of.
     bound: Option<(u32, u64)>,
     cache: std::collections::HashMap<u64, u64>,
+    /// The reads of the tables so far (GZ33l): one for each entry that a
+    /// translation reads, one for each run of entries that
+    /// [`UserVm::mapped_ranges`] reads.
+    table_reads: u64,
 }
 
 impl UserVm {
@@ -222,10 +243,16 @@ impl UserVm {
             ttbs,
             bound: None,
             cache: std::collections::HashMap::new(),
+            table_reads: 0,
         }
     }
 
-    /// The first table base of context `slot`, with its ASID, when valid.
+    /// The first table of context `slot`, when its table base is valid:
+    /// the base as [`table_base`] reads it, without the context number and
+    /// the bits that the walk masks off (N2 of #2247). Every key and every
+    /// compare on a context's tables takes this value and not the raw word,
+    /// so two words that name the same tables are one address space: one
+    /// entry of the texture cache, and no new bind.
     pub fn ttb0(&self, slot: u32) -> Result<u64, Fault> {
         if slot == 0 || slot as usize >= CONTEXTS {
             return Err(Fault::NotUser);
@@ -238,7 +265,7 @@ impl UserVm {
         if ttb & TTB_VALID == 0 {
             return Err(Fault::NoTable);
         }
-        Ok(ttb)
+        Ok(table_base(ttb))
     }
 
     /// Guest RAM, as the walker reads it.
@@ -246,13 +273,13 @@ impl UserVm {
         &self.memory
     }
 
-    /// The context the cache holds, with its table base.
+    /// The context the cache holds, with its table base ([`UserVm::ttb0`]).
     pub fn bound(&self) -> Option<(u32, u64)> {
         self.bound
     }
 
     /// Bind context `slot`: the cache is dropped when the context or its
-    /// table base changed since the last bind.
+    /// table base ([`UserVm::ttb0`]) changed since the last bind.
     pub fn bind(&mut self, slot: u32) -> Result<(), Fault> {
         let ttb = self.ttb0(slot)?;
         if self.bound != Some((slot, ttb)) {
@@ -281,7 +308,7 @@ impl UserVm {
             return Ok(phys | (va & (PAGE - 1)));
         }
         let ttb = self.ttb0(slot)?;
-        let phys = translate(&self.memory, ttb & TTB_ADDRESS, page)?;
+        let phys = walk(&self.memory, ttb, page, &mut self.table_reads)?;
         if self.cache.len() >= CACHED_PAGES {
             self.cache.clear();
         }
@@ -354,7 +381,7 @@ impl UserVm {
     /// outside RAM ends the walk below it. `limit` bounds the pages (GR8):
     /// the flag is `false` when the context has more.
     pub fn pages(&self, slot: u32, limit: usize) -> Result<(Vec<(u64, u64)>, bool), Fault> {
-        let ttb = self.ttb0(slot)? & TTB_ADDRESS;
+        let ttb = self.ttb0(slot)?;
         let mut out = Vec::new();
         let entries = |table: u64| -> Vec<(u64, u64)> {
             let mut raw = vec![0u8; PAGE as usize];
@@ -393,6 +420,107 @@ impl UserVm {
             }
         }
         Ok((out, true))
+    }
+
+    /// GZ33l: the guest physical pages that the VAs `start..end` of
+    /// context `slot` map to, as ranges of whole pages from a first byte to
+    /// an end, sorted, each run of adjacent pages one range. A page that
+    /// does not map is left out, as is one past the VAs of a user context,
+    /// a page under a table outside RAM, and every page when the context
+    /// has no table: the pages that [`UserVm::translate`] of each page
+    /// gives. The tables are walked once for the whole span, each table
+    /// read as one run of the entries the span covers, so the reads are
+    /// one for each table and not three for each page. Read from the tables
+    /// and not from the cache, as [`UserVm::pages`] is: within a job the
+    /// two agree, the cache holding what the tables held at its start.
+    pub fn mapped_ranges(&mut self, slot: u32, start: u64, end: u64) -> Vec<(u64, u64)> {
+        let mut out = Vec::new();
+        let end = end.min(1 << VA_BITS);
+        let start = start & !(PAGE - 1);
+        if start >= end {
+            return out;
+        }
+        let Ok(ttb) = self.ttb0(slot) else {
+            return out;
+        };
+        self.ranges_below(ttb, 2, start, end, &mut out);
+        out.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(out.len());
+        for (first, last) in out {
+            match merged.last_mut() {
+                Some(prev) if first <= prev.1 => prev.1 = prev.1.max(last),
+                _ => merged.push((first, last)),
+            }
+        }
+        merged
+    }
+
+    /// The pages that the entries of `table`, a table of `level`, map for
+    /// the VAs `start..end`, which lie under one entry of the level above,
+    /// added to `out` in the order of the VAs, adjacent pages as one range.
+    fn ranges_below(
+        &mut self,
+        table: u64,
+        level: u32,
+        start: u64,
+        end: u64,
+        out: &mut Vec<(u64, u64)>,
+    ) {
+        let shift = PAGE_BITS + level * LEVEL_BITS;
+        let mask = (1u64 << LEVEL_BITS) - 1;
+        let first = (start >> shift) & mask;
+        let last = ((end - 1) >> shift) & mask;
+        let base = start & !((1u64 << (shift + LEVEL_BITS)) - 1);
+        let count = (last - first + 1) as usize;
+        let mut raw = vec![0u8; count * 8];
+        self.table_reads += 1;
+        let entries: Vec<Option<u64>> = if self
+            .memory
+            .read_slice(&mut raw, GuestAddress(table + first * 8))
+            .is_ok()
+        {
+            raw.as_chunks::<8>()
+                .0
+                .iter()
+                .map(|b| Some(u64::from_le_bytes(*b)))
+                .collect()
+        } else {
+            // A run across the end of RAM: each entry alone, as a
+            // translation reads it.
+            self.table_reads -= 1;
+            (first..=last)
+                .map(|i| {
+                    self.table_reads += 1;
+                    self.memory
+                        .read_obj::<u64>(GuestAddress(table + i * 8))
+                        .ok()
+                })
+                .collect()
+        };
+        for (i, entry) in (first..=last).zip(entries) {
+            let Some(entry) = entry else { continue };
+            if entry & TYPE_MASK != TYPE_VALID {
+                continue;
+            }
+            let at = base | (i << shift);
+            let next = entry & OUTPUT;
+            if level == 0 {
+                match out.last_mut() {
+                    Some(prev) if prev.1 == next => prev.1 = next + PAGE,
+                    _ => out.push((next, next + PAGE)),
+                }
+            } else {
+                let sub_start = start.max(at);
+                let sub_end = end.min(at + (1 << shift));
+                self.ranges_below(next, level - 1, sub_start, sub_end, out);
+            }
+        }
+    }
+
+    /// The reads of the tables so far, by translations and by
+    /// [`UserVm::mapped_ranges`] (GZ33l).
+    pub fn table_reads(&self) -> u64 {
+        self.table_reads
     }
 
     /// How many translations the cache holds.
