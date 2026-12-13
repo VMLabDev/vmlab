@@ -391,7 +391,7 @@ fn keys_out_of_order_are_refused() {
     // The key of the fourth entry, inode 3, becomes inode 1.
     img.edit(testing::PRE_ROOT, |b| {
         let koff = usize::from(u16::from_le_bytes([b[56 + 24], b[56 + 25]]));
-        let at = 56 + 8 * 8 + koff;
+        let at = 56 + 8 * 9 + koff;
         put64(b, at, 1 | (3 << 60));
     });
     refused_among(&img, &rules::BTREE_ORDER);
@@ -400,7 +400,7 @@ fn keys_out_of_order_are_refused() {
 #[test]
 fn the_key_count_counts_the_keys() {
     let mut img = testing::container();
-    img.edit(testing::PRE_ROOT, |b| put64(b, BS - 40 + 24, 9));
+    img.edit(testing::PRE_ROOT, |b| put64(b, BS - 40 + 24, 10));
     refused_by(&img, &rules::BTREE_COUNTS);
 }
 
