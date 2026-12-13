@@ -1423,6 +1423,26 @@ block in use reached, a file that reads the same through the snapshot, and
 (MU18), and whether Apple's driver boots from one that this writer makes
 (MU20), stay for MC12c with the image and a boot.
 
+MC12d-w (card #2181) wrote the parts of AW11 that need no Apple file, in
+`write/content.rs`. The data volume of the group gets every target of
+the system volume's firmlinks as a directory, with the directories above
+it; the composer reads that list at build time from
+`usr/share/firmlinks` of the user's system volume (one `system
+path<TAB>data path` a line, *from memory*: no text of T6 or the guide
+gives it, and neither open implementation reads it), and the tests use a
+made-up list. The agent of MC13 and its launch description go where the
+Intel installer puts them (`/Library/vmlab/vmlab-agent`,
+`/Library/LaunchDaemons/dev.vmlab.agent.plist`, the same text byte for
+byte, which a test compares with `macos-install.sh`), on the data volume
+under the firmlink that covers each path; a list with none is refused.
+The VM volume is empty. What a first boot expects of a data volume no
+installer filled stays open: each choice made is a line FB1 to FB6 of
+`content::FIRST_BOOT`. The proof is a container of a made-up system
+volume, the composed data volume and the VM volume, accepted with every
+block in use reached, the list read back from the system volume and the
+agent and its description read back byte for byte. The Preboot volume
+with the boot objects (RA1) needs the user's image and is not written.
+
 ### What the result asks of the plan
 
 - **BR1. MS4 does not measure what MR1 hoped.** A RAM disk root is not
