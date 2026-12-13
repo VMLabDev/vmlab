@@ -76,6 +76,16 @@ fn volumes(c: &Container<'_>) -> Vec<Volume> {
         .collect()
 }
 
+/// The made-up container of the user's image, which holds the system
+/// volume alone, so in no group.
+fn user_image() -> Image {
+    write(&spec(vec![VolumeSpec {
+        group: None,
+        ..system()
+    }]))
+    .unwrap()
+}
+
 /// The firmlinks as the composer reads them from the written system volume.
 fn firmlinks_of(img: &Image) -> Vec<Firmlink> {
     let c = Container::open(img).unwrap();
@@ -86,8 +96,7 @@ fn firmlinks_of(img: &Image) -> Vec<Firmlink> {
 /// The composed container: the system volume, its data volume and the VM
 /// volume.
 fn composed() -> Image {
-    let user = write(&spec(vec![system()])).unwrap();
-    let links = firmlinks_of(&user);
+    let links = firmlinks_of(&user_image());
     write(&spec(vec![
         system(),
         data_volume("Macintosh HD - Data", [2; 16], GROUP, &links, &agent()).unwrap(),
@@ -98,8 +107,7 @@ fn composed() -> Image {
 
 #[test]
 fn the_firmlinks_are_read_from_the_system_volume() {
-    let img = write(&spec(vec![system()])).unwrap();
-    let links = firmlinks_of(&img);
+    let links = firmlinks_of(&user_image());
     let pairs: Vec<(&str, &str)> = links
         .iter()
         .map(|f| (f.system.as_str(), f.data.as_str()))
