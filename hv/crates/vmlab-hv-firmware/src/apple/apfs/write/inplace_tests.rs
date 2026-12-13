@@ -6,13 +6,15 @@
 
 use super::super::check;
 use super::super::container::Container;
+use super::super::spaceman::{Blocks, Spaceman};
 use super::super::testing::{self, BS, HELLO, Sparse};
 use super::super::volume::{self as rvolume, APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE, Volume};
 use super::super::{Source, u64_at};
 use super::content::{
     AGENT_PATH, LAUNCH_DESCRIPTION, LAUNCH_PATH, data_volume, parse_firmlinks, vm_volume,
 };
-use super::inplace::{IN_PLACE, InPlace, compose, find};
+use super::inplace::{IN_PLACE, InPlace, compose, find, place_plan};
+use super::spaceman::Plan;
 use super::{ContainerSpec, VolumeSpec};
 
 /// Two GiB: four volumes (page 32).
@@ -277,4 +279,89 @@ fn the_composed_container_writes_to_a_file() {
     let report = check::check(&file);
     assert!(report.accepted(), "{report}");
     same_blocks(&src, &file, &k);
+}
+
+/// The ring and the internal pool the writer would place at `start`, as
+/// (first block, count).
+fn ring_and_pool(plan: &Plan) -> (u64, u64) {
+    (plan.ip_bm_base, plan.end() - plan.ip_bm_base)
+}
+
+/// Whether any kept block lies in the `count` blocks from `first`.
+fn overlaps(kept: &mut Blocks, first: u64, count: u64) -> bool {
+    kept.ranges()
+        .iter()
+        .any(|&(s, n)| s < first + count && first < s + n)
+}
+
+/// N1 of the review of #2213: a kept block where the space manager's ring
+/// would start moves the ring and the internal pool past it, and when the
+/// moved pool lands on another kept block, past that one too: the loop of
+/// `place_plan` runs twice, and what it places overlaps no kept block.
+#[test]
+fn a_kept_block_at_the_rings_start_moves_the_ring_past_it() {
+    let start = 17;
+    let free = Plan::new(BS as u32, BLOCKS, start).unwrap();
+    let (base, len) = ring_and_pool(&free);
+    assert_eq!(base, start);
+
+    // One kept block at the ring's start: the ring starts right after it.
+    let mut kept = Blocks::new();
+    kept.add(start, 1);
+    let plan = place_plan(BS as u32, BLOCKS, start, &mut kept).unwrap();
+    assert_eq!(plan.ip_bm_base, start + 1);
+    assert!(!overlaps(&mut kept, plan.ip_bm_base, len));
+
+    // A second kept block on the last block of the moved pool: the ring
+    // moves again, past it.
+    let second = start + 1 + len - 1;
+    kept.add(second, 3);
+    let plan = place_plan(BS as u32, BLOCKS, start, &mut kept).unwrap();
+    assert_eq!(plan.ip_bm_base, second + 3);
+    let (base, moved_len) = ring_and_pool(&plan);
+    assert_eq!(moved_len, len, "the ring and the pool keep their size");
+    assert!(!overlaps(&mut kept, base, moved_len));
+}
+
+/// The same in a composed container: the made-up sealed volume's blocks 30
+/// to 38 lie where the writer would put its ring and internal pool, so the
+/// ring starts past them, the space manager names it there, and the
+/// container is accepted with every block in use reached.
+#[test]
+fn the_composed_ring_lies_past_the_kept_blocks_it_would_cover() {
+    let src = testing::container();
+    let k = kept(&src, 0);
+    let composed = compose(&spec(beside(None)), &src, &k).unwrap();
+    let report = check::check(&composed);
+    assert!(report.accepted(), "{report}");
+    assert!(
+        !report.notes.iter().any(|n| n.contains("not judged")),
+        "{report}"
+    );
+
+    let c = Container::open(&composed).unwrap();
+    let data_end = c.sb.xp_data_base + u64::from(c.sb.data_count());
+    let free = Plan::new(BS as u32, BLOCKS, data_end).unwrap();
+    let (base, len) = ring_and_pool(&free);
+    let mut blocks = k.blocks.clone();
+    assert!(
+        overlaps(&mut blocks, base, len),
+        "the kept blocks lie in the ring and pool placed at block {data_end}"
+    );
+
+    let (_, bytes) = c.ephemeral(c.sb.spaceman_oid).unwrap();
+    let sm = Spaceman::read(&bytes).unwrap();
+    let last_kept = testing::SYS_DATA;
+    assert_eq!(
+        sm.ip_bm_base,
+        last_kept + 1,
+        "the ring starts past the kept blocks"
+    );
+    let pool_end = sm.ip_base + sm.ip_block_count;
+    assert!(!overlaps(
+        &mut blocks,
+        sm.ip_bm_base,
+        pool_end - sm.ip_bm_base
+    ));
+    same_blocks(&src, &composed, &k);
 }

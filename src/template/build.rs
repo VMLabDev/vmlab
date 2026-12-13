@@ -1164,7 +1164,7 @@ async fn run_build(
             work.to_path_buf(),
             log.clone(),
         );
-        let boot = cancelable(&run.control.cancel, async move {
+        let (prepared, agent_version) = cancelable(&run.control.cancel, async move {
             tokio::task::spawn_blocking(move || {
                 super::macos::prepare(&owned, &at, &into, &|line| sink(line))
             })
@@ -1172,12 +1172,27 @@ async fn run_build(
             .context("the macOS build step panicked")?
         })
         .await?;
-        bail!(
-            "template \"{}\": the boot set is in {}, and the disk of B6b is not composed yet \
-             (phase macos-m1, card MC12)",
-            def.name,
-            boot.kernelcache.parent().unwrap_or(work).display()
-        );
+        // The composed disk is the template's disk: no build VM boots it
+        // (macOS boots at MS5), and the seal keeps the boot set beside it.
+        let meta = seal_base(
+            def,
+            &hw,
+            root,
+            work,
+            &prepared.disk,
+            store,
+            log,
+            version,
+            Some(agent_version),
+            inherited_logins,
+            &run.control.cancel,
+        )
+        .await?;
+        log(format!(
+            "installed {}/{}@{}\n",
+            meta.arch, meta.name, meta.version
+        ));
+        return Ok(meta);
     }
 
     // That hardware decides how the build VM boots, so resolve it before the

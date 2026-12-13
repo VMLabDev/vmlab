@@ -1498,6 +1498,40 @@ address, the sealed file and the root hash read back, the agent read back
 from the data volume; and each overlap refused by name. Whether Apple's
 driver boots such a container (MU19 by a boot, MU20) stays for MC12c.
 
+MC12c-c (card #2218) wrote the composer of MN20, in `write/disk.rs`: one
+call from the user's container, its firmlinks (given, or read from the
+system volume, FB1), the boot objects of the Preboot volume, the agent of
+MC13 and the disk's size to the whole disk: a GPT of 4096-byte sectors
+with one APFS partition the container fills, the system volume kept in
+place (AW7) with this writer's space manager, object maps and reaper
+around it, the data volume, the Preboot volume and the empty VM volume.
+`disk::user_container` finds the user's container in a raw container or
+in a GPT disk with one APFS partition, the form of the restore image's
+`OS` image inside its UDIF wrapping (MU18); a UDIF image is refused by
+name, since no part of vmlab reads one. The build of MC14 calls it: the
+Preboot volume's list is the four files of the boot set
+(`macos::boot_objects`, FB9, N1 of #2214), read from the files the build
+took out of the image, the composed raw disk is sealed as the template's
+disk with the boot set beside it (F4), and the `COMPOSER` table marks AW6,
+AW7, AW8, AW11 and MN20 built, so no built part is refused (N2 of #2214).
+The real restore image's build stops at the UDIF refusal, after the boot
+set. The choices with no text behind them are FB11 to FB13 of
+`content::FIRST_BOOT`: the system volume is kept as the image holds it,
+not sealed and with no snapshot added, since either changes a kept block
+(MU14, MU19, AW8); a system volume in no group leaves the data volume in
+none (O53) and names the Preboot directory by a group of the composer's
+own (MU17); the volumes' names and order and the one partition with no
+second container (MU22). No open implementation was read for this card.
+The proof is a disk composed from a made-up `OS` image (a GPT disk of a
+lone, unsealed system volume with its firmlink list) and from the sealed
+made-up container of MC12a in a group, each accepted by the checker with
+every block in use reached, every kept block the same at its address, and
+the system file, the firmlink targets, the agent and its description, the
+four boot objects and the empty VM volume read back; and the MC14 build of
+a made-up machine, from a made-up restore image with a stored and with a
+deflated `OS` member, through the composer to a disk the checker accepts,
+with the four boot files on the Preboot volume and beside the disk.
+
 ### What the result asks of the plan
 
 - **BR1. MS4 does not measure what MR1 hoped.** A RAM disk root is not

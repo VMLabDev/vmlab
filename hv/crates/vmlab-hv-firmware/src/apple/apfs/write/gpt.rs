@@ -106,6 +106,33 @@ fn entry_sectors(sector: u32) -> u64 {
     u64::from(ENTRY_COUNT * ENTRY_LEN).div_ceil(u64::from(sector))
 }
 
+/// The first sector of the one partition: the first usable sector, past
+/// the protective MBR, the header and the entry array, rounded up to the
+/// container's block size.
+fn first_sector(sector: u32, block_size: u32) -> u64 {
+    let s = u64::from(sector);
+    let first_usable = 2 + entry_sectors(sector);
+    let align = u64::from(block_size).max(s);
+    (first_usable * s).next_multiple_of(align) / s
+}
+
+/// The room a disk of `size` bytes with sectors of `sector` bytes leaves
+/// for the container of [`compose`]: the bytes from the partition's start
+/// to the last usable sector, in whole blocks of `block_size`.
+pub fn room(sector: u32, size: u64, block_size: u32) -> Result<u64, String> {
+    let s = u64::from(sector);
+    let total = size / s;
+    let last_usable = total
+        .checked_sub(2 + entry_sectors(sector))
+        .ok_or_else(|| format!("a disk of {total} sectors"))?;
+    let first = first_sector(sector, block_size);
+    let bytes = (last_usable + 1)
+        .checked_sub(first)
+        .ok_or_else(|| format!("a disk of {total} sectors has no room for a partition"))?
+        * s;
+    Ok(bytes / u64::from(block_size) * u64::from(block_size))
+}
+
 /// A disk with one APFS partition that holds `container`, whose block
 /// size is `block_size`: the disk, and the byte offset of the container.
 pub fn compose(
@@ -133,8 +160,7 @@ pub fn compose(
     let last_usable = total
         .checked_sub(2 + table)
         .ok_or_else(|| format!("a disk of {total} sectors"))?;
-    let align = u64::from(block_size).max(s);
-    let first = (first_usable * s).next_multiple_of(align) / s;
+    let first = first_sector(spec.sector, block_size);
     let last = first + container.size / s - 1;
     if container.size == 0 || last > last_usable {
         return Err(format!(

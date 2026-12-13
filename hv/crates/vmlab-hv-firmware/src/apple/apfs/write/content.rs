@@ -36,8 +36,8 @@
 //!
 //! What a first boot expects of a data volume no installer filled, and
 //! which boot objects it needs where, is in no text (B6b of the design).
-//! Each choice made here is a line of [`FIRST_BOOT`], open until MC12d's
-//! boot answers it.
+//! Each choice made here, and by the composer of [`super::disk`], is a
+//! line of [`FIRST_BOOT`], open until MC12d's boot answers it.
 
 use super::super::container::Container;
 use super::super::volume::{APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_VM, Volume};
@@ -96,6 +96,9 @@ pub const FIRST_BOOT: &[&str] = &[
     "FB8 the boot objects are the caller's list and go under `restore/` of the group's directory at their paths in the restore image, unchanged (RA1, *from memory*); the personalised `boot/<hash>/` tree, the `LocalPolicy` and the `.img4` files signed for one machine are not written (ST3), and whether a first boot looks under `restore/` at all is MU17",
     "FB9 the composer's list is the four files of MC14's boot set (kernel file, device tree, static trust cache, SEP firmware); whether a first boot needs others (iBoot's stages, the firmware of the coprocessors, `BuildManifest.plist`, the system volume's root hash) is MU17",
     "FB10 the Preboot volume's directories are 0755 and its files 0644, root:wheel, with no extended attribute and no file flag",
+    "FB11 the system volume is kept as the user's image holds it ([`super::disk`], AW7), sealed or not and with the snapshots it brings or none: the composer neither seals it nor adds a snapshot, since either changes a kept block; the restore image's is not sealed and has no snapshot (MU18, `MC2-REPORT.md`), and whether a first boot needs the seal (MU14, MU19) or a snapshot to boot from (AW8, the guide's page 101) is open",
+    "FB12 the data volume joins only the group the kept system volume names (O53); when it names none, the Preboot volume's directory is named by a group UUID of the composer's own, which no volume names, and whether a first boot finds its Preboot directory so is MU17",
+    "FB13 the disk is one GPT partition of the APFS type, named `Container`, with sectors of 4096 bytes as the ANS2's namespace has, the container filling it; no EFI system partition and no second container (MU22); the volumes are the system volume at its own index, then `<system name> - Data`, `Preboot` and `VM` in that order (*from memory*)",
 ];
 
 /// One boot object of the Preboot volume: where it goes, under the

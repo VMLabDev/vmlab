@@ -40,6 +40,10 @@
 //!   volume, kept at the same block addresses byte for byte, with this
 //!   writer's space manager and object map around it (AW7's writer part,
 //!   card MC12c-w4; O52, O53).
+//! - [`disk`]: the disk composer of B6b (MN20; card MC12c-c), one call
+//!   from the user's container, the firmlinks, the boot objects and the
+//!   agent to the whole disk: the GPT, the container around the system
+//!   volume in place, the data, Preboot and VM volumes.
 //!
 //! What the writer does not write: a sealed volume (it keeps one in place,
 //! [`inplace`]), a clone, a sparse file,
@@ -65,6 +69,7 @@
 
 pub mod btree;
 pub mod content;
+pub mod disk;
 pub mod files;
 pub mod gpt;
 pub mod inplace;
@@ -75,6 +80,8 @@ pub mod volume;
 mod content_tests;
 #[cfg(test)]
 mod data_tests;
+#[cfg(test)]
+mod disk_tests;
 #[cfg(test)]
 mod files_tests;
 #[cfg(test)]
@@ -162,11 +169,16 @@ impl Image {
 
     /// Write the image into `file`, which becomes `size` bytes long.
     pub fn write_to(&self, file: &std::fs::File) -> Result<(), String> {
-        use std::os::unix::fs::FileExt;
         file.set_len(self.size)
             .map_err(|e| format!("sizing the image: {e}"))?;
+        self.write_pieces(file, 0)
+    }
+
+    /// Write the pieces of the image into `file`, `base` bytes in.
+    pub fn write_pieces(&self, file: &std::fs::File, base: u64) -> Result<(), String> {
+        use std::os::unix::fs::FileExt;
         for (offset, bytes) in &self.pieces {
-            file.write_all_at(bytes, *offset)
+            file.write_all_at(bytes, base + *offset)
                 .map_err(|e| format!("writing {} bytes at {offset}: {e}", bytes.len()))?;
         }
         Ok(())
