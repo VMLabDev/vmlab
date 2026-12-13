@@ -1365,7 +1365,12 @@ impl Engine<'_> {
                 ));
                 Ok(())
             }
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                log::debug!(
+                    "apple/agx: a job of pipe {pipe_type} at {command:#x} ran {took} ns on the host, answered Ok"
+                );
+                Ok(())
+            }
             Err(RenderError::Fault { va, write, fault }) => {
                 self.said.push(format!(
                     "a fault: a job of pipe {pipe_type} in context {vm_slot}: {}",
