@@ -807,6 +807,8 @@ mod draw_bindings_tests;
 #[cfg(test)]
 mod etc_tests;
 #[cfg(test)]
+mod page_overlap_tests;
+#[cfg(test)]
 mod render_tests;
 #[cfg(test)]
 mod sampling_tests;

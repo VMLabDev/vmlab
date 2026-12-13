@@ -4904,10 +4904,12 @@ impl Gpu {
         queries: vk::QueryPool,
         before: &[u64],
     ) -> VkResult<()> {
+        // N1 of #2228: the host queries' sum, bounded by name.
         let queried: Vec<(draw::Occlusion, u32)> = plan
             .draws
             .iter()
-            .filter_map(|d| d.occlusion.map(|o| (o, plan.host_queries(d))))
+            .zip(plan.host_query_ranges()?)
+            .filter_map(|(d, range)| Some((d.occlusion?, range?.1)))
             .collect();
         let mut host = vec![0u64; queried.iter().map(|(_, k)| *k as usize).sum()];
         // SAFETY: the function's contract: a pool of this device of the
@@ -5412,12 +5414,23 @@ impl Gpu {
                 .unwrap_or_default();
             // GZ26b2d: and an upload and a read-back of each aspect of a
             // multisampled depth and stencil attachment.
-            let ms_count = ms_sets.len() as u32
-                + 2 * zs_ms.len() as u32
-                + ms_textures
-                    .iter()
-                    .map(|t| t.layers.len() as u32)
-                    .sum::<u32>();
+            // N1 of #2228: the counts of the pool's sizes come from the
+            // guest's draws, so they are added in 64 bits and refused by
+            // name past what a pool size holds.
+            let descriptors = |what: &str, n: u64| {
+                u32::try_from(n).map_err(|_| {
+                    format!("{n} {what} in one job, more than one descriptor pool holds")
+                })
+            };
+            let ms_count = descriptors(
+                "multisampled pass descriptors",
+                ms_sets.len() as u64
+                    + 2 * zs_ms.len() as u64
+                    + ms_textures
+                        .iter()
+                        .map(|t| t.layers.len() as u64)
+                        .sum::<u64>(),
+            )?;
             if bg.is_some() || draw_count != 0 || ms_count != 0 {
                 let mut sizes = vec![
                     vk::DescriptorPoolSize::default()
@@ -5425,20 +5438,23 @@ impl Gpu {
                         .descriptor_count(1 + 2 * draw_count),
                 ];
                 // GZ10d: the textures and samplers of each draw's two sets.
-                let (mut images_n, mut samplers_n) = (textures.len() as u32 + ms_count, 0u32);
+                let (mut images_n, mut samplers_n) =
+                    (textures.len() as u64 + u64::from(ms_count), 0u64);
                 if let Some((plan, _)) = draws {
                     for d in &plan.draws {
                         for sh in [d.vs, d.fs] {
-                            images_n += plan.shaders[sh].textures.len() as u32;
-                            samplers_n += plan.shaders[sh].samplers.len() as u32;
-                            samplers_n += plan.shaders[sh].heap.len() as u32;
+                            images_n += plan.shaders[sh].textures.len() as u64;
+                            samplers_n += plan.shaders[sh].samplers.len() as u64;
+                            samplers_n += plan.shaders[sh].heap.len() as u64;
                         }
                         for sh in [d.vs, d.fs] {
-                            images_n += plan.shaders[sh].table_images();
-                            samplers_n += plan.shaders[sh].table_samplers.len() as u32;
+                            images_n += u64::from(plan.shaders[sh].table_images());
+                            samplers_n += plan.shaders[sh].table_samplers.len() as u64;
                         }
                     }
                 }
+                let images_n = descriptors("sampled image descriptors", images_n)?;
+                let samplers_n = descriptors("sampler descriptors", samplers_n)?;
                 if images_n != 0 {
                     sizes.push(
                         vk::DescriptorPoolSize::default()
@@ -5463,11 +5479,15 @@ impl Gpu {
                             .descriptor_count(count as u32),
                     );
                 }
+                let sets = descriptors(
+                    "descriptor sets",
+                    1 + 2 * u64::from(draw_count) + u64::from(ms_count),
+                )?;
                 *pool = self
                     .device
                     .create_descriptor_pool(
                         &vk::DescriptorPoolCreateInfo::default()
-                            .max_sets(1 + 2 * draw_count + ms_count)
+                            .max_sets(sets)
                             .pool_sizes(&sizes),
                         None,
                     )
@@ -5850,22 +5870,17 @@ impl Gpu {
             // GD21: the host queries of each draw with an occlusion query,
             // the first and how many, in the order of the draws, GZ33i one
             // for each primitive of a draw drawn in renderings of their own
-            // (`Plan::host_queries`); a probe counts nothing (GZ24).
+            // (`Plan::host_queries`); a probe counts nothing (GZ24). N1 of
+            // #2228: their sum is bounded by name before the pool is made.
             let query_of: Vec<Option<(u32, u32)>> = match draws {
-                Some((plan, buffers)) if !buffers.probe => plan
-                    .draws
-                    .iter()
-                    .scan(0u32, |next, d| {
-                        Some(d.occlusion.map(|_| {
-                            let first = *next;
-                            *next += plan.host_queries(d);
-                            (first, *next - first)
-                        }))
-                    })
-                    .collect(),
+                Some((plan, buffers)) if !buffers.probe => plan.host_query_ranges()?,
                 _ => Vec::new(),
             };
-            let query_count: u32 = query_of.iter().flatten().map(|(_, k)| k).sum();
+            let query_count: u32 = query_of
+                .iter()
+                .flatten()
+                .last()
+                .map_or(0, |(first, k)| first + k);
             if query_count != 0 {
                 *queries = self
                     .device
