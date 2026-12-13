@@ -803,6 +803,106 @@ fn a_vertex_shader_of_a_draw_stops_its_loop_at_its_budget_of_steps() {
     }
 }
 
+/// `words` with the register file (the first `Private` array of 256 16-bit
+/// halves) starting with `r0l` at `half` and every other half at 0: an
+/// initializer the translation does not give it, standing for what an
+/// undefined `r0l` read on RADV (GZ32k). The other halves stay 0 because
+/// the store of the test reads `r0h` as its index, which the program does
+/// not write either.
+fn with_r0l_at(words: &[u32], half: u16) -> Vec<u32> {
+    let mut pointee = HashMap::new();
+    let mut arrays = HashMap::new();
+    let mut ints = HashMap::new();
+    let mut constants = HashMap::new();
+    let mut at = 5;
+    let mut file = None;
+    while at < words.len() {
+        let count = (words[at] >> 16) as usize;
+        let w = &words[at + 1..at + count];
+        match words[at] as u16 {
+            op::TYPE_INT => {
+                ints.insert(w[0], w[1]);
+            }
+            op::TYPE_POINTER => {
+                pointee.insert(w[0], w[2]);
+            }
+            op::TYPE_ARRAY => {
+                arrays.insert(w[0], (w[1], w[2]));
+            }
+            op::CONSTANT => {
+                constants.insert(w[1], w[2]);
+            }
+            op::VARIABLE if w[2] == num::SC_PRIVATE && count == 4 => {
+                let array = pointee[&w[0]];
+                if let Some(&(element, len)) = arrays.get(&array)
+                    && constants.get(&len) == Some(&256)
+                    && ints.get(&element) == Some(&16)
+                {
+                    file = Some((at, array, element));
+                    break;
+                }
+            }
+            _ => {}
+        }
+        at += count;
+    }
+    let (at, array, element) = file.expect("the register file");
+    let mut out = words[..at].to_vec();
+    let (value, zero, all) = (out[3], out[3] + 1, out[3] + 2);
+    out[3] += 3;
+    out.extend([
+        (4 << 16) | u32::from(op::CONSTANT),
+        element,
+        value,
+        u32::from(half),
+    ]);
+    out.extend([(4 << 16) | u32::from(op::CONSTANT), element, zero, 0]);
+    out.push(((3 + 256) << 16) | u32::from(op::CONSTANT_COMPOSITE));
+    out.extend([array, all, value]);
+    out.extend([zero; 255]);
+    out.push((5 << 16) | u32::from(op::VARIABLE));
+    out.extend(&words[at + 1..at + 4]);
+    out.push(all);
+    out.extend(&words[at + 4..]);
+    out
+}
+
+/// GZ32k (#2164, L5 of GZ32j): the loop of [`loop_101`] reads `r0l` at its
+/// `while` before the program writes it, as the loops of the device tests
+/// do. The register file is a `Private` array with no initializer, so on
+/// RADV that read gave what the compiler left there, mostly not 0: the
+/// `while` left the thread inactive, the loop ended at its first pass,
+/// and, past 1, the loop's closing `pop_exec` left it inactive too: the
+/// thread stored nothing and set no status word. The translation sets
+/// `r0l` to 0 where the flag starts set, so with `r0l` starting at any
+/// value the loop runs whole and stores its count, and a budget still
+/// stops it by name.
+#[test]
+fn a_loop_runs_whole_whatever_r0l_starts_at() {
+    let mut code = loop_101();
+    code.extend(BASE_LO);
+    code.extend(BASE_HI);
+    code.extend(STORE);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Vertex, &draw_bindings()).unwrap();
+    let all = 101 * LOOP_101_PASS;
+    for half in [1u16, 0x0101, 0x8000, 0xffff] {
+        let spirv = with_r0l_at(&t.spirv, half);
+        spirv_valid(&spirv, &format!("r0l-{half:x}"));
+        assert_eq!(
+            run_draw(&spirv, &draw_push(u64::MAX)),
+            vec![(DEVICE_PAGE, 101)],
+            "r0l at {half:#x}"
+        );
+        assert_eq!(
+            run_draw(&spirv, &draw_push(all - 1)),
+            vec![(DRAW_STATUS, 1)],
+            "r0l at {half:#x}, a step short"
+        );
+    }
+}
+
 /// #1889: so does a fragment shader of a draw, whose loop stops at its
 /// budget and sets the status word, and which sets nothing within it.
 #[test]
