@@ -684,9 +684,13 @@ that of `254253ef0`; the commits after it change tests and documents only.
   render in parts passes it. Raising it to the guest's 100 s, or
   counting device time only, is a design question that this card does
   not answer.
+  Card #2172 (GZ32m) answers it: GD32 and GQ17 of the subsection "The
+  time of a job that runs in parts, and a part the count refuses" of
+  `GS1-GPU.md`.
 - **P12. Left open.** GR26 stands: a part grown on empty or light
   pixels can reach heavy or overdrawn ones and be refused by the count;
   the tests of overdraw show it.
+  Card #2172 (GZ32m): GD33 and GD34 of the same subsection.
 
 The 37 on lavapipe: the result, the parts, the steps the count took over
 all the parts, the device time of all the parts and of the longest in

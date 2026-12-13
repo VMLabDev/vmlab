@@ -2186,6 +2186,10 @@ O3 or O4.
   host GPU for one guest job at most. GU27 of section "GZ32l (design row
   GZ31t)" of `GZ31-REPORT.md` notes that the guest's wait and the model's
   own `JOB_TIMEOUT_NS` end a job long before that.
+  Card #2172 (GZ32m): the seven minutes do not exist under any limit,
+  and the answer is asked again as a time in GQ17 and GQ18 of the
+  subsection "The time of a job that runs in parts, and a part the
+  count refuses".
 - **GQ15. May GZ31s use the GPU of helios once?** The rules of this card
   allow the GPU only where a card says so, and the time of a render at
   its whole budget on RADV was never measured (GU25, R1 of GZ31q).
@@ -2212,6 +2216,265 @@ O3 or O4.
   **Decided by the board lead for card #2165: O1, GZ31t is built.** The
   board calls the row GZ32l, because it used GZ31t for #2126: section
   "GZ32l (design row GZ31t)" of `GZ31-REPORT.md`.
+
+### The time of a job that runs in parts, and a part the count refuses
+
+This subsection is the design of card #2172 (the board's row GZ32m), for
+P11 and P12 of section "GZ32l (design row GZ31t)" of `GZ31-REPORT.md`. It
+is a design: it adds no model code and creates no card. The codes
+continue those of this document: `GF56` to `GF61`, `GD32` to `GD34`,
+`GR28` and `GR29`, `GU29` to `GU31`, `GZ32n` and `GZ32o`, `GQ17` and
+`GQ18`. `A1` to `A5` and `B1` to `B4` are the options of this subsection
+only. Read for facts under D3, nothing copied: of AsahiLinux/linux,
+branch `asahi` at `201be96df565`, `drivers/gpu/drm/asahi/queue/mod.rs`,
+`gpu.rs` and `workqueue.rs`. Of this repo: `queue.rs`, `cdm.rs`,
+`vulkan.rs` and `vulkan_kernels.rs` of `apple/agx`, `apple/agx.rs`, and
+`apple.rs` of the VMM. Nothing was run for this card. *Measured* here is
+read from the tables of GZ32l, which that card measured. *Read* is read
+from the source named, on this card. *From memory* is neither.
+
+**Three assumptions of the card are not exact.**
+
+- The card asks what each limit means "for a guest that holds the shared
+  GPU". `JOB_TIMEOUT_NS` holds nothing back. The model reads the clock
+  after the renderer has returned (GF56), so a job past the limit has
+  already run whole on the host. The limit decides only which answer a
+  finished job gets. No value of it, 2 s or 100 s, shortens the time a
+  guest job runs on the host GPU by one part. Only a check between the
+  submissions can do that, and the model has none (A5, GD32).
+- The card lists "count device time only" as a way out for the 7 jobs of
+  P11. It clears none of them: their device time alone is 2.08 s to
+  3.23 s (GF59).
+- The card asks to state that 4,096 parts cannot fit any of the limits.
+  That holds for parts of the length that GQ14 assumed, and not for
+  every part: 4,096 parts fit 100 s when a part takes under 24.4 ms on
+  the host, and measured parts are 2.9 ms to 67 ms on average (GF60).
+  What cannot happen under any limit is the "about seven minutes" of
+  GQ14's answer.
+
+**The facts.**
+
+- **GF56. `JOB_TIMEOUT_NS` is checked after the job** (*read*,
+  `queue.rs`). `Engine` reads its clock, calls `Renderer::run`, reads
+  the clock again, and answers `Timeout` when the renderer gave `Ok` and
+  the difference is past 2 s. The clock is the host's monotonic time
+  (`apple/agx.rs`, `host_clock`). The time holds everything the renderer
+  does for the job: the translation of its programs, the host driver's
+  pipelines, every submission and the write-back. The write-back to
+  guest RAM has run when the answer is chosen. The constant's own
+  comment marks it *est.*: "longer than any job of GS1's proof". The
+  only other source of `Timeout` is a lost host device
+  (`RenderError::Lost`).
+- **GF57. What `Timeout` does in the guest** (*read*, `gpu.rs` and
+  `workqueue.rs`). `handle_timeout` prints an error block to the kernel
+  log, marks the pending events failed with `WorkError::Timeout`, which
+  the job reports as `ETIMEDOUT`, and calls `recover`, which resumes the
+  halted firmware. The job then retires with that error (the model's
+  side: GZ4, the header of `queue.rs`). What Mesa does with a job that
+  ended in `ETIMEDOUT` was not read. *Measured*: the 7 jobs of P7 that
+  got `Timeout` passed their case, and four of the five of F5 of
+  `GZ27-REPORT.md` did. One of F5 failed, and its cause is not traced.
+- **GF58. The guest's own limit is 100 s, and its clock is the host's**
+  (*read*). `queue/mod.rs` makes each queue's DRM scheduler with a
+  timeout of 100,000 ms. `timed_out` logs that "things will probably
+  break", carries the comment "FIXME: Handle timeouts properly" and
+  returns `NoDevice`. The guest's counter follows host time
+  (`apple.rs`, `Clock::host`), so the 100 s run while the model works on
+  the job. The model runs a job inside the doorbell message of the
+  guest (`apple/agx.rs`, `receive`), on the vCPU thread that sent it
+  (GR27), so that vCPU runs no guest code for the whole job. Linux
+  warns of a CPU that does not schedule after about 20 s (the soft
+  lockup watchdog and the RCU stall warning, *from memory*, and both
+  depend on the guest kernel's configuration). Whether the other vCPUs
+  run during a job was not read (GU30).
+- **GF59. The 7 jobs of P11 by device time** (*measured*, the lavapipe
+  table of GZ32l). At the full budget 3 jobs passed 2 s on the host
+  (2.08 s to 2.43 s): their parts took 2,076.9 ms, 2,206.9 ms and
+  2,331.2 ms on the device. At a tenth of the budget 4 did (2.37 s to
+  3.29 s): 2,292.6 ms, 2,924.3 ms, 3,093.6 ms and 3,231.4 ms. On
+  lavapipe the device time is the job. On RADV the two differ in one
+  job only: the first case's render pass took 1,528.1 ms on the host
+  for 308.0 ms on the device, the start-up of the host driver (A5 of
+  GZ32a). No job passed 2 s on RADV, the heaviest at 1.87 s.
+- **GF60. The length of a part** (*measured*, the same tables). The mean
+  device time of a part, the job's device time over its parts: on
+  lavapipe at the full budget 19 ms to 67 ms for the 7 (66.9 ms:
+  2,206.9 ms in 33 parts), at a tenth 2.9 ms to 6.3 ms (2.9 ms:
+  1,482.6 ms in 512 parts). On RADV at the full budget 9 ms to 28 ms
+  (P9). The longest part on lavapipe took 256.8 ms, and 239.1 ms among
+  the 7: `SUBMISSION_BOUND_NS` (100 ms) is what `next_budget` aims at
+  after a refusal, and nothing holds a part to it. The longest on RADV
+  took 56.1 ms.
+- **GF61. What the limits allow, in parts.** The arithmetic of GF58 to
+  GF60:
+
+  | Limit | Parts of 100 ms (GQ14's part) | Mean part that lets 4,096 fit | 4,096 parts at the measured means |
+  |---|---|---|---|
+  | 2 s (`JOB_TIMEOUT_NS`) | 20 | 0.49 ms | never: 11.9 s at 2.9 ms |
+  | 20 s (a vCPU that does not schedule, *from memory*) | 200 | 4.9 ms | only the shortest parts, lavapipe at a tenth of the budget: 11.9 s to 25.9 s |
+  | 100 s (the guest's scheduler) | 1,000 | 24.4 ms | 11.9 s to 25.9 s at a tenth, 37 s to 115 s on RADV, 78 s to 274 s on lavapipe at the full budget |
+  | none (4,096 parts of 100 ms) | 4,096 | 100 ms | 409.6 s |
+
+  The most parts a measured job took is 768 (P5), in 2.29 s of device
+  time. A render of 4,096 parts at the full budget would count about
+  4,096 times 2^31 steps (*est.*, the parts being sized to half the
+  budget): 8.8 million million steps, 560 times the heaviest of the 37.
+
+**What bounds a job today.** In order of the time at which each ends it:
+
+1. One submission: the count and the budget (GD28), which aim at 100 ms
+   on the device and reached 256.8 ms on lavapipe (GF60).
+2. 2 s on the host: nothing ends. The job gets `Timeout` when it is
+   done (GF56).
+3. About 20 s: the guest may warn of a stalled CPU (GF58, *from
+   memory*).
+4. 100 s: the guest's scheduler gives the job up while the model still
+   runs it (GF58). The model then answers a job that the driver no
+   longer waits for. This is the last limit under which the guest still
+   works, and no part of the model knows of it.
+5. `MAX_RENDER_PARTS` (4,096 parts) and `MAX_RESUMES` (4,096
+   submissions of one part of a launch): the only bounds that stop a
+   job on the host. In time they are 12 s to 980 s for a render (2.9 ms
+   to 239 ms a part), so they bound no time.
+
+**So the real cap, stated plainly:** today a guest job may run on the
+host until its 4,096 parts are done, however long they take, and the
+guest's driver has given the job up after 100 s. The operator's answer
+to GQ14 (O1, 4,096 parts) was given for "about seven minutes of the host
+GPU for one guest job at most". That bound does not exist: at the part
+of 100 ms that GQ14 assumed, the guest gives up at part 1,000, and
+`Timeout` is answered from part 20 on. A job that is to end well must
+end within 100 s of host time, less the guest's own time, and within
+about 20 s if the guest is to stay silent.
+
+**The options for `JOB_TIMEOUT_NS`** (the question (a) of the card).
+
+| Option | What it is | For a guest that holds the shared GPU | For GQ14's 4,096 parts | The 7 of P11 |
+|---|---|---|---|---|
+| A1 | Keep 2 s, checked after the job | No effect: the job has run (GF56) | `Timeout` from about part 20 of 100 ms on. The count stays the only stop | 7 get `Timeout` with right bytes, as today |
+| A2 | Raise it toward the guest's 100 s, checked after the job | No effect | `Timeout` only for a job that the guest has almost given up | 0 get `Timeout` |
+| A3 | Count device time only, 2 s | No effect | As A1 | 7 get `Timeout`: their device time is past 2 s (GF59). It would spare a job whose time is the host driver's start-up, which is one job of RADV's table, under 2 s already |
+| A4 | Tie it to the count: `MAX_RENDER_PARTS` times `SUBMISSION_BOUND_NS`, 409.6 s | No effect | Never `Timeout`. Past the guest's 100 s (GF58), so the limit could never be reached by a guest that works | 0 get `Timeout` |
+| A5 | A deadline of the job, checked between its submissions (GD32) | The first bound in time that the model has: a job past the deadline stops, at most one submission late | The count stays as the second bound. A job is stopped by the deadline first unless its parts are short (GF61) | 0 get `Timeout` at a deadline of 10 s: the longest job took 3.29 s |
+
+A1 to A4 move the same number, and none of them bounds anything on the
+host. A2 alone would remove what P11 reports, and would leave the guest
+with no answer before its own 100 s. A5 is the only option under which
+the answer to GQ14 means a time.
+
+**The options for GR26** (the question (b) of the card). GR26: a part
+sized on light pixels reaches heavy or overdrawn ones, the count refuses
+it, and the job ends refused with the stores of the parts before it
+made. *Measured*: no render of the 37 was refused in a part, at the full
+budget or at a tenth (P5). Two tests of overdraw show it, sixteen layers
+over the same pixels (P4). How many cases of the test tree meet it is
+not known (GU29).
+
+| Option | What it is | Cost | What it leaves |
+|---|---|---|---|
+| B1 | Accept the refusal by name, as today | none | GR26 as it stands |
+| B2 | A render that no fragment program stores (`AfterRefusal`) runs again from the start in smaller parts when a part is refused (GD33) | S: *est.* 150 lines with tests. The reload of the targets and the host images exists, for the refusal of the whole render | A render whose fragment programs store. More time for the same job, which the deadline of GD32 bounds |
+| B3 | A render that stores (`FromTheStart`) grows its parts more slowly while the parts so far counted few steps: at most twice the part before, not eight times | S: *est.* 60 lines with tests | Lowers the chance and removes no case: a heavy region after a light one is still refused, later. More parts for every render with an empty region. No measured case needs it |
+| B4 | A copy of each part's region before the part, so that a refused part alone runs again | M, and the copy is paid by every part of every render in parts | Nothing more than B2 for a render that does not store. It cannot help one that stores: a fragment that has stored cannot run again (GD30), and no thread goes on in a later submission (O3 of GD31) |
+
+**The decisions.**
+
+- **GD32. A job has a deadline in host time, and it is checked between
+  submissions** (A5). `JOB_DEADLINE_NS` replaces `JOB_TIMEOUT_NS`. The
+  renderer notes the time at the start of `run`. Before each submission
+  after the first of a job, the next part of a render (GD29) and the
+  next submission of a launch (its parts and its resumes, #1912), it
+  compares the time. Past the deadline it runs no further submission
+  and returns a new `RenderError::Late`, which `queue.rs` answers with
+  `Timeout`, the firmware's answer to a job that runs too long (the
+  words of `RenderError::Lost`). No write-back has run, as for a
+  refusal. For a render that stores, the parts before have stored: that
+  is GR26's state, with the same reason (GR28). A job that returns `Ok`
+  is answered `Ok`, whatever it took: the check after the job goes, with
+  one line in the log when the job ended past the deadline. That can
+  happen only for one submission, the first or the last, which nothing
+  can stop. So the deadline is exact to one submission, and `Timeout`
+  is never the answer to a job whose bytes are in guest RAM.
+  `MAX_RENDER_PARTS` and `MAX_RESUMES` do not change (GQ18).
+  `SUBMISSION_BOUND_NS`, `next_budget` and the sizes of the parts do
+  not change. The value of the deadline is GQ17, recommended 10 s.
+- **GD33. A render that stores nothing runs again when one of its parts
+  is refused** (B2). Today `again` allows one new start, from whole to
+  parts. With GD33 a refusal in a part starts the render again too: the
+  targets, the depth and stencil and the host images are loaded again,
+  which the first new start already does, and the parts are sized from
+  the most steps of one thread so far, which the refused part has
+  raised, at a divisor that doubles with each start (twice the most,
+  then four, eight and sixteen times), the first part divided the same
+  way. At most `MAX_RENDER_STARTS` = 4 starts in parts, which holds the
+  sixteen layers of the tests, then the refusal by name. Nothing of a
+  refused start reaches guest RAM, and the host's queries are reset
+  with each start. The deadline of GD32 runs over all the starts.
+- **GD34. A render that stores keeps the refusal** (B1). Its line gains
+  the parts that ran and stored before the refused one. B3 and B4 are
+  not built. B3 is left until GU29 names a case.
+
+**The risks.**
+
+- **GR28. A job stopped by the deadline has stored in part.** As GR26,
+  for a render or a launch that stores. The guest sees `Timeout` and
+  memory that part of the job wrote. On the hardware a job the firmware
+  stops for its time leaves the same (*from memory*, not measured).
+- **GR29. A deadline below a job that used to pass.** A job that today
+  takes longer than the deadline and passes with `Timeout` (GF57) is
+  stopped and fails. At 10 s no measured job is near: 3.29 s on
+  lavapipe, 1.87 s on RADV, and the 41 submissions of GZ27j 3.7 s. The
+  jobs of F5 are known only as "past 2 s" (GU31).
+
+**The unknowns.**
+
+- **GU29.** Which cases of the test tree end with a part refused by the
+  count (GR26). None of the 37. GZ32o counts the refusals in the lists
+  it runs.
+- **GU30.** Whether the guest's other vCPUs run while one is held in a
+  job, and at what length of a job the guest warns of a stalled CPU.
+  GZ32n reads the first from the VMM and measures the second on
+  lavapipe with a pinned small budget, by the kernel log of the guest.
+- **GU31.** The host time of the five jobs of F5 (a copy of 16 MiB).
+  GZ32n measures them on lavapipe before the deadline is fixed.
+
+**The cards**, in the form of the GZ table. The rules of the GZ table
+hold, with the lines of GR9 and MD15. No test asserts a time: the tests
+of the deadline pin it, as `set_step_budget` pins a budget.
+
+| Card | Title | What to do | Proof | Size | After | With |
+|---|---|---|---|---|---|---|
+| GZ32n | asahi GPU: a job has a deadline that is checked between its submissions | GD32: `JOB_DEADLINE_NS` in `queue.rs`, `RenderError::Late`, the check before each part of a render (`vulkan.rs`) and before each submission of a launch (`vulkan_kernels.rs`), the check after the job removed, a setter that pins the deadline for tests. GU30 and GU31. *Est.* 250 lines with tests. | Tests: at the engine, a job whose renderer returns `Ok` after 3 s of the test's clock retires with no `Timeout` (the test of `tests.rs` that expects `Timeout` today, turned), and one whose renderer returns `Late` gets `Timeout` and retires after the resume. On a device, with the deadline pinned to zero: a render in parts stops after its first part with `Late` and nothing of it is in guest RAM, and a launch that resumes stops after its first submission. The 37 again in the lavapipe container at the full budget and at a tenth: 37 pass and no line says `Timeout`. The five cases of F5 with their host times. | S | none | none |
+| GZ32o | asahi GPU: a render that stores nothing runs again when a part is refused | GD33 and GD34: the new starts in `vulkan.rs`, the divisor and `MAX_RENDER_STARTS` as values in `cdm.rs`, the line of GD34. GU29. *Est.* 200 lines with tests. | Tests: `cdm_tests.rs` for the sizes of each start. On a device: a looping draw under sixteen layers of overdraw that stores nothing, refused in a part today, is drawn with the bytes of the whole budget; the storing loop under the same overdraw keeps the refusal, and its line names the parts that stored. The two tests of overdraw of P4 change with it. The 37 again on lavapipe: 37 pass. | S | GZ32n | none |
+
+**Recommendation.** Card GZ32n now, with the deadline that GQ17 gives.
+It removes what P11 reports, gives the model its first bound in time for
+a job, and makes the answer to GQ14 mean what the operator was told.
+Card GZ32o after it: it is small and exact for the renders that store
+nothing, and no measured case needs it, so it may wait behind any row
+that clears cases. Do not build A3, A4, B3 or B4.
+
+- **GQ17. How long may one guest job run on the host before the model
+  stops it?** This is GQ14 asked again with the facts of GF56 to GF61:
+  the answer in parts gave no time. O1: 2 s, today's number, now a
+  stop: 3 of the 37 fail on lavapipe at the full budget and 4 at a
+  tenth, and the heaviest on RADV is 0.13 s under it. O2: 10 s: three
+  times the longest measured job, half of what a guest tolerates of a
+  held CPU (GF58, *from memory*), 100 parts of 100 ms. O3: 30 s: 300
+  parts of 100 ms, past the guest's warnings if GU30 confirms them.
+  O4: 90 s, the guest's 100 s less a margin: the most that any guest
+  can use, 900 parts of 100 ms, with the host GPU and one vCPU held
+  for a minute and a half by one job. Recommended: O2. Only the
+  operator can weigh a guest that holds the GPU against a stopped job.
+- **GQ18. Does `MAX_RENDER_PARTS` stay 4,096 under the deadline?** The
+  operator's answer to GQ14 stands as given, and its reason, seven
+  minutes, does not (GF61). O1: keep 4,096 and `MAX_RESUMES` as second
+  bounds: no code changes, and under a deadline of 10 s they end a job
+  first only when its parts average under 2.4 ms. O2: lower both to
+  what the deadline holds at 100 ms a part (100 at 10 s): a second
+  bound close to the first, which would refuse the jobs of 257 to 768
+  short parts that pass today at a tenth of the budget (P5).
+  Recommended: O1, a confirmation only.
 
 ### Risks of GS3
 
