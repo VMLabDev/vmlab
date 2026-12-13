@@ -379,9 +379,10 @@ fn a_child_two_levels_below_is_refused() {
 #[test]
 fn a_ghost_needs_allow_ghosts() {
     let mut img = testing::container();
-    // The last entry of the Preboot leaf, its j_file_extent record.
-    img.edit(testing::PRE_ROOT, |b| put16(b, 56 + 8 * 7 + 4, 0xffff));
-    refused_by(&img, &rules::BTREE_GHOST);
+    // The last entry of the Preboot leaf, its j_file_extent record, whose
+    // loss the stream rules see too.
+    img.edit(testing::PRE_ROOT, |b| put16(b, 56 + 8 * 8 + 4, 0xffff));
+    refused_among(&img, &rules::BTREE_GHOST);
 }
 
 #[test]

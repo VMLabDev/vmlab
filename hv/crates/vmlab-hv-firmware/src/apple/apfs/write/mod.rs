@@ -21,17 +21,21 @@
 //! - [`gpt`]: the GUID partition table around the container (AW1), and
 //!   its reader.
 //!
-//! - [`files`]: the inodes of directories and empty files, their directory
+//! - [`files`]: the inodes of directories and files, their directory
 //!   entries with the name hash, the sibling links of hard links and the
-//!   directory stats (AW6 part 1, card MC12c-w1).
+//!   directory stats (AW6 part 1, card MC12c-w1); the data streams of files
+//!   and extended attributes, embedded or in streams (AW6 part 2, card
+//!   MC12c-w2), which [`volume`] places with their file extents and the
+//!   extent-reference tree.
 //! - [`spaceman`]: the space manager, its free queues and the reaper
 //!   (AW2, AW9; card MC12b2), from the facts S1 to S18 of
 //!   [`super::spaceman::FACTS`] (MQ13).
 //!
-//! What the writer does not write: file content of its own (MC12d), a sealed volume, encryption (AW10: every volume has
-//! APFS_FS_UNENCRYPTED). The file extents a caller puts in a volume's
-//! records name blocks the caller fills; the writer places nothing there
-//! and marks them in use.
+//! What the writer does not write: a sealed volume, a clone, a sparse file,
+//! encryption (AW10: every volume has APFS_FS_UNENCRYPTED). The file
+//! extents a caller puts in a volume's records name blocks the caller
+//! fills; the writer places nothing there and marks them in use. The data
+//! of the files it is given goes into blocks it gives out, as every object.
 //!
 //! The layout, every object at transaction [`XID`]:
 //!
@@ -41,7 +45,7 @@
 //! | 1 to [`DESC_BLOCKS`] | the checkpoint descriptor area: the mapping block, then the superblock |
 //! | then [`DATA_BLOCKS`] blocks, or as many as its objects need | the checkpoint data area: the space manager, the reaper, the internal pool's and the main device's free queues (S18, O36) |
 //! | then | the internal pool's bitmap ring and the internal pool ([`spaceman::Plan`]) |
-//! | then, per volume | its file-system tree, its object map's tree, its object map, its extent-reference tree, its snapshot metadata tree, its superblock |
+//! | then, per volume | the data of its files and attribute streams, its file-system tree, its object map's tree, its object map, its extent-reference tree, its snapshot metadata tree, its superblock |
 //! | then | the container's object map's tree, then the object map |
 //!
 //! A block that a caller's file extent names is skipped by the placement.
@@ -54,6 +58,8 @@ pub mod gpt;
 pub mod spaceman;
 pub mod volume;
 
+#[cfg(test)]
+mod data_tests;
 #[cfg(test)]
 mod files_tests;
 #[cfg(test)]
