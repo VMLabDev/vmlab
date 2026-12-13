@@ -440,11 +440,21 @@ fn a_compressed_target_is_marked_uncompressed_and_a_solid_tile_is_filled() {
     }
     assert_eq!(px(15, 16), [0; 4], "outside the tile");
     assert_eq!(px(32, 16), [0; 4], "outside the tile");
-    // Copies that differ are refused, and so is a short buffer.
+    // GZ33j (C7 of GZ33c): copies that differ are memory the image never
+    // wrote, loaded as plain and counted; a short buffer is refused.
     let mut bad = guest.clone();
     bad[from + 4] ^= 1;
-    let why = base.load_meta(&bad, &meta, &mut packed).unwrap_err();
-    assert!(why.contains("copies that differ"), "{why}");
+    let mut plain_load = vec![0u8; base.packed_size()];
+    base.load(&bad, &mut plain_load);
+    let mut read = plain_load.clone();
+    assert_eq!(
+        base.load_meta(&bad, &meta, &mut read),
+        Ok(Decompressed {
+            solid: 0,
+            undefined: 1
+        })
+    );
+    assert!(read == plain_load, "the tile as its memory holds it");
     let why = base.load_meta(&guest, &meta[..8], &mut packed).unwrap_err();
     assert!(why.contains("the metadata is short"), "{why}");
     // GZ28l (F10): a mode that is neither plain nor solid is memory the
