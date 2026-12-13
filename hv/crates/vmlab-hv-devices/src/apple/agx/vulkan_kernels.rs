@@ -807,6 +807,18 @@ impl<'a> Dispatches<'a> {
     /// image of its own by a copy recorded into the command buffer, which
     /// leaves it ready for the compute stage.
     unsafe fn texture(&mut self, users: &mut UserVm, t: &TextureUse) -> VkResult<vk::ImageView> {
+        // GZ33i (C10 of GZ33d): llvmpipe rounds a filtered 8-bit unorm
+        // texel to 8 bits.
+        let widened;
+        let t = if self.gpu.features.widen_unorm8 {
+            widened = TextureUse {
+                image: sampling::widened_unorm8(t.image),
+                ..t.clone()
+            };
+            &widened
+        } else {
+            t
+        };
         let what = |e: String| format!("the texture at {:#x}: {e}", t.texture.address);
         if t.image.samples > 1 {
             // GZ32c (V12): a null descriptor of a multisampled binding reads
