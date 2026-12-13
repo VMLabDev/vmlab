@@ -1361,7 +1361,10 @@ impl Checker<'_, '_> {
                                     } else {
                                         self.refuse(
                                             &rules::SIBLING_LINK,
-                                            format!("{place}: a sibling field of {} bytes", data.len()),
+                                            format!(
+                                                "{place}: a sibling field of {} bytes",
+                                                data.len()
+                                            ),
                                         );
                                     }
                                 }
@@ -1639,7 +1642,8 @@ impl Checker<'_, '_> {
         sibling_maps: &BTreeMap<u64, u64>,
         s: Sentinel,
     ) {
-        let sentinel = |n: u64| n == volume::ROOT_DIR_PARENT || n == volume::ROOT_DIR_PARENT + s.mark;
+        let sentinel =
+            |n: u64| n == volume::ROOT_DIR_PARENT || n == volume::ROOT_DIR_PARENT + s.mark;
         let mut by_file: BTreeMap<u64, Vec<&Drec>> = BTreeMap::new();
         for d in drecs {
             if d.0 != volume::PURGEABLE_DIR_INO_NUM + s.mark {
@@ -1666,14 +1670,20 @@ impl Checker<'_, '_> {
                 match d.4 {
                     None if multi => self.refuse(
                         &rules::SIBLING_LINK,
-                        format!("{entry} of a file of {} links carries no sibling identifier", entries.len()),
+                        format!(
+                            "{entry} of a file of {} links carries no sibling identifier",
+                            entries.len()
+                        ),
                     ),
                     None => {}
                     Some(sib) => match sibling_links.get(&(*id, sib)) {
                         Some((parent, name)) if *parent == d.0 && *name == d.1 => {}
                         Some((parent, name)) => self.refuse(
                             &rules::SIBLING_LINK,
-                            format!("{entry}: its sibling {sib} names {} in {parent}", show(name)),
+                            format!(
+                                "{entry}: its sibling {sib} names {} in {parent}",
+                                show(name)
+                            ),
                         ),
                         None => self.refuse(
                             &rules::SIBLING_LINK,
@@ -1706,17 +1716,27 @@ impl Checker<'_, '_> {
             if parent_ok && !same {
                 self.refuse(
                     &rules::PRIMARY_LINK,
-                    format!("{place}: parent {}, its primary link is in {}", i.parent_id, p.0),
+                    format!(
+                        "{place}: parent {}, its primary link is in {}",
+                        i.parent_id, p.0
+                    ),
                 );
             }
             match &i.name {
                 Some(n) if *n != p.1 => self.refuse(
                     &rules::PRIMARY_LINK,
-                    format!("{place}: named {}, its primary link {}", show(n), show(&p.1)),
+                    format!(
+                        "{place}: named {}, its primary link {}",
+                        show(n),
+                        show(&p.1)
+                    ),
                 ),
                 None if multi => self.refuse(
                     &rules::PRIMARY_LINK,
-                    format!("{place}: a file of {} links without INO_EXT_TYPE_NAME", entries.len()),
+                    format!(
+                        "{place}: a file of {} links without INO_EXT_TYPE_NAME",
+                        entries.len()
+                    ),
                 ),
                 _ => {}
             }
@@ -1741,7 +1761,9 @@ impl Checker<'_, '_> {
             if !sibling_links.contains_key(&(*file, *sib)) {
                 self.refuse(
                     &rules::SIBLING_MAP,
-                    format!("{what}: the sibling map {sib} names inode {file}, which has no such link"),
+                    format!(
+                        "{what}: the sibling map {sib} names inode {file}, which has no such link"
+                    ),
                 );
             }
         }
@@ -1755,7 +1777,9 @@ impl Checker<'_, '_> {
         }
         let mut seen: HashMap<(u64, Vec<u32>), Vec<u8>> = HashMap::new();
         for d in drecs {
-            let Some(text) = d.1.strip_suffix(&[0]).and_then(|t| std::str::from_utf8(t).ok())
+            let Some(text) =
+                d.1.strip_suffix(&[0])
+                    .and_then(|t| std::str::from_utf8(t).ok())
             else {
                 continue;
             };
@@ -1817,7 +1841,8 @@ impl Checker<'_, '_> {
                             format!("{place}: keeps the stats {s}, its parent {parent:?}"),
                         );
                     }
-                    sums.entry(s).or_default().0 += u64::try_from(i.nchildren_or_nlink).unwrap_or(0);
+                    sums.entry(s).or_default().0 +=
+                        u64::try_from(i.nchildren_or_nlink).unwrap_or(0);
                 }
                 None if i.is_dir() && parent.is_some() => self.refuse(
                     &rules::DIR_STATS,
@@ -1844,7 +1869,9 @@ impl Checker<'_, '_> {
             if (*children, *size) != (c, t) {
                 self.refuse(
                     &rules::DIR_STATS,
-                    format!("{place}: {children} children and {size} bytes recorded, {c} and {t} found"),
+                    format!(
+                        "{place}: {children} children and {size} bytes recorded, {c} and {t} found"
+                    ),
                 );
             }
         }

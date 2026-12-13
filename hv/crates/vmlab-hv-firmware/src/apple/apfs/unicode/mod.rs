@@ -102,7 +102,17 @@ pub fn normalize(name: &str, case_fold: bool) -> Vec<u32> {
 pub fn fold_unsettled(ch: char) -> bool {
     matches!(
         u32::from(ch),
-        0x1f80..=0x1faf | 0x1fb2 | 0x1fb4 | 0x1fb7 | 0x1fc2 | 0x1fc4 | 0x1fc7 | 0x1ff2 | 0x1ff4 | 0x1ff7
+        0x1f80
+            ..=0x1faf
+                | 0x1fb2
+                | 0x1fb4
+                | 0x1fb7
+                | 0x1fc2
+                | 0x1fc4
+                | 0x1fc7
+                | 0x1ff2
+                | 0x1ff4
+                | 0x1ff7
     )
 }
 

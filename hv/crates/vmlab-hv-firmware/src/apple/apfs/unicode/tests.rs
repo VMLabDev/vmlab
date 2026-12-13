@@ -68,9 +68,6 @@ fn marks_are_put_in_the_order_of_their_classes() {
         vec![0x301, 0x62, 0x323]
     );
     // Folding changes U+0345 (class 240) into U+03B9 (class 0).
-    assert_eq!(
-        normalize("\u{1f80}", true),
-        vec![0x3b1, 0x313, 0x3b9]
-    );
+    assert_eq!(normalize("\u{1f80}", true), vec![0x3b1, 0x313, 0x3b9]);
     assert!(fold_unsettled('\u{1f80}') && !fold_unsettled('a'));
 }

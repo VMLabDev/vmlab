@@ -32,10 +32,10 @@ use super::super::object::{
 };
 use super::super::volume::{
     APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE, APFS_FS_UNENCRYPTED, APFS_INCOMPAT_CASE_INSENSITIVE,
-    APFS_INCOMPAT_NORMALIZATION_INSENSITIVE, APFS_MAGIC, APFS_TYPE_SIBLING_LINK, APFS_TYPE_DIR_REC, APFS_TYPE_FILE_EXTENT, APFS_TYPE_INODE, APFS_TYPE_XATTR,
-    APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, APFS_VOLUME_ENUM_SHIFT, INODE_VAL_LEN,
-    J_FILE_EXTENT_LEN_MASK, MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, S_IFDIR, S_IFLNK,
-    S_IFMT, S_IFREG, drec_name,
+    APFS_INCOMPAT_NORMALIZATION_INSENSITIVE, APFS_MAGIC, APFS_TYPE_DIR_REC, APFS_TYPE_FILE_EXTENT,
+    APFS_TYPE_INODE, APFS_TYPE_SIBLING_LINK, APFS_TYPE_XATTR, APFS_VOL_ROLE_DATA,
+    APFS_VOL_ROLE_SYSTEM, APFS_VOLUME_ENUM_SHIFT, INODE_VAL_LEN, J_FILE_EXTENT_LEN_MASK,
+    MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, drec_name,
 };
 use super::files::{self, FileSpec, Naming};
 use super::{Alloc, XID, btree, header, put16, put32, put64};
@@ -204,8 +204,9 @@ pub fn record_order(hashed: bool, a: &[u8], b: &[u8]) -> Ordering {
     let idb = (kb & OBJ_ID_MASK, (kb >> OBJ_TYPE_SHIFT) as u8);
     ida.cmp(&idb).then_with(|| match ida.1 {
         APFS_TYPE_XATTR => a.get(10..).cmp(&b.get(10..)),
-        APFS_TYPE_DIR_REC if hashed => (u32_le(a, 8) >> 10, a.get(12..))
-            .cmp(&(u32_le(b, 8) >> 10, b.get(12..))),
+        APFS_TYPE_DIR_REC if hashed => {
+            (u32_le(a, 8) >> 10, a.get(12..)).cmp(&(u32_le(b, 8) >> 10, b.get(12..)))
+        }
         APFS_TYPE_DIR_REC => a.get(10..).cmp(&b.get(10..)),
         APFS_TYPE_FILE_EXTENT | APFS_TYPE_SIBLING_LINK => u64_le(a, 8).cmp(&u64_le(b, 8)),
         _ => a.get(8..).cmp(&b.get(8..)),
@@ -255,8 +256,9 @@ pub(crate) fn write(
     let naming = v.naming();
     let mut records = match &v.records {
         Some(r) => r.clone(),
-        None => files::records(&v.files, naming, time)
-            .map_err(|e| format!("volume {}: {e}", v.name))?,
+        None => {
+            files::records(&v.files, naming, time).map_err(|e| format!("volume {}: {e}", v.name))?
+        }
     };
     if let Some((k, _)) = records.iter().find(|(k, _)| {
         u64_le(k, 0) >> OBJ_TYPE_SHIFT == u64::from(APFS_TYPE_DIR_REC)

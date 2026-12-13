@@ -16,8 +16,8 @@ use super::super::volume::{
 };
 use super::super::{Source, Window};
 use super::btree::{self, TreeSpec};
-use super::gpt::{self, DiskSpec};
 use super::files::Naming;
+use super::gpt::{self, DiskSpec};
 use super::volume::{VolumeSpec, dir_inode, empty_records, jkey, record_order};
 use super::{ContainerSpec, Image, XID, put16, put32, put64, write};
 

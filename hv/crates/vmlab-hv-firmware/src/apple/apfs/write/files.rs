@@ -217,7 +217,10 @@ pub fn records(
     let mut names: HashMap<(u64, Vec<u32>), u64> = HashMap::new();
     // The path of each item, as given, to its inode.
     let mut paths: HashMap<Vec<String>, u64> = HashMap::new();
-    for (id, name) in [(ROOT_DIR_INO_NUM, "root"), (PRIV_DIR_INO_NUM, "private-dir")] {
+    for (id, name) in [
+        (ROOT_DIR_INO_NUM, "root"),
+        (PRIV_DIR_INO_NUM, "private-dir"),
+    ] {
         index.insert(id, nodes.len());
         nodes.push(Node {
             id,
@@ -251,7 +254,13 @@ pub fn records(
             *paths
                 .get(dir_parts)
                 .filter(|id| nodes[index[id]].dir)
-                .ok_or_else(|| format!("{:?}: no directory {:?} before it", f.path, dir_parts.join("/")))?
+                .ok_or_else(|| {
+                    format!(
+                        "{:?}: no directory {:?} before it",
+                        f.path,
+                        dir_parts.join("/")
+                    )
+                })?
         };
         let key = (parent, compared(name, naming));
         if let Some(other) = names.get(&key) {
@@ -355,7 +364,11 @@ pub fn records(
             }
         }
         put64(&mut v, 48, flags);
-        let count = if n.dir { n.children } else { n.entries.len() as u64 };
+        let count = if n.dir {
+            n.children
+        } else {
+            n.entries.len() as u64
+        };
         put32(&mut v, 56, count as u32);
         put32(&mut v, 72, n.owner);
         put32(&mut v, 76, n.group);
@@ -380,14 +393,21 @@ pub fn records(
             put16(&mut d, 16, if n.dir { S_IFDIR } else { S_IFREG } >> 12);
             if let Some(ids) = sibs {
                 let sib = ids[i];
-                d.extend(xf_blob(&[(DREC_EXT_TYPE_SIBLING_ID, 0, sib.to_le_bytes().to_vec())]));
+                d.extend(xf_blob(&[(
+                    DREC_EXT_TYPE_SIBLING_ID,
+                    0,
+                    sib.to_le_bytes().to_vec(),
+                )]));
                 let mut k = jkey(n.id, APFS_TYPE_SIBLING_LINK);
                 k.extend(sib.to_le_bytes());
                 let mut s = dir.to_le_bytes().to_vec();
                 s.extend((name.len() as u16 + 1).to_le_bytes());
                 s.extend(with_nul(name));
                 out.push((k, s));
-                out.push((jkey(sib, APFS_TYPE_SIBLING_MAP), n.id.to_le_bytes().to_vec()));
+                out.push((
+                    jkey(sib, APFS_TYPE_SIBLING_MAP),
+                    n.id.to_le_bytes().to_vec(),
+                ));
             }
             out.push((drec_key(*dir, name, naming), d));
         }

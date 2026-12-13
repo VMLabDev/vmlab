@@ -133,7 +133,10 @@ fn the_name_hash_follows_page_79() {
     assert_eq!(volume::name_hash(b"hello.txt\0", false), Some(0x3896e4));
     // NFD (page 79) and, on a case-insensitive volume, folding (U1).
     let composed = volume::name_hash("caf\u{e9}\0".as_bytes(), false);
-    assert_eq!(composed, volume::name_hash("cafe\u{301}\0".as_bytes(), false));
+    assert_eq!(
+        composed,
+        volume::name_hash("cafe\u{301}\0".as_bytes(), false)
+    );
     assert_ne!(composed, volume::name_hash("CAF\u{c9}\0".as_bytes(), false));
     assert_eq!(composed, volume::name_hash("CAF\u{c9}\0".as_bytes(), true));
     assert_eq!(volume::name_hash(b"no-null", false), None);
@@ -552,7 +555,13 @@ fn directory_entry_rules() {
     // A hashed key on the Preboot volume, whose keys are plain (O4).
     let img = testing::container_with(|r| {
         r.retain(|e| volume::key_id(&e.0) != (16, 9));
-        r.push(testing::drec(16, "root_hash.img4", 17, volume::S_IFREG, true));
+        r.push(testing::drec(
+            16,
+            "root_hash.img4",
+            17,
+            volume::S_IFREG,
+            true,
+        ));
     });
     refused_among(&img, &rules::DIR_ENTRY_FORM);
 }

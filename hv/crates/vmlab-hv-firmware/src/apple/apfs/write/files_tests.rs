@@ -14,9 +14,9 @@ use super::super::volume::{
     APFS_TYPE_DIR_STATS, APFS_TYPE_INODE, APFS_TYPE_SIBLING_LINK, APFS_TYPE_SIBLING_MAP,
     APFS_VOL_ROLE_DATA, INODE_MAINTAIN_DIR_STATS, INODE_VAL_LEN, S_IFDIR,
 };
+use super::super::{u16_at, u32_at, u64_at};
 use super::files::{self, FileSpec, Naming, drec_key};
 use super::volume::{VolumeSpec, dir_inode, jkey, record_order};
-use super::super::{u16_at, u32_at, u64_at};
 use super::{ContainerSpec, Image, put32, put64, write};
 
 const BS: u32 = 4096;
@@ -186,7 +186,12 @@ fn round_trip(naming: Naming, files: &[FileSpec]) {
     // Its primary link is its first name.
     assert_eq!(inode.name.as_deref(), Some(&b"data\0"[..]));
     assert_eq!(inode.parent_id, vol.lookup(&c, "Users/two").unwrap());
-    assert_eq!(vol.records_of(&c, data, APFS_TYPE_SIBLING_LINK).unwrap().len(), 3);
+    assert_eq!(
+        vol.records_of(&c, data, APFS_TYPE_SIBLING_LINK)
+            .unwrap()
+            .len(),
+        3
+    );
     // The stats of Users count the entries of the three directories.
     let users = vol.lookup(&c, "Users").unwrap();
     let stats = vol.records_of(&c, users, APFS_TYPE_DIR_STATS).unwrap();
@@ -195,7 +200,10 @@ fn round_trip(naming: Naming, files: &[FileSpec]) {
     // on a volume with hashed keys; on one that folds, so is its case.
     let marks = "Library/Caches/A\u{323}\u{301}ngstro\u{308}m";
     assert_eq!(vol.lookup(&c, marks).is_ok(), naming.hashed);
-    assert_eq!(vol.lookup(&c, "LIBRARY/caches").is_ok(), naming.case_insensitive);
+    assert_eq!(
+        vol.lookup(&c, "LIBRARY/caches").is_ok(),
+        naming.case_insensitive
+    );
 }
 
 #[test]
@@ -207,7 +215,10 @@ fn a_tree_on_a_volume_with_plain_keys_reads_back() {
     let img = written(v);
     let c = Container::open(&img).unwrap();
     let vol = rvolume::volumes(&c).unwrap().remove(0).unwrap();
-    assert_ne!(vol.lookup(&c, "Readme").unwrap(), vol.lookup(&c, "README").unwrap());
+    assert_ne!(
+        vol.lookup(&c, "Readme").unwrap(),
+        vol.lookup(&c, "README").unwrap()
+    );
     assert_ne!(
         vol.lookup(&c, "Library/Caches/caf\u{e9}").unwrap(),
         vol.lookup(&c, "Library/Caches/cafe\u{301}").unwrap()
@@ -234,8 +245,15 @@ fn an_empty_volume_names_its_root_and_private_directory() {
         let c = Container::open(&img).unwrap();
         let vol = rvolume::volumes(&c).unwrap().remove(0).unwrap();
         assert_eq!(vol.child(&c, rvolume::ROOT_DIR_PARENT, "root").unwrap(), 2);
-        assert_eq!(vol.child(&c, rvolume::ROOT_DIR_PARENT, "private-dir").unwrap(), 3);
-        assert_eq!(vol.inode(&c, 2).unwrap().name.as_deref(), Some(&b"root\0"[..]));
+        assert_eq!(
+            vol.child(&c, rvolume::ROOT_DIR_PARENT, "private-dir")
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            vol.inode(&c, 2).unwrap().name.as_deref(),
+            Some(&b"root\0"[..])
+        );
     }
 }
 
@@ -252,12 +270,7 @@ fn refused_to_write(naming: Naming, files: Vec<FileSpec>, want: &str) {
 fn the_writer_refuses_what_the_volume_cannot_name() {
     let readme = || vec![FileSpec::file("Readme"), FileSpec::file("README")];
     refused_to_write(FOLDED, readme(), "[name-unique]");
-    let cafe = || {
-        vec![
-            FileSpec::file("caf\u{e9}"),
-            FileSpec::file("cafe\u{301}"),
-        ]
-    };
+    let cafe = || vec![FileSpec::file("caf\u{e9}"), FileSpec::file("cafe\u{301}")];
     refused_to_write(HASHED, cafe(), "[name-unique]");
     refused_to_write(FOLDED, cafe(), "[name-unique]");
     let long = format!("{}n", long_ascii());

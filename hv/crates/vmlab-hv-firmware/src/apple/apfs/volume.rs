@@ -503,7 +503,10 @@ impl Inode {
         let dir_stats = field(INO_EXT_TYPE_DIR_STATS_KEY)
             .map(|(_, _, d)| {
                 if d.len() < 8 {
-                    Err(format!("inode {id}: a directory stats field of {} bytes", d.len()))
+                    Err(format!(
+                        "inode {id}: a directory stats field of {} bytes",
+                        d.len()
+                    ))
                 } else {
                     Ok(u64_at(d, 0))
                 }
