@@ -179,9 +179,58 @@ pub fn pasteboard_argv(console_uid: u32, tool: &str) -> Vec<String> {
     ]
 }
 
+/// The callout nodes of `/dev` that are never the agent's port on the Apple
+/// M1 machine: the kernel's console (the first serial port, `uart0`, which
+/// AT2 of phase macos-m1 would share and AT1 does not) and the Bluetooth
+/// port every Mac has.
+const NOT_THE_AGENT: [&str; 2] = ["cu.debug-console", "cu.Bluetooth-Incoming-Port"];
+
+/// The agent's port on an Apple-silicon guest, from the names in `/dev`
+/// (phase macos-m1, A5 and MN21). The machine has no virtio-serial: the
+/// agent rides the second serial port (AT1), which the host serves as the
+/// board's UART (`agent_transport = "board-uart"`). A port named for the
+/// agent wins, as on an Intel guest; else the first other callout node in
+/// name order, the console and Bluetooth aside. Which name Apple's serial
+/// driver gives the second port is MU6, for a boot (MC5) to answer: this
+/// rule takes whatever it is.
+pub fn apple_silicon_port<'a>(names: impl IntoIterator<Item = &'a str>, agent: &str) -> Option<String> {
+    let own = format!("cu.{agent}");
+    let mut others: Vec<&str> = Vec::new();
+    for name in names {
+        if name == own {
+            return Some(own);
+        }
+        if name.starts_with("cu.") && !NOT_THE_AGENT.contains(&name) {
+            others.push(name);
+        }
+    }
+    others.sort_unstable();
+    others.first().map(|n| n.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Phase macos-m1, A5 (AT1): the agent's own node wins; else the first
+    /// other callout node, never the console or Bluetooth; none is none.
+    #[test]
+    fn the_apple_silicon_port_is_the_second_serial_port() {
+        let agent = "vmlab.agent.0";
+        assert_eq!(
+            apple_silicon_port(["cu.debug-console", "cu.uart2", "cu.vmlab.agent.0"], agent).as_deref(),
+            Some("cu.vmlab.agent.0")
+        );
+        assert_eq!(
+            apple_silicon_port(
+                ["tty.uart2", "cu.debug-console", "cu.uart2", "cu.Bluetooth-Incoming-Port", "null"],
+                agent
+            )
+            .as_deref(),
+            Some("cu.uart2")
+        );
+        assert_eq!(apple_silicon_port(["cu.debug-console", "tty.debug-console"], agent), None);
+    }
 
     const TAHOE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

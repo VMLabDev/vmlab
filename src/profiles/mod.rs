@@ -510,7 +510,7 @@ mod tests {
     fn the_raspberry_pi_profiles_put_the_agent_on_the_board_uart() {
         let set = ProfileSet::shipped().unwrap();
         for name in set.names() {
-            let want = matches!(name, "raspios" | "ubuntu-raspi" | "asahi");
+            let want = matches!(name, "raspios" | "ubuntu-raspi" | "asahi" | "macos-m1");
             let p = set.get(name).unwrap();
             assert_eq!(
                 p.agent_transport == AgentTransport::BoardUart,
@@ -615,6 +615,19 @@ mod tests {
             let p = set.get(name).unwrap();
             assert_eq!((p.apple_smc, p.input, p.tsc), (None, None, None), "{name}");
         }
+    }
+
+    /// Phase macos-m1, A6: `macos-m1` is eight vCPUs, the 8 GiB of the base
+    /// Mac mini, no display and no machine or firmware of its own (the board
+    /// gives them), the agent on the board's second serial port (A5, AT1).
+    #[test]
+    fn the_macos_m1_profile_is_the_m1_mac_without_a_display() {
+        let set = ProfileSet::shipped().unwrap();
+        let p = set.get(crate::config::model::MACOS_M1_PROFILE).unwrap();
+        assert_eq!((p.cpus, p.memory), (Some(8), Some(8 << 30)));
+        assert_eq!(p.agent_transport, AgentTransport::BoardUart);
+        assert_eq!((p.machine, p.firmware, p.display.as_deref()), (None, None, None));
+        assert_eq!(p.acpi_shutdown, Some(false));
     }
 
     /// `input` and `tsc` read their keywords and refuse others.

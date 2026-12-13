@@ -1,0 +1,738 @@
+//! The build of a macOS template for the Apple M1 machine (phase macos-m1,
+//! A2 and A3 of `hv/docs/plans/phase-macos-m1/DESIGN.md`, card MC14).
+//!
+//! A macOS template is a `board = "j274"` template on the `macos-m1`
+//! profile, built from the user's restore image: the file of the manifest
+//! entry `restore-image` (`hv/apple-assets/MANIFEST.toml`), which the user
+//! fetched and names by path. vmlab downloads no Apple file (C2). The build:
+//!
+//! 1. checks that the file is the manifest's restore image, by its size and
+//!    its SHA-256;
+//! 2. takes the macOS boot set out of it as the image holds it (RA1): the
+//!    kernel file, the device tree, the static trust cache and the SEP
+//!    firmware that the J274's build identity selects, each checked by the
+//!    size and SHA-256 that card MC2 measured (`MC2-REPORT.md`, "The boot
+//!    set"). They are sealed beside the disk, as `store::M1N1_FILE` sits
+//!    beside an Asahi disk, and the boot stage of vmlab-hv reads them
+//!    (`Boot::AppleKernelCollection`);
+//! 3. composes the disk with the APFS writer of B6b (card MC12). The writer
+//!    is built in parts, and the parts that are not built yet are a list
+//!    here ([`COMPOSER`]): while one is missing the build refuses, naming
+//!    each missing part and the card that builds it.
+//!
+//! The template the build seals carries the mark `apple-derived` (A3,
+//! `store::APPLE_DERIVED_FILE`): `template push`, `export` and the release
+//! refuse it.
+//!
+//! The zip reader here reads the restore image's central directory
+//! (ZIP64 included) and one member at a time, stored or deflated: the
+//! members of the boot set are small, and nothing else of the image is read.
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail, ensure};
+use sha2::{Digest, Sha256};
+
+use super::apple_assets::{self, Asset, u16_at, u32_at, u64_at};
+
+/// One file of the macOS boot set, as the restore image of the manifest
+/// holds it, and the name it is sealed under beside the template's disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BootFile {
+    /// The key of the build identity that selects it.
+    pub key: &'static str,
+    /// Its path in the restore image.
+    pub member: &'static str,
+    /// The name it is sealed under in the version directory.
+    pub file: &'static str,
+    /// Its size in bytes, as card MC2 measured it.
+    pub size: u64,
+    /// Its SHA-256, as card MC2 measured it.
+    pub sha256: &'static str,
+}
+
+/// The boot set of macOS 13.5 (22G74) for the J274 (`j274ap`), from the
+/// table "The boot set" of `MC2-REPORT.md` (card #1726): names, sizes and
+/// digests, facts of the user's file and none of its content.
+pub const BOOT_SET: [BootFile; 4] = [
+    BootFile {
+        key: "KernelCache",
+        member: "kernelcache.release.mac13g",
+        file: "macos-kernelcache.im4p",
+        size: 25_579_919,
+        sha256: "49847f11a6880e37867ef85fce54ea80e8a15cd41074182a25b0496eafb00bd8",
+    },
+    BootFile {
+        key: "DeviceTree",
+        member: "Firmware/all_flash/DeviceTree.j274ap.im4p",
+        file: "macos-devicetree.im4p",
+        size: 36_581,
+        sha256: "7a5e91b880a3b5623e6255bd0c724b676e58358543b489d45b8eb1669cf4a27b",
+    },
+    BootFile {
+        key: "StaticTrustCache",
+        member: "Firmware/096-63007-081.dmg.trustcache",
+        file: "macos-static.trustcache",
+        size: 329_161,
+        sha256: "aa1e7c6c505c10656d0adfafed1b6cc6e298079b191857a75662151a5979cd9f",
+    },
+    BootFile {
+        key: "SEP",
+        member: "Firmware/all_flash/sep-firmware.j274.RELEASE.im4p",
+        file: "macos-sep-firmware.im4p",
+        size: 6_179_054,
+        sha256: "021bea9c01646b2ffb17c910a4fda886a585d8c9a086a20405d7089f1e5a9acb",
+    },
+];
+
+/// The macOS boot set a version directory carries: the paths that the boot
+/// stage of vmlab-hv reads (`Boot::AppleKernelCollection`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootSet {
+    pub kernelcache: PathBuf,
+    pub device_tree: PathBuf,
+    pub trust_cache: PathBuf,
+    pub sep_firmware: PathBuf,
+}
+
+impl BootSet {
+    /// The boot set's files in the version directory `dir`.
+    pub fn in_dir(dir: &Path) -> BootSet {
+        let [kernel, tree, trust, sep] = BOOT_SET.map(|f| dir.join(f.file));
+        BootSet {
+            kernelcache: kernel,
+            device_tree: tree,
+            trust_cache: trust,
+            sep_firmware: sep,
+        }
+    }
+
+    /// The files of the set that are not there.
+    pub fn missing(&self) -> Vec<&Path> {
+        [
+            &self.kernelcache,
+            &self.device_tree,
+            &self.trust_cache,
+            &self.sep_firmware,
+        ]
+        .into_iter()
+        .filter(|p| !p.is_file())
+        .map(PathBuf::as_path)
+        .collect()
+    }
+}
+
+/// One part of the disk composer of B6b (the APFS writer, card MC12, the
+/// table "The APFS writer of B6b, by its parts" of the design).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    /// The code of the part in the design.
+    pub code: &'static str,
+    /// What it writes.
+    pub what: &'static str,
+    /// The card that builds it.
+    pub card: &'static str,
+    /// Whether it is built, and where.
+    pub built: Option<&'static str>,
+}
+
+/// The parts of the disk composer the build needs, as they stand. A part
+/// is marked built when its writer is merged (in
+/// `hv/crates/vmlab-hv-firmware/src/apple/apfs/write/`); the card that
+/// builds a part flips its line.
+pub const COMPOSER: [Part; 9] = [
+    Part {
+        code: "AW1",
+        what: "the GPT, the container superblock, the checkpoint areas and maps",
+        card: "MC12b1",
+        built: Some("apfs::write, apfs::write::gpt"),
+    },
+    Part {
+        code: "AW2",
+        what: "the space manager",
+        card: "MC12b2",
+        built: Some("apfs::write::spaceman"),
+    },
+    Part {
+        code: "AW3",
+        what: "the object maps",
+        card: "MC12b1",
+        built: Some("apfs::write"),
+    },
+    Part {
+        code: "AW4",
+        what: "the B-tree writer",
+        card: "MC12b1",
+        built: Some("apfs::write::btree"),
+    },
+    Part {
+        code: "AW5",
+        what: "the volume superblocks and the volume group",
+        card: "MC12b1",
+        built: Some("apfs::write::volume"),
+    },
+    Part {
+        code: "AW6",
+        what: "the records of a writable volume: inodes, directory entries, data streams, extents",
+        card: "MC12c",
+        built: None,
+    },
+    Part {
+        code: "AW7",
+        what: "the sealed system volume in place, from the user's container",
+        card: "MC12c",
+        built: None,
+    },
+    Part {
+        code: "AW8",
+        what: "the snapshot the system boots from",
+        card: "MC12c",
+        built: None,
+    },
+    Part {
+        code: "AW11",
+        what: "the content: the Preboot volume, the data volume, the agent with its launch \
+               description",
+        card: "MC12d",
+        built: None,
+    },
+];
+
+/// Why the composer cannot write the disk of a macOS template from
+/// `parts`: each missing part by its code, what it writes and its card.
+/// `None` once every part is built.
+pub fn composer_refusal(parts: &[Part]) -> Option<String> {
+    let missing: Vec<String> = parts
+        .iter()
+        .filter(|p| p.built.is_none())
+        .map(|p| format!("{} ({}, card {})", p.code, p.what, p.card))
+        .collect();
+    (!missing.is_empty()).then(|| {
+        format!(
+            "the disk composer of B6b (phase macos-m1, card MC12) cannot write a macOS disk \
+             yet: it lacks {}",
+            missing.join("; ")
+        )
+    })
+}
+
+/// SHA-256 of what `reader` yields, in lower-case hex.
+fn digest(reader: impl Read) -> Result<String> {
+    let mut hasher = Sha256::new();
+    crate::hashing::feed(reader, &mut hasher)?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Check that `path` is the restore image of the manifest entry `asset`: its
+/// size, then (when `full`) its SHA-256. The words name the manifest path.
+pub fn check_restore_image(path: &Path, asset: &Asset, full: bool) -> Result<()> {
+    let want = asset.repo_path();
+    let size = std::fs::metadata(path)
+        .with_context(|| format!("reading the restore image {}", path.display()))?
+        .len();
+    ensure!(
+        asset.size == 0 || size == asset.size,
+        "{} is not the restore image of {want}: it has {size} bytes, the manifest {} — fetch it \
+         with `just apple-assets::fetch` (phase macos-m1, A2)",
+        path.display(),
+        asset.size
+    );
+    if full && !asset.sha256.is_empty() {
+        let found = digest(File::open(path)?)?;
+        ensure!(
+            found == asset.sha256,
+            "{} is not the restore image of {want}: its SHA-256 is {found}, the manifest's {} \
+             (phase macos-m1, A2)",
+            path.display(),
+            asset.sha256
+        );
+    }
+    Ok(())
+}
+
+/// One member of a zip archive's central directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Member {
+    name: String,
+    method: u16,
+    compressed: u64,
+    size: u64,
+    local: u64,
+}
+
+/// The members of a central directory, with ZIP64's sizes and offsets.
+fn members(dir: &[u8]) -> Result<Vec<Member>> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while dir.get(at..at + 4) == Some(b"PK\x01\x02") {
+        let field = |off: usize, width: usize| -> Result<u64> {
+            match width {
+                2 => u16_at(dir, at + off),
+                _ => u32_at(dir, at + off),
+            }
+            .context("a central directory entry is cut short")
+        };
+        let method = field(10, 2)? as u16;
+        let mut compressed = field(20, 4)?;
+        let mut size = field(24, 4)?;
+        let name_len = field(28, 2)? as usize;
+        let extra_len = field(30, 2)? as usize;
+        let comment_len = field(32, 2)? as usize;
+        let mut local = field(42, 4)?;
+        let name_at = at + 46;
+        let name = dir
+            .get(name_at..name_at + name_len)
+            .context("a central directory name is cut short")?;
+        let extra = dir
+            .get(name_at + name_len..name_at + name_len + extra_len)
+            .context("a central directory extra field is cut short")?;
+        // ZIP64's extended information (header 0x0001): the fields whose
+        // 32-bit slot holds 0xffffffff, in this order.
+        let mut x = 0usize;
+        while x + 4 <= extra.len() {
+            let id = u16_at(extra, x).unwrap_or(0);
+            let len = u16_at(extra, x + 2).unwrap_or(0) as usize;
+            let body = extra.get(x + 4..x + 4 + len).unwrap_or(&[]);
+            if id == 1 {
+                let mut y = 0usize;
+                for slot in [&mut size, &mut compressed, &mut local] {
+                    if *slot == 0xffff_ffff {
+                        *slot = u64_at(body, y).context("a ZIP64 field is cut short")?;
+                        y += 8;
+                    }
+                }
+            }
+            x += 4 + len;
+        }
+        out.push(Member {
+            name: String::from_utf8_lossy(name).into_owned(),
+            method,
+            compressed,
+            size,
+            local,
+        });
+        at = name_at + name_len + extra_len + comment_len;
+    }
+    Ok(out)
+}
+
+/// Copy the member `m` of the archive `file` to `dest`, inflating it when
+/// it is deflated, and return the SHA-256 of what was written.
+fn extract(file: &mut File, m: &Member, dest: &Path) -> Result<String> {
+    let mut header = [0u8; 30];
+    file.seek(SeekFrom::Start(m.local))?;
+    file.read_exact(&mut header)
+        .with_context(|| format!("reading the local header of {}", m.name))?;
+    ensure!(
+        &header[..4] == b"PK\x03\x04",
+        "{} has no local header at {}",
+        m.name,
+        m.local
+    );
+    let skip = u16_at(&header, 26).unwrap_or(0) + u16_at(&header, 28).unwrap_or(0);
+    file.seek(SeekFrom::Start(m.local + 30 + skip))?;
+    let raw = file.by_ref().take(m.compressed);
+    let mut reader: Box<dyn Read + '_> = match m.method {
+        0 => Box::new(raw),
+        8 => Box::new(flate2::read::DeflateDecoder::new(raw)),
+        other => bail!("{} is compressed with method {other}, not stored or deflated", m.name),
+    };
+    let mut out =
+        File::create(dest).with_context(|| format!("cannot create {}", dest.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut written = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        written += n as u64;
+        ensure!(
+            written <= m.size,
+            "{} inflates past its recorded size {}",
+            m.name,
+            m.size
+        );
+        hasher.update(&buf[..n]);
+        out.write_all(&buf[..n])?;
+    }
+    ensure!(
+        written == m.size,
+        "{} holds {written} bytes, its directory {}",
+        m.name,
+        m.size
+    );
+    out.sync_all()?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Take the files of `set` out of the restore image `ipsw` into `dest`,
+/// each under its sealed name and checked by its size and SHA-256. A file
+/// that the image lacks, or that differs, is refused by its key and path.
+pub fn extract_boot_set(ipsw: &Path, set: &[BootFile], dest: &Path) -> Result<()> {
+    let mut file =
+        File::open(ipsw).with_context(|| format!("reading the restore image {}", ipsw.display()))?;
+    let size = file.metadata()?.len();
+    let dir = apple_assets::zip_directory(&mut file, size)?
+        .with_context(|| format!("{} is not a zip archive, as a restore image is", ipsw.display()))?;
+    let found = members(&dir)?;
+    std::fs::create_dir_all(dest).with_context(|| format!("cannot create {}", dest.display()))?;
+    for want in set {
+        let m = found
+            .iter()
+            .find(|m| m.name == want.member)
+            .with_context(|| {
+                format!(
+                    "the restore image has no {} ({}), which the J274 boots",
+                    want.member, want.key
+                )
+            })?;
+        ensure!(
+            m.size == want.size,
+            "the restore image's {} ({}) has {} bytes, the boot set of 13.5 {}",
+            want.member,
+            want.key,
+            m.size,
+            want.size
+        );
+        let to = dest.join(want.file);
+        let sha = extract(&mut file, m, &to)?;
+        ensure!(
+            sha == want.sha256,
+            "the restore image's {} ({}) has the SHA-256 {sha}, the boot set of 13.5 {}",
+            want.member,
+            want.key,
+            want.sha256
+        );
+    }
+    Ok(())
+}
+
+/// The restore image a macOS template definition names: a local path,
+/// relative to the template root. Validation refuses every other source.
+pub fn restore_image_of(def: &crate::config::model::TemplateDef, root: &Path) -> Result<PathBuf> {
+    use crate::config::model::{ArtefactSource, TemplateSource};
+    let image = apple_assets::restore_image_path();
+    match &def.source {
+        TemplateSource::Image(ArtefactSource::Path { path, .. }) => Ok(root.join(path)),
+        TemplateSource::Image(ArtefactSource::Url { .. }) => bail!(
+            "template \"{}\": vmlab downloads no Apple file — fetch the restore image with `just \
+             apple-assets::fetch` and name it by path, `source \"image\" {{ path = \"{image}\" }}` \
+             (phase macos-m1, C2)",
+            def.name
+        ),
+        TemplateSource::Template { .. } => bail!(
+            "template \"{}\": a layered macOS build boots macOS to run its steps, which waits for \
+             stage MS5 of phase macos-m1 — build from the restore image",
+            def.name
+        ),
+        _ => bail!(
+            "template \"{}\": a macOS build starts from the user's restore image — `source \
+             \"image\" {{ path = \"{image}\" }}` (phase macos-m1, A2)",
+            def.name
+        ),
+    }
+}
+
+/// The steps of a macOS template build up to the disk: the check of the
+/// restore image, the boot set into `work`, then the composer, which
+/// refuses while a part of it is missing ([`COMPOSER`]). Returns the boot
+/// set in `work` once the composer can write the disk; it cannot yet, so
+/// today this ends in the composer's refusal.
+pub fn prepare(
+    def: &crate::config::model::TemplateDef,
+    root: &Path,
+    work: &Path,
+    log: &dyn Fn(String),
+) -> Result<BootSet> {
+    let image = restore_image_of(def, root)?;
+    let asset = apple_assets::entry(apple_assets::RESTORE_IMAGE)?;
+    log(format!(
+        "macos-m1: checking {} against {} (size and SHA-256)\n",
+        image.display(),
+        asset.repo_path()
+    ));
+    check_restore_image(&image, &asset, true)?;
+    let dest = work.join("boot-set");
+    log(format!(
+        "macos-m1: taking the boot set of the J274 out of the restore image into {}\n",
+        dest.display()
+    ));
+    extract_boot_set(&image, &BOOT_SET, &dest)?;
+    if let Some(why) = composer_refusal(&COMPOSER) {
+        bail!("template \"{}\": {why}", def.name);
+    }
+    Ok(BootSet::in_dir(&dest))
+}
+
+#[cfg(test)]
+mod tests {
+    //! Every Apple file here is made-up bytes (rule C2): the archives are
+    //! built in memory by the test, with names of the restore image and
+    //! contents of the test's own.
+    use super::*;
+
+    /// One member of a made-up archive.
+    struct Entry<'a> {
+        name: &'a str,
+        data: &'a [u8],
+        deflate: bool,
+        zip64: bool,
+    }
+
+    /// A zip archive of `entries`, each stored or deflated, its sizes and
+    /// offset in ZIP64's extra field where asked.
+    fn zip(entries: &[Entry<'_>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut dir = Vec::new();
+        for e in entries {
+            let body = if e.deflate {
+                let mut enc =
+                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                enc.write_all(e.data).unwrap();
+                enc.finish().unwrap()
+            } else {
+                e.data.to_vec()
+            };
+            let method: u16 = if e.deflate { 8 } else { 0 };
+            let offset = out.len() as u64;
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&[45, 0, 0, 0]);
+            out.extend_from_slice(&method.to_le_bytes());
+            out.extend_from_slice(&[0; 16]);
+            out.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(e.name.as_bytes());
+            out.extend_from_slice(&body);
+            let (c32, s32, o32, extra) = if e.zip64 {
+                let mut x = Vec::new();
+                x.extend_from_slice(&1u16.to_le_bytes());
+                x.extend_from_slice(&24u16.to_le_bytes());
+                x.extend_from_slice(&(e.data.len() as u64).to_le_bytes());
+                x.extend_from_slice(&(body.len() as u64).to_le_bytes());
+                x.extend_from_slice(&offset.to_le_bytes());
+                (u32::MAX, u32::MAX, u32::MAX, x)
+            } else {
+                (
+                    body.len() as u32,
+                    e.data.len() as u32,
+                    offset as u32,
+                    Vec::new(),
+                )
+            };
+            dir.extend_from_slice(b"PK\x01\x02");
+            dir.extend_from_slice(&[45, 0, 45, 0, 0, 0]);
+            dir.extend_from_slice(&method.to_le_bytes());
+            dir.extend_from_slice(&[0; 8]);
+            dir.extend_from_slice(&c32.to_le_bytes());
+            dir.extend_from_slice(&s32.to_le_bytes());
+            dir.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
+            dir.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+            dir.extend_from_slice(&[0; 8]);
+            dir.extend_from_slice(&[0; 4]);
+            dir.extend_from_slice(&o32.to_le_bytes());
+            dir.extend_from_slice(e.name.as_bytes());
+            dir.extend_from_slice(&extra);
+        }
+        let dir_offset = out.len() as u32;
+        out.extend_from_slice(&dir);
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&[0; 4]);
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(dir.len() as u32).to_le_bytes());
+        out.extend_from_slice(&dir_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    /// A boot set of made-up files: each the members of [`BOOT_SET`] with
+    /// the size and digest of the test's bytes.
+    fn made_up_set(bodies: &[Vec<u8>; 4]) -> [BootFile; 4] {
+        let mut set = BOOT_SET;
+        for (f, body) in set.iter_mut().zip(bodies) {
+            f.size = body.len() as u64;
+            f.sha256 = Box::leak(hex::encode(Sha256::digest(body)).into_boxed_str());
+        }
+        set
+    }
+
+    fn bodies() -> [Vec<u8>; 4] {
+        [
+            b"made-up kernel file ".repeat(200),
+            b"made-up tree".to_vec(),
+            b"made-up trust cache ".repeat(50),
+            b"made-up sep firmware".to_vec(),
+        ]
+    }
+
+    /// A2: the build takes the four files of the J274's boot set out of the
+    /// restore image, stored, deflated and behind ZIP64's fields alike, and
+    /// seals each under its own name, unchanged.
+    #[test]
+    fn the_boot_set_comes_out_of_the_restore_image_as_it_holds_it() {
+        let bodies = bodies();
+        let set = made_up_set(&bodies);
+        let entries: Vec<Entry<'_>> = set
+            .iter()
+            .zip(&bodies)
+            .enumerate()
+            .map(|(i, (f, body))| Entry {
+                name: f.member,
+                data: body,
+                deflate: i % 2 == 0,
+                zip64: i >= 2,
+            })
+            .chain([Entry {
+                name: "BuildManifest.plist",
+                data: b"<plist/>",
+                deflate: false,
+                zip64: false,
+            }])
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let ipsw = dir.path().join("restore.ipsw");
+        std::fs::write(&ipsw, zip(&entries)).unwrap();
+        let out = dir.path().join("boot-set");
+        extract_boot_set(&ipsw, &set, &out).unwrap();
+        let sealed = BootSet::in_dir(&out);
+        assert!(sealed.missing().is_empty(), "{:?}", sealed.missing());
+        assert_eq!(std::fs::read(&sealed.kernelcache).unwrap(), bodies[0]);
+        assert_eq!(std::fs::read(&sealed.device_tree).unwrap(), bodies[1]);
+        assert_eq!(std::fs::read(&sealed.trust_cache).unwrap(), bodies[2]);
+        assert_eq!(std::fs::read(&sealed.sep_firmware).unwrap(), bodies[3]);
+    }
+
+    /// A file of the boot set that the image lacks, or that is not the one
+    /// MC2 measured, is refused by its key and its path in the image.
+    #[test]
+    fn a_missing_or_different_boot_file_is_refused_by_name() {
+        let bodies = bodies();
+        let set = made_up_set(&bodies);
+        let dir = tempfile::tempdir().unwrap();
+        let ipsw = dir.path().join("restore.ipsw");
+        let three: Vec<Entry<'_>> = set[..3]
+            .iter()
+            .zip(&bodies)
+            .map(|(f, body)| Entry {
+                name: f.member,
+                data: body,
+                deflate: false,
+                zip64: false,
+            })
+            .collect();
+        std::fs::write(&ipsw, zip(&three)).unwrap();
+        let err = extract_boot_set(&ipsw, &set, &dir.path().join("a")).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("sep-firmware.j274.RELEASE.im4p") && err.contains("SEP"),
+            "{err}"
+        );
+        let mut changed = bodies.clone();
+        changed[1] = b"made-up treE".to_vec();
+        let entries: Vec<Entry<'_>> = set
+            .iter()
+            .zip(&changed)
+            .map(|(f, body)| Entry {
+                name: f.member,
+                data: body,
+                deflate: true,
+                zip64: false,
+            })
+            .collect();
+        std::fs::write(&ipsw, zip(&entries)).unwrap();
+        let err = extract_boot_set(&ipsw, &set, &dir.path().join("b")).unwrap_err();
+        let err = format!("{err:#}");
+        assert!(
+            err.contains("DeviceTree.j274ap.im4p") && err.contains("SHA-256"),
+            "{err}"
+        );
+        std::fs::write(&ipsw, b"not a zip").unwrap();
+        assert!(extract_boot_set(&ipsw, &set, &dir.path().join("c")).is_err());
+    }
+
+    /// A2: a file that is not the manifest's restore image is refused by its
+    /// size, then by its SHA-256, naming the manifest path.
+    #[test]
+    fn a_file_that_is_not_the_manifest_restore_image_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = b"a stand-in for the restore image";
+        let path = dir.path().join("restore.ipsw");
+        std::fs::write(&path, data).unwrap();
+        let mut asset = Asset {
+            name: "restore-image".into(),
+            path: "macos/{version}/restore.ipsw".into(),
+            version: "99.0".into(),
+            size: data.len() as u64 + 1,
+            sha256: hex::encode(Sha256::digest(data)),
+        };
+        let err = check_restore_image(&path, &asset, true).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("hv/apple-assets/macos/99.0/restore.ipsw"),
+            "{err}"
+        );
+        asset.size = data.len() as u64;
+        check_restore_image(&path, &asset, true).unwrap();
+        asset.sha256 = "0".repeat(64);
+        check_restore_image(&path, &asset, false).unwrap();
+        let err = check_restore_image(&path, &asset, true).unwrap_err();
+        assert!(err.to_string().contains("SHA-256"), "{err}");
+    }
+
+    /// The composer refuses by name while a part of B6b is missing, naming
+    /// each such part and its card, and says nothing once all are built.
+    #[test]
+    fn the_composer_refuses_naming_each_missing_part() {
+        let why = composer_refusal(&COMPOSER).expect("MC12c and MC12d are not built");
+        for p in COMPOSER.iter().filter(|p| p.built.is_none()) {
+            assert!(why.contains(p.code) && why.contains(p.card), "{why}");
+        }
+        for p in COMPOSER.iter().filter(|p| p.built.is_some()) {
+            assert!(!why.contains(&format!("{} (", p.code)), "{why}");
+        }
+        let all = COMPOSER.map(|p| Part {
+            built: Some("here"),
+            ..p
+        });
+        assert_eq!(composer_refusal(&all), None);
+    }
+
+    /// The table of the boot set is the four files the boot stage reads,
+    /// each with a measured size and a SHA-256, sealed under names of their
+    /// own.
+    #[test]
+    fn the_boot_set_table_names_four_files_with_their_facts() {
+        let keys: Vec<_> = BOOT_SET.iter().map(|f| f.key).collect();
+        assert_eq!(keys, ["KernelCache", "DeviceTree", "StaticTrustCache", "SEP"]);
+        for f in BOOT_SET {
+            assert!(f.size > 0 && f.sha256.len() == 64, "{f:?}");
+            assert!(f.file.starts_with("macos-"), "{f:?}");
+        }
+    }
+
+    /// F3: with the user's restore image at the manifest path (or in
+    /// `VMLAB_APPLE_ASSETS`), the build's first two steps hold on the real
+    /// file: it has the manifest's size, and the boot set of the J274 comes
+    /// out of it with the sizes and digests MC2 measured. Without the file
+    /// the test skips, naming the path. The full SHA-256 of the image is
+    /// left to the build: it reads 13 GB.
+    #[test]
+    fn the_users_restore_image_yields_the_boot_set() {
+        let image = match apple_assets::require(apple_assets::RESTORE_IMAGE) {
+            Ok(path) => path,
+            Err(skip) => {
+                eprintln!("skipped: {skip}");
+                return;
+            }
+        };
+        let asset = apple_assets::entry(apple_assets::RESTORE_IMAGE).unwrap();
+        check_restore_image(&image, &asset, false).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        extract_boot_set(&image, &BOOT_SET, out.path()).unwrap();
+        assert!(BootSet::in_dir(out.path()).missing().is_empty());
+    }
+}

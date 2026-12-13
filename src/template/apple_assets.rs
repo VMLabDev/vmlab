@@ -68,6 +68,56 @@ pub fn manifest() -> Result<Vec<Asset>> {
     parse_manifest(MANIFEST)
 }
 
+/// The name of the restore image's manifest entry: the file a macOS
+/// template build reads (phase macos-m1, A2).
+pub const RESTORE_IMAGE: &str = "restore-image";
+
+/// The compiled-in manifest's entry `name`.
+pub fn entry(name: &str) -> Result<Asset> {
+    manifest()?
+        .into_iter()
+        .find(|a| a.name == name)
+        .with_context(|| format!("hv/apple-assets/MANIFEST.toml has no entry {name:?}"))
+}
+
+/// Where the user puts the restore image, relative to the repository, for
+/// the words of a refusal.
+pub fn restore_image_path() -> String {
+    entry(RESTORE_IMAGE)
+        .map(|a| a.repo_path())
+        .unwrap_or_else(|_| "hv/apple-assets/macos/<version>/restore.ipsw".into())
+}
+
+/// The Apple file of manifest entry `name` for a test (rule F3 of phase
+/// macos-m1, the Rust side of `scripts/apple_assets.py`'s `require`): the
+/// file in the directory `VMLAB_APPLE_ASSETS` names, else in this
+/// checkout's `hv/apple-assets/`. `Err` holds the words of the skip, which
+/// name the manifest path; a test prints them and returns.
+pub fn require(name: &str) -> std::result::Result<std::path::PathBuf, String> {
+    let asset = entry(name).map_err(|e| format!("{e:#}"))?;
+    if asset.path.contains("{version}") && asset.version.is_empty() {
+        return Err(format!(
+            "needs the Apple file {} (its version is open, QM1)",
+            asset.repo_path()
+        ));
+    }
+    let rel = asset
+        .repo_path()
+        .trim_start_matches("hv/apple-assets/")
+        .to_string();
+    let dirs = std::env::var_os("VMLAB_APPLE_ASSETS")
+        .map(std::path::PathBuf::from)
+        .into_iter()
+        .chain([Path::new(env!("CARGO_MANIFEST_DIR")).join("hv/apple-assets")]);
+    for dir in dirs {
+        let path = dir.join(&rel);
+        if path.is_file() {
+            return Ok(path);
+        }
+    }
+    Err(format!("needs the Apple file {}, absent", asset.repo_path()))
+}
+
 fn parse_manifest(text: &str) -> Result<Vec<Asset>> {
     let manifest: Manifest = toml::from_str(text).context("hv/apple-assets/MANIFEST.toml")?;
     anyhow::ensure!(
@@ -119,68 +169,81 @@ pub fn signature(head: &[u8], tail: &[u8]) -> Option<String> {
 /// Why a file named `name` is an Apple file by its extension.
 pub fn name_refusal(name: &str) -> Option<String> {
     let lower = name.to_ascii_lowercase();
-    EXTENSIONS
-        .iter()
-        .find(|e| lower.ends_with(*e))
-        .map(|e| format!("has the Apple extension {e}"))
+    if let Some(e) = EXTENSIONS.iter().find(|e| lower.ends_with(*e)) {
+        return Some(format!("has the Apple extension {e}"));
+    }
+    // The mark file of a template made from the user's Apple files (phase
+    // macos-m1, A3).
+    (Path::new(name).file_name() == Some(std::ffi::OsStr::new(super::store::APPLE_DERIVED_FILE)))
+        .then(|| "is the mark of a template made from Apple files (apple-derived)".to_string())
 }
 
-fn u16_at(b: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn u16_at(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from(u16::from_le_bytes(
         b.get(at..at + 2)?.try_into().ok()?,
     )))
 }
 
-fn u32_at(b: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn u32_at(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from(u32::from_le_bytes(
         b.get(at..at + 4)?.try_into().ok()?,
     )))
 }
 
-fn u64_at(b: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn u64_at(b: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(b.get(at..at + 8)?.try_into().ok()?))
 }
 
-/// Whether the zip archive `file` (of `size` bytes) has an IPSW's manifest
-/// at its top. A file that is not a well-formed zip is not one.
-fn is_ipsw(file: &mut File, size: u64) -> Result<bool> {
+/// The central directory of the zip archive `file` (of `size` bytes), with
+/// ZIP64's records followed. `None` for a file that is not a well-formed
+/// zip, or whose directory is larger than [`ZIP_DIRECTORY_MAX`].
+pub(crate) fn zip_directory(file: &mut File, size: u64) -> Result<Option<Vec<u8>>> {
     let start = size.saturating_sub(ZIP_END);
     file.seek(SeekFrom::Start(start))?;
     let mut end = Vec::new();
     file.by_ref().take(ZIP_END).read_to_end(&mut end)?;
     let Some(eocd) = end.windows(4).rposition(|w| w == b"PK\x05\x06") else {
-        return Ok(false);
+        return Ok(None);
     };
     let record = &end[eocd..];
     let (Some(mut dir_size), Some(mut dir_offset)) = (u32_at(record, 12), u32_at(record, 16))
     else {
-        return Ok(false);
+        return Ok(None);
     };
     if dir_size == 0xffff_ffff || dir_offset == 0xffff_ffff {
         // ZIP64: the locator sits just before the end record.
         let Some(locator) = eocd.checked_sub(20).map(|at| &end[at..eocd]) else {
-            return Ok(false);
+            return Ok(None);
         };
         if &locator[..4] != b"PK\x06\x07" {
-            return Ok(false);
+            return Ok(None);
         }
         let Some(record_at) = u64_at(locator, 8) else {
-            return Ok(false);
+            return Ok(None);
         };
         let mut record = [0u8; 56];
         file.seek(SeekFrom::Start(record_at))?;
         if file.read_exact(&mut record).is_err() || &record[..4] != b"PK\x06\x06" {
-            return Ok(false);
+            return Ok(None);
         }
         dir_size = u64_at(&record, 40).unwrap_or(0);
         dir_offset = u64_at(&record, 48).unwrap_or(0);
     }
     if dir_size > ZIP_DIRECTORY_MAX || dir_offset.saturating_add(dir_size) > size {
-        return Ok(false);
+        return Ok(None);
     }
     let mut dir = vec![0u8; dir_size as usize];
     file.seek(SeekFrom::Start(dir_offset))?;
     file.read_exact(&mut dir)?;
+    Ok(Some(dir))
+}
+
+/// Whether the zip archive `file` (of `size` bytes) has an IPSW's manifest
+/// at its top. A file that is not a well-formed zip is not one.
+fn is_ipsw(file: &mut File, size: u64) -> Result<bool> {
+    let Some(dir) = zip_directory(file, size)? else {
+        return Ok(false);
+    };
     let mut at = 0usize;
     while dir.get(at..at + 4) == Some(b"PK\x01\x02") {
         let (Some(name_len), Some(extra), Some(comment)) = (

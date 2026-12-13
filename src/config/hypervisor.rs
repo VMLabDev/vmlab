@@ -1065,7 +1065,19 @@ pub fn qemu_refusals(machine: MachineCfg<'_>, selection: &HypervisorSelection) -
 /// and a passed-through device's are not vmlab-hv's to save (HV phase-2 D9);
 /// offline snapshots are unaffected. USB devices are refused while attached,
 /// on either hypervisor, by [`crate::usb::snapshot_refusal`].
+///
+/// macOS on the Apple M1 machine (phase macos-m1, A7) takes no online
+/// snapshot until the state of every coprocessor model it talks to is in
+/// the snapshot.
 pub fn vmlab_online_snapshot_refusal(hardware: &ResolvedVm) -> Option<String> {
+    if crate::config::model::is_macos_m1(hardware.board, hardware.profile.as_deref()) {
+        return Some(format!(
+            "\"{}\" is macOS on the Apple M1 machine, whose coprocessor models do not keep \
+             their state in a snapshot yet (phase macos-m1, A7) — stop the machine and take an \
+             offline snapshot instead",
+            hardware.name
+        ));
+    }
     let gpu = hardware.gpu.as_ref()?;
     let what = match gpu.mode {
         GpuMode::Passthrough => "a host GPU passed through (`gpu { mode = \"passthrough\" }`)",
@@ -1993,6 +2005,25 @@ mod tests {
         // GS1-GPU.md GQ3: the M1's GPU is refused as HV D9 says, in GS1.
         let agx = vmlab_online_snapshot_refusal(&hw(r#"gpu { mode = "agx" }"#)).unwrap();
         assert!(agx.contains("Apple M1's GPU"), "{agx}");
+    }
+
+    /// Phase macos-m1, A7: macOS on the Apple M1 machine takes no online
+    /// snapshot; Linux on the same machine (`asahi`) is not refused for it.
+    #[test]
+    fn macos_on_the_m1_refuses_online_snapshots() {
+        let hw = |profile: &str| {
+            let file = lab(&format!(
+                r#"lab "l" {{ vm "v" {{ template = "aarch64/mac" arch = "aarch64" board = "j274" profile = "{profile}" }} }}"#
+            ));
+            let crate::config::model::MachineCfg::Vm(vm) = file.lab.machine("v").unwrap() else {
+                unreachable!()
+            };
+            crate::qemu::resolve_vm(vm, None, &crate::profiles::ProfileSet::shipped().unwrap())
+                .unwrap()
+        };
+        let why = vmlab_online_snapshot_refusal(&hw("macos-m1")).unwrap();
+        assert!(why.contains("macos-m1, A7") && why.contains("offline"), "{why}");
+        assert_eq!(vmlab_online_snapshot_refusal(&hw("asahi")), None);
     }
 
     #[test]
