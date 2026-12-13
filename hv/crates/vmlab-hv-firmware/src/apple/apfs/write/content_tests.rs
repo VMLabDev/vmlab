@@ -430,6 +430,71 @@ fn a_compressed_firmlink_list_is_read() {
     );
 }
 
+/// N2 of #2223: each chunk of the resource fork is checked by itself, so
+/// chunks whose lengths add up to the right total are still refused: one
+/// that ends past the fork or not after its start, one longer than a
+/// stored chunk takes, and a stored one of other than its 64 KiB.
+#[test]
+fn a_bad_chunk_of_the_resource_fork_is_refused_by_name() {
+    let big: Vec<u8> = (0..70_000u32).map(|i| (i % 251) as u8).collect();
+    let attr = [
+        &DECMPFS_MAGIC.to_le_bytes()[..],
+        &8u32.to_le_bytes(),
+        &(big.len() as u64).to_le_bytes(),
+    ]
+    .concat();
+    // A table of three offsets, from 12, and then the chunks.
+    let fork = |ends: [u32; 2], pieces: &[&[u8]]| {
+        let mut out = [12u32, ends[0], ends[1]]
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<u8>>();
+        for p in pieces {
+            out.extend_from_slice(p);
+        }
+        out
+    };
+    let stored = |bytes: &[u8]| [&[0x06][..], bytes].concat();
+    let (a, b) = (stored(&big[..64 << 10]), stored(&big[64 << 10..]));
+    let ends = |a: usize, b: usize| [12 + a as u32, (12 + a + b) as u32];
+    let good = fork(ends(a.len(), b.len()), &[&a, &b]);
+    assert_eq!(decompressed(&attr, Some(&good), 1 << 20).unwrap(), big);
+
+    // Chunk 0 ends past the fork.
+    let mut past = good.clone();
+    past[4..8].copy_from_slice(&(good.len() as u32 + 1).to_le_bytes());
+    // Chunk 1 ends at its start, and before it.
+    let mut empty = good.clone();
+    empty[8..12].copy_from_slice(&good[4..8].to_vec());
+    let mut back = good.clone();
+    back[8..12].copy_from_slice(&20u32.to_le_bytes());
+    // Chunk 0 one byte longer than a stored chunk takes.
+    let long = stored(&[&big[..64 << 10], &[0][..]].concat());
+    let rest = stored(&big[(64 << 10) + 1..]);
+    let too_long = fork(ends(long.len(), rest.len()), &[&long, &rest]);
+    // Stored chunks of 64 KiB - 1 and the rest + 1: the total is right.
+    let short = stored(&big[..(64 << 10) - 1]);
+    let more = stored(&big[(64 << 10) - 1..]);
+    let shifted = fork(ends(short.len(), more.len()), &[&short, &more]);
+    for (f, why) in [
+        (past, "chunk 0 of the resource fork ends at byte"),
+        (empty, "chunk 1 of the resource fork ends at byte"),
+        (back, "not after its start"),
+        (too_long, "chunk 0 of the resource fork takes 65538 bytes"),
+        (shifted, "chunk 0: a stored piece holds 65535 bytes, not 65536"),
+    ] {
+        let e = decompressed(&attr, Some(&f), 1 << 20).unwrap_err();
+        assert!(e.contains(why), "{why}: {e}");
+    }
+    // Kind 12 is checked the same way, its marker 0xff.
+    let attr12 = [&attr[..4], &12u32.to_le_bytes(), &attr[8..]].concat();
+    let short = [&[0xff][..], &big[..(64 << 10) - 1]].concat();
+    let more = [&[0xff][..], &big[(64 << 10) - 1..]].concat();
+    let f = fork(ends(short.len(), more.len()), &[&short, &more]);
+    let e = decompressed(&attr12, Some(&f), 1 << 20).unwrap_err();
+    assert!(e.contains("chunk 0: a stored piece holds 65535"), "{e}");
+}
+
 #[test]
 fn every_first_boot_choice_is_named_once() {
     for (i, line) in FIRST_BOOT.iter().enumerate() {
