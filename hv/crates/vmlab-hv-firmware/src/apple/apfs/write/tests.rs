@@ -151,7 +151,7 @@ fn a_volume_group_of_system_and_data_is_accepted() {
 /// Several levels in the file-system tree and in the volume's object map,
 /// and every record reads back as written.
 fn several_levels(hashed: bool) {
-    let n = 3000;
+    let n = 20_000;
     let records = many_dirs(n, hashed);
     let mut vol = VolumeSpec::new("Data", APFS_VOL_ROLE_DATA, [3; 16]);
     vol.records = Some(records.clone());
