@@ -344,6 +344,13 @@ impl VulkanRenderer {
         self.cache.counts()
     }
 
+    /// GZ33i (C10 of GZ33d): whether the renderer is on the software
+    /// Vulkan, whose sampled textures of 8-bit unorm channels are host
+    /// images of 16-bit channels ([`sampling::widened_unorm8`]).
+    fn widens_unorm8(&self) -> bool {
+        matches!(self.node, Node::Software)
+    }
+
     /// The time of the last fragment job by part (GU3).
     pub fn timing(&self) -> Option<Timing> {
         self.timing
@@ -716,6 +723,11 @@ impl VulkanRenderer {
             _ => 1,
         };
         let mut plan = plan;
+        // GZ33i (C10 of GZ33d): llvmpipe rounds a filtered 8-bit unorm
+        // texel to 8 bits.
+        if let (Some(p), true) = (plan.as_mut(), self.widens_unorm8()) {
+            p.widen_unorm8();
+        }
         if let Some(z) = plan.as_mut().and_then(|p| p.zs.as_mut()) {
             *z = z.of_layers(layers)?;
         }
@@ -1771,6 +1783,11 @@ struct Features {
     /// `occlusionQueryPrecise`: the exact count of a counting occlusion
     /// query (GD21, GZ25).
     occlusion_precise: bool,
+    /// GZ33i (C10 of GZ33d): the software Vulkan, whose filter of an 8-bit
+    /// unorm image rounds the result to 8 bits: a sampled texture of one or
+    /// two such channels is a host image of 16-bit channels
+    /// ([`sampling::widened_unorm8`]).
+    widen_unorm8: bool,
     /// `shaderOutputLayer` and `shaderOutputViewportIndex`: `Layer` from a
     /// vertex shader, the background program's of a layered render pass
     /// and a draw's that writes the layer (GZ26b2b).
@@ -3244,6 +3261,7 @@ impl Gpu {
                 vertex_stores: base.vertex_pipeline_stores_and_atomics != 0,
                 fragment_stores: base.fragment_stores_and_atomics != 0,
                 occlusion_precise: base.occlusion_query_precise != 0,
+                widen_unorm8: matches!(node, Node::Software),
                 output_layer: f12.shader_output_layer != 0 && f12.shader_output_viewport_index != 0,
                 depth_clamp: base.depth_clamp != 0,
                 depth_clip_enable: has(ash::ext::depth_clip_enable::NAME)
@@ -4583,16 +4601,6 @@ impl Gpu {
                         self.name
                     ))
                 }
-                Some(plan)
-                    if plan.draws.iter().any(|d| {
-                        plan.shaders[d.fs].stores && d.occlusion.is_some()
-                    }) =>
-                {
-                    Err(
-                        "an occlusion query of a draw that writes a spilled render target by address, which the renderer draws a primitive at a time in renderings of their own (GZ26b4)"
-                            .to_string(),
-                    )
-                }
                 Some(plan) => self.draw_buffers(
                     plan,
                     tables.as_ref().map(|t| {
@@ -4896,25 +4904,41 @@ impl Gpu {
         queries: vk::QueryPool,
         before: &[u64],
     ) -> VkResult<()> {
-        let queried: Vec<draw::Occlusion> = plan.draws.iter().filter_map(|d| d.occlusion).collect();
-        let mut samples = vec![0u64; queried.len()];
-        // SAFETY: the function's contract: a pool of this device of
-        // `queried.len()` queries, each ended in a command buffer that has
+        let queried: Vec<(draw::Occlusion, u32)> = plan
+            .draws
+            .iter()
+            .filter_map(|d| d.occlusion.map(|o| (o, plan.host_queries(d))))
+            .collect();
+        let mut host = vec![0u64; queried.iter().map(|(_, k)| *k as usize).sum()];
+        // SAFETY: the function's contract: a pool of this device of the
+        // draws' host queries, each ended in a command buffer that has
         // finished.
         unsafe {
             self.device
                 .get_query_pool_results(
                     queries,
                     0,
-                    &mut samples,
+                    &mut host,
                     vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
                 )
                 .map_err(vkerr("vkGetQueryPoolResults"))?;
         }
         // GD29 of GZ32l: the parts of a render before the last, added.
-        for (n, b) in samples.iter_mut().zip(before) {
+        for (n, b) in host.iter_mut().zip(before) {
             *n += b;
         }
+        // GZ33i: a draw's host queries, one for each of its primitives
+        // where it is drawn in renderings of their own, summed.
+        let mut at = 0usize;
+        let samples: Vec<u64> = queried
+            .iter()
+            .map(|(_, k)| {
+                let sum = host[at..at + *k as usize].iter().sum();
+                at += *k as usize;
+                sum
+            })
+            .collect();
+        let queried: Vec<draw::Occlusion> = queried.iter().map(|(o, _)| *o).collect();
         let mut slots: Vec<(u32, u64)> = Vec::new();
         for (o, n) in queried.iter().zip(&samples) {
             let at = match slots.iter().position(|(index, _)| *index == o.index) {
@@ -5823,22 +5847,25 @@ impl Gpu {
                     }
                 }
             }
-            // GD21: a host query for each draw with an occlusion query, in
-            // the order of the draws; a probe counts nothing (GZ24).
-            let query_of: Vec<Option<u32>> = match draws {
+            // GD21: the host queries of each draw with an occlusion query,
+            // the first and how many, in the order of the draws, GZ33i one
+            // for each primitive of a draw drawn in renderings of their own
+            // (`Plan::host_queries`); a probe counts nothing (GZ24).
+            let query_of: Vec<Option<(u32, u32)>> = match draws {
                 Some((plan, buffers)) if !buffers.probe => plan
                     .draws
                     .iter()
                     .scan(0u32, |next, d| {
                         Some(d.occlusion.map(|_| {
-                            *next += 1;
-                            *next - 1
+                            let first = *next;
+                            *next += plan.host_queries(d);
+                            (first, *next - first)
                         }))
                     })
                     .collect(),
                 _ => Vec::new(),
             };
-            let query_count = query_of.iter().flatten().count() as u32;
+            let query_count: u32 = query_of.iter().flatten().map(|(_, k)| k).sum();
             if query_count != 0 {
                 *queries = self
                     .device
@@ -6497,13 +6524,33 @@ impl Gpu {
                                 d.cmd_begin_rendering(cb, &again);
                             }
                             let query = query_of.get(n).copied().flatten();
-                            if let (Some(q), Some(o)) = (query, draw.occlusion) {
-                                let flags = if o.counting {
-                                    vk::QueryControlFlags::PRECISE
-                                } else {
-                                    vk::QueryControlFlags::empty()
-                                };
-                                d.cmd_begin_query(cb, *queries, q, flags);
+                            let flags = if draw.occlusion.is_some_and(|o| o.counting) {
+                                vk::QueryControlFlags::PRECISE
+                            } else {
+                                vk::QueryControlFlags::empty()
+                            };
+                            // GZ33i (C9 of GZ33d): a host query does not
+                            // span two renderings, so a draw drawn in
+                            // renderings of their own has a query for each
+                            // primitive, ended before the rendering ends and
+                            // the next begun after the next one begins.
+                            let apart = query.is_some() && plan.renders_apart(draw);
+                            let begun = std::cell::Cell::new(0u32);
+                            let each_query = || {
+                                let (first, _) = query.expect("a draw with host queries");
+                                if begun.get() != 0 {
+                                    d.cmd_end_query(cb, *queries, first + begun.get() - 1);
+                                }
+                                if let Some(split) = split {
+                                    split();
+                                }
+                                d.cmd_begin_query(cb, *queries, first + begun.get(), flags);
+                                begun.set(begun.get() + 1);
+                            };
+                            let split: Option<&dyn Fn()> =
+                                if apart { Some(&each_query) } else { split };
+                            if let (Some((first, _)), false) = (query, apart) {
+                                d.cmd_begin_query(cb, *queries, first, flags);
                             }
                             let views = draw::host_views(
                                 draw,
@@ -6513,8 +6560,20 @@ impl Gpu {
                             self.record_draw(
                                 cb, draw, &views, p, sets, buffers, n, push, split, clip,
                             );
-                            if let Some(q) = query {
-                                d.cmd_end_query(cb, *queries, q);
+                            if let Some((first, count)) = query {
+                                if !apart {
+                                    d.cmd_end_query(cb, *queries, first);
+                                } else {
+                                    if begun.get() != 0 {
+                                        d.cmd_end_query(cb, *queries, first + begun.get() - 1);
+                                    }
+                                    // A query of no primitive counts nothing,
+                                    // and its result is available.
+                                    for q in begun.get()..count {
+                                        d.cmd_begin_query(cb, *queries, first + q, flags);
+                                        d.cmd_end_query(cb, *queries, first + q);
+                                    }
+                                }
                             }
                         }
                     }

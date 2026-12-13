@@ -763,9 +763,11 @@ impl Miptree {
     /// A tile marked solid in every subtile, as `libagx_fast_clear` writes
     /// it, is the colour at its first texel in every texel; the clear
     /// writes that colour into the first 8 texels of the tile, one for each
-    /// 8 by 4 subtile, and which copy a subtile reads is not known, so a
-    /// solid tile whose copies differ is refused by name: the model does
-    /// not decode the GPU's compression (GD6). A solid tile of a
+    /// 8 by 4 subtile. Neither the clear nor the model writes a solid tile
+    /// whose copies differ, so such a tile is memory the image never wrote
+    /// (GZ33j, C7 of GZ33c: a buffer the guest's allocator gave again,
+    /// whose old metadata calls a tile solid over texels written since),
+    /// read as a plain one and counted, as F10's words are. A solid tile of a
     /// multisampled image (GZ31m) is the colour in every sample of each
     /// of its pixels, its tile 16 by 16 samples and its copies every
     /// sample of the first 8 pixels.
@@ -826,9 +828,11 @@ impl Miptree {
                         if (1..copies)
                             .any(|k| guest[first + k * n..first + (k + 1) * n] != colour[..])
                         {
-                            return Err(format!(
-                                "a solid {tile} whose {copies} colours differ, which the model does not decode (GD6)"
-                            ));
+                            log::debug!(
+                                "apple/agx: a solid {tile} whose {copies} colours differ: memory the image never wrote, read as plain (GZ33j)"
+                            );
+                            undefined += 1;
+                            continue;
                         }
                         for y in y0..(y0 + ph).min(lv.height_el) {
                             for x in x0..(x0 + pw).min(lv.width_el) {

@@ -1566,7 +1566,7 @@ impl<'a> Tx<'a> {
             | Op::DeviceBarrier1
             | Op::DeviceBarrier2 => match self.stage {
                 Stage::Kernel => {}
-                Stage::Fragment => self.memory_barrier(),
+                Stage::Fragment => self.memory_barrier(ins.op),
                 _ => {
                     return Err(bad(
                         "a memory barrier outside a kernel or a fragment shader",

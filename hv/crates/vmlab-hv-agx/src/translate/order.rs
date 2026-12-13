@@ -26,9 +26,17 @@
 //! reads a texel another thread of its group writes.
 //!
 //! The rule is for a group of 2 to 32 threads: a group of one thread has no
-//! other thread to meet, and a group past 32 threads is several SIMD
-//! groups, whose order Mesa's kernels order with their own barriers. The
-//! probe form of a program (GZ24) writes nothing and is left alone.
+//! other thread to meet. A group past 32 threads is several SIMD groups,
+//! whose order Mesa's kernels order with their own barriers, and it takes
+//! the rule only where its program has an exchange of GD13 (GZ33g): a
+//! kernel that reads its SIMD group's other threads leans on their order
+//! too. dEQP's `memory_model` kernels of 961 threads pair a thread with the
+//! one at its lane XOR 31 and order the two by a barrier of subgroup scope,
+//! which Mesa writes as nothing (`agx_compile.c`: "Nothing to do for
+//! subgroup barriers"), so a thread read its partner's local memory before
+//! the partner set it. The host's barrier orders the whole group, more than
+//! one SIMD group needs, which is correct and costs only time. The probe
+//! form of a program (GZ24) writes nothing and is left alone.
 
 use std::collections::BTreeSet;
 
@@ -102,10 +110,17 @@ impl Order {
     }
 }
 
-/// Whether a kernel of `bindings` takes the order of its SIMD group.
-fn ordered(stage: Stage, bindings: &Bindings) -> bool {
+/// Whether a kernel of `bindings` takes the order of its SIMD group: a
+/// group of 2 to 32 threads, and a wider group whose program has an
+/// exchange of GD13 (GZ33g).
+fn ordered(program: &Program, stage: Stage, bindings: &Bindings) -> bool {
     let threads = subgroup::group_threads(bindings.local_size);
-    stage == Stage::Kernel && (2..=32).contains(&threads) && bindings.computed != Computed::Probe
+    let simd = match threads {
+        0 | 1 => false,
+        2..=32 => true,
+        _ => subgroup::has_exchange(program),
+    };
+    stage == Stage::Kernel && simd && bindings.computed != Computed::Probe
 }
 
 /// The barriers of GD25 for a program, as a value computed before the
@@ -116,7 +131,7 @@ pub(super) fn order(
     bindings: &Bindings,
 ) -> Result<Order, TranslateError> {
     let mut out = Order::default();
-    if !ordered(stage, bindings) {
+    if !ordered(program, stage, bindings) {
         return Ok(out);
     }
     let structured = flow::has_control_flow(program);

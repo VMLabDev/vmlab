@@ -255,9 +255,10 @@ impl Compressed {
     /// zero as fresh metadata is, holds its texels plainly; a tile whose
     /// every subtile is solid holds one colour, eight copies of it at its
     /// start (`libagx_fast_clear`), which are written to every texel of the
-    /// tile, and a solid tile whose copies differ is refused by name (GD8).
-    /// GZ28j (F10): a word that is neither is memory the image never wrote
-    /// (the model writes no other), undefined texels, kept as they are.
+    /// tile. GZ28j (F10): a word that is neither is memory the image never
+    /// wrote (the model writes no other), undefined texels, kept as they
+    /// are, and so is a solid tile whose copies differ (GZ33j, C7 of
+    /// GZ33c), which neither the clear nor the model writes.
     /// Every tile of the level is then marked uncompressed.
     pub fn decompress(
         &self,
@@ -335,9 +336,10 @@ impl Compressed {
                             tw,
                             th
                         );
-                        return Err(format!(
-                            "a compressed image: the solid tile ({tx}, {ty}) of layer {z} holds copies that differ"
-                        ));
+                        // GZ33j (C7 of GZ33c): memory the image never wrote,
+                        // as F10's other words are.
+                        out.undefined += 1;
+                        continue;
                     }
                     for y in y0..(y0 + ph).min(lv.height) {
                         for x in x0..(x0 + pw).min(lv.width) {
