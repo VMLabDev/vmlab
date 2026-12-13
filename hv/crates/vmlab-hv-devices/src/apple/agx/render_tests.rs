@@ -8386,7 +8386,8 @@ const CAPTURE_STORE: [u8; 8] = [0x45, 0x41, 0x04, 0x0e, 0x10, 0xc4, 0x32, 0x00];
 /// holds zeros before the job: drawn from what the first draw stored it
 /// covers the first, drawn from what was there before it is a point and
 /// covers nothing. GZ33h: `discard` sets the `Cull` word's `Rasterizer
-/// discard` of each draw.
+/// discard` of each draw, and gives a draw that discards a viewport of
+/// zeros.
 fn capture_scene(
     triangle: [[f32; 2]; 3],
     first: [f32; 4],
@@ -8507,17 +8508,23 @@ fn capture_scene(
             ),
             pack("Depth bias/Scissor", &[("Scissor", 0)]),
             pack("Viewport control", &[]),
-            pack(
-                "Viewport",
-                &[
-                    ("Translate X", f(w / 2.0)),
-                    ("Scale X", f(w / 2.0)),
-                    ("Translate Y", f(h / 2.0)),
-                    ("Scale Y", f(h / 2.0)),
-                    ("Translate Z", f(0.5)),
-                    ("Scale Z", f(0.5)),
-                ],
-            ),
+            // GZ33h: a draw that discards has the viewport of zeros that
+            // Mesa's Vulkan driver programs for a pipeline with none.
+            if discard[n] {
+                pack("Viewport", &[])
+            } else {
+                pack(
+                    "Viewport",
+                    &[
+                        ("Translate X", f(w / 2.0)),
+                        ("Scale X", f(w / 2.0)),
+                        ("Translate Y", f(h / 2.0)),
+                        ("Scale Y", f(h / 2.0)),
+                        ("Translate Z", f(0.5)),
+                        ("Scale Z", f(0.5)),
+                    ],
+                )
+            },
             pack(
                 "Cull",
                 &[

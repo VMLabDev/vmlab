@@ -1080,6 +1080,24 @@ pub fn views(
     Ok(Some((viewports, scissors)))
 }
 
+/// The host viewport and scissor of a draw under rasterizer discard whose
+/// guest viewports draw nothing or are not viewports at all (GZ33h): one
+/// pixel under an empty scissor, which the host takes and rasterizes
+/// nothing in.
+pub fn discard_views() -> Views {
+    (
+        vec![Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        }],
+        vec![(0, 0, 0, 0)],
+    )
+}
+
 /// The part of `[min, max)` inside `[0, size)`, as an origin and a length.
 fn clip(min: u32, max: u32, size: u32) -> (u32, u32) {
     let min = min.min(size);
@@ -1435,15 +1453,30 @@ fn one(
     let mut read = |va: u64, buf: &mut [u8]| -> Result<(), String> {
         users.read(slot, va, buf).map_err(|f| f.to_string())
     };
-    let Some((viewports, scissors)) = views(
+    let views = views(
         guest,
         state.scissor.then(|| d.ppp.scissor()),
         |index| zs::read_scissor(&mut read, fragment.zs.scissor_base, index),
         extent,
-    )?
-    else {
-        log::debug!("apple/agx: a draw whose every scissor is empty is dropped");
-        return Ok(None);
+    );
+    // GZ33h: a draw under rasterizer discard runs its vertex stage
+    // whatever its viewports, which Mesa's Vulkan driver programs from
+    // whatever the pipeline has, nothing at all when the pipeline discards
+    // (`hk_flush_vp_state`): the host takes one pixel under an empty
+    // scissor.
+    let (viewports, scissors) = if discard {
+        match views {
+            Ok(Some(v)) => v,
+            _ => discard_views(),
+        }
+    } else {
+        match views? {
+            Some(v) => v,
+            None => {
+                log::debug!("apple/agx: a draw whose every scissor is empty is dropped");
+                return Ok(None);
+            }
+        }
     };
     if d.count == 0 || d.instances == 0 {
         log::debug!(
