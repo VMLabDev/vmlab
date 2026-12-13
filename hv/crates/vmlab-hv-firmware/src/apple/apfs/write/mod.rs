@@ -35,8 +35,13 @@
 //!   file (AW11 in part; card MC12d-w): the data volume with the folders
 //!   the system volume links to, the agent with its launch description,
 //!   an empty VM volume, and the choices of [`content::FIRST_BOOT`].
+//! - [`inplace`]: a volume of the user's container, its sealed system
+//!   volume, kept at the same block addresses byte for byte, with this
+//!   writer's space manager and object map around it (AW7's writer part,
+//!   card MC12c-w4; O52, O53).
 //!
-//! What the writer does not write: a sealed volume, a clone, a sparse file,
+//! What the writer does not write: a sealed volume (it keeps one in place,
+//! [`inplace`]), a clone, a sparse file,
 //! encryption (AW10: every volume has APFS_FS_UNENCRYPTED). The file
 //! extents a caller puts in a volume's records name blocks the caller
 //! fills; the writer places nothing there and marks them in use. The data
