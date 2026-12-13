@@ -37,7 +37,8 @@
 //!   `COUNTER_CLOCKWISE` under the viewport above, which gives the host the
 //!   guest's framebuffer coordinates; the seam of GZ7c culls a clockwise
 //!   triangle of GL's and draws a counter-clockwise one so;
-//!   `Rasterizer discard` draws nothing;
+//!   `Rasterizer discard` draws nothing, but runs the vertex shader of a
+//!   draw whose vertex shader stores (GZ33h, [`Raster::discard`]);
 //! - the index buffer of an indexed draw, read from guest memory and given to
 //!   the host as 16- or 32-bit indices, a primitive restart only for a strip
 //!   or a fan, with the all-ones index.
@@ -456,6 +457,11 @@ pub struct Raster {
     /// triangle object is a word that no driver writes, whose effect on
     /// the hardware is not known, and the model does not guess it.
     pub bresenham: bool,
+    /// The `Cull` word's `Rasterizer discard` (GZ33h): the host runs the
+    /// vertex stage and rasterizes nothing (`rasterizerDiscardEnable`).
+    /// [`plan`] keeps such a draw only when its vertex shader stores to
+    /// guest memory, the transform feedback of Mesa's Vulkan driver.
+    pub discard: bool,
 }
 
 impl Default for Raster {
@@ -468,6 +474,7 @@ impl Default for Raster {
             depth_clip: true,
             depth_clamp: false,
             bresenham: false,
+            discard: false,
         }
     }
 }
@@ -493,6 +500,7 @@ pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<Raster, String>
         raster.depth_clip = cull.flag("Depth clip") || !raster.depth_clamp;
         raster.bresenham = cull.flag("Primitive MSAA")
             && matches!(topology, Topology::Lines | Topology::LineStrip);
+        raster.discard = cull.flag("Rasterizer discard");
     }
     let Some(face) = ppp.part(Part::FrontFace) else {
         return Ok(raster);
@@ -1375,9 +1383,14 @@ fn one(
         .ppp
         .part(Part::Cull)
         .ok_or("no Cull word in the PPP state")?;
-    if cull.flag("Rasterizer discard") {
-        return Ok(None);
-    }
+    // GZ33h: a draw under `Rasterizer discard` still runs its vertex
+    // shader, whose stores to guest memory are the transform feedback of
+    // Mesa's Vulkan driver (the rasterization shader of its geometry
+    // shader, `poly_nir_lower_gs.c`, which every pipeline with transform
+    // feedback outputs runs). It has no fragment stage, depth bias or
+    // occlusion query, and is dropped below when its vertex shader stores
+    // nothing.
+    let discard = cull.flag("Rasterizer discard");
     let cull = Cull {
         front: cull.flag("Cull front"),
         back: cull.flag("Cull back"),
@@ -1386,7 +1399,8 @@ fn one(
     let state = zs::state(&d.ppp)?;
     let occlusion = occlusion(&d.ppp)?;
     let raster = raster(topology, &d.ppp)?;
-    let depth_bias = if state.depth_bias {
+    let occlusion = if discard { None } else { occlusion };
+    let depth_bias = if state.depth_bias && !discard {
         Some(depth_bias(users, slot, fragment, d)?)
     } else {
         None
@@ -1436,7 +1450,11 @@ fn one(
     // GZ25d: a draw with no fragment shader (a pipeline with no fragment
     // output: the driver binds none) runs with [`Shader::none`]; GZ28m
     // (F16): so does a draw whose fragment shader is a no-op.
-    let fs = drawn_fragment_shader(&d.ppp);
+    let fs = if discard {
+        None
+    } else {
+        drawn_fragment_shader(&d.ppp)
+    };
     // The point size is the last index of the UVS, after the user
     // varyings, when the shader writes one, as Mesa's GL driver always does.
     let outputs = d
@@ -1485,6 +1503,9 @@ fn one(
         shaders,
         known,
     )?;
+    if discard && !shaders[vs].stores {
+        return Ok(None);
+    }
     let fs = match fs {
         Some(fs) => shader(
             users,

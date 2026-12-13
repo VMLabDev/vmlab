@@ -1215,6 +1215,8 @@ struct HostRaster {
     depth_clip: bool,
     depth_clamp: bool,
     bresenham: bool,
+    /// GZ33h: `rasterizerDiscardEnable`, the vertex stage alone.
+    discard: bool,
 }
 
 impl HostRaster {
@@ -1224,6 +1226,7 @@ impl HostRaster {
         depth_clip: true,
         depth_clamp: false,
         bresenham: false,
+        discard: false,
     };
 
     /// The host form of a draw's [`draw::Raster`].
@@ -1237,6 +1240,7 @@ impl HostRaster {
             depth_clip: r.depth_clip,
             depth_clamp: r.depth_clamp,
             bresenham: r.bresenham,
+            discard: r.discard,
         }
     }
 }
@@ -3965,6 +3969,7 @@ impl Gpu {
                 .depth_clip_enable(rasterize.depth_clip);
             let mut raster = vk::PipelineRasterizationStateCreateInfo::default()
                 .polygon_mode(rasterize.polygon)
+                .rasterizer_discard_enable(rasterize.discard)
                 .depth_clamp_enable(rasterize.depth_clamp)
                 .cull_mode(vk::CullModeFlags::NONE)
                 .line_width(1.0);
