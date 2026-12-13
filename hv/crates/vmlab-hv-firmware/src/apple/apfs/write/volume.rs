@@ -29,7 +29,8 @@ use super::super::volume::{
     APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE, APFS_FS_UNENCRYPTED, APFS_INCOMPAT_CASE_INSENSITIVE,
     APFS_MAGIC, APFS_TYPE_DIR_REC, APFS_TYPE_FILE_EXTENT, APFS_TYPE_INODE, APFS_TYPE_XATTR,
     APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, APFS_VOLUME_ENUM_SHIFT, INODE_VAL_LEN,
-    MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, PRIV_DIR_INO_NUM, ROOT_DIR_INO_NUM,
+    J_FILE_EXTENT_LEN_MASK, MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, PRIV_DIR_INO_NUM,
+    ROOT_DIR_INO_NUM,
     ROOT_DIR_PARENT, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG,
 };
 use super::{Alloc, XID, btree, header, put16, put32, put64};
@@ -195,13 +196,41 @@ pub fn record_order(a: &[u8], b: &[u8]) -> Ordering {
 
 /// Write the volume at index `index` of `nx_fs_oid`: its identifier and
 /// the block of its superblock.
+/// The blocks the file extents of `records` name (page 104): each
+/// `(first, count)`, a hole (block zero) left out. A length that is not
+/// whole blocks is refused.
+pub(crate) fn file_extents(
+    records: &[(Vec<u8>, Vec<u8>)],
+    block_size: u32,
+) -> Result<Vec<(u64, u64)>, String> {
+    let bs = u64::from(block_size);
+    let mut out = Vec::new();
+    for (k, v) in records {
+        if k.len() < 16 || v.len() < 16 || u64_le(k, 0) >> OBJ_TYPE_SHIFT != u64::from(APFS_TYPE_FILE_EXTENT) {
+            continue;
+        }
+        let len = u64_le(v, 0) & J_FILE_EXTENT_LEN_MASK;
+        let phys = u64_le(v, 8);
+        if !len.is_multiple_of(bs) {
+            return Err(fail(
+                &rules::FILE_EXTENT,
+                format!("an extent of {len} bytes at block {phys}"),
+            ));
+        }
+        if phys != 0 {
+            out.push((phys, len / bs));
+        }
+    }
+    Ok(out)
+}
+
 pub(crate) fn write(
     a: &mut Alloc,
     v: &VolumeSpec,
     index: u32,
     time: u64,
 ) -> Result<(u64, u64), String> {
-    let first_block = a.next_block;
+    let first_block = a.allocated;
     let mut records = v.records.clone().unwrap_or_else(|| empty_records(time));
     records.sort_by(|x, y| record_order(&x.0, &y.0));
     if let Some(pair) = records
@@ -242,7 +271,12 @@ pub(crate) fn write(
 
     let oid = a.oid();
     let addr = a.block()?;
-    let blocks = a.next_block - first_block;
+    // The blocks the writer gave the volume and its file extents (O26).
+    let blocks = a.allocated - first_block
+        + file_extents(&records, a.block_size)?
+            .iter()
+            .map(|(_, n)| n)
+            .sum::<u64>();
 
     // The counts of page 56 (O15): the inodes from MIN_USER_INO_NUM by
     // their type.

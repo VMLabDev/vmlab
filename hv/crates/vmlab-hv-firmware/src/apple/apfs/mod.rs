@@ -27,8 +27,10 @@
 //!   against the payload of the root hash file.
 //! - [`fuzzing`]: the body of the fuzz target `apple_apfs`.
 //! - [`testing`]: the made-up container of the tests and the fuzz target.
-//! - [`write`]: the writer of a container (card MC12b1: AW1, AW3, AW4,
-//!   AW5), which the reader and the checker accept.
+//! - [`spaceman`]: the space manager and the reaper (AW2, AW9), and the
+//!   facts of apfsprogs their rules come from ([`spaceman::FACTS`], MQ13).
+//! - [`write`]: the writer of a container (cards MC12b1 and MC12b2: AW1 to
+//!   AW5, AW9), which the reader and the checker accept.
 //!
 //! Where the reference gives a layout and no rule, or contradicts itself,
 //! the reader takes no rule from it and the checker checks nothing there:
@@ -40,6 +42,7 @@ pub mod container;
 pub mod fuzzing;
 pub mod object;
 pub mod seal;
+pub mod spaceman;
 pub mod volume;
 pub mod write;
 
@@ -136,8 +139,8 @@ impl<S: Source + ?Sized> Source for Window<'_, S> {
 /// names the page of the reference.
 pub const OPEN: &[&str] = &[
     "O1 the checksum: pages 10, 11 and 22 name \"Fletcher 64\" and give no form; the reader uses Fletcher's check value over 32-bit little-endian words, modulus 2^32-1, over the object after its checksum field ([`object::fletcher64`]); confirmed by the four containers of the restore image (card #1755), every object of which carries it",
-    "O2 the space manager: pages 159 to 163 give layouts with no description; the checker checks its header and the one field page 34 names (sfq_tree_node_limit), nothing of its bitmaps, chunks, internal pool or free queues",
-    "O3 the reaper: pages 164 to 168 give layouts with no description; the checker checks its header only",
+    "O2 the space manager: pages 159 to 163 give layouts with no description; the rules the writer follows and the checker checks are the facts S1 to S16 of [`spaceman::FACTS`], read in apfsprogs (MQ13, card MC12b2); whether Apple's driver asks more of a container another writer made is MU20",
+    "O3 the reaper: pages 164 to 168 give layouts with no description; the rules are S17 of [`spaceman::FACTS`] (apfsprogs, MQ13); what a reaper with a list holds is in no text the card read, and the checker does not judge one",
     "O4 the directory entry keys: page 78 gives j_drec_key_t and j_drec_hashed_key_t and does not say which a volume uses; the reader takes the form whose length field agrees with the key's length, and refuses a key that agrees with both or neither; on the four containers of the restore image (card #1755), all case-insensitive, every key reads in exactly one form, the hashed one. A case-sensitive volume of Apple's was not read",
     "O5 the order of hashed directory entry keys: page 71 compares j_drec_key_t.name and says nothing of name_len_and_hash; the checker checks the order of hashed keys by object identifier and type only",
     "O6 the name hash on a case-insensitive volume, and for a name that NFD changes: page 79 names NFD and no case folding, and the checker has no Unicode tables; it checks the hash of a name on a case-sensitive volume whose characters are all below U+00C0, which NFD leaves as they are",
@@ -164,6 +167,13 @@ pub const OPEN: &[&str] = &[
     "O27 the order of hashed directory entry keys that the writer writes: page 71 gives none (O5); the writer orders them by the hash and then the name, which the checker does not judge",
     "O28 the empty volume: page 96 names the root directory and the private directory and says ROOT_DIR_PARENT is the root's parent; it gives no parent for the private directory and no names for them; the writer gives both the parent ROOT_DIR_PARENT and no directory entry, and does not write the entries in ROOT_DIR_PARENT that Apple's system volumes of a group carry (O22), whose names are in no text",
     "O29 the disk around the container: the reference names the APFS partition type and nothing of the disk; the writer writes one GPT partition at a multiple of the block size, and what else a disk of an M1 needs (MU22) is not written",
+    "O30 the form of the space manager: page 159 gives sm_version, sm_struct_size and the allocation zones of sm_datazone with no rule; the writer writes the form without SM_FLAG_VERSIONED, as apfsprogs' mkapfs does (S14), and no allocation zone; the checker takes either form and checks no allocation zone",
+    "O31 the place of the space manager's arrays: the reference gives the offset fields and not where the arrays lie; the writer puts them right after the structure without sm_version, from byte 336, in the order transactions, current bitmap indices, free list, CIB addresses (as mkapfs does, S14); the checker asks only S4",
+    "O32 the order of the parts in the internal pool: the writer puts the chunk bitmaps first, in chunk order, then the chunk-info blocks, then the CIB address blocks, as mkapfs does; no text gives an order, and the checker asks only that they lie in the pool and that its bitmap marks them (S12)",
+    "O33 the free queues' node limits (S16) are formulas apfsprogs measured from Apple's newfs_apfs, not a rule of a text; the minimum block count of nx_ephemeral_info (page 34) follows the main queue's limit in a container of 128 MiB or less",
+    "O34 the reaper of a new container: nr_next_reap_id 1 and NR_BHM_FLAG are apfsprogs' (S17); the checker asks a reaper with no list for a nonzero nr_next_reap_id and not for 1, since a used container's may be higher, and judges no reaper with a list",
+    "O35 what the checker counts as in use (S8): block zero, the checkpoint areas whole, the internal pool and its ring, the physical tree nodes, the object maps and every block their entries name that is not deleted, the file extents, the file extent tree's extents, the free queues, the EFI jumpstart and its extents, the chunk-info and CIB address blocks; where a container names blocks it does not reach (object map snapshots, encryption rolling, a reaper with a list, the keylocker, the media keybag, a blocked-out range, the eviction tree, Fusion), or breaks another rule, a block marked in use with no user is a note and not a refusal; the tier-2 device's sm_addr_offset, which mkapfs sets after the main device's array, is not judged; sm_fs_reserve_block_count and sm_fs_reserve_alloc_count are not checked against the volumes",
+    "O36 the size of the checkpoint data area (O25): the writer makes it eight blocks or as many as its objects need, the space manager, the reaper and the two free queue roots, in that order; mkapfs puts the reaper first and makes the area far larger, after newfs_apfs, which no rule asks",
 ];
 
 /// The payload of an Image4 container, as the root hash file of BD4 is

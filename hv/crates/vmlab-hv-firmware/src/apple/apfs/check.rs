@@ -14,7 +14,10 @@ use super::container::{
 };
 use super::object::{self, Header, Storage};
 use super::volume::{self, HashType, Inode, Volume};
+use super::spaceman::Blocks;
 use super::{Source, u16_at, u32_at, u64_at};
+
+mod space;
 
 /// An invariant of the reference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +62,17 @@ rules! {
     CHECKPOINT_MAPPING = "checkpoint-mapping", 41, "a mapping's object is in the checkpoint's part of the data area, with the identifier, type and subtype of the mapping";
     SPACEMAN = "spaceman", 32, "nx_spaceman_oid names an ephemeral space manager of the checkpoint";
     REAPER = "reaper", 32, "nx_reaper_oid names an ephemeral reaper of the checkpoint";
+    SPACEMAN_FLAGS = "spaceman-flags", 159, "sm_flags holds only SM_FLAG_VERSIONED, and a versioned space manager's sm_struct_size is its structure's size (S14)";
+    SPACEMAN_GEOMETRY = "spaceman-geometry", 159, "sm_block_size is the container's block size, sm_blocks_per_chunk eight times it, sm_chunks_per_cib and sm_cibs_per_cab what a block holds (S1, S2)";
+    SPACEMAN_OFFSETS = "spaceman-offsets", 159, "an array the space manager names by an offset lies past its structure, aligned, inside the object (S4, S11, S14)";
+    SPACEMAN_DEVICE = "spaceman-device", 160, "the main device counts the container's blocks, its chunk, CIB and CAB counts follow from them and its chunk-info blocks cover them, and the tier-2 device of a container without Fusion is zero (S3, O35)";
+    CHUNK_INFO_BLOCK = "chunk-info-block", 161, "a chunk-info block or CIB address block is of its type with subtype zero, its index, full but for the last, of a transaction not above the space manager's and equal to the newest of what it holds (S5)";
+    CHUNK_INFO = "chunk-info", 161, "a chunk-info entry follows the previous chunk, covers a whole chunk but for the last, has a transaction, and a bitmap in the internal pool or none (S6)";
+    FREE_COUNT = "free-count", 160, "ci_free_count counts the free blocks of its chunk's bitmap and sm_free_count sums them (S6, S7)";
+    INTERNAL_POOL = "internal-pool", 160, "the internal pool and its ring of 16 bitmap copies are of the sizes the devices ask, inside the container, with a sound free list, and its current bitmap marks exactly the chunk bitmaps, CIBs, CABs and its free queue's blocks (S9 to S13)";
+    FREE_QUEUE = "free-queue", 162, "the internal pool's and the main device's free queues are ephemeral trees of 16-byte keys and 8-byte values whose sfq_count, sfq_oldest_xid and node limit match them, and the tier-2 queue of a container without Fusion is zero (S15, S16)";
+    ALLOCATION_BITMAP = "allocation-bitmap", 160, "every block in use is marked in the bitmap, and when the checker reaches every block's user no other block is (S8, O35)";
+    REAPER_STATE = "reaper-state", 164, "nr_flags holds only defined flags with NR_BHM_FLAG, nr_state_buffer_size is the rest of the block, and a reaper with no list is empty (S17, O34)";
     EFI_JUMPSTART = "efi-jumpstart", 24, "nx_efi_jumpstart, when set, names an nx_efi_jumpstart_t with its magic, version 1 and extents that hold the driver";
     OMAP_OBJECT = "omap-object", 49, "an object map is physical, its flags are valid, OMAP_MANUALLY_MANAGED is set on the container's and not on a volume's";
     OMAP_TREE = "omap-tree", 46, "an object map's tree holds omap_key_t keys and omap_val_t values";
@@ -190,7 +204,12 @@ pub fn check(src: &dyn Source) -> Report {
             return report;
         }
     };
-    let mut checker = Checker { c: &c, report };
+    let mut checker = Checker {
+        c: &c,
+        report,
+        used: Blocks::new(),
+        partial: Vec::new(),
+    };
     checker.container();
     checker.report
 }
@@ -198,6 +217,11 @@ pub fn check(src: &dyn Source) -> Report {
 struct Checker<'c, 's> {
     c: &'c Container<'s>,
     report: Report,
+    /// The blocks the checker finds in use (S8).
+    used: Blocks,
+    /// What the checker does not reach the blocks of, which makes the
+    /// bitmap check one way (O35).
+    partial: Vec<String>,
 }
 
 /// What a tree check expects of a tree.
@@ -397,19 +421,28 @@ impl Checker<'_, '_> {
                 self.xid(&format!("ephemeral object {}", m.oid), h.xid);
             }
         }
-        // The space manager and the reaper: their headers only (O2, O3).
+        // The space manager and the reaper (S1 to S18).
         let spaceman = self.ephemeral(
             "the space manager",
             sb.spaceman_oid,
             object::OBJECT_TYPE_SPACEMAN,
             &rules::SPACEMAN,
         );
-        self.ephemeral(
+        let reaper = self.ephemeral(
             "the reaper",
             sb.reaper_oid,
             object::OBJECT_TYPE_NX_REAPER,
             &rules::REAPER,
         );
+        self.used.add(0, 1);
+        self.used.add(sb.xp_desc_base, u64::from(sb.desc_count()));
+        self.used
+            .add(sb.xp_data_base, u64::from(sb.xp_data_blocks & 0x7fff_ffff));
+        let space = spaceman.as_deref().and_then(|b| self.spaceman(b));
+        if let Some(r) = &reaper {
+            self.reaper(r);
+        }
+        self.unreached();
         let min_blocks = if size > 128 << 20 {
             Some(8u64)
         } else {
@@ -442,6 +475,9 @@ impl Checker<'_, '_> {
             }
             Err(e) => self.error(&e),
         }
+        if let Some(space) = space {
+            self.allocation(&space);
+        }
     }
 
     /// An ephemeral object of the checkpoint; its bytes when found.
@@ -473,6 +509,7 @@ impl Checker<'_, '_> {
             );
             return;
         };
+        self.used.add(addr, 1);
         self.object(
             "the EFI jumpstart",
             addr,
@@ -512,6 +549,7 @@ impl Checker<'_, '_> {
                     format!("extent {i} leaves the container"),
                 );
             }
+            self.used.add(start, count);
             blocks = blocks.saturating_add(count);
         }
         if blocks.saturating_mul(u64::from(self.c.block_size)) < file_len {
@@ -573,10 +611,14 @@ impl Checker<'_, '_> {
         }
         let noheader = info.flags & btree::BTREE_NOHEADER != 0;
         let hashed = info.flags & btree::BTREE_HASHED != 0;
+        let mut physical: Vec<u64> = Vec::new();
         let walked = btree::walk(root_addr, root, spec.load, &mut |visit| {
             let node = visit.node;
             let at = visit.addr;
             nodes += 1;
+            if tree_storage == Some(Storage::Physical) {
+                physical.push(at);
+            }
             let leaf = node.level == 0;
             if node.bytes.len() != info.node_size as usize {
                 found.push((
@@ -793,6 +835,12 @@ impl Checker<'_, '_> {
             }
             Ok(())
         });
+        let node_blocks = u64::from(info.node_size)
+            .div_ceil(u64::from(c.block_size))
+            .max(1);
+        for at in physical {
+            self.used.add(at, node_blocks);
+        }
         if let Err(e) = &walked {
             let v = from_error(e);
             if v.rule == rules::UNREADABLE.name {
@@ -842,6 +890,10 @@ impl Checker<'_, '_> {
         let Ok(bytes) = c.block(omap.addr) else {
             return;
         };
+        self.used.add(omap.addr, 1);
+        if omap.snap_count != 0 || omap.snapshot_tree_oid != 0 {
+            self.partial.push(format!("{what} has snapshots"));
+        }
         self.object(
             what,
             omap.addr,
@@ -900,6 +952,9 @@ impl Checker<'_, '_> {
                 );
                 continue;
             }
+            if flags & container::OMAP_VAL_DELETED == 0 {
+                self.used.add(paddr, blocks);
+            }
             if flags & (container::OMAP_VAL_NOHEADER | container::OMAP_VAL_DELETED | 0x4) != 0 {
                 continue;
             }
@@ -934,6 +989,11 @@ impl Checker<'_, '_> {
         let sb = &v.sb;
         let what = format!("volume {} ({})", v.index, sb.volname);
         if let Ok(bytes) = c.bytes(v.addr, u64::from(c.block_size)) {
+            // apfs_er_state_oid (page 59): encryption rolling, whose
+            // blocks the checker does not reach.
+            if u64_at(&bytes, 976) != 0 {
+                self.partial.push(format!("{what} is rolling its encryption"));
+            }
             self.object(
                 &what,
                 v.addr,
@@ -1159,6 +1219,8 @@ impl Checker<'_, '_> {
                     &rules::FEXT_TREE,
                     format!("{what}: an extent of {len} bytes at block {phys}"),
                 );
+            } else if phys != 0 {
+                self.used.add(phys, len / bs);
             }
         }
     }
@@ -1298,6 +1360,8 @@ impl Checker<'_, '_> {
                             &rules::FILE_EXTENT,
                             format!("{place}: {len} bytes at block {phys}"),
                         );
+                    } else if phys != 0 {
+                        self.used.add(phys, len / bs);
                     }
                     if c.sb.flags & NX_CRYPTO_SW != 0 && u64_at(value, 16) != volume::CRYPTO_SW_ID {
                         self.refuse(

@@ -32,6 +32,11 @@ pub const BLOCKS: &[u64] = &[
     testing::SB_BLOCK,
     testing::SPACEMAN_BLOCK,
     testing::REAPER_BLOCK,
+    testing::IP_FQ_BLOCK,
+    testing::MAIN_FQ_BLOCK,
+    testing::IP_BM_BASE,
+    testing::IP_BM_BASE + 16,
+    testing::IP_BM_BASE + 17,
     testing::NX_OMAP,
     testing::NX_OMAP_TREE,
     testing::SYS_SB,
@@ -54,7 +59,7 @@ pub fn seed() -> &'static [u8] {
     static SEED: OnceLock<Vec<u8>> = OnceLock::new();
     SEED.get_or_init(|| {
         let mut data = testing::container().data;
-        data.truncate((testing::PRE_DATA as usize + 1) * BS);
+        data.truncate(testing::SEED_BLOCKS as usize * BS);
         data
     })
 }

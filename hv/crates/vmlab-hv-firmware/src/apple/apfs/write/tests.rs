@@ -292,23 +292,6 @@ fn the_same_inputs_write_the_same_container() {
 }
 
 #[test]
-fn the_space_manager_and_the_reaper_are_placeholders() {
-    let img = write(&spec(vec![])).unwrap();
-    accepted(&img);
-    let c = Container::open(&img).unwrap();
-    let (_, sm) = c.ephemeral(c.sb.spaceman_oid).unwrap();
-    let h = object::Header::read(&sm).unwrap();
-    assert_eq!(h.kind(), OBJECT_TYPE_SPACEMAN);
-    assert_eq!(h.storage(), Some(Storage::Ephemeral));
-    // The header, the block size and the main free queue's node limit,
-    // nothing else (MC12b2 writes the rest).
-    let set: Vec<usize> = (32..sm.len()).filter(|i| sm[*i] != 0).collect();
-    assert_eq!(set, vec![33, super::SPACEMAN_MAIN_FQ_NODE_LIMIT_AT]);
-    let (_, reaper) = c.ephemeral(c.sb.reaper_oid).unwrap();
-    assert!(reaper[32..].iter().all(|b| *b == 0));
-}
-
-#[test]
 fn the_container_sits_in_a_gpt_disk() {
     for sector in [512u32, 4096] {
         let img = write(&spec(system_and_data())).unwrap();
