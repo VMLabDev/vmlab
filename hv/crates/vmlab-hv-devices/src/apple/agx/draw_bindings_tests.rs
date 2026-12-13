@@ -367,6 +367,48 @@ fn the_cull_word_names_the_depth_clip_and_the_depth_clamp() {
     }
 }
 
+/// GZ33q (N1 of GZ33o): a draw that clamps its depth to scissor entries
+/// of 0 to 1, as Mesa's Vulkan driver writes a pipeline whose
+/// `depthClampEnable` is off and whose depth clip is off, clamps nothing
+/// on the host; one whose entries name a narrower range, the viewport's
+/// of a pipeline that clamps, keeps the host's clamp, and so does a draw
+/// with no entry. A draw that clips is not changed.
+#[test]
+fn a_clamp_to_zero_to_one_is_no_host_clamp() {
+    use super::draw::Raster;
+    let clamps = Raster {
+        depth_clip: false,
+        depth_clamp: true,
+        ..Raster::default()
+    };
+    for (raster, ranges, want) in [
+        (clamps, vec![(0.0, 1.0)], (false, false)),
+        (clamps, vec![(0.0, 1.0), (0.0, 1.0)], (false, false)),
+        (clamps, vec![(0.5, 1.0)], (false, true)),
+        (clamps, vec![(0.0, 1.0), (0.5, 1.0)], (false, true)),
+        (clamps, vec![], (false, true)),
+        (Raster::default(), vec![(0.0, 1.0)], (true, false)),
+        (Raster::default(), vec![(0.5, 1.0)], (true, false)),
+    ] {
+        let mut r = raster;
+        r.clamp_range(&ranges);
+        assert_eq!(
+            (r.depth_clip, r.depth_clamp),
+            want,
+            "{raster:?} with {ranges:?}"
+        );
+        assert_eq!(
+            Raster {
+                depth_clip: raster.depth_clip,
+                depth_clamp: raster.depth_clamp,
+                ..r
+            },
+            raster,
+            "only the clamp changes"
+        );
+    }
+}
+
 /// GZ31k: a draw of lines whose `Cull` word sets `Primitive MSAA`, as Mesa
 /// writes Bresenham lines, is of Bresenham lines; the bit means nothing
 /// for a draw of points or triangles.
