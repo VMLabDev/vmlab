@@ -227,7 +227,10 @@ fn a_probe_key_at_an_offset_below_zero_is_marked_and_refused_as_rung_3() {
     let why = below_zero(&keys).expect("refused");
     assert!(why.starts_with("rung 3 of GD18 (GX16): 1 key(s)"), "{why}");
     assert!(
-        why.contains(&format!("{:#x} of the sample at byte 6 of the main part", SET + u64::from(below))),
+        why.contains(&format!(
+            "{:#x} of the sample at byte 6 of the main part",
+            SET + u64::from(below)
+        )),
         "{why}"
     );
     assert!(why.contains("loaded at a computed offset"), "{why}");

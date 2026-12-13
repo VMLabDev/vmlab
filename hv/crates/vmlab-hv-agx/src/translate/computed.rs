@@ -169,7 +169,11 @@ pub fn tag_place(tag: u16) -> String {
     } else {
         ""
     };
-    let what = if tag & TAG_PBE != 0 { "the imgw" } else { "the sample" };
+    let what = if tag & TAG_PBE != 0 {
+        "the imgw"
+    } else {
+        "the sample"
+    };
     format!("{what} at byte {} of {part}{stage}", (tag & 0x1fff) * 2)
 }
 
