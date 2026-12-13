@@ -88,7 +88,7 @@ fn one_table(data: &[u8], sectors: u64, chunks: &[(u32, u64, u64, u64, u64)]) ->
 }
 
 fn refused(img: &[u8]) -> String {
-    match Udif::open(img) {
+    match Udif::open(&img) {
         Ok(_) => panic!("accepted"),
         Err(e) => e,
     }
