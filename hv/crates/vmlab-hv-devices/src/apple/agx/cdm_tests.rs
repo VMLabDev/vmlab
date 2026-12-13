@@ -3226,3 +3226,179 @@ fn a_pinned_render_budget_is_a_count_of_steps_within_the_renders_most() {
     let past = Some("8589934592");
     assert_eq!(cdm::pinned_render_steps(past), Some(cdm::MAX_RENDER_STEPS));
 }
+
+/// The parts of a render of `extent` under `budget`, each next part sized
+/// from a thread's most of `most_chunks` chunks (GZ32l), until they reach
+/// the end of the render area or `limit` parts: their regions, in order.
+fn render_parts_of(
+    extent: (u32, u32),
+    budget: u64,
+    most_chunks: u32,
+    limit: usize,
+) -> Vec<cdm::Region> {
+    let all = u64::from(extent.0) * u64::from(extent.1);
+    let mut out = Vec::new();
+    let (mut start, mut pixels) = (0u64, cdm::first_render_part(budget));
+    while start < all && out.len() < limit {
+        let region = cdm::render_part(extent, start, pixels);
+        assert!(
+            (1..=pixels).contains(&region.pixels()),
+            "{extent:?} at {start}: {region:?} of at most {pixels}"
+        );
+        // Each part starts where the one before ended.
+        assert_eq!(
+            u64::from(region.y) * u64::from(extent.0) + u64::from(region.x),
+            start,
+            "{extent:?}: {region:?}"
+        );
+        assert!(region.width == extent.0 || region.height == 1, "{region:?}");
+        start += region.pixels();
+        pixels = cdm::next_render_part(
+            region.pixels(),
+            budget,
+            cdm::thread_most_steps(most_chunks),
+        );
+        out.push(region);
+    }
+    out
+}
+
+/// GD29 and GD30 of GZ32l (design row GZ31t): the parts of a render cover
+/// each pixel of its render area once, at every size of the area, every
+/// budget of a render and every most of a thread's steps: whole rows where
+/// a part starts a row and a row fits, else a run within one row.
+#[test]
+fn the_parts_of_a_render_cover_each_pixel_once_at_every_size_and_budget() {
+    let extents = [
+        (1, 1),
+        (1, 9),
+        (9, 1),
+        (7, 5),
+        (100, 70),
+        (256, 256),
+        (1000, 3),
+    ];
+    let budgets = [
+        1,
+        300,
+        100_000,
+        cdm::MAX_THREAD_STEPS,
+        cdm::MAX_RENDER_STEPS / 10,
+        cdm::MAX_RENDER_STEPS,
+    ];
+    for extent in extents {
+        for budget in budgets {
+            for most in [0, 3, 1790, 1 << 15] {
+                let regions = render_parts_of(extent, budget, most, usize::MAX);
+                let mut seen = vec![0u8; (extent.0 * extent.1) as usize];
+                for r in &regions {
+                    for y in r.y..r.y + r.height {
+                        for x in r.x..r.x + r.width {
+                            seen[(y * extent.0 + x) as usize] += 1;
+                        }
+                    }
+                }
+                let what = format!("{extent:?}, budget {budget}, most {most}");
+                assert!(seen.iter().all(|&n| n == 1), "{what}: {seen:?}");
+            }
+        }
+    }
+    // A large area under a large budget too, whose parts are rows.
+    for extent in [(1920, 1080), (16384, 16384)] {
+        let regions = render_parts_of(extent, cdm::MAX_RENDER_STEPS, 1 << 15, usize::MAX);
+        let mut rows = 0;
+        for r in &regions {
+            assert_eq!((r.x, r.width, r.y), (0, extent.0, rows), "{extent:?}");
+            rows += r.height;
+        }
+        assert_eq!(rows, extent.1, "{extent:?}");
+    }
+}
+
+/// GD30 of GZ32l: the first part is as many pixels as the budget holds at
+/// a thread's most, 512 at the whole budget; each next part as many as the
+/// budget holds at twice the most steps of one thread so far, at most
+/// eight times the part before. The heaviest of the 37 cases (a thread of
+/// 458,240 steps, Y5 of GZ31y) takes 512 pixels, then 4,096, then 18
+/// rows a part (at most 4,683 pixels): its render of 256 by 256 pixels
+/// runs in 16 parts, where the design estimated 33 at 2,000 pixels a
+/// part.
+#[test]
+fn a_render_part_is_sized_from_the_most_steps_of_a_thread() {
+    assert_eq!(cdm::first_render_part(cdm::MAX_RENDER_STEPS), 512);
+    assert_eq!(cdm::first_render_part(1), 1);
+    assert_eq!(cdm::thread_most_steps(0), 256);
+    assert_eq!(cdm::thread_most_steps(3), 1024);
+    let most = cdm::thread_most_steps(458_240 >> 8);
+    assert_eq!(
+        cdm::next_render_part(512, cdm::MAX_RENDER_STEPS, most),
+        cdm::MAX_RENDER_STEPS / (2 * most)
+    );
+    assert_eq!(cdm::MAX_RENDER_STEPS / (2 * most), 4683);
+    // At most eight times the part before, and at least one pixel.
+    assert_eq!(cdm::next_render_part(10, cdm::MAX_RENDER_STEPS, 256), 80);
+    assert_eq!(cdm::next_render_part(10, 1, u64::MAX), 1);
+    assert_eq!(cdm::next_render_part(0, 1 << 20, 256), 8);
+    let parts = render_parts_of((256, 256), cdm::MAX_RENDER_STEPS, 458_240 >> 8, usize::MAX);
+    assert_eq!(parts.len(), 16);
+    assert_eq!(parts[0].pixels(), 512);
+    assert_eq!(parts[1].pixels(), 4096);
+    assert_eq!(parts[2].pixels(), 18 * 256);
+    assert_eq!(cdm::MAX_RENDER_PARTS, 4096);
+}
+
+/// GD29 of GZ32l: a draw's scissor cut to the region of a part: inside,
+/// across each edge, and outside it, where it is empty.
+#[test]
+fn a_scissor_is_cut_to_the_region_of_a_part() {
+    let region = cdm::Region {
+        x: 10,
+        y: 20,
+        width: 30,
+        height: 2,
+    };
+    assert_eq!(region.pixels(), 60);
+    assert_eq!(region.clip((0, 0, 100, 70)), (10, 20, 30, 2));
+    assert_eq!(region.clip((15, 21, 5, 1)), (15, 21, 5, 1));
+    assert_eq!(region.clip((35, 0, 100, 21)), (35, 20, 5, 1));
+    assert_eq!(region.clip((0, 0, 5, 5)).2 * region.clip((0, 0, 5, 5)).3, 0);
+    assert_eq!(region.clip((50, 30, 5, 5)).2, 0);
+    assert_eq!(region.clip((50, 30, 5, 5)).3, 0);
+}
+
+/// GD30 and GD31 of GZ32l: how a render past its budget runs. A storing
+/// fragment program with a loop runs in parts from the start; one that
+/// does not store runs whole, then in parts after a refusal; a vertex
+/// program that stores, a render whose only loops are vertex programs and
+/// a probe are never split.
+#[test]
+fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
+    use super::draw::{Plan, RenderParts};
+    use super::probe_set_tests::{a_draw, shader};
+    let plan = |vs_steps: bool, vs_stores: bool, fs_steps: bool, fs_stores: bool| {
+        let mut vs = shader(false, false);
+        vs.steps = vs_steps;
+        vs.stores = vs_stores;
+        let mut fs = shader(false, false);
+        fs.steps = fs_steps;
+        fs.stores = fs_stores;
+        Plan {
+            shaders: vec![vs, fs],
+            draws: vec![a_draw(0, 1)],
+            zs: None,
+            occlusion_base: 0,
+        }
+    };
+    let never = |p: RenderParts| matches!(p, RenderParts::Never(_));
+    assert_eq!(
+        plan(false, false, true, true).render_parts(false),
+        RenderParts::FromTheStart
+    );
+    assert_eq!(
+        plan(false, false, true, false).render_parts(false),
+        RenderParts::AfterRefusal
+    );
+    assert!(never(plan(true, false, false, false).render_parts(false)));
+    assert!(never(plan(false, true, true, false).render_parts(false)));
+    assert!(never(plan(false, false, true, true).render_parts(true)));
+}

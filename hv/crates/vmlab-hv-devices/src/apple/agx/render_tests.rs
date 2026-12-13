@@ -3148,7 +3148,12 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
 /// layer of the looping triangle (about 1,100 pixels, 768 counted steps
 /// each, under a million) is drawn in its colour. Sixteen layers over the
 /// same pixels count about 13.8 million steps, past the render's budget,
-/// and the job is refused by the render's count, by name.
+/// and the job is refused by the render's count, by name. GZ32l: the
+/// render, which stores nothing, then runs again in parts (GD30), each
+/// sized for twice the steps of one thread, which the overdraw of 16
+/// passes: a part of rows across the triangle is refused by the count, by
+/// name (GR26). The budget is pinned, so that the parts do not depend on
+/// the host's speed.
 #[test]
 fn a_draw_of_few_fragments_past_the_old_share_is_drawn_and_one_past_the_count_is_refused() {
     let scene = looping_layers_scene(1);
@@ -3169,15 +3174,48 @@ fn a_draw_of_few_fragments_past_the_old_share_is_drawn_and_one_past_the_count_is
     let scene = looping_layers_scene(16);
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     open(&mut renderer).expect("the device opened once");
-    renderer.set_render_steps(budget);
+    renderer.pin_render_steps(budget);
     let notes = run_job_to(&scene, &mut renderer, false);
     assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("the threads of draw 0 ran past the") && n.contains("(#1908)")),
+        notes.iter().any(|n| n.contains("the threads of draw 0 ran past the")
+            && n.contains("(#1908) in part")),
         "{notes:?}"
     );
     assert!(!notes.iter().any(|n| n.contains("(#1889)")), "{notes:?}");
+    assert_eq!(renderer.last_render_runs(), Some(2));
+}
+
+/// GD30 of GZ32l (design row GZ31t) on a device: a looping draw that
+/// stores nothing and is past its render's budget runs whole, is refused
+/// by the count, and runs again in parts by screen regions, each sized
+/// from the most steps of one thread, and is drawn. Under a pinned budget
+/// of 400,000 steps the one layer of the looping triangle (about 1,100
+/// pixels of 768 counted steps, 860,000 in all) is past it whole, and a
+/// part of rows holds it.
+#[test]
+fn a_looping_draw_past_its_renders_budget_is_drawn_in_parts_after_the_refusal() {
+    let scene = looping_layers_scene(1);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.pin_render_steps(400_000);
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.last_render_runs(), Some(2));
+    let parts = renderer.last_render_parts().expect("a render in parts");
+    eprintln!("GZ32l: the looping triangle in {parts} parts");
+    assert!(parts > 1 && parts < super::cdm::MAX_RENDER_PARTS, "{parts}");
+    for (x, y) in [(-0.5f32, -0.3f32), (-0.3, -0.7), (-0.7, -0.7)] {
+        let (px, py) = (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        );
+        let got = pixel_at(&scene, px, py);
+        assert!(near(got, TRI_COLOUR), "inside at ({px}, {py}): {got:?}");
+    }
+    let got = pixel_at(&scene, WIDTH - 2, HEIGHT - 2);
+    assert!(near(got, COLOUR), "outside: {got:?}");
 }
 
 /// [`LOOP_101`] with its count's `iadd r1, r1.sx, 1` made `iadd r1,
@@ -8460,4 +8498,153 @@ fn a_kernel_takes_a_null_descriptor_of_a_multisampled_texture_and_refuses_anothe
             "{class:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------
+// GZ32l (design row GZ31t): a render in parts by screen regions.
+
+/// The job of `make`'s scene on a device, its render in parts of at most
+/// `parts` pixels each or whole: the bytes of the scene's pages past the
+/// USC page, where its targets are, and the parts it ran in. `None` with
+/// no device, or one that does not render the scene's samples.
+fn rendered_bytes(make: fn() -> Scene, parts: Option<u64>) -> Option<(Vec<u8>, Option<u32>)> {
+    let scene = make();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer)?;
+    renderer.set_render_part_pixels(parts);
+    let (notes, _) = run_kicks(&scene, &mut renderer, None);
+    if notes
+        .iter()
+        .any(|n| n.contains("a render pass of 4 samples, which"))
+    {
+        println!("SKIP: {notes:?}");
+        return None;
+    }
+    assert!(notes.is_empty(), "{parts:?}: {notes:?}");
+    let bytes = read(&scene, LINEAR, ((MORE - 1) * uat::PAGE) as usize);
+    Some((bytes, renderer.last_render_parts()))
+}
+
+/// GU26 of GZ32l on a device: a render in parts gives the bytes of the
+/// whole render, for a quad that a part's edge cuts (the derivatives of
+/// the level of detail of [`lod_scene`], one 2-by-2 quad that parts of a
+/// run within a row or of whole rows cut in two), a multisampled colour
+/// target ([`spill_ms_scene`]), a multisampled depth and stencil target
+/// ([`ms_zs_scene`]) and a line 4 pixels wide ([`raster_scene`]). Parts of
+/// 37 pixels are runs within a row, parts of one row and of three rows and
+/// 11 pixels mix rows and runs.
+#[test]
+fn a_render_in_parts_gives_the_bytes_of_the_whole_render() {
+    use super::texture::Dimension;
+    let scenes: [(&str, fn() -> Scene); 4] = [
+        ("a cut quad of derivatives", || lod_scene(2, 0.0, 0)),
+        ("a multisampled colour target", || {
+            spill_ms_scene(
+                Dimension::D2,
+                4,
+                SPILLED_MS_SAMPLE,
+                [0.0, 1.0, 0.0, 1.0],
+            )
+        }),
+        ("a multisampled depth and stencil target", || ms_zs_scene(4)),
+        ("a wide line", || raster_scene(false, 1, 63, (0, 0), 0.0)),
+    ];
+    for (what, make) in scenes {
+        let Some((whole, none)) = rendered_bytes(make, None) else {
+            continue;
+        };
+        assert_eq!(none, None, "{what}: the whole render ran in parts");
+        for pixels in [37, u64::from(WIDTH), 3 * u64::from(WIDTH) + 11] {
+            let (parted, parts) = rendered_bytes(make, Some(pixels)).expect("the device again");
+            let parts = parts.expect("a render in parts");
+            let differ: Vec<usize> = (0..whole.len())
+                .filter(|&i| whole[i] != parted[i])
+                .collect();
+            eprintln!(
+                "GZ32l: {what}, parts of {pixels} pixels: {parts} parts, {} bytes differ",
+                differ.len()
+            );
+            assert!(parts > 1, "{what}: {parts} parts");
+            assert!(
+                differ.is_empty(),
+                "{what}, parts of {pixels} pixels: {} bytes differ, the first at {:#x}: {:#04x} whole, {:#04x} in parts",
+                differ.len(),
+                LINEAR + differ[0] as u64,
+                whole[differ[0]],
+                parted[differ[0]]
+            );
+        }
+    }
+}
+
+/// [`spill_scene`]'s fragment program after [`LOOP_101`]: a loop of 909
+/// steps (768 counted, three chunks), then the store of the draw's colour
+/// into the spilled target, by address.
+fn looping_spill_scene(draws: &[([[f32; 2]; 3], [f32; 4])]) -> Scene {
+    let mut code = LOOP_101.concat();
+    code.extend(spill_fs_code());
+    spill_scene_with(draws, &code, &spill_pbe())
+}
+
+/// GD30 of GZ32l on a device: a fragment loop that stores, past the
+/// budget of its render, runs in parts from the start and no part runs
+/// twice: the job runs its draws once (no whole render first), in more
+/// than one part, and each element of the spilled target holds the
+/// colour of the last draw that covers it, red alone, blue alone, blue
+/// over red, and elsewhere the bytes guest memory held. Two overlapping
+/// triangles of about 2,000 pixels each under a pinned budget of 200,000
+/// steps: a part is at most 97 pixels once a thread's three chunks are
+/// known, twice 768 steps a pixel where the two overlap.
+#[test]
+fn a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    let left = [[-0.9, -0.9], [0.5, -0.9], [-0.2, 0.9]];
+    let right = [[-0.5, -0.9], [0.9, -0.9], [0.2, 0.9]];
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    let scene = looping_spill_scene(&[(left, RED), (right, BLUE)]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.pin_render_steps(200_000);
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.last_render_runs(), Some(1), "a storing render ran twice");
+    let parts = renderer.last_render_parts().expect("a render in parts");
+    eprintln!("GZ32l: the storing loop in {parts} parts");
+    assert!(parts > 1, "{parts}");
+    for (x, y) in [at(0.0, -0.5), at(0.0, 0.2), at(-0.1, -0.8)] {
+        let got = spilled_at(&scene, x, y);
+        assert!(near(got, BLUE), "both at ({x}, {y}): {got:?}");
+    }
+    for (x, y) in [at(-0.6, -0.7), at(-0.7, -0.85)] {
+        let got = spilled_at(&scene, x, y);
+        assert!(near(got, RED), "left at ({x}, {y}): {got:?}");
+    }
+    for (x, y) in [at(0.6, -0.7), at(0.7, -0.85)] {
+        let got = spilled_at(&scene, x, y);
+        assert!(near(got, BLUE), "right at ({x}, {y}): {got:?}");
+    }
+    for (x, y) in [at(0.0, 0.95), at(-0.95, 0.5), at(0.95, 0.5)] {
+        assert_eq!(spilled_at(&scene, x, y), [0xee; 4], "neither at ({x}, {y})");
+    }
+    // The same job under the whole budget: in parts from the start too,
+    // and the same bytes of the spilled target.
+    let whole = looping_spill_scene(&[(left, RED), (right, BLUE)]);
+    let mut renderer = VulkanRenderer::new(whole.memory.clone(), node());
+    open(&mut renderer).expect("the device opened once");
+    let notes = run_job(&whole, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.last_render_runs(), Some(1));
+    let span = (SPILLED_STRIDE * HEIGHT) as usize;
+    assert!(
+        read(&whole, SPILLED, span) == read(&scene, SPILLED, span),
+        "the spilled target differs from the render under the whole budget"
+    );
 }
