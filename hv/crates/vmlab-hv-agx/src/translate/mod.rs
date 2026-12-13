@@ -556,6 +556,15 @@ pub fn translate(
         .flatten()
         .chain(&program.main)
         .any(|ins| ins.op == Op::FlushMemoryToTexture);
+    // GZ33g: the loads by address of a fragment shader with a memory
+    // barrier keep their order against the stores of other invocations.
+    t.volatile_loads = stage == Stage::Fragment
+        && program
+            .preamble
+            .iter()
+            .flatten()
+            .chain(&program.main)
+            .any(|ins| memory::is_memory_barrier(ins.op));
     // #1889: a draw's shader with a loop counts its steps, as a kernel's
     // thread does.
     t.draw_steps = bindings.count_steps
@@ -728,6 +737,9 @@ struct Tx<'a> {
     /// atomic (GF25): its images are bytes of guest memory, which the
     /// atomics reach by address (GD14, GZ16b).
     by_address: bool,
+    /// GZ33g: a fragment shader with a memory barrier reads memory by
+    /// address with `Volatile` loads, as a kernel does (GZ13's F1).
+    volatile_loads: bool,
     /// The offset of the last instruction of the structured part being
     /// translated: its `stop` ends the part, not a thread.
     part_end: Option<usize>,
@@ -886,6 +898,7 @@ impl<'a> Tx<'a> {
             images: HashMap::new(),
             storage: HashMap::new(),
             by_address: false,
+            volatile_loads: false,
             part_end: None,
             known: HashMap::new(),
             written_uniforms: HashSet::new(),
@@ -1497,13 +1510,7 @@ impl<'a> Tx<'a> {
             // below. GZ31p (M4): a fragment shader's is the host's
             // device-wide memory barrier, which orders its loads and
             // stores by address against those of the other invocations.
-            Op::MemoryBarrier
-            | Op::MemoryBarrier2
-            | Op::MemoryBarrier3
-            | Op::UnknownBarrier1
-            | Op::UnknownBarrier2
-            | Op::DeviceBarrier1
-            | Op::DeviceBarrier2 => match self.stage {
+            o if memory::is_memory_barrier(o) => match self.stage {
                 Stage::Kernel => {}
                 Stage::Fragment => self.memory_barrier(),
                 _ => {
