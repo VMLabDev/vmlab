@@ -590,8 +590,28 @@ fn lzfse_block(header: &BlockHeader, payload: &[u8], out: &mut Output) -> Result
     Ok(())
 }
 
-/// Decode an LZVN block whose opcodes are `src`, to `raw` bytes.
+/// Decode an LZVN block whose opcodes are `src`, to `raw` bytes. In a
+/// block of a stream the end opcode is exactly 8 bytes before the end of
+/// `src`; in a bare stream ([`lzvn`]) the bytes after it are not read.
 fn lzvn_block(src: &[u8], raw: usize, out: &mut Output) -> Result<()> {
+    lzvn_ops(src, raw, out, true)
+}
+
+/// Decode a bare LZVN stream `src` with no block header, to exactly `raw`
+/// bytes: the form of a compressed file's chunk (card MC12-u). What follows
+/// the end opcode is not read: the chunk of the real firmlink list has 44
+/// bytes after it.
+pub fn lzvn(src: &[u8], raw: usize) -> Result<Vec<u8>> {
+    let mut out = Output {
+        bytes: Vec::new(),
+        limit: raw,
+    };
+    out.room(raw)?;
+    lzvn_ops(src, raw, &mut out, false)?;
+    Ok(out.bytes)
+}
+
+fn lzvn_ops(src: &[u8], raw: usize, out: &mut Output, strict: bool) -> Result<()> {
     let start = out.bytes.len();
     let mut at = 0usize;
     let mut distance = 0usize;
@@ -626,8 +646,12 @@ fn lzvn_block(src: &[u8], raw: usize, out: &mut Output) -> Result<()> {
                 )
             }
             0x06 => {
-                if src.len() != at + 8 {
-                    return Err("an LZVN block's end is not 8 bytes before its payload's".into());
+                if strict && src.len() != at + 8 {
+                    return Err(format!(
+                        "an LZVN block's end is not 8 bytes before its payload's (the end at byte {at} of {}, {} bytes decoded of {raw})",
+                        src.len(),
+                        out.bytes.len() - start
+                    ));
                 }
                 break;
             }

@@ -357,8 +357,8 @@ SRC
     then composes the disk: the image's system volume kept as it is, a data
     volume with the agent, a Preboot volume with the four boot files, and
     an empty VM volume, behind a GPT. The image holds its system volume in a
-    UDIF disk image, which vmlab does not read yet, so the build of the real
-    restore image stops there and says so.
+    UDIF disk image, which vmlab reads as it composes, without unpacking it
+    first.
   DOC
 
   p <<DOC
