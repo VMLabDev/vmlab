@@ -283,6 +283,13 @@ pub struct Shader {
     /// the stencil, `FragStencilRefEXT`, GZ31e): its draw needs the host's
     /// `VK_EXT_shader_stencil_export`.
     pub stencil_ref: bool,
+    /// GZ33c: a fragment shader that reads the depth attachment, and the
+    /// stencil attachment, by local read, to run its `zs_emit`'s tests
+    /// before it writes guest memory (`translate::ZsTests`): bound at
+    /// [`translate::DEPTH_INPUT_BINDING`] and
+    /// [`translate::STENCIL_INPUT_BINDING`], in the layout of local read.
+    pub depth_input: bool,
+    pub stencil_input: bool,
 }
 
 impl Shader {
@@ -317,6 +324,8 @@ impl Shader {
             sample_offsets: false,
             primitive_id: false,
             stencil_ref: false,
+            depth_input: false,
+            stencil_input: false,
         }
     }
 
@@ -359,6 +368,7 @@ impl Source {
                 count: 0,
                 point_coord: translate::PointCoord::NotPoints,
                 outputs: 0,
+                zs_tests: None,
             },
             extended: false,
         }
@@ -837,6 +847,30 @@ impl Plan {
         !self.shaders[d.fs].attachments.is_empty()
     }
 
+    /// GZ33c: whether the fragment shader of `d` reads the depth and
+    /// stencil attachment, to run its `zs_emit`'s tests.
+    pub fn reads_zs_of(&self, d: &Draw) -> bool {
+        let fs = &self.shaders[d.fs];
+        fs.depth_input || fs.stencil_input
+    }
+
+    /// GZ33c: whether a draw's fragment shader does.
+    pub fn reads_zs(&self) -> bool {
+        self.draws.iter().any(|d| self.reads_zs_of(d))
+    }
+
+    /// GZ33c: the input attachments of the depth and stencil attachment
+    /// the draws' fragment shaders bind, one for each aspect of each.
+    pub fn zs_input_count(&self) -> usize {
+        self.draws
+            .iter()
+            .map(|d| {
+                let fs = &self.shaders[d.fs];
+                usize::from(fs.depth_input) + usize::from(fs.stencil_input)
+            })
+            .sum()
+    }
+
     /// The render targets the job's draws read that it does not store,
     /// each once with its class (GZ25d): the host attachments that are not
     /// written back.
@@ -1063,7 +1097,7 @@ pub fn plan(
         vdm::walk(&mut read, stream).map_err(|e| format!("the VDM stream at {stream:#x}: {e}"))?
     };
     let mut plan = Plan::default();
-    let mut known: HashMap<(bool, u64, u64, u32), usize> = HashMap::new();
+    let mut known: HashMap<ShaderKey, usize> = HashMap::new();
     let mut index_bytes = 0u64;
     for (n, d) in walked.iter().enumerate() {
         let what = |why: String| format!("draw {n}: {why}");
@@ -1317,7 +1351,11 @@ pub fn drawn_fragment_shader(ppp: &vdm::PppState) -> Option<vdm::FragmentShader>
 
 /// The key in a plan's `known` shaders of [`Shader::none`]: no program
 /// is at address 0.
-const NO_FRAGMENT_SHADER: (bool, u64, u64, u32) = (false, 0, u64::MAX, 0);
+const NO_FRAGMENT_SHADER: ShaderKey = (false, 0, u64::MAX, 0, None);
+
+/// The key of a plan's `known` shaders: the stage, the word list, the
+/// link's words and the UVS size, and (GZ33c) a fragment shader's tests.
+type ShaderKey = (bool, u64, u64, u32, Option<translate::ZsTests>);
 
 #[allow(clippy::too_many_arguments)]
 fn one(
@@ -1329,7 +1367,7 @@ fn one(
     tile: &Tilebuffer,
     d: &vdm::Draw,
     shaders: &mut Vec<Shader>,
-    known: &mut HashMap<(bool, u64, u64, u32), usize>,
+    known: &mut HashMap<ShaderKey, usize>,
     index_bytes: &mut u64,
 ) -> Result<Option<Draw>, String> {
     let topology = Topology::of(d.primitive)?;
@@ -1464,6 +1502,7 @@ fn one(
                 // point draw from `sprite_coord_mode`
                 // (`agx_point_object_type`).
                 point_coord: point_coord(topology, &d.ppp),
+                zs_tests: zs_tests(&state, fragment)?,
             },
             extended(fs.counts.samplers),
             shaders,
@@ -1863,7 +1902,36 @@ enum Link {
         count: u32,
         point_coord: translate::PointCoord,
         outputs: u32,
+        /// GZ33c: the draw's depth and stencil tests ([`zs_tests`]).
+        zs_tests: Option<translate::ZsTests>,
     },
+}
+
+/// GZ33c (R6 of GZ32r): the depth and stencil tests of a draw of state
+/// `state`, which a fragment program's `zs_emit` runs in the program before
+/// it writes guest memory (`translate::ZsTests`); `None` where the draw
+/// tests neither. A depth is rounded to 16-bit unorm where the job's depth
+/// buffer is, as the hardware stores and tests it.
+pub fn zs_tests(
+    state: &zs::State,
+    fragment: &Fragment,
+) -> Result<Option<translate::ZsTests>, String> {
+    let depth = (state.depth_compare != Compare::Always).then_some(state.depth_compare as u8);
+    let face = |f: &zs::StencilFace| translate::StencilTest {
+        compare: f.compare as u8,
+        read_mask: f.read_mask,
+        reference: f.reference,
+    };
+    let stencil = state.stencil.as_ref().map(|(f, b)| [face(f), face(b)]);
+    if depth.is_none() && stencil.is_none() {
+        return Ok(None);
+    }
+    let buffers = zs::Buffers::of(&fragment.zs)?;
+    Ok(Some(translate::ZsTests {
+        depth,
+        depth_unorm16: buffers.depth_format == zs::DepthFormat::Unorm16,
+        stencil,
+    }))
 }
 
 /// Whether a `Sampler states` value is extended: each sampler is followed by
@@ -1909,7 +1977,7 @@ fn shader(
     link: Link,
     extended: bool,
     shaders: &mut Vec<Shader>,
-    known: &mut HashMap<(bool, u64, u64, u32), usize>,
+    known: &mut HashMap<ShaderKey, usize>,
 ) -> Result<usize, String> {
     let key = (
         stage == Stage::Vertex,
@@ -1938,6 +2006,10 @@ fn shader(
         match link {
             Link::Fragment { outputs, .. } => outputs,
             Link::Vertex { .. } => 0,
+        },
+        match link {
+            Link::Fragment { zs_tests, .. } => zs_tests,
+            Link::Vertex { .. } => None,
         },
     );
     if let Some(at) = known.get(&key) {
@@ -2044,8 +2116,10 @@ fn build(
         Link::Fragment {
             point_coord,
             outputs,
+            zs_tests,
             ..
         } => Bindings {
+            zs_tests,
             point_coord,
             // GZ28y: a binding past the vertex shader's UVS reads 0.
             uvs_outputs: outputs,
@@ -2247,6 +2321,8 @@ fn build(
         sample_offsets: i.sample_offsets,
         primitive_id: i.primitive_id,
         stencil_ref: i.writes_stencil,
+        depth_input: i.depth_input,
+        stencil_input: i.stencil_input,
     })
 }
 

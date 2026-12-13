@@ -86,7 +86,7 @@ pub const LAUNCH_DESCRIPTION: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// The choices this module makes where no text says what a first boot
 /// expects (B6b of the design). Each is open until a boot answers it.
 pub const FIRST_BOOT: &[&str] = &[
-    "FB1 the firmlink list is read from `usr/share/firmlinks` of the user's system volume, one `system path<TAB>data path` a line (*from memory*); a compressed list (com.apple.decmpfs) is refused, the reader reading no compressed file",
+    "FB1 the firmlink list is read from `usr/share/firmlinks` of the user's system volume, one `system path<TAB>data path` a line (*from memory*); a compressed list (com.apple.decmpfs) is read as FB14 says",
     "FB2 each firmlink target is an empty directory on the data volume, mode 0755, root:wheel; what Apple's installer puts in them (`private/var`, `private/tmp` of mode 1777, `Users/Shared`, the databases of `private/var/db`) is not written",
     "FB3 the data volume is case-insensitive and normalization-insensitive, as a Mac's is by default (*from memory*); it has no encryption (AW10, BD6), and whether the kernel mounts it so is MU15",
     "FB4 the agent and its launch description are at the Intel installer's paths, root:wheel, the agent 0755 and the description 0644, and `.AppleSetupDone` is not written: Setup Assistant does not stop a launch daemon, and the headless goal (MS5) asks for the agent only",
@@ -99,6 +99,7 @@ pub const FIRST_BOOT: &[&str] = &[
     "FB11 the system volume is kept as the user's image holds it ([`super::disk`], AW7), sealed or not and with the snapshots it brings or none: the composer neither seals it nor adds a snapshot, since either changes a kept block; the restore image's is not sealed and has no snapshot (MU18, `MC2-REPORT.md`), and whether a first boot needs the seal (MU14, MU19) or a snapshot to boot from (AW8, the guide's page 101) is open",
     "FB12 the data volume joins only the group the kept system volume names (O53); when it names none, the Preboot volume's directory is named by a group UUID of the composer's own, which no volume names, and whether a first boot finds its Preboot directory so is MU17",
     "FB13 the disk is one GPT partition of the APFS type, named `Container`, with sectors of 4096 bytes as the ANS2's namespace has, the container filling it; no EFI system partition and no second container (MU22); the volumes are the system volume at its own index, then `<system name> - Data`, `Preboot` and `VM` in that order (*from memory*)",
+    "FB14 a compressed file (the firmlink list of the real system volume is one, of kind 8, card MC12-u): its attribute `com.apple.decmpfs` opens with the magic `fpmc`, its kind and its size as 32-, 32- and 64-bit little-endian words, then the data; kind 1 is stored, 3 zlib, 7 LZVN with no block header, 11 an LZFSE stream, all in the attribute; kinds 8 and 12 are LZVN and LZFSE in the attribute `com.apple.ResourceFork`, a table of 32-bit little-endian offsets (the first the table's length, one more than the chunks) and then chunks that each decode to 64 KiB, the last to the rest; a piece is stored after its first byte when that is 0x06 (LZVN) or 0xff (zlib, LZFSE); an LZVN piece is a bare stream with no block header, and bytes may follow its end opcode (the real list's one chunk has 44, card MC12-u); kind 4 is zlib in a resource fork of another layout (*from memory*, public descriptions of decmpfs; no open implementation was read); the composer reads the kinds 1, 3, 7, 8, 11 and 12 and refuses the others by number",
 ];
 
 /// One boot object of the Preboot volume: where it goes, under the
@@ -308,21 +309,145 @@ pub fn parse_firmlinks(text: &[u8]) -> Result<Vec<Firmlink>, String> {
 }
 
 /// The firmlinks of the user's system volume `system`, read at build time
-/// from [`FIRMLINKS_PATH`] (FB1).
+/// from [`FIRMLINKS_PATH`] (FB1), through [`decompressed`] when the file is
+/// compressed (FB14).
 pub fn read_firmlinks(c: &Container<'_>, system: &Volume) -> Result<Vec<Firmlink>, String> {
     let id = system
         .lookup(c, FIRMLINKS_PATH)
         .map_err(|e| format!("the system volume's {FIRMLINKS_PATH}: {e}"))?;
-    if system
-        .xattrs(c, id)?
-        .iter()
-        .any(|(name, _)| name == b"com.apple.decmpfs")
-    {
+    let xattrs = system.xattrs(c, id)?;
+    let named = |n: &[u8]| xattrs.iter().find(|(name, _)| name == n).map(|x| &x.1[..]);
+    let bytes = match named(b"com.apple.decmpfs") {
+        Some(attr) => decompressed(attr, named(b"com.apple.ResourceFork"), MAX_FIRMLINKS)
+            .map_err(|e| format!("the system volume's {FIRMLINKS_PATH}: {e} (FB14)"))?,
+        None => system.read_file(c, id)?,
+    };
+    parse_firmlinks(&bytes)
+}
+
+/// The longest firmlink list read.
+pub const MAX_FIRMLINKS: u64 = 1 << 20;
+
+/// The magic of a decmpfs header, `fpmc` (FB14).
+pub const DECMPFS_MAGIC: u32 = u32::from_le_bytes(*b"fpmc");
+
+/// The bytes of a compressed file (FB14) from its `com.apple.decmpfs`
+/// attribute `attr` and its resource fork `fork`: the header (magic, kind,
+/// size), then, in the attribute, data stored (kind 1), zlib (3), LZVN (7)
+/// or LZFSE (11); or, in the resource fork, LZVN (8) or LZFSE (12) in
+/// chunks of [`DECMPFS_CHUNK`] bytes after a table of their offsets. Each
+/// compressed piece is stored when its first byte says so. The resource
+/// fork of kind 4 and any other kind are refused by number; a size past
+/// `limit` is refused.
+pub fn decompressed(attr: &[u8], fork: Option<&[u8]>, limit: u64) -> Result<Vec<u8>, String> {
+    if attr.len() < 16 {
+        return Err(format!("a decmpfs attribute of {} bytes", attr.len()));
+    }
+    let magic = u32::from_le_bytes(attr[..4].try_into().unwrap());
+    if magic != DECMPFS_MAGIC {
+        return Err(format!("a decmpfs attribute with the magic {magic:#010x}"));
+    }
+    let kind = u32::from_le_bytes(attr[4..8].try_into().unwrap());
+    let size = u64::from_le_bytes(attr[8..16].try_into().unwrap());
+    if size > limit {
         return Err(format!(
-            "the system volume's {FIRMLINKS_PATH} is compressed, which the composer does not read (FB1)"
+            "a compressed file of {size} bytes, more than the {limit} the composer reads"
         ));
     }
-    parse_firmlinks(&system.read_file(c, id)?)
+    let data = &attr[16..];
+    let want = size as usize;
+    let out = match kind {
+        1 => data.to_vec(),
+        3 => piece(3, data, want)?,
+        7 | 11 => piece(kind, data, want)?,
+        8 | 12 => {
+            let fork = fork.ok_or_else(|| {
+                format!("compressed with decmpfs kind {kind}, and the file has no resource fork")
+            })?;
+            let count = want.div_ceil(DECMPFS_CHUNK);
+            let table = 4 * (count + 1);
+            let offset = |i: usize| -> Result<usize, String> {
+                fork.get(4 * i..4 * i + 4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+                    .ok_or_else(|| {
+                        format!(
+                            "a resource fork of {} bytes holds no chunk table",
+                            fork.len()
+                        )
+                    })
+            };
+            if offset(0)? != table {
+                return Err(format!(
+                    "the resource fork's chunk table opens with {}, and {count} chunks need {table}",
+                    offset(0)?
+                ));
+            }
+            let mut out = Vec::with_capacity(want);
+            for i in 0..count {
+                let (from, to) = (offset(i)?, offset(i + 1)?);
+                let bytes = fork.get(from..to).filter(|_| from < to).ok_or_else(|| {
+                    format!(
+                        "chunk {i} of the resource fork is at bytes {from} to {to} of {}",
+                        fork.len()
+                    )
+                })?;
+                let n = DECMPFS_CHUNK.min(want - i * DECMPFS_CHUNK);
+                out.extend(piece(kind - 1, bytes, n).map_err(|e| format!("chunk {i}: {e}"))?);
+            }
+            out
+        }
+        4 => {
+            return Err(
+                "compressed with decmpfs kind 4, zlib in a resource fork, a form the composer \
+                 does not read"
+                    .into(),
+            );
+        }
+        _ => return Err(format!("compressed with the unknown decmpfs kind {kind}")),
+    };
+    if out.len() != want {
+        return Err(format!(
+            "a decmpfs file of kind {kind} decodes to {} bytes, not its {size}",
+            out.len()
+        ));
+    }
+    Ok(out)
+}
+
+/// The bytes of a decmpfs chunk (FB14).
+pub const DECMPFS_CHUNK: usize = 64 << 10;
+
+/// One compressed piece of `data` to `want` bytes: zlib (3), LZVN (7) or
+/// LZFSE (11), stored after its first byte when that is 0xff (zlib, LZFSE)
+/// or 0x06 (LZVN).
+fn piece(kind: u32, data: &[u8], want: usize) -> Result<Vec<u8>, String> {
+    let stored = match kind {
+        7 => 0x06,
+        _ => 0xff,
+    };
+    if data.first() == Some(&stored) {
+        return Ok(data[1..].to_vec());
+    }
+    let out = match kind {
+        3 => {
+            use std::io::Read;
+            let mut out = Vec::with_capacity(want);
+            flate2::read::ZlibDecoder::new(data)
+                .take(want as u64 + 1)
+                .read_to_end(&mut out)
+                .map_err(|e| format!("decmpfs zlib: {e}"))?;
+            out
+        }
+        7 => super::super::super::lzfse::lzvn(data, want)?,
+        _ => super::super::super::lzfse::decode(data, want)?,
+    };
+    if out.len() != want {
+        return Err(format!(
+            "a piece decodes to {} bytes, not {want}",
+            out.len()
+        ));
+    }
+    Ok(out)
 }
 
 /// Where the data volume holds the system path `path`: under the firmlink

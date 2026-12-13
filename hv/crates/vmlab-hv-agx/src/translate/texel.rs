@@ -1395,6 +1395,14 @@ impl Tx<'_> {
     /// `cond`, and the flag of the guard of the global size where the
     /// kernel keeps one (GZ15).
     fn and_active_flag(&mut self, cond: Id) -> Id {
+        // GZ33c (R6 of GZ32r): a fragment program that runs the draw's
+        // tests in its `zs_emit` writes guest memory only for a sample
+        // that passed them, as the AGX's thread with no sample left
+        // writes nothing.
+        let cond = match self.tests_passed() {
+            Some(passed) => self.m.emit(op::LOGICAL_AND, &Type::Bool, &[cond, passed]),
+            None => cond,
+        };
         match self.ks.active {
             Some(var) => {
                 let a = self.m.emit(op::LOAD, &Type::Bool, &[var]);

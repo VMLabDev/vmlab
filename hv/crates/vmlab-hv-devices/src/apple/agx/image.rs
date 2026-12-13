@@ -518,6 +518,18 @@ impl WrittenImage {
         a.0 < b.1 && b.0 < a.1
     }
 
+    /// GZ33e (C1 of GZ33d): `other` names the same texels as this view,
+    /// perhaps in another format: the same address, level, dimension and
+    /// layout. The layout holds the bytes of a texel, so the two formats
+    /// have one texel size, and one host image of a mutable format serves
+    /// both, each through a view of its own format (`vulkan_kernels.rs`).
+    pub fn same_texels(&self, other: &WrittenImage) -> bool {
+        self.address == other.address
+            && self.level == other.level
+            && self.dimension == other.dimension
+            && self.shape == other.shape
+    }
+
     /// GZ31r: the elements of a texel buffer this written image is, read
     /// from `texture`, the texture descriptor beside its PBE. Mesa's Vulkan
     /// driver keeps a storage image's two descriptors together, the texture

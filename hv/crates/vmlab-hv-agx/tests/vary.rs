@@ -154,6 +154,7 @@ fn bindings(p: &Value) -> Bindings {
         imageblock: None,
         point_coord: Default::default(),
         null_textures: Vec::new(),
+        zs_tests: None,
     }
 }
 

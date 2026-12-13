@@ -745,10 +745,18 @@ fn translate_kernel(
                 });
                 continue;
             }
+            // GZ33e (C1 of GZ33d): a load through a view of another format
+            // (a mutable-format image) is an image use of its own, which
+            // the device serves from the same host image through a view of
+            // the load's format; the written view's would convert its texels
+            // in the other format.
             let same = images
                 .iter()
                 .find(|u: &&ImageUse| {
-                    u.written && u.image.address == image.address && u.image.level == image.level
+                    u.written
+                        && u.image.address == image.address
+                        && u.image.level == image.level
+                        && u.image.storage_format().ok() == image.storage_format().ok()
                 })
                 .map(|u| u.slot);
             match same {
