@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use super::{DiskSpec, HEADER_LEN, Image, Source, compose, crc32, partitions, put32};
 
 const SECTOR: usize = 512;
-const DISK: usize = 80 * SECTOR;
+const DISK: usize = 81 * SECTOR;
 const BACKUP: usize = DISK - SECTOR;
 
 fn seed() -> &'static [u8] {
@@ -128,13 +128,14 @@ mod tests {
 
     #[test]
     fn invalid_header_lbas() {
+        let total = (DISK / SECTOR) as u64;
         for start in [SECTOR, BACKUP] {
             for (field, value) in [
-                (32, 80),
-                (40, 80),
-                (48, 80),
+                (32, total),
+                (40, total),
+                (48, total),
                 (48, 1),
-                (72, 79), // The first sector fits, the rest do not.
+                (72, total - 1), // The first sector fits, the rest do not.
                 (72, u64::MAX / 512),
                 (72, u64::MAX),
             ] {
