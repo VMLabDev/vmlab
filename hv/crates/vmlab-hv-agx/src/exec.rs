@@ -1514,7 +1514,7 @@ fn run_parsed(
                 Val::Bool(match ins.opcode {
                     op::F_ORD_EQUAL => a == b,
                     // Ordered: false where either is NaN.
-                    op::F_ORD_NOT_EQUAL => a < b || a > b,
+                    op::F_ORD_NOT_EQUAL => a.partial_cmp(&b).is_some_and(|o| o.is_ne()),
                     op::F_ORD_LESS_THAN => a < b,
                     op::F_ORD_GREATER_THAN => a > b,
                     op::F_ORD_LESS_THAN_EQUAL => a <= b,
