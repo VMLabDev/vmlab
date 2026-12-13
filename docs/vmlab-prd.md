@@ -3523,9 +3523,9 @@ m1n1, U-Boot and Linux.
   the agent with its launch description, the Preboot volume with the four
   files of the boot set under `restore/`, and an empty VM volume, behind a
   GPT. The composed disk is the template's disk; no build VM boots. The
-  `OS` member is a UDIF disk image, which the composer does not read: it
-  refuses it by that name (MU18), so the build of the real restore image
-  stops after the boot set. A part of the composer that is not built is
+  `OS` member is a UDIF disk image (MU18), which the composer reads through
+  its UDIF reader, decoding chunks as it reads, and refuses by name a chunk
+  kind it does not read. A part of the composer that is not built is
   refused by its code and its card. The seal step puts the four files of the
   boot set beside the disk, and the store refuses to install a macOS
   version whose staging lacks one, by its name. The sealed record carries

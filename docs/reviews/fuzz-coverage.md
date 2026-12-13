@@ -31,11 +31,12 @@ has a proptest, quickcheck or other randomised test.
 | T14 | `apple_agx_texture` | `fuzz/` | GZ10 | the texture readers of the M1's GPU model (`vmlab-hv-devices/src/apple/agx/`, compiled by its paths): `texture::decode_texture`, `decode_sampler` and `decode_border`, `miptree::Miptree::new` with `to_host`, `to_guest` and the compression metadata, the ETC2 and EAC decoder of `etc.rs`, and the sparse page table of GZ27 (`sparse::Table::new`, `Pages::read`, `assemble` and `residency`) |
 | T15 | `apple_agx_cdm` | `fuzz/` | GZ14 | the CDM stream of a compute job in the M1's GPU model (`vmlab-hv-devices/src/apple/agx/`, compiled by its paths): `cdm::walk` with its launches in the three modes, barriers, links and returns, and `cdm::grid` with the indirect words of a launch |
 | T16 | `apple_agx_probe_set` | `fuzz/` | GZ24b | the probe's set of a texture at a computed offset in the M1's GPU model (`vmlab-hv-devices/src/apple/agx/`, compiled by its paths): `probe_set::read_set` and `table_keys`, the buffer a probe draw wrote read back as a draw's table |
+| T17 | `apple_udif` | `fuzz/` | MC12-u | the UDIF disk image of the restore image's `OS` member (`vmlab-hv-firmware/src/apple/udif.rs`, compiled by its path): `Udif::open` with the trailer, the XML property list, base64 and the block tables, and reads of the disk through zero fill, raw, ignored, zlib and LZFSE chunks |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15 and T16. The
-bodies of T8, T9, T10, T11, T12, T13, T14, T15 and T16 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
-`agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one` and `agx::probe_set_fuzzing::one`, which the tests
-of `vmlab-hv-firmware` (T8, T9, T11) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16 and T17. The
+bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16 and T17 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
+`agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one` and `apple::udif::fuzzing::one`, which the tests
+of `vmlab-hv-firmware` (T8, T9, T11, T17) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
 seeded mutator, so the merge bar fuzzes them. T6 and T7 reach private
 modules of the main crate through `vmlab::fuzzing` (`src/fuzzing.rs`), which is
 compiled under `--cfg fuzzing` only.
