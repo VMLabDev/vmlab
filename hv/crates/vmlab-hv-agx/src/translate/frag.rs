@@ -40,7 +40,8 @@
 //! - `sample_mask` (GH5): the samples killed so far are a private mask,
 //!   `TARGET & !LIVE` added by each instruction, and the module writes the
 //!   complement to `SampleMask`. Running the depth and stencil tests is the
-//!   host's, after the program.
+//!   host's, after the program; a program that writes guest memory by
+//!   address runs them itself too, where the AGX does (GZ33c, GZ33j).
 //! - `zs_emit` (GH5): `FragDepth`, and `FragStencilRefEXT` of
 //!   `VK_EXT_shader_stencil_export`.
 //! - `pixwait` and `pixrel` order the fragments of one pixel. The host's
@@ -885,18 +886,25 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// GZ33c (R6 of GZ32r): a program whose `zs_emit` runs the draw's
-    /// tests ([`super::Bindings::zs_tests`]) before it writes guest memory
-    /// (an `imgw`, Mesa's epilog storing a spilled render target) tests
-    /// itself: the flag that its sample passed starts true, and the depth
-    /// and stencil attachments the tests read are input attachments with
-    /// no `InputAttachmentIndex`, which local read maps to the rendering's
+    /// GZ33c (R6 of GZ32r): a program that runs the draw's tests
+    /// ([`super::Bindings::zs_tests`]) and writes guest memory (an `imgw`,
+    /// Mesa's epilog storing a spilled render target) tests itself: the
+    /// flag that its sample passed starts true, and the depth and stencil
+    /// attachments the tests read are input attachments with no
+    /// `InputAttachmentIndex`, which local read maps to the rendering's
     /// depth and stencil attachments, by their component type.
+    ///
+    /// Where the AGX runs the tests (the comment of Mesa's
+    /// `agx_nir_lower_sample_mask.c`): at the `zs_emit`; else at a
+    /// `sample_mask`, for the samples it names that it keeps live (GZ33j,
+    /// C8 of GZ33c); and in a program with neither, before the program, so
+    /// that a sample that fails them runs nothing (GZ33j), which the
+    /// translation does here, ahead of any store.
     fn tests_prologue(&mut self, code: &[Instr]) {
         let Some(tests) = self.bindings.zs_tests else {
             return;
         };
-        if !code.iter().any(|i| i.op == Op::ZsEmit) || !code.iter().any(|i| i.op == Op::Imgw) {
+        if !code.iter().any(|i| i.op == Op::Imgw) {
             return;
         }
         let passed = self.m.variable(num::SC_PRIVATE, &Type::Bool);
@@ -912,6 +920,12 @@ impl Tx<'_> {
             self.fs.stencil_input =
                 Some(self.zs_input(Class::Uint, super::STENCIL_INPUT_BINDING, ms));
             self.iface.stencil_input = true;
+        }
+        if !code
+            .iter()
+            .any(|i| matches!(i.op, Op::ZsEmit | Op::SampleMask))
+        {
+            self.run_tests(None);
         }
     }
 
@@ -1118,6 +1132,15 @@ impl Tx<'_> {
             &[out, zero],
         );
         self.m.emit_void(op::STORE, &[ptr, keep]);
+        // GZ33j (C8 of GZ33c): a sample it names and keeps live runs the
+        // draw's tests here, as Mesa's `sample_mask` does.
+        if self.fs.passed.is_some() {
+            let bit = self.sample_bit();
+            let named = self.m.emit(op::BITWISE_AND, &u32_type(), &[target, live]);
+            let named = self.m.emit(op::BITWISE_AND, &u32_type(), &[bit, named]);
+            let hit = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[named, zero]);
+            self.run_tests(Some(hit));
+        }
         Ok(())
     }
 

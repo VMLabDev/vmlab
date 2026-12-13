@@ -809,12 +809,32 @@ fn a_fragment_shader_loads_and_stores_a_storage_image_by_address() {
 }
 
 /// GZ33c: Mesa's program of GZ28e with a `zs_emit` of the depth `depth`
-/// in front, translated with the tests `tests` and run at one pixel whose
-/// old depth is `old`: whether it stored its texel by address, and the
-/// interface of its translation.
+/// in front ([`zs_emit_of`]), translated with the tests `tests` and run at
+/// one pixel whose old depth is `old`: whether it stored its texel by
+/// address, and the interface of its translation.
 fn store_after_zs_emit(
     tests: Option<vmlab_hv_agx::translate::ZsTests>,
     depth: f32,
+    old: f32,
+) -> (bool, vmlab_hv_agx::translate::Interface) {
+    store_after(&zs_emit_of(depth), tests, old)
+}
+
+/// The instructions of a `zs_emit` of every sample with the depth `depth`.
+fn zs_emit_of(depth: f32) -> Vec<String> {
+    vec![
+        "62040100".into(),                         // ldimm r1l, 1
+        "7e023f20840c".into(),                     // and r0h, 255, r1l
+        format!("6209{}", hex_le(depth.to_bits())), // ldimm r2, depth
+        "41020420".into(),                         // zs_emit r0h, r2
+    ]
+}
+
+/// [`store_after_zs_emit`] with the instructions `head` in front of the
+/// program, at a pixel whose `FragCoord.z` is 0.25.
+fn store_after(
+    head: &[String],
+    tests: Option<vmlab_hv_agx::translate::ZsTests>,
     old: f32,
 ) -> (bool, vmlab_hv_agx::translate::Interface) {
     use super::draw::{SlotDescriptors, storage_images};
@@ -824,12 +844,10 @@ fn store_after_zs_emit(
     use vmlab_hv_agx::translate::DEPTH_INPUT_BINDING;
 
     const ADDRESS: u64 = 0x12_3456_0000;
-    let ldimm_depth = format!("6209{}", hex_le(depth.to_bits()));
-    let main: Vec<u8> = [
-        "62040100",         // ldimm r1l, 1
-        "7e023f20840c",     // and r0h, 255, r1l
-        &ldimm_depth,       // ldimm r2, depth
-        "41020420",         // zs_emit r0h, r2
+    let main: Vec<u8> = head
+        .iter()
+        .map(String::as_str)
+        .chain([
         "f2001004",         // mov $r0l, thread_in_grid_x
         "f2021104",         // mov $r0h, thread_in_grid_y
         "fe11c0088000",     // mov $r4, ^r0l
@@ -848,9 +866,8 @@ fn store_after_zs_emit(
         "7e3d4e0a8000",     // mov r15, r7
         "f131d080014b",     // imgw r12_r13_r14_r15, ts1, ^r8, 0, 2d_array
         "8800",             // stop
-    ]
-    .iter()
-    .flat_map(|s| bytes(s))
+    ])
+    .flat_map(bytes)
     .collect();
     let program = from_parts(&main, None).unwrap();
     let image_shape = shape(Tiling::Gpu, 4, 8, 8, 3);
@@ -1503,5 +1520,34 @@ fn a_strip_or_a_fan_that_reads_the_depth_for_its_tests_is_drawn_as_a_list() {
     for d in &plan.draws[..3] {
         assert!(plan.reads_zs_of(d));
         assert!(super::draw::primitive_vertices(d.topology).is_some());
+    }
+}
+
+/// GZ33j (C8 of GZ33c): a program that writes guest memory by address with
+/// no `zs_emit` is gated by the draw's tests where the AGX runs them (the
+/// comment of Mesa's `agx_nir_lower_sample_mask.c`). A `sample_mask` runs
+/// them for the samples it names and keeps live, at `FragCoord.z` (0.25
+/// here) when no `zs_emit` wrote a depth; a program with neither is
+/// tested before it runs, so a failed sample stores nothing.
+#[test]
+fn a_store_by_address_without_a_zs_emit_waits_for_the_tests_where_the_agx_runs_them() {
+    use vmlab_hv_agx::translate::ZsTests;
+
+    // `sample_mask 255, 255`: every sample is tested.
+    let tested_here = vec!["c17fbf0f".to_string()];
+    let tests = Some(ZsTests {
+        depth: Some(GREATER),
+        ..ZsTests::default()
+    });
+    for (head, what) in [(&tested_here, "sample_mask"), (&Vec::new(), "neither")] {
+        let (stored, i) = store_after(head, None, 0.5);
+        assert!(stored && !i.depth_input, "{what}: no tests, a store");
+        let (stored, i) = store_after(head, tests, 0.0);
+        assert!(i.depth_input, "{what}: the old depth is read");
+        assert!(stored, "{what}: 0.25 > 0.0 passes, a store");
+        assert!(
+            !store_after(head, tests, 0.5).0,
+            "{what}: 0.25 > 0.5 fails, no store"
+        );
     }
 }
