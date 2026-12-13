@@ -333,7 +333,7 @@ fn extract(file: &mut File, m: &Member, dest: &Path) -> Result<String> {
     );
     let skip = u16_at(&header, 26).unwrap_or(0) + u16_at(&header, 28).unwrap_or(0);
     file.seek(SeekFrom::Start(m.local + 30 + skip))?;
-    let raw = file.by_ref().take(m.compressed);
+    let raw = Read::by_ref(file).take(m.compressed);
     let mut reader: Box<dyn Read + '_> = match m.method {
         0 => Box::new(raw),
         8 => Box::new(flate2::read::DeflateDecoder::new(raw)),

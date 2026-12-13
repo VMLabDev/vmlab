@@ -1162,12 +1162,17 @@ async fn run_build(
     // before the disk is composed from the user's restore image, so its
     // steps come first and on their own.
     if hw.is_macos() {
-        let (def, root, work, log) = (def.clone(), root.to_path_buf(), work.to_path_buf(), log.clone());
+        let (owned, at, into, sink) = (
+            def.clone(),
+            root.to_path_buf(),
+            work.to_path_buf(),
+            log.clone(),
+        );
         let boot = cancelable(
             &run.control.cancel,
             async move {
                 tokio::task::spawn_blocking(move || {
-                    super::macos::prepare(&def, &root, &work, &|line| log(line))
+                    super::macos::prepare(&owned, &at, &into, &|line| sink(line))
                 })
                 .await
                 .context("the macOS build step panicked")?
