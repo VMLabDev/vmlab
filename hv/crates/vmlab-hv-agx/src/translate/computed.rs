@@ -35,7 +35,8 @@
 //! copies. So the shader reads no descriptor itself.
 //!
 //! GZ31z: each computed sample puts its key with its **tag** in bits 40
-//! to 55 ([`key_tag`]): the stage, the part and the offset of the sample.
+//! to 57 ([`key_tag`], 55 before GZ33b): the stage, the part and the
+//! offset of the sample.
 //! GZ32b: bits 40 and up, not 48, so the offset of a sample may reach
 //! 16 KiB into its part: a GPU address of the guest's user space has 39
 //! bits (`uat::VA_BITS` of the device).
@@ -101,16 +102,22 @@ pub const EMPTY_KEY: u64 = u64::MAX;
 
 /// GZ31z: the first bit of a key's tag, and its width: a texture's key
 /// is the descriptor's address (below bit 40) and the tag of the sample
-/// that reads it.
+/// that reads it. GZ33b (Q3 of GZ32t): 18 bits, 40 to 57, so the offset
+/// reaches the 64 KiB of a part that the model reads
+/// (`background::MAX_CODE` of the device), not 16 KiB.
 const TAG_SHIFT: u32 = 40;
-const TAG_MASK: u64 = 0xffff;
+const TAG_MASK: u64 = 0x3_ffff;
+/// The tag of a key (GZ31z): the stage, the part and the offset of the
+/// sample that put it.
+pub type Tag = u32;
 /// The tag's bits for a vertex shader's sample, a preamble's, and the
 /// `imgw` of a PBE descriptor (U3 of GZ31t), and the bytes of a part whose
-/// samples take a tag (the offset in half words in the 13 bits below).
-const TAG_VERTEX: u16 = 1 << 15;
-const TAG_PREAMBLE: u16 = 1 << 14;
-const TAG_PBE: u16 = 1 << 13;
-pub const TAG_PART_BYTES: usize = 2 << 13;
+/// samples take a tag (the offset in half words in the 15 bits below).
+const TAG_VERTEX: Tag = 1 << 17;
+const TAG_PREAMBLE: Tag = 1 << 16;
+const TAG_PBE: Tag = 1 << 15;
+const TAG_HALVES: Tag = TAG_PBE - 1;
+pub const TAG_PART_BYTES: usize = 2 << 15;
 /// The first slot of the images by address of the PBE descriptors of a
 /// table ([`Bindings::computed_pbes`](super::Bindings)), and the most of
 /// them.
@@ -123,8 +130,15 @@ pub const COMPUTED_LOAD_SLOT: u32 = COMPUTED_PBE_SLOT + MAX_COMPUTED_PBES;
 pub const MAX_COMPUTED_LOADS: u32 = 64;
 
 /// The tag of a texture's key (GZ31z): which sample put it.
-pub fn key_tag(key: u64) -> u16 {
-    ((key >> TAG_SHIFT) & TAG_MASK) as u16
+pub fn key_tag(key: u64) -> Tag {
+    ((key >> TAG_SHIFT) & TAG_MASK) as Tag
+}
+
+/// GZ33b (Q3 of GZ32t): whether the sample of `tag` is a vertex shader's.
+/// The table of a draw is one for both of its programs, so a program finds
+/// in it the keys of the other, which it never samples.
+pub fn tag_is_vertex(tag: Tag) -> bool {
+    tag & TAG_VERTEX != 0
 }
 
 /// GZ31z: whether a key is a PBE descriptor's, which an `imgw` at an
@@ -147,9 +161,10 @@ pub fn key_address(key: u64) -> u64 {
 /// a key, because the probe's load gave zero (`accum |= temp - d`, then
 /// `[accum + i]`, of `descriptorset_random`'s `dynindexed` and
 /// `runtimesize`): rung 3 of GD18 (GX16), which the renderer refuses by
-/// name before it reads the table ([`below_zero`]). Bits 56 to 62 of a
-/// key are above its tag and below [`SAMPLER_KEY`].
-pub const BELOW_ZERO_KEY: u64 = 1 << 56;
+/// name before it reads the table ([`below_zero`]). Bits 58 to 62 of a
+/// key are above its tag and below [`SAMPLER_KEY`]; GZ33b moved it from
+/// bit 56 to 62 when the tag took bits 56 and 57.
+pub const BELOW_ZERO_KEY: u64 = 1 << 62;
 
 /// GZ32t: whether a key's 32-bit offset was below zero ([`BELOW_ZERO_KEY`]).
 pub fn key_below_zero(key: u64) -> bool {
@@ -158,7 +173,7 @@ pub fn key_below_zero(key: u64) -> bool {
 
 /// GZ32t: where the sample of `tag` is, in words: the byte of its part,
 /// the part, and the vertex shader where the tag says so.
-pub fn tag_place(tag: u16) -> String {
+pub fn tag_place(tag: Tag) -> String {
     let part = if tag & TAG_PREAMBLE != 0 {
         "the preamble"
     } else {
@@ -174,7 +189,7 @@ pub fn tag_place(tag: u16) -> String {
     } else {
         "the sample"
     };
-    format!("{what} at byte {} of {part}{stage}", (tag & 0x1fff) * 2)
+    format!("{what} at byte {} of {part}{stage}", (tag & TAG_HALVES) * 2)
 }
 
 /// GZ32t (Q2 of GZ32o): the refusal of a probe's keys of which one or more
@@ -195,7 +210,7 @@ pub fn below_zero(keys: &[u64]) -> Option<String> {
 /// (GZ31z), and whether it is a load (`rw`) of a storage image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableTag {
-    pub tag: u16,
+    pub tag: Tag,
     pub image: super::Image,
     pub load: bool,
 }
@@ -263,14 +278,14 @@ impl Tx<'_> {
 
     /// GZ31z: the tag of the sample being translated: the stage, the part
     /// and its offset.
-    pub(super) fn sample_tag(&self) -> Result<u16, String> {
+    pub(super) fn sample_tag(&self) -> Result<Tag, String> {
         if self.current >= TAG_PART_BYTES || !self.current.is_multiple_of(2) {
             return Err(format!(
                 "a sample at a computed offset at byte {} of its part, past the {TAG_PART_BYTES} a key's tag holds",
                 self.current
             ));
         }
-        let mut tag = (self.current / 2) as u16;
+        let mut tag = (self.current / 2) as Tag;
         if self.stage == Stage::Vertex {
             tag |= TAG_VERTEX;
         }
@@ -285,14 +300,14 @@ impl Tx<'_> {
         &mut self,
         from: KeyFrom,
         texture: &Operand,
-    ) -> Result<(Id, u16), String> {
+    ) -> Result<(Id, Tag), String> {
         let key = self.key_of(from, texture)?;
         let tag = self.sample_tag()?;
         Ok((self.with_tag(key, tag), tag))
     }
 
-    /// `key` with `tag` in its bits 40 to 55.
-    fn with_tag(&mut self, key: Id, tag: u16) -> Id {
+    /// `key` with `tag` in its bits 40 to 57.
+    fn with_tag(&mut self, key: Id, tag: Tag) -> Id {
         let bits = self.m.constant_u64(u64::from(tag) << TAG_SHIFT);
         self.m.emit(op::BITWISE_OR, &u64_type(), &[key, bits])
     }
@@ -371,7 +386,7 @@ impl Tx<'_> {
         &mut self,
         ins: &crate::isa::Instr,
         key: Id,
-        tag: u16,
+        tag: Tag,
         class: super::Class,
         texel: Id,
     ) -> Result<Id, String> {
@@ -417,7 +432,7 @@ impl Tx<'_> {
     }
 
     /// The class of the textures of a computed sample's tag (GZ31z).
-    pub(super) fn tag_class(&self, tag: u16) -> super::Class {
+    pub(super) fn tag_class(&self, tag: Tag) -> super::Class {
         let fallback = match self.bindings.computed {
             Computed::Table { class, .. } => class,
             _ => super::Class::Float,
@@ -640,7 +655,7 @@ impl Tx<'_> {
         t: &Type,
         images: u32,
         index: Id,
-        tag: u16,
+        tag: Tag,
         class: super::Class,
         load: bool,
     ) -> Result<Id, String> {

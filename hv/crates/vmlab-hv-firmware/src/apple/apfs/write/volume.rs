@@ -133,8 +133,13 @@ pub fn role_defined(r: u16) -> bool {
 
 /// Each volume group of the container is one system and one data volume
 /// (page 59, AW5); each role is defined; each name fits.
-pub fn check_groups(volumes: &[VolumeSpec]) -> Result<(), String> {
+/// `kept`, the role and group of a volume kept in place ([`super::inplace`]),
+/// joins the groups of `volumes`.
+pub fn check_groups(volumes: &[VolumeSpec], kept: Option<(u16, [u8; 16])>) -> Result<(), String> {
     let mut groups: HashMap<[u8; 16], Vec<u16>> = HashMap::new();
+    if let Some((role, group)) = kept {
+        groups.entry(group).or_default().push(role);
+    }
     for v in volumes {
         if !role_defined(v.role) {
             return Err(fail(
