@@ -320,8 +320,56 @@ SRC
     Today the manifest has one entry: the macOS 13.5 restore image (IPSW)
     of the Mac mini (M1, 2020), model Macmini9,1, which the user downloads
     from Apple and puts at `hv/apple-assets/macos/13.5/restore.ipsw`. A
-    later macOS version would be an entry of its own. macOS on this machine
-    is a goal and is not built yet.
+    later macOS version would be an entry of its own.
+  DOC
+
+  h3 "macOS on the Apple M1 machine"
+
+  p <<DOC
+    macOS on the M1 machine is a goal (phase macos-m1) and does not boot
+    yet: vmlab declares it, checks it and builds it as far as the parts that
+    exist go, and refuses the rest by name. A macOS template is a `j274`
+    template on the `macos-m1` profile, built from the user's restore image
+    by path. vmlab downloads no Apple file, so a `url` source is refused.
+  DOC
+
+  code wcl { source = <<'SRC'
+template "macos" {
+  arch    = "aarch64"
+  version = "13.5"
+  board   = "j274"
+  profile = "macos-m1"
+
+  source "image" {
+    path = "hv/apple-assets/macos/13.5/restore.ipsw"
+  }
+}
+SRC
+  }
+
+  p <<DOC
+    The build checks that the file is the manifest's restore image, by its
+    size and SHA-256. It takes the macOS boot set of the J274 out of it as
+    the image holds it: the kernel file, the device tree, the static trust
+    cache and the SEP firmware, each checked by the size and SHA-256 the
+    manifest's version records. These are sealed beside the disk, and the
+    clone's boot stage reads them in place of iBoot. The disk itself is
+    written by vmlab's APFS writer, which is built in parts. Until every
+    part is there the build stops after the boot set and names each part it
+    lacks and the card that builds it, for example the sealed system volume
+    and the Preboot and data volumes.
+  DOC
+
+  p <<DOC
+    A template made from the user's Apple files carries the mark
+    `apple-derived`: a field of its record and a file `apple-derived`
+    beside it, so no rewrite of the record clears it. A template layered on
+    a marked one carries it too. `vmlab template push` and `vmlab template
+    export` refuse a marked template, and a release refuses an asset that
+    carries the mark file. A VM on `macos-m1` clones a local template: a
+    registry template, a `scratch` disk, an `m1n1` and a `gpu {}` are
+    refused, and so is an online snapshot, until every coprocessor model
+    keeps its state in one. Offline snapshots work as on any VM.
   DOC
 
   p <<DOC

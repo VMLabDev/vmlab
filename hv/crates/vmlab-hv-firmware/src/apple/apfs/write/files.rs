@@ -33,16 +33,16 @@
 //!   (apfsck `parse_inode_xfields`), its stream identified by the inode
 //!   number (linux-apfs-rw `apfs_build_inode_val`), with a dstream-id record
 //!   of reference count 1 (linux-apfs-rw `apfs_create_dstream_rec`); a file
-//!   of no data has no data stream (O41);
+//!   of no data has no data stream (O45);
 //! - an extended attribute's stream takes the next identifier of the pool,
 //!   after every inode and sibling (linux-apfs-rw `apfs_create_xattr_dstream`),
 //!   has no dstream-id record and one user (apfsck `check_dstream_stats`);
 //!   a value above XATTR_MAX_EMBEDDED_SIZE goes to a stream, a smaller one is
-//!   embedded unless the caller asks for a stream (O42); its name is at most
+//!   embedded unless the caller asks for a stream (O46); its name is at most
 //!   [`XATTR_NAME_MAX`] bytes with its null character (apfsck
-//!   `read_xattr_key`); the names apfsck gives a meaning to are refused (O43);
+//!   `read_xattr_key`); the names apfsck gives a meaning to are refused (O47);
 //! - `total_bytes_written` of a stream is its size and `total_bytes_read`
-//!   zero, as a stream written once and never read (O44).
+//!   zero, as a stream written once and never read (O48).
 //!
 //! A name is null-terminated UTF-8 of at most [`NAME_MAX`] bytes, not `.`
 //! or `..` and without `/`. On a volume whose keys are hashed, two names of
@@ -103,7 +103,7 @@ pub struct FileSpec {
     pub group: u32,
     /// A directory whose stats start here (INODE_DIR_STATS_ORIGIN).
     pub dir_stats: bool,
-    /// The content of a file; a file of none has no data stream (O41).
+    /// The content of a file; a file of none has no data stream (O45).
     pub data: Vec<u8>,
     /// The most blocks one file extent of the file's data covers; `None`
     /// for one extent per physically contiguous run.
@@ -113,7 +113,7 @@ pub struct FileSpec {
 }
 
 /// The names apfsck gives a meaning of its own (`parse_xattr_record`):
-/// the writer writes none of them (O43).
+/// the writer writes none of them (O47).
 pub const SPECIAL_XATTRS: [&str; 5] = [
     "com.apple.fs.symlink",
     "com.apple.decmpfs",
@@ -133,7 +133,7 @@ pub struct XattrSpec {
 
 impl XattrSpec {
     /// An attribute embedded when its value fits XATTR_MAX_EMBEDDED_SIZE,
-    /// else in a stream (O42).
+    /// else in a stream (O46).
     pub fn new(name: &str, value: &[u8]) -> XattrSpec {
         XattrSpec {
             name: name.to_string(),
@@ -248,7 +248,7 @@ fn with_nul(name: &str) -> Vec<u8> {
 }
 
 /// The `j_dstream_t` of a stream of `size` bytes in blocks of `bs`
-/// (page 106, O44).
+/// (page 106, O48).
 pub fn dstream(size: u64, bs: u32) -> Vec<u8> {
     let mut d = vec![0u8; DSTREAM_LEN];
     put64(&mut d, 0, size);
@@ -281,7 +281,7 @@ fn bad_xattr(x: &XattrSpec) -> Option<String> {
     }
     if SPECIAL_XATTRS.contains(&x.name.as_str()) {
         return Some(format!(
-            "the extended attribute {:?}, which has a meaning the writer does not give (O43)",
+            "the extended attribute {:?}, which has a meaning the writer does not give (O47)",
             x.name
         ));
     }

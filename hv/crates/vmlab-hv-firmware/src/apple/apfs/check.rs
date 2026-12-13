@@ -17,6 +17,7 @@ use super::spaceman::Blocks;
 use super::volume::{self, HashType, Inode, Volume};
 use super::{Source, u16_at, u32_at, u64_at};
 
+mod snapshot;
 mod space;
 
 /// An invariant of the reference.
@@ -132,6 +133,13 @@ rules! {
     NEXT_OBJECT_ID = "next-object-id", 55, "every inode number is below apfs_next_obj_id";
     INTEGRITY_META = "integrity-meta", 151, "the integrity metadata is of its type, of a defined version and hash type, the root hash inside it, APFS_SEAL_BROKEN set exactly when im_broken_xid is";
     FEXT_TREE = "fext-tree", 154, "the file extent tree's nodes are of subtype OBJECT_TYPE_FEXT_TREE and its extents are whole blocks inside the container";
+    SNAP_META_TREE = "snap-meta-tree", 55, "the snapshot metadata tree and the extent-reference trees are OBJ_PHYSICAL | OBJECT_TYPE_BTREE (O41, N7), and the snapshot metadata tree holds only snapshot metadata and name records (N5)";
+    SNAP_METADATA = "snap-metadata", 117, "a snapshot metadata record's key is a j_key_t of a nonzero transaction not past the checkpoint's, its value j_snap_metadata_val_t and a null-terminated UTF-8 name that name_len counts, its flags of snap_meta_flags, and its inum nonzero, below apfs_next_obj_id and no inode's number (N2, N5)";
+    SNAP_NAME = "snap-name", 119, "a snapshot name record's key has the identifier ~0 (O42) and a null-terminated UTF-8 name that name_len counts, at most 256 bytes, and its value is a transaction; each snapshot has one metadata record and one name record of the same name that names its transaction (N5, N6)";
+    SNAP_SUPERBLOCK = "snap-superblock", 117, "sblock_oid names a physical volume superblock of the volume's apfs_fs_index with APFS_MAGIC, of a transaction not past the snapshot's, whose apfs_omap_oid, apfs_extentref_tree_oid and apfs_snap_meta_tree_oid are zero, and whose file-system tree the volume's object map finds as of the snapshot (N1)";
+    SNAP_EXTENTREF = "snap-extentref", 55, "a snapshot's extent-reference tree is a physical tree of subtype OBJECT_TYPE_BLOCKREFTREE, not the volume's own tree and not another snapshot's (N2, N3)";
+    SNAP_COUNT = "snap-count", 56, "apfs_num_snapshots counts the snapshot metadata records (N6), and apfs_snap_meta_ext_oid is zero on a volume with none (N8)";
+    OMAP_SNAPSHOT = "omap-snapshot", 45, "the container's object map has no snapshot (page 49); a volume's object map with snapshots names a physical snapshot tree of type OBJ_PHYSICAL | OBJECT_TYPE_BTREE and subtype OBJECT_TYPE_OMAP_SNAPSHOT with 8-byte keys and 16-byte values, om_snap_count its keys and om_most_recent_snap the largest; each key is a nonzero transaction not past the checkpoint's, each value's oms_flags defined and oms_pad and oms_oid zero (page 47, N4); each snapshot metadata record has its key there and each key its record (N6)";
     FILE_INFO = "file-info", 157, "a file-info record is of type APFS_FILE_INFO_DATA_HASH with the hash size of the volume's hash type";
 }
 
@@ -504,7 +512,9 @@ impl Checker<'_, '_> {
             self.jumpstart(sb.efi_jumpstart);
         }
         match c.omap(sb.omap_oid) {
-            Ok(omap) => self.omap("the container's object map", &omap, true),
+            Ok(omap) => {
+                self.omap("the container's object map", &omap, true);
+            }
             Err(e) => self.error(&e),
         }
         match volume::volumes(c) {
@@ -927,15 +937,45 @@ impl Checker<'_, '_> {
         walked.ok().map(|_| leaves)
     }
 
-    fn omap(&mut self, what: &str, omap: &Omap, container: bool) {
+    /// Check an object map; the transactions of its snapshot tree, or
+    /// `None` when it has one the checker could not walk.
+    fn omap(&mut self, what: &str, omap: &Omap, container: bool) -> Option<Vec<u64>> {
         let c = self.c;
         let bs = u64::from(c.block_size);
         let Ok(bytes) = c.block(omap.addr) else {
-            return;
+            return None;
         };
         self.used.add(omap.addr, 1);
-        if omap.snap_count != 0 || omap.snapshot_tree_oid != 0 {
-            self.partial.push(format!("{what} has snapshots"));
+        let has_snapshots =
+            omap.snap_count != 0 || omap.snapshot_tree_oid != 0 || omap.most_recent_snap != 0;
+        let snapshots = if container && has_snapshots {
+            // The container's object map does not support snapshots
+            // (OMAP_MANUALLY_MANAGED, page 49).
+            self.refuse(
+                &rules::OMAP_SNAPSHOT,
+                format!(
+                    "{what}: om_snap_count {}, om_snapshot_tree_oid {}",
+                    omap.snap_count, omap.snapshot_tree_oid
+                ),
+            );
+            None
+        } else if omap.snapshot_tree_oid != 0 {
+            self.omap_snapshots(what, omap)
+        } else if has_snapshots {
+            self.refuse(
+                &rules::OMAP_SNAPSHOT,
+                format!(
+                    "{what}: om_snap_count {} and om_most_recent_snap {} with no snapshot tree",
+                    omap.snap_count, omap.most_recent_snap
+                ),
+            );
+            Some(Vec::new())
+        } else {
+            Some(Vec::new())
+        };
+        if snapshots.is_none() && has_snapshots {
+            self.partial
+                .push(format!("{what} has snapshots the checker could not walk"));
         }
         self.object(
             what,
@@ -957,7 +997,7 @@ impl Checker<'_, '_> {
             Ok(r) => r,
             Err(e) => {
                 self.error(&e);
-                return;
+                return snapshots;
             }
         };
         let load = c.loader(storage, None, Container::node_size(&root.1));
@@ -972,7 +1012,7 @@ impl Checker<'_, '_> {
             load: &*load,
         };
         let Some(leaves) = self.tree(&spec, root.0, root.1) else {
-            return;
+            return snapshots;
         };
         for e in leaves {
             let (oid, xid) = (u64_at(&e.key, 0), u64_at(&e.key, 8));
@@ -1025,6 +1065,7 @@ impl Checker<'_, '_> {
                 self.refuse(&rules::OBJECT_CHECKSUM, format!("{place}: block {paddr}"));
             }
         }
+        snapshots
     }
 
     fn volume(&mut self, v: &Volume) {
@@ -1082,7 +1123,7 @@ impl Checker<'_, '_> {
         if !sealed && (sb.integrity_meta_oid != 0 || sb.fext_tree_oid != 0) {
             self.refuse(&rules::SEALED_FIELDS, what.clone());
         }
-        self.omap(&format!("{what}'s object map"), &v.omap, false);
+        let omap_snapshots = self.omap(&format!("{what}'s object map"), &v.omap, false);
         let integrity = if sealed && sb.integrity_meta_oid != 0 {
             match v.integrity(c) {
                 Ok(i) => {
@@ -1146,34 +1187,7 @@ impl Checker<'_, '_> {
             self.fext(v, &what);
         }
         self.extent_refs(v, &what, streams.as_ref());
-        for (name, oid, kind) in [(
-            "snapshot metadata tree",
-            sb.snap_meta_tree_oid,
-            sb.snap_meta_tree_type,
-        )] {
-            if oid == 0 {
-                continue;
-            }
-            let storage = Storage::of(kind).unwrap_or(Storage::Physical);
-            let omap = (storage == Storage::Virtual).then_some(&v.omap);
-            match c.tree_root(oid, storage, omap) {
-                Ok((addr, bytes)) => {
-                    let load = c.loader(storage, omap, Container::node_size(&bytes));
-                    let spec = TreeSpec {
-                        what: format!("{what}'s {name}"),
-                        subtype: None,
-                        key_size: None,
-                        val_size: None,
-                        order: None,
-                        strict: false,
-                        hash: None,
-                        load: &*load,
-                    };
-                    self.tree(&spec, addr, bytes);
-                }
-                Err(e) => self.error(&e),
-            }
-        }
+        self.snapshots(v, &what, omap_snapshots.as_deref());
     }
 
     fn integrity(&mut self, what: &str, i: &volume::Integrity) {
@@ -1675,7 +1689,7 @@ impl Checker<'_, '_> {
     /// their users and their file extents (pages 104 to 107; apfsck
     /// `check_dstream_stats`, `parse_extent_record`, MQ13). A sealed volume
     /// keeps its extents in the file extent tree and is not judged here
-    /// (O45).
+    /// (O49).
     fn streams(&mut self, what: &str, inodes: &BTreeMap<u64, Inode>, streams: &mut Streams) {
         // stream -> (inode users, attribute users, size, alloced)
         let mut users: BTreeMap<u64, (u32, u32, u64, u64)> = BTreeMap::new();

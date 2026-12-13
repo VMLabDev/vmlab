@@ -698,6 +698,18 @@ impl TscMode {
 /// The `tsc =` keyword table, shared by every block that declares one.
 pub const TSCS: &[(&str, TscMode)] = &[("host", TscMode::Host)];
 
+/// The profile of macOS on the Apple M1 machine (phase macos-m1, A1 and A6
+/// of `hv/docs/plans/phase-macos-m1/DESIGN.md`).
+pub const MACOS_M1_PROFILE: &str = "macos-m1";
+
+/// Whether a machine of `board` on `profile` is macOS on the Apple M1
+/// machine (phase macos-m1, A1): a `board = "j274"` machine on the
+/// `macos-m1` profile, which boots the macOS boot set its template carries
+/// and no m1n1.
+pub fn is_macos_m1(board: Option<Board>, profile: Option<&str>) -> bool {
+    board.is_some_and(Board::is_apple) && profile == Some(MACOS_M1_PROFILE)
+}
+
 /// A single-board computer a VM is, rather than a generic machine (phase
 /// raspi of vmlab-hv, RV1): `board = "pi4b"`. The board decides the map, the
 /// devices, the CPU and the RAM sizes, so a board machine declares none of

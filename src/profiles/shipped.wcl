@@ -221,6 +221,22 @@ profile "asahi" {
   workspace_guest = "/src"
 }
 
+// macOS on the Apple M1 machine (phase macos-m1, A6): a `board = "j274"`
+// VM or template on this profile boots the macOS boot set its template
+// carries, from the user's restore image, and no m1n1 (A1). Eight vCPUs and
+// the 8 GiB of the base Mac mini; one disk, the ANS2's namespace, which the
+// board gives. No display: Apple's display driver has no model yet (MS6),
+// and a gpu block is refused (A7). The agent rides the second serial port
+// (AT1 of A5, MQ10), as Linux's does on the `asahi` profile.
+profile "macos-m1" {
+  description = "macOS 13.5 on the Apple M1 machine (board j274), from the user's restore image: the boot set of the template and no m1n1, no display, the agent on the second serial port"
+  agent_transport = "board-uart"
+  cpus   = 8
+  memory = 8GiB
+  // The machine has no ACPI power button: a graceful stop is the agent's.
+  acpi_shutdown = false
+}
+
 profile "macos" {
   description = "Intel macOS (Tahoe and earlier) booted through OpenCore: q35, OVMF, AHCI disks, VMware SVGA, USB keyboard and tablet, Apple SMC, invariant TSC"
   machine     = "q35"

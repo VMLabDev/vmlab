@@ -12,6 +12,7 @@ pub mod bootstrap;
 pub mod build;
 pub mod catalog;
 pub mod cli;
+pub mod macos;
 pub mod meta;
 pub mod oci_bridge;
 pub mod qimg;

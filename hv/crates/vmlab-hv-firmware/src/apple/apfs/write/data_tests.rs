@@ -227,7 +227,7 @@ fn the_writer_refuses_what_it_cannot_write() {
     refused(with(XattrSpec::new(&"a".repeat(256), b"")), "[xattr]");
     refused(
         with(XattrSpec::new("com.apple.FinderInfo", &[0; 32])),
-        "O43",
+        "O47",
     );
     refused(
         with(XattrSpec {

@@ -43,6 +43,7 @@ type TemplateMeta {
   agent_version: utf8?      // vmlab-agent stamp baked in by the template build
   wscript_surface: i64?     // host scripting surface used by embedded scripts
   variants_expected: bool?  // built from a definition with variants: never cloned bare
+  apple_derived: bool?      // made from the user's Apple files (macOS on the M1): never pushed or exported
   @children("login") logins: list<Login>
   @children("variant") variants: list<VariantMeta>
 }

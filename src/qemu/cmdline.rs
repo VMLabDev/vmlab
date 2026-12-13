@@ -66,6 +66,10 @@ pub struct VmPaths {
     /// "j274"` VM (phase asahi B3, card Z15): the VM's `m1n1`, against the
     /// lab root. `None` for every other VM.
     pub m1n1: Option<PathBuf>,
+    /// The macOS boot set a `board = "j274"` VM on the `macos-m1` profile
+    /// boots (phase macos-m1, A1, A2): the files its template carries beside
+    /// its disk. `None` for every other VM.
+    pub macos_boot: Option<crate::template::macos::BootSet>,
     /// SeaBIOS JPEG splash, staged by the daemon for x86 QEMU guests only.
     pub bootsplash: Option<PathBuf>,
     /// swtpm control socket (when tpm enabled).

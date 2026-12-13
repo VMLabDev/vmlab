@@ -29,10 +29,14 @@
 //! - [`testing`]: the made-up container of the tests and the fuzz target.
 //! - [`spaceman`]: the space manager and the reaper (AW2, AW9), and the
 //!   facts of apfsprogs their rules come from ([`spaceman::FACTS`], MQ13).
+//! - [`snapshot`]: the snapshots of a volume (AW8), the facts of
+//!   apfsprogs and linux-apfs-rw their rules come from
+//!   ([`snapshot::FACTS`], MQ13), and a volume as of a snapshot.
 //! - [`unicode`]: the normalisation and the hash of a file name (U1 to
 //!   U4 of [`unicode::FACTS`]).
 //! - [`write`]: the writer of a container (cards MC12b1 and MC12b2: AW1 to
-//!   AW5, AW9), which the reader and the checker accept.
+//!   AW5, AW9; card MC12c-w3: AW8's snapshot), which the reader and the
+//!   checker accept.
 //!
 //! Where the reference gives a layout and no rule, or contradicts itself,
 //! the reader takes no rule from it and the checker checks nothing there:
@@ -44,6 +48,7 @@ pub mod container;
 pub mod fuzzing;
 pub mod object;
 pub mod seal;
+pub mod snapshot;
 pub mod spaceman;
 pub mod unicode;
 pub mod volume;
@@ -181,12 +186,17 @@ pub const OPEN: &[&str] = &[
     "O38 directory stats: page 81 gives j_dir_stats_val_t and no rule for which directories keep it or what INO_EXT_TYPE_DIR_STATS_KEY holds; from apfsck (`collect_dirstats`, `read_dir_stats_xfield`, MQ13, whose author had not seen one): the field holds the identifier of the stats record, every directory below one that keeps stats keeps the same, one of them has INODE_DIR_STATS_ORIGIN, and num_children sums the nchildren of the directories that keep it; the writer gives the stats the origin's inode number, writes chained_key and gen_count zero, and refuses stats that start inside other stats; total_size counts a file once in each directory that names it (page 81), where apfsck counts it once in its primary parent; the checker does not judge chained_key or gen_count",
     "O39 the directory stats record: page 81 says the type in its key is APFS_TYPE_DIR_REC and page 86 that its value is a j_drec_val_t; the reader, the checker and the writer take the type APFS_TYPE_DIR_STATS and the value j_dir_stats_val_t, as apfsck does",
     "O40 the order of sibling-link keys: page 71 orders by identifier and type only; the writer orders them by the sibling identifier as a number, which apfsck guesses (`read_sibling_link_key`), and the checker does not judge it",
-    "O41 a file of no data: no text says whether it has a data stream; the writer gives it none, no INO_EXT_TYPE_DSTREAM and no dstream-id record, as linux-apfs-rw makes a file before its first write (`i_has_dstream`); the checker takes either",
-    "O42 where an extended attribute's value goes: page 82 gives XATTR_MAX_EMBEDDED_SIZE and no rule for a smaller value in a stream; the writer embeds a value that fits unless asked for a stream, and the checker takes a stream of any size",
-    "O43 the extended attributes apfsck gives a meaning (`parse_xattr_record`: the symbolic link target, decmpfs, the resource fork, the security attribute, Finder info) ask inode flags and sizes the writer does not write; it refuses those names",
-    "O44 `total_bytes_written` and `total_bytes_read` of j_dstream_t (page 106) have no rule; the writer writes the size and zero, as a stream written once, and the checker does not judge them",
-    "O45 the data streams of a sealed volume: their extents are in the file extent tree (O18) and no text or open implementation says whether such a volume has dstream-id records or physical extents; the checker judges dstream-id records, file extents against their stream and the extent-reference tree on unsealed volumes only, and an extent-reference tree with APFS_KIND_UPDATE records (a volume with snapshots) has its records checked and its reference counts not judged",
-    "O46 how many physical extents cover a stream: page 103 gives j_phys_ext_val_t and no rule; the writer writes one for each physically contiguous run of one stream, as linux-apfs-rw extends one while it writes, and the checker, as apfsck does, takes any split whose extents each count the streams that use them",
+    "O41 the storage of the snapshot metadata tree: page 55 calls apfs_snap_meta_tree_oid a virtual identifier, and the volume names the tree's type in apfs_snap_meta_tree_type, which apfsprogs and linux-apfs-rw take as OBJ_PHYSICAL | OBJECT_TYPE_BTREE (N7); the reader takes the storage the type names, as for O10, and the writer and the checker take the physical tree",
+    "O42 the identifier of a snapshot name key: page 119 says it is ~0ULL, which obj_id_and_type cannot hold beside the type; the writer writes OBJ_ID_MASK and the checker asks it, as apfsprogs does (N5)",
+    "O43 the order of the snapshot metadata tree's keys: page 71 orders file-system records by identifier and type, and says nothing of two snapshot name keys; the writer orders them by name, and the checker checks the order by identifier and type only",
+    "O44 the snapshot of a new volume: no text gives inum (\"No overview available\", page 118), the transaction of a snapshot that a writer makes in the first transaction, or what a snapshot's extent-reference tree holds for extents that no j_phys_ext_t record names yet (AW6); the writer takes the snapshot in transaction XID, the volume's own, gives inum the volume's apfs_next_obj_id and grows that by one (N2), and moves the volume's extent-reference tree to the snapshot as the writer makes it, empty, with a new empty one for the volume (page 55, N3); the copy of the superblock counts no snapshot and holds the apfs_next_obj_id before it (N3); apfs_snap_meta_ext_oid is written zero (N8); whether Apple's driver boots from such a snapshot is MU20, for MC12c by a boot",
+    "O45 a file of no data: no text says whether it has a data stream; the writer gives it none, no INO_EXT_TYPE_DSTREAM and no dstream-id record, as linux-apfs-rw makes a file before its first write (`i_has_dstream`); the checker takes either",
+    "O46 where an extended attribute's value goes: page 82 gives XATTR_MAX_EMBEDDED_SIZE and no rule for a smaller value in a stream; the writer embeds a value that fits unless asked for a stream, and the checker takes a stream of any size",
+    "O47 the extended attributes apfsck gives a meaning (`parse_xattr_record`: the symbolic link target, decmpfs, the resource fork, the security attribute, Finder info) ask inode flags and sizes the writer does not write; it refuses those names",
+    "O48 `total_bytes_written` and `total_bytes_read` of j_dstream_t (page 106) have no rule; the writer writes the size and zero, as a stream written once, and the checker does not judge them",
+    "O49 the data streams of a sealed volume: their extents are in the file extent tree (O18) and no text or open implementation says whether such a volume has dstream-id records or physical extents; the checker judges dstream-id records, file extents against their stream and the extent-reference tree on unsealed volumes only, and an extent-reference tree with APFS_KIND_UPDATE records (a volume with snapshots) has its records checked and its reference counts not judged",
+    "O50 how many physical extents cover a stream: page 103 gives j_phys_ext_val_t and no rule; the writer writes one for each physically contiguous run of one stream, as linux-apfs-rw extends one while it writes, and the checker, as apfsck does, takes any split whose extents each count the streams that use them",
+    "O51 the physical extents of a volume with a snapshot: the snapshot takes the extent-reference tree the volume had (page 55, O44), and no text says whether extents written before the snapshot are named in the snapshot's tree or the volume's; the writer keeps them in the volume's tree, the snapshot's empty, and the checker judges the volume's tree against the volume's file extents; what Apple's driver asks is MU20",
 ];
 
 /// The payload of an Image4 container, as the root hash file of BD4 is

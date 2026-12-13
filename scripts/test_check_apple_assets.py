@@ -77,6 +77,12 @@ class SignatureTest(unittest.TestCase):
             self.assertIsNotNone(apple_assets.name_refusal(name), name)
         self.assertIsNone(apple_assets.name_refusal('docs/ipsw.md'))
 
+    def test_the_mark_of_a_template_made_from_apple_files_is_refused(self):
+        # Phase macos-m1, A3: the release refuses by the mark.
+        for name in ('apple-derived', 'store/aarch64/mac/1/apple-derived'):
+            self.assertIn('apple-derived', apple_assets.name_refusal(name), name)
+        self.assertIsNone(apple_assets.name_refusal('docs/apple-derived.md'))
+
 
 class FileTest(unittest.TestCase):
     def setUp(self):

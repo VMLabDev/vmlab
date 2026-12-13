@@ -1396,9 +1396,32 @@ XATTR_MAX_EMBEDDED_SIZE and in streams, on each kind of volume, accepted
 and read back byte for byte; each broken form is refused by its rule. The
 made-up container of MC12a now holds the dstream-id record and the extent
 reference tree of its Preboot file. The places with a layout and no rule
-are O41 to O46 of `OPEN`. The writer makes no clone, no sparse file and
-none of the attributes apfsck gives a meaning (O43). What Apple's driver
+are O45 to O51 of `OPEN`. The writer makes no clone, no sparse file and
+none of the attributes apfsck gives a meaning (O47). What Apple's driver
 asks of all this stays MU20, for MC12c by a boot.
+
+MC12c-w3 (card #2178) wrote AW8, the snapshot, in `write/volume.rs`
+(`VolumeSpec::snapshot`), with the layouts, the reader and the facts in
+`apfs/snapshot.rs` and the checks in `check/snapshot.rs`. The reference
+gives the snapshot metadata as layouts (pages 117 to 121) and says one
+rule, that a snapshot takes the volume's extent-reference tree and the
+volume a new empty one (page 55). By MQ13 the other rules come from
+apfsprogs (`apfsck/snapshot.c`, `key.c`, `super.c`, `btree.c`) and
+linux-apfs-rw (`snapshot.c`), read for facts and not copied; each fact is a
+line N1 to N8 of `snapshot::FACTS`, and each new rule of the checker
+(`snap-meta-tree`, `snap-metadata`, `snap-name`, `snap-superblock`,
+`snap-extentref`, `snap-count`, `omap-snapshot`) names its facts. A volume
+with a snapshot has it in the writer's one transaction: its metadata and
+name records, a physical copy of the volume superblock, the
+extent-reference tree the volume had, and a record in the snapshot tree of
+the volume's object map. The reader opens a volume as of a snapshot, its
+virtual objects looked up as of the snapshot's transaction. The proof is a
+system and data group with one snapshot and with none, accepted with every
+block in use reached, a file that reads the same through the snapshot, and
+37 broken forms refused by name. What no text gives is O41 to O44 of
+`OPEN`. Whether the system volume of a real image brings its own snapshot
+(MU18), and whether Apple's driver boots from one that this writer makes
+(MU20), stay for MC12c with the image and a boot.
 
 ### What the result asks of the plan
 
