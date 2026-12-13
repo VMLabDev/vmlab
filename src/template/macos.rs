@@ -583,7 +583,8 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Stri
             m.compressed,
             m.size
         );
-        (&file, data_offset(&mut file, &m)?, m.size)
+        let at = data_offset(&mut file, &m)?;
+        (&file, at, m.size)
     } else {
         let to = plan.work.join("os.img");
         extract(&mut file, &m, &to)?;
