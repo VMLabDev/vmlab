@@ -89,6 +89,7 @@ pub mod op {
     pub const U_LESS_THAN_EQUAL: u16 = 178;
     pub const S_LESS_THAN_EQUAL: u16 = 179;
     pub const F_ORD_EQUAL: u16 = 180;
+    pub const F_ORD_NOT_EQUAL: u16 = 182;
     pub const F_ORD_LESS_THAN: u16 = 184;
     pub const F_ORD_GREATER_THAN: u16 = 186;
     pub const F_ORD_LESS_THAN_EQUAL: u16 = 188;
@@ -205,6 +206,7 @@ pub mod num {
     pub const GLSL_EXP2: u32 = 29;
     pub const GLSL_LOG2: u32 = 30;
     pub const GLSL_INVERSE_SQRT: u32 = 32;
+    pub const GLSL_FCLAMP: u32 = 43;
     pub const GLSL_FMA: u32 = 50;
     pub const GLSL_FIND_U_MSB: u32 = 75;
     /// GLSL.std.450 `InterpolateAtCentroid` and `InterpolateAtSample`.

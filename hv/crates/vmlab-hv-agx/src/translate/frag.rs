@@ -137,6 +137,12 @@ pub(super) struct FragState {
     /// The input attachment of each render target read by `ld_tile`.
     subpasses: HashMap<u32, Id>,
     pub(super) depth_replacing: bool,
+    /// GZ33c: whether the invocation's sample passed the tests its
+    /// `zs_emit` ran (a private bool, true until one fails), and the depth
+    /// and stencil attachments read for them ([`super::ZsTests`]).
+    passed: Option<Id>,
+    depth_input: Option<Id>,
+    stencil_input: Option<Id>,
 }
 
 /// Where an iterator interpolates.
@@ -875,7 +881,187 @@ impl Tx<'_> {
                 self.fs.stencil = Some(v);
             }
         }
+        self.tests_prologue(code);
         Ok(())
+    }
+
+    /// GZ33c (R6 of GZ32r): a program whose `zs_emit` runs the draw's
+    /// tests ([`super::Bindings::zs_tests`]) before it writes guest memory
+    /// (an `imgw`, Mesa's epilog storing a spilled render target) tests
+    /// itself: the flag that its sample passed starts true, and the depth
+    /// and stencil attachments the tests read are input attachments with
+    /// no `InputAttachmentIndex`, which local read maps to the rendering's
+    /// depth and stencil attachments, by their component type.
+    fn tests_prologue(&mut self, code: &[Instr]) {
+        let Some(tests) = self.bindings.zs_tests else {
+            return;
+        };
+        if !code.iter().any(|i| i.op == Op::ZsEmit) || !code.iter().any(|i| i.op == Op::Imgw) {
+            return;
+        }
+        let passed = self.m.variable(num::SC_PRIVATE, &Type::Bool);
+        let yes = self.m.constant_bool(true);
+        self.m.emit_void(op::STORE, &[passed, yes]);
+        self.fs.passed = Some(passed);
+        let ms = self.bindings.samples > 1;
+        if tests.depth.is_some() {
+            self.fs.depth_input = Some(self.zs_input(Class::Float, super::DEPTH_INPUT_BINDING, ms));
+            self.iface.depth_input = true;
+        }
+        if tests.stencil.is_some() {
+            self.fs.stencil_input =
+                Some(self.zs_input(Class::Uint, super::STENCIL_INPUT_BINDING, ms));
+            self.iface.stencil_input = true;
+        }
+    }
+
+    /// An input attachment of the depth or stencil attachment (GZ33c).
+    fn zs_input(&mut self, class: Class, binding: u32, ms: bool) -> Id {
+        self.m.capability(num::CAP_INPUT_ATTACHMENT);
+        let ty = Type::Subpass {
+            sampled_type: Box::new(class_type(class)),
+            ms,
+        };
+        let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &ty);
+        self.m.decorate(var, num::DEC_DESCRIPTOR_SET, &[0]);
+        self.m.decorate(var, num::DEC_BINDING, &[binding]);
+        self.interface.push(var);
+        var
+    }
+
+    /// The first component of the invocation's sample of the depth or
+    /// stencil input attachment `var` (GZ33c).
+    fn read_zs_input(&mut self, var: Id, class: Class) -> Id {
+        let ty = Type::Subpass {
+            sampled_type: Box::new(class_type(class)),
+            ms: self.bindings.samples > 1,
+        };
+        let image = self.m.emit(op::LOAD, &ty, &[var]);
+        let int = Type::Int {
+            width: 32,
+            signed: true,
+        };
+        let zero = self.m.constant_i32(0);
+        let v2 = Type::Vector(Box::new(int), 2);
+        let origin = self.m.constant_composite(&v2, &[zero, zero]);
+        let texel = if self.bindings.samples > 1 {
+            let s = self.sample_id_value();
+            self.m.emit(
+                op::IMAGE_READ,
+                &vec4(class),
+                &[image, origin, num::IMAGE_OPERANDS_SAMPLE, s],
+            )
+        } else {
+            self.m.emit(op::IMAGE_READ, &vec4(class), &[image, origin])
+        };
+        self.m
+            .emit(op::COMPOSITE_EXTRACT, &class_type(class), &[texel, 0])
+    }
+
+    /// `a compare b` of the Vulkan compare function `compare` (GZ33c), on
+    /// floats or on unsigned integers.
+    fn compare(&mut self, compare: u8, a: Id, b: Id, float: bool) -> Id {
+        let opcode = match (compare, float) {
+            (0, _) => return self.m.constant_bool(false),
+            (1, true) => op::F_ORD_LESS_THAN,
+            (2, true) => op::F_ORD_EQUAL,
+            (3, true) => op::F_ORD_LESS_THAN_EQUAL,
+            (4, true) => op::F_ORD_GREATER_THAN,
+            (5, true) => op::F_ORD_NOT_EQUAL,
+            (6, true) => op::F_ORD_GREATER_THAN_EQUAL,
+            (1, false) => op::U_LESS_THAN,
+            (2, false) => op::I_EQUAL,
+            (3, false) => op::U_LESS_THAN_EQUAL,
+            (4, false) => op::U_GREATER_THAN,
+            (5, false) => op::I_NOT_EQUAL,
+            (6, false) => op::U_GREATER_THAN_EQUAL,
+            _ => return self.m.constant_bool(true),
+        };
+        self.m.emit(opcode, &Type::Bool, &[a, b])
+    }
+
+    /// GZ33c: run the draw's tests for the invocation's sample when
+    /// `hit` (a `zs_emit` of it, `None` for one of every sample), after the
+    /// `zs_emit` wrote its depth and stencil: the depth the host tests
+    /// (the written one, else `FragCoord.z`), clamped to 0 to 1 and, for a
+    /// 16-bit unorm attachment, rounded to it; the stencil reference the
+    /// program exported, else the face's. The flag keeps the result.
+    fn run_tests(&mut self, hit: Option<Id>) {
+        let (Some(passed), Some(tests)) = (self.fs.passed, self.bindings.zs_tests) else {
+            return;
+        };
+        let mut pass = self.m.constant_bool(true);
+        if let (Some(compare), Some(input)) = (tests.depth, self.fs.depth_input) {
+            let mut z = match self.fs.frag_depth {
+                Some(v) => self.m.emit(op::LOAD, &Type::Float, &[v]),
+                None => self.frag_coord_component(2),
+            };
+            let zero = self.m.constant_f32(0.0);
+            let one = self.m.constant_f32(1.0);
+            z = self.ext(num::GLSL_FCLAMP, &[z, zero, one]);
+            if tests.depth_unorm16 {
+                let scale = self.m.constant_f32(65535.0);
+                let half = self.m.constant_f32(0.5);
+                let up = self.m.emit(op::F_MUL, &Type::Float, &[z, scale]);
+                let up = self.m.emit(op::F_ADD, &Type::Float, &[up, half]);
+                let up = self.ext(num::GLSL_FLOOR, &[up]);
+                z = self.m.emit(op::F_DIV, &Type::Float, &[up, scale]);
+            }
+            let old = self.read_zs_input(input, Class::Float);
+            let ok = self.compare(compare, z, old, true);
+            pass = self.m.emit(op::LOGICAL_AND, &Type::Bool, &[pass, ok]);
+        }
+        if let (Some([front, back]), Some(input)) = (tests.stencil, self.fs.stencil_input) {
+            let u = u32_type();
+            let back_face = self.back_facing();
+            let zero = self.m.constant_u32(0);
+            let is_back = self
+                .m
+                .emit(op::I_NOT_EQUAL, &Type::Bool, &[back_face, zero]);
+            let pick = |tx: &mut Self, f: u8, b: u8| {
+                let f = tx.m.constant_u32(u32::from(f));
+                let b = tx.m.constant_u32(u32::from(b));
+                tx.m.emit(op::SELECT, &u, &[is_back, b, f])
+            };
+            let mask = pick(self, front.read_mask, back.read_mask);
+            let reference = match self.fs.stencil {
+                Some(v) => {
+                    let int = Type::Int {
+                        width: 32,
+                        signed: true,
+                    };
+                    let r = self.m.emit(op::LOAD, &int, &[v]);
+                    self.m.emit(op::BITCAST, &u, &[r])
+                }
+                None => pick(self, front.reference, back.reference),
+            };
+            let reference = self.m.emit(op::BITWISE_AND, &u, &[reference, mask]);
+            let old = self.read_zs_input(input, Class::Uint);
+            let old = self.m.emit(op::BITWISE_AND, &u, &[old, mask]);
+            let ok = if front.compare == back.compare {
+                self.compare(front.compare, reference, old, false)
+            } else {
+                let f = self.compare(front.compare, reference, old, false);
+                let b = self.compare(back.compare, reference, old, false);
+                self.m.emit(op::SELECT, &Type::Bool, &[is_back, b, f])
+            };
+            pass = self.m.emit(op::LOGICAL_AND, &Type::Bool, &[pass, ok]);
+        }
+        let was = self.m.emit(op::LOAD, &Type::Bool, &[passed]);
+        let now = self.m.emit(op::LOGICAL_AND, &Type::Bool, &[was, pass]);
+        let now = match hit {
+            Some(h) => self.m.emit(op::SELECT, &Type::Bool, &[h, now, was]),
+            None => now,
+        };
+        self.m.emit_void(op::STORE, &[passed, now]);
+    }
+
+    /// GZ33c: the flag that the invocation's sample passed the tests of
+    /// its `zs_emit`, for a store to guest memory; `None` where the
+    /// program does not test itself.
+    pub(super) fn tests_passed(&mut self) -> Option<Id> {
+        let passed = self.fs.passed?;
+        Some(self.m.emit(op::LOAD, &Type::Bool, &[passed]))
     }
 
     /// `internal_coverage_mask` of a fragment program (GZ26b4, and S4 of
@@ -887,7 +1073,12 @@ impl Tx<'_> {
     /// `agx_nir_lower_tilebuffer.c`), so a `gl_SampleMask` that drops the
     /// sample reaches the spilled target as it reaches the tile.
     pub(super) fn coverage(&mut self) -> Id {
-        let bit = self.sample_bit();
+        let mut bit = self.sample_bit();
+        // GZ33c: less a sample that failed the tests of its `zs_emit`.
+        if let Some(passed) = self.tests_passed() {
+            let zero = self.m.constant_u32(0);
+            bit = self.m.emit(op::SELECT, &u32_type(), &[passed, bit, zero]);
+        }
         let Some(killed) = self.fs.killed else {
             return bit;
         };
@@ -984,6 +1175,7 @@ impl Tx<'_> {
             }
             self.m.emit_void(op::STORE, &[var, s]);
         }
+        self.run_tests(hit);
         Ok(())
     }
 }
