@@ -306,9 +306,7 @@ pub fn extent_refs(
             Some((s, n, _)) if first < *s + *n => {
                 return Err(fail(
                     &rules::EXTENT_REFS,
-                    format!(
-                        "two file extents share block {first}: the writer makes no clone"
-                    ),
+                    format!("two file extents share block {first}: the writer makes no clone"),
                 ));
             }
             Some((s, n, o)) if first == *s + *n && *o == owner => *n += count,
@@ -333,7 +331,11 @@ pub fn extent_refs(
 
 /// Place `stream` in blocks of the allocator: its data in them, and its
 /// file extents into `records`.
-fn place(a: &mut Alloc, stream: &files::Stream, records: &mut files::Records) -> Result<(), String> {
+fn place(
+    a: &mut Alloc,
+    stream: &files::Stream,
+    records: &mut files::Records,
+) -> Result<(), String> {
     let bs = u64::from(a.block_size);
     let blocks = (stream.data.len() as u64).div_ceil(bs);
     // The physically contiguous runs.
@@ -442,7 +444,9 @@ pub(crate) fn write(
     let omap = a.omap(&maps, 0)?;
     let mut refs = match &v.extentref {
         Some(r) => r.clone(),
-        None => extent_refs(&records, a.block_size).map_err(|e| format!("volume {}: {e}", v.name))?,
+        None => {
+            extent_refs(&records, a.block_size).map_err(|e| format!("volume {}: {e}", v.name))?
+        }
     };
     refs.sort_by(|x, y| record_order(false, &x.0, &y.0));
     let extentref = a.physical_tree(OBJECT_TYPE_BLOCKREFTREE, None, &refs)?;

@@ -1146,13 +1146,11 @@ impl Checker<'_, '_> {
             self.fext(v, &what);
         }
         self.extent_refs(v, &what, streams.as_ref());
-        for (name, oid, kind) in [
-            (
-                "snapshot metadata tree",
-                sb.snap_meta_tree_oid,
-                sb.snap_meta_tree_type,
-            ),
-        ] {
+        for (name, oid, kind) in [(
+            "snapshot metadata tree",
+            sb.snap_meta_tree_oid,
+            sb.snap_meta_tree_type,
+        )] {
             if oid == 0 {
                 continue;
             }
@@ -1417,7 +1415,11 @@ impl Checker<'_, '_> {
                                 format!("{place}: an embedded value of {} bytes", d.len()),
                             );
                         }
-                        Ok(volume::XattrData::Stream { id: s, size, alloced }) => {
+                        Ok(volume::XattrData::Stream {
+                            id: s,
+                            size,
+                            alloced,
+                        }) => {
                             streams.xattr.push((id, s, size, alloced));
                         }
                         Ok(_) => {}
@@ -1674,12 +1676,7 @@ impl Checker<'_, '_> {
     /// `check_dstream_stats`, `parse_extent_record`, MQ13). A sealed volume
     /// keeps its extents in the file extent tree and is not judged here
     /// (O45).
-    fn streams(
-        &mut self,
-        what: &str,
-        inodes: &BTreeMap<u64, Inode>,
-        streams: &mut Streams,
-    ) {
+    fn streams(&mut self, what: &str, inodes: &BTreeMap<u64, Inode>, streams: &mut Streams) {
         // stream -> (inode users, attribute users, size, alloced)
         let mut users: BTreeMap<u64, (u32, u32, u64, u64)> = BTreeMap::new();
         for i in inodes.values() {
@@ -1718,7 +1715,9 @@ impl Checker<'_, '_> {
             let mut fault = None;
             for &(logical, len, phys) in &ext {
                 if len == 0 || logical != at {
-                    fault = Some(format!("an extent of {len} bytes at {logical}, expected at {at}"));
+                    fault = Some(format!(
+                        "an extent of {len} bytes at {logical}, expected at {at}"
+                    ));
                     break;
                 }
                 if phys == 0 && *attrs > 0 {
@@ -1796,7 +1795,11 @@ impl Checker<'_, '_> {
             let Some(p) = volume::PhysExtent::read(&e.key, value) else {
                 self.refuse(
                     &rules::PHYS_EXTENT,
-                    format!("{place}: a record of {} and {} bytes", e.key.len(), value.len()),
+                    format!(
+                        "{place}: a record of {} and {} bytes",
+                        e.key.len(),
+                        value.len()
+                    ),
                 );
                 continue;
             };

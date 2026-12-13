@@ -524,12 +524,18 @@ pub enum XattrData {
 /// value of `xdata_len` bytes, a stream of `j_xattr_dstream_t`.
 pub fn xattr_data(value: &[u8]) -> Result<XattrData, String> {
     if value.len() < 4 {
-        return Err(format!("an extended attribute value of {} bytes", value.len()));
+        return Err(format!(
+            "an extended attribute value of {} bytes",
+            value.len()
+        ));
     }
     let flags = u16_at(value, 0);
     let len = usize::from(u16_at(value, 2));
     let data = &value[4..];
-    match (flags & XATTR_DATA_STREAM != 0, flags & XATTR_DATA_EMBEDDED != 0) {
+    match (
+        flags & XATTR_DATA_STREAM != 0,
+        flags & XATTR_DATA_EMBEDDED != 0,
+    ) {
         (false, true) if len == data.len() => Ok(XattrData::Embedded(data.to_vec())),
         (true, false) if len == XATTR_DSTREAM_LEN && data.len() == XATTR_DSTREAM_LEN => {
             Ok(XattrData::Stream {
@@ -868,7 +874,11 @@ impl Volume {
                 for e in visit.entries {
                     let v = e.value.as_deref().unwrap_or(&[]);
                     out.push(PhysExtent::read(&e.key, v).ok_or_else(|| {
-                        format!("an extent-reference record of {} and {} bytes", e.key.len(), v.len())
+                        format!(
+                            "an extent-reference record of {} and {} bytes",
+                            e.key.len(),
+                            v.len()
+                        )
                     })?);
                 }
             }

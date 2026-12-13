@@ -142,7 +142,10 @@ fn files_with_data_and_attributes_read_back_on_every_volume() {
         let img = written(naming, files.clone());
         accepted(&img);
         let (c, v) = open(&img);
-        for f in files.iter().filter(|f| f.kind == super::files::FileKind::File) {
+        for f in files
+            .iter()
+            .filter(|f| f.kind == super::files::FileKind::File)
+        {
             let id = v.lookup(&c, &f.path).unwrap();
             assert_eq!(v.read_file(&c, id).unwrap(), f.data, "{}", f.path);
         }
@@ -187,7 +190,10 @@ fn a_file_of_many_extents_shares_one_physical_extent() {
         assert_eq!(*phys, ext[0].2 + at / bs, "physically contiguous");
         at += len;
     }
-    assert_eq!(v.inode(&c, id).unwrap().dstream, Some((MANY as u64, 11 * bs)));
+    assert_eq!(
+        v.inode(&c, id).unwrap().dstream,
+        Some((MANY as u64, 11 * bs))
+    );
     // One physical extent of the stream, owned by it and referenced once.
     let refs = v.phys_extents(&c).unwrap();
     let mine: Vec<&PhysExtent> = refs.iter().filter(|p| p.addr == ext[0].2).collect();
@@ -219,7 +225,10 @@ fn the_writer_refuses_what_it_cannot_write() {
         vec![f]
     };
     refused(with(XattrSpec::new(&"a".repeat(256), b"")), "[xattr]");
-    refused(with(XattrSpec::new("com.apple.FinderInfo", &[0; 32])), "O43");
+    refused(
+        with(XattrSpec::new("com.apple.FinderInfo", &[0; 32])),
+        "O43",
+    );
     refused(
         with(XattrSpec {
             stream: false,
@@ -356,13 +365,19 @@ fn broken_dstream_id_records_are_refused() {
     refused_by(&img, &rules::DSTREAM_ID);
     // An attribute's stream has none.
     let img = broken(|r, _| {
-        r.push((jkey(stream, APFS_TYPE_DSTREAM_ID), 1u32.to_le_bytes().to_vec()));
+        r.push((
+            jkey(stream, APFS_TYPE_DSTREAM_ID),
+            1u32.to_le_bytes().to_vec(),
+        ));
         true
     });
     refused_by(&img, &rules::DSTREAM_ID);
     // A record of a stream nothing uses.
     let img = broken(|r, _| {
-        r.push((jkey(docs, APFS_TYPE_DSTREAM_ID), 1u32.to_le_bytes().to_vec()));
+        r.push((
+            jkey(docs, APFS_TYPE_DSTREAM_ID),
+            1u32.to_le_bytes().to_vec(),
+        ));
         true
     });
     refused_by(&img, &rules::DSTREAM_ID);
@@ -433,7 +448,10 @@ fn broken_physical_extents_are_refused() {
         })
     };
     // A kind other than new or update.
-    refuses(&edit_mine(|v| put64(v, 0, 11 | (3 << 60))), &rules::PHYS_EXTENT);
+    refuses(
+        &edit_mine(|v| put64(v, 0, 11 | (3 << 60))),
+        &rules::PHYS_EXTENT,
+    );
     // A reserved owner.
     refuses(&edit_mine(|v| put64(v, 8, 5)), &rules::PHYS_EXTENT);
     // No reference.
