@@ -2433,7 +2433,7 @@ not known (GU29).
   it runs.
   Card #2195 (GZ32v, design row GZ32o) ran the 37 only, at the full
   budget and at a tenth: none was refused in a part (I5 of section
-  "GZ32v (design row GZ32o)" of `GZ31-REPORT.md`).
+  "GZ32v (design row GZ32o)" of [the report](gz31-report/GZ32v.md)).
 - **GU30.** Whether the guest's other vCPUs run while one is held in a
   job, and at what length of a job the guest warns of a stalled CPU.
   GZ32n reads the first from the VMM and measures the second on
@@ -2475,7 +2475,7 @@ that clears cases. Do not build A3, A4, B3 or B4.
   **Decided by the operator (2026-12-13, for card #2196): O2, 10 s.**
   `JOB_DEADLINE_NS` in `queue.rs` is 10,000,000,000. The board calls
   the row GZ32w, because it used GZ32n for #2174: section "GZ32w
-  (design row GZ32n)" of `GZ31-REPORT.md`.
+  (design row GZ32n)" of [the report](gz31-report/GZ32w.md).
 - **GQ18. Does `MAX_RENDER_PARTS` stay 4,096 under the deadline?** The
   operator's answer to GQ14 stands as given, and its reason, seven
   minutes, does not (GF61). O1: keep 4,096 and `MAX_RESUMES` as second
