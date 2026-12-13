@@ -16,6 +16,8 @@ pub const APFS_MAGIC: u32 = u32::from_le_bytes(*b"APSB");
 pub const APFS_FEATURE_DEFRAG_PRERELEASE: u64 = 0x1;
 pub const APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE: u64 = 0x10;
 pub const APFS_INCOMPAT_CASE_INSENSITIVE: u64 = 0x1;
+/// `APFS_INCOMPAT_NORMALIZATION_INSENSITIVE` (page 69).
+pub const APFS_INCOMPAT_NORMALIZATION_INSENSITIVE: u64 = 0x8;
 pub const APFS_INCOMPAT_SEALED_VOLUME: u64 = 0x20;
 /// The wider of the two masks the reference gives (O12): page 69.
 pub const APFS_INCOMPAT_KNOWN: u64 = 0x7f;
@@ -68,6 +70,23 @@ pub const INODE_VAL_LEN: usize = 92;
 pub const DREC_VAL_LEN: usize = 18;
 pub const J_DREC_LEN_MASK: u32 = 0x3ff;
 pub const J_DREC_HASH_SHIFT: u32 = 10;
+/// `DREC_TYPE_MASK` (page 79): the file type of a directory entry's flags.
+pub const DREC_TYPE_MASK: u16 = 0x000f;
+/// The longest name of a directory entry, in bytes without its null
+/// character: apfsck refuses a longer one (`read_dir_rec_key`, MQ13).
+pub const NAME_MAX: usize = 255;
+/// `DREC_EXT_TYPE_SIBLING_ID` (page 110).
+pub const DREC_EXT_TYPE_SIBLING_ID: u8 = 1;
+/// `INO_EXT_TYPE_NAME` and `INO_EXT_TYPE_DIR_STATS_KEY` (page 110).
+pub const INO_EXT_TYPE_NAME: u8 = 4;
+pub const INO_EXT_TYPE_DIR_STATS_KEY: u8 = 10;
+/// `INODE_MAINTAIN_DIR_STATS` and `INODE_DIR_STATS_ORIGIN` (page 87).
+pub const INODE_MAINTAIN_DIR_STATS: u64 = 0x2;
+pub const INODE_DIR_STATS_ORIGIN: u64 = 0x4;
+/// The size of `j_dir_stats_val_t` (page 81).
+pub const DIR_STATS_VAL_LEN: usize = 32;
+/// The size of `j_sibling_val_t` up to its name (page 115).
+pub const SIBLING_VAL_LEN: usize = 10;
 
 pub const INO_EXT_TYPE_DSTREAM: u8 = 8;
 /// The size of `j_dstream_t` (page 106).
@@ -155,6 +174,17 @@ impl Superblock {
 
     pub fn sealed(&self) -> bool {
         self.incompatible_features & APFS_INCOMPAT_SEALED_VOLUME != 0
+    }
+
+    pub fn case_insensitive(&self) -> bool {
+        self.incompatible_features & APFS_INCOMPAT_CASE_INSENSITIVE != 0
+    }
+
+    /// Whether the volume's directory entry keys are hashed (O4): on a
+    /// volume that is case-insensitive or normalization-insensitive.
+    pub fn hashed_names(&self) -> bool {
+        self.case_insensitive()
+            || self.incompatible_features & APFS_INCOMPAT_NORMALIZATION_INSENSITIVE != 0
     }
 }
 
@@ -278,8 +308,7 @@ pub fn key_id(key: &[u8]) -> (u64, u8) {
     (v & OBJ_ID_MASK, (v >> OBJ_TYPE_SHIFT) as u8)
 }
 
-/// The name of a directory entry key, in the form that its length says
-/// (O4), or why it is malformed.
+/// The name of a directory entry key, in the form of its volume (O4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrecName {
     /// The bytes of the name, its final null character included.
@@ -288,23 +317,31 @@ pub struct DrecName {
     pub hash: Option<u32>,
 }
 
-pub fn drec_name(key: &[u8]) -> Result<DrecName, String> {
-    let plain = key.len() >= 10 && usize::from(u16_at(key, 8)) == key.len() - 10;
-    let hashed = key.len() >= 12 && (u32_at(key, 8) & J_DREC_LEN_MASK) as usize == key.len() - 12;
-    match (plain, hashed) {
-        (true, false) => Ok(DrecName {
-            name: key[10..].to_vec(),
-            hash: None,
-        }),
-        (false, true) => Ok(DrecName {
+/// The name of a directory entry key of a volume whose keys are `hashed`
+/// or plain (O4), or why it does not have that form.
+pub fn drec_name(key: &[u8], hashed: bool) -> Result<DrecName, String> {
+    if hashed {
+        if key.len() < 12 || (u32_at(key, 8) & J_DREC_LEN_MASK) as usize != key.len() - 12 {
+            return Err(format!(
+                "a hashed directory entry key of {} bytes whose length field does not agree",
+                key.len()
+            ));
+        }
+        Ok(DrecName {
             name: key[12..].to_vec(),
             hash: Some(u32_at(key, 8) >> J_DREC_HASH_SHIFT),
-        }),
-        (true, true) => Err("a directory entry key that reads in both forms".into()),
-        (false, false) => Err(format!(
-            "a directory entry key of {} bytes whose length field agrees with neither form",
-            key.len()
-        )),
+        })
+    } else {
+        if key.len() < 10 || usize::from(u16_at(key, 8)) != key.len() - 10 {
+            return Err(format!(
+                "a plain directory entry key of {} bytes whose length field does not agree",
+                key.len()
+            ));
+        }
+        Ok(DrecName {
+            name: key[10..].to_vec(),
+            hash: None,
+        })
     }
 }
 
@@ -317,21 +354,41 @@ pub fn xattr_name(key: &[u8]) -> Result<&[u8], String> {
 }
 
 /// The order of file-system record keys (page 71): identifier, type, and
-/// for extended attributes and plain directory entries the name. A hashed
-/// directory entry key orders by identifier and type alone (O5).
-pub fn fs_key_order(a: &[u8], b: &[u8]) -> Ordering {
+/// for extended attributes and directory entries the name. A hashed
+/// directory entry key orders by its hash and then its name, as apfsck
+/// compares them (`keycmp`, MQ13; O5).
+fn fs_key_order_by(a: &[u8], b: &[u8], hashed: bool) -> Ordering {
     let (ka, kb) = (key_id(a), key_id(b));
     ka.cmp(&kb).then_with(|| match ka.1 {
         APFS_TYPE_XATTR => match (xattr_name(a), xattr_name(b)) {
             (Ok(x), Ok(y)) => x.cmp(y),
             _ => Ordering::Equal,
         },
-        APFS_TYPE_DIR_REC => match (drec_name(a), drec_name(b)) {
-            (Ok(x), Ok(y)) if x.hash.is_none() && y.hash.is_none() => x.name.cmp(&y.name),
+        APFS_TYPE_DIR_REC => match (drec_name(a, hashed), drec_name(b, hashed)) {
+            (Ok(x), Ok(y)) => x.hash.cmp(&y.hash).then_with(|| x.name.cmp(&y.name)),
             _ => Ordering::Equal,
         },
         _ => Ordering::Equal,
     })
+}
+
+/// The order of the records of a volume with plain directory entry keys.
+pub fn fs_key_order_plain(a: &[u8], b: &[u8]) -> Ordering {
+    fs_key_order_by(a, b, false)
+}
+
+/// The order of the records of a volume with hashed directory entry keys.
+pub fn fs_key_order_hashed(a: &[u8], b: &[u8]) -> Ordering {
+    fs_key_order_by(a, b, true)
+}
+
+/// The order of the records of a volume whose keys are `hashed` or not.
+pub fn fs_key_order(hashed: bool) -> fn(&[u8], &[u8]) -> Ordering {
+    if hashed {
+        fs_key_order_hashed
+    } else {
+        fs_key_order_plain
+    }
 }
 
 /// The extended fields of an inode or a directory entry (pages 108 and
@@ -414,6 +471,10 @@ pub struct Inode {
     pub mode: u16,
     /// `j_dstream_t.size` and `alloced_size` of INO_EXT_TYPE_DSTREAM.
     pub dstream: Option<(u64, u64)>,
+    /// INO_EXT_TYPE_NAME, its null character included.
+    pub name: Option<Vec<u8>>,
+    /// The identifier INO_EXT_TYPE_DIR_STATS_KEY holds.
+    pub dir_stats: Option<u64>,
 }
 
 impl Inode {
@@ -437,6 +498,20 @@ impl Inode {
                 }
             })
             .transpose()?;
+        let field = |t: u8| fields.fields.iter().find(|(x, _, _)| *x == t);
+        let name = field(INO_EXT_TYPE_NAME).map(|(_, _, d)| d.clone());
+        let dir_stats = field(INO_EXT_TYPE_DIR_STATS_KEY)
+            .map(|(_, _, d)| {
+                if d.len() < 8 {
+                    Err(format!(
+                        "inode {id}: a directory stats field of {} bytes",
+                        d.len()
+                    ))
+                } else {
+                    Ok(u64_at(d, 0))
+                }
+            })
+            .transpose()?;
         Ok(Inode {
             id,
             parent_id: u64_at(value, 0),
@@ -445,6 +520,8 @@ impl Inode {
             nchildren_or_nlink: u32_at(value, 56) as i32,
             mode: u16_at(value, 80),
             dstream,
+            name,
+            dir_stats,
         })
     }
 
@@ -552,11 +629,24 @@ impl Volume {
     }
 
     /// The inode that a directory entry named `name` in `dir` points at.
+    /// On a volume with hashed keys a name matches as the hash takes it:
+    /// normalized, and folded on a case-insensitive volume (page 69).
     pub fn child(&self, c: &Container<'_>, dir: u64, name: &str) -> Result<u64, String> {
         let mut want = name.as_bytes().to_vec();
         want.push(0);
+        let hashed = self.sb.hashed_names();
+        let fold = self.sb.case_insensitive();
+        let normal = hashed.then(|| super::unicode::normalize(name, fold));
         for r in self.records_of(c, dir, APFS_TYPE_DIR_REC)? {
-            if drec_name(&r.key)?.name == want {
+            let found = drec_name(&r.key, hashed)?.name;
+            let same = found == want
+                || normal.as_ref().is_some_and(|n| {
+                    found
+                        .strip_suffix(&[0])
+                        .and_then(|f| std::str::from_utf8(f).ok())
+                        .is_some_and(|f| super::unicode::normalize(f, fold) == *n)
+                });
+            if same {
                 let value = r.value.as_ref().filter(|v| v.len() >= DREC_VAL_LEN);
                 return value
                     .map(|v| u64_at(v, 0))
@@ -703,17 +793,10 @@ pub fn crc32c(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// The hash of a name whose characters NFD leaves as they are (O6): the
-/// steps of page 79, `None` for a name with a character at or above
-/// U+00C0 or that is not UTF-8.
-pub fn name_hash(name_with_nul: &[u8]) -> Option<u32> {
+/// The hash of a name, its null character included, on a volume that is
+/// case-insensitive or not (page 79, O6): `None` for a name that is not
+/// null-terminated UTF-8.
+pub fn name_hash(name_with_nul: &[u8], case_insensitive: bool) -> Option<u32> {
     let text = std::str::from_utf8(name_with_nul.strip_suffix(&[0])?).ok()?;
-    if text.chars().any(|ch| u32::from(ch) >= 0xc0) {
-        return None;
-    }
-    let mut utf32 = Vec::with_capacity((text.len() + 1) * 4);
-    for ch in text.chars().chain(std::iter::once('\0')) {
-        utf32.extend_from_slice(&u32::from(ch).to_le_bytes());
-    }
-    Some(!crc32c(&utf32) & 0x003f_ffff)
+    Some(super::unicode::hash(text, case_insensitive))
 }
