@@ -98,6 +98,23 @@ pub const XATTR_MAX_EMBEDDED_SIZE: usize = 3804;
 pub const SYMLINK_EA_NAME: &[u8] = b"com.apple.fs.symlink";
 
 pub const J_FILE_EXTENT_LEN_MASK: u64 = 0x00ff_ffff_ffff_ffff;
+/// The size of `j_file_extent_val_t` (page 104).
+pub const FILE_EXTENT_VAL_LEN: usize = 24;
+/// The size of `j_dstream_id_val_t` (page 105).
+pub const DSTREAM_ID_VAL_LEN: usize = 4;
+/// The size of `j_xattr_dstream_t` (page 107).
+pub const XATTR_DSTREAM_LEN: usize = 48;
+/// `j_phys_ext_val_t` (page 103): its size, the masks of `len_and_kind`,
+/// the kinds (page 99) and `OWNING_OBJ_ID_INVALID`.
+pub const PHYS_EXT_VAL_LEN: usize = 20;
+pub const PEXT_LEN_MASK: u64 = 0x0fff_ffff_ffff_ffff;
+pub const PEXT_KIND_SHIFT: u32 = 60;
+pub const APFS_KIND_NEW: u8 = 1;
+pub const APFS_KIND_UPDATE: u8 = 2;
+pub const OWNING_OBJ_ID_INVALID: u64 = !0;
+/// The longest extended attribute name, its null character included:
+/// apfsck refuses a longer one (`read_xattr_key`, MQ13).
+pub const XATTR_NAME_MAX: usize = 256;
 /// `CRYPTO_SW_ID` (page 144).
 pub const CRYPTO_SW_ID: u64 = 4;
 
@@ -464,6 +481,80 @@ impl Record {
     }
 }
 
+/// A record of the extent-reference tree: `j_phys_ext_key_t` and
+/// `j_phys_ext_val_t` (page 103).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhysExtent {
+    /// The first block, the key's identifier.
+    pub addr: u64,
+    pub blocks: u64,
+    pub kind: u8,
+    pub owner: u64,
+    pub refcnt: u32,
+}
+
+impl PhysExtent {
+    /// The record of `key` and `value`, or `None` when they do not have
+    /// its type and sizes.
+    pub fn read(key: &[u8], value: &[u8]) -> Option<PhysExtent> {
+        let (addr, kind) = key_id(key);
+        if key.len() != 8 || kind != APFS_TYPE_EXTENT || value.len() != PHYS_EXT_VAL_LEN {
+            return None;
+        }
+        let len_and_kind = u64_at(value, 0);
+        Some(PhysExtent {
+            addr,
+            blocks: len_and_kind & PEXT_LEN_MASK,
+            kind: (len_and_kind >> PEXT_KIND_SHIFT) as u8,
+            owner: u64_at(value, 8),
+            refcnt: u32_at(value, 16),
+        })
+    }
+}
+
+/// A name and its bytes.
+pub type NamedValue = (Vec<u8>, Vec<u8>);
+
+/// An extended attribute's value (page 82): its bytes, or the data
+/// stream `(identifier, size, alloced_size)` that holds them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum XattrData {
+    Embedded(Vec<u8>),
+    Stream { id: u64, size: u64, alloced: u64 },
+}
+
+/// The value of an extended attribute record, or why it is not one:
+/// exactly one of XATTR_DATA_EMBEDDED and XATTR_DATA_STREAM, an embedded
+/// value of `xdata_len` bytes, a stream of `j_xattr_dstream_t`.
+pub fn xattr_data(value: &[u8]) -> Result<XattrData, String> {
+    if value.len() < 4 {
+        return Err(format!(
+            "an extended attribute value of {} bytes",
+            value.len()
+        ));
+    }
+    let flags = u16_at(value, 0);
+    let len = usize::from(u16_at(value, 2));
+    let data = &value[4..];
+    match (
+        flags & XATTR_DATA_STREAM != 0,
+        flags & XATTR_DATA_EMBEDDED != 0,
+    ) {
+        (false, true) if len == data.len() => Ok(XattrData::Embedded(data.to_vec())),
+        (true, false) if len == XATTR_DSTREAM_LEN && data.len() == XATTR_DSTREAM_LEN => {
+            Ok(XattrData::Stream {
+                id: u64_at(data, 0),
+                size: u64_at(data, 8),
+                alloced: u64_at(data, 16),
+            })
+        }
+        _ => Err(format!(
+            "flags {flags:#x}, xdata_len {len}, {} bytes of data",
+            data.len()
+        )),
+    }
+}
+
 /// An inode: `j_inode_val_t` (page 74).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Inode {
@@ -736,6 +827,12 @@ impl Volume {
             return Err(format!("inode {id} is not a regular file"));
         }
         let (size, _) = inode.dstream.unwrap_or((0, 0));
+        self.read_stream(c, inode.private_id, size)
+    }
+
+    /// The first `size` bytes of the data stream `id`, at most
+    /// [`MAX_FILE`]; a hole and a place no extent covers read as zeros.
+    pub fn read_stream(&self, c: &Container<'_>, id: u64, size: u64) -> Result<Vec<u8>, String> {
         if size > MAX_FILE {
             return Err(format!(
                 "a file of {size} bytes is larger than the reader reads"
@@ -743,8 +840,8 @@ impl Volume {
         }
         let mut data = vec![0u8; size as usize];
         let bs = u64::from(c.block_size);
-        for (logical, len, phys) in self.extents(c, inode.private_id)? {
-            if logical >= size {
+        for (logical, len, phys) in self.extents(c, id)? {
+            if logical >= size || phys == 0 {
                 continue;
             }
             let take = len.min(size - logical);
@@ -753,6 +850,55 @@ impl Volume {
             data[from..to].copy_from_slice(&bytes[..take as usize]);
         }
         Ok(data)
+    }
+
+    /// The extended attributes of object `id`, each its name without the
+    /// null character and its value, embedded or read from its stream.
+    pub fn xattrs(&self, c: &Container<'_>, id: u64) -> Result<Vec<NamedValue>, String> {
+        let mut out = Vec::new();
+        for r in self.records_of(c, id, APFS_TYPE_XATTR)? {
+            let name = xattr_name(&r.key)?;
+            let name = name.strip_suffix(&[0]).unwrap_or(name).to_vec();
+            let value = r
+                .value
+                .as_deref()
+                .ok_or_else(|| format!("the extended attribute {name:?} has no value"))?;
+            let data = match xattr_data(value).map_err(|e| format!("inode {id}: {e}"))? {
+                XattrData::Embedded(d) => d,
+                XattrData::Stream { id: s, size, .. } => self.read_stream(c, s, size)?,
+            };
+            out.push((name, data));
+        }
+        Ok(out)
+    }
+
+    /// The records of the extent-reference tree (page 103), in key order;
+    /// none when the volume names no tree.
+    pub fn phys_extents(&self, c: &Container<'_>) -> Result<Vec<PhysExtent>, String> {
+        if self.sb.extentref_tree_oid == 0 {
+            return Ok(Vec::new());
+        }
+        let storage = Self::storage(self.sb.extentref_tree_type);
+        let (addr, root) =
+            c.tree_root(self.sb.extentref_tree_oid, storage, self.omap_for(storage))?;
+        let load = self.loader(c, self.sb.extentref_tree_type, &root);
+        let mut out = Vec::new();
+        btree::walk(addr, root, &*load, &mut |visit| {
+            if visit.node.level == 0 {
+                for e in visit.entries {
+                    let v = e.value.as_deref().unwrap_or(&[]);
+                    out.push(PhysExtent::read(&e.key, v).ok_or_else(|| {
+                        format!(
+                            "an extent-reference record of {} and {} bytes",
+                            e.key.len(),
+                            v.len()
+                        )
+                    })?);
+                }
+            }
+            Ok(())
+        })?;
+        Ok(out)
     }
 
     /// The integrity metadata of a sealed volume (page 150).
