@@ -489,7 +489,8 @@ impl WrittenImage {
         Ok(tree)
     }
 
-    /// GZ31o (M1, M2 of `GZ31-REPORT.md`): `other` is another view of
+    /// M1, M2 of `hv/docs/plans/phase-asahi/gz31-report/GZ31o.md`:
+    /// `other` is another view of
     /// texels of this view, in another format or layout: the same level,
     /// and spans of guest memory that meet, with a descriptor that differs
     /// in any field. A job holds one host storage image for each view
