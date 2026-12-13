@@ -465,7 +465,7 @@ fn a_bad_chunk_of_the_resource_fork_is_refused_by_name() {
     past[4..8].copy_from_slice(&(good.len() as u32 + 1).to_le_bytes());
     // Chunk 1 ends at its start, and before it.
     let mut empty = good.clone();
-    empty[8..12].copy_from_slice(&good[4..8].to_vec());
+    empty[8..12].copy_from_slice(&good[4..8]);
     let mut back = good.clone();
     back[8..12].copy_from_slice(&20u32.to_le_bytes());
     // Chunk 0 one byte longer than a stored chunk takes.
