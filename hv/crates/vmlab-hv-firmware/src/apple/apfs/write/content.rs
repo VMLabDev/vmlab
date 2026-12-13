@@ -1,8 +1,8 @@
-//! The content of the composed disk that needs no Apple file (AW11 in
-//! part; card MC12d-w): the data volume of the volume group with the
-//! folders the system volume links to, the agent of MC13 with its launch
-//! description, and an empty VM volume. The Preboot volume with the boot
-//! objects (RA1) needs the user's image and is not here.
+//! The content of the composed disk (AW11; cards MC12d-w and MC12d-w2):
+//! the data volume of the volume group with the folders the system volume
+//! links to, the agent of MC13 with its launch description, an empty VM
+//! volume, and the Preboot volume with the boot objects as the user's image
+//! holds them (RA1).
 //!
 //! - **The folders the system volume links to.** A booted macOS shows a
 //!   path of its sealed system volume from the data volume where the system
@@ -23,12 +23,24 @@
 //! - **The empty VM volume** ([`vm_volume`]): APFS_VOL_ROLE_VM (page 63),
 //!   with the root and the private directory only.
 //!
-//! What a first boot expects of a data volume no installer filled is in no
-//! text (B6b of the design). Each choice made here is a line of
-//! [`FIRST_BOOT`], open until MC12d's boot answers it.
+//! - **The Preboot volume** ([`preboot_volume`]): APFS_VOL_ROLE_PREBOOT
+//!   (page 63), outside the volume group (a group is one system and one
+//!   data volume, page 59), its content in a directory named by the
+//!   group's UUID ([`group_dir`]). The boot objects are the caller's list
+//!   ([`BootObject`]): each a path under that directory and the name of the
+//!   file of the user's image it is, read at build time through the
+//!   caller's reader and written unchanged, byte for byte (RA1). An object
+//!   the image lacks is refused by its name ([`preboot_files`]). The paths
+//!   are *from memory*: no text of T6 or of the guide gives the Preboot
+//!   volume's tree, and neither open implementation writes one.
+//!
+//! What a first boot expects of a data volume no installer filled, and
+//! which boot objects it needs where, is in no text (B6b of the design).
+//! Each choice made here is a line of [`FIRST_BOOT`], open until MC12d's
+//! boot answers it.
 
 use super::super::container::Container;
-use super::super::volume::{APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_VM, Volume};
+use super::super::volume::{APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_VM, Volume};
 use super::files::FileSpec;
 use super::volume::VolumeSpec;
 
@@ -80,7 +92,147 @@ pub const FIRST_BOOT: &[&str] = &[
     "FB4 the agent and its launch description are at the Intel installer's paths, root:wheel, the agent 0755 and the description 0644, and `.AppleSetupDone` is not written: Setup Assistant does not stop a launch daemon, and the headless goal (MS5) asks for the agent only",
     "FB5 the VM volume is empty, case-insensitive, with no group; whether a first boot needs it, or the second container of a real disk (MU22), is for MC12d's boot",
     "FB6 the composer writes no symbolic link, no extended attribute and no file flag on the data volume (no `com.apple.rootless`, no `UF_*`)",
+    "FB7 the Preboot volume is in no volume group, case-insensitive and normalization-insensitive (*from memory*), and its content for the group is under a directory named by the group's UUID in upper case with hyphens, the bytes of `apfs_volume_group_id` in order (*from memory*)",
+    "FB8 the boot objects are the caller's list and go under `restore/` of the group's directory at their paths in the restore image, unchanged (RA1, *from memory*); the personalised `boot/<hash>/` tree, the `LocalPolicy` and the `.img4` files signed for one machine are not written (ST3), and whether a first boot looks under `restore/` at all is MU17",
+    "FB9 the composer's list is the four files of MC14's boot set (kernel file, device tree, static trust cache, SEP firmware); whether a first boot needs others (iBoot's stages, the firmware of the coprocessors, `BuildManifest.plist`, the system volume's root hash) is MU17",
+    "FB10 the Preboot volume's directories are 0755 and its files 0644, root:wheel, with no extended attribute and no file flag",
 ];
+
+/// One boot object of the Preboot volume: where it goes, under the
+/// group's directory ([`group_dir`]), and the name of the file of the
+/// user's image it is, which the composer reads at build time (RA1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BootObject {
+    pub path: String,
+    pub source: String,
+}
+
+/// The place under the group's directory where [`restore_objects`] puts a
+/// file of the restore image (FB8, *from memory*).
+pub const RESTORE_DIR: &str = "restore";
+
+/// The boot objects of the files `members` of the restore image, each at
+/// its own path under [`RESTORE_DIR`] (FB8).
+pub fn restore_objects<'a>(members: impl IntoIterator<Item = &'a str>) -> Vec<BootObject> {
+    members
+        .into_iter()
+        .map(|m| BootObject {
+            path: format!("{RESTORE_DIR}/{m}"),
+            source: m.to_string(),
+        })
+        .collect()
+}
+
+/// The name of the Preboot volume's directory for the volume group
+/// `group` (FB7): its UUID in upper-case hex with hyphens, 8-4-4-4-12.
+pub fn group_dir(group: [u8; 16]) -> String {
+    let h: String = group.iter().map(|b| format!("{b:02X}")).collect();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..]
+    )
+}
+
+/// The tree of the Preboot volume (FB7, FB8, FB10): the group's directory,
+/// the directories above each boot object and the objects, each read with
+/// `read` from the user's image by its source name and written unchanged.
+/// `read` gives `None` for a name the image lacks; every such object is
+/// refused, by its source and its path. A list that is empty, names a path
+/// twice or names a path that is a directory of another is refused.
+pub fn preboot_files(
+    group: [u8; 16],
+    objects: &[BootObject],
+    read: &mut dyn FnMut(&str) -> Result<Option<Vec<u8>>, String>,
+) -> Result<Vec<FileSpec>, String> {
+    if objects.is_empty() {
+        return Err("the Preboot volume's list of boot objects is empty".to_string());
+    }
+    if group == [0; 16] {
+        return Err("the Preboot volume's group is a UUID of zeros".to_string());
+    }
+    let top = group_dir(group);
+    let mut dirs: std::collections::BTreeSet<Vec<String>> = Default::default();
+    dirs.insert(vec![top.clone()]);
+    let mut paths: Vec<Vec<String>> = Vec::new();
+    for o in objects {
+        let p: Vec<String> = std::iter::once(top.clone())
+            .chain(
+                parts(&o.path)
+                    .map_err(|e| format!("boot object {}: {e}", o.source))?
+                    .into_iter()
+                    .map(str::to_string),
+            )
+            .collect();
+        if paths.contains(&p) {
+            return Err(format!(
+                "boot object {}: the path {} is named twice",
+                o.source, o.path
+            ));
+        }
+        for i in 1..p.len() {
+            dirs.insert(p[..i].to_vec());
+        }
+        paths.push(p);
+    }
+    if let Some((o, _)) = objects.iter().zip(&paths).find(|(_, p)| dirs.contains(*p)) {
+        return Err(format!(
+            "boot object {}: the path {} is a directory of another object",
+            o.source, o.path
+        ));
+    }
+    let mut missing: Vec<String> = Vec::new();
+    let mut data: Vec<Vec<u8>> = Vec::new();
+    for o in objects {
+        match read(&o.source)
+            .map_err(|e| format!("boot object {} of the user's image: {e}", o.source))?
+        {
+            Some(bytes) => data.push(bytes),
+            None => missing.push(format!("{} (for {})", o.source, o.path)),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(format!(
+            "the user's image lacks the boot objects of the Preboot volume: {}",
+            missing.join(", ")
+        ));
+    }
+    let owned = |mut f: FileSpec, mode: u16| {
+        f.mode = mode;
+        f.owner = ROOT;
+        f.group = WHEEL;
+        f
+    };
+    let mut files: Vec<FileSpec> = dirs
+        .iter()
+        .map(|d| owned(FileSpec::dir(&d.join("/")), 0o755))
+        .collect();
+    for (p, bytes) in paths.iter().zip(data) {
+        let mut f = owned(FileSpec::file(&p.join("/")), 0o644);
+        f.data = bytes;
+        files.push(f);
+    }
+    Ok(files)
+}
+
+/// The Preboot volume of the volume group `group` (FB7), holding
+/// [`preboot_files`].
+pub fn preboot_volume(
+    name: &str,
+    uuid: [u8; 16],
+    group: [u8; 16],
+    objects: &[BootObject],
+    read: &mut dyn FnMut(&str) -> Result<Option<Vec<u8>>, String>,
+) -> Result<VolumeSpec, String> {
+    Ok(VolumeSpec {
+        case_insensitive: true,
+        files: preboot_files(group, objects, read)?,
+        ..VolumeSpec::new(name, APFS_VOL_ROLE_PREBOOT, uuid)
+    })
+}
 
 /// One firmlink: the path on the system volume, absolute, and the path
 /// from the data volume's root.

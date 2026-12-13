@@ -31,10 +31,11 @@
 //! - [`spaceman`]: the space manager, its free queues and the reaper
 //!   (AW2, AW9; card MC12b2), from the facts S1 to S18 of
 //!   [`super::spaceman::FACTS`] (MQ13).
-//! - [`content`]: the content of the composed disk that needs no Apple
-//!   file (AW11 in part; card MC12d-w): the data volume with the folders
-//!   the system volume links to, the agent with its launch description,
-//!   an empty VM volume, and the choices of [`content::FIRST_BOOT`].
+//! - [`content`]: the content of the composed disk (AW11; cards MC12d-w
+//!   and MC12d-w2): the data volume with the folders the system volume
+//!   links to, the agent with its launch description, an empty VM volume,
+//!   the Preboot volume with the boot objects given at build time, and the
+//!   choices of [`content::FIRST_BOOT`].
 //!
 //! What the writer does not write: a sealed volume, a clone, a sparse file,
 //! encryption (AW10: every volume has APFS_FS_UNENCRYPTED). The file
