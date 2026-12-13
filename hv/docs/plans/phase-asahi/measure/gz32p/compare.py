@@ -8,7 +8,8 @@ their lavapipe result and their last RADV result.
 of `measure/gz28/run.sh` (plain or gzip); a later file's result replaces an
 earlier one's (the runs one start a case come after the run of the slice).
 Prints one Markdown row a case: the case, its lavapipe result (GZ32n or
-GZ32o, the start of its own where there is one), its last RADV result and
+GZ32o) in the run of its slice and in a start of its own (`-` where it had
+none), its last RADV result and
 the file of it, the result now and its first line of vmlab-hv.
 """
 
@@ -34,13 +35,16 @@ RADV = [
     "gz31i/api.txt.gz",  # GZ31i
     "gz31w/radv-after.txt.gz",  # GZ31w
 ]
-# The lavapipe records: the run of the slice, then the start of its own.
-LAVAPIPE = [
+# The lavapipe records of GZ32n and GZ32o: the run of the slice, and the
+# start of its own where a case had one.
+LAVAPIPE_RUN = [
     "gz32n/api.txt.gz",
-    "gz32n/rerun-api.txt.gz",
     "gz32o/gz32o-rasterization.txt.gz",
     "gz32o/gz32o-renderpasses.txt.gz",
     "gz32o/gz32o-renderpasses.dynamic_rendering.txt.gz",
+]
+LAVAPIPE_ALONE = [
+    "gz32n/rerun-api.txt.gz",
     "gz32o/gz32o-rerun-one-a-start.txt.gz",
 ]
 
@@ -65,15 +69,16 @@ def main():
     measure, names, paths = sys.argv[1], sys.argv[2], sys.argv[3:]
     cases = [n.strip() for n in open(names) if n.strip()]
     radv, _, rwhere = load(measure, RADV)
-    lvp, lfirst, _ = load(measure, LAVAPIPE)
+    run, _, _ = load(measure, LAVAPIPE_RUN)
+    alone, _, _ = load(measure, LAVAPIPE_ALONE)
     now, nfirst, _ = load(measure, [os.path.abspath(p) for p in paths])
-    print("| Case | lavapipe | Last RADV | RADV now | First line of vmlab-hv now |")
+    print("| Case | lavapipe, run / alone | Last RADV | RADV now | First line of vmlab-hv now |")
     print("|---|---|---|---|---|")
     for n in cases:
-        last = f"{word(radv.get(n))} ({os.path.basename(rwhere[n])})" if n in radv else "-"
+        last = f"{word(radv.get(n))} ({rwhere[n]})" if n in radv else "-"
         line = table.mask(nfirst.get(n, "")) or "(none)"
         line = line.replace("apple/agx@N: ", "").replace("|", "/")
-        print(f"| `{n[len('dEQP-VK.'):]}` | {word(lvp.get(n))} | {last} | {now.get(n, 'missing')} | {line} |")
+        print(f"| `{n[len('dEQP-VK.'):]}` | {word(run.get(n))} / {word(alone.get(n))} | {last} | {now.get(n, 'missing')} | {line} |")
 
 
 if __name__ == "__main__":
