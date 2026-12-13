@@ -307,3 +307,25 @@ only (V6). The logs stay on helios under `/home/vmlab/src/stc/b1774`.
   the version line stays where MS1 found it, in the log buffer in RAM.
   The kernel's verbose output can show on the DockChannel only after the
   boot passes `lock-regs` (MD11, the operator's Q1 of `MS1-REPORT.md`).
+
+## Addendum for #2180 (DK5 and DK6)
+
+The sources above leave these choices open. Card #2180 models them as follows.
+
+- **DU4 (DK5), open.** The receive FIFO holds 127 bytes, the largest
+  count DR7 can report in seven bits. DR6 still reports 511 bytes free
+  on the send side.
+- **DU5 (DK5), open.** DR8 returns the count before taking the byte.
+  A final NUL therefore has count 1, while an empty FIFO gives count 0.
+- **Zero thresholds (DK6), open.** A zero send threshold (DR1) or receive
+  threshold (DR2) disables the corresponding condition. Taken literally,
+  DR1 would always be satisfied at zero because free space is never
+  negative. The boot in DU3 did not exercise this choice. The kernel
+  left DR1 untouched and cleared the interrupt mask (DR12).
+- **Host socket (DK5), open convention.** To select the DockChannel,
+  vmlab must supply a `ports` entry in the machine description with
+  `transport` set to `com1`, `name` set to `dockchannel-uart` and
+  `socket` set to the host socket path. This moves both directions of
+  that socket from the S5L console (`uart0`) to the DockChannel, keeping
+  m1n1 proxy traffic separate. Any other `com1` name keeps the socket
+  on the S5L console. vmlab does not yet supply the DockChannel entry.
