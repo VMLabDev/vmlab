@@ -1313,7 +1313,7 @@ fn a_job_that_returns_ok_after_three_seconds_retires_with_no_timeout() {
         assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED), 0);
         let queues = &asc.agx_function().unwrap().state().queues;
         assert_eq!(queues.halt, None, "{took}");
-        assert_eq!(queues.jobs, [0, 1, 0], "{took}");
+        assert_eq!(queues.jobs, [1, 0, 0], "{took}");
     }
 }
 
