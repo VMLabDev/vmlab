@@ -1240,7 +1240,11 @@ fn watched_deqp_output_survives_split_lines_and_a_restart() {
             .map(|case| (case.name, case.result))
             .collect::<Vec<_>>()
     };
-    let first = settle_start(&["dEQP-VK.a", "dEQP-VK.b", "dEQP-VK.c"], &results(&out), false);
+    let first = settle_start(
+        &["dEQP-VK.a", "dEQP-VK.b", "dEQP-VK.c"],
+        &results(&out),
+        false,
+    );
     assert_eq!(first.bad.as_deref(), Some("dEQP-VK.b"));
     assert_eq!(first.again, ["dEQP-VK.c"]);
 

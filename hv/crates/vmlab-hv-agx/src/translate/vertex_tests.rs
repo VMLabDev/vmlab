@@ -686,11 +686,7 @@ fn a_point_size_past_the_hosts_largest_point_is_raised_in_the_status_word() {
             (STATUS + DRAW_STATUS_POINT, 0u32),
             (STATUS + DRAW_STATUS_POINT_LIMIT, limit.to_bits()),
         ]));
-        let read = |a: u64| {
-            memory
-                .word(a)
-                .or_else(|| words.borrow().get(&a).copied())
-        };
+        let read = |a: u64| memory.word(a).or_else(|| words.borrow().get(&a).copied());
         let store = |a: u64, v: u32| {
             if a == STATUS + DRAW_STATUS_POINT {
                 words.borrow_mut().insert(a, v);

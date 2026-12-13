@@ -2616,7 +2616,9 @@ fn a_point_past_the_hosts_largest_point_is_refused_by_name() {
     let notes = run_job(&scene, &mut renderer);
     let want = format!("wrote a point size of {size}, past {most}, the largest point of");
     assert!(
-        notes.iter().any(|n| n.contains(&want) && n.contains("N3 of GZ33o")),
+        notes
+            .iter()
+            .any(|n| n.contains(&want) && n.contains("N3 of GZ33o")),
         "{notes:?}"
     );
 }
