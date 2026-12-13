@@ -247,7 +247,12 @@ impl UserVm {
         }
     }
 
-    /// The first table base of context `slot`, with its ASID, when valid.
+    /// The first table of context `slot`, when its table base is valid:
+    /// the base as [`table_base`] reads it, without the context number and
+    /// the bits that the walk masks off (N2 of #2247). Every key and every
+    /// compare on a context's tables takes this value and not the raw word,
+    /// so two words that name the same tables are one address space: one
+    /// entry of the texture cache, and no new bind.
     pub fn ttb0(&self, slot: u32) -> Result<u64, Fault> {
         if slot == 0 || slot as usize >= CONTEXTS {
             return Err(Fault::NotUser);
@@ -260,7 +265,7 @@ impl UserVm {
         if ttb & TTB_VALID == 0 {
             return Err(Fault::NoTable);
         }
-        Ok(ttb)
+        Ok(table_base(ttb))
     }
 
     /// Guest RAM, as the walker reads it.
@@ -268,13 +273,13 @@ impl UserVm {
         &self.memory
     }
 
-    /// The context the cache holds, with its table base.
+    /// The context the cache holds, with its table base ([`UserVm::ttb0`]).
     pub fn bound(&self) -> Option<(u32, u64)> {
         self.bound
     }
 
     /// Bind context `slot`: the cache is dropped when the context or its
-    /// table base changed since the last bind.
+    /// table base ([`UserVm::ttb0`]) changed since the last bind.
     pub fn bind(&mut self, slot: u32) -> Result<(), Fault> {
         let ttb = self.ttb0(slot)?;
         if self.bound != Some((slot, ttb)) {
@@ -303,7 +308,7 @@ impl UserVm {
             return Ok(phys | (va & (PAGE - 1)));
         }
         let ttb = self.ttb0(slot)?;
-        let phys = walk(&self.memory, table_base(ttb), page, &mut self.table_reads)?;
+        let phys = walk(&self.memory, ttb, page, &mut self.table_reads)?;
         if self.cache.len() >= CACHED_PAGES {
             self.cache.clear();
         }
@@ -376,7 +381,7 @@ impl UserVm {
     /// outside RAM ends the walk below it. `limit` bounds the pages (GR8):
     /// the flag is `false` when the context has more.
     pub fn pages(&self, slot: u32, limit: usize) -> Result<(Vec<(u64, u64)>, bool), Fault> {
-        let ttb = table_base(self.ttb0(slot)?);
+        let ttb = self.ttb0(slot)?;
         let mut out = Vec::new();
         let entries = |table: u64| -> Vec<(u64, u64)> {
             let mut raw = vec![0u8; PAGE as usize];
@@ -438,7 +443,7 @@ impl UserVm {
         let Ok(ttb) = self.ttb0(slot) else {
             return out;
         };
-        self.ranges_below(table_base(ttb), 2, start, end, &mut out);
+        self.ranges_below(ttb, 2, start, end, &mut out);
         out.sort_unstable();
         let mut merged: Vec<(u64, u64)> = Vec::with_capacity(out.len());
         for (first, last) in out {
