@@ -1510,7 +1510,13 @@ impl<'a> Tx<'a> {
             // below. GZ31p (M4): a fragment shader's is the host's
             // device-wide memory barrier, which orders its loads and
             // stores by address against those of the other invocations.
-            o if memory::is_memory_barrier(o) => match self.stage {
+            Op::MemoryBarrier
+            | Op::MemoryBarrier2
+            | Op::MemoryBarrier3
+            | Op::UnknownBarrier1
+            | Op::UnknownBarrier2
+            | Op::DeviceBarrier1
+            | Op::DeviceBarrier2 => match self.stage {
                 Stage::Kernel => {}
                 Stage::Fragment => self.memory_barrier(),
                 _ => {
