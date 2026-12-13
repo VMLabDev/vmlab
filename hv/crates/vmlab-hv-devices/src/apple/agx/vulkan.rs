@@ -4471,10 +4471,7 @@ impl Gpu {
             .and_then(|buffers| {
                 // GD30 of GZ32l: how the render runs past its budget.
                 let mode = plan.map(|p| p.render_parts(probe));
-                #[cfg(test)]
-                let forced = self.forced_part_pixels.is_some() && plan.is_some();
-                #[cfg(not(test))]
-                let forced = false;
+                let forced = self.forced_parts().is_some() && plan.is_some();
                 let from_start = forced || matches!(mode, Some(draw::RenderParts::FromTheStart));
                 let mut again = false;
                 let rendered = loop {
@@ -4746,6 +4743,19 @@ impl Gpu {
                 .map_err(|f| format!("occlusion query {index} at {va:#x}: {f}"))?;
         }
         Ok(())
+    }
+
+    /// GZ32l: the pixels of every part of a render that a test forces into
+    /// parts, `None` outside tests.
+    fn forced_parts(&self) -> Option<u64> {
+        #[cfg(test)]
+        {
+            self.forced_part_pixels
+        }
+        #[cfg(not(test))]
+        {
+            None
+        }
     }
 
     /// After a render whose submission took `took` (#1889): the budget of
@@ -5936,10 +5946,7 @@ impl Gpu {
                 // write-back's read runs once, after the last part.
                 let mut budget = self.render_steps;
                 let pixels_all = u64::from(extent.0) * u64::from(extent.1);
-                #[cfg(test)]
-                let forced = self.forced_part_pixels;
-                #[cfg(not(test))]
-                let forced: Option<u64> = None;
+                let forced = self.forced_parts();
                 let mut region = parts.map(|_| {
                     let pixels = forced.unwrap_or(super::cdm::first_render_part(budget));
                     super::cdm::render_part(extent, 0, pixels)
