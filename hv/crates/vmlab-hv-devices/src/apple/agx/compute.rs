@@ -80,7 +80,7 @@
 //! a launch reads from guest memory beside its code (descriptors, textures,
 //! uniforms) is read at each launch as before.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use vmlab_hv_agx::isa::{Kind, Op, Operand};
@@ -94,7 +94,7 @@ use super::image::{self, Compressed, WrittenImage};
 use super::queue::Job;
 use super::target::{self, UscList};
 use super::texture::{self, TEXTURE_SIZE};
-use super::uat::UserVm;
+use super::uat::{self, UserVm};
 
 /// One launch, ready to run: its grid and its kernel.
 #[derive(Clone, Debug)]
@@ -924,11 +924,65 @@ pub fn imageblock(list: &UscList) -> bool {
 }
 
 /// GZ31o: a use of `images` is another view of the texels of an image in
-/// `held` ([`WrittenImage::aliases`]).
-fn aliases_held(held: &[WrittenImage], images: &[ImageUse]) -> bool {
-    images
-        .iter()
-        .any(|u| held.iter().any(|h| h.aliases(&u.image)))
+/// `held` ([`WrittenImage::aliases`]). GZ33f (C6 of GZ33d): or a view at
+/// another address whose bytes are on guest pages of a held image
+/// ([`shares_pages`]), as two sparse images that the guest binds to one
+/// memory are (dEQP's `image_sparse_memory_aliasing`). The job holds a
+/// host storage image for each, found by its address, and writes each back
+/// at the next wait in no order of the launches: the copy of the first,
+/// written back after the second's stores, put its stale texels over them.
+fn aliases_held(
+    users: &mut UserVm,
+    slot: u32,
+    held: &[WrittenImage],
+    images: &[ImageUse],
+) -> bool {
+    images.iter().any(|u| {
+        held.iter()
+            .any(|h| h.aliases(&u.image) || shares_pages(users, slot, h, &u.image))
+    })
+}
+
+/// The most guest pages of one view that [`shares_pages`] reads: 512 MiB,
+/// the most bytes of a job's storage images (`MAX_JOB_IMAGE_BYTES` of
+/// `vulkan_kernels.rs`). A larger view is taken to share pages (GR8).
+const MAX_ALIAS_PAGES: u64 = (512 << 20) / uat::PAGE;
+
+/// GZ33f: whether `a` and `b`, views at two addresses, have bytes on one
+/// guest page in context `slot`: the bytes of each from its address
+/// through its level, as [`WrittenImage::aliases`] bounds a view, page by
+/// page through the UAT. A page that does not map is left out. Two views
+/// at one address are [`WrittenImage::aliases`]'s to judge (the levels of
+/// one image share pages and hold distinct texels). A view whose layout
+/// cannot be read, or past [`MAX_ALIAS_PAGES`], shares pages with any: the
+/// wait and the fresh read cost time, where a missed alias loses a write.
+/// Unbound pages of two sparse images that map one scratch page share it
+/// too, which costs a wait and nothing else.
+fn shares_pages(users: &mut UserVm, slot: u32, a: &WrittenImage, b: &WrittenImage) -> bool {
+    if a.address == b.address {
+        return false;
+    }
+    let mut pages = |w: &WrittenImage| -> Option<HashSet<u64>> {
+        let size = w.miptree().ok()?.through_level(w.level).size.max(1);
+        let first = w.address & !(uat::PAGE - 1);
+        let end = w.address.checked_add(size)?;
+        if (end - first).div_ceil(uat::PAGE) > MAX_ALIAS_PAGES {
+            return None;
+        }
+        let mut out = HashSet::new();
+        let mut at = first;
+        while at < end {
+            if let Ok(pa) = users.translate(slot, at) {
+                out.insert(pa & !(uat::PAGE - 1));
+            }
+            at += uat::PAGE;
+        }
+        Some(out)
+    };
+    match (pages(a), pages(b)) {
+        (Some(pa), Some(pb)) => !pa.is_disjoint(&pb),
+        _ => true,
+    }
 }
 
 /// Add `images` to the images the job holds, each once.
@@ -996,7 +1050,7 @@ pub fn run(
             }
             // GZ31o: the probe's images, after any other view of their
             // texels that the job holds is written back and forgotten.
-            if aliases_held(&held, &dispatch.images) {
+            if aliases_held(users, job.vm_slot, &held, &dispatch.images) {
                 device.forget_images();
                 held.clear();
             }
@@ -1071,7 +1125,7 @@ pub fn run(
         // images held are written back and forgotten first: the new view
         // reads what the launches before it wrote through the other, and
         // no stale copy is written back over its writes.
-        if aliases_held(&held, &dispatch.images) {
+        if aliases_held(users, job.vm_slot, &held, &dispatch.images) {
             if pending {
                 device.wait(users)?;
                 pending = false;
