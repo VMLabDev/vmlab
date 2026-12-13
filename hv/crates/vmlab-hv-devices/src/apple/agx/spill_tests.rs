@@ -808,28 +808,27 @@ fn a_fragment_shader_loads_and_stores_a_storage_image_by_address() {
     assert_eq!(changed, 3, "the three texels only");
 }
 
-/// GZ33c (R6 of GZ32r): a fragment shader that runs its depth test in the
-/// program (`zs_emit`) and then stores a spilled render target by address
-/// stores only where the test passed. The host tests depth after the
-/// shader and cannot stop a store to guest memory, so with the tests in
-/// the bindings the program reads the old depth through the depth input
-/// (`DEPTH_INPUT_BINDING`) and gates the `imgw` on the comparison.
-/// Without them it reads no depth and stores unconditionally, as before.
-#[test]
-fn a_store_by_address_after_a_zs_emit_waits_for_the_depth_test() {
+/// GZ33c: Mesa's program of GZ28e with a `zs_emit` of the depth `depth`
+/// in front, translated with the tests `tests` and run at one pixel whose
+/// old depth is `old`: whether it stored its texel by address, and the
+/// interface of its translation.
+fn store_after_zs_emit(
+    tests: Option<vmlab_hv_agx::translate::ZsTests>,
+    depth: f32,
+    old: f32,
+) -> (bool, vmlab_hv_agx::translate::Interface) {
     use super::draw::{SlotDescriptors, storage_images};
     use super::image_tests::{pair, shape};
     use super::miptree::{Miptree, Tiling};
     use vmlab_hv_agx::program::from_parts;
-    use vmlab_hv_agx::translate::{DEPTH_INPUT_BINDING, ZsTests};
+    use vmlab_hv_agx::translate::DEPTH_INPUT_BINDING;
 
     const ADDRESS: u64 = 0x12_3456_0000;
-    // VK_COMPARE_OP_GREATER.
-    const GREATER: u8 = 4;
+    let ldimm_depth = format!("6209{}", hex_le(depth.to_bits()));
     let main: Vec<u8> = [
         "62040100",         // ldimm r1l, 1
         "7e023f20840c",     // and r0h, 255, r1l
-        "620930000000",     // ldimm r2, 48
+        &ldimm_depth,       // ldimm r2, depth
         "41020420",         // zs_emit r0h, r2
         "f2001004",         // mov $r0l, thread_in_grid_x
         "f2021104",         // mov $r0h, thread_in_grid_y
@@ -867,17 +866,11 @@ fn a_store_by_address_after_a_zs_emit_waits_for_the_depth_test() {
         samplers: HashMap::new(),
     };
     let images = storage_images(&found, &program, "the test").unwrap().0;
-    let untested = Bindings {
+    let bindings = Bindings {
         samples: 1,
         address_images: images,
+        zs_tests: tests,
         ..Bindings::default()
-    };
-    let tested = Bindings {
-        zs_tests: Some(ZsTests {
-            depth: Some(GREATER),
-            ..ZsTests::default()
-        }),
-        ..untested.clone()
     };
 
     let pages: HashSet<u64> = (ADDRESS..ADDRESS + tree.size)
@@ -885,63 +878,134 @@ fn a_store_by_address_after_a_zs_emit_waits_for_the_depth_test() {
         .collect();
     let push = [TABLE as u32, 0, ZERO as u32, 0];
     let none = |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("no host image access") };
-    // Whether the program stores, with `old` the depth already there.
-    let stores = |bindings: &Bindings, old: f32| -> bool {
-        let t = translate(&program, Stage::Fragment, bindings).unwrap();
-        let uniforms = vec![0u32; (t.interface.uniform_halves as usize).div_ceil(2).max(8)];
-        let memory = Memory::new(pages.clone());
-        let written: RefCell<Vec<u64>> = RefCell::default();
-        let read = |a: u64| memory.word(a);
-        let store = |a: u64, v: u32| {
-            if !memory.mapped(a) {
-                return false;
-            }
-            written.borrow_mut().push(a);
-            memory.words.borrow_mut().insert(a, v);
-            true
-        };
-        let depth = |binding: u32, _: u32, _: u32, _: u32| -> [u32; 4] {
-            assert_eq!(binding, DEPTH_INPUT_BINDING, "only the depth input is read");
-            [old.to_bits(), 0, 0, 0]
-        };
-        let env = Env {
-            frag_coord: [0.5, 0.5, 0.25, 1.0],
-            sample_id: 0,
-            invocation: [0, 0, 0],
-            uniforms: &uniforms,
-            fetch: &none,
-            read: &depth,
-            inputs: &exec::no_inputs,
-            sample: &exec::no_samples,
-            vertex: [0; 2],
-            push: &push,
-            memory: &read,
-        };
-        exec::run_device(&t.spirv, &env, &store).unwrap();
-        let written = written.into_inner();
-        if !written.is_empty() {
-            let at = DEVICE + ADDRESS + tree.offset(0, 0, 0, 0);
-            assert_eq!(written, [at], "the one word of the texel");
+    let t = translate(&program, Stage::Fragment, &bindings).unwrap();
+    let uniforms = vec![0u32; (t.interface.uniform_halves as usize).div_ceil(2).max(8)];
+    let memory = Memory::new(pages);
+    let written: RefCell<Vec<u64>> = RefCell::default();
+    let read = |a: u64| memory.word(a);
+    let store = |a: u64, v: u32| {
+        if !memory.mapped(a) {
+            return false;
         }
-        !written.is_empty()
+        written.borrow_mut().push(a);
+        memory.words.borrow_mut().insert(a, v);
+        true
     };
+    let depth_input = |binding: u32, _: u32, _: u32, _: u32| -> [u32; 4] {
+        assert_eq!(binding, DEPTH_INPUT_BINDING, "only the depth input is read");
+        [old.to_bits(), 0, 0, 0]
+    };
+    let env = Env {
+        frag_coord: [0.5, 0.5, 0.25, 1.0],
+        sample_id: 0,
+        invocation: [0, 0, 0],
+        uniforms: &uniforms,
+        fetch: &none,
+        read: &depth_input,
+        inputs: &exec::no_inputs,
+        sample: &exec::no_samples,
+        vertex: [0; 2],
+        push: &push,
+        memory: &read,
+    };
+    exec::run_device(&t.spirv, &env, &store).unwrap();
+    let written = written.into_inner();
+    if !written.is_empty() {
+        let at = DEVICE + ADDRESS + tree.offset(0, 0, 0, 0);
+        assert_eq!(written, [at], "the one word of the texel");
+    }
+    (!written.is_empty(), t.interface)
+}
 
-    let t = translate(&program, Stage::Fragment, &untested).unwrap();
-    assert!(!t.interface.depth_input && !t.interface.stencil_input);
-    assert!(stores(&untested, 0.0), "no test, a store");
+/// The bytes of `v`, little-endian, in hex.
+fn hex_le(v: u32) -> String {
+    v.to_le_bytes().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// VK_COMPARE_OP_GREATER.
+const GREATER: u8 = 4;
+
+/// GZ33c (R6 of GZ32r): a fragment shader that runs its depth test in the
+/// program (`zs_emit`) and then stores a spilled render target by address
+/// stores only where the test passed. The host tests depth after the
+/// shader and cannot stop a store to guest memory, so with the tests in
+/// the bindings the program reads the old depth through the depth input
+/// (`DEPTH_INPUT_BINDING`) and gates the `imgw` on the comparison.
+/// Without them it reads no depth and stores unconditionally, as before.
+#[test]
+fn a_store_by_address_after_a_zs_emit_waits_for_the_depth_test() {
+    use vmlab_hv_agx::translate::ZsTests;
+
+    // The depth of the program before GZ33j: the bits 48, above 0.0.
+    let depth = f32::from_bits(48);
+    let tested = Some(ZsTests {
+        depth: Some(GREATER),
+        ..ZsTests::default()
+    });
+    let (stored, i) = store_after_zs_emit(None, depth, 0.0);
+    assert!(!i.depth_input && !i.stencil_input);
+    assert!(stored, "no test, a store");
     assert!(
-        stores(&untested, 0.5),
+        store_after_zs_emit(None, depth, 0.5).0,
         "no test, a store whatever the depth"
     );
 
-    let t = translate(&program, Stage::Fragment, &tested).unwrap();
-    assert!(t.interface.depth_input, "the old depth is read");
+    let (stored, i) = store_after_zs_emit(tested, depth, 0.0);
+    assert!(i.depth_input, "the old depth is read");
+    assert!(!i.stencil_input, "no stencil test, no stencil read");
+    assert!(stored, "the test passes, a store");
     assert!(
-        !t.interface.stencil_input,
-        "no stencil test, no stencil read"
+        !store_after_zs_emit(tested, depth, 0.5).0,
+        "the test fails, no store"
     );
-    assert!(stores(&tested, 0.0), "the test passes, a store");
-    assert!(!stores(&tested, 0.5), "the test fails, no store");
+}
+
+/// GZ33j (N2 of #2216): the program's depth test agrees with the host's at
+/// the edge of a 16-bit step. A 16-bit unorm depth with a stencil is
+/// `D32_SFLOAT_S8_UINT` on the host, which compares the depth unrounded;
+/// alone it is `D16_UNORM`, which rounds the depth to 16 bits first. A
+/// depth a fifth of a step past the old depth `k / 65535` passes a
+/// `GREATER` test unrounded and fails it rounded, and the program takes
+/// the host's side in each case.
+#[test]
+fn the_depth_test_of_a_program_rounds_to_16_bits_only_where_the_host_does() {
+    use super::draw::{host_depth_unorm16, zs_tests};
+    use super::zs::{self, Compare, DepthFormat};
+
+    let old = 32768.0f32 / 65535.0;
+    let depth = (32768.0f32 + 0.2) / 65535.0;
+    assert!(depth > old && (depth * 65535.0 + 0.5).floor() == 32768.0);
+
+    let buffers = |depth_format| zs::Buffers {
+        depth_format,
+        depth: None,
+        stencil: None,
+        clear_depth: 0.0,
+        clear_stencil: 0,
+    };
+    assert!(host_depth_unorm16(&buffers(DepthFormat::Unorm16), false));
+    assert!(!host_depth_unorm16(&buffers(DepthFormat::Unorm16), true));
+    assert!(!host_depth_unorm16(&buffers(DepthFormat::Float32), false));
+
+    let state = zs::State {
+        depth_compare: Compare::Greater,
+        depth_write: true,
+        stencil: None,
+        scissor: false,
+        depth_bias: false,
+    };
+    for (stencils, unorm16) in [(false, true), (true, false)] {
+        let host = host_depth_unorm16(&buffers(DepthFormat::Unorm16), stencils);
+        let tests = zs_tests(&state, host).unwrap().expect("a depth test");
+        assert_eq!(tests.depth, Some(GREATER));
+        assert_eq!(tests.depth_unorm16, unorm16, "stencils {stencils}");
+        // D16_UNORM rounds and fails; D32_SFLOAT_S8_UINT does not and passes.
+        assert_eq!(
+            store_after_zs_emit(Some(tests), depth, old).0,
+            !unorm16,
+            "stencils {stencils}"
+        );
+    }
 }
 
 /// GZ31j: the vertex shader of dEQP's `memory.pipeline_barrier.all.*`
@@ -1373,4 +1437,71 @@ fn a_multisampled_loaded_image_replaces_the_spilled_image_of_its_slot() {
     let plain = one.address_image(0x30, [0, 1, 2, 3]).unwrap();
     with_loaded(&mut with_one, vec![plain]);
     assert_eq!(with_one, [spilled[0], spilled[1], plain]);
+}
+
+/// GZ33j (C9 of GZ33c, N1 of #2216): a draw whose fragment shader reads
+/// the depth and stencil attachment for its tests is issued one primitive
+/// at a time, each in a rendering begun after the one before, so a strip
+/// or a fan, whose primitives share vertices, is made the list of its
+/// primitives as a draw that stores by address is. Without that it was
+/// issued whole and read the depth from before the draw, not from its own
+/// earlier primitives. A draw that reads neither stays a strip.
+#[test]
+fn a_strip_or_a_fan_that_reads_the_depth_for_its_tests_is_drawn_as_a_list() {
+    use super::draw::{Topology, split_draws};
+    use super::probe_set_tests::{a_draw, shader};
+
+    let mut tests_depth = shader(false, false);
+    tests_depth.depth_input = true;
+    let mut tests_stencil = shader(false, false);
+    tests_stencil.stencil_input = true;
+    let of = |fs: usize, topology: Topology, count: u32| {
+        let mut d = a_draw(0, fs);
+        d.topology = topology;
+        d.count = count;
+        d
+    };
+    let mut plan = super::draw::Plan {
+        shaders: vec![shader(false, false), tests_depth, tests_stencil],
+        draws: vec![
+            of(1, Topology::TriangleStrip, 5),
+            of(1, Topology::TriangleFan, 5),
+            of(2, Topology::LineStrip, 4),
+            of(0, Topology::TriangleStrip, 5),
+        ],
+        zs: None,
+        occlusion_base: 0,
+    };
+    assert!(plan.split(&plan.draws[0]) && plan.split(&plan.draws[2]));
+    assert!(!plan.split(&plan.draws[3]));
+    split_draws(&mut plan).unwrap();
+    let indices = |n: usize| -> Vec<u32> {
+        let i = plan.draws[n].indices.as_ref().expect("a list's indices");
+        assert!(i.wide && !i.restart);
+        i.bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| u32::from_le_bytes(*c))
+            .collect()
+    };
+    let (strip, fan, lines, kept) = (
+        &plan.draws[0],
+        &plan.draws[1],
+        &plan.draws[2],
+        &plan.draws[3],
+    );
+    assert_eq!((strip.topology, strip.count), (Topology::Triangles, 9));
+    assert_eq!((fan.topology, fan.count), (Topology::Triangles, 9));
+    assert_eq!((lines.topology, lines.count), (Topology::Lines, 6));
+    assert_eq!(indices(0), [0, 1, 2, 1, 3, 2, 2, 3, 4]);
+    assert_eq!(indices(1), [1, 2, 0, 2, 3, 0, 3, 4, 0]);
+    assert_eq!(indices(2), [0, 1, 1, 2, 2, 3]);
+    assert_eq!((kept.topology, kept.count), (Topology::TriangleStrip, 5));
+    assert!(kept.indices.is_none());
+    // Each list is issued a primitive at a time, a rendering for each.
+    for d in &plan.draws[..3] {
+        assert!(plan.reads_zs_of(d));
+        assert!(super::draw::primitive_vertices(d.topology).is_some());
+    }
 }
