@@ -154,3 +154,10 @@ path = "fuzz_targets/apple_udif.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "apple_decmpfs"
+path = "fuzz_targets/apple_decmpfs.rs"
+test = false
+doc = false
+bench = false
