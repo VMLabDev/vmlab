@@ -525,6 +525,16 @@ fn render_scene_of(memory: GuestMemory, pbes: &[u64]) -> Scene {
     for n in 1..MORE {
         write(USC_PAGE + n * uat::PAGE, &[0xee; uat::PAGE as usize]);
     }
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite32(params + layout::fragment::WIDTH, WIDTH);
     scene.kwrite32(params + layout::fragment::HEIGHT, HEIGHT);
@@ -1143,6 +1153,16 @@ fn guest_scene(pbe: u64, format: &str, op: &str) -> Scene {
             .write_slice(bytes, GuestAddress(more_phys(va)))
             .unwrap();
     };
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     // Mesa's `bg.usc = pipeline_clear.usc | 4` for fewer than four
     // targets, as for the store.
@@ -2385,6 +2405,16 @@ fn triangle_scene_drawn(
             ],
         ),
     );
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::SCISSOR_BASE, SCISSORS);
     // One PPP record of the state of the draw: the fragment control and
@@ -3911,6 +3941,16 @@ fn blend_scene_with(
             &fill.to_le_bytes().repeat(uat::PAGE as usize / 4),
         );
     }
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     let zls = pack(
         "ZLS Control",
@@ -5328,6 +5368,16 @@ fn no_draw_scene(load: bool, clear: f32, compressed: bool) -> Scene {
         .memory
         .write_slice(&s.words, GuestAddress(more_phys(STREAM)))
         .unwrap();
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite32(params + 0x348 + layout::fragment::BG_DEPTH, clear.to_bits());
     let c = u64::from(compressed);
@@ -5518,6 +5568,16 @@ fn a_depth_bias_without_the_integer_bit_is_a_factor_on_a_16_bit_depth_buffer() {
 fn biased_depth_case(unorm16: bool, integer: bool, entry: f32, offset: f32) {
     use super::vdm_tests::pack;
     let scene = blend_scene_with(false, false, Some([entry, 0.0, 0.0]), true);
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     if unorm16 {
         let zls = pack("ZLS Control", &[("Z Store", 1), ("Z Format", 2)]);
@@ -6026,6 +6086,16 @@ fn an_occlusion_query_counts_the_samples_of_a_half_covered_quad_exactly() {
         [2.0, 3.0],
     ];
     let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
     let before: [u64; 8] = [1000, 0, 77, 9, 0xaaaa, 0xbbbb, 0xcccc, 0xdddd];
@@ -6107,6 +6177,16 @@ fn a_job_that_stores_no_render_target_runs_its_draws_and_counts_their_samples() 
     // word, and a `stop`.
     write(EMPTY_EOT_CODE, &[0x88, 0x00]);
     write(EOT_WORDS, &program_words(&[], EMPTY_EOT_CODE, 0, None));
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
     write(QUERIES, &[0u8; 16]);
@@ -6231,6 +6311,16 @@ fn a_draw_with_no_fragment_shader_counts_its_samples_and_writes_no_colour() {
         [2.0, 3.0],
     ];
     let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
     scene
@@ -6617,6 +6707,16 @@ fn spill_scene_of(draws: &[SpillDraw], fs_code: &[u8], pbe: &[u8]) -> Scene {
             ],
         ),
     );
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::SCISSOR_BASE, SCISSORS);
     let f = |v: f32| u64::from(v.to_bits());
@@ -6812,6 +6912,16 @@ fn an_occlusion_query_of_a_draw_into_a_spilled_render_target_sums_its_primitives
         &spill_fs_code(),
         &spill_pbe(),
     );
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
     let before: [u64; 3] = [1000, 0, 0xaaaa];
@@ -7886,6 +7996,16 @@ fn ms_zs_scene(samples: u32) -> Scene {
         image.store(&packed, &mut span);
         write(image.address, &span);
     }
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite32(params + layout::fragment::WIDTH, MS_ZS_SIDE);
     scene.kwrite32(params + layout::fragment::HEIGHT, MS_ZS_SIDE);
@@ -8219,6 +8339,16 @@ fn layered_zs_scene(load: bool) -> Scene {
             image.store(&packed, &mut span);
             write_pages(&scene, image.address, &span);
         }
+    }
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
     }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     let stride = (((ZS_LAYER_STRIDE / uat::PAGE) - 1) << 14) | 1;
@@ -8665,6 +8795,27 @@ fn capture_scene(
     discard: [bool; 2],
     positionless: bool,
 ) -> Scene {
+    capture_scene_of(&triangle, first, second, discard, positionless, None)
+}
+
+/// Where [`capture_scene_of`] keeps the indices of a first draw of a strip.
+const STRIP_INDICES: u64 = USC_PAGE + 0x2e00;
+
+/// [`capture_scene`] of the vertices `vertices`, the first three of which
+/// the second draw replays. GZ33m: with `strip`, a primitive and its 32-bit
+/// indices with the all-ones restart, the first draw is that indexed draw,
+/// as the rasterization shader of Mesa's geometry shader is drawn
+/// (`poly_nir_lower_gs.c`), and its scissor is entry 1 of the job's
+/// scissor array, which is empty, as Mesa's Vulkan driver gives a draw in a
+/// render pass with no attachment (`hk_flush_vp_state`).
+fn capture_scene_of(
+    vertices: &[[f32; 2]],
+    first: [f32; 4],
+    second: [f32; 4],
+    discard: [bool; 2],
+    positionless: bool,
+    strip: Option<(u64, &[u32])>,
+) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
     let write = |va: u64, bytes: &[u8]| {
@@ -8719,13 +8870,13 @@ fn capture_scene(
     };
     vertex(VS_CODE, &capture, VS_UNIFORMS, VS_WORDS, VERTICES);
     vertex(REPLAY_CODE, &pos2, REPLAY_UNIFORMS, REPLAY_WORDS, CAPTURED);
-    let floats: Vec<u8> = triangle
+    let floats: Vec<u8> = vertices
         .iter()
         .flatten()
         .flat_map(|f| f.to_le_bytes())
         .collect();
     write(VERTICES, &floats);
-    write(CAPTURED, &[0u8; 24]);
+    write(CAPTURED, &vec![0u8; 8 * vertices.len().max(3)]);
     let (code, fp) = tri_program("uniform");
     write(FS_CODE, &code);
     let start = fp["colour"].as_u64().unwrap() as u32;
@@ -8740,6 +8891,16 @@ fn capture_scene(
             ],
         ),
     );
+    // GZ33m: entry 1, empty.
+    let entry = pack("Scissor", &[]).len() as u64;
+    write(
+        SCISSORS + entry,
+        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
+    );
+    if let Some((_, indices)) = strip {
+        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
+        write(STRIP_INDICES, &bytes);
+    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::SCISSOR_BASE, SCISSORS);
     let f = |v: f32| u64::from(v.to_bits());
@@ -8784,7 +8945,10 @@ fn capture_scene(
                 "Fragment face",
                 &[("Depth function", 7), ("Disable depth write", 1)],
             ),
-            pack("Depth bias/Scissor", &[("Scissor", 0)]),
+            pack(
+                "Depth bias/Scissor",
+                &[("Scissor", u64::from(n == 0 && strip.is_some()))],
+            ),
             pack("Viewport control", &[]),
             // GZ33h: a draw that discards has the viewport of zeros that
             // Mesa's Vulkan driver programs for a pipeline with none.
@@ -8819,8 +8983,46 @@ fn capture_scene(
         .concat();
         write(records, &record);
         s.vertex_shader(rel(vs), 5)
-            .ppp((records, record.len() as u64 / 4))
-            .draw(6, 3, 0);
+            .ppp((records, record.len() as u64 / 4));
+        match strip {
+            Some((primitive, indices)) if n == 0 => {
+                s.push(
+                    &[
+                        pack("VDM State", &[("Restart index present", 1)]),
+                        pack("VDM State Restart Index", &[("Value", u32::MAX.into())]),
+                        pack(
+                            "Index List",
+                            &[
+                                ("Index buffer hi", STRIP_INDICES >> 32),
+                                ("Primitive", primitive),
+                                ("Restart enable", 1),
+                                ("Index size", 2),
+                                ("Index buffer size present", 1),
+                                ("Index buffer present", 1),
+                                ("Index count present", 1),
+                                ("Instance count present", 1),
+                                ("Start present", 1),
+                            ],
+                        ),
+                        pack(
+                            "Index List: Buffer lo",
+                            &[("Buffer lo", STRIP_INDICES & 0xffff_ffff)],
+                        ),
+                        pack("Index List: Count", &[("Count", indices.len() as u64)]),
+                        pack("Index List: Instances", &[("Count", 1)]),
+                        pack("Index List: Start", &[("Start", 0)]),
+                        pack(
+                            "Index List: Buffer size",
+                            &[("Size", 4 * indices.len() as u64)],
+                        ),
+                    ]
+                    .concat(),
+                );
+            }
+            _ => {
+                s.draw(6, 3, 0);
+            }
+        }
         records += (record.len() as u64).next_multiple_of(16);
     }
     s.terminate();
@@ -8949,6 +9151,83 @@ fn a_draw_under_rasterizer_discard_runs_the_stores_of_its_vertex_shader() {
         notes.iter().any(|n| n.contains("writes no position")),
         "{notes:?}"
     );
+}
+
+/// GZ33m (T8 of GZ33h): the transform feedback of a geometry shader that
+/// writes strips. Mesa's Vulkan driver draws the rasterization shader of
+/// such a shader as an indexed strip with the all-ones restart between
+/// the strips, and that shader stores each vertex of each strip to the
+/// transform feedback buffer. With a multistream shader whose
+/// rasterization stream is not 0 the draw does not discard, and in a
+/// render pass with no attachment its every scissor is empty: the
+/// hardware still runs its vertex stage. The first draw of the capture
+/// scene is such a draw, of a triangle strip of four vertices and one of
+/// three, or of a line strip of three and one of four: every vertex is
+/// captured, the draw itself colours no pixel, and the second draw, which
+/// replays the first three captured vertices, draws them in its colour.
+#[test]
+fn a_strip_draw_whose_every_scissor_is_empty_runs_the_stores_of_its_vertex_shader() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    const R: u32 = u32::MAX;
+    let vertices = [
+        [-0.8, -0.8],
+        [0.6, -0.8],
+        [-0.1, 0.8],
+        [0.7, 0.7],
+        [-0.9, 0.9],
+        [0.9, 0.9],
+        [0.0, -0.95],
+    ];
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    let inside = [at(-0.1, -0.3), at(-0.5, -0.7), at(0.3, -0.7), at(-0.1, 0.4)];
+    let outside = [at(0.6, 0.3), at(-0.7, 0.6), at(0.0, 0.85)];
+    let strips: [(u64, &[u32]); 2] = [(0x9, &[0, 1, 2, 3, R, 4, 5, 6]), (0x3, &[0, 1, 2, R, 3, 4, 5, 6])];
+    for (primitive, indices) in strips {
+        let scene = capture_scene_of(
+            &vertices,
+            RED,
+            GREEN,
+            [false; 2],
+            false,
+            Some((primitive, indices)),
+        );
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{primitive:#x}: {notes:?}");
+        assert_eq!(renderer.timing().unwrap().draws, 2, "{primitive:#x}");
+        let captured: Vec<f32> = read(&scene, CAPTURED, 8 * vertices.len())
+            .chunks(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert_eq!(
+            captured,
+            vertices.concat(),
+            "{primitive:#x}: the captured buffer"
+        );
+        for (x, y) in inside {
+            let got = pixel_at(&scene, x, y);
+            assert!(
+                near(got, GREEN),
+                "{primitive:#x}: inside at ({x}, {y}): {got:?}"
+            );
+        }
+        for (x, y) in outside {
+            let got = pixel_at(&scene, x, y);
+            assert!(
+                near(got, COLOUR),
+                "{primitive:#x}: outside at ({x}, {y}): {got:?}"
+            );
+        }
+    }
 }
 
 /// GZ30a: the draws of a job begin a new rendering after a draw whose
