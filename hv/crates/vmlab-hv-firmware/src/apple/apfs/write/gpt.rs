@@ -27,9 +27,12 @@ pub mod rules {
 
 /// The APFS partition type (the reference), as GPT stores a GUID:
 /// the first three fields little-endian.
-pub const APFS_TYPE: [u8; 16] = guid(0x7c34_57ef, 0x0000, 0x11aa, [
-    0xaa, 0x11, 0x00, 0x30, 0x65, 0x43, 0xec, 0xac,
-]);
+pub const APFS_TYPE: [u8; 16] = guid(
+    0x7c34_57ef,
+    0x0000,
+    0x11aa,
+    [0xaa, 0x11, 0x00, 0x30, 0x65, 0x43, 0xec, 0xac],
+);
 
 pub const ENTRY_COUNT: u32 = 128;
 pub const ENTRY_LEN: u32 = 128;
@@ -98,7 +101,11 @@ fn entry_sectors(sector: u32) -> u64 {
 
 /// A disk with one APFS partition that holds `container`, whose block
 /// size is `block_size`: the disk, and the byte offset of the container.
-pub fn compose(spec: &DiskSpec, container: &Image, block_size: u32) -> Result<(Image, u64), String> {
+pub fn compose(
+    spec: &DiskSpec,
+    container: &Image,
+    block_size: u32,
+) -> Result<(Image, u64), String> {
     let s = u64::from(spec.sector);
     if !(spec.sector == 512 || spec.sector == 4096) {
         return Err(format!("a sector of {} bytes", spec.sector));
@@ -249,10 +256,7 @@ pub fn partitions(src: &dyn Source, sector: u32) -> Result<Vec<Partition>, Strin
     let s = u64::from(sector);
     let mbr = read(src, 0, s)?;
     if mbr[510..512] != [0x55, 0xaa] || !(0..4).any(|i| mbr[0x1be + 16 * i + 4] == 0xee) {
-        return Err(fail(
-            rules::PROTECTIVE_MBR,
-            "LBA 0 is not a protective MBR",
-        ));
+        return Err(fail(rules::PROTECTIVE_MBR, "LBA 0 is not a protective MBR"));
     }
     let (primary, entries) = header_at(src, sector, 1)?;
     let total = src.size() / s;
@@ -260,13 +264,15 @@ pub fn partitions(src: &dyn Source, sector: u32) -> Result<Vec<Partition>, Strin
     if alternate != total - 1 {
         return Err(fail(
             rules::BACKUP,
-            format!("the backup header is at LBA {alternate}, not the last, {}", total - 1),
+            format!(
+                "the backup header is at LBA {alternate}, not the last, {}",
+                total - 1
+            ),
         ));
     }
     let (backup, backup_entries) = header_at(src, sector, alternate)?;
-    let same = |a: &[u8], b: &[u8]| {
-        a[40..72] == b[40..72] && a[80..92] == b[80..92] && le64(b, 32) == 1
-    };
+    let same =
+        |a: &[u8], b: &[u8]| a[40..72] == b[40..72] && a[80..92] == b[80..92] && le64(b, 32) == 1;
     if !same(&primary, &backup) || entries != backup_entries {
         return Err(fail(
             rules::BACKUP,

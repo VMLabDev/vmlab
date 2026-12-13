@@ -11,8 +11,8 @@ use super::super::check::{self, Report, Rule, rules};
 use super::super::container::{Container, OMAP_MANUALLY_MANAGED};
 use super::super::object::{self, OBJECT_TYPE_OMAP, OBJECT_TYPE_SPACEMAN, Storage};
 use super::super::volume::{
-    self as rvolume, APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE, APFS_TYPE_DIR_REC,
-    APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_SYSTEM, DREC_VAL_LEN, S_IFDIR,
+    self as rvolume, APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE, APFS_TYPE_DIR_REC, APFS_VOL_ROLE_DATA,
+    APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_SYSTEM, DREC_VAL_LEN, S_IFDIR,
 };
 use super::super::{Source, Window};
 use super::btree::{self, TreeSpec};
@@ -335,7 +335,12 @@ fn the_container_sits_in_a_gpt_disk() {
             len: p.len(sector),
         };
         accepted(&window);
-        assert_eq!(rvolume::volumes(&Container::open(&window).unwrap()).unwrap().len(), 2);
+        assert_eq!(
+            rvolume::volumes(&Container::open(&window).unwrap())
+                .unwrap()
+                .len(),
+            2
+        );
     }
 }
 
@@ -409,7 +414,9 @@ fn a_broken_gpt_is_refused_by_name() {
 /// The block at `addr`, changed by `f`, its checksum written again when
 /// `reseal`.
 fn edit(img: &mut Image, addr: u64, reseal: bool, f: impl FnOnce(&mut [u8])) {
-    let b = img.piece_mut(addr * u64::from(BS)).expect("a written block");
+    let b = img
+        .piece_mut(addr * u64::from(BS))
+        .expect("a written block");
     f(b);
     if reseal {
         object::seal_checksum(b);
@@ -539,10 +546,7 @@ fn the_writer_refuses_what_it_cannot_write() {
     let mut alone = system_and_data();
     alone.pop();
     refuses(&spec(alone), "[volume-group]");
-    refuses(
-        &spec(vec![VolumeSpec::new("a", 3, [1; 16])]),
-        "[apfs-role]",
-    );
+    refuses(&spec(vec![VolumeSpec::new("a", 3, [1; 16])]), "[apfs-role]");
     refuses(
         &ContainerSpec {
             block_count: 100,

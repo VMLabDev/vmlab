@@ -345,7 +345,12 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
     let spaceman_addr = data_base;
     let reaper_addr = data_base + 1;
     let mut sm = a.zeroed();
-    header(&mut sm, spaceman_oid, OBJ_EPHEMERAL | OBJECT_TYPE_SPACEMAN, 0);
+    header(
+        &mut sm,
+        spaceman_oid,
+        OBJ_EPHEMERAL | OBJECT_TYPE_SPACEMAN,
+        0,
+    );
     put32(&mut sm, 32, bs);
     put16(
         &mut sm,
@@ -355,13 +360,23 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
     object::seal_checksum(&mut sm);
     a.put_block(spaceman_addr, sm);
     let mut reaper = a.zeroed();
-    header(&mut reaper, reaper_oid, OBJ_EPHEMERAL | OBJECT_TYPE_NX_REAPER, 0);
+    header(
+        &mut reaper,
+        reaper_oid,
+        OBJ_EPHEMERAL | OBJECT_TYPE_NX_REAPER,
+        0,
+    );
     object::seal_checksum(&mut reaper);
     a.put_block(reaper_addr, reaper);
 
     let map_addr = desc_base;
     let mut map = a.zeroed();
-    header(&mut map, map_addr, OBJ_PHYSICAL | OBJECT_TYPE_CHECKPOINT_MAP, 0);
+    header(
+        &mut map,
+        map_addr,
+        OBJ_PHYSICAL | OBJECT_TYPE_CHECKPOINT_MAP,
+        0,
+    );
     put32(&mut map, 32, CHECKPOINT_MAP_LAST);
     let mappings = [
         (OBJECT_TYPE_SPACEMAN, spaceman_oid, spaceman_addr),

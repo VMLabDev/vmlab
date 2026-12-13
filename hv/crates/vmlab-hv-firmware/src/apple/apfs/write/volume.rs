@@ -111,7 +111,9 @@ pub fn check_groups(volumes: &[VolumeSpec]) -> Result<(), String> {
         if sorted != [APFS_VOL_ROLE_SYSTEM, APFS_VOL_ROLE_DATA] {
             return Err(fail(
                 &rules::VOLUME_GROUP,
-                format!("a volume group of the roles {roles:#x?}, not one system and one data volume"),
+                format!(
+                    "a volume group of the roles {roles:#x?}, not one system and one data volume"
+                ),
             ));
         }
     }
