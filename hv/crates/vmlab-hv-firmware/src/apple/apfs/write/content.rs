@@ -384,13 +384,7 @@ pub fn decompressed(attr: &[u8], fork: Option<&[u8]>, limit: u64) -> Result<Vec<
             }
             let mut out = Vec::with_capacity(want);
             for i in 0..count {
-                let (from, to) = (offset(i)?, offset(i + 1)?);
-                let bytes = fork.get(from..to).filter(|_| from < to).ok_or_else(|| {
-                    format!(
-                        "chunk {i} of the resource fork is at bytes {from} to {to} of {}",
-                        fork.len()
-                    )
-                })?;
+                let bytes = chunk(fork, i, offset(i)?, offset(i + 1)?)?;
                 let n = DECMPFS_CHUNK.min(want - i * DECMPFS_CHUNK);
                 out.extend(piece(kind - 1, bytes, n).map_err(|e| format!("chunk {i}: {e}"))?);
             }
@@ -417,15 +411,52 @@ pub fn decompressed(attr: &[u8], fork: Option<&[u8]>, limit: u64) -> Result<Vec<
 /// The bytes of a decmpfs chunk (FB14).
 pub const DECMPFS_CHUNK: usize = 64 << 10;
 
+/// The bytes of chunk `i` of the resource fork `fork`, from byte `from` to
+/// byte `to`, checked before the chunk is read: it ends inside the fork and
+/// after its start, and takes no more than a stored chunk of
+/// [`DECMPFS_CHUNK`] bytes and its marker. The first chunk starts where the
+/// table ends, which [`decompressed`] checks, and each later one where the
+/// one before it ends. Each refusal names the chunk.
+fn chunk(fork: &[u8], i: usize, from: usize, to: usize) -> Result<&[u8], String> {
+    let len = fork.len();
+    if to > len {
+        return Err(format!(
+            "chunk {i} of the resource fork ends at byte {to}, past the fork's {len} bytes"
+        ));
+    }
+    if to <= from {
+        return Err(format!(
+            "chunk {i} of the resource fork ends at byte {to}, not after its start at {from}"
+        ));
+    }
+    if to - from > DECMPFS_CHUNK + 1 {
+        return Err(format!(
+            "chunk {i} of the resource fork takes {} bytes, more than the {} of a stored \
+             chunk of {DECMPFS_CHUNK} bytes",
+            to - from,
+            DECMPFS_CHUNK + 1
+        ));
+    }
+    Ok(&fork[from..to])
+}
+
 /// One compressed piece of `data` to `want` bytes: zlib (3), LZVN (7) or
 /// LZFSE (11), stored after its first byte when that is 0xff (zlib, LZFSE)
-/// or 0x06 (LZVN).
+/// or 0x06 (LZVN). A stored piece of other than `want` bytes is refused,
+/// so a chunk of the resource fork is checked by itself and not only by
+/// the total at the end.
 fn piece(kind: u32, data: &[u8], want: usize) -> Result<Vec<u8>, String> {
     let stored = match kind {
         7 => 0x06,
         _ => 0xff,
     };
     if data.first() == Some(&stored) {
+        if data.len() - 1 != want {
+            return Err(format!(
+                "a stored piece holds {} bytes, not {want}",
+                data.len() - 1
+            ));
+        }
         return Ok(data[1..].to_vec());
     }
     let out = match kind {
