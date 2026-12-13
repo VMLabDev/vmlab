@@ -462,8 +462,7 @@ impl Tx<'_> {
         let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[zero]);
         let fence = self.m.constant_u32(FENCE_SEMANTICS);
         let nothing = self.m.constant_u32(0);
-        self.m
-            .emit(OP_ATOMIC_OR, &u, &[ptr, scope, fence, nothing]);
+        self.m.emit(OP_ATOMIC_OR, &u, &[ptr, scope, fence, nothing]);
     }
 
     pub(super) fn barrier(&mut self) -> Result<(), String> {
