@@ -3140,6 +3140,39 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
     );
 }
 
+/// The bytes of the linear target of [`looping_layers_scene`] of
+/// `layers` drawn under the whole budget of a render, pinned, in one run:
+/// what a render of the same layers in parts must give (GD33 of GS1).
+/// `None` with no device.
+fn looping_layers_whole(layers: usize) -> Option<Vec<u8>> {
+    let scene = looping_layers_scene(layers);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer)?;
+    renderer.pin_render_steps(super::cdm::MAX_RENDER_STEPS);
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.last_render_runs(), Some(1));
+    assert_eq!(renderer.last_render_parts(), None, "the whole render ran in parts");
+    Some(read(&scene, LINEAR, (STRIDE * HEIGHT) as usize))
+}
+
+/// [`looping_layers_scene`] of `layers` under the pinned `budget` of a
+/// render (GD33 of GS1 on a device): the engine's notes, how many times
+/// the render ran its draws, and the bytes of its linear target.
+fn looping_layers_under(layers: usize, budget: u64, done: bool) -> (Vec<String>, u32, Vec<u8>) {
+    let scene = looping_layers_scene(layers);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer).expect("the device opened once");
+    renderer.pin_render_steps(budget);
+    let notes = run_job_to(&scene, &mut renderer, done);
+    let runs = renderer.last_render_runs().expect("the device is open");
+    eprintln!(
+        "GZ32v: {layers} layers under {budget} steps: {runs} runs, {:?} parts in the last",
+        renderer.last_render_parts()
+    );
+    (notes, runs, read(&scene, LINEAR, (STRIDE * HEIGHT) as usize))
+}
+
 /// GD28 of GZ31y on a device: a draw of few fragments whose loop passes
 /// the old share of the render's budget by pixels and fits the render is
 /// drawn. Under a render budget of 500 steps a pixel (3.5 million steps),
@@ -3148,14 +3181,16 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
 /// layer of the looping triangle (about 1,100 pixels, 768 counted steps
 /// each, under a million) is drawn in its colour. Sixteen layers over the
 /// same pixels count about 13.8 million steps, past the render's budget,
-/// and the job is refused by the render's count, by name. GZ32l: the
-/// render, which stores nothing, then runs again in parts (GD30), each
-/// sized for twice the steps of one thread, which the overdraw of 16
-/// passes: a part of rows across the triangle is refused by the count, by
-/// name (GR26). The budget is pinned, so that the parts do not depend on
-/// the host's speed.
+/// and the count refuses the whole render. GZ32l: the render, which stores
+/// nothing, then runs in parts (GD30), each sized for twice the steps of
+/// one thread, which the overdraw of 16 passes: a part of rows across the
+/// triangle is refused by the count (GR26). GZ32v (GD33 of GS1): the
+/// render then starts again in smaller parts, and is drawn with the bytes
+/// of the whole budget. The budget is pinned, so that the parts do not
+/// depend on the host's speed.
 #[test]
-fn a_draw_of_few_fragments_past_the_old_share_is_drawn_and_one_past_the_count_is_refused() {
+fn a_draw_of_few_fragments_past_the_old_share_is_drawn_and_one_past_the_count_is_drawn_in_smaller_parts()
+ {
     let scene = looping_layers_scene(1);
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
@@ -3171,20 +3206,16 @@ fn a_draw_of_few_fragments_past_the_old_share_is_drawn_and_one_past_the_count_is
     );
     let got = pixel_at(&scene, x, y);
     assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
-    let scene = looping_layers_scene(16);
-    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    open(&mut renderer).expect("the device opened once");
-    renderer.pin_render_steps(budget);
-    let notes = run_job_to(&scene, &mut renderer, false);
+    let whole = looping_layers_whole(16).expect("the device opened once");
+    let (notes, runs, bytes) = looping_layers_under(16, budget, true);
+    assert!(notes.is_empty(), "{notes:?}");
+    // The whole render, its first start in parts refused in a part, and
+    // at least one start after it.
     assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("the threads of draw 0 ran past the")
-                && n.contains("(#1908) in part")),
-        "{notes:?}"
+        (3..=1 + super::cdm::MAX_RENDER_STARTS).contains(&runs),
+        "{runs} runs"
     );
-    assert!(!notes.iter().any(|n| n.contains("(#1889)")), "{notes:?}");
-    assert_eq!(renderer.last_render_runs(), Some(2));
+    assert!(bytes == whole, "the sixteen layers in parts differ from the whole render");
 }
 
 /// GD30 of GZ32l (design row GZ31t) on a device: a looping draw that
@@ -3444,16 +3475,21 @@ fn one_thread_of_a_draw_at_its_budgets(label: &str, scene: fn([u64; 4]) -> Scene
 
 /// #1908 on a device: overdraw. Under a render budget of 1,000 steps a
 /// pixel, a thread's budget (a kernel thread's most since GD28 of GZ31y)
-/// is past the loop's 909 steps, so no thread stops by its own budget. One layer of the looping triangle (about 1,100
-/// of the 7,000 pixels, 768 counted steps each) is drawn in its colour.
-/// Sixteen layers over the same pixels in one draw count about 13.8
-/// million steps, past the render's 7 million, and the job is refused by
-/// the render's count. GZ32l: it then runs again in parts, sized for one
-/// thread's steps and not for the overdraw, and a part of 34 rows across
-/// the triangle is refused by the count (GR26). The budget of the sixteen
-/// layers is pinned, so that it does not grow between the parts.
+/// is past the loop's 909 steps, so no thread stops by its own budget. One
+/// layer of the looping triangle (about 1,100 of the 7,000 pixels, 768
+/// counted steps each) is drawn in its colour. Sixteen layers over the
+/// same pixels in one draw count about 13.8 million steps, past the
+/// render's 7 million, and the count refuses the whole render. GZ32l: it
+/// then runs in parts, sized for one thread's steps and not for the
+/// overdraw, and a part of rows across the triangle is refused by the
+/// count (GR26). GZ32v (GD33 of GS1): the render starts again in smaller
+/// parts, at most four starts, and the sixteen layers are drawn with the
+/// bytes of the whole budget. Sixty-four layers pass even the parts of
+/// the fourth start, sized for sixteen: the job is refused by the count
+/// by name, after the whole render and four starts. The budgets are
+/// pinned, so that they do not grow between the parts.
 #[test]
-fn overdraw_of_a_looping_draw_is_refused_by_the_steps_of_its_render() {
+fn overdraw_of_a_looping_draw_starts_again_in_smaller_parts_up_to_its_last_start() {
     let scene = looping_layers_scene(1);
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
@@ -3473,20 +3509,25 @@ fn overdraw_of_a_looping_draw_is_refused_by_the_steps_of_its_render() {
     assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
     // The renderer reads the memory it was made with: the sixteen layers
     // have a renderer of their own.
-    let scene = looping_layers_scene(16);
-    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    open(&mut renderer).expect("the device opened once");
-    renderer.pin_render_steps(budget);
+    let whole = looping_layers_whole(16).expect("the device opened once");
     let started = std::time::Instant::now();
-    let notes = run_job_to(&scene, &mut renderer, false);
+    let (notes, runs, bytes) = looping_layers_under(16, budget, true);
     eprintln!("sixteen layers took {:?} on the host", started.elapsed());
+    assert!(notes.is_empty(), "{notes:?}");
     assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("the threads of draw 0 ran past the") && n.contains("(#1908)")),
+        (3..=1 + super::cdm::MAX_RENDER_STARTS).contains(&runs),
+        "{runs} runs"
+    );
+    assert!(bytes == whole, "the sixteen layers in parts differ from the whole render");
+    let (notes, runs, _) = looping_layers_under(64, budget, false);
+    assert!(
+        notes.iter().any(|n| n.contains("the threads of draw 0 ran past the")
+            && n.contains("(#1908) in part")
+            && n.contains("at the last of its 4 starts in parts (MAX_RENDER_STARTS, GD33)")),
         "{notes:?}"
     );
-    assert_eq!(renderer.last_render_runs(), Some(2));
+    assert!(!notes.iter().any(|n| n.contains("(#1889)")), "{notes:?}");
+    assert_eq!(runs, 1 + super::cdm::MAX_RENDER_STARTS);
 }
 
 /// The scissor that the draw names clips it: the left half of the
@@ -8657,6 +8698,52 @@ fn a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts() {
         read(&whole, SPILLED, span) == read(&scene, SPILLED, span),
         "the spilled target differs from the render under the whole budget"
     );
+}
+
+/// GZ32v (GD34 of GS1) on a device: the storing loop of
+/// [`a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts`]
+/// under sixteen layers of overdraw, sixteen draws of the same triangle,
+/// under the same pinned budget of 2 million steps. It runs in parts from
+/// the start (GD30 of GZ32l); the parts that grew on the empty rows at the
+/// top reach the rows of the sixteen layers and one is refused by the
+/// count (GR26). A fragment that has stored cannot run again, so the
+/// render does not start again: it ran once, and the refusal names the
+/// parts that ran and stored before the refused one.
+#[test]
+fn a_storing_fragment_loop_under_overdraw_keeps_the_refusal_and_names_the_parts_that_stored() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    let left = [[-0.9, -0.9], [0.5, -0.9], [-0.2, 0.9]];
+    let scene = looping_spill_scene(&[(left, RED); 16]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.pin_render_steps(2_000_000);
+    let notes = run_job_to(&scene, &mut renderer, false);
+    eprintln!("GZ32v: the storing loop under overdraw: {notes:?}");
+    assert_eq!(
+        renderer.last_render_runs(),
+        Some(1),
+        "a storing render ran twice"
+    );
+    let parts = renderer.last_render_parts().expect("a render in parts");
+    assert!(parts > 1, "refused in its first part: {notes:?}");
+    let named = format!(
+        "{}of the render ran before it, and {} stores are in guest RAM (GD34)",
+        if parts == 2 {
+            "part 0 ".to_string()
+        } else {
+            format!("parts 0 to {} ", parts - 2)
+        },
+        if parts == 2 { "its" } else { "their" }
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("the threads of draw")
+            && n.contains(&format!("(#1908) in part {} of their render", parts - 1))
+            && n.contains(&named)),
+        "{named}: {notes:?}"
+    );
+    assert!(!notes.iter().any(|n| n.contains("(#1889)")), "{notes:?}");
 }
 
 // ---------------------------------------------------------------------

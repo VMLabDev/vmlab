@@ -449,8 +449,10 @@ impl VulkanRenderer {
         self.gpu.as_ref().and_then(|gpu| gpu.last_parts)
     }
 
-    /// GZ32l: how many times the last job's render ran its draws: 1, or 2
-    /// for a render that ran whole and then again in parts (GD30).
+    /// GZ32l: how many times the last job's render ran its draws: 1, 2
+    /// for a render that ran whole and then again in parts (GD30), and one
+    /// more for each start in parts after a refused part (GD33 of GS1), at
+    /// most `1 + cdm::MAX_RENDER_STARTS`.
     #[cfg(test)]
     pub fn last_render_runs(&self) -> Option<u32> {
         self.gpu.as_ref().map(|gpu| gpu.last_runs)
@@ -1423,6 +1425,21 @@ struct Rendered {
     queries: Vec<u64>,
     part: Option<u32>,
     render_steps: u64,
+    /// GD33 of GS1: the refusal by the render's count of a part before the
+    /// last, after which nothing more of the render ran; `part` is its
+    /// number. The refusal of the last part is the caller's to read.
+    refused: Option<String>,
+}
+
+/// A run of a render in parts (GD29 of GZ32l, GD33 of GS1): the budget of
+/// one thread's steps, which no part repeats (GD31), the start in parts,
+/// counted from 0, and the most steps of one thread before it, 0 at the
+/// first start (`cdm::first_render_part_of`).
+#[derive(Clone, Copy, Debug)]
+struct PartsRun {
+    thread_steps: u64,
+    start: u32,
+    most: u64,
 }
 
 /// The words of a draw's status buffer after a submission (#1889, #1908,
@@ -1472,6 +1489,43 @@ unsafe fn take_steps_status(status: *mut u8) -> StepsStatus {
             limit,
             most,
         }
+    }
+}
+
+/// The most chunks one thread of the render reached so far, the word of
+/// the status buffer at `status` that no part clears (GD33 of GS1).
+///
+/// # Safety
+///
+/// As for [`take_steps_status`].
+unsafe fn steps_most(status: *mut u8) -> u32 {
+    // SAFETY: the function's contract.
+    unsafe {
+        std::ptr::read_volatile(
+            status
+                .add(vmlab_hv_agx::translate::DRAW_STATUS_MOST as usize)
+                .cast::<u32>(),
+        )
+    }
+}
+
+/// GD34 of GS1: the words a refusal of a render that stores gains, which
+/// name the parts that ran and stored before `part`, the refused one, a
+/// render whose parts run from the start (GD30 of GZ32l).
+fn stored_parts(part: Option<u32>) -> String {
+    match part {
+        None | Some(0) => {
+            "; no part of the render ran before it, and nothing of it is in guest RAM (GD34)"
+                .to_string()
+        }
+        Some(1) => {
+            "; part 0 of the render ran before it, and its stores are in guest RAM (GD34)"
+                .to_string()
+        }
+        Some(n) => format!(
+            "; parts 0 to {} of the render ran before it, and their stores are in guest RAM (GD34)",
+            n - 1
+        ),
     }
 }
 
@@ -4512,19 +4566,26 @@ impl Gpu {
                 let mode = plan.map(|p| p.render_parts(probe));
                 let forced = self.forced_parts().is_some() && plan.is_some();
                 let from_start = forced || matches!(mode, Some(draw::RenderParts::FromTheStart));
-                let mut again = false;
+                // The runs of the render's draws so far, and GD33 of GS1 the
+                // starts in parts among them.
+                let mut runs = 0u32;
+                let mut starts = 0u32;
                 let rendered = loop {
+                    let again = runs > 0;
+                    runs += 1;
                     #[cfg(test)]
                     {
-                        self.last_runs = if again { 2 } else { 1 };
+                        self.last_runs = runs;
                     }
                     if again {
                         // GD32: the run in parts is a submission after
                         // the job's first.
                         self.deadline_checked("the render's run in parts")?;
-                        // The run in parts after the whole render was
-                        // refused: every attachment, the depth and stencil
-                        // and the host images as they were before it.
+                        // The run in parts after the whole render or a part
+                        // of it was refused (GD33 of GS1): every
+                        // attachment, the depth and stencil and the host
+                        // images as they were before it, and the host's
+                        // queries made again.
                         for (image, view, memory) in images.drain(..) {
                             self.device.destroy_image_view(view, None);
                             self.device.destroy_image(image, None);
@@ -4577,30 +4638,67 @@ impl Gpu {
                     &mut images,
                     &mut pool,
                     &mut queries,
-                    (from_start || again).then_some(thread_steps),
+                    (from_start || again).then(|| PartsRun {
+                        thread_steps,
+                        start: starts,
+                        // GD33 of GS1: the most of one thread so far, kept
+                        // in the status buffer across the runs.
+                        most: if starts == 0 {
+                            0
+                        } else {
+                            buffers.steps_status.map_or(0, |status| {
+                                super::cdm::thread_most_steps(steps_most(status))
+                            })
+                        },
+                    }),
                 )?;
+                    let in_parts = from_start || again;
                     // #1889: the budget of the next render from this one's
                     // rate, and the refusal of a job a thread of whose draws
                     // ran past its budget.
-                    let refused = self.render_steps_checked(
-                        plan,
-                        &buffers,
-                        thread_steps,
-                        rendered.took,
-                        rendered.part,
-                    )?;
+                    let refused = match rendered.refused.clone() {
+                        Some(why) => Some(why),
+                        None => self.render_steps_checked(
+                            plan,
+                            &buffers,
+                            thread_steps,
+                            rendered.took,
+                            rendered.part,
+                        )?,
+                    };
+                    if in_parts {
+                        starts += 1;
+                    }
                     match (refused, mode) {
                         (None, _) => break rendered,
                         // GD30 of GZ32l: no fragment program stores, and
-                        // nothing of the render has reached guest RAM.
-                        (Some(why), Some(draw::RenderParts::AfterRefusal)) if !again => {
-                            log::debug!("apple/agx: {why}; the render runs again in parts (GZ32l)");
-                            again = true;
+                        // nothing of the render has reached guest RAM. GD33
+                        // of GS1: a part refused starts it again in smaller
+                        // parts, at most `MAX_RENDER_STARTS` starts.
+                        (Some(why), Some(draw::RenderParts::AfterRefusal))
+                            if starts < super::cdm::MAX_RENDER_STARTS =>
+                        {
+                            log::debug!(
+                                "apple/agx: {why}; the render starts again in parts, start {} of at most {} (GD33)",
+                                starts + 1,
+                                super::cdm::MAX_RENDER_STARTS
+                            );
+                        }
+                        (Some(why), Some(draw::RenderParts::AfterRefusal)) => {
+                            return Err(format!(
+                                "{why}, at the last of its {} starts in parts (MAX_RENDER_STARTS, GD33)",
+                                super::cdm::MAX_RENDER_STARTS
+                            ));
                         }
                         (Some(why), Some(draw::RenderParts::Never(reason))) => {
                             return Err(format!("{why}: {reason}"));
                         }
-                        (Some(why), _) => return Err(why),
+                        // GD34 of GS1: a render that stores keeps the
+                        // refusal, and names the parts that stored.
+                        (Some(why), Some(draw::RenderParts::FromTheStart)) => {
+                            return Err(format!("{why}{}", stored_parts(rendered.part)));
+                        }
+                        (Some(why), None) => return Err(why),
                     }
                 };
                 // GD21: each draw's host query into its slot, GD29 of GZ32l
@@ -4893,7 +4991,7 @@ impl Gpu {
         images: &mut Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
         pool: &mut vk::DescriptorPool,
         queries: &mut vk::QueryPool,
-        parts: Option<u64>,
+        parts: Option<PartsRun>,
     ) -> VkResult<Rendered> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -6003,8 +6101,12 @@ impl Gpu {
                 let mut budget = self.render_steps;
                 let pixels_all = u64::from(extent.0) * u64::from(extent.1);
                 let forced = self.forced_parts();
-                let mut region = parts.map(|_| {
-                    let pixels = forced.unwrap_or(super::cdm::first_render_part(budget));
+                let mut region = parts.map(|run| {
+                    let pixels = forced.unwrap_or(super::cdm::first_render_part_of(
+                        budget,
+                        run.most,
+                        run.start,
+                    ));
                     super::cdm::render_part(extent, 0, pixels)
                 });
                 let mut start = 0u64;
@@ -6235,7 +6337,7 @@ impl Gpu {
                     if start >= pixels_all {
                         break;
                     }
-                    let thread_steps = parts.expect("a region is a part of a render in parts");
+                    let run = parts.expect("a region is a part of a render in parts");
                     let (plan, buffers) = draws.expect("a render in parts has draws");
                     shader_writes(vk::AccessFlags::HOST_READ, vk::PipelineStageFlags::HOST);
                     self.time_to(cb, RENDER_TIMESTAMPS);
@@ -6276,8 +6378,32 @@ impl Gpu {
                     if let Some(status) = buffers.steps_status {
                         let words = take_steps_status(status);
                         log_render_steps(plan, took, &words, Some(part));
-                        if let Some(why) = steps_refusal(plan, &words, thread_steps, Some(part))? {
-                            return Err(why);
+                        if let Some(why) =
+                            steps_refusal(plan, &words, run.thread_steps, Some(part))?
+                        {
+                            // GD33 of GS1: the caller decides whether the
+                            // render starts again; the budget is sized from
+                            // the refused part, as any refused render's is.
+                            if !self.render_pinned {
+                                budget = super::cdm::next_budget(
+                                    budget,
+                                    super::cdm::MAX_RENDER_STEPS,
+                                    took.budget_ns(),
+                                    true,
+                                );
+                            }
+                            #[cfg(test)]
+                            {
+                                self.last_render = Some(took);
+                                self.last_parts = Some(part + 1);
+                            }
+                            return Ok(Rendered {
+                                took,
+                                queries: sums,
+                                part: Some(part),
+                                render_steps: budget,
+                                refused: Some(why),
+                            });
                         }
                         // Each part's device time sizes the next budget, as
                         // any render's does.
@@ -6305,10 +6431,11 @@ impl Gpu {
                         "part {part} of the render, {} of its {pixels_all} pixels not drawn",
                         pixels_all - start
                     ))?;
-                    let pixels = forced.unwrap_or(super::cdm::next_render_part(
+                    let pixels = forced.unwrap_or(super::cdm::next_render_part_of(
                         done.pixels(),
                         budget,
                         super::cdm::thread_most_steps(most),
+                        run.start,
                     ));
                     region = Some(super::cdm::render_part(extent, start, pixels));
                     d.begin_command_buffer(
@@ -6463,6 +6590,7 @@ impl Gpu {
                     queries: sums,
                     part: parts.map(|_| part),
                     render_steps: budget,
+                    refused: None,
                 })
             })();
             self.device.free_command_buffers(self.pool, &[cb]);
