@@ -55,7 +55,10 @@
 //!   renderer, whose texture cache drops what they cover. A launch that
 //!   names another view of an image the job holds, in another format or
 //!   layout, follows a wait and the drop of the job's images (GZ31o,
-//!   `compute::run`), so it reads that view from guest memory. At most
+//!   `compute::run`), so it reads that view from guest memory. GZ33e:
+//!   two uses of one launch that name the same texels in two formats of
+//!   one texel size (a mutable-format image) share one host image, made
+//!   with a mutable format, each through a view of its own format. At most
 //!   [`MAX_JOB_IMAGE_BYTES`] of images a job (GR8). A format the host does
 //!   not bind as a storage image is refused by name (GH10).
 //!
@@ -109,11 +112,38 @@ fn image_span(u: &ImageUse, tree: &Miptree) -> u64 {
     }
 }
 
+/// The view type of a host storage image of `dimension`.
+fn view_type(dimension: Dimension) -> vk::ImageViewType {
+    match dimension {
+        Dimension::D3 => vk::ImageViewType::TYPE_3D,
+        Dimension::D2 => vk::ImageViewType::TYPE_2D,
+        _ => vk::ImageViewType::TYPE_2D_ARRAY,
+    }
+}
+
+/// The one level and `layers` layers of a host storage image.
+fn color_range(layers: u32) -> vk::ImageSubresourceRange {
+    vk::ImageSubresourceRange {
+        aspect_mask: vk::ImageAspectFlags::COLOR,
+        base_mip_level: 0,
+        level_count: 1,
+        base_array_layer: 0,
+        layer_count: layers,
+    }
+}
+
 /// A storage image of a job (GZ16): the host image of a view, its staging
 /// buffer, and whether a dispatch since the last wait wrote it.
 struct HostImage {
     image: vk::Image,
     view: vk::ImageView,
+    /// The format of `view`, the image's own.
+    format: vk::Format,
+    /// GZ33e (C1 of GZ33d): the image was made with a mutable format, as
+    /// another use of its dispatch names its texels in another format, and
+    /// the views of those formats beside `view`.
+    mutable: bool,
+    views: Vec<(vk::Format, vk::ImageView)>,
     memory: vk::DeviceMemory,
     staging: Allocation,
     info: WrittenImage,
@@ -241,6 +271,9 @@ impl<'a> Dispatches<'a> {
                 self.gpu.free(&status);
             }
             for (_, h) in self.images.drain() {
+                for (_, v) in &h.views {
+                    self.gpu.device.destroy_image_view(*v, None);
+                }
                 self.gpu.device.destroy_image_view(h.view, None);
                 self.gpu.device.destroy_image(h.image, None);
                 self.gpu.device.free_memory(h.memory, None);
@@ -412,7 +445,17 @@ impl<'a> Dispatches<'a> {
 
     /// The view of the storage image of `u`: the job's, or made, read from
     /// guest memory and its upload recorded into the command buffer.
-    unsafe fn host_image(&mut self, users: &mut UserVm, u: &ImageUse) -> VkResult<vk::ImageView> {
+    ///
+    /// GZ33e (C1 of GZ33d): `mutable` when another use of the dispatch
+    /// names the same texels in another format ([`WrittenImage::same_texels`]):
+    /// the image is made with a mutable format, and each such use gets a
+    /// view of its own format onto the same bytes.
+    unsafe fn host_image(
+        &mut self,
+        users: &mut UserVm,
+        u: &ImageUse,
+        mutable: bool,
+    ) -> VkResult<vk::ImageView> {
         let key = (u.image.address, u.image.level);
         let what =
             |e: String| format!("the image at {:#x} (slot {}): {e}", u.image.address, u.slot);
@@ -420,15 +463,59 @@ impl<'a> Dispatches<'a> {
             // GZ31o: `compute::run` writes back and forgets the images
             // before a launch that views one in another format or layout
             // (`WrittenImage::aliases`), so two views here are two
-            // descriptors of one launch. Any field counts: the kind and the
-            // dimension choose the host image's format and view too.
-            if h.info != u.image {
+            // descriptors of one launch. GZ33e: views of the same texels in
+            // two formats share the host image, each through a view of its
+            // format; any other difference is refused.
+            if !h.info.same_texels(&u.image) {
                 return Err(what(
-                    "two descriptors of one launch name it with two layouts or formats".into(),
+                    "two descriptors of one launch name it with two layouts".into(),
                 ));
             }
+            let format = u.image.storage_format().map_err(what)?;
+            let view = if format == h.format {
+                h.view
+            } else if let Some(&(_, v)) = h.views.iter().find(|(f, _)| *f == format) {
+                v
+            } else {
+                if !h.mutable {
+                    return Err(what(format!(
+                        "two descriptors of one launch name it in {:?} and {format:?}, and its host image was made in one format",
+                        h.format
+                    )));
+                }
+                // SAFETY: the function's contract: handles of this live
+                // device, the image made with a mutable format.
+                let v = unsafe {
+                    let props = self
+                        .gpu
+                        .instance
+                        .get_physical_device_format_properties(self.gpu.physical, format);
+                    if !props
+                        .optimal_tiling_features
+                        .contains(vk::FormatFeatureFlags::STORAGE_IMAGE)
+                    {
+                        return Err(what(format!(
+                            "{} binds no storage image of {format:?} (GH10)",
+                            self.gpu.name
+                        )));
+                    }
+                    self.gpu
+                        .device
+                        .create_image_view(
+                            &vk::ImageViewCreateInfo::default()
+                                .image(h.image)
+                                .view_type(view_type(u.image.dimension))
+                                .format(format)
+                                .subresource_range(color_range(h.layers)),
+                            None,
+                        )
+                        .map_err(|e| what(format!("the image's view in {format:?}: {e}")))?
+                };
+                h.views.push((format, v));
+                v
+            };
             h.dirty |= u.written;
-            return Ok(h.view);
+            return Ok(view);
         }
         if !self.gpu.features.storage_without_format {
             return Err(what(format!(
@@ -480,6 +567,11 @@ impl<'a> Dispatches<'a> {
             let d = &self.gpu.device;
             let image = match d.create_image(
                 &vk::ImageCreateInfo::default()
+                    .flags(if mutable {
+                        vk::ImageCreateFlags::MUTABLE_FORMAT
+                    } else {
+                        vk::ImageCreateFlags::empty()
+                    })
                     .image_type(if three {
                         vk::ImageType::TYPE_3D
                     } else {
@@ -526,23 +618,12 @@ impl<'a> Dispatches<'a> {
                     return Err(what(e));
                 }
             };
-            let range = vk::ImageSubresourceRange {
-                aspect_mask: vk::ImageAspectFlags::COLOR,
-                base_mip_level: 0,
-                level_count: 1,
-                base_array_layer: 0,
-                layer_count: layers,
-            };
-            let view_type = match u.image.dimension {
-                Dimension::D3 => vk::ImageViewType::TYPE_3D,
-                Dimension::D2 => vk::ImageViewType::TYPE_2D,
-                _ => vk::ImageViewType::TYPE_2D_ARRAY,
-            };
+            let range = color_range(layers);
             let view = d.bind_image_memory(image, memory, 0).and_then(|()| {
                 d.create_image_view(
                     &vk::ImageViewCreateInfo::default()
                         .image(image)
-                        .view_type(view_type)
+                        .view_type(view_type(u.image.dimension))
                         .format(format)
                         .subresource_range(range),
                     None,
@@ -563,6 +644,9 @@ impl<'a> Dispatches<'a> {
                 HostImage {
                     image,
                     view,
+                    format,
+                    mutable,
+                    views: Vec::new(),
                     memory,
                     staging,
                     info: u.image,
@@ -984,7 +1068,16 @@ impl<'a> Dispatches<'a> {
             }
             let mut views = Vec::with_capacity(dispatch.images.len());
             for u in &dispatch.images {
-                views.push((TEXTURE_BINDING + u.slot, self.host_image(users, u)?));
+                // GZ33e (C1 of GZ33d): another use names its texels in
+                // another format.
+                let mutable = dispatch.images.iter().any(|o| {
+                    o.image.same_texels(&u.image)
+                        && o.image.storage_format().ok() != u.image.storage_format().ok()
+                });
+                views.push((
+                    TEXTURE_BINDING + u.slot,
+                    self.host_image(users, u, mutable)?,
+                ));
             }
             // #1843: the textures, samplers and heap the kernel samples.
             let sampled = &dispatch.sampled;
@@ -1640,6 +1733,9 @@ impl compute::Dispatcher for Dispatches<'_> {
             }
             self.before.clear();
             for (_, h) in self.images.drain() {
+                for (_, v) in &h.views {
+                    self.gpu.device.destroy_image_view(*v, None);
+                }
                 self.gpu.device.destroy_image_view(h.view, None);
                 self.gpu.device.destroy_image(h.image, None);
                 self.gpu.device.free_memory(h.memory, None);

@@ -143,6 +143,12 @@ pub const TILE_BINDING: u32 = 64;
 /// The binding of the input attachment of render target `rt`, which
 /// `ld_tile` reads: `INPUT_ATTACHMENT_BINDING + rt`.
 pub const INPUT_ATTACHMENT_BINDING: u32 = 96;
+/// The binding of the depth attachment a fragment program reads to run its
+/// `zs_emit`'s depth test (GZ33c, [`ZsTests`]): an input attachment with no
+/// `InputAttachmentIndex`, which local read maps to the depth attachment.
+pub const DEPTH_INPUT_BINDING: u32 = 104;
+/// The binding of the stencil attachment it reads for the stencil test.
+pub const STENCIL_INPUT_BINDING: u32 = 105;
 
 /// Where a translated program runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +309,42 @@ pub struct Bindings {
     /// level of detail is that of the coordinate's derivatives, and a
     /// cube's face coordinate gives a negative one.
     pub null_textures: Vec<u32>,
+    /// GZ33c (R6 of GZ32r): the depth and stencil tests of the draw, for a
+    /// fragment program whose `zs_emit` runs them before it writes guest
+    /// memory; `None` where the draw tests neither.
+    pub zs_tests: Option<ZsTests>,
+}
+
+/// GZ33c (R6 of GZ32r): the depth and stencil tests a draw runs, as the
+/// translation of a fragment program's `zs_emit` runs them in the program.
+/// On the AGX `zs_emit` runs the tests of the samples it names, and a
+/// sample that fails one leaves the coverage (`sample_mask` of Mesa's
+/// `agx_nir_lower_sample_mask.c`): Mesa's epilog writes a multisampled
+/// spilled render target only where the coverage has the sample
+/// (`store_memory` of `agx_nir_lower_tilebuffer.c`), and a thread with no
+/// sample left writes nothing. The host tests after the program, which
+/// cannot hold back a store to guest memory, so the program reads the
+/// depth and stencil attachments by local read and tests itself; the host
+/// still tests for the attachments. A compare function is Vulkan's
+/// `VkCompareOp` (`Never` 0 to `Always` 7), the hardware's order too.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ZsTests {
+    /// The depth test's compare function, `None` where it is off.
+    pub depth: Option<u8>,
+    /// The host's depth attachment is 16-bit unorm: a depth is rounded to
+    /// it before the compare, as the host stores and tests it.
+    pub depth_unorm16: bool,
+    /// The front and the back face's stencil tests, `None` where off.
+    pub stencil: Option<[StencilTest; 2]>,
+}
+
+/// One face's stencil test (GZ33c): `(reference & read_mask) compare
+/// (stencil & read_mask)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct StencilTest {
+    pub compare: u8,
+    pub read_mask: u8,
+    pub reference: u8,
 }
 
 /// The imageblock of a kernel (GZ18c): the extent of level 0 of the view
@@ -423,6 +465,12 @@ pub struct Interface {
     pub writes_sample_mask: bool,
     pub writes_depth: bool,
     pub writes_stencil: bool,
+    /// GZ33c: the program reads the depth attachment at
+    /// [`DEPTH_INPUT_BINDING`] and the stencil attachment at
+    /// [`STENCIL_INPUT_BINDING`] by local read, for its tests
+    /// ([`ZsTests`]).
+    pub depth_input: bool,
+    pub stencil_input: bool,
     /// The UVS indices of the user varyings a vertex program writes, each
     /// a scalar output at [`uvs_place`] of it (GZ9b).
     pub varyings: Vec<u32>,

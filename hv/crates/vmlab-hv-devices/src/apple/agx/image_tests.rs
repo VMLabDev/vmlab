@@ -530,3 +530,53 @@ fn a_loaded_view_of_a_later_level_of_a_mipmapped_3d_image_is_its_level() {
         (16, 8, ADDRESS)
     );
 }
+
+/// GZ33e (C1 of GZ33d): views of one image in two formats of one texel
+/// size (`r32_uint` and `r16g16_snorm`) name the same texels, and their
+/// host formats differ; a view of another level, address, dimension or
+/// layout does not.
+#[test]
+fn views_of_two_formats_of_one_texel_size_name_the_same_texels() {
+    let sh = shape(Tiling::Gpu, 4, 16, 16, 1);
+    let r32 = WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x21,
+        kind: 2,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: ADDRESS,
+        shape: sh,
+    };
+    let rg16 = WrittenImage {
+        channels: 0x23,
+        kind: 1,
+        ..r32
+    };
+    assert!(r32.same_texels(&rg16));
+    assert!(rg16.same_texels(&r32));
+    assert_ne!(
+        r32.storage_format().unwrap(),
+        rg16.storage_format().unwrap()
+    );
+    let mut linear = sh;
+    linear.tiling = Tiling::Linear;
+    linear.linear_stride = 64;
+    for other in [
+        WrittenImage { level: 1, ..rg16 },
+        WrittenImage {
+            address: ADDRESS + 0x1000,
+            ..rg16
+        },
+        WrittenImage {
+            dimension: Dimension::D2Array,
+            ..rg16
+        },
+        WrittenImage {
+            shape: linear,
+            ..rg16
+        },
+    ] {
+        assert!(!r32.same_texels(&other), "{other:?}");
+    }
+}
