@@ -1972,7 +1972,9 @@ fn a_call_past_one_second_is_named_with_its_time_its_jobs_and_its_thread() {
     let thread = std::thread::current().name().unwrap().to_owned();
     assert_eq!(
         render_in_one_call(3_000_000_000),
-        Some(format!("one call on the thread {thread} ran 2 jobs in 6.000 s"))
+        Some(format!(
+            "one call on the thread {thread} ran 2 jobs in 6.000 s"
+        ))
     );
     assert_eq!(render_in_one_call(250_000_000), None);
     assert_eq!(long_call_line(LONG_CALL_NS, 1, "t"), None);
