@@ -1378,9 +1378,9 @@ fn the_sparse_form_of_a_storage_image_load_is_resident() {
         }
     }
     // `mov r1, r20` (the code) or `mov r1, r16` (the texel's x).
-    for (mov, want) in [
-        ([0x7e, 0x05, 0x68, 0x0a, 0x80, 0x00], |_: u32| 0),
-        ([0x7e, 0x05, 0x60, 0x0a, 0x80, 0x00], |x: u32| 100 + x),
+    for (mov, texel) in [
+        ([0x7e, 0x05, 0x68, 0x0a, 0x80, 0x00], false),
+        ([0x7e, 0x05, 0x60, 0x0a, 0x80, 0x00], true),
     ] {
         let mut code = Vec::new();
         // mov r0h, thread_in_grid_x; mov r1l, thread_in_grid_y; the
@@ -1425,7 +1425,8 @@ fn the_sparse_form_of_a_storage_image_load_is_resident() {
         };
         exec::dispatch(&t.spirv, &grid, &[], &push, &mut m).unwrap();
         for x in 0..4u32 {
-            assert_eq!(m.0.page[&(DEVICE_PAGE + 4 * u64::from(x))], want(x), "thread {x}");
+            let want = if texel { 100 + x } else { 0 };
+            assert_eq!(m.0.page[&(DEVICE_PAGE + 4 * u64::from(x))], want, "thread {x}");
         }
     }
 }
