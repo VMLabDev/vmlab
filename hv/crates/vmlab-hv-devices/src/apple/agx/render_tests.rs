@@ -8741,7 +8741,14 @@ fn capture_scene_of(
     // The last vertex each draw's loads reach: the replay reads three.
     let last = vertices.len() as u32 - 1;
     vertex(VS_CODE, &capture, VS_UNIFORMS, VS_WORDS, VERTICES, last);
-    vertex(REPLAY_CODE, &pos2, REPLAY_UNIFORMS, REPLAY_WORDS, CAPTURED, 2);
+    vertex(
+        REPLAY_CODE,
+        &pos2,
+        REPLAY_UNIFORMS,
+        REPLAY_WORDS,
+        CAPTURED,
+        2,
+    );
     let floats: Vec<u8> = vertices
         .iter()
         .flatten()
