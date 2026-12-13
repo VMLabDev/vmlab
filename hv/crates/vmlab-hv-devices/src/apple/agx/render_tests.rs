@@ -525,16 +525,6 @@ fn render_scene_of(memory: GuestMemory, pbes: &[u64]) -> Scene {
     for n in 1..MORE {
         write(USC_PAGE + n * uat::PAGE, &[0xee; uat::PAGE as usize]);
     }
-    // GZ33m: entry 1, empty.
-    let entry = pack("Scissor", &[]).len() as u64;
-    write(
-        SCISSORS + entry,
-        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
-    );
-    if let Some((_, indices)) = strip {
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        write(STRIP_INDICES, &bytes);
-    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite32(params + layout::fragment::WIDTH, WIDTH);
     scene.kwrite32(params + layout::fragment::HEIGHT, HEIGHT);
@@ -1153,16 +1143,6 @@ fn guest_scene(pbe: u64, format: &str, op: &str) -> Scene {
             .write_slice(bytes, GuestAddress(more_phys(va)))
             .unwrap();
     };
-    // GZ33m: entry 1, empty.
-    let entry = pack("Scissor", &[]).len() as u64;
-    write(
-        SCISSORS + entry,
-        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
-    );
-    if let Some((_, indices)) = strip {
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        write(STRIP_INDICES, &bytes);
-    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     // Mesa's `bg.usc = pipeline_clear.usc | 4` for fewer than four
     // targets, as for the store.
@@ -2405,16 +2385,6 @@ fn triangle_scene_drawn(
             ],
         ),
     );
-    // GZ33m: entry 1, empty.
-    let entry = pack("Scissor", &[]).len() as u64;
-    write(
-        SCISSORS + entry,
-        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
-    );
-    if let Some((_, indices)) = strip {
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        write(STRIP_INDICES, &bytes);
-    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::SCISSOR_BASE, SCISSORS);
     // One PPP record of the state of the draw: the fragment control and
@@ -3941,16 +3911,6 @@ fn blend_scene_with(
             &fill.to_le_bytes().repeat(uat::PAGE as usize / 4),
         );
     }
-    // GZ33m: entry 1, empty.
-    let entry = pack("Scissor", &[]).len() as u64;
-    write(
-        SCISSORS + entry,
-        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
-    );
-    if let Some((_, indices)) = strip {
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        write(STRIP_INDICES, &bytes);
-    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     let zls = pack(
         "ZLS Control",
@@ -5368,16 +5328,6 @@ fn no_draw_scene(load: bool, clear: f32, compressed: bool) -> Scene {
         .memory
         .write_slice(&s.words, GuestAddress(more_phys(STREAM)))
         .unwrap();
-    // GZ33m: entry 1, empty.
-    let entry = pack("Scissor", &[]).len() as u64;
-    write(
-        SCISSORS + entry,
-        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
-    );
-    if let Some((_, indices)) = strip {
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        write(STRIP_INDICES, &bytes);
-    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite32(params + 0x348 + layout::fragment::BG_DEPTH, clear.to_bits());
     let c = u64::from(compressed);
@@ -5568,16 +5518,6 @@ fn a_depth_bias_without_the_integer_bit_is_a_factor_on_a_16_bit_depth_buffer() {
 fn biased_depth_case(unorm16: bool, integer: bool, entry: f32, offset: f32) {
     use super::vdm_tests::pack;
     let scene = blend_scene_with(false, false, Some([entry, 0.0, 0.0]), true);
-    // GZ33m: entry 1, empty.
-    let entry = pack("Scissor", &[]).len() as u64;
-    write(
-        SCISSORS + entry,
-        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
-    );
-    if let Some((_, indices)) = strip {
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        write(STRIP_INDICES, &bytes);
-    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     if unorm16 {
         let zls = pack("ZLS Control", &[("Z Store", 1), ("Z Format", 2)]);
@@ -6086,16 +6026,6 @@ fn an_occlusion_query_counts_the_samples_of_a_half_covered_quad_exactly() {
         [2.0, 3.0],
     ];
     let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
-    // GZ33m: entry 1, empty.
-    let entry = pack("Scissor", &[]).len() as u64;
-    write(
-        SCISSORS + entry,
-        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
-    );
-    if let Some((_, indices)) = strip {
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        write(STRIP_INDICES, &bytes);
-    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
     let before: [u64; 8] = [1000, 0, 77, 9, 0xaaaa, 0xbbbb, 0xcccc, 0xdddd];
@@ -6177,16 +6107,6 @@ fn a_job_that_stores_no_render_target_runs_its_draws_and_counts_their_samples() 
     // word, and a `stop`.
     write(EMPTY_EOT_CODE, &[0x88, 0x00]);
     write(EOT_WORDS, &program_words(&[], EMPTY_EOT_CODE, 0, None));
-    // GZ33m: entry 1, empty.
-    let entry = pack("Scissor", &[]).len() as u64;
-    write(
-        SCISSORS + entry,
-        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
-    );
-    if let Some((_, indices)) = strip {
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        write(STRIP_INDICES, &bytes);
-    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
     write(QUERIES, &[0u8; 16]);
@@ -6311,16 +6231,6 @@ fn a_draw_with_no_fragment_shader_counts_its_samples_and_writes_no_colour() {
         [2.0, 3.0],
     ];
     let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
-    // GZ33m: entry 1, empty.
-    let entry = pack("Scissor", &[]).len() as u64;
-    write(
-        SCISSORS + entry,
-        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
-    );
-    if let Some((_, indices)) = strip {
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        write(STRIP_INDICES, &bytes);
-    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
     scene
@@ -6707,16 +6617,6 @@ fn spill_scene_of(draws: &[SpillDraw], fs_code: &[u8], pbe: &[u8]) -> Scene {
             ],
         ),
     );
-    // GZ33m: entry 1, empty.
-    let entry = pack("Scissor", &[]).len() as u64;
-    write(
-        SCISSORS + entry,
-        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
-    );
-    if let Some((_, indices)) = strip {
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        write(STRIP_INDICES, &bytes);
-    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::SCISSOR_BASE, SCISSORS);
     let f = |v: f32| u64::from(v.to_bits());
@@ -6912,16 +6812,6 @@ fn an_occlusion_query_of_a_draw_into_a_spilled_render_target_sums_its_primitives
         &spill_fs_code(),
         &spill_pbe(),
     );
-    // GZ33m: entry 1, empty.
-    let entry = pack("Scissor", &[]).len() as u64;
-    write(
-        SCISSORS + entry,
-        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
-    );
-    if let Some((_, indices)) = strip {
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        write(STRIP_INDICES, &bytes);
-    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
     let before: [u64; 3] = [1000, 0, 0xaaaa];
@@ -7996,16 +7886,6 @@ fn ms_zs_scene(samples: u32) -> Scene {
         image.store(&packed, &mut span);
         write(image.address, &span);
     }
-    // GZ33m: entry 1, empty.
-    let entry = pack("Scissor", &[]).len() as u64;
-    write(
-        SCISSORS + entry,
-        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
-    );
-    if let Some((_, indices)) = strip {
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        write(STRIP_INDICES, &bytes);
-    }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite32(params + layout::fragment::WIDTH, MS_ZS_SIDE);
     scene.kwrite32(params + layout::fragment::HEIGHT, MS_ZS_SIDE);
@@ -8339,16 +8219,6 @@ fn layered_zs_scene(load: bool) -> Scene {
             image.store(&packed, &mut span);
             write_pages(&scene, image.address, &span);
         }
-    }
-    // GZ33m: entry 1, empty.
-    let entry = pack("Scissor", &[]).len() as u64;
-    write(
-        SCISSORS + entry,
-        &pack("Scissor", &[("Max Z", 1.0f32.to_bits().into())]),
-    );
-    if let Some((_, indices)) = strip {
-        let bytes: Vec<u8> = indices.iter().flat_map(|i| i.to_le_bytes()).collect();
-        write(STRIP_INDICES, &bytes);
     }
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     let stride = (((ZS_LAYER_STRIDE / uat::PAGE) - 1) << 14) | 1;
