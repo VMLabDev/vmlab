@@ -3140,6 +3140,47 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
     );
 }
 
+/// The bytes of the linear target of [`looping_layers_scene`] of
+/// `layers` drawn under the whole budget of a render, pinned, in one run:
+/// what a render of the same layers in parts must give (GD33 of GS1).
+/// `None` with no device.
+fn looping_layers_whole(layers: usize) -> Option<Vec<u8>> {
+    let scene = looping_layers_scene(layers);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer)?;
+    renderer.pin_render_steps(super::cdm::MAX_RENDER_STEPS);
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.last_render_runs(), Some(1));
+    assert_eq!(
+        renderer.last_render_parts(),
+        None,
+        "the whole render ran in parts"
+    );
+    Some(read(&scene, LINEAR, (STRIDE * HEIGHT) as usize))
+}
+
+/// [`looping_layers_scene`] of `layers` under the pinned `budget` of a
+/// render (GD33 of GS1 on a device): the engine's notes, how many times
+/// the render ran its draws, and the bytes of its linear target.
+fn looping_layers_under(layers: usize, budget: u64, done: bool) -> (Vec<String>, u32, Vec<u8>) {
+    let scene = looping_layers_scene(layers);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer).expect("the device opened once");
+    renderer.pin_render_steps(budget);
+    let notes = run_job_to(&scene, &mut renderer, done);
+    let runs = renderer.last_render_runs().expect("the device is open");
+    eprintln!(
+        "GZ32v: {layers} layers under {budget} steps: {runs} runs, {:?} parts in the last",
+        renderer.last_render_parts()
+    );
+    (
+        notes,
+        runs,
+        read(&scene, LINEAR, (STRIDE * HEIGHT) as usize),
+    )
+}
+
 /// GD28 of GZ31y on a device: a draw of few fragments whose loop passes
 /// the old share of the render's budget by pixels and fits the render is
 /// drawn. Under a render budget of 500 steps a pixel (3.5 million steps),
@@ -3148,14 +3189,16 @@ fn a_draw_whose_fragment_shader_loops_past_its_budget_is_refused_by_name() {
 /// layer of the looping triangle (about 1,100 pixels, 768 counted steps
 /// each, under a million) is drawn in its colour. Sixteen layers over the
 /// same pixels count about 13.8 million steps, past the render's budget,
-/// and the job is refused by the render's count, by name. GZ32l: the
-/// render, which stores nothing, then runs again in parts (GD30), each
-/// sized for twice the steps of one thread, which the overdraw of 16
-/// passes: a part of rows across the triangle is refused by the count, by
-/// name (GR26). The budget is pinned, so that the parts do not depend on
-/// the host's speed.
+/// and the count refuses the whole render. GZ32l: the render, which stores
+/// nothing, then runs in parts (GD30), each sized for twice the steps of
+/// one thread, which the overdraw of 16 passes: a part of rows across the
+/// triangle is refused by the count (GR26). GZ32v (GD33 of GS1): the
+/// render then starts again in smaller parts, and is drawn with the bytes
+/// of the whole budget. The budget is pinned, so that the parts do not
+/// depend on the host's speed.
 #[test]
-fn a_draw_of_few_fragments_past_the_old_share_is_drawn_and_one_past_the_count_is_refused() {
+fn a_draw_of_few_fragments_past_the_old_share_is_drawn_and_one_past_the_count_is_drawn_in_smaller_parts()
+ {
     let scene = looping_layers_scene(1);
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
@@ -3171,20 +3214,19 @@ fn a_draw_of_few_fragments_past_the_old_share_is_drawn_and_one_past_the_count_is
     );
     let got = pixel_at(&scene, x, y);
     assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
-    let scene = looping_layers_scene(16);
-    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    open(&mut renderer).expect("the device opened once");
-    renderer.pin_render_steps(budget);
-    let notes = run_job_to(&scene, &mut renderer, false);
+    let whole = looping_layers_whole(16).expect("the device opened once");
+    let (notes, runs, bytes) = looping_layers_under(16, budget, true);
+    assert!(notes.is_empty(), "{notes:?}");
+    // The whole render, its first start in parts refused in a part, and
+    // at least one start after it.
     assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("the threads of draw 0 ran past the")
-                && n.contains("(#1908) in part")),
-        "{notes:?}"
+        (3..=1 + super::cdm::MAX_RENDER_STARTS).contains(&runs),
+        "{runs} runs"
     );
-    assert!(!notes.iter().any(|n| n.contains("(#1889)")), "{notes:?}");
-    assert_eq!(renderer.last_render_runs(), Some(2));
+    assert!(
+        bytes == whole,
+        "the sixteen layers in parts differ from the whole render"
+    );
 }
 
 /// GD30 of GZ32l (design row GZ31t) on a device: a looping draw that
@@ -3444,16 +3486,21 @@ fn one_thread_of_a_draw_at_its_budgets(label: &str, scene: fn([u64; 4]) -> Scene
 
 /// #1908 on a device: overdraw. Under a render budget of 1,000 steps a
 /// pixel, a thread's budget (a kernel thread's most since GD28 of GZ31y)
-/// is past the loop's 909 steps, so no thread stops by its own budget. One layer of the looping triangle (about 1,100
-/// of the 7,000 pixels, 768 counted steps each) is drawn in its colour.
-/// Sixteen layers over the same pixels in one draw count about 13.8
-/// million steps, past the render's 7 million, and the job is refused by
-/// the render's count. GZ32l: it then runs again in parts, sized for one
-/// thread's steps and not for the overdraw, and a part of 34 rows across
-/// the triangle is refused by the count (GR26). The budget of the sixteen
-/// layers is pinned, so that it does not grow between the parts.
+/// is past the loop's 909 steps, so no thread stops by its own budget. One
+/// layer of the looping triangle (about 1,100 of the 7,000 pixels, 768
+/// counted steps each) is drawn in its colour. Sixteen layers over the
+/// same pixels in one draw count about 13.8 million steps, past the
+/// render's 7 million, and the count refuses the whole render. GZ32l: it
+/// then runs in parts, sized for one thread's steps and not for the
+/// overdraw, and a part of rows across the triangle is refused by the
+/// count (GR26). GZ32v (GD33 of GS1): the render starts again in smaller
+/// parts, at most four starts, and the sixteen layers are drawn with the
+/// bytes of the whole budget. Sixty-four layers pass even the parts of
+/// the fourth start, sized for sixteen: the job is refused by the count
+/// by name, after the whole render and four starts. The budgets are
+/// pinned, so that they do not grow between the parts.
 #[test]
-fn overdraw_of_a_looping_draw_is_refused_by_the_steps_of_its_render() {
+fn overdraw_of_a_looping_draw_starts_again_in_smaller_parts_up_to_its_last_start() {
     let scene = looping_layers_scene(1);
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
@@ -3473,20 +3520,30 @@ fn overdraw_of_a_looping_draw_is_refused_by_the_steps_of_its_render() {
     assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
     // The renderer reads the memory it was made with: the sixteen layers
     // have a renderer of their own.
-    let scene = looping_layers_scene(16);
-    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    open(&mut renderer).expect("the device opened once");
-    renderer.pin_render_steps(budget);
+    let whole = looping_layers_whole(16).expect("the device opened once");
     let started = std::time::Instant::now();
-    let notes = run_job_to(&scene, &mut renderer, false);
+    let (notes, runs, bytes) = looping_layers_under(16, budget, true);
     eprintln!("sixteen layers took {:?} on the host", started.elapsed());
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(
+        (3..=1 + super::cdm::MAX_RENDER_STARTS).contains(&runs),
+        "{runs} runs"
+    );
+    assert!(
+        bytes == whole,
+        "the sixteen layers in parts differ from the whole render"
+    );
+    let (notes, runs, _) = looping_layers_under(64, budget, false);
     assert!(
         notes
             .iter()
-            .any(|n| n.contains("the threads of draw 0 ran past the") && n.contains("(#1908)")),
+            .any(|n| n.contains("the threads of draw 0 ran past the")
+                && n.contains("(#1908) in part")
+                && n.contains("at the last of its 4 starts in parts (MAX_RENDER_STARTS, GD33)")),
         "{notes:?}"
     );
-    assert_eq!(renderer.last_render_runs(), Some(2));
+    assert!(!notes.iter().any(|n| n.contains("(#1889)")), "{notes:?}");
+    assert_eq!(runs, 1 + super::cdm::MAX_RENDER_STARTS);
 }
 
 /// The scissor that the draw names clips it: the left half of the
@@ -7814,6 +7871,7 @@ fn a_multisampled_depth_and_stencil_plan_lays_out_every_sample() {
             width: 64,
             height: 32,
             samples,
+            layers: 1,
         };
         let depth = z.image(false, MS_DEPTH);
         assert_eq!(depth.packed_size(), (64 * 32 * 4 * samples) as usize);
@@ -7828,6 +7886,240 @@ fn a_multisampled_depth_and_stencil_plan_lays_out_every_sample() {
         };
         let tree = z.meta_tree(false).unwrap();
         assert_eq!((tree.shape.width, tree.shape.height), (64 * sx, 32 * sy));
+    }
+}
+
+// GZ32q: a layered render with a depth and a stencil buffer.
+
+/// The layers of [`layered_zs_scene`], and the bytes from one layer of a
+/// buffer to the next: two pages, so that the depth and the stencil
+/// buffer of [`ms_zs_scene`] take turns over the four pages from
+/// [`MS_DEPTH`].
+const ZS_LAYERS: u32 = 2;
+const ZS_LAYER_STRIDE: u64 = 2 * uat::PAGE;
+/// The background's depth and stencil of [`layered_zs_scene`]'s clear.
+const ZS_CLEAR_DEPTH: f32 = 0.75;
+const ZS_CLEAR_STENCIL: u8 = 0x33;
+
+/// The depth of pixel (`x`, `y`) of layer `z` before the draw: exact in a
+/// float, inside [0, 1], and no two layers alike.
+fn layered_zs_depth(x: u32, y: u32, z: u32) -> f32 {
+    ms_zs_depth(x, y, 0) / 2.0 + z as f32 * 0.25
+}
+
+/// The stencil of pixel (`x`, `y`) of layer `z` before the draw: no two
+/// layers alike, and never the draw's reference.
+fn layered_zs_stencil(x: u32, y: u32, z: u32) -> u8 {
+    let v = ms_zs_stencil(x, y, 0) ^ (0x40 * z as u8);
+    if v == MS_ZS_REFERENCE { v ^ 1 } else { v }
+}
+
+/// Layer `z` of the depth (`stencil` false) or the stencil buffer of
+/// [`layered_zs_scene`].
+fn layered_zs_image(stencil: bool, z: u32) -> Target {
+    let mut image = ms_zs_image(stencil, 1);
+    image.address += ZS_LAYER_STRIDE * u64::from(z);
+    image
+}
+
+/// The scene of [`ms_zs_scene`] of one sample made a render of
+/// [`ZS_LAYERS`] layers (`TA_RENDER_TARGET_MAX`, GZ26b2b): each buffer's
+/// layers [`ZS_LAYER_STRIDE`] apart, as Mesa's stride word names them.
+/// With `load` each layer of both buffers is loaded from a pattern of its
+/// own; without it the job only stores them, so every layer starts as the
+/// background's [`ZS_CLEAR_DEPTH`] and [`ZS_CLEAR_STENCIL`]. The draw, whose
+/// vertex shader writes no layer, is of layer 0.
+fn layered_zs_scene(load: bool) -> Scene {
+    use super::vdm_tests::pack;
+    let scene = ms_zs_scene(1);
+    for z in 0..ZS_LAYERS {
+        for stencil in [false, true] {
+            let image = layered_zs_image(stencil, z);
+            let mut packed = Vec::with_capacity(image.packed_size());
+            for y in 0..MS_ZS_SIDE {
+                for x in 0..MS_ZS_SIDE {
+                    if stencil {
+                        packed.push(layered_zs_stencil(x, y, z));
+                    } else {
+                        packed.extend(layered_zs_depth(x, y, z).to_le_bytes());
+                    }
+                }
+            }
+            let mut span = vec![0xeeu8; image.span()];
+            image.store(&packed, &mut span);
+            write_pages(&scene, image.address, &span);
+        }
+    }
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    let stride = (((ZS_LAYER_STRIDE / uat::PAGE) - 1) << 14) | 1;
+    for at in [
+        layout::fragment::Z_LOAD_STRIDE,
+        layout::fragment::Z_LOAD_STRIDE + 8,
+        layout::fragment::S_LOAD_STRIDE,
+        layout::fragment::S_LOAD_STRIDE + 8,
+    ] {
+        scene.kwrite64(params + at, stride);
+    }
+    if !load {
+        let zls = pack("ZLS Control", &[("Z Store", 1), ("S Store", 1)]);
+        scene.kwrite64(
+            params + layout::fragment::ZLS_CTRL,
+            u64::from_le_bytes(zls.try_into().unwrap()),
+        );
+        scene.kwrite32(
+            params + 0x348 + layout::fragment::BG_DEPTH,
+            ZS_CLEAR_DEPTH.to_bits(),
+        );
+        scene.kwrite32(
+            params + 0x348 + layout::fragment::BG_VALS,
+            u32::from(ZS_CLEAR_STENCIL),
+        );
+    }
+    scene.kwrite32(
+        fuzzing::RUN_VERTEX + layout::vertex::JOB_PARAMS1 + layout::vertex::TA_RENDER_TARGET_MAX,
+        0xe000 | (ZS_LAYERS - 1),
+    );
+    scene
+}
+
+/// GZ32q (B3 of GZ32n, Q4 of GZ32o, F3 of GZ26b2b): a render of two
+/// layers with a depth and a stencil buffer, which the renderer refused
+/// by name before. The host attachment has a layer for each layer of the
+/// render, each uploaded from and read back into its own buffer in guest
+/// memory, the stride word's bytes apart. Loaded, each layer keeps its
+/// own pattern but where the draw wrote layer 0 (the left half, the depth
+/// 0.5 and the stencil reference); cleared, every layer of both buffers is
+/// the background's value but there. No byte past the values changes.
+#[test]
+fn a_layered_render_with_a_depth_and_a_stencil_buffer_keeps_each_layer_apart() {
+    for load in [true, false] {
+        let scene = layered_zs_scene(load);
+        let before: Vec<Vec<u8>> = (0..ZS_LAYERS)
+            .flat_map(|z| [false, true].map(|st| (st, z)))
+            .map(|(st, z)| {
+                let image = layered_zs_image(st, z);
+                read(&scene, image.address, image.span())
+            })
+            .collect();
+        let Some(notes) = run_ms(&scene, 1) else {
+            return;
+        };
+        assert!(notes.is_empty(), "load {load}: {notes:?}");
+        let mut wrong = Vec::new();
+        let layers = (0..ZS_LAYERS).flat_map(|z| [false, true].map(|st| (st, z)));
+        for ((stencil, z), before) in layers.zip(&before) {
+            let image = layered_zs_image(stencil, z);
+            let span = read(&scene, image.address, image.span());
+            let mut values = vec![0u8; image.packed_size()];
+            image.load(&span, &mut values);
+            for y in 0..MS_ZS_SIDE {
+                for x in 0..MS_ZS_SIDE {
+                    let drawn = z == 0 && x < MS_ZS_SIDE / 2;
+                    let at = (y * MS_ZS_SIDE + x) as usize;
+                    let (got, want) = if stencil {
+                        let want = match (drawn, load) {
+                            (true, _) => MS_ZS_REFERENCE,
+                            (false, true) => layered_zs_stencil(x, y, z),
+                            (false, false) => ZS_CLEAR_STENCIL,
+                        };
+                        (format!("{}", values[at]), format!("{want}"))
+                    } else {
+                        let got =
+                            f32::from_le_bytes(values[4 * at..4 * at + 4].try_into().unwrap());
+                        let want = match (drawn, load) {
+                            (true, _) => 0.5,
+                            (false, true) => layered_zs_depth(x, y, z),
+                            (false, false) => ZS_CLEAR_DEPTH,
+                        };
+                        (format!("{got}"), format!("{want}"))
+                    };
+                    if got != want && wrong.len() < 12 {
+                        wrong.push(format!(
+                            "load {load}, layer {z} {}: ({x}, {y}): {got}, not {want}",
+                            if stencil { "stencil" } else { "depth" }
+                        ));
+                    }
+                }
+            }
+            let mut kept = before.clone();
+            image.store(&values, &mut kept);
+            assert_eq!(
+                kept, span,
+                "load {load}, layer {z}: a byte past the values changed"
+            );
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+}
+
+/// GZ32q: what a layered depth or stencil buffer refuses by name: layers
+/// of several samples, layers closer than a layer's values, and layers of
+/// a compressed buffer whose metadata is closer than a layer's metadata.
+/// One layer takes any stride.
+#[test]
+fn a_layered_depth_buffer_of_samples_or_overlapping_layers_is_refused_by_name() {
+    use super::draw::ZsPlan;
+    use super::zs::{Buffer, Buffers, DepthFormat, Tiling};
+    let buffer = Buffer {
+        load: Some(MS_DEPTH),
+        store: Some(MS_DEPTH),
+        load_tiling: Tiling::Gpu,
+        store_tiling: Tiling::Gpu,
+        compressed: false,
+        meta_load: None,
+        meta_store: None,
+        layer_stride: ZS_LAYER_STRIDE,
+        meta_layer_stride: 0,
+    };
+    let plan = |samples: u32, depth: Buffer| ZsPlan {
+        depth: true,
+        stencil: false,
+        buffers: Buffers {
+            depth_format: DepthFormat::Float32,
+            depth: Some(depth),
+            stencil: None,
+            clear_depth: 1.0,
+            clear_stencil: 0,
+        },
+        width: 256,
+        height: 256,
+        samples,
+        layers: 1,
+    };
+    let buffer = Buffer {
+        layer_stride: 1 << 18,
+        ..buffer
+    };
+    assert_eq!(plan(1, buffer).of_layers(3).unwrap().layers, 3);
+    assert_eq!(plan(4, buffer).of_layers(1).unwrap().layers, 1);
+    let close = Buffer {
+        layer_stride: 0,
+        ..buffer
+    };
+    assert_eq!(plan(1, close).of_layers(1).unwrap().layers, 1);
+    let compressed = Buffer {
+        compressed: true,
+        meta_load: Some(MS_STENCIL),
+        meta_store: Some(MS_STENCIL),
+        meta_layer_stride: 0x80,
+        layer_stride: 1 << 20,
+        ..buffer
+    };
+    for (samples, depth, want) in [
+        (
+            4,
+            buffer,
+            "a render of 3 layers with a depth or stencil buffer of 4 samples",
+        ),
+        (1, close, "a depth buffer of 3 layers 0x0 bytes apart"),
+        (
+            1,
+            compressed,
+            "a compressed depth buffer of 3 layers whose metadata is 0x80 bytes apart",
+        ),
+    ] {
+        let e = plan(samples, depth).of_layers(3).unwrap_err();
+        assert!(e.contains(want), "{e}");
     }
 }
 
@@ -8657,6 +8949,55 @@ fn a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts() {
         read(&whole, SPILLED, span) == read(&scene, SPILLED, span),
         "the spilled target differs from the render under the whole budget"
     );
+}
+
+/// GZ32v (GD34 of GS1) on a device: the two overlapping storing loops of
+/// [`a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts`]
+/// under a pinned budget of 200,000 steps, a tenth of that test's. (The
+/// spilled scene holds two draws: a third's words would reach the vertex
+/// shader's code.) The render runs in parts from the start (GD30 of
+/// GZ32l); the parts that grew on the empty rows at the top reach the
+/// rows where the two overlap, and one is refused by the count (GR26). A
+/// fragment that has stored cannot run again, so the render does not
+/// start again: it ran once, and the refusal names the parts that ran
+/// and stored before the refused one.
+#[test]
+fn a_storing_fragment_loop_refused_in_a_part_keeps_the_refusal_and_names_the_parts_that_stored() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    let left = [[-0.9, -0.9], [0.5, -0.9], [-0.2, 0.9]];
+    let right = [[-0.5, -0.9], [0.9, -0.9], [0.2, 0.9]];
+    let scene = looping_spill_scene(&[(left, RED), (right, BLUE)]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.pin_render_steps(200_000);
+    let notes = run_job_to(&scene, &mut renderer, false);
+    eprintln!("GZ32v: the storing loop refused in a part: {notes:?}");
+    assert_eq!(
+        renderer.last_render_runs(),
+        Some(1),
+        "a storing render ran twice"
+    );
+    let parts = renderer.last_render_parts().expect("a render in parts");
+    assert!(parts > 1, "refused in its first part: {notes:?}");
+    let named = format!(
+        "{}of the render ran before it, and {} stores are in guest RAM (GD34)",
+        if parts == 2 {
+            "part 0 ".to_string()
+        } else {
+            format!("parts 0 to {} ", parts - 2)
+        },
+        if parts == 2 { "its" } else { "their" }
+    );
+    assert!(
+        notes.iter().any(|n| n.contains("the threads of draw")
+            && n.contains(&format!("(#1908) in part {} of their render", parts - 1))
+            && n.contains(&named)),
+        "{named}: {notes:?}"
+    );
+    assert!(!notes.iter().any(|n| n.contains("(#1889)")), "{notes:?}");
 }
 
 // ---------------------------------------------------------------------

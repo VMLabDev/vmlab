@@ -280,6 +280,9 @@ pub struct Buffer {
     pub meta_store: Option<u64>,
     /// The bytes from one layer to the next.
     pub layer_stride: u64,
+    /// The bytes from one layer's metadata to the next of a compressed
+    /// buffer (GZ32q), 0 for one that is not.
+    pub meta_layer_stride: u64,
 }
 
 /// The depth and stencil buffers of a fragment job.
@@ -311,6 +314,13 @@ fn layer_stride(word: u64) -> u64 {
     }
 }
 
+/// The bytes between the metadata's layers of a ZLS metadata stride word
+/// (GZ32q): Mesa writes the cache lines of a layer, less one, from bit 14
+/// (`hk_cmd_draw.c`).
+fn meta_layer_stride(word: u64) -> u64 {
+    ((word >> 14) + 1) * 0x80
+}
+
 impl Buffers {
     /// The buffers the words of a fragment job name. A buffer is present
     /// when the pass loads or stores it; a load or store with no address is
@@ -330,7 +340,7 @@ impl Buffers {
                       (meta_load, meta_store): (u64, u64),
                       what: &str,
                       p: &str,
-                      stride: u64|
+                      (stride, meta_stride): (u64, u64)|
          -> Result<Option<Buffer>, String> {
             if !load_on && !store_on {
                 return Ok(None);
@@ -356,6 +366,11 @@ impl Buffers {
                 meta_load: (compressed && load_on).then_some(meta_load),
                 meta_store: (compressed && store_on).then_some(meta_store),
                 layer_stride: layer_stride(stride),
+                meta_layer_stride: if compressed {
+                    meta_layer_stride(meta_stride)
+                } else {
+                    0
+                },
             }))
         };
         let depth = buffer(
@@ -365,7 +380,7 @@ impl Buffers {
             (w.z_load_comp, w.z_store_comp),
             "depth",
             "Z",
-            w.z_stride,
+            (w.z_stride, w.z_comp_stride),
         )?;
         let stencil = buffer(
             c.flag("S Load"),
@@ -374,7 +389,7 @@ impl Buffers {
             (w.s_load_comp, w.s_store_comp),
             "stencil",
             "S",
-            w.s_stride,
+            (w.s_stride, w.s_comp_stride),
         )?;
         let clear_depth = match depth_format {
             DepthFormat::Float32 => f32::from_bits(w.bg_depth),
@@ -776,6 +791,15 @@ mod tests {
             (z.meta_load, z.meta_store),
             (Some(0x1100_0000), Some(0x1100_0000))
         );
+        // GZ32q: the metadata of a layer is one cache line with a stride
+        // word of 0, and Mesa's word of 5 lines is 5 lines.
+        assert_eq!(z.meta_layer_stride, 0x80);
+        let five = ZsWords {
+            z_comp_stride: (5 - 1) << 14,
+            ..w
+        };
+        let z = Buffers::of(&five).unwrap().depth.unwrap();
+        assert_eq!(z.meta_layer_stride, 5 * 0x80);
         let none = ZsWords {
             z_store_comp: 0,
             ..w
@@ -789,6 +813,7 @@ mod tests {
         };
         let z = Buffers::of(&plain).unwrap().depth.unwrap();
         assert_eq!((z.compressed, z.meta_store), (false, None));
+        assert_eq!(z.meta_layer_stride, 0);
     }
 
     /// A buffer of `bytes`-byte values as [`super::super::draw::ZsPlan::image`]

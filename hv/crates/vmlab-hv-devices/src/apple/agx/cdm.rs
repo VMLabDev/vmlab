@@ -484,7 +484,42 @@ pub fn thread_most_steps(chunks: u32) -> u64 {
 /// ([`thread_most_steps`]), at most eight times `pixels`, as
 /// [`next_part`] grows a launch, and at least one.
 pub fn next_render_part(pixels: u64, budget: u64, most: u64) -> u64 {
-    let held = budget / most.max(1).saturating_mul(2);
+    next_render_part_of(pixels, budget, most, 0)
+}
+
+/// The most starts in parts of one render that stores nothing (GD33 of
+/// GS1, design row GZ32o): a part refused by the render's count starts
+/// the render again in smaller parts, at most this many times in all,
+/// then the refusal by name. The fourth start sizes its parts for sixteen
+/// times the most steps of one thread ([`render_divisor`]), which holds
+/// sixteen layers of overdraw.
+pub const MAX_RENDER_STARTS: u32 = 4;
+
+/// The divisor of the parts of the start in parts `start` of a render,
+/// counted from 0 (GD33): the parts hold the budget at twice the most
+/// steps of one thread at the first start, then four, eight and sixteen
+/// times.
+pub fn render_divisor(start: u32) -> u64 {
+    2u64 << start.min(MAX_RENDER_STARTS)
+}
+
+/// The pixels of the first part of the start in parts `start` (GD33):
+/// the first start's as [`first_render_part`] sizes it, and each start
+/// after a refused part as [`next_render_part_of`] sizes its parts, from
+/// `most`, the most steps of one thread so far, which the refused part
+/// has raised, at that start's [`render_divisor`]. At least one.
+pub fn first_render_part_of(budget: u64, most: u64, start: u32) -> u64 {
+    if start == 0 {
+        return first_render_part(budget);
+    }
+    (budget / most.max(1).saturating_mul(render_divisor(start))).max(1)
+}
+
+/// [`next_render_part`] at the start in parts `start` (GD33): as many
+/// pixels as `budget` holds at `most` times the start's
+/// [`render_divisor`], at most eight times `pixels`, and at least one.
+pub fn next_render_part_of(pixels: u64, budget: u64, most: u64, start: u32) -> u64 {
+    let held = budget / most.max(1).saturating_mul(render_divisor(start));
     held.min(pixels.max(1).saturating_mul(8)).max(1)
 }
 
