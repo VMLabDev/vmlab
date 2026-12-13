@@ -121,9 +121,7 @@ impl Checker<'_, '_> {
         if cabs > 0 {
             for (i, &addr) in top.iter().enumerate() {
                 let what = format!("CIB address block {i}");
-                let Some((b, xid)) = self.part(&what, addr, OBJECT_TYPE_SPACEMAN_CAB, &s) else {
-                    return None;
-                };
+                let (b, xid) = self.part(&what, addr, OBJECT_TYPE_SPACEMAN_CAB, &s)?;
                 if in_ip(addr) {
                     ip_used.add(addr - s.ip_base, 1);
                 } else {
@@ -157,9 +155,7 @@ impl Checker<'_, '_> {
         let mut bad_free = 0usize;
         for (i, &(addr, above)) in cib_addrs.iter().enumerate() {
             let what = format!("chunk-info block {i}");
-            let Some((b, xid)) = self.part(&what, addr, OBJECT_TYPE_SPACEMAN_CIB, &s) else {
-                return None;
-            };
+            let (b, xid) = self.part(&what, addr, OBJECT_TYPE_SPACEMAN_CIB, &s)?;
             if in_ip(addr) {
                 ip_used.add(addr - s.ip_base, 1);
             } else {
