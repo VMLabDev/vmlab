@@ -2435,6 +2435,9 @@ not known (GU29).
   job, and at what length of a job the guest warns of a stalled CPU.
   GZ32n reads the first from the VMM and measures the second on
   lavapipe with a pinned small budget, by the kernel log of the guest.
+  Card #2194 (GZ32u) answers both: GF62 and GF65 of the subsection
+  "The thread a job runs on, and the vCPU it holds". The other vCPUs
+  run, and the guest's kernel prints a stall at 21 s.
 - **GU31.** The host time of the five jobs of F5 (a copy of 16 MiB).
   GZ32n measures them on lavapipe before the deadline is fixed.
 
@@ -2475,6 +2478,268 @@ that clears cases. Do not build A3, A4, B3 or B4.
   bound close to the first, which would refuse the jobs of 257 to 768
   short parts that pass today at a tenth of the budget (P5).
   Recommended: O1, a confirmation only.
+
+### The thread a job runs on, and the vCPU it holds
+
+This subsection is the design of card #2194 (the board's row GZ32u), for
+Q5 of section GZ32o of `GZ31-REPORT.md` and for GU30. It is a design: it
+adds no model code and creates no card. The codes continue those of this
+document: `GF62` to `GF69`, `GD35` and `GD36`, `GR30` to `GR32`, `GU32`
+and `GU33`, `GZ32x` and `GZ32y`, `GQ19`. `C1` to `C5` are the options of
+this subsection only. The board calls the row of GD32 GZ32w (#2196) and
+that of GD33 GZ32v (#2195), and the operator answered GQ17 with O2: the
+deadline of a job is 10 s (2026-12-13, on card #2196). Read for facts
+under D3, nothing copied: of AsahiLinux/linux at the tag `asahi-7.3.4-2`,
+`drivers/gpu/drm/asahi/mmu.rs`, `channel.rs`, `gpu.rs` and
+`queue/mod.rs`. Of this repo: `apple/agx.rs`, `apple/agx/queue.rs`,
+`apple/agx/uat.rs`, `apple/asc.rs` and `apple/mailbox.rs` of the devices,
+and `apple.rs`, `apple/cpu.rs`, `bus.rs`, `vm.rs`, `vcpu.rs` and
+`vcpu/emulated.rs` of the VMM. *Measured* here is read on this card from
+the kept logs of card #2175 on helios (`b2175/results`, 36 files, the
+run of section GZ32o) and from the configuration of the guest kernel
+that run booted. Nothing was run for this card. *Read* is read from the
+source named, on this card. *From memory* is neither.
+
+**Three statements of the card are not exact.**
+
+- "The guest logged 63 GPU timeouts" is listed as an effect of the held
+  vCPU. It is not one. Each of them is the model's own answer `Timeout`
+  to a job that took more than 2 s (GF56): the logs hold 64 lines "took
+  N ns on the host" and 63 "GPU timeout" blocks (*measured*). GD32
+  removes them on any thread. Of Q5 only the RCU stall comes from the
+  held vCPU, and it happened once.
+- "Binding_model's slowest, 17 to 32 s" are times of cases, not of jobs.
+  The jobs (*measured*): the longest took 26.83 s, the next 15.78 s and
+  12.03 s, and no other passed 10 s. Seven passed 5 s.
+- "The renderer runs on the thread of the vCPU that rang the doorbell"
+  holds for every measured job (64 of 64 lines name a vCPU thread, five
+  different ones) and not by construction (GF63). And what the vCPU is
+  held for is one call into the firmware, which can run more than one
+  job (GF64).
+
+**The facts.**
+
+- **GF62. GU30: the other vCPUs run during a job** (*read* and
+  *measured*). Each vCPU is a host thread of its own (`vcpu.rs`,
+  `vcpu-N`), and the emulator runs the cores side by side
+  (`vcpu/emulated.rs`, `vcpu/guest_bus.rs`). The bus looks a device up
+  under its region lock and calls it outside that lock, and each device
+  has a mutex of its own (`bus.rs`). So a job blocks only who needs the
+  mutex of the GPU's ASC. *Measured*: during the job of 26.83 s on
+  `vcpu-4`, CPU 7 of the guest found the stall of CPU 4 and printed it,
+  5.8 s before the job ended.
+- **GF63. Where a job runs** (*read*). The doorbell is a message in the
+  ASC's mailbox. The write of the mailbox register calls `Asc::pump`
+  under the ASC's mutex, which calls `Firmware::receive`, which runs the
+  job engine (`Engine::run`), which calls `Renderer::run` inside the
+  start operation of the job's microsequence (`queue.rs`, `start`). All
+  of it is on the thread that made the write. `Firmware::poll` runs the
+  engine too, when a queue waits: after the driver's `resume`, behind a
+  barrier, or when the handoff lock was not to be had. `poll` is called
+  by every access of a mailbox register and by the machine's poll, on
+  the thread `machine-events`, every millisecond (`apple.rs`, `poll`).
+  So a job can also run on `machine-events` or on a vCPU that only read
+  the mailbox.
+- **GF64. One call runs every job that is ready** (*read*, `queue.rs`,
+  `Engine::run`). It walks every queue with work until none moves. A
+  vertex job and its fragment job, or the jobs of two contexts, run in
+  the same call. The deadline of GD32 is of one job. So the time one
+  mailbox write holds its vCPU has no bound in the model, also with
+  GD32: it is 10 s and one submission for each job the call runs.
+- **GF65. The held vCPU takes no interrupt** (*measured* and *read*).
+  The backtrace of CPU 4 is in the scheduler's work item
+  (`drm_sched_run_job_work`, `run_job` of `gpu.rs`,
+  `apple_rtkit_send_message`, `apple_mbox_send`), at the first
+  instruction after `_raw_spin_unlock_irqrestore`: the driver writes the
+  mailbox under a spinlock with interrupts off. The vCPU is inside the
+  device for the whole call, so it runs no instruction and takes no
+  interrupt, and the guest's RCU waits for it. The guest's kernel has
+  `CONFIG_RCU_CPU_STALL_TIMEOUT=21` and `CONFIG_HZ=250`: the stall was
+  printed at 5,252 ticks, 21.0 s. The kernel has no soft lockup
+  detector configured, and the logs hold no such line and no line of
+  the scheduler's 100 s (GF58). So the guest is silent while one call
+  stays under 21 s, and GF58's "about 20 s" is now a measured 21 s for
+  this kernel.
+- **GF66. The machine's poll waits for the job** (*read*, `apple.rs`,
+  `poll`). `machine-events` takes the ASC's mutex each millisecond
+  (`poll_firmware`). During a job it waits there. Until the job ends
+  nothing of that loop runs: the bytes of the serial console and of the
+  agent's serial port in both directions, the deferred fast IPIs
+  (`apple/cpu.rs`, `Cores::poll`), the watchdog, the xHCI's waiting
+  transfers, the SMC's actions, the DCP's vertical blank and the start
+  of a CPU. A vCPU that reads or writes a register of the GPU's ASC
+  waits the same way: a second doorbell, a device control message, the
+  interrupt handler of the mailbox.
+- **GF67. The handoff lock is the firmware's for the whole job** (*read*,
+  `queue.rs`, `job`, and `mmu.rs`). The model takes the firmware's side
+  of the lock before the microsequence and gives it back after it, so
+  through the renderer. The driver takes its side when it unmaps a
+  mapping of a context that has a slot, when it binds a context to a
+  slot and when it drops one (`mmu.rs`). Its `lock` is a loop with no
+  sleep and no limit, under the mutex of the UAT. So a guest thread
+  that does one of these during a job spins on its CPU until the job
+  ends, and every other user of that mutex waits behind it. That thread
+  can be preempted (`CONFIG_PREEMPT_LAZY=y`, *measured*), so it is not a
+  stall. No log line shows this case. What the firmware of the hardware
+  does with the lock during a render is not known.
+- **GF68. How completion reaches the guest** (*read*). After the
+  microsequence the engine writes the job's stamps and timestamps
+  (`apply`) and notes the event slot. `with_engine` then writes one
+  `Flag` message into the event channel (`send_events`), `receive` puts
+  the receive doorbell on endpoint 0x20 (`rtkit.send_app`), and `pump`
+  moves it into the mailbox, whose line raises the interrupt at the AIC
+  (`mailbox.rs`, `set_irqs`). All of that is done when the doorbell
+  write returns. The write returns no value. The driver does not use
+  the return as a completion: `run_job` sends the message and returns,
+  and the job's fence is signalled from the event (`gpu.rs`).
+- **GF69. The driver waits one second for a control message** (*read*,
+  `channel.rs` and `gpu.rs`). After a device control message
+  (`Initialize`, `DestroyContext`, `RecoverChannel`) and after a flush
+  request the driver polls the
+  channel's read pointer for at most 1,000 ms and then fails with
+  `ETIMEDOUT`. Today the model takes such a message inside the write
+  that rings its doorbell, so the wait never runs out, whatever the
+  write took. A model that queues the message behind a job of more than
+  a second would break that.
+
+**What a held vCPU costs today, and after GD32 at 10 s.**
+
+| | Today | With GD32 at 10 s (GZ32w) |
+|---|---|---|
+| One job | no bound in time (GF61); 26.83 s *measured* | 10 s and one submission; the three jobs past 10 s end with `Timeout` |
+| One doorbell write | no bound | no bound: 10 s for each job of the call (GF64) |
+| RCU stall of the guest (21 s) | 1 in the run of GZ32o | none from one job; from two long jobs in one call |
+| `machine-events` | waits for the job (GF66) | the same, up to 10 s a job |
+| The driver's 100 s | not reached | not reached |
+
+**The options.**
+
+| Option | Where a job runs | What the doorbell write does | How completion reaches the guest | Cost | What it leaves |
+|---|---|---|---|---|---|
+| C1 | Where it runs today, bounded by GD32 | Returns after every ready job | As today (GF68), before the write returns | none | A vCPU held 10 s a job with interrupts off, GF64, GF66 |
+| C2 | On `machine-events`: the write notes the doorbell, the machine's poll runs the engine | Returns at once | From the poll, as GF68 | S: *est.* 40 lines | The vCPU is free. `machine-events` is held instead, as it is today (GF66), and the ASC's mutex with it |
+| C3 | The whole firmware on a thread of its own for each GPU: the write queues the message | Returns at once | The thread takes the ASC's mutex for the mailbox only | M: *est.* 500 lines with tests | A control message waits behind the job, past the driver's second (GF69) |
+| C4 | The renderer on a thread of its own for each GPU; the engine stays in the ASC and keeps one job in flight (GD36) | Returns when the job is handed over, before it has run | The thread wakes the ASC, whose `poll` finishes the job as GF68 | M: *est.* 600 lines with tests | The handoff lock, held for the job as today (GF67) |
+| C5 | More than one job at a time: a thread for each queue or job | Returns at once | As C4, for each job | L | Not possible as the model stands: the handoff names one current context, the barriers order the queues, and the renderer has one host device |
+
+C2 moves the wait and removes none of it. C3 is C4 with a fault that C4
+does not have. C5 solves what nobody measured. That leaves C1 and C4.
+
+**The decisions.**
+
+- **GD35. The machine's poll does not wait for the GPU, and a long call
+  is named.** Two small changes that hold under C1 and under C4.
+  `Peripherals::poll` takes the ASC's mutex with `try_lock` and skips the
+  GPU when a call is inside it: the call that holds the mutex polls the
+  firmware itself before it returns (`pump`), so nothing is lost
+  (GF66). And `Firmware::receive` and `Firmware::poll` note the host
+  time of a call that ran a job: past one second, one line at WARN
+  gives the time, the count of jobs and the thread. That line is the
+  measurement of GF64 in every later rerun, at no cost (GU32).
+- **GD36. If the renderer moves, it moves as C4.** The parts, so that a
+  card can be written from them:
+  1. *The thread.* `Firmware` owns a thread `agx-render` behind a small
+     seam with two forms: the thread, which the machine uses, and the
+     call in place, which the tests of the devices keep. The renderer
+     lives on the thread (`Renderer` is `Send` already). The host
+     device then opens and works on one thread, where today it is used
+     from whichever thread rang (five vCPU threads in GZ32o).
+  2. *The job in flight.* At the start operation the engine hands the
+     `Job` and the `UserVm` to the thread, keeps where it stands (the
+     queue, the command, the place in the microsequence, the retire
+     data) and returns. `Engine::run` starts no job while one is in
+     flight, as it starts none while the firmware is halted. So jobs
+     keep today's order, one at a time, and the handoff lock and the
+     current slot stay the firmware's for the job, as today.
+  3. *The doorbell write* returns when the job is handed over. A pipe
+     doorbell during a flight records its queue and starts nothing. A
+     device control message is taken at once: `DestroyContext` drops
+     the queues of its context and moves the read pointer, inside the
+     driver's second (GF69); its drop of the cached translations waits
+     for the `UserVm` to come back, which the start of the next job
+     does anyway. `RecoverChannel` retires its job at once, and the
+     queue it frees runs after the flight. A flush request of the
+     kernel's half is answered at
+     once, one of a user context when the job is back (GR31).
+  4. *Completion.* The thread puts the result and the `UserVm` into a
+     slot it shares with the firmware and calls a waker that the
+     machine gave: it takes the ASC's mutex and calls `poll_firmware`.
+     `Firmware::poll` finds the result, runs the rest of the
+     microsequence, writes the stamps, gives the handoff lock back,
+     sends `Flag` and the receive doorbell and raises the interrupt:
+     GF68's path, in GF68's order, from another thread. An interrupt
+     line may be set from any thread (`vcpu/emulated.rs`). The
+     machine's poll is the second way to the same call, a millisecond
+     later at most.
+  5. *The deadline.* GD32 does not change: the renderer notes its time
+     at the start of `run` and checks it between submissions, on
+     whichever thread it runs. The value stays GQ17's 10 s. Its reason
+     changes: off the vCPU thread it bounds the host GPU and the
+     guest's 100 s, and no longer a held vCPU.
+  6. *Stopping a flight.* The place that checks the deadline also reads
+     a flag. A stop of the ASC's CPU, a reset of the machine and the
+     power domain going off set it, wait for the thread (at most one
+     submission) and drop the result. A snapshot does not stop a job:
+     `save` waits for the flight to end, so that a saved state never
+     holds one and guest RAM is not written under the save (GU33).
+
+**The risks.**
+
+- **GR30. Two long jobs in one call pass 21 s under C1.** Each is
+  inside its deadline and the guest prints a stall, which fails a run
+  as T8 did. Whether a measured call ran two long jobs is not known:
+  the log has the time of a job and not of a call. GD35's line gives
+  the time of a call from then on.
+- **GR31. C4 makes the guest's memory move under a job more often.**
+  Today seven of eight vCPUs run during a job, and with C4 all eight.
+  It is no new kind of input: every address and count the renderer
+  reads has its bound (GR8). A flush request of a user context during
+  a flight waits for the job's end, which can pass the driver's second
+  (GF69). The driver sends none for the context of a running job
+  before it has the handoff lock, which the firmware holds (GF67), so
+  only a guest that does not behave as the driver read here meets it.
+- **GR32. C4 changes the order of what a test sees.** A test at the
+  device seam that expects the stamps when the doorbell write returns
+  must wait for the event. The form of the seam that calls in place
+  keeps the device tests as they are, and the tests at S1 already wait
+  for the guest.
+
+**The unknowns.**
+
+- **GU32.** The longest time one call holds a vCPU once GD32 is in, and
+  how many jobs it ran. GD35's line gives it in the next rerun of the
+  sample on lavapipe, and on RADV at the next run there.
+- **GU33.** Where a snapshot of the `apple` machine saves guest RAM
+  relative to the devices. GZ32y reads it before it writes the wait of
+  GD36 part 6.
+
+**The cards**, in the form of the GZ table. The rules of the GZ table
+hold, with the lines of GR9 and MD15. No test asserts a time.
+
+| Card | Title | What to do | Proof | Size | After | With |
+|---|---|---|---|---|---|---|
+| GZ32x | asahi GPU: the machine's poll does not wait for a job, and a long call is named | GD35: `try_lock` on the GPU's ASC in `Peripherals::poll` (`apple.rs`), the time and the job count of a call in `Firmware::receive` and `poll` (`apple/agx.rs`) with the line past one second. GU32. *Est.* 60 lines with tests. | Tests: at the ASC, with a test renderer that waits for a channel: while a doorbell write is inside it on one thread, the machine's GPU step on another returns, and after the release the job's `Flag` is in the event channel. With the test's clock, a call that runs two jobs of 3 s gives one line that names 6 s and two jobs, and a call of 0.5 s gives none. | S | none | GZ32w |
+| GZ32y | asahi GPU: the renderer runs on a thread of its own | Only if GQ19 says so. GD36, parts 1 to 6: the seam and the thread (`apple/agx.rs`), the job in flight and the messages during it (`queue.rs`), the waker (`apple/asc.rs`, `apple.rs` of the VMM), the flag beside GD32's check (`vulkan.rs`, `vulkan_kernels.rs`), the wait of `save`. GU33. *Est.* 600 lines with tests. | Tests: at the engine, with a renderer that waits: when the doorbell write has returned, no stamp is written, no `Flag` is sent and the handoff names the job's context; a second pipe doorbell starts nothing; a `DestroyContext` of another context moves the read pointer during the flight; after the release and one poll the stamps, the `Flag` and the receive doorbell are there and the second job starts. A stop of the ASC's CPU during a flight leaves no stamp and no event. `save` during a flight returns a state with no job in flight. At S1 the tests of the Apple GPU pass unchanged, and the line of a job names `agx-render`. The 37 again in the lavapipe container: 37 pass, and no line of GD35 names a vCPU. | M | GZ32w, GZ32x | none |
+
+**Recommendation.** Card GZ32x now: it is small, it frees the serial
+ports, the agent's channel and the rest of the machine's poll from the
+GPU, and it measures what is left. Keep C1 for the renderer until that
+measurement or a goal asks for C4. With the deadline at 10 s the one
+failure that the held vCPU caused cannot come from one job, the other
+seven vCPUs run (GF62), and on RADV no job of the 37 passed 1.87 s. C4
+is right in kind and costs a size M in the files that most GPU cards
+change, with a job in flight, a stop and a wait in the snapshot to keep
+correct from then on. It is worth that when a call is measured past
+15 s (three quarters of the guest's 21 s) in a rerun, or when a guest
+desktop that stays smooth under a slow job becomes a goal. Do not build
+C2, C3 or C5.
+
+- **GQ19. Is GZ32y built?** O1: yes, after GZ32w and GZ32x: no vCPU is
+  held by a job again, for a size M now. O2: when GZ32x's line shows a
+  call past 15 s in a rerun, or when the operator names the smooth
+  desktop as a goal: until then C1 with the deadline. O3: no, C1 for
+  good, and GR30 is accepted. Recommended: O2. Only the operator can
+  weigh a size M against a failure that the deadline has made rare.
 
 ### Risks of GS3
 

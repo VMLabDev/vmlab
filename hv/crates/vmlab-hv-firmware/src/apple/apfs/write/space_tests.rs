@@ -153,6 +153,7 @@ fn full(block_count: u64, first: u64) -> ContainerSpec {
     let mut records = bare(false, 1);
     records.push(testing::inode(16, 2, S_IFREG | 0o644, 1, Some((len, len))));
     records.push(testing::drec(2, "fill", 16, S_IFREG, false));
+    records.push(testing::dstream_id(16, 1));
     records.push(testing::file_extent(16, 0, len, first));
     let mut v = VolumeSpec::new("Data", APFS_VOL_ROLE_DATA, [9; 16]);
     v.normalization_insensitive = false;
