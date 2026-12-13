@@ -31,12 +31,22 @@
 //! - [`spaceman`]: the space manager, its free queues and the reaper
 //!   (AW2, AW9; card MC12b2), from the facts S1 to S18 of
 //!   [`super::spaceman::FACTS`] (MQ13).
-//! - [`content`]: the content of the composed disk that needs no Apple
-//!   file (AW11 in part; card MC12d-w): the data volume with the folders
-//!   the system volume links to, the agent with its launch description,
-//!   an empty VM volume, and the choices of [`content::FIRST_BOOT`].
+//! - [`content`]: the content of the composed disk (AW11; cards MC12d-w
+//!   and MC12d-w2): the data volume with the folders the system volume
+//!   links to, the agent with its launch description, an empty VM volume,
+//!   the Preboot volume with the boot objects given at build time, and the
+//!   choices of [`content::FIRST_BOOT`].
+//! - [`inplace`]: a volume of the user's container, its sealed system
+//!   volume, kept at the same block addresses byte for byte, with this
+//!   writer's space manager and object map around it (AW7's writer part,
+//!   card MC12c-w4; O52, O53).
+//! - [`disk`]: the disk composer of B6b (MN20; card MC12c-c), one call
+//!   from the user's container, the firmlinks, the boot objects and the
+//!   agent to the whole disk: the GPT, the container around the system
+//!   volume in place, the data, Preboot and VM volumes.
 //!
-//! What the writer does not write: a sealed volume, a clone, a sparse file,
+//! What the writer does not write: a sealed volume (it keeps one in place,
+//! [`inplace`]), a clone, a sparse file,
 //! encryption (AW10: every volume has APFS_FS_UNENCRYPTED). The file
 //! extents a caller puts in a volume's records name blocks the caller
 //! fills; the writer places nothing there and marks them in use. The data
@@ -59,8 +69,10 @@
 
 pub mod btree;
 pub mod content;
+pub mod disk;
 pub mod files;
 pub mod gpt;
+pub mod inplace;
 pub mod spaceman;
 pub mod volume;
 
@@ -69,7 +81,11 @@ mod content_tests;
 #[cfg(test)]
 mod data_tests;
 #[cfg(test)]
+mod disk_tests;
+#[cfg(test)]
 mod files_tests;
+#[cfg(test)]
+mod inplace_tests;
 #[cfg(test)]
 mod snap_tests;
 #[cfg(test)]
@@ -153,11 +169,16 @@ impl Image {
 
     /// Write the image into `file`, which becomes `size` bytes long.
     pub fn write_to(&self, file: &std::fs::File) -> Result<(), String> {
-        use std::os::unix::fs::FileExt;
         file.set_len(self.size)
             .map_err(|e| format!("sizing the image: {e}"))?;
+        self.write_pieces(file, 0)
+    }
+
+    /// Write the pieces of the image into `file`, `base` bytes in.
+    pub fn write_pieces(&self, file: &std::fs::File, base: u64) -> Result<(), String> {
+        use std::os::unix::fs::FileExt;
         for (offset, bytes) in &self.pieces {
-            file.write_all_at(bytes, *offset)
+            file.write_all_at(bytes, base + *offset)
                 .map_err(|e| format!("writing {} bytes at {offset}: {e}", bytes.len()))?;
         }
         Ok(())
@@ -209,8 +230,13 @@ pub(crate) fn put64(b: &mut [u8], at: usize, v: u64) {
 
 /// An object header (page 10), without its checksum.
 pub(crate) fn header(b: &mut [u8], oid: u64, type_and_flags: u32, subtype: u32) {
+    header_at(b, oid, type_and_flags, subtype, XID);
+}
+
+/// An object header of transaction `xid`.
+pub(crate) fn header_at(b: &mut [u8], oid: u64, type_and_flags: u32, subtype: u32, xid: u64) {
     put64(b, 8, oid);
-    put64(b, 16, XID);
+    put64(b, 16, xid);
     put32(b, 24, type_and_flags);
     put32(b, 28, subtype);
 }
@@ -302,6 +328,18 @@ impl Alloc {
         flags: u32,
         snapshots: &[u64],
     ) -> Result<u64, String> {
+        let maps: Vec<(u64, u64, u64)> = maps.iter().map(|(o, p)| (*o, XID, *p)).collect();
+        self.omap_at(&maps, flags, snapshots)
+    }
+
+    /// [`Alloc::omap`] of (identifier, transaction, block) entries: a
+    /// volume kept in place keeps its transaction ([`inplace`]).
+    pub fn omap_at(
+        &mut self,
+        maps: &[(u64, u64, u64)],
+        flags: u32,
+        snapshots: &[u64],
+    ) -> Result<u64, String> {
         let snap_tree = if snapshots.is_empty() {
             None
         } else {
@@ -322,10 +360,10 @@ impl Alloc {
         maps.sort();
         let records: Vec<(Vec<u8>, Vec<u8>)> = maps
             .iter()
-            .map(|(oid, paddr)| {
+            .map(|(oid, xid, paddr)| {
                 let mut k = vec![0; 16];
                 put64(&mut k, 0, *oid);
-                put64(&mut k, 8, XID);
+                put64(&mut k, 8, *xid);
                 let mut v = vec![0; 16];
                 put32(&mut v, 4, self.block_size);
                 put64(&mut v, 8, *paddr);
@@ -359,6 +397,15 @@ pub fn max_file_systems(size: u128) -> u32 {
 
 /// Write the container of `spec`.
 pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
+    write_around(spec, None)
+}
+
+/// Write the container of `spec` around `kept`, a volume whose blocks stay
+/// where the source has them ([`inplace`]). Without one this is [`write`].
+pub(crate) fn write_around(
+    spec: &ContainerSpec,
+    kept: Option<&inplace::InPlace>,
+) -> Result<Image, String> {
     let bs = spec.block_size;
     if !(NX_MINIMUM_BLOCK_SIZE..=NX_MAXIMUM_BLOCK_SIZE).contains(&bs) || !bs.is_power_of_two() {
         return Err(fail(&rules::BLOCK_SIZE, format!("a block of {bs} bytes")));
@@ -371,16 +418,27 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
         ));
     }
     let max_fs = max_file_systems(size);
-    if spec.volumes.len() > max_fs as usize {
+    let count = spec.volumes.len() + usize::from(kept.is_some());
+    if count > max_fs as usize {
         return Err(fail(
             &rules::NX_MAX_FILE_SYSTEMS,
-            format!(
-                "{} volumes in a container of {size} bytes, which holds {max_fs}",
-                spec.volumes.len()
-            ),
+            format!("{count} volumes in a container of {size} bytes, which holds {max_fs}"),
         ));
     }
-    volume::check_groups(&spec.volumes)?;
+    if let Some(k) = kept {
+        k.fits(bs, spec.block_count, max_fs)?;
+    }
+    volume::check_groups(
+        &spec.volumes,
+        kept.and_then(|k| k.group.map(|g| (k.role, g))),
+    )?;
+    // The index of each volume in nx_fs_oid: the kept volume keeps its own,
+    // which its superblock names (apfs_fs_index), and the others take the
+    // rest in order.
+    let indices: Vec<usize> = (0..)
+        .filter(|i| kept.is_none_or(|k| k.index != *i))
+        .take(spec.volumes.len())
+        .collect();
 
     let desc_base = 1u64;
     let data_base = desc_base + u64::from(DESC_BLOCKS);
@@ -389,11 +447,24 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
     let probe = spaceman::Plan::new(bs, spec.block_count, 0)?;
     let eph_blocks = probe.spaceman_blocks() + 3;
     let data_blocks = DATA_BLOCKS.max(eph_blocks);
-    let plan = spaceman::Plan::new(bs, spec.block_count, data_base + u64::from(data_blocks))?;
+    let data_end = data_base + u64::from(data_blocks);
+    let mut kept_blocks = kept.map(|k| k.blocks.clone()).unwrap_or_default();
+    // The ring and the internal pool go right after the checkpoint areas, or
+    // after the kept blocks that lie there (AW7).
+    let plan = match kept {
+        Some(k) => {
+            k.outside_fixed(data_end)?;
+            inplace::place_plan(bs, spec.block_count, data_end, &mut kept_blocks)?
+        }
+        None => spaceman::Plan::new(bs, spec.block_count, data_end)?,
+    };
 
     let mut reserved = Blocks::new();
     for v in &spec.volumes {
         for (first, count) in volume::file_extents(v.records.as_deref().unwrap_or(&[]), bs)? {
+            if let Some(k) = kept {
+                k.outside_extent(&mut kept_blocks, &v.name, first, count)?;
+            }
             if first < plan.end() || first.saturating_add(count) > spec.block_count {
                 return Err(fail(
                     &rules::FILE_EXTENT,
@@ -408,11 +479,16 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
             reserved.add(first, count);
         }
     }
+    for &(first, count) in kept_blocks.ranges() {
+        reserved.add(first, count);
+    }
     let mut a = Alloc {
         block_size: bs,
         block_count: spec.block_count,
         next_block: plan.end(),
-        next_oid: OID_RESERVED_COUNT,
+        // The kept volume's identifiers stay below the source's
+        // nx_next_oid; the writer's start there.
+        next_oid: kept.map_or(OID_RESERVED_COUNT, |k| k.next_oid.max(OID_RESERVED_COUNT)),
         image: Image::new(spec.block_count * u64::from(bs)),
         reserved: reserved.clone(),
         used: Blocks::new(),
@@ -420,14 +496,22 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
     };
 
     // The volumes, and the container's object map that finds them.
-    let mut fs_oids = Vec::new();
+    let mut fs_oids = vec![0u64; max_fs as usize];
     let mut nx_maps = Vec::new();
-    for (index, v) in spec.volumes.iter().enumerate() {
+    for (v, &index) in spec.volumes.iter().zip(&indices) {
         let (oid, addr) = volume::write(&mut a, v, index as u32, spec.time)?;
-        fs_oids.push(oid);
-        nx_maps.push((oid, addr));
+        fs_oids[index] = oid;
+        nx_maps.push((oid, XID, addr));
     }
-    let omap_addr = a.omap(&nx_maps, OMAP_MANUALLY_MANAGED, &[])?;
+    if let Some(k) = kept {
+        fs_oids[k.index] = k.oid;
+        nx_maps.push((k.oid, k.omap_xid, k.addr));
+    }
+    let omap_addr = a.omap_at(&nx_maps, OMAP_MANUALLY_MANAGED, &[])?;
+    // The checkpoint's transaction: [`XID`], or the source's checkpoint's
+    // when a volume is kept, so that the reader finds the kept volume's
+    // virtual objects as of it (page 44, O52).
+    let cp_xid = kept.map_or(XID, |k| k.xid.max(XID));
 
     // The checkpoint: its ephemeral objects in the data area, its mapping
     // block and superblock in the descriptor area (pages 26, 30 and 40).
@@ -456,7 +540,7 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
             spaceman: spaceman_oid,
             ip_free_queue: ip_fq_oid,
             main_free_queue: main_fq_oid,
-            xid: XID,
+            xid: cp_xid,
         },
     )?;
     for (addr, bytes) in sm.blocks {
@@ -464,17 +548,18 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
     }
     a.image
         .put(spaceman_addr * u64::from(bs), sm.spaceman.clone());
-    a.put_block(reaper_addr, spaceman::reaper(bs, reaper_oid, XID));
+    a.put_block(reaper_addr, spaceman::reaper(bs, reaper_oid, cp_xid));
     a.put_block(ip_fq_addr, sm.ip_free_queue);
     a.put_block(main_fq_addr, sm.main_free_queue);
 
     let map_addr = desc_base;
     let mut map = a.zeroed();
-    header(
+    header_at(
         &mut map,
         map_addr,
         OBJ_PHYSICAL | OBJECT_TYPE_CHECKPOINT_MAP,
         0,
+        cp_xid,
     );
     put32(&mut map, 32, CHECKPOINT_MAP_LAST);
     let mappings = [
@@ -514,11 +599,12 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
     a.put_block(map_addr, map);
 
     let mut sb = a.zeroed();
-    header(
+    header_at(
         &mut sb,
         OID_NX_SUPERBLOCK,
         OBJ_EPHEMERAL | OBJECT_TYPE_NX_SUPERBLOCK,
         0,
+        cp_xid,
     );
     put32(&mut sb, 32, NX_MAGIC);
     put32(&mut sb, 36, bs);
@@ -526,7 +612,7 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
     put64(&mut sb, 64, NX_INCOMPAT_VERSION2);
     sb[72..88].copy_from_slice(&spec.uuid);
     put64(&mut sb, 88, a.next_oid);
-    put64(&mut sb, 96, XID + 1);
+    put64(&mut sb, 96, cp_xid + 1);
     put32(&mut sb, 104, DESC_BLOCKS);
     put32(&mut sb, 108, data_blocks);
     put64(&mut sb, 112, desc_base);

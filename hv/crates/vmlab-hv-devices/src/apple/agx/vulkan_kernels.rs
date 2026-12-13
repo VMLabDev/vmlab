@@ -1588,7 +1588,8 @@ impl compute::Dispatcher for Dispatches<'_> {
             if !self.submitted {
                 return Ok(());
             }
-            // GZ31o (M2 of `GZ31-REPORT.md`): a launch whose threads save
+            // M2 of `hv/docs/plans/phase-asahi/gz31-report/GZ31o.md`:
+            // a launch whose threads save
             // themselves was submitted as it was recorded (#1912), and
             // left no command buffer. The images it wrote are copied out
             // and written back, and GD4's copies too, all the same: before,

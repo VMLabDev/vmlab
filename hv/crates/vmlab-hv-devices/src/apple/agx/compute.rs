@@ -955,7 +955,8 @@ pub fn run(
     let mut translating = std::time::Duration::ZERO;
     let mut dispatched = 0usize;
     let mut pending = false;
-    // GZ31b (C2 of `GZ31-REPORT.md`): the job holds host storage images
+    // C2 of `hv/docs/plans/phase-asahi/gz31-report/GZ31b.md`:
+    // the job holds host storage images
     // since the last `forget_images`, and a dispatch since the last wait
     // stores by address.
     let mut held: Vec<WrittenImage> = Vec::new();
@@ -1061,7 +1062,8 @@ pub fn run(
             device.forget_images();
             held.clear();
         }
-        // GZ31o (M1, M2 of `GZ31-REPORT.md`): a storage image that is
+        // M1, M2 of `hv/docs/plans/phase-asahi/gz31-report/GZ31o.md`:
+        // a storage image that is
         // another view of the texels of an image the job holds, in another
         // format or layout (Mesa's copies view an image in a format of
         // their own, a reinterpreting view in the view's), is a host image

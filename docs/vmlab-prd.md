@@ -3517,10 +3517,18 @@ m1n1, U-Boot and Linux.
   the J274's boot set out of it as the image holds it (the kernel file
   `kernelcache.release.mac13g`, `DeviceTree.j274ap.im4p`, the static trust
   cache and the SEP firmware, each checked by the size and SHA-256 of
-  `MC2-REPORT.md`) for sealing beside the disk, and then needs the disk
-  composer of B6b (card MC12). Until every part of the composer is built
-  the build refuses after the boot set, naming each missing part (AW6,
-  AW7, AW8, AW11) and its card (MC12c, MC12d). The sealed record carries
+  `MC2-REPORT.md`) for sealing beside the disk, and then composes the disk
+  with the disk composer of B6b (MN20): the system volume of the image's
+  `OS` member kept in place, the data volume with the firmlink targets and
+  the agent with its launch description, the Preboot volume with the four
+  files of the boot set under `restore/`, and an empty VM volume, behind a
+  GPT. The composed disk is the template's disk; no build VM boots. The
+  `OS` member is a UDIF disk image, which the composer does not read: it
+  refuses it by that name (MU18), so the build of the real restore image
+  stops after the boot set. A part of the composer that is not built is
+  refused by its code and its card. The seal step puts the four files of the
+  boot set beside the disk, and the store refuses to install a macOS
+  version whose staging lacks one, by its name. The sealed record carries
   the mark `apple-derived` (A3), also as a file `apple-derived` beside the
   record that every read of the record honours, so no rewrite clears it; a
   template layered on a marked one inherits it. `template push` and

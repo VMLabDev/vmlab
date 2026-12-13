@@ -15,10 +15,16 @@
 //!    set"). They are sealed beside the disk, as `store::M1N1_FILE` sits
 //!    beside an Asahi disk, and the boot stage of vmlab-hv reads them
 //!    (`Boot::AppleKernelCollection`);
-//! 3. composes the disk with the APFS writer of B6b (card MC12). The writer
-//!    is built in parts, and the parts that are not built yet are a list
-//!    here ([`COMPOSER`]): while one is missing the build refuses, naming
-//!    each missing part and the card that builds it.
+//! 3. composes the disk with the disk composer of B6b (MN20, card MC12;
+//!    `vmlab_hv_firmware::apple::apfs::write::disk`): the user's system
+//!    volume in place, taken from the image's `OS` member ([`OS_MEMBER`]),
+//!    the data volume with the firmlink targets and the agent of MC13 with
+//!    its launch description, the Preboot volume with the four files of the
+//!    boot set (FB9), and an empty VM volume, behind a GPT. The parts of the
+//!    composer are a list here ([`COMPOSER`]); while one is missing the
+//!    build refuses, naming it and its card. The composer refuses by name
+//!    what it cannot read: the `OS` member of the restore image is a UDIF
+//!    disk image, which no part of vmlab reads yet (MU18).
 //!
 //! The template the build seals carries the mark `apple-derived` (A3,
 //! `store::APPLE_DERIVED_FILE`): `template push`, `export` and the release
@@ -36,6 +42,8 @@ use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
 use super::apple_assets::{self, Asset, u16_at, u32_at, u64_at};
+use vmlab_hv_firmware::apple::apfs::Window;
+use vmlab_hv_firmware::apple::apfs::write::{content, disk};
 
 /// One file of the macOS boot set, as the restore image of the manifest
 /// holds it, and the name it is sealed under beside the template's disk.
@@ -109,18 +117,48 @@ impl BootSet {
         }
     }
 
-    /// The files of the set that are not there.
-    pub fn missing(&self) -> Vec<&Path> {
+    /// Copy the four files of the set into the staging directory `staging`
+    /// under their sealed names, so that the version the store installs
+    /// from it carries them beside its disk (F4 of the review of MC14). A
+    /// file of the set that is not there is refused by its name.
+    pub fn seal_into(&self, staging: &Path) -> Result<()> {
+        let missing = self.missing();
+        ensure!(
+            missing.is_empty(),
+            "the macOS boot set to seal lacks {}",
+            missing
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        for (from, f) in self.files().into_iter().zip(BOOT_SET) {
+            let to = staging.join(f.file);
+            std::fs::copy(from, &to).with_context(|| {
+                format!(
+                    "sealing the boot set's {} ({}) as {}",
+                    from.display(),
+                    f.key,
+                    to.display()
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The set's four files, in the order of [`BOOT_SET`].
+    fn files(&self) -> [&Path; 4] {
         [
             &self.kernelcache,
             &self.device_tree,
             &self.trust_cache,
             &self.sep_firmware,
         ]
-        .into_iter()
-        .filter(|p| !p.is_file())
-        .map(PathBuf::as_path)
-        .collect()
+    }
+
+    /// The files of the set that are not there.
+    pub fn missing(&self) -> Vec<&Path> {
+        self.files().into_iter().filter(|p| !p.is_file()).collect()
     }
 }
 
@@ -142,7 +180,7 @@ pub struct Part {
 /// is marked built when its writer is merged (in
 /// `hv/crates/vmlab-hv-firmware/src/apple/apfs/write/`); the card that
 /// builds a part flips its line.
-pub const COMPOSER: [Part; 9] = [
+pub const COMPOSER: [Part; 10] = [
     Part {
         code: "AW1",
         what: "the GPT, the container superblock, the checkpoint areas and maps",
@@ -176,27 +214,33 @@ pub const COMPOSER: [Part; 9] = [
     Part {
         code: "AW6",
         what: "the records of a writable volume: inodes, directory entries, data streams, extents",
-        card: "MC12c",
-        built: None,
+        card: "MC12c-w1, MC12c-w2",
+        built: Some("apfs::write::files, apfs::write::volume"),
     },
     Part {
         code: "AW7",
         what: "the sealed system volume in place, from the user's container",
-        card: "MC12c",
-        built: None,
+        card: "MC12a, MC12c-w4",
+        built: Some("apfs::write::inplace"),
     },
     Part {
         code: "AW8",
         what: "the snapshot the system boots from",
-        card: "MC12c",
-        built: None,
+        card: "MC12c-w3",
+        built: Some("apfs::write::volume"),
     },
     Part {
         code: "AW11",
         what: "the content: the Preboot volume, the data volume, the agent with its launch \
                description",
-        card: "MC12d",
-        built: None,
+        card: "MC12d-w, MC12d-w2",
+        built: Some("apfs::write::content"),
+    },
+    Part {
+        code: "MN20",
+        what: "the composer of the whole disk from its inputs",
+        card: "MC12c-c",
+        built: Some("apfs::write::disk"),
     },
 ];
 
@@ -318,9 +362,9 @@ fn members(dir: &[u8]) -> Result<Vec<Member>> {
     Ok(out)
 }
 
-/// Copy the member `m` of the archive `file` to `dest`, inflating it when
-/// it is deflated, and return the SHA-256 of what was written.
-fn extract(file: &mut File, m: &Member, dest: &Path) -> Result<String> {
+/// The offset of the data of the member `m` in the archive `file`: past its
+/// local header, its name and its extra field.
+fn data_offset(file: &mut File, m: &Member) -> Result<u64> {
     let mut header = [0u8; 30];
     file.seek(SeekFrom::Start(m.local))?;
     file.read_exact(&mut header)
@@ -332,7 +376,14 @@ fn extract(file: &mut File, m: &Member, dest: &Path) -> Result<String> {
         m.local
     );
     let skip = u16_at(&header, 26).unwrap_or(0) + u16_at(&header, 28).unwrap_or(0);
-    file.seek(SeekFrom::Start(m.local + 30 + skip))?;
+    Ok(m.local + 30 + skip)
+}
+
+/// Copy the member `m` of the archive `file` to `dest`, inflating it when
+/// it is deflated, and return the SHA-256 of what was written.
+fn extract(file: &mut File, m: &Member, dest: &Path) -> Result<String> {
+    let at = data_offset(file, m)?;
+    file.seek(SeekFrom::Start(at))?;
     let raw = Read::by_ref(file).take(m.compressed);
     let mut reader: Box<dyn Read + '_> = match m.method {
         0 => Box::new(raw),
@@ -444,17 +495,197 @@ pub fn restore_image_of(def: &crate::config::model::TemplateDef, root: &Path) ->
     }
 }
 
-/// The steps of a macOS template build up to the disk: the check of the
-/// restore image, the boot set into `work`, then the composer, which
-/// refuses while a part of it is missing ([`COMPOSER`]). Returns the boot
-/// set in `work` once the composer can write the disk; it cannot yet, so
-/// today this ends in the composer's refusal.
+/// The member of the restore image that holds the system volume: the
+/// build identity's `OS`, a UDIF disk image of 7,481,685,376 bytes stored
+/// in the zip (`MC2-REPORT.md`, "The boot set" and MU18).
+pub const OS_MEMBER: &str = "096-63007-081.dmg";
+
+/// The size of a macOS template's disk when the definition names none.
+pub const DEFAULT_DISK: u64 = 20 << 30;
+
+/// What the steps of a macOS build up to the seal leave in the work
+/// directory: the boot set, and the composed disk, a raw image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prepared {
+    pub boot: BootSet,
+    pub disk: PathBuf,
+    /// The Preboot volume's directory of the volume group (FB7, FB12).
+    pub preboot_dir: String,
+}
+
+/// The inputs of [`compose_disk`] that are not the restore image.
+pub struct DiskPlan<'a> {
+    /// The boot set's table and the directory its files were taken into.
+    pub set: &'a [BootFile],
+    pub boot_dir: &'a Path,
+    /// The member of the image that holds the system volume.
+    pub os_member: &'a str,
+    /// The agent binary for `aarch64-apple-darwin` (MC13).
+    pub agent: &'a [u8],
+    /// The disk's size in bytes.
+    pub size: u64,
+    /// The work directory, for a deflated `os_member` taken out first.
+    pub work: &'a Path,
+}
+
+/// The boot objects of the Preboot volume: the files of the boot set, each
+/// at its path in the restore image under `restore/` (FB8, FB9; N1 of the
+/// review of #2214).
+pub fn boot_objects(set: &[BootFile]) -> Vec<content::BootObject> {
+    content::restore_objects(set.iter().map(|f| f.member))
+}
+
+/// Fresh identifiers for a composed disk.
+fn fresh_uuids() -> disk::Uuids {
+    disk::Uuids {
+        disk: rand::random(),
+        partition: rand::random(),
+        container: rand::random(),
+        data: rand::random(),
+        preboot: rand::random(),
+        vm: rand::random(),
+        group: rand::random(),
+    }
+}
+
+/// Compose the disk of a macOS template into the raw image `out` with the
+/// disk composer of B6b: the system volume from the member `os_member` of
+/// the restore image `ipsw`, the boot set's files from `plan.boot_dir` on
+/// the Preboot volume, the agent on the data volume. A stored member is
+/// read where it lies in the image; a deflated one is taken out into the
+/// work directory first. What the composer cannot read or refuses it names.
+/// Returns the Preboot volume's directory of the volume group.
+pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<String> {
+    let mut file = File::open(ipsw)
+        .with_context(|| format!("reading the restore image {}", ipsw.display()))?;
+    let size = file.metadata()?.len();
+    let dir = apple_assets::zip_directory(&mut file, size)?.with_context(|| {
+        format!(
+            "{} is not a zip archive, as a restore image is",
+            ipsw.display()
+        )
+    })?;
+    let m = members(&dir)?
+        .into_iter()
+        .find(|m| m.name == plan.os_member)
+        .with_context(|| {
+            format!(
+                "the restore image has no {} (OS), which holds the system volume",
+                plan.os_member
+            )
+        })?;
+    let taken;
+    let (source, offset, len): (&File, u64, u64) = if m.method == 0 {
+        ensure!(
+            m.compressed == m.size,
+            "{} is stored with {} bytes in the zip and {} in its directory",
+            m.name,
+            m.compressed,
+            m.size
+        );
+        let at = data_offset(&mut file, &m)?;
+        (&file, at, m.size)
+    } else {
+        let to = plan.work.join("os.img");
+        extract(&mut file, &m, &to)?;
+        taken = File::open(&to).with_context(|| format!("reading {}", to.display()))?;
+        (&taken, 0, m.size)
+    };
+    let image = Window {
+        inner: source,
+        offset,
+        len,
+    };
+    let container =
+        disk::user_container(&image).map_err(|e| anyhow::anyhow!("{} (OS): {e}", m.name))?;
+    let inputs = disk::Inputs {
+        container: &container,
+        firmlinks: None,
+        boot_objects: boot_objects(plan.set),
+        agent: plan.agent,
+        size: plan.size,
+        uuids: fresh_uuids(),
+        time: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64),
+    };
+    let mut read = |name: &str| -> std::result::Result<Option<Vec<u8>>, String> {
+        let Some(f) = plan.set.iter().find(|f| f.member == name) else {
+            return Ok(None);
+        };
+        let path = plan.boot_dir.join(f.file);
+        match std::fs::read(&path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    };
+    let composed = disk::compose(&inputs, &mut read)
+        .map_err(|e| anyhow::anyhow!("the disk composer of B6b: {e}"))?;
+    let out_file = File::create(out).with_context(|| format!("cannot create {}", out.display()))?;
+    composed
+        .write_to(&out_file)
+        .map_err(|e| anyhow::anyhow!("writing the composed disk {}: {e}", out.display()))?;
+    out_file.sync_all()?;
+    Ok(content::group_dir(composed.preboot_group))
+}
+
+/// The steps of a macOS template build up to the seal, on the restore image
+/// `image`: the boot set of `set` into `work`, then the disk composed into
+/// `work`. The build's own check of the image against the manifest comes
+/// before ([`prepare`]); the made-up machine of the tests starts here.
+pub fn prepare_from(
+    image: &Path,
+    set: &[BootFile],
+    os_member: &str,
+    agent: &[u8],
+    size: u64,
+    work: &Path,
+    log: &dyn Fn(String),
+) -> Result<Prepared> {
+    let dest = work.join("boot-set");
+    log(format!(
+        "macos-m1: taking the boot set of the J274 out of the restore image into {}\n",
+        dest.display()
+    ));
+    extract_boot_set(image, set, &dest)?;
+    if let Some(why) = composer_refusal(&COMPOSER) {
+        bail!("{why}");
+    }
+    let disk = work.join("macos-disk.img");
+    log(format!(
+        "macos-m1: composing the disk ({size} bytes) into {}\n",
+        disk.display()
+    ));
+    let preboot_dir = compose_disk(
+        image,
+        &DiskPlan {
+            set,
+            boot_dir: &dest,
+            os_member,
+            agent,
+            size,
+            work,
+        },
+        &disk,
+    )?;
+    Ok(Prepared {
+        boot: BootSet::in_dir(&dest),
+        disk,
+        preboot_dir,
+    })
+}
+
+/// The steps of a macOS template build up to the seal: the check of the
+/// restore image, the boot set into `work`, then the composer
+/// ([`prepare_from`]), with the agent of MC13 for the template's arch.
+/// Returns the boot set and the composed disk, and the agent's version.
 pub fn prepare(
     def: &crate::config::model::TemplateDef,
     root: &Path,
     work: &Path,
     log: &dyn Fn(String),
-) -> Result<BootSet> {
+) -> Result<(Prepared, String)> {
     let image = restore_image_of(def, root)?;
     let asset = apple_assets::entry(apple_assets::RESTORE_IMAGE)?;
     log(format!(
@@ -463,16 +694,19 @@ pub fn prepare(
         asset.repo_path()
     ));
     check_restore_image(&image, &asset, true)?;
-    let dest = work.join("boot-set");
-    log(format!(
-        "macos-m1: taking the boot set of the J274 out of the restore image into {}\n",
-        dest.display()
-    ));
-    extract_boot_set(&image, &BOOT_SET, &dest)?;
-    if let Some(why) = composer_refusal(&COMPOSER) {
-        bail!("template \"{}\": {why}", def.name);
-    }
-    Ok(BootSet::in_dir(&dest))
+    let agent =
+        crate::agent_asset::ensure_agent_asset(crate::agent_asset::AgentOs::Macos, &def.arch)?;
+    let prepared = prepare_from(
+        &image,
+        &BOOT_SET,
+        OS_MEMBER,
+        &agent.read()?,
+        def.disk.unwrap_or(DEFAULT_DISK),
+        work,
+        log,
+    )
+    .with_context(|| format!("template \"{}\"", def.name))?;
+    Ok((prepared, agent.version))
 }
 
 #[cfg(test)]
@@ -691,22 +925,263 @@ mod tests {
         assert!(err.to_string().contains("SHA-256"), "{err}");
     }
 
-    /// The composer refuses by name while a part of B6b is missing, naming
-    /// each such part and its card, and says nothing once all are built.
+    /// Every part of the composer is built (AW6, AW7, AW8 and AW11 among
+    /// them, N2 of the review of #2214), so the build refuses none; a part
+    /// marked missing is refused by its code and its card, and only it.
     #[test]
     fn the_composer_refuses_naming_each_missing_part() {
-        let why = composer_refusal(&COMPOSER).expect("MC12c and MC12d are not built");
-        for p in COMPOSER.iter().filter(|p| p.built.is_none()) {
-            assert!(why.contains(p.code) && why.contains(p.card), "{why}");
+        assert_eq!(composer_refusal(&COMPOSER), None);
+        for code in ["AW6", "AW7", "AW8", "AW11", "MN20"] {
+            assert!(
+                COMPOSER.iter().any(|p| p.code == code && p.built.is_some()),
+                "{code}"
+            );
         }
-        for p in COMPOSER.iter().filter(|p| p.built.is_some()) {
-            assert!(!why.contains(&format!("{} (", p.code)), "{why}");
-        }
-        let all = COMPOSER.map(|p| Part {
-            built: Some("here"),
+        let some = COMPOSER.map(|p| Part {
+            built: (!matches!(p.code, "AW7" | "AW8")).then_some("here"),
             ..p
         });
-        assert_eq!(composer_refusal(&all), None);
+        let why = composer_refusal(&some).expect("two parts are missing");
+        for p in some.iter().filter(|p| p.built.is_none()) {
+            assert!(why.contains(p.code) && why.contains(p.card), "{why}");
+        }
+        for p in some.iter().filter(|p| p.built.is_some()) {
+            assert!(!why.contains(&format!("{} (", p.code)), "{why}");
+        }
+    }
+
+    /// The made-up `OS` image: a GPT disk of 512-byte sectors whose one
+    /// APFS partition holds a container of a system volume alone, with a
+    /// made-up firmlink list, the form MU18 found (`MC2-REPORT.md`) but for
+    /// the UDIF wrapping.
+    fn os_image() -> Vec<u8> {
+        use vmlab_hv_firmware::apple::apfs::Source;
+        use vmlab_hv_firmware::apple::apfs::volume::APFS_VOL_ROLE_SYSTEM;
+        use vmlab_hv_firmware::apple::apfs::write::{
+            ContainerSpec, VolumeSpec, files::FileSpec, gpt, write,
+        };
+        let system = VolumeSpec {
+            case_insensitive: true,
+            files: vec![
+                FileSpec::dir("usr"),
+                FileSpec::dir("usr/share"),
+                FileSpec::with_data(
+                    content::FIRMLINKS_PATH,
+                    b"/Library\tLibrary\n/Users\tUsers\n/private\tprivate\n",
+                ),
+            ],
+            ..VolumeSpec::new("Made-up HD", APFS_VOL_ROLE_SYSTEM, [1; 16])
+        };
+        let container = write(&ContainerSpec {
+            block_size: 4096,
+            block_count: (8 << 20) / 4096,
+            uuid: [5; 16],
+            volumes: vec![system],
+            time: 1_700_000_000_000_000_000,
+        })
+        .unwrap();
+        let (disk, _) = gpt::compose(
+            &gpt::DiskSpec {
+                sector: 512,
+                size: 10 << 20,
+                disk_guid: [7; 16],
+                partition_guid: [8; 16],
+                name: "Made-up HD".into(),
+            },
+            &container,
+            4096,
+        )
+        .unwrap();
+        let mut bytes = vec![0; disk.size() as usize];
+        disk.read_at(0, &mut bytes).unwrap();
+        bytes
+    }
+
+    /// The made-up restore image of a made-up machine: the boot set's
+    /// members and the `OS` member, stored or deflated.
+    fn made_up_ipsw(
+        bodies: &[Vec<u8>; 4],
+        set: &[BootFile; 4],
+        os: &[u8],
+        deflate: bool,
+    ) -> Vec<u8> {
+        let mut entries: Vec<Entry<'_>> = set
+            .iter()
+            .zip(bodies)
+            .map(|(f, body)| Entry {
+                name: f.member,
+                data: body,
+                deflate: true,
+                zip64: false,
+            })
+            .collect();
+        entries.push(Entry {
+            name: OS_MEMBER,
+            data: os,
+            deflate,
+            zip64: false,
+        });
+        zip(&entries)
+    }
+
+    /// The MC14 build of a made-up machine runs through the composer: the
+    /// disk it leaves is a GPT whose container the checker of MC12a
+    /// accepts, the system volume is the image's, the agent is on the data
+    /// volume and the four files of the boot set are on the Preboot volume
+    /// byte for byte; the four files are also beside the disk, and the seal
+    /// step keeps them (F4). Stored and deflated `OS` members alike.
+    #[test]
+    fn the_build_of_a_made_up_machine_runs_through_the_composer() {
+        use vmlab_hv_firmware::apple::apfs::volume::{
+            self as rvolume, APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_SYSTEM,
+            APFS_VOL_ROLE_VM,
+        };
+        use vmlab_hv_firmware::apple::apfs::write::gpt;
+        use vmlab_hv_firmware::apple::apfs::{Window, check, container::Container};
+
+        let bodies = bodies();
+        let set = made_up_set(&bodies);
+        let os = os_image();
+        let agent = b"made-up agent for aarch64-apple-darwin".repeat(300);
+        for deflate in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let ipsw = dir.path().join("restore.ipsw");
+            std::fs::write(&ipsw, made_up_ipsw(&bodies, &set, &os, deflate)).unwrap();
+            let work = dir.path().join("work");
+            std::fs::create_dir_all(&work).unwrap();
+            let size = (2 << 30) + (1 << 20);
+            let prepared =
+                prepare_from(&ipsw, &set, OS_MEMBER, &agent, size, &work, &|_| {}).unwrap();
+
+            // F4: the boot set is beside the disk, and the seal keeps it.
+            let staging = work.join("staging");
+            std::fs::create_dir_all(&staging).unwrap();
+            prepared.boot.seal_into(&staging).unwrap();
+            for (f, body) in BootSet::in_dir(&staging).files().into_iter().zip(&bodies) {
+                assert_eq!(&std::fs::read(f).unwrap(), body, "{}", f.display());
+            }
+
+            let file = File::open(&prepared.disk).unwrap();
+            assert_eq!(file.metadata().unwrap().len(), size);
+            let parts = gpt::partitions(&file, 4096).unwrap();
+            assert_eq!(parts.len(), 1);
+            let part = Window {
+                inner: &file,
+                offset: parts[0].offset(4096),
+                len: parts[0].len(4096),
+            };
+            let report = check::check(&part);
+            assert!(report.accepted(), "{report}");
+            let c = Container::open(&part).unwrap();
+            let vols: Vec<_> = rvolume::volumes(&c)
+                .unwrap()
+                .into_iter()
+                .map(Result::unwrap)
+                .collect();
+            let role = |r: u16| vols.iter().find(|v| v.sb.role == r).unwrap();
+            assert_eq!(role(APFS_VOL_ROLE_SYSTEM).sb.volname, "Made-up HD");
+            let data = role(APFS_VOL_ROLE_DATA);
+            let id = data
+                .lookup(&c, content::AGENT_PATH.trim_start_matches('/'))
+                .unwrap();
+            assert_eq!(data.read_file(&c, id).unwrap(), agent);
+            let pre = role(APFS_VOL_ROLE_PREBOOT);
+            for (f, body) in set.iter().zip(&bodies) {
+                let id = pre
+                    .lookup(
+                        &c,
+                        &format!("{}/restore/{}", prepared.preboot_dir, f.member),
+                    )
+                    .unwrap();
+                assert_eq!(&pre.read_file(&c, id).unwrap(), body, "{}", f.member);
+            }
+            assert!(vols.iter().any(|v| v.sb.role == APFS_VOL_ROLE_VM));
+        }
+    }
+
+    /// The `OS` member of the real restore image is a UDIF disk image,
+    /// which the composer does not read: the build refuses by that name,
+    /// after the boot set is taken out. An image with no `OS` member is
+    /// refused by the member's name.
+    #[test]
+    fn an_os_member_the_composer_cannot_read_is_refused_by_name() {
+        let bodies = bodies();
+        let set = made_up_set(&bodies);
+        let mut udif = vec![0u8; 64 * 1024];
+        let at = udif.len() - 512;
+        udif[at..at + 4].copy_from_slice(b"koly");
+        let dir = tempfile::tempdir().unwrap();
+        let ipsw = dir.path().join("restore.ipsw");
+        std::fs::write(&ipsw, made_up_ipsw(&bodies, &set, &udif, false)).unwrap();
+        let err = prepare_from(
+            &ipsw,
+            &set,
+            OS_MEMBER,
+            b"agent",
+            3 << 30,
+            dir.path(),
+            &|_| {},
+        )
+        .unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("UDIF") && err.contains(OS_MEMBER), "{err}");
+        assert!(
+            BootSet::in_dir(&dir.path().join("boot-set"))
+                .missing()
+                .is_empty()
+        );
+
+        let err = prepare_from(
+            &ipsw,
+            &set,
+            "no-such.dmg",
+            b"agent",
+            3 << 30,
+            dir.path(),
+            &|_| {},
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("no-such.dmg"), "{err:#}");
+    }
+
+    /// The Preboot volume's list is the four files of the boot set, each at
+    /// its path in the restore image under `restore/` (FB9).
+    #[test]
+    fn the_boot_objects_are_the_four_files_of_the_boot_set() {
+        let objects = boot_objects(&BOOT_SET);
+        assert_eq!(objects.len(), 4);
+        for (o, f) in objects.iter().zip(BOOT_SET) {
+            assert_eq!(o.source, f.member);
+            assert_eq!(o.path, format!("restore/{}", f.member));
+        }
+    }
+
+    /// F4 of the review of MC14: the seal step copies the four files of
+    /// the boot set into the staging directory under their sealed names,
+    /// byte for byte, and refuses a set that lacks one, by its name.
+    #[test]
+    fn the_seal_step_keeps_the_four_boot_files() {
+        let work = tempfile::tempdir().unwrap();
+        let set = BootSet::in_dir(&work.path().join("boot-set"));
+        std::fs::create_dir_all(work.path().join("boot-set")).unwrap();
+        for (i, f) in set.files().into_iter().enumerate() {
+            std::fs::write(f, format!("made-up boot file {i}")).unwrap();
+        }
+        let staging = work.path().join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        set.seal_into(&staging).unwrap();
+        let sealed = BootSet::in_dir(&staging);
+        assert!(sealed.missing().is_empty(), "{:?}", sealed.missing());
+        for (i, f) in sealed.files().into_iter().enumerate() {
+            assert_eq!(
+                std::fs::read_to_string(f).unwrap(),
+                format!("made-up boot file {i}")
+            );
+        }
+
+        std::fs::remove_file(&set.trust_cache).unwrap();
+        let err = set.seal_into(&work.path().join("again")).unwrap_err();
+        assert!(err.to_string().contains("macos-static.trustcache"), "{err}");
     }
 
     /// The table of the boot set is the four files the boot stage reads,

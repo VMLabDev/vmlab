@@ -58,6 +58,9 @@ vmlab-hv-display = { path = "hv/crates/vmlab-hv-display" }
 # qcow2 image operations (HV-D15): the default behind `template::qimg`'s
 # `ImageTool`, with `qemu-img` kept as a fallback (`VMLAB_IMAGE_TOOL`).
 vmlab-disk = { path = "hv/crates/vmlab-disk" }
+# The APFS writer and its disk composer of B6b (phase macos-m1, MN20): the
+# build of a macOS template composes its disk with it (`template::macos`).
+vmlab-hv-firmware = { path = "hv/crates/vmlab-hv-firmware" }
 
 anyhow = "1"
 thiserror = "2"
