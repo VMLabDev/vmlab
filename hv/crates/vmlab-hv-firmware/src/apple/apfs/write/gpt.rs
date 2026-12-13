@@ -13,9 +13,16 @@
 use super::super::Source;
 use super::{Image, put16, put32, put64};
 
+pub mod fuzzing;
+
 /// The rules the reader refuses by, each from section 5.3 of the UEFI
 /// specification.
 pub mod rules {
+    pub const SECTOR_SIZE: &str = "gpt-sector-size";
+    pub const IMAGE_SIZE: &str = "gpt-image-size";
+    pub const ENTRY_COUNT: &str = "gpt-entry-count";
+    pub const ENTRY_SIZE: &str = "gpt-entry-size";
+    pub const LBA_RANGE: &str = "gpt-lba-range";
     pub const PROTECTIVE_MBR: &str = "gpt-protective-mbr";
     pub const SIGNATURE: &str = "gpt-signature";
     pub const HEADER_CRC: &str = "gpt-header-crc";
@@ -194,7 +201,11 @@ fn fail(rule: &str, detail: impl Into<String>) -> String {
     format!("[{rule}] {}", detail.into())
 }
 
-fn read(src: &dyn Source, at: u64, len: u64) -> Result<Vec<u8>, String> {
+fn read(src: &dyn Source, lba: u64, sector: u64, len: u64) -> Result<Vec<u8>, String> {
+    let at = lba
+        .checked_mul(sector)
+        .filter(|at| at.checked_add(len).is_some_and(|end| end <= src.size()))
+        .ok_or_else(|| fail(rules::LBA_RANGE, format!("{len} bytes at LBA {lba}")))?;
     let mut b = vec![0u8; usize::try_from(len).map_err(|_| "a read too large")?];
     src.read_at(at, &mut b)?;
     Ok(b)
@@ -212,7 +223,7 @@ fn le64(b: &[u8], at: usize) -> u64 {
 /// `my_lba`, and the entries.
 fn header_at(src: &dyn Source, sector: u32, lba: u64) -> Result<(Vec<u8>, Vec<u8>), String> {
     let s = u64::from(sector);
-    let h = read(src, lba * s, s)?;
+    let h = read(src, lba, s, s)?;
     if &h[..8] != b"EFI PART" {
         return Err(fail(rules::SIGNATURE, format!("no header at LBA {lba}")));
     }
@@ -231,15 +242,26 @@ fn header_at(src: &dyn Source, sector: u32, lba: u64) -> Result<(Vec<u8>, Vec<u8
             format!("the header at LBA {lba} names LBA {}", le64(&h, 24)),
         ));
     }
-    let count = u64::from(le32(&h, 80));
-    let size = u64::from(le32(&h, 84));
-    if !(128..=4096).contains(&size) || !size.is_power_of_two() || count > 4096 {
+    let total = src.size() / s;
+    let alternate = le64(&h, 32);
+    let first = le64(&h, 40);
+    let last = le64(&h, 48);
+    if alternate >= total || first > last || last >= total {
         return Err(fail(
-            rules::PARTITION,
-            format!("{count} entries of {size} bytes"),
+            rules::LBA_RANGE,
+            format!("alternate {alternate}, usable {first} to {last} on {total} sectors"),
         ));
     }
-    let entries = read(src, le64(&h, 72) * s, count * size)?;
+    let count = u64::from(le32(&h, 80));
+    let size = u64::from(le32(&h, 84));
+    if !(1..=4096).contains(&count) {
+        return Err(fail(rules::ENTRY_COUNT, format!("{count} entries")));
+    }
+    if !(128..=4096).contains(&size) || !size.is_power_of_two() {
+        return Err(fail(rules::ENTRY_SIZE, format!("entries of {size} bytes")));
+    }
+    // Both factors are at most 4096, so the array is at most 16 MiB.
+    let entries = read(src, le64(&h, 72), s, count * size)?;
     if crc32(&entries) != le32(&h, 88) {
         return Err(fail(
             rules::ENTRIES_CRC,
@@ -254,20 +276,25 @@ fn header_at(src: &dyn Source, sector: u32, lba: u64) -> Result<(Vec<u8>, Vec<u8
 /// partition inside the usable sectors, none overlapping another.
 pub fn partitions(src: &dyn Source, sector: u32) -> Result<Vec<Partition>, String> {
     let s = u64::from(sector);
-    let mbr = read(src, 0, s)?;
+    if !matches!(sector, 512 | 4096) {
+        return Err(fail(rules::SECTOR_SIZE, format!("{sector} bytes")));
+    }
+    let last = (src.size() / s).checked_sub(1).ok_or_else(|| {
+        fail(
+            rules::IMAGE_SIZE,
+            format!("less than one sector of {s} bytes"),
+        )
+    })?;
+    let mbr = read(src, 0, s, s)?;
     if mbr[510..512] != [0x55, 0xaa] || !(0..4).any(|i| mbr[0x1be + 16 * i + 4] == 0xee) {
         return Err(fail(rules::PROTECTIVE_MBR, "LBA 0 is not a protective MBR"));
     }
     let (primary, entries) = header_at(src, sector, 1)?;
-    let total = src.size() / s;
     let alternate = le64(&primary, 32);
-    if alternate != total - 1 {
+    if alternate != last {
         return Err(fail(
             rules::BACKUP,
-            format!(
-                "the backup header is at LBA {alternate}, not the last, {}",
-                total - 1
-            ),
+            format!("the backup header is at LBA {alternate}, not the last, {last}"),
         ));
     }
     let (backup, backup_entries) = header_at(src, sector, alternate)?;
