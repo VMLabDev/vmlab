@@ -22,9 +22,11 @@
 //!    its launch description, the Preboot volume with the four files of the
 //!    boot set (FB9), and an empty VM volume, behind a GPT. The parts of the
 //!    composer are a list here ([`COMPOSER`]); while one is missing the
-//!    build refuses, naming it and its card. The composer refuses by name
-//!    what it cannot read: the `OS` member of the restore image is a UDIF
-//!    disk image, which no part of vmlab reads yet (MU18).
+//!    build refuses, naming it and its card. The `OS` member of the restore
+//!    image is a UDIF disk image (MU18), which the composer reads through
+//!    the UDIF reader of card MC12-u (`vmlab_hv_firmware::apple::udif`),
+//!    decoding its chunks as it reads; what it cannot read it refuses by
+//!    name.
 //!
 //! The template the build seals carries the mark `apple-derived` (A3,
 //! `store::APPLE_DERIVED_FILE`): `template push`, `export` and the release
@@ -676,6 +678,21 @@ pub fn prepare_from(
     })
 }
 
+/// The macOS step of a build as a value: by default [`prepare`]; a test of
+/// the whole build gives one on made-up inputs (F3 of the review of
+/// #2218), since the real one checks the image against the manifest and
+/// takes the agent of MC13.
+pub type Prepare = std::sync::Arc<
+    dyn Fn(
+            &crate::config::model::TemplateDef,
+            &Path,
+            &Path,
+            &dyn Fn(String),
+        ) -> Result<(Prepared, String)>
+        + Send
+        + Sync,
+>;
+
 /// The steps of a macOS template build up to the seal: the check of the
 /// restore image, the boot set into `work`, then the composer
 /// ([`prepare_from`]), with the agent of MC13 for the template's arch.
@@ -710,7 +727,7 @@ pub fn prepare(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! Every Apple file here is made-up bytes (rule C2): the archives are
     //! built in memory by the test, with names of the restore image and
     //! contents of the test's own.
@@ -953,7 +970,7 @@ mod tests {
     /// The made-up `OS` image: a GPT disk of 512-byte sectors whose one
     /// APFS partition holds a container of a system volume alone, with a
     /// made-up firmlink list, the form MU18 found (`MC2-REPORT.md`) but for
-    /// the UDIF wrapping.
+    /// the UDIF wrapping, which [`os_udif`] adds.
     fn os_image() -> Vec<u8> {
         use vmlab_hv_firmware::apple::apfs::Source;
         use vmlab_hv_firmware::apple::apfs::volume::APFS_VOL_ROLE_SYSTEM;
@@ -997,6 +1014,41 @@ mod tests {
         bytes
     }
 
+    /// The made-up `OS` image in its UDIF wrapping, as the real one is
+    /// (MU18): its parts cut as the real image's, chunks of LZFSE, raw and
+    /// zlib, and zero fill.
+    fn os_udif(raw: &[u8]) -> Vec<u8> {
+        use vmlab_hv_firmware::apple::udif::{
+            Kind,
+            testing::{Plan, wrap},
+        };
+        let sectors = raw.len() as u64 / 512;
+        wrap(
+            raw,
+            &Plan {
+                chunk: 2048,
+                parts: vec![
+                    ("Protective Master Boot Record".into(), 0),
+                    ("GPT".into(), 1),
+                    ("Apple_APFS".into(), 34),
+                    ("Backup GPT".into(), sectors - 33),
+                ],
+                kinds: vec![Kind::Lzfse, Kind::Lzfse, Kind::Raw, Kind::Zlib],
+            },
+        )
+    }
+
+    /// A made-up restore image written to `path`, its `OS` member in UDIF:
+    /// the boot set's table and the bytes of its four files. The build's
+    /// test through the seal (`template::build`) starts from it.
+    pub(crate) fn made_up_restore_image(path: &Path) -> ([BootFile; 4], [Vec<u8>; 4]) {
+        let bodies = bodies();
+        let set = made_up_set(&bodies);
+        let os = os_udif(&os_image());
+        std::fs::write(path, made_up_ipsw(&bodies, &set, &os, false)).unwrap();
+        (set, bodies)
+    }
+
     /// The made-up restore image of a made-up machine: the boot set's
     /// members and the `OS` member, stored or deflated.
     fn made_up_ipsw(
@@ -1029,7 +1081,8 @@ mod tests {
     /// accepts, the system volume is the image's, the agent is on the data
     /// volume and the four files of the boot set are on the Preboot volume
     /// byte for byte; the four files are also beside the disk, and the seal
-    /// step keeps them (F4). Stored and deflated `OS` members alike.
+    /// step keeps them (F4). Stored and deflated `OS` members alike, raw
+    /// and in UDIF (card MC12-u).
     #[test]
     fn the_build_of_a_made_up_machine_runs_through_the_composer() {
         use vmlab_hv_firmware::apple::apfs::volume::{
@@ -1041,12 +1094,13 @@ mod tests {
 
         let bodies = bodies();
         let set = made_up_set(&bodies);
-        let os = os_image();
+        let raw = os_image();
+        let udif = os_udif(&raw);
         let agent = b"made-up agent for aarch64-apple-darwin".repeat(300);
-        for deflate in [false, true] {
+        for (os, deflate) in [(&raw, false), (&raw, true), (&udif, false)] {
             let dir = tempfile::tempdir().unwrap();
             let ipsw = dir.path().join("restore.ipsw");
-            std::fs::write(&ipsw, made_up_ipsw(&bodies, &set, &os, deflate)).unwrap();
+            std::fs::write(&ipsw, made_up_ipsw(&bodies, &set, os, deflate)).unwrap();
             let work = dir.path().join("work");
             std::fs::create_dir_all(&work).unwrap();
             let size = (2 << 30) + (1 << 20);
@@ -1099,17 +1153,21 @@ mod tests {
         }
     }
 
-    /// The `OS` member of the real restore image is a UDIF disk image,
-    /// which the composer does not read: the build refuses by that name,
-    /// after the boot set is taken out. An image with no `OS` member is
-    /// refused by the member's name.
+    /// An `OS` member in UDIF with a chunk kind the reader does not read
+    /// (LZMA) is refused by the kind's name and the member's, after the
+    /// boot set is taken out. An image with no `OS` member is refused by the
+    /// member's name.
     #[test]
     fn an_os_member_the_composer_cannot_read_is_refused_by_name() {
+        use vmlab_hv_firmware::apple::udif::{END, LZMA, testing};
         let bodies = bodies();
         let set = made_up_set(&bodies);
-        let mut udif = vec![0u8; 64 * 1024];
-        let at = udif.len() - 512;
-        udif[at..at + 4].copy_from_slice(b"koly");
+        let table = testing::mish(0, 8, &[(LZMA, 0, 8, 0, 16), (END, 8, 0, 0, 0)]);
+        let udif = testing::assemble(
+            &[0; 16],
+            testing::plist(&[("Apple_APFS".into(), table)]).as_bytes(),
+            8,
+        );
         let dir = tempfile::tempdir().unwrap();
         let ipsw = dir.path().join("restore.ipsw");
         std::fs::write(&ipsw, made_up_ipsw(&bodies, &set, &udif, false)).unwrap();
@@ -1124,7 +1182,10 @@ mod tests {
         )
         .unwrap_err();
         let err = format!("{err:#}");
-        assert!(err.contains("UDIF") && err.contains(OS_MEMBER), "{err}");
+        assert!(
+            err.contains("UDIF") && err.contains("LZMA") && err.contains(OS_MEMBER),
+            "{err}"
+        );
         assert!(
             BootSet::in_dir(&dir.path().join("boot-set"))
                 .missing()

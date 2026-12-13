@@ -19,7 +19,7 @@ use super::content::{
     parse_firmlinks, restore_objects,
 };
 use super::disk::{
-    DATA_SUFFIX, Disk, Inputs, PREBOOT_NAME, SECTOR, UDIF_REFUSAL, Uuids, VM_NAME, compose,
+    DATA_SUFFIX, Disk, Inputs, PREBOOT_NAME, SECTOR, Uuids, VM_NAME, compose,
     user_container,
 };
 use super::files::FileSpec;
@@ -315,13 +315,72 @@ fn a_sealed_system_volume_in_a_group_keeps_its_seal_and_its_group() {
     assert!(pre.lookup(&c, testing::ROOT_HASH_FILE).is_err());
 }
 
+/// The `OS` image in its UDIF wrapping (MU18, card MC12-u): the made-up
+/// GPT disk cut into parts as the real image's are (the MBR and the GPT,
+/// the partitions, the backup GPT), its chunks LZFSE, raw, zlib, zero fill
+/// and ignored. The container read through the reader is the raw one byte
+/// for byte, and the disk composed from it is accepted and reads back.
 #[test]
-fn a_udif_image_is_refused_by_name() {
+fn a_disk_composed_from_the_os_image_in_udif_is_accepted_and_reads_back() {
+    use super::super::super::udif::{self, Kind, testing::Plan};
+    let os = os_image();
+    let mut raw = vec![0u8; os.size() as usize];
+    os.read_at(0, &mut raw).unwrap();
+    let sectors = raw.len() as u64 / 512;
+    let img = udif::testing::wrap(
+        &raw,
+        &Plan {
+            chunk: 2048,
+            parts: vec![
+                ("Protective Master Boot Record".into(), 0),
+                ("GPT Header".into(), 1),
+                ("GPT Partition Data".into(), 2),
+                ("Apple_APFS".into(), 34),
+                ("Backup GPT".into(), sectors - 33),
+            ],
+            kinds: vec![Kind::Lzfse, Kind::Lzfse, Kind::Raw, Kind::Zlib],
+        },
+    );
+    let user = user_container(&img).unwrap();
+    let plain = user_container(&os).unwrap();
+    assert_eq!((user.offset, user.len), (plain.offset, plain.len));
+    let names: Vec<_> = user.udif().unwrap().tables.iter().map(|t| t.name.clone()).collect();
+    assert_eq!(names.len(), 5);
+    let mut a = vec![0u8; user.len as usize];
+    let mut b = a.clone();
+    user.read_at(0, &mut a).unwrap();
+    plain.read_at(0, &mut b).unwrap();
+    assert!(a == b, "the container read through UDIF differs");
+
+    let agent = agent();
+    let files = files();
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let d = compose(&inputs(&user, &agent), &mut read).unwrap();
+    reads_back(&d, &d, &user, &agent);
+    let part = partition(&d, d.offset);
+    let c = Container::open(&part).unwrap();
+    let vols = volumes(&c);
+    let sys = by_role(&vols, APFS_VOL_ROLE_SYSTEM);
+    let id = sys.lookup(&c, SYSTEM_FILE).unwrap();
+    assert_eq!(sys.read_file(&c, id).unwrap(), SYSTEM_TEXT);
+}
+
+/// A UDIF image the reader refuses is refused naming UDIF, and an image
+/// that is neither a container nor a GPT disk by what it is not.
+#[test]
+fn a_broken_udif_image_or_junk_is_refused_by_name() {
     let mut img = vec![0u8; 8192];
     img[8192 - 512..8192 - 508].copy_from_slice(b"koly");
     let err = user_container(&img).err().unwrap();
-    assert_eq!(err, UDIF_REFUSAL);
-    assert!(err.contains("UDIF") && err.contains("MU18"), "{err}");
+    assert!(err.contains("UDIF") && err.contains("version 0"), "{err}");
+
+    // A UDIF image of a disk with no APFS partition.
+    let junk = super::super::super::udif::testing::wrap(
+        &[1u8; 8192],
+        &super::super::super::udif::testing::Plan::simple(4),
+    );
+    let err = user_container(&junk).err().unwrap();
+    assert!(err.contains("UDIF image") && err.contains("neither an APFS container"), "{err}");
 
     let junk = vec![0u8; 8192];
     let err = user_container(&junk).err().unwrap();

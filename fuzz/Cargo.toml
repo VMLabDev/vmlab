@@ -147,3 +147,10 @@ path = "fuzz_targets/apple_gpt.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "apple_udif"
+path = "fuzz_targets/apple_udif.rs"
+test = false
+doc = false
+bench = false

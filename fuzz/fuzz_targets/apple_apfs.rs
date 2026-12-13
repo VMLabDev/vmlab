@@ -19,6 +19,9 @@ mod lzfse;
 #[allow(dead_code)]
 #[path = "../../hv/crates/vmlab-hv-firmware/src/apple/testing.rs"]
 mod testing;
+#[allow(dead_code)]
+#[path = "../../hv/crates/vmlab-hv-firmware/src/apple/udif.rs"]
+mod udif;
 
 use libfuzzer_sys::fuzz_target;
 
