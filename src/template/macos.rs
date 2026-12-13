@@ -1282,4 +1282,115 @@ pub(crate) mod tests {
         extract_boot_set(&image, &BOOT_SET, out.path()).unwrap();
         assert!(BootSet::in_dir(out.path()).missing().is_empty());
     }
+
+    /// MC12-u on the user's file (F5 of the design): with the restore image
+    /// at the manifest path and `VMLAB_MACOS_COMPOSE_WORK` naming an ignored
+    /// work folder, the build's steps up to the seal run on the real image,
+    /// its `OS` member read through the UDIF reader, to the composed disk,
+    /// and the checker of MC12a judges the disk's container. It prints
+    /// names, counts, sizes and the checker's result only (V6, MD10).
+    /// Without either the test skips, naming what it lacks: it writes a
+    /// disk of 20 GiB.
+    #[test]
+    fn the_users_restore_image_composes_a_disk_the_checker_accepts() {
+        use vmlab_hv_firmware::apple::apfs::volume as rvolume;
+        use vmlab_hv_firmware::apple::apfs::write::gpt;
+        use vmlab_hv_firmware::apple::apfs::{check, container::Container};
+        use vmlab_hv_firmware::apple::udif::Udif;
+
+        let Some(work) = std::env::var_os("VMLAB_MACOS_COMPOSE_WORK") else {
+            eprintln!("skipped: VMLAB_MACOS_COMPOSE_WORK names no work folder");
+            return;
+        };
+        let image = match apple_assets::require(apple_assets::RESTORE_IMAGE) {
+            Ok(path) => path,
+            Err(skip) => {
+                eprintln!("skipped: {skip}");
+                return;
+            }
+        };
+        let asset = apple_assets::entry(apple_assets::RESTORE_IMAGE).unwrap();
+        check_restore_image(&image, &asset, false).unwrap();
+        let work = PathBuf::from(work);
+        std::fs::create_dir_all(&work).unwrap();
+
+        // The OS member's UDIF image: its tables and chunk kinds.
+        let mut file = File::open(&image).unwrap();
+        let size = file.metadata().unwrap().len();
+        let dir = apple_assets::zip_directory(&mut file, size).unwrap().unwrap();
+        let m = members(&dir)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.name == OS_MEMBER)
+            .unwrap();
+        let at = data_offset(&mut file, &m).unwrap();
+        let window = Window {
+            inner: &file,
+            offset: at,
+            len: m.size,
+        };
+        let udif = Udif::open(&window).unwrap();
+        println!(
+            "OS member {} bytes, disk of {} sectors",
+            m.size, udif.trailer.sectors
+        );
+        for t in &udif.tables {
+            println!("  table {:?}: {} sectors, {} chunks", t.name, t.sectors, t.chunks);
+        }
+        println!("  chunks by kind: {:?}", udif.kinds());
+
+        let agent = match crate::agent_asset::ensure_agent_asset(
+            crate::agent_asset::AgentOs::Macos,
+            "aarch64",
+        )
+        .and_then(|a| a.read())
+        {
+            Ok(bytes) => {
+                println!("agent of MC13: {} bytes", bytes.len());
+                bytes
+            }
+            Err(e) => {
+                println!("agent of MC13 not found ({e:#}): a made-up agent");
+                b"made-up agent for aarch64-apple-darwin".repeat(100)
+            }
+        };
+        let started = std::time::Instant::now();
+        let prepared = prepare_from(
+            &image,
+            &BOOT_SET,
+            OS_MEMBER,
+            &agent,
+            DEFAULT_DISK,
+            &work,
+            &|line| print!("{line}"),
+        )
+        .unwrap();
+        println!("composed in {} s", started.elapsed().as_secs());
+
+        let disk = File::open(&prepared.disk).unwrap();
+        println!("composed disk: {} bytes", disk.metadata().unwrap().len());
+        let parts = gpt::partitions(&disk, 4096).unwrap();
+        assert_eq!(parts.len(), 1);
+        let part = Window {
+            inner: &disk,
+            offset: parts[0].offset(4096),
+            len: parts[0].len(4096),
+        };
+        let started = std::time::Instant::now();
+        let report = check::check(&part);
+        println!(
+            "checker: accepted {}, {} violations {:?}, {} notes, in {} s",
+            report.accepted(),
+            report.violations.len(),
+            report.names(),
+            report.notes.len(),
+            started.elapsed().as_secs()
+        );
+        let c = Container::open(&part).unwrap();
+        for v in rvolume::volumes(&c).unwrap() {
+            let v = v.unwrap();
+            println!("  volume {:?}: role {:#x}", v.sb.volname, v.sb.role);
+        }
+        assert!(report.accepted(), "{:?}", report.names());
+    }
 }
