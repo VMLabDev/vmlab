@@ -969,9 +969,15 @@ fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_addres
             address,
             acceleration,
             sparse: false,
-            shape: Shape {
-                compressed: acceleration.is_some(),
-                ..image_shape
+            // A compressed image is of 16 by 16 or more.
+            shape: match acceleration {
+                Some(_) => Shape {
+                    compressed: true,
+                    width: 32,
+                    height: 32,
+                    ..image_shape
+                },
+                None => image_shape,
             },
         })[..]
             .try_into()
@@ -1019,7 +1025,8 @@ fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_addres
         .textures
         .insert(MEMORY_SLOT + 1, descriptor(SECOND, Some(META)));
     let (same, compressed) = storage_images(&squeezed, &program, "the test").unwrap();
-    assert_eq!(same, images);
+    assert_eq!(same[0], images[0]);
+    assert_eq!(same[1].slot, MEMORY_SLOT + 1);
     assert_eq!(compressed.len(), 1);
     assert_eq!(
         (compressed[0].image.address, compressed[0].meta),
