@@ -808,6 +808,136 @@ fn a_fragment_shader_loads_and_stores_a_storage_image_by_address() {
     assert_eq!(changed, 3, "the three texels only");
 }
 
+/// GZ33c (R6 of GZ32r): a fragment shader that runs its depth test in the
+/// program (`zs_emit`) and then stores a spilled render target by address
+/// stores only where the test passed. The host tests depth after the
+/// shader and cannot stop a store to guest memory, so with the tests in
+/// the bindings the program reads the old depth through the depth input
+/// (`DEPTH_INPUT_BINDING`) and gates the `imgw` on the comparison.
+/// Without them it reads no depth and stores unconditionally, as before.
+#[test]
+fn a_store_by_address_after_a_zs_emit_waits_for_the_depth_test() {
+    use super::draw::{SlotDescriptors, storage_images};
+    use super::image_tests::{pair, shape};
+    use super::miptree::{Miptree, Tiling};
+    use vmlab_hv_agx::program::from_parts;
+    use vmlab_hv_agx::translate::{DEPTH_INPUT_BINDING, ZsTests};
+
+    const ADDRESS: u64 = 0x12_3456_0000;
+    // VK_COMPARE_OP_GREATER.
+    const GREATER: u8 = 4;
+    let main: Vec<u8> = [
+        "62040100",         // ldimm r1l, 1
+        "7e023f20840c",     // and r0h, 255, r1l
+        "620930000000",     // ldimm r2, 48
+        "41020420",         // zs_emit r0h, r2
+        "f2001004",         // mov $r0l, thread_in_grid_x
+        "f2021104",         // mov $r0h, thread_in_grid_y
+        "fe11c0088000",     // mov $r4, ^r0l
+        "fe15c1088000",     // mov $r5, ^r0h
+        "f2190200",         // mov $r6, threadgroup_in_grid_z
+        "7e21c80a8000",     // mov r8, ^r4
+        "7e258a0a8000",     // mov r9, $r5
+        "7e298c0a8000",     // mov r10, $r6
+        "71015018006b2f00", // smpi r0_r1_r2_r3, ts0, ss0, ^r8, u12l, rw, 2d_array, xyzw, lod_min, a
+        "3800",             // wait a
+        "9a9dc6020200",     // fmul $r7, ^r3, 0.5
+        "9a89c4020200",     // fmul $r2, ^r2, 0.5
+        "7e31800a8000",     // mov r12, $r0
+        "7e35820a8000",     // mov r13, $r1
+        "7e39840a8000",     // mov r14, $r2
+        "7e3d4e0a8000",     // mov r15, r7
+        "f131d080014b",     // imgw r12_r13_r14_r15, ts1, ^r8, 0, 2d_array
+        "8800",             // stop
+    ]
+    .iter()
+    .flat_map(|s| bytes(s))
+    .collect();
+    let program = from_parts(&main, None).unwrap();
+    let image_shape = shape(Tiling::Gpu, 4, 8, 8, 3);
+    let (pbe, texture) = pair(image_shape, Dimension::D2Array, 0x28, 0, 0);
+    let tree = Miptree::new(image_shape).unwrap();
+    let found = SlotDescriptors {
+        textures: HashMap::from([
+            (0, texture[..].try_into().unwrap()),
+            (1, pbe[..].try_into().unwrap()),
+        ]),
+        sources: HashMap::new(),
+        classes: Vec::new(),
+        samplers: HashMap::new(),
+    };
+    let images = storage_images(&found, &program, "the test").unwrap().0;
+    let untested = Bindings {
+        samples: 1,
+        address_images: images,
+        ..Bindings::default()
+    };
+    let tested = Bindings {
+        zs_tests: Some(ZsTests {
+            depth: Some(GREATER),
+            ..ZsTests::default()
+        }),
+        ..untested.clone()
+    };
+
+    let pages: HashSet<u64> = (ADDRESS..ADDRESS + tree.size)
+        .step_by(PAGE as usize)
+        .collect();
+    let push = [TABLE as u32, 0, ZERO as u32, 0];
+    let none = |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("no host image access") };
+    // Whether the program stores, with `old` the depth already there.
+    let stores = |bindings: &Bindings, old: f32| -> bool {
+        let t = translate(&program, Stage::Fragment, bindings).unwrap();
+        let uniforms = vec![0u32; (t.interface.uniform_halves as usize).div_ceil(2).max(8)];
+        let memory = Memory::new(pages.clone());
+        let written: RefCell<Vec<u64>> = RefCell::default();
+        let read = |a: u64| memory.word(a);
+        let store = |a: u64, v: u32| {
+            if !memory.mapped(a) {
+                return false;
+            }
+            written.borrow_mut().push(a);
+            memory.words.borrow_mut().insert(a, v);
+            true
+        };
+        let depth = |binding: u32, _: u32, _: u32, _: u32| -> [u32; 4] {
+            assert_eq!(binding, DEPTH_INPUT_BINDING, "only the depth input is read");
+            [old.to_bits(), 0, 0, 0]
+        };
+        let env = Env {
+            frag_coord: [0.5, 0.5, 0.25, 1.0],
+            sample_id: 0,
+            invocation: [0, 0, 0],
+            uniforms: &uniforms,
+            fetch: &none,
+            read: &depth,
+            inputs: &exec::no_inputs,
+            sample: &exec::no_samples,
+            vertex: [0; 2],
+            push: &push,
+            memory: &read,
+        };
+        exec::run_device(&t.spirv, &env, &store).unwrap();
+        let written = written.into_inner();
+        if !written.is_empty() {
+            let at = DEVICE + ADDRESS + tree.offset(0, 0, 0, 0);
+            assert_eq!(written, [at], "the one word of the texel");
+        }
+        !written.is_empty()
+    };
+
+    let t = translate(&program, Stage::Fragment, &untested).unwrap();
+    assert!(!t.interface.depth_input && !t.interface.stencil_input);
+    assert!(stores(&untested, 0.0), "no test, a store");
+    assert!(stores(&untested, 0.5), "no test, a store whatever the depth");
+
+    let t = translate(&program, Stage::Fragment, &tested).unwrap();
+    assert!(t.interface.depth_input, "the old depth is read");
+    assert!(!t.interface.stencil_input, "no stencil test, no stencil read");
+    assert!(stores(&tested, 0.0), "the test passes, a store");
+    assert!(!stores(&tested, 0.5), "the test fails, no store");
+}
+
 /// GZ31j: the vertex shader of dEQP's `memory.pipeline_barrier.all.*`
 /// loads a storage image (an `smpi` marked `rw`) through state slot 0.
 /// Written here as Mesa writes the fragment shader's load of GZ28e, the

@@ -1504,6 +1504,7 @@ fn run_parsed(
                 })
             }
             op::F_ORD_EQUAL
+            | op::F_ORD_NOT_EQUAL
             | op::F_ORD_LESS_THAN
             | op::F_ORD_GREATER_THAN
             | op::F_ORD_LESS_THAN_EQUAL
@@ -1512,6 +1513,8 @@ fn run_parsed(
                 let b = float(&get(&values, w[3])?)?;
                 Val::Bool(match ins.opcode {
                     op::F_ORD_EQUAL => a == b,
+                    // Ordered: false where either is NaN.
+                    op::F_ORD_NOT_EQUAL => a < b || a > b,
                     op::F_ORD_LESS_THAN => a < b,
                     op::F_ORD_GREATER_THAN => a > b,
                     op::F_ORD_LESS_THAN_EQUAL => a <= b,
@@ -2082,6 +2085,12 @@ fn run_parsed(
                         bits: r & mask(width),
                         width,
                     }
+                }
+                num::GLSL_FCLAMP => {
+                    let x = float(&get(&values, w[4])?)?;
+                    let lo = float(&get(&values, w[5])?)?;
+                    let hi = float(&get(&values, w[6])?)?;
+                    Val::Float(x.max(lo).min(hi))
                 }
                 num::GLSL_FMA => {
                     let a = float(&get(&values, w[4])?)?;
