@@ -99,7 +99,7 @@ pub const FIRST_BOOT: &[&str] = &[
     "FB11 the system volume is kept as the user's image holds it ([`super::disk`], AW7), sealed or not and with the snapshots it brings or none: the composer neither seals it nor adds a snapshot, since either changes a kept block; the restore image's is not sealed and has no snapshot (MU18, `MC2-REPORT.md`), and whether a first boot needs the seal (MU14, MU19) or a snapshot to boot from (AW8, the guide's page 101) is open",
     "FB12 the data volume joins only the group the kept system volume names (O53); when it names none, the Preboot volume's directory is named by a group UUID of the composer's own, which no volume names, and whether a first boot finds its Preboot directory so is MU17",
     "FB13 the disk is one GPT partition of the APFS type, named `Container`, with sectors of 4096 bytes as the ANS2's namespace has, the container filling it; no EFI system partition and no second container (MU22); the volumes are the system volume at its own index, then `<system name> - Data`, `Preboot` and `VM` in that order (*from memory*)",
-    "FB14 a compressed file (the firmlink list of the real system volume is one, card MC12-u): its attribute `com.apple.decmpfs` opens with the magic `fpmc`, its kind and its size as 32-, 32- and 64-bit little-endian words, then the data; kind 1 is stored, 3 zlib, 7 LZVN with no block header, 11 an LZFSE stream, each of 3 and 11 stored when its first byte is 0xff and 7 when it is 0x06; kinds 4, 8 and 12 keep the data in the resource fork (*from memory*, public descriptions of decmpfs; no open implementation was read); the composer reads the kinds in the attribute and refuses the others by number",
+    "FB14 a compressed file (the firmlink list of the real system volume is one, of kind 8, card MC12-u): its attribute `com.apple.decmpfs` opens with the magic `fpmc`, its kind and its size as 32-, 32- and 64-bit little-endian words, then the data; kind 1 is stored, 3 zlib, 7 LZVN with no block header, 11 an LZFSE stream, all in the attribute; kinds 8 and 12 are LZVN and LZFSE in the attribute `com.apple.ResourceFork`, a table of 32-bit little-endian offsets (the first the table's length, one more than the chunks) and then chunks that each decode to 64 KiB, the last to the rest; a piece is stored after its first byte when that is 0x06 (LZVN) or 0xff (zlib, LZFSE); kind 4 is zlib in a resource fork of another layout (*from memory*, public descriptions of decmpfs; no open implementation was read); the composer reads the kinds 1, 3, 7, 8, 11 and 12 and refuses the others by number",
 ];
 
 /// One boot object of the Preboot volume: where it goes, under the
@@ -315,12 +315,10 @@ pub fn read_firmlinks(c: &Container<'_>, system: &Volume) -> Result<Vec<Firmlink
     let id = system
         .lookup(c, FIRMLINKS_PATH)
         .map_err(|e| format!("the system volume's {FIRMLINKS_PATH}: {e}"))?;
-    let compressed = system
-        .xattrs(c, id)?
-        .into_iter()
-        .find(|(name, _)| name == b"com.apple.decmpfs");
-    let bytes = match compressed {
-        Some((_, attr)) => decompressed(&attr, MAX_FIRMLINKS)
+    let xattrs = system.xattrs(c, id)?;
+    let named = |n: &[u8]| xattrs.iter().find(|(name, _)| name == n).map(|x| &x.1[..]);
+    let bytes = match named(b"com.apple.decmpfs") {
+        Some(attr) => decompressed(attr, named(b"com.apple.ResourceFork"), MAX_FIRMLINKS)
             .map_err(|e| format!("the system volume's {FIRMLINKS_PATH}: {e} (FB14)"))?,
         None => system.read_file(c, id)?,
     };
@@ -333,13 +331,15 @@ pub const MAX_FIRMLINKS: u64 = 1 << 20;
 /// The magic of a decmpfs header, `fpmc` (FB14).
 pub const DECMPFS_MAGIC: u32 = u32::from_le_bytes(*b"fpmc");
 
-/// The bytes of a file compressed in its `com.apple.decmpfs` attribute
-/// `attr` itself (FB14): the header (magic, kind, size), then the data,
-/// stored (kind 1), zlib (3), LZVN (7) or LZFSE (11), each of the last three
-/// stored when its first byte says so. A kind that keeps the data in the
-/// resource fork, or any other, is refused by its number; a size past
+/// The bytes of a compressed file (FB14) from its `com.apple.decmpfs`
+/// attribute `attr` and its resource fork `fork`: the header (magic, kind,
+/// size), then, in the attribute, data stored (kind 1), zlib (3), LZVN (7)
+/// or LZFSE (11); or, in the resource fork, LZVN (8) or LZFSE (12) in
+/// chunks of [`DECMPFS_CHUNK`] bytes after a table of their offsets. Each
+/// compressed piece is stored when its first byte says so. The resource
+/// fork of kind 4 and any other kind are refused by number; a size past
 /// `limit` is refused.
-pub fn decompressed(attr: &[u8], limit: u64) -> Result<Vec<u8>, String> {
+pub fn decompressed(attr: &[u8], fork: Option<&[u8]>, limit: u64) -> Result<Vec<u8>, String> {
     if attr.len() < 16 {
         return Err(format!("a decmpfs attribute of {} bytes", attr.len()));
     }
@@ -358,17 +358,78 @@ pub fn decompressed(attr: &[u8], limit: u64) -> Result<Vec<u8>, String> {
     let want = size as usize;
     let out = match kind {
         1 => data.to_vec(),
-        3 if data.first() == Some(&0xff) => data[1..].to_vec(),
+        3 => piece(3, data, want)?,
+        7 | 11 => piece(kind, data, want)?,
+        8 | 12 => {
+            let fork = fork.ok_or_else(|| {
+                format!("compressed with decmpfs kind {kind}, and the file has no resource fork")
+            })?;
+            let count = want.div_ceil(DECMPFS_CHUNK);
+            let table = 4 * (count + 1);
+            let offset = |i: usize| -> Result<usize, String> {
+                fork.get(4 * i..4 * i + 4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
+                    .ok_or_else(|| format!("a resource fork of {} bytes holds no chunk table", fork.len()))
+            };
+            if offset(0)? != table {
+                return Err(format!(
+                    "the resource fork's chunk table opens with {}, and {count} chunks need {table}",
+                    offset(0)?
+                ));
+            }
+            let mut out = Vec::with_capacity(want);
+            for i in 0..count {
+                let (from, to) = (offset(i)?, offset(i + 1)?);
+                let bytes = fork.get(from..to).filter(|_| from < to).ok_or_else(|| {
+                    format!("chunk {i} of the resource fork is at bytes {from} to {to} of {}", fork.len())
+                })?;
+                let n = DECMPFS_CHUNK.min(want - i * DECMPFS_CHUNK);
+                out.extend(piece(kind - 1, bytes, n).map_err(|e| format!("chunk {i}: {e}"))?);
+            }
+            out
+        }
+        4 => {
+            return Err(
+                "compressed with decmpfs kind 4, zlib in a resource fork, a form the composer \
+                 does not read"
+                    .into(),
+            );
+        }
+        _ => return Err(format!("compressed with the unknown decmpfs kind {kind}")),
+    };
+    if out.len() != want {
+        return Err(format!(
+            "a decmpfs file of kind {kind} decodes to {} bytes, not its {size}",
+            out.len()
+        ));
+    }
+    Ok(out)
+}
+
+/// The bytes of a decmpfs chunk (FB14).
+pub const DECMPFS_CHUNK: usize = 64 << 10;
+
+/// One compressed piece of `data` to `want` bytes: zlib (3), LZVN (7) or
+/// LZFSE (11), stored after its first byte when that is 0xff (zlib, LZFSE)
+/// or 0x06 (LZVN).
+fn piece(kind: u32, data: &[u8], want: usize) -> Result<Vec<u8>, String> {
+    let stored = match kind {
+        7 => 0x06,
+        _ => 0xff,
+    };
+    if data.first() == Some(&stored) {
+        return Ok(data[1..].to_vec());
+    }
+    let out = match kind {
         3 => {
             use std::io::Read;
             let mut out = Vec::with_capacity(want);
             flate2::read::ZlibDecoder::new(data)
-                .take(size + 1)
+                .take(want as u64 + 1)
                 .read_to_end(&mut out)
                 .map_err(|e| format!("decmpfs zlib: {e}"))?;
             out
         }
-        7 if data.first() == Some(&0x06) => data[1..].to_vec(),
         7 => {
             // An LZVN stream with no block header: given one, the decoder
             // of the boot stage reads it.
@@ -379,21 +440,10 @@ pub fn decompressed(attr: &[u8], limit: u64) -> Result<Vec<u8>, String> {
             stream.extend_from_slice(b"bvx$");
             super::super::super::lzfse::decode(&stream, want)?
         }
-        11 if data.first() == Some(&0xff) => data[1..].to_vec(),
-        11 => super::super::super::lzfse::decode(data, want)?,
-        4 | 8 | 12 => {
-            return Err(format!(
-                "compressed with decmpfs kind {kind}, which keeps the data in the resource \
-                 fork, a form the composer does not read"
-            ));
-        }
-        _ => return Err(format!("compressed with the unknown decmpfs kind {kind}")),
+        _ => super::super::super::lzfse::decode(data, want)?,
     };
     if out.len() != want {
-        return Err(format!(
-            "a decmpfs file of kind {kind} decodes to {} bytes, not its {size}",
-            out.len()
-        ));
+        return Err(format!("a piece decodes to {} bytes, not {want}", out.len()));
     }
     Ok(out)
 }

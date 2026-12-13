@@ -257,7 +257,12 @@ fn two_firmlink_targets_the_data_volume_takes_as_one_are_refused() {
 
 /// A firmlink list in `com.apple.decmpfs` of `kind` with `data` after the
 /// header, read back through the system volume.
-fn compressed_list(kind: u32, size: u64, data: &[u8]) -> Result<Vec<Firmlink>, String> {
+fn compressed_list(
+    kind: u32,
+    size: u64,
+    data: &[u8],
+    fork: Option<&[u8]>,
+) -> Result<Vec<Firmlink>, String> {
     let naming = Naming {
         case_insensitive: false,
         hashed: false,
@@ -274,6 +279,9 @@ fn compressed_list(kind: u32, size: u64, data: &[u8]) -> Result<Vec<Firmlink>, S
     attr.extend_from_slice(data);
     // The list is the third inode of the tree (16, 17, 18).
     records.push(testing::xattr(18, "com.apple.decmpfs", &attr));
+    if let Some(fork) = fork {
+        records.push(testing::xattr(18, "com.apple.ResourceFork", fork));
+    }
     let img = write(&spec(vec![VolumeSpec {
         normalization_insensitive: false,
         records: Some(records),
@@ -314,6 +322,7 @@ fn a_compressed_firmlink_list_is_read() {
                 lzvn_payload
             ]
             .concat(),
+            None,
             1 << 22
         )
         .unwrap(),
@@ -336,12 +345,12 @@ fn a_compressed_firmlink_list_is_read() {
         );
     }
     for (kind, size, data, why) in [
-        (4, n, LIST.to_vec(), "resource fork"),
+        (4, n, LIST.to_vec(), "kind 4"),
         (2, n, LIST.to_vec(), "unknown decmpfs kind 2"),
         (1, n + 1, LIST.to_vec(), "decodes to"),
         (1, MAX_FIRMLINKS + 1, LIST.to_vec(), "more than"),
     ] {
-        let e = compressed_list(kind, size, &data).unwrap_err();
+        let e = compressed_list(kind, size, &data, None).unwrap_err();
         assert!(e.contains(why) && e.contains("FB14"), "{why}: {e}");
     }
     assert!(
