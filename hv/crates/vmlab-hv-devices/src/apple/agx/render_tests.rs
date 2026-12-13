@@ -8531,8 +8531,17 @@ const CAPTURE_STORE: [u8; 8] = [0x45, 0x41, 0x04, 0x0e, 0x10, 0xc4, 0x32, 0x00];
 /// `second` with `pos2` reading its vertices from [`CAPTURED`], which
 /// holds zeros before the job: drawn from what the first draw stored it
 /// covers the first, drawn from what was there before it is a point and
-/// covers nothing.
-fn capture_scene(triangle: [[f32; 2]; 3], first: [f32; 4], second: [f32; 4]) -> Scene {
+/// covers nothing. GZ33h: `discard` sets the `Cull` word's `Rasterizer
+/// discard` of each draw, and gives a draw that discards a viewport of
+/// zeros; `positionless` makes the first draw's program the load and the
+/// store alone, which writes no position.
+fn capture_scene(
+    triangle: [[f32; 2]; 3],
+    first: [f32; 4],
+    second: [f32; 4],
+    discard: [bool; 2],
+    positionless: bool,
+) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
     let write = |va: u64, bytes: &[u8]| {
@@ -8547,10 +8556,17 @@ fn capture_scene(triangle: [[f32; 2]; 3], first: [f32; 4], second: [f32; 4]) -> 
         &pos2[8..16],
         &[0x05, 0x41, 0x00, 0x0e, 0x00, 0xc4, 0x32, 0x00]
     );
-    // The load and its wait, the store, then the rest of `pos2`.
+    // The load and its wait, the store, then the rest of `pos2`; GZ33h:
+    // with `positionless`, the `stop` at 0x38 and its padding instead, a
+    // program that writes no output at all.
     let mut capture = pos2[..0x12].to_vec();
     capture.extend(CAPTURE_STORE);
-    capture.extend(&pos2[0x12..]);
+    if positionless {
+        assert_eq!(&pos2[0x38..0x3a], &[0x88, 0x00]);
+        capture.extend(&pos2[0x38..]);
+    } else {
+        capture.extend(&pos2[0x12..]);
+    }
     let vertex = |code_at: u64, code: &[u8], uniforms: u64, words: u64, vbo: u64| {
         write(code_at, code);
         let mut halves = [0u16; 32];
@@ -8647,18 +8663,31 @@ fn capture_scene(triangle: [[f32; 2]; 3], first: [f32; 4], second: [f32; 4]) -> 
             ),
             pack("Depth bias/Scissor", &[("Scissor", 0)]),
             pack("Viewport control", &[]),
+            // GZ33h: a draw that discards has the viewport of zeros that
+            // Mesa's Vulkan driver programs for a pipeline with none.
+            if discard[n] {
+                pack("Viewport", &[])
+            } else {
+                pack(
+                    "Viewport",
+                    &[
+                        ("Translate X", f(w / 2.0)),
+                        ("Scale X", f(w / 2.0)),
+                        ("Translate Y", f(h / 2.0)),
+                        ("Scale Y", f(h / 2.0)),
+                        ("Translate Z", f(0.5)),
+                        ("Scale Z", f(0.5)),
+                    ],
+                )
+            },
             pack(
-                "Viewport",
+                "Cull",
                 &[
-                    ("Translate X", f(w / 2.0)),
-                    ("Scale X", f(w / 2.0)),
-                    ("Translate Y", f(h / 2.0)),
-                    ("Scale Y", f(h / 2.0)),
-                    ("Translate Z", f(0.5)),
-                    ("Scale Z", f(0.5)),
+                    ("Front face CCW", 0),
+                    ("Flat shading vertex", 3),
+                    ("Rasterizer discard", u64::from(discard[n])),
                 ],
             ),
-            pack("Cull", &[("Front face CCW", 0), ("Flat shading vertex", 3)]),
             pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
             pack("Fragment Shader Word 1", &[("Pipeline", rel(words))]),
             pack("Fragment Shader Word 2", &[]),
@@ -8703,7 +8732,7 @@ fn a_buffer_that_a_vertex_shader_captures_is_drawn_again_in_the_same_job() {
     let inside = [at(-0.1, -0.3), at(-0.5, -0.7), at(0.3, -0.7), at(-0.1, 0.4)];
     let outside = [at(-0.9, 0.9), at(0.9, 0.9), at(0.8, -0.3)];
     for mode in [ImportMode::Auto, ImportMode::Copy] {
-        let scene = capture_scene(triangle, RED, GREEN);
+        let scene = capture_scene(triangle, RED, GREEN, [false; 2], false);
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
         let Some(imported) = open(&mut renderer) else {
             return;
@@ -8731,6 +8760,72 @@ fn a_buffer_that_a_vertex_shader_captures_is_drawn_again_in_the_same_job() {
             );
         }
     }
+}
+
+/// GZ33h (C7 of GZ33d): a draw under `Rasterizer discard` still runs its
+/// vertex shader when that shader stores, as Mesa's Vulkan driver writes
+/// the transform feedback in the vertex shader of a draw that may
+/// rasterize nothing. Both draws of the capture scene discard: the
+/// captured buffer holds the triangle, no pixel changes, and the second
+/// draw, whose vertex shader stores nothing, is not drawn at all. With
+/// the first draw alone discarding, the second draws the captured
+/// triangle in its colour, and the first's colour is nowhere. A first
+/// draw whose program writes no position, as Mesa's rasterization shader
+/// of a draw that discards may not, still captures under the discard, and
+/// is refused by name when it rasterizes.
+#[test]
+fn a_draw_under_rasterizer_discard_runs_the_stores_of_its_vertex_shader() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    let triangle = [[-0.8, -0.8], [0.6, -0.8], [-0.1, 0.8]];
+    let at = |x: f32, y: f32| {
+        (
+            ((x + 1.0) / 2.0 * WIDTH as f32) as u32,
+            ((y + 1.0) / 2.0 * HEIGHT as f32) as u32,
+        )
+    };
+    let inside = [at(-0.1, -0.3), at(-0.5, -0.7), at(0.3, -0.7), at(-0.1, 0.4)];
+    let cases = [
+        ([true, true], false, 1, COLOUR),
+        ([true, false], false, 2, GREEN),
+        ([true, true], true, 1, COLOUR),
+    ];
+    for (discard, positionless, draws, colour) in cases {
+        let scene = capture_scene(triangle, RED, GREEN, discard, positionless);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{discard:?} {positionless}: {notes:?}");
+        assert_eq!(renderer.timing().unwrap().draws, draws, "{discard:?}");
+        let captured: Vec<f32> = read(&scene, CAPTURED, 24)
+            .chunks(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert_eq!(
+            captured,
+            triangle.concat(),
+            "{discard:?}: the captured buffer"
+        );
+        for (x, y) in inside {
+            let got = pixel_at(&scene, x, y);
+            assert!(
+                near(got, colour),
+                "{discard:?}: inside at ({x}, {y}): {got:?}"
+            );
+        }
+    }
+    let scene = capture_scene(triangle, RED, GREEN, [false; 2], true);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job_to(&scene, &mut renderer, false);
+    assert!(
+        notes.iter().any(|n| n.contains("writes no position")),
+        "{notes:?}"
+    );
 }
 
 /// GZ30a: the draws of a job begin a new rendering after a draw whose
