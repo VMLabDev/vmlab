@@ -140,3 +140,10 @@ path = "fuzz_targets/apple_apfs.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "apple_gpt"
+path = "fuzz_targets/apple_gpt.rs"
+test = false
+doc = false
+bench = false
