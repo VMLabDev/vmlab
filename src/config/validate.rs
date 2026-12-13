@@ -2424,8 +2424,7 @@ fn macos_vm_issues(vm: &Vm, meta: Option<&TemplateMeta>) -> Vec<String> {
 /// macOS on the Apple M1 machine cannot do (phase macos-m1, A1, A2, A7):
 /// the profile without the board; on that machine an m1n1 Mach-O, a `gpu
 /// {}`, and every source but the user's restore image as a local file (or
-/// a local template made from one). vmlab downloads no Apple file (C2),
-/// and a macOS template is never in a registry (A3).
+/// a local template made from one). vmlab downloads no Apple file (C2).
 fn macos_template_issues(t: &TemplateDef) -> Vec<String> {
     use crate::config::model::{MACOS_M1_PROFILE, is_macos_m1};
     let name = &t.name;
@@ -2465,13 +2464,8 @@ fn macos_template_issues(t: &TemplateDef) -> Vec<String> {
              `just apple-assets::fetch` and name it by path, `source \"image\" {{ path = \
              \"{image}\" }}` (phase macos-m1, C2)"
         )),
-        TemplateSource::Template {
-            from: TemplateRef::Registry { reference, .. },
-            ..
-        } => why.push(format!(
-            "template \"{name}\": a macOS template is made from the user's restore image and \
-             never reaches a registry, so `{reference}` cannot be one (phase macos-m1, A3, A7)"
-        )),
+        // A layered build takes a local store reference only, which the
+        // schema says.
         TemplateSource::Template { .. } => {}
         _ => why.push(format!(
             "template \"{name}\": a macOS build starts from the user's restore image — \
@@ -6119,8 +6113,8 @@ lab "l" {
     }
 
     /// Phase macos-m1, A1, A2, A7, C2: a template on the `macos-m1` profile
-    /// starts from the user's restore image by path. A URL, a blank disk, a
-    /// registry source, an m1n1 and a `gpu {}` are refused by name; the
+    /// starts from the user's restore image by path. A URL, a blank disk,
+    /// an m1n1 and a `gpu {}` are refused by name; the
     /// profile needs the board; and the asahi rules of a j274 build (the
     /// m1n1 it needs) do not apply.
     #[test]
@@ -6168,15 +6162,7 @@ lab "l" {
             "{es:#?}"
         );
         assert!(!es.iter().any(|e| e.contains("has no CD drive")), "{es:#?}");
-        let es = mac(
-            "",
-            r#"source "template" { from = "ghcr.io/someone/macos:13.5" }"#,
-        );
-        assert!(
-            es.iter().any(|e| e.contains("never reaches a registry")),
-            "{es:#?}"
-        );
-        let es = errs(&format!(
+let es = errs(&format!(
             r#"template "macos" {{ version = "13.5" arch = "aarch64" profile = "macos-m1" {image} }}"#
         ));
         assert!(

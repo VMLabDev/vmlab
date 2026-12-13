@@ -538,8 +538,9 @@ mod tests {
             dir.extend_from_slice(&s32.to_le_bytes());
             dir.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
             dir.extend_from_slice(&(extra.len() as u16).to_le_bytes());
-            dir.extend_from_slice(&[0; 8]);
-            dir.extend_from_slice(&[0; 4]);
+            // The comment's length, the disk, the internal and external
+            // attributes: 10 bytes, then the local header's offset at 42.
+            dir.extend_from_slice(&[0; 10]);
             dir.extend_from_slice(&o32.to_le_bytes());
             dir.extend_from_slice(e.name.as_bytes());
             dir.extend_from_slice(&extra);
