@@ -1017,3 +1017,118 @@ fn the_vertex_and_instance_numbers_are_r5_and_r6() {
     let fx = exec::run(&t.spirv, &env).unwrap();
     assert_eq!(fx.position, Some([41, 7, 0, 0]));
 }
+
+/// The words of `load r8_r9_r10_r11` at element `r0` of `du0` (16 bytes
+/// an element), Mesa's device-wide sequence of memory barriers, and the
+/// same load of the next element: the guard, the fence and the payload of
+/// dEQP's `memory_model.message_passing` in a fragment shader.
+fn guard_fence_payload(fence: bool) -> Vec<u8> {
+    const SEQUENCE: [[u8; 2]; 7] = [
+        [0xf5, 0x96],
+        [0xf5, 0x33],
+        [0xf5, 0x9a],
+        [0xf5, 0x9e],
+        [0xf5, 0x03],
+        [0xf5, 0x99],
+        [0xf5, 0x9d],
+    ];
+    let mut code = vec![0x62, 0x01, 0, 0, 0, 0]; // ldimm r0, 0
+    code.extend(LOAD4);
+    code.extend([0x38, 0x00]); // wait a
+    if fence {
+        code.extend(SEQUENCE.iter().flatten());
+    }
+    code.extend([0x62, 0x01, 1, 0, 0, 0]); // ldimm r0, 1
+    code.extend(LOAD4);
+    code.extend([0x38, 0x00]);
+    code.extend(STOP);
+    code
+}
+
+/// The `OpLoad`s of a module through a physical storage buffer pointer,
+/// each as whether its memory operand is `Volatile`.
+fn device_loads(words: &[u32]) -> Vec<bool> {
+    let mut pointers = std::collections::HashSet::new();
+    let mut loads = Vec::new();
+    let mut i = 5;
+    while i < words.len() {
+        let (n, opcode) = ((words[i] >> 16) as usize, words[i] as u16);
+        // OpConvertUToPtr: result type, result, value.
+        if opcode == 120 {
+            pointers.insert(words[i + 2]);
+        }
+        if opcode == op::LOAD && pointers.contains(&words[i + 3]) {
+            loads.push(n > 4 && words[i + 4] & 1 != 0);
+        }
+        i += n;
+    }
+    loads
+}
+
+/// GZ33t (K8 of GZ33n): a fragment shader with a memory barrier reads
+/// memory by address with `Volatile` loads, as a kernel does (GZ13's F1).
+/// RADV keeps a load that is not `Volatile` in a cache of the compute
+/// unit, where another invocation's store after the guard is not seen; a
+/// fragment shader without a memory barrier keeps its plain loads. On the
+/// executor the payload's load runs after the fence: a store that another
+/// invocation makes visible at the fence (here at its atomic on the zero
+/// bytes) is what the payload reads, and the guard's load before it read
+/// the word before.
+#[test]
+fn a_fragment_shaders_loads_by_address_after_a_memory_barrier_are_volatile_and_after_it() {
+    use std::cell::{Cell, RefCell};
+    let program = from_parts(&guard_fence_payload(true), None).unwrap();
+    let t = translate(&program, Stage::Fragment, &Bindings::default()).unwrap();
+    let loads = device_loads(&t.spirv);
+    // Two words of the address table and the word a load reads, each
+    // through a pointer made from an address: the guest's words are the
+    // ones that are `Volatile`.
+    assert!(loads.iter().filter(|v| **v).count() >= 8, "{loads:?}");
+    let program = from_parts(&guard_fence_payload(false), None).unwrap();
+    let plain = translate(&program, Stage::Fragment, &Bindings::default()).unwrap();
+    assert!(device_loads(&plain.spirv).iter().all(|v| !v));
+
+    // The guard is element 0 and the payload element 1; the payload word
+    // changes when the fence's atomic reaches the zero bytes.
+    let memory = Memory::new(VA, |i| i as u32);
+    let fenced = Cell::new(false);
+    let reads = RefCell::new(Vec::new());
+    let read = |a: u64| {
+        let v = if a == DEVICE_PAGE + 16 && fenced.get() {
+            Some(0x5a)
+        } else {
+            memory.word(a)
+        };
+        if (DEVICE_PAGE..DEVICE_PAGE + PAGE).contains(&a) {
+            reads.borrow_mut().push((a - DEVICE_PAGE, v));
+        }
+        v
+    };
+    let store = |a: u64, v: u32| {
+        assert_eq!((a, v), (ZERO, 0), "the fence writes zero on the zero bytes");
+        fenced.set(true);
+        true
+    };
+    let push = [TABLE as u32, 0, ZERO as u32, 0];
+    let env = Env {
+        frag_coord: [0.5, 0.5, 0.0, 1.0],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &uniforms(VA),
+        fetch: &none,
+        read: &none,
+        inputs: &exec::no_inputs,
+        vertex: [0, 0],
+        push: &push,
+        memory: &read,
+        sample: &exec::no_samples,
+    };
+    exec::run_device(&t.spirv, &env, &store).unwrap();
+    assert!(fenced.get());
+    let reads = reads.into_inner();
+    let guard = reads.iter().position(|r| r.0 == 0).unwrap();
+    let payload = reads.iter().position(|r| r.0 == 16).unwrap();
+    assert!(guard < payload, "{reads:?}");
+    assert_eq!(reads[guard].1, Some(0));
+    assert_eq!(reads[payload].1, Some(0x5a), "{reads:?}");
+}
