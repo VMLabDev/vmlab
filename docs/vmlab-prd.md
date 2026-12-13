@@ -3470,9 +3470,9 @@ m1n1, U-Boot and Linux.
   when known. Its one entry today is the restore image of macOS 13.5 for
   the Macmini9,1, which the user downloads from Apple, at
   `hv/apple-assets/macos/13.5/restore.ipsw` (MD1; a later version is a new
-  entry). macOS 13.5 on this machine is a goal (phase macos-m1) and is not
-  built. A template made from a user's Apple file is local: it carries the
-  mark `apple-derived`, and `template push` refuses it. git ignores the directory except `README.md`,
+  entry). macOS 13.5 on this machine is a goal (phase macos-m1) and does
+  not boot yet (below). A template made from a user's Apple file is local:
+  it carries the mark `apple-derived`, and `template push` refuses it. git ignores the directory except `README.md`,
   `MANIFEST.toml` and `.gitignore` (C3). vmlab reads such a file at
   template build or boot into the lab's `.vmlab` cache, never into the
   checkout, and the vmlab build needs none (RA3). `just ci::apple-assets`,
@@ -3501,3 +3501,32 @@ m1n1, U-Boot and Linux.
   with several checkouts. The recipes refuse to run when `CI` is set, and
   `just ci::apple-assets` fails when a workflow or a gate recipe calls them
   (C2).
+- **macOS on the M1 (phase macos-m1, card MC14; design A1 to A7).** A
+  `board = "j274"` VM or template on the profile `macos-m1` is macOS: it
+  boots the macOS boot set its template carries, through vmlab-hv's boot
+  stage in iBoot's place (`Boot::AppleKernelCollection`), and names no
+  `m1n1`; both together are an error of validation and of `up` (A1). The
+  profile (A6) is eight vCPUs, 8 GiB, the one disk on the ANS2, no display,
+  `acpi_shutdown = false` and `agent_transport = "board-uart"`: the agent
+  rides the second serial port (A5, AT1), and on the guest the Apple-silicon
+  agent serves on the callout node Apple's serial driver gives that port.
+  A template on it starts from the user's restore image by path,
+  `source "image" { path = "hv/apple-assets/macos/13.5/restore.ipsw" }`;
+  vmlab downloads no Apple file, so a `url` is refused (C2). The build (A2)
+  checks the file against the manifest entry by size and SHA-256, takes
+  the J274's boot set out of it as the image holds it (the kernel file
+  `kernelcache.release.mac13g`, `DeviceTree.j274ap.im4p`, the static trust
+  cache and the SEP firmware, each checked by the size and SHA-256 of
+  `MC2-REPORT.md`) for sealing beside the disk, and then needs the disk
+  composer of B6b (card MC12). Until every part of the composer is built
+  the build refuses after the boot set, naming each missing part (AW6,
+  AW7, AW8, AW11) and its card (MC12c, MC12d). The sealed record carries
+  the mark `apple-derived` (A3), also as a file `apple-derived` beside the
+  record that every read of the record honours, so no rewrite clears it; a
+  template layered on a marked one inherits it. `template push` and
+  `template export` refuse a marked template, and the release refuses an
+  asset that holds the mark file. The refusals of A7 are by name: an
+  `m1n1`, a `gpu {}`, a registry template or a `scratch` disk on a macOS
+  VM, and an online snapshot of one, until the state of every coprocessor
+  model is in the snapshot. A test that needs the restore image skips,
+  naming the manifest path, when it is absent (F3).
