@@ -937,6 +937,7 @@ impl Plan {
     }
 
     /// GZ33c: whether a draw's fragment shader does.
+    pub fn reads_zs(&self) -> bool {
         self.draws.iter().any(|d| self.reads_zs_of(d))
     }
 
