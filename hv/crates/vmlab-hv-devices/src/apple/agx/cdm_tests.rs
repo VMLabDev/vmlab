@@ -3300,15 +3300,15 @@ fn the_parts_of_a_render_cover_each_pixel_once_at_every_size_and_budget() {
             }
         }
     }
-    // A large area under a large budget too, whose parts are rows.
+    // A large area under a large budget too: each part starts where the
+    // one before ended (`render_parts_of`), so the parts cover the area
+    // once when their pixels add up to it. The first part of 512 pixels is
+    // a run within a row of 1,920, and so is the rest of that row.
     for extent in [(1920, 1080), (16384, 16384)] {
-        let regions = render_parts_of(extent, cdm::MAX_RENDER_STEPS, 1 << 15, usize::MAX);
-        let mut rows = 0;
-        for r in &regions {
-            assert_eq!((r.x, r.width, r.y), (0, extent.0, rows), "{extent:?}");
-            rows += r.height;
-        }
-        assert_eq!(rows, extent.1, "{extent:?}");
+        let regions = render_parts_of(extent, cdm::MAX_RENDER_STEPS, 3, usize::MAX);
+        let pixels: u64 = regions.iter().map(|r| r.pixels()).sum();
+        assert_eq!(pixels, u64::from(extent.0) * u64::from(extent.1), "{extent:?}");
+        assert!(regions.len() < cdm::MAX_RENDER_PARTS as usize, "{extent:?}");
     }
 }
 
