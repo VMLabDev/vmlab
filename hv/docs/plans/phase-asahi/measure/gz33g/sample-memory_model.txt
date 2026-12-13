@@ -1,0 +1,598 @@
+@R dEQP-VK.memory_model.message_passing.core11.u32.coherent.fence_fence.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.workgroup.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.core11.u32.coherent.fence_fence.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.workgroup.comp 1.1
+@R dEQP-VK.memory_model.message_passing.core11.u32.coherent.fence_fence.atomicwrite.subgroup.payload_nonlocal.image.guard_local.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.core11.u32.coherent.fence_fence.atomicwrite.subgroup.payload_nonlocal.image.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.core11.u32.coherent.control_and_memory_barrier.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.core11.u32.coherent.control_and_memory_barrier.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.device.payload_nonlocal.image.guard_local.physbuffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.device.payload_nonlocal.image.guard_local.physbuffer.frag 0.1
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.device.payload_local.image.guard_local.physbuffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.device.payload_local.image.guard_local.physbuffer.comp 4.1
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.buffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.buffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.queuefamily.payload_local.image.guard_local.buffer.frag Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.queuefamily.payload_local.image.guard_local.buffer.frag 1.3
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.workgroup.payload_local.image.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.workgroup.payload_local.image.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.subgroup.payload_nonlocal.buffer.guard_nonlocal.physbuffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.subgroup.payload_nonlocal.buffer.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_fence.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.device.payload_nonlocal.image.guard_nonlocal.image.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.device.payload_nonlocal.image.guard_nonlocal.image.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.device.payload_local.image.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.device.payload_local.image.guard_nonlocal.image.comp 0.1
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.physbuffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.queuefamily.payload_local.image.guard_local.physbuffer.frag Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.queuefamily.payload_local.image.guard_local.physbuffer.frag 0.5
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.workgroup.payload_local.physbuffer.guard_local.physbuffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.workgroup.payload_local.physbuffer.guard_local.physbuffer.comp 0.3
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_local.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_local.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.subgroup.payload_local.image.guard_local.buffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.fence_atomic.atomicwrite.subgroup.payload_local.image.guard_local.buffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.device.payload_nonlocal.buffer.guard_local.physbuffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.device.payload_nonlocal.buffer.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.device.payload_local.buffer.guard_local.physbuffer.frag Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.device.payload_local.buffer.guard_local.physbuffer.frag 0.6
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.queuefamily.payload_nonlocal.workgroup.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.queuefamily.payload_nonlocal.workgroup.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.queuefamily.payload_local.buffer.guard_local.buffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.queuefamily.payload_local.buffer.guard_local.buffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.workgroup.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.workgroup.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.subgroup.payload_local.physbuffer.guard_nonlocal.physbuffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.subgroup.payload_local.physbuffer.guard_nonlocal.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.image.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_nonlocal.image.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_nonlocal.image.frag 0.1
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_local.physbuffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.image.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.image.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_nonlocal.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_local.image.comp Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_local.image.comp 2.1
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_local.buffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_local.buffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_local.buffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_local.buffer.comp 1.6
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_nonlocal.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.image.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.workgroup.payload_local.buffer.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.workgroup.payload_local.buffer.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.buffer.guard_nonlocal.buffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.buffer.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_nonlocal.buffer.comp 0.1
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.control_and_memory_barrier.atomicwrite.subgroup.payload_local.image.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.control_and_memory_barrier.atomicwrite.subgroup.payload_local.image.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.device.payload_nonlocal.image.guard_local.physbuffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.device.payload_nonlocal.image.guard_local.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.device.payload_local.image.guard_local.physbuffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.device.payload_local.image.guard_local.physbuffer.comp 1.5
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.buffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.buffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.queuefamily.payload_local.image.guard_local.buffer.frag Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.queuefamily.payload_local.image.guard_local.buffer.frag 0.6
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.workgroup.payload_local.image.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.workgroup.payload_local.image.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.subgroup.payload_nonlocal.buffer.guard_nonlocal.physbuffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.subgroup.payload_nonlocal.buffer.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_fence.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.physbuffer.comp 0.1
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.device.payload_nonlocal.image.guard_nonlocal.image.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.device.payload_nonlocal.image.guard_nonlocal.image.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.device.payload_local.image.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.device.payload_local.image.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.physbuffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.queuefamily.payload_local.image.guard_local.physbuffer.frag Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.queuefamily.payload_local.image.guard_local.physbuffer.frag 0.6
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.workgroup.payload_local.physbuffer.guard_local.physbuffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.workgroup.payload_local.physbuffer.guard_local.physbuffer.comp 0.3
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_local.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_local.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.subgroup.payload_local.image.guard_local.buffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.fence_atomic.atomicwrite.subgroup.payload_local.image.guard_local.buffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.device.payload_nonlocal.buffer.guard_local.physbuffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.device.payload_nonlocal.buffer.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.device.payload_local.buffer.guard_local.physbuffer.frag Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.device.payload_local.buffer.guard_local.physbuffer.frag 0.5
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.image.comp 0.1
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.queuefamily.payload_nonlocal.workgroup.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.queuefamily.payload_nonlocal.workgroup.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.queuefamily.payload_local.buffer.guard_local.buffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.queuefamily.payload_local.buffer.guard_local.buffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.workgroup.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.workgroup.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.subgroup.payload_local.physbuffer.guard_nonlocal.physbuffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.subgroup.payload_local.physbuffer.guard_nonlocal.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.image.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_nonlocal.image.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_nonlocal.image.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_local.physbuffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.image.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.image.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_nonlocal.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_local.image.comp Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_local.image.comp 2.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_local.buffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_local.buffer.frag 0.1
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_local.buffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_local.buffer.comp 1.4
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_nonlocal.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_nonlocal.physbuffer.comp 0.1
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.image.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.workgroup.payload_local.buffer.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.workgroup.payload_local.buffer.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.buffer.guard_nonlocal.buffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.buffer.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.control_and_memory_barrier.atomicwrite.subgroup.payload_local.image.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.control_and_memory_barrier.atomicwrite.subgroup.payload_local.image.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_local.buffer.vert NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_local.buffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_nonlocal.buffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_local.buffer.vert NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_local.buffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicwrite.workgroup.payload_local.physbuffer.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicwrite.workgroup.payload_local.physbuffer.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_nonlocal.physbuffer.frag NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.buffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_nonlocal.buffer.frag NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_local.buffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.physbuffer.guard_local.buffer.frag NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.physbuffer.guard_local.buffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.queuefamily.payload_local.image.guard_nonlocal.buffer.frag NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.queuefamily.payload_local.image.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.workgroup.payload_nonlocal.workgroup.guard_local.physbuffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.workgroup.payload_nonlocal.workgroup.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.physbuffer.guard_local.physbuffer.vert NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.physbuffer.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.subgroup.payload_local.physbuffer.guard_local.buffer.frag NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.coherent.atomic_atomic.atomicrmw.subgroup.payload_local.physbuffer.guard_local.buffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.image.comp 0.1
+@R dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_local.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_local.image.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.buffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.workgroup.payload_nonlocal.image.guard_local.buffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.workgroup.payload_nonlocal.image.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_nonlocal.buffer.frag NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_local.image.guard_local.buffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_local.image.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.physbuffer.guard_local.image.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.physbuffer.guard_local.image.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_nonlocal.physbuffer.frag NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.physbuffer.guard_nonlocal.buffer.vert NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.physbuffer.guard_nonlocal.buffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.physbuffer.guard_local.image.frag Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.physbuffer.guard_local.image.frag 1.2
+@R dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.workgroup.comp NotSupported (64-bit integer shared atomics not supported at vktMemoryModelMessagePassing.cpp:264)
+@T dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.workgroup.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.physbuffer.guard_nonlocal.buffer.vert NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.message_passing.ext.u64.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.physbuffer.guard_nonlocal.buffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.buffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_nonlocal.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.image.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.image.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.workgroup.guard_nonlocal.workgroup.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.workgroup.guard_nonlocal.workgroup.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_local.image.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_local.image.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_local.image.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_local.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.buffer.guard_nonlocal.physbuffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.buffer.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.device.payload_local.buffer.guard_nonlocal.physbuffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.device.payload_local.buffer.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_nonlocal.buffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_nonlocal.buffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.buffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.workgroup.payload_local.buffer.guard_local.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.workgroup.payload_local.buffer.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.buffer.guard_local.physbuffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.buffer.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_local.image.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.coherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_local.image.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.physbuffer.guard_nonlocal.workgroup.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.physbuffer.guard_nonlocal.workgroup.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.device.payload_local.physbuffer.guard_nonlocal.physbuffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.device.payload_local.physbuffer.guard_nonlocal.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.physbuffer.guard_nonlocal.image.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.physbuffer.guard_nonlocal.image.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_local.physbuffer.guard_nonlocal.image.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_local.physbuffer.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.workgroup.payload_nonlocal.physbuffer.guard_nonlocal.physbuffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.workgroup.payload_nonlocal.physbuffer.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.physbuffer.guard_local.physbuffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.physbuffer.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_local.physbuffer.guard_local.physbuffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_local.physbuffer.guard_local.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.buffer.guard_local.image.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.buffer.guard_local.image.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.workgroup.guard_nonlocal.physbuffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.workgroup.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.device.payload_local.buffer.guard_local.image.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.device.payload_local.buffer.guard_local.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.workgroup.guard_local.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.workgroup.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.physbuffer.guard_nonlocal.workgroup.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.physbuffer.guard_nonlocal.workgroup.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.workgroup.payload_nonlocal.workgroup.guard_nonlocal.image.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.workgroup.payload_nonlocal.workgroup.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.image.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.image.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.physbuffer.guard_nonlocal.image.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.message_passing.ext.f32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.physbuffer.guard_nonlocal.image.frag 0.1
+@R dEQP-VK.memory_model.message_passing.ext.f64.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_local.buffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.message_passing.ext.f64.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_local.buffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f64.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.buffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.message_passing.ext.f64.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.buffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f64.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.physbuffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.message_passing.ext.f64.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f64.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.physbuffer.guard_nonlocal.physbuffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.message_passing.ext.f64.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.physbuffer.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f64.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.physbuffer.guard_nonlocal.physbuffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.message_passing.ext.f64.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.physbuffer.guard_nonlocal.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f64.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.workgroup.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.message_passing.ext.f64.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.workgroup.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.physbuffer.guard_local.buffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.physbuffer.guard_local.buffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.physbuffer.guard_local.physbuffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.physbuffer.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.physbuffer.guard_local.physbuffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.physbuffer.guard_local.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicrmw.device.payload_local.buffer.guard_local.physbuffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicrmw.device.payload_local.buffer.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicrmw.workgroup.payload_local.physbuffer.guard_nonlocal.physbuffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicrmw.workgroup.payload_local.physbuffer.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_nonlocal.buffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.message_passing.ext.f64.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.core11.u32.coherent.fence_fence.atomicwrite.device.payload_nonlocal.image.guard_local.buffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.core11.u32.coherent.fence_fence.atomicwrite.device.payload_nonlocal.image.guard_local.buffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.core11.u32.coherent.fence_fence.atomicwrite.subgroup.payload_nonlocal.image.guard_local.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.write_after_read.core11.u32.coherent.fence_fence.atomicwrite.subgroup.payload_nonlocal.image.guard_local.image.comp 0.1
+@R dEQP-VK.memory_model.write_after_read.core11.u32.coherent.control_and_memory_barrier.atomicwrite.subgroup.payload_nonlocal.image.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.core11.u32.coherent.control_and_memory_barrier.atomicwrite.subgroup.payload_nonlocal.image.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.device.payload_nonlocal.image.guard_nonlocal.buffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.device.payload_nonlocal.image.guard_nonlocal.buffer.frag 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.device.payload_local.image.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.device.payload_local.image.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.image.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.queuefamily.payload_local.image.guard_local.image.frag Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.queuefamily.payload_local.image.guard_local.image.frag 1.3
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.workgroup.payload_local.image.guard_nonlocal.workgroup.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.workgroup.payload_local.image.guard_nonlocal.workgroup.comp 1.5
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.subgroup.payload_nonlocal.image.guard_local.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.subgroup.payload_nonlocal.image.guard_local.buffer.comp 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.workgroup.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.workgroup.comp 0.9
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.device.payload_nonlocal.image.guard_nonlocal.physbuffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.device.payload_nonlocal.image.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.device.payload_local.image.guard_nonlocal.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.device.payload_local.image.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.queuefamily.payload_nonlocal.image.guard_nonlocal.buffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.queuefamily.payload_nonlocal.image.guard_nonlocal.buffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.queuefamily.payload_local.image.guard_nonlocal.buffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.queuefamily.payload_local.image.guard_nonlocal.buffer.frag 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.workgroup.payload_local.physbuffer.guard_nonlocal.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.workgroup.payload_local.physbuffer.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_local.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.subgroup.payload_local.image.guard_local.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_atomic.atomicwrite.subgroup.payload_local.image.guard_local.image.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.buffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.buffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.device.payload_local.buffer.guard_nonlocal.buffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.device.payload_local.buffer.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.queuefamily.payload_local.buffer.guard_local.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.queuefamily.payload_local.buffer.guard_local.image.vert 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.buffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.buffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_local.physbuffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_local.physbuffer.comp 0.9
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.subgroup.payload_local.buffer.guard_local.buffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.subgroup.payload_local.buffer.guard_local.buffer.comp 0.8
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.physbuffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_nonlocal.physbuffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_nonlocal.physbuffer.frag 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_nonlocal.buffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_nonlocal.buffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.workgroup.payload_local.buffer.guard_local.image.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.workgroup.payload_local.buffer.guard_local.image.comp 2.3
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.physbuffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.physbuffer.frag 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_local.physbuffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_local.physbuffer.comp 0.9
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_local.image.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_local.image.frag 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_local.image.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_local.image.comp 0.6
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_nonlocal.workgroup.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_nonlocal.workgroup.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.physbuffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.workgroup.payload_local.image.guard_local.buffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.workgroup.payload_local.image.guard_local.buffer.comp 1.4
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.buffer.guard_nonlocal.image.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.buffer.guard_nonlocal.image.frag 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.control_and_memory_barrier.atomicwrite.subgroup.payload_nonlocal.image.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.control_and_memory_barrier.atomicwrite.subgroup.payload_nonlocal.image.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.device.payload_nonlocal.image.guard_nonlocal.buffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.device.payload_nonlocal.image.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.device.payload_local.image.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.device.payload_local.image.guard_nonlocal.buffer.comp 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.image.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.queuefamily.payload_local.image.guard_local.image.frag Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.queuefamily.payload_local.image.guard_local.image.frag 0.9
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.workgroup.payload_local.image.guard_nonlocal.workgroup.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.workgroup.payload_local.image.guard_nonlocal.workgroup.comp 1.5
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.subgroup.payload_nonlocal.image.guard_local.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.subgroup.payload_nonlocal.image.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.workgroup.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.workgroup.comp 0.7
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.device.payload_nonlocal.image.guard_nonlocal.physbuffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.device.payload_nonlocal.image.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.device.payload_local.image.guard_nonlocal.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.device.payload_local.image.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.queuefamily.payload_nonlocal.image.guard_nonlocal.buffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.queuefamily.payload_nonlocal.image.guard_nonlocal.buffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.queuefamily.payload_local.image.guard_nonlocal.buffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.queuefamily.payload_local.image.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.workgroup.payload_local.physbuffer.guard_nonlocal.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.workgroup.payload_local.physbuffer.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_local.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.subgroup.payload_local.image.guard_local.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_atomic.atomicwrite.subgroup.payload_local.image.guard_local.image.vert 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.buffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.buffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.device.payload_local.buffer.guard_nonlocal.buffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.device.payload_local.buffer.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.physbuffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.queuefamily.payload_local.buffer.guard_local.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.queuefamily.payload_local.buffer.guard_local.image.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.buffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.buffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_local.physbuffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_local.physbuffer.comp 0.8
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.subgroup.payload_local.buffer.guard_local.buffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.subgroup.payload_local.buffer.guard_local.buffer.comp 0.9
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.physbuffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_nonlocal.physbuffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_nonlocal.image.comp 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_nonlocal.buffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_nonlocal.buffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.workgroup.payload_local.buffer.guard_local.image.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.workgroup.payload_local.buffer.guard_local.image.comp 2.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.physbuffer.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_local.physbuffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_local.physbuffer.comp 0.8
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_local.image.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_local.image.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_local.image.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_local.image.comp 0.5
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_nonlocal.workgroup.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_nonlocal.workgroup.comp 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.physbuffer.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.workgroup.payload_local.image.guard_local.buffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.workgroup.payload_local.image.guard_local.buffer.comp 1.3
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.buffer.guard_nonlocal.image.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.buffer.guard_nonlocal.image.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.control_and_memory_barrier.atomicwrite.subgroup.payload_nonlocal.image.guard_nonlocal.buffer.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.control_and_memory_barrier.atomicwrite.subgroup.payload_nonlocal.image.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_local.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_local.image.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_local.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_local.image.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicwrite.workgroup.payload_nonlocal.buffer.guard_local.buffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicwrite.workgroup.payload_nonlocal.buffer.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_local.buffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.image.comp NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1530)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.image.comp 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_nonlocal.physbuffer.frag NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_local.physbuffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.device.payload_local.image.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.physbuffer.guard_local.image.frag NotSupported (Test variant uses non-device-local memory, which is not supported at vktMemoryModelMessagePassing.cpp:1416)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.physbuffer.guard_local.image.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.queuefamily.payload_local.image.guard_nonlocal.physbuffer.frag NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.queuefamily.payload_local.image.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.workgroup.payload_nonlocal.workgroup.guard_nonlocal.physbuffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.workgroup.payload_nonlocal.workgroup.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.buffer.vert NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.buffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.subgroup.payload_local.physbuffer.guard_local.image.frag Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.coherent.atomic_atomic.atomicrmw.subgroup.payload_local.physbuffer.guard_local.image.frag 0.9
+@R dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.physbuffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_local.physbuffer.vert NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.physbuffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.image.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_nonlocal.physbuffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.workgroup.payload_nonlocal.image.guard_nonlocal.physbuffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.workgroup.payload_nonlocal.image.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_nonlocal.physbuffer.frag NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.image.guard_nonlocal.physbuffer.frag 0.1
+@R dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_local.image.guard_local.physbuffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_local.image.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.physbuffer.guard_local.physbuffer.frag NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.physbuffer.guard_local.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicrmw.device.payload_local.physbuffer.guard_local.buffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicrmw.device.payload_local.physbuffer.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.physbuffer.guard_nonlocal.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.physbuffer.guard_nonlocal.image.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.physbuffer.guard_local.physbuffer.frag NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.physbuffer.guard_local.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.workgroup.guard_local.physbuffer.comp NotSupported (64-bit integer buffer atomics not supported at vktMemoryModelMessagePassing.cpp:260)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.workgroup.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.physbuffer.guard_nonlocal.image.vert NotSupported (vertexPipelineStoresAndAtomics not supported at vktMemoryModelMessagePassing.cpp:329)
+@T dEQP-VK.memory_model.write_after_read.ext.u64.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.physbuffer.guard_nonlocal.image.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.image.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_nonlocal.image.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_nonlocal.image.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.physbuffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_local.physbuffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.queuefamily.payload_local.buffer.guard_local.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.image.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_local.image.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_nonlocal.image.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_nonlocal.image.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_local.buffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicwrite.subgroup.payload_local.buffer.guard_local.buffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_local.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.image.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.device.payload_local.buffer.guard_nonlocal.workgroup.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.device.payload_local.buffer.guard_nonlocal.workgroup.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_nonlocal.image.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_nonlocal.image.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.image.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.image.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.workgroup.payload_local.buffer.guard_nonlocal.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.workgroup.payload_local.buffer.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.buffer.guard_nonlocal.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.buffer.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_local.physbuffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.coherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_local.buffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_local.buffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.workgroup.guard_local.physbuffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.workgroup.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_local.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.device.payload_local.buffer.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.physbuffer.guard_nonlocal.physbuffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.physbuffer.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_local.physbuffer.guard_nonlocal.physbuffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_local.physbuffer.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.workgroup.payload_nonlocal.workgroup.guard_local.image.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.workgroup.payload_nonlocal.workgroup.guard_local.image.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.buffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.buffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_local.physbuffer.guard_nonlocal.buffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_local.physbuffer.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.buffer.guard_local.physbuffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.device.payload_nonlocal.buffer.guard_local.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.device.payload_local.buffer.guard_local.physbuffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.device.payload_local.buffer.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_local.buffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.buffer.guard_local.buffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.workgroup.guard_nonlocal.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.workgroup.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_local.buffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_local.buffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.physbuffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.physbuffer.guard_nonlocal.physbuffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:271)
+@T dEQP-VK.memory_model.write_after_read.ext.f32.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.physbuffer.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f64.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_local.physbuffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.write_after_read.ext.f64.coherent.atomic_atomic.atomicwrite.device.payload_nonlocal.buffer.guard_local.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f64.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.physbuffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.write_after_read.ext.f64.coherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.buffer.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f64.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_nonlocal.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.write_after_read.ext.f64.coherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.buffer.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f64.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.workgroup.guard_local.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.write_after_read.ext.f64.coherent.atomic_atomic.atomicrmw.device.payload_nonlocal.workgroup.guard_local.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f64.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.workgroup.guard_local.physbuffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.write_after_read.ext.f64.coherent.atomic_atomic.atomicrmw.queuefamily.payload_nonlocal.workgroup.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f64.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.workgroup.guard_nonlocal.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.write_after_read.ext.f64.coherent.atomic_atomic.atomicrmw.subgroup.payload_nonlocal.workgroup.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.physbuffer.guard_local.physbuffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicwrite.device.payload_nonlocal.physbuffer.guard_local.physbuffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.physbuffer.guard_nonlocal.buffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicwrite.queuefamily.payload_nonlocal.physbuffer.guard_nonlocal.buffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.buffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicwrite.subgroup.payload_nonlocal.physbuffer.guard_nonlocal.buffer.frag 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicrmw.device.payload_local.buffer.guard_nonlocal.buffer.vert NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicrmw.device.payload_local.buffer.guard_nonlocal.buffer.vert 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.physbuffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicrmw.queuefamily.payload_local.buffer.guard_nonlocal.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicrmw.workgroup.payload_nonlocal.buffer.guard_local.physbuffer.comp NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicrmw.workgroup.payload_nonlocal.buffer.guard_local.physbuffer.comp 0.0
+@R dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_nonlocal.physbuffer.frag NotSupported (Missing extension: VK_EXT_shader_atomic_float at vktMemoryModelMessagePassing.cpp:296)
+@T dEQP-VK.memory_model.write_after_read.ext.f64.noncoherent.atomic_atomic.atomicrmw.subgroup.payload_local.buffer.guard_nonlocal.physbuffer.frag 0.0
+@R dEQP-VK.memory_model.transitive.coherent.fence_fence.payload_local.image.guard_local.image.transvis NotSupported (vulkanMemoryModelAvailabilityVisibilityChains not supported at vktMemoryModelMessagePassing.cpp:319)
+@T dEQP-VK.memory_model.transitive.coherent.fence_fence.payload_local.image.guard_local.image.transvis 0.0
+@R dEQP-VK.memory_model.transitive.coherent.fence_atomic.payload_local.physbuffer.guard_local.physbuffer.transvis NotSupported (vulkanMemoryModelAvailabilityVisibilityChains not supported at vktMemoryModelMessagePassing.cpp:319)
+@T dEQP-VK.memory_model.transitive.coherent.fence_atomic.payload_local.physbuffer.guard_local.physbuffer.transvis 0.0
+@R dEQP-VK.memory_model.transitive.coherent.atomic_fence.payload_nonlocal.buffer.guard_nonlocal.buffer.transvis NotSupported (vulkanMemoryModelAvailabilityVisibilityChains not supported at vktMemoryModelMessagePassing.cpp:319)
+@T dEQP-VK.memory_model.transitive.coherent.atomic_fence.payload_nonlocal.buffer.guard_nonlocal.buffer.transvis 0.0
+@R dEQP-VK.memory_model.transitive.coherent.atomic_atomic.payload_nonlocal.image.guard_nonlocal.image.transvis NotSupported (vulkanMemoryModelAvailabilityVisibilityChains not supported at vktMemoryModelMessagePassing.cpp:319)
+@T dEQP-VK.memory_model.transitive.coherent.atomic_atomic.payload_nonlocal.image.guard_nonlocal.image.transvis 0.0
+@R dEQP-VK.memory_model.transitive.noncoherent.fence_fence.payload_local.image.guard_local.physbuffer.transvis NotSupported (vulkanMemoryModelAvailabilityVisibilityChains not supported at vktMemoryModelMessagePassing.cpp:319)
+@T dEQP-VK.memory_model.transitive.noncoherent.fence_fence.payload_local.image.guard_local.physbuffer.transvis 0.0
+@R dEQP-VK.memory_model.transitive.noncoherent.fence_atomic.payload_local.physbuffer.guard_nonlocal.buffer.transvis NotSupported (vulkanMemoryModelAvailabilityVisibilityChains not supported at vktMemoryModelMessagePassing.cpp:319)
+@T dEQP-VK.memory_model.transitive.noncoherent.fence_atomic.payload_local.physbuffer.guard_nonlocal.buffer.transvis 0.0
+@R dEQP-VK.memory_model.transitive.noncoherent.atomic_fence.payload_nonlocal.buffer.guard_nonlocal.image.transvis NotSupported (vulkanMemoryModelAvailabilityVisibilityChains not supported at vktMemoryModelMessagePassing.cpp:319)
+@T dEQP-VK.memory_model.transitive.noncoherent.atomic_fence.payload_nonlocal.buffer.guard_nonlocal.image.transvis 0.0
+@R dEQP-VK.memory_model.transitive.noncoherent.atomic_atomic.payload_nonlocal.image.guard_nonlocal.physbuffer.transvis NotSupported (vulkanMemoryModelAvailabilityVisibilityChains not supported at vktMemoryModelMessagePassing.cpp:319)
+@T dEQP-VK.memory_model.transitive.noncoherent.atomic_atomic.payload_nonlocal.image.guard_nonlocal.physbuffer.transvis 0.0
+@R dEQP-VK.memory_model.transitive.noncoherent.atomic_atomic.payload_local.buffer.guard_local.buffer.transvis NotSupported (vulkanMemoryModelAvailabilityVisibilityChains not supported at vktMemoryModelMessagePassing.cpp:319)
+@T dEQP-VK.memory_model.transitive.noncoherent.atomic_atomic.payload_local.buffer.guard_local.buffer.transvis 0.0
+@R dEQP-VK.memory_model.shared.vector_types.9 Pass (Counter value OK)
+@T dEQP-VK.memory_model.shared.vector_types.9 0.1
+@R dEQP-VK.memory_model.shared.basic_arrays.1 Pass (Counter value OK)
+@T dEQP-VK.memory_model.shared.basic_arrays.1 0.1
+@R dEQP-VK.memory_model.shared.16bit.nested_structs.5 Pass (Counter value OK)
+@T dEQP-VK.memory_model.shared.16bit.nested_structs.5 0.2
+@R dEQP-VK.memory_model.shared.8bit.basic_types.3 Pass (Counter value OK)
+@T dEQP-VK.memory_model.shared.8bit.basic_types.3 0.2

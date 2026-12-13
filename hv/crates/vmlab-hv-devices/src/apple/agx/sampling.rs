@@ -122,6 +122,9 @@ pub enum Decoded {
     /// The signed 10-bit channels and 2-bit alpha of a 32-bit word, red in
     /// the low bits, each sign-extended to a 16-bit channel.
     Rgb10a2Sint,
+    /// The 8-bit unorm channels of one or two channels, each widened to a
+    /// 16-bit unorm channel of the same value (GZ33i, [`widened_unorm8`]).
+    Unorm8(u8),
 }
 
 impl Decoded {
@@ -131,6 +134,7 @@ impl Decoded {
             Decoded::Etc(e) => e.pixel_bytes(),
             Decoded::Astc(a) => a.pixel_bytes(),
             Decoded::Rgb10a2Sint => 8,
+            Decoded::Unorm8(channels) => 2 * usize::from(channels),
         }
     }
 
@@ -141,7 +145,44 @@ impl Decoded {
             Decoded::Etc(e) => super::etc::decode_host(tree, e, host),
             Decoded::Astc(a) => super::astc::decode_host(tree, a, host),
             Decoded::Rgb10a2Sint => widen_rgb10a2_sint(host),
+            Decoded::Unorm8(_) => widen_unorm8(host),
         }
+    }
+}
+
+/// The host form of an image of 8-bit unorm channels as 16-bit unorm
+/// channels (GZ33i): each byte `v` the 16-bit `v * 257`, the same value,
+/// as `v / 255 = v * 257 / 65535`.
+pub fn widen_unorm8(host: &[u8]) -> Vec<u8> {
+    host.iter()
+        .flat_map(|&v| (u16::from(v) * 257).to_le_bytes())
+        .collect()
+}
+
+/// GZ33i (C10 of GZ33d): the host image of a sampled texture of one or two
+/// 8-bit unorm channels as one of 16-bit unorm channels of the same
+/// values, for a host that filters an 8-bit unorm image in 8-bit fixed
+/// point and returns the filtered value rounded to 8 bits: llvmpipe, the
+/// software Vulkan of the tests. The AGX filters at a finer step, and
+/// dEQP's bounds of the planes of an 8-bit Y'CbCr image, which Mesa
+/// samples as `R8` and `R8G8` textures, take its 8 bits of sub-texel
+/// precision and no rounding of the result: one texel of
+/// `ycbcr.conversion.g8_b8_r8_3plane_420_unorm.chroma_reconstruction.linear`
+/// filtered to 5/255 lay past its bound of 5/256. A host image of 16-bit
+/// channels is filtered in float. Any other image is as it was.
+pub fn widened_unorm8(image: HostImage) -> HostImage {
+    let (format, channels) = match (image.format.format, image.format.decoded, image.samples) {
+        (vk::Format::R8_UNORM, None, 1) => (vk::Format::R16_UNORM, 1),
+        (vk::Format::R8G8_UNORM, None, 1) => (vk::Format::R16G16_UNORM, 2),
+        _ => return image,
+    };
+    HostImage {
+        format: HostFormat {
+            format,
+            decoded: Some(Decoded::Unorm8(channels)),
+            ..image.format
+        },
+        ..image
     }
 }
 

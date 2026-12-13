@@ -190,8 +190,8 @@ fn a_compressed_level_is_decompressed_in_place_and_marked_uncompressed() {
 /// GZ28j (F10): a metadata word that is neither plain nor solid is memory
 /// the image never wrote (the model writes no other word): its tile keeps
 /// its texels, undefined ones, and is marked uncompressed with the rest.
-/// A solid tile, which the model wrote, whose eight copies differ is still
-/// refused by name.
+/// GZ33j (C7 of GZ33c): so is a solid tile whose eight copies differ,
+/// which neither Mesa's clear nor the model writes.
 #[test]
 fn a_tile_neither_plain_nor_solid_is_undefined_texels_and_a_solid_one_is_checked() {
     let c = Compressed {
@@ -230,8 +230,16 @@ fn a_tile_neither_plain_nor_solid_is_undefined_texels_and_a_solid_one_is_checked
     // A solid tile whose eight copies differ is not a solid tile.
     let mut meta = vec![0u8; size];
     set_word(&tree, &mut meta, 0, 0, 0, 1, solid_tile_word(4).unwrap());
-    let err = c.decompress(&tree, &mut guest, &mut meta).unwrap_err();
-    assert!(err.contains("copies that differ"), "{err}");
+    let before = guest.clone();
+    assert_eq!(
+        c.decompress(&tree, &mut guest, &mut meta).unwrap(),
+        Decompressed {
+            solid: 0,
+            undefined: 1
+        }
+    );
+    assert!(guest == before, "its texels kept");
+    assert!(meta == want, "marked uncompressed with the rest");
     // A level too small for metadata is never compressed.
     let mut s = shape(4, 32, 32, 1);
     s.mipmapped = true;

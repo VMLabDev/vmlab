@@ -65,12 +65,17 @@ fn a_barrier_comes_where_a_write_meets_another_access() {
 }
 
 #[test]
-fn only_a_group_of_two_to_thirty_two_threads_takes_the_order() {
+fn a_group_of_two_to_thirty_two_threads_or_a_wider_one_with_an_exchange_takes_the_order() {
     use Op::{Load, Stop, Store};
     let ops = [Load, Store, Stop];
     assert_eq!(points(&ops, 2), [1]);
     assert!(points(&ops, 1).is_empty());
     assert!(points(&ops, 33).is_empty());
+    // GZ33g: a wider group takes it where the program has an exchange.
+    use Op::{Ballot, Lload, Lstore};
+    assert_eq!(points(&[Ballot, Lstore, Lload, Stop], 961), [2]);
+    assert_eq!(points(&[Ballot, Load, Store, Stop], 64), [2]);
+    assert!(points(&[Lstore, Lload, Stop], 961).is_empty());
     let p = program(&ops);
     let probe = Bindings {
         computed: Computed::Probe,

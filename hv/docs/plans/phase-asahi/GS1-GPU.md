@@ -925,6 +925,14 @@ the code of GZ3 to GZ8 in `hv/crates/vmlab-hv-devices/src/apple/agx/`
     past 32 threads is several SIMD groups, which Mesa's kernels order with
     their own barriers (`unroll_restart`, `prefix_sum_*` of 1,024 threads
     write them). The probe form of GZ24 writes nothing and takes none.
+    *Amended by GZ33g (#2226)*: a group past 32 threads takes the order
+    too where its program has an exchange of GD13. Such a kernel reads the
+    other threads of its SIMD group and can lean on their order: dEQP's
+    `memory_model.write_after_read` at subgroup scope, in groups of 961
+    threads, orders a thread and the one at its lane XOR 31 by a barrier
+    of subgroup scope, which Mesa writes as nothing ("Nothing to do for
+    subgroup barriers", `agx_compile.c`). The host's barrier orders the
+    whole group, which is more than needed and costs only time.
   - *What the host promises*: `OpControlBarrier` in work group scope with
     `AcquireRelease | UniformMemory | WorkgroupMemory` (the barrier of
     GZ15) makes every invocation of the group wait and makes the

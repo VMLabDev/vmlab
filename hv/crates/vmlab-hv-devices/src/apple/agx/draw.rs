@@ -37,7 +37,8 @@
 //!   `COUNTER_CLOCKWISE` under the viewport above, which gives the host the
 //!   guest's framebuffer coordinates; the seam of GZ7c culls a clockwise
 //!   triangle of GL's and draws a counter-clockwise one so;
-//!   `Rasterizer discard` draws nothing;
+//!   `Rasterizer discard` draws nothing, but runs the vertex shader of a
+//!   draw whose vertex shader stores (GZ33h, [`Raster::discard`]);
 //! - the index buffer of an indexed draw, read from guest memory and given to
 //!   the host as 16- or 32-bit indices, a primitive restart only for a strip
 //!   or a fan, with the all-ones index.
@@ -290,6 +291,9 @@ pub struct Shader {
     /// [`translate::STENCIL_INPUT_BINDING`], in the layout of local read.
     pub depth_input: bool,
     pub stencil_input: bool,
+    /// A vertex program writes `Position` (GZ33h): a draw that
+    /// rasterizes needs it, a draw under rasterizer discard does not.
+    pub position: bool,
 }
 
 impl Shader {
@@ -326,6 +330,7 @@ impl Shader {
             stencil_ref: false,
             depth_input: false,
             stencil_input: false,
+            position: false,
         }
     }
 
@@ -456,6 +461,11 @@ pub struct Raster {
     /// triangle object is a word that no driver writes, whose effect on
     /// the hardware is not known, and the model does not guess it.
     pub bresenham: bool,
+    /// The `Cull` word's `Rasterizer discard` (GZ33h): the host runs the
+    /// vertex stage and rasterizes nothing (`rasterizerDiscardEnable`).
+    /// [`plan`] keeps such a draw only when its vertex shader stores to
+    /// guest memory, the transform feedback of Mesa's Vulkan driver.
+    pub discard: bool,
 }
 
 impl Default for Raster {
@@ -468,6 +478,7 @@ impl Default for Raster {
             depth_clip: true,
             depth_clamp: false,
             bresenham: false,
+            discard: false,
         }
     }
 }
@@ -493,6 +504,7 @@ pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<Raster, String>
         raster.depth_clip = cull.flag("Depth clip") || !raster.depth_clamp;
         raster.bresenham = cull.flag("Primitive MSAA")
             && matches!(topology, Topology::Lines | Topology::LineStrip);
+        raster.discard = cull.flag("Rasterizer discard");
     }
     let Some(face) = ppp.part(Part::FrontFace) else {
         return Ok(raster);
@@ -854,6 +866,43 @@ impl Plan {
         fs.depth_input || fs.stencil_input
     }
 
+    /// GZ33i (C10 of GZ33d): every sampled texture of the plan's shaders,
+    /// their tables' too, of one or two 8-bit unorm channels as a host
+    /// image of 16-bit channels ([`sampling::widened_unorm8`]).
+    pub fn widen_unorm8(&mut self) {
+        for shader in &mut self.shaders {
+            for t in shader.textures.iter_mut().chain(shader.table.iter_mut()) {
+                t.image = sampling::widened_unorm8(t.image);
+            }
+        }
+    }
+
+    /// GZ33i (C9 of GZ33d): whether the renderer draws `d` a primitive at
+    /// a time in renderings of their own, a rendering begun again before
+    /// its primitives: a fragment shader that stores a spilled render
+    /// target by address (GZ26b4) or reads the depth and stencil
+    /// attachment (GZ33c), of a list topology.
+    pub fn renders_apart(&self, d: &Draw) -> bool {
+        (self.shaders[d.fs].stores || self.reads_zs_of(d))
+            && primitive_vertices(d.topology).is_some()
+    }
+
+    /// GZ33i (C9 of GZ33d): the host occlusion queries of `d`, in the
+    /// order of its primitives. None without a query. A host query does
+    /// not span two renderings, so a draw drawn in renderings of their own
+    /// ([`Plan::renders_apart`]) has one for each primitive of each
+    /// instance, and at least one, and the guest's query is their sum.
+    /// Any other draw has one.
+    pub fn host_queries(&self, d: &Draw) -> u32 {
+        match (d.occlusion, primitive_vertices(d.topology)) {
+            (None, _) => 0,
+            (Some(_), Some(each)) if self.renders_apart(d) => {
+                (d.count / each).saturating_mul(d.instances).max(1)
+            }
+            (Some(_), _) => 1,
+        }
+    }
+
     /// GZ33c: whether a draw's fragment shader does.
     pub fn reads_zs(&self) -> bool {
         self.draws.iter().any(|d| self.reads_zs_of(d))
@@ -889,9 +938,12 @@ impl Plan {
 
     /// Whether a draw is issued one primitive at a time: its fragment
     /// shader reads the tile, or writes a spilled render target by address
-    /// (GZ26b4), whose order between primitives the host gives only so.
+    /// (GZ26b4), whose order between primitives the host gives only so, or
+    /// reads the depth and stencil attachment for its tests (GZ33j, C9 of
+    /// GZ33c), which sees the depth of the draw's earlier primitives only
+    /// in a rendering begun after them.
     pub fn split(&self, d: &Draw) -> bool {
-        self.reads_tile(d) || self.shaders[d.fs].stores
+        self.reads_tile(d) || self.shaders[d.fs].stores || self.reads_zs_of(d)
     }
 
     /// Whether draw `n` begins a rendering of its own (GZ30a): the draw
@@ -1072,6 +1124,24 @@ pub fn views(
     Ok(Some((viewports, scissors)))
 }
 
+/// The host viewport and scissor of a draw under rasterizer discard whose
+/// guest viewports draw nothing or are not viewports at all (GZ33h): one
+/// pixel under an empty scissor, which the host takes and rasterizes
+/// nothing in.
+pub fn discard_views() -> Views {
+    (
+        vec![Viewport {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 1.0,
+            min_depth: 0.0,
+            max_depth: 1.0,
+        }],
+        vec![(0, 0, 0, 0)],
+    )
+}
+
 /// The part of `[min, max)` inside `[0, size)`, as an origin and a length.
 fn clip(min: u32, max: u32, size: u32) -> (u32, u32) {
     let min = min.min(size);
@@ -1099,6 +1169,13 @@ pub fn plan(
     let mut plan = Plan::default();
     let mut known: HashMap<ShaderKey, usize> = HashMap::new();
     let mut index_bytes = 0u64;
+    // GZ33j (N2 of #2216): the format of the host's depth attachment, which
+    // the draws' own tests follow, from every draw of the job before any
+    // is translated.
+    let stencils = walked
+        .iter()
+        .any(|d| zs::state(&d.ppp).is_ok_and(|s| s.stencil.is_some()));
+    let host_unorm16 = host_depth_unorm16(&zs::Buffers::of(&fragment.zs)?, stencils);
     for (n, d) in walked.iter().enumerate() {
         let what = |why: String| format!("draw {n}: {why}");
         if let Some(draw) = one(
@@ -1112,13 +1189,30 @@ pub fn plan(
             &mut plan.shaders,
             &mut known,
             &mut index_bytes,
+            host_unorm16,
         )
         .map_err(what)?
         {
             plan.draws.push(draw);
         }
     }
+    log::debug!(
+        "apple/agx: the VDM stream at {stream:#x}: {} of its {} draws are drawn",
+        plan.draws.len(),
+        walked.len()
+    );
     plan.zs = zs_plan(fragment, &plan, tile.samples.max(1))?;
+    if let Some(z) = &plan.zs
+        && plan.draws.iter().any(|d| plan.shaders[d.fs].depth_input)
+        && host_depth_unorm16(&z.buffers, z.stencil) != host_unorm16
+    {
+        // Only a draw the host skips (a rasterizer discard) with a stencil
+        // test gets here.
+        return Err(
+            "a fragment shader runs its depth test for a host depth format the job does not take (GZ33j)"
+                .into(),
+        );
+    }
     plan.occlusion_base = fragment.oclqry_base;
     if fragment.oclqry_base == 0
         && let Some(n) = plan.draws.iter().position(|d| d.occlusion.is_some())
@@ -1127,6 +1221,15 @@ pub fn plan(
             "draw {n}: an occlusion query in a job whose isp_oclqry_base is 0"
         ));
     }
+    split_draws(&mut plan)?;
+    Ok(plan)
+}
+
+/// The draws of `plan` that are issued one primitive at a time
+/// ([`Plan::split`]) made lists: a strip or a fan is drawn as the list of
+/// its primitives (GZ11e L9), and the primitives of the job are bounded by
+/// [`MAX_SPLIT_PRIMITIVES`].
+pub fn split_draws(plan: &mut Plan) -> Result<(), String> {
     let mut split = 0u64;
     for n in 0..plan.draws.len() {
         if !plan.split(&plan.draws[n]) {
@@ -1163,7 +1266,7 @@ pub fn plan(
             ));
         }
     }
-    Ok(plan)
+    Ok(())
 }
 
 /// The depth and stencil attachment of the job: the buffers its words name,
@@ -1369,15 +1472,21 @@ fn one(
     shaders: &mut Vec<Shader>,
     known: &mut HashMap<ShaderKey, usize>,
     index_bytes: &mut u64,
+    host_unorm16: bool,
 ) -> Result<Option<Draw>, String> {
     let topology = Topology::of(d.primitive)?;
     let cull = d
         .ppp
         .part(Part::Cull)
         .ok_or("no Cull word in the PPP state")?;
-    if cull.flag("Rasterizer discard") {
-        return Ok(None);
-    }
+    // GZ33h: a draw under `Rasterizer discard` still runs its vertex
+    // shader, whose stores to guest memory are the transform feedback of
+    // Mesa's Vulkan driver (the rasterization shader of its geometry
+    // shader, `poly_nir_lower_gs.c`, which every pipeline with transform
+    // feedback outputs runs). It has no fragment stage, depth bias or
+    // occlusion query, and is dropped below when its vertex shader stores
+    // nothing.
+    let discard = cull.flag("Rasterizer discard");
     let cull = Cull {
         front: cull.flag("Cull front"),
         back: cull.flag("Cull back"),
@@ -1386,7 +1495,8 @@ fn one(
     let state = zs::state(&d.ppp)?;
     let occlusion = occlusion(&d.ppp)?;
     let raster = raster(topology, &d.ppp)?;
-    let depth_bias = if state.depth_bias {
+    let occlusion = if discard { None } else { occlusion };
+    let depth_bias = if state.depth_bias && !discard {
         Some(depth_bias(users, slot, fragment, d)?)
     } else {
         None
@@ -1416,16 +1526,37 @@ fn one(
     let mut read = |va: u64, buf: &mut [u8]| -> Result<(), String> {
         users.read(slot, va, buf).map_err(|f| f.to_string())
     };
-    let Some((viewports, scissors)) = views(
+    let views = views(
         guest,
         state.scissor.then(|| d.ppp.scissor()),
         |index| zs::read_scissor(&mut read, fragment.zs.scissor_base, index),
         extent,
-    )?
-    else {
-        return Ok(None);
+    );
+    // GZ33h: a draw under rasterizer discard runs its vertex stage
+    // whatever its viewports, which Mesa's Vulkan driver programs from
+    // whatever the pipeline has, nothing at all when the pipeline discards
+    // (`hk_flush_vp_state`): the host takes one pixel under an empty
+    // scissor.
+    let (viewports, scissors) = if discard {
+        match views {
+            Ok(Some(v)) => v,
+            _ => discard_views(),
+        }
+    } else {
+        match views? {
+            Some(v) => v,
+            None => {
+                log::debug!("apple/agx: a draw whose every scissor is empty is dropped");
+                return Ok(None);
+            }
+        }
     };
     if d.count == 0 || d.instances == 0 {
+        log::debug!(
+            "apple/agx: a draw of {} vertices and {} instances is dropped",
+            d.count,
+            d.instances
+        );
         return Ok(None);
     }
     let vs_list = d
@@ -1436,7 +1567,11 @@ fn one(
     // GZ25d: a draw with no fragment shader (a pipeline with no fragment
     // output: the driver binds none) runs with [`Shader::none`]; GZ28m
     // (F16): so does a draw whose fragment shader is a no-op.
-    let fs = drawn_fragment_shader(&d.ppp);
+    let fs = if discard {
+        None
+    } else {
+        drawn_fragment_shader(&d.ppp)
+    };
     // The point size is the last index of the UVS, after the user
     // varyings, when the shader writes one, as Mesa's GL driver always does.
     let outputs = d
@@ -1485,6 +1620,20 @@ fn one(
         shaders,
         known,
     )?;
+    if discard && !shaders[vs].stores {
+        log::debug!(
+            "apple/agx: a draw under rasterizer discard whose vertex shader stores nothing is dropped"
+        );
+        return Ok(None);
+    }
+    // GZ33h: Mesa's rasterization shader of a draw that discards may
+    // write no position, which no rasterizer reads then.
+    if !discard && !shaders[vs].position {
+        return Err(format!(
+            "the vertex shader at {:#x} writes no position",
+            fragment.usc_base.wrapping_add(vs_list)
+        ));
+    }
     let fs = match fs {
         Some(fs) => shader(
             users,
@@ -1502,7 +1651,7 @@ fn one(
                 // point draw from `sprite_coord_mode`
                 // (`agx_point_object_type`).
                 point_coord: point_coord(topology, &d.ppp),
-                zs_tests: zs_tests(&state, fragment)?,
+                zs_tests: zs_tests(&state, host_unorm16)?,
             },
             extended(fs.counts.samplers),
             shaders,
@@ -1911,10 +2060,16 @@ enum Link {
 /// `state`, which a fragment program's `zs_emit` runs in the program before
 /// it writes guest memory (`translate::ZsTests`); `None` where the draw
 /// tests neither. A depth is rounded to 16-bit unorm where the job's depth
-/// buffer is, as the hardware stores and tests it.
+/// buffer is on the host (`host_unorm16`, [`host_depth_unorm16`]), as the
+/// host tests it.
+///
+/// GZ33j (N2 of #2216): a 16-bit unorm depth with a stencil is a float
+/// depth on the host (`D32_SFLOAT_S8_UINT`), whose test compares the depth
+/// unrounded. The program then compares it unrounded too, so that the
+/// program's test and the host's agree at the edge of a 16-bit step.
 pub fn zs_tests(
     state: &zs::State,
-    fragment: &Fragment,
+    host_unorm16: bool,
 ) -> Result<Option<translate::ZsTests>, String> {
     let depth = (state.depth_compare != Compare::Always).then_some(state.depth_compare as u8);
     let face = |f: &zs::StencilFace| translate::StencilTest {
@@ -1926,12 +2081,19 @@ pub fn zs_tests(
     if depth.is_none() && stencil.is_none() {
         return Ok(None);
     }
-    let buffers = zs::Buffers::of(&fragment.zs)?;
     Ok(Some(translate::ZsTests {
         depth,
-        depth_unorm16: buffers.depth_format == zs::DepthFormat::Unorm16,
+        depth_unorm16: depth.is_some() && host_unorm16,
         stencil,
     }))
+}
+
+/// GZ33j (N2 of #2216): whether the host's depth attachment of a job is
+/// 16-bit unorm: the job's depth buffer is, and no buffer or draw of it
+/// has a stencil (`stencils`), which would make the attachment
+/// `D32_SFLOAT_S8_UINT` (the host format of [`ZsPlan`]).
+pub fn host_depth_unorm16(buffers: &zs::Buffers, stencils: bool) -> bool {
+    buffers.depth_format == zs::DepthFormat::Unorm16 && buffers.stencil.is_none() && !stencils
 }
 
 /// Whether a `Sampler states` value is extended: each sampler is followed by
@@ -2207,11 +2369,9 @@ fn build(
     let i = &t.interface;
     let mut unstored = Vec::new();
     match stage {
-        Stage::Vertex => {
-            if !i.writes_position {
-                return Err(format!("{what} at {va:#x} writes no position"));
-            }
-        }
+        // GZ33h: whether a vertex program writes the position is the
+        // draw's to check (`Shader::position`).
+        Stage::Vertex => {}
         _ => {
             if !i.tiles.is_empty() || !i.images.is_empty() {
                 return Err(format!(
@@ -2323,6 +2483,7 @@ fn build(
         stencil_ref: i.writes_stencil,
         depth_input: i.depth_input,
         stencil_input: i.stencil_input,
+        position: i.writes_position,
     })
 }
 
