@@ -13,7 +13,7 @@
 //! | 9 to 16 | the checkpoint data area: 9 the space manager, 10 the reaper, 11 and 12 the free queues of the internal pool and of the main device |
 //! | 20, 21 | the container's object map and its tree |
 //! | 30 to 38 | the sealed system volume: superblock, object map and tree, the file-system tree (a root and two leaves, hashed, without headers), the integrity metadata, the file extent tree, a file's data |
-//! | 50 to 54 | the Preboot volume: superblock, object map and tree, the file-system tree (one leaf), the root hash file's data |
+//! | 50 to 55 | the Preboot volume: superblock, object map and tree, the file-system tree (one leaf), the root hash file's data, the extent-reference tree |
 //! | 56 to 71 | the ring of the internal pool's bitmaps (one block, 16 copies) |
 //! | 72 to 89 | the internal pool: the bitmap of chunk 0, the chunk-info block, free blocks |
 //!
@@ -68,6 +68,7 @@ pub const PRE_OMAP: u64 = 51;
 pub const PRE_OMAP_TREE: u64 = 52;
 pub const PRE_ROOT: u64 = 53;
 pub const PRE_DATA: u64 = 54;
+pub const PRE_EXTREF: u64 = 55;
 
 pub const SPACEMAN_OID: u64 = 1024;
 pub const REAPER_OID: u64 = 1025;
@@ -351,6 +352,23 @@ pub fn xattr(id: u64, name: &str, data: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (k, v)
 }
 
+/// A dstream-id record of `refcnt` (page 105).
+pub fn dstream_id(private_id: u64, refcnt: u32) -> (Vec<u8>, Vec<u8>) {
+    (
+        jkey(private_id, volume::APFS_TYPE_DSTREAM_ID),
+        refcnt.to_le_bytes().to_vec(),
+    )
+}
+
+/// A physical extent of kind APFS_KIND_NEW (page 103).
+pub fn phys_extent(addr: u64, blocks: u64, owner: u64, refcnt: u32) -> (Vec<u8>, Vec<u8>) {
+    let mut v = vec![0u8; volume::PHYS_EXT_VAL_LEN];
+    put64(&mut v, 0, blocks | (1 << 60));
+    put64(&mut v, 8, owner);
+    put32(&mut v, 16, refcnt);
+    (jkey(addr, volume::APFS_TYPE_EXTENT), v)
+}
+
 pub fn file_extent(private_id: u64, logical: u64, len: u64, phys: u64) -> (Vec<u8>, Vec<u8>) {
     let mut k = jkey(private_id, volume::APFS_TYPE_FILE_EXTENT);
     k.extend(logical.to_le_bytes());
@@ -402,12 +420,14 @@ pub fn preboot_records(file_len: u64) -> Vec<(Vec<u8>, Vec<u8>)> {
         drec(2, "boot", 16, volume::S_IFDIR, false),
         drec(2, "private-dir", 3, volume::S_IFDIR, false),
         drec(16, "root_hash.img4", 17, volume::S_IFREG, false),
+        dstream_id(17, 1),
         file_extent(17, 0, BS as u64, PRE_DATA),
     ];
     sort(&mut r, false);
     r
 }
 
+#[allow(clippy::too_many_arguments)]
 fn volume_sb(
     block_oid: u64,
     index: u32,
@@ -415,6 +435,7 @@ fn volume_sb(
     role: u16,
     omap_block: u64,
     root_oid: u64,
+    extentref: u64,
     sealed: Option<(u64, u64)>,
 ) -> Vec<u8> {
     let mut b = vec![0u8; BS];
@@ -426,6 +447,7 @@ fn volume_sb(
     put32(&mut b, 124, OBJ_PHYSICAL | OBJECT_TYPE_BTREE);
     put64(&mut b, 128, omap_block);
     put64(&mut b, 136, root_oid);
+    put64(&mut b, 144, extentref);
     put64(&mut b, 176, 18);
     put64(&mut b, 264, 1); // APFS_FS_UNENCRYPTED
     b[704..704 + name.len()].copy_from_slice(name.as_bytes());
@@ -567,6 +589,7 @@ pub fn container_with(edit: impl FnOnce(&mut Vec<(Vec<u8>, Vec<u8>)>)) -> Sparse
         volume::APFS_VOL_ROLE_SYSTEM,
         SYS_OMAP,
         SYS_ROOT_OID,
+        0,
         Some((SYS_INTEGRITY_OID, SYS_FEXT)),
     );
     img.block_mut(SYS_SB).copy_from_slice(&sys_sb);
@@ -595,6 +618,22 @@ pub fn container_with(edit: impl FnOnce(&mut Vec<(Vec<u8>, Vec<u8>)>)) -> Sparse
     img.block_mut(PRE_OMAP_TREE).copy_from_slice(&pre_omap);
     img.block_mut(PRE_OMAP)
         .copy_from_slice(&omap(PRE_OMAP, PRE_OMAP_TREE, 0));
+    // Its extent-reference tree: the root hash file's one block.
+    let refs = [phys_extent(PRE_DATA, 1, 17, 1)];
+    let (lk, lv) = longest(&refs);
+    let extref = node(&NodeSpec {
+        header: Some(NodeHeader {
+            oid: PRE_EXTREF,
+            kind: OBJ_PHYSICAL | OBJECT_TYPE_BTREE,
+            subtype: object::OBJECT_TYPE_BLOCKREFTREE,
+        }),
+        flags: BTNODE_ROOT | BTNODE_LEAF,
+        level: 0,
+        fixed: false,
+        info: Some((BTREE_PHYSICAL, 0, 0, 1, 1, lk, lv)),
+        entries: &refs,
+    });
+    img.block_mut(PRE_EXTREF).copy_from_slice(&extref);
     let pre_sb = volume_sb(
         PRE_OID,
         1,
@@ -602,6 +641,7 @@ pub fn container_with(edit: impl FnOnce(&mut Vec<(Vec<u8>, Vec<u8>)>)) -> Sparse
         volume::APFS_VOL_ROLE_PREBOOT,
         PRE_OMAP,
         PRE_ROOT_OID,
+        PRE_EXTREF,
         None,
     );
     img.block_mut(PRE_SB).copy_from_slice(&pre_sb);
@@ -625,7 +665,7 @@ pub fn container_with(edit: impl FnOnce(&mut Vec<(Vec<u8>, Vec<u8>)>)) -> Sparse
         used.add(block, 1);
     }
     used.add(SYS_SB, SYS_DATA - SYS_SB + 1);
-    used.add(PRE_SB, PRE_DATA - PRE_SB + 1);
+    used.add(PRE_SB, PRE_EXTREF - PRE_SB + 1);
     let sm = super::write::spaceman::write(
         &plan,
         &mut used,

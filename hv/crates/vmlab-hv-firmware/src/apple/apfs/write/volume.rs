@@ -12,6 +12,20 @@
 //!   a physical copy of the superblock, the extent-reference tree the
 //!   volume had, and a record in the object map's snapshot tree, from the
 //!   facts N1 to N8 of [`super::super::snapshot::FACTS`] (O44).
+//! - A stream of [`files::layout`] takes blocks of the allocator, so the
+//!   space manager marks them in use, before the trees; its data goes there
+//!   and its file extents (page 104) name them, in order from logical
+//!   address zero, each at most the stream's `extent_blocks` and inside one
+//!   physically contiguous run.
+//! - The extent-reference tree (page 103) has one physical extent for each
+//!   physically contiguous run of one stream's file extents, of kind
+//!   APFS_KIND_NEW, owned by the stream and referenced once
+//!   (linux-apfs-rw `apfs_insert_new_phys_extent`), whether the extents are
+//!   the writer's or a caller's ([`extent_refs`]); two streams that share a
+//!   block are refused, the writer making no clone. Its keys are not of
+//!   fixed size (apfsck `parse_subtree`). A caller may give the records
+//!   instead ([`VolumeSpec::extentref`]). With a snapshot the records stay
+//!   in the volume's tree and the snapshot's is empty (O51).
 //! - A volume group (page 59) is one system volume and one data volume
 //!   with the same `apfs_volume_group_id`, both with
 //!   APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE set.
@@ -22,7 +36,8 @@
 //!   directories whose parent is ROOT_DIR_PARENT, named `root` and
 //!   `private-dir` by entries in ROOT_DIR_PARENT (O28), or the tree of
 //!   directories and empty files the caller gives ([`super::files`], AW6
-//!   part 1). File content is MC12d.
+//!   part 1), with the data of its files and their extended attributes
+//!   (part 2).
 //! - Its directory entry keys are hashed when it is case-insensitive or
 //!   normalization-insensitive, and plain otherwise (O4); every key the
 //!   caller gives must have that form, and the records are ordered by it.
@@ -44,6 +59,7 @@ use super::super::volume::{
     INODE_VAL_LEN, J_FILE_EXTENT_LEN_MASK, MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, S_IFDIR,
     S_IFLNK, S_IFMT, S_IFREG, drec_name,
 };
+use super::super::volume::{APFS_KIND_NEW, APFS_TYPE_EXTENT, PEXT_KIND_SHIFT, PEXT_LEN_MASK};
 use super::files::{self, FileSpec, Naming};
 use super::{Alloc, XID, btree, header, put16, put32, put64};
 
@@ -69,10 +85,13 @@ pub struct VolumeSpec {
     /// The records of the file-system tree, in any order; `None` for the
     /// records of [`VolumeSpec::files`].
     pub records: Option<Vec<(Vec<u8>, Vec<u8>)>>,
-    /// The tree of directories and empty files the writer makes the
-    /// records of ([`files::records`]) when `records` is `None`; empty for
-    /// an empty volume.
+    /// The tree of directories and files the writer makes the records of
+    /// ([`files::layout`]) when `records` is `None`; empty for an empty
+    /// volume.
     pub files: Vec<FileSpec>,
+    /// The records of the extent-reference tree, in any order; `None` for
+    /// the records [`extent_refs`] derives from the file extents.
+    pub extentref: Option<Vec<(Vec<u8>, Vec<u8>)>>,
     /// The name of a snapshot of the volume as written, taken in
     /// transaction [`XID`] (AW8, O44); `None` for a volume with no snapshot.
     pub snapshot: Option<String>,
@@ -90,6 +109,7 @@ impl VolumeSpec {
             group: None,
             records: None,
             files: Vec::new(),
+            extentref: None,
             snapshot: None,
         }
     }
@@ -237,8 +257,6 @@ pub fn record_order(hashed: bool, a: &[u8], b: &[u8]) -> Ordering {
     })
 }
 
-/// Write the volume at index `index` of `nx_fs_oid`: its identifier and
-/// the block of its superblock.
 /// The blocks the file extents of `records` name (page 104): each
 /// `(first, count)`, a hole (block zero) left out. A length that is not
 /// whole blocks is refused.
@@ -270,6 +288,114 @@ pub(crate) fn file_extents(
     Ok(out)
 }
 
+/// The file extents of `records` as `(first block, blocks, stream)`, a
+/// hole left out; a length that is not whole blocks is refused.
+fn extents_of(records: &[(Vec<u8>, Vec<u8>)], bs: u64) -> Result<Vec<(u64, u64, u64)>, String> {
+    let mut out = Vec::new();
+    for (k, v) in records {
+        if k.len() < 16
+            || v.len() < 16
+            || u64_le(k, 0) >> OBJ_TYPE_SHIFT != u64::from(APFS_TYPE_FILE_EXTENT)
+        {
+            continue;
+        }
+        let len = u64_le(v, 0) & J_FILE_EXTENT_LEN_MASK;
+        let phys = u64_le(v, 8);
+        if !len.is_multiple_of(bs) {
+            return Err(fail(
+                &rules::FILE_EXTENT,
+                format!("an extent of {len} bytes at block {phys}"),
+            ));
+        }
+        if phys != 0 && len > 0 {
+            out.push((phys, len / bs, u64_le(k, 0) & OBJ_ID_MASK));
+        }
+    }
+    Ok(out)
+}
+
+/// The records of the extent-reference tree for the file extents of
+/// `records` (page 103): one APFS_KIND_NEW extent of reference count 1 for
+/// each physically contiguous run of one stream's extents, owned by that
+/// stream (linux-apfs-rw `apfs_insert_new_phys_extent`), in key order. Two
+/// extents that share a block are refused: the writer makes no clone.
+pub fn extent_refs(
+    records: &[(Vec<u8>, Vec<u8>)],
+    block_size: u32,
+) -> Result<files::Records, String> {
+    let mut ext = extents_of(records, u64::from(block_size))?;
+    ext.sort();
+    let mut runs: Vec<(u64, u64, u64)> = Vec::new();
+    for (first, count, owner) in ext {
+        match runs.last_mut() {
+            Some((s, n, _)) if first < *s + *n => {
+                return Err(fail(
+                    &rules::EXTENT_REFS,
+                    format!("two file extents share block {first}: the writer makes no clone"),
+                ));
+            }
+            Some((s, n, o)) if first == *s + *n && *o == owner => *n += count,
+            _ => runs.push((first, count, owner)),
+        }
+    }
+    Ok(runs
+        .into_iter()
+        .map(|(first, count, owner)| {
+            let mut v = vec![0u8; super::super::volume::PHYS_EXT_VAL_LEN];
+            put64(
+                &mut v,
+                0,
+                (count & PEXT_LEN_MASK) | (u64::from(APFS_KIND_NEW) << PEXT_KIND_SHIFT),
+            );
+            put64(&mut v, 8, owner);
+            put32(&mut v, 16, 1);
+            (jkey(first, APFS_TYPE_EXTENT), v)
+        })
+        .collect())
+}
+
+/// Place `stream` in blocks of the allocator: its data in them, and its
+/// file extents into `records`.
+fn place(
+    a: &mut Alloc,
+    stream: &files::Stream,
+    records: &mut files::Records,
+) -> Result<(), String> {
+    let bs = u64::from(a.block_size);
+    let blocks = (stream.data.len() as u64).div_ceil(bs);
+    // The physically contiguous runs.
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    for _ in 0..blocks {
+        let b = a.block()?;
+        match runs.last_mut() {
+            Some((s, n)) if *s + *n == b => *n += 1,
+            _ => runs.push((b, 1)),
+        }
+    }
+    let cap = stream.extent_blocks.unwrap_or(u64::MAX);
+    let mut logical = 0u64;
+    for (first, count) in runs {
+        let from = (logical as usize).min(stream.data.len());
+        let to = ((logical + count * bs) as usize).min(stream.data.len());
+        a.image.put(first * bs, stream.data[from..to].to_vec());
+        let mut done = 0;
+        while done < count {
+            let n = cap.min(count - done);
+            let mut k = jkey(stream.id, APFS_TYPE_FILE_EXTENT);
+            k.extend(logical.to_le_bytes());
+            let mut v = vec![0u8; super::super::volume::FILE_EXTENT_VAL_LEN];
+            put64(&mut v, 0, n * bs);
+            put64(&mut v, 8, first + done);
+            records.push((k, v));
+            logical += n * bs;
+            done += n;
+        }
+    }
+    Ok(())
+}
+
+/// Write the volume at index `index` of `nx_fs_oid`: its identifier and
+/// the block of its superblock.
 pub(crate) fn write(
     a: &mut Alloc,
     v: &VolumeSpec,
@@ -278,12 +404,22 @@ pub(crate) fn write(
 ) -> Result<(u64, u64), String> {
     let first_block = a.allocated;
     let naming = v.naming();
-    let mut records = match &v.records {
-        Some(r) => r.clone(),
+    let (mut records, streams) = match &v.records {
+        Some(r) => (r.clone(), Vec::new()),
         None => {
-            files::records(&v.files, naming, time).map_err(|e| format!("volume {}: {e}", v.name))?
+            let l = files::layout(&v.files, naming, time, a.block_size)
+                .map_err(|e| format!("volume {}: {e}", v.name))?;
+            (l.records, l.streams)
         }
     };
+    // The caller's file extents, whose blocks the container left to them.
+    let caller_blocks: u64 = file_extents(&records, a.block_size)?
+        .iter()
+        .map(|(_, n)| n)
+        .sum();
+    for s in &streams {
+        place(a, s, &mut records).map_err(|e| format!("volume {}: {e}", v.name))?;
+    }
     if let Some((k, _)) = records.iter().find(|(k, _)| {
         u64_le(k, 0) >> OBJ_TYPE_SHIFT == u64::from(APFS_TYPE_DIR_REC)
             && drec_name(k, naming.hashed).is_err()
@@ -332,14 +468,22 @@ pub(crate) fn write(
     }
     // A snapshot takes the extent-reference tree the volume had, and the
     // volume a new empty one (page 55, N3); the object map records it in
-    // its snapshot tree (N4).
+    // its snapshot tree (N4). The physical extents of the files stay in the
+    // volume's tree (O51).
     let snap_extentref = match v.snapshot {
         Some(_) => Some(a.physical_tree(OBJECT_TYPE_BLOCKREFTREE, None, &[])?),
         None => None,
     };
     let snap_xids: &[u64] = if v.snapshot.is_some() { &[XID] } else { &[] };
     let omap = a.omap(&maps, 0, snap_xids)?;
-    let extentref = a.physical_tree(OBJECT_TYPE_BLOCKREFTREE, None, &[])?;
+    let mut refs = match &v.extentref {
+        Some(r) => r.clone(),
+        None => {
+            extent_refs(&records, a.block_size).map_err(|e| format!("volume {}: {e}", v.name))?
+        }
+    };
+    refs.sort_by(|x, y| record_order(false, &x.0, &y.0));
+    let extentref = a.physical_tree(OBJECT_TYPE_BLOCKREFTREE, None, &refs)?;
     let snap_sblock = match v.snapshot {
         Some(_) => Some(a.block()?),
         None => None,
@@ -348,7 +492,14 @@ pub(crate) fn write(
     // The counts of page 56 (O15): the inodes from MIN_USER_INO_NUM by
     // their type.
     let mut counts = [0u64; 4];
-    let mut next_obj_id = MIN_USER_INO_NUM;
+    // Past every record's identifier and every stream's, which a stream of
+    // no data names in no key.
+    let mut next_obj_id = streams
+        .iter()
+        .map(|s| s.id + 1)
+        .max()
+        .unwrap_or(0)
+        .max(MIN_USER_INO_NUM);
     for (k, val) in &records {
         let key = u64_le(k, 0);
         let id = key & OBJ_ID_MASK;
@@ -378,11 +529,7 @@ pub(crate) fn write(
     let oid = a.oid();
     let addr = a.block()?;
     // The blocks the writer gave the volume and its file extents (O26).
-    let blocks = a.allocated - first_block
-        + file_extents(&records, a.block_size)?
-            .iter()
-            .map(|(_, n)| n)
-            .sum::<u64>();
+    let blocks = a.allocated - first_block + caller_blocks;
 
     let mut b = a.zeroed();
     header(&mut b, oid, OBJECT_TYPE_FS, 0);
