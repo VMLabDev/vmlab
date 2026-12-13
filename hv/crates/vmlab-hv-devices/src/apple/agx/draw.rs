@@ -2048,7 +2048,7 @@ fn build(
         // GZ28e: the storage images it loads and writes through state
         // slots, by address too.
         let (images, compressed) = storage_images(&found, &program, &format!("{what} at {va:#x}"))?;
-        bindings.address_images.extend(images);
+        with_loaded(&mut bindings.address_images, images);
         decompress_loaded(users, slot, &compressed, &format!("{what} at {va:#x}"))?;
     }
     // GZ31j: a vertex shader's storage images, by address.
@@ -2411,6 +2411,28 @@ pub fn storage_images(
         compressed.extend(c);
     }
     Ok((out, compressed))
+}
+
+/// GZ32r: add the images a fragment shader loads ([`storage_images`]) to
+/// its spilled render targets ([`spilled_images`]). The texture beside a
+/// spilled target's PBE is taken as the PBE's image there, but Mesa's
+/// Vulkan driver writes the PBE of a multisampled spilled target in the
+/// buffer form, a linear 2D image of one sample that the store's own
+/// arithmetic addresses (`pack_pbe` of `hk_image_view.c`), while its
+/// texture is the multisampled image a load reads (`2d_ms_array`, the
+/// blending of dEQP's `multisample.misc.multi_subpass`). A loaded image of
+/// more than one sample replaces the spilled image of its slot, which the
+/// translation would find first.
+pub fn with_loaded(
+    spilled: &mut Vec<translate::AddressImage>,
+    loaded: Vec<translate::AddressImage>,
+) {
+    spilled.retain(|a| {
+        !loaded
+            .iter()
+            .any(|l| l.slot == a.slot && l.layout.samples > 1)
+    });
+    spilled.extend(loaded);
 }
 
 /// GZ32r (B2 of GZ32n): decompress in guest memory each compressed image

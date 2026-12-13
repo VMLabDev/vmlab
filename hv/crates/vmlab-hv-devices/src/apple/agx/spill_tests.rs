@@ -1188,3 +1188,53 @@ fn image_slots_passes_on_an_error_of_the_computed_slots() {
     let e = written_images(&Bindings::default(), &program).unwrap_err();
     assert!(e.contains(why), "{e}");
 }
+
+/// GZ32r: the texture beside a multisampled spilled render target's PBE
+/// is the multisampled image a load reads, where the PBE is the one-sample
+/// buffer form the store addresses. A loaded image of more than one sample
+/// replaces the spilled image of its slot; one of one sample does not, and
+/// the PBE's own slot keeps its image.
+#[test]
+fn a_multisampled_loaded_image_replaces_the_spilled_image_of_its_slot() {
+    use super::draw::with_loaded;
+    use super::image::WrittenImage;
+    use super::image_tests::shape;
+    use super::miptree::{Shape, Tiling};
+    let image = |s: Shape| WrittenImage {
+        dimension: Dimension::D2Array,
+        channels: 0x28,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: 0x12_3456_0000,
+        shape: s,
+    };
+    let buffer = image(Shape {
+        linear_stride: 16384 * 4,
+        ..shape(Tiling::Linear, 4, 16384, 2, 1)
+    });
+    let buffer = WrittenImage {
+        dimension: Dimension::D2,
+        ..buffer
+    };
+    let ms = image(Shape {
+        samples: 2,
+        ..shape(Tiling::Gpu, 4, 32, 32, 1)
+    });
+    let one = image(shape(Tiling::Gpu, 4, 32, 32, 1));
+    let spilled = vec![
+        buffer.address_image(0x48, [0, 1, 2, 3]).unwrap(),
+        buffer.address_image(0x30, [0, 1, 2, 3]).unwrap(),
+    ];
+
+    let mut with_ms = spilled.clone();
+    let loaded = ms.address_image(0x30, [0, 1, 2, 3]).unwrap();
+    with_loaded(&mut with_ms, vec![loaded]);
+    assert_eq!(with_ms, [spilled[0], loaded]);
+
+    let mut with_one = spilled.clone();
+    let plain = one.address_image(0x30, [0, 1, 2, 3]).unwrap();
+    with_loaded(&mut with_one, vec![plain]);
+    assert_eq!(with_one, [spilled[0], spilled[1], plain]);
+}
