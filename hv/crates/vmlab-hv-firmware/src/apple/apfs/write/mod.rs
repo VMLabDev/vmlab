@@ -69,6 +69,7 @@
 
 pub mod btree;
 pub mod content;
+pub mod decmpfs_fuzzing;
 pub mod disk;
 pub mod files;
 pub mod gpt;
@@ -80,6 +81,8 @@ pub mod volume;
 mod content_tests;
 #[cfg(test)]
 mod data_tests;
+#[cfg(test)]
+mod decmpfs_fuzzing_tests;
 #[cfg(test)]
 mod disk_tests;
 #[cfg(test)]
