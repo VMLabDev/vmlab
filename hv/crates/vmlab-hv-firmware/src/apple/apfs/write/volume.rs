@@ -5,8 +5,13 @@
 //!
 //! - The file-system tree is virtual (`apfs_root_tree_type`, page 53),
 //!   each node mapped by the volume's object map. The extent-reference and
-//!   snapshot metadata trees are physical and empty: a root leaf with no
-//!   record (page 53).
+//!   snapshot metadata trees are physical (O41): a root leaf, with no
+//!   record but a snapshot's two (page 53).
+//! - A volume with a snapshot ([`VolumeSpec::snapshot`], AW8) has it in
+//!   transaction [`XID`]: its metadata and name records (pages 117 to 119),
+//!   a physical copy of the superblock, the extent-reference tree the
+//!   volume had, and a record in the object map's snapshot tree, from the
+//!   facts N1 to N8 of [`super::super::snapshot::FACTS`] (O44).
 //! - A volume group (page 59) is one system volume and one data volume
 //!   with the same `apfs_volume_group_id`, both with
 //!   APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE set.
@@ -30,12 +35,14 @@ use super::super::object::{
     self, OBJ_PHYSICAL, OBJECT_TYPE_BLOCKREFTREE, OBJECT_TYPE_BTREE, OBJECT_TYPE_FS,
     OBJECT_TYPE_FSTREE, OBJECT_TYPE_SNAPMETATREE, Storage,
 };
+use super::super::snapshot::{NUM_SNAPSHOTS_AT, SNAP_META_VAL_LEN, SNAP_NAME_MAX, SNAP_NAME_OID};
 use super::super::volume::{
     APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE, APFS_FS_UNENCRYPTED, APFS_INCOMPAT_CASE_INSENSITIVE,
     APFS_INCOMPAT_NORMALIZATION_INSENSITIVE, APFS_MAGIC, APFS_TYPE_DIR_REC, APFS_TYPE_FILE_EXTENT,
-    APFS_TYPE_INODE, APFS_TYPE_SIBLING_LINK, APFS_TYPE_XATTR, APFS_VOL_ROLE_DATA,
-    APFS_VOL_ROLE_SYSTEM, APFS_VOLUME_ENUM_SHIFT, INODE_VAL_LEN, J_FILE_EXTENT_LEN_MASK,
-    MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, drec_name,
+    APFS_TYPE_INODE, APFS_TYPE_SIBLING_LINK, APFS_TYPE_SNAP_METADATA, APFS_TYPE_SNAP_NAME,
+    APFS_TYPE_XATTR, APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, APFS_VOLUME_ENUM_SHIFT,
+    INODE_VAL_LEN, J_FILE_EXTENT_LEN_MASK, MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, S_IFDIR,
+    S_IFLNK, S_IFMT, S_IFREG, drec_name,
 };
 use super::files::{self, FileSpec, Naming};
 use super::{Alloc, XID, btree, header, put16, put32, put64};
@@ -66,6 +73,9 @@ pub struct VolumeSpec {
     /// records of ([`files::records`]) when `records` is `None`; empty for
     /// an empty volume.
     pub files: Vec<FileSpec>,
+    /// The name of a snapshot of the volume as written, taken in
+    /// transaction [`XID`] (AW8, O44); `None` for a volume with no snapshot.
+    pub snapshot: Option<String>,
 }
 
 impl VolumeSpec {
@@ -80,6 +90,7 @@ impl VolumeSpec {
             group: None,
             records: None,
             files: Vec::new(),
+            snapshot: None,
         }
     }
 
@@ -116,6 +127,19 @@ pub fn check_groups(volumes: &[VolumeSpec]) -> Result<(), String> {
                 "volume {:?}: a name of {} bytes, or with a null character, does not fit apfs_volname",
                 v.name,
                 v.name.len()
+            ));
+        }
+        if let Some(name) = &v.snapshot
+            && (name.is_empty() || name.len() >= SNAP_NAME_MAX || name.contains('\0'))
+        {
+            return Err(fail(
+                &rules::SNAP_NAME,
+                format!(
+                    "volume {}: a snapshot name of {} bytes, empty, longer than {} or with a null character",
+                    v.name,
+                    name.len(),
+                    SNAP_NAME_MAX - 1
+                ),
             ));
         }
         if let Some(g) = v.group {
@@ -306,18 +330,20 @@ pub(crate) fn write(
     for n in &tree.nodes {
         a.put_block(n.addr, n.bytes.clone());
     }
-    let omap = a.omap(&maps, 0)?;
+    // A snapshot takes the extent-reference tree the volume had, and the
+    // volume a new empty one (page 55, N3); the object map records it in
+    // its snapshot tree (N4).
+    let snap_extentref = match v.snapshot {
+        Some(_) => Some(a.physical_tree(OBJECT_TYPE_BLOCKREFTREE, None, &[])?),
+        None => None,
+    };
+    let snap_xids: &[u64] = if v.snapshot.is_some() { &[XID] } else { &[] };
+    let omap = a.omap(&maps, 0, snap_xids)?;
     let extentref = a.physical_tree(OBJECT_TYPE_BLOCKREFTREE, None, &[])?;
-    let snap_meta = a.physical_tree(OBJECT_TYPE_SNAPMETATREE, None, &[])?;
-
-    let oid = a.oid();
-    let addr = a.block()?;
-    // The blocks the writer gave the volume and its file extents (O26).
-    let blocks = a.allocated - first_block
-        + file_extents(&records, a.block_size)?
-            .iter()
-            .map(|(_, n)| n)
-            .sum::<u64>();
+    let snap_sblock = match v.snapshot {
+        Some(_) => Some(a.block()?),
+        None => None,
+    };
 
     // The counts of page 56 (O15): the inodes from MIN_USER_INO_NUM by
     // their type.
@@ -338,6 +364,25 @@ pub(crate) fn write(
         };
         counts[slot] += 1;
     }
+
+    // The snapshot's two records (pages 117 to 119): its inum is the
+    // volume's next identifier, which grows by one (N2, O44).
+    let inum = next_obj_id;
+    let mut snap_records = Vec::new();
+    if let (Some(name), Some(er), Some(sblock)) = (&v.snapshot, &snap_extentref, snap_sblock) {
+        snap_records = snapshot_records(name, XID, er.root_oid, sblock, inum, time);
+        next_obj_id += 1;
+    }
+    let snap_meta = a.physical_tree(OBJECT_TYPE_SNAPMETATREE, None, &snap_records)?;
+
+    let oid = a.oid();
+    let addr = a.block()?;
+    // The blocks the writer gave the volume and its file extents (O26).
+    let blocks = a.allocated - first_block
+        + file_extents(&records, a.block_size)?
+            .iter()
+            .map(|(_, n)| n)
+            .sum::<u64>();
 
     let mut b = a.zeroed();
     header(&mut b, oid, OBJECT_TYPE_FS, 0);
@@ -381,7 +426,54 @@ pub(crate) fn write(
     if let Some(g) = v.group {
         b[1008..1024].copy_from_slice(&g);
     }
+    // The snapshot's copy of the superblock, as of before the snapshot
+    // (N1, N3): physical, its identifier its block, no object map,
+    // extent-reference tree or snapshot metadata tree, no snapshot
+    // counted, and the next identifier before its inum.
+    if let Some(sblock) = snap_sblock {
+        let mut copy = b.clone();
+        header(&mut copy, sblock, OBJ_PHYSICAL | OBJECT_TYPE_FS, 0);
+        put64(&mut copy, 128, 0);
+        put64(&mut copy, 144, 0);
+        put64(&mut copy, 152, 0);
+        put64(&mut copy, 176, inum);
+        object::seal_checksum(&mut copy);
+        a.put_block(sblock, copy);
+        put64(&mut b, NUM_SNAPSHOTS_AT, 1);
+    }
     object::seal_checksum(&mut b);
     a.put_block(addr, b);
     Ok((oid, addr))
+}
+
+/// The two records of a snapshot named `name` in transaction `xid`
+/// (pages 117 to 119), in the tree's order: the metadata record, whose
+/// identifier is the transaction, then the name record, whose identifier
+/// is [`SNAP_NAME_OID`] (O42, O43).
+pub fn snapshot_records(
+    name: &str,
+    xid: u64,
+    extentref: u64,
+    sblock: u64,
+    inum: u64,
+    time: u64,
+) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut n = name.as_bytes().to_vec();
+    n.push(0);
+    let mut meta = vec![0u8; SNAP_META_VAL_LEN];
+    put64(&mut meta, 0, extentref);
+    put64(&mut meta, 8, sblock);
+    put64(&mut meta, 16, time);
+    put64(&mut meta, 24, time);
+    put64(&mut meta, 32, inum);
+    put32(&mut meta, 40, OBJ_PHYSICAL | OBJECT_TYPE_BTREE);
+    put16(&mut meta, 48, n.len() as u16);
+    meta.extend(&n);
+    let mut name_key = jkey(SNAP_NAME_OID, APFS_TYPE_SNAP_NAME);
+    name_key.extend((n.len() as u16).to_le_bytes());
+    name_key.extend(&n);
+    vec![
+        (jkey(xid, APFS_TYPE_SNAP_METADATA), meta),
+        (name_key, xid.to_le_bytes().to_vec()),
+    ]
 }

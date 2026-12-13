@@ -595,13 +595,25 @@ impl<'s> Container<'s> {
         omap: Option<&'a Omap>,
         node_size: u64,
     ) -> Box<Loader<'a>> {
+        self.loader_at(storage, omap, node_size, self.sb.header.xid)
+    }
+
+    /// [`Container::loader`] with virtual nodes looked up as of
+    /// transaction `xid`: a snapshot's (page 44).
+    pub fn loader_at<'a>(
+        &'a self,
+        storage: Storage,
+        omap: Option<&'a Omap>,
+        node_size: u64,
+        xid: u64,
+    ) -> Box<Loader<'a>> {
         Box::new(move |oid| match storage {
             Storage::Physical => Ok((oid, self.bytes(oid, node_size)?)),
             Storage::Ephemeral => self.ephemeral(oid),
             Storage::Virtual => {
                 let omap = omap.ok_or("a virtual node with no object map to find it in")?;
                 let val = self
-                    .omap_lookup(omap, oid, self.sb.header.xid)?
+                    .omap_lookup(omap, oid, xid)?
                     .ok_or_else(|| format!("virtual object {oid} is not in the object map"))?;
                 Ok((val.paddr, self.bytes(val.paddr, node_size)?))
             }
@@ -616,8 +628,19 @@ impl<'s> Container<'s> {
         storage: Storage,
         omap: Option<&Omap>,
     ) -> Result<(u64, Vec<u8>), String> {
+        self.tree_root_at(oid, storage, omap, self.sb.header.xid)
+    }
+
+    /// [`Container::tree_root`] as of transaction `xid`.
+    pub fn tree_root_at(
+        &self,
+        oid: u64,
+        storage: Storage,
+        omap: Option<&Omap>,
+        xid: u64,
+    ) -> Result<(u64, Vec<u8>), String> {
         let bs = u64::from(self.block_size);
-        let (addr, bytes) = self.loader(storage, omap, bs)(oid)?;
+        let (addr, bytes) = self.loader_at(storage, omap, bs, xid)(oid)?;
         let node = btree::Node::parse(bytes.clone())?;
         let info = btree::root_info(&node)?;
         if u64::from(info.node_size) == bs || storage == Storage::Ephemeral {
