@@ -55,3 +55,8 @@ s-api-80-20-2 api 224020 1400 80
 s-api-80-60-0 api 60 1400 80
 s-api-80-60-1 api 112060 1400 80
 s-api-80-60-2 api 224060 1400 80
+r-rasterization rasterization 0 999999 1 names-fail.txt 1
+r-image image 0 999999 1 names-fail.txt 1
+r-pipeline.monolithic pipeline.monolithic 0 999999 1 names-fail.txt 1
+r-binding_model binding_model 0 999999 1 names-fail.txt 1
+r-api api 0 999999 1 names-fail-api.txt 1
