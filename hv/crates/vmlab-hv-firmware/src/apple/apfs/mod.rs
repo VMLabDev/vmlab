@@ -27,6 +27,8 @@
 //!   against the payload of the root hash file.
 //! - [`fuzzing`]: the body of the fuzz target `apple_apfs`.
 //! - [`testing`]: the made-up container of the tests and the fuzz target.
+//! - [`write`]: the writer of a container (card MC12b1: AW1, AW3, AW4,
+//!   AW5), which the reader and the checker accept.
 //!
 //! Where the reference gives a layout and no rule, or contradicts itself,
 //! the reader takes no rule from it and the checker checks nothing there:
@@ -39,6 +41,7 @@ pub mod fuzzing;
 pub mod object;
 pub mod seal;
 pub mod volume;
+pub mod write;
 
 pub mod testing;
 #[cfg(test)]
@@ -156,6 +159,11 @@ pub const OPEN: &[&str] = &[
     "O22 the reserved inode numbers of a volume group's system volume: page 96 adds UNIFIED_ID_SPACE_MARK to them, and says ROOT_DIR_PARENT is the root's parent with no inode; Apple's system volumes with APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE (card #1755) keep the root and the private directory at 2 and 3, give both the parent ROOT_DIR_PARENT, and name both by directory entries in ROOT_DIR_PARENT; the reader and the checker take the plain numbers or the marked ones, and directory entries in ROOT_DIR_PARENT that name those two",
     "O23 the volume group flag: page 59 says APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE is set exactly when apfs_volume_group_id is nonzero; Apple's system volumes of the restore image (card #1755) set the flag with a zero group; the checker refuses only a group without the flag",
     "O24 the role of a sealed volume: page 150 says it is APFS_VOL_ROLE_SYSTEM; Apple's cryptex volumes (card #1755) are sealed with no role; the checker takes the system role or none",
+    "O25 the sizes of the checkpoint areas: page 30 gives nx_xp_desc_blocks and nx_xp_data_blocks and no size for them; the writer ([`write`]) makes each eight blocks, which hold its one checkpoint of two blocks in each area",
+    "O26 the starting values of a new volume's fields that page 52 to 58 describe and give none for: apfs_next_doc_id, apfs_fs_reserve_block_count, apfs_fs_quota_block_count and apfs_meta_crypto are written zero, apfs_fs_alloc_count and apfs_total_blocks_alloced as the blocks the writer gave the volume, apfs_num_files and the other counts (O15) as the inodes from MIN_USER_INO_NUM by their type, apfs_next_obj_id as one past the largest identifier of a record and at least MIN_USER_INO_NUM",
+    "O27 the order of hashed directory entry keys that the writer writes: page 71 gives none (O5); the writer orders them by the hash and then the name, which the checker does not judge",
+    "O28 the empty volume: page 96 names the root directory and the private directory and says ROOT_DIR_PARENT is the root's parent; it gives no parent for the private directory and no names for them; the writer gives both the parent ROOT_DIR_PARENT and no directory entry, and does not write the entries in ROOT_DIR_PARENT that Apple's system volumes of a group carry (O22), whose names are in no text",
+    "O29 the disk around the container: the reference names the APFS partition type and nothing of the disk; the writer writes one GPT partition at a multiple of the block size, and what else a disk of an M1 needs (MU22) is not written",
 ];
 
 /// The payload of an Image4 container, as the root hash file of BD4 is
