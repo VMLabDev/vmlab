@@ -165,7 +165,8 @@ impl DockChannelUart {
 
     fn update_irq(&mut self) {
         let s = &mut self.state;
-        // A zero threshold is disabled. W1C cannot clear a live condition.
+        // DK6 is open on zero thresholds. Treat zero as off for both send and receive.
+        // W1C cannot clear a live condition.
         if (1..=TX_FREE).contains(&s.tx_threshold) {
             s.irq_flags |= 1;
         }
