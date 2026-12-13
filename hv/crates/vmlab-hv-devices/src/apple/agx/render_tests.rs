@@ -8658,3 +8658,81 @@ fn a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts() {
         "the spilled target differs from the render under the whole budget"
     );
 }
+
+// ---------------------------------------------------------------------
+// GZ32w (design row GZ32n of GS1, GD32): a job's deadline in host time.
+
+/// GD32 on a device: with the deadline pinned to zero, a render in parts
+/// stops after its first part, before the submission of the second: the
+/// engine answers the job `Timeout` (a note names the deadline and part
+/// 1), and nothing of the render is in guest RAM, because the write-back
+/// runs after the last part. A wide line in parts of 37 pixels, which
+/// runs in more than one part with no deadline
+/// ([`a_render_in_parts_gives_the_bytes_of_the_whole_render`]).
+#[test]
+fn a_render_in_parts_past_its_deadline_stops_after_its_first_part() {
+    let scene = raster_scene(false, 1, 63, (0, 0), 0.0);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.set_render_part_pixels(Some(37));
+    renderer.set_job_deadline(0);
+    let len = ((MORE - 1) * uat::PAGE) as usize;
+    let before = read(&scene, LINEAR, len);
+    let (notes, ran) = run_kicks(&scene, &mut renderer, None);
+    eprintln!("GZ32w: {notes:?}");
+    assert!(!ran, "the late job completed: {notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|n| vulkan::late(n) && n.contains("before part 1 of the render")),
+        "{notes:?}"
+    );
+    assert!(
+        read(&scene, LINEAR, len) == before,
+        "a render stopped at its deadline wrote guest RAM"
+    );
+}
+
+/// GD32 on a device: with the deadline pinned to zero, a launch whose
+/// threads resume ([`a_loop_past_its_budget_of_steps_goes_on_in_the_next_submission`])
+/// stops after its first submission with `RenderError::Late`: no
+/// submission resumed. With GD4's copies no word of `OUT` reached guest
+/// RAM, because the copies are written back at the job's last wait.
+#[test]
+fn a_launch_that_resumes_past_its_deadline_stops_after_its_first_submission() {
+    use super::cdm_tests::Stream;
+    use super::queue::RenderError;
+    for mode in [ImportMode::Auto, ImportMode::Copy] {
+        let (scene, lists) = compute_scene(memfd_memory(), &["loop"]);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        renderer.set_step_budget(9);
+        renderer.set_job_deadline(0);
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct([50, 1, 1], [16, 1, 1]).barrier().terminate();
+        put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        let got = renderer.run(&compute_job(), &mut users);
+        eprintln!("GZ32w: {mode:?}: {got:?}");
+        match got {
+            Err(RenderError::Late(why)) => {
+                assert!(
+                    why.contains("before submission 1 of the job's launches"),
+                    "{why}"
+                )
+            }
+            other => panic!("{mode:?}: {other:?}"),
+        }
+        assert_eq!(renderer.resumed_submissions(), Some(0), "{mode:?}");
+        if mode == ImportMode::Copy {
+            assert_eq!(out_words(&scene, 64), vec![UNWRITTEN; 64]);
+        }
+    }
+}

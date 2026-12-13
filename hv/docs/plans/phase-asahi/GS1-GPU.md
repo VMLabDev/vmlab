@@ -2469,6 +2469,10 @@ that clears cases. Do not build A3, A4, B3 or B4.
   can use, 900 parts of 100 ms, with the host GPU and one vCPU held
   for a minute and a half by one job. Recommended: O2. Only the
   operator can weigh a guest that holds the GPU against a stopped job.
+  **Decided by the operator (2026-12-13, for card #2196): O2, 10 s.**
+  `JOB_DEADLINE_NS` in `queue.rs` is 10,000,000,000. The board calls
+  the row GZ32w, because it used GZ32n for #2174: section "GZ32w
+  (design row GZ32n)" of `GZ31-REPORT.md`.
 - **GQ18. Does `MAX_RENDER_PARTS` stay 4,096 under the deadline?** The
   operator's answer to GQ14 stands as given, and its reason, seven
   minutes, does not (GF61). O1: keep 4,096 and `MAX_RESUMES` as second
@@ -2478,6 +2482,8 @@ that clears cases. Do not build A3, A4, B3 or B4.
   bound close to the first, which would refuse the jobs of 257 to 768
   short parts that pass today at a tenth of the budget (P5).
   Recommended: O1, a confirmation only.
+  **Decided by the board lead for card #2196: O1.** `MAX_RENDER_PARTS`
+  and `MAX_RESUMES` stay 4,096, a second bound under the deadline.
 
 ### The thread a job runs on, and the vCPU it holds
 
