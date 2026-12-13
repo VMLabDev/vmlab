@@ -6834,7 +6834,7 @@ fn an_occlusion_query_of_a_draw_into_a_spilled_render_target_sums_its_primitives
     assert_eq!(got, [1000 + u64::from(WIDTH / 2 * HEIGHT), 1, 0xaaaa]);
     assert!(near(spilled_at(&scene, 10, 10), RED));
     assert!(near(spilled_at(&scene, 10, HEIGHT - 10), RED));
-    assert!(near(spilled_at(&scene, WIDTH * 7 / 10, HEIGHT / 2), BLUE));
+    assert!(near(spilled_at(&scene, WIDTH * 17 / 20, HEIGHT / 2), BLUE));
     assert_eq!(spilled_at(&scene, WIDTH - 5, 5), [0xee; 4]);
 }
 
