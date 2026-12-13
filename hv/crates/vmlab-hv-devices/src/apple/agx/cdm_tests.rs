@@ -3328,10 +3328,11 @@ fn a_render_part_is_sized_from_the_most_steps_of_a_thread() {
     assert_eq!(cdm::thread_most_steps(3), 1024);
     let most = cdm::thread_most_steps(458_240 >> 8);
     assert_eq!(
-        cdm::next_render_part(512, cdm::MAX_RENDER_STEPS, most),
+        cdm::next_render_part(4096, cdm::MAX_RENDER_STEPS, most),
         cdm::MAX_RENDER_STEPS / (2 * most)
     );
     assert_eq!(cdm::MAX_RENDER_STEPS / (2 * most), 4683);
+    assert_eq!(cdm::next_render_part(512, cdm::MAX_RENDER_STEPS, most), 4096);
     // At most eight times the part before, and at least one pixel.
     assert_eq!(cdm::next_render_part(10, cdm::MAX_RENDER_STEPS, 256), 80);
     assert_eq!(cdm::next_render_part(10, 1, u64::MAX), 1);

@@ -8590,9 +8590,12 @@ fn looping_spill_scene(draws: &[([[f32; 2]; 3], [f32; 4])]) -> Scene {
 /// than one part, and each element of the spilled target holds the
 /// colour of the last draw that covers it, red alone, blue alone, blue
 /// over red, and elsewhere the bytes guest memory held. Two overlapping
-/// triangles of about 2,000 pixels each under a pinned budget of 200,000
-/// steps: a part is at most 97 pixels once a thread's three chunks are
-/// known, twice 768 steps a pixel where the two overlap.
+/// triangles of about 2,200 pixels each (3.4 million counted steps) under
+/// a pinned budget of 2 million steps: a part is at most 976 pixels, nine
+/// rows, once a thread's three chunks are known, about 107,000 steps a
+/// row where the two overlap. Under 200,000 steps the parts that grew on
+/// the empty rows at the top reach the rows where the two overlap and are
+/// refused by the count (GR26), which this budget stays clear of.
 #[test]
 fn a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts() {
     const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
@@ -8610,7 +8613,7 @@ fn a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts() {
     if open(&mut renderer).is_none() {
         return;
     }
-    renderer.pin_render_steps(200_000);
+    renderer.pin_render_steps(2_000_000);
     let notes = run_job(&scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(
