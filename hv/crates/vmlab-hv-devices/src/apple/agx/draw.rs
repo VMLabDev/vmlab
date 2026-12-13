@@ -179,6 +179,11 @@ pub const MAX_INDEX_BYTES: u64 = 64 << 20;
 /// The most primitives one job may issue one at a time, for the draws whose
 /// fragment shader reads the tile (GR8).
 pub const MAX_SPLIT_PRIMITIVES: u64 = 1 << 16;
+/// The most host occlusion queries one job may make (GR8, N1 of #2228): a
+/// draw's host queries come from the guest's vertex and instance counts
+/// ([`Plan::host_queries`]), so their sum is bounded before a query pool
+/// is sized by it. It admits a job of [`vdm::MAX_DRAWS`] draws of one each.
+pub const MAX_HOST_QUERIES: u64 = 1 << 20;
 /// The most coefficient register bindings a fragment shader declares: the
 /// width of `CF binding count`.
 pub const MAX_CF_BINDINGS: u32 = 127;
@@ -903,6 +908,34 @@ impl Plan {
         }
     }
 
+    /// GD21: the host queries of each draw with an occlusion query, the
+    /// first and how many, in the order of the draws ([`Plan::host_queries`]).
+    /// Their sum is taken in 64 bits and refused by name past
+    /// [`MAX_HOST_QUERIES`] (N1 of #2228): each draw's count saturates at
+    /// `u32::MAX`, and two of them would wrap a 32-bit sum and size the
+    /// query pool too small.
+    pub fn host_query_ranges(&self) -> Result<Vec<Option<(u32, u32)>>, String> {
+        let mut next = 0u64;
+        let mut ranges = Vec::with_capacity(self.draws.len());
+        for (n, d) in self.draws.iter().enumerate() {
+            if d.occlusion.is_none() {
+                ranges.push(None);
+                continue;
+            }
+            let k = u64::from(self.host_queries(d));
+            let end = next + k;
+            if end > MAX_HOST_QUERIES {
+                return Err(format!(
+                    "draw {n}: more than the {MAX_HOST_QUERIES} host occlusion queries one job makes"
+                ));
+            }
+            // Both fit: `end` is at most MAX_HOST_QUERIES.
+            ranges.push(Some((next as u32, k as u32)));
+            next = end;
+        }
+        Ok(ranges)
+    }
+
     /// GZ33c: whether a draw's fragment shader does.
     pub fn reads_zs(&self) -> bool {
         self.draws.iter().any(|d| self.reads_zs_of(d))
@@ -1222,6 +1255,8 @@ pub fn plan(
         ));
     }
     split_draws(&mut plan)?;
+    // N1 of #2228: the job's host queries, bounded before a pool is made.
+    plan.host_query_ranges()?;
     Ok(plan)
 }
 
