@@ -179,6 +179,11 @@ pub const MAX_INDEX_BYTES: u64 = 64 << 20;
 /// The most primitives one job may issue one at a time, for the draws whose
 /// fragment shader reads the tile (GR8).
 pub const MAX_SPLIT_PRIMITIVES: u64 = 1 << 16;
+/// The most host occlusion queries one job may make (GR8, N1 of #2228): a
+/// draw's host queries come from the guest's vertex and instance counts
+/// ([`Plan::host_queries`]), so their sum is bounded before a query pool
+/// is sized by it. It admits a job of [`vdm::MAX_DRAWS`] draws of one each.
+pub const MAX_HOST_QUERIES: u64 = 1 << 20;
 /// The most coefficient register bindings a fragment shader declares: the
 /// width of `CF binding count`.
 pub const MAX_CF_BINDINGS: u32 = 127;
@@ -903,6 +908,34 @@ impl Plan {
         }
     }
 
+    /// GD21: the host queries of each draw with an occlusion query, the
+    /// first and how many, in the order of the draws ([`Plan::host_queries`]).
+    /// Their sum is taken in 64 bits and refused by name past
+    /// [`MAX_HOST_QUERIES`] (N1 of #2228): each draw's count saturates at
+    /// `u32::MAX`, and two of them would wrap a 32-bit sum and size the
+    /// query pool too small.
+    pub fn host_query_ranges(&self) -> Result<Vec<Option<(u32, u32)>>, String> {
+        let mut next = 0u64;
+        let mut ranges = Vec::with_capacity(self.draws.len());
+        for (n, d) in self.draws.iter().enumerate() {
+            if d.occlusion.is_none() {
+                ranges.push(None);
+                continue;
+            }
+            let k = u64::from(self.host_queries(d));
+            let end = next + k;
+            if end > MAX_HOST_QUERIES {
+                return Err(format!(
+                    "draw {n}: more than the {MAX_HOST_QUERIES} host occlusion queries one job makes"
+                ));
+            }
+            // Both fit: `end` is at most MAX_HOST_QUERIES.
+            ranges.push(Some((next as u32, k as u32)));
+            next = end;
+        }
+        Ok(ranges)
+    }
+
     /// GZ33c: whether a draw's fragment shader does.
     pub fn reads_zs(&self) -> bool {
         self.draws.iter().any(|d| self.reads_zs_of(d))
@@ -1222,6 +1255,8 @@ pub fn plan(
         ));
     }
     split_draws(&mut plan)?;
+    // N1 of #2228: the job's host queries, bounded before a pool is made.
+    plan.host_query_ranges()?;
     Ok(plan)
 }
 
@@ -1494,13 +1529,7 @@ fn one(
     };
     let state = zs::state(&d.ppp)?;
     let occlusion = occlusion(&d.ppp)?;
-    let raster = raster(topology, &d.ppp)?;
-    let occlusion = if discard { None } else { occlusion };
-    let depth_bias = if state.depth_bias && !discard {
-        Some(depth_bias(users, slot, fragment, d)?)
-    } else {
-        None
-    };
+    let mut raster = raster(topology, &d.ppp)?;
     // GZ26b2b: the layer and viewport word, which Mesa selects as both
     // the viewport and the render target (`agx_nir_lower_uvs`).
     let mut layered = false;
@@ -1537,19 +1566,37 @@ fn one(
     // whatever the pipeline has, nothing at all when the pipeline discards
     // (`hk_flush_vp_state`): the host takes one pixel under an empty
     // scissor.
-    let (viewports, scissors) = if discard {
+    //
+    // GZ33m: so does a draw whose every scissor is empty. The hardware
+    // runs its vertex stage and rasterizes nothing, as a discarding draw:
+    // no fragment, no depth bias and no sample of an occlusion query. Mesa's
+    // Vulkan driver gives such a draw for a multistream geometry shader
+    // whose rasterization stream is not 0, which it does not discard
+    // (`hk_rast_discard`), in a render pass with no attachment, whose
+    // render area it clamps the scissors to; the stores of the
+    // rasterization shader are the transform feedback of every stream.
+    let (discard, (viewports, scissors)) = if discard {
         match views {
-            Ok(Some(v)) => v,
-            _ => discard_views(),
+            Ok(Some(v)) => (true, v),
+            _ => (true, discard_views()),
         }
     } else {
         match views? {
-            Some(v) => v,
+            Some(v) => (false, v),
             None => {
-                log::debug!("apple/agx: a draw whose every scissor is empty is dropped");
-                return Ok(None);
+                log::debug!(
+                    "apple/agx: a draw whose every scissor is empty runs its vertex stage alone"
+                );
+                (true, discard_views())
             }
         }
+    };
+    raster.discard = discard;
+    let occlusion = if discard { None } else { occlusion };
+    let depth_bias = if state.depth_bias && !discard {
+        Some(depth_bias(users, slot, fragment, d)?)
+    } else {
+        None
     };
     if d.count == 0 || d.instances == 0 {
         log::debug!(
@@ -1622,7 +1669,7 @@ fn one(
     )?;
     if discard && !shaders[vs].stores {
         log::debug!(
-            "apple/agx: a draw under rasterizer discard whose vertex shader stores nothing is dropped"
+            "apple/agx: a draw that rasterizes nothing (rasterizer discard or every scissor empty) whose vertex shader stores nothing is dropped"
         );
         return Ok(None);
     }
