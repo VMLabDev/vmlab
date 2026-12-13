@@ -35,8 +35,8 @@
 //! - [`unicode`]: the normalisation and the hash of a file name (U1 to
 //!   U4 of [`unicode::FACTS`]).
 //! - [`write`]: the writer of a container (cards MC12b1 and MC12b2: AW1 to
-//!   AW5, AW9; card MC12c-w3: AW8's snapshot), which the reader and the
-//!   checker accept.
+//!   AW5, AW9; card MC12c-w3: AW8's snapshot; card MC12c-w4: AW7's sealed
+//!   volume in place), which the reader and the checker accept.
 //!
 //! Where the reference gives a layout and no rule, or contradicts itself,
 //! the reader takes no rule from it and the checker checks nothing there:
@@ -197,6 +197,8 @@ pub const OPEN: &[&str] = &[
     "O49 the data streams of a sealed volume: their extents are in the file extent tree (O18) and no text or open implementation says whether such a volume has dstream-id records or physical extents; the checker judges dstream-id records, file extents against their stream and the extent-reference tree on unsealed volumes only, and an extent-reference tree with APFS_KIND_UPDATE records (a volume with snapshots) has its records checked and its reference counts not judged",
     "O50 how many physical extents cover a stream: page 103 gives j_phys_ext_val_t and no rule; the writer writes one for each physically contiguous run of one stream, as linux-apfs-rw extends one while it writes, and the checker, as apfsck does, takes any split whose extents each count the streams that use them",
     "O51 the physical extents of a volume with a snapshot: the snapshot takes the extent-reference tree the volume had (page 55, O44), and no text says whether extents written before the snapshot are named in the snapshot's tree or the volume's; the writer keeps them in the volume's tree, the snapshot's empty, and the checker judges the volume's tree against the volume's file extents; what Apple's driver asks is MU20",
+    "O52 the transaction of a container composed around a volume kept in place (AW7, card MC12c-w4): the reader looks up a volume's virtual objects as of the checkpoint's transaction (page 44), so the composed checkpoint, its mapping block and its ephemeral objects are of the source checkpoint's transaction and nx_next_xid one past it, while the writer's other objects stay at transaction 1; the container's object map names the kept volume at the transaction of the source's entry; no text says whether Apple's driver takes a checkpoint newer than most of its objects in a container another writer made (MU20)",
+    "O53 the volume group of a kept system volume: the data volume can join it only through the group the kept superblock names, since the writer changes no kept block; Apple's system volumes of the restore image set APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE with a zero group (O23), and then the composed data volume is in no group; how a first boot pairs such a system volume with its data volume is in no text (MU15, MU20, MC12c by a boot)",
 ];
 
 /// The payload of an Image4 container, as the root hash file of BD4 is

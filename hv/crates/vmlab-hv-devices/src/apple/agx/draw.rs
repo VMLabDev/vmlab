@@ -2828,7 +2828,7 @@ pub struct Table {
     pub textures: Vec<[u8; TEXTURE_SIZE]>,
     /// GZ31z: the tag of each texture's key (`translate::key_tag`): the
     /// sample that read it.
-    pub tags: Vec<u16>,
+    pub tags: Vec<translate::Tag>,
     /// GZ32g: the key of each texture, with its tag.
     pub keys: Vec<u64>,
     /// GZ31z (U3 of GZ31t): the PBE descriptor at each key of an `imgw` at
@@ -2978,13 +2978,28 @@ pub fn table_parts(
             binding: translate::TABLE_BINDING + n as u32,
             ..used.map_or(image, |u| u.image)
         };
+        // GZ33b (Q3 of GZ32t): the table is the draw's, one for its vertex
+        // and fragment programs, so a key of the other program's stage is
+        // an element this program never samples: it is bound blank, Mesa's
+        // null texture in the shape of the first array. Every tag of one
+        // program has its stage's bit, so the program's own tags tell it.
+        let other = used.is_none()
+            && !i.table_tags.is_empty()
+            && i.table_tags
+                .iter()
+                .all(|u| translate::tag_is_vertex(u.tag) != translate::tag_is_vertex(tag));
         let one = || -> Result<TextureUse, String> {
-            if used.is_none() && !i.table_tags.is_empty() {
+            if used.is_none() && !other && !i.table_tags.is_empty() {
                 return Err(format!(
                     "a key of tag {tag:#x}, which no sample of the program has"
                 ));
             }
-            let (descriptor, texture) = null_shaped(*descriptor, &element)?;
+            let descriptor = if other {
+                sampling::blank_descriptor(&element)?
+            } else {
+                *descriptor
+            };
+            let (descriptor, texture) = null_shaped(descriptor, &element)?;
             let tree = texture.miptree()?;
             let loaded_by_address = table
                 .keys
@@ -3125,8 +3140,8 @@ fn descriptor_class(d: &[u8; TEXTURE_SIZE]) -> Class {
 /// sample of that tag takes its elements as (`Bindings::table_classes`).
 /// One sample whose keys are of two classes is refused by name, as one
 /// image type does not hold them.
-pub fn table_classes(table: &Table) -> Result<Vec<(u16, Class)>, String> {
-    let mut out: Vec<(u16, Class)> = Vec::new();
+pub fn table_classes(table: &Table) -> Result<Vec<(translate::Tag, Class)>, String> {
+    let mut out: Vec<(translate::Tag, Class)> = Vec::new();
     for (d, tag) in table.textures.iter().zip(&table.tags) {
         let class = descriptor_class(d);
         match out.iter().find(|(t, _)| t == tag) {

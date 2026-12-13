@@ -891,8 +891,8 @@ const SMPF_MEMORY_ARRAY: &str = "31814000c8630f4a01000000";
 
 /// The keys of a module of the two samples, each with its tag: the main
 /// part at byte 6 and at byte 18.
-const TAG_2D: u16 = 3;
-const TAG_ARRAY: u16 = 9;
+const TAG_2D: Tag = 3;
+const TAG_ARRAY: Tag = 9;
 
 fn two_samples() -> crate::program::Program {
     let s: String = [MOV_R4, SMPF_MEMORY, SMPF_MEMORY_ARRAY, STOP].concat();
@@ -913,7 +913,7 @@ fn one_table_holds_textures_of_two_classes_and_two_image_types() {
     assert!(run(&t.spirv, &device, 0x40).is_empty());
     let mut keys = device.raw_slots();
     keys.sort_unstable();
-    let tagged_key = |tag: u16| (SET + 0x40) | u64::from(tag) << 40;
+    let tagged_key = |tag: Tag| (SET + 0x40) | u64::from(tag) << 40;
     assert_eq!(keys, vec![tagged_key(TAG_2D), tagged_key(TAG_ARRAY)]);
     assert_eq!(key_tag(keys[1]), TAG_ARRAY);
     assert_eq!(key_address(keys[1]), SET + 0x40);
@@ -928,7 +928,7 @@ fn one_table_holds_textures_of_two_classes_and_two_image_types() {
     b.table_classes = vec![(TAG_2D, Class::Float), (TAG_ARRAY, Class::Sint)];
     let t = translate(&p, Stage::Fragment, &b).unwrap();
     assert_eq!(t.interface.table_images, 2);
-    let tags: Vec<(u16, Class, u32, bool, bool)> = t
+    let tags: Vec<(Tag, Class, u32, bool, bool)> = t
         .interface
         .table_tags
         .iter()
@@ -976,6 +976,46 @@ fn a_sample_past_the_bytes_a_tag_holds_is_refused_by_name() {
     let p = from_parts(&main, None).unwrap();
     let e = translate(&p, Stage::Fragment, &bindings(Computed::Probe)).unwrap_err();
     assert!(e.why.contains("a key's tag holds"), "{e}");
+}
+
+/// GZ33b (Q3 of GZ32t): a sample past the 16 KiB a tag held before, as
+/// the `smpi` at byte 16,390 of the preamble of `sets8.unifindexed`, takes
+/// a tag of its offset, the address below it and no other bit, and the
+/// refusal of rung 3 names its place.
+#[test]
+fn a_sample_past_16_kib_of_its_part_takes_a_tag_of_its_offset() {
+    let mut s: String = MOV_R4.to_string();
+    while s.len() / 2 <= 16384 {
+        s.push_str(MOV_R4);
+    }
+    let at = s.len() / 2;
+    s.push_str(SMPF_MEMORY);
+    s.push_str(STOP);
+    let main: Vec<u8> = (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect();
+    let p = from_parts(&main, None).unwrap();
+    let t = translate(&p, Stage::Fragment, &bindings(Computed::Probe)).unwrap();
+    let device = Device::new(&[]);
+    run(&t.spirv, &device, 0x40);
+    let below = (-3i32 * 32) as u32;
+    run(&t.spirv, &device, below);
+    let mut keys = device.raw_slots();
+    keys.sort_unstable();
+    let tag = (at / 2) as Tag;
+    assert!(at > 16384 && tag > 0x1fff, "{at}");
+    assert_eq!(key_tag(keys[0]), tag);
+    assert_eq!(keys[0], (SET + 0x40) | u64::from(tag) << 40);
+    assert_eq!(key_address(keys[0]), SET + 0x40);
+    assert!(!key_below_zero(keys[0]) && !key_is_pbe(keys[0]));
+    assert_eq!(key_tag(keys[1]), tag);
+    assert!(key_below_zero(keys[1]));
+    let why = below_zero(&keys).expect("refused");
+    assert!(
+        why.contains(&format!("the sample at byte {at} of the main part")),
+        "{why}"
+    );
 }
 
 // GZ31z (U3 of GZ31t): an `imgw` whose PBE descriptor is at the base in

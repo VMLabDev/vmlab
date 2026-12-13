@@ -533,6 +533,48 @@ pub fn null_slots<'a>(
     slots
 }
 
+/// GZ33b (Q3 of GZ32t): Mesa's null texture (`agx_set_null_texture`) as
+/// a descriptor, one R8 texel at the zero page with every channel the
+/// constant 0, for the element of a table that a program never samples;
+/// [`null_texture`] shapes it as `image`, which it refuses by name when no
+/// null texture has that shape.
+pub fn blank_descriptor(image: &Image) -> Result<[u8; super::texture::TEXTURE_SIZE], String> {
+    let base = Texture {
+        dimension: Dimension::D1,
+        channels: 0,
+        kind: 0,
+        swizzle: [5; 4],
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: ZERO_PAGE,
+        acceleration: None,
+        sparse: false,
+        shape: super::miptree::Shape {
+            tiling: super::miptree::Tiling::Twiddled,
+            element: super::miptree::Element::pixel(1),
+            width: 1,
+            height: 1,
+            layers: 1,
+            mipmapped: false,
+            mipmapped_z: false,
+            min_levels: 0,
+            stride_levels: 0,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+            samples: 1,
+        },
+    };
+    let shaped = null_texture(&base, image).ok_or_else(|| {
+        format!("a blank element of the table as {image:?}, which no null texture is")
+    })?;
+    let mut out = [0u8; super::texture::TEXTURE_SIZE];
+    out.copy_from_slice(&super::texture::encode_texture(&shaped));
+    Ok(out)
+}
+
 /// GZ31v (S8): `t` shaped as `image` declares it when `t` is a null
 /// descriptor, else `None`. Mesa writes a null texture as one R8 texel at
 /// the zero page with every channel the constant 0 (`agx_set_null_texture`),
