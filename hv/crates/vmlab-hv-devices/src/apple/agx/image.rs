@@ -378,9 +378,14 @@ impl WrittenImage {
     /// The image a kernel loads through the texture descriptor `t` (an
     /// `smpi` marked `rw`), as a storage image of the host: its first
     /// level, and a cube as the 2D array of its faces, as Mesa reads it.
+    /// A compressed texture is refused by name: [`WrittenImage::loaded`]
+    /// takes one with the metadata to decompress it by.
     pub fn from_texture(t: &Texture) -> Result<WrittenImage, String> {
         if t.acceleration.is_some() {
-            return Err("a loaded image: compressed".into());
+            return Err(
+                "a loaded image: compressed, which only a load that decompresses it first reads"
+                    .into(),
+            );
         }
         if t.sparse {
             // The storage image of a kernel is the image's own memory; a
@@ -437,6 +442,37 @@ impl WrittenImage {
         };
         image.miptree()?;
         Ok(image)
+    }
+
+    /// GZ32r (B2 of GZ32n): the image a shader loads through the texture
+    /// descriptor `t` (an `smpi` marked `rw`), as [`from_texture`] gives
+    /// it, and of a compressed texture the metadata it names. The image is
+    /// in the layout of one that is not compressed, which a tile marked
+    /// uncompressed holds: the caller decompresses the view's level in
+    /// guest memory ([`Compressed::decompress`]) before the shader runs,
+    /// as a kernel's load of one is (GZ28b). A multisampled texture is
+    /// decompressed so too: its tiles are counted in samples.
+    ///
+    /// [`from_texture`]: WrittenImage::from_texture
+    pub fn loaded(t: &Texture) -> Result<(WrittenImage, Option<Compressed>), String> {
+        let plain = Texture {
+            acceleration: None,
+            shape: Shape {
+                compressed: false,
+                ..t.shape
+            },
+            ..*t
+        };
+        let image = WrittenImage::from_texture(&plain)?;
+        let compressed = match t.acceleration {
+            Some(meta) => {
+                let c = Compressed { image, meta };
+                c.tree()?;
+                Some(c)
+            }
+            None => None,
+        };
+        Ok((image, compressed))
     }
 
     /// The layout of the image in guest memory, from the view's first
