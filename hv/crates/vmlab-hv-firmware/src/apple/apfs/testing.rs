@@ -632,7 +632,8 @@ pub fn container_with(edit: impl FnOnce(&mut Vec<(Vec<u8>, Vec<u8>)>)) -> Sparse
         img.block_mut(addr).copy_from_slice(&bytes);
     }
     img.block_mut(SPACEMAN_BLOCK).copy_from_slice(&sm.spaceman);
-    img.block_mut(IP_FQ_BLOCK).copy_from_slice(&sm.ip_free_queue);
+    img.block_mut(IP_FQ_BLOCK)
+        .copy_from_slice(&sm.ip_free_queue);
     img.block_mut(MAIN_FQ_BLOCK)
         .copy_from_slice(&sm.main_free_queue);
     img.block_mut(REAPER_BLOCK)

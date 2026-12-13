@@ -59,7 +59,6 @@ mod tests;
 use std::collections::BTreeMap;
 
 use super::Source;
-use super::spaceman::{Blocks, OBJECT_TYPE_SPACEMAN_FREE_QUEUE, main_fq_node_limit};
 use super::check::{fail, rules};
 use super::container::{
     CHECKPOINT_MAP_LAST, MAPPING_LEN, MAPPINGS_AT, NX_INCOMPAT_VERSION2, NX_MAGIC,
@@ -71,6 +70,7 @@ use super::object::{
     OBJECT_TYPE_NX_REAPER, OBJECT_TYPE_NX_SUPERBLOCK, OBJECT_TYPE_OMAP, OBJECT_TYPE_SPACEMAN,
     OID_NX_SUPERBLOCK, OID_RESERVED_COUNT, Storage,
 };
+use super::spaceman::{Blocks, OBJECT_TYPE_SPACEMAN_FREE_QUEUE, main_fq_node_limit};
 
 pub use volume::VolumeSpec;
 

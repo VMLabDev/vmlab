@@ -6,8 +6,8 @@
 
 use std::cmp::Ordering;
 
-use super::super::container::{self, Container};
 use super::super::btree::{self, BTREE_ALLOW_GHOSTS, BTREE_EPHEMERAL};
+use super::super::container::{self, Container};
 use super::super::object::Storage;
 use super::super::spaceman::{
     self as sm, Blocks, CAB_HEADER_LEN, CHUNK_INFO_LEN, CIB_HEADER_LEN, FQ_KEY_LEN, FQ_VAL_LEN,
@@ -48,8 +48,7 @@ impl Checker<'_, '_> {
             }
         };
         if s.flags & !SM_FLAGS_VALID_MASK != 0
-            || (s.flags & SM_FLAG_VERSIONED != 0
-                && s.struct_size as usize != STRUCT_LEN_VERSIONED)
+            || (s.flags & SM_FLAG_VERSIONED != 0 && s.struct_size as usize != STRUCT_LEN_VERSIONED)
         {
             self.refuse(
                 &rules::SPACEMAN_FLAGS,
@@ -71,8 +70,9 @@ impl Checker<'_, '_> {
             return None;
         }
         if c.sb.incompatible_features & container::NX_INCOMPAT_FUSION != 0 {
-            self.partial
-                .push("the container is a Fusion container, whose space manager is not checked".into());
+            self.partial.push(
+                "the container is a Fusion container, whose space manager is not checked".into(),
+            );
             return None;
         }
 
@@ -96,7 +96,12 @@ impl Checker<'_, '_> {
             return None;
         }
         let t2 = s.dev[SD_TIER2];
-        if t2 != (sm::Device { addr_offset: t2.addr_offset, ..Default::default() }) {
+        if t2
+            != (sm::Device {
+                addr_offset: t2.addr_offset,
+                ..Default::default()
+            })
+        {
             self.refuse(
                 &rules::SPACEMAN_DEVICE,
                 format!("the tier-2 device of a container without Fusion: {t2:?}"),
@@ -313,7 +318,10 @@ impl Checker<'_, '_> {
     /// transaction, when its header holds (S5).
     fn part(&mut self, what: &str, addr: u64, kind: u32, s: &Spaceman) -> Option<(Vec<u8>, u64)> {
         let Ok(b) = self.c.block(addr) else {
-            self.refuse(&rules::CHUNK_INFO_BLOCK, format!("{what} at block {addr} cannot be read"));
+            self.refuse(
+                &rules::CHUNK_INFO_BLOCK,
+                format!("{what} at block {addr} cannot be read"),
+            );
             return None;
         };
         let h = self.object(what, addr, &b, kind, Storage::Physical)?;
@@ -334,9 +342,17 @@ impl Checker<'_, '_> {
     }
 
     /// An array of `len` bytes at `offset` of the space manager (S4, S14).
-    fn offset_ok(&mut self, s: &Spaceman, bytes: &[u8], offset: u32, len: usize, align: usize) -> bool {
+    fn offset_ok(
+        &mut self,
+        s: &Spaceman,
+        bytes: &[u8],
+        offset: u32,
+        len: usize,
+        align: usize,
+    ) -> bool {
         let at = offset as usize;
-        if at < s.struct_len() || !at.is_multiple_of(align) || at.saturating_add(len) > bytes.len() {
+        if at < s.struct_len() || !at.is_multiple_of(align) || at.saturating_add(len) > bytes.len()
+        {
             self.refuse(
                 &rules::SPACEMAN_OFFSETS,
                 format!(
@@ -362,8 +378,12 @@ impl Checker<'_, '_> {
             && ring == u64::from(IP_BM_COPIES) * size
             && s.ip_bm_block_count <= SPACEMAN_IP_BM_BLOCK_COUNT_MAX
             && s.ip_bm_tx_multiplier == SPACEMAN_IP_BM_TX_MULTIPLIER
-            && s.ip_base.checked_add(s.ip_block_count).is_some_and(|e| e <= c.sb.block_count)
-            && s.ip_bm_base.checked_add(ring).is_some_and(|e| e <= c.sb.block_count);
+            && s.ip_base
+                .checked_add(s.ip_block_count)
+                .is_some_and(|e| e <= c.sb.block_count)
+            && s.ip_bm_base
+                .checked_add(ring)
+                .is_some_and(|e| e <= c.sb.block_count);
         if !sizes_ok {
             self.refuse(
                 &rules::INTERNAL_POOL,
@@ -465,11 +485,12 @@ impl Checker<'_, '_> {
                 return;
             }
         };
-        let info = btree::Node::parse(root.1.clone())
-            .ok()
-            .and_then(|n| n.info);
+        let info = btree::Node::parse(root.1.clone()).ok().and_then(|n| n.info);
         let Some(info) = info else {
-            self.refuse(&rules::FREE_QUEUE, format!("{what}: its root has no information"));
+            self.refuse(
+                &rules::FREE_QUEUE,
+                format!("{what}: its root has no information"),
+            );
             return;
         };
         if info.flags & BTREE_EPHEMERAL == 0
@@ -506,11 +527,7 @@ impl Checker<'_, '_> {
             let len = e.value.as_ref().map_or(1, |v| u64_at(v, 0));
             let ip = paddr >= s.ip_base && paddr - s.ip_base < s.ip_block_count;
             let ip_end = paddr.saturating_add(len) <= s.ip_base + s.ip_block_count;
-            if len == 0
-                || xid > c.sb.header.xid
-                || (q == SFQ_IP) != ip
-                || (ip && !ip_end)
-            {
+            if len == 0 || xid > c.sb.header.xid || (q == SFQ_IP) != ip || (ip && !ip_end) {
                 self.refuse(
                     &rules::FREE_QUEUE,
                     format!("{what}: {len} blocks at {paddr}, transaction {xid}"),
@@ -623,7 +640,10 @@ impl Checker<'_, '_> {
                 c.block(bitmap).ok()
             };
             let zero = vec![0u8; bs];
-            let (w, h) = (want.as_deref().unwrap_or(&zero), have.as_deref().unwrap_or(&zero));
+            let (w, h) = (
+                want.as_deref().unwrap_or(&zero),
+                have.as_deref().unwrap_or(&zero),
+            );
             if w == h {
                 continue;
             }

@@ -30,8 +30,7 @@ use super::super::volume::{
     APFS_MAGIC, APFS_TYPE_DIR_REC, APFS_TYPE_FILE_EXTENT, APFS_TYPE_INODE, APFS_TYPE_XATTR,
     APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, APFS_VOLUME_ENUM_SHIFT, INODE_VAL_LEN,
     J_FILE_EXTENT_LEN_MASK, MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, PRIV_DIR_INO_NUM,
-    ROOT_DIR_INO_NUM,
-    ROOT_DIR_PARENT, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG,
+    ROOT_DIR_INO_NUM, ROOT_DIR_PARENT, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG,
 };
 use super::{Alloc, XID, btree, header, put16, put32, put64};
 
@@ -206,7 +205,10 @@ pub(crate) fn file_extents(
     let bs = u64::from(block_size);
     let mut out = Vec::new();
     for (k, v) in records {
-        if k.len() < 16 || v.len() < 16 || u64_le(k, 0) >> OBJ_TYPE_SHIFT != u64::from(APFS_TYPE_FILE_EXTENT) {
+        if k.len() < 16
+            || v.len() < 16
+            || u64_le(k, 0) >> OBJ_TYPE_SHIFT != u64::from(APFS_TYPE_FILE_EXTENT)
+        {
             continue;
         }
         let len = u64_le(v, 0) & J_FILE_EXTENT_LEN_MASK;

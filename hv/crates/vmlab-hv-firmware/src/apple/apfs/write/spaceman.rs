@@ -30,8 +30,8 @@ use super::super::btree::{BTREE_ALLOW_GHOSTS, INFO_LEN};
 use super::super::check::{fail, rules};
 use super::super::object::{self, OBJ_EPHEMERAL, OBJ_PHYSICAL, OBJECT_TYPE_NX_REAPER, Storage};
 use super::super::spaceman::{
-    self as sm, Blocks, CAB_HEADER_LEN, CHUNK_INFO_LEN, CIB_HEADER_LEN, DEVICE_AT, FQ_AT, FQ_KEY_LEN,
-    FQ_LEN, FQ_VAL_LEN, IP_BM_COPIES, NR_BHM_FLAG, OBJECT_TYPE_SPACEMAN_CAB,
+    self as sm, Blocks, CAB_HEADER_LEN, CHUNK_INFO_LEN, CIB_HEADER_LEN, DEVICE_AT, FQ_AT,
+    FQ_KEY_LEN, FQ_LEN, FQ_VAL_LEN, IP_BM_COPIES, NR_BHM_FLAG, OBJECT_TYPE_SPACEMAN_CAB,
     OBJECT_TYPE_SPACEMAN_CIB, OBJECT_TYPE_SPACEMAN_FREE_QUEUE, REAPER_LEN, SD_MAIN, SD_TIER2,
     SFQ_IP, SFQ_MAIN, SPACEMAN_IP_BM_BLOCK_COUNT_MAX, SPACEMAN_IP_BM_INDEX_INVALID,
     SPACEMAN_IP_BM_TX_MULTIPLIER, STRUCT_LEN,
@@ -76,7 +76,9 @@ impl Plan {
         if ip_bm_size * u64::from(IP_BM_COPIES) > u64::from(SPACEMAN_IP_BM_BLOCK_COUNT_MAX) {
             return Err(fail(
                 &rules::CONTAINER_SIZE,
-                format!("a container of {block_count} blocks needs an internal pool bitmap ring longer than the space manager can name"),
+                format!(
+                    "a container of {block_count} blocks needs an internal pool bitmap ring longer than the space manager can name"
+                ),
             ));
         }
         let mut plan = Plan {
@@ -283,7 +285,11 @@ pub fn write(plan: &Plan, used: &mut Blocks, o: &Objects) -> Result<Written, Str
     put32(&mut b, main + 20, plan.cabs as u32);
     put64(&mut b, main + 24, free_count);
     put32(&mut b, main + 32, off.main_addr as u32);
-    put32(&mut b, DEVICE_AT + 48 * SD_TIER2 + 32, off.tier2_addr as u32);
+    put32(
+        &mut b,
+        DEVICE_AT + 48 * SD_TIER2 + 32,
+        off.tier2_addr as u32,
+    );
     // sm_flags zero: the form without SM_FLAG_VERSIONED (S14, O30).
     put32(&mut b, 148, SPACEMAN_IP_BM_TX_MULTIPLIER);
     put64(&mut b, 152, plan.ip_blocks);
@@ -292,11 +298,7 @@ pub fn write(plan: &Plan, used: &mut Blocks, o: &Objects) -> Result<Written, Str
     put64(&mut b, 168, plan.ip_bm_base);
     put64(&mut b, 176, plan.ip_base);
     for (q, oid, limit) in [
-        (
-            SFQ_IP,
-            o.ip_free_queue,
-            sm::ip_fq_node_limit(plan.chunks),
-        ),
+        (SFQ_IP, o.ip_free_queue, sm::ip_fq_node_limit(plan.chunks)),
         (
             SFQ_MAIN,
             o.main_free_queue,

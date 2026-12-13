@@ -13,8 +13,8 @@ use super::container::{
     OMAP_VAL_DEFINED, OMAP_VALID_FLAGS, Omap,
 };
 use super::object::{self, Header, Storage};
-use super::volume::{self, HashType, Inode, Volume};
 use super::spaceman::Blocks;
+use super::volume::{self, HashType, Inode, Volume};
 use super::{Source, u16_at, u32_at, u64_at};
 
 mod space;
@@ -992,7 +992,8 @@ impl Checker<'_, '_> {
             // apfs_er_state_oid (page 59): encryption rolling, whose
             // blocks the checker does not reach.
             if u64_at(&bytes, 976) != 0 {
-                self.partial.push(format!("{what} is rolling its encryption"));
+                self.partial
+                    .push(format!("{what} is rolling its encryption"));
             }
             self.object(
                 &what,

@@ -36,10 +36,7 @@ fn spec(block_count: u64, volumes: Vec<VolumeSpec>) -> ContainerSpec {
 fn accepted(img: &Image) -> Report {
     let r = check::check(img);
     assert!(r.accepted(), "{r}");
-    assert!(
-        !r.notes.iter().any(|n| n.contains("not judged")),
-        "{r}"
-    );
+    assert!(!r.notes.iter().any(|n| n.contains("not judged")), "{r}");
     r
 }
 
@@ -59,8 +56,8 @@ fn marked(img: &Image) -> u64 {
     } else {
         main.cib_count
     }))
-    .map(|i| super::super::u64_at(&bytes, main.addr_offset as usize + 8 * i as usize))
-    .collect();
+        .map(|i| super::super::u64_at(&bytes, main.addr_offset as usize + 8 * i as usize))
+        .collect();
     if main.cab_count > 0 {
         cibs = cibs
             .iter()
@@ -108,7 +105,13 @@ fn volumes(n: usize) -> Vec<VolumeSpec> {
         0,
     ];
     (0..n)
-        .map(|i| VolumeSpec::new(&format!("Volume {i}"), roles[i % roles.len()], [i as u8 + 1; 16]))
+        .map(|i| {
+            VolumeSpec::new(
+                &format!("Volume {i}"),
+                roles[i % roles.len()],
+                [i as u8 + 1; 16],
+            )
+        })
         .collect()
 }
 
@@ -402,15 +405,11 @@ fn each_broken_space_manager_is_refused_by_name() {
         ),
         (
             rules::FREE_QUEUE,
-            Box::new(|i, p| {
-                edit(i, p.spaceman, true, |b| put64(b, 200 + 40 * SFQ_IP, 1))
-            }),
+            Box::new(|i, p| edit(i, p.spaceman, true, |b| put64(b, 200 + 40 * SFQ_IP, 1))),
         ),
         (
             rules::FREE_QUEUE,
-            Box::new(|i, p| {
-                edit(i, p.spaceman, true, |b| put64(b, 200 + 40 * 2 + 8, 1))
-            }),
+            Box::new(|i, p| edit(i, p.spaceman, true, |b| put64(b, 200 + 40 * 2 + 8, 1))),
         ),
         (
             rules::FREE_QUEUE,
@@ -473,7 +472,11 @@ fn each_broken_space_manager_is_refused_by_name() {
         let mut img = good.clone();
         f(&mut img, &p);
         let r = check::check(&img);
-        assert!(r.refuses(rule), "case {n}: {} is not refused:\n{r}", rule.name);
+        assert!(
+            r.refuses(rule),
+            "case {n}: {} is not refused:\n{r}",
+            rule.name
+        );
     }
 }
 
