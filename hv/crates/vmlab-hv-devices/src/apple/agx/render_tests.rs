@@ -6883,6 +6883,59 @@ fn a_draw_drawn_a_primitive_at_a_time_has_a_host_query_for_each_primitive() {
     assert!(!plan.renders_apart(&draw(0, Topology::Triangles, 3, 1, false)));
 }
 
+/// N1 of #2228: the host queries of a job are summed in 64 bits. Two draws
+/// whose counts each saturate at `u32::MAX` are refused by name, where a
+/// 32-bit sum wraps and sizes the query pool too small; a job at
+/// [`MAX_HOST_QUERIES`] is taken, one past it refused.
+#[test]
+fn a_job_whose_host_queries_wrap_32_bits_is_refused_by_name() {
+    use super::draw::{MAX_HOST_QUERIES, Occlusion, Plan, Topology};
+    use super::probe_set_tests::{a_draw, shader};
+    let mut reading = shader(false, false);
+    reading.depth_input = true;
+    let draw = |count: u32, instances: u32| {
+        let mut d = a_draw(0, 1);
+        d.topology = Topology::Points;
+        d.count = count;
+        d.instances = instances;
+        d.occlusion = Some(Occlusion {
+            counting: true,
+            index: 0,
+        });
+        d
+    };
+    let plan = |draws| Plan {
+        shaders: vec![shader(false, false), reading.clone()],
+        draws,
+        zs: None,
+        occlusion_base: 0x1000,
+    };
+    // Each draw's own count saturates at u32::MAX; with the 2 of the
+    // second, their 32-bit sum wraps to 1.
+    let hostile = plan(vec![draw(u32::MAX, u32::MAX), draw(2, 1)]);
+    assert_eq!(hostile.host_queries(&hostile.draws[0]), u32::MAX);
+    let why = hostile.host_query_ranges().unwrap_err();
+    assert!(
+        why.contains(&format!(
+            "draw 0: more than the {MAX_HOST_QUERIES} host occlusion queries one job makes"
+        )),
+        "{why}"
+    );
+    let half = u32::try_from(MAX_HOST_QUERIES / 2).unwrap();
+    let wrap = plan(vec![draw(1 << 31, 1), draw(1 << 31, 1)]);
+    assert!(wrap.host_query_ranges().unwrap_err().contains("draw 0:"));
+    // At the bound: taken, the ranges back to back.
+    let at = plan(vec![draw(half, 1), draw(half, 1)]);
+    assert_eq!(
+        at.host_query_ranges().unwrap(),
+        [Some((0, half)), Some((half, half))]
+    );
+    // One past: refused, naming the draw that passes it.
+    let past = plan(vec![draw(half, 1), draw(half + 1, 1)]);
+    let why = past.host_query_ranges().unwrap_err();
+    assert!(why.starts_with("draw 1: more than the"), "{why}");
+}
+
 // ---------------------------------------------------------------------
 // GZ26b4b (#1938): a draw into a multisampled spilled render target.
 
