@@ -318,7 +318,12 @@ impl Tx<'_> {
     /// which Mesa's Vulkan driver writes for a level in the mip tail
     /// (`hk_image_view.c`: "the mip tail is always resident"), and every
     /// page of it the model reads is bound.
-    pub(super) fn put_loaded(&mut self, ins: &Instr, class: Class, texel: Id) -> Result<(), String> {
+    pub(super) fn put_loaded(
+        &mut self,
+        ins: &Instr,
+        class: Class,
+        texel: Id,
+    ) -> Result<(), String> {
         let mask = ins.modifier("mask").unwrap_or(0);
         let sparse = ins.modifier("sparse") == Some(1);
         if sparse && mask != 0xf {

@@ -1413,7 +1413,11 @@ fn the_sparse_form_of_a_storage_image_load_is_resident() {
             ..Bindings::default()
         };
         let t = translate(&program, Stage::Kernel, &b).unwrap();
-        assert!(t.interface.residency.is_empty(), "{:?}", t.interface.residency);
+        assert!(
+            t.interface.residency.is_empty(),
+            "{:?}",
+            t.interface.residency
+        );
         let mut m = Image(Memory::new(true));
         let mut push = vec![0u32; (crate::translate::KERNEL_PUSH_BYTES / 4) as usize];
         push[..4].copy_from_slice(&[TABLE as u32, 0, ZERO as u32, 0]);
@@ -1426,7 +1430,11 @@ fn the_sparse_form_of_a_storage_image_load_is_resident() {
         exec::dispatch(&t.spirv, &grid, &[], &push, &mut m).unwrap();
         for x in 0..4u32 {
             let want = if texel { 100 + x } else { 0 };
-            assert_eq!(m.0.page[&(DEVICE_PAGE + 4 * u64::from(x))], want, "thread {x}");
+            assert_eq!(
+                m.0.page[&(DEVICE_PAGE + 4 * u64::from(x))],
+                want,
+                "thread {x}"
+            );
         }
     }
 }

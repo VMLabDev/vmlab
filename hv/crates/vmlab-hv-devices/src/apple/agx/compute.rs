@@ -931,12 +931,7 @@ pub fn imageblock(list: &UscList) -> bool {
 /// host storage image for each, found by its address, and writes each back
 /// at the next wait in no order of the launches: the copy of the first,
 /// written back after the second's stores, put its stale texels over them.
-fn aliases_held(
-    users: &mut UserVm,
-    slot: u32,
-    held: &[WrittenImage],
-    images: &[ImageUse],
-) -> bool {
+fn aliases_held(users: &mut UserVm, slot: u32, held: &[WrittenImage], images: &[ImageUse]) -> bool {
     images.iter().any(|u| {
         held.iter()
             .any(|h| h.aliases(&u.image) || shares_pages(users, slot, h, &u.image))
