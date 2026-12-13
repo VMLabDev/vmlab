@@ -279,9 +279,12 @@ pub fn partitions(src: &dyn Source, sector: u32) -> Result<Vec<Partition>, Strin
     if !matches!(sector, 512 | 4096) {
         return Err(fail(rules::SECTOR_SIZE, format!("{sector} bytes")));
     }
-    let last = (src.size() / s)
-        .checked_sub(1)
-        .ok_or_else(|| fail(rules::IMAGE_SIZE, format!("less than one sector of {s} bytes")))?;
+    let last = (src.size() / s).checked_sub(1).ok_or_else(|| {
+        fail(
+            rules::IMAGE_SIZE,
+            format!("less than one sector of {s} bytes"),
+        )
+    })?;
     let mbr = read(src, 0, s, s)?;
     if mbr[510..512] != [0x55, 0xaa] || !(0..4).any(|i| mbr[0x1be + 16 * i + 4] == 0xee) {
         return Err(fail(rules::PROTECTIVE_MBR, "LBA 0 is not a protective MBR"));
