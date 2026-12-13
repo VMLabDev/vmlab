@@ -621,7 +621,10 @@ fn a_plain_store_and_an_atomic_wait_for_the_tests_where_the_agx_runs_them() {
         ..ZsTests::default()
     });
     for (write, what, done) in [(PLAIN_STORE, "store", 7), (ATOMIC_ADD, "atomic", 6)] {
-        for (head, place) in [(&[SAMPLE_MASK_ALL][..], "sample_mask"), (&[][..], "neither")] {
+        for (head, place) in [
+            (&[SAMPLE_MASK_ALL][..], "sample_mask"),
+            (&[][..], "neither"),
+        ] {
             let at = format!("{what} after {place}");
             assert_eq!(
                 write_under_tests(head, write, &[], None, 0.5),
