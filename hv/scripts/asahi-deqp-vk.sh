@@ -21,7 +21,8 @@
 # `sparse_resources.buffer.ssbo`), and card GZ26c the render pass and
 # multiview groups of its baselines
 # (`renderpasses.renderpass1.suballocation.simple` and `multiview.masks`),
-# and card GZ31 the fifteen groups of its sample baseline.
+# card GZ31 the fifteen groups of its sample baseline, and card GZ33d the
+# groups of its sample that neither GZ28 nor GZ31 sampled.
 # Everything runs in a Debian container (docker)
 # with the arm64 cross compiler, as asahi-mesa.sh's build does; the
 # container is given no device of the host. Nothing of the tests enters
@@ -133,6 +134,18 @@ for group in api pipeline.monolithic image memory ssbo ubo binding_model synchro
 	if [ "$group" = renderpasses.dynamic_rendering ]; then
 		cat "$mustpass"/*.txt | grep -F "dEQP-VK.$group." >"/w/root/caselists/$group.txt" || true
 	fi
+	[ -s "/w/root/caselists/$group.txt" ] || { echo "no cases of $group" >&2; exit 1; }
+done
+# The groups of GZ33d (the groups that neither GZ28 nor GZ31 sampled and
+# that the Asahi driver exposes), whole, from the folders of vk-default
+# too. They replace the partial lists above of the same name (texture,
+# glsl and the others GZ28 took whole are the same list again).
+for group in shader_object transform_feedback synchronization2 ycbcr compute subgroups \
+	wsi draw texture glsl sparse_resources query_pool memory_model reconvergence \
+	drm_format_modifiers tessellation graphicsfuzz dynamic_state multiview geometry \
+	descriptor_indexing info device_group depth imageless_framebuffer; do
+	cat "$mustpass"/*.txt "$mustpass"/*/*.txt | grep -F "dEQP-VK.$group." |
+		awk "!seen[\$0]++" >"/w/root/caselists/$group.txt" || true
 	[ -s "/w/root/caselists/$group.txt" ] || { echo "no cases of $group" >&2; exit 1; }
 done
 # The image: ext4 in blocks of 4096 bytes, the logical block of the ANS2
