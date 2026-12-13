@@ -218,7 +218,7 @@ fn dk3_a_snapshot_restores_every_stored_register() {
     configure(&uart, &mut irq);
     let saved = uart.lock().save_state().unwrap();
     let expected = registers(&uart, &mut irq);
-    assert_eq!(expected, [0x10, 0x20, 0x30, 0x1, 0, 0x2, 0x3]);
+    assert_eq!(expected, [0x10, 0x20, 0x30, 0x1, 1, 0x2, 0x3]);
 
     let (other, mut other_irq, sink) = port();
     assert_eq!(other.lock().state_id(), "apple/dockchannel-uart");
@@ -278,4 +278,50 @@ fn dk5_a_full_fifo_survives_restore_and_reset_empties_it() {
     assert_eq!(read(uart, RX_STATUS), 127);
     assert_eq!(read(uart, DATA_RX8), 0x077f);
     assert_eq!(uart.receive(b"xy"), 1);
+}
+
+#[derive(Default)]
+struct Line(Mutex<bool>);
+
+impl IrqLine for Line {
+    fn set_level(&self, high: bool) {
+        *self.0.lock() = high;
+    }
+}
+
+#[test]
+fn dk6_the_mask_gates_each_latched_flag_and_live_conditions_survive_clear() {
+    let (uart, mut irq, _) = port();
+    let line = Arc::new(Line::default());
+    uart.lock().set_irq(line.clone());
+    let high = || *line.0.lock();
+    write(&mut *uart.lock(), TX_THRESHOLD, TX_FREE + 1);
+    write(&mut *uart.lock(), RX_THRESHOLD, 2);
+    uart.lock().receive(b"a");
+    assert_eq!(read(&mut irq, IRQ_FLAGS), 0);
+    write(&mut *uart.lock(), TX_THRESHOLD, TX_FREE);
+    assert_eq!(read(&mut irq, IRQ_FLAGS), 1);
+    assert!(!high());
+    write(&mut irq, IRQ_MASK, 1);
+    assert!(high());
+    write(&mut irq, IRQ_MASK, 0);
+    uart.lock().receive(b"b");
+    write(&mut irq, IRQ_FLAGS, 3);
+    assert_eq!(read(&mut irq, IRQ_FLAGS), 3);
+    assert!(!high());
+    write(&mut irq, IRQ_MASK, 2);
+    assert!(high());
+    read(&mut *uart.lock(), DATA_RX8);
+    assert!(high());
+    let saved = uart.lock().save_state().unwrap();
+    uart.lock().reset().unwrap();
+    assert!(!high());
+    uart.lock().restore_state(&saved).unwrap();
+    assert!(high());
+    write(&mut irq, IRQ_FLAGS, 2);
+    assert!(!high());
+    assert_eq!(read(&mut irq, IRQ_FLAGS), 1);
+    write(&mut *uart.lock(), TX_THRESHOLD, TX_FREE + 1);
+    write(&mut irq, IRQ_FLAGS, 1);
+    assert_eq!(read(&mut irq, IRQ_FLAGS), 0);
 }

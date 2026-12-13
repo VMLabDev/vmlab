@@ -2061,9 +2061,8 @@ fn read_boot_file(name: &str, path: &std::path::Path, limit: u64) -> Result<Vec<
     std::fs::read(path).map_err(|e| invalid(format!("{name} {}: {e}", path.display())))
 }
 
-/// What the boot stage writes, and the ranges that the user's tree names by
-/// node (HM2), empty for a tree of our own.
-type Staged = (Images, Vec<(u64, u64, String)>);
+/// Boot images, named ranges (HM2) and optional DockChannel AIC input (DI3).
+type Staged = (Images, Vec<(u64, u64, String)>, Option<usize>);
 
 fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
     match &desc.boot {
@@ -2095,6 +2094,7 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
                     entry_state: None,
                 },
                 Vec::new(),
+                None,
             ))
         }
         Boot::AppleKernelCollection {
@@ -2329,6 +2329,18 @@ fn kernel_collection_images(
         }
         None => (tree(desc), Vec::new()),
     };
+    // DI3, DU2: use the tree's first interrupt. Without it the guest polls.
+    let dock_irq = adt
+        .at("/arm-io/dockchannel-uart")
+        .and_then(|node| node.property("interrupts"))
+        .map(|bytes| {
+            bytes
+                .first_chunk()
+                .map(|cell| u32::from_le_bytes(*cell) as usize)
+                .filter(|irq| *irq < aic::IRQS)
+                .ok_or_else(|| invalid("device_tree: invalid dockchannel-uart interrupt"))
+        })
+        .transpose()?;
     let stage = kernel_collection::stage(
         &kc.image,
         &trust,
@@ -2367,6 +2379,7 @@ fn kernel_collection_images(
             entry_state: Some(kernel_collection::entry_state),
         },
         node_names,
+        dock_irq,
     ))
 }
 
@@ -2836,7 +2849,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             )
         };
     }
-    let (images, node_names) = images(desc)?;
+    let (images, node_names, dock_irq) = images(desc)?;
     let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
     let counter: Arc<dyn Fn() -> u64 + Send + Sync> = {
         let clock = clock.clone();
@@ -2929,7 +2942,10 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     if let Some(socket) = &dockchannel_socket {
         outputs.push(Box::new(socket.output()));
     }
-    let dock = DockChannelUart::new(SerialOut::new(Box::new(Tee(outputs))));
+    let mut dock = DockChannelUart::new(SerialOut::new(Box::new(Tee(outputs))));
+    if let Some(irq) = dock_irq {
+        dock.set_irq(Aic::irq_line(&aic, irq));
+    }
     let dockchannel = Arc::new(Mutex::new(dock));
     place(
         map::DOCKCHANNEL,
