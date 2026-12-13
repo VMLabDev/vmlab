@@ -1336,6 +1336,41 @@ fn riscv_virt(
     })
 }
 
+/// The boot of macOS on the Apple M1 machine (phase macos-m1, A1, A2):
+/// vmlab-hv's boot stage enters the kernel collection of the boot set that
+/// the VM's template carries, with the user's tree, the static trust cache
+/// and the SEP firmware, as the restore image holds them. A `gpu {}` is
+/// refused (A7), and so is a template whose boot set lacks a file.
+fn macos_boot(
+    name: &str,
+    resolved: &ResolvedVm,
+    set: &crate::template::macos::BootSet,
+) -> Result<Boot> {
+    if resolved.gpu.is_some() {
+        bail!(
+            "vm \"{name}\": a macOS machine on the Apple M1 has no GPU model under Apple's \
+             driver yet — remove the `gpu {{}}` block (phase macos-m1, A7, MS7)"
+        );
+    }
+    let missing = set.missing();
+    if !missing.is_empty() {
+        let names: Vec<String> = missing.iter().map(|p| p.display().to_string()).collect();
+        bail!(
+            "vm \"{name}\": the macOS template lacks its boot set: {} — rebuild it from the \
+             restore image (phase macos-m1, A2)",
+            names.join(", ")
+        );
+    }
+    Ok(Boot::AppleKernelCollection {
+        kernelcache: set.kernelcache.clone(),
+        trust_cache: set.trust_cache.clone(),
+        sep_firmware: set.sep_firmware.clone(),
+        device_tree: Some(set.device_tree.clone()),
+        stop_at_unknown: false,
+        cmdline: String::new(),
+    })
+}
+
 /// A Raspberry Pi VM (phase raspi RV1): vmlab-hv's `raspi` machine of the
 /// board, on its emulator. The board decides the map, the devices and the
 /// CPU, so the description names little else: the SD card (the VM's one
@@ -1392,15 +1427,23 @@ fn board_machine(
     if paths.tpm_sock.is_some() {
         bail!("vm \"{name}\": a board = \"{b}\" machine has no TPM ({phase})");
     }
-    let boot = match (apple, &paths.m1n1) {
-        (false, _) => Boot::BoardFirmware {},
-        (true, Some(m1n1)) => Boot::Kernel {
+    let boot = match (apple, &paths.macos_boot, &paths.m1n1) {
+        (false, _, _) => Boot::BoardFirmware {},
+        // macOS (phase macos-m1, A1, A7): the boot set its template carries,
+        // entered by vmlab-hv's boot stage in iBoot's place, and never m1n1.
+        (true, Some(_), Some(m1n1)) => bail!(
+            "vm \"{name}\": a macOS machine boots the macOS boot set of its template, not an \
+             m1n1 Mach-O — remove `m1n1 = \"{}\"` (phase macos-m1, A1, A7)",
+            m1n1.display()
+        ),
+        (true, Some(set), None) => macos_boot(name, resolved, set)?,
+        (true, None, Some(m1n1)) => Boot::Kernel {
             kernel: m1n1.clone(),
             initrd: None,
             cmdline: String::new(),
             dtb: None,
         },
-        (true, None) => bail!(
+        (true, None, None) => bail!(
             "vm \"{name}\": a board = \"{b}\" machine boots an m1n1 Mach-O: set `m1n1` \
              (phase asahi B3)"
         ),
@@ -2310,6 +2353,81 @@ mod tests {
                 .to_string();
             assert!(err.contains("phase asahi N27"), "{body}: {err}");
         }
+    }
+
+    /// Phase macos-m1, A1, A5, A6, A7: a j274 VM on the `macos-m1` profile
+    /// boots the macOS boot set of its template through vmlab-hv's boot
+    /// stage, on eight cores and 8 GiB, the agent on the second serial port.
+    /// An m1n1 beside it, a boot set that lacks a file, and a `gpu {}` are
+    /// refused by name.
+    #[test]
+    fn a_macos_m1_vm_boots_the_kernel_collection_of_its_template() {
+        let dir = tempfile::tempdir().unwrap();
+        let set = crate::template::macos::BootSet::in_dir(dir.path());
+        for f in [
+            &set.kernelcache,
+            &set.device_tree,
+            &set.trust_cache,
+            &set.sep_firmware,
+        ] {
+            std::fs::write(f, b"made up").unwrap();
+        }
+        let r = aarch64(r#"profile = "macos-m1" board = "j274""#);
+        assert_eq!((r.cpus, r.memory), (8, 8 << 30));
+        assert_eq!(r.agent_transport, AgentTransport::BoardUart);
+        let paths = VmPaths {
+            macos_boot: Some(set.clone()),
+            ..vm_paths()
+        };
+        let d = vm("l", &r, &paths, QemuAccel::Tcg, &roms()).unwrap();
+        assert_eq!(d.cpu_model.as_deref(), Some("apple-m1"));
+        assert_eq!(
+            d.boot,
+            Boot::AppleKernelCollection {
+                kernelcache: set.kernelcache.clone(),
+                trust_cache: set.trust_cache.clone(),
+                sep_firmware: set.sep_firmware.clone(),
+                device_tree: Some(set.device_tree.clone()),
+                stop_at_unknown: false,
+                cmdline: String::new(),
+            }
+        );
+        let [port] = d.ports.as_slice() else {
+            panic!("{:?}", d.ports)
+        };
+        assert_eq!(port.transport, SerialTransport::Com2);
+
+        let both = VmPaths {
+            m1n1: Some("/lab/boot/m1n1.macho".into()),
+            ..paths.clone()
+        };
+        let err = vm("l", &r, &both, QemuAccel::Tcg, &roms())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("not an m1n1 Mach-O") && err.contains("A7"),
+            "{err}"
+        );
+
+        std::fs::remove_file(&set.sep_firmware).unwrap();
+        let err = vm("l", &r, &paths, QemuAccel::Tcg, &roms())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("lacks its boot set") && err.contains("macos-sep-firmware"),
+            "{err}"
+        );
+        std::fs::write(&set.sep_firmware, b"made up").unwrap();
+
+        let gpu = aarch64(r#"profile = "macos-m1" board = "j274" gpu { mode = "agx" }"#);
+        let paths_gpu = VmPaths {
+            gpu_render_node: Some("/dev/dri/renderD128".into()),
+            ..paths.clone()
+        };
+        let err = vm("l", &gpu, &paths_gpu, QemuAccel::Tcg, &roms())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("no GPU model"), "{err}");
     }
 
     /// Card GZ12 (GS1-GPU.md GF18, GF19): a `gpu { mode = "agx" }` on the

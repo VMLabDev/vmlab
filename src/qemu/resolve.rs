@@ -941,6 +941,7 @@ mod tests {
             agent_version: None,
             wscript_surface: None,
             variants_expected: false,
+            apple_derived: false,
             logins: Vec::new(),
             variants: Vec::new(),
         }

@@ -997,6 +997,10 @@ impl LabRuntime {
                 variant: resolved.variant.clone(),
                 template_vars: crate::template::store::template_vars(&resolved.dir, &resolved.meta),
                 template_m1n1: crate::template::store::template_m1n1(&resolved.dir, &resolved.meta),
+                template_macos: crate::template::store::template_macos(
+                    &resolved.dir,
+                    &resolved.meta,
+                ),
             });
         }
         Ok(())

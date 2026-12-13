@@ -417,7 +417,19 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             &file.root,
             &mut issues,
         );
-        for why in m1n1_issues(vm, &file.root) {
+        let layer = TemplateLayer::of(vm, ctx);
+        let macos = macos_vm_issues(vm, layer.meta());
+        if macos.is_empty()
+            && !crate::config::model::is_macos_m1(
+                vm.board.or(layer.meta().and_then(|m| m.board)),
+                effective_profile_name(vm, layer.meta()).as_deref(),
+            )
+        {
+            for why in m1n1_issues(vm, &file.root) {
+                issues.push(Issue::at(vm.span, why));
+            }
+        }
+        for why in macos {
             issues.push(Issue::at(vm.span, why));
         }
         for path in [&vm.cdrom, &vm.floppy].into_iter().flatten() {
@@ -851,6 +863,9 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             for why in board_template_refusals(t, board, &file.root) {
                 issues.push(Issue::at(t.span, why));
             }
+        }
+        for why in macos_template_issues(t) {
+            issues.push(Issue::at(t.span, why));
         }
         if let Some(why) = template_m1n1_refusal(t) {
             issues.push(Issue::at(t.span, why));
@@ -2286,6 +2301,7 @@ fn board_template_refusals(
     let name = &t.name;
     let b = board.as_str();
     let apple = board.is_apple();
+    let macos = crate::config::model::is_macos_m1(Some(board), t.profile.as_deref());
     let mut why = Vec::new();
     if t.arch != "aarch64" {
         why.push(format!(
@@ -2309,10 +2325,14 @@ fn board_template_refusals(
              or another board template",
         )
     };
-    if matches!(
-        t.source,
-        TemplateSource::Iso(_) | TemplateSource::Scratch { .. }
-    ) {
+    // macOS starts from the restore image, which `macos_template_issues`
+    // checks with its own words.
+    if !macos
+        && matches!(
+            t.source,
+            TemplateSource::Iso(_) | TemplateSource::Scratch { .. }
+        )
+    {
         why.push(format!(
             "template \"{name}\": a board = \"{b}\" build {disk} and has no CD drive — start \
              it from {start}"
@@ -2329,7 +2349,8 @@ fn board_template_refusals(
              — remove the `media` and `disk` blocks"
         ));
     }
-    if apple {
+    // macOS boots its boot set and no m1n1 (phase macos-m1, A1).
+    if apple && !macos {
         let layered = matches!(t.source, TemplateSource::Template { .. });
         match &t.m1n1 {
             // A layered build boots the m1n1 its source template stored.
@@ -2343,6 +2364,113 @@ fn board_template_refusals(
             )),
             _ => {}
         }
+    }
+    why
+}
+
+/// What a VM on the `macos-m1` profile declares that macOS on the Apple M1
+/// machine cannot have (phase macos-m1, A1 and A7 of
+/// `hv/docs/plans/phase-macos-m1/DESIGN.md`): the profile without the
+/// board; and on that machine an m1n1 Mach-O, a `gpu {}`, a blank disk or a
+/// registry template. The machine boots the macOS boot set its template
+/// carries, and a template made from the user's restore image never
+/// reaches a registry (A3).
+fn macos_vm_issues(vm: &Vm, meta: Option<&TemplateMeta>) -> Vec<String> {
+    use crate::config::model::{MACOS_M1_PROFILE, is_macos_m1};
+    let name = &vm.name;
+    let profile = effective_profile_name(vm, meta);
+    let board = vm.board.or(meta.and_then(|m| m.board));
+    let mut why = Vec::new();
+    if profile.as_deref() != Some(MACOS_M1_PROFILE) {
+        return why;
+    }
+    if !is_macos_m1(board, profile.as_deref()) {
+        why.push(format!(
+            "vm \"{name}\": the profile \"{MACOS_M1_PROFILE}\" is macOS on the Apple M1 machine \
+             — set board = \"j274\" (phase macos-m1, A1)"
+        ));
+        return why;
+    }
+    if let Some(path) = &vm.m1n1 {
+        why.push(format!(
+            "vm \"{name}\": a macOS machine boots the macOS boot set of its template, not an \
+             m1n1 Mach-O — remove `m1n1 = \"{}\"` (phase macos-m1, A1, A7)",
+            path.display()
+        ));
+    }
+    if vm.gpu.is_some() {
+        why.push(format!(
+            "vm \"{name}\": a macOS machine on the Apple M1 has no GPU model under Apple's \
+             driver yet — remove the `gpu {{}}` block (phase macos-m1, A7, MS7)"
+        ));
+    }
+    match &vm.template {
+        TemplateRef::Scratch => why.push(format!(
+            "vm \"{name}\": a macOS machine boots the boot set its template carries — clone a \
+             template built from the restore image on the `{MACOS_M1_PROFILE}` profile (phase \
+             macos-m1, A2)"
+        )),
+        TemplateRef::Registry { reference, .. } => why.push(format!(
+            "vm \"{name}\": a macOS template is made from the user's restore image and never \
+             reaches a registry, so `{reference}` cannot be one — build it locally (phase \
+             macos-m1, A3, A7)"
+        )),
+        TemplateRef::Store { .. } => {}
+    }
+    why
+}
+
+/// What a template on the `macos-m1` profile declares that the build of
+/// macOS on the Apple M1 machine cannot do (phase macos-m1, A1, A2, A7):
+/// the profile without the board; on that machine an m1n1 Mach-O, a `gpu
+/// {}`, and every source but the user's restore image as a local file (or
+/// a local template made from one). vmlab downloads no Apple file (C2).
+fn macos_template_issues(t: &TemplateDef) -> Vec<String> {
+    use crate::config::model::{MACOS_M1_PROFILE, is_macos_m1};
+    let name = &t.name;
+    let mut why = Vec::new();
+    if t.profile.as_deref() != Some(MACOS_M1_PROFILE) {
+        return why;
+    }
+    let layered = matches!(t.source, TemplateSource::Template { .. });
+    if !is_macos_m1(t.board, t.profile.as_deref()) {
+        // A layered build inherits its board from its source.
+        if !(layered && t.board.is_none()) {
+            why.push(format!(
+                "template \"{name}\": the profile \"{MACOS_M1_PROFILE}\" is macOS on the Apple M1 \
+                 machine — set board = \"j274\" (phase macos-m1, A1)"
+            ));
+            return why;
+        }
+    }
+    if let Some(path) = &t.m1n1 {
+        why.push(format!(
+            "template \"{name}\": a macOS build boots the boot set of the restore image, not an \
+             m1n1 Mach-O — remove `m1n1 = \"{}\"` (phase macos-m1, A1, A7)",
+            path.display()
+        ));
+    }
+    if t.gpu.is_some() || t.variants.iter().any(|v| v.gpu.is_some()) {
+        why.push(format!(
+            "template \"{name}\": a macOS build on the Apple M1 has no GPU model under Apple's \
+             driver yet — remove the `gpu {{}}` block (phase macos-m1, A7, MS7)"
+        ));
+    }
+    let image = crate::template::apple_assets::restore_image_path();
+    match &t.source {
+        TemplateSource::Image(ArtefactSource::Path { .. }) => {}
+        TemplateSource::Image(ArtefactSource::Url { .. }) => why.push(format!(
+            "template \"{name}\": vmlab downloads no Apple file — fetch the restore image with \
+             `just apple-assets::fetch` and name it by path, `source \"image\" {{ path = \
+             \"{image}\" }}` (phase macos-m1, C2)"
+        )),
+        // A layered build takes a local store reference only, which the
+        // schema says.
+        TemplateSource::Template { .. } => {}
+        _ => why.push(format!(
+            "template \"{name}\": a macOS build starts from the user's restore image — \
+             `source \"image\" {{ path = \"{image}\" }}` (phase macos-m1, A2)"
+        )),
     }
     why
 }
@@ -2578,6 +2706,7 @@ pub(crate) mod tests {
             agent_version: None,
             wscript_surface: None,
             variants_expected: false,
+            apple_derived: false,
             logins: Vec::new(),
             variants: Vec::new(),
         }
@@ -5926,6 +6055,120 @@ lab "l" {
             r#"vm "mac" { template = "aarch64/fedora-asahi" arch = "aarch64" board = "j274" profile = "asahi" }"#,
         );
         assert!(!es.iter().any(|e| e.contains("m1n1")), "{es:#?}");
+    }
+
+    /// Phase macos-m1, A1 and A7: a VM on the `macos-m1` profile is macOS on
+    /// the Apple M1 machine. It clones a local template and names no m1n1
+    /// and no `gpu {}`; the profile needs the board; a registry template
+    /// and a blank disk are refused by name.
+    #[test]
+    fn a_macos_m1_vm_clones_a_local_template_and_refuses_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let m1n1 = dir.path().join("m1n1.macho");
+        std::fs::write(&m1n1, b"macho").unwrap();
+        let vm = |template: &str, body: &str| {
+            hv_errs(
+                &HvHost::kvm(),
+                &format!(
+                    r#"vm "mac" {{ template = "{template}" arch = "aarch64" board = "j274" profile = "macos-m1" {body} }}"#
+                ),
+            )
+        };
+        let es = vm("aarch64/macos", "");
+        assert!(es.is_empty(), "{es:#?}");
+        let es = vm("aarch64/macos", &format!(r#"m1n1 = "{}""#, m1n1.display()));
+        assert!(
+            es.iter()
+                .any(|e| e.contains("not an m1n1 Mach-O") && e.contains("A7")),
+            "{es:#?}"
+        );
+        let es = vm("aarch64/macos", r#"gpu { mode = "agx" }"#);
+        assert!(
+            es.iter()
+                .any(|e| e.contains("no GPU model") && e.contains("A7")),
+            "{es:#?}"
+        );
+        let es = vm("ghcr.io/someone/macos:13.5", "");
+        assert!(
+            es.iter()
+                .any(|e| e.contains("never reaches a registry") && e.contains("A3")),
+            "{es:#?}"
+        );
+        let es = vm("scratch", "disk = 64GiB");
+        assert!(
+            es.iter()
+                .any(|e| e.contains("clone a template built from the restore image")),
+            "{es:#?}"
+        );
+        // Not the asahi refusal for a scratch j274 VM without m1n1.
+        assert!(!es.iter().any(|e| e.contains("set `m1n1 = ")), "{es:#?}");
+        let es = hv_errs(
+            &HvHost::kvm(),
+            r#"vm "mac" { template = "aarch64/macos" arch = "aarch64" profile = "macos-m1" }"#,
+        );
+        assert!(
+            es.iter().any(|e| e.contains("set board = \"j274\"")),
+            "{es:#?}"
+        );
+    }
+
+    /// Phase macos-m1, A1, A2, A7, C2: a template on the `macos-m1` profile
+    /// starts from the user's restore image by path. A URL, a blank disk,
+    /// an m1n1 and a `gpu {}` are refused by name; the
+    /// profile needs the board; and the asahi rules of a j274 build (the
+    /// m1n1 it needs) do not apply.
+    #[test]
+    fn a_macos_m1_template_starts_from_the_restore_image_by_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let ipsw = dir.path().join("restore.ipsw");
+        let m1n1 = dir.path().join("m1n1.macho");
+        std::fs::write(&ipsw, b"made up").unwrap();
+        std::fs::write(&m1n1, b"macho").unwrap();
+        let errs = |template: &str| -> Vec<String> {
+            let src = format!("import <vmlab.wcl>\n{template}\nlab \"l\" {{ }}");
+            validate(&lab(&src), &HvHost::kvm())
+                .into_iter()
+                .map(|i| i.message)
+                .collect()
+        };
+        let mac = |head: &str, tail: &str| {
+            errs(&format!(
+                r#"template "macos" {{ version = "13.5" arch = "aarch64" board = "j274" profile = "macos-m1" {head} {tail} }}"#
+            ))
+        };
+        let image = format!(r#"source "image" {{ path = "{}" }}"#, ipsw.display());
+        let es = mac("", &image);
+        assert!(es.is_empty(), "{es:#?}");
+        let es = mac(&format!(r#"m1n1 = "{}""#, m1n1.display()), &image);
+        assert!(
+            es.iter().any(|e| e.contains("not an m1n1 Mach-O")),
+            "{es:#?}"
+        );
+        let es = mac("", &format!(r#"{image} gpu {{ mode = "agx" }}"#));
+        assert!(es.iter().any(|e| e.contains("no GPU model")), "{es:#?}");
+        let es = mac(
+            "",
+            r#"source "image" { url = "https://example.invalid/restore.ipsw" sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }"#,
+        );
+        assert!(
+            es.iter()
+                .any(|e| e.contains("downloads no Apple file") && e.contains("restore.ipsw")),
+            "{es:#?}"
+        );
+        let es = mac("disk = 64GiB", r#"source "scratch" {}"#);
+        assert!(
+            es.iter()
+                .any(|e| e.contains("starts from the user's restore image")),
+            "{es:#?}"
+        );
+        assert!(!es.iter().any(|e| e.contains("has no CD drive")), "{es:#?}");
+        let es = errs(&format!(
+            r#"template "macos" {{ version = "13.5" arch = "aarch64" profile = "macos-m1" {image} }}"#
+        ));
+        assert!(
+            es.iter().any(|e| e.contains("set board = \"j274\"")),
+            "{es:#?}"
+        );
     }
 
     /// A microphone with no sound card is refused (hv-audio D7).

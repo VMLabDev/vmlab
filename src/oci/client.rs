@@ -417,6 +417,9 @@ impl Registry {
                 template_dir.display()
             )
         })?;
+        // A template made from the user's Apple files carries the mark of
+        // A3 (phase macos-m1) and never reaches a registry.
+        crate::template::store::apple_derived_refusal(template_dir, &meta, "push")?;
         // The m1n1 Mach-O of a j274 template is a file beside its disk that
         // no layer of the image carries (card #1676): a pull could not boot it.
         anyhow::ensure!(
@@ -2811,6 +2814,7 @@ mod tests {
             agent_version: None,
             wscript_surface: None,
             variants_expected: false,
+            apple_derived: false,
             logins: Vec::new(),
             variants: Vec::new(),
         }
@@ -3377,6 +3381,44 @@ mod tests {
         assert!(err.contains("holds an Apple file"), "{err}");
         assert!(err.contains("IM4P container"), "{err}");
         assert!(fake.puts.lock().unwrap().is_empty(), "nothing was uploaded");
+    }
+
+    /// Phase macos-m1, A3: a template that carries the mark `apple-derived`
+    /// is not pushed, whether the record or only the mark file says so.
+    #[tokio::test]
+    async fn a_push_refuses_a_template_with_the_apple_derived_mark() {
+        for in_record in [true, false] {
+            let fake = std::sync::Arc::new(FakeRegistry::default());
+            let work = tempfile::tempdir().unwrap();
+            let tdir = work.path().join("tmpl");
+            let mut m = meta("aarch64");
+            m.apple_derived = in_record;
+            make_template(&tdir, &m, b"QFI\xfb\x00\x00\x00\x03 a made-up disk");
+            if !in_record {
+                std::fs::write(
+                    tdir.join(crate::template::store::APPLE_DERIVED_FILE),
+                    b"mark",
+                )
+                .unwrap();
+            }
+            let err = registry_with_fake("ghcr.io/owner/macos:13.5", fake.clone())
+                .push(
+                    &tdir,
+                    1024,
+                    "aarch64",
+                    &work.path().join("push"),
+                    None,
+                    None,
+                )
+                .await
+                .expect_err("a template with the mark is not pushed");
+            let err = format!("{err:#}");
+            assert!(
+                err.contains("apple-derived") && err.contains("push"),
+                "{err}"
+            );
+            assert!(fake.puts.lock().unwrap().is_empty(), "nothing was uploaded");
+        }
     }
 
     /// Push a template under `reference`, with the name and version its
@@ -4092,6 +4134,7 @@ mod tests {
             agent_version: None,
             wscript_surface: None,
             variants_expected: false,
+            apple_derived: false,
             logins: Vec::new(),
             variants: Vec::new(),
         };

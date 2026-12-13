@@ -132,6 +132,12 @@ names its `m1n1` and a raw GPT disk (`source "image"`); the build writes the
 agent into the image's btrfs root with guestfish (`template/asahi.rs`) and
 seals the Mach-O beside the disk (`store::M1N1_FILE`), which a clone boots
 unless it names its own.
+**macOS on the M1 is declared, not booted** (phase macos-m1, MC14): a
+`j274` machine on the `macos-m1` profile boots its template's macOS boot
+set (`template/macos.rs`), its build takes that set out of the user's
+restore image and refuses at the parts of the APFS composer not yet built,
+and the record's mark `apple-derived` (`store::APPLE_DERIVED_FILE`) bars
+push, export and release.
 **riscv64 VMs run on vmlab-hv's emulator** (§22.7, phase 3b C11): the
 riscv64 `virt` machine (`describe::riscv_virt`), OpenSBI in M-mode and then
 vmlab's own EDK2 `RISCV_VIRT` with the vmlab logo and the UEFI shell, both
