@@ -7814,6 +7814,7 @@ fn a_multisampled_depth_and_stencil_plan_lays_out_every_sample() {
             width: 64,
             height: 32,
             samples,
+            layers: 1,
         };
         let depth = z.image(false, MS_DEPTH);
         assert_eq!(depth.packed_size(), (64 * 32 * 4 * samples) as usize);
@@ -7828,6 +7829,228 @@ fn a_multisampled_depth_and_stencil_plan_lays_out_every_sample() {
         };
         let tree = z.meta_tree(false).unwrap();
         assert_eq!((tree.shape.width, tree.shape.height), (64 * sx, 32 * sy));
+    }
+}
+
+// GZ32q: a layered render with a depth and a stencil buffer.
+
+/// The layers of [`layered_zs_scene`], and the bytes from one layer of a
+/// buffer to the next: two pages, so that the depth and the stencil
+/// buffer of [`ms_zs_scene`] take turns over the four pages from
+/// [`MS_DEPTH`].
+const ZS_LAYERS: u32 = 2;
+const ZS_LAYER_STRIDE: u64 = 2 * uat::PAGE;
+/// The background's depth and stencil of [`layered_zs_scene`]'s clear.
+const ZS_CLEAR_DEPTH: f32 = 0.75;
+const ZS_CLEAR_STENCIL: u8 = 0x33;
+
+/// The depth of pixel (`x`, `y`) of layer `z` before the draw: exact in a
+/// float, inside [0, 1], and no two layers alike.
+fn layered_zs_depth(x: u32, y: u32, z: u32) -> f32 {
+    ms_zs_depth(x, y, 0) / 2.0 + z as f32 * 0.25
+}
+
+/// The stencil of pixel (`x`, `y`) of layer `z` before the draw: no two
+/// layers alike, and never the draw's reference.
+fn layered_zs_stencil(x: u32, y: u32, z: u32) -> u8 {
+    let v = ms_zs_stencil(x, y, 0) ^ (0x40 * z as u8);
+    if v == MS_ZS_REFERENCE { v ^ 1 } else { v }
+}
+
+/// Layer `z` of the depth (`stencil` false) or the stencil buffer of
+/// [`layered_zs_scene`].
+fn layered_zs_image(stencil: bool, z: u32) -> Target {
+    let mut image = ms_zs_image(stencil, 1);
+    image.address += ZS_LAYER_STRIDE * u64::from(z);
+    image
+}
+
+/// The scene of [`ms_zs_scene`] of one sample made a render of
+/// [`ZS_LAYERS`] layers (`TA_RENDER_TARGET_MAX`, GZ26b2b): each buffer's
+/// layers [`ZS_LAYER_STRIDE`] apart, as Mesa's stride word names them.
+/// With `load` each layer of both buffers is loaded from a pattern of its
+/// own; without it the job only stores them, so every layer starts as the
+/// background's [`ZS_CLEAR_DEPTH`] and [`ZS_CLEAR_STENCIL`]. The draw, whose
+/// vertex shader writes no layer, is of layer 0.
+fn layered_zs_scene(load: bool) -> Scene {
+    use super::vdm_tests::pack;
+    let scene = ms_zs_scene(1);
+    for z in 0..ZS_LAYERS {
+        for stencil in [false, true] {
+            let image = layered_zs_image(stencil, z);
+            let mut packed = Vec::with_capacity(image.packed_size());
+            for y in 0..MS_ZS_SIDE {
+                for x in 0..MS_ZS_SIDE {
+                    if stencil {
+                        packed.push(layered_zs_stencil(x, y, z));
+                    } else {
+                        packed.extend(layered_zs_depth(x, y, z).to_le_bytes());
+                    }
+                }
+            }
+            let mut span = vec![0xeeu8; image.span()];
+            image.store(&packed, &mut span);
+            write_pages(&scene, image.address, &span);
+        }
+    }
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    let stride = (((ZS_LAYER_STRIDE / uat::PAGE) - 1) << 14) | 1;
+    for at in [
+        layout::fragment::Z_LOAD_STRIDE,
+        layout::fragment::Z_LOAD_STRIDE + 8,
+        layout::fragment::S_LOAD_STRIDE,
+        layout::fragment::S_LOAD_STRIDE + 8,
+    ] {
+        scene.kwrite64(params + at, stride);
+    }
+    if !load {
+        let zls = pack("ZLS Control", &[("Z Store", 1), ("S Store", 1)]);
+        scene.kwrite64(
+            params + layout::fragment::ZLS_CTRL,
+            u64::from_le_bytes(zls.try_into().unwrap()),
+        );
+        scene.kwrite32(
+            params + 0x348 + layout::fragment::BG_DEPTH,
+            ZS_CLEAR_DEPTH.to_bits(),
+        );
+        scene.kwrite32(
+            params + 0x348 + layout::fragment::BG_VALS,
+            u32::from(ZS_CLEAR_STENCIL),
+        );
+    }
+    scene.kwrite32(
+        fuzzing::RUN_VERTEX + layout::vertex::JOB_PARAMS1 + layout::vertex::TA_RENDER_TARGET_MAX,
+        0xe000 | (ZS_LAYERS - 1),
+    );
+    scene
+}
+
+/// GZ32q (B3 of GZ32n, Q4 of GZ32o, F3 of GZ26b2b): a render of two
+/// layers with a depth and a stencil buffer, which the renderer refused
+/// by name before. The host attachment has a layer for each layer of the
+/// render, each uploaded from and read back into its own buffer in guest
+/// memory, the stride word's bytes apart. Loaded, each layer keeps its
+/// own pattern but where the draw wrote layer 0 (the left half, the depth
+/// 0.5 and the stencil reference); cleared, every layer of both buffers is
+/// the background's value but there. No byte past the values changes.
+#[test]
+fn a_layered_render_with_a_depth_and_a_stencil_buffer_keeps_each_layer_apart() {
+    for load in [true, false] {
+        let scene = layered_zs_scene(load);
+        let before: Vec<Vec<u8>> = (0..ZS_LAYERS)
+            .flat_map(|z| [false, true].map(|st| (st, z)))
+            .map(|(st, z)| {
+                let image = layered_zs_image(st, z);
+                read(&scene, image.address, image.span())
+            })
+            .collect();
+        let Some(notes) = run_ms(&scene, 1) else {
+            return;
+        };
+        assert!(notes.is_empty(), "load {load}: {notes:?}");
+        let mut wrong = Vec::new();
+        let layers = (0..ZS_LAYERS).flat_map(|z| [false, true].map(|st| (st, z)));
+        for ((stencil, z), before) in layers.zip(&before) {
+            let image = layered_zs_image(stencil, z);
+            let span = read(&scene, image.address, image.span());
+            let mut values = vec![0u8; image.packed_size()];
+            image.load(&span, &mut values);
+            for y in 0..MS_ZS_SIDE {
+                for x in 0..MS_ZS_SIDE {
+                    let drawn = z == 0 && x < MS_ZS_SIDE / 2;
+                    let at = (y * MS_ZS_SIDE + x) as usize;
+                    let (got, want) = if stencil {
+                        let want = match (drawn, load) {
+                            (true, _) => MS_ZS_REFERENCE,
+                            (false, true) => layered_zs_stencil(x, y, z),
+                            (false, false) => ZS_CLEAR_STENCIL,
+                        };
+                        (format!("{}", values[at]), format!("{want}"))
+                    } else {
+                        let got = f32::from_le_bytes(values[4 * at..4 * at + 4].try_into().unwrap());
+                        let want = match (drawn, load) {
+                            (true, _) => 0.5,
+                            (false, true) => layered_zs_depth(x, y, z),
+                            (false, false) => ZS_CLEAR_DEPTH,
+                        };
+                        (format!("{got}"), format!("{want}"))
+                    };
+                    if got != want && wrong.len() < 12 {
+                        wrong.push(format!(
+                            "load {load}, layer {z} {}: ({x}, {y}): {got}, not {want}",
+                            if stencil { "stencil" } else { "depth" }
+                        ));
+                    }
+                }
+            }
+            let mut kept = before.clone();
+            image.store(&values, &mut kept);
+            assert_eq!(kept, span, "load {load}, layer {z}: a byte past the values changed");
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+}
+
+/// GZ32q: what a layered depth or stencil buffer refuses by name: layers
+/// of several samples, layers closer than a layer's values, and layers of
+/// a compressed buffer whose metadata is closer than a layer's metadata.
+/// One layer takes any stride.
+#[test]
+fn a_layered_depth_buffer_of_samples_or_overlapping_layers_is_refused_by_name() {
+    use super::draw::ZsPlan;
+    use super::zs::{Buffer, Buffers, DepthFormat, Tiling};
+    let buffer = Buffer {
+        load: Some(MS_DEPTH),
+        store: Some(MS_DEPTH),
+        load_tiling: Tiling::Gpu,
+        store_tiling: Tiling::Gpu,
+        compressed: false,
+        meta_load: None,
+        meta_store: None,
+        layer_stride: ZS_LAYER_STRIDE,
+        meta_layer_stride: 0,
+    };
+    let plan = |samples: u32, depth: Buffer| ZsPlan {
+        depth: true,
+        stencil: false,
+        buffers: Buffers {
+            depth_format: DepthFormat::Float32,
+            depth: Some(depth),
+            stencil: None,
+            clear_depth: 1.0,
+            clear_stencil: 0,
+        },
+        width: 256,
+        height: 256,
+        samples,
+        layers: 1,
+    };
+    let buffer = Buffer {
+        layer_stride: 1 << 18,
+        ..buffer
+    };
+    assert_eq!(plan(1, buffer).of_layers(3).unwrap().layers, 3);
+    assert_eq!(plan(4, buffer).of_layers(1).unwrap().layers, 1);
+    let close = Buffer {
+        layer_stride: 0,
+        ..buffer
+    };
+    assert_eq!(plan(1, close).of_layers(1).unwrap().layers, 1);
+    let compressed = Buffer {
+        compressed: true,
+        meta_load: Some(MS_STENCIL),
+        meta_store: Some(MS_STENCIL),
+        meta_layer_stride: 0x80,
+        layer_stride: 1 << 20,
+        ..buffer
+    };
+    for (samples, depth, want) in [
+        (4, buffer, "a render of 3 layers with a depth or stencil buffer of 4 samples"),
+        (1, close, "a depth buffer of 3 layers 0x0 bytes apart"),
+        (1, compressed, "a compressed depth buffer of 3 layers whose metadata is 0x80 bytes apart"),
+    ] {
+        let e = plan(samples, depth).of_layers(3).unwrap_err();
+        assert!(e.contains(want), "{e}");
     }
 }
 
