@@ -107,6 +107,10 @@ pub struct BootObject {
     pub source: String,
 }
 
+/// How the composer reads a file of the user's image by its name: its
+/// bytes, or `None` when the image has no such file.
+pub type ReadObject<'a> = &'a mut dyn FnMut(&str) -> Result<Option<Vec<u8>>, String>;
+
 /// The place under the group's directory where [`restore_objects`] puts a
 /// file of the restore image (FB8, *from memory*).
 pub const RESTORE_DIR: &str = "restore";
@@ -146,7 +150,7 @@ pub fn group_dir(group: [u8; 16]) -> String {
 pub fn preboot_files(
     group: [u8; 16],
     objects: &[BootObject],
-    read: &mut dyn FnMut(&str) -> Result<Option<Vec<u8>>, String>,
+    read: ReadObject<'_>,
 ) -> Result<Vec<FileSpec>, String> {
     if objects.is_empty() {
         return Err("the Preboot volume's list of boot objects is empty".to_string());
@@ -225,7 +229,7 @@ pub fn preboot_volume(
     uuid: [u8; 16],
     group: [u8; 16],
     objects: &[BootObject],
-    read: &mut dyn FnMut(&str) -> Result<Option<Vec<u8>>, String>,
+    read: ReadObject<'_>,
 ) -> Result<VolumeSpec, String> {
     Ok(VolumeSpec {
         case_insensitive: true,
