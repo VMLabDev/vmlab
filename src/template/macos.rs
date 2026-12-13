@@ -1317,7 +1317,9 @@ pub(crate) mod tests {
         // The OS member's UDIF image: its tables and chunk kinds.
         let mut file = File::open(&image).unwrap();
         let size = file.metadata().unwrap().len();
-        let dir = apple_assets::zip_directory(&mut file, size).unwrap().unwrap();
+        let dir = apple_assets::zip_directory(&mut file, size)
+            .unwrap()
+            .unwrap();
         let m = members(&dir)
             .unwrap()
             .into_iter()
@@ -1335,7 +1337,10 @@ pub(crate) mod tests {
             m.size, udif.trailer.sectors
         );
         for t in &udif.tables {
-            println!("  table {:?}: {} sectors, {} chunks", t.name, t.sectors, t.chunks);
+            println!(
+                "  table {:?}: {} sectors, {} chunks",
+                t.name, t.sectors, t.chunks
+            );
         }
         println!("  chunks by kind: {:?}", udif.kinds());
 
