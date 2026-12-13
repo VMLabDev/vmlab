@@ -1,0 +1,4 @@
+dEQP-VK.image.astc_sample.host_copy_into_image
+dEQP-VK.image.astc_sample.sample_alias
+dEQP-VK.image.general_layout.astc_sample.host_copy_into_image
+dEQP-VK.image.general_layout.astc_sample.sample_alias
