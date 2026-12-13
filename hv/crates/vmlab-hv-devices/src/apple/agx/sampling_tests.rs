@@ -720,3 +720,69 @@ fn a_null_descriptor_reads_zero_in_any_dimension_and_as_a_multisampled_texture()
     other.swizzle = [0, 5, 5, 5];
     assert_eq!(shaped(&other, &declared), None);
 }
+
+/// GZ33i (C10 of GZ33d): on the software Vulkan a sampled texture of one
+/// or two 8-bit unorm channels, the planes of an 8-bit Y'CbCr image, is a
+/// host image of 16-bit unorm channels of the same values: each byte `v`
+/// is `v * 257`, and `v / 255` and `v * 257 / 65535` are one value for
+/// every `v`. The widened host form keeps the levels in their order, each
+/// at twice its offset, and every other texture is as it was: sRGB, snorm,
+/// four channels, a multisampled texture and a depth comparison's image.
+#[test]
+fn an_8_bit_unorm_texture_of_one_or_two_channels_widens_to_16_bits_of_the_same_values() {
+    use super::sampling::{widen_unorm8, widened_unorm8};
+    for v in 0..=255u8 {
+        let wide = u16::from_le_bytes(widen_unorm8(&[v]).try_into().unwrap());
+        assert_eq!(wide, u16::from(v) * 257);
+        assert_eq!(f64::from(v) / 255.0, f64::from(wide) / 65535.0, "{v}");
+    }
+    assert_eq!(widen_unorm8(&[1, 254]), [1, 1, 254, 254]);
+    let element = |bytes: u32| {
+        let mut s = shape(32, 16, 1, true);
+        s.element = Element::pixel(bytes);
+        s
+    };
+    for (channels, bytes, wide, n) in [
+        (0x00, 1, vk::Format::R16_UNORM, 1u8),
+        (0x0a, 2, vk::Format::R16G16_UNORM, 2),
+    ] {
+        let mut t = texture(element(bytes), Dimension::D2, channels, 0);
+        t.last_level = 5;
+        let tree = Miptree::new(t.shape).unwrap();
+        let h = host_image(&t, &tree, &image(1, false, Class::Float)).unwrap();
+        assert_eq!(h.format.decoded, None);
+        let w = widened_unorm8(h);
+        assert_eq!(w.format.format, wide);
+        assert_eq!(w.format.decoded, Some(Decoded::Unorm8(n)));
+        assert_eq!(w.format.decoded.unwrap().pixel_bytes(), 2 * bytes as usize);
+        assert_eq!(w.format.chans, h.format.chans, "the border is the memory's");
+        assert_eq!(
+            (w.extent, w.levels, w.components),
+            (h.extent, h.levels, h.components)
+        );
+        let (narrow, widened) = (
+            super::sampling::copies(&tree, &h),
+            super::sampling::copies(&tree, &w),
+        );
+        assert_eq!(narrow.len(), widened.len());
+        for (a, b) in narrow.iter().zip(&widened) {
+            assert_eq!(b.offset, 2 * a.offset);
+            assert_eq!((b.level, b.extent, b.layers), (a.level, a.extent, a.layers));
+        }
+    }
+    // Not widened.
+    let kept = |channels: u64, kind: u64, srgb: bool, bytes: u32| {
+        let mut t = texture(element(bytes), Dimension::D2, channels, kind);
+        t.srgb = srgb;
+        let tree = Miptree::new(t.shape).unwrap();
+        let class = if kind == 2 { Class::Uint } else { Class::Float };
+        let h = host_image(&t, &tree, &image(1, false, class)).unwrap();
+        assert_eq!(widened_unorm8(h), h, "{channels:#x} {kind} {srgb}");
+    };
+    kept(0x00, 0, true, 1);
+    kept(0x00, 1, false, 1);
+    kept(0x00, 2, false, 1);
+    kept(0x0a, 1, false, 2);
+    kept(0x28, 0, false, 4);
+    kept(0x09, 0, false, 2);
+}
