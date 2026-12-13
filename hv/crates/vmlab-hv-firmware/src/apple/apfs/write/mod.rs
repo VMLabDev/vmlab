@@ -21,12 +21,14 @@
 //! - [`gpt`]: the GUID partition table around the container (AW1), and
 //!   its reader.
 //!
+//! - [`files`]: the inodes of directories and empty files, their directory
+//!   entries with the name hash, the sibling links of hard links and the
+//!   directory stats (AW6 part 1, card MC12c-w1).
 //! - [`spaceman`]: the space manager, its free queues and the reaper
 //!   (AW2, AW9; card MC12b2), from the facts S1 to S18 of
 //!   [`super::spaceman::FACTS`] (MQ13).
 //!
-//! What the writer does not write: file content of its own (MC12c,
-//! MC12d), a sealed volume, encryption (AW10: every volume has
+//! What the writer does not write: file content of its own (MC12d), a sealed volume, encryption (AW10: every volume has
 //! APFS_FS_UNENCRYPTED). The file extents a caller puts in a volume's
 //! records name blocks the caller fills; the writer places nothing there
 //! and marks them in use.
@@ -47,10 +49,13 @@
 //! written blocks only.
 
 pub mod btree;
+pub mod files;
 pub mod gpt;
 pub mod spaceman;
 pub mod volume;
 
+#[cfg(test)]
+mod files_tests;
 #[cfg(test)]
 mod space_tests;
 #[cfg(test)]

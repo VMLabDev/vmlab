@@ -129,13 +129,15 @@ fn the_checksum_is_a_check_value() {
 fn the_name_hash_follows_page_79() {
     // CRC-32C of "123456789" is the published check value e3069283.
     assert_eq!(volume::crc32c(b"123456789"), 0xe306_9283);
-    let hash = volume::name_hash(b"hello.txt\0").unwrap();
-    assert!(hash < 1 << 22);
-    assert_eq!(
-        volume::name_hash("caf\u{e9}\0".as_bytes()),
-        None,
-        "NFD changes it: O6"
-    );
+    // apfsprogs' hash of the name (U4), measured on helios.
+    assert_eq!(volume::name_hash(b"hello.txt\0", false), Some(0x3896e4));
+    // NFD (page 79) and, on a case-insensitive volume, folding (U1).
+    let composed = volume::name_hash("caf\u{e9}\0".as_bytes(), false);
+    assert_eq!(composed, volume::name_hash("cafe\u{301}\0".as_bytes(), false));
+    assert_ne!(composed, volume::name_hash("CAF\u{c9}\0".as_bytes(), false));
+    assert_eq!(composed, volume::name_hash("CAF\u{c9}\0".as_bytes(), true));
+    assert_eq!(volume::name_hash(b"no-null", false), None);
+    assert_eq!(volume::name_hash(b"\xff\0", false), None);
 }
 
 #[test]
@@ -547,13 +549,12 @@ fn directory_entry_rules() {
         ));
     });
     refused_by(&img, &rules::DIR_ENTRY);
+    // A hashed key on the Preboot volume, whose keys are plain (O4).
     let img = testing::container_with(|r| {
         r.retain(|e| volume::key_id(&e.0) != (16, 9));
-        let mut d = testing::drec(16, "root_hash.img4", 17, volume::S_IFREG, true);
-        d.0[11] ^= 0x40;
-        r.push(d);
+        r.push(testing::drec(16, "root_hash.img4", 17, volume::S_IFREG, true));
     });
-    refused_by(&img, &rules::NAME_HASH);
+    refused_among(&img, &rules::DIR_ENTRY_FORM);
 }
 
 #[test]
@@ -754,7 +755,7 @@ fn named_in_the_sentinel(r: &mut Vec<(Vec<u8>, Vec<u8>)>) {
     put32(&mut find(r, 2, 3).1, 56, 1);
     r.push(testing::drec(1, "root", 2, volume::S_IFDIR, false));
     r.push(testing::drec(1, "private-dir", 3, volume::S_IFDIR, false));
-    r.sort_by(|a, b| volume::fs_key_order(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
+    testing::sort(r, false);
 }
 
 #[test]
@@ -767,7 +768,7 @@ fn the_root_and_the_private_directory_live_in_root_dir_parent() {
     let img = testing::container_with(|r| {
         named_in_the_sentinel(r);
         r.push(testing::drec(1, "stray", 16, volume::S_IFDIR, false));
-        r.sort_by(|a, b| volume::fs_key_order(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
+        testing::sort(r, false);
     });
     refused_among(&img, &rules::DIR_ENTRY);
     // A user inode whose parent is ROOT_DIR_PARENT is refused.

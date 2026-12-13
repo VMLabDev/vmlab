@@ -17,6 +17,7 @@ use super::super::volume::{
 use super::super::{Source, Window};
 use super::btree::{self, TreeSpec};
 use super::gpt::{self, DiskSpec};
+use super::files::Naming;
 use super::volume::{VolumeSpec, dir_inode, empty_records, jkey, record_order};
 use super::{ContainerSpec, Image, XID, put16, put32, put64, write};
 
@@ -65,7 +66,7 @@ fn drec(parent: u64, name: &str, id: u64, hashed: bool) -> (Vec<u8>, Vec<u8>) {
     n.push(0);
     let mut k = jkey(parent, APFS_TYPE_DIR_REC);
     if hashed {
-        let hash = rvolume::name_hash(&n).expect("an ASCII name");
+        let hash = rvolume::name_hash(&n, false).expect("a UTF-8 name");
         k.extend((n.len() as u32 | (hash << 10)).to_le_bytes());
     } else {
         k.extend((n.len() as u16).to_le_bytes());
@@ -77,10 +78,26 @@ fn drec(parent: u64, name: &str, id: u64, hashed: bool) -> (Vec<u8>, Vec<u8>) {
     (k, v)
 }
 
+/// How a case-sensitive volume names its files, with hashed keys or plain.
+pub(super) fn naming(hashed: bool) -> Naming {
+    Naming {
+        case_insensitive: false,
+        hashed,
+    }
+}
+
+/// The records of an empty volume whose root holds `n` entries.
+pub(super) fn bare(hashed: bool, n: u64) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut r = empty_records(naming(hashed), TIME);
+    let root = jkey(2, rvolume::APFS_TYPE_INODE);
+    let i = r.iter().position(|(k, _)| *k == root).expect("the root");
+    put32(&mut r[i].1, 56, n as u32);
+    r
+}
+
 /// The root, the private directory and `n` empty directories in the root.
 fn many_dirs(n: u64, hashed: bool) -> Vec<(Vec<u8>, Vec<u8>)> {
-    let mut r = empty_records(TIME);
-    r[0] = dir_inode(2, 1, 0o755, n as i32, TIME);
+    let mut r = bare(hashed, n);
     for i in 0..n {
         r.push(dir_inode(16 + i, 2, 0o755, 0, TIME));
         r.push(drec(2, &format!("dir{i:05}"), 16 + i, hashed));
@@ -157,6 +174,7 @@ fn several_levels(hashed: bool) {
     let n = 20_000;
     let records = many_dirs(n, hashed);
     let mut vol = VolumeSpec::new("Data", APFS_VOL_ROLE_DATA, [3; 16]);
+    vol.normalization_insensitive = hashed;
     vol.records = Some(records.clone());
     let img = write(&spec(vec![vol])).unwrap();
     accepted(&img);
@@ -180,7 +198,7 @@ fn several_levels(hashed: bool) {
         .map(|r| (r.key, r.value.unwrap()))
         .collect();
     let mut want = records;
-    want.sort_by(|a, b| record_order(&a.0, &b.0));
+    want.sort_by(|a, b| record_order(hashed, &a.0, &b.0));
     assert_eq!(read, want);
     assert_eq!(v.sb.next_obj_id, 16 + n);
     assert_eq!(v.child(&c, 2, "dir02999").unwrap(), 16 + 2999);
@@ -545,6 +563,7 @@ fn the_writer_refuses_what_it_cannot_write() {
         "[block-size]",
     );
     let mut full = VolumeSpec::new("a", 0, [1; 16]);
+    full.normalization_insensitive = false;
     full.records = Some(many_dirs(30_000, false));
     refuses(
         &ContainerSpec {
@@ -554,12 +573,12 @@ fn the_writer_refuses_what_it_cannot_write() {
         "is full",
     );
     let mut big = VolumeSpec::new("a", 0, [1; 16]);
-    let mut records = empty_records(TIME);
+    let mut records = bare(true, 0);
     records.push((jkey(16, 4), vec![0; 5000]));
     big.records = Some(records);
     refuses(&spec(vec![big]), "does not fit a node");
     let mut twice = VolumeSpec::new("a", 0, [1; 16]);
-    let mut records = empty_records(TIME);
+    let mut records = bare(true, 0);
     records.push(records[0].clone());
     twice.records = Some(records);
     refuses(&spec(vec![twice]), "[btree-order]");
