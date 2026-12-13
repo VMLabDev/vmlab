@@ -117,6 +117,51 @@ fn a_fragment_shaders_memory_barrier_is_the_hosts() {
     assert_eq!(count(&words, OP_MEMORY_BARRIER), 0);
 }
 
+/// GZ33g (C4 of GZ33d): a fragment shader's `memory_barrier`, the first of
+/// Mesa's sequence, is also one atomic OR of 0 on the zero bytes, which a
+/// host keeps where it drops `OpMemoryBarrier` (lavapipe in a fragment
+/// shader), and is a draw's write. A kernel's barriers stay nothing.
+#[test]
+fn a_fragment_shaders_memory_barrier_is_an_atomic_on_the_zero_bytes_too() {
+    let mut parts: Vec<&[u8]> = SEQUENCE.iter().map(|b| &b[..]).collect();
+    parts.push(&STOP);
+    let program = from_parts(&code(&parts), None).unwrap();
+    let t = translate(&program, Stage::Fragment, &Bindings::default()).unwrap();
+    assert_eq!(count(&t.spirv, OP_ATOMIC_OR), 1);
+    assert_eq!(count(&t.spirv, OP_MEMORY_BARRIER), SEQUENCE.len());
+    assert!(t.interface.stores, "the atomic is a draw's write");
+    assert_eq!(t.interface.push_bytes, crate::translate::PUSH_BYTES);
+    let words = translate_code(&code(&parts), Stage::Kernel).unwrap();
+    assert_eq!(count(&words, OP_ATOMIC_OR), 0);
+
+    // The executor runs it as an invocation of a draw: it reads and writes
+    // the one word at the zero bytes, which stays zero.
+    let zero_at: u64 = 0x2000_0000;
+    let push = [0, 0, zero_at as u32, 0];
+    let memory = |a: u64| (a == zero_at).then_some(0);
+    let writes = std::cell::RefCell::new(Vec::new());
+    let store = |a: u64, v: u32| {
+        writes.borrow_mut().push((a, v));
+        a == zero_at
+    };
+    let none = |_: u32, _: u32, _: u32, _: u32| [0u32; 4];
+    let env = crate::exec::Env {
+        frag_coord: [0.5, 0.5, 0.0, 1.0],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &[0; 4],
+        fetch: &none,
+        read: &none,
+        inputs: &crate::exec::no_inputs,
+        vertex: [0, 0],
+        push: &push,
+        memory: &memory,
+        sample: &crate::exec::no_samples,
+    };
+    crate::exec::run_device(&t.spirv, &env, &store).unwrap();
+    assert_eq!(writes.into_inner(), [(zero_at, 0)]);
+}
+
 /// GZ28w: a fragment shader's atomic on a storage buffer is a draw's
 /// write, as its stores are; a vertex shader's and a compute program's
 /// stay refused by name.
