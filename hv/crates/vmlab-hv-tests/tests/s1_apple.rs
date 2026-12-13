@@ -1258,7 +1258,7 @@ fn watched_deqp_output_survives_split_lines_and_a_restart() {
 }
 
 /// [`shell`] for a command that runs long: `each` is called with the
-/// machine and the output so far, every 100 ms while the command runs and
+/// output so far, every 100 ms while the command runs and
 /// once with the whole output (GZ31x: the host time of each case of a
 /// start of `deqp-vk` as its line comes).
 fn shell_watched(
@@ -1298,7 +1298,9 @@ fn case_offsets(mut start: u64, bytes: &[u8]) -> Vec<u64> {
         .split_inclusive(|&byte| byte == b'\n')
         .filter_map(|line| {
             start += line.len() as u64;
-            line.trim_ascii().starts_with(b"Test case '").then_some(start)
+            line.trim_ascii()
+                .starts_with(b"Test case '")
+                .then_some(start)
         })
         .collect()
 }
@@ -7469,15 +7471,15 @@ fn batch_gpu_lines(log: &str, offsets: &[u64]) -> Vec<Vec<String>> {
     let mut cases = vec![Vec::new(); offsets.len().max(1)];
     let mut next = 0;
     for line in log.lines() {
-        if line.contains("apple_uart0_lines") {
-            let record: serde_json::Value = serde_json::from_str(line).unwrap();
-            if record["target"] == "apple_uart0_lines" {
-                let offset = record["message"].as_str().unwrap().parse::<u64>().unwrap();
-                if offsets.get(next) == Some(&offset) {
-                    next += 1;
-                }
-                continue;
+        if line.contains("apple_uart0_lines")
+            && let Ok(record) = serde_json::from_str::<serde_json::Value>(line)
+            && record["target"] == "apple_uart0_lines"
+        {
+            let offset = record["message"].as_str().unwrap().parse::<u64>().unwrap();
+            if offsets.get(next) == Some(&offset) {
+                next += 1;
             }
+            continue;
         }
         if gpu_line(line) {
             cases[next.saturating_sub(1)].push(line.to_owned());
@@ -7491,9 +7493,9 @@ fn batch_gpu_lines(log: &str, offsets: &[u64]) -> Vec<Vec<String>> {
 fn batch_gpu_lines_follow_serial_order_even_in_one_poll() {
     let bytes = b"\xff\nTest case 'b'..\r\n  Pass\nTest case 'a'..\n  Fail\nTest case 'c'..\n";
     let offsets = case_offsets(100, bytes);
-    let marker = |offset| {
-        serde_json::json!({"target": "apple_uart0_lines", "message": format!("{offset}")})
-    };
+    assert_eq!(offsets, [119, 142, 165]);
+    let marker =
+        |offset| serde_json::json!({"target": "apple_uart0_lines", "message": format!("{offset}")});
     let log = format!(
         "agx startup\n{}\n{}\nagx b\n{}\nradv a\n{}\n",
         marker(102),
@@ -7505,6 +7507,12 @@ fn batch_gpu_lines_follow_serial_order_even_in_one_poll() {
     assert_eq!(lines[0], ["agx startup", "agx b"]);
     assert_eq!(lines[1], ["radv a"]);
     assert!(lines[2].is_empty());
+}
+
+#[test]
+#[should_panic(expected = "missing UART case boundary")]
+fn batch_gpu_lines_reject_a_lost_boundary() {
+    batch_gpu_lines("agx startup\n", &[100, 200]);
 }
 
 /// What the runner of [`deqp_vk_cases_each_give_a_result`] counts, and
