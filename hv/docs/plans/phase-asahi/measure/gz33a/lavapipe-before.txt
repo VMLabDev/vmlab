@@ -1,0 +1,14 @@
+@R dEQP-VK.api.copy_and_blit.copy_commands2.image_to_image.all_formats.color.2d_to_2d.r32_sfloat.b10g11r11_ufloat_pack32.general_general Fail (CopiesAndBlitting test)
+@T dEQP-VK.api.copy_and_blit.copy_commands2.image_to_image.all_formats.color.2d_to_2d.r32_sfloat.b10g11r11_ufloat_pack32.general_general 2.7
+@R dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.r16g16_sfloat.b10g11r11_ufloat_pack32.optimal_general Fail (CopiesAndBlitting test)
+@T dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.r16g16_sfloat.b10g11r11_ufloat_pack32.optimal_general 1.0
+@R dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.r16g16_snorm.b10g11r11_ufloat_pack32.optimal_general Fail (CopiesAndBlitting test)
+@T dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.r16g16_snorm.b10g11r11_ufloat_pack32.optimal_general 0.5
+@R dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.r16g16_unorm.b10g11r11_ufloat_pack32.optimal_general Fail (CopiesAndBlitting test)
+@T dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.r16g16_unorm.b10g11r11_ufloat_pack32.optimal_general 0.5
+@R dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.r8g8b8a8_srgb.b10g11r11_ufloat_pack32.optimal_general Fail (CopiesAndBlitting test)
+@T dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.r8g8b8a8_srgb.b10g11r11_ufloat_pack32.optimal_general 0.7
+@R dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.r8g8b8a8_unorm.b10g11r11_ufloat_pack32.optimal_general Fail (CopiesAndBlitting test)
+@T dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.r8g8b8a8_unorm.b10g11r11_ufloat_pack32.optimal_general 0.6
+@R dEQP-VK.api.copy_and_blit.dedicated_allocation.image_to_image.all_formats.color.2d_to_2d.r32_sfloat.b10g11r11_ufloat_pack32.general_optimal Fail (CopiesAndBlitting test)
+@T dEQP-VK.api.copy_and_blit.dedicated_allocation.image_to_image.all_formats.color.2d_to_2d.r32_sfloat.b10g11r11_ufloat_pack32.general_optimal 0.5
