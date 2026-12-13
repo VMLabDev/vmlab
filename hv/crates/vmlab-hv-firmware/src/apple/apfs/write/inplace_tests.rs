@@ -6,13 +6,13 @@
 
 use super::super::check;
 use super::super::container::Container;
+use super::super::spaceman::{Blocks, Spaceman};
 use super::super::testing::{self, BS, HELLO, Sparse};
 use super::super::volume::{self as rvolume, APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE, Volume};
 use super::super::{Source, u64_at};
 use super::content::{
     AGENT_PATH, LAUNCH_DESCRIPTION, LAUNCH_PATH, data_volume, parse_firmlinks, vm_volume,
 };
-use super::super::spaceman::{Blocks, Spaceman};
 use super::inplace::{IN_PLACE, InPlace, compose, find, place_plan};
 use super::spaceman::Plan;
 use super::{ContainerSpec, VolumeSpec};
@@ -289,7 +289,9 @@ fn ring_and_pool(plan: &Plan) -> (u64, u64) {
 
 /// Whether any kept block lies in the `count` blocks from `first`.
 fn overlaps(kept: &mut Blocks, first: u64, count: u64) -> bool {
-    kept.ranges().iter().any(|&(s, n)| s < first + count && first < s + n)
+    kept.ranges()
+        .iter()
+        .any(|&(s, n)| s < first + count && first < s + n)
 }
 
 /// N1 of the review of #2213: a kept block where the space manager's ring
@@ -350,8 +352,16 @@ fn the_composed_ring_lies_past_the_kept_blocks_it_would_cover() {
     let (_, bytes) = c.ephemeral(c.sb.spaceman_oid).unwrap();
     let sm = Spaceman::read(&bytes).unwrap();
     let last_kept = testing::SYS_DATA;
-    assert_eq!(sm.ip_bm_base, last_kept + 1, "the ring starts past the kept blocks");
+    assert_eq!(
+        sm.ip_bm_base,
+        last_kept + 1,
+        "the ring starts past the kept blocks"
+    );
     let pool_end = sm.ip_base + sm.ip_block_count;
-    assert!(!overlaps(&mut blocks, sm.ip_bm_base, pool_end - sm.ip_bm_base));
+    assert!(!overlaps(
+        &mut blocks,
+        sm.ip_bm_base,
+        pool_end - sm.ip_bm_base
+    ));
     same_blocks(&src, &composed, &k);
 }
