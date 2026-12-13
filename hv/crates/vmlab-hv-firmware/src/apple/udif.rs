@@ -205,7 +205,9 @@ pub fn trailer(src: &dyn Source) -> Result<Trailer, String> {
     }
     let len = be32(&k, 8);
     if u64::from(len) != TRAILER {
-        return Err(format!("the trailer says it has {len} bytes, not {TRAILER}"));
+        return Err(format!(
+            "the trailer says it has {len} bytes, not {TRAILER}"
+        ));
     }
     if t.segments > 1 || t.segment > 1 {
         return Err(format!(
@@ -363,8 +365,8 @@ pub fn tables(xml: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
     if !xml[at..].starts_with("<array>") {
         return Err("the key blkx is not followed by an <array>".into());
     }
-    let (array, _) = between(xml, at, "<array>", "</array>")
-        .ok_or("the array of blkx is not closed")?;
+    let (array, _) =
+        between(xml, at, "<array>", "</array>").ok_or("the array of blkx is not closed")?;
     let mut out = Vec::new();
     let mut from = 0;
     while let Some((dict, next)) = between(array, from, "<dict>", "</dict>") {
@@ -394,7 +396,10 @@ pub fn table_runs(
 ) -> Result<(Table, Vec<Run>), String> {
     let at = |what: &str| format!("the blkx table {name:?}: {what}");
     if bytes.len() < 204 {
-        return Err(at(&format!("{} bytes, fewer than its header's 204", bytes.len())));
+        return Err(at(&format!(
+            "{} bytes, fewer than its header's 204",
+            bytes.len()
+        )));
     }
     if &bytes[..4] != b"mish" {
         return Err(at("it does not open with `mish`"));
@@ -483,9 +488,7 @@ pub fn table_runs(
                         )));
                     }
                     if len == 0 || len > MAX_COMPRESSED {
-                        return Err(chunk(&format!(
-                            "a compressed chunk of {len} bytes"
-                        )));
+                        return Err(chunk(&format!("a compressed chunk of {len} bytes")));
                     }
                 }
                 let start = base
@@ -575,10 +578,7 @@ impl<'a> Udif<'a> {
                 return Err(if r.sector < next {
                     format!("two blkx tables both hold sector {}", r.sector)
                 } else {
-                    format!(
-                        "no blkx table holds sectors {next} to {}",
-                        r.sector - 1
-                    )
+                    format!("no blkx table holds sectors {next} to {}", r.sector - 1)
                 });
             }
             next = r.sector + r.sectors;

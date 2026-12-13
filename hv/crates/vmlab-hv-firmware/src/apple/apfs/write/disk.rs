@@ -33,9 +33,9 @@
 //! [`super::content::FIRST_BOOT`]: FB11 to FB13 here, open until a boot
 //! answers MU14, MU17, MU20 and MU22.
 
+use super::super::super::udif::{self, Udif};
 use super::super::container::{Container, NX_MAGIC};
 use super::super::volume::{self as rvolume, APFS_VOL_ROLE_SYSTEM};
-use super::super::super::udif::{self, Udif};
 use super::super::{Source, Window};
 use super::content::{
     BootObject, Firmlink, ReadObject, data_volume, preboot_volume, read_firmlinks, vm_volume,

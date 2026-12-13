@@ -19,8 +19,7 @@ use super::content::{
     parse_firmlinks, restore_objects,
 };
 use super::disk::{
-    DATA_SUFFIX, Disk, Inputs, PREBOOT_NAME, SECTOR, Uuids, VM_NAME, compose,
-    user_container,
+    DATA_SUFFIX, Disk, Inputs, PREBOOT_NAME, SECTOR, Uuids, VM_NAME, compose, user_container,
 };
 use super::files::FileSpec;
 use super::gpt::{self, APFS_TYPE, DiskSpec};
@@ -344,7 +343,13 @@ fn a_disk_composed_from_the_os_image_in_udif_is_accepted_and_reads_back() {
     let user = user_container(&img).unwrap();
     let plain = user_container(&os).unwrap();
     assert_eq!((user.offset, user.len), (plain.offset, plain.len));
-    let names: Vec<_> = user.udif().unwrap().tables.iter().map(|t| t.name.clone()).collect();
+    let names: Vec<_> = user
+        .udif()
+        .unwrap()
+        .tables
+        .iter()
+        .map(|t| t.name.clone())
+        .collect();
     assert_eq!(names.len(), 5);
     let mut a = vec![0u8; user.len as usize];
     let mut b = a.clone();
@@ -380,7 +385,10 @@ fn a_broken_udif_image_or_junk_is_refused_by_name() {
         &super::super::super::udif::testing::Plan::simple(4),
     );
     let err = user_container(&junk).err().unwrap();
-    assert!(err.contains("UDIF image") && err.contains("neither an APFS container"), "{err}");
+    assert!(
+        err.contains("UDIF image") && err.contains("neither an APFS container"),
+        "{err}"
+    );
 
     let junk = vec![0u8; 8192];
     let err = user_container(&junk).err().unwrap();

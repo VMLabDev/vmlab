@@ -26,7 +26,10 @@ fn a_wrapped_disk_reads_back_byte_for_byte() {
     assert_eq!(names, ["MBR", "disk", "end"]);
     let kinds = u.kinds();
     for k in [Kind::Zero, Kind::Ignore, Kind::Raw, Kind::Zlib, Kind::Lzfse] {
-        assert!(kinds.iter().any(|(x, n)| *x == k && *n > 0), "{k:?}: {kinds:?}");
+        assert!(
+            kinds.iter().any(|(x, n)| *x == k && *n > 0),
+            "{k:?}: {kinds:?}"
+        );
     }
     // Reads of every length at every offset that cross chunks and tables.
     for at in (0..disk.len()).step_by(509) {
@@ -48,14 +51,28 @@ fn a_real_lzfse_stream_is_a_chunk() {
     let sectors = want.len().div_ceil(512) as u64;
     if want.len() as u64 != sectors * 512 {
         // The chunk must decode to whole sectors: such a fixture is refused.
-        let t = mish(0, sectors, &[(LZFSE, 0, sectors, 0, FSE.len() as u64), (END, sectors, 0, 0, 0)]);
+        let t = mish(
+            0,
+            sectors,
+            &[
+                (LZFSE, 0, sectors, 0, FSE.len() as u64),
+                (END, sectors, 0, 0, 0),
+            ],
+        );
         let img = testing::assemble(FSE, testing::plist(&[("d".into(), t)]).as_bytes(), sectors);
         let u = Udif::open(&img).unwrap();
         let err = u.read_at(0, &mut [0; 1]).unwrap_err();
         assert!(err.contains("decodes to"), "{err}");
         return;
     }
-    let t = mish(0, sectors, &[(LZFSE, 0, sectors, 0, FSE.len() as u64), (END, sectors, 0, 0, 0)]);
+    let t = mish(
+        0,
+        sectors,
+        &[
+            (LZFSE, 0, sectors, 0, FSE.len() as u64),
+            (END, sectors, 0, 0, 0),
+        ],
+    );
     let img = testing::assemble(FSE, testing::plist(&[("d".into(), t)]).as_bytes(), sectors);
     assert_eq!(all(&Udif::open(&img).unwrap()), want);
 }
@@ -63,7 +80,11 @@ fn a_real_lzfse_stream_is_a_chunk() {
 /// An image of one table of the given chunks over a data fork of `data`.
 fn one_table(data: &[u8], sectors: u64, chunks: &[(u32, u64, u64, u64, u64)]) -> Vec<u8> {
     let t = mish(0, sectors, chunks);
-    testing::assemble(data, testing::plist(&[("part".into(), t)]).as_bytes(), sectors)
+    testing::assemble(
+        data,
+        testing::plist(&[("part".into(), t)]).as_bytes(),
+        sectors,
+    )
 }
 
 fn refused(img: &[u8]) -> String {
@@ -89,24 +110,56 @@ fn every_length_and_offset_is_checked() {
     let end = (END, 2, 0, 0, 0);
     let cases: Vec<(Vec<u8>, &str)> = vec![
         // A raw chunk whose length is not its sectors'.
-        (one_table(&[0; 1024], 2, &[(RAW, 0, 2, 0, 1000), end]), "raw chunk"),
+        (
+            one_table(&[0; 1024], 2, &[(RAW, 0, 2, 0, 1000), end]),
+            "raw chunk",
+        ),
         // Bytes past the data fork.
-        (one_table(&[0; 1024], 2, &[(RAW, 0, 2, 1, 1024), end]), "outside the data fork"),
-        (one_table(&[0; 1024], 2, &[(ZLIB, 0, 2, u64::MAX, 4), end]), "outside the data fork"),
+        (
+            one_table(&[0; 1024], 2, &[(RAW, 0, 2, 1, 1024), end]),
+            "outside the data fork",
+        ),
+        (
+            one_table(&[0; 1024], 2, &[(ZLIB, 0, 2, u64::MAX, 4), end]),
+            "outside the data fork",
+        ),
         // A gap and an overlap between chunks.
-        (one_table(&[], 2, &[(ZERO, 0, 1, 0, 0), (ZERO, 2, 0, 0, 0), end]), "starts at sector 2"),
-        (one_table(&[], 2, &[(ZERO, 0, 3, 0, 0), end]), "past the table's 2"),
+        (
+            one_table(&[], 2, &[(ZERO, 0, 1, 0, 0), (ZERO, 2, 0, 0, 0), end]),
+            "starts at sector 2",
+        ),
+        (
+            one_table(&[], 2, &[(ZERO, 0, 3, 0, 0), end]),
+            "past the table's 2",
+        ),
         // No end, or chunks short of the table.
         (one_table(&[], 2, &[(ZERO, 0, 2, 0, 0)]), "no end chunk"),
-        (one_table(&[], 2, &[(ZERO, 0, 1, 0, 0), (END, 1, 0, 0, 0)]), "cover 1 of its 2"),
+        (
+            one_table(&[], 2, &[(ZERO, 0, 1, 0, 0), (END, 1, 0, 0, 0)]),
+            "cover 1 of its 2",
+        ),
         // A compressed chunk past the decoder's bound.
         (
-            one_table(&[0; 8], 1 << 20, &[(ZLIB, 0, 1 << 20, 0, 8), (END, 1 << 20, 0, 0, 0)]),
+            one_table(
+                &[0; 8],
+                1 << 20,
+                &[(ZLIB, 0, 1 << 20, 0, 8), (END, 1 << 20, 0, 0, 0)],
+            ),
             "decodes at once",
         ),
-        (one_table(&[], 1, &[(ZLIB, 0, 1, 0, 0), (END, 1, 0, 0, 0)]), "compressed chunk of 0 bytes"),
+        (
+            one_table(&[], 1, &[(ZLIB, 0, 1, 0, 0), (END, 1, 0, 0, 0)]),
+            "compressed chunk of 0 bytes",
+        ),
         // A chunk with no sectors.
-        (one_table(&[], 1, &[(ZERO, 0, 0, 0, 0), (ZERO, 0, 1, 0, 0), (END, 1, 0, 0, 0)]), "no sectors"),
+        (
+            one_table(
+                &[],
+                1,
+                &[(ZERO, 0, 0, 0, 0), (ZERO, 0, 1, 0, 0), (END, 1, 0, 0, 0)],
+            ),
+            "no sectors",
+        ),
     ];
     for (img, why) in cases {
         let err = refused(&img);
@@ -116,9 +169,17 @@ fn every_length_and_offset_is_checked() {
     // A table that claims sectors past the disk, and tables that do not
     // cover it.
     let t = mish(0, 4, &[(ZERO, 0, 4, 0, 0), (END, 4, 0, 0, 0)]);
-    let img = testing::assemble(&[], testing::plist(&[("a".into(), t.clone())]).as_bytes(), 2);
+    let img = testing::assemble(
+        &[],
+        testing::plist(&[("a".into(), t.clone())]).as_bytes(),
+        2,
+    );
     assert!(refused(&img).contains("past the disk's 2"));
-    let img = testing::assemble(&[], testing::plist(&[("a".into(), t.clone())]).as_bytes(), 6);
+    let img = testing::assemble(
+        &[],
+        testing::plist(&[("a".into(), t.clone())]).as_bytes(),
+        6,
+    );
     assert!(refused(&img).contains("hold 4 sectors"));
     let img = testing::assemble(
         &[],
@@ -188,7 +249,10 @@ fn the_property_list_is_checked() {
     let err = tables("<key>resource-fork</key><key>blkx</key><array><dict><key>Data</key><data>!!</data></dict></array>").unwrap_err();
     assert!(err.contains("base64"), "{err}");
     assert_eq!(super::base64("aGVs\n\tbG8=").unwrap(), b"hello");
-    assert_eq!(super::base64(&testing::base64(&[1, 2, 3, 4, 5])).unwrap(), [1, 2, 3, 4, 5]);
+    assert_eq!(
+        super::base64(&testing::base64(&[1, 2, 3, 4, 5])).unwrap(),
+        [1, 2, 3, 4, 5]
+    );
     assert!(super::base64("aGVsbG8=x").is_err());
     assert!(super::base64("a").is_err());
 }
@@ -203,8 +267,15 @@ fn a_chunk_that_decodes_wrong_is_refused_when_read() {
         e.write_all(&[1; 100]).unwrap();
         e.finish().unwrap()
     };
-    let img = one_table(&short, 1, &[(ZLIB, 0, 1, 0, short.len() as u64), (END, 1, 0, 0, 0)]);
-    let err = Udif::open(&img).unwrap().read_at(0, &mut [0; 4]).unwrap_err();
+    let img = one_table(
+        &short,
+        1,
+        &[(ZLIB, 0, 1, 0, short.len() as u64), (END, 1, 0, 0, 0)],
+    );
+    let err = Udif::open(&img)
+        .unwrap()
+        .read_at(0, &mut [0; 4])
+        .unwrap_err();
     assert!(err.contains("decodes to 100 bytes"), "{err}");
     let img = one_table(b"junk", 1, &[(LZFSE, 0, 1, 0, 4), (END, 1, 0, 0, 0)]);
     assert!(Udif::open(&img).unwrap().read_at(0, &mut [0; 4]).is_err());
@@ -214,7 +285,9 @@ fn a_chunk_that_decodes_wrong_is_refused_when_read() {
 fn the_cache_stays_within_its_bound() {
     // Chunks of 4 MiB, more of them than the cache holds, read twice.
     let chunk = 8192u64;
-    let disk: Vec<u8> = (0..(chunk * SECTOR * 20)).map(|i| (i / 4093) as u8).collect();
+    let disk: Vec<u8> = (0..(chunk * SECTOR * 20))
+        .map(|i| (i / 4093) as u8)
+        .collect();
     let plan = Plan {
         chunk,
         parts: vec![("d".into(), 0)],
@@ -248,7 +321,18 @@ impl Rng {
     }
 }
 
-const NUMBERS: &[u64] = &[0, 1, 2, 4, 0x1ff, 0x200, 0xffff_ffff, 0x8000_0005, 0x8000_0007, u64::MAX];
+const NUMBERS: &[u64] = &[
+    0,
+    1,
+    2,
+    4,
+    0x1ff,
+    0x200,
+    0xffff_ffff,
+    0x8000_0005,
+    0x8000_0007,
+    u64::MAX,
+];
 
 #[test]
 fn the_seeds_open_and_the_reader_survives_the_mutator() {

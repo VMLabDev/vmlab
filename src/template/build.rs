@@ -2807,8 +2807,8 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
     async fn a_macos_build_runs_through_the_seal_on_made_up_inputs() {
         use crate::template::macos::{self, BootSet, OS_MEMBER};
         use crate::template::store::APPLE_DERIVED_FILE;
-        use vmlab_hv_firmware::apple::apfs::{Window, check};
         use vmlab_hv_firmware::apple::apfs::write::gpt;
+        use vmlab_hv_firmware::apple::apfs::{Window, check};
 
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("root");
