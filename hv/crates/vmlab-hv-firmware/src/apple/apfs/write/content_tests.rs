@@ -313,6 +313,22 @@ fn a_compressed_firmlink_list_is_read() {
     let lzvn_payload = &lzvn[12..12 + payload];
     let lzvn_out = super::super::super::lzfse::decode(lzvn, 1 << 22).unwrap();
     assert_eq!(lzvn_out.len(), raw);
+    // A bare LZVN stream may end at its end opcode, or up to 7 bytes after.
+    let bare = |payload: &[u8]| {
+        decompressed(
+            &[
+                &DECMPFS_MAGIC.to_le_bytes()[..],
+                &7u32.to_le_bytes(),
+                &(raw as u64).to_le_bytes(),
+                payload,
+            ]
+            .concat(),
+            None,
+            1 << 22,
+        )
+    };
+    assert_eq!(bare(&lzvn_payload[..payload - 7]).unwrap(), lzvn_out);
+    assert!(bare(&[lzvn_payload, &[0]].concat()).is_err());
     assert_eq!(
         decompressed(
             &[

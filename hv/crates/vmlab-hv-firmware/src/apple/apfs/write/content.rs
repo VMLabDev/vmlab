@@ -438,16 +438,7 @@ fn piece(kind: u32, data: &[u8], want: usize) -> Result<Vec<u8>, String> {
                 .map_err(|e| format!("decmpfs zlib: {e}"))?;
             out
         }
-        7 => {
-            // An LZVN stream with no block header: given one, the decoder
-            // of the boot stage reads it.
-            let mut stream = b"bvxn".to_vec();
-            stream.extend((want as u32).to_le_bytes());
-            stream.extend((data.len() as u32).to_le_bytes());
-            stream.extend_from_slice(data);
-            stream.extend_from_slice(b"bvx$");
-            super::super::super::lzfse::decode(&stream, want)?
-        }
+        7 => super::super::super::lzfse::lzvn(data, want)?,
         _ => super::super::super::lzfse::decode(data, want)?,
     };
     if out.len() != want {

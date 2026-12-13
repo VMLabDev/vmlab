@@ -590,8 +590,27 @@ fn lzfse_block(header: &BlockHeader, payload: &[u8], out: &mut Output) -> Result
     Ok(())
 }
 
-/// Decode an LZVN block whose opcodes are `src`, to `raw` bytes.
+/// Decode an LZVN block whose opcodes are `src`, to `raw` bytes. In a
+/// block of a stream the end opcode is exactly 8 bytes before the end of
+/// `src`; in a bare stream ([`lzvn`]) at most 8.
 fn lzvn_block(src: &[u8], raw: usize, out: &mut Output) -> Result<()> {
+    lzvn_ops(src, raw, out, true)
+}
+
+/// Decode a bare LZVN stream `src` with no block header, to exactly `raw`
+/// bytes: the form of a compressed file's chunk (card MC12-u). The end
+/// opcode may be followed by up to 7 bytes, and no more.
+pub fn lzvn(src: &[u8], raw: usize) -> Result<Vec<u8>> {
+    let mut out = Output {
+        bytes: Vec::new(),
+        limit: raw,
+    };
+    out.room(raw)?;
+    lzvn_ops(src, raw, &mut out, false)?;
+    Ok(out.bytes)
+}
+
+fn lzvn_ops(src: &[u8], raw: usize, out: &mut Output, strict: bool) -> Result<()> {
     let start = out.bytes.len();
     let mut at = 0usize;
     let mut distance = 0usize;
@@ -626,7 +645,7 @@ fn lzvn_block(src: &[u8], raw: usize, out: &mut Output) -> Result<()> {
                 )
             }
             0x06 => {
-                if src.len() != at + 8 {
+                if (strict && src.len() != at + 8) || src.len() > at + 8 {
                     return Err("an LZVN block's end is not 8 bytes before its payload's".into());
                 }
                 break;
