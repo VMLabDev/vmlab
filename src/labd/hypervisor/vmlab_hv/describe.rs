@@ -1336,27 +1336,6 @@ fn riscv_virt(
     })
 }
 
-/// A Raspberry Pi VM (phase raspi RV1): vmlab-hv's `raspi` machine of the
-/// board, on its emulator. The board decides the map, the devices and the
-/// CPU, so the description names little else: the SD card (the VM's one
-/// disk, carrying an online snapshot's machine state on group B2), the
-/// board's own NIC on a stream socket, the firmware's framebuffer, the
-/// PL011 console as the serial log, and the agent on the mini UART (`com2`,
-/// RV3). vmlab-hv's firmware stage boots the card's boot partition at
-/// power-on and at each reset (`board_firmware`). The board has no clock
-/// chip on B1 and B2, so the RTC start is not described: `clock = "host"`
-/// sets the time through the agent (RV5).
-///
-/// A `board = "j274"` VM is vmlab-hv's `apple` machine (phase asahi N27,
-/// card Z15) in the same shape: its one disk is the namespace of the ANS2,
-/// its internal storage; its boot is the stage that loads the VM's m1n1
-/// Mach-O in place of iBoot (B3), with the payloads appended to it; its CPU
-/// is `apple-m1` at EL2, where the chip starts; its NIC is the LAN7800 in
-/// type C port 0 (Z14); its display the boot framebuffer with a USB
-/// keyboard and tablet beside the adapter (Z17); the console is its first
-/// serial port and the agent rides the second (`com2`), which the guest's
-/// tree names in `/chosen/vmlab,agent-uart`. Its clock is the host's,
-/// through the SMC (Z12), so the RTC start is not described either.
 /// The boot of macOS on the Apple M1 machine (phase macos-m1, A1, A2):
 /// vmlab-hv's boot stage enters the kernel collection of the boot set that
 /// the VM's template carries, with the user's tree, the static trust cache
@@ -1392,6 +1371,27 @@ fn macos_boot(
     })
 }
 
+/// A Raspberry Pi VM (phase raspi RV1): vmlab-hv's `raspi` machine of the
+/// board, on its emulator. The board decides the map, the devices and the
+/// CPU, so the description names little else: the SD card (the VM's one
+/// disk, carrying an online snapshot's machine state on group B2), the
+/// board's own NIC on a stream socket, the firmware's framebuffer, the
+/// PL011 console as the serial log, and the agent on the mini UART (`com2`,
+/// RV3). vmlab-hv's firmware stage boots the card's boot partition at
+/// power-on and at each reset (`board_firmware`). The board has no clock
+/// chip on B1 and B2, so the RTC start is not described: `clock = "host"`
+/// sets the time through the agent (RV5).
+///
+/// A `board = "j274"` VM is vmlab-hv's `apple` machine (phase asahi N27,
+/// card Z15) in the same shape: its one disk is the namespace of the ANS2,
+/// its internal storage; its boot is the stage that loads the VM's m1n1
+/// Mach-O in place of iBoot (B3), with the payloads appended to it; its CPU
+/// is `apple-m1` at EL2, where the chip starts; its NIC is the LAN7800 in
+/// type C port 0 (Z14); its display the boot framebuffer with a USB
+/// keyboard and tablet beside the adapter (Z17); the console is its first
+/// serial port and the agent rides the second (`com2`), which the guest's
+/// tree names in `/chosen/vmlab,agent-uart`. Its clock is the host's,
+/// through the SMC (Z12), so the RTC start is not described either.
 fn board_machine(
     lab: &str,
     resolved: &ResolvedVm,

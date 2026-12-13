@@ -1154,10 +1154,6 @@ async fn run_build(
         .locate_m1n1(layered.as_ref().map(|r| r.dir.as_path()));
     hw.ensure_known_display()?;
 
-    // That hardware decides how the build VM boots, so resolve it before the
-    // first expensive step: the resolver refuses combinations that cannot work
-    // (secure boot without UEFI, §5.2), and downloading a multi-gigabyte ISO
-    // first only to refuse at boot helps nobody.
     // macOS on the Apple M1 machine (phase macos-m1, A2): no build VM boots
     // before the disk is composed from the user's restore image, so its
     // steps come first and on their own.
@@ -1184,6 +1180,10 @@ async fn run_build(
         );
     }
 
+    // That hardware decides how the build VM boots, so resolve it before the
+    // first expensive step: the resolver refuses combinations that cannot work
+    // (secure boot without UEFI, §5.2), and downloading a multi-gigabyte ISO
+    // first only to refuse at boot helps nobody.
     check_build_hardware(def, &hw, build_vm, root, profiles)?;
 
     // Resolve the source into the working primary disk. A layered source's

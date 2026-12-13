@@ -698,13 +698,6 @@ impl TscMode {
 /// The `tsc =` keyword table, shared by every block that declares one.
 pub const TSCS: &[(&str, TscMode)] = &[("host", TscMode::Host)];
 
-/// A single-board computer a VM is, rather than a generic machine (phase
-/// raspi of vmlab-hv, RV1): `board = "pi4b"`. The board decides the map, the
-/// devices, the CPU and the RAM sizes, so a board machine declares none of
-/// them; the hypervisor is vmlab-hv with no QEMU fallback. vmlab-hv models
-/// all twelve Raspberry Pi boards of the design (group B3 since RC17), and
-/// the Mac mini of 2020 with the M1, `j274` (phase asahi B1, card Z15),
-/// which boots the m1n1 Mach-O that the VM names in `m1n1`.
 /// The profile of macOS on the Apple M1 machine (phase macos-m1, A1 and A6
 /// of `hv/docs/plans/phase-macos-m1/DESIGN.md`).
 pub const MACOS_M1_PROFILE: &str = "macos-m1";
@@ -717,6 +710,13 @@ pub fn is_macos_m1(board: Option<Board>, profile: Option<&str>) -> bool {
     board.is_some_and(Board::is_apple) && profile == Some(MACOS_M1_PROFILE)
 }
 
+/// A single-board computer a VM is, rather than a generic machine (phase
+/// raspi of vmlab-hv, RV1): `board = "pi4b"`. The board decides the map, the
+/// devices, the CPU and the RAM sizes, so a board machine declares none of
+/// them; the hypervisor is vmlab-hv with no QEMU fallback. vmlab-hv models
+/// all twelve Raspberry Pi boards of the design (group B3 since RC17), and
+/// the Mac mini of 2020 with the M1, `j274` (phase asahi B1, card Z15),
+/// which boots the m1n1 Mach-O that the VM names in `m1n1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Board {
