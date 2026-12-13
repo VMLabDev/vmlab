@@ -845,9 +845,20 @@ impl Volume {
                 continue;
             }
             let take = len.min(size - logical);
-            let bytes = c.bytes(phys, take.div_ceil(bs) * bs)?;
-            let (from, to) = (logical as usize, (logical + take) as usize);
-            data[from..to].copy_from_slice(&bytes[..take as usize]);
+            // An extent longer than the reader reads in one piece is read
+            // in pieces of whole blocks.
+            let piece = super::container::MAX_OBJECT / bs * bs;
+            let mut done = 0u64;
+            while done < take {
+                let n = piece.min(take - done);
+                let at = phys
+                    .checked_add(done / bs)
+                    .ok_or_else(|| format!("an extent at block {phys} is past any container"))?;
+                let bytes = c.bytes(at, n.div_ceil(bs) * bs)?;
+                let (from, to) = ((logical + done) as usize, (logical + done + n) as usize);
+                data[from..to].copy_from_slice(&bytes[..n as usize]);
+                done += n;
+            }
         }
         Ok(data)
     }
