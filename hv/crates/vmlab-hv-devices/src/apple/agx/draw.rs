@@ -368,6 +368,7 @@ impl Source {
                 count: 0,
                 point_coord: translate::PointCoord::NotPoints,
                 outputs: 0,
+                zs_tests: None,
             },
             extended: false,
         }
