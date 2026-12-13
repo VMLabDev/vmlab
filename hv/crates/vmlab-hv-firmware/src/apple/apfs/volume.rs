@@ -252,6 +252,9 @@ pub struct Volume {
     pub addr: u64,
     pub sb: Superblock,
     pub omap: Omap,
+    /// The transaction its virtual objects are looked up as of: the
+    /// checkpoint's, or a snapshot's ([`super::snapshot`]).
+    pub xid: u64,
 }
 
 /// The volumes of the container: each entry of `nx_fs_oid` that is not
@@ -299,6 +302,7 @@ fn open(c: &Container<'_>, nx_omap: &Omap, index: usize, oid: u64) -> Result<Vol
         addr,
         sb,
         omap,
+        xid: c.sb.header.xid,
     })
 }
 
@@ -532,19 +536,24 @@ impl Inode {
 
 impl Volume {
     /// The storage of a tree whose type the volume names (O10).
-    fn storage(type_and_flags: u32) -> Storage {
+    pub(crate) fn storage(type_and_flags: u32) -> Storage {
         Storage::of(type_and_flags).unwrap_or(Storage::Virtual)
     }
 
     /// The object map that a tree of `storage` finds its nodes through.
-    fn omap_for(&self, storage: Storage) -> Option<&Omap> {
+    pub(crate) fn omap_for(&self, storage: Storage) -> Option<&Omap> {
         (storage == Storage::Virtual).then_some(&self.omap)
     }
 
     /// The root of the file-system tree: address and bytes.
     pub fn fs_root(&self, c: &Container<'_>) -> Result<(u64, Vec<u8>), String> {
         let storage = Self::storage(self.sb.root_tree_type);
-        c.tree_root(self.sb.root_tree_oid, storage, self.omap_for(storage))
+        c.tree_root_at(
+            self.sb.root_tree_oid,
+            storage,
+            self.omap_for(storage),
+            self.xid,
+        )
     }
 
     /// The loader for the nodes of a tree of the volume.
@@ -557,7 +566,12 @@ impl Volume {
         let storage = Self::storage(tree_type);
         // A node links its children by the storage the tree's flags name
         // (page 130), the same as the volume names for the root here.
-        c.loader(storage, self.omap_for(storage), Container::node_size(root))
+        c.loader_at(
+            storage,
+            self.omap_for(storage),
+            Container::node_size(root),
+            self.xid,
+        )
     }
 
     /// The loader for the nodes of the file-system tree. In a sealed
