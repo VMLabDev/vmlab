@@ -1121,8 +1121,10 @@ impl Peripherals {
         }
         // The DCP's vertical blank (card Z26).
         self.dcp.lock().tick(self.clock.now_ns());
+        // A call inside the GPU's ASC can run jobs for seconds: the poll
+        // skips it then, and that call polls the firmware (GD35).
         if let Some(gpu) = &self.gpu {
-            gpu.lock().poll_firmware();
+            Asc::poll_unless_busy(gpu);
         }
         let starts = self.pmgr.lock().take_starts();
         for id in (0..self.cpu_impl.len()).filter(|id| starts & (1 << id) != 0) {
