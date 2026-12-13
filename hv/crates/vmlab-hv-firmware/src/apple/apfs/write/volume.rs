@@ -297,7 +297,7 @@ fn extents_of(records: &[(Vec<u8>, Vec<u8>)], bs: u64) -> Result<Vec<(u64, u64, 
 pub fn extent_refs(
     records: &[(Vec<u8>, Vec<u8>)],
     block_size: u32,
-) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+) -> Result<files::Records, String> {
     let mut ext = extents_of(records, u64::from(block_size))?;
     ext.sort();
     let mut runs: Vec<(u64, u64, u64)> = Vec::new();

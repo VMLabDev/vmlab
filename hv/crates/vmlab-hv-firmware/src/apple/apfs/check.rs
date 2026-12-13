@@ -1664,7 +1664,7 @@ impl Checker<'_, '_> {
         if sb.sealed() {
             streams.extents.clear();
         } else {
-            self.streams(what, sb, &inodes, &mut streams);
+            self.streams(what, &inodes, &mut streams);
         }
         streams
     }
@@ -1677,7 +1677,6 @@ impl Checker<'_, '_> {
     fn streams(
         &mut self,
         what: &str,
-        sb: &volume::Superblock,
         inodes: &BTreeMap<u64, Inode>,
         streams: &mut Streams,
     ) {
@@ -1754,7 +1753,6 @@ impl Checker<'_, '_> {
                 );
             }
         }
-        let _ = sb;
     }
 
     /// The extent-reference tree of a volume against its file extents

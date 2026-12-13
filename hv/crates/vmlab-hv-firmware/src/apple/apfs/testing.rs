@@ -427,6 +427,7 @@ pub fn preboot_records(file_len: u64) -> Vec<(Vec<u8>, Vec<u8>)> {
     r
 }
 
+#[allow(clippy::too_many_arguments)]
 fn volume_sb(
     block_oid: u64,
     index: u32,

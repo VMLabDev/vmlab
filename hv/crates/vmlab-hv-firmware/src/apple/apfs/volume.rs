@@ -508,6 +508,9 @@ impl PhysExtent {
     }
 }
 
+/// A name and its bytes.
+pub type NamedValue = (Vec<u8>, Vec<u8>);
+
 /// An extended attribute's value (page 82): its bytes, or the data
 /// stream `(identifier, size, alloced_size)` that holds them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -831,7 +834,7 @@ impl Volume {
 
     /// The extended attributes of object `id`, each its name without the
     /// null character and its value, embedded or read from its stream.
-    pub fn xattrs(&self, c: &Container<'_>, id: u64) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+    pub fn xattrs(&self, c: &Container<'_>, id: u64) -> Result<Vec<NamedValue>, String> {
         let mut out = Vec::new();
         for r in self.records_of(c, id, APFS_TYPE_XATTR)? {
             let name = xattr_name(&r.key)?;
