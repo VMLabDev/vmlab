@@ -1673,6 +1673,12 @@ async fn seal_base(
         std::fs::copy(&from, staging.join(super::store::M1N1_FILE))
             .with_context(|| format!("copying the m1n1 Mach-O {}", from.display()))?;
     }
+    // A macOS build seals the boot set it took out of the restore image
+    // beside the disk (phase macos-m1, A2; F4 of the review of MC14): the
+    // boot stage of every clone reads it there.
+    if hw.is_macos() {
+        super::macos::BootSet::in_dir(&work.join("boot-set")).seal_into(&staging)?;
+    }
     anyhow::ensure!(!cancel.is_cancelled(), "build cancelled");
     store
         .install_build(&staging, &meta, cancel)

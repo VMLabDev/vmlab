@@ -3,18 +3,21 @@
 //! volume names its firmlinks, the composer reads them from it, and the
 //! container of that system volume, the composed data volume and the empty
 //! VM volume is accepted, with the agent and its launch description read
-//! back byte for byte. Every name, list and byte is made up here (C2).
+//! back byte for byte. The Preboot volume holds made-up boot objects of the
+//! restore image's names and of their sizes' classes, read back byte for
+//! byte. Every list and byte is made up here (C2).
 
 use super::super::check;
 use super::super::container::Container;
 use super::super::testing;
 use super::super::volume::{
-    self as rvolume, APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, APFS_VOL_ROLE_VM, S_IFDIR, S_IFMT,
-    S_IFREG, Volume,
+    self as rvolume, APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_SYSTEM,
+    APFS_VOL_ROLE_VM, S_IFDIR, S_IFMT, S_IFREG, Volume,
 };
 use super::content::{
-    AGENT_PATH, FIRMLINKS_PATH, FIRST_BOOT, Firmlink, LAUNCH_DESCRIPTION, LAUNCH_PATH, data_files,
-    data_path, data_volume, parse_firmlinks, read_firmlinks, vm_volume,
+    AGENT_PATH, BootObject, FIRMLINKS_PATH, FIRST_BOOT, Firmlink, LAUNCH_DESCRIPTION, LAUNCH_PATH,
+    data_files, data_path, data_volume, group_dir, parse_firmlinks, preboot_files, preboot_volume,
+    read_firmlinks, restore_objects, vm_volume,
 };
 use super::files::{self, FileSpec, Naming};
 use super::{ContainerSpec, Image, VolumeSpec, write};
@@ -281,4 +284,161 @@ fn every_first_boot_choice_is_named_once() {
     for (i, line) in FIRST_BOOT.iter().enumerate() {
         assert!(line.starts_with(&format!("FB{} ", i + 1)), "{line}");
     }
+}
+
+/// The names of the four files of MC14's boot set in the restore image,
+/// each with a made-up size of its class: about 24 MiB, 36 KiB, 321 KiB and
+/// 6 MiB (FB9).
+const BOOT_OBJECTS: [(&str, usize); 4] = [
+    ("kernelcache.release.mac13g", 24 * 1024 * 1024 + 11_123),
+    ("Firmware/all_flash/DeviceTree.j274ap.im4p", 36 * 1024 + 5),
+    ("Firmware/096-63007-081.dmg.trustcache", 321 * 1024 + 9),
+    (
+        "Firmware/all_flash/sep-firmware.j274.RELEASE.im4p",
+        6 * 1024 * 1024 + 4_097,
+    ),
+];
+
+/// Made-up bytes for the boot object `name` of `len` bytes, a different
+/// run for each name.
+fn object(name: &str, len: usize) -> Vec<u8> {
+    let seed = name
+        .bytes()
+        .fold(7u32, |h, b| h.wrapping_mul(31) ^ u32::from(b));
+    (0..len as u32)
+        .map(|i| (i.wrapping_add(seed).wrapping_mul(2_654_435_761) >> 11) as u8)
+        .collect()
+}
+
+/// The made-up user's image: its files by name.
+fn user_files(names: &[(&str, usize)]) -> std::collections::HashMap<String, Vec<u8>> {
+    names
+        .iter()
+        .map(|(n, l)| (n.to_string(), object(n, *l)))
+        .collect()
+}
+
+fn boot_objects() -> Vec<BootObject> {
+    restore_objects(BOOT_OBJECTS.iter().map(|(n, _)| *n))
+}
+
+#[test]
+fn the_group_directory_is_the_groups_uuid() {
+    assert_eq!(group_dir(GROUP), "67726F75-702D-6F66-2D73-797374656D21");
+    let mut g = [0u8; 16];
+    g[0] = 0xab;
+    g[15] = 0x01;
+    assert_eq!(group_dir(g), "AB000000-0000-0000-0000-000000000001");
+}
+
+#[test]
+fn the_preboot_volume_is_accepted_and_its_objects_read_back() {
+    let links = firmlinks_of(&user_image());
+    let files = user_files(&BOOT_OBJECTS);
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let img = write(&spec(vec![
+        system(),
+        data_volume("Macintosh HD - Data", [2; 16], GROUP, &links, &agent()).unwrap(),
+        preboot_volume("Preboot", [4; 16], GROUP, &boot_objects(), &mut read).unwrap(),
+        vm_volume("VM", [3; 16]),
+    ]))
+    .unwrap();
+    let report = check::check(&img);
+    assert!(report.accepted(), "{report}");
+    assert!(
+        !report.notes.iter().any(|n| n.contains("not judged")),
+        "every block in use is reached: {report}"
+    );
+
+    let c = Container::open(&img).unwrap();
+    let vols = volumes(&c);
+    assert_eq!(vols.len(), 4);
+    let pre = &vols[2];
+    assert_eq!(pre.sb.role, APFS_VOL_ROLE_PREBOOT);
+    assert_eq!(pre.sb.volume_group_id, [0; 16], "in no group (FB7)");
+    assert!(pre.sb.case_insensitive());
+    assert_eq!(vols[0].sb.volume_group_id, GROUP);
+    assert_eq!(vols[1].sb.volume_group_id, GROUP);
+
+    let top = group_dir(GROUP);
+    let id = pre.lookup(&c, &top).unwrap();
+    assert_eq!(pre.inode(&c, id).unwrap().mode, S_IFDIR | 0o755);
+    for (name, len) in BOOT_OBJECTS {
+        let path = format!("{top}/restore/{name}");
+        let id = pre.lookup(&c, &path).unwrap();
+        let inode = pre.inode(&c, id).unwrap();
+        assert_eq!(inode.mode, S_IFREG | 0o644, "{path}");
+        let bytes = pre.read_file(&c, id).unwrap();
+        assert_eq!(bytes.len(), len, "{path}");
+        assert!(bytes == object(name, len), "{path} differs");
+    }
+    // The other volumes hold none of it.
+    assert!(vols[1].lookup(&c, &top).is_err());
+}
+
+#[test]
+fn a_boot_object_the_image_lacks_is_refused_by_name() {
+    let files = user_files(&[BOOT_OBJECTS[0], BOOT_OBJECTS[2]]);
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let e = preboot_files(GROUP, &boot_objects(), &mut read).unwrap_err();
+    for (name, _) in [BOOT_OBJECTS[1], BOOT_OBJECTS[3]] {
+        assert!(e.contains(name), "{name}: {e}");
+        assert!(e.contains(&format!("restore/{name}")), "{name}: {e}");
+    }
+    for (name, _) in [BOOT_OBJECTS[0], BOOT_OBJECTS[2]] {
+        assert!(!e.contains(name), "{name} is there: {e}");
+    }
+    let e = preboot_files(GROUP, &boot_objects(), &mut |_| Err("cut short".into())).unwrap_err();
+    assert!(
+        e.contains("kernelcache.release.mac13g") && e.contains("cut short"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_list_of_boot_objects_of_a_wrong_form_is_refused() {
+    let one = |path: &str, source: &str| BootObject {
+        path: path.into(),
+        source: source.into(),
+    };
+    let mut read = |_: &str| Ok(Some(b"made-up".to_vec()));
+    for (list, why) in [
+        (vec![], "empty"),
+        (vec![one("a/../b", "x")], "`..`"),
+        (vec![one("/", "x")], "names the root"),
+        (vec![one("a/b", "x"), one("a//b/", "y")], "named twice"),
+        (
+            vec![one("a/b", "x"), one("a/b/c", "y")],
+            "a directory of another",
+        ),
+        (
+            vec![one("a/b/c", "x"), one("a/b", "y")],
+            "a directory of another",
+        ),
+    ] {
+        let e = preboot_files(GROUP, &list, &mut read).unwrap_err();
+        assert!(e.contains(why), "{list:?}: {e}");
+    }
+    let e = preboot_files([0; 16], &[one("a", "x")], &mut read).unwrap_err();
+    assert!(e.contains("zeros"), "{e}");
+}
+
+#[test]
+fn boot_objects_the_preboot_volume_takes_as_one_are_refused() {
+    let list = [
+        BootObject {
+            path: "restore/Kernel".into(),
+            source: "a".into(),
+        },
+        BootObject {
+            path: "restore/kernel".into(),
+            source: "b".into(),
+        },
+    ];
+    let v = preboot_volume("Preboot", [4; 16], GROUP, &list, &mut |_| {
+        Ok(Some(b"made-up".to_vec()))
+    })
+    .unwrap();
+    let e = write(&spec(vec![v])).unwrap_err();
+    assert!(e.contains("takes as the same"), "{e}");
 }

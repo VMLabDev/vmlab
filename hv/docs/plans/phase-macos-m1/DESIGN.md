@@ -1443,6 +1443,33 @@ block in use reached, the list read back from the system volume and the
 agent and its description read back byte for byte. The Preboot volume
 with the boot objects (RA1) needs the user's image and is not written.
 
+MC12d-w2 (card #2214) wrote the Preboot volume, in `write/content.rs`
+(`preboot_volume`). It takes the boot objects as a list at build time:
+each a path on the volume and the name of the file of the user's image it
+is, which the composer reads through a reader the caller gives and writes
+unchanged (RA1); an object the image lacks is refused by its name, every
+missing one in one refusal. The volume has APFS_VOL_ROLE_PREBOOT and no
+volume group, since a group is one system and one data volume (page 59);
+its place for the group is a directory named by the group's UUID. Where
+the objects go and which a first boot needs is in no text (B6b): each
+choice is a line FB7 to FB10 of `content::FIRST_BOOT`, *from memory* and
+open until a boot answers MU17. The objects of the restore image go under
+`restore/` at their paths in the image, and the personalised `boot/`
+tree and the `.img4` files signed for one machine are not written (ST3).
+The composer's list is the four files of MC14's boot set. No open
+implementation was read for this card. The reader read an extent of
+more than `MAX_OBJECT` bytes as one piece and refused a kernel file of
+24 MiB; it now reads such an extent in pieces. The proof is a container
+of a made-up system volume, the data volume, the Preboot volume and the
+VM volume, accepted with every block in use reached, each made-up boot
+object (the restore image's four names, of their sizes' classes) read
+back byte for byte at its path, and a list whose objects the image lacks
+refused naming them. With it the seal step of a macOS build keeps the
+four boot files of MC14 beside the disk (F4 of the review of #2179): it
+copies them into the staging directory, and the store refuses a macOS
+version whose staging lacks one, by its name. The composer's table in
+`src/template/macos.rs` marks AW11 built.
+
 MC12c-w4 (card #2213) wrote the writer part of AW7, in `write/inplace.rs`.
 `inplace::find` takes every block of the user's system volume from the
 reader's walk of that one volume, the same walk by which the checker counts
