@@ -3447,7 +3447,10 @@ fn one_thread_of_a_draw_at_its_budgets(label: &str, scene: fn([u64; 4]) -> Scene
 /// of the 7,000 pixels, 768 counted steps each) is drawn in its colour.
 /// Sixteen layers over the same pixels in one draw count about 13.8
 /// million steps, past the render's 7 million, and the job is refused by
-/// the render's count.
+/// the render's count. GZ32l: it then runs again in parts, sized for one
+/// thread's steps and not for the overdraw, and a part of 34 rows across
+/// the triangle is refused by the count (GR26). The budget of the sixteen
+/// layers is pinned, so that it does not grow between the parts.
 #[test]
 fn overdraw_of_a_looping_draw_is_refused_by_the_steps_of_its_render() {
     let scene = looping_layers_scene(1);
@@ -3472,7 +3475,7 @@ fn overdraw_of_a_looping_draw_is_refused_by_the_steps_of_its_render() {
     let scene = looping_layers_scene(16);
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     open(&mut renderer).expect("the device opened once");
-    renderer.set_render_steps(budget);
+    renderer.pin_render_steps(budget);
     let started = std::time::Instant::now();
     let notes = run_job_to(&scene, &mut renderer, false);
     eprintln!("sixteen layers took {:?} on the host", started.elapsed());
@@ -3482,6 +3485,7 @@ fn overdraw_of_a_looping_draw_is_refused_by_the_steps_of_its_render() {
             .any(|n| n.contains("the threads of draw 0 ran past the") && n.contains("(#1908)")),
         "{notes:?}"
     );
+    assert_eq!(renderer.last_render_runs(), Some(2));
 }
 
 /// The scissor that the draw names clips it: the left half of the
