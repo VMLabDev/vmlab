@@ -8684,7 +8684,9 @@ fn a_render_in_parts_past_its_deadline_stops_after_its_first_part() {
     eprintln!("GZ32w: {notes:?}");
     assert!(!ran, "the late job completed: {notes:?}");
     assert!(
-        notes.iter().any(|n| vulkan::late(n) && n.contains("before part 1 of the render")),
+        notes
+            .iter()
+            .any(|n| vulkan::late(n) && n.contains("before part 1 of the render")),
         "{notes:?}"
     );
     assert!(
@@ -8721,7 +8723,10 @@ fn a_launch_that_resumes_past_its_deadline_stops_after_its_first_submission() {
         eprintln!("GZ32w: {mode:?}: {got:?}");
         match got {
             Err(RenderError::Late(why)) => {
-                assert!(why.contains("before submission 1 of the job's launches"), "{why}")
+                assert!(
+                    why.contains("before submission 1 of the job's launches"),
+                    "{why}"
+                )
             }
             other => panic!("{mode:?}: {other:?}"),
         }
