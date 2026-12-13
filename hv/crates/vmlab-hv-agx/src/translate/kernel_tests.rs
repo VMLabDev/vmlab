@@ -848,7 +848,12 @@ fn with_registers_at(words: &[u32], half: u16) -> Vec<u32> {
     let mut out = words[..at].to_vec();
     let (value, all) = (out[3], out[3] + 1);
     out[3] += 2;
-    out.extend([(4 << 16) | u32::from(op::CONSTANT), element, value, u32::from(half)]);
+    out.extend([
+        (4 << 16) | u32::from(op::CONSTANT),
+        element,
+        value,
+        u32::from(half),
+    ]);
     out.push(((3 + 256) << 16) | u32::from(op::CONSTANT_COMPOSITE));
     out.extend([array, all]);
     out.extend([value; 256]);
@@ -864,11 +869,11 @@ fn with_registers_at(words: &[u32], half: u16) -> Vec<u32> {
 /// do. The register file is a `Private` array with no initializer, so on
 /// RADV that read gave what the compiler left there, mostly not 0: the
 /// `while` left the thread inactive, the loop ended at its first pass,
-/// and the thread stored nothing and set no status word. The translation
-/// sets `r0l` to 0 where the flag starts set, so a register file that
-/// starts at any value runs the loop whole and stores its count, and a
-/// budget still stops it by name. Without that store this run stores
-/// nothing.
+/// and, past 1, the loop's closing `pop_exec` left it inactive too: the
+/// thread stored nothing and set no status word. The translation sets
+/// `r0l` to 0 where the flag starts set, so a register file that starts
+/// at any value runs the loop whole and stores its count, and a budget
+/// still stops it by name.
 #[test]
 fn a_loop_runs_whole_whatever_the_register_file_starts_at() {
     let mut code = loop_101();
