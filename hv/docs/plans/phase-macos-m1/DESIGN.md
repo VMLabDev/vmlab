@@ -1317,6 +1317,27 @@ is expected to refuse them (MU20). MC12b2 writes them (AW2, AW9). The
 places where the reference gives a field and no value for the writer are
 O25 to O29 of `OPEN`. No open implementation was read for MC12b1.
 
+MC12b2 (card #2167) wrote them, in `write/spaceman.rs`, with the
+layouts and the facts in `apfs/spaceman.rs` and the checks in
+`check/space.rs`. By MQ13 the rules come from apfsprogs (`mkapfs`,
+`apfsck`, `lib/parameters.c`, `include/apfs/raw.h`), read for facts and
+not copied; each fact is a line S1 to S18 of `spaceman::FACTS`, and each
+new rule of the checker names its facts. The writer makes a space manager
+of one device without SM_FLAG_VERSIONED, the internal pool and its ring
+of 16 bitmap copies after the checkpoint areas, a bitmap for each chunk
+that holds a block in use and the chunk-info blocks (and, past one CAB's
+worth, the CIB address blocks) in the pool, empty free queues for the
+pool and the main device, and an empty reaper. Blocks that a caller's
+file extents name are skipped and marked in use. The checker now finds
+every block in use (O35) and refuses a block in use that the bitmap marks
+free, a free count that does not match the bitmaps, and, where it reaches
+every user, a block marked in use that nothing uses. The proof is a
+container of eight volumes, a full one (1 MiB, no free block) and a
+nearly empty one (10 TiB, CIB address blocks), each accepted with its
+free counts matching, and 30 broken forms refused by name. What no text
+gives is O30 to O36 of `OPEN`; what Apple's driver asks of these
+structures stays MU20, for MC12c by a boot.
+
 ### What the result asks of the plan
 
 - **BR1. MS4 does not measure what MR1 hoped.** A RAM disk root is not

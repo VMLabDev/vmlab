@@ -224,7 +224,6 @@ struct Places {
     spaceman: u64,
     cib: u64,
     chunk0_bitmap: u64,
-    main_addr_offset: usize,
     ip_fq: u64,
     reaper: u64,
 }
@@ -241,7 +240,6 @@ fn places(img: &Image) -> Places {
         spaceman: addr,
         cib,
         chunk0_bitmap: super::super::u64_at(&cb, 40 + 24),
-        main_addr_offset: main.addr_offset as usize,
         ip_fq,
         reaper,
     }

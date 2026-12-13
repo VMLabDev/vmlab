@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use super::super::btree as reader;
 use super::super::check::{self, Report, Rule, rules};
 use super::super::container::{Container, OMAP_MANUALLY_MANAGED};
-use super::super::object::{self, OBJECT_TYPE_OMAP, OBJECT_TYPE_SPACEMAN, Storage};
+use super::super::object::{self, OBJECT_TYPE_OMAP, Storage};
 use super::super::volume::{
     self as rvolume, APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE, APFS_TYPE_DIR_REC, APFS_VOL_ROLE_DATA,
     APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_SYSTEM, DREC_VAL_LEN, S_IFDIR,

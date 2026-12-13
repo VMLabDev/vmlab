@@ -32,11 +32,6 @@ pub const BLOCKS: &[u64] = &[
     testing::SB_BLOCK,
     testing::SPACEMAN_BLOCK,
     testing::REAPER_BLOCK,
-    testing::IP_FQ_BLOCK,
-    testing::MAIN_FQ_BLOCK,
-    testing::IP_BM_BASE,
-    testing::IP_BM_BASE + 16,
-    testing::IP_BM_BASE + 17,
     testing::NX_OMAP,
     testing::NX_OMAP_TREE,
     testing::SYS_SB,
@@ -52,6 +47,11 @@ pub const BLOCKS: &[u64] = &[
     testing::PRE_OMAP_TREE,
     testing::PRE_ROOT,
     testing::PRE_DATA,
+    testing::IP_FQ_BLOCK,
+    testing::MAIN_FQ_BLOCK,
+    testing::IP_BM_BASE,
+    testing::IP_BM_BASE + 16,
+    testing::IP_BM_BASE + 17,
 ];
 
 /// The made-up container as bytes, up to its last used block.
