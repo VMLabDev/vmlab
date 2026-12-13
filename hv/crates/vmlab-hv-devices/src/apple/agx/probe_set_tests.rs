@@ -538,7 +538,10 @@ fn an_element_of_the_other_program_of_the_draw_is_bound_blank() {
     // The fragment program the other way round.
     let fragment = program(fragment_tag, Class::Uint);
     let parts = draw::table_parts(&fragment, &table, &[], &[], "the fragment shader").unwrap();
-    assert_eq!(parts.textures[0].texture.address, super::sampling::ZERO_PAGE);
+    assert_eq!(
+        parts.textures[0].texture.address,
+        super::sampling::ZERO_PAGE
+    );
     assert_eq!(parts.textures[0].image.components, zero);
     assert_eq!(parts.textures[1].texture.address, 0x16_0000_0000);
     // A key of the vertex program's own stage that no sample of it has.

@@ -567,8 +567,9 @@ pub fn blank_descriptor(image: &Image) -> Result<[u8; super::texture::TEXTURE_SI
             samples: 1,
         },
     };
-    let shaped = null_texture(&base, image)
-        .ok_or_else(|| format!("a blank element of the table as {image:?}, which no null texture is"))?;
+    let shaped = null_texture(&base, image).ok_or_else(|| {
+        format!("a blank element of the table as {image:?}, which no null texture is")
+    })?;
     let mut out = [0u8; super::texture::TEXTURE_SIZE];
     out.copy_from_slice(&super::texture::encode_texture(&shaped));
     Ok(out)
