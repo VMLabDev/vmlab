@@ -21,6 +21,9 @@
 //!
 //! The reader and the checker of an APFS container (`apfs`, card MC12a)
 //! come from Apple's published "Apple File System Reference" alone.
+//!
+//! The reader of UDIF disk images (`udif`, card MC12-u) gives the composer
+//! the GPT disk inside the restore image's `OS` member (MU18).
 
 pub mod adt;
 pub mod apfs;
@@ -31,3 +34,4 @@ pub mod im4p;
 pub mod lzfse;
 pub mod macho;
 pub mod testing;
+pub mod udif;

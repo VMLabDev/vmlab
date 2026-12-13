@@ -4838,6 +4838,152 @@ fn a_kernel_writes_an_image_back_in_its_layout() {
     }
 }
 
+/// GZ33e (C1 of GZ33d) on a device: one launch reads and writes one
+/// mutable-format image through views of two formats of one texel size,
+/// as dEQP's `image_sparse_residency.mutable.*` do. Mesa's `load_store`
+/// kernel (`vmlab-hv-agx/tests/corpus/img.jsonl`) loads `.x` of texture
+/// slot 0 and stores it through PBE slot 3. Both name the same 16 by 16
+/// GPU-tiled image of 4-byte texels: slot 0 as `r16g16_uint`, slot 3 as
+/// `r32_uint`. Each texel comes back as the low half of what the guest put
+/// there, read through the load's format. Before GZ33e the load was served
+/// by the written view and read the whole word as `r32_uint`; with the two
+/// uses apart the renderer refused the launch ("two descriptors of one
+/// launch name it with two layouts or formats").
+#[test]
+fn a_kernel_reads_and_writes_one_image_through_views_of_two_formats() {
+    use super::cdm_tests::{Stream, img_program};
+    use super::image::{WrittenImage, encode_pbe};
+    use super::miptree::{Element, Miptree, Shape, Tiling};
+    use super::texture::{Dimension, Texture, encode_texture};
+    for mode in [ImportMode::Auto, ImportMode::Copy] {
+        let (scene, _) = compute_scene(memfd_memory(), &[]);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).with_import(mode);
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let shape = Shape {
+            tiling: Tiling::Gpu,
+            element: Element::pixel(4),
+            width: 16,
+            height: 16,
+            layers: 1,
+            mipmapped: false,
+            mipmapped_z: false,
+            min_levels: 0,
+            stride_levels: 0,
+            linear_stride: 0,
+            linear_layer_stride: 0,
+            page_aligned_layers: false,
+            compressed: false,
+            samples: 1,
+        };
+        let tree = Miptree::new(shape).unwrap();
+        assert!(tree.size <= uat::PAGE);
+        let texel = |x: u32, y: u32| 0xabcd_0000u32 | (x + 16 * y + 1);
+        let mut host = vec![0u8; tree.host_size() as usize];
+        for y in 0..16 {
+            for x in 0..16 {
+                let at = ((y * 16 + x) * 4) as usize;
+                host[at..at + 4].copy_from_slice(&texel(x, y).to_le_bytes());
+            }
+        }
+        let read_page = |scene: &Scene| {
+            let mut page = vec![0u8; uat::PAGE as usize];
+            scene
+                .memory
+                .read_slice(&mut page, GuestAddress(out_phys(OUT_VA)))
+                .unwrap();
+            page
+        };
+        let mut page = read_page(&scene);
+        tree.to_guest(&host, &mut page[..tree.size as usize]);
+        scene
+            .memory
+            .write_slice(&page, GuestAddress(out_phys(OUT_VA)))
+            .unwrap();
+        let before = page.clone();
+        // Image 0 at slots 0 and 1 in `r16g16_uint`, image 1 at slots 2
+        // and 3 in `r32_uint`, both at `OUT_VA`, in OUT's second page.
+        let heap = OUT_VA + uat::PAGE;
+        let texture = |channels: u64| {
+            encode_texture(&Texture {
+                dimension: Dimension::D2,
+                channels,
+                kind: 2,
+                swizzle: [0, 1, 2, 3],
+                srgb: false,
+                first_level: 0,
+                last_level: 0,
+                address: OUT_VA,
+                acceleration: None,
+                sparse: false,
+                shape,
+            })
+        };
+        let pbe = |channels: u64| {
+            encode_pbe(&WrittenImage {
+                dimension: Dimension::D2,
+                channels,
+                kind: 2,
+                swizzle: [0, 1, 2, 3],
+                srgb: false,
+                level: 0,
+                address: OUT_VA,
+                shape,
+            })
+        };
+        let (rg16, r32) = (
+            u64::from(target::values::R16G16),
+            u64::from(target::values::R32),
+        );
+        scene
+            .memory
+            .write_slice(
+                &[texture(rg16), pbe(rg16), texture(r32), pbe(r32)].concat(),
+                GuestAddress(out_phys(heap)),
+            )
+            .unwrap();
+        let (code, main) = img_program("load_store");
+        let code_va = CS_USC + 0x40;
+        let mut list = vec![target::usc::SHADER, 0];
+        list.extend_from_slice(&((code_va + main - fuzzing::UVA) as u32).to_le_bytes());
+        list.extend_from_slice(&target::encode_texture_word(0, 4, heap));
+        list.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+        list.extend_from_slice(&[target::usc::NO_PRESHADER, 0]);
+        for (va, bytes) in [(CS_USC, &list), (code_va, &code)] {
+            scene
+                .memory
+                .write_slice(bytes, GuestAddress(fuzzing::user_phys(va)))
+                .unwrap();
+        }
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct([16, 16, 1], [8, 8, 1]).barrier().terminate();
+        put_stream(&scene, s.words.clone(), &[(a, CS_USC - fuzzing::UVA)]);
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        renderer
+            .run(&compute_job(), &mut users)
+            .unwrap_or_else(|e| panic!("{mode:?}: {e}"));
+
+        let after = read_page(&scene);
+        let got = tree.to_host(&after[..tree.size as usize]);
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                let at = ((y * 16 + x) * 4) as usize;
+                let v = u32::from_le_bytes(got[at..at + 4].try_into().unwrap());
+                assert_eq!(v, texel(x, y) & 0xffff, "{mode:?}: texel ({x}, {y})");
+            }
+        }
+        assert_eq!(
+            &after[tree.size as usize..],
+            &before[tree.size as usize..],
+            "{mode:?}: the page past the image"
+        );
+    }
+}
+
 /// GZ31p (M3) on a device: a storage texel buffer, the linear 2D image of
 /// `TEXTURE_BUFFER_WIDTH` rgba32f elements a row Mesa's Vulkan driver makes
 /// of one, whose row runs 256 KiB past its address where only `OUT`'s two

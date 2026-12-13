@@ -1347,3 +1347,94 @@ fn an_unknown_special_register_of_a_fragment_program_is_refused_by_name() {
     let e = translate(&program, Stage::Fragment, &Bindings::default()).unwrap_err();
     assert!(e.why.contains("special register"), "{e}");
 }
+
+/// GZ33f (C2 of GZ33d): the sparse form of the load of a storage image
+/// (`smpi` with `rw` and `sparse`), as Mesa's Vulkan driver writes
+/// `sparseImageLoadARB`, reads the texel and writes the residency code 0,
+/// resident, in the element after the four components: the device names
+/// such an image as a storage image only when its texture descriptor is
+/// not in sparse mode (a level in the mip tail), which reads no page
+/// table. The load takes no residency block.
+#[test]
+fn the_sparse_form_of_a_storage_image_load_is_resident() {
+    use crate::translate::{Class, TEXTURE_BINDING};
+    /// `smpi r16_r17_r18_r19, ts0, ss0, r2, 0, rw, sparse, 2d, xyzw,
+    /// auto_lod`: the fetch of the sparse corpus (`vk_sparse.jsonl`)
+    /// with `rw` (bit 43) set.
+    const SMPI: [u8; 12] = [
+        0x71, 0xc1, 0x04, 0x00, 0x00, 0x6a, 0x0f, 0x00, 0x40, 0x00, 0x00, 0x00,
+    ];
+    /// The image: texel (x, y) is (100 + x, y, 8, 9).
+    struct Image(Memory);
+    impl DeviceMemory for Image {
+        fn read(&self, a: u64) -> Option<u32> {
+            self.0.read(a)
+        }
+        fn write(&mut self, a: u64, v: u32) -> bool {
+            self.0.write(a, v)
+        }
+        fn texel(&self, binding: u32, c: [u32; 3]) -> Option<[u32; 4]> {
+            (binding == TEXTURE_BINDING).then_some([100 + c[0], c[1], 8, 9])
+        }
+    }
+    // `mov r1, r20` (the code) or `mov r1, r16` (the texel's x).
+    for (mov, texel) in [
+        ([0x7e, 0x05, 0x68, 0x0a, 0x80, 0x00], false),
+        ([0x7e, 0x05, 0x60, 0x0a, 0x80, 0x00], true),
+    ] {
+        let mut code = Vec::new();
+        // mov r0h, thread_in_grid_x; mov r1l, thread_in_grid_y; the
+        // coordinate in r2 and r3, as the corpus's fetch has it.
+        code.extend([0x72, 0x02, 0x10, 0x04, 0x72, 0x04, 0x11, 0x04]);
+        code.extend([0x7e, 0x0d, 0x42, 0x08, 0x80, 0x00]);
+        code.extend([0x7e, 0x09, 0x41, 0x08, 0x80, 0x00]);
+        // ldimm r20, 0x12345: a code the load must replace.
+        code.extend([0x62, 0x51, 0x45, 0x23, 0x01, 0x00]);
+        code.extend(SMPI);
+        code.extend([0x38, 0x00]); // wait a
+        code.extend(GRID_X);
+        code.extend(mov);
+        code.extend(BASE_LO);
+        code.extend(BASE_HI);
+        code.extend(STORE);
+        code.extend(STOP);
+        let program = from_parts(&code, None).unwrap();
+        let smpi = &program.main[5];
+        assert_eq!(smpi.op, crate::isa::Op::Smpi);
+        assert_eq!(
+            (smpi.modifier("rw"), smpi.modifier("sparse")),
+            (Some(1), Some(1))
+        );
+        let b = Bindings {
+            local_size: [4, 1, 1],
+            textures: vec![(0, Class::Uint)],
+            images: vec![(0, Class::Uint)],
+            image_loads: vec![(0, 0)],
+            ..Bindings::default()
+        };
+        let t = translate(&program, Stage::Kernel, &b).unwrap();
+        assert!(
+            t.interface.residency.is_empty(),
+            "{:?}",
+            t.interface.residency
+        );
+        let mut m = Image(Memory::new(true));
+        let mut push = vec![0u32; (crate::translate::KERNEL_PUSH_BYTES / 4) as usize];
+        push[..4].copy_from_slice(&[TABLE as u32, 0, ZERO as u32, 0]);
+        push[4..10].copy_from_slice(&[4, 0, 1, 0, 1, 0]);
+        let grid = Grid {
+            groups: [1, 1, 1],
+            local: [4, 1, 1],
+            limit: None,
+        };
+        exec::dispatch(&t.spirv, &grid, &[], &push, &mut m).unwrap();
+        for x in 0..4u32 {
+            let want = if texel { 100 + x } else { 0 };
+            assert_eq!(
+                m.0.page[&(DEVICE_PAGE + 4 * u64::from(x))],
+                want,
+                "thread {x}"
+            );
+        }
+    }
+}
