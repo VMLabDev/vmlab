@@ -369,7 +369,12 @@ pub fn decompressed(attr: &[u8], fork: Option<&[u8]>, limit: u64) -> Result<Vec<
             let offset = |i: usize| -> Result<usize, String> {
                 fork.get(4 * i..4 * i + 4)
                     .map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize)
-                    .ok_or_else(|| format!("a resource fork of {} bytes holds no chunk table", fork.len()))
+                    .ok_or_else(|| {
+                        format!(
+                            "a resource fork of {} bytes holds no chunk table",
+                            fork.len()
+                        )
+                    })
             };
             if offset(0)? != table {
                 return Err(format!(
@@ -381,7 +386,10 @@ pub fn decompressed(attr: &[u8], fork: Option<&[u8]>, limit: u64) -> Result<Vec<
             for i in 0..count {
                 let (from, to) = (offset(i)?, offset(i + 1)?);
                 let bytes = fork.get(from..to).filter(|_| from < to).ok_or_else(|| {
-                    format!("chunk {i} of the resource fork is at bytes {from} to {to} of {}", fork.len())
+                    format!(
+                        "chunk {i} of the resource fork is at bytes {from} to {to} of {}",
+                        fork.len()
+                    )
                 })?;
                 let n = DECMPFS_CHUNK.min(want - i * DECMPFS_CHUNK);
                 out.extend(piece(kind - 1, bytes, n).map_err(|e| format!("chunk {i}: {e}"))?);
@@ -443,7 +451,10 @@ fn piece(kind: u32, data: &[u8], want: usize) -> Result<Vec<u8>, String> {
         _ => super::super::super::lzfse::decode(data, want)?,
     };
     if out.len() != want {
-        return Err(format!("a piece decodes to {} bytes, not {want}", out.len()));
+        return Err(format!(
+            "a piece decodes to {} bytes, not {want}",
+            out.len()
+        ));
     }
     Ok(out)
 }
