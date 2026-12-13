@@ -292,6 +292,7 @@ fn vm_with_floppy(
             variant: None,
             template_vars: None,
             template_m1n1: None,
+            template_macos: None,
         },
     );
     let on_vmlab = script.vmlab_hv;
@@ -698,6 +699,7 @@ login "stock" { user = "dev" password = "never-in-status" default = true }
         variant: parts.variant.clone(),
         template_vars: parts.template_vars.clone(),
         template_m1n1: parts.template_m1n1.clone(),
+        template_macos: parts.template_macos.clone(),
     });
     let logins = m.logins();
     assert!(crate::config::model::default_login(&logins).is_none());
@@ -776,6 +778,7 @@ async fn a_vms_status_reports_its_resolved_hardware() {
         variant: None,
         template_vars: None,
         template_m1n1: None,
+        template_macos: None,
     });
 
     let m: Arc<dyn Machine> = vm.clone();
@@ -2566,6 +2569,7 @@ async fn an_agentless_clone_is_ready_once_it_is_running() {
         variant: None,
         template_vars: None,
         template_m1n1: None,
+        template_macos: None,
         logins: parts.logins.clone(),
     });
 
@@ -2605,6 +2609,7 @@ async fn a_clone_with_an_agent_still_waits_for_the_handshake() {
         variant: None,
         template_vars: None,
         template_m1n1: None,
+        template_macos: None,
     });
 
     let (cbs, _observed) = callbacks();

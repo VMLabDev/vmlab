@@ -284,6 +284,7 @@ impl TemplateConfig {
             wscript_surface: self.wscript_surface,
             logins: self.logins,
             variants_expected: self.variants_expected,
+            apple_derived: false,
             // Variants travel as their own manifests (§6.6), not in the
             // base's config blob.
             variants: Vec::new(),
@@ -394,6 +395,7 @@ mod tests {
             agent_version: Some("agent=abc123".into()),
             wscript_surface: Some(crate::scripting::WSCRIPT_SURFACE_VERSION),
             variants_expected: false,
+            apple_derived: false,
             logins: Vec::new(),
             variants: Vec::new(),
         }
