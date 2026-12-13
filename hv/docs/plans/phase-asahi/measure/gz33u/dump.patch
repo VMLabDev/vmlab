@@ -100,7 +100,7 @@ index ef00963e9..3f79787ec 100644
          job.sampler_heap,
          &what,
      )?;
-+    if GZ33U_R11.load(std::sync::atomic::Ordering::Relaxed) {
++    if GZ33U_R11.load(std::sync::atomic::Ordering::Relaxed) || sampled.textures.iter().any(|t| t.texture.channels == u64::from(target::values::R9G9B9E5)) {
 +        for t in &sampled.textures {
 +            let size = super::miptree::Miptree::new(t.texture.shape)
 +                .map(|m| m.size)
