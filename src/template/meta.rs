@@ -88,6 +88,13 @@ pub struct TemplateMeta {
     /// once the overlays are gone — a lab ref is refused rather than cloning
     /// it. Written `variants_expected = true`; absent means false.
     pub variants_expected: bool,
+    /// The mark of a template made from the user's Apple files (phase
+    /// macos-m1, A3): set by a macOS build, inherited by every template
+    /// layered on it. `template push` and `export` refuse it. The store
+    /// keeps it in a file of its own beside this record as well
+    /// ([`super::store::APPLE_DERIVED_FILE`]), so a rewrite of the record
+    /// cannot clear it. Written `apple_derived = true`; absent means false.
+    pub apple_derived: bool,
     /// Accounts created by the template build, selectable by its clones.
     pub logins: Vec<crate::config::model::Login>,
     /// The version's sealed variants, in the order the file lists them
@@ -454,6 +461,9 @@ impl TemplateMeta {
         if self.variants_expected {
             let _ = writeln!(out, "  variants_expected = true");
         }
+        if self.apple_derived {
+            let _ = writeln!(out, "  apple_derived = true");
+        }
         for login in &self.logins {
             write_login(&mut out, login);
         }
@@ -545,10 +555,18 @@ impl TemplateMeta {
     }
 
     /// Read from a file.
+    ///
+    /// The mark of A3 (phase macos-m1) is read from the record and from the
+    /// mark file beside it ([`super::store::APPLE_DERIVED_FILE`]): either
+    /// sets it, so a record rewritten without it keeps it.
     pub fn read_from(path: &Path) -> Result<Self> {
         let source = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read {}", path.display()))?;
-        Self::from_wcl(&source, &path.display().to_string())
+        let mut meta = Self::from_wcl(&source, &path.display().to_string())?;
+        if let Some(dir) = path.parent() {
+            meta.apple_derived |= super::store::apple_derived_mark(dir);
+        }
+        Ok(meta)
     }
 }
 
@@ -718,6 +736,7 @@ fn extract(b: &Block, issues: &mut IssueList) -> Option<TemplateMeta> {
         .map(|version| version.map(Into::into))
         .unspan();
     let variants_expected = r.bool("variants_expected").unspan().unwrap_or(false);
+    let apple_derived = r.bool("apple_derived").unspan().unwrap_or(false);
     let logins = r
         .children()
         .filter(|child| child.kind() == "login")
@@ -753,6 +772,7 @@ fn extract(b: &Block, issues: &mut IssueList) -> Option<TemplateMeta> {
         agent_version,
         wscript_surface,
         variants_expected,
+        apple_derived,
         logins,
         variants: variants?,
     })
@@ -1017,6 +1037,7 @@ login "dev" { user = "dev" }
             agent_version: Some("agent=abc123".into()),
             wscript_surface: Some(crate::scripting::WSCRIPT_SURFACE_VERSION),
             variants_expected: false,
+            apple_derived: false,
             logins: Vec::new(),
             variants: Vec::new(),
         }
@@ -1052,6 +1073,7 @@ login "dev" { user = "dev" }
             agent_version: None,
             wscript_surface: None,
             variants_expected: false,
+            apple_derived: false,
             logins: Vec::new(),
             variants: Vec::new(),
         }

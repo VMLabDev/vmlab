@@ -305,6 +305,9 @@ pub struct TemplateParts {
     /// The m1n1 Mach-O a `board = "j274"` template carries beside its disk
     /// (card #1676): what a clone that names no `m1n1` of its own boots.
     pub template_m1n1: Option<PathBuf>,
+    /// The macOS boot set a `macos-m1` template carries beside its disk
+    /// (phase macos-m1, A2): what its clone boots, with no m1n1.
+    pub template_macos: Option<crate::template::macos::BootSet>,
 }
 
 /// Whether an agent connect waits on a replacement of the agent in progress
@@ -1108,6 +1111,7 @@ impl VmInstance {
             ovmf_vars: firmware.map(|_| self.dirs.ovmf_vars()),
             // The vm block's own, else the one its template stored.
             m1n1: self.cfg.m1n1.clone().or_else(|| t.template_m1n1.clone()),
+            macos_boot: t.template_macos.clone(),
             // OpenSBI before EDK2 on vmlab-hv's riscv64 `virt` (phase 3b F4).
             sbi_firmware: if self.hypervisor() == HypervisorKind::Vmlab
                 && crate::config::hypervisor::riscv_guest(&t.resolved.arch)

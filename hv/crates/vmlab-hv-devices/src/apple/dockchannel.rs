@@ -1,5 +1,5 @@
 //! The DockChannel UART of the Apple M1 (phase macos-m1, card #1774, DK1
-//! to DK4 of `hv/docs/plans/phase-macos-m1/DQ3-DOCKCHANNEL.md`, option
+//! to DK6 of `hv/docs/plans/phase-macos-m1/DQ3-DOCKCHANNEL.md`, option
 //! DO1): the node `/arm-io/dockchannel-uart` of Apple's tree, which the
 //! kernel of macOS 13.5 takes as its serial console, and which m1n1 uses
 //! as a second console when the tree names it.
@@ -22,32 +22,29 @@
 //!   [`TX_FREE`], a constant that is not 0 under the mask the published
 //!   kernel code uses when the tree has no `dock-wstat-mask` (DU4). A host
 //!   stream that fails loses the byte, as a port with no cable.
-//! - The two thresholds and the drain period (DR1 to DR3) keep what is
-//!   written: no interrupt and no drain timer reads them yet (DK6 waits by
-//!   `asahi:D7`).
-//! - The receive registers (DR7 to DR10) read 0: no byte waits. Input is
-//!   DK5, which waits by `asahi:D7`.
+//! - The thresholds (DR1 and DR2) latch the flags in DR13 (DK6).
+//!   The drain period (DR3) is stored without a timer.
+//! - Input (DK5) waits in a bounded FIFO. DR7 and DR10 report its level.
+//!   DR8 takes one byte and DR9 takes up to four, low byte first.
 //! - The far end (DR11), the two pages at `0x8000` and `0xc000`, reads 0
 //!   and ignores a write: the kernel reads its receive register once at
 //!   the start to drop a byte of its own output, and an empty FIFO has
 //!   none.
-//! - The interrupt block (DK2) has no line: the interrupt mask and the
-//!   error interrupt mask and flags (DR12, DR14) keep what is written, and
-//!   the interrupt flags (DR13) read 0, as no condition holds.
+//! - DR12 gates the shared level line. DR14 stores the error mask and flags.
 //! - An access to any byte of a register is an access to the register. An
 //!   offset of either range with no register reads 0, ignores a write, and
 //!   is logged the first time: that is the access DU3 asks about, which the
 //!   running kernel would make if it left the published driver.
 //! - Snapshot and reset (DK3, MR4): the stored registers, in one section.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::Write;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 
 use crate::serial::SerialOut;
-use crate::{BusDevice, DeviceError, Resettable, Snapshot};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of range 0: the configuration and data pages of both ends of
 /// channel 0, four 16K pages.
@@ -69,6 +66,8 @@ pub const DATA_TX_FREE: u64 = 0x4014;
 /// DR7 to DR10: the receive side.
 pub const RX_STATUS: u64 = 0x4018;
 pub const DATA_RX8: u64 = 0x401c;
+pub const DATA_RX16: u64 = 0x4020;
+pub const DATA_RX24: u64 = 0x4024;
 pub const DATA_RX32: u64 = 0x4028;
 pub const DATA_RX_COUNT: u64 = 0x402c;
 /// DR11: the far end's two pages, from here to the end of range 0.
@@ -85,13 +84,20 @@ pub const ERR_IRQ_FLAGS: u64 = 0x0c;
 /// (DS5, DU4).
 pub const TX_FREE: u32 = 0x1ff;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// DU4 is open. Use the largest level DR7 can report in seven bits.
+pub const RX_DEPTH: usize = 0x7f;
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
+    #[serde(default)]
+    rx: VecDeque<u8>,
     tx_threshold: u32,
     rx_threshold: u32,
     drain_period: u32,
     irq_mask: u32,
+    #[serde(default)]
+    irq_flags: u32,
     err_irq_mask: u32,
     err_irq_flags: u32,
 }
@@ -99,6 +105,7 @@ struct State {
 /// The DockChannel UART: range 0 on the bus. Range 1 is [`Interrupts`].
 pub struct DockChannelUart {
     state: State,
+    irq: Option<Arc<dyn IrqLine>>,
     out: SerialOut,
     /// The offsets with no register that were accessed, by range: each is
     /// logged once.
@@ -113,6 +120,7 @@ impl DockChannelUart {
     pub fn new(out: SerialOut) -> Self {
         Self {
             state: State::default(),
+            irq: None,
             out,
             unknown: BTreeSet::new(),
             seen: BTreeSet::new(),
@@ -150,14 +158,60 @@ impl DockChannelUart {
         let _ = self.out.flush();
     }
 
+    pub fn set_irq(&mut self, irq: Arc<dyn IrqLine>) {
+        self.irq = Some(irq);
+        self.update_irq();
+    }
+
+    fn update_irq(&mut self) {
+        let s = &mut self.state;
+        // A zero threshold is disabled. W1C cannot clear a live condition.
+        if (1..=TX_FREE).contains(&s.tx_threshold) {
+            s.irq_flags |= 1;
+        }
+        if (1..=s.rx.len() as u32).contains(&s.rx_threshold) {
+            s.irq_flags |= 2;
+        }
+        if let Some(irq) = &self.irq {
+            irq.set_level(s.irq_flags & s.irq_mask != 0);
+        }
+    }
+
+    pub fn can_receive(&self) -> usize {
+        RX_DEPTH - self.state.rx.len()
+    }
+
+    /// Take only the prefix that fits, leaving the rest with the host.
+    pub fn receive(&mut self, bytes: &[u8]) -> usize {
+        let count = self.can_receive().min(bytes.len());
+        self.state.rx.extend(&bytes[..count]);
+        if count != 0 {
+            self.update_irq();
+        }
+        count
+    }
+
     fn read_fifo(&mut self, offset: u64) -> u32 {
         match offset {
             TX_THRESHOLD => self.state.tx_threshold,
             RX_THRESHOLD => self.state.rx_threshold,
             DRAIN_PERIOD => self.state.drain_period,
             DATA_TX_FREE => TX_FREE,
-            // The send registers read 0, and no byte waits to be received.
-            DATA_TX8..=DATA_TX32 | RX_STATUS..=DATA_RX_COUNT => 0,
+            DATA_TX8..=DATA_TX32 => 0,
+            RX_STATUS | DATA_RX_COUNT => self.state.rx.len() as u32,
+            DATA_RX8 => {
+                // DU5 is open. Count before popping so the last NUL differs from empty.
+                let level = self.state.rx.len() as u32;
+                level | (u32::from(self.state.rx.pop_front().unwrap_or_default()) << 8)
+            }
+            DATA_RX16..=DATA_RX32 => {
+                let width = 2 + ((offset - DATA_RX16) / 4) as usize;
+                let mut bytes = [0; 4];
+                for byte in &mut bytes[..width] {
+                    *byte = self.state.rx.pop_front().unwrap_or_default();
+                }
+                u32::from_le_bytes(bytes)
+            }
             FAR_END.. => 0,
             _ => {
                 self.unknown(0, offset, false);
@@ -179,12 +233,15 @@ impl DockChannelUart {
             FAR_END.. => {}
             _ => self.unknown(0, offset, true),
         }
+        if matches!(offset, TX_THRESHOLD | RX_THRESHOLD) {
+            self.update_irq();
+        }
     }
 
     fn read_irq(&mut self, offset: u64) -> u32 {
         match offset {
             IRQ_MASK => self.state.irq_mask,
-            IRQ_FLAGS => 0,
+            IRQ_FLAGS => self.state.irq_flags,
             ERR_IRQ_MASK => self.state.err_irq_mask,
             ERR_IRQ_FLAGS => self.state.err_irq_flags,
             _ => {
@@ -197,11 +254,12 @@ impl DockChannelUart {
     fn write_irq(&mut self, offset: u64, value: u32) {
         match offset {
             IRQ_MASK => self.state.irq_mask = value,
-            IRQ_FLAGS => {}
+            IRQ_FLAGS => self.state.irq_flags &= !value,
             ERR_IRQ_MASK => self.state.err_irq_mask = value,
             ERR_IRQ_FLAGS => self.state.err_irq_flags = value,
             _ => self.unknown(1, offset, true),
         }
+        self.update_irq();
     }
 }
 
@@ -257,6 +315,7 @@ impl BusDevice for Interrupts {
 impl Resettable for DockChannelUart {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.state = State::default();
+        self.update_irq();
         Ok(())
     }
 }
@@ -273,7 +332,15 @@ impl Snapshot for DockChannelUart {
     }
 
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
-        self.state = super::load_json(&self.state_id(), state)?;
+        let restored: State = super::load_json(&self.state_id(), state)?;
+        if restored.rx.len() > RX_DEPTH || restored.irq_flags & !3 != 0 {
+            return Err(DeviceError::State(format!(
+                "{}: invalid FIFO level or interrupt flags",
+                self.state_id()
+            )));
+        }
+        self.state = restored;
+        self.update_irq();
         Ok(())
     }
 }
