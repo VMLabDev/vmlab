@@ -415,7 +415,10 @@ pub(crate) fn write_around(
     if let Some(k) = kept {
         k.fits(bs, spec.block_count, max_fs)?;
     }
-    volume::check_groups(&spec.volumes, kept.and_then(|k| k.group.map(|g| (k.role, g))))?;
+    volume::check_groups(
+        &spec.volumes,
+        kept.and_then(|k| k.group.map(|g| (k.role, g))),
+    )?;
     // The index of each volume in nx_fs_oid: the kept volume keeps its own,
     // which its superblock names (apfs_fs_index), and the others take the
     // rest in order.

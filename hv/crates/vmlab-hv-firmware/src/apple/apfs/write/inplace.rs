@@ -137,7 +137,12 @@ fn overlap(kept: &mut Blocks, first: u64, count: u64) -> Option<u64> {
 impl InPlace {
     /// The kept volume fits a container of `block_count` blocks of
     /// `block_size` that names `max_fs` volumes.
-    pub(crate) fn fits(&self, block_size: u32, block_count: u64, max_fs: u32) -> Result<(), String> {
+    pub(crate) fn fits(
+        &self,
+        block_size: u32,
+        block_count: u64,
+        max_fs: u32,
+    ) -> Result<(), String> {
         if block_size != self.block_size {
             return Err(fail(
                 &rules::BLOCK_SIZE,
@@ -265,7 +270,10 @@ pub fn compose<'s>(
         if let Some(b) = overlap(&mut blocks, first, count) {
             return Err(fail(
                 &IN_PLACE,
-                format!("the writer put an object on block {b} of volume {}", kept.name),
+                format!(
+                    "the writer put an object on block {b} of volume {}",
+                    kept.name
+                ),
             ));
         }
     }

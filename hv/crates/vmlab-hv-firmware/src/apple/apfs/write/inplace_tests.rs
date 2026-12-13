@@ -9,7 +9,9 @@ use super::super::container::Container;
 use super::super::testing::{self, BS, HELLO, Sparse};
 use super::super::volume::{self as rvolume, APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE, Volume};
 use super::super::{Source, u64_at};
-use super::content::{AGENT_PATH, LAUNCH_DESCRIPTION, LAUNCH_PATH, data_volume, parse_firmlinks, vm_volume};
+use super::content::{
+    AGENT_PATH, LAUNCH_DESCRIPTION, LAUNCH_PATH, data_volume, parse_firmlinks, vm_volume,
+};
 use super::inplace::{IN_PLACE, InPlace, compose, find};
 use super::{ContainerSpec, VolumeSpec};
 
@@ -20,7 +22,9 @@ const GROUP: [u8; 16] = *b"group-of-system!";
 const FIRMLINKS: &[u8] = b"/Library\tLibrary\n/Users\tUsers\n/private\tprivate\n";
 
 fn agent() -> Vec<u8> {
-    (0..70 * 1024 + 3).map(|i: u32| (i.wrapping_mul(40_503) >> 7) as u8).collect()
+    (0..70 * 1024 + 3)
+        .map(|i: u32| (i.wrapping_mul(40_503) >> 7) as u8)
+        .collect()
 }
 
 fn spec(volumes: Vec<VolumeSpec>) -> ContainerSpec {
@@ -86,9 +90,18 @@ fn same_blocks(src: &dyn Source, composed: &dyn Source, k: &InPlace) {
 fn the_reader_finds_every_block_of_the_system_volume() {
     let k = kept(&testing::container(), 0);
     let mut blocks = k.blocks.clone();
-    assert_eq!(blocks.ranges(), [(testing::SYS_SB, testing::SYS_DATA - testing::SYS_SB + 1)]);
-    assert_eq!((k.index, k.oid, k.addr), (0, testing::SYS_OID, testing::SYS_SB));
-    assert_eq!((k.omap_xid, k.xid, k.next_oid), (testing::XID, testing::XID, testing::NEXT_OID));
+    assert_eq!(
+        blocks.ranges(),
+        [(testing::SYS_SB, testing::SYS_DATA - testing::SYS_SB + 1)]
+    );
+    assert_eq!(
+        (k.index, k.oid, k.addr),
+        (0, testing::SYS_OID, testing::SYS_SB)
+    );
+    assert_eq!(
+        (k.omap_xid, k.xid, k.next_oid),
+        (testing::XID, testing::XID, testing::NEXT_OID)
+    );
     assert_eq!(k.group, None);
 }
 
@@ -111,7 +124,10 @@ fn the_composed_container_is_accepted_with_the_volume_in_place() {
     let vols = volumes(&c);
     assert_eq!(vols.len(), 3);
     let sys = &vols[0];
-    assert_eq!((sys.index, sys.oid, sys.addr), (0, testing::SYS_OID, testing::SYS_SB));
+    assert_eq!(
+        (sys.index, sys.oid, sys.addr),
+        (0, testing::SYS_OID, testing::SYS_SB)
+    );
     assert!(sys.sb.sealed());
     let hello = sys.lookup(&c, "hello.txt").unwrap();
     assert_eq!(sys.read_file(&c, hello).unwrap(), HELLO);
@@ -124,8 +140,13 @@ fn the_composed_container_is_accepted_with_the_volume_in_place() {
     let data = &vols[1];
     let at = data.lookup(&c, AGENT_PATH.trim_start_matches('/')).unwrap();
     assert_eq!(data.read_file(&c, at).unwrap(), agent());
-    let at = data.lookup(&c, LAUNCH_PATH.trim_start_matches('/')).unwrap();
-    assert_eq!(data.read_file(&c, at).unwrap(), LAUNCH_DESCRIPTION.as_bytes());
+    let at = data
+        .lookup(&c, LAUNCH_PATH.trim_start_matches('/'))
+        .unwrap();
+    assert_eq!(
+        data.read_file(&c, at).unwrap(),
+        LAUNCH_DESCRIPTION.as_bytes()
+    );
 }
 
 #[test]
@@ -143,7 +164,9 @@ fn the_data_volume_joins_the_group_the_system_volume_names() {
     assert_eq!(vols[1].sb.volume_group_id, GROUP);
 
     // A data volume of another group has no system volume.
-    let err = compose(&spec(beside(Some([9; 16]))), &src, &k).err().unwrap();
+    let err = compose(&spec(beside(Some([9; 16]))), &src, &k)
+        .err()
+        .unwrap();
     assert!(err.starts_with("[volume-group]"), "{err}");
 }
 
@@ -158,7 +181,10 @@ fn a_kept_volume_keeps_its_index() {
     same_blocks(&src, &composed, &k);
     let c = Container::open(&composed).unwrap();
     let vols = volumes(&c);
-    assert_eq!((vols[0].sb.volname.as_str(), vols[1].sb.volname.as_str()), ("VM", "Preboot"));
+    assert_eq!(
+        (vols[0].sb.volname.as_str(), vols[1].sb.volname.as_str()),
+        ("VM", "Preboot")
+    );
     assert_eq!(vols[1].index, 1);
 }
 
@@ -179,13 +205,21 @@ fn a_kept_block_in_the_checkpoint_area_is_refused_by_name() {
     let k = kept(&src, 0);
     let err = compose(&spec(beside(None)), &src, &k).err().unwrap();
     assert!(err.starts_with(&format!("[{}]", IN_PLACE.name)), "{err}");
-    assert!(err.contains("block 5 ") && err.contains("checkpoint descriptor area"), "{err}");
+    assert!(
+        err.contains("block 5 ") && err.contains("checkpoint descriptor area"),
+        "{err}"
+    );
 
     // At block zero.
     let mut k0 = kept(&testing::container(), 0);
     k0.blocks.add(0, 1);
-    let err = compose(&spec(beside(None)), &testing::container(), &k0).err().unwrap();
-    assert!(err.contains("[in-place]") && err.contains("block zero"), "{err}");
+    let err = compose(&spec(beside(None)), &testing::container(), &k0)
+        .err()
+        .unwrap();
+    assert!(
+        err.contains("[in-place]") && err.contains("block zero"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -193,10 +227,18 @@ fn a_kept_block_under_a_callers_file_extent_is_refused_by_name() {
     let src = testing::container();
     let k = kept(&src, 0);
     let mut v = vm_volume("VM", [3; 16]);
-    v.records = Some(vec![testing::file_extent(16, 0, BS as u64, testing::SYS_ROOT)]);
+    v.records = Some(vec![testing::file_extent(
+        16,
+        0,
+        BS as u64,
+        testing::SYS_ROOT,
+    )]);
     let err = compose(&spec(vec![v]), &src, &k).err().unwrap();
     assert!(err.starts_with("[in-place]"), "{err}");
-    assert!(err.contains(&format!("block {} ", testing::SYS_ROOT)) && err.contains("volume VM"), "{err}");
+    assert!(
+        err.contains(&format!("block {} ", testing::SYS_ROOT)) && err.contains("volume VM"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -205,7 +247,10 @@ fn a_kept_block_past_the_new_container_is_refused_by_name() {
     let mut k = kept(&src, 0);
     k.blocks.add(BLOCKS + 4, 1);
     let err = compose(&spec(beside(None)), &src, &k).err().unwrap();
-    assert!(err.starts_with("[in-place]") && err.contains("past the new container"), "{err}");
+    assert!(
+        err.starts_with("[in-place]") && err.contains("past the new container"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -216,7 +261,10 @@ fn a_volume_the_checker_refuses_is_not_kept() {
     let c = Container::open(&src).unwrap();
     let v = volumes(&c).into_iter().next().unwrap();
     let err = find(&c, &v).err().unwrap();
-    assert!(err.starts_with("[in-place]") && err.contains("object-checksum"), "{err}");
+    assert!(
+        err.starts_with("[in-place]") && err.contains("object-checksum"),
+        "{err}"
+    );
 }
 
 #[test]
