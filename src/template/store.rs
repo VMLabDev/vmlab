@@ -44,9 +44,57 @@ pub const M1N1_FILE: &str = "m1n1.macho";
 /// The m1n1 Mach-O a version directory carries, when the effective metadata
 /// says it is a `board = "j274"` machine.
 pub fn template_m1n1(dir: &Path, meta: &TemplateMeta) -> Option<PathBuf> {
-    meta.board
-        .is_some_and(|b| b.is_apple())
-        .then(|| dir.join(M1N1_FILE))
+    (meta.board.is_some_and(|b| b.is_apple()) && !is_macos(meta)).then(|| dir.join(M1N1_FILE))
+}
+
+/// The macOS boot set a version directory carries, when the effective
+/// metadata says it is macOS on the Apple M1 machine (phase macos-m1, A2).
+pub fn template_macos(dir: &Path, meta: &TemplateMeta) -> Option<super::macos::BootSet> {
+    is_macos(meta).then(|| super::macos::BootSet::in_dir(dir))
+}
+
+/// Whether a version's effective metadata is macOS on the Apple M1 machine
+/// (phase macos-m1, A1): a `board = "j274"` template on the `macos-m1`
+/// profile, which carries the macOS boot set beside its disk and no m1n1.
+pub fn is_macos(meta: &TemplateMeta) -> bool {
+    crate::config::model::is_macos_m1(meta.board, meta.profile.as_deref())
+}
+
+/// The mark of A3 of phase macos-m1, as a file beside `template.wcl`: a
+/// template made from the user's Apple files. The store writes it when it
+/// installs a version whose record carries the mark, and every read of the
+/// record ([`TemplateMeta::read_from`]) sets the mark where the file is, so
+/// no rewrite of the record clears it. `template push`, `export` and the
+/// release refuse a template that carries it.
+pub const APPLE_DERIVED_FILE: &str = "apple-derived";
+
+/// The text of the mark file: why it is there, for whoever finds it.
+const APPLE_DERIVED_TEXT: &str = "This template was made from the user's Apple files (phase macos-m1, \
+     A3). vmlab never pushes, exports or releases it (rule C2).\n";
+
+/// Whether the version directory `dir` holds the mark file of A3.
+pub fn apple_derived_mark(dir: &Path) -> bool {
+    dir.join(APPLE_DERIVED_FILE).exists()
+}
+
+/// Whether the template in `dir`, read as `meta`, carries the mark of A3.
+pub fn is_apple_derived(dir: &Path, meta: &TemplateMeta) -> bool {
+    meta.apple_derived || apple_derived_mark(dir)
+}
+
+/// The refusal of a move of a marked template out of the store (A3):
+/// `verb` is what was asked, `push` or `export`.
+pub fn apple_derived_refusal(dir: &Path, meta: &TemplateMeta, verb: &str) -> Result<()> {
+    ensure!(
+        !is_apple_derived(dir, meta),
+        "{}/{}@{} was made from the user's Apple files (it carries the mark apple-derived), \
+         and vmlab does not {verb} it: no Apple file leaves the machine it was put on \
+         (phase macos-m1, A3; rule C2)",
+        meta.arch,
+        meta.name,
+        meta.version
+    );
+    Ok(())
 }
 const LOCK_FILE: &str = ".lock";
 
@@ -558,6 +606,13 @@ impl TemplateStore {
             )
             .collect();
         (ops.write_meta)(meta, &staging.join(META_FILE))?;
+        let mut needed = needed;
+        if meta.apple_derived {
+            let mark = staging.join(APPLE_DERIVED_FILE);
+            fs::write(&mark, APPLE_DERIVED_TEXT)
+                .with_context(|| format!("cannot write {}", mark.display()))?;
+            needed.push(PathBuf::from(APPLE_DERIVED_FILE));
+        }
         still_staged(staging, &needed)?;
         let parent = dest.parent().expect("version dir always has a parent");
         fs::create_dir_all(parent)
@@ -791,6 +846,7 @@ impl TemplateStore {
     /// missing are left out. Read-only, so no lock.
     pub fn export(&self, arch: &str, name: &str, version: Option<&str>, out: &Path) -> Result<()> {
         let resolved = self.resolve_version(arch, name, version)?;
+        apple_derived_refusal(&resolved.dir, &resolved.meta, "export")?;
         let file = File::create(out).with_context(|| format!("cannot create {}", out.display()))?;
         let encoder = zstd::Encoder::new(file, 0).context("cannot start zstd stream")?;
         let mut tar = tar::Builder::new(encoder);
@@ -1694,6 +1750,7 @@ mod tests {
             agent_version: None,
             wscript_surface: None,
             variants_expected: false,
+            apple_derived: false,
             logins: Vec::new(),
             variants: Vec::new(),
         }
@@ -1714,6 +1771,71 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = TemplateStore::new(dir.path().join("templates"));
         (dir, store)
+    }
+
+    /// Phase macos-m1, A3: a version installed with the mark `apple-derived`
+    /// keeps it in a file beside its record. A rebuild of the record that
+    /// leaves the mark out (a variant install rewrites it, and so may any
+    /// later writer) does not clear it, and `export` refuses the version by
+    /// it. A version without the mark has no file and exports.
+    #[test]
+    fn the_apple_derived_mark_survives_a_rebuild_of_the_record() {
+        let (_tmp, store) = new_store();
+        let mut m = meta("aarch64", "macos", "13.5");
+        m.apple_derived = true;
+        install(&store, &m, b"disk").unwrap();
+        let dir = store.version_dir("aarch64", "macos", "13.5");
+        assert!(dir.join(APPLE_DERIVED_FILE).is_file());
+
+        let mut rebuilt = TemplateMeta::read_from(&dir.join(META_FILE)).unwrap();
+        assert!(rebuilt.apple_derived);
+        rebuilt.apple_derived = false;
+        write_meta_atomic(&dir, &rebuilt).unwrap();
+        assert!(
+            !fs::read_to_string(dir.join(META_FILE))
+                .unwrap()
+                .contains("apple_derived")
+        );
+        let read = read_meta(&dir).unwrap();
+        assert!(read.apple_derived, "the record lost the mark");
+        let resolved = store.resolve_version("aarch64", "macos", None).unwrap();
+        assert!(resolved.meta.apple_derived);
+
+        let out = _tmp.path().join("macos.tar.zst");
+        let err = store
+            .export("aarch64", "macos", None, &out)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("apple-derived") && err.contains("export"),
+            "{err}"
+        );
+        assert!(!out.exists(), "nothing was written");
+
+        install(&store, &meta("aarch64", "plain", "1"), b"disk").unwrap();
+        let plain = store.version_dir("aarch64", "plain", "1");
+        assert!(!plain.join(APPLE_DERIVED_FILE).exists());
+        assert!(!read_meta(&plain).unwrap().apple_derived);
+        store
+            .export("aarch64", "plain", None, &_tmp.path().join("plain.tar.zst"))
+            .unwrap();
+    }
+
+    /// Phase macos-m1, A1, A2: a j274 version on the `macos-m1` profile
+    /// carries the macOS boot set and no m1n1; one on any other profile
+    /// carries its m1n1 as before.
+    #[test]
+    fn a_macos_version_carries_the_boot_set_and_no_m1n1() {
+        let dir = Path::new("/store/aarch64/macos/13.5");
+        let mut m = meta("aarch64", "macos", "13.5");
+        m.board = Some(crate::config::model::Board::J274);
+        m.profile = Some("macos-m1".into());
+        assert_eq!(template_m1n1(dir, &m), None);
+        let set = template_macos(dir, &m).unwrap();
+        assert_eq!(set, super::super::macos::BootSet::in_dir(dir));
+        m.profile = Some("asahi".into());
+        assert_eq!(template_m1n1(dir, &m), Some(dir.join(M1N1_FILE)));
+        assert_eq!(template_macos(dir, &m), None);
     }
 
     // ---- compare_versions ---------------------------------------------------

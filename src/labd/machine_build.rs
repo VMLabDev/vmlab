@@ -93,81 +93,87 @@ pub(super) async fn build_vm(
     let mut pending = None;
     // Backing disk + effective metadata: the variant the reference
     // resolves to, or the base (§6.6).
-    let (backing, meta, variant, disk_size, (template_vars, template_m1n1)) = match &vm_cfg.template
-    {
-        TemplateRef::Scratch => (None, None, None, vm_cfg.disk, (None, None)),
-        TemplateRef::Store {
-            arch,
-            name: tname,
-            version,
-            variant,
-        } => {
-            let resolved = cx
-                .store
-                .resolve(
-                    arch,
-                    tname,
-                    version.as_deref(),
-                    variant.as_ref(),
-                    Purpose::Lab,
-                )
-                .with_context(|| format!("vm \"{}\"", vm_cfg.name))?;
-            let template_vars =
-                crate::template::store::template_vars(&resolved.dir, &resolved.meta);
-            let template_m1n1 =
-                crate::template::store::template_m1n1(&resolved.dir, &resolved.meta);
-            (
-                Some(resolved.disk_path),
-                Some(resolved.meta),
-                resolved.variant,
-                None,
-                (template_vars, template_m1n1),
-            )
-        }
-        TemplateRef::Registry { reference, variant } => {
-            // A registry reference is pulled on first `up` if absent
-            // from the store, never re-pulled implicitly (PRD §6.4).
-            // Build NEVER downloads: an uncached template becomes a
-            // pending pull (placeholder hardware resolution below) so
-            // the daemon starts instantly; `ensure_pulled` binds the
-            // real parts at up/start/`pull` time, with progress.
-            let arch = vm_cfg.arch.clone().ok_or_else(|| {
-                anyhow!(
-                    "vm \"{}\": registry template needs an explicit arch",
-                    vm_cfg.name
-                )
-            })?;
-            // A version in the store without the variant this
-            // machine names is still a pull: of that variant.
-            let cached = crate::oci::cached_registry_template(reference, &arch, cx.store)?
-                .filter(|v| crate::oci::client::VariantWant::of(variant.as_ref()).held_by(&v.meta));
-            match cached {
-                Some(version) => {
-                    let resolved = version
-                        .select(variant.as_ref(), Purpose::Lab)
-                        .with_context(|| format!("vm \"{}\"", vm_cfg.name))?;
-                    let template_vars =
-                        crate::template::store::template_vars(&resolved.dir, &resolved.meta);
-                    let template_m1n1 =
-                        crate::template::store::template_m1n1(&resolved.dir, &resolved.meta);
-                    (
-                        Some(resolved.disk_path),
-                        Some(resolved.meta),
-                        resolved.variant,
-                        None,
-                        (template_vars, template_m1n1),
-                    )
-                }
-                None => {
-                    pending = Some(PullJob::Template {
-                        reference: reference.clone(),
+    let (backing, meta, variant, disk_size, (template_vars, template_m1n1, template_macos)) =
+        match &vm_cfg.template {
+            TemplateRef::Scratch => (None, None, None, vm_cfg.disk, (None, None, None)),
+            TemplateRef::Store {
+                arch,
+                name: tname,
+                version,
+                variant,
+            } => {
+                let resolved = cx
+                    .store
+                    .resolve(
                         arch,
+                        tname,
+                        version.as_deref(),
+                        variant.as_ref(),
+                        Purpose::Lab,
+                    )
+                    .with_context(|| format!("vm \"{}\"", vm_cfg.name))?;
+                let template_vars =
+                    crate::template::store::template_vars(&resolved.dir, &resolved.meta);
+                let template_m1n1 =
+                    crate::template::store::template_m1n1(&resolved.dir, &resolved.meta);
+                let template_macos =
+                    crate::template::store::template_macos(&resolved.dir, &resolved.meta);
+                (
+                    Some(resolved.disk_path),
+                    Some(resolved.meta),
+                    resolved.variant,
+                    None,
+                    (template_vars, template_m1n1, template_macos),
+                )
+            }
+            TemplateRef::Registry { reference, variant } => {
+                // A registry reference is pulled on first `up` if absent
+                // from the store, never re-pulled implicitly (PRD §6.4).
+                // Build NEVER downloads: an uncached template becomes a
+                // pending pull (placeholder hardware resolution below) so
+                // the daemon starts instantly; `ensure_pulled` binds the
+                // real parts at up/start/`pull` time, with progress.
+                let arch = vm_cfg.arch.clone().ok_or_else(|| {
+                    anyhow!(
+                        "vm \"{}\": registry template needs an explicit arch",
+                        vm_cfg.name
+                    )
+                })?;
+                // A version in the store without the variant this
+                // machine names is still a pull: of that variant.
+                let cached = crate::oci::cached_registry_template(reference, &arch, cx.store)?
+                    .filter(|v| {
+                        crate::oci::client::VariantWant::of(variant.as_ref()).held_by(&v.meta)
                     });
-                    (None, None, None, None, (None, None))
+                match cached {
+                    Some(version) => {
+                        let resolved = version
+                            .select(variant.as_ref(), Purpose::Lab)
+                            .with_context(|| format!("vm \"{}\"", vm_cfg.name))?;
+                        let template_vars =
+                            crate::template::store::template_vars(&resolved.dir, &resolved.meta);
+                        let template_m1n1 =
+                            crate::template::store::template_m1n1(&resolved.dir, &resolved.meta);
+                        let template_macos =
+                            crate::template::store::template_macos(&resolved.dir, &resolved.meta);
+                        (
+                            Some(resolved.disk_path),
+                            Some(resolved.meta),
+                            resolved.variant,
+                            None,
+                            (template_vars, template_m1n1, template_macos),
+                        )
+                    }
+                    None => {
+                        pending = Some(PullJob::Template {
+                            reference: reference.clone(),
+                            arch,
+                        });
+                        (None, None, None, None, (None, None, None))
+                    }
                 }
             }
-        }
-    };
+        };
 
     let resolved = crate::qemu::resolve_vm(vm_cfg, meta.as_ref(), cx.profiles)?;
     // A VM on vmlab-hv is refused anything its delivered phases cannot run;
@@ -260,6 +266,7 @@ pub(super) async fn build_vm(
             variant,
             template_vars,
             template_m1n1,
+            template_macos,
         },
     )
     .on_hypervisor(hypervisor, super::hypervisor::for_machine(cx.host, true));

@@ -245,11 +245,17 @@ pub fn open_port() -> (
 /// Whether a tty is a UART, where the host waits for the agent to speak
 /// first: COM1 (`ttyS`), a board's PL011 or mini UART (`ttyAMA`, phase
 /// raspi RV3), or the Samsung-type serial port of the Apple M1 machine
-/// (`ttySAC`, phase asahi card Z15).
+/// (`ttySAC`, phase asahi card Z15). On macOS every port is a callout node
+/// (`cu.`): the virtio port named for the agent is not a UART, and any
+/// other is the M1 machine's serial port (phase macos-m1, A5).
 fn is_uart(path: &std::path::Path) -> bool {
+    let text = path.to_string_lossy();
+    if cfg!(target_os = "macos") && text.starts_with("/dev/cu.") {
+        return text != format!("/dev/cu.{PORT_NAME}");
+    }
     ["/dev/ttyS", "/dev/ttyAMA", "/dev/ttySAC"]
         .iter()
-        .any(|p| path.to_string_lossy().starts_with(p))
+        .any(|p| text.starts_with(p))
 }
 
 pub struct UnixPlatform {
