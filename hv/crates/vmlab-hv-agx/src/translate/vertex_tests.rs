@@ -6,7 +6,10 @@ use super::*;
 use crate::exec::{self, Effects, Env};
 use crate::isa::{DecodeError, decode_one};
 use crate::program::from_parts;
-use crate::translate::{Bindings, ChannelKind, Stage, TexelFormat, translate};
+use crate::translate::{
+    Bindings, ChannelKind, DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, PUSH_DRAW_STATUS,
+    STEPS_PUSH_BYTES, Stage, TexelFormat, translate,
+};
 
 /// `load r8_r9_r10_r11, du0, r0, lsl 2, i32, xyzw, a`, the vertex fetch of
 /// the VS prolog for an attribute of four floats with a stride of 16.
@@ -643,6 +646,89 @@ fn st_var_writes_the_position_and_the_point_size() {
     let one = 1.0f32.to_bits();
     assert_eq!(fx.position, Some([0, 0, 0, one]));
     assert_eq!(fx.point_size, Some(one));
+}
+
+/// N3 of GZ33o (#2254): a draw's vertex shader that writes the point size
+/// takes the status word's push constants and, where the word has an
+/// address, raises [`DRAW_STATUS_POINT`] to the bits of a size past the
+/// host's largest point at [`DRAW_STATUS_POINT_LIMIT`]; a size within it,
+/// or a status of address 0, writes nothing. A background program's
+/// vertex shader (no `count_steps`) does not check.
+#[test]
+fn a_point_size_past_the_hosts_largest_point_is_raised_in_the_status_word() {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    const STATUS: u64 = 0x6000_0000;
+    let size = 600.0f32;
+    let mut code = Vec::new();
+    code.extend([0x62, 0x01]); // ldimm r0, 600.0
+    code.extend(size.to_bits().to_le_bytes());
+    code.extend(ST_VAR_R0_4_LAST);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let plain = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    assert!(plain.interface.writes_point_size);
+    assert!(!plain.interface.checks_point_size);
+    let checked = Bindings {
+        count_steps: true,
+        ..bindings()
+    };
+    let t = translate(&program, Stage::Vertex, &checked).unwrap();
+    assert!(t.interface.checks_point_size);
+    assert_eq!(t.interface.push_bytes, STEPS_PUSH_BYTES);
+    assert!(!t.interface.counts_steps, "no loop");
+    let memory = Memory::new(VA, |_| 0);
+    let mut push = vec![0u32; STEPS_PUSH_BYTES as usize / 4];
+    push[0] = TABLE as u32;
+    push[2] = ZERO as u32;
+    let run_with = |push: &[u32], limit: f32| -> (Effects, HashMap<u64, u32>) {
+        let words = RefCell::new(HashMap::from([
+            (STATUS + DRAW_STATUS_POINT, 0u32),
+            (STATUS + DRAW_STATUS_POINT_LIMIT, limit.to_bits()),
+        ]));
+        let read = |a: u64| {
+            memory
+                .word(a)
+                .or_else(|| words.borrow().get(&a).copied())
+        };
+        let store = |a: u64, v: u32| {
+            if a == STATUS + DRAW_STATUS_POINT {
+                words.borrow_mut().insert(a, v);
+                true
+            } else {
+                false
+            }
+        };
+        let env = Env {
+            frag_coord: [0.0; 4],
+            sample_id: 0,
+            invocation: [0; 3],
+            uniforms: &[0],
+            fetch: &none,
+            read: &none,
+            inputs: &exec::no_inputs,
+            vertex: [0, 0],
+            push,
+            memory: &read,
+            sample: &exec::no_samples,
+        };
+        let fx = exec::run_device(&t.spirv, &env, &store).unwrap();
+        (fx, words.into_inner())
+    };
+    let at = (PUSH_DRAW_STATUS / 4) as usize;
+    // No status address: the host does not check this draw.
+    let (fx, words) = run_with(&push, 256.0);
+    assert_eq!(fx.point_size, Some(size.to_bits()));
+    assert_eq!(words[&(STATUS + DRAW_STATUS_POINT)], 0);
+    push[at] = STATUS as u32;
+    push[at + 1] = (STATUS >> 32) as u32;
+    // Past llvmpipe's 256: raised to the size.
+    let (fx, words) = run_with(&push, 256.0);
+    assert_eq!(fx.point_size, Some(size.to_bits()));
+    assert_eq!(words[&(STATUS + DRAW_STATUS_POINT)], size.to_bits());
+    // Within a host limit of 8191.875 (RADV): nothing.
+    let (_, words) = run_with(&push, 8191.875);
+    assert_eq!(words[&(STATUS + DRAW_STATUS_POINT)], 0);
 }
 
 /// GZ26b2b: the layer and viewport word of Mesa's UVS (`enum uvs_group`:

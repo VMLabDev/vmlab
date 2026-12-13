@@ -2310,6 +2310,30 @@ fn triangle_scene_drawn(
     scissor: [u64; 4],
     one_draw: bool,
 ) -> Scene {
+    triangle_scene_with(vertices, cull_back, scissor, one_draw, None)
+}
+
+/// The triangle scene's vertices drawn as points of `size` pixels, in one
+/// draw of points (N3 of GZ33o, #2254).
+fn points_scene(vertices: &[[f32; 2]], size: f32) -> Scene {
+    triangle_scene_with(
+        vertices,
+        false,
+        [0, 0, WIDTH.into(), HEIGHT.into()],
+        true,
+        Some(size),
+    )
+}
+
+/// The triangle scene, its triangles in one draw when `one_draw` holds,
+/// and with `points` one draw of points of that size instead.
+fn triangle_scene_with(
+    vertices: &[[f32; 2]],
+    cull_back: bool,
+    scissor: [u64; 4],
+    one_draw: bool,
+    points: Option<f32>,
+) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
     let write = |va: u64, bytes: &[u8]| {
@@ -2337,7 +2361,10 @@ fn triangle_scene_drawn(
         vertices.len() as u32 - 1,
     );
     put32(p["clip_z"].as_u64().unwrap(), 0.0f32.to_bits());
-    put32(p["point_size"].as_u64().unwrap(), 1.0f32.to_bits());
+    put32(
+        p["point_size"].as_u64().unwrap(),
+        points.unwrap_or(1.0).to_bits(),
+    );
     let bytes: Vec<u8> = halves.iter().flat_map(|h| h.to_le_bytes()).collect();
     write(VS_UNIFORMS, &bytes);
     write(
@@ -2447,7 +2474,9 @@ fn triangle_scene_drawn(
     s.barrier(false)
         .vertex_shader(rel(VS_WORDS), 5)
         .ppp((RECORDS, record.len() as u64 / 4));
-    if one_draw {
+    if points.is_some() {
+        s.draw(0, vertices.len() as u64, 0);
+    } else if one_draw {
         s.draw(6, vertices.len() as u64 / 3 * 3, 0);
     } else {
         for n in 0..vertices.len() as u64 / 3 {
@@ -2551,6 +2580,45 @@ fn a_triangle_of_the_vertex_jobs_stream_is_drawn_between_the_clear_and_the_store
         assert!(near(got, TRI_COLOUR), "not culled at ({x}, {y}): {got:?}");
     }
     assert_eq!(renderer.cached_draws(), Some(1));
+}
+
+/// N3 of GZ33o (#2254): a point within the host's largest point is drawn
+/// at its size; a point past it, which the host would clamp without a
+/// word (llvmpipe's largest is 256 pixels, the guest's driver states
+/// 511.9375), is refused by name, with the size and the host's limit.
+#[test]
+fn a_point_past_the_hosts_largest_point_is_refused_by_name() {
+    let centre = [[0.0f32, 0.0]];
+    let scene = points_scene(&centre, 9.0);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let most = renderer.largest_point().unwrap();
+    eprintln!("the host's largest point: {most}");
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    // A point of 9 pixels at the centre: 4 pixels either side of it are
+    // the point's, 6 are not.
+    let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+    for (x, y) in [(cx, cy), (cx - 4, cy), (cx + 3, cy + 3)] {
+        let got = pixel_at(&scene, x, y);
+        assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
+    }
+    for (x, y) in [(cx - 6, cy), (cx, cy + 6)] {
+        let got = pixel_at(&scene, x, y);
+        assert!(near(got, COLOUR), "outside at ({x}, {y}): {got:?}");
+    }
+    let size = most * 2.0;
+    let scene = points_scene(&centre, size);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer).unwrap();
+    let notes = run_job(&scene, &mut renderer);
+    let want = format!("wrote a point size of {size}, past {most}, the largest point of");
+    assert!(
+        notes.iter().any(|n| n.contains(&want) && n.contains("N3 of GZ33o")),
+        "{notes:?}"
+    );
 }
 
 /// GZ28d: the triangle scene's one triangle (clip x -0.5 to 0.5, y -0.5

@@ -254,6 +254,12 @@ pub struct Shader {
     /// are [`translate::STEPS_PUSH_BYTES`], and its threads stop at the
     /// budget of the render and set the status word.
     pub steps: bool,
+    /// N3 of GZ33o (#2254): a vertex shader that writes the point size
+    /// and checks it against the host's largest point
+    /// (`translate::Interface::checks_point_size`): its draw's push
+    /// constants are [`translate::STEPS_PUSH_BYTES`], and a draw of points
+    /// gives it the status word ([`Plan::checks_points`]).
+    pub point_check: bool,
     /// A vertex shader that stores to guest memory (GZ18b): the
     /// rasterization shader of Mesa's geometry shader, which writes the
     /// transform feedback. Its draw needs `vertexPipelineStoresAndAtomics`.
@@ -323,6 +329,7 @@ impl Shader {
             flat_last: false,
             computed_push: false,
             steps: false,
+            point_check: false,
             stores: false,
             probe: None,
             table: Vec::new(),
@@ -800,7 +807,7 @@ impl Plan {
     /// thread's steps and the address of the status word after those
     /// (#1889).
     pub fn push_bytes(&self, d: &Draw) -> u32 {
-        if self.counts_steps(d) {
+        if self.counts_steps(d) || self.shaders[d.vs].point_check {
             translate::STEPS_PUSH_BYTES
         } else if self.computed(d) {
             translate::COMPUTED_PUSH_BYTES
@@ -822,6 +829,15 @@ impl Plan {
     /// Whether a shader of a draw counts the steps of its loops (#1889).
     pub fn counts_steps(&self, d: &Draw) -> bool {
         self.shaders[d.vs].steps || self.shaders[d.fs].steps
+    }
+
+    /// N3 of GZ33o (#2254): whether the host draws points of `d` at the
+    /// size its vertex shader writes, and the shader checks that size
+    /// against the host's largest point: a draw of points, or of
+    /// triangles in the polygon mode `Point`.
+    pub fn checks_points(&self, d: &Draw) -> bool {
+        self.shaders[d.vs].point_check
+            && (d.topology == Topology::Points || d.raster.polygon == PolygonMode::Point)
     }
 
     /// Whether a draw runs a probe first: a shader of it is in the probe
@@ -2518,6 +2534,7 @@ fn build(
         heap,
         computed_push: i.computed,
         steps: i.counts_steps,
+        point_check: i.checks_point_size,
         stores: i.stores,
         probe: (computed == Computed::Probe).then_some(source),
         table: table_uses,
