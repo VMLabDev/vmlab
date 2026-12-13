@@ -354,11 +354,11 @@ fn a_compressed_firmlink_list_is_read() {
         assert!(e.contains(why) && e.contains("FB14"), "{why}: {e}");
     }
     assert!(
-        decompressed(b"made-up", 100)
+        decompressed(b"made-up", None, 100)
             .unwrap_err()
             .contains("7 bytes")
     );
-    assert!(decompressed(&[0; 20], 100).unwrap_err().contains("magic"));
+    assert!(decompressed(&[0; 20], None, 100).unwrap_err().contains("magic"));
 }
 
 #[test]
