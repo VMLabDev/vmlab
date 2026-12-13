@@ -385,6 +385,107 @@ pub fn render_count(count: u32, carry: u32) -> u64 {
     u64::from(carry) << 32 | u64::from(count)
 }
 
+/// The most parts one render may run in (GD29 of GZ32l, design row GZ31t,
+/// GQ14 answered O1 by the operator): a job whose render needs more is
+/// refused by name. As [`MAX_RESUMES`] for a kernel: at up to
+/// [`SUBMISSION_BOUND_NS`] a part, about seven minutes of the host's
+/// queue for one guest job.
+pub const MAX_RENDER_PARTS: u32 = 4096;
+
+/// One part of a render that runs in parts by screen regions (GD29 of
+/// GZ32l): a rectangle of the render area, in pixels, on every layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Region {
+    /// The pixels of the region.
+    pub fn pixels(&self) -> u64 {
+        u64::from(self.width) * u64::from(self.height)
+    }
+
+    /// `(x, y, width, height)` cut to the region: the scissor of a draw in
+    /// a part (GD29). A rectangle that the region does not meet is empty,
+    /// at the region's corner.
+    pub fn clip(&self, rect: (i32, i32, u32, u32)) -> (i32, i32, u32, u32) {
+        let (x, y, w, h) = (
+            i64::from(rect.0),
+            i64::from(rect.1),
+            i64::from(rect.2),
+            i64::from(rect.3),
+        );
+        let (rx, ry) = (i64::from(self.x), i64::from(self.y));
+        let (rx1, ry1) = (rx + i64::from(self.width), ry + i64::from(self.height));
+        let x0 = x.clamp(rx, rx1);
+        let y0 = y.clamp(ry, ry1);
+        let x1 = (x + w).clamp(x0, rx1);
+        let y1 = (y + h).clamp(y0, ry1);
+        let to = |v: i64| i32::try_from(v).expect("a coordinate of the region");
+        let len = |v: i64| u32::try_from(v).expect("a size of the region");
+        (to(x0), to(y0), len(x1 - x0), len(y1 - y0))
+    }
+}
+
+/// The part of a render of `extent` pixels that starts at pixel `start`
+/// (counted along rows, then down) and holds at most `max` pixels, at
+/// least one (GD29 of GZ32l): whole rows when the part starts a row and
+/// one row fits, else a run within one row, as [`part`] cuts a launch.
+/// The parts from 0, each starting where the one before ended, cover
+/// every pixel of the render area once.
+pub fn render_part(extent: (u32, u32), start: u64, max: u64) -> Region {
+    let (w, h) = (u64::from(extent.0.max(1)), u64::from(extent.1.max(1)));
+    let max = max.max(1);
+    let (sx, sy) = (start % w, start / w);
+    let to_u32 = |v: u64| u32::try_from(v).expect("a size of the render area");
+    if sx == 0 && w <= max {
+        let rows = (max / w).min(h - sy);
+        Region {
+            x: 0,
+            y: to_u32(sy),
+            width: to_u32(w),
+            height: to_u32(rows),
+        }
+    } else {
+        Region {
+            x: to_u32(sx),
+            y: to_u32(sy),
+            width: to_u32(max.min(w - sx)),
+            height: 1,
+        }
+    }
+}
+
+/// The pixels of the first part of a render in parts (GD30 of GZ32l): as
+/// many as `budget`, the steps of a render, holds at
+/// [`MAX_THREAD_STEPS`] a pixel, at least one: 512 at
+/// [`MAX_RENDER_STEPS`]. With no overdraw the count of the render cannot
+/// refuse it, because no thread takes more than [`MAX_THREAD_STEPS`].
+pub fn first_render_part(budget: u64) -> u64 {
+    (budget / MAX_THREAD_STEPS).max(1)
+}
+
+/// The most steps one thread of a render took, from the word of the most
+/// chunks one thread reached (`translate::DRAW_STATUS_MOST`, GD30 of
+/// GZ32l): a chunk more than those, because the steps short of a chunk
+/// are not counted.
+pub fn thread_most_steps(chunks: u32) -> u64 {
+    (u64::from(chunks) + 1) << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT
+}
+
+/// The pixels of the next part of a render in parts, after a part of
+/// `pixels` (GD30 of GZ32l): as many as `budget` holds at twice `most`,
+/// the most steps one thread of the render has taken so far
+/// ([`thread_most_steps`]), at most eight times `pixels`, as
+/// [`next_part`] grows a launch, and at least one.
+pub fn next_render_part(pixels: u64, budget: u64, most: u64) -> u64 {
+    let held = budget / most.max(1).saturating_mul(2);
+    held.min(pixels.max(1).saturating_mul(8)).max(1)
+}
+
 fn read_bytes(read: &mut Read, va: u64, len: usize, what: &str) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; len];
     read(va, &mut buf).map_err(|e| format!("{what} at {va:#x}: {e}"))?;

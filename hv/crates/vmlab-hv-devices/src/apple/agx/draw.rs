@@ -686,6 +686,24 @@ impl ZsPlan {
     }
 }
 
+/// How a render past its budget of steps runs (GD30 and GD31 of GZ32l,
+/// design row GZ31t).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenderParts {
+    /// No fragment program stores: the render runs whole first, and when
+    /// the render's count refuses it, again in parts by screen regions.
+    /// Nothing of it has reached guest RAM, because the write-back has not
+    /// run.
+    AfterRefusal,
+    /// A fragment program stores, and a fragment that has stored cannot
+    /// run again: the render runs in parts from the start and no part
+    /// runs twice.
+    FromTheStart,
+    /// The render is not split, for the reason named: it keeps the
+    /// refusal by name.
+    Never(&'static str),
+}
+
 /// The draws of a fragment job.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
@@ -808,6 +826,33 @@ impl Plan {
     /// stores visible to the draws after it.
     pub fn resumes_before(&self, n: usize) -> bool {
         n > 0 && n <= self.draws.len() && self.shaders[self.draws[n - 1].vs].stores
+    }
+
+    /// How the render of the job runs past its budget of steps (GD30 and
+    /// GD31 of GZ32l, design row GZ31t). `probe` is the pass of a probe
+    /// (GZ24).
+    pub fn render_parts(&self, probe: bool) -> RenderParts {
+        let fragment_steps = self.draws.iter().any(|d| self.shaders[d.fs].steps);
+        if !fragment_steps {
+            return RenderParts::Never(
+                "no fragment program of the render counts its steps, and regions of the screen do not divide vertex work (GD31 of GZ32l)",
+            );
+        }
+        if self.draws.iter().any(|d| self.shaders[d.vs].stores) {
+            return RenderParts::Never(
+                "a vertex program of the render stores, and its vertex stage would store once for each part (GD31 of GZ32l)",
+            );
+        }
+        if probe {
+            return RenderParts::Never(
+                "the probe of a computed texture runs whole, because its sets are one render's (GU28 of GZ32l)",
+            );
+        }
+        if self.draws.iter().any(|d| self.shaders[d.fs].stores) {
+            RenderParts::FromTheStart
+        } else {
+            RenderParts::AfterRefusal
+        }
     }
 
     /// Whether a draw of the job has a shader that stores to guest memory,

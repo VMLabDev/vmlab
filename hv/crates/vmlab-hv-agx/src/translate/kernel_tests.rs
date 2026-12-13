@@ -10,8 +10,8 @@ use crate::exec::{self, DeviceMemory, Grid};
 use crate::program::from_parts;
 use crate::spirv::num;
 use crate::translate::{
-    Bindings, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, PAGE, PUSH_BYTES, RENDER_CHUNK_SHIFT,
-    TABLE_SECOND, TABLE_TOP, translate,
+    Bindings, DRAW_STATUS_BYTES, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_MOST, PAGE,
+    PUSH_BYTES, RENDER_CHUNK_SHIFT, TABLE_SECOND, TABLE_TOP, translate,
 };
 
 /// `mov $r0, thread_in_grid_x`.
@@ -678,9 +678,10 @@ fn run_draw(spirv: &[u32], push: &[u32]) -> Vec<(u64, u32)> {
 
 /// The words of a draw's status buffer (#1908): the status word, the
 /// render's count of chunks, the host's limit of them and the carry of
-/// the count (#1916).
-fn status_buffer(limit: u32) -> [u32; 4] {
-    [0, 0, limit, 0]
+/// the count (#1916), and the most chunks one thread reached (GD30 of
+/// GZ32l), in a buffer of `DRAW_STATUS_BYTES`.
+fn status_buffer(limit: u32) -> [u32; 8] {
+    [0, 0, limit, 0, 0, 0, 0, 0]
 }
 
 /// Run a draw's module once on the status buffer `status`, as one
@@ -689,11 +690,11 @@ fn status_buffer(limit: u32) -> [u32; 4] {
 fn run_draw_on(
     spirv: &[u32],
     push: &[u32],
-    status: &std::cell::RefCell<[u32; 4]>,
+    status: &std::cell::RefCell<[u32; 8]>,
 ) -> Vec<(u64, u32)> {
     let memory = Memory::new(true);
     let word = |a: u64| {
-        (DRAW_STATUS..DRAW_STATUS + 16)
+        (DRAW_STATUS..DRAW_STATUS + DRAW_STATUS_BYTES)
             .contains(&a)
             .then(|| ((a - DRAW_STATUS) / 4) as usize)
     };
@@ -706,7 +707,10 @@ fn run_draw_on(
         if let Some(i) = word(a) {
             status.borrow_mut()[i] = v;
         }
-        if a != DRAW_STATUS + DRAW_STATUS_COUNT && a != DRAW_STATUS + DRAW_STATUS_CARRY {
+        if a != DRAW_STATUS + DRAW_STATUS_COUNT
+            && a != DRAW_STATUS + DRAW_STATUS_CARRY
+            && a != DRAW_STATUS + DRAW_STATUS_MOST
+        {
             writes.borrow_mut().push((a, v));
         }
         true
@@ -972,6 +976,32 @@ fn overdraw_of_a_looping_fragment_shader_stops_at_the_steps_of_the_render() {
     }
 }
 
+/// GD30 of GZ32l: each thread raises the word of the most chunks one
+/// thread of the render reached ([`DRAW_STATUS_MOST`]) to its own count,
+/// once a chunk, beside its add to the render's count. A thread of the
+/// loop of 101 passes reaches three chunks: after any number of them the
+/// word is three, while the count adds them all. A word the host left
+/// higher stays.
+#[test]
+fn the_most_chunks_of_one_thread_are_the_word_beside_the_renders_count() {
+    let mut code = loop_101();
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Fragment, &draw_bindings()).unwrap();
+    let chunks = ((101 * LOOP_101_PASS) >> RENDER_CHUNK_SHIFT) as u32;
+    let most = (DRAW_STATUS_MOST / 4) as usize;
+    let status = std::cell::RefCell::new(status_buffer(u32::MAX));
+    let push = draw_push(u64::MAX);
+    for n in 1..=4 {
+        assert_eq!(run_draw_on(&t.spirv, &push, &status), Vec::new());
+        assert_eq!(status.borrow()[1], n * chunks);
+        assert_eq!(status.borrow()[most], chunks, "after {n} threads");
+    }
+    status.borrow_mut()[most] = 40;
+    assert_eq!(run_draw_on(&t.spirv, &push, &status), Vec::new());
+    assert_eq!(status.borrow()[most], 40);
+}
+
 /// GD28 of GZ31y: a draw of few fragments under the budgets the host now
 /// gives, a thread's most of 2^23 steps and a render's count. Under the
 /// old share of a render of 1,000 pixels at 500 steps a pixel (half a
@@ -1048,7 +1078,7 @@ fn a_render_count_that_would_wrap_carries_and_stops_the_render() {
         vec![(DRAW_STATUS, 1)],
         "the invocation that wraps the count"
     );
-    assert_eq!(*status.borrow(), [1, 0, u32::MAX, 1]);
+    assert_eq!(status.borrow()[..4], [1, 0, u32::MAX, 1]);
     status.borrow_mut()[0] = 0;
     assert_eq!(
         run_draw_on(&t.spirv, &push, &status),
@@ -1056,11 +1086,13 @@ fn a_render_count_that_would_wrap_carries_and_stops_the_render() {
         "the invocation after the wrap"
     );
     // It added its first chunk and stopped there.
-    assert_eq!(*status.borrow(), [1, 1, u32::MAX, 1]);
+    assert_eq!(status.borrow()[..4], [1, 1, u32::MAX, 1]);
     // Without the carry the same invocation runs whole under that limit.
     let status = std::cell::RefCell::new(status_buffer(u32::MAX));
     assert_eq!(run_draw_on(&t.spirv, &push, &status), Vec::new());
-    assert_eq!(*status.borrow(), [0, 3, u32::MAX, 0]);
+    assert_eq!(status.borrow()[..4], [0, 3, u32::MAX, 0]);
+    // GZ32l: and the most chunks of one thread beside the count.
+    assert_eq!(status.borrow()[(DRAW_STATUS_MOST / 4) as usize], 3);
 }
 
 /// #1908: a draw's status word at address 0 has no render count either: a
@@ -1082,7 +1114,7 @@ fn a_draw_without_a_status_word_counts_no_render_steps() {
         run_draw_on(&t.spirv, &push, &status),
         vec![(DEVICE_PAGE, 101)]
     );
-    assert_eq!(*status.borrow(), [0, 0, 0, 0]);
+    assert_eq!(*status.borrow(), [0; 8]);
 }
 
 /// #1889: only a draw's shader with a loop counts its steps. A background

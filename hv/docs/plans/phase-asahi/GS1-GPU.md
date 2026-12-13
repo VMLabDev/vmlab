@@ -2181,6 +2181,11 @@ O3 or O4.
   about six seconds, which still holds the 37 at the full budget.
   Recommended: O2. Only the operator can weigh a guest that holds the
   GPU against a refused job.
+  **Answered by the operator (2026-12-13, via the overseer) for card
+  #2165: O1, `MAX_RENDER_PARTS` = 4,096**, about seven minutes of the
+  host GPU for one guest job at most. GU27 of section "GZ32l (design row
+  GZ31t)" of `GZ31-REPORT.md` notes that the guest's wait and the model's
+  own `JOB_TIMEOUT_NS` end a job long before that.
 - **GQ15. May GZ31s use the GPU of helios once?** The rules of this card
   allow the GPU only where a card says so, and the time of a render at
   its whole budget on RADV was never measured (GU25, R1 of GZ31q).
@@ -2204,6 +2209,9 @@ O3 or O4.
   stays for a render past its budget: 5 or 6 of the 37, about 400 to 480
   cases of the list (*est.*), and more on a host whose budget shrank.
   O3: decide on the table of GZ31s. Recommended: O3.
+  **Decided by the board lead for card #2165: O1, GZ31t is built.** The
+  board calls the row GZ32l, because it used GZ31t for #2126: section
+  "GZ32l (design row GZ31t)" of `GZ31-REPORT.md`.
 
 ### Risks of GS3
 

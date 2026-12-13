@@ -24,6 +24,8 @@
 # container instead, no host GPU and no lock (MD15, card #1958), as
 # measure/gz27c/run.sh lavapipe does; GZ28_LOG is vmlab-hv's log filter
 # (VMLAB_HV_LOG) on either side, GZ28_TIMEOUT the seconds of a lavapipe run;
+# VMLAB_HV_AGX_RENDER_STEPS pins the budget of a render's steps on either
+# side (GZ32a; into the container since GZ32l, #2165);
 # GZ28_PRINT=1 prints each case's output and the end of its .qpa log into
 # the run's log (card #1969); GZ28_VALIDATE=1 adds Khronos validation with
 # GPU-assisted checks to a lavapipe run, its messages in results/vvl-<time>.txt.
@@ -102,6 +104,7 @@ for line in sys.stdin:
 		-e LIST="$what" -e FROM="$from" -e COUNT="$count" -e EVERY="$every" \
 		-e TEST="$test" -e GZ28_TIMEOUT="${GZ28_TIMEOUT:-1800}" -e OUT="lavapipe-$what-$from-$stamp.txt" -e STAMP="$stamp" \
 		-e VALIDATE="${GZ28_VALIDATE:-}" -e HVLOG="${VMLAB_HV_LOG:-}" \
+		-e RENDER_STEPS="${VMLAB_HV_AGX_RENDER_STEPS:-}" \
 		-e VMLAB_HV_TEST_APPLE_GZ28_PRINT="${GZ28_PRINT:-}" \
 		-e VMLAB_HV_TEST_APPLE_GZ28_BATCH="${GZ28_BATCH:-0}" \
 		-e NAMES="${GZ28_NAMES:+/in/names.txt}" -e CASES="${GZ28_CASES:+/in/cases.txt}" \
@@ -126,6 +129,7 @@ if [ -n "$VALIDATE" ]; then
 	export VK_KHRONOS_VALIDATION_LOG_FILENAME=/out/vvl-$STAMP.txt
 fi
 [ -z "$HVLOG" ] || export VMLAB_HV_LOG="$HVLOG"
+[ -z "$RENDER_STEPS" ] || export VMLAB_HV_AGX_RENDER_STEPS="$RENDER_STEPS"
 cd /tmp
 VK_DRIVER_FILES="$icd" VMLAB_HV_BIN=/in/vmlab-hv \
 	VMLAB_HV_TEST_APPLE_GZ22_LINUX=/in/linux.macho VMLAB_HV_TEST_APPLE_GZ22_DEQP=/in/deqp.img \
