@@ -359,7 +359,10 @@ fn a_line_wider_than_the_hosts_widest_is_refused_by_name() {
     let widest = raster(Topology::Lines, &ppp).unwrap().line_width;
     assert_eq!(widest, 16.0);
     let e = host_line_width("radv", [5.0, widest], Some(8.0)).unwrap_err();
-    assert!(e.contains("16 pixels wide, past the 8 of radv's lineWidthRange"), "{e}");
+    assert!(
+        e.contains("16 pixels wide, past the 8 of radv's lineWidthRange"),
+        "{e}"
+    );
     assert_eq!(host_line_width("radv", [1.0, 5.0, 8.0], Some(8.0)), Ok(()));
     assert_eq!(host_line_width("lavapipe", [widest], Some(255.0)), Ok(()));
     assert_eq!(host_line_width("radv", [], Some(8.0)), Ok(()));
