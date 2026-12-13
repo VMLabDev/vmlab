@@ -4145,6 +4145,7 @@ dependencies = [
  "vmlab-cinit-proto",
  "vmlab-disk",
  "vmlab-hv-display",
+ "vmlab-hv-firmware",
  "vmlab-hv-proto",
  "vmlab-tap",
  "wcl_lang",
