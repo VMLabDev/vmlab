@@ -2431,6 +2431,9 @@ not known (GU29).
 - **GU29.** Which cases of the test tree end with a part refused by the
   count (GR26). None of the 37. GZ32o counts the refusals in the lists
   it runs.
+  Card #2195 (GZ32v, design row GZ32o) ran the 37 only, at the full
+  budget and at a tenth: none was refused in a part (I5 of section
+  "GZ32v (design row GZ32o)" of `GZ31-REPORT.md`).
 - **GU30.** Whether the guest's other vCPUs run while one is held in a
   job, and at what length of a job the guest warns of a stalled CPU.
   GZ32n reads the first from the VMM and measures the second on
