@@ -25,8 +25,8 @@
 //! - The two thresholds and the drain period (DR1 to DR3) keep what is
 //!   written: no interrupt and no drain timer reads them yet (DK6 waits by
 //!   `asahi:D7`).
-//! - The receive registers (DR7 to DR10) read 0: no byte waits. Input is
-//!   DK5, which waits by `asahi:D7`.
+//! - Input (DK5) waits in a bounded FIFO. DR7 and DR10 report its level.
+//!   DR8 takes one byte and DR9 takes up to four, low byte first.
 //! - The far end (DR11), the two pages at `0x8000` and `0xc000`, reads 0
 //!   and ignores a write: the kernel reads its receive register once at
 //!   the start to drop a byte of its own output, and an empty FIFO has
@@ -40,7 +40,7 @@
 //!   running kernel would make if it left the published driver.
 //! - Snapshot and reset (DK3, MR4): the stored registers, in one section.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::Write;
 use std::sync::Arc;
 
@@ -69,6 +69,8 @@ pub const DATA_TX_FREE: u64 = 0x4014;
 /// DR7 to DR10: the receive side.
 pub const RX_STATUS: u64 = 0x4018;
 pub const DATA_RX8: u64 = 0x401c;
+pub const DATA_RX16: u64 = 0x4020;
+pub const DATA_RX24: u64 = 0x4024;
 pub const DATA_RX32: u64 = 0x4028;
 pub const DATA_RX_COUNT: u64 = 0x402c;
 /// DR11: the far end's two pages, from here to the end of range 0.
@@ -85,9 +87,14 @@ pub const ERR_IRQ_FLAGS: u64 = 0x0c;
 /// (DS5, DU4).
 pub const TX_FREE: u32 = 0x1ff;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// DU4 is open. Use the largest level DR7 can report in seven bits.
+pub const RX_DEPTH: usize = 0x7f;
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct State {
+    #[serde(default)]
+    rx: VecDeque<u8>,
     tx_threshold: u32,
     rx_threshold: u32,
     drain_period: u32,
@@ -150,14 +157,38 @@ impl DockChannelUart {
         let _ = self.out.flush();
     }
 
+    pub fn can_receive(&self) -> usize {
+        RX_DEPTH - self.state.rx.len()
+    }
+
+    /// Take only the prefix that fits, leaving the rest with the host.
+    pub fn receive(&mut self, bytes: &[u8]) -> usize {
+        let count = self.can_receive().min(bytes.len());
+        self.state.rx.extend(&bytes[..count]);
+        count
+    }
+
     fn read_fifo(&mut self, offset: u64) -> u32 {
         match offset {
             TX_THRESHOLD => self.state.tx_threshold,
             RX_THRESHOLD => self.state.rx_threshold,
             DRAIN_PERIOD => self.state.drain_period,
             DATA_TX_FREE => TX_FREE,
-            // The send registers read 0, and no byte waits to be received.
-            DATA_TX8..=DATA_TX32 | RX_STATUS..=DATA_RX_COUNT => 0,
+            DATA_TX8..=DATA_TX32 => 0,
+            RX_STATUS | DATA_RX_COUNT => self.state.rx.len() as u32,
+            DATA_RX8 => {
+                // DU5 is open. Count before popping so the last NUL differs from empty.
+                let level = self.state.rx.len() as u32;
+                level | (u32::from(self.state.rx.pop_front().unwrap_or_default()) << 8)
+            }
+            DATA_RX16..=DATA_RX32 => {
+                let width = 2 + ((offset - DATA_RX16) / 4) as usize;
+                let mut bytes = [0; 4];
+                for byte in &mut bytes[..width] {
+                    *byte = self.state.rx.pop_front().unwrap_or_default();
+                }
+                u32::from_le_bytes(bytes)
+            }
             FAR_END.. => 0,
             _ => {
                 self.unknown(0, offset, false);
@@ -273,7 +304,14 @@ impl Snapshot for DockChannelUart {
     }
 
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
-        self.state = super::load_json(&self.state_id(), state)?;
+        let restored: State = super::load_json(&self.state_id(), state)?;
+        if restored.rx.len() > RX_DEPTH {
+            return Err(DeviceError::State(format!(
+                "{}: more bytes than the FIFO holds",
+                self.state_id()
+            )));
+        }
+        self.state = restored;
         Ok(())
     }
 }

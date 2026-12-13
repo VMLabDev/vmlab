@@ -246,3 +246,36 @@ fn dk3_a_reset_clears_every_stored_register() {
     assert_eq!(registers(&uart, &mut irq), [0; 7]);
     assert_eq!(read(&mut *uart.lock(), DATA_TX_FREE), TX_FREE);
 }
+
+#[test]
+fn dk5_reads_in_order_at_each_width_and_distinguishes_nul_from_empty() {
+    let (uart, _, _) = port();
+    let uart = &mut *uart.lock();
+    assert_eq!(uart.receive(b"abcdefghij\0"), 11);
+    assert_eq!(read(uart, RX_STATUS), 11);
+    assert_eq!(read(uart, DATA_RX8), 0x610b);
+    assert_eq!(read(uart, DATA_RX16), 0x6362);
+    assert_eq!(read(uart, DATA_RX24), 0x666564);
+    assert_eq!(read(uart, DATA_RX32), 0x6a696867);
+    assert_eq!(read(uart, DATA_RX_COUNT), 1);
+    assert_eq!(read(uart, DATA_RX8), 1);
+    assert_eq!(read(uart, DATA_RX8), 0);
+    assert_eq!(read(uart, RX_STATUS), 0);
+    uart.receive(b"xy");
+    assert_eq!(read(uart, DATA_RX32), 0x7978);
+}
+
+#[test]
+fn dk5_a_full_fifo_survives_restore_and_reset_empties_it() {
+    let (uart, _, _) = port();
+    let uart = &mut *uart.lock();
+    assert_eq!(uart.receive(&[7; RX_DEPTH + 1]), RX_DEPTH);
+    assert_eq!(uart.receive(b"x"), 0);
+    let saved = uart.save_state().unwrap();
+    uart.reset().unwrap();
+    assert_eq!(uart.can_receive(), RX_DEPTH);
+    uart.restore_state(&saved).unwrap();
+    assert_eq!(read(uart, RX_STATUS), 127);
+    assert_eq!(read(uart, DATA_RX8), 0x077f);
+    assert_eq!(uart.receive(b"xy"), 1);
+}

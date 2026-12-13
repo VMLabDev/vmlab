@@ -908,6 +908,7 @@ pub struct Peripherals {
     agent: Option<(Arc<Mutex<S5lUart>>, HostSocket)>,
     /// The DockChannel UART (card #1774).
     dockchannel: Arc<Mutex<DockChannelUart>>,
+    dockchannel_socket: Option<HostSocket>,
     /// The 16K pages outside RAM and the devices that were accessed: each
     /// is logged once.
     absent: Mutex<BTreeSet<u64>>,
@@ -1086,6 +1087,12 @@ impl Peripherals {
             let mut bytes = [0u8; uart::FIFO_SIZE];
             let room = uart.can_receive();
             let count = socket.read(&mut bytes[..room]);
+            uart.receive(&bytes[..count]);
+        }
+        if let Some(socket) = &self.dockchannel_socket {
+            let mut uart = self.dockchannel.lock();
+            let mut bytes = [0; dockchannel::RX_DEPTH];
+            let count = socket.read(&mut bytes[..uart.can_receive()]);
             uart.receive(&bytes[..count]);
         }
         self.cores.poll();
@@ -2869,6 +2876,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             })?;
     let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(log)];
     let mut console = None;
+    let mut dockchannel_socket = None;
     let port_of = |com: ComPort| {
         desc.ports
             .iter()
@@ -2878,8 +2886,13 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         let socket = HostSocket::bind_buffered(&port.socket, COM1_BACKLOG).map_err(|e| {
             VmmError::Other(format!("serial socket {}: {e}", port.socket.display()))
         })?;
-        outputs.push(Box::new(socket.output()));
-        console = Some(socket);
+        // Opt in by node name. Never mix proxy bytes with console input.
+        if port.name == "dockchannel-uart" {
+            dockchannel_socket = Some(socket);
+        } else {
+            outputs.push(Box::new(socket.output()));
+            console = Some(socket);
+        }
     }
     let mut serial = S5lUart::new(SerialOut::new(Box::new(Tee(outputs))));
     serial.set_irq(Aic::irq_line(&aic, map::UART0_IRQ));
@@ -2912,9 +2925,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 device: "dockchannel-uart",
                 reason: format!("cannot open its log {}: {e}", dockchannel_path.display()),
             })?;
-    let dockchannel = Arc::new(Mutex::new(DockChannelUart::new(SerialOut::new(Box::new(
-        dockchannel_out,
-    )))));
+    let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(dockchannel_out)];
+    if let Some(socket) = &dockchannel_socket {
+        outputs.push(Box::new(socket.output()));
+    }
+    let dock = DockChannelUart::new(SerialOut::new(Box::new(Tee(outputs))));
+    let dockchannel = Arc::new(Mutex::new(dock));
     place(
         map::DOCKCHANNEL,
         dockchannel::FIFO_SIZE,
@@ -3515,6 +3531,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             console,
             agent,
             dockchannel,
+            dockchannel_socket,
             absent: Mutex::new(BTreeSet::new()),
             aic,
             wdt,
