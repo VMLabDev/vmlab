@@ -165,6 +165,8 @@ pub(super) struct Dispatches<'a> {
     /// (#1882, #1912), so the wait has images and copies to write back
     /// even when no command buffer is left to submit.
     submitted: bool,
+    /// The submissions of this job so far, over its waits (GD32).
+    job_submissions: u64,
     /// The uniform buffers and descriptor pools of the recorded dispatches:
     /// freed after the wait.
     held: Vec<Allocation>,
@@ -207,6 +209,7 @@ impl<'a> Dispatches<'a> {
             cb: vk::CommandBuffer::null(),
             recorded: 0,
             submitted: false,
+            job_submissions: 0,
             held: Vec::new(),
             pools: Vec::new(),
             textures: Vec::new(),
@@ -1299,8 +1302,9 @@ impl<'a> Dispatches<'a> {
                     // The budget the last submission sized.
                     push[40..48].copy_from_slice(&self.gpu.step_budget.to_le_bytes());
                     self.record_part(k, set, &push, part, dispatch.at, true)?;
-                    self.gpu.resumes += 1;
                     (took, saved) = self.submit_part()?;
+                    // Counted once it ran: a late job stops before it (GD32).
+                    self.gpu.resumes += 1;
                 }
                 if resumes != 0 {
                     log::debug!(
@@ -1399,6 +1403,14 @@ impl<'a> Dispatches<'a> {
     /// Submit the command buffer and wait for it; the time of the
     /// submission and whether a thread saved itself (#1912).
     unsafe fn submit_and_wait(&mut self) -> VkResult<(cdm::SubmissionTime, bool)> {
+        // GD32: no submission after the job's first past its deadline.
+        if self.job_submissions != 0 {
+            self.gpu.deadline_checked(&format!(
+                "submission {} of the job's launches",
+                self.job_submissions
+            ))?;
+        }
+        self.job_submissions += 1;
         // SAFETY: the function's contract: a command buffer of this device
         // in the recording state.
         unsafe {

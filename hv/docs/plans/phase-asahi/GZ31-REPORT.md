@@ -263,6 +263,227 @@ GZ28_DIR=/home/vmlab/src/stc/b2071 hv/docs/plans/phase-asahi/measure/gz28/run.sh
 slices one after the other and resumes a slice that the timeout cut after
 its last recorded case.
 
+## GZ32t: a computed descriptor at an address that is not mapped (Q2, Q3 of GZ32o, card #2193)
+
+Codes `O1` to `O7` belong to this section. Its sources are Q2 and Q3 of
+GZ32o, Z9 of GZ31z and U1 of GZ31t. No Apple file is in the repo or in CI
+(C2). The card ran on lavapipe only, in the container of MD15: no host GPU
+and no lock.
+
+- **O1. The cause of Q2 is rung 3 of GD18 (GX16), not a wrong key.**
+  `descriptorset_random`'s `dynindexed` and `runtimesize` cases index each
+  array by `[accum + i]`, and after each read do `accum |= temp - d`, where
+  `d` is the number the descriptor holds
+  (`vktBindingDescriptorSetRandomTests.cpp` of the deqp assets, read for
+  facts). The real draw reads `temp == d`, so `accum` stays 0. The probe
+  reads zero at a computed offset, so `accum` is `-d` or below, and the
+  next index is below zero. The sample's offset register holds 32 bits,
+  and the key is the 64-bit base plus that offset as an unsigned number:
+  2^32 past the set. This matches the keys of GZ32o: every key with no entry is
+  `0x30fc...` to `0x30ff...`, and the job's descriptor sets are at
+  `0x2fff...`. All 59 cases of Q2 are `dynindexed` or `runtimesize`.
+  `translate::key_address` takes the bits below the tag, as it should. No
+  index goes past the array that a set binds, other than from such a
+  value.
+- **O2. The refusal by name.** The translation moves bit 31 of a 32-bit
+  offset of a computed key (`computed_key`, so a sample, an `imgw` and a
+  computed state store) to bit 56 of the key, `translate::BELOW_ZERO_KEY`,
+  above the tag and below `SAMPLER_KEY`. `draw::read_table`, which draws
+  and kernels both call, asks `translate::below_zero` first. When a key of
+  the probe has that bit, the renderer refuses before it reads a
+  descriptor: "rung 3 of GD18 (GX16): N key(s) at a 32-bit descriptor
+  offset below zero, the first X of the sample at byte N of the main part
+  (or the preamble, the `imgw`, the vertex shader;
+  `translate::tag_place`): an offset the program computes from a value it
+  loaded at a computed offset, which the probe loads as zero ...; the
+  table is not read". The line names the sample whose offset is below
+  zero, not the load before it: no dataflow is traced. Rung 3 is not
+  built.
+- **O3. Tests.** `computed::tests::a_probe_key_at_an_offset_below_zero_is_marked_and_refused_as_rung_3`
+  runs the probe with offset `-96` and `0x40000000`: the first key has
+  `BELOW_ZERO_KEY` and its tag, the second does not, and `below_zero`
+  names the first one by its place.
+  `tests::a_table_with_a_key_below_zero_is_refused_as_rung_3_before_it_is_read`
+  reads two mapped keys, and then refuses the same keys with the bit set
+  on one of them.
+- **O4. The rerun.** The 70 failures of `binding_model` in GZ32o
+  (`measure/gz32t/cases-binding_model.txt`) ran on helios on 2026-12-13,
+  in `/home/vmlab/src/stc/b2193` (the assets copied from `gpu-assets`).
+  The run used lavapipe in its container (`vulkan-swrast` and `mesa`
+  1:26.3.1-3, `vulkan-icd-loader` 1.4.363.0-1), one start of `deqp-vk`
+  (GZ31x), and the code at `f866e5924`. All 70 fail, as before. The 59 of
+  Q2 now stop at the refusal of O2: 52 in draws and 7 in kernels, 6 of
+  them at an `imgw`'s key and 7 at a preamble's. The 11 of Q3 have the
+  same first line as in GZ32o. Every case gave a result, no line was cut,
+  and no start ended (no `@C`, no `@N`). The case time was 69.6 s, and the
+  slowest case took 7.7 s. The lines are in
+  `measure/gz32t/gz32t-binding_model.txt.gz` (the `@H` lines at INFO that
+  are not channel errors are left out).
+
+| First line of vmlab-hv | GZ32o | GZ32t |
+|---|---|---|
+| the descriptor of a texture or the PBE descriptor at a computed offset at X: no entry at level N | 59 | 0 |
+| rung 3 of GD18 (GX16): N key(s) at a 32-bit descriptor offset below zero (O2) | 0 | 59 |
+| a texture with a Channels value no name has, or bits no field has | 4 | 4 |
+| a written image: a linear image with mipmaps | 2 | 2 |
+| GX16: draw N took N sample(s) its probe did not see (rung 3) | 2 | 2 |
+| the vertex shader, computed texture N: a key of tag 0x4338, which no sample of the program has | 2 | 2 |
+| smpi: a sample at a computed offset at byte 16390 of its part, past the 16384 a key's tag holds | 1 | 1 |
+
+- **O5. Q3, the 11 smaller lines, has three causes.**
+  - 8 are rung 3 (2 of them already named GX16). The 6 with a garbage
+    texture or PBE word are `dynindexed` and `runtimesize` cases too. In
+    them `accum + i` came out at zero or above from a loaded zero, so the
+    key is in the set, at the wrong element. The texture or PBE descriptor
+    of another binding is read there, or bytes that are not a descriptor.
+    The two keys that the lines show are at `0x2fff...`. No bit of the key shows this.
+    The renderer can tell it apart only by the descriptor it reads, and it
+    does: it refuses that descriptor.
+  - 1 (`sets8.unifindexed`) is the limit of Z10 and GZ32b: an `smpi` at
+    byte 16,390 of the preamble, past the 16 KiB that a tag holds. It is
+    not a wrong key.
+  - 2 (`shader_access.*.bind2...uniform_texel_buffer.vertex_fragment`)
+    are not a wrong key either. Tag `0x4338` has the preamble bit and not
+    the vertex bit: it is a sample at byte 1,648 of the fragment shader's
+    preamble. `draw::resolve` reads one table from the probe of the draw
+    and gives it to both programs. `table_parts` of the vertex program
+    then refuses the fragment shader's element. That is the case only
+    when both programs sample at computed offsets.
+- **O6. Count.** Of the 70, 67 are rung 3 (59 refused by O2's name, 2 by
+  GX16's, 6 at a garbage descriptor of the same keys), 1 is the tag's
+  limit and 2 are the shared table of O5.
+- **O7. For the leader to card.** The table of a draw whose vertex and
+  fragment programs both sample at computed offsets (O5, 2 cases): an
+  element whose tag is the other program's can be bound blank in the
+  program that does not sample it. The tag's 16 KiB (1 case) is the
+  limit of GZ32b.
+
+### Commands
+
+```
+GZ28_DIR=/home/vmlab/src/stc/b2193 GZ28_LAVAPIPE=1 GZ28_TIMEOUT=5400 \
+  GZ28_CASES=<checkout>/hv/docs/plans/phase-asahi/measure/gz32t/cases-binding_model.txt \
+  hv/docs/plans/phase-asahi/measure/gz28/run.sh binding_model 0 100000 1
+```
+
+On helios, `b2193-setup.sh` makes the work folder, the clone of the branch
+and the copy of the assets. `b2193-lvp.sh <tag>` runs the command above.
+
+## GZ32w (design row GZ32n): a job deadline in host time, checked before each submission (card #2196)
+
+Codes `W1` to `W7` belong to this section. Its sources are GD32, GQ17,
+GQ18, GR28 and GR29 of the subsection "The time of a job that runs in
+parts, and a part the count refuses" of `GS1-GPU.md`, and P7 and P11 of
+GZ32l. GQ17 was answered by the operator (O2, 10 s) and GQ18 by the board
+lead (O1, 4,096 stays); both answers are recorded in `GS1-GPU.md`. The
+design calls the row GZ32n; the board used GZ32n for #2174, so it calls
+this card GZ32w. No Apple file is in the repo or in CI (C2). Lavapipe ran
+in the archlinux container of MD15 (`vulkan-swrast` and `mesa` 26.3.1-3,
+`vulkan-icd-loader` 1.4.363.0-1). On helios on 2026-12-13, work folder
+`/home/vmlab/src/stc/b2196`. No case ran on the host GPU.
+
+- **W1. What changed.**
+  - `queue.rs`: `JOB_DEADLINE_NS` = 10 s replaces `JOB_TIMEOUT_NS` (2 s).
+    A new `RenderError::Late`, answered `Timeout` as `RenderError::Lost`
+    is. The check after the job is gone: a job whose renderer returns
+    `Ok` is answered `Ok` whatever it took, with one warning line when it
+    ran past the deadline, and one debug line a job with its host time.
+  - `vulkan.rs`: the renderer notes the start of each job (`run`), and
+    `Gpu::deadline_checked` compares it with the deadline before each
+    part of a render after the first and before the run in parts that
+    follows a refused whole render (GD30). Past it the job ends with
+    `Late` and no write-back. A test setter, `set_job_deadline`, pins the
+    deadline as `set_step_budget` pins a budget.
+  - `vulkan_kernels.rs`: the same check before each submission of a
+    compute job after its first, over all its launches and waits: the
+    parts of a launch (#1882), its resumes (#1912) and the last wait.
+    `resumes` is counted once the resumed submission ran, not when it
+    was recorded.
+  - `cdm.rs`: `MAX_RENDER_PARTS` and `MAX_RESUMES` stay 4,096 (GQ18);
+    their comments call them the second bound under the deadline, not
+    "about seven minutes" (GF61).
+  - `measure/gz32w/table.py`: the table of W3 from the lines of a run.
+- **W2. The tests.** At the engine (`tests.rs`):
+  `a_job_that_returns_ok_after_three_seconds_retires_with_no_timeout`
+  (the test that expected `Timeout` before, turned: 3 s and 10 s plus
+  1 ns of the test's clock, each retires `Ok` with its stamp and no
+  halt) and
+  `a_job_that_the_renderer_stops_late_gives_timeout_and_retires_after_resume`.
+  On a device (`render_tests.rs`), the deadline pinned to zero:
+  `a_render_in_parts_past_its_deadline_stops_after_its_first_part` (a
+  wide line in parts of 37 pixels: the note names part 1, "6963 of its
+  7000 pixels not drawn", and the bytes of the scene's pages are those
+  before the job) and
+  `a_launch_that_resumes_past_its_deadline_stops_after_its_first_submission`
+  (Mesa's `loop` under a budget of 9 steps, with guest RAM imported and
+  with GD4's copies: `Late` before submission 1, no submission resumed,
+  and with the copies no word of `OUT` written). On lavapipe in the
+  container: the 2 device tests pass; the tests of the parts (filter
+  `in_parts`, 8), of the resumes (`goes_on_in_the_next_submission`, 1)
+  and the engine's (`agx::tests::`, 33) pass on the last commit.
+- **W3. The 7 heavy cases of GZ32l on lavapipe: 14 runs pass, and every
+  job is answered `Ok`.** The budget pinned at 4,294,967,296 and at
+  429,496,729 steps, one start of `deqp-vk` a case, the debug lines of
+  `vmlab_hv_devices::apple::agx` on. Each case has 3 jobs; 42 jobs in
+  all, none `Late`, none past the deadline, and no line names `Timeout`.
+  The longest job took 6.03 s on the host. Under the old check after the
+  job 4 of the 7 at the full budget and 4 at a tenth passed 2 s and
+  would have been answered `Timeout` with their bytes in guest RAM. The
+  lines are in `measure/gz32w/lavapipe-7-full-budget.txt.gz` and
+  `lavapipe-7-tenth-budget.txt.gz`.
+- **W4. The host times are longer than in GZ32l**, up to 6.03 s against
+  3.29 s there (P7) for the same parts. The merge bar of this card ran
+  on helios during both runs; the load is the likely cause and was not
+  measured apart. At 10 s the margin of the slowest case is 4 s.
+- **W5. What `Late` leaves** (GR28) is as GD32 says and the two device
+  tests show: no write-back, so a render that stores nothing and a
+  launch on GD4's copies leave guest RAM as it was. A launch on imported
+  guest RAM may have stored in the submissions before.
+- **W6. Not done on this card:** GU30 (the guest's other vCPUs during a
+  job, and when the guest warns of a stalled CPU) and GU31 (the host
+  time of the five jobs of F5). The card asked for the 7 of GZ32l only.
+- **W7. For the leader:** GZ32o (GD33, GD34) is unchanged by this card,
+  and the deadline of GD32 now runs over its starts.
+
+The 7 on lavapipe: the result, the parts of the render, the device time
+of all its parts in ms, the answers of the case's jobs, the longest job
+on the host in ms, the jobs past the deadline and the lines naming
+`Timeout`.
+
+| Case (`type.`) | Full: result | Parts | Device ms | Answers | Longest job ms | Past 10 s | Timeout |
+|---|---|---|---|---|---|---|---|
+| `vec3.i64.bit_field_insert_offset16_count8_frag` | Pass | 27 | 864.1 | Ok 3 | 1763.7 | 0 | 0 |
+| `vec4.i16.bit_field_insert_offset8_count16_frag` | Pass | 33 | 2262.9 | Ok 3 | 2283.7 | 0 | 0 |
+| `vec4.i32.bit_field_insert_offset64_count16_frag` | Pass | 33 | 943.5 | Ok 3 | 1356.1 | 0 | 0 |
+| `vec4.i64.bit_field_u_extract_offset16_count64_frag` | Pass | 27 | 556.9 | Ok 3 | 575.9 | 0 | 0 |
+| `vec4.u16.bit_field_insert_offset8_count16_frag` | Pass | 33 | 2144.8 | Ok 3 | 3368.5 | 0 | 0 |
+| `vec4.u64.bit_field_insert_offset8_count64_frag` | Pass | 65 | 1197.8 | Ok 3 | 2000.3 | 0 | 0 |
+| `vec4.u8.bit_field_insert_offset64_count32_frag` | Pass | 38 | 2278.6 | Ok 3 | 2294.8 | 0 | 0 |
+
+| Case (`type.`) | Tenth: result | Parts | Device ms | Answers | Longest job ms | Past 10 s | Timeout |
+|---|---|---|---|---|---|---|---|
+| `vec3.i64.bit_field_insert_offset16_count8_frag` | Pass | 257 | 1033.2 | Ok 3 | 1848.1 | 0 | 0 |
+| `vec4.i16.bit_field_insert_offset8_count16_frag` | Pass | 512 | 3031.8 | Ok 3 | 3088.4 | 0 | 0 |
+| `vec4.i32.bit_field_insert_offset64_count16_frag` | Pass | 512 | 1342.7 | Ok 3 | 1379.1 | 0 | 0 |
+| `vec4.i64.bit_field_u_extract_offset16_count64_frag` | Pass | 257 | 928.6 | Ok 3 | 960.7 | 0 | 0 |
+| `vec4.u16.bit_field_insert_offset8_count16_frag` | Pass | 512 | 5232.6 | Ok 3 | 5516.9 | 0 | 0 |
+| `vec4.u64.bit_field_insert_offset8_count64_frag` | Pass | 768 | 2740.7 | Ok 3 | 2856.6 | 0 | 0 |
+| `vec4.u8.bit_field_insert_offset64_count32_frag` | Pass | 514 | 5721.3 | Ok 3 | 6032.0 | 0 | 0 |
+
+### Commands
+
+On helios, as vmlab, from a checkout of the branch, with the assets at
+`<work folder>/assets` (hard links of `/home/vmlab/src/stc/gpu-assets`):
+
+```
+GZ28_LAVAPIPE=1 GZ28_BATCH=1 VMLAB_HV_AGX_RENDER_STEPS=<steps> GZ28_DIR=<work folder> GZ28_NAMES=hv/docs/plans/phase-asahi/measure/gz32l/names-7.txt GZ28_LOG=info,vmlab_hv_devices::apple::agx=debug hv/docs/plans/phase-asahi/measure/gz28/run.sh spirv_assembly
+hv/docs/plans/phase-asahi/measure/gz32w/table.py <work folder>/results/lavapipe-<run>.txt
+```
+
+On helios `b2196/bin/cases.sh <label> <steps>` runs the first,
+`devbuild.sh` builds the device tests and `devsets.sh <filter>=<tag>...`
+runs them on lavapipe in the container.
+
 ## GZ32p: the cases only RADV can judge after the GZ32n and GZ32o reruns (B1, B5, B7, Q1, card #2189)
 
 Codes `P1` to `P6` and `E1` to `E3` belong to this section. No model code

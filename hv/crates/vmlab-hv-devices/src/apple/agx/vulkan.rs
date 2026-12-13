@@ -71,7 +71,7 @@ use vmlab_hv_agx::translate::{
 use super::background::{self, Background};
 use super::compute;
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
-use super::queue::{Job, RenderError, Renderer, pipe};
+use super::queue::{JOB_DEADLINE_NS, Job, RenderError, Renderer, pipe};
 use super::sampling::{self, HostBorder, HostImage};
 use super::sparse;
 use super::target::{self, Format, Target, Tilebuffer};
@@ -256,6 +256,8 @@ pub struct VulkanRenderer {
     /// The page watch of the machine's guest RAM, set once the bus exists;
     /// with none, every texture is converted at each job.
     watch: Arc<OnceLock<Arc<dyn PageWatch>>>,
+    /// The start of the job that runs, in host time (GD32).
+    job_started: std::time::Instant,
 }
 
 /// A watch that arms nothing: the cache keeps no image.
@@ -322,6 +324,7 @@ impl VulkanRenderer {
             cache: TextureCache::default(),
             kernels: compute::KernelCache::default(),
             watch: Arc::new(OnceLock::new()),
+            job_started: std::time::Instant::now(),
         }
     }
 
@@ -400,6 +403,16 @@ impl VulkanRenderer {
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.step_budget = steps;
             gpu.step_most = steps;
+        }
+    }
+
+    /// Pin the deadline of a job (GD32) at `ns` of host time, once the
+    /// device is open: for a test of a job stopped by it, at 0 after its
+    /// first submission whatever the host's speed.
+    #[cfg(test)]
+    pub fn set_job_deadline(&mut self, ns: u64) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.job_deadline_ns = ns;
         }
     }
 
@@ -483,7 +496,8 @@ impl VulkanRenderer {
         }
         if self.gpu.is_none() {
             match Gpu::open(&self.node, &self.memory, self.mode) {
-                Ok(gpu) => {
+                Ok(mut gpu) => {
+                    gpu.job_started = self.job_started;
                     log::info!("apple/agx: the renderer is on {}", gpu.describe());
                     self.gpu = Some(gpu);
                 }
@@ -517,10 +531,19 @@ impl Renderer for VulkanRenderer {
                     fault,
                 })?;
         }
+        // GD32: the job's deadline runs from here.
+        self.job_started = std::time::Instant::now();
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.job_started = self.job_started;
+        }
         // What the renderer does not take is refused by name (GD8). A lost
-        // device is dropped, and the next job opens a new one (B4).
+        // device is dropped, and the next job opens a new one (B4). A job
+        // past its deadline is late (GD32).
         self.draw(job, users).map_err(|why| {
-            if device_lost(&why) {
+            if late(&why) {
+                log::warn!("apple/agx: {why}");
+                RenderError::Late(why)
+            } else if device_lost(&why) {
                 log::warn!(
                     "apple/agx: the host lost the Vulkan device: {why}; the next job opens it again"
                 );
@@ -2003,6 +2026,10 @@ pub struct Gpu {
     features: Features,
     /// The time of the last job's write-back to guest RAM (GU3).
     write_back_ns: u64,
+    /// The start of the job that runs, in host time, and its deadline
+    /// from there (GD32): [`JOB_DEADLINE_NS`], less in a test.
+    job_started: std::time::Instant,
+    job_deadline_ns: u64,
     /// The steps a thread of a kernel may take in one submission, from the
     /// rate of the submissions before (#1882, `cdm::next_budget`).
     step_budget: u64,
@@ -2655,6 +2682,16 @@ pub(super) fn device_lost(why: &str) -> bool {
     why.contains(&vk::Result::ERROR_DEVICE_LOST.to_string())
 }
 
+/// The words of a job that the renderer stopped at its deadline (GD32),
+/// which [`late`] tells from a refusal.
+const LATE: &str = "a job past its deadline of host time (JOB_DEADLINE_NS, GD32)";
+
+/// Whether a refusal of the renderer is a job stopped at its deadline
+/// ([`Gpu::deadline_checked`]'s form).
+pub(super) fn late(why: &str) -> bool {
+    why.contains(LATE)
+}
+
 /// A translated module as a host takes it: with `fused_fma`, each `Fma`
 /// the fused `OpFmaKHR` (GZ31w, M5, `spirv::fuse_fma`), and without
 /// `float_preserve` (`shaderSignedZeroInfNanPreserveFloat32`) with no
@@ -2786,6 +2823,8 @@ impl Gpu {
                 local_read,
                 features,
                 write_back_ns: 0,
+                job_started: std::time::Instant::now(),
+                job_deadline_ns: JOB_DEADLINE_NS,
                 step_budget: super::cdm::MAX_THREAD_STEPS,
                 step_most: super::cdm::MAX_THREAD_STEPS,
                 resumes: 0,
@@ -4480,6 +4519,9 @@ impl Gpu {
                         self.last_runs = if again { 2 } else { 1 };
                     }
                     if again {
+                        // GD32: the run in parts is a submission after
+                        // the job's first.
+                        self.deadline_checked("the render's run in parts")?;
                         // The run in parts after the whole render was
                         // refused: every attachment, the depth and stencil
                         // and the host images as they were before it.
@@ -4741,6 +4783,20 @@ impl Gpu {
             users
                 .write(slot, va, &value.to_le_bytes())
                 .map_err(|f| format!("occlusion query {index} at {va:#x}: {f}"))?;
+        }
+        Ok(())
+    }
+
+    /// GD32: `Err` naming the deadline when the job that runs has passed
+    /// it, before `next`, a submission after the job's first: the renderer
+    /// runs no further submission of a late job.
+    pub(super) fn deadline_checked(&self, next: &str) -> Result<(), String> {
+        let ns = u64::try_from(self.job_started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        if ns >= self.job_deadline_ns {
+            return Err(format!(
+                "{LATE}: {ns} ns of {} ns, before {next}",
+                self.job_deadline_ns
+            ));
         }
         Ok(())
     }
@@ -6244,6 +6300,11 @@ impl Gpu {
                             pixels_all - start
                         ));
                     }
+                    // GD32: no part after the first past the deadline.
+                    self.deadline_checked(&format!(
+                        "part {part} of the render, {} of its {pixels_all} pixels not drawn",
+                        pixels_all - start
+                    ))?;
                     let pixels = forced.unwrap_or(super::cdm::next_render_part(
                         done.pixels(),
                         budget,
