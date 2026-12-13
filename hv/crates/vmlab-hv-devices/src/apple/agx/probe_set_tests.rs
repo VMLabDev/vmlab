@@ -225,6 +225,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         stencil_ref: false,
         depth_input: false,
         stencil_input: false,
+        position: true,
     }
 }
 
