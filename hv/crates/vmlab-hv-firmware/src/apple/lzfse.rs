@@ -646,7 +646,11 @@ fn lzvn_ops(src: &[u8], raw: usize, out: &mut Output, strict: bool) -> Result<()
             }
             0x06 => {
                 if (strict && src.len() != at + 8) || src.len() > at + 8 {
-                    return Err("an LZVN block's end is not 8 bytes before its payload's".into());
+                    return Err(format!(
+                        "an LZVN block's end is not 8 bytes before its payload's (the end at byte {at} of {}, {} bytes decoded of {raw})",
+                        src.len(),
+                        out.bytes.len() - start
+                    ));
                 }
                 break;
             }
