@@ -3426,8 +3426,12 @@ fn each_start_in_parts_after_a_refused_part_sizes_its_parts_smaller() {
             "start {start}: at most eight times the part before"
         );
         assert_eq!(
-            cdm::first_render_part_of(budget, most, start - 1)
-                .max(cdm::next_render_part_of(1 << 30, budget, most, start - 1)),
+            cdm::first_render_part_of(budget, most, start - 1).max(cdm::next_render_part_of(
+                1 << 30,
+                budget,
+                most,
+                start - 1
+            )),
             2 * held,
             "start {start}: half the parts of the start before"
         );
@@ -3449,7 +3453,10 @@ fn each_start_in_parts_after_a_refused_part_sizes_its_parts_smaller() {
     }
     // At least one pixel, and the divisor past the last start stays.
     assert_eq!(cdm::first_render_part_of(1, u64::MAX, 3), 1);
-    assert_eq!(cdm::render_divisor(9), cdm::render_divisor(cdm::MAX_RENDER_STARTS));
+    assert_eq!(
+        cdm::render_divisor(9),
+        cdm::render_divisor(cdm::MAX_RENDER_STARTS)
+    );
 }
 
 /// GD30 and GD31 of GZ32l: how a render past its budget runs. A storing

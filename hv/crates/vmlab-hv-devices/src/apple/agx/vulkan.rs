@@ -1518,10 +1518,8 @@ fn stored_parts(part: Option<u32>) -> String {
             "; no part of the render ran before it, and nothing of it is in guest RAM (GD34)"
                 .to_string()
         }
-        Some(1) => {
-            "; part 0 of the render ran before it, and its stores are in guest RAM (GD34)"
-                .to_string()
-        }
+        Some(1) => "; part 0 of the render ran before it, and its stores are in guest RAM (GD34)"
+            .to_string(),
         Some(n) => format!(
             "; parts 0 to {} of the render ran before it, and their stores are in guest RAM (GD34)",
             n - 1
@@ -6103,9 +6101,7 @@ impl Gpu {
                 let forced = self.forced_parts();
                 let mut region = parts.map(|run| {
                     let pixels = forced.unwrap_or(super::cdm::first_render_part_of(
-                        budget,
-                        run.most,
-                        run.start,
+                        budget, run.most, run.start,
                     ));
                     super::cdm::render_part(extent, 0, pixels)
                 });

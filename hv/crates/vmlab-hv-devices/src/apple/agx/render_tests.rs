@@ -3152,7 +3152,11 @@ fn looping_layers_whole(layers: usize) -> Option<Vec<u8>> {
     let notes = run_job(&scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(renderer.last_render_runs(), Some(1));
-    assert_eq!(renderer.last_render_parts(), None, "the whole render ran in parts");
+    assert_eq!(
+        renderer.last_render_parts(),
+        None,
+        "the whole render ran in parts"
+    );
     Some(read(&scene, LINEAR, (STRIDE * HEIGHT) as usize))
 }
 
@@ -3170,7 +3174,11 @@ fn looping_layers_under(layers: usize, budget: u64, done: bool) -> (Vec<String>,
         "GZ32v: {layers} layers under {budget} steps: {runs} runs, {:?} parts in the last",
         renderer.last_render_parts()
     );
-    (notes, runs, read(&scene, LINEAR, (STRIDE * HEIGHT) as usize))
+    (
+        notes,
+        runs,
+        read(&scene, LINEAR, (STRIDE * HEIGHT) as usize),
+    )
 }
 
 /// GD28 of GZ31y on a device: a draw of few fragments whose loop passes
@@ -3215,7 +3223,10 @@ fn a_draw_of_few_fragments_past_the_old_share_is_drawn_and_one_past_the_count_is
         (3..=1 + super::cdm::MAX_RENDER_STARTS).contains(&runs),
         "{runs} runs"
     );
-    assert!(bytes == whole, "the sixteen layers in parts differ from the whole render");
+    assert!(
+        bytes == whole,
+        "the sixteen layers in parts differ from the whole render"
+    );
 }
 
 /// GD30 of GZ32l (design row GZ31t) on a device: a looping draw that
@@ -3518,12 +3529,17 @@ fn overdraw_of_a_looping_draw_starts_again_in_smaller_parts_up_to_its_last_start
         (3..=1 + super::cdm::MAX_RENDER_STARTS).contains(&runs),
         "{runs} runs"
     );
-    assert!(bytes == whole, "the sixteen layers in parts differ from the whole render");
+    assert!(
+        bytes == whole,
+        "the sixteen layers in parts differ from the whole render"
+    );
     let (notes, runs, _) = looping_layers_under(64, budget, false);
     assert!(
-        notes.iter().any(|n| n.contains("the threads of draw 0 ran past the")
-            && n.contains("(#1908) in part")
-            && n.contains("at the last of its 4 starts in parts (MAX_RENDER_STARTS, GD33)")),
+        notes
+            .iter()
+            .any(|n| n.contains("the threads of draw 0 ran past the")
+                && n.contains("(#1908) in part")
+                && n.contains("at the last of its 4 starts in parts (MAX_RENDER_STARTS, GD33)")),
         "{notes:?}"
     );
     assert!(!notes.iter().any(|n| n.contains("(#1889)")), "{notes:?}");
