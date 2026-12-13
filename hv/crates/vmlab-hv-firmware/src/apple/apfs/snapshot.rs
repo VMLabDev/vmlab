@@ -93,7 +93,10 @@ pub enum SnapRecord {
     Meta(SnapMeta),
     /// A name record: the name without its null character, and the
     /// transaction it names.
-    Name { name: String, xid: u64 },
+    Name {
+        name: String,
+        xid: u64,
+    },
 }
 
 /// A name of `bytes` that ends in its only null character and that
@@ -224,7 +227,9 @@ impl Volume {
             .ok_or_else(|| {
                 fail(
                     &rules::SNAP_NAME,
-                    format!("the name {name:?} names transaction {xid}, which has no metadata record"),
+                    format!(
+                        "the name {name:?} names transaction {xid}, which has no metadata record"
+                    ),
                 )
             })
     }

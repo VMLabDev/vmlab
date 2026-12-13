@@ -38,7 +38,10 @@ impl Checker<'_, '_> {
         if omap.snapshot_tree_type != PHYSICAL_TREE {
             self.refuse(
                 &rules::OMAP_SNAPSHOT,
-                format!("{what}: om_snapshot_tree_type {:#x}", omap.snapshot_tree_type),
+                format!(
+                    "{what}: om_snapshot_tree_type {:#x}",
+                    omap.snapshot_tree_type
+                ),
             );
         }
         let root = match c.tree_root(omap.snapshot_tree_oid, Storage::Physical, None) {
@@ -283,7 +286,10 @@ impl Checker<'_, '_> {
             );
         }
         if m.flags & !SNAP_META_FLAGS != 0 {
-            self.refuse(&rules::SNAP_METADATA, format!("{place}: flags {:#x}", m.flags));
+            self.refuse(
+                &rules::SNAP_METADATA,
+                format!("{place}: flags {:#x}", m.flags),
+            );
         }
         // inum: not zero, given out by the volume, and no inode's (N2).
         let inode = v

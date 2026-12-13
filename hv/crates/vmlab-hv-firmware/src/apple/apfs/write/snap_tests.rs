@@ -10,8 +10,7 @@ use super::super::object::{self, OBJECT_TYPE_SNAPMETATREE, Storage};
 use super::super::snapshot::{NUM_SNAPSHOTS_AT, SNAP_META_EXT_OID_AT, SNAP_NAME_OID, SnapMeta};
 use super::super::testing;
 use super::super::volume::{
-    self as rvolume, APFS_TYPE_SNAP_NAME, APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, S_IFREG,
-    Volume,
+    self as rvolume, APFS_TYPE_SNAP_NAME, APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, S_IFREG, Volume,
 };
 use super::btree::{self, TreeSpec};
 use super::volume::{VolumeSpec, dir_inode, empty_records, jkey, snapshot_records};
@@ -140,7 +139,11 @@ fn a_volume_with_one_snapshot_is_accepted_and_reads_back() {
     assert_eq!(at.sb.header.oid, s.sblock_oid);
     assert_eq!(at.sb.header.storage(), Some(Storage::Physical));
     assert_eq!(
-        (at.sb.omap_oid, at.sb.extentref_tree_oid, at.sb.snap_meta_tree_oid),
+        (
+            at.sb.omap_oid,
+            at.sb.extentref_tree_oid,
+            at.sb.snap_meta_tree_oid
+        ),
         (0, 0, 0)
     );
     assert_eq!(at.sb.next_obj_id, s.inum);
@@ -150,7 +153,9 @@ fn a_volume_with_one_snapshot_is_accepted_and_reads_back() {
 
     // Round trip: the file reads the same in the volume and through the
     // snapshot, whose tree the object map finds as of its transaction.
-    let now = v.read_file(&c, v.lookup(&c, "/hello.txt").unwrap()).unwrap();
+    let now = v
+        .read_file(&c, v.lookup(&c, "/hello.txt").unwrap())
+        .unwrap();
     let then = at
         .read_file(&c, at.lookup(&c, "/hello.txt").unwrap())
         .unwrap();
@@ -177,7 +182,11 @@ fn a_volume_with_no_snapshot_is_accepted() {
         assert!(v.snapshot_named(&c, NAME).is_err());
         assert_eq!(sb_u64(&c, &v, NUM_SNAPSHOTS_AT), 0);
         assert_eq!(
-            (v.omap.snap_count, v.omap.snapshot_tree_oid, v.omap.most_recent_snap),
+            (
+                v.omap.snap_count,
+                v.omap.snapshot_tree_oid,
+                v.omap.most_recent_snap
+            ),
             (0, 0, 0)
         );
     }
@@ -373,9 +382,7 @@ fn each_broken_snapshot_is_refused_by_name() {
         ),
         (
             rules::OMAP_SNAPSHOT,
-            Box::new(move |i: &mut Image| {
-                edit(i, omap_snap_tree, |b| put32(b, first_value, 0x4))
-            }),
+            Box::new(move |i: &mut Image| edit(i, omap_snap_tree, |b| put32(b, first_value, 0x4))),
         ),
         (
             rules::OMAP_SNAPSHOT,
@@ -455,10 +462,7 @@ fn each_broken_snapshot_is_refused_by_name() {
             rules::SNAP_NAME,
             snap_records_with(&p, |r| r[1].0 = name_key(7, NAME)),
         ),
-        (
-            rules::SNAP_NAME,
-            snap_records_with(&p, |r| r[1].1.push(0)),
-        ),
+        (rules::SNAP_NAME, snap_records_with(&p, |r| r[1].1.push(0))),
         (
             rules::SNAP_NAME,
             snap_records_with(&p, |r| {
@@ -488,6 +492,10 @@ fn each_broken_snapshot_is_refused_by_name() {
         let mut img = good.clone();
         f(&mut img);
         let r = check::check(&img);
-        assert!(r.refuses(&rule), "case {n}: {} is not refused:\n{r}", rule.name);
+        assert!(
+            r.refuses(&rule),
+            "case {n}: {} is not refused:\n{r}",
+            rule.name
+        );
     }
 }
