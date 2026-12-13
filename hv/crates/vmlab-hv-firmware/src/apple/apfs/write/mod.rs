@@ -56,9 +56,9 @@ pub mod spaceman;
 pub mod volume;
 
 #[cfg(test)]
-mod snap_tests;
-#[cfg(test)]
 mod files_tests;
+#[cfg(test)]
+mod snap_tests;
 #[cfg(test)]
 mod space_tests;
 #[cfg(test)]
