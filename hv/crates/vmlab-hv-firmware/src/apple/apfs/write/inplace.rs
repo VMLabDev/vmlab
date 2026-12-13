@@ -289,8 +289,20 @@ impl Composed<'_> {
     /// Write the container into `file`, the kept blocks copied from the
     /// source a run at a time.
     pub fn write_to(&self, file: &std::fs::File) -> Result<(), String> {
-        use std::os::unix::fs::FileExt;
         self.image.write_to(file)?;
+        self.write_kept(file, 0)
+    }
+
+    /// Write the container into `file` from `base` bytes in, as a
+    /// partition of a disk ([`super::disk`]); the file is not resized.
+    pub fn write_at(&self, file: &std::fs::File, base: u64) -> Result<(), String> {
+        self.image.write_pieces(file, base)?;
+        self.write_kept(file, base)
+    }
+
+    /// Copy the kept blocks from the source into `file`, `base` bytes in.
+    fn write_kept(&self, file: &std::fs::File, base: u64) -> Result<(), String> {
+        use std::os::unix::fs::FileExt;
         let bs = u64::from(self.block_size);
         let run = (8u64 << 20) / bs;
         let mut buf = Vec::new();
@@ -300,7 +312,7 @@ impl Composed<'_> {
                 let n = run.min(first + count - b);
                 buf.resize((n * bs) as usize, 0);
                 self.source.read_at(b * bs, &mut buf)?;
-                file.write_all_at(&buf, b * bs)
+                file.write_all_at(&buf, base + b * bs)
                     .map_err(|e| format!("writing {n} kept blocks at block {b}: {e}"))?;
                 b += n;
             }
