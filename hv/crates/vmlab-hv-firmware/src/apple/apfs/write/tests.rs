@@ -25,6 +25,9 @@ const BS: u32 = 4096;
 const BLOCKS: u64 = (1 << 30) / BS as u64;
 const TIME: u64 = 1_700_000_000_000_000_000;
 
+/// A change that breaks one rule of a written image.
+type Breaker = Box<dyn Fn(&mut Image)>;
+
 fn spec(volumes: Vec<VolumeSpec>) -> ContainerSpec {
     ContainerSpec {
         block_size: BS,
@@ -363,7 +366,7 @@ fn a_broken_gpt_is_refused_by_name() {
     };
     let (disk, _) = gpt::compose(&disk_spec, &img, BS).unwrap();
     let total = disk.size / s;
-    let cases: Vec<(&str, Box<dyn Fn(&mut Image)>)> = vec![
+    let cases: Vec<(&str, Breaker)> = vec![
         (
             gpt::rules::PROTECTIVE_MBR,
             Box::new(|d: &mut Image| d.piece_mut(0).unwrap()[0x1c2] = 0x07),
@@ -442,7 +445,7 @@ fn each_broken_copy_is_refused_by_name() {
     let good = write(&spec(system_and_data())).unwrap();
     let (vsb, vomap, fsroot) = places(&good);
     let spaceman = super::DESC_BLOCKS as u64 + 1;
-    let cases: Vec<(Rule, Box<dyn Fn(&mut Image)>)> = vec![
+    let cases: Vec<(Rule, Breaker)> = vec![
         (
             rules::OBJECT_CHECKSUM,
             Box::new(move |i: &mut Image| edit(i, fsroot, false, |b| b[200] ^= 1)),

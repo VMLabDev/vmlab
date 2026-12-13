@@ -103,7 +103,7 @@ pub fn compose(spec: &DiskSpec, container: &Image, block_size: u32) -> Result<(I
     if !(spec.sector == 512 || spec.sector == 4096) {
         return Err(format!("a sector of {} bytes", spec.sector));
     }
-    if spec.size % s != 0 || !container.size.is_multiple_of(s) {
+    if !spec.size.is_multiple_of(s) || !container.size.is_multiple_of(s) {
         return Err(format!(
             "a disk of {} bytes or a container of {} bytes is not whole sectors of {s}",
             spec.size, container.size
