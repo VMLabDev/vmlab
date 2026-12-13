@@ -1,0 +1,3 @@
+dEQP-VK.glsl.derivate.dfdyfine.fbo_msaa2.vec3_highp
+dEQP-VK.glsl.builtin_var.fragcoord_msaa_input.2_bit_no_sample_shading_centroid_interpolation
+dEQP-VK.draw.dynamic_rendering.primary_cmd_buff.multiple_interpolation.separate.no_sample_decoration.2_samples
