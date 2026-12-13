@@ -1,0 +1,10 @@
+binding_model exit=0 wall=556 2026-12-14T07:08:58+10:00 lavapipe-binding_model-0-20261214-065942.txt
+fragment_operations exit=0 wall=110 2026-12-14T07:10:48+10:00 lavapipe-fragment_operations-0-20261214-070858.txt
+image exit=101 wall=265 2026-12-14T07:15:13+10:00 lavapipe-image-0-20261214-071048.txt
+multiview exit=0 wall=84 2026-12-14T07:16:37+10:00 lavapipe-multiview-0-20261214-071513.txt
+pipeline.monolithic exit=0 wall=162 2026-12-14T07:19:19+10:00 lavapipe-pipeline.monolithic-0-20261214-071637.txt
+api exit=0 wall=170 2026-12-14T07:20:57+10:00 lavapipe-api-0-20261214-071807.txt
+rasterization exit=0 wall=128 2026-12-14T07:21:27+10:00 lavapipe-rasterization-0-20261214-071919.txt
+renderpasses exit=0 wall=74 2026-12-14T07:22:41+10:00 lavapipe-renderpasses-0-20261214-072127.txt
+renderpasses.dynamic_rendering exit=0 wall=71 2026-12-14T07:23:52+10:00 lavapipe-renderpasses.dynamic_rendering-0-20261214-072241.txt
+subgroups exit=0 wall=66 2026-12-14T07:24:58+10:00 lavapipe-subgroups-0-20261214-072352.txt
