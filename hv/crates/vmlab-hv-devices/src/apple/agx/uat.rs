@@ -442,7 +442,14 @@ impl UserVm {
     /// The pages that the entries of `table`, a table of `level`, map for
     /// the VAs `start..end`, which lie under one entry of the level above,
     /// added to `out` in the order of the VAs, adjacent pages as one range.
-    fn ranges_below(&mut self, table: u64, level: u32, start: u64, end: u64, out: &mut Vec<(u64, u64)>) {
+    fn ranges_below(
+        &mut self,
+        table: u64,
+        level: u32,
+        start: u64,
+        end: u64,
+        out: &mut Vec<(u64, u64)>,
+    ) {
         let shift = PAGE_BITS + level * LEVEL_BITS;
         let mask = (1u64 << LEVEL_BITS) - 1;
         let first = (start >> shift) & mask;

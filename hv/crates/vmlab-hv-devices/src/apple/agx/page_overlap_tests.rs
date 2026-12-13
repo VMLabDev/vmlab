@@ -62,7 +62,9 @@ impl Tables {
         }
         let table = self.next;
         self.next += PAGE;
-        self.memory.write_obj(table | VALID, GuestAddress(at)).unwrap();
+        self.memory
+            .write_obj(table | VALID, GuestAddress(at))
+            .unwrap();
         table
     }
 
@@ -163,27 +165,81 @@ fn the_check_by_ranges_gives_the_answers_of_the_check_by_pages() {
     let cases = [
         ("disjoint", span(0, 4), span(16, 4), false),
         ("one page in common", span(16, 4), span(32, 3), true),
-        ("one byte of the shared page", (VA + 19 * PAGE + half, VA + 19 * PAGE + half + 1), span(32, 1), true),
-        ("the shared page left out by its end", span(16, 3), span(32, 3), false),
-        ("aliased through two ranges", span(64, 4), span(across, 4), true),
-        ("one page of each alias", span(64, 1), span(across + 3, 1), true),
-        ("aliases of other pages", span(64, 1), span(across, 3), false),
-        ("unaligned spans", (VA + 64 * PAGE + half, VA + 65 * PAGE + 1), (VA + across * PAGE + 7, VA + (across + 3) * PAGE + 7), true),
+        (
+            "one byte of the shared page",
+            (VA + 19 * PAGE + half, VA + 19 * PAGE + half + 1),
+            span(32, 1),
+            true,
+        ),
+        (
+            "the shared page left out by its end",
+            span(16, 3),
+            span(32, 3),
+            false,
+        ),
+        (
+            "aliased through two ranges",
+            span(64, 4),
+            span(across, 4),
+            true,
+        ),
+        (
+            "one page of each alias",
+            span(64, 1),
+            span(across + 3, 1),
+            true,
+        ),
+        (
+            "aliases of other pages",
+            span(64, 1),
+            span(across, 3),
+            false,
+        ),
+        (
+            "unaligned spans",
+            (VA + 64 * PAGE + half, VA + 65 * PAGE + 1),
+            (VA + across * PAGE + 7, VA + (across + 3) * PAGE + 7),
+            true,
+        ),
         ("across a level 1 table", span(l1_end, 4), span(0, 5), true),
-        ("the hole", (VA + (l1_end + 1) * PAGE, VA + (l1_end + 2) * PAGE), span(0, 4), false),
-        ("a level 0 table outside RAM", span(lost, 1), span(0, 4), false),
+        (
+            "the hole",
+            (VA + (l1_end + 1) * PAGE, VA + (l1_end + 2) * PAGE),
+            span(0, 4),
+            false,
+        ),
+        (
+            "a level 0 table outside RAM",
+            span(lost, 1),
+            span(0, 4),
+            false,
+        ),
         ("unmapped", unmapped, span(0, 4), false),
         ("both unmapped", unmapped, span(1010, 3), false),
-        ("past the most pages", span(0, MAX_PAGES + 1), span(16, 1), true),
+        (
+            "past the most pages",
+            span(0, MAX_PAGES + 1),
+            span(16, 1),
+            true,
+        ),
         ("at the most pages", span(0, MAX_PAGES), span(16, 1), true),
-        ("at the most pages, disjoint", span(4, MAX_PAGES - 4), span(16 * 4096, 1), false),
+        (
+            "at the most pages, disjoint",
+            span(4, MAX_PAGES - 4),
+            span(16 * 4096, 1),
+            false,
+        ),
     ];
     for (what, a, b, expected) in cases {
         let old = old_check(&mut t.users(), a, b);
         let new = spans_share_pages(&mut t.users(), SLOT, a, b);
         assert_eq!(old, expected, "{what}: the check by pages");
         assert_eq!(new, expected, "{what}: the check by ranges");
-        assert_eq!(spans_share_pages(&mut t.users(), SLOT, b, a), expected, "{what}: swapped");
+        assert_eq!(
+            spans_share_pages(&mut t.users(), SLOT, b, a),
+            expected,
+            "{what}: swapped"
+        );
     }
 }
 
@@ -192,7 +248,9 @@ fn the_check_by_ranges_agrees_with_the_check_by_pages_on_random_views() {
     let mut t = Tables::new();
     let mut seed = 0x2236_u64;
     let mut next = |n: u64| {
-        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (seed >> 33) % n
     };
     // 600 pages of a window of 6000, across two level 0 tables, onto 80
@@ -211,14 +269,21 @@ fn the_check_by_ranges_agrees_with_the_check_by_pages_on_random_views() {
         };
         let (a, b) = (pick(), pick());
         let old = old_check(&mut t.users(), a, b);
-        assert_eq!(spans_share_pages(&mut t.users(), SLOT, a, b), old, "{a:x?} {b:x?}");
+        assert_eq!(
+            spans_share_pages(&mut t.users(), SLOT, a, b),
+            old,
+            "{a:x?} {b:x?}"
+        );
         if old {
             shared += 1;
         } else {
             apart += 1;
         }
     }
-    assert!(shared > 100 && apart > 100, "{shared} shared, {apart} apart");
+    assert!(
+        shared > 100 && apart > 100,
+        "{shared} shared, {apart} apart"
+    );
 }
 
 #[test]
@@ -245,7 +310,12 @@ fn a_view_of_512_mib_costs_a_read_of_each_table_and_not_a_walk_of_each_page() {
     // Past the most pages: shares pages with any, and reads no table of
     // that view, only the three entries of the other.
     let mut users = t.users();
-    assert!(spans_share_pages(&mut users, SLOT, span(0, MAX_PAGES + 1), other));
+    assert!(spans_share_pages(
+        &mut users,
+        SLOT,
+        span(0, MAX_PAGES + 1),
+        other
+    ));
     assert_eq!(users.table_reads(), 3);
 }
 
@@ -264,5 +334,9 @@ fn mapped_ranges_join_adjacent_pages_and_sort_them() {
     );
     // No table for another context, and nothing past the user VAs.
     assert!(users.mapped_ranges(2, VA, VA + PAGE).is_empty());
-    assert!(users.mapped_ranges(SLOT, 1 << 39, (1 << 39) + PAGE).is_empty());
+    assert!(
+        users
+            .mapped_ranges(SLOT, 1 << 39, (1 << 39) + PAGE)
+            .is_empty()
+    );
 }

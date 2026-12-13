@@ -981,7 +981,12 @@ fn shares_pages(users: &mut UserVm, slot: u32, a: &WrittenImage, b: &WrittenImag
 /// lists intersected: a read of each table the span reaches, not a
 /// translation of each page. A span past [`MAX_ALIAS_PAGES`] shares pages
 /// with any.
-pub(crate) fn spans_share_pages(users: &mut UserVm, slot: u32, a: (u64, u64), b: (u64, u64)) -> bool {
+pub(crate) fn spans_share_pages(
+    users: &mut UserVm,
+    slot: u32,
+    a: (u64, u64),
+    b: (u64, u64),
+) -> bool {
     let mut ranges = |(start, end): (u64, u64)| -> Option<Vec<(u64, u64)>> {
         let first = start & !(uat::PAGE - 1);
         if end.checked_sub(first)?.div_ceil(uat::PAGE) > MAX_ALIAS_PAGES {
