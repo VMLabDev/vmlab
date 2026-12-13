@@ -1700,7 +1700,7 @@ impl Checker<'_, '_> {
             };
             let Some(p) = primary else { continue };
             // A parent that names no directory is the rule `parent`'s.
-            let parent_ok = sentinel(i.parent_id)
+            let parent_ok = (sentinel(i.parent_id) && sentinel(p.0))
                 || inodes.get(&i.parent_id).is_some_and(Inode::is_dir);
             let same = i.parent_id == p.0 || (sentinel(i.parent_id) && sentinel(p.0));
             if parent_ok && !same {

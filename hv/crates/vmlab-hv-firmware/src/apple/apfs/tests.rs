@@ -636,20 +636,21 @@ fn xf_used_data_counts_the_data_alone() {
     let img =
         testing::container_with(|r| put16(&mut find(r, 17, 3).1, volume::INODE_VAL_LEN + 2, 32));
     refused_among(&img, &rules::XFIELDS);
-    // Two fields: 5 bytes padded to 8, then 40, counted as 48.
+    // Two fields: the name's 15 bytes padded to 16, then 40, counted as
+    // 56.
     let img = testing::container_with(|r| {
         let v = &mut find(r, 17, 3).1;
         v.truncate(volume::INODE_VAL_LEN);
-        let mut blob = vec![0u8; 4 + 8 + 48];
+        let mut blob = vec![0u8; 4 + 8 + 56];
         put16(&mut blob, 0, 2);
-        put16(&mut blob, 2, 48);
-        blob[4] = 4; // INO_EXT_TYPE_NAME
-        put16(&mut blob, 6, 5);
+        put16(&mut blob, 2, 56);
+        blob[4] = volume::INO_EXT_TYPE_NAME;
+        put16(&mut blob, 6, 15);
         blob[8] = volume::INO_EXT_TYPE_DSTREAM;
         put16(&mut blob, 10, 40);
-        blob[12..17].copy_from_slice(b"boot\0");
-        put64(&mut blob, 20, 10);
-        put64(&mut blob, 28, BS as u64);
+        blob[12..27].copy_from_slice(b"root_hash.img4\0");
+        put64(&mut blob, 28, 10);
+        put64(&mut blob, 36, BS as u64);
         v.extend(blob);
     });
     let r = report(&img);
