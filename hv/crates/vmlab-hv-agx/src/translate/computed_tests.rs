@@ -204,6 +204,39 @@ fn the_probe_counts_a_key_that_finds_no_slot() {
     assert!(!device.raw_slots().contains(&key));
 }
 
+/// GZ32t (Q2 of GZ32o): an offset below zero as a signed 32-bit number,
+/// as `descriptorset_random`'s `[accum + i]` gives in the probe after a
+/// load that gave zero (`accum |= 0 - d`), puts a key 2^32 past the set
+/// with [`BELOW_ZERO_KEY`], and [`below_zero`] refuses it as rung 3 by
+/// the sample's place; an offset of bit 30 is a key like any other.
+#[test]
+fn a_probe_key_at_an_offset_below_zero_is_marked_and_refused_as_rung_3() {
+    let t = translate(&program(), Stage::Fragment, &bindings(Computed::Probe)).unwrap();
+    let device = Device::new(&[]);
+    let below = (-3i32 * 32) as u32;
+    run(&t.spirv, &device, below);
+    run(&t.spirv, &device, 0x4000_0000);
+    let mut keys = device.raw_slots();
+    keys.sort_unstable();
+    let tag = 3u64 << 40;
+    let marked = (SET + u64::from(below)) | tag | BELOW_ZERO_KEY;
+    assert_eq!(keys, vec![(SET + 0x4000_0000) | tag, marked]);
+    assert_eq!(key_address(marked), SET + u64::from(below));
+    assert_eq!(key_tag(marked), 3);
+    assert!(below_zero(&keys[..1]).is_none());
+    let why = below_zero(&keys).expect("refused");
+    assert!(why.starts_with("rung 3 of GD18 (GX16): 1 key(s)"), "{why}");
+    assert!(
+        why.contains(&format!("{:#x} of the sample at byte 6 of the main part", SET + u64::from(below))),
+        "{why}"
+    );
+    assert!(why.contains("loaded at a computed offset"), "{why}");
+    assert_eq!(
+        tag_place(TAG_VERTEX | TAG_PREAMBLE | TAG_PBE | 5),
+        "the imgw at byte 10 of the preamble of the vertex shader"
+    );
+}
+
 #[test]
 fn the_real_draw_samples_the_element_of_its_key_and_counts_a_miss() {
     let images = 5;

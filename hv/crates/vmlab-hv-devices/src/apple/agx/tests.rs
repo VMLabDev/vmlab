@@ -1875,3 +1875,23 @@ fn the_job_layouts_of_g13_at_13_5_match_the_driver() {
         0x1ac
     );
 }
+
+/// GZ32t (Q2 of GZ32o): a probe's keys of which one has a 32-bit offset
+/// below zero (`translate::BELOW_ZERO_KEY`) are refused as rung 3 before
+/// a descriptor is read, even where the address of that key is mapped;
+/// the same keys without the bit read their descriptors.
+#[test]
+fn a_table_with_a_key_below_zero_is_refused_as_rung_3_before_it_is_read() {
+    use vmlab_hv_agx::translate::BELOW_ZERO_KEY;
+    let scene = Scene::new();
+    let mut users = UserVm::new(scene.memory.clone(), REGIONS.ttbs);
+    let first = fuzzing::ATTACHMENT + 0x40;
+    let second = fuzzing::ATTACHMENT + 0x80;
+    let keys = [first, second];
+    let table = draw::read_table(&mut users, fuzzing::VM_SLOT, &keys).unwrap();
+    assert_eq!(table.textures.len(), 2);
+    let marked = [first, second | BELOW_ZERO_KEY];
+    let why = draw::read_table(&mut users, fuzzing::VM_SLOT, &marked).unwrap_err();
+    assert!(why.starts_with("rung 3 of GD18 (GX16): 1 key(s)"), "{why}");
+    assert!(why.contains(&format!("{second:#x}")), "{why}");
+}

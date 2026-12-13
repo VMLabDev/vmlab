@@ -134,10 +134,57 @@ pub fn key_is_pbe(key: u64) -> bool {
     key & SAMPLER_KEY == 0 && key_tag(key) & TAG_PBE != 0
 }
 
-/// The address of the descriptor of a key, without its tag or
-/// [`SAMPLER_KEY`].
+/// The address of the descriptor of a key, without its tag,
+/// [`BELOW_ZERO_KEY`] or [`SAMPLER_KEY`].
 pub fn key_address(key: u64) -> u64 {
     key & ((1 << TAG_SHIFT) - 1)
+}
+
+/// GZ32t (Q2 of GZ32o): the bit that marks a key whose 32-bit offset is
+/// below zero as a signed number, which no descriptor of a set has: the
+/// key is 2^32 past the base, not below it. The probe of a program that
+/// computes the offset from what it loads at a computed offset gives such
+/// a key, because the probe's load gave zero (`accum |= temp - d`, then
+/// `[accum + i]`, of `descriptorset_random`'s `dynindexed` and
+/// `runtimesize`): rung 3 of GD18 (GX16), which the renderer refuses by
+/// name before it reads the table ([`below_zero`]). Bits 56 to 62 of a
+/// key are above its tag and below [`SAMPLER_KEY`].
+pub const BELOW_ZERO_KEY: u64 = 1 << 56;
+
+/// GZ32t: whether a key's 32-bit offset was below zero ([`BELOW_ZERO_KEY`]).
+pub fn key_below_zero(key: u64) -> bool {
+    key & BELOW_ZERO_KEY != 0
+}
+
+/// GZ32t: where the sample of `tag` is, in words: the byte of its part,
+/// the part, and the vertex shader where the tag says so.
+pub fn tag_place(tag: u16) -> String {
+    let part = if tag & TAG_PREAMBLE != 0 {
+        "the preamble"
+    } else {
+        "the main part"
+    };
+    let stage = if tag & TAG_VERTEX != 0 {
+        " of the vertex shader"
+    } else {
+        ""
+    };
+    let what = if tag & TAG_PBE != 0 { "the imgw" } else { "the sample" };
+    format!("{what} at byte {} of {part}{stage}", (tag & 0x1fff) * 2)
+}
+
+/// GZ32t (Q2 of GZ32o): the refusal of a probe's keys of which one or more
+/// has an offset below zero ([`BELOW_ZERO_KEY`]), named for rung 3 and the
+/// load its offset came from, or `None`. The renderer asks it before it
+/// reads a descriptor of the table.
+pub fn below_zero(keys: &[u64]) -> Option<String> {
+    let first = keys.iter().copied().find(|k| key_below_zero(*k))?;
+    let count = keys.iter().filter(|k| key_below_zero(**k)).count();
+    Some(format!(
+        "rung 3 of GD18 (GX16): {count} key(s) at a 32-bit descriptor offset below zero, the first {:#x} of {}: an offset the program computes from a value it loaded at a computed offset, which the probe loads as zero (the real draw loads what the descriptor holds), so the probe's keys are not the draw's; the table is not read",
+        key_address(first),
+        tag_place(key_tag(first)),
+    ))
 }
 
 /// The image type a computed sample of `tag` takes its elements as
@@ -391,7 +438,18 @@ impl Tx<'_> {
         };
         let base = self.read_wide(&pair).ok_or("descriptor base")?;
         let off = self.read_wide(offset).ok_or("descriptor offset")?;
-        Ok(self.m.emit(op::I_ADD, &w, &[base, off]))
+        let key = self.m.emit(op::I_ADD, &w, &[base, off]);
+        if offset.size != 32 || offset.sx {
+            return Ok(key);
+        }
+        // GZ32t: bit 31 of a 32-bit offset moved to [`BELOW_ZERO_KEY`].
+        let sign = self.m.constant_u64(1 << 31);
+        let sign = self.m.emit(op::BITWISE_AND, &w, &[off, sign]);
+        let up = self
+            .m
+            .constant_u64(u64::from(BELOW_ZERO_KEY.trailing_zeros() - 31));
+        let flag = self.m.emit(op::SHIFT_LEFT_LOGICAL, &w, &[sign, up]);
+        Ok(self.m.emit(op::BITWISE_OR, &w, &[key, flag]))
     }
 
     /// A pointer of `t` at the device address `at`.
