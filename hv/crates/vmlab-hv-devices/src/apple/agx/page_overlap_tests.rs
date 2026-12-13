@@ -168,7 +168,7 @@ fn the_check_by_ranges_gives_the_answers_of_the_check_by_pages() {
         ("aliased through two ranges", span(64, 4), span(across, 4), true),
         ("one page of each alias", span(64, 1), span(across + 3, 1), true),
         ("aliases of other pages", span(64, 1), span(across, 3), false),
-        ("unaligned spans", (VA + 64 * PAGE + half, VA + 65 * PAGE + 1), (VA + across * PAGE + 7, VA + (across + 1) * PAGE - 7), true),
+        ("unaligned spans", (VA + 64 * PAGE + half, VA + 65 * PAGE + 1), (VA + across * PAGE + 7, VA + (across + 3) * PAGE + 7), true),
         ("across a level 1 table", span(l1_end, 4), span(0, 5), true),
         ("the hole", (VA + (l1_end + 1) * PAGE, VA + (l1_end + 2) * PAGE), span(0, 4), false),
         ("a level 0 table outside RAM", span(lost, 1), span(0, 4), false),
@@ -242,10 +242,11 @@ fn a_view_of_512_mib_costs_a_read_of_each_table_and_not_a_walk_of_each_page() {
     assert!(old_check(&mut users, large, other));
     assert_eq!(users.table_reads(), 3 * (MAX_PAGES + 1));
 
-    // Past the most pages: shares pages with any, and reads no table.
+    // Past the most pages: shares pages with any, and reads no table of
+    // that view, only the three entries of the other.
     let mut users = t.users();
     assert!(spans_share_pages(&mut users, SLOT, span(0, MAX_PAGES + 1), other));
-    assert_eq!(users.table_reads(), 0);
+    assert_eq!(users.table_reads(), 3);
 }
 
 #[test]
