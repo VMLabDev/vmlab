@@ -6162,7 +6162,7 @@ lab "l" {
             "{es:#?}"
         );
         assert!(!es.iter().any(|e| e.contains("has no CD drive")), "{es:#?}");
-let es = errs(&format!(
+        let es = errs(&format!(
             r#"template "macos" {{ version = "13.5" arch = "aarch64" profile = "macos-m1" {image} }}"#
         ));
         assert!(
