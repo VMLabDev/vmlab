@@ -50,6 +50,9 @@ use super::{put16, put32, put64};
 pub const XF_DO_NOT_COPY: u8 = 0x02;
 pub const XF_SYSTEM_FIELD: u8 = 0x20;
 
+/// Records of a file-system tree: keys and values.
+pub type Records = Vec<(Vec<u8>, Vec<u8>)>;
+
 /// How a volume names its files: whether its directory entry keys are
 /// hashed (O4) and whether it folds case.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -206,11 +209,7 @@ fn compared(name: &str, naming: Naming) -> Vec<u32> {
 
 /// The records of a volume holding `files`, with the root and the private
 /// directory, every timestamp `time`. The records are in no order.
-pub fn records(
-    files: &[FileSpec],
-    naming: Naming,
-    time: u64,
-) -> Result<Vec<(Vec<u8>, Vec<u8>)>, String> {
+pub fn records(files: &[FileSpec], naming: Naming, time: u64) -> Result<Records, String> {
     let mut nodes: Vec<Node> = Vec::new();
     let mut index: HashMap<u64, usize> = HashMap::new();
     // (directory, compared name) -> inode

@@ -262,7 +262,7 @@ fn an_empty_volume_names_its_root_and_private_directory() {
 fn refused_to_write(naming: Naming, files: Vec<FileSpec>, want: &str) {
     let mut v = volume(naming);
     v.files = files;
-    let err = write(&spec(v)).err().expect("refused");
+    let err = write(&spec(v)).expect_err("refused");
     assert!(err.contains(want), "{err}");
 }
 
@@ -327,7 +327,7 @@ fn the_order_of_entries_is_the_volumes() {
     r.push((odd, v));
     let mut vol = volume(HASHED);
     vol.records = Some(r);
-    let err = write(&spec(vol)).err().expect("refused");
+    let err = write(&spec(vol)).expect_err("refused");
     assert!(err.contains("[dir-entry-form]"), "{err}");
 }
 
