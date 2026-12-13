@@ -21,16 +21,15 @@
 //! - [`gpt`]: the GUID partition table around the container (AW1), and
 //!   its reader.
 //!
-//! What this part does not write. The space manager and the reaper are
-//! MC12b2 (AW2, AW9). Here each is a **placeholder**: an ephemeral object
-//! of the checkpoint with its header alone, plus `sm_block_size` and the
-//! main free queue's `sfq_tree_node_limit` in the space manager, which
-//! `nx_ephemeral_info` repeats (page 34). The checker of MC12a accepts it,
-//! because it checks those headers only (O2, O3); it is not the smallest
-//! form the reference allows, which the reference does not state, and
-//! Apple's driver is expected to refuse it (MU20). No file content (MC12c,
-//! MC12d), no sealed volume, no encryption (AW10: every volume has
-//! APFS_FS_UNENCRYPTED).
+//! - [`spaceman`]: the space manager, its free queues and the reaper
+//!   (AW2, AW9; card MC12b2), from the facts S1 to S18 of
+//!   [`super::spaceman::FACTS`] (MQ13).
+//!
+//! What the writer does not write: file content of its own (MC12c,
+//! MC12d), a sealed volume, encryption (AW10: every volume has
+//! APFS_FS_UNENCRYPTED). The file extents a caller puts in a volume's
+//! records name blocks the caller fills; the writer places nothing there
+//! and marks them in use.
 //!
 //! The layout, every object at transaction [`XID`]:
 //!
@@ -38,17 +37,22 @@
 //! |---|---|
 //! | 0 | the copy of the superblock |
 //! | 1 to [`DESC_BLOCKS`] | the checkpoint descriptor area: the mapping block, then the superblock |
-//! | then [`DATA_BLOCKS`] blocks | the checkpoint data area: the space manager, then the reaper |
+//! | then [`DATA_BLOCKS`] blocks, or as many as its objects need | the checkpoint data area: the space manager, the reaper, the internal pool's and the main device's free queues (S18, O36) |
+//! | then | the internal pool's bitmap ring and the internal pool ([`spaceman::Plan`]) |
 //! | then, per volume | its file-system tree, its object map's tree, its object map, its extent-reference tree, its snapshot metadata tree, its superblock |
 //! | then | the container's object map's tree, then the object map |
 //!
+//! A block that a caller's file extent names is skipped by the placement.
 //! Everything else reads as zeros: the writer's [`Image`] holds the
 //! written blocks only.
 
 pub mod btree;
 pub mod gpt;
+pub mod spaceman;
 pub mod volume;
 
+#[cfg(test)]
+mod space_tests;
 #[cfg(test)]
 mod tests;
 
@@ -66,6 +70,7 @@ use super::object::{
     OBJECT_TYPE_NX_REAPER, OBJECT_TYPE_NX_SUPERBLOCK, OBJECT_TYPE_OMAP, OBJECT_TYPE_SPACEMAN,
     OID_NX_SUPERBLOCK, OID_RESERVED_COUNT, Storage,
 };
+use super::spaceman::{Blocks, OBJECT_TYPE_SPACEMAN_FREE_QUEUE, main_fq_node_limit};
 
 pub use volume::VolumeSpec;
 
@@ -73,7 +78,8 @@ pub use volume::VolumeSpec;
 /// zero is not a valid transaction (page 12).
 pub const XID: u64 = 1;
 /// The sizes of the two checkpoint areas. Page 30 gives the fields and no
-/// size (O25).
+/// size (O25). The data area grows past [`DATA_BLOCKS`] when its objects
+/// need more (O36).
 pub const DESC_BLOCKS: u32 = 8;
 pub const DATA_BLOCKS: u32 = 8;
 /// `NX_EPH_MIN_BLOCK_COUNT`, `NX_MAX_FILE_SYSTEM_EPH_STRUCTS` and
@@ -81,10 +87,6 @@ pub const DATA_BLOCKS: u32 = 8;
 pub const NX_EPH_MIN_BLOCK_COUNT: u64 = 8;
 pub const NX_MAX_FILE_SYSTEM_EPH_STRUCTS: u64 = 4;
 pub const NX_EPH_INFO_VERSION_1: u64 = 1;
-/// Where the space manager keeps `sm_fq[SFQ_MAIN].sfq_tree_node_limit`:
-/// `sm_fq` at 200, 40 bytes a queue, the limit at 24 in a queue (pages 159
-/// to 161).
-pub const SPACEMAN_MAIN_FQ_NODE_LIMIT_AT: usize = 200 + 40 + 24;
 
 /// What the container is.
 #[derive(Clone, Debug)]
@@ -199,11 +201,22 @@ pub(crate) struct Alloc {
     pub next_block: u64,
     pub next_oid: u64,
     pub image: Image,
+    /// The blocks the callers' file extents name, which no object takes.
+    pub reserved: Blocks,
+    /// The blocks given out, and how many.
+    pub used: Blocks,
+    pub allocated: u64,
 }
 
 impl Alloc {
     pub fn block(&mut self) -> Result<u64, String> {
-        let b = self.next_block;
+        let next = self.next_block;
+        let ranges = self.reserved.ranges();
+        let at = ranges.partition_point(|(s, n)| s + n <= next);
+        let b = match ranges.get(at) {
+            Some(&(s, n)) if s <= next => s + n,
+            _ => next,
+        };
         if b >= self.block_count {
             return Err(fail(
                 &rules::CONTAINER_SIZE,
@@ -213,7 +226,9 @@ impl Alloc {
                 ),
             ));
         }
-        self.next_block += 1;
+        self.next_block = b + 1;
+        self.used.add(b, 1);
+        self.allocated += 1;
         Ok(b)
     }
 
@@ -320,12 +335,39 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
 
     let desc_base = 1u64;
     let data_base = desc_base + u64::from(DESC_BLOCKS);
+    // The data area: the space manager, the reaper and the two free queue
+    // roots (S18), in at least DATA_BLOCKS blocks (O36).
+    let probe = spaceman::Plan::new(bs, spec.block_count, 0)?;
+    let eph_blocks = probe.spaceman_blocks() + 3;
+    let data_blocks = DATA_BLOCKS.max(eph_blocks);
+    let plan = spaceman::Plan::new(bs, spec.block_count, data_base + u64::from(data_blocks))?;
+
+    let mut reserved = Blocks::new();
+    for v in &spec.volumes {
+        for (first, count) in volume::file_extents(v.records.as_deref().unwrap_or(&[]), bs)? {
+            if first < plan.end() || first.saturating_add(count) > spec.block_count {
+                return Err(fail(
+                    &rules::FILE_EXTENT,
+                    format!(
+                        "volume {}: an extent of {count} blocks at block {first}, outside blocks {} to {} the writer leaves to file data",
+                        v.name,
+                        plan.end(),
+                        spec.block_count
+                    ),
+                ));
+            }
+            reserved.add(first, count);
+        }
+    }
     let mut a = Alloc {
         block_size: bs,
         block_count: spec.block_count,
-        next_block: data_base + u64::from(DATA_BLOCKS),
+        next_block: plan.end(),
         next_oid: OID_RESERVED_COUNT,
         image: Image::new(spec.block_count * u64::from(bs)),
+        reserved: reserved.clone(),
+        used: Blocks::new(),
+        allocated: 0,
     };
 
     // The volumes, and the container's object map that finds them.
@@ -342,32 +384,40 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
     // block and superblock in the descriptor area (pages 26, 30 and 40).
     let spaceman_oid = a.oid();
     let reaper_oid = a.oid();
+    let ip_fq_oid = a.oid();
+    let main_fq_oid = a.oid();
     let spaceman_addr = data_base;
-    let reaper_addr = data_base + 1;
-    let mut sm = a.zeroed();
-    header(
-        &mut sm,
-        spaceman_oid,
-        OBJ_EPHEMERAL | OBJECT_TYPE_SPACEMAN,
-        0,
-    );
-    put32(&mut sm, 32, bs);
-    put16(
-        &mut sm,
-        SPACEMAN_MAIN_FQ_NODE_LIMIT_AT,
-        NX_EPH_MIN_BLOCK_COUNT as u16,
-    );
-    object::seal_checksum(&mut sm);
-    a.put_block(spaceman_addr, sm);
-    let mut reaper = a.zeroed();
-    header(
-        &mut reaper,
-        reaper_oid,
-        OBJ_EPHEMERAL | OBJECT_TYPE_NX_REAPER,
-        0,
-    );
-    object::seal_checksum(&mut reaper);
-    a.put_block(reaper_addr, reaper);
+    let reaper_addr = spaceman_addr + u64::from(plan.spaceman_blocks());
+    let ip_fq_addr = reaper_addr + 1;
+    let main_fq_addr = reaper_addr + 2;
+
+    // Every block in use (S8): block zero, the two checkpoint areas whole,
+    // what the placement gave out and the file extents; the space manager
+    // adds its ring and its internal pool.
+    let mut used = a.used.clone();
+    used.add(0, 1);
+    used.add(desc_base, u64::from(DESC_BLOCKS) + u64::from(data_blocks));
+    for &(s, n) in reserved.ranges() {
+        used.add(s, n);
+    }
+    let sm = spaceman::write(
+        &plan,
+        &mut used,
+        &spaceman::Objects {
+            spaceman: spaceman_oid,
+            ip_free_queue: ip_fq_oid,
+            main_free_queue: main_fq_oid,
+            xid: XID,
+        },
+    )?;
+    for (addr, bytes) in sm.blocks {
+        a.put_block(addr, bytes);
+    }
+    a.image
+        .put(spaceman_addr * u64::from(bs), sm.spaceman.clone());
+    a.put_block(reaper_addr, spaceman::reaper(bs, reaper_oid, XID));
+    a.put_block(ip_fq_addr, sm.ip_free_queue);
+    a.put_block(main_fq_addr, sm.main_free_queue);
 
     let map_addr = desc_base;
     let mut map = a.zeroed();
@@ -379,14 +429,35 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
     );
     put32(&mut map, 32, CHECKPOINT_MAP_LAST);
     let mappings = [
-        (OBJECT_TYPE_SPACEMAN, spaceman_oid, spaceman_addr),
-        (OBJECT_TYPE_NX_REAPER, reaper_oid, reaper_addr),
+        (
+            OBJECT_TYPE_SPACEMAN,
+            0,
+            sm.spaceman.len() as u32,
+            spaceman_oid,
+            spaceman_addr,
+        ),
+        (OBJECT_TYPE_NX_REAPER, 0, bs, reaper_oid, reaper_addr),
+        (
+            OBJECT_TYPE_BTREE,
+            OBJECT_TYPE_SPACEMAN_FREE_QUEUE,
+            bs,
+            ip_fq_oid,
+            ip_fq_addr,
+        ),
+        (
+            OBJECT_TYPE_BTREE,
+            OBJECT_TYPE_SPACEMAN_FREE_QUEUE,
+            bs,
+            main_fq_oid,
+            main_fq_addr,
+        ),
     ];
     put32(&mut map, 36, mappings.len() as u32);
-    for (i, (kind, oid, paddr)) in mappings.into_iter().enumerate() {
+    for (i, (kind, subtype, size, oid, paddr)) in mappings.into_iter().enumerate() {
         let at = MAPPINGS_AT + MAPPING_LEN * i;
         put32(&mut map, at, OBJ_EPHEMERAL | kind);
-        put32(&mut map, at + 8, bs);
+        put32(&mut map, at + 4, subtype);
+        put32(&mut map, at + 8, size);
         put64(&mut map, at + 24, oid);
         put64(&mut map, at + 32, paddr);
     }
@@ -408,17 +479,17 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
     put64(&mut sb, 88, a.next_oid);
     put64(&mut sb, 96, XID + 1);
     put32(&mut sb, 104, DESC_BLOCKS);
-    put32(&mut sb, 108, DATA_BLOCKS);
+    put32(&mut sb, 108, data_blocks);
     put64(&mut sb, 112, desc_base);
     put64(&mut sb, 120, data_base);
     // This checkpoint is the descriptor area's blocks 0 and 1 and the data
-    // area's blocks 0 and 1; the next one starts after them (page 31).
+    // area's first `eph_blocks`; the next one starts after them (page 31).
     put32(&mut sb, 128, 2);
-    put32(&mut sb, 132, 2);
+    put32(&mut sb, 132, eph_blocks % data_blocks);
     put32(&mut sb, 136, 0);
     put32(&mut sb, 140, 2);
     put32(&mut sb, 144, 0);
-    put32(&mut sb, 148, 2);
+    put32(&mut sb, 148, eph_blocks);
     put64(&mut sb, 152, spaceman_oid);
     put64(&mut sb, 160, omap_addr);
     put64(&mut sb, 168, reaper_oid);
@@ -426,12 +497,17 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
     for (i, oid) in fs_oids.iter().enumerate() {
         put64(&mut sb, 184 + 8 * i, *oid);
     }
+    // The minimum block count is the main free queue's node limit in a
+    // container of 128 MiB or less (page 34).
+    let min_blocks = if size > 128 << 20 {
+        NX_EPH_MIN_BLOCK_COUNT
+    } else {
+        u64::from(main_fq_node_limit(spec.block_count))
+    };
     put64(
         &mut sb,
         1312,
-        (NX_EPH_MIN_BLOCK_COUNT << 32)
-            | (NX_MAX_FILE_SYSTEM_EPH_STRUCTS << 16)
-            | NX_EPH_INFO_VERSION_1,
+        (min_blocks << 32) | (NX_MAX_FILE_SYSTEM_EPH_STRUCTS << 16) | NX_EPH_INFO_VERSION_1,
     );
     object::seal_checksum(&mut sb);
     a.put_block(desc_base + 1, sb.clone());

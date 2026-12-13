@@ -10,10 +10,15 @@
 //! |---|---|
 //! | 0 | the copy of the superblock |
 //! | 1 to 8 | the checkpoint descriptor area: 1 the mapping block, 2 the superblock |
-//! | 9 to 16 | the checkpoint data area: 9 the space manager, 10 the reaper |
+//! | 9 to 16 | the checkpoint data area: 9 the space manager, 10 the reaper, 11 and 12 the free queues of the internal pool and of the main device |
 //! | 20, 21 | the container's object map and its tree |
 //! | 30 to 38 | the sealed system volume: superblock, object map and tree, the file-system tree (a root and two leaves, hashed, without headers), the integrity metadata, the file extent tree, a file's data |
 //! | 50 to 54 | the Preboot volume: superblock, object map and tree, the file-system tree (one leaf), the root hash file's data |
+//! | 56 to 71 | the ring of the internal pool's bitmaps (one block, 16 copies) |
+//! | 72 to 89 | the internal pool: the bitmap of chunk 0, the chunk-info block, free blocks |
+//!
+//! The space manager is the writer's ([`super::write::spaceman`]), made for
+//! the blocks above; the reaper is empty.
 
 use super::Source;
 use super::btree::{
@@ -39,6 +44,12 @@ pub const MAP_BLOCK: u64 = 1;
 pub const SB_BLOCK: u64 = 2;
 pub const SPACEMAN_BLOCK: u64 = 9;
 pub const REAPER_BLOCK: u64 = 10;
+pub const IP_FQ_BLOCK: u64 = 11;
+pub const MAIN_FQ_BLOCK: u64 = 12;
+pub const IP_BM_BASE: u64 = 56;
+/// The blocks up to the last one the made-up container writes: the
+/// internal pool's chunk bitmap and chunk-info block at 72 and 73.
+pub const SEED_BLOCKS: u64 = 74;
 pub const NX_OMAP: u64 = 20;
 pub const NX_OMAP_TREE: u64 = 21;
 
@@ -60,6 +71,8 @@ pub const PRE_DATA: u64 = 54;
 
 pub const SPACEMAN_OID: u64 = 1024;
 pub const REAPER_OID: u64 = 1025;
+pub const IP_FQ_OID: u64 = 1050;
+pub const MAIN_FQ_OID: u64 = 1051;
 pub const SYS_OID: u64 = 1026;
 pub const PRE_OID: u64 = 1027;
 pub const SYS_ROOT_OID: u64 = 1030;
@@ -449,7 +462,7 @@ pub fn container() -> Sparse {
 /// by `edit` before they are written.
 pub fn container_with(edit: impl FnOnce(&mut Vec<(Vec<u8>, Vec<u8>)>)) -> Sparse {
     let mut img = Sparse {
-        data: vec![0; 64 * BS],
+        data: vec![0; 96 * BS],
         size: BLOCK_COUNT * BS as u64,
     };
 
@@ -595,20 +608,36 @@ pub fn container_with(edit: impl FnOnce(&mut Vec<(Vec<u8>, Vec<u8>)>)) -> Sparse
 
     // The checkpoint: its ephemeral objects, its mapping block, its
     // superblock, and block zero.
-    img.edit(SPACEMAN_BLOCK, |b| {
-        header(
-            b,
-            SPACEMAN_OID,
-            XID,
-            OBJ_EPHEMERAL | OBJECT_TYPE_SPACEMAN,
-            0,
-        );
-        put32(b, 32, BS as u32);
-        put16(b, 264, 8);
-    });
-    img.edit(REAPER_BLOCK, |b| {
-        header(b, REAPER_OID, XID, OBJ_EPHEMERAL | OBJECT_TYPE_NX_REAPER, 0);
-    });
+    let plan = super::write::spaceman::Plan::new(BS as u32, BLOCK_COUNT, IP_BM_BASE)
+        .expect("the made-up container's space manager");
+    let mut used = super::spaceman::Blocks::new();
+    used.add(0, 17);
+    for block in [NX_OMAP, NX_OMAP_TREE] {
+        used.add(block, 1);
+    }
+    used.add(SYS_SB, SYS_DATA - SYS_SB + 1);
+    used.add(PRE_SB, PRE_DATA - PRE_SB + 1);
+    let sm = super::write::spaceman::write(
+        &plan,
+        &mut used,
+        &super::write::spaceman::Objects {
+            spaceman: SPACEMAN_OID,
+            ip_free_queue: IP_FQ_OID,
+            main_free_queue: MAIN_FQ_OID,
+            xid: XID,
+        },
+    )
+    .expect("the made-up container's space manager");
+    for (addr, bytes) in sm.blocks {
+        img.block_mut(addr).copy_from_slice(&bytes);
+    }
+    img.block_mut(SPACEMAN_BLOCK).copy_from_slice(&sm.spaceman);
+    img.block_mut(IP_FQ_BLOCK)
+        .copy_from_slice(&sm.ip_free_queue);
+    img.block_mut(MAIN_FQ_BLOCK)
+        .copy_from_slice(&sm.main_free_queue);
+    img.block_mut(REAPER_BLOCK)
+        .copy_from_slice(&super::write::spaceman::reaper(BS as u32, REAPER_OID, XID));
     img.edit(MAP_BLOCK, |b| {
         header(
             b,
@@ -618,16 +647,20 @@ pub fn container_with(edit: impl FnOnce(&mut Vec<(Vec<u8>, Vec<u8>)>)) -> Sparse
             0,
         );
         put32(b, 32, super::container::CHECKPOINT_MAP_LAST);
-        put32(b, 36, 2);
-        for (i, (kind, oid, paddr)) in [
-            (OBJECT_TYPE_SPACEMAN, SPACEMAN_OID, SPACEMAN_BLOCK),
-            (OBJECT_TYPE_NX_REAPER, REAPER_OID, REAPER_BLOCK),
+        put32(b, 36, 4);
+        let fq = super::spaceman::OBJECT_TYPE_SPACEMAN_FREE_QUEUE;
+        for (i, (kind, subtype, oid, paddr)) in [
+            (OBJECT_TYPE_SPACEMAN, 0, SPACEMAN_OID, SPACEMAN_BLOCK),
+            (OBJECT_TYPE_NX_REAPER, 0, REAPER_OID, REAPER_BLOCK),
+            (OBJECT_TYPE_BTREE, fq, IP_FQ_OID, IP_FQ_BLOCK),
+            (OBJECT_TYPE_BTREE, fq, MAIN_FQ_OID, MAIN_FQ_BLOCK),
         ]
         .into_iter()
         .enumerate()
         {
             let at = 40 + 40 * i;
             put32(b, at, OBJ_EPHEMERAL | kind);
+            put32(b, at + 4, subtype);
             put32(b, at + 8, BS as u32);
             put64(b, at + 24, oid);
             put64(b, at + 32, paddr);
@@ -661,11 +694,11 @@ pub fn superblock() -> Vec<u8> {
     put64(&mut b, 112, DESC_BASE);
     put64(&mut b, 120, DATA_BASE);
     put32(&mut b, 128, 2); // desc next
-    put32(&mut b, 132, 2); // data next
+    put32(&mut b, 132, 4); // data next
     put32(&mut b, 136, 0); // desc index
     put32(&mut b, 140, 2); // desc len
     put32(&mut b, 144, 0); // data index
-    put32(&mut b, 148, 2); // data len
+    put32(&mut b, 148, 4); // data len
     put64(&mut b, 152, SPACEMAN_OID);
     put64(&mut b, 160, NX_OMAP);
     put64(&mut b, 168, REAPER_OID);
