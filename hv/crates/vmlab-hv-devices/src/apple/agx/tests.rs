@@ -1919,6 +1919,115 @@ fn the_job_layouts_of_g13_at_13_5_match_the_driver() {
     );
 }
 
+// Card GZ32x (GD35): the machine's poll does not wait for a job, and a
+// long call is named.
+
+/// A renderer that says it is inside a job and waits for the test to let
+/// it go.
+struct Gate {
+    entered: std::sync::mpsc::Sender<()>,
+    release: std::sync::mpsc::Receiver<()>,
+}
+
+impl Renderer for Gate {
+    fn run(&mut self, _: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+        self.entered.send(()).unwrap();
+        self.release.recv().unwrap();
+        Ok(())
+    }
+}
+
+/// GD35, GF66: while a doorbell write is inside a job on one thread, the
+/// machine's GPU step on another returns and polls nothing; after the
+/// release the job's `Flag` is in the event channel, with the receive
+/// doorbell, and the step polls again.
+#[test]
+fn the_machines_gpu_step_does_not_wait_for_a_job_in_a_doorbell_write() {
+    let (entered, inside) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel();
+    let gate = Gate {
+        entered,
+        release: held,
+    };
+    let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let clock: Clock = Arc::new(move || ticks.fetch_add(1000, Ordering::SeqCst) + 1000);
+    let (asc, scene) = gpu_with(Box::new(gate), clock);
+    let asc = Arc::new(parking_lot::Mutex::new(asc));
+    let vtx = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    let vcpu = {
+        let asc = asc.clone();
+        std::thread::Builder::new()
+            .name("vcpu-test".into())
+            .spawn(move || doorbell(&mut asc.lock(), vtx))
+            .unwrap()
+    };
+    inside.recv().unwrap();
+    // The job is inside the renderer: the step returns without the ASC.
+    assert!(!Asc::poll_unless_busy(&asc));
+    assert_eq!(event(&scene, 0), (0, [0; 4]));
+    release.send(()).unwrap();
+    vcpu.join().unwrap();
+    assert_eq!(
+        event(&scene, 0),
+        (event_msg::FLAG, [1 << fuzzing::VTX_SLOT, 0, 0, 0])
+    );
+    assert_eq!(poll(&mut asc.lock()), vec![RX_DOORBELL]);
+    assert!(Asc::poll_unless_busy(&asc));
+}
+
+/// A renderer that takes `self.1` ns of the call clock it shares and
+/// nothing of the job clock.
+struct Takes(Arc<std::sync::atomic::AtomicU64>, u64);
+
+impl Renderer for Takes {
+    fn run(&mut self, _: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+        self.0.fetch_add(self.1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+/// The render job of [`Scene`] as one call: the fragment queue's doorbell
+/// waits at its barrier, and the vertex queue's runs both jobs, each of
+/// `each` ns of the test's call clock. The last line of a long call.
+fn render_in_one_call(each: u64) -> Option<String> {
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let ticks = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let clock: Clock = Arc::new(move || ticks.fetch_add(1000, Ordering::SeqCst) + 1000);
+    let (mut asc, scene) = gpu_with(Box::new(Takes(now.clone(), each)), clock);
+    asc.agx_function()
+        .unwrap()
+        .set_call_clock(Arc::new(move || now.load(Ordering::SeqCst)));
+    let frag = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
+    doorbell(&mut asc, frag);
+    assert_eq!(asc.agx_function().unwrap().long_call(), None);
+    let vtx = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    doorbell(&mut asc, vtx);
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(asc.agx_function().unwrap().state().queues.jobs, [1, 1, 0]);
+    asc.agx_function().unwrap().long_call().map(str::to_owned)
+}
+
+/// GD35, GU32: a call that runs two jobs of 3 s gives one line that names
+/// 6 s, two jobs and the thread; a call of 0.5 s gives none. The clock is
+/// the test's.
+#[test]
+fn a_call_past_one_second_is_named_with_its_time_its_jobs_and_its_thread() {
+    let thread = std::thread::current().name().unwrap().to_owned();
+    assert_eq!(
+        render_in_one_call(3_000_000_000),
+        Some(format!(
+            "one call on the thread {thread} ran 2 jobs in 6.000 s"
+        ))
+    );
+    assert_eq!(render_in_one_call(250_000_000), None);
+    assert_eq!(long_call_line(LONG_CALL_NS, 1, "t"), None);
+    assert_eq!(long_call_line(3_000_000_000, 0, "t"), None);
+    assert_eq!(
+        long_call_line(LONG_CALL_NS + 1_500_000, 1, "vcpu-4").as_deref(),
+        Some("one call on the thread vcpu-4 ran 1 job in 1.001 s")
+    );
+}
+
 /// GZ32t (Q2 of GZ32o): a probe's keys of which one has a 32-bit offset
 /// below zero (`translate::BELOW_ZERO_KEY`) are refused as rung 3 before
 /// a descriptor is read, even where the address of that key is mapped;
