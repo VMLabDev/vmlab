@@ -1304,6 +1304,40 @@ The cards of MC12, for the lead to file:
 | MC12c | The sealed volume in place, the snapshot, the Preboot volume (AW7, AW8, the file records of AW6) (manual) | The first boot from a composed disk: MU14, MU17, MU19, MU20. | about 5 |
 | MC12d | The data volume and its content (the rest of AW6, AW11) (manual) | MU15, MU22. The kernel mounts the composed root with its data volume. | about 3.5 |
 
+MC12b is split in two cards. MC12b1 (card #2166) built AW1 and AW3 to
+AW5 in `hv/crates/vmlab-hv-firmware/src/apple/apfs/write/`: the GPT, the
+container superblock and its copy at block zero, one checkpoint, the object
+maps, the B-tree writer of one or several levels, and the volume
+superblock with roles and the volume group of a system and a data volume.
+The space manager and the reaper are placeholders there: each an ephemeral
+object with its header (and, in the space manager, `sm_block_size` and the
+main free queue's node limit that `nx_ephemeral_info` repeats). The checker
+accepts them because it checks those headers only (O2, O3); Apple's driver
+is expected to refuse them (MU20). MC12b2 writes them (AW2, AW9). The
+places where the reference gives a field and no value for the writer are
+O25 to O29 of `OPEN`. No open implementation was read for MC12b1.
+
+MC12b2 (card #2167) wrote them, in `write/spaceman.rs`, with the
+layouts and the facts in `apfs/spaceman.rs` and the checks in
+`check/space.rs`. By MQ13 the rules come from apfsprogs (`mkapfs`,
+`apfsck`, `lib/parameters.c`, `include/apfs/raw.h`), read for facts and
+not copied; each fact is a line S1 to S18 of `spaceman::FACTS`, and each
+new rule of the checker names its facts. The writer makes a space manager
+of one device without SM_FLAG_VERSIONED, the internal pool and its ring
+of 16 bitmap copies after the checkpoint areas, a bitmap for each chunk
+that holds a block in use and the chunk-info blocks (and, past one CAB's
+worth, the CIB address blocks) in the pool, empty free queues for the
+pool and the main device, and an empty reaper. Blocks that a caller's
+file extents name are skipped and marked in use. The checker now finds
+every block in use (O35) and refuses a block in use that the bitmap marks
+free, a free count that does not match the bitmaps, and, where it reaches
+every user, a block marked in use that nothing uses. The proof is a
+container of eight volumes, a full one (1 MiB, no free block) and a
+nearly empty one (10 TiB, CIB address blocks), each accepted with its
+free counts matching, and 30 broken forms refused by name. What no text
+gives is O30 to O36 of `OPEN`; what Apple's driver asks of these
+structures stays MU20, for MC12c by a boot.
+
 ### What the result asks of the plan
 
 - **BR1. MS4 does not measure what MR1 hoped.** A RAM disk root is not

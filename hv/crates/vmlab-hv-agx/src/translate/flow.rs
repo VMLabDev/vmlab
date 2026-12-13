@@ -224,7 +224,20 @@ fn holds_exchange(nodes: &[Node]) -> bool {
 }
 
 impl Tx<'_> {
-    /// A part with control flow: the flag starts set, then the tree.
+    /// A part with control flow: the flag starts set and `r0l` at 0, then
+    /// the tree.
+    ///
+    /// GZ32k (#2164): `r0l` is set here, as Mesa's `begin_cf` sets it
+    /// before a program's first control flow (`agx_compile.c`,
+    /// `emit_first_cf`). The register file is a `Private` array with no
+    /// initializer, whose elements SPIR-V leaves undefined until a store.
+    /// A program that reads `r0l` before writing it, as the loops of the
+    /// device tests do, then read whatever RADV's compiler left in its
+    /// place: in most renders of a fragment shader whose loop holds a live
+    /// load it was not 0, so the loop's `while` left the thread inactive,
+    /// the loop ended at once, and the thread wrote no colour and set no
+    /// status word (L5 of GZ32j). The flag set means `r0l` is 0, so the
+    /// two now start in agreement.
     pub(super) fn structured(
         &mut self,
         code: &[Instr],
@@ -233,6 +246,8 @@ impl Tx<'_> {
         let exec = self.exec.expect("a structured part has the flag");
         let set = self.m.constant_bool(true);
         self.m.emit_void(op::STORE, &[exec, set]);
+        let r0l = self.m.constant_u16(0);
+        self.store_half(true, 0, r0l);
         let nodes = structure(code, part)?;
         self.known.clear();
         self.ifs = Some(0);

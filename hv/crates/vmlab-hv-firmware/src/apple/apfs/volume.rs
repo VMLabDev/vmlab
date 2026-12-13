@@ -22,8 +22,17 @@ pub const APFS_INCOMPAT_KNOWN: u64 = 0x7f;
 /// The wider of the two masks the reference gives (O12): page 61.
 pub const APFS_FS_FLAGS_KNOWN: u64 = 0x1ff;
 
+pub const APFS_VOL_ROLE_NONE: u16 = 0x0000;
 pub const APFS_VOL_ROLE_SYSTEM: u16 = 0x0001;
+pub const APFS_VOL_ROLE_USER: u16 = 0x0002;
+pub const APFS_VOL_ROLE_RECOVERY: u16 = 0x0004;
+pub const APFS_VOL_ROLE_VM: u16 = 0x0008;
 pub const APFS_VOL_ROLE_PREBOOT: u16 = 0x0010;
+pub const APFS_VOL_ROLE_INSTALLER: u16 = 0x0020;
+/// `APFS_VOL_ROLE_DATA`, the first role of the enumerated form (page 63).
+pub const APFS_VOL_ROLE_DATA: u16 = 1 << APFS_VOLUME_ENUM_SHIFT;
+/// `APFS_FS_UNENCRYPTED` (page 61).
+pub const APFS_FS_UNENCRYPTED: u64 = 0x1;
 pub const APFS_VOLUME_ENUM_SHIFT: u16 = 6;
 
 /// The record types (page 84).
