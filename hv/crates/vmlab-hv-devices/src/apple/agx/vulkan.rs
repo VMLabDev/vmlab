@@ -702,23 +702,16 @@ impl VulkanRenderer {
             )?),
             _ => None,
         };
-        // GZ26b2b: the layers the render pass draws, and what a layered one
-        // does not take.
+        // GZ26b2b: the layers the render pass draws; GZ32q: its depth and
+        // stencil buffers have as many, each layer apart in guest memory and
+        // a layer of the host attachment.
         let layers = match program {
             Program::Guest => render_layers(&targets, tile.layered, stream_layers)?,
             _ => 1,
         };
-        if layers > 1
-            && draw::zs_plan(
-                &fragment,
-                plan.as_ref().unwrap_or(&Plan::default()),
-                samples,
-            )?
-            .is_some()
-        {
-            return Err(format!(
-                "a render of {layers} layers with a depth or stencil buffer, which the renderer does not draw yet (GZ26b2b)"
-            ));
+        let mut plan = plan;
+        if let Some(z) = plan.as_mut().and_then(|p| p.zs.as_mut()) {
+            *z = z.of_layers(layers)?;
         }
         // GZ9c: a job with no draws still stores the depth and stencil
         // buffers it names, which the render pass takes only for draws:
@@ -727,7 +720,7 @@ impl VulkanRenderer {
             && plan.as_ref().is_none_or(|p| p.draws.is_empty())
             && let Some(z) = draw::zs_plan(&fragment, &Plan::default(), samples)?
         {
-            zs_without_draws(users, job.vm_slot, &z)?;
+            zs_without_draws(users, job.vm_slot, &z.of_layers(layers)?)?;
         }
         // R1 of GZ25b: with no draw, a job that stores no target writes
         // nothing more.
@@ -750,7 +743,6 @@ impl VulkanRenderer {
         // GZ24: the draws with a texture at a computed offset run their
         // probe first, and are translated again with the table of what it
         // found, whose textures are converted then.
-        let mut plan = plan;
         let mut textures = textures;
         let mut probe_ns = 0;
         let mut probed_draws = 0;
@@ -1259,7 +1251,8 @@ pub fn write_mask(writes: &[(u32, u32)], rt: u32) -> vk::ColorComponentFlags {
 
 /// The host form of a job's depth and stencil attachment (GZ9b): its format
 /// and aspects, and where each aspect's values are in the job's buffer of
-/// them, tightly packed rows.
+/// them, tightly packed rows. GZ32q: a layer after the other, each
+/// `layer_size` bytes, the depth and the stencil of a layer in it.
 #[derive(Clone, Copy, Debug)]
 struct ZsHost {
     format: vk::Format,
@@ -1268,7 +1261,11 @@ struct ZsHost {
     /// The bytes of a depth value in the buffer: 4 for a float, 2 for a
     /// 16-bit depth alone.
     depth_texel: usize,
+    /// Where a layer's stencil is in the layer.
     stencil_at: usize,
+    /// The bytes of a layer, and of every layer.
+    layer_size: usize,
+    layers: u32,
     size: usize,
 }
 
@@ -1287,13 +1284,17 @@ impl ZsHost {
         // GZ26b2d: every sample of a pixel, side by side.
         let pixels = z.width as usize * z.height as usize * z.samples.max(1) as usize;
         let stencil_at = (pixels * depth_texel).next_multiple_of(16);
+        let layer_size = (stencil_at + if z.stencil { pixels } else { 0 }).next_multiple_of(16);
+        let layers = z.layers.max(1);
         ZsHost {
             format,
             depth: z.depth,
             stencil: z.stencil,
             depth_texel,
             stencil_at,
-            size: stencil_at + if z.stencil { pixels } else { 0 },
+            layer_size,
+            layers,
+            size: layer_size * layers as usize,
         }
     }
 
@@ -2104,22 +2105,38 @@ fn zs_wide_copy(a: &ZsMsAspect) -> vk::BufferImageCopy {
         })
 }
 
-/// The copy of one aspect of the depth and stencil attachment to or from
-/// its packed rows at `at` in the job's buffer of them.
-fn zs_copy(z: &ZsPlan, aspect: vk::ImageAspectFlags, at: usize) -> vk::BufferImageCopy {
-    vk::BufferImageCopy::default()
-        .buffer_offset(at as u64)
-        .image_subresource(vk::ImageSubresourceLayers {
-            aspect_mask: aspect,
-            mip_level: 0,
-            base_array_layer: 0,
-            layer_count: 1,
+/// The copies of one aspect of the depth and stencil attachment to or from
+/// its packed rows at `at` in each layer of the job's buffer of them, one
+/// for each layer (GZ32q).
+fn zs_copies(
+    z: &ZsPlan,
+    host: &ZsHost,
+    aspect: vk::ImageAspectFlags,
+    at: usize,
+) -> Vec<vk::BufferImageCopy> {
+    (0..host.layers)
+        .map(|layer| {
+            vk::BufferImageCopy::default()
+                .buffer_offset((layer as usize * host.layer_size + at) as u64)
+                .image_subresource(vk::ImageSubresourceLayers {
+                    aspect_mask: aspect,
+                    mip_level: 0,
+                    base_array_layer: layer,
+                    layer_count: 1,
+                })
+                .image_extent(vk::Extent3D {
+                    width: z.width,
+                    height: z.height,
+                    depth: 1,
+                })
         })
-        .image_extent(vk::Extent3D {
-            width: z.width,
-            height: z.height,
-            depth: 1,
-        })
+        .collect()
+}
+
+/// The address of layer `layer` of a buffer whose layer 0 is at `address`,
+/// `stride` bytes from one layer to the next (GZ32q).
+fn zs_layer_address(address: u64, stride: u64, layer: u32) -> u64 {
+    address + stride * u64::from(layer)
 }
 
 /// The depth (`stencil` false) or the stencil buffer of the job in guest
@@ -2245,36 +2262,44 @@ unsafe fn zs_load(
     map: *mut u8,
 ) -> Result<(), String> {
     // SAFETY: the function's contract: every write stays in `host.size`.
-    let out = unsafe { std::slice::from_raw_parts_mut(map, host.size) };
-    if let Some(address) = z.buffers.depth.and_then(|b| b.load).filter(|_| host.depth) {
-        let meta = z.buffers.depth.and_then(|b| b.meta_load);
-        let (image, span) = zs_span(users, slot, z, false, address)?;
-        let mut packed = vec![0u8; image.packed_size()];
-        zs_load_values(users, slot, z, false, meta, (&image, &span), &mut packed)?;
-        if z.buffers.depth_format == DepthFormat::Unorm16 && host.depth_texel == 4 {
-            for (v, o) in packed
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .zip(out.as_chunks_mut::<4>().0)
-            {
-                let d = f32::from(u16::from_le_bytes(*v)) / 65535.0;
-                *o = d.to_le_bytes();
+    let all = unsafe { std::slice::from_raw_parts_mut(map, host.size) };
+    // GZ32q: each layer from its own buffer in guest memory.
+    for (layer, out) in (0..host.layers).zip(all.chunks_exact_mut(host.layer_size)) {
+        if let Some(b) = z.buffers.depth.filter(|b| b.load.is_some() && host.depth) {
+            let address = zs_layer_address(b.load.unwrap_or(0), b.layer_stride, layer);
+            let meta = b
+                .meta_load
+                .map(|m| zs_layer_address(m, b.meta_layer_stride, layer));
+            let (image, span) = zs_span(users, slot, z, false, address)?;
+            let mut packed = vec![0u8; image.packed_size()];
+            zs_load_values(users, slot, z, false, meta, (&image, &span), &mut packed)?;
+            if z.buffers.depth_format == DepthFormat::Unorm16 && host.depth_texel == 4 {
+                for (v, o) in packed
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(out.as_chunks_mut::<4>().0)
+                {
+                    let d = f32::from(u16::from_le_bytes(*v)) / 65535.0;
+                    *o = d.to_le_bytes();
+                }
+            } else {
+                out[..packed.len()].copy_from_slice(&packed);
             }
-        } else {
-            out[..packed.len()].copy_from_slice(&packed);
         }
-    }
-    if let Some(address) = z
-        .buffers
-        .stencil
-        .and_then(|b| b.load)
-        .filter(|_| host.stencil)
-    {
-        let meta = z.buffers.stencil.and_then(|b| b.meta_load);
-        let (image, span) = zs_span(users, slot, z, true, address)?;
-        let packed = &mut out[host.stencil_at..];
-        zs_load_values(users, slot, z, true, meta, (&image, &span), packed)?;
+        if let Some(b) = z
+            .buffers
+            .stencil
+            .filter(|b| b.load.is_some() && host.stencil)
+        {
+            let address = zs_layer_address(b.load.unwrap_or(0), b.layer_stride, layer);
+            let meta = b
+                .meta_load
+                .map(|m| zs_layer_address(m, b.meta_layer_stride, layer));
+            let (image, span) = zs_span(users, slot, z, true, address)?;
+            let packed = &mut out[host.stencil_at..];
+            zs_load_values(users, slot, z, true, meta, (&image, &span), packed)?;
+        }
     }
     Ok(())
 }
@@ -2294,44 +2319,50 @@ unsafe fn zs_store(
     map: *const u8,
 ) -> Result<(), String> {
     // SAFETY: the function's contract.
-    let values = unsafe { std::slice::from_raw_parts(map, host.size) };
-    if let Some(address) = z.buffers.depth.and_then(|b| b.store).filter(|_| host.depth) {
-        let (image, mut span) = zs_span(users, slot, z, false, address)?;
-        let packed: Vec<u8> =
-            if z.buffers.depth_format == DepthFormat::Unorm16 && host.depth_texel == 4 {
-                values[..image.packed_size() * 2]
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .flat_map(|v| {
-                        let d = f32::from_le_bytes(*v);
-                        ((d.clamp(0.0, 1.0) * 65535.0).round() as u16).to_le_bytes()
-                    })
-                    .collect()
-            } else {
-                values[..image.packed_size()].to_vec()
-            };
-        image.store(&packed, &mut span);
-        users
-            .write(slot, address, &span)
-            .map_err(|f| format!("the write-back of the depth buffer at {address:#x}: {f}"))?;
-        if let Some(meta) = z.buffers.depth.and_then(|b| b.meta_store) {
-            zs_meta_mark(users, slot, z, false, meta)?;
+    let all = unsafe { std::slice::from_raw_parts(map, host.size) };
+    // GZ32q: each layer into its own buffer in guest memory.
+    for (layer, values) in (0..host.layers).zip(all.chunks_exact(host.layer_size)) {
+        if let Some(b) = z.buffers.depth.filter(|b| b.store.is_some() && host.depth) {
+            let address = zs_layer_address(b.store.unwrap_or(0), b.layer_stride, layer);
+            let (image, mut span) = zs_span(users, slot, z, false, address)?;
+            let packed: Vec<u8> =
+                if z.buffers.depth_format == DepthFormat::Unorm16 && host.depth_texel == 4 {
+                    values[..image.packed_size() * 2]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .flat_map(|v| {
+                            let d = f32::from_le_bytes(*v);
+                            ((d.clamp(0.0, 1.0) * 65535.0).round() as u16).to_le_bytes()
+                        })
+                        .collect()
+                } else {
+                    values[..image.packed_size()].to_vec()
+                };
+            image.store(&packed, &mut span);
+            users
+                .write(slot, address, &span)
+                .map_err(|f| format!("the write-back of the depth buffer at {address:#x}: {f}"))?;
+            if let Some(meta) = b.meta_store {
+                let meta = zs_layer_address(meta, b.meta_layer_stride, layer);
+                zs_meta_mark(users, slot, z, false, meta)?;
+            }
         }
-    }
-    if let Some(address) = z
-        .buffers
-        .stencil
-        .and_then(|b| b.store)
-        .filter(|_| host.stencil)
-    {
-        let (image, mut span) = zs_span(users, slot, z, true, address)?;
-        image.store(&values[host.stencil_at..], &mut span);
-        users
-            .write(slot, address, &span)
-            .map_err(|f| format!("the write-back of the stencil buffer at {address:#x}: {f}"))?;
-        if let Some(meta) = z.buffers.stencil.and_then(|b| b.meta_store) {
-            zs_meta_mark(users, slot, z, true, meta)?;
+        if let Some(b) = z
+            .buffers
+            .stencil
+            .filter(|b| b.store.is_some() && host.stencil)
+        {
+            let address = zs_layer_address(b.store.unwrap_or(0), b.layer_stride, layer);
+            let (image, mut span) = zs_span(users, slot, z, true, address)?;
+            image.store(&values[host.stencil_at..], &mut span);
+            users.write(slot, address, &span).map_err(|f| {
+                format!("the write-back of the stencil buffer at {address:#x}: {f}")
+            })?;
+            if let Some(meta) = b.meta_store {
+                let meta = zs_layer_address(meta, b.meta_layer_stride, layer);
+                zs_meta_mark(users, slot, z, true, meta)?;
+            }
         }
     }
     Ok(())
@@ -2362,6 +2393,20 @@ fn zs_without_draws(users: &mut UserVm, slot: u32, z: &ZsPlan) -> Result<(), Str
     );
     let host = ZsHost::of(z);
     let mut values = vec![0u8; host.size];
+    // GZ32q: every layer cleared.
+    for layer in values.chunks_exact_mut(host.layer_size) {
+        zs_clear_layer(z, &host, layer);
+    }
+    // SAFETY: `values` holds `host.size` bytes, and no device writes it.
+    unsafe {
+        zs_load(users, slot, z, &host, values.as_mut_ptr())?;
+        zs_store(users, slot, z, &host, values.as_ptr())
+    }
+}
+
+/// One layer of the job's buffer of depth and stencil values, `values`,
+/// filled with the background's values, the clear.
+fn zs_clear_layer(z: &ZsPlan, host: &ZsHost, values: &mut [u8]) {
     if host.depth {
         let pixels = z.width as usize * z.height as usize * z.samples.max(1) as usize;
         let clear = z.buffers.clear_depth;
@@ -2378,11 +2423,6 @@ fn zs_without_draws(users: &mut UserVm, slot: u32, z: &ZsPlan) -> Result<(), Str
     }
     if host.stencil {
         values[host.stencil_at..].fill(z.buffers.clear_stencil);
-    }
-    // SAFETY: `values` holds `host.size` bytes, and no device writes it.
-    unsafe {
-        zs_load(users, slot, z, &host, values.as_mut_ptr())?;
-        zs_store(users, slot, z, &host, values.as_ptr())
     }
 }
 
@@ -4975,12 +5015,13 @@ impl Gpu {
                     let usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
                         | vk::ImageUsageFlags::TRANSFER_SRC
                         | vk::ImageUsageFlags::TRANSFER_DST;
+                    // GZ32q: a layer for each layer of the render.
                     let made = self.image_of(
                         host.format,
                         z.width,
                         z.height,
-                        1,
-                        false,
+                        host.layers,
+                        host.layers > 1,
                         if ms {
                             usage | vk::ImageUsageFlags::SAMPLED
                         } else {
@@ -5877,7 +5918,7 @@ impl Gpu {
                                 buffer.buffer,
                                 image,
                                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                                &[zs_copy(z, *aspect, *at)],
+                                &zs_copies(z, host, *aspect, *at),
                             );
                         }
                     }
@@ -6399,7 +6440,7 @@ impl Gpu {
                                 image,
                                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
                                 buffer.buffer,
-                                &[zs_copy(z, *aspect, *at)],
+                                &zs_copies(z, host, *aspect, *at),
                             );
                         }
                     }
