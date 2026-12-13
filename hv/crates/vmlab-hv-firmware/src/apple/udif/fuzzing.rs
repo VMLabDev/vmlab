@@ -24,7 +24,7 @@ pub fn disk() -> Vec<u8> {
     let mut d = vec![0u8; 64 * SECTOR as usize];
     for (i, b) in d.iter_mut().enumerate() {
         let sector = i / SECTOR as usize;
-        if !(20..28).contains(&sector) {
+        if !(20..40).contains(&sector) {
             *b = (i * 7 + i / 13) as u8;
         }
     }
