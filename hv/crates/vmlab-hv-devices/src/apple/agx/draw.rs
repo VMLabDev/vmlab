@@ -854,6 +854,17 @@ impl Plan {
         fs.depth_input || fs.stencil_input
     }
 
+    /// GZ33i (C10 of GZ33d): every sampled texture of the plan's shaders,
+    /// their tables' too, of one or two 8-bit unorm channels as a host
+    /// image of 16-bit channels ([`sampling::widened_unorm8`]).
+    pub fn widen_unorm8(&mut self) {
+        for shader in &mut self.shaders {
+            for t in shader.textures.iter_mut().chain(shader.table.iter_mut()) {
+                t.image = sampling::widened_unorm8(t.image);
+            }
+        }
+    }
+
     /// GZ33i (C9 of GZ33d): whether the renderer draws `d` a primitive at
     /// a time in renderings of their own, a rendering begun again before
     /// its primitives: a fragment shader that stores a spilled render

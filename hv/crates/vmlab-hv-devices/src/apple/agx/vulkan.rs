@@ -344,6 +344,13 @@ impl VulkanRenderer {
         self.cache.counts()
     }
 
+    /// GZ33i (C10 of GZ33d): whether the renderer is on the software
+    /// Vulkan, whose sampled textures of 8-bit unorm channels are host
+    /// images of 16-bit channels ([`sampling::widened_unorm8`]).
+    fn widens_unorm8(&self) -> bool {
+        matches!(self.node, Node::Software)
+    }
+
     /// The time of the last fragment job by part (GU3).
     pub fn timing(&self) -> Option<Timing> {
         self.timing
@@ -712,6 +719,11 @@ impl VulkanRenderer {
             _ => 1,
         };
         let mut plan = plan;
+        // GZ33i (C10 of GZ33d): llvmpipe rounds a filtered 8-bit unorm
+        // texel to 8 bits.
+        if let (Some(p), true) = (plan.as_mut(), self.widens_unorm8()) {
+            p.widen_unorm8();
+        }
         if let Some(z) = plan.as_mut().and_then(|p| p.zs.as_mut()) {
             *z = z.of_layers(layers)?;
         }
@@ -1763,6 +1775,11 @@ struct Features {
     /// `occlusionQueryPrecise`: the exact count of a counting occlusion
     /// query (GD21, GZ25).
     occlusion_precise: bool,
+    /// GZ33i (C10 of GZ33d): the software Vulkan, whose filter of an 8-bit
+    /// unorm image rounds the result to 8 bits: a sampled texture of one or
+    /// two such channels is a host image of 16-bit channels
+    /// ([`sampling::widened_unorm8`]).
+    widen_unorm8: bool,
     /// `shaderOutputLayer` and `shaderOutputViewportIndex`: `Layer` from a
     /// vertex shader, the background program's of a layered render pass
     /// and a draw's that writes the layer (GZ26b2b).
@@ -3236,6 +3253,7 @@ impl Gpu {
                 vertex_stores: base.vertex_pipeline_stores_and_atomics != 0,
                 fragment_stores: base.fragment_stores_and_atomics != 0,
                 occlusion_precise: base.occlusion_query_precise != 0,
+                widen_unorm8: matches!(node, Node::Software),
                 output_layer: f12.shader_output_layer != 0 && f12.shader_output_viewport_index != 0,
                 depth_clamp: base.depth_clamp != 0,
                 depth_clip_enable: has(ash::ext::depth_clip_enable::NAME)
