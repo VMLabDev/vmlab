@@ -609,9 +609,10 @@ fn write_under_tests(
 /// fragments that pass the depth test. A program with no instruction that
 /// tests is tested before it runs. A `GREATER` test of the depth 0.25
 /// passes over 0.0 and fails over 0.5. Without tests nothing is read and
-/// the write happens. A write before the program's `zs_emit` (Mesa's late
-/// tests, `agx_nir_lower_frag_sidefx.c`) is not gated, and its program
-/// reads no depth.
+/// the write happens. A `zs_emit` runs the tests late and kills no sample
+/// (Mesa's `agx_nir_lower_frag_sidefx.c` puts one into a program with side
+/// effects so that they happen for a pixel that fails), so a program with
+/// one writes before it and after it, and reads no depth for it.
 #[test]
 fn a_plain_store_and_an_atomic_wait_for_the_tests_where_the_agx_runs_them() {
     use crate::translate::ZsTests;
@@ -644,13 +645,18 @@ fn a_plain_store_and_an_atomic_wait_for_the_tests_where_the_agx_runs_them() {
         }
         assert_eq!(
             write_under_tests(&ZS_EMIT_QUARTER, write, &[], greater, 0.5),
-            (1, true),
-            "{what} after a zs_emit that fails, no write"
+            (done, false),
+            "{what} after a zs_emit that fails: the late tests do not gate it"
         );
         assert_eq!(
             write_under_tests(&[], write, &ZS_EMIT_QUARTER, greater, 0.5),
             (done, false),
             "{what} before the zs_emit: the late tests do not gate it"
+        );
+        assert_eq!(
+            write_under_tests(&[SAMPLE_MASK_ALL], write, &ZS_EMIT_QUARTER, greater, 0.5),
+            (done, false),
+            "{what} after a sample_mask in a program that tests at its zs_emit"
         );
     }
 }

@@ -428,11 +428,12 @@ impl Tx<'_> {
             .m
             .emit(op::LOGICAL_AND, &Type::Bool, &[present, aligned]);
         let cond = self.and_active(cond);
-        // GZ33r (N2 of GZ33o): the atomic of a fragment program that runs
-        // the draw's tests, such as GLSL's `imageAtomicAdd` under
-        // `early_fragment_tests`, happens only for a sample that passed
-        // them so far, and returns 0 where it does not.
-        let cond = match self.tests_passed() {
+        // GZ33r (N2 of GZ33o): the atomic of a fragment program whose
+        // tests kill its samples (`frag::plain_writes_tested`), such as
+        // GLSL's `imageAtomicAdd` under `early_fragment_tests`, happens
+        // only for a sample that passed them so far, and returns 0 where
+        // it does not.
+        let cond = match self.plain_write_passed() {
             Some(passed) => self.m.emit(op::LOGICAL_AND, &Type::Bool, &[cond, passed]),
             None => cond,
         };
