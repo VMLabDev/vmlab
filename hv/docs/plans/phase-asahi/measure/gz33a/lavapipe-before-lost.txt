@@ -1,0 +1,46 @@
+r32_sfloat.b10g11r11_ufloat_pack32.general_general: 16 texels lost a signalling NaN
+   texel 1574: 3ebbb7c1 at #18 -> 3ebbb7e1 at #21 (xor 00000020)
+   texel 1596: 3efe51d4 at #18 -> 3eff51d4 at #21 (xor 00010000)
+   texel 1613: 3e3ec6ae at #18 -> 3e3fc6ae at #21 (xor 00010000)
+   texel 1698: 3e997fd6 at #18 -> 3e997ff6 at #21 (xor 00000020)
+   texel 1730: 3f1b47d6 at #18 -> 3f1b47f6 at #21 (xor 00000020)
+   texel 1744: 3f5d8fd1 at #18 -> 3f5d8ff1 at #21 (xor 00000020)
+r16g16_sfloat.b10g11r11_ufloat_pack32.optimal_general: 6 texels lost a signalling NaN
+   texel 1552: 397e397e at #18 -> 397f397e at #21 (xor 00010000)
+   texel 1655: 37c437c4 at #18 -> 37c437e4 at #21 (xor 00000020)
+   texel 1770: 3b3e3b3e at #18 -> 3b3f3b3e at #21 (xor 00010000)
+   texel 2576: 397e397e at #10 -> 397f397e at #14 (xor 00010000)
+   texel 2679: 37c437c4 at #10 -> 37c437e4 at #14 (xor 00000020)
+   texel 2794: 3b3e3b3e at #10 -> 3b3f3b3e at #14 (xor 00010000)
+r16g16_snorm.b10g11r11_ufloat_pack32.optimal_general: 12 texels lost a signalling NaN
+   texel 1652: 6fc76fc7 at #18 -> 6fc76fe7 at #21 (xor 00000020)
+   texel 1666: 57db57db at #18 -> 57db57fb at #21 (xor 00000020)
+   texel 1696: 1e3e1e3e at #18 -> 1e3f1e3e at #21 (xor 00010000)
+   texel 1743: 3ebe3ebe at #18 -> 3ebf3ebe at #21 (xor 00010000)
+   texel 1768: 67d967d9 at #18 -> 67d967f9 at #21 (xor 00000020)
+   texel 1773: 22fe22fe at #18 -> 22ff22fe at #21 (xor 00010000)
+r16g16_unorm.b10g11r11_ufloat_pack32.optimal_general: 18 texels lost a signalling NaN
+   texel 1572: e4fee4fe at #18 -> e4ffe4fe at #21 (xor 00010000)
+   texel 1574: 5bfe5bfe at #18 -> 5bff5bfe at #21 (xor 00010000)
+   texel 1575: a7bea7be at #18 -> a7bfa7be at #21 (xor 00010000)
+   texel 1659: 69be69be at #18 -> 69bf69be at #21 (xor 00010000)
+   texel 1679: 07df07df at #18 -> 07df07ff at #21 (xor 00000020)
+   texel 1725: 75be75be at #18 -> 75bf75be at #21 (xor 00010000)
+r8g8b8a8_srgb.b10g11r11_ufloat_pack32.optimal_general: 4 texels lost a signalling NaN
+   texel 1572: ffc7c7c7 at #18 -> ffc7c7e7 at #21 (xor 00000020)
+   texel 1726: ff3e3e3e at #18 -> ff3f3e3e at #21 (xor 00010000)
+   texel 2596: ffc7c7c7 at #10 -> ffc7c7e7 at #14 (xor 00000020)
+   texel 2750: ff3e3e3e at #10 -> ff3f3e3e at #14 (xor 00010000)
+r8g8b8a8_unorm.b10g11r11_ufloat_pack32.optimal_general: 4 texels lost a signalling NaN
+   texel 1572: ffc7c7c7 at #18 -> ffc7c7e7 at #21 (xor 00000020)
+   texel 1726: ff3e3e3e at #18 -> ff3f3e3e at #21 (xor 00010000)
+   texel 2596: ffc7c7c7 at #10 -> ffc7c7e7 at #14 (xor 00000020)
+   texel 2750: ff3e3e3e at #10 -> ff3f3e3e at #14 (xor 00010000)
+r32_sfloat.b10g11r11_ufloat_pack32.general_optimal: 16 texels lost a signalling NaN
+   texel 1574: 3ebbb7c1 at #18 -> 3ebbb7e1 at #21 (xor 00000020)
+   texel 1596: 3efe51d4 at #18 -> 3eff51d4 at #21 (xor 00010000)
+   texel 1613: 3e3ec6ae at #18 -> 3e3fc6ae at #21 (xor 00010000)
+   texel 1698: 3e997fd6 at #18 -> 3e997ff6 at #21 (xor 00000020)
+   texel 1730: 3f1b47d6 at #18 -> 3f1b47f6 at #21 (xor 00000020)
+   texel 1744: 3f5d8fd1 at #18 -> 3f5d8ff1 at #21 (xor 00000020)
+all cases: 76
