@@ -15,9 +15,10 @@ use super::super::volume::{
     APFS_VOL_ROLE_VM, S_IFDIR, S_IFMT, S_IFREG, Volume,
 };
 use super::content::{
-    AGENT_PATH, BootObject, DECMPFS_MAGIC, MAX_FIRMLINKS, FIRMLINKS_PATH, FIRST_BOOT, Firmlink, LAUNCH_DESCRIPTION, LAUNCH_PATH,
-    data_files, data_path, data_volume, group_dir, parse_firmlinks, preboot_files, preboot_volume,
-    decompressed, read_firmlinks, restore_objects, vm_volume,
+    AGENT_PATH, BootObject, DECMPFS_MAGIC, FIRMLINKS_PATH, FIRST_BOOT, Firmlink,
+    LAUNCH_DESCRIPTION, LAUNCH_PATH, MAX_FIRMLINKS, data_files, data_path, data_volume,
+    decompressed, group_dir, parse_firmlinks, preboot_files, preboot_volume, read_firmlinks,
+    restore_objects, vm_volume,
 };
 use super::files::{self, FileSpec, Naming};
 use super::{ContainerSpec, Image, VolumeSpec, write};
@@ -328,7 +329,11 @@ fn a_compressed_firmlink_list_is_read() {
         (11, super::super::super::testing::lzfse_raw(LIST)),
         (11, stored(0xff)),
     ] {
-        assert_eq!(compressed_list(kind, n, &data).unwrap(), want, "kind {kind}");
+        assert_eq!(
+            compressed_list(kind, n, &data).unwrap(),
+            want,
+            "kind {kind}"
+        );
     }
     for (kind, size, data, why) in [
         (4, n, LIST.to_vec(), "resource fork"),
@@ -339,7 +344,11 @@ fn a_compressed_firmlink_list_is_read() {
         let e = compressed_list(kind, size, &data).unwrap_err();
         assert!(e.contains(why) && e.contains("FB14"), "{why}: {e}");
     }
-    assert!(decompressed(b"made-up", 100).unwrap_err().contains("7 bytes"));
+    assert!(
+        decompressed(b"made-up", 100)
+            .unwrap_err()
+            .contains("7 bytes")
+    );
     assert!(decompressed(&[0; 20], 100).unwrap_err().contains("magic"));
 }
 
