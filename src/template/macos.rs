@@ -109,18 +109,48 @@ impl BootSet {
         }
     }
 
-    /// The files of the set that are not there.
-    pub fn missing(&self) -> Vec<&Path> {
+    /// Copy the four files of the set into the staging directory `staging`
+    /// under their sealed names, so that the version the store installs
+    /// from it carries them beside its disk (F4 of the review of MC14). A
+    /// file of the set that is not there is refused by its name.
+    pub fn seal_into(&self, staging: &Path) -> Result<()> {
+        let missing = self.missing();
+        ensure!(
+            missing.is_empty(),
+            "the macOS boot set to seal lacks {}",
+            missing
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        for (from, f) in self.files().into_iter().zip(BOOT_SET) {
+            let to = staging.join(f.file);
+            std::fs::copy(from, &to).with_context(|| {
+                format!(
+                    "sealing the boot set's {} ({}) as {}",
+                    from.display(),
+                    f.key,
+                    to.display()
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The set's four files, in the order of [`BOOT_SET`].
+    fn files(&self) -> [&Path; 4] {
         [
             &self.kernelcache,
             &self.device_tree,
             &self.trust_cache,
             &self.sep_firmware,
         ]
-        .into_iter()
-        .filter(|p| !p.is_file())
-        .map(PathBuf::as_path)
-        .collect()
+    }
+
+    /// The files of the set that are not there.
+    pub fn missing(&self) -> Vec<&Path> {
+        self.files().into_iter().filter(|p| !p.is_file()).collect()
     }
 }
 
@@ -196,7 +226,7 @@ pub const COMPOSER: [Part; 9] = [
         what: "the content: the Preboot volume, the data volume, the agent with its launch \
                description",
         card: "MC12d",
-        built: None,
+        built: Some("apfs::write::content"),
     },
 ];
 
@@ -695,7 +725,7 @@ mod tests {
     /// each such part and its card, and says nothing once all are built.
     #[test]
     fn the_composer_refuses_naming_each_missing_part() {
-        let why = composer_refusal(&COMPOSER).expect("MC12c and MC12d are not built");
+        let why = composer_refusal(&COMPOSER).expect("MC12c is not built");
         for p in COMPOSER.iter().filter(|p| p.built.is_none()) {
             assert!(why.contains(p.code) && why.contains(p.card), "{why}");
         }
@@ -707,6 +737,37 @@ mod tests {
             ..p
         });
         assert_eq!(composer_refusal(&all), None);
+    }
+
+    /// F4 of the review of MC14: the seal step copies the four files of
+    /// the boot set into the staging directory under their sealed names,
+    /// byte for byte, and refuses a set that lacks one, by its name.
+    #[test]
+    fn the_seal_step_keeps_the_four_boot_files() {
+        let work = tempfile::tempdir().unwrap();
+        let set = BootSet::in_dir(&work.path().join("boot-set"));
+        std::fs::create_dir_all(work.path().join("boot-set")).unwrap();
+        for (i, f) in set.files().into_iter().enumerate() {
+            std::fs::write(f, format!("made-up boot file {i}")).unwrap();
+        }
+        let staging = work.path().join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        set.seal_into(&staging).unwrap();
+        let sealed = BootSet::in_dir(&staging);
+        assert!(sealed.missing().is_empty(), "{:?}", sealed.missing());
+        for (i, f) in sealed.files().into_iter().enumerate() {
+            assert_eq!(
+                std::fs::read_to_string(f).unwrap(),
+                format!("made-up boot file {i}")
+            );
+        }
+
+        std::fs::remove_file(&set.trust_cache).unwrap();
+        let err = set.seal_into(&work.path().join("again")).unwrap_err();
+        assert!(
+            err.to_string().contains("macos-static.trustcache"),
+            "{err}"
+        );
     }
 
     /// The table of the boot set is the four files the boot stage reads,
