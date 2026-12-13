@@ -7675,6 +7675,15 @@ fn settle_start<'a>(given: &[&'a str], ran: &[(String, Option<String>)]) -> Sett
     }
 }
 
+/// The guest's command that prints the end of a `.qpa` log: its last 80
+/// lines without blank lines and numbers, behind a line that says how many
+/// lines are not printed when there are more (GZ33p, #2248: a print cut
+/// to its end showed only the last failing primitives of a case, and the
+/// primitives before them were read as correct).
+const QPA_END: &str = "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' >/tmp/cases.end; \
+     c=$(wc -l </tmp/cases.end); [ \"$c\" -le 80 ] || echo \"(the first $((c - 80)) of the $c lines of the .qpa log are not printed)\"; \
+     tail -n 80 /tmp/cases.end";
+
 /// The cases of the case list `list` of the image of [`gs3_machine`], from
 /// the case `VMLAB_HV_TEST_APPLE_<row>_FROM` (0) for
 /// `VMLAB_HV_TEST_APPLE_<row>_COUNT` cases (all), one in
@@ -7695,7 +7704,7 @@ fn settle_start<'a>(given: &[&'a str], ran: &[(String, Option<String>)]) -> Sett
 /// from the command to the first case>`. Each case run again gets
 /// `@N <case> <the case that ended the start>`. With `VMLAB_HV_TEST_APPLE_<row>_PRINT`
 /// set it prints the output of each start and the end of its log (the
-/// `.qpa` file). With `VMLAB_HV_TEST_APPLE_<row>_NAMES`, a file of the
+/// `.qpa` file, [`QPA_END`]). With `VMLAB_HV_TEST_APPLE_<row>_NAMES`, a file of the
 /// host with one case a line, only the cases of the list it names are
 /// taken, in the list's order (GZ28c: a rerun of the cases of one cause).
 /// `what` names the run when the inputs of [`gs3_machine`] are not set.
@@ -7856,7 +7865,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                     &mut machine,
                     &mut serial,
                     &mut n,
-                    "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' | tail -n 80",
+                    QPA_END,
                 );
                 eprintln!("== {name} ==\n{out}\n{log}");
             }
@@ -7958,7 +7967,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                     &mut machine,
                     &mut serial,
                     &mut n,
-                    "grep -v -E '^ *$' /tmp/cases.qpa | grep -v -E '<(Number|/Number)' | tail -n 80",
+                    QPA_END,
                 );
                 eprintln!(
                     "== start {starts} of {} cases ==\n{out}\n{log}",
