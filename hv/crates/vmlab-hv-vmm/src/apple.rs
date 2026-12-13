@@ -2886,7 +2886,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             .map_err(|e| VmmError::DeviceUnavailable {
                 device: "uart",
                 reason: format!("cannot open serial log {}: {e}", desc.serial_log.display()),
-            })?;
+            })?
+            .trace_lines("apple_uart0_lines");
     let mut outputs: Vec<Box<dyn std::io::Write + Send>> = vec![Box::new(log)];
     let mut console = None;
     let mut dockchannel_socket = None;

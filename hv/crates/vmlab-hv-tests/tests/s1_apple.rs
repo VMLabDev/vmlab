@@ -234,6 +234,12 @@ struct Running {
     hv_log: PathBuf,
 }
 
+fn apple_log_filter() -> String {
+    std::env::var("VMLAB_HV_LOG").unwrap_or_else(|_| {
+        "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info,vmlab_hv_devices::apple::agx=info".into()
+    })
+}
+
 impl Running {
     fn start(dir: &Path, kernel: &Path, console: &Path) -> Self {
         Self::start_with(dir, kernel, console, 1)
@@ -329,9 +335,7 @@ impl Running {
             Command::new(hv_binary())
                 .env(
                     "VMLAB_HV_LOG",
-                    log.map(str::to_owned).unwrap_or_else(|| std::env::var("VMLAB_HV_LOG").unwrap_or_else(|_| {
-                        "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info,vmlab_hv_devices::apple::agx=info".into()
-                    })),
+                    log.map(str::to_owned).unwrap_or_else(apple_log_filter),
                 )
                 .arg("--machine")
                 .arg(&machine)
@@ -1262,16 +1266,17 @@ fn shell_watched(
     serial: &mut UnixStream,
     n: &mut u32,
     command: &str,
-    mut each: impl FnMut(&Running, &str),
-) -> String {
+    mut each: impl FnMut(&str),
+) -> (String, Vec<u64>) {
     *n += 1;
     let (begin, end) = (format!("@@B{}@@", *n), format!("@@E{}@@", *n));
     let line = format!("echo @@B$(({}))@@; {command}; echo @@E$(({}))@@\n", *n, *n);
     let mut log = WatchedLog::start(&machine.serial_log);
+    let start = log.file.stream_position().unwrap();
     serial.write_all(line.as_bytes()).unwrap();
     loop {
-        if let Some(out) = log.poll(&begin, &end, |out| each(machine, out)) {
-            return out;
+        if let Some(out) = log.poll(&begin, &end, &mut each) {
+            return (out, case_offsets(start, &log.bytes));
         }
         if String::from_utf8_lossy(&log.bytes).contains("Kernel panic") {
             panic!("the guest kernel panicked\n{}", machine.diagnostics());
@@ -1284,6 +1289,18 @@ fn shell_watched(
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Byte offsets just after each case header in the serial log. Count the
+/// original bytes, including CRLF and any non-UTF8 console output.
+fn case_offsets(mut start: u64, bytes: &[u8]) -> Vec<u64> {
+    bytes
+        .split_inclusive(|&byte| byte == b'\n')
+        .filter_map(|line| {
+            start += line.len() as u64;
+            line.trim_ascii().starts_with(b"Test case '").then_some(start)
+        })
+        .collect()
 }
 
 /// The sum over the CPUs of each line of `/proc/interrupts` that holds
@@ -7441,6 +7458,55 @@ fn the_deqp_vk_sample_of_gz28_passes() {
     machine.quit();
 }
 
+fn gpu_line(line: &str) -> bool {
+    line.contains("agx") || line.contains("amdgpu") || line.contains("radv")
+}
+
+/// Join the UART newline offsets in the host log to the case headers in
+/// execution order. Startup belongs to the first case, even if it crashed
+/// before printing a header. Never guess across a missing boundary.
+fn batch_gpu_lines(log: &str, offsets: &[u64]) -> Vec<Vec<String>> {
+    let mut cases = vec![Vec::new(); offsets.len().max(1)];
+    let mut next = 0;
+    for line in log.lines() {
+        if line.contains("apple_uart0_lines") {
+            let record: serde_json::Value = serde_json::from_str(line).unwrap();
+            if record["target"] == "apple_uart0_lines" {
+                let offset = record["message"].as_str().unwrap().parse::<u64>().unwrap();
+                if offsets.get(next) == Some(&offset) {
+                    next += 1;
+                }
+                continue;
+            }
+        }
+        if gpu_line(line) {
+            cases[next.saturating_sub(1)].push(line.to_owned());
+        }
+    }
+    assert_eq!(next, offsets.len(), "missing UART case boundary in hv.log");
+    cases
+}
+
+#[test]
+fn batch_gpu_lines_follow_serial_order_even_in_one_poll() {
+    let bytes = b"\xff\nTest case 'b'..\r\n  Pass\nTest case 'a'..\n  Fail\nTest case 'c'..\n";
+    let offsets = case_offsets(100, bytes);
+    let marker = |offset| {
+        serde_json::json!({"target": "apple_uart0_lines", "message": format!("{offset}")})
+    };
+    let log = format!(
+        "agx startup\n{}\n{}\nagx b\n{}\nradv a\n{}\n",
+        marker(102),
+        marker(offsets[0]),
+        marker(offsets[1]),
+        marker(offsets[2])
+    );
+    let lines = batch_gpu_lines(&log, &offsets);
+    assert_eq!(lines[0], ["agx startup", "agx b"]);
+    assert_eq!(lines[1], ["radv a"]);
+    assert!(lines[2].is_empty());
+}
+
 /// What the runner of [`deqp_vk_cases_each_give_a_result`] counts, and
 /// the file its lines go to.
 struct Tally {
@@ -7736,7 +7802,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         std::fs::read_to_string(&machine.hv_log)
             .unwrap_or_default()
             .lines()
-            .filter(|line| line.contains("agx") || line.contains("amdgpu") || line.contains("radv"))
+            .filter(|line| gpu_line(line))
             .map(String::from)
             .collect()
     };
@@ -7746,7 +7812,6 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
          --deqp-log-shader-sources=disable --deqp-log-filename=/tmp/cases.qpa",
         if images { "enable" } else { "disable" }
     );
-    let mut seen = gpu_lines(&machine).len();
     // Each case's lines go out as soon as it has its result, so a run that
     // is ended part-way keeps what it measured.
     let record = std::env::var_os(format!("VMLAB_HV_TEST_APPLE_{row}_OUT"))
@@ -7766,6 +7831,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
         cut: Vec::new(),
     };
     if batch == 1 {
+        let mut seen = gpu_lines(&machine).len();
         for name in &names {
             // #1951 (F7 of GZ28): the host time of each case, so that a slow
             // case is named by the run rather than by the timeout that ends it.
@@ -7832,6 +7898,14 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
             "VMLAB_HV_TEST_APPLE_{row}_IMAGES needs a start of deqp-vk a case: set _BATCH to 1"
         );
         let size = if batch == 0 { names.len() } else { batch };
+        // Enable only after the (potentially very large) case list.
+        let outcome = machine
+            .control
+            .call(Ctrl::SetLogFilter {
+                filter: format!("{},apple_uart0_lines=trace", apple_log_filter()),
+            })
+            .unwrap();
+        assert!(matches!(outcome, Outcome::Ok { .. }), "{outcome:?}");
         let mut left: std::collections::VecDeque<&str> =
             names.iter().map(|name| name.as_str()).collect();
         let mut starts = 0;
@@ -7853,20 +7927,20 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                 machine.diagnostics()
             );
             starts += 1;
-            // The host time and the count of vmlab-hv's lines at the
-            // `Test case` line of each case, as it comes.
+            // Polls estimate time only. Several cases can finish in one poll.
+            let mut host = std::fs::File::open(&machine.hv_log).unwrap();
+            host.seek(SeekFrom::End(0)).unwrap();
             let sent = Instant::now();
-            let mut stamps: Vec<(Instant, usize)> = Vec::new();
-            let out = shell_watched(
+            let mut stamps = Vec::new();
+            let (out, offsets) = shell_watched(
                 &mut machine,
                 &mut serial,
                 &mut n,
                 &format!("{deqp} --deqp-caselist-file=/tmp/batch.txt; echo deqp-vk exit $?; cd /"),
-                |machine, so_far| {
+                |so_far| {
                     let started = so_far.matches("Test case '").count();
                     if stamps.len() < started {
-                        let at = (Instant::now(), gpu_lines(machine).len());
-                        stamps.resize(started, at);
+                        stamps.resize(started, Instant::now());
                     }
                 },
             );
@@ -7884,8 +7958,11 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                 );
             }
             let ring = shell(&mut machine, &mut serial, &mut n, "dmesg -c");
-            let now = gpu_lines(&machine);
+            let mut log = String::new();
+            host.read_to_string(&mut log).unwrap();
+            let lines = batch_gpu_lines(&log, &offsets);
             let ran = deqp_cases(&out);
+            assert_eq!(ran.len(), offsets.len());
             let settled = settle_start(
                 &given,
                 &ran.iter()
@@ -7895,13 +7972,8 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
             let kept = settled.records.len();
             for (i, (name, result)) in settled.records.iter().enumerate() {
                 let last = i + 1 == kept;
-                let (at, from) = stamps.get(i).copied().unwrap_or((ended, now.len()));
-                // The case that ends the start keeps the lines to its end.
-                let (until, to) = match stamps.get(i + 1) {
-                    Some(&next) if !last => next,
-                    _ => (ended, now.len()),
-                };
-                let from = if i == 0 { seen } else { from };
+                let at = stamps.get(i).copied().unwrap_or(ended);
+                let until = stamps.get(i + 1).copied().unwrap_or(ended);
                 let mut first = Vec::new();
                 if i == 0 {
                     // The start of deqp-vk, before its first case.
@@ -7920,10 +7992,9 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                     if last { &ring } else { "" },
                     until.saturating_duration_since(at).as_secs_f64(),
                     first,
-                    &now[from.min(now.len())..to.min(now.len()).max(from.min(now.len()))],
+                    &lines[i],
                 );
             }
-            seen = now.len();
             if let Some(bad) = &settled.bad {
                 eprintln!(
                     "{row} start {starts}: {bad} ended deqp-vk, {} cases of the start run again",
