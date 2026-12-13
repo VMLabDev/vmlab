@@ -1338,6 +1338,58 @@ free counts matching, and 30 broken forms refused by name. What no text
 gives is O30 to O36 of `OPEN`; what Apple's driver asks of these
 structures stays MU20, for MC12c by a boot.
 
+The writer part of AW6 is split in two. MC12c-w1 (card #2176) wrote its
+first half in `write/files.rs`: the inodes of directories and empty
+files, their directory entries with the name hash, the sibling links and
+sibling maps of hard links, and the directory stats of a directory that
+keeps them, with the root and the private directory named `root` and
+`private-dir` in ROOT_DIR_PARENT. By MQ13 the rules come from apfsprogs
+(b9c4cb4) and linux-apfs-rw (756ccb7), read for facts and not copied. A
+volume's directory entry keys are hashed when it is case-insensitive or
+normalization-insensitive and plain otherwise (O4), and the reader, the
+checker and the writer key the form and the order on that, not on the
+length of a key (N4 of #2166). The name hash is U1 to U4 of
+`apfs/unicode::FACTS`: NFD, and full case folding on a case-insensitive
+volume, from the tables of Unicode 9.0 (`hv/scripts/apfs-unicode-tables.py`),
+the null character not hashed. The reference's steps on page 79 hash
+it, and the hash of MC12a did; apfsck does not, and apfsck reads Apple's
+volumes. A normaliser of apfsprogs, run on helios, gives the same result
+for every code point below U+100000 in both modes, but for 57 Greek
+letters on which apfsprogs does not end when it folds (U3): the writer
+refuses those names on a case-insensitive volume and the checker does not
+judge their hash. The checker has nine new rules (`dir-entry-form`,
+`name-length`, `name-unique`, `dir-links`, `primary-link`,
+`sibling-link`, `sibling-map`, `dir-stats`, and `name-hash` on every
+hashed key). The proof is a tree with combining marks, case variants and
+long names, written on a volume of plain keys, one of hashed keys and one
+that folds case, accepted and read back record for record, and each
+broken form refused by its rule. The places with a layout and no rule are
+O37 to O40 of `OPEN`. Data streams, extents, extended attributes and the
+extent reference tree are the second half (MC12d).
+
+MC12c-w3 (card #2178) wrote AW8, the snapshot, in `write/volume.rs`
+(`VolumeSpec::snapshot`), with the layouts, the reader and the facts in
+`apfs/snapshot.rs` and the checks in `check/snapshot.rs`. The reference
+gives the snapshot metadata as layouts (pages 117 to 121) and says one
+rule, that a snapshot takes the volume's extent-reference tree and the
+volume a new empty one (page 55). By MQ13 the other rules come from
+apfsprogs (`apfsck/snapshot.c`, `key.c`, `super.c`, `btree.c`) and
+linux-apfs-rw (`snapshot.c`), read for facts and not copied; each fact is a
+line N1 to N8 of `snapshot::FACTS`, and each new rule of the checker
+(`snap-meta-tree`, `snap-metadata`, `snap-name`, `snap-superblock`,
+`snap-extentref`, `snap-count`, `omap-snapshot`) names its facts. A volume
+with a snapshot has it in the writer's one transaction: its metadata and
+name records, a physical copy of the volume superblock, the
+extent-reference tree the volume had, and a record in the snapshot tree of
+the volume's object map. The reader opens a volume as of a snapshot, its
+virtual objects looked up as of the snapshot's transaction. The proof is a
+system and data group with one snapshot and with none, accepted with every
+block in use reached, a file that reads the same through the snapshot, and
+37 broken forms refused by name. What no text gives is O41 to O44 of
+`OPEN`. Whether the system volume of a real image brings its own snapshot
+(MU18), and whether Apple's driver boots from one that this writer makes
+(MU20), stay for MC12c with the image and a boot.
+
 ### What the result asks of the plan
 
 - **BR1. MS4 does not measure what MR1 hoped.** A RAM disk root is not

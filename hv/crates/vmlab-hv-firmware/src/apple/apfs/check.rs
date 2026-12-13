@@ -17,6 +17,7 @@ use super::spaceman::Blocks;
 use super::volume::{self, HashType, Inode, Volume};
 use super::{Source, u16_at, u32_at, u64_at};
 
+mod snapshot;
 mod space;
 
 /// An invariant of the reference.
@@ -110,7 +111,15 @@ rules! {
     XFIELDS = "xfields", 109, "an object's extended fields fit, each type once, and xf_used_data counts them";
     DSTREAM = "dstream", 106, "a data stream's alloced_size is not below its size";
     DIR_ENTRY = "dir-entry", 79, "a directory entry is in a directory, or in ROOT_DIR_PARENT naming the root or the private directory (O22), names an existing inode of its type, its name is null-terminated UTF-8, RESERVED_10 is clear";
-    NAME_HASH = "name-hash", 79, "a hashed directory entry key holds the hash of its name";
+    NAME_HASH = "name-hash", 79, "a hashed directory entry key holds the hash of its name: decomposed, and folded on a case-insensitive volume (U1 to U4, O6)";
+    DIR_ENTRY_FORM = "dir-entry-form", 78, "a directory entry key is hashed on a case-insensitive or normalization-insensitive volume and plain on any other, its length field agreeing with its length (O4)";
+    NAME_LENGTH = "name-length", 78, "a directory entry's name is at most NAME_MAX, 255 bytes, before its null character (apfsck)";
+    NAME_UNIQUE = "name-unique", 69, "no two entries of a directory have one name as the volume compares names: on a volume with hashed keys the same decomposed name, folded on a case-insensitive one";
+    DIR_LINKS = "dir-links", 76, "a directory is named by at most one directory entry: only a file has hard links";
+    PRIMARY_LINK = "primary-link", 76, "an inode's parent_id is the directory of its primary link, its one entry or the sibling with the lowest identifier, and its INO_EXT_TYPE_NAME, which a file of more than one link has, is that link's name (O37)";
+    SIBLING_LINK = "sibling-link", 115, "each entry of a file of more than one link carries DREC_EXT_TYPE_SIBLING_ID naming a sibling-link record of that file with the entry's parent and name, and the file has no other sibling-link record";
+    SIBLING_MAP = "sibling-map", 116, "each sibling identifier has a sibling-map record naming its file and each sibling-map record a sibling-link record, with identifiers from MIN_USER_INO_NUM and below apfs_next_obj_id (apfsck)";
+    DIR_STATS = "dir-stats", 81, "a directory has INODE_MAINTAIN_DIR_STATS exactly when INO_EXT_TYPE_DIR_STATS_KEY names a stats record, keeps its parent's stats or is their one origin, and a record's num_children and total_size count the entries and file sizes of the directories that keep it (O38)";
     DIR_CHILDREN = "dir-children", 75, "a directory's nchildren counts its entries";
     LINK_COUNT = "link-count", 76, "a file's nlink counts the entries that name it";
     PARENT = "parent", 74, "an inode's parent_id names a directory, or is ROOT_DIR_PARENT for the root and the private directory (O22)";
@@ -120,6 +129,13 @@ rules! {
     NEXT_OBJECT_ID = "next-object-id", 55, "every inode number is below apfs_next_obj_id";
     INTEGRITY_META = "integrity-meta", 151, "the integrity metadata is of its type, of a defined version and hash type, the root hash inside it, APFS_SEAL_BROKEN set exactly when im_broken_xid is";
     FEXT_TREE = "fext-tree", 154, "the file extent tree's nodes are of subtype OBJECT_TYPE_FEXT_TREE and its extents are whole blocks inside the container";
+    SNAP_META_TREE = "snap-meta-tree", 55, "the snapshot metadata tree and the extent-reference trees are OBJ_PHYSICAL | OBJECT_TYPE_BTREE (O41, N7), and the snapshot metadata tree holds only snapshot metadata and name records (N5)";
+    SNAP_METADATA = "snap-metadata", 117, "a snapshot metadata record's key is a j_key_t of a nonzero transaction not past the checkpoint's, its value j_snap_metadata_val_t and a null-terminated UTF-8 name that name_len counts, its flags of snap_meta_flags, and its inum nonzero, below apfs_next_obj_id and no inode's number (N2, N5)";
+    SNAP_NAME = "snap-name", 119, "a snapshot name record's key has the identifier ~0 (O42) and a null-terminated UTF-8 name that name_len counts, at most 256 bytes, and its value is a transaction; each snapshot has one metadata record and one name record of the same name that names its transaction (N5, N6)";
+    SNAP_SUPERBLOCK = "snap-superblock", 117, "sblock_oid names a physical volume superblock of the volume's apfs_fs_index with APFS_MAGIC, of a transaction not past the snapshot's, whose apfs_omap_oid, apfs_extentref_tree_oid and apfs_snap_meta_tree_oid are zero, and whose file-system tree the volume's object map finds as of the snapshot (N1)";
+    SNAP_EXTENTREF = "snap-extentref", 55, "a snapshot's extent-reference tree is a physical tree of subtype OBJECT_TYPE_BLOCKREFTREE, not the volume's own tree and not another snapshot's (N2, N3)";
+    SNAP_COUNT = "snap-count", 56, "apfs_num_snapshots counts the snapshot metadata records (N6), and apfs_snap_meta_ext_oid is zero on a volume with none (N8)";
+    OMAP_SNAPSHOT = "omap-snapshot", 45, "the container's object map has no snapshot (page 49); a volume's object map with snapshots names a physical snapshot tree of type OBJ_PHYSICAL | OBJECT_TYPE_BTREE and subtype OBJECT_TYPE_OMAP_SNAPSHOT with 8-byte keys and 16-byte values, om_snap_count its keys and om_most_recent_snap the largest; each key is a nonzero transaction not past the checkpoint's, each value's oms_flags defined and oms_pad and oms_oid zero (page 47, N4); each snapshot metadata record has its key there and each key its record (N6)";
     FILE_INFO = "file-info", 157, "a file-info record is of type APFS_FILE_INFO_DATA_HASH with the hash size of the volume's hash type";
 }
 
@@ -222,6 +238,23 @@ struct Checker<'c, 's> {
     /// What the checker does not reach the blocks of, which makes the
     /// bitmap check one way (O35).
     partial: Vec<String>,
+}
+
+/// A directory entry as the checker gathers it: its directory, its name
+/// with the null character, its inode, its flags and its sibling
+/// identifier.
+type Drec = (u64, Vec<u8>, u64, u16, Option<u64>);
+
+/// The private directory's number and the mark of a group's system volume
+/// (O22).
+#[derive(Clone, Copy)]
+struct Sentinel {
+    private: u64,
+    mark: u64,
+}
+
+fn show(name: &[u8]) -> String {
+    String::from_utf8_lossy(name.strip_suffix(&[0]).unwrap_or(name)).into_owned()
 }
 
 /// What a tree check expects of a tree.
@@ -461,7 +494,9 @@ impl Checker<'_, '_> {
             self.jumpstart(sb.efi_jumpstart);
         }
         match c.omap(sb.omap_oid) {
-            Ok(omap) => self.omap("the container's object map", &omap, true),
+            Ok(omap) => {
+                self.omap("the container's object map", &omap, true);
+            }
             Err(e) => self.error(&e),
         }
         match volume::volumes(c) {
@@ -884,15 +919,45 @@ impl Checker<'_, '_> {
         walked.ok().map(|_| leaves)
     }
 
-    fn omap(&mut self, what: &str, omap: &Omap, container: bool) {
+    /// Check an object map; the transactions of its snapshot tree, or
+    /// `None` when it has one the checker could not walk.
+    fn omap(&mut self, what: &str, omap: &Omap, container: bool) -> Option<Vec<u64>> {
         let c = self.c;
         let bs = u64::from(c.block_size);
         let Ok(bytes) = c.block(omap.addr) else {
-            return;
+            return None;
         };
         self.used.add(omap.addr, 1);
-        if omap.snap_count != 0 || omap.snapshot_tree_oid != 0 {
-            self.partial.push(format!("{what} has snapshots"));
+        let has_snapshots =
+            omap.snap_count != 0 || omap.snapshot_tree_oid != 0 || omap.most_recent_snap != 0;
+        let snapshots = if container && has_snapshots {
+            // The container's object map does not support snapshots
+            // (OMAP_MANUALLY_MANAGED, page 49).
+            self.refuse(
+                &rules::OMAP_SNAPSHOT,
+                format!(
+                    "{what}: om_snap_count {}, om_snapshot_tree_oid {}",
+                    omap.snap_count, omap.snapshot_tree_oid
+                ),
+            );
+            None
+        } else if omap.snapshot_tree_oid != 0 {
+            self.omap_snapshots(what, omap)
+        } else if has_snapshots {
+            self.refuse(
+                &rules::OMAP_SNAPSHOT,
+                format!(
+                    "{what}: om_snap_count {} and om_most_recent_snap {} with no snapshot tree",
+                    omap.snap_count, omap.most_recent_snap
+                ),
+            );
+            Some(Vec::new())
+        } else {
+            Some(Vec::new())
+        };
+        if snapshots.is_none() && has_snapshots {
+            self.partial
+                .push(format!("{what} has snapshots the checker could not walk"));
         }
         self.object(
             what,
@@ -914,7 +979,7 @@ impl Checker<'_, '_> {
             Ok(r) => r,
             Err(e) => {
                 self.error(&e);
-                return;
+                return snapshots;
             }
         };
         let load = c.loader(storage, None, Container::node_size(&root.1));
@@ -929,7 +994,7 @@ impl Checker<'_, '_> {
             load: &*load,
         };
         let Some(leaves) = self.tree(&spec, root.0, root.1) else {
-            return;
+            return snapshots;
         };
         for e in leaves {
             let (oid, xid) = (u64_at(&e.key, 0), u64_at(&e.key, 8));
@@ -982,6 +1047,7 @@ impl Checker<'_, '_> {
                 self.refuse(&rules::OBJECT_CHECKSUM, format!("{place}: block {paddr}"));
             }
         }
+        snapshots
     }
 
     fn volume(&mut self, v: &Volume) {
@@ -1039,7 +1105,7 @@ impl Checker<'_, '_> {
         if !sealed && (sb.integrity_meta_oid != 0 || sb.fext_tree_oid != 0) {
             self.refuse(&rules::SEALED_FIELDS, what.clone());
         }
-        self.omap(&format!("{what}'s object map"), &v.omap, false);
+        let omap_snapshots = self.omap(&format!("{what}'s object map"), &v.omap, false);
         let integrity = if sealed && sb.integrity_meta_oid != 0 {
             match v.integrity(c) {
                 Ok(i) => {
@@ -1091,7 +1157,7 @@ impl Checker<'_, '_> {
             subtype: Some(object::OBJECT_TYPE_FSTREE),
             key_size: None,
             val_size: None,
-            order: Some(volume::fs_key_order),
+            order: Some(volume::fs_key_order(v.sb.hashed_names())),
             strict: false,
             hash,
             load: &*load,
@@ -1102,18 +1168,12 @@ impl Checker<'_, '_> {
         if sb.fext_tree_oid != 0 {
             self.fext(v, &what);
         }
-        for (name, oid, kind) in [
-            (
-                "extent-reference tree",
-                sb.extentref_tree_oid,
-                sb.extentref_tree_type,
-            ),
-            (
-                "snapshot metadata tree",
-                sb.snap_meta_tree_oid,
-                sb.snap_meta_tree_type,
-            ),
-        ] {
+        self.snapshots(v, &what, omap_snapshots.as_deref());
+        for (name, oid, kind) in [(
+            "extent-reference tree",
+            sb.extentref_tree_oid,
+            sb.extentref_tree_type,
+        )] {
             if oid == 0 {
                 continue;
             }
@@ -1236,11 +1296,17 @@ impl Checker<'_, '_> {
         } else {
             0
         };
-        let case_insensitive =
-            sb.incompatible_features & volume::APFS_INCOMPAT_CASE_INSENSITIVE != 0;
+        let case_insensitive = sb.case_insensitive();
+        let hashed = sb.hashed_names();
         let mut inodes: BTreeMap<u64, Inode> = BTreeMap::new();
-        // (parent, name, file_id, flags)
-        let mut drecs: Vec<(u64, Vec<u8>, u64, u16)> = Vec::new();
+        // (parent, name, file_id, flags, sibling identifier)
+        let mut drecs: Vec<Drec> = Vec::new();
+        // (inode, sibling identifier) -> (parent, name)
+        let mut sibling_links: BTreeMap<(u64, u64), (u64, Vec<u8>)> = BTreeMap::new();
+        // sibling identifier -> file
+        let mut sibling_maps: BTreeMap<u64, u64> = BTreeMap::new();
+        // stats identifier -> (num_children, total_size)
+        let mut dir_stats: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
         let mut xattr_names: HashSet<(u64, Vec<u8>)> = HashSet::new();
         for e in leaves {
             let (id, kind) = volume::key_id(&e.key);
@@ -1270,10 +1336,10 @@ impl Checker<'_, '_> {
                     }
                 }
                 volume::APFS_TYPE_DIR_REC => {
-                    let name = match volume::drec_name(&e.key) {
+                    let name = match volume::drec_name(&e.key, hashed) {
                         Ok(n) => n,
                         Err(err) => {
-                            self.refuse(&rules::FS_RECORD, format!("{place}: {err}"));
+                            self.refuse(&rules::DIR_ENTRY_FORM, format!("{place}: {err}"));
                             continue;
                         }
                     };
@@ -1291,25 +1357,57 @@ impl Checker<'_, '_> {
                             format!("{place}: a name that is not null-terminated UTF-8"),
                         );
                     }
+                    if name.name.len() > volume::NAME_MAX + 1 {
+                        self.refuse(
+                            &rules::NAME_LENGTH,
+                            format!("{place}: {} bytes", name.name.len() - 1),
+                        );
+                    }
+                    let unsettled = case_insensitive
+                        && std::str::from_utf8(&name.name)
+                            .is_ok_and(|t| t.chars().any(super::unicode::fold_unsettled));
                     if let Some(stored) = name.hash
-                        && !case_insensitive
-                        && let Some(want) = volume::name_hash(&name.name)
+                        && let Some(want) = volume::name_hash(&name.name, case_insensitive)
                         && stored != want
                     {
-                        self.refuse(
-                            &rules::NAME_HASH,
-                            format!("{place}: {stored:#x}, the name hashes to {want:#x}"),
-                        );
+                        if unsettled {
+                            self.note(format!(
+                                "{place}: a name whose folding is not settled (U3) holds the hash {stored:#x}, not judged"
+                            ));
+                        } else {
+                            self.refuse(
+                                &rules::NAME_HASH,
+                                format!("{place}: {stored:#x}, the name hashes to {want:#x}"),
+                            );
+                        }
                     }
                     let flags = u16_at(value, 16);
                     if flags & 0x10 != 0 {
                         self.refuse(&rules::DIR_ENTRY, format!("{place}: RESERVED_10 is set"));
                     }
+                    let mut sibling = None;
                     match volume::xfields(&value[volume::DREC_VAL_LEN..]) {
-                        Ok(x) => self.xfields(&place, &x),
+                        Ok(x) => {
+                            self.xfields(&place, &x);
+                            for (t, _, data) in &x.fields {
+                                if *t == volume::DREC_EXT_TYPE_SIBLING_ID {
+                                    if data.len() == 8 {
+                                        sibling = Some(u64_at(data, 0));
+                                    } else {
+                                        self.refuse(
+                                            &rules::SIBLING_LINK,
+                                            format!(
+                                                "{place}: a sibling field of {} bytes",
+                                                data.len()
+                                            ),
+                                        );
+                                    }
+                                }
+                            }
+                        }
                         Err(err) => self.refuse(&rules::XFIELDS, format!("{place}: {err}")),
                     }
-                    drecs.push((id, name.name, u64_at(value, 0), flags));
+                    drecs.push((id, name.name, u64_at(value, 0), flags, sibling));
                 }
                 volume::APFS_TYPE_XATTR => {
                     let Ok(name) = volume::xattr_name(&e.key) else {
@@ -1377,14 +1475,32 @@ impl Checker<'_, '_> {
                     }
                 }
                 volume::APFS_TYPE_SIBLING_LINK => {
-                    if bad(Some(16), 10) || usize::from(u16_at(value, 8)) != value.len() - 10 {
+                    if bad(Some(16), volume::SIBLING_VAL_LEN)
+                        || usize::from(u16_at(value, 8)) != value.len() - volume::SIBLING_VAL_LEN
+                    {
                         self.refuse(&rules::FS_RECORD, place);
+                        continue;
                     }
+                    sibling_links.insert(
+                        (id, u64_at(&e.key, 8)),
+                        (u64_at(value, 0), value[volume::SIBLING_VAL_LEN..].to_vec()),
+                    );
+                }
+                volume::APFS_TYPE_SIBLING_MAP => {
+                    if bad(Some(8), 8) || value.len() != 8 {
+                        self.refuse(&rules::FS_RECORD, place);
+                        continue;
+                    }
+                    sibling_maps.insert(id, u64_at(value, 0));
                 }
                 volume::APFS_TYPE_DIR_STATS => {
-                    if bad(Some(8), 32) {
+                    if bad(Some(8), volume::DIR_STATS_VAL_LEN)
+                        || value.len() != volume::DIR_STATS_VAL_LEN
+                    {
                         self.refuse(&rules::FS_RECORD, place);
+                        continue;
                     }
+                    dir_stats.insert(id, (u64_at(value, 0), u64_at(value, 8)));
                 }
                 volume::APFS_TYPE_FILE_INFO => {
                     if bad(Some(16), 3) {
@@ -1434,7 +1550,7 @@ impl Checker<'_, '_> {
         let sentinel = |n: u64| n == volume::ROOT_DIR_PARENT || n == volume::ROOT_DIR_PARENT + mark;
         let mut children: HashMap<u64, i64> = HashMap::new();
         let mut links: HashMap<u64, i64> = HashMap::new();
-        for (parent, name, file_id, flags) in &drecs {
+        for (parent, name, file_id, flags, _) in &drecs {
             let place = format!(
                 "{what}: the entry {} in {parent}",
                 String::from_utf8_lossy(name)
@@ -1533,6 +1649,265 @@ impl Checker<'_, '_> {
                 if !xattr_names.contains(&(*id, name)) {
                     self.refuse(&rules::SYMLINK, place);
                 }
+            }
+        }
+        self.links(
+            what,
+            sb,
+            &inodes,
+            &drecs,
+            &sibling_links,
+            &sibling_maps,
+            Sentinel { private, mark },
+        );
+        self.entry_names(what, hashed, case_insensitive, &drecs);
+        self.dir_stats(what, &inodes, &drecs, &dir_stats);
+    }
+
+    /// Hard links, sibling links and maps, and the primary link of each
+    /// inode (pages 76, 115 and 116, O37).
+    #[allow(clippy::too_many_arguments)]
+    fn links(
+        &mut self,
+        what: &str,
+        sb: &volume::Superblock,
+        inodes: &BTreeMap<u64, Inode>,
+        drecs: &[Drec],
+        sibling_links: &BTreeMap<(u64, u64), (u64, Vec<u8>)>,
+        sibling_maps: &BTreeMap<u64, u64>,
+        s: Sentinel,
+    ) {
+        let sentinel =
+            |n: u64| n == volume::ROOT_DIR_PARENT || n == volume::ROOT_DIR_PARENT + s.mark;
+        let mut by_file: BTreeMap<u64, Vec<&Drec>> = BTreeMap::new();
+        for d in drecs {
+            if d.0 != volume::PURGEABLE_DIR_INO_NUM + s.mark {
+                by_file.entry(d.2).or_default().push(d);
+            }
+        }
+        for (id, i) in inodes {
+            let place = format!("{what}: inode {id}");
+            let entries = by_file.get(id).map(Vec::as_slice).unwrap_or(&[]);
+            if i.is_dir() && entries.len() > 1 {
+                self.refuse(
+                    &rules::DIR_LINKS,
+                    format!("{place}: a directory named by {} entries", entries.len()),
+                );
+            }
+            // A file in the private directory is not judged: it keeps the
+            // name and parent it had (apfsck `free_inode_names`).
+            if entries.iter().any(|d| d.0 == s.private) {
+                continue;
+            }
+            let multi = !i.is_dir() && entries.len() > 1;
+            for d in entries {
+                let entry = format!("{place}: the entry {} in {}", show(&d.1), d.0);
+                match d.4 {
+                    None if multi => self.refuse(
+                        &rules::SIBLING_LINK,
+                        format!(
+                            "{entry} of a file of {} links carries no sibling identifier",
+                            entries.len()
+                        ),
+                    ),
+                    None => {}
+                    Some(sib) => match sibling_links.get(&(*id, sib)) {
+                        Some((parent, name)) if *parent == d.0 && *name == d.1 => {}
+                        Some((parent, name)) => self.refuse(
+                            &rules::SIBLING_LINK,
+                            format!(
+                                "{entry}: its sibling {sib} names {} in {parent}",
+                                show(name)
+                            ),
+                        ),
+                        None => self.refuse(
+                            &rules::SIBLING_LINK,
+                            format!("{entry}: no sibling-link record {sib}"),
+                        ),
+                    },
+                }
+            }
+            for (sib, _) in sibling_links
+                .range((*id, 0)..=(*id, u64::MAX))
+                .map(|((_, sib), v)| (sib, v))
+            {
+                if !entries.iter().any(|d| d.4 == Some(*sib)) {
+                    self.refuse(
+                        &rules::SIBLING_LINK,
+                        format!("{place}: a sibling-link record {sib} that no entry carries"),
+                    );
+                }
+            }
+            let primary = if multi {
+                entries.iter().filter(|d| d.4.is_some()).min_by_key(|d| d.4)
+            } else {
+                entries.first()
+            };
+            let Some(p) = primary else { continue };
+            // A parent that names no directory is the rule `parent`'s.
+            let parent_ok = (sentinel(i.parent_id) && sentinel(p.0))
+                || inodes.get(&i.parent_id).is_some_and(Inode::is_dir);
+            let same = i.parent_id == p.0 || (sentinel(i.parent_id) && sentinel(p.0));
+            if parent_ok && !same {
+                self.refuse(
+                    &rules::PRIMARY_LINK,
+                    format!(
+                        "{place}: parent {}, its primary link is in {}",
+                        i.parent_id, p.0
+                    ),
+                );
+            }
+            match &i.name {
+                Some(n) if *n != p.1 => self.refuse(
+                    &rules::PRIMARY_LINK,
+                    format!(
+                        "{place}: named {}, its primary link {}",
+                        show(n),
+                        show(&p.1)
+                    ),
+                ),
+                None if multi => self.refuse(
+                    &rules::PRIMARY_LINK,
+                    format!(
+                        "{place}: a file of {} links without INO_EXT_TYPE_NAME",
+                        entries.len()
+                    ),
+                ),
+                _ => {}
+            }
+        }
+        let group = sb.features & volume::APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE != 0;
+        for (file, sib) in sibling_links.keys() {
+            let place = format!("{what}: the sibling {sib} of inode {file}");
+            if *sib < volume::MIN_USER_INO_NUM || (!group && *sib >= sb.next_obj_id) {
+                self.refuse(
+                    &rules::SIBLING_MAP,
+                    format!("{place}: apfs_next_obj_id {}", sb.next_obj_id),
+                );
+            }
+            if sibling_maps.get(sib) != Some(file) {
+                self.refuse(
+                    &rules::SIBLING_MAP,
+                    format!("{place}: its map names {:?}", sibling_maps.get(sib)),
+                );
+            }
+        }
+        for (sib, file) in sibling_maps {
+            if !sibling_links.contains_key(&(*file, *sib)) {
+                self.refuse(
+                    &rules::SIBLING_MAP,
+                    format!(
+                        "{what}: the sibling map {sib} names inode {file}, which has no such link"
+                    ),
+                );
+            }
+        }
+    }
+
+    /// No two entries of a directory with one name as a volume with hashed
+    /// keys compares them (page 69).
+    fn entry_names(&mut self, what: &str, hashed: bool, case_insensitive: bool, drecs: &[Drec]) {
+        if !hashed {
+            return;
+        }
+        let mut seen: HashMap<(u64, Vec<u32>), Vec<u8>> = HashMap::new();
+        for d in drecs {
+            let Some(text) =
+                d.1.strip_suffix(&[0])
+                    .and_then(|t| std::str::from_utf8(t).ok())
+            else {
+                continue;
+            };
+            let key = (d.0, super::unicode::normalize(text, case_insensitive));
+            if let Some(other) = seen.insert(key, d.1.clone()) {
+                self.refuse(
+                    &rules::NAME_UNIQUE,
+                    format!(
+                        "{what}: the entries {} and {} of directory {} are one name",
+                        show(&other),
+                        show(&d.1),
+                        d.0
+                    ),
+                );
+            }
+        }
+    }
+
+    /// Directory stats (page 81, O38).
+    fn dir_stats(
+        &mut self,
+        what: &str,
+        inodes: &BTreeMap<u64, Inode>,
+        drecs: &[Drec],
+        stats: &BTreeMap<u64, (u64, u64)>,
+    ) {
+        let kept = |i: &Inode| {
+            (i.internal_flags & volume::INODE_MAINTAIN_DIR_STATS != 0)
+                .then_some(i.dir_stats)
+                .flatten()
+        };
+        let mut sums: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+        let mut origins: BTreeMap<u64, u32> = BTreeMap::new();
+        for (id, i) in inodes {
+            let place = format!("{what}: inode {id}");
+            let flag = i.internal_flags & volume::INODE_MAINTAIN_DIR_STATS != 0;
+            if flag != i.dir_stats.is_some() {
+                self.refuse(
+                    &rules::DIR_STATS,
+                    format!(
+                        "{place}: INODE_MAINTAIN_DIR_STATS {}, INO_EXT_TYPE_DIR_STATS_KEY {:?}",
+                        if flag { "set" } else { "clear" },
+                        i.dir_stats
+                    ),
+                );
+                continue;
+            }
+            let parent = inodes.get(&i.parent_id).and_then(kept);
+            match i.dir_stats {
+                Some(s) => {
+                    if !stats.contains_key(&s) {
+                        self.refuse(&rules::DIR_STATS, format!("{place}: no stats record {s}"));
+                    }
+                    if i.internal_flags & volume::INODE_DIR_STATS_ORIGIN != 0 {
+                        *origins.entry(s).or_default() += 1;
+                    } else if parent != Some(s) {
+                        self.refuse(
+                            &rules::DIR_STATS,
+                            format!("{place}: keeps the stats {s}, its parent {parent:?}"),
+                        );
+                    }
+                    sums.entry(s).or_default().0 +=
+                        u64::try_from(i.nchildren_or_nlink).unwrap_or(0);
+                }
+                None if i.is_dir() && parent.is_some() => self.refuse(
+                    &rules::DIR_STATS,
+                    format!("{place}: a directory below the stats {parent:?} that keeps none"),
+                ),
+                None => {}
+            }
+        }
+        for d in drecs {
+            if let Some(s) = inodes.get(&d.0).and_then(kept)
+                && let Some(f) = inodes.get(&d.2)
+                && !f.is_dir()
+            {
+                sums.entry(s).or_default().1 += f.dstream.map_or(0, |x| x.0);
+            }
+        }
+        for (s, (children, size)) in stats {
+            let place = format!("{what}: the stats {s}");
+            let n = origins.get(s).copied().unwrap_or(0);
+            if n != 1 {
+                self.refuse(&rules::DIR_STATS, format!("{place}: {n} origins"));
+            }
+            let (c, t) = sums.get(s).copied().unwrap_or_default();
+            if (*children, *size) != (c, t) {
+                self.refuse(
+                    &rules::DIR_STATS,
+                    format!(
+                        "{place}: {children} children and {size} bytes recorded, {c} and {t} found"
+                    ),
+                );
             }
         }
     }
