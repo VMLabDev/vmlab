@@ -978,7 +978,7 @@ fn a_render_count_that_would_wrap_carries_and_stops_the_render() {
         vec![(DRAW_STATUS, 1)],
         "the invocation that wraps the count"
     );
-    assert_eq!(*status.borrow(), [1, 0, u32::MAX, 1]);
+    assert_eq!(status.borrow()[..4], [1, 0, u32::MAX, 1]);
     status.borrow_mut()[0] = 0;
     assert_eq!(
         run_draw_on(&t.spirv, &push, &status),
@@ -986,11 +986,13 @@ fn a_render_count_that_would_wrap_carries_and_stops_the_render() {
         "the invocation after the wrap"
     );
     // It added its first chunk and stopped there.
-    assert_eq!(*status.borrow(), [1, 1, u32::MAX, 1]);
+    assert_eq!(status.borrow()[..4], [1, 1, u32::MAX, 1]);
     // Without the carry the same invocation runs whole under that limit.
     let status = std::cell::RefCell::new(status_buffer(u32::MAX));
     assert_eq!(run_draw_on(&t.spirv, &push, &status), Vec::new());
-    assert_eq!(*status.borrow(), [0, 3, u32::MAX, 0]);
+    assert_eq!(status.borrow()[..4], [0, 3, u32::MAX, 0]);
+    // GZ32l: and the most chunks of one thread beside the count.
+    assert_eq!(status.borrow()[(DRAW_STATUS_MOST / 4) as usize], 3);
 }
 
 /// #1908: a draw's status word at address 0 has no render count either: a
@@ -1012,7 +1014,7 @@ fn a_draw_without_a_status_word_counts_no_render_steps() {
         run_draw_on(&t.spirv, &push, &status),
         vec![(DEVICE_PAGE, 101)]
     );
-    assert_eq!(*status.borrow(), [0, 0, 0, 0]);
+    assert_eq!(*status.borrow(), [0; 8]);
 }
 
 /// #1889: only a draw's shader with a loop counts its steps. A background
