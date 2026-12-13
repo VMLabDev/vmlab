@@ -1,0 +1,62 @@
+c-info info 0 999999 1 names-c.txt 1
+c-memory_model memory_model 0 999999 1 names-c.txt 1
+c-sparse_resources sparse_resources 0 999999 1 names-c.txt 1
+c-ycbcr ycbcr 0 999999 1 names-c.txt 1
+c-transform_feedback transform_feedback 0 999999 1 names-c.txt 1
+c-query_pool query_pool 0 999999 1 names-c.txt 1
+s-memory-20-0-0 memory 0 400 20
+s-ssbo-20-0-0 ssbo 0 700 20
+s-ubo-20-0-0 ubo 0 700 20
+s-rasterization-20-0-0 rasterization 0 800 20
+s-fragment_operations-20-0-0 fragment_operations 0 100 20
+s-clipping-20-0-0 clipping 0 100 20
+s-renderpasses-40-0-0 renderpasses 0 650 40
+s-renderpasses-40-0-1 renderpasses 26000 650 40
+s-renderpasses.dynamic_rendering-40-0-0 renderpasses.dynamic_rendering 0 700 40
+s-robustness-40-0-0 robustness 0 1210 40
+s-robustness-40-0-1 robustness 48400 1210 40
+s-synchronization-40-0-0 synchronization 0 600 40
+s-synchronization-40-0-1 synchronization 24000 600 40
+s-synchronization-40-0-2 synchronization 48000 600 40
+s-spirv_assembly-80-0-0 spirv_assembly 0 800 80
+s-api-80-0-0 api 0 1400 80
+s-api-80-0-1 api 112000 1400 80
+s-api-80-0-2 api 224000 1400 80
+s-pipeline.monolithic-400-0-0 pipeline.monolithic 0 200 400
+s-pipeline.monolithic-400-0-1 pipeline.monolithic 80000 200 400
+s-pipeline.monolithic-400-0-2 pipeline.monolithic 160000 200 400
+s-pipeline.monolithic-400-0-3 pipeline.monolithic 240000 200 400
+s-binding_model-80-0-0 binding_model 0 600 80
+s-binding_model-80-0-1 binding_model 48000 600 80
+s-binding_model-80-0-2 binding_model 96000 600 80
+s-binding_model-80-0-3 binding_model 144000 600 80
+s-image-80-0-0 image 0 450 80
+s-image-80-0-1 image 36000 450 80
+s-image-80-0-2 image 72000 450 80
+s-image-80-0-3 image 108000 450 80
+s-binding_model-80-40-0 binding_model 40 600 80
+s-binding_model-80-40-1 binding_model 48040 600 80
+s-binding_model-80-40-2 binding_model 96040 600 80
+s-binding_model-80-40-3 binding_model 144040 600 80
+s-image-80-40-0 image 40 450 80
+s-image-80-40-1 image 36040 450 80
+s-image-80-40-2 image 72040 450 80
+s-image-80-40-3 image 108040 450 80
+s-pipeline.monolithic-400-200-0 pipeline.monolithic 200 200 400
+s-pipeline.monolithic-400-200-1 pipeline.monolithic 80200 200 400
+s-pipeline.monolithic-400-200-2 pipeline.monolithic 160200 200 400
+s-pipeline.monolithic-400-200-3 pipeline.monolithic 240200 200 400
+s-api-80-40-0 api 40 1400 80
+s-api-80-40-1 api 112040 1400 80
+s-api-80-40-2 api 224040 1400 80
+s-api-80-20-0 api 20 1400 80
+s-api-80-20-1 api 112020 1400 80
+s-api-80-20-2 api 224020 1400 80
+s-api-80-60-0 api 60 1400 80
+s-api-80-60-1 api 112060 1400 80
+s-api-80-60-2 api 224060 1400 80
+r-rasterization rasterization 0 999999 1 names-fail.txt 1
+r-image image 0 999999 1 names-fail.txt 1
+r-pipeline.monolithic pipeline.monolithic 0 999999 1 names-fail.txt 1
+r-binding_model binding_model 0 999999 1 names-fail.txt 1
+r-api api 0 999999 1 names-fail-api.txt 1
