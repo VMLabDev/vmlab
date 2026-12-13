@@ -6808,10 +6808,7 @@ fn an_occlusion_query_of_a_draw_into_a_spilled_render_target_sums_its_primitives
     ];
     let inside = vec![[0.5, -0.5], [0.9, -0.5], [0.7, 0.5]];
     let scene = spill_scene_of(
-        &[
-            (quad, RED, Some((2, 0))),
-            (inside, BLUE, Some((3, 1))),
-        ],
+        &[(quad, RED, Some((2, 0))), (inside, BLUE, Some((3, 1)))],
         &spill_fs_code(),
         &spill_pbe(),
     );
@@ -6868,13 +6865,19 @@ fn a_draw_drawn_a_primitive_at_a_time_has_a_host_query_for_each_primitive() {
         d.occlusion = if q { query } else { None };
         d
     };
-    assert_eq!(plan.host_queries(&draw(1, Topology::Triangles, 6, 1, false)), 0);
-    assert_eq!(plan.host_queries(&draw(0, Topology::Triangles, 6, 2, true)), 1);
-    assert_eq!(plan.host_queries(&draw(1, Topology::Triangles, 6, 1, true)), 2);
-    assert_eq!(plan.host_queries(&draw(1, Topology::Triangles, 7, 3, true)), 6);
-    assert_eq!(plan.host_queries(&draw(2, Topology::Lines, 8, 1, true)), 4);
-    assert_eq!(plan.host_queries(&draw(1, Topology::Points, 0, 1, true)), 1);
-    assert_eq!(plan.host_queries(&draw(1, Topology::TriangleStrip, 6, 1, true)), 1);
+    // (fragment shader, topology, vertices, instances, query, host queries)
+    for (fs, topology, count, instances, q, want) in [
+        (1, Topology::Triangles, 6, 1, false, 0),
+        (0, Topology::Triangles, 6, 2, true, 1),
+        (1, Topology::Triangles, 6, 1, true, 2),
+        (1, Topology::Triangles, 7, 3, true, 6),
+        (2, Topology::Lines, 8, 1, true, 4),
+        (1, Topology::Points, 0, 1, true, 1),
+        (1, Topology::TriangleStrip, 6, 1, true, 1),
+    ] {
+        let d = draw(fs, topology, count, instances, q);
+        assert_eq!(plan.host_queries(&d), want, "{fs} {topology:?} {count}");
+    }
     assert!(plan.renders_apart(&draw(1, Topology::Triangles, 3, 1, false)));
     assert!(!plan.renders_apart(&draw(1, Topology::TriangleStrip, 3, 1, false)));
     assert!(!plan.renders_apart(&draw(0, Topology::Triangles, 3, 1, false)));
