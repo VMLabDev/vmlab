@@ -1,0 +1,2 @@
+dEQP-VK.transform_feedback.simple.lines_or_triangles_line_strip_3
+dEQP-VK.transform_feedback.simple.lines_or_triangles_triangle_strip_1
