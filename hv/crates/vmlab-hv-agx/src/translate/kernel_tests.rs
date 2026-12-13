@@ -803,6 +803,98 @@ fn a_vertex_shader_of_a_draw_stops_its_loop_at_its_budget_of_steps() {
     }
 }
 
+/// `words` with the register file (the first `Private` array of 256 16-bit
+/// halves) starting at `half` in every element: the initializer the
+/// translation does not give it, standing for what an undefined `Private`
+/// element reads on a driver that leaves it as it found it (RADV, GZ32k).
+fn with_registers_at(words: &[u32], half: u16) -> Vec<u32> {
+    let mut pointee = HashMap::new();
+    let mut arrays = HashMap::new();
+    let mut ints = HashMap::new();
+    let mut constants = HashMap::new();
+    let mut at = 5;
+    let mut file = None;
+    while at < words.len() {
+        let count = (words[at] >> 16) as usize;
+        let w = &words[at + 1..at + count];
+        match words[at] as u16 {
+            op::TYPE_INT => {
+                ints.insert(w[0], w[1]);
+            }
+            op::TYPE_POINTER => {
+                pointee.insert(w[0], w[2]);
+            }
+            op::TYPE_ARRAY => {
+                arrays.insert(w[0], (w[1], w[2]));
+            }
+            op::CONSTANT => {
+                constants.insert(w[1], w[2]);
+            }
+            op::VARIABLE if w[2] == num::SC_PRIVATE && count == 4 => {
+                let array = pointee[&w[0]];
+                if let Some(&(element, len)) = arrays.get(&array)
+                    && constants.get(&len) == Some(&256)
+                    && ints.get(&element) == Some(&16)
+                {
+                    file = Some((at, array, element));
+                    break;
+                }
+            }
+            _ => {}
+        }
+        at += count;
+    }
+    let (at, array, element) = file.expect("the register file");
+    let mut out = words[..at].to_vec();
+    let (value, all) = (out[3], out[3] + 1);
+    out[3] += 2;
+    out.extend([(4 << 16) | u32::from(op::CONSTANT), element, value, u32::from(half)]);
+    out.push(((3 + 256) << 16) | u32::from(op::CONSTANT_COMPOSITE));
+    out.extend([array, all]);
+    out.extend([value; 256]);
+    out.push((5 << 16) | u32::from(op::VARIABLE));
+    out.extend(&words[at + 1..at + 4]);
+    out.push(all);
+    out.extend(&words[at + 4..]);
+    out
+}
+
+/// GZ32k (#2164, L5 of GZ32j): the loop of [`loop_101`] reads `r0l` at its
+/// `while` before the program writes it, as the loops of the device tests
+/// do. The register file is a `Private` array with no initializer, so on
+/// RADV that read gave what the compiler left there, mostly not 0: the
+/// `while` left the thread inactive, the loop ended at its first pass,
+/// and the thread stored nothing and set no status word. The translation
+/// sets `r0l` to 0 where the flag starts set, so a register file that
+/// starts at any value runs the loop whole and stores its count, and a
+/// budget still stops it by name. Without that store this run stores
+/// nothing.
+#[test]
+fn a_loop_runs_whole_whatever_the_register_file_starts_at() {
+    let mut code = loop_101();
+    code.extend(BASE_LO);
+    code.extend(BASE_HI);
+    code.extend(STORE);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Vertex, &draw_bindings()).unwrap();
+    let all = 101 * LOOP_101_PASS;
+    for half in [1u16, 0x0101, 0x8000, 0xffff] {
+        let spirv = with_registers_at(&t.spirv, half);
+        spirv_valid(&spirv, &format!("registers-{half:x}"));
+        assert_eq!(
+            run_draw(&spirv, &draw_push(u64::MAX)),
+            vec![(DEVICE_PAGE, 101)],
+            "registers at {half:#x}"
+        );
+        assert_eq!(
+            run_draw(&spirv, &draw_push(all - 1)),
+            vec![(DRAW_STATUS, 1)],
+            "registers at {half:#x}, a step short"
+        );
+    }
+}
+
 /// #1889: so does a fragment shader of a draw, whose loop stops at its
 /// budget and sets the status word, and which sets nothing within it.
 #[test]
