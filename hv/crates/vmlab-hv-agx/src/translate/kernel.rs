@@ -125,6 +125,13 @@ pub const RENDER_CHUNK_SHIFT: u32 = 8;
 pub const DRAW_STATUS_COUNT: u64 = 4;
 pub const DRAW_STATUS_LIMIT: u64 = 8;
 pub const DRAW_STATUS_CARRY: u64 = 12;
+/// GD30 of GZ32l (design row GZ31t): the most chunks one thread of the
+/// render has reached, a 32-bit word that each thread raises to its own
+/// count of chunks by an atomic maximum beside its add to the count, once
+/// a chunk. The host sizes the next part of a render in parts from it.
+pub const DRAW_STATUS_MOST: u64 = 16;
+/// The bytes of the status word's buffer of a draw that counts its steps.
+pub const DRAW_STATUS_BYTES: u64 = 32;
 
 /// The `r0l` of a thread that took more steps than its budget: so many
 /// pops from active that no `pop_exec`, `else` or `while` of one pass
@@ -143,6 +150,7 @@ const OP_CONVERT_U_TO_PTR: u16 = 120;
 const OP_ATOMIC_AND: u16 = 240;
 const OP_ATOMIC_OR: u16 = 241;
 const OP_ATOMIC_I_ADD: u16 = 234;
+const OP_ATOMIC_U_MAX: u16 = 239;
 /// A load's memory operand: `Aligned`, without `Volatile`.
 const MEMORY_ACCESS_ALIGNED: u32 = 2;
 const SCOPE_DEVICE: u32 = 1;
@@ -481,6 +489,14 @@ impl Tx<'_> {
             .m
             .emit(OP_ATOMIC_I_ADD, &u, &[count, scope, relaxed, chunks]);
         let sum = self.m.emit(op::I_ADD, &u, &[had, chunks]);
+        // GD30 of GZ32l: the most chunks one thread has reached, which
+        // sizes the next part of a render in parts.
+        let reached = self.m.emit(op::U_CONVERT, &u, &[to]);
+        let at = self.m.constant_u64(DRAW_STATUS_MOST);
+        let at = self.m.emit(op::I_ADD, &w, &[status, at]);
+        let most = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
+        self.m
+            .emit(OP_ATOMIC_U_MAX, &u, &[most, scope, relaxed, reached]);
         // #1916: an add that wraps the low half carries into the high one.
         let wrapped = self.m.emit(op::U_LESS_THAN, &b, &[sum, had]);
         let at = self.m.constant_u64(DRAW_STATUS_CARRY);
