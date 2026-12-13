@@ -3236,9 +3236,22 @@ fn render_parts_of(
     most_chunks: u32,
     limit: usize,
 ) -> Vec<cdm::Region> {
+    render_parts_at(extent, budget, most_chunks, limit, 0)
+}
+
+/// [`render_parts_of`] at the start in parts `run` of the render (GD33 of
+/// GS1): its first part and each next one sized at that start's divisor.
+fn render_parts_at(
+    extent: (u32, u32),
+    budget: u64,
+    most_chunks: u32,
+    limit: usize,
+    run: u32,
+) -> Vec<cdm::Region> {
     let all = u64::from(extent.0) * u64::from(extent.1);
+    let most = cdm::thread_most_steps(most_chunks);
     let mut out = Vec::new();
-    let (mut start, mut pixels) = (0u64, cdm::first_render_part(budget));
+    let (mut start, mut pixels) = (0u64, cdm::first_render_part_of(budget, most, run));
     while start < all && out.len() < limit {
         let region = cdm::render_part(extent, start, pixels);
         assert!(
@@ -3253,8 +3266,7 @@ fn render_parts_of(
         );
         assert!(region.width == extent.0 || region.height == 1, "{region:?}");
         start += region.pixels();
-        pixels =
-            cdm::next_render_part(region.pixels(), budget, cdm::thread_most_steps(most_chunks));
+        pixels = cdm::next_render_part_of(region.pixels(), budget, most, run);
         out.push(region);
     }
     out
@@ -3285,8 +3297,11 @@ fn the_parts_of_a_render_cover_each_pixel_once_at_every_size_and_budget() {
     ];
     for extent in extents {
         for budget in budgets {
-            for most in [0, 3, 1790, 1 << 15] {
-                let regions = render_parts_of(extent, budget, most, usize::MAX);
+            for (most, run) in [0, 3, 1790, 1 << 15]
+                .into_iter()
+                .flat_map(|m| (0..cdm::MAX_RENDER_STARTS).map(move |r| (m, r)))
+            {
+                let regions = render_parts_at(extent, budget, most, usize::MAX, run);
                 let mut seen = vec![0u8; (extent.0 * extent.1) as usize];
                 for r in &regions {
                     for y in r.y..r.y + r.height {
@@ -3295,7 +3310,7 @@ fn the_parts_of_a_render_cover_each_pixel_once_at_every_size_and_budget() {
                         }
                     }
                 }
-                let what = format!("{extent:?}, budget {budget}, most {most}");
+                let what = format!("{extent:?}, budget {budget}, most {most}, start {run}");
                 assert!(seen.iter().all(|&n| n == 1), "{what}: {seen:?}");
             }
         }
@@ -3369,6 +3384,79 @@ fn a_scissor_is_cut_to_the_region_of_a_part() {
     assert_eq!(region.clip((0, 0, 5, 5)).2 * region.clip((0, 0, 5, 5)).3, 0);
     assert_eq!(region.clip((50, 30, 5, 5)).2, 0);
     assert_eq!(region.clip((50, 30, 5, 5)).3, 0);
+}
+
+/// GD33 of GS1 (design row GZ32o): each start in parts of a render that
+/// stores nothing sizes its parts at a divisor that doubles, twice the
+/// most steps of one thread, then four, eight and sixteen times, the
+/// first part of a start after the first divided the same way, and there
+/// are at most four starts. The first start is GZ32l's, unchanged. At the
+/// fourth start a part whose every pixel holds sixteen threads of the
+/// most steps fits the budget: sixteen layers of overdraw (GR26).
+#[test]
+fn each_start_in_parts_after_a_refused_part_sizes_its_parts_smaller() {
+    assert_eq!(cdm::MAX_RENDER_STARTS, 4);
+    let divisors: Vec<u64> = (0..cdm::MAX_RENDER_STARTS)
+        .map(cdm::render_divisor)
+        .collect();
+    assert_eq!(divisors, [2, 4, 8, 16]);
+    let budget = cdm::MAX_RENDER_STEPS;
+    let most = cdm::thread_most_steps(3);
+    // The first start: GZ32l's first part and next parts.
+    assert_eq!(cdm::first_render_part_of(budget, most, 0), 512);
+    assert_eq!(cdm::first_render_part_of(budget, 0, 0), 512);
+    for pixels in [1, 512, 4096, 1 << 20] {
+        assert_eq!(
+            cdm::next_render_part_of(pixels, budget, most, 0),
+            cdm::next_render_part(pixels, budget, most)
+        );
+    }
+    // Each start after: its first part and its parts held at its divisor.
+    for start in 1..cdm::MAX_RENDER_STARTS {
+        let held = budget / (most * cdm::render_divisor(start));
+        assert_eq!(cdm::first_render_part_of(budget, most, start), held);
+        assert_eq!(
+            cdm::next_render_part_of(held, budget, most, start),
+            held,
+            "start {start}"
+        );
+        assert_eq!(
+            cdm::next_render_part_of(10, budget, most, start),
+            80,
+            "start {start}: at most eight times the part before"
+        );
+        assert_eq!(
+            cdm::first_render_part_of(budget, most, start - 1).max(cdm::next_render_part_of(
+                1 << 30,
+                budget,
+                most,
+                start - 1
+            )),
+            2 * held,
+            "start {start}: half the parts of the start before"
+        );
+    }
+    // The fourth start holds sixteen layers of the most steps a pixel.
+    for budget in [1u64 << 14, 7_000_000, 3_500_000, cdm::MAX_RENDER_STEPS] {
+        for chunks in [0u32, 3, 1790] {
+            let most = cdm::thread_most_steps(chunks);
+            let last = cdm::MAX_RENDER_STARTS - 1;
+            let first = cdm::first_render_part_of(budget, most, last);
+            let next = cdm::next_render_part_of(1 << 30, budget, most, last);
+            for pixels in [first, next] {
+                assert!(
+                    pixels == 1 || pixels * 16 * most <= budget,
+                    "budget {budget}, most {most}: {pixels} pixels"
+                );
+            }
+        }
+    }
+    // At least one pixel, and the divisor past the last start stays.
+    assert_eq!(cdm::first_render_part_of(1, u64::MAX, 3), 1);
+    assert_eq!(
+        cdm::render_divisor(9),
+        cdm::render_divisor(cdm::MAX_RENDER_STARTS)
+    );
 }
 
 /// GD30 and GD31 of GZ32l: how a render past its budget runs. A storing
