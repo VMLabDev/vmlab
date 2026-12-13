@@ -521,6 +521,62 @@ fn a_load_of_a_packed_float_format_converts_its_three_channels() {
     }
 }
 
+/// GZ33a (E1 of GZ32p): a load of `rg11b10f` gives the bits of each
+/// channel's float in integer operations, the same on every host: a NaN
+/// keeps its payload, signalling or quiet, an infinity stays one, a
+/// denormal is normalised, and the largest values of 11 and 10 bits are
+/// exact. A decode through the host's `UnpackHalf2x16`, which Vulkan does
+/// not fix on a NaN's bits, quieted the signalling NaNs on llvmpipe.
+#[test]
+fn a_load_of_rg11b10f_keeps_nans_infinities_denormals_and_the_largest_values() {
+    let word = |r: u32, g: u32, b: u32| r | g << 11 | b << 22;
+    let f = |v: f32| v.to_bits();
+    let words: [(u32, [u32; 3]); 4] = [
+        // A signalling NaN of 11 bits, a quiet one, a signalling one of 10.
+        (
+            word(0x7c1, 0x7e5, 0x3e1),
+            [0x7f82_0000, 0x7fca_0000, 0x7f84_0000],
+        ),
+        // An infinity, the largest of 11 bits, the largest of 10.
+        (
+            word(0x7c0, 0x7bf, 0x3df),
+            [f(f32::INFINITY), f(65024.0), f(64512.0)],
+        ),
+        // The least denormal of 11 bits and the largest of 11 and of 10.
+        (
+            word(0x001, 0x03f, 0x01f),
+            [
+                f(2f32.powi(-20)),
+                f(63.0 * 2f32.powi(-20)),
+                f(31.0 * 2f32.powi(-19)),
+            ],
+        ),
+        // Zero, one, and an infinity of 10 bits.
+        (word(0, 0x3c0, 0x3e0), [0, f(1.0), f(f32::INFINITY)]),
+    ];
+    let mut bytes = LOAD4;
+    for (k, bit) in [7usize, 8, 9, 48].into_iter().enumerate() {
+        set_bit(&mut bytes, bit, 12 & (1 << k) != 0);
+    }
+    let format = TexelFormat::isa_packed("rg11b10f").unwrap();
+    let memory = Memory::new(VA, |i| {
+        if i % 4 == 0 {
+            words[(i / 4) % words.len()].0
+        } else {
+            0xdead_beef
+        }
+    });
+    let program = from_parts(&fetch_program(&bytes), None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    for (v, (w, want)) in words.iter().enumerate() {
+        let want = [want[0], want[1], want[2], f(1.0)];
+        assert_eq!(format.decode([*w, 0, 0, 0]), want, "{w:#x}: the model");
+        let fx = run(&t.spirv, &uniforms(VA), &memory, v as u32).unwrap();
+        assert_eq!(fx.position, Some(want), "{w:#x}: the module");
+        assert_eq!(format.encode(want)[0], *w, "{w:#x}: the store's word");
+    }
+}
+
 /// GZ31c: the words of three vertices in `rgb10a2`, R in the low bits:
 /// all ones, all zeros, and channels of 1023, 512, 1 and alpha 1.
 const RGB10A2_WORDS: [u32; 3] = [u32::MAX, 0, 1023 | 512 << 10 | 1 << 20 | 1 << 30];

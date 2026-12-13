@@ -303,8 +303,26 @@ mod model {
         if r >= inf { inf - 1 } else { r }
     }
 
-    pub fn ufloat_back(v: u32, k: u32) -> f32 {
-        f16_to_f32((v << k) as u16)
+    /// The bits of the float of the unsigned float `v` of `10 - k`
+    /// mantissa bits and 5 exponent bits, in integer operations (GZ33a):
+    /// a NaN keeps every bit of its payload, quiet or signalling, a
+    /// denormal is normalised and an infinity stays one. A conversion
+    /// through a half float (`UnpackHalf2x16`) is not used: Vulkan leaves
+    /// what it does to a NaN's bits open, and llvmpipe quiets a
+    /// signalling one where RADV keeps it (E1 of GZ32p).
+    pub fn ufloat_back(v: u32, k: u32) -> u32 {
+        let mb = 10 - k;
+        let e = v >> mb;
+        let m = v & ((1 << mb) - 1);
+        match (e, m) {
+            (0, 0) => 0,
+            (0, m) => {
+                let p = 31 - m.leading_zeros();
+                ((p + 113 - mb) << 23) | ((m << (23 - p)) & 0x7f_ffff)
+            }
+            (31, m) => 0x7f80_0000 | m << (23 - mb),
+            (e, m) => ((e + 112) << 23) | m << (23 - mb),
+        }
     }
 
     /// 2 to the power `e`, for `e` from -126 to 127.
@@ -579,9 +597,9 @@ impl TexelFormat {
         match self.encoding {
             Encoding::Rg11B10F => {
                 let w = words[0];
-                mem[0] = Some(model::ufloat_back(w & 0x7ff, 4).to_bits());
-                mem[1] = Some(model::ufloat_back((w >> 11) & 0x7ff, 4).to_bits());
-                mem[2] = Some(model::ufloat_back(w >> 22, 5).to_bits());
+                mem[0] = Some(model::ufloat_back(w & 0x7ff, 4));
+                mem[1] = Some(model::ufloat_back((w >> 11) & 0x7ff, 4));
+                mem[2] = Some(model::ufloat_back(w >> 22, 5));
             }
             Encoding::Rgb9E5 => {
                 let c = model::rgb9e5_back(words[0]);
@@ -851,10 +869,48 @@ impl Tx<'_> {
         self.sel(&u, nan, nan_v, r)
     }
 
+    /// [`model::ufloat_back`], step for step: the bits of the float of
+    /// the unsigned float `v`, with no float operation.
     fn ufloat_back(&mut self, v: Id, k: u32) -> Id {
-        let kk = self.u(k);
-        let h = self.uop(op::SHIFT_LEFT_LOGICAL, v, kk);
-        self.unhalf(h)
+        let u = u32_type();
+        let bool_ = Type::Bool;
+        let mb = 10 - k;
+        let mbs = self.u(mb);
+        let e = self.uop(op::SHIFT_RIGHT_LOGICAL, v, mbs);
+        let mmask = self.u((1 << mb) - 1);
+        let m = self.uop(op::BITWISE_AND, v, mmask);
+        let zero = self.u(0);
+        let c23 = self.u(23);
+        let up = self.u(23 - mb);
+        let frac = self.uop(op::SHIFT_LEFT_LOGICAL, m, up);
+        // A normal value: rebiased from 15 to 127.
+        let c112 = self.u(112);
+        let be = self.uop(op::I_ADD, e, c112);
+        let be = self.uop(op::SHIFT_LEFT_LOGICAL, be, c23);
+        let normal = self.uop(op::BITWISE_OR, be, frac);
+        // An infinity or a NaN, every bit of its payload kept.
+        let inf = self.u(0x7f80_0000);
+        let special = self.uop(op::BITWISE_OR, inf, frac);
+        // A denormal: normalised by its highest set bit `p`.
+        let glsl = self.m.glsl();
+        let p = self
+            .m
+            .emit(op::EXT_INST, &u, &[glsl, num::GLSL_FIND_U_MSB, m]);
+        let c113 = self.u(113 - mb);
+        let de = self.uop(op::I_ADD, p, c113);
+        let de = self.uop(op::SHIFT_LEFT_LOGICAL, de, c23);
+        let ds = self.uop(op::I_SUB, c23, p);
+        let dm = self.uop(op::SHIFT_LEFT_LOGICAL, m, ds);
+        let low = self.u(0x7f_ffff);
+        let dm = self.uop(op::BITWISE_AND, dm, low);
+        let denormal = self.uop(op::BITWISE_OR, de, dm);
+        let m_zero = self.m.emit(op::I_EQUAL, &bool_, &[m, zero]);
+        let denormal = self.sel(&u, m_zero, zero, denormal);
+        let e_zero = self.m.emit(op::I_EQUAL, &bool_, &[e, zero]);
+        let c31 = self.u(31);
+        let e_max = self.m.emit(op::I_EQUAL, &bool_, &[e, c31]);
+        let r = self.sel(&u, e_max, special, normal);
+        self.sel(&u, e_zero, denormal, r)
     }
 
     /// 2 to the power `e`, a signed integer from -126 to 127 as u32 bits.
@@ -1029,12 +1085,9 @@ impl Tx<'_> {
                 let g = self.uop(op::SHIFT_RIGHT_LOGICAL, w, s11);
                 let g = self.uop(op::BITWISE_AND, g, m11);
                 let b = self.uop(op::SHIFT_RIGHT_LOGICAL, w, s22);
-                let r = self.ufloat_back(r, 4);
-                let g = self.ufloat_back(g, 4);
-                let b = self.ufloat_back(b, 5);
-                mem[0] = Some(bits_of(self, r));
-                mem[1] = Some(bits_of(self, g));
-                mem[2] = Some(bits_of(self, b));
+                mem[0] = Some(self.ufloat_back(r, 4));
+                mem[1] = Some(self.ufloat_back(g, 4));
+                mem[2] = Some(self.ufloat_back(b, 5));
             }
             Encoding::Rgb9E5 => {
                 let c = self.rgb9e5_back(words[0]);
