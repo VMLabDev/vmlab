@@ -723,7 +723,7 @@ fn a_fragment_shader_loads_and_stores_a_storage_image_by_address() {
         classes: Vec::new(),
         samplers: HashMap::new(),
     };
-    let images = storage_images(&found, &program, "the test").unwrap();
+    let images = storage_images(&found, &program, "the test").unwrap().0;
     assert_eq!(
         images.iter().map(|a| a.slot).collect::<Vec<_>>(),
         [1, 0],
@@ -853,7 +853,7 @@ fn a_vertex_shader_loads_a_storage_image_by_address() {
         classes: Vec::new(),
         samplers: HashMap::new(),
     };
-    let images = storage_images(&found, &program, "the test").unwrap();
+    let images = storage_images(&found, &program, "the test").unwrap().0;
     assert_eq!(images.iter().map(|a| a.slot).collect::<Vec<_>>(), [0]);
     bindings.address_images = images;
     let t = translate(&program, Stage::Vertex, &bindings).unwrap();
@@ -913,7 +913,7 @@ fn a_vertex_shader_loads_a_storage_image_by_address() {
 fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_address() {
     use super::draw::{SlotDescriptors, storage_images};
     use super::image_tests::shape;
-    use super::miptree::{Miptree, Tiling};
+    use super::miptree::{Miptree, Shape, Tiling};
     use super::texture::{Texture, encode_texture};
     use vmlab_hv_agx::program::from_parts;
     use vmlab_hv_agx::translate::{MEMORY_SLOT, memory_image_loads};
@@ -957,7 +957,7 @@ fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_addres
     let program = from_parts(&main, Some(&preamble)).unwrap();
     let image_shape = shape(Tiling::Gpu, 4, 8, 8, 1);
     let tree = Miptree::new(image_shape).unwrap();
-    let texture = |address: u64| -> [u8; 24] {
+    let descriptor = |address: u64, acceleration: Option<u64>| -> [u8; 24] {
         encode_texture(&Texture {
             dimension: Dimension::D2,
             channels: 0x28,
@@ -967,13 +967,23 @@ fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_addres
             first_level: 0,
             last_level: 0,
             address,
-            acceleration: None,
+            acceleration,
             sparse: false,
-            shape: image_shape,
+            // A compressed image is of 16 by 16 or more.
+            shape: match acceleration {
+                Some(_) => Shape {
+                    compressed: true,
+                    width: 32,
+                    height: 32,
+                    ..image_shape
+                },
+                None => image_shape,
+            },
         })[..]
             .try_into()
             .unwrap()
     };
+    let texture = |address: u64| descriptor(address, None);
 
     // The slots of the memory form, one for each base, in the order of
     // the loads.
@@ -1000,11 +1010,29 @@ fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_addres
         classes: Vec::new(),
         samplers: HashMap::new(),
     };
-    let images = storage_images(&found, &program, "the test").unwrap();
+    let (images, compressed) = storage_images(&found, &program, "the test").unwrap();
     assert_eq!(
         images.iter().map(|a| a.slot).collect::<Vec<_>>(),
         [MEMORY_SLOT, MEMORY_SLOT + 1]
     );
+    assert!(compressed.is_empty());
+    // GZ32r (B2 of GZ32n): a compressed texture is loaded so too, in the
+    // layout of one that is not compressed, and given back with its
+    // metadata for the draw to decompress first.
+    const META: u64 = 0x7_0000_0000;
+    let mut squeezed = found.clone();
+    squeezed
+        .textures
+        .insert(MEMORY_SLOT + 1, descriptor(SECOND, Some(META)));
+    let (same, compressed) = storage_images(&squeezed, &program, "the test").unwrap();
+    assert_eq!(same[0], images[0]);
+    assert_eq!(same[1].slot, MEMORY_SLOT + 1);
+    assert_eq!(compressed.len(), 1);
+    assert_eq!(
+        (compressed[0].image.address, compressed[0].meta),
+        (SECOND, META)
+    );
+    assert!(!compressed[0].image.shape.compressed);
     // N2 of GZ31t: a slot of the memory form with no descriptor is named
     // as such, not as a state slot.
     let e = storage_images(&SlotDescriptors::default(), &program, "the test").unwrap_err();
@@ -1111,7 +1139,7 @@ fn a_storage_image_through_a_slot_filled_at_a_computed_offset_is_the_probes() {
             classes: Vec::new(),
             samplers: HashMap::new(),
         };
-        let images = storage_images(&found, &program, "the test").unwrap();
+        let images = storage_images(&found, &program, "the test").unwrap().0;
         assert!(images.is_empty(), "{access}");
         let bindings = Bindings {
             samples: 1,
@@ -1159,4 +1187,54 @@ fn image_slots_passes_on_an_error_of_the_computed_slots() {
     assert!(e.starts_with("the test: ") && e.contains(why), "{e}");
     let e = written_images(&Bindings::default(), &program).unwrap_err();
     assert!(e.contains(why), "{e}");
+}
+
+/// GZ32r: the texture beside a multisampled spilled render target's PBE
+/// is the multisampled image a load reads, where the PBE is the one-sample
+/// buffer form the store addresses. A loaded image of more than one sample
+/// replaces the spilled image of its slot; one of one sample does not, and
+/// the PBE's own slot keeps its image.
+#[test]
+fn a_multisampled_loaded_image_replaces_the_spilled_image_of_its_slot() {
+    use super::draw::with_loaded;
+    use super::image::WrittenImage;
+    use super::image_tests::shape;
+    use super::miptree::{Shape, Tiling};
+    let image = |s: Shape| WrittenImage {
+        dimension: Dimension::D2Array,
+        channels: 0x28,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: 0x12_3456_0000,
+        shape: s,
+    };
+    let buffer = image(Shape {
+        linear_stride: 16384 * 4,
+        ..shape(Tiling::Linear, 4, 16384, 2, 1)
+    });
+    let buffer = WrittenImage {
+        dimension: Dimension::D2,
+        ..buffer
+    };
+    let ms = image(Shape {
+        samples: 2,
+        ..shape(Tiling::Gpu, 4, 32, 32, 1)
+    });
+    let one = image(shape(Tiling::Gpu, 4, 32, 32, 1));
+    let spilled = vec![
+        buffer.address_image(0x48, [0, 1, 2, 3]).unwrap(),
+        buffer.address_image(0x30, [0, 1, 2, 3]).unwrap(),
+    ];
+
+    let mut with_ms = spilled.clone();
+    let loaded = ms.address_image(0x30, [0, 1, 2, 3]).unwrap();
+    with_loaded(&mut with_ms, vec![loaded]);
+    assert_eq!(with_ms, [spilled[0], loaded]);
+
+    let mut with_one = spilled.clone();
+    let plain = one.address_image(0x30, [0, 1, 2, 3]).unwrap();
+    with_loaded(&mut with_one, vec![plain]);
+    assert_eq!(with_one, [spilled[0], spilled[1], plain]);
 }
