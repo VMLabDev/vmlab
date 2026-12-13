@@ -35,7 +35,7 @@
 //!   of reference count 1 (linux-apfs-rw `apfs_create_dstream_rec`); a file
 //!   of no data has no data stream (O41);
 //! - an extended attribute's stream takes the next identifier of the pool,
-//!   after every inode and sibling (linux-apfs-rw `apfs_xattr_create_dstream`),
+//!   after every inode and sibling (linux-apfs-rw `apfs_create_xattr_dstream`),
 //!   has no dstream-id record and one user (apfsck `check_dstream_stats`);
 //!   a value above XATTR_MAX_EMBEDDED_SIZE goes to a stream, a smaller one is
 //!   embedded unless the caller asks for a stream (O42); its name is at most
