@@ -804,10 +804,12 @@ fn a_vertex_shader_of_a_draw_stops_its_loop_at_its_budget_of_steps() {
 }
 
 /// `words` with the register file (the first `Private` array of 256 16-bit
-/// halves) starting at `half` in every element: the initializer the
-/// translation does not give it, standing for what an undefined `Private`
-/// element reads on a driver that leaves it as it found it (RADV, GZ32k).
-fn with_registers_at(words: &[u32], half: u16) -> Vec<u32> {
+/// halves) starting with `r0l` at `half` and every other half at 0: an
+/// initializer the translation does not give it, standing for what an
+/// undefined `r0l` read on RADV (GZ32k). The other halves stay 0 because
+/// the store of the test reads `r0h` as its index, which the program does
+/// not write either.
+fn with_r0l_at(words: &[u32], half: u16) -> Vec<u32> {
     let mut pointee = HashMap::new();
     let mut arrays = HashMap::new();
     let mut ints = HashMap::new();
@@ -846,17 +848,18 @@ fn with_registers_at(words: &[u32], half: u16) -> Vec<u32> {
     }
     let (at, array, element) = file.expect("the register file");
     let mut out = words[..at].to_vec();
-    let (value, all) = (out[3], out[3] + 1);
-    out[3] += 2;
+    let (value, zero, all) = (out[3], out[3] + 1, out[3] + 2);
+    out[3] += 3;
     out.extend([
         (4 << 16) | u32::from(op::CONSTANT),
         element,
         value,
         u32::from(half),
     ]);
+    out.extend([(4 << 16) | u32::from(op::CONSTANT), element, zero, 0]);
     out.push(((3 + 256) << 16) | u32::from(op::CONSTANT_COMPOSITE));
-    out.extend([array, all]);
-    out.extend([value; 256]);
+    out.extend([array, all, value]);
+    out.extend([zero; 255]);
     out.push((5 << 16) | u32::from(op::VARIABLE));
     out.extend(&words[at + 1..at + 4]);
     out.push(all);
@@ -871,11 +874,11 @@ fn with_registers_at(words: &[u32], half: u16) -> Vec<u32> {
 /// `while` left the thread inactive, the loop ended at its first pass,
 /// and, past 1, the loop's closing `pop_exec` left it inactive too: the
 /// thread stored nothing and set no status word. The translation sets
-/// `r0l` to 0 where the flag starts set, so a register file that starts
-/// at any value runs the loop whole and stores its count, and a budget
-/// still stops it by name.
+/// `r0l` to 0 where the flag starts set, so with `r0l` starting at any
+/// value the loop runs whole and stores its count, and a budget still
+/// stops it by name.
 #[test]
-fn a_loop_runs_whole_whatever_the_register_file_starts_at() {
+fn a_loop_runs_whole_whatever_r0l_starts_at() {
     let mut code = loop_101();
     code.extend(BASE_LO);
     code.extend(BASE_HI);
@@ -885,17 +888,17 @@ fn a_loop_runs_whole_whatever_the_register_file_starts_at() {
     let t = translate(&program, Stage::Vertex, &draw_bindings()).unwrap();
     let all = 101 * LOOP_101_PASS;
     for half in [1u16, 0x0101, 0x8000, 0xffff] {
-        let spirv = with_registers_at(&t.spirv, half);
-        spirv_valid(&spirv, &format!("registers-{half:x}"));
+        let spirv = with_r0l_at(&t.spirv, half);
+        spirv_valid(&spirv, &format!("r0l-{half:x}"));
         assert_eq!(
             run_draw(&spirv, &draw_push(u64::MAX)),
             vec![(DEVICE_PAGE, 101)],
-            "registers at {half:#x}"
+            "r0l at {half:#x}"
         );
         assert_eq!(
             run_draw(&spirv, &draw_push(all - 1)),
             vec![(DRAW_STATUS, 1)],
-            "registers at {half:#x}, a step short"
+            "r0l at {half:#x}, a step short"
         );
     }
 }

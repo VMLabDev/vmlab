@@ -405,10 +405,12 @@ device, a ring timeout or an Xid.
   A program that writes `r0l` itself, as Mesa's do, writes it after
   this store, so no program from Mesa translates to another result.
 - **M4. The test on the executor:**
-  `translate::kernel::tests::a_loop_runs_whole_whatever_the_register_file_starts_at`
+  `translate::kernel::tests::a_loop_runs_whole_whatever_r0l_starts_at`
   gives the translated module of `LOOP_101` and its store a register
-  file that starts at 1, `0x0101`, `0x8000` and `0xffff` in every half
-  (an initializer that stands for what RADV left there), and asserts
+  file whose `r0l` starts at 1, `0x0101`, `0x8000` and `0xffff` (an
+  initializer that stands for what RADV left there; the other halves
+  start at 0, because the store reads `r0h`, which the program does not
+  write either), and asserts
   that the loop runs its 101 passes and stores its count, and that a
   budget a step short still sets the status word. Without M3's store,
   by the flow rules of `flow.rs`, the module would store nothing and set
