@@ -1443,6 +1443,34 @@ block in use reached, the list read back from the system volume and the
 agent and its description read back byte for byte. The Preboot volume
 with the boot objects (RA1) needs the user's image and is not written.
 
+MC12c-w4 (card #2213) wrote the writer part of AW7, in `write/inplace.rs`.
+`inplace::find` takes every block of the user's system volume from the
+reader's walk of that one volume, the same walk by which the checker counts
+blocks in use (`check::volume_blocks`, S8, O35): the superblock, the object
+map and every block its entries name, the physical trees, the file data
+of the file-system tree and the file extent tree, the snapshots. A volume
+whose blocks the walk does not all reach, or that breaks a rule, is
+refused. `inplace::compose` writes the new container around those blocks:
+they stay at the same addresses with the same bytes, read from the source
+when the container is written (`Composed::write_to`), and no kept block is
+changed, so MU19 does not matter and nothing of the seal is read or made.
+The space manager marks them in use, the ring and the internal pool go
+after the checkpoint areas or past the kept blocks there, the container's
+object map names the volume by its own identifier at its own block, and
+the volume keeps its index in `nx_fs_oid`. A kept block in block zero, in
+a checkpoint area, under a caller's file extent or past the container's
+end is refused by the name `in-place`. The writer's identifiers start at
+the source's `nx_next_oid`, and the checkpoint is of the source
+checkpoint's transaction (O52). The data volume of #2181 joins the system
+volume's group only by the group the kept superblock names (O53). The
+proof is the made-up sealed container of MC12a (the writer of MC12b makes
+no sealed volume) composed with the data volume and the VM volume beside
+its system volume, and with its Preboot volume kept at index 1: accepted
+with every block in use reached, every kept block the same at the same
+address, the sealed file and the root hash read back, the agent read back
+from the data volume; and each overlap refused by name. Whether Apple's
+driver boots such a container (MU19 by a boot, MU20) stays for MC12c.
+
 ### What the result asks of the plan
 
 - **BR1. MS4 does not measure what MR1 hoped.** A RAM disk root is not
