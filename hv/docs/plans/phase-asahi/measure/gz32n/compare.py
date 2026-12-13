@@ -125,6 +125,12 @@ def main():
         f"| **all** | {sum(total.values())} | {total['Pass']} | {total['Fail']} | {total['NotSupported']} "
         f"| {other} | {len(back)} | {len(fixed)} | {len(unknown)} |"
     )
+    last = collections.Counter(word(old[n]) for n in new if n in old)
+    print()
+    print(
+        f"Last recorded, of the same cases: {last['Pass']} Pass, {last['Fail']} Fail, "
+        f"{last['NotSupported']} NotSupported, {sum(v for k, v in last.items() if k not in WORDS)} other."
+    )
     print()
     print("Back from Pass:")
     print()
