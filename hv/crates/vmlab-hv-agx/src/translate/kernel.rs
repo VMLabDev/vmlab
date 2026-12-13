@@ -737,6 +737,13 @@ impl Tx<'_> {
             }
             None => write,
         };
+        // GZ33r (C8 of GZ33c): a fragment program whose tests kill its
+        // samples (`frag::plain_writes_tested`) writes only for a sample
+        // that passed them so far.
+        let write = match self.plain_write_passed() {
+            Some(passed) => self.m.emit(op::LOGICAL_AND, &b, &[write, passed]),
+            None => write,
+        };
         let then = self.m.id();
         let merge = self.m.id();
         self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
