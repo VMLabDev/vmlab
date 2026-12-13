@@ -275,6 +275,19 @@ impl Asc {
         }
     }
 
+    /// The machine's poll of the GPU (GD35): [`Self::poll_firmware`] when
+    /// no call is inside the ASC, and nothing when one is, so that the
+    /// machine's poll does not wait for a job (GF66). The call that holds
+    /// the ASC polls the firmware itself before it returns (`pump`), so
+    /// nothing is lost. `true` when the firmware was polled.
+    pub fn poll_unless_busy(asc: &parking_lot::Mutex<Asc>) -> bool {
+        let Some(mut asc) = asc.try_lock() else {
+            return false;
+        };
+        asc.poll_firmware();
+        true
+    }
+
     /// The SMC's function, on the SMC.
     pub fn smc_function(&mut self) -> Option<&mut Smc> {
         match &mut self.function {
