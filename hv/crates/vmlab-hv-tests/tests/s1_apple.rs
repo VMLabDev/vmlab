@@ -8030,7 +8030,15 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                         at.saturating_duration_since(sent).as_secs_f64()
                     ));
                 }
-                let text = ran.get(i).map(|case| case.text.as_str()).unwrap_or(&out);
+                // N4 of GZ33o: a case the binary lacks ran no text and
+                // made no line of vmlab-hv; it is recorded after the cases
+                // that ran.
+                let absent = result.as_deref() == Some(DEQP_NOT_IN_BINARY);
+                let text = match ran.get(i) {
+                    Some(case) => case.text.as_str(),
+                    None if absent => "",
+                    None => &out,
+                };
                 tally.case(
                     name,
                     result.as_deref(),
@@ -8040,7 +8048,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                     if last { &ring } else { "" },
                     until.saturating_duration_since(at).as_secs_f64(),
                     first,
-                    &lines[i],
+                    lines.get(i).map_or(&[][..], Vec::as_slice),
                 );
             }
             if let Some(bad) = &settled.bad {
