@@ -5515,8 +5515,16 @@ impl Gpu {
                     // attachment it reads for its tests.
                     let fs = &plan.shaders[d.fs];
                     let zs_infos: Vec<(u32, [vk::DescriptorImageInfo; 1])> = [
-                        (fs.depth_input, vmlab_hv_agx::translate::DEPTH_INPUT_BINDING, zs_inputs[0]),
-                        (fs.stencil_input, vmlab_hv_agx::translate::STENCIL_INPUT_BINDING, zs_inputs[1]),
+                        (
+                            fs.depth_input,
+                            vmlab_hv_agx::translate::DEPTH_INPUT_BINDING,
+                            zs_inputs[0],
+                        ),
+                        (
+                            fs.stencil_input,
+                            vmlab_hv_agx::translate::STENCIL_INPUT_BINDING,
+                            zs_inputs[1],
+                        ),
                     ]
                     .into_iter()
                     .filter(|(on, _, _)| *on)
@@ -5529,7 +5537,10 @@ impl Gpu {
                         )
                     })
                     .collect();
-                    if zs_infos.iter().any(|(_, [i])| i.image_view == vk::ImageView::null()) {
+                    if zs_infos
+                        .iter()
+                        .any(|(_, [i])| i.image_view == vk::ImageView::null())
+                    {
                         return Err(
                             "a fragment shader tests an aspect of the depth and stencil attachment that the job has not (GZ33c)".into(),
                         );
@@ -6345,7 +6356,9 @@ impl Gpu {
                         last_layout = draw_layout;
                         // GZ33c: the depth and stencil attachment in the
                         // layout of local read for a shader that reads it.
-                        if reads_zs && let (Some((_, host, _)), Some((image, _, _))) = (&zs, zs_image) {
+                        if reads_zs
+                            && let (Some((_, host, _)), Some((image, _, _))) = (&zs, zs_image)
+                        {
                             self.zs_barrier(
                                 cb,
                                 image,
@@ -7680,8 +7693,14 @@ impl Gpu {
                         }));
                         // GZ33c: the depth and stencil it tests against.
                         for (on, at) in [
-                            (shader.depth_input, vmlab_hv_agx::translate::DEPTH_INPUT_BINDING),
-                            (shader.stencil_input, vmlab_hv_agx::translate::STENCIL_INPUT_BINDING),
+                            (
+                                shader.depth_input,
+                                vmlab_hv_agx::translate::DEPTH_INPUT_BINDING,
+                            ),
+                            (
+                                shader.stencil_input,
+                                vmlab_hv_agx::translate::STENCIL_INPUT_BINDING,
+                            ),
                         ] {
                             if on {
                                 bindings.push(binding(at, vk::DescriptorType::INPUT_ATTACHMENT));

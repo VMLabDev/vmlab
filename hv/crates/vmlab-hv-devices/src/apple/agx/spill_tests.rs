@@ -929,11 +929,17 @@ fn a_store_by_address_after_a_zs_emit_waits_for_the_depth_test() {
     let t = translate(&program, Stage::Fragment, &untested).unwrap();
     assert!(!t.interface.depth_input && !t.interface.stencil_input);
     assert!(stores(&untested, 0.0), "no test, a store");
-    assert!(stores(&untested, 0.5), "no test, a store whatever the depth");
+    assert!(
+        stores(&untested, 0.5),
+        "no test, a store whatever the depth"
+    );
 
     let t = translate(&program, Stage::Fragment, &tested).unwrap();
     assert!(t.interface.depth_input, "the old depth is read");
-    assert!(!t.interface.stencil_input, "no stencil test, no stencil read");
+    assert!(
+        !t.interface.stencil_input,
+        "no stencil test, no stencil read"
+    );
     assert!(stores(&tested, 0.0), "the test passes, a store");
     assert!(!stores(&tested, 0.5), "the test fails, no store");
 }

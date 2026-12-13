@@ -1912,7 +1912,10 @@ enum Link {
 /// it writes guest memory (`translate::ZsTests`); `None` where the draw
 /// tests neither. A depth is rounded to 16-bit unorm where the job's depth
 /// buffer is, as the hardware stores and tests it.
-pub fn zs_tests(state: &zs::State, fragment: &Fragment) -> Result<Option<translate::ZsTests>, String> {
+pub fn zs_tests(
+    state: &zs::State,
+    fragment: &Fragment,
+) -> Result<Option<translate::ZsTests>, String> {
     let depth = (state.depth_compare != Compare::Always).then_some(state.depth_compare as u8);
     let face = |f: &zs::StencilFace| translate::StencilTest {
         compare: f.compare as u8,

@@ -909,7 +909,8 @@ impl Tx<'_> {
             self.iface.depth_input = true;
         }
         if tests.stencil.is_some() {
-            self.fs.stencil_input = Some(self.zs_input(Class::Uint, super::STENCIL_INPUT_BINDING, ms));
+            self.fs.stencil_input =
+                Some(self.zs_input(Class::Uint, super::STENCIL_INPUT_BINDING, ms));
             self.iface.stencil_input = true;
         }
     }
@@ -953,7 +954,8 @@ impl Tx<'_> {
         } else {
             self.m.emit(op::IMAGE_READ, &vec4(class), &[image, origin])
         };
-        self.m.emit(op::COMPOSITE_EXTRACT, &class_type(class), &[texel, 0])
+        self.m
+            .emit(op::COMPOSITE_EXTRACT, &class_type(class), &[texel, 0])
     }
 
     /// `a compare b` of the Vulkan compare function `compare` (GZ33c), on
@@ -1013,7 +1015,9 @@ impl Tx<'_> {
             let u = u32_type();
             let back_face = self.back_facing();
             let zero = self.m.constant_u32(0);
-            let is_back = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[back_face, zero]);
+            let is_back = self
+                .m
+                .emit(op::I_NOT_EQUAL, &Type::Bool, &[back_face, zero]);
             let pick = |tx: &mut Self, f: u8, b: u8| {
                 let f = tx.m.constant_u32(u32::from(f));
                 let b = tx.m.constant_u32(u32::from(b));
