@@ -433,6 +433,7 @@ pub fn background(
         imageblock: None,
         point_coord: Default::default(),
         null_textures: Vec::new(),
+        zs_tests: None,
     };
     let t = translate::translate(&program, Stage::Fragment, &bindings).map_err(|e| {
         super::draw::log_program(what, "refused", &program);
@@ -562,6 +563,7 @@ pub fn end_of_tile(
         imageblock: None,
         point_coord: Default::default(),
         null_textures: Vec::new(),
+        zs_tests: None,
     };
     let t = translate::translate(&program, Stage::Compute, &bindings)
         .map_err(|e| format!("{what}: {e}"))?;

@@ -223,6 +223,8 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         sample_offsets: false,
         primitive_id: false,
         stencil_ref: false,
+        depth_input: false,
+        stencil_input: false,
     }
 }
 
