@@ -254,7 +254,7 @@ impl Checker<'_, '_> {
             subtype: Some(OBJECT_TYPE_SNAPMETATREE),
             key_size: None,
             val_size: None,
-            order: Some(volume::fs_key_order),
+            order: Some(volume::fs_key_order(false)),
             strict: false,
             hash: None,
             load: &*load,
