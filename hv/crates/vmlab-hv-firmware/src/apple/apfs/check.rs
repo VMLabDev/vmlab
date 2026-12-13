@@ -108,7 +108,11 @@ rules! {
     PRIVATE_DIRECTORY = "private-directory", 96, "the private directory's inode exists and is a directory (its number, O22)";
     INODE = "inode", 89, "an inode's mode names a defined file type, its flags are valid, INODE_HAS_RSRC_FORK and INODE_NO_RSRC_FORK are not both set, INODE_MAINTAIN_DIR_STATS only on a directory";
     XFIELDS = "xfields", 109, "an object's extended fields fit, each type once, and xf_used_data counts them";
-    DSTREAM = "dstream", 106, "a data stream's alloced_size is not below its size";
+    DSTREAM = "dstream", 106, "a data stream's alloced_size is not below its size, and only a regular file has one (apfsck)";
+    DSTREAM_ID = "dstream-id", 105, "on an unsealed volume a file's data stream has a dstream-id record whose refcnt counts the inodes that name it, an extended attribute's stream has none and one user, no stream is both, every dstream-id record names a stream in use, and a stream's identifier is at least MIN_USER_INO_NUM (apfsck)";
+    FILE_EXTENTS = "file-extents", 104, "on an unsealed volume every file extent belongs to a data stream in use, and a stream's extents have blocks, start at logical address zero, follow each other with no gap or overlap and add up to its alloced_size; an extended attribute's stream has no hole (apfsck)";
+    PHYS_EXTENT = "phys-extent", 103, "a record of the extent-reference tree is a j_phys_ext_key_t and j_phys_ext_val_t of APFS_TYPE_EXTENT, of kind APFS_KIND_NEW with an owner from MIN_USER_INO_NUM below apfs_next_obj_id or of kind APFS_KIND_UPDATE with OWNING_OBJ_ID_INVALID, with blocks inside the container and a nonzero refcnt, and no two new extents overlap (apfsck)";
+    EXTENT_REFS = "extent-refs", 103, "on an unsealed volume every block of a file extent lies in a physical extent of the volume's extent-reference tree, and each new physical extent's refcnt counts the data streams whose extents lie in it (apfsck)";
     DIR_ENTRY = "dir-entry", 79, "a directory entry is in a directory, or in ROOT_DIR_PARENT naming the root or the private directory (O22), names an existing inode of its type, its name is null-terminated UTF-8, RESERVED_10 is clear";
     NAME_HASH = "name-hash", 79, "a hashed directory entry key holds the hash of its name: decomposed, and folded on a case-insensitive volume (U1 to U4, O6)";
     DIR_ENTRY_FORM = "dir-entry-form", 78, "a directory entry key is hashed on a case-insensitive or normalization-insensitive volume and plain on any other, its length field agreeing with its length (O4)";
@@ -123,7 +127,7 @@ rules! {
     LINK_COUNT = "link-count", 76, "a file's nlink counts the entries that name it";
     PARENT = "parent", 74, "an inode's parent_id names a directory, or is ROOT_DIR_PARENT for the root and the private directory (O22)";
     SYMLINK = "symlink", 72, "a symbolic link has the extended attribute SYMLINK_EA_NAME";
-    XATTR = "xattr", 82, "an extended attribute's name is null-terminated, exactly one of XATTR_DATA_EMBEDDED and XATTR_DATA_STREAM is set, an embedded value is xdata_len bytes and not above XATTR_MAX_EMBEDDED_SIZE";
+    XATTR = "xattr", 82, "an extended attribute's name is null-terminated and at most 256 bytes with it (apfsck), exactly one of XATTR_DATA_EMBEDDED and XATTR_DATA_STREAM is set, an embedded value is xdata_len bytes and not above XATTR_MAX_EMBEDDED_SIZE, a stream's is a j_xattr_dstream_t of xdata_len bytes";
     FILE_EXTENT = "file-extent", 104, "a file extent's length is a multiple of the block size and its blocks are inside the container";
     NEXT_OBJECT_ID = "next-object-id", 55, "every inode number is below apfs_next_obj_id";
     INTEGRITY_META = "integrity-meta", 151, "the integrity metadata is of its type, of a defined version and hash type, the root hash inside it, APFS_SEAL_BROKEN set exactly when im_broken_xid is";
@@ -236,6 +240,20 @@ struct Checker<'c, 's> {
 /// with the null character, its inode, its flags and its sibling
 /// identifier.
 type Drec = (u64, Vec<u8>, u64, u16, Option<u64>);
+
+/// The data streams of a volume as the checker gathers them from its
+/// records.
+#[derive(Default)]
+struct Streams {
+    /// stream -> its valid file extents (logical address, bytes, block).
+    extents: BTreeMap<u64, Vec<(u64, u64, u64)>>,
+    /// stream -> the refcnt of its dstream-id record.
+    ids: BTreeMap<u64, u32>,
+    /// (inode, stream, size, alloced) of each attribute in a stream.
+    xattr: Vec<(u64, u64, u64, u64)>,
+    /// A file extent broke FILE_EXTENT: the streams are not judged.
+    broken: bool,
+}
 
 /// The private directory's number and the mark of a group's system volume
 /// (O22).
@@ -1121,18 +1139,14 @@ impl Checker<'_, '_> {
             hash,
             load: &*load,
         };
-        if let Some(leaves) = self.tree(&spec, root.0, root.1) {
-            self.records(v, &what, &leaves, hash);
-        }
+        let streams = self
+            .tree(&spec, root.0, root.1)
+            .map(|leaves| self.records(v, &what, &leaves, hash));
         if sb.fext_tree_oid != 0 {
             self.fext(v, &what);
         }
+        self.extent_refs(v, &what, streams.as_ref());
         for (name, oid, kind) in [
-            (
-                "extent-reference tree",
-                sb.extentref_tree_oid,
-                sb.extentref_tree_type,
-            ),
             (
                 "snapshot metadata tree",
                 sb.snap_meta_tree_oid,
@@ -1251,7 +1265,13 @@ impl Checker<'_, '_> {
         }
     }
 
-    fn records(&mut self, v: &Volume, what: &str, leaves: &[Entry], hash: Option<HashType>) {
+    fn records(
+        &mut self,
+        v: &Volume,
+        what: &str,
+        leaves: &[Entry],
+        hash: Option<HashType>,
+    ) -> Streams {
         let c = self.c;
         let sb = &v.sb;
         let bs = u64::from(c.block_size);
@@ -1273,6 +1293,7 @@ impl Checker<'_, '_> {
         // stats identifier -> (num_children, total_size)
         let mut dir_stats: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
         let mut xattr_names: HashSet<(u64, Vec<u8>)> = HashSet::new();
+        let mut streams = Streams::default();
         for e in leaves {
             let (id, kind) = volume::key_id(&e.key);
             let Some(value) = &e.value else { continue };
@@ -1381,35 +1402,33 @@ impl Checker<'_, '_> {
                     };
                     let name_ok = name
                         .strip_suffix(&[0])
-                        .is_some_and(|t| !t.is_empty() && !t.contains(&0));
+                        .is_some_and(|t| !t.is_empty() && !t.contains(&0))
+                        && name.len() <= volume::XATTR_NAME_MAX;
                     if value.len() < 4 || !name_ok {
                         self.refuse(&rules::XATTR, place);
                         continue;
                     }
-                    let flags = u16_at(value, 0);
-                    let len = usize::from(u16_at(value, 2));
-                    let stream = flags & volume::XATTR_DATA_STREAM != 0;
-                    let embedded = flags & volume::XATTR_DATA_EMBEDDED != 0;
-                    let ok = match (stream, embedded) {
-                        (true, false) => value.len() >= 4 + 48,
-                        (false, true) => {
-                            len == value.len() - 4 && len <= volume::XATTR_MAX_EMBEDDED_SIZE
+                    match volume::xattr_data(value) {
+                        Ok(volume::XattrData::Embedded(d))
+                            if d.len() > volume::XATTR_MAX_EMBEDDED_SIZE =>
+                        {
+                            self.refuse(
+                                &rules::XATTR,
+                                format!("{place}: an embedded value of {} bytes", d.len()),
+                            );
                         }
-                        _ => false,
-                    };
-                    if !ok {
-                        self.refuse(
-                            &rules::XATTR,
-                            format!(
-                                "{place}: flags {flags:#x}, xdata_len {len}, {} bytes",
-                                value.len()
-                            ),
-                        );
+                        Ok(volume::XattrData::Stream { id: s, size, alloced }) => {
+                            streams.xattr.push((id, s, size, alloced));
+                        }
+                        Ok(_) => {}
+                        Err(err) => self.refuse(&rules::XATTR, format!("{place}: {err}")),
                     }
                     xattr_names.insert((id, name.to_vec()));
                 }
                 volume::APFS_TYPE_FILE_EXTENT => {
-                    if bad(Some(16), 24) {
+                    if bad(Some(16), volume::FILE_EXTENT_VAL_LEN)
+                        || value.len() != volume::FILE_EXTENT_VAL_LEN
+                    {
                         self.refuse(&rules::FS_RECORD, place);
                         continue;
                     }
@@ -1424,8 +1443,16 @@ impl Checker<'_, '_> {
                             &rules::FILE_EXTENT,
                             format!("{place}: {len} bytes at block {phys}"),
                         );
-                    } else if phys != 0 {
-                        self.used.add(phys, len / bs);
+                        streams.broken = true;
+                    } else {
+                        if phys != 0 {
+                            self.used.add(phys, len / bs);
+                        }
+                        streams
+                            .extents
+                            .entry(id)
+                            .or_default()
+                            .push((u64_at(&e.key, 8), len, phys));
                     }
                     if c.sb.flags & NX_CRYPTO_SW != 0 && u64_at(value, 16) != volume::CRYPTO_SW_ID {
                         self.refuse(
@@ -1435,9 +1462,13 @@ impl Checker<'_, '_> {
                     }
                 }
                 volume::APFS_TYPE_DSTREAM_ID => {
-                    if bad(Some(8), 4) {
+                    if bad(Some(8), volume::DSTREAM_ID_VAL_LEN)
+                        || value.len() != volume::DSTREAM_ID_VAL_LEN
+                    {
                         self.refuse(&rules::FS_RECORD, place);
+                        continue;
                     }
+                    streams.ids.insert(id, u32_at(value, 0));
                 }
                 volume::APFS_TYPE_SIBLING_LINK => {
                     if bad(Some(16), volume::SIBLING_VAL_LEN)
@@ -1573,11 +1604,14 @@ impl Checker<'_, '_> {
                 );
             }
             if let Some((size, alloced)) = i.dstream
-                && alloced < size
+                && (alloced < size || i.mode & volume::S_IFMT != volume::S_IFREG)
             {
                 self.refuse(
                     &rules::DSTREAM,
-                    format!("{place}: size {size}, alloced {alloced}"),
+                    format!(
+                        "{place}: mode {:#o}, size {size}, alloced {alloced}",
+                        i.mode
+                    ),
                 );
             }
             if !group && *id >= volume::MIN_USER_INO_NUM && *id >= sb.next_obj_id {
@@ -1627,6 +1661,238 @@ impl Checker<'_, '_> {
         );
         self.entry_names(what, hashed, case_insensitive, &drecs);
         self.dir_stats(what, &inodes, &drecs, &dir_stats);
+        if sb.sealed() {
+            streams.extents.clear();
+        } else {
+            self.streams(what, sb, &inodes, &mut streams);
+        }
+        streams
+    }
+
+    /// The data streams of an unsealed volume: their dstream-id records,
+    /// their users and their file extents (pages 104 to 107; apfsck
+    /// `check_dstream_stats`, `parse_extent_record`, MQ13). A sealed volume
+    /// keeps its extents in the file extent tree and is not judged here
+    /// (O45).
+    fn streams(
+        &mut self,
+        what: &str,
+        sb: &volume::Superblock,
+        inodes: &BTreeMap<u64, Inode>,
+        streams: &mut Streams,
+    ) {
+        // stream -> (inode users, attribute users, size, alloced)
+        let mut users: BTreeMap<u64, (u32, u32, u64, u64)> = BTreeMap::new();
+        for i in inodes.values() {
+            if let Some((size, alloced)) = i.dstream {
+                let u = users.entry(i.private_id).or_insert((0, 0, size, alloced));
+                u.0 += 1;
+            }
+        }
+        for &(_, id, size, alloced) in &streams.xattr {
+            let u = users.entry(id).or_insert((0, 0, size, alloced));
+            u.1 += 1;
+        }
+        for (id, (files, attrs, size, alloced)) in &users {
+            let place = format!("{what}: data stream {id}");
+            let recorded = streams.ids.get(id);
+            let ok = *id >= volume::MIN_USER_INO_NUM
+                && match (*files, *attrs) {
+                    (0, 1) => recorded.is_none(),
+                    (n, 0) => recorded == Some(&n),
+                    _ => false,
+                };
+            if !ok {
+                self.refuse(
+                    &rules::DSTREAM_ID,
+                    format!(
+                        "{place}: {files} inodes and {attrs} attributes use it, its dstream-id record holds {recorded:?}"
+                    ),
+                );
+            }
+            if alloced < size || streams.broken {
+                continue;
+            }
+            let mut ext = streams.extents.get(id).cloned().unwrap_or_default();
+            ext.sort();
+            let mut at = 0u64;
+            let mut fault = None;
+            for &(logical, len, phys) in &ext {
+                if len == 0 || logical != at {
+                    fault = Some(format!("an extent of {len} bytes at {logical}, expected at {at}"));
+                    break;
+                }
+                if phys == 0 && *attrs > 0 {
+                    fault = Some(format!("a hole at {logical} in an attribute's stream"));
+                    break;
+                }
+                at += len;
+            }
+            if fault.is_none() && at != *alloced {
+                fault = Some(format!("extents of {at} bytes, alloced_size {alloced}"));
+            }
+            if let Some(f) = fault {
+                self.refuse(&rules::FILE_EXTENTS, format!("{place}: {f}"));
+            }
+        }
+        for id in streams.ids.keys() {
+            if !users.contains_key(id) {
+                self.refuse(
+                    &rules::DSTREAM_ID,
+                    format!("{what}: a dstream-id record of {id}, a stream nothing uses"),
+                );
+            }
+        }
+        for (id, ext) in &streams.extents {
+            if !users.contains_key(id) {
+                self.refuse(
+                    &rules::FILE_EXTENTS,
+                    format!(
+                        "{what}: {} file extents of {id}, a stream nothing uses",
+                        ext.len()
+                    ),
+                );
+            }
+        }
+        let _ = sb;
+    }
+
+    /// The extent-reference tree of a volume against its file extents
+    /// (page 103; apfsck `parse_phys_ext_record`, `free_dstream`, MQ13).
+    fn extent_refs(&mut self, v: &Volume, what: &str, streams: Option<&Streams>) {
+        let c = self.c;
+        let sb = &v.sb;
+        let mut found = Vec::new();
+        if sb.extentref_tree_oid != 0 {
+            let storage = Storage::of(sb.extentref_tree_type).unwrap_or(Storage::Physical);
+            let omap = (storage == Storage::Virtual).then_some(&v.omap);
+            match c.tree_root(sb.extentref_tree_oid, storage, omap) {
+                Ok((addr, bytes)) => {
+                    let load = c.loader(storage, omap, Container::node_size(&bytes));
+                    let spec = TreeSpec {
+                        what: format!("{what}'s extent-reference tree"),
+                        subtype: Some(object::OBJECT_TYPE_BLOCKREFTREE),
+                        key_size: None,
+                        val_size: None,
+                        order: None,
+                        strict: false,
+                        hash: None,
+                        load: &*load,
+                    };
+                    match self.tree(&spec, addr, bytes) {
+                        Some(leaves) => found = leaves,
+                        None => return,
+                    }
+                }
+                Err(e) => {
+                    self.error(&e);
+                    return;
+                }
+            }
+        }
+        let mut new: Vec<volume::PhysExtent> = Vec::new();
+        let mut update = false;
+        for e in &found {
+            let Some(value) = &e.value else { continue };
+            let place = format!("{what}: physical extent {}", volume::key_id(&e.key).0);
+            let Some(p) = volume::PhysExtent::read(&e.key, value) else {
+                self.refuse(
+                    &rules::PHYS_EXTENT,
+                    format!("{place}: a record of {} and {} bytes", e.key.len(), value.len()),
+                );
+                continue;
+            };
+            let owner_ok = match p.kind {
+                volume::APFS_KIND_NEW => {
+                    p.owner >= volume::MIN_USER_INO_NUM && p.owner < sb.next_obj_id
+                }
+                volume::APFS_KIND_UPDATE => p.owner == volume::OWNING_OBJ_ID_INVALID,
+                _ => false,
+            };
+            let inside = p
+                .addr
+                .checked_add(p.blocks)
+                .is_some_and(|end| end <= c.sb.block_count);
+            if !owner_ok || p.blocks == 0 || !inside || p.refcnt == 0 {
+                self.refuse(
+                    &rules::PHYS_EXTENT,
+                    format!(
+                        "{place}: kind {}, owner {}, {} blocks, refcnt {}",
+                        p.kind, p.owner, p.blocks, p.refcnt
+                    ),
+                );
+                continue;
+            }
+            self.used.add(p.addr, p.blocks);
+            if p.kind == volume::APFS_KIND_NEW {
+                new.push(p);
+            } else {
+                update = true;
+            }
+        }
+        new.sort_by_key(|p| p.addr);
+        for w in new.windows(2) {
+            if w[0].addr + w[0].blocks > w[1].addr {
+                self.refuse(
+                    &rules::PHYS_EXTENT,
+                    format!(
+                        "{what}: the physical extents at {} and {} overlap",
+                        w[0].addr, w[1].addr
+                    ),
+                );
+            }
+        }
+        let Some(streams) = streams.filter(|s| !s.broken && !sb.sealed()) else {
+            return;
+        };
+        if update {
+            self.note(format!(
+                "{what}: an extent-reference tree with APFS_KIND_UPDATE records, whose reference counts are not judged"
+            ));
+            return;
+        }
+        // physical extent -> the streams whose extents lie in it
+        let mut refs: Vec<HashSet<u64>> = vec![HashSet::new(); new.len()];
+        for (id, ext) in &streams.extents {
+            for &(_, len, phys) in ext {
+                if phys == 0 {
+                    continue;
+                }
+                let (mut b, end) = (phys, phys + len / u64::from(c.block_size));
+                while b < end {
+                    let at = new.partition_point(|p| p.addr + p.blocks <= b);
+                    match new.get(at).filter(|p| p.addr <= b) {
+                        Some(p) => {
+                            refs[at].insert(*id);
+                            b = p.addr + p.blocks;
+                        }
+                        None => {
+                            self.refuse(
+                                &rules::EXTENT_REFS,
+                                format!(
+                                    "{what}: block {b} of data stream {id} lies in no physical extent"
+                                ),
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        for (p, r) in new.iter().zip(&refs) {
+            if p.refcnt as usize != r.len() {
+                self.refuse(
+                    &rules::EXTENT_REFS,
+                    format!(
+                        "{what}: the physical extent at {} of {} blocks has refcnt {}, {} streams use it",
+                        p.addr,
+                        p.blocks,
+                        p.refcnt,
+                        r.len()
+                    ),
+                );
+            }
+        }
     }
 
     /// Hard links, sibling links and maps, and the primary link of each
