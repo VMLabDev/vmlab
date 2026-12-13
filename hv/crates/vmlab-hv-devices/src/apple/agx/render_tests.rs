@@ -2613,7 +2613,7 @@ fn a_point_past_the_hosts_largest_point_is_refused_by_name() {
     let scene = points_scene(&centre, size);
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     open(&mut renderer).unwrap();
-    let notes = run_job(&scene, &mut renderer);
+    let notes = run_job_to(&scene, &mut renderer, false);
     let want = format!("wrote a point size of {size}, past {most}, the largest point of");
     assert!(
         notes
