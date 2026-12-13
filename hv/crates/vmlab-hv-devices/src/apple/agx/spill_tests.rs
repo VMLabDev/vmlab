@@ -723,7 +723,7 @@ fn a_fragment_shader_loads_and_stores_a_storage_image_by_address() {
         classes: Vec::new(),
         samplers: HashMap::new(),
     };
-    let images = storage_images(&found, &program, "the test").unwrap();
+    let images = storage_images(&found, &program, "the test").unwrap().0;
     assert_eq!(
         images.iter().map(|a| a.slot).collect::<Vec<_>>(),
         [1, 0],
@@ -853,7 +853,7 @@ fn a_vertex_shader_loads_a_storage_image_by_address() {
         classes: Vec::new(),
         samplers: HashMap::new(),
     };
-    let images = storage_images(&found, &program, "the test").unwrap();
+    let images = storage_images(&found, &program, "the test").unwrap().0;
     assert_eq!(images.iter().map(|a| a.slot).collect::<Vec<_>>(), [0]);
     bindings.address_images = images;
     let t = translate(&program, Stage::Vertex, &bindings).unwrap();
@@ -913,7 +913,7 @@ fn a_vertex_shader_loads_a_storage_image_by_address() {
 fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_address() {
     use super::draw::{SlotDescriptors, storage_images};
     use super::image_tests::shape;
-    use super::miptree::{Miptree, Tiling};
+    use super::miptree::{Miptree, Shape, Tiling};
     use super::texture::{Texture, encode_texture};
     use vmlab_hv_agx::program::from_parts;
     use vmlab_hv_agx::translate::{MEMORY_SLOT, memory_image_loads};
@@ -957,7 +957,7 @@ fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_addres
     let program = from_parts(&main, Some(&preamble)).unwrap();
     let image_shape = shape(Tiling::Gpu, 4, 8, 8, 1);
     let tree = Miptree::new(image_shape).unwrap();
-    let texture = |address: u64| -> [u8; 24] {
+    let descriptor = |address: u64, acceleration: Option<u64>| -> [u8; 24] {
         encode_texture(&Texture {
             dimension: Dimension::D2,
             channels: 0x28,
@@ -967,13 +967,17 @@ fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_addres
             first_level: 0,
             last_level: 0,
             address,
-            acceleration: None,
+            acceleration,
             sparse: false,
-            shape: image_shape,
+            shape: Shape {
+                compressed: acceleration.is_some(),
+                ..image_shape
+            },
         })[..]
             .try_into()
             .unwrap()
     };
+    let texture = |address: u64| descriptor(address, None);
 
     // The slots of the memory form, one for each base, in the order of
     // the loads.
@@ -1000,11 +1004,28 @@ fn a_fragment_shaders_preamble_loads_storage_images_in_the_memory_form_by_addres
         classes: Vec::new(),
         samplers: HashMap::new(),
     };
-    let images = storage_images(&found, &program, "the test").unwrap();
+    let (images, compressed) = storage_images(&found, &program, "the test").unwrap();
     assert_eq!(
         images.iter().map(|a| a.slot).collect::<Vec<_>>(),
         [MEMORY_SLOT, MEMORY_SLOT + 1]
     );
+    assert!(compressed.is_empty());
+    // GZ32r (B2 of GZ32n): a compressed texture is loaded so too, in the
+    // layout of one that is not compressed, and given back with its
+    // metadata for the draw to decompress first.
+    const META: u64 = 0x7_0000_0000;
+    let mut squeezed = found.clone();
+    squeezed
+        .textures
+        .insert(MEMORY_SLOT + 1, descriptor(SECOND, Some(META)));
+    let (same, compressed) = storage_images(&squeezed, &program, "the test").unwrap();
+    assert_eq!(same, images);
+    assert_eq!(compressed.len(), 1);
+    assert_eq!(
+        (compressed[0].image.address, compressed[0].meta),
+        (SECOND, META)
+    );
+    assert!(!compressed[0].image.shape.compressed);
     // N2 of GZ31t: a slot of the memory form with no descriptor is named
     // as such, not as a state slot.
     let e = storage_images(&SlotDescriptors::default(), &program, "the test").unwrap_err();
@@ -1111,7 +1132,7 @@ fn a_storage_image_through_a_slot_filled_at_a_computed_offset_is_the_probes() {
             classes: Vec::new(),
             samplers: HashMap::new(),
         };
-        let images = storage_images(&found, &program, "the test").unwrap();
+        let images = storage_images(&found, &program, "the test").unwrap().0;
         assert!(images.is_empty(), "{access}");
         let bindings = Bindings {
             samples: 1,

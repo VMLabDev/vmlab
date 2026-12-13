@@ -2047,15 +2047,15 @@ fn build(
             spilled_images(users, slot, &words, &program, &format!("{what} at {va:#x}"))?;
         // GZ28e: the storage images it loads and writes through state
         // slots, by address too.
-        bindings.address_images.extend(storage_images(
-            &found,
-            &program,
-            &format!("{what} at {va:#x}"),
-        )?);
+        let (images, compressed) = storage_images(&found, &program, &format!("{what} at {va:#x}"))?;
+        bindings.address_images.extend(images);
+        decompress_loaded(users, slot, &compressed, &format!("{what} at {va:#x}"))?;
     }
     // GZ31j: a vertex shader's storage images, by address.
     if stage == Stage::Vertex {
-        bindings.address_images = storage_images(&found, &program, &format!("{what} at {va:#x}"))?;
+        let (images, compressed) = storage_images(&found, &program, &format!("{what} at {va:#x}"))?;
+        bindings.address_images = images;
+        decompress_loaded(users, slot, &compressed, &format!("{what} at {va:#x}"))?;
     }
     // GZ31z: the images of the PBE descriptors at computed offsets; GZ32e
     // (N2 of #2136): a vertex shader's too.
@@ -2343,8 +2343,15 @@ pub fn spilled_images(
 /// spilled render target's is (GZ26b3), so a load reads what the stores
 /// before it wrote, and the draw's stores reach guest memory behind the
 /// watch of the texture cache. Mesa's Vulkan driver never compresses a
-/// storage image (`hk_image.c`), so a compressed one is refused by name, as
-/// is one in sparse mode.
+/// storage image (`hk_image.c`), so a compressed PBE is refused by name, as
+/// is an image in sparse mode.
+///
+/// GZ32r (B2 of GZ32n): a loaded image is a texture, which can be a
+/// compressed one: an input attachment that an earlier render of the
+/// subpasses wrote (dEQP's `multisample.misc.multi_subpass`). It is
+/// loaded in the layout of an image that is not compressed, and returned
+/// with its metadata for [`build`] to decompress in guest memory before
+/// the draw runs ([`WrittenImage::loaded`]).
 ///
 /// GZ31j: a vertex shader loads one so too (dEQP's
 /// `memory.pipeline_barrier.all`, an image load of the vertex's texel). A
@@ -2360,7 +2367,7 @@ pub fn storage_images(
     found: &SlotDescriptors,
     program: &vmlab_hv_agx::program::Program,
     what: &str,
-) -> Result<Vec<translate::AddressImage>, String> {
+) -> Result<(Vec<translate::AddressImage>, Vec<image::Compressed>), String> {
     let (written, mut loaded) =
         super::compute::image_slots(program).map_err(|e| format!("{what}: {e}"))?;
     for ts in translate::memory_image_loads(program).map_err(|e| format!("{what}: {e}"))? {
@@ -2395,13 +2402,34 @@ pub fn storage_images(
                 .map_err(|e| format!("{what}: the storage image of slot {ts}: {e}"))?,
         );
     }
+    let mut compressed = Vec::new();
     for ts in loaded {
         let named = |e: String| format!("{what}: the loaded image of slot {ts}: {e}");
         let t = texture::decode_texture(bytes(ts)?).map_err(named)?;
-        let image = WrittenImage::from_texture(&t).map_err(named)?;
+        let (image, c) = WrittenImage::loaded(&t).map_err(named)?;
         out.push(image.address_image(ts, t.swizzle).map_err(named)?);
+        compressed.extend(c);
     }
-    Ok(out)
+    Ok((out, compressed))
+}
+
+/// GZ32r (B2 of GZ32n): decompress in guest memory each compressed image
+/// a shader loads by address ([`storage_images`]), as a kernel's is
+/// (`compute::decompress`, GZ28b). The fragment job's plan is made when
+/// the job runs, after the jobs before it wrote guest memory, and the
+/// draws read the image there. The texels mean what they meant (N2 of
+/// GZ28j): a reader through the metadata, a render target's load or a
+/// sampled texture of the cache, sees the same values before and after.
+fn decompress_loaded(
+    users: &mut UserVm,
+    slot: u32,
+    compressed: &[image::Compressed],
+    what: &str,
+) -> Result<(), String> {
+    for c in compressed {
+        super::compute::decompress(users, slot, c).map_err(|e| format!("{what}: {e}"))?;
+    }
+    Ok(())
 }
 
 /// GZ31z: the address ranges of the images a shader writes by address
