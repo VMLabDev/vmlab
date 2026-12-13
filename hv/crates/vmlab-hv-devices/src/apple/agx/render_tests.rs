@@ -7967,7 +7967,8 @@ fn a_layered_render_with_a_depth_and_a_stencil_buffer_keeps_each_layer_apart() {
                         };
                         (format!("{}", values[at]), format!("{want}"))
                     } else {
-                        let got = f32::from_le_bytes(values[4 * at..4 * at + 4].try_into().unwrap());
+                        let got =
+                            f32::from_le_bytes(values[4 * at..4 * at + 4].try_into().unwrap());
                         let want = match (drawn, load) {
                             (true, _) => 0.5,
                             (false, true) => layered_zs_depth(x, y, z),
@@ -7985,7 +7986,10 @@ fn a_layered_render_with_a_depth_and_a_stencil_buffer_keeps_each_layer_apart() {
             }
             let mut kept = before.clone();
             image.store(&values, &mut kept);
-            assert_eq!(kept, span, "load {load}, layer {z}: a byte past the values changed");
+            assert_eq!(
+                kept, span,
+                "load {load}, layer {z}: a byte past the values changed"
+            );
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
@@ -8045,9 +8049,17 @@ fn a_layered_depth_buffer_of_samples_or_overlapping_layers_is_refused_by_name() 
         ..buffer
     };
     for (samples, depth, want) in [
-        (4, buffer, "a render of 3 layers with a depth or stencil buffer of 4 samples"),
+        (
+            4,
+            buffer,
+            "a render of 3 layers with a depth or stencil buffer of 4 samples",
+        ),
         (1, close, "a depth buffer of 3 layers 0x0 bytes apart"),
-        (1, compressed, "a compressed depth buffer of 3 layers whose metadata is 0x80 bytes apart"),
+        (
+            1,
+            compressed,
+            "a compressed depth buffer of 3 layers whose metadata is 0x80 bytes apart",
+        ),
     ] {
         let e = plan(samples, depth).of_layers(3).unwrap_err();
         assert!(e.contains(want), "{e}");

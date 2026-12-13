@@ -2260,7 +2260,11 @@ unsafe fn zs_load(
                 out[..packed.len()].copy_from_slice(&packed);
             }
         }
-        if let Some(b) = z.buffers.stencil.filter(|b| b.load.is_some() && host.stencil) {
+        if let Some(b) = z
+            .buffers
+            .stencil
+            .filter(|b| b.load.is_some() && host.stencil)
+        {
             let address = zs_layer_address(b.load.unwrap_or(0), b.layer_stride, layer);
             let meta = b
                 .meta_load
@@ -2309,15 +2313,19 @@ unsafe fn zs_store(
                     values[..image.packed_size()].to_vec()
                 };
             image.store(&packed, &mut span);
-            users.write(slot, address, &span).map_err(|f| {
-                format!("the write-back of the depth buffer at {address:#x}: {f}")
-            })?;
+            users
+                .write(slot, address, &span)
+                .map_err(|f| format!("the write-back of the depth buffer at {address:#x}: {f}"))?;
             if let Some(meta) = b.meta_store {
                 let meta = zs_layer_address(meta, b.meta_layer_stride, layer);
                 zs_meta_mark(users, slot, z, false, meta)?;
             }
         }
-        if let Some(b) = z.buffers.stencil.filter(|b| b.store.is_some() && host.stencil) {
+        if let Some(b) = z
+            .buffers
+            .stencil
+            .filter(|b| b.store.is_some() && host.stencil)
+        {
             let address = zs_layer_address(b.store.unwrap_or(0), b.layer_stride, layer);
             let (image, mut span) = zs_span(users, slot, z, true, address)?;
             image.store(&values[host.stencil_at..], &mut span);
