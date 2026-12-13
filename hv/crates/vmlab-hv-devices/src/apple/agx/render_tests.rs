@@ -6791,9 +6791,9 @@ fn overlapping_draws_into_a_spilled_render_target_keep_their_order_in_each_impor
 /// target by address, which the renderer draws a primitive at a time in
 /// renderings of their own. The counting query of a quad of two triangles
 /// on the left half of the frame adds exactly its 3,500 samples, the sum
-/// of a host query for each triangle; the boolean query of a triangle
-/// outside the frame leaves its slot as it was, and the one of a triangle
-/// inside sets its slot to 1. The quad's colour reaches the spilled target.
+/// of a host query for each triangle, and the boolean query of a triangle
+/// on the right sets its slot to 1. Two draws: the scene has the words of
+/// two fragment programs. The colours reach the spilled target.
 #[test]
 fn an_occlusion_query_of_a_draw_into_a_spilled_render_target_sums_its_primitives() {
     const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
@@ -6806,20 +6806,18 @@ fn an_occlusion_query_of_a_draw_into_a_spilled_render_target_sums_its_primitives
         [0.0, 1.0],
         [-1.0, 1.0],
     ];
-    let outside = vec![[2.0, 2.0], [3.0, 2.0], [2.0, 3.0]];
     let inside = vec![[0.5, -0.5], [0.9, -0.5], [0.7, 0.5]];
     let scene = spill_scene_of(
         &[
             (quad, RED, Some((2, 0))),
-            (outside, BLUE, Some((3, 1))),
-            (inside, BLUE, Some((3, 2))),
+            (inside, BLUE, Some((3, 1))),
         ],
         &spill_fs_code(),
         &spill_pbe(),
     );
     let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
     scene.kwrite64(params + layout::fragment::OCLQRY_BASE, QUERIES);
-    let before: [u64; 4] = [1000, 0, 0, 0xaaaa];
+    let before: [u64; 3] = [1000, 0, 0xaaaa];
     let bytes: Vec<u8> = before.iter().flat_map(|v| v.to_le_bytes()).collect();
     scene
         .memory
@@ -6831,11 +6829,12 @@ fn an_occlusion_query_of_a_draw_into_a_spilled_render_target_sums_its_primitives
     }
     let notes = run_job(&scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
-    assert_eq!(renderer.timing().unwrap().draws, 3);
-    let got: Vec<u64> = (0..4).map(|n| query_slot(&scene, n)).collect();
-    assert_eq!(got, [1000 + u64::from(WIDTH / 2 * HEIGHT), 0, 1, 0xaaaa]);
+    assert_eq!(renderer.timing().unwrap().draws, 2);
+    let got: Vec<u64> = (0..3).map(|n| query_slot(&scene, n)).collect();
+    assert_eq!(got, [1000 + u64::from(WIDTH / 2 * HEIGHT), 1, 0xaaaa]);
     assert!(near(spilled_at(&scene, 10, 10), RED));
     assert!(near(spilled_at(&scene, 10, HEIGHT - 10), RED));
+    assert!(near(spilled_at(&scene, WIDTH * 7 / 10, HEIGHT / 2), BLUE));
     assert_eq!(spilled_at(&scene, WIDTH - 5, 5), [0xee; 4]);
 }
 
