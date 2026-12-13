@@ -1450,8 +1450,7 @@ impl Tx<'_> {
         s: Shape,
     ) -> Result<(), String> {
         let (texel, class) = self.texel_by_address(img, coord, s)?;
-        let mask = ins.modifier("mask").unwrap_or(0);
-        self.put_texel(&ins.dests[0], mask, class, texel)
+        self.put_loaded(ins, class, texel)
     }
 
     /// The texel of the image by address `img` at the coordinate `coord`

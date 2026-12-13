@@ -306,8 +306,30 @@ impl Tx<'_> {
         let xy = self.image_coord(&ins.srcs[3], s)?;
         let img = self.m.emit(op::LOAD, &t, &[var]);
         let texel = self.m.emit(op::IMAGE_READ, &vec4(class), &[img, xy]);
+        self.put_loaded(ins, class, texel)
+    }
+
+    /// The texel of an image load into its destination, and with the
+    /// sparse form the residency code after the four components (GZ33f,
+    /// C2 of GZ33d): 0, resident. The chip writes a code from a page table
+    /// only for a texture descriptor in sparse mode, which the device
+    /// reads as a sampled texture's fetch (`sample.rs`, #1890). A load
+    /// that reaches this point is of a descriptor that names its image,
+    /// which Mesa's Vulkan driver writes for a level in the mip tail
+    /// (`hk_image_view.c`: "the mip tail is always resident"), and every
+    /// page of it the model reads is bound.
+    pub(super) fn put_loaded(&mut self, ins: &Instr, class: Class, texel: Id) -> Result<(), String> {
         let mask = ins.modifier("mask").unwrap_or(0);
-        self.put_texel(&ins.dests[0], mask, class, texel)
+        let sparse = ins.modifier("sparse") == Some(1);
+        if sparse && mask != 0xf {
+            return Err("the sparse form of a load with a mask other than xyzw".into());
+        }
+        self.put_texel(&ins.dests[0], mask, class, texel)?;
+        if sparse {
+            let resident = self.m.constant_u32(0);
+            self.write(&ins.dests[0], 4, resident).ok_or("dest")?;
+        }
+        Ok(())
     }
 
     /// The `smpi` load (`rw`) of the image by address of texture slot
@@ -327,10 +349,14 @@ impl Tx<'_> {
         if zs.kind != Kind::None {
             return Err("a load of a written image with an offset".into());
         }
-        for flag in ["query_lod", "sparse", "kill", "shadow"] {
+        for flag in ["query_lod", "kill", "shadow"] {
             if ins.modifier(flag) != Some(0) {
                 return Err(format!("{flag} on a load of a written image"));
             }
+        }
+        // GZ33f: the sparse form, whose code [`Self::put_loaded`] writes.
+        if !matches!(ins.modifier("sparse"), Some(0 | 1)) {
+            return Err("sparse".into());
         }
         // The level: 0, as an immediate or a register the translation
         // knows, which is how Mesa writes an image load's. Mesa's compiler
