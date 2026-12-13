@@ -48,9 +48,14 @@ use std::sync::Mutex;
 use super::apfs::Source;
 use super::lzfse;
 
+// The paths are given because the fuzz target compiles this file by its
+// path, where a module's children are looked up beside the file.
+#[path = "udif/fuzzing.rs"]
 pub mod fuzzing;
+#[path = "udif/testing.rs"]
 pub mod testing;
 #[cfg(test)]
+#[path = "udif/tests.rs"]
 mod tests;
 
 /// Where each fact of the format comes from.
