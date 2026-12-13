@@ -1249,9 +1249,9 @@ pub(super) fn plain_writes_tested(code: &[Instr]) -> bool {
         return false;
     }
     let first = code.iter().position(|i| i.op == Op::SampleMask);
-    code.iter().enumerate().any(|(n, i)| {
-        matches!(i.op, Op::Store | Op::Atomic) && first.is_none_or(|f| n > f)
-    })
+    code.iter()
+        .enumerate()
+        .any(|(n, i)| matches!(i.op, Op::Store | Op::Atomic) && first.is_none_or(|f| n > f))
 }
 
 /// The depth and stencil registers of a `zs_emit`'s source: 32 bits of
