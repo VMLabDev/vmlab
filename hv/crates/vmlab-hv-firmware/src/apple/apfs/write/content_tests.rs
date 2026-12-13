@@ -15,9 +15,9 @@ use super::super::volume::{
     APFS_VOL_ROLE_VM, S_IFDIR, S_IFMT, S_IFREG, Volume,
 };
 use super::content::{
-    AGENT_PATH, BootObject, FIRMLINKS_PATH, FIRST_BOOT, Firmlink, LAUNCH_DESCRIPTION, LAUNCH_PATH,
+    AGENT_PATH, BootObject, DECMPFS_MAGIC, MAX_FIRMLINKS, FIRMLINKS_PATH, FIRST_BOOT, Firmlink, LAUNCH_DESCRIPTION, LAUNCH_PATH,
     data_files, data_path, data_volume, group_dir, parse_firmlinks, preboot_files, preboot_volume,
-    read_firmlinks, restore_objects, vm_volume,
+    decompressed, read_firmlinks, restore_objects, vm_volume,
 };
 use super::files::{self, FileSpec, Naming};
 use super::{ContainerSpec, Image, VolumeSpec, write};
@@ -254,8 +254,9 @@ fn two_firmlink_targets_the_data_volume_takes_as_one_are_refused() {
     assert!(e.contains("takes as the same"), "{e}");
 }
 
-#[test]
-fn a_compressed_firmlink_list_is_refused() {
+/// A firmlink list in `com.apple.decmpfs` of `kind` with `data` after the
+/// header, read back through the system volume.
+fn compressed_list(kind: u32, size: u64, data: &[u8]) -> Result<Vec<Firmlink>, String> {
     let naming = Naming {
         case_insensitive: false,
         hashed: false,
@@ -266,8 +267,12 @@ fn a_compressed_firmlink_list_is_refused() {
         FileSpec::file(FIRMLINKS_PATH),
     ];
     let mut records = files::records(&tree, naming, TIME).unwrap();
+    let mut attr = DECMPFS_MAGIC.to_le_bytes().to_vec();
+    attr.extend(kind.to_le_bytes());
+    attr.extend(size.to_le_bytes());
+    attr.extend_from_slice(data);
     // The list is the third inode of the tree (16, 17, 18).
-    records.push(testing::xattr(18, "com.apple.decmpfs", b"made-up"));
+    records.push(testing::xattr(18, "com.apple.decmpfs", &attr));
     let img = write(&spec(vec![VolumeSpec {
         normalization_insensitive: false,
         records: Some(records),
@@ -275,8 +280,67 @@ fn a_compressed_firmlink_list_is_refused() {
     }]))
     .unwrap();
     let c = Container::open(&img).unwrap();
-    let e = read_firmlinks(&c, &volumes(&c)[0]).unwrap_err();
-    assert!(e.contains("compressed"), "{e}");
+    read_firmlinks(&c, &volumes(&c)[0])
+}
+
+/// FB14: a compressed firmlink list is read in each kind the attribute
+/// holds, stored or compressed, and a kind in the resource fork, an
+/// unknown one, a broken header and a wrong size are refused by name.
+#[test]
+fn a_compressed_firmlink_list_is_read() {
+    const LIST: &[u8] = b"/Library\tLibrary\n/Users\tUsers\n";
+    let want = parse_firmlinks(LIST).unwrap();
+    let n = LIST.len() as u64;
+    let zlib = {
+        use std::io::Write;
+        let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        e.write_all(LIST).unwrap();
+        e.finish().unwrap()
+    };
+    // An LZVN payload: the fixture's one block without its header.
+    let lzvn = include_bytes!("../../lzfse/fixtures/lzvn.lzfse");
+    let raw = u32::from_le_bytes(lzvn[4..8].try_into().unwrap()) as usize;
+    let payload = u32::from_le_bytes(lzvn[8..12].try_into().unwrap()) as usize;
+    let lzvn_payload = &lzvn[12..12 + payload];
+    let lzvn_out = super::super::super::lzfse::decode(lzvn, 1 << 22).unwrap();
+    assert_eq!(lzvn_out.len(), raw);
+    assert_eq!(
+        decompressed(
+            &[
+                &DECMPFS_MAGIC.to_le_bytes()[..],
+                &7u32.to_le_bytes(),
+                &(raw as u64).to_le_bytes(),
+                lzvn_payload
+            ]
+            .concat(),
+            1 << 22
+        )
+        .unwrap(),
+        lzvn_out
+    );
+
+    let stored = |marker: u8| [&[marker][..], LIST].concat();
+    for (kind, data) in [
+        (1, LIST.to_vec()),
+        (3, zlib),
+        (3, stored(0xff)),
+        (7, stored(0x06)),
+        (11, super::super::super::testing::lzfse_raw(LIST)),
+        (11, stored(0xff)),
+    ] {
+        assert_eq!(compressed_list(kind, n, &data).unwrap(), want, "kind {kind}");
+    }
+    for (kind, size, data, why) in [
+        (4, n, LIST.to_vec(), "resource fork"),
+        (2, n, LIST.to_vec(), "unknown decmpfs kind 2"),
+        (1, n + 1, LIST.to_vec(), "decodes to"),
+        (1, MAX_FIRMLINKS + 1, LIST.to_vec(), "more than"),
+    ] {
+        let e = compressed_list(kind, size, &data).unwrap_err();
+        assert!(e.contains(why) && e.contains("FB14"), "{why}: {e}");
+    }
+    assert!(decompressed(b"made-up", 100).unwrap_err().contains("7 bytes"));
+    assert!(decompressed(&[0; 20], 100).unwrap_err().contains("magic"));
 }
 
 #[test]
