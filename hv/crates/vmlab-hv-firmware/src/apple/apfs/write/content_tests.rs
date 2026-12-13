@@ -423,7 +423,11 @@ fn a_compressed_firmlink_list_is_read() {
             .unwrap_err()
             .contains("7 bytes")
     );
-    assert!(decompressed(&[0; 20], None, 100).unwrap_err().contains("magic"));
+    assert!(
+        decompressed(&[0; 20], None, 100)
+            .unwrap_err()
+            .contains("magic")
+    );
 }
 
 #[test]
