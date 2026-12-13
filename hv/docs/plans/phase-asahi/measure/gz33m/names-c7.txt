@@ -1,0 +1,3 @@
+dEQP-VK.transform_feedback.simple.draw_outside_endqueryindexed_streamid_0_1_131072
+dEQP-VK.transform_feedback.simple.winding_triangle_list_10_ptsz
+dEQP-VK.transform_feedback.simple_fast_gpl.xfb_pointsize_4_512
