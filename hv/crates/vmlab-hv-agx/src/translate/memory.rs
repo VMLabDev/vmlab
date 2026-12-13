@@ -55,6 +55,9 @@ const BARRIER_SEMANTICS: u32 = 0x8 | 0x40 | 0x100;
 const OP_MEMORY_BARRIER: u16 = 225;
 /// `AcquireRelease | UniformMemory | ImageMemory`.
 const MEMORY_BARRIER_SEMANTICS: u32 = 0x8 | 0x40 | 0x800;
+/// `AcquireRelease | UniformMemory`: the atomic that stands for a
+/// fragment shader's memory barrier (GZ33g).
+const FENCE_SEMANTICS: u32 = 0x8 | 0x40;
 const OP_ATOMIC_EXCHANGE: u16 = 229;
 const OP_ATOMIC_COMPARE_EXCHANGE: u16 = 230;
 const OP_ATOMIC_AND: u16 = 240;
@@ -71,20 +74,6 @@ pub const DEVICE_SEQUENCE: [Op; 7] = [
     Op::MemoryBarrier3,
     Op::DeviceBarrier1,
 ];
-
-/// Whether `op` is one of the memory barriers of GF24 (GX13).
-pub(super) fn is_memory_barrier(op: Op) -> bool {
-    matches!(
-        op,
-        Op::MemoryBarrier
-            | Op::MemoryBarrier2
-            | Op::MemoryBarrier3
-            | Op::UnknownBarrier1
-            | Op::UnknownBarrier2
-            | Op::DeviceBarrier1
-            | Op::DeviceBarrier2
-    )
-}
 
 /// Whether a part of a kernel has a thread group barrier.
 pub(super) fn has_barrier(program: &Program) -> bool {
@@ -448,10 +437,33 @@ impl Tx<'_> {
 
     /// GZ31p (M4): a memory barrier of a fragment shader, the host's
     /// `OpMemoryBarrier` of the device's scope over its memory and images.
-    pub(super) fn memory_barrier(&mut self) {
+    ///
+    /// GZ33g (C4 of GZ33d): `memory_barrier`, the first barrier Mesa writes
+    /// for any memory barrier of device memory (`agx_compile.c`), is also
+    /// an atomic OR of 0 on the zero bytes of the draw's push constants,
+    /// with the same semantics. A host may drop a fragment shader's
+    /// `OpMemoryBarrier`: lavapipe removes every barrier of a stage that is
+    /// not compute (`lvp_pipeline.c`, `remove_barriers`), and its compiler
+    /// then moved the loads by address of dEQP's
+    /// `memory_model.message_passing` across the guard. An atomic is kept,
+    /// and llvmpipe makes it sequentially consistent. The bytes stay zero,
+    /// and the atomic is a draw's write, as a store is.
+    pub(super) fn memory_barrier(&mut self, op: Op) {
         let scope = self.m.constant_u32(SCOPE_DEVICE);
         let semantics = self.m.constant_u32(MEMORY_BARRIER_SEMANTICS);
         self.m.emit_void(OP_MEMORY_BARRIER, &[scope, semantics]);
+        if op != Op::MemoryBarrier {
+            return;
+        }
+        self.iface.stores = true;
+        let zero = self.push_word(super::PUSH_ZERO);
+        let u = u32_type();
+        let ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u.clone()));
+        let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[zero]);
+        let fence = self.m.constant_u32(FENCE_SEMANTICS);
+        let nothing = self.m.constant_u32(0);
+        self.m
+            .emit(OP_ATOMIC_OR, &u, &[ptr, scope, fence, nothing]);
     }
 
     pub(super) fn barrier(&mut self) -> Result<(), String> {

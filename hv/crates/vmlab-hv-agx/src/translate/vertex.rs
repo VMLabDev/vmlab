@@ -652,7 +652,7 @@ impl Tx<'_> {
     /// address table; 0 where nothing maps.
     pub(super) fn device_word(&mut self, va: Id) -> Id {
         let (at, _) = self.device_address(va);
-        if self.stage == Stage::Kernel || self.volatile_loads {
+        if self.stage == Stage::Kernel {
             let t = u32_type();
             let ptr_ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(t.clone()));
             let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ptr_ty, &[at]);
