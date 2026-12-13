@@ -405,9 +405,15 @@ fn two_words_of_one_table_base_are_one_entry_of_the_cache() {
         let ranges = [(users.translate(SLOT, VA).unwrap(), 64)];
         let bytes = read(&memory, &ranges);
         let image = cache
-            .get_or_convert_hashed(&watch, Key { context, descriptor }, &ranges, || {
-                Ok((bytes.clone(), Some(hash(&bytes))))
-            })
+            .get_or_convert_hashed(
+                &watch,
+                Key {
+                    context,
+                    descriptor,
+                },
+                &ranges,
+                || Ok((bytes.clone(), Some(hash(&bytes)))),
+            )
             .unwrap();
         (context, image[0])
     };
