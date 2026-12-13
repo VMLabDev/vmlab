@@ -3520,7 +3520,9 @@ m1n1, U-Boot and Linux.
   `MC2-REPORT.md`) for sealing beside the disk, and then needs the disk
   composer of B6b (card MC12). Until every part of the composer is built
   the build refuses after the boot set, naming each missing part (AW6,
-  AW7, AW8, AW11) and its card (MC12c, MC12d). The sealed record carries
+  AW7, AW8) and its card (MC12c). The seal step puts the four files of the
+  boot set beside the disk, and the store refuses to install a macOS
+  version whose staging lacks one, by its name. The sealed record carries
   the mark `apple-derived` (A3), also as a file `apple-derived` beside the
   record that every read of the record honours, so no rewrite clears it; a
   template layered on a marked one inherits it. `template push` and
