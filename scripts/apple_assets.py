@@ -12,7 +12,7 @@ is the same rule for `vmlab template push`.
 
 import hashlib
 import io
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import tarfile
 import tomllib
 import unittest
@@ -141,11 +141,19 @@ def is_ipsw(file):
         return False
 
 
+# The mark file of a template made from the user's Apple files (phase
+# macos-m1, A3; APPLE_DERIVED_FILE of src/template/store.rs): a release
+# that carries one carries such a template.
+APPLE_DERIVED = 'apple-derived'
+
+
 def name_refusal(name):
     lower = name.lower()
     for extension in EXTENSIONS:
         if lower.endswith(extension):
             return f'has the Apple extension {extension}'
+    if PurePosixPath(name).name == APPLE_DERIVED:
+        return 'is the mark of a template made from Apple files (apple-derived)'
     return None
 
 

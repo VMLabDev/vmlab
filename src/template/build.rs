@@ -1154,6 +1154,32 @@ async fn run_build(
         .locate_m1n1(layered.as_ref().map(|r| r.dir.as_path()));
     hw.ensure_known_display()?;
 
+    // macOS on the Apple M1 machine (phase macos-m1, A2): no build VM boots
+    // before the disk is composed from the user's restore image, so its
+    // steps come first and on their own.
+    if hw.is_macos() {
+        let (owned, at, into, sink) = (
+            def.clone(),
+            root.to_path_buf(),
+            work.to_path_buf(),
+            log.clone(),
+        );
+        let boot = cancelable(&run.control.cancel, async move {
+            tokio::task::spawn_blocking(move || {
+                super::macos::prepare(&owned, &at, &into, &|line| sink(line))
+            })
+            .await
+            .context("the macOS build step panicked")?
+        })
+        .await?;
+        bail!(
+            "template \"{}\": the boot set is in {}, and the disk of B6b is not composed yet \
+             (phase macos-m1, card MC12)",
+            def.name,
+            boot.kernelcache.parent().unwrap_or(work).display()
+        );
+    }
+
     // That hardware decides how the build VM boots, so resolve it before the
     // first expensive step: the resolver refuses combinations that cannot work
     // (secure boot without UEFI, §5.2), and downloading a multi-gigabyte ISO
@@ -1381,6 +1407,7 @@ async fn run_build(
             variant: parts.variant.clone(),
             template_vars: parts.template_vars.clone(),
             template_m1n1: parts.template_m1n1.clone(),
+            template_macos: parts.template_macos.clone(),
         });
     }
 
@@ -1637,7 +1664,7 @@ async fn seal_base(
     }
     // The m1n1 Mach-O the build booted is sealed beside the disk, so a
     // clone that names none boots the same (card #1676).
-    if hw.board.is_some_and(|b| b.is_apple()) {
+    if hw.board.is_some_and(|b| b.is_apple()) && !hw.is_macos() {
         let from = root.join(
             hw.m1n1
                 .as_ref()
@@ -1791,6 +1818,10 @@ struct EffectiveHardware {
     /// template's stored one once [`Self::locate_m1n1`] has found it. It is
     /// sealed beside the disk for the clones.
     m1n1: Option<PathBuf>,
+    /// The mark of A3 of phase macos-m1: the build is of macOS, or layers on
+    /// a template that carries the mark. A template made from the user's
+    /// Apple files never reaches a registry, and neither does one on it.
+    apple_derived: bool,
 }
 
 impl EffectiveHardware {
@@ -1839,6 +1870,7 @@ impl EffectiveHardware {
             accel: v.accel,
             board: None,
             m1n1: None,
+            apple_derived: false,
         }
         .over(Some(base))
     }
@@ -1866,6 +1898,7 @@ impl EffectiveHardware {
             accel: def.accel,
             board: def.board,
             m1n1: def.m1n1.clone(),
+            apple_derived: false,
         }
     }
 
@@ -1883,6 +1916,7 @@ impl EffectiveHardware {
     fn locate_m1n1(mut self, dir: Option<&Path>) -> Self {
         if self.m1n1.is_none()
             && self.board.is_some_and(|b| b.is_apple())
+            && !self.is_macos()
             && let Some(dir) = dir
         {
             self.m1n1 = Some(dir.join(super::store::M1N1_FILE));
@@ -1927,7 +1961,19 @@ impl EffectiveHardware {
             board: self.board.or_else(|| source.and_then(|m| m.board)),
             // A file, not metadata: [`Self::locate_m1n1`] finds the source's.
             m1n1: self.m1n1,
+            apple_derived: self.apple_derived || source.is_some_and(|m| m.apple_derived),
         }
+    }
+
+    /// Whether the build is of macOS on the Apple M1 machine (phase
+    /// macos-m1, A1).
+    fn is_macos(&self) -> bool {
+        crate::config::model::is_macos_m1(self.board, self.profile.as_deref())
+    }
+
+    /// Whether the sealed template carries the mark of A3 (phase macos-m1).
+    fn marks_apple_derived(&self) -> bool {
+        self.apple_derived || self.is_macos()
     }
 
     /// The profile the build resolves against. `linux-generic` is vmlab's
@@ -2272,6 +2318,7 @@ fn seal_meta(
         agent_version: image.agent_version,
         wscript_surface: Some(crate::scripting::WSCRIPT_SURFACE_VERSION),
         variants_expected: !def.variants.is_empty(),
+        apple_derived: hw.marks_apple_derived(),
         logins: def.logins.clone(),
         variants: Vec::new(),
     }
@@ -2428,6 +2475,8 @@ fn synth_spec_lab(
         accel,
         board,
         m1n1,
+        // A record of the store, not hardware of the build VM.
+        apple_derived: _,
     } = hw;
     let mut s = String::from("import <vmlab.wcl>\n\n");
     writeln!(s, "lab {} {{", wcl_str(lab_name)).unwrap();
@@ -3047,6 +3096,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
             agent_version: None,
             wscript_surface: None,
             variants_expected: false,
+            apple_derived: false,
             logins: Vec::new(),
             variants: Vec::new(),
         }

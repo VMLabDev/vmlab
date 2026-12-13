@@ -67,10 +67,30 @@ pub(super) const SHELLS: &[&str] = &["/bin/zsh", "/bin/bash", "/bin/sh"];
 /// port's node after the port, and the `cu.` (callout) node is the one that
 /// opens without waiting for carrier. It is a tty like any other, so its
 /// line discipline comes off before the first frame.
+///
+/// The Apple M1 machine has no virtio-serial (phase macos-m1, A5): there
+/// the agent rides the second serial port, whichever callout node Apple's
+/// serial driver gave it (`darwin::apple_silicon_port`).
 pub(super) fn find_port() -> Option<Port> {
     let path = PathBuf::from(format!("/dev/cu.{PORT_NAME}"));
-    path.exists().then(|| Port {
-        note: Some(format!("serving on {}", path.display())),
+    if path.exists() {
+        return Some(Port {
+            note: Some(format!("serving on {}", path.display())),
+            path,
+            tty: true,
+        });
+    }
+    if darwin::MacArch::built() != darwin::MacArch::AppleSilicon {
+        return None;
+    }
+    let names: Vec<String> = std::fs::read_dir("/dev")
+        .ok()?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .collect();
+    let name = darwin::apple_silicon_port(names.iter().map(String::as_str), PORT_NAME)?;
+    let path = PathBuf::from("/dev").join(name);
+    Some(Port {
+        note: Some(format!("serving on the serial port {}", path.display())),
         path,
         tty: true,
     })
