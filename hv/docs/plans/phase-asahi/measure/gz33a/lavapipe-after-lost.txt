@@ -1,0 +1,8 @@
+r32_sfloat.b10g11r11_ufloat_pack32.general_general: 0 texels lost a signalling NaN
+r16g16_sfloat.b10g11r11_ufloat_pack32.optimal_general: 0 texels lost a signalling NaN
+r16g16_snorm.b10g11r11_ufloat_pack32.optimal_general: 0 texels lost a signalling NaN
+r16g16_unorm.b10g11r11_ufloat_pack32.optimal_general: 0 texels lost a signalling NaN
+r8g8b8a8_srgb.b10g11r11_ufloat_pack32.optimal_general: 0 texels lost a signalling NaN
+r8g8b8a8_unorm.b10g11r11_ufloat_pack32.optimal_general: 0 texels lost a signalling NaN
+r32_sfloat.b10g11r11_ufloat_pack32.general_optimal: 0 texels lost a signalling NaN
+all cases: 0
