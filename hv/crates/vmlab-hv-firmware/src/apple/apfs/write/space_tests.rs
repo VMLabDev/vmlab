@@ -15,7 +15,8 @@ use super::super::volume::{
     APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_RECOVERY, APFS_VOL_ROLE_SYSTEM,
     APFS_VOL_ROLE_VM, S_IFREG,
 };
-use super::volume::{VolumeSpec, dir_inode, empty_records};
+use super::tests::bare;
+use super::volume::VolumeSpec;
 use super::{ContainerSpec, DESC_BLOCKS, Image, XID, put16, put32, put64, write};
 
 const BS: u32 = 4096;
@@ -149,12 +150,12 @@ fn a_system_and_data_group_counts_its_blocks() {
 /// A file that fills every block the writer leaves free.
 fn full(block_count: u64, first: u64) -> ContainerSpec {
     let len = (block_count - first) * u64::from(BS);
-    let mut records = empty_records(TIME);
-    records[0] = dir_inode(2, 1, 0o755, 1, TIME);
+    let mut records = bare(false, 1);
     records.push(testing::inode(16, 2, S_IFREG | 0o644, 1, Some((len, len))));
     records.push(testing::drec(2, "fill", 16, S_IFREG, false));
     records.push(testing::file_extent(16, 0, len, first));
     let mut v = VolumeSpec::new("Data", APFS_VOL_ROLE_DATA, [9; 16]);
+    v.normalization_insensitive = false;
     v.records = Some(records);
     spec(block_count, vec![v])
 }

@@ -14,8 +14,13 @@
 //!   (page 61, AW10).
 //! - A volume whose records the caller does not give holds the two inodes
 //!   page 96 names: the root directory and the private directory, both
-//!   directories whose parent is ROOT_DIR_PARENT, with no directory entry
-//!   (O28). File content is MC12c and MC12d.
+//!   directories whose parent is ROOT_DIR_PARENT, named `root` and
+//!   `private-dir` by entries in ROOT_DIR_PARENT (O28), or the tree of
+//!   directories and empty files the caller gives ([`super::files`], AW6
+//!   part 1). File content is MC12d.
+//! - Its directory entry keys are hashed when it is case-insensitive or
+//!   normalization-insensitive, and plain otherwise (O4); every key the
+//!   caller gives must have that form, and the records are ordered by it.
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -27,11 +32,12 @@ use super::super::object::{
 };
 use super::super::volume::{
     APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE, APFS_FS_UNENCRYPTED, APFS_INCOMPAT_CASE_INSENSITIVE,
-    APFS_MAGIC, APFS_TYPE_DIR_REC, APFS_TYPE_FILE_EXTENT, APFS_TYPE_INODE, APFS_TYPE_XATTR,
-    APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, APFS_VOLUME_ENUM_SHIFT, INODE_VAL_LEN,
-    J_FILE_EXTENT_LEN_MASK, MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, PRIV_DIR_INO_NUM,
-    ROOT_DIR_INO_NUM, ROOT_DIR_PARENT, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG,
+    APFS_INCOMPAT_NORMALIZATION_INSENSITIVE, APFS_MAGIC, APFS_TYPE_DIR_REC, APFS_TYPE_FILE_EXTENT,
+    APFS_TYPE_INODE, APFS_TYPE_SIBLING_LINK, APFS_TYPE_XATTR, APFS_VOL_ROLE_DATA,
+    APFS_VOL_ROLE_SYSTEM, APFS_VOLUME_ENUM_SHIFT, INODE_VAL_LEN, J_FILE_EXTENT_LEN_MASK,
+    MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, S_IFDIR, S_IFLNK, S_IFMT, S_IFREG, drec_name,
 };
+use super::files::{self, FileSpec, Naming};
 use super::{Alloc, XID, btree, header, put16, put32, put64};
 
 /// The size of `apfs_volname` (page 62), its null character included.
@@ -48,11 +54,18 @@ pub struct VolumeSpec {
     pub role: u16,
     /// APFS_INCOMPAT_CASE_INSENSITIVE (page 69).
     pub case_insensitive: bool,
+    /// APFS_INCOMPAT_NORMALIZATION_INSENSITIVE (page 69); [`VolumeSpec::new`]
+    /// sets it, as mkapfs does unless asked not to (MQ13).
+    pub normalization_insensitive: bool,
     /// `apfs_volume_group_id`, for a member of a volume group (page 59).
     pub group: Option<[u8; 16]>,
-    /// The records of the file-system tree, in any order; `None` for an
-    /// empty volume ([`empty_records`]).
+    /// The records of the file-system tree, in any order; `None` for the
+    /// records of [`VolumeSpec::files`].
     pub records: Option<Vec<(Vec<u8>, Vec<u8>)>>,
+    /// The tree of directories and empty files the writer makes the
+    /// records of ([`files::records`]) when `records` is `None`; empty for
+    /// an empty volume.
+    pub files: Vec<FileSpec>,
 }
 
 impl VolumeSpec {
@@ -63,8 +76,18 @@ impl VolumeSpec {
             uuid,
             role,
             case_insensitive: false,
+            normalization_insensitive: true,
             group: None,
             records: None,
+            files: Vec::new(),
+        }
+    }
+
+    /// How the volume names its files.
+    pub fn naming(&self) -> Naming {
+        Naming {
+            case_insensitive: self.case_insensitive,
+            hashed: self.case_insensitive || self.normalization_insensitive,
         }
     }
 }
@@ -142,12 +165,12 @@ pub fn dir_inode(id: u64, parent: u64, mode: u16, nchildren: i32, time: u64) -> 
 }
 
 /// The records of an empty volume: the root and the private directory
-/// (page 96, O28).
-pub fn empty_records(time: u64) -> Vec<(Vec<u8>, Vec<u8>)> {
-    vec![
-        dir_inode(ROOT_DIR_INO_NUM, ROOT_DIR_PARENT, 0o755, 0, time),
-        dir_inode(PRIV_DIR_INO_NUM, ROOT_DIR_PARENT, 0o700, 0, time),
-    ]
+/// with their entries in ROOT_DIR_PARENT (page 96, O28), in the order of
+/// [`record_order`].
+pub fn empty_records(naming: Naming, time: u64) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut r = files::records(&[], naming, time).unwrap_or_default();
+    r.sort_by(|x, y| record_order(naming.hashed, &x.0, &y.0));
+    r
 }
 
 fn u16_le(b: &[u8], at: usize) -> u16 {
@@ -165,30 +188,27 @@ fn u64_le(b: &[u8], at: usize) -> u64 {
         .map_or(0, |x| u64::from_le_bytes(x.try_into().unwrap_or([0; 8])))
 }
 
-/// The writer's order of file-system record keys: identifier, then type
-/// (page 71); then for an extended attribute and a plain directory entry
-/// the name (page 71), for a hashed directory entry the hash and then the
-/// name (O27), for a file extent its logical address (O14), and for any
-/// other type the rest of the key's bytes.
-pub fn record_order(a: &[u8], b: &[u8]) -> Ordering {
+/// The writer's order of file-system record keys on a volume whose
+/// directory entry keys are `hashed` or plain (O4, N4 of #2166): the form
+/// is the volume's, never guessed from a key. Identifier, then type (page
+/// 71); then for an extended attribute and a plain directory entry the
+/// name (page 71), for a hashed directory entry the hash and then the name
+/// (O27, as apfsck compares them), for a file extent its logical address
+/// (O14), for a sibling link its sibling identifier as a number (apfsck
+/// `read_sibling_link_key`), and for any other type the rest of the key's
+/// bytes.
+pub fn record_order(hashed: bool, a: &[u8], b: &[u8]) -> Ordering {
     let ka = u64_le(a, 0);
     let kb = u64_le(b, 0);
     let ida = (ka & OBJ_ID_MASK, (ka >> OBJ_TYPE_SHIFT) as u8);
     let idb = (kb & OBJ_ID_MASK, (kb >> OBJ_TYPE_SHIFT) as u8);
     ida.cmp(&idb).then_with(|| match ida.1 {
         APFS_TYPE_XATTR => a.get(10..).cmp(&b.get(10..)),
-        APFS_TYPE_DIR_REC => {
-            let plain = |k: &[u8]| k.len() >= 10 && usize::from(u16_le(k, 8)) == k.len() - 10;
-            let form = |k: &[u8]| {
-                if plain(k) {
-                    (0, k.get(10..).unwrap_or(&[]).to_vec())
-                } else {
-                    (u32_le(k, 8) >> 10, k.get(12..).unwrap_or(&[]).to_vec())
-                }
-            };
-            form(a).cmp(&form(b))
+        APFS_TYPE_DIR_REC if hashed => {
+            (u32_le(a, 8) >> 10, a.get(12..)).cmp(&(u32_le(b, 8) >> 10, b.get(12..)))
         }
-        APFS_TYPE_FILE_EXTENT => u64_le(a, 8).cmp(&u64_le(b, 8)),
+        APFS_TYPE_DIR_REC => a.get(10..).cmp(&b.get(10..)),
+        APFS_TYPE_FILE_EXTENT | APFS_TYPE_SIBLING_LINK => u64_le(a, 8).cmp(&u64_le(b, 8)),
         _ => a.get(8..).cmp(&b.get(8..)),
     })
 }
@@ -233,11 +253,30 @@ pub(crate) fn write(
     time: u64,
 ) -> Result<(u64, u64), String> {
     let first_block = a.allocated;
-    let mut records = v.records.clone().unwrap_or_else(|| empty_records(time));
-    records.sort_by(|x, y| record_order(&x.0, &y.0));
+    let naming = v.naming();
+    let mut records = match &v.records {
+        Some(r) => r.clone(),
+        None => {
+            files::records(&v.files, naming, time).map_err(|e| format!("volume {}: {e}", v.name))?
+        }
+    };
+    if let Some((k, _)) = records.iter().find(|(k, _)| {
+        u64_le(k, 0) >> OBJ_TYPE_SHIFT == u64::from(APFS_TYPE_DIR_REC)
+            && drec_name(k, naming.hashed).is_err()
+    }) {
+        return Err(fail(
+            &rules::DIR_ENTRY_FORM,
+            format!(
+                "volume {}: the directory entry key {k:02x?} is not {}",
+                v.name,
+                if naming.hashed { "hashed" } else { "plain" }
+            ),
+        ));
+    }
+    records.sort_by(|x, y| record_order(naming.hashed, &x.0, &y.0));
     if let Some(pair) = records
         .windows(2)
-        .find(|p| record_order(&p[0].0, &p[1].0) == Ordering::Equal)
+        .find(|p| record_order(naming.hashed, &p[0].0, &p[1].0) == Ordering::Equal)
     {
         return Err(fail(
             &rules::BTREE_ORDER,
@@ -307,9 +346,14 @@ pub(crate) fn write(
     if v.group.is_some() {
         put64(&mut b, 40, APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE);
     }
+    let mut incompat = 0;
     if v.case_insensitive {
-        put64(&mut b, 56, APFS_INCOMPAT_CASE_INSENSITIVE);
+        incompat |= APFS_INCOMPAT_CASE_INSENSITIVE;
     }
+    if v.normalization_insensitive {
+        incompat |= APFS_INCOMPAT_NORMALIZATION_INSENSITIVE;
+    }
+    put64(&mut b, 56, incompat);
     put64(&mut b, 64, time);
     put64(&mut b, 88, blocks);
     put32(&mut b, 116, OBJECT_TYPE_BTREE);
