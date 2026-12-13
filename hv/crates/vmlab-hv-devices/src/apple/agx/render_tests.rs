@@ -8633,10 +8633,17 @@ fn a_draw_under_rasterizer_discard_runs_the_stores_of_its_vertex_shader() {
             .chunks(4)
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             .collect();
-        assert_eq!(captured, triangle.concat(), "{discard:?}: the captured buffer");
+        assert_eq!(
+            captured,
+            triangle.concat(),
+            "{discard:?}: the captured buffer"
+        );
         for (x, y) in inside {
             let got = pixel_at(&scene, x, y);
-            assert!(near(got, colour), "{discard:?}: inside at ({x}, {y}): {got:?}");
+            assert!(
+                near(got, colour),
+                "{discard:?}: inside at ({x}, {y}): {got:?}"
+            );
         }
     }
 }
