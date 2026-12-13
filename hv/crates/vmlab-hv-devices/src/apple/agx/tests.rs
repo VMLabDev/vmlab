@@ -1137,7 +1137,7 @@ fn a_write_back_drops_the_pages_that_are_not_mapped() {
 // driver's `channel.rs` and `gpu.rs`.
 
 use super::initdata::{device_control_fields, fw_status, globals};
-use super::queue::{JOB_TIMEOUT_NS, event_msg, queue_info};
+use super::queue::{JOB_DEADLINE_NS, event_msg, queue_info};
 
 /// An address of the user context that no table maps.
 const UNMAPPED: u64 = fuzzing::UVA + fuzzing::USER_PAGES * uat::PAGE;
@@ -1268,30 +1268,73 @@ fn a_job_with_an_unmapped_address_faults_halts_and_retires_after_resume() {
     assert_eq!(queues.jobs, [0, 1, 0]);
 }
 
-/// A renderer that takes three seconds of the clock it shares, more than
-/// `JOB_TIMEOUT_NS`.
-struct Slow(Arc<std::sync::atomic::AtomicU64>);
-
-const _: () = assert!(3_000_000_000 > JOB_TIMEOUT_NS);
+/// A renderer that takes the given nanoseconds of the clock it shares and
+/// returns `Ok`.
+struct Slow(Arc<std::sync::atomic::AtomicU64>, u64);
 
 impl Renderer for Slow {
     fn run(&mut self, _: &Job, _: &mut UserVm) -> Result<(), RenderError> {
-        self.0.fetch_add(3_000_000_000, Ordering::SeqCst);
+        self.0.fetch_add(self.1, Ordering::SeqCst);
         Ok(())
     }
 }
 
-/// A job that runs past `JOB_TIMEOUT_NS` of host time: `Timeout` with its
-/// count and slot, the halt and the pending stamp, no fault information;
-/// it retires after `resume`. The clock is the test's, not the wall's.
+/// GD32 of GS1: a job whose renderer returns `Ok` is answered `Ok`,
+/// however long it took on the host: its stamp, its slot fired, no
+/// `Timeout`, no halt. Three seconds is past the 2 s of `JOB_TIMEOUT_NS`,
+/// which answered such a job `Timeout` after it had run; the deadline is
+/// checked between submissions, by the renderer, and not after the job,
+/// so a job past it is `Ok` too. The clock is the test's, not the wall's.
 #[test]
-fn a_job_that_runs_too_long_gives_timeout_and_retires_after_resume() {
-    let now = Arc::new(std::sync::atomic::AtomicU64::new(1));
-    let clock: Clock = {
-        let now = now.clone();
-        Arc::new(move || now.load(Ordering::SeqCst))
-    };
-    let (mut asc, scene) = gpu_with(Box::new(Slow(now)), clock);
+fn a_job_that_returns_ok_after_three_seconds_retires_with_no_timeout() {
+    for took in [3_000_000_000, JOB_DEADLINE_NS + 1] {
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(1));
+        let clock: Clock = {
+            let now = now.clone();
+            Arc::new(move || now.load(Ordering::SeqCst))
+        };
+        let (mut asc, scene) = gpu_with(Box::new(Slow(now, took)), clock);
+        doorbell(
+            &mut asc,
+            scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
+        );
+        assert_eq!(poll(&mut asc), vec![RX_DOORBELL], "{took}");
+        assert_eq!(
+            stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT),
+            fuzzing::VTX_VALUE,
+            "{took}"
+        );
+        assert_eq!(
+            event(&scene, 0),
+            (event_msg::FLAG, [1 << fuzzing::VTX_SLOT, 0, 0, 0]),
+            "{took}"
+        );
+        assert_eq!(fault_register(&mut asc), 0);
+        assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED), 0);
+        let queues = &asc.agx_function().unwrap().state().queues;
+        assert_eq!(queues.halt, None, "{took}");
+        assert_eq!(queues.jobs, [1, 0, 0], "{took}");
+    }
+}
+
+/// A renderer that stops its job at the deadline (GD32).
+struct Late;
+
+impl Renderer for Late {
+    fn run(&mut self, _: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+        Err(RenderError::Late(
+            "a job past its deadline of host time (the test's)".into(),
+        ))
+    }
+}
+
+/// GD32: a job that the renderer stopped at its deadline gets `Timeout`
+/// with its count and slot, the halt and the pending stamp, no fault
+/// information; it retires after `resume`.
+#[test]
+fn a_job_that_the_renderer_stops_late_gives_timeout_and_retires_after_resume() {
+    let clock: Clock = Arc::new(|| 1);
+    let (mut asc, scene) = gpu_with(Box::new(Late), clock);
     doorbell(
         &mut asc,
         scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
@@ -1874,4 +1917,24 @@ fn the_job_layouts_of_g13_at_13_5_match_the_driver() {
         op::start_fragment::ATTACHMENTS + op::ATTACHMENTS_COUNT + 4 + 4 + 8 + 8,
         0x1ac
     );
+}
+
+/// GZ32t (Q2 of GZ32o): a probe's keys of which one has a 32-bit offset
+/// below zero (`translate::BELOW_ZERO_KEY`) are refused as rung 3 before
+/// a descriptor is read, even where the address of that key is mapped;
+/// the same keys without the bit read their descriptors.
+#[test]
+fn a_table_with_a_key_below_zero_is_refused_as_rung_3_before_it_is_read() {
+    use vmlab_hv_agx::translate::BELOW_ZERO_KEY;
+    let scene = Scene::new();
+    let mut users = UserVm::new(scene.memory.clone(), REGIONS.ttbs);
+    let first = fuzzing::ATTACHMENT + 0x40;
+    let second = fuzzing::ATTACHMENT + 0x80;
+    let keys = [first, second];
+    let table = draw::read_table(&mut users, fuzzing::VM_SLOT, &keys).unwrap();
+    assert_eq!(table.textures.len(), 2);
+    let marked = [first, second | BELOW_ZERO_KEY];
+    let why = draw::read_table(&mut users, fuzzing::VM_SLOT, &marked).unwrap_err();
+    assert!(why.starts_with("rung 3 of GD18 (GX16): 1 key(s)"), "{why}");
+    assert!(why.contains(&format!("{second:#x}")), "{why}");
 }

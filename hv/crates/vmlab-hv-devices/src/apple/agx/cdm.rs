@@ -315,10 +315,11 @@ pub fn next_budget(budget: u64, most: u64, took_ns: u64, refused: bool) -> u64 {
 pub const MAX_SAVE_BYTES: u64 = 64 << 20;
 
 /// The most submissions one part of a launch may continue in (#1912): a
-/// thread that still loops after them is refused by name. At
-/// [`SUBMISSION_BOUND_NS`] a submission, about seven minutes of the host's
-/// queue. dEQP's copy of 16 MiB needs about ten on lavapipe and thirty on
-/// RADV.
+/// thread that still loops after them is refused by name. A second bound
+/// under the job's deadline in host time (`queue::JOB_DEADLINE_NS`, GD32
+/// and GQ18 of GS1), which stops a job first unless its submissions
+/// average under 2.4 ms. dEQP's copy of 16 MiB needs about ten on lavapipe
+/// and thirty on RADV.
 pub const MAX_RESUMES: u32 = 4096;
 
 /// The bytes of the save area of a launch of `global` threads whose
@@ -387,9 +388,10 @@ pub fn render_count(count: u32, carry: u32) -> u64 {
 
 /// The most parts one render may run in (GD29 of GZ32l, design row GZ31t,
 /// GQ14 answered O1 by the operator): a job whose render needs more is
-/// refused by name. As [`MAX_RESUMES`] for a kernel: at up to
-/// [`SUBMISSION_BOUND_NS`] a part, about seven minutes of the host's
-/// queue for one guest job.
+/// refused by name. As [`MAX_RESUMES`] for a kernel, a second bound under
+/// the job's deadline in host time (`queue::JOB_DEADLINE_NS`, GD32; GQ18
+/// of GS1 keeps 4,096), which stops a render first unless its parts
+/// average under 2.4 ms.
 pub const MAX_RENDER_PARTS: u32 = 4096;
 
 /// One part of a render that runs in parts by screen regions (GD29 of

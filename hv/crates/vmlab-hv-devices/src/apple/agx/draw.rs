@@ -2792,7 +2792,15 @@ pub struct Table {
 /// bytes of a texture descriptor at each key, and the 8 of a sampler
 /// descriptor at each key with [`translate::SAMPLER_KEY`], which sort
 /// after every texture's.
+///
+/// GZ32t (Q2 of GZ32o): keys of which one has a 32-bit offset below zero
+/// (`translate::below_zero`) are refused by that name, rung 3 of GD18,
+/// before a descriptor is read: such a key is 2^32 past the base, where
+/// the job maps nothing or a descriptor the draw does not take.
 pub fn read_table(users: &mut UserVm, slot: u32, keys: &[u64]) -> Result<Table, String> {
+    if let Some(refusal) = translate::below_zero(keys) {
+        return Err(refusal);
+    }
     let mut table = Table::default();
     for key in keys {
         if translate::key_is_pbe(*key) {

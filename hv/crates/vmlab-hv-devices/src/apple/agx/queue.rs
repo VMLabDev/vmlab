@@ -44,8 +44,9 @@
 //!   fault information register of `sgx` says where ([`fault_info`]), the
 //!   job's stamp goes into the globals' pending stamps, the firmware halts
 //!   (`halt_count` and `halted` of `FwStatus`) and sends `Fault`. A job
-//!   that runs past [`JOB_TIMEOUT_NS`] of host time halts the same way
-//!   with `Timeout` and no fault information. The driver marks the
+//!   that the renderer stops at [`JOB_DEADLINE_NS`] of host time
+//!   ([`RenderError::Late`], GD32 of GS1) halts the same way with
+//!   `Timeout` and no fault information. The driver marks the
 //!   pending stamps failed and asks the firmware to resume by `resume`,
 //!   with no doorbell, so the firmware looks at it each time it is polled
 //!   ([`Engine::resume`]). Then the faulted job retires: its stamps get
@@ -351,9 +352,15 @@ pub mod event_msg {
     pub const ABORTED: u32 = 2;
 }
 
-/// How long a job may run on the host before the firmware gives
-/// `Timeout`: ours (*est.*), longer than any job of GS1's proof.
-pub const JOB_TIMEOUT_NS: u64 = 2_000_000_000;
+/// The deadline of a job in host time (GD32 of GS1, GQ17 answered O2 by
+/// the operator): from the start of [`Renderer::run`], checked before each
+/// submission of the job after its first (the next part of a render, the
+/// next submission of a launch). Past it the renderer runs no further
+/// submission and returns [`RenderError::Late`], which the firmware
+/// answers with `Timeout`. A job that returns `Ok` is answered `Ok`
+/// whatever it took, so `Timeout` is never the answer to a job whose bytes
+/// are in guest RAM; the deadline is exact to one submission.
+pub const JOB_DEADLINE_NS: u64 = 10_000_000_000;
 
 /// The fault information register of `sgx` (`regs.rs`'s decoding): bit 0
 /// says a fault is held, the reason in bits 3:1 (0: not mapped), a read
@@ -580,6 +587,12 @@ pub enum RenderError {
     /// amdgpu is the 2 s `lockup_timeout`. The firmware's answer to a job
     /// that runs too long is `Timeout`, so that is what the guest gets.
     Lost(String),
+    /// The job passed [`JOB_DEADLINE_NS`] of host time and the renderer
+    /// ran no further submission of it (GD32): the firmware's answer to a
+    /// job that runs too long is `Timeout`, as for [`RenderError::Lost`].
+    /// No write-back has run; a render or a launch that stores has stored
+    /// in the submissions before (GR28).
+    Late(String),
 }
 
 impl std::fmt::Display for RenderError {
@@ -592,6 +605,7 @@ impl std::fmt::Display for RenderError {
             ),
             RenderError::Refused(why) => f.write_str(why),
             RenderError::Lost(why) => write!(f, "the host lost the device: {why}"),
+            RenderError::Late(why) => f.write_str(why),
         }
     }
 }
@@ -1350,13 +1364,21 @@ impl Engine<'_> {
         let result = self.renderer.run(&job, self.users);
         let took = (self.clock)().saturating_sub(started);
         match result {
-            Ok(()) if took > JOB_TIMEOUT_NS => {
+            // GD32: a job that returns `Ok` is answered `Ok`. It passed
+            // the deadline only in a submission that nothing can stop, its
+            // first or its last: one line says so.
+            Ok(()) if took > JOB_DEADLINE_NS => {
                 self.note(format!(
-                    "a job of pipe {pipe_type} at {command:#x} took {took} ns on the host"
+                    "a job of pipe {pipe_type} at {command:#x} took {took} ns on the host, past its deadline of {JOB_DEADLINE_NS} ns in its first or last submission; it is answered Ok"
                 ));
-                Err(Failure::Timeout)
+                Ok(())
             }
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                log::debug!(
+                    "apple/agx: a job of pipe {pipe_type} at {command:#x} ran {took} ns on the host, answered Ok"
+                );
+                Ok(())
+            }
             Err(RenderError::Fault { va, write, fault }) => {
                 self.said.push(format!(
                     "a fault: a job of pipe {pipe_type} in context {vm_slot}: {}",
@@ -1373,7 +1395,7 @@ impl Engine<'_> {
                 })
             }
             Err(RenderError::Refused(why)) => Err(refused(format!("the renderer: {why}"))),
-            Err(lost @ RenderError::Lost(_)) => {
+            Err(lost @ (RenderError::Lost(_) | RenderError::Late(_))) => {
                 self.note(format!(
                     "a job of pipe {pipe_type} at {command:#x} after {took} ns on the host: {lost}"
                 ));
