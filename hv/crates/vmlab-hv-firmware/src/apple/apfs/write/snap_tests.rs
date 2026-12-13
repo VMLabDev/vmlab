@@ -13,6 +13,7 @@ use super::super::volume::{
     self as rvolume, APFS_TYPE_SNAP_NAME, APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, S_IFREG, Volume,
 };
 use super::btree::{self, TreeSpec};
+use super::files::{FileSpec, XattrSpec};
 use super::volume::{VolumeSpec, dir_inode, jkey, snapshot_records};
 use super::{ContainerSpec, Image, XID, put16, put32, put64, write};
 
@@ -213,6 +214,66 @@ fn a_snapshot_in_a_container_of_one_volume_is_accepted() {
     let s = v.snapshot_named(&c, "s").unwrap();
     assert_eq!(s.inum, 16);
     assert_eq!(v.at_snapshot(&c, &s).unwrap().lookup(&c, "/").unwrap(), 2);
+}
+
+/// A volume whose files the writer places, with data and an attribute
+/// stream, and a snapshot (O51; review note N2 of #2177): the physical
+/// extents stay in the volume's extent-reference tree, the snapshot's is
+/// empty, the checker accepts it, and each file reads the same now and
+/// through the snapshot.
+#[test]
+fn a_volume_with_file_data_and_a_snapshot_is_accepted_and_reads_back() {
+    let big: Vec<u8> = (0..11 * BS + 5).map(|i| (i * 7 + 3) as u8).collect();
+    let attr: Vec<u8> = (0..5000u32).map(|i| i as u8).collect();
+    let files = vec![
+        FileSpec::dir("d"),
+        FileSpec::with_data("d/one.txt", HELLO),
+        FileSpec {
+            extent_blocks: Some(3),
+            xattrs: vec![XattrSpec::new("made.up", &attr)],
+            ..FileSpec::with_data("d/big.bin", &big)
+        },
+    ];
+    for case_insensitive in [false, true] {
+        let vol = VolumeSpec {
+            case_insensitive,
+            files: files.clone(),
+            snapshot: Some(NAME.into()),
+            ..VolumeSpec::new("Data", APFS_VOL_ROLE_DATA, [7; 16])
+        };
+        let img = write(&spec(vec![vol])).unwrap();
+        let report = accepted(&img);
+        assert!(
+            !report.notes.iter().any(|n| n.contains("not judged")),
+            "every block in use is reached: {report}"
+        );
+        let c = Container::open(&img).unwrap();
+        let v = &volumes(&c)[0];
+        let s = v.snapshot_named(&c, NAME).unwrap();
+        let at = v.at_snapshot(&c, &s).unwrap();
+        for (path, want) in [("d/one.txt", HELLO), ("d/big.bin", &big[..])] {
+            for vv in [v, &at] {
+                let id = vv.lookup(&c, path).unwrap();
+                assert_eq!(vv.read_file(&c, id).unwrap(), want, "{path}");
+            }
+        }
+        for vv in [v, &at] {
+            let id = vv.lookup(&c, "d/big.bin").unwrap();
+            let x = vv.xattrs(&c, id).unwrap();
+            assert_eq!(x, vec![(b"made.up".to_vec(), attr.clone())]);
+        }
+        // O51: the extents are the volume's; the snapshot's tree is empty.
+        assert!(!v.phys_extents(&c).unwrap().is_empty());
+        let snap_tree = Volume {
+            sb: rvolume::Superblock {
+                extentref_tree_oid: s.extentref_tree_oid,
+                ..v.sb.clone()
+            },
+            omap: v.omap.clone(),
+            ..*v
+        };
+        assert!(snap_tree.phys_extents(&c).unwrap().is_empty());
+    }
 }
 
 #[test]
