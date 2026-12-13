@@ -1529,13 +1529,7 @@ fn one(
     };
     let state = zs::state(&d.ppp)?;
     let occlusion = occlusion(&d.ppp)?;
-    let raster = raster(topology, &d.ppp)?;
-    let occlusion = if discard { None } else { occlusion };
-    let depth_bias = if state.depth_bias && !discard {
-        Some(depth_bias(users, slot, fragment, d)?)
-    } else {
-        None
-    };
+    let mut raster = raster(topology, &d.ppp)?;
     // GZ26b2b: the layer and viewport word, which Mesa selects as both
     // the viewport and the render target (`agx_nir_lower_uvs`).
     let mut layered = false;
@@ -1572,19 +1566,37 @@ fn one(
     // whatever the pipeline has, nothing at all when the pipeline discards
     // (`hk_flush_vp_state`): the host takes one pixel under an empty
     // scissor.
-    let (viewports, scissors) = if discard {
+    //
+    // GZ33m: so does a draw whose every scissor is empty. The hardware
+    // runs its vertex stage and rasterizes nothing, as a discarding draw:
+    // no fragment, no depth bias and no sample of an occlusion query. Mesa's
+    // Vulkan driver gives such a draw for a multistream geometry shader
+    // whose rasterization stream is not 0, which it does not discard
+    // (`hk_rast_discard`), in a render pass with no attachment, whose
+    // render area it clamps the scissors to; the stores of the
+    // rasterization shader are the transform feedback of every stream.
+    let (discard, (viewports, scissors)) = if discard {
         match views {
-            Ok(Some(v)) => v,
-            _ => discard_views(),
+            Ok(Some(v)) => (true, v),
+            _ => (true, discard_views()),
         }
     } else {
         match views? {
-            Some(v) => v,
+            Some(v) => (false, v),
             None => {
-                log::debug!("apple/agx: a draw whose every scissor is empty is dropped");
-                return Ok(None);
+                log::debug!(
+                    "apple/agx: a draw whose every scissor is empty runs its vertex stage alone"
+                );
+                (true, discard_views())
             }
         }
+    };
+    raster.discard = discard;
+    let occlusion = if discard { None } else { occlusion };
+    let depth_bias = if state.depth_bias && !discard {
+        Some(depth_bias(users, slot, fragment, d)?)
+    } else {
+        None
     };
     if d.count == 0 || d.instances == 0 {
         log::debug!(
@@ -1657,7 +1669,7 @@ fn one(
     )?;
     if discard && !shaders[vs].stores {
         log::debug!(
-            "apple/agx: a draw under rasterizer discard whose vertex shader stores nothing is dropped"
+            "apple/agx: a draw that rasterizes nothing (rasterizer discard or every scissor empty) whose vertex shader stores nothing is dropped"
         );
         return Ok(None);
     }
