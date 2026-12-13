@@ -4438,6 +4438,14 @@ impl Gpu {
                         self.name
                     ))
                 }
+                // GZ33c: and one that runs its zs_emit's tests reads the
+                // depth and stencil attachment so.
+                Some(plan) if !local_read && plan.reads_zs() => {
+                    Err(format!(
+                        "a fragment shader runs the depth or stencil test before it writes guest memory, which needs VK_KHR_dynamic_rendering_local_read, which {} lacks (GZ33c)",
+                        self.name
+                    ))
+                }
                 Some(plan)
                     if !self.features.provoking_last
                         && plan.draws.iter().any(|d| d.provoking_last) =>
@@ -5053,6 +5061,16 @@ impl Gpu {
             if reads_tile {
                 usage |= vk::ImageUsageFlags::INPUT_ATTACHMENT;
             }
+            // GZ33c (R6 of GZ32r): a fragment shader that runs its
+            // `zs_emit`'s tests reads the depth and stencil attachment as
+            // input attachments, in the layout of local read, while the
+            // draws run.
+            let reads_zs = draws.is_some_and(|(plan, _)| plan.reads_zs());
+            let zs_draw_layout = if reads_zs {
+                vk::ImageLayout::RENDERING_LOCAL_READ_KHR
+            } else {
+                vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            };
             for target in targets {
                 let made = self.image(target, usage)?;
                 images.push(made);
@@ -5108,9 +5126,12 @@ impl Gpu {
                 Some((z, host, _)) => {
                     // GZ26b2d: of the render pass's samples, and sampled
                     // by the read-back of a multisampled one.
-                    let usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
+                    let mut usage = vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT
                         | vk::ImageUsageFlags::TRANSFER_SRC
                         | vk::ImageUsageFlags::TRANSFER_DST;
+                    if reads_zs {
+                        usage |= vk::ImageUsageFlags::INPUT_ATTACHMENT;
+                    }
                     // GZ32q: a layer for each layer of the render.
                     let made = self.image_of(
                         host.format,
@@ -5261,6 +5282,45 @@ impl Gpu {
                     });
                 }
             }
+            // GZ33c: the view of each aspect of the depth and stencil
+            // attachment that a fragment shader reads as an input
+            // attachment, depth then stencil.
+            let mut zs_inputs = [vk::ImageView::null(); 2];
+            if reads_zs && let (Some((_, host, _)), Some((zs_made, _, _))) = (&zs, zs_image) {
+                for (slot, (on, aspect)) in zs_inputs.iter_mut().zip([
+                    (host.depth, vk::ImageAspectFlags::DEPTH),
+                    (host.stencil, vk::ImageAspectFlags::STENCIL),
+                ]) {
+                    if !on {
+                        continue;
+                    }
+                    let view = self
+                        .device
+                        .create_image_view(
+                            &vk::ImageViewCreateInfo::default()
+                                .image(zs_made)
+                                .view_type(if host.layers > 1 {
+                                    vk::ImageViewType::TYPE_2D_ARRAY
+                                } else {
+                                    vk::ImageViewType::TYPE_2D
+                                })
+                                .format(host.format)
+                                .subresource_range(vk::ImageSubresourceRange {
+                                    aspect_mask: aspect,
+                                    base_mip_level: 0,
+                                    level_count: 1,
+                                    base_array_layer: 0,
+                                    layer_count: host.layers,
+                                }),
+                            None,
+                        )
+                        .map_err(vkerr(
+                            "vkCreateImageView of an aspect of the depth and stencil attachment a fragment shader reads",
+                        ))?;
+                    images.push((vk::Image::null(), view, vk::DeviceMemory::null()));
+                    *slot = view;
+                }
+            }
             // GZ25d: an attachment for each render target a draw reads
             // that the job does not store (blending into an attachment of
             // `storeOp` DONT_CARE), of the render area, cleared to zero,
@@ -5360,8 +5420,10 @@ impl Gpu {
                             .descriptor_count(samplers_n),
                     );
                 }
-                if reads_tile {
-                    let count = draws.map_or(0, |(plan, _)| plan.attachment_count());
+                if reads_tile || reads_zs {
+                    let count = draws.map_or(0, |(plan, _)| {
+                        plan.attachment_count() + plan.zs_input_count()
+                    });
                     sizes.push(
                         vk::DescriptorPoolSize::default()
                             .ty(vk::DescriptorType::INPUT_ATTACHMENT)
@@ -5445,6 +5507,38 @@ impl Gpu {
                             vk::WriteDescriptorSet::default()
                                 .dst_set(sets[0])
                                 .dst_binding(vmlab_hv_agx::translate::INPUT_ATTACHMENT_BINDING + rt)
+                                .descriptor_type(vk::DescriptorType::INPUT_ATTACHMENT)
+                                .image_info(info),
+                        );
+                    }
+                    // GZ33c: and the aspects of the depth and stencil
+                    // attachment it reads for its tests.
+                    let fs = &plan.shaders[d.fs];
+                    let zs_infos: Vec<(u32, [vk::DescriptorImageInfo; 1])> = [
+                        (fs.depth_input, vmlab_hv_agx::translate::DEPTH_INPUT_BINDING, zs_inputs[0]),
+                        (fs.stencil_input, vmlab_hv_agx::translate::STENCIL_INPUT_BINDING, zs_inputs[1]),
+                    ]
+                    .into_iter()
+                    .filter(|(on, _, _)| *on)
+                    .map(|(_, binding, view)| {
+                        (
+                            binding,
+                            [vk::DescriptorImageInfo::default()
+                                .image_view(view)
+                                .image_layout(zs_draw_layout)],
+                        )
+                    })
+                    .collect();
+                    if zs_infos.iter().any(|(_, [i])| i.image_view == vk::ImageView::null()) {
+                        return Err(
+                            "a fragment shader tests an aspect of the depth and stencil attachment that the job has not (GZ33c)".into(),
+                        );
+                    }
+                    for (binding, info) in &zs_infos {
+                        writes.push(
+                            vk::WriteDescriptorSet::default()
+                                .dst_set(sets[0])
+                                .dst_binding(*binding)
                                 .descriptor_type(vk::DescriptorType::INPUT_ATTACHMENT)
                                 .image_info(info),
                         );
@@ -6112,6 +6206,9 @@ impl Gpu {
                 // background program's pipeline does not name. GZ32l: the
                 // layout each part leaves the colour attachments in.
                 let mut last_layout;
+                // GZ33c: the layout the draws leave the depth and stencil
+                // attachment in.
+                let mut zs_now = vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
                 // GZ26b3: the stores of a spilled render target by address,
                 // the background program's before the draws', and all of
                 // them before the host reads guest memory.
@@ -6246,6 +6343,27 @@ impl Gpu {
                                 | vk::PipelineStageFlags::FRAGMENT_SHADER,
                         );
                         last_layout = draw_layout;
+                        // GZ33c: the depth and stencil attachment in the
+                        // layout of local read for a shader that reads it.
+                        if reads_zs && let (Some((_, host, _)), Some((image, _, _))) = (&zs, zs_image) {
+                            self.zs_barrier(
+                                cb,
+                                image,
+                                host.aspects(),
+                                zs_now,
+                                zs_draw_layout,
+                                vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                                vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
+                                    | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE
+                                    | vk::AccessFlags::INPUT_ATTACHMENT_READ,
+                                vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                                    | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                                vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                                    | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS
+                                    | vk::PipelineStageFlags::FRAGMENT_SHADER,
+                            );
+                            zs_now = zs_draw_layout;
+                        }
                         let colour: Vec<_> = views
                             .iter()
                             .map(|view| {
@@ -6260,7 +6378,7 @@ impl Gpu {
                             let (z, _, _) = zs.as_ref().unwrap();
                             vk::RenderingAttachmentInfo::default()
                                 .image_view(zs_image.unwrap().1)
-                                .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                                .image_layout(zs_draw_layout)
                                 .load_op(if load {
                                     vk::AttachmentLoadOp::LOAD
                                 } else {
@@ -6325,10 +6443,22 @@ impl Gpu {
                                 d.cmd_begin_rendering(cb, &again);
                             }
                         };
+                        // GZ33c: a draw that reads the depth and stencil
+                        // attachment for its tests begins a rendering before
+                        // each primitive, the first too, so it reads what
+                        // every draw before it wrote.
+                        let restart_always = || {
+                            stored.set(true);
+                            d.cmd_end_rendering(cb);
+                            self.store_barrier(cb);
+                            d.cmd_begin_rendering(cb, &again);
+                        };
                         let tile = || self.tile_barrier(cb);
                         for ((draw, (p, sets)), n) in plan.draws.iter().zip(&recorded).zip(0..) {
                             let push = plan.push_bytes(draw);
-                            let split: Option<&dyn Fn()> = if plan.shaders[draw.fs].stores {
+                            let split: Option<&dyn Fn()> = if plan.reads_zs_of(draw) {
+                                Some(&restart_always)
+                            } else if plan.shaders[draw.fs].stores {
                                 Some(&restart)
                             } else if plan.reads_tile(draw) {
                                 Some(&tile)
@@ -6508,6 +6638,26 @@ impl Gpu {
                 }
                 if bg_stores || draw_stores {
                     shader_writes(vk::AccessFlags::HOST_READ, vk::PipelineStageFlags::HOST);
+                }
+                // GZ33c: the depth and stencil attachment back in the layout
+                // its store and read-back take it from.
+                if zs_now != vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+                    && let (Some((_, host, _)), Some((image, _, _))) = (&zs, zs_image)
+                {
+                    self.zs_barrier(
+                        cb,
+                        image,
+                        host.aspects(),
+                        zs_now,
+                        vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                        vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                        vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_READ
+                            | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+                        vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                            | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                        vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS
+                            | vk::PipelineStageFlags::LATE_FRAGMENT_TESTS,
+                    );
                 }
                 // The store, then the write-back's read.
                 if ms {
@@ -7528,6 +7678,15 @@ impl Gpu {
                                 vk::DescriptorType::INPUT_ATTACHMENT,
                             )
                         }));
+                        // GZ33c: the depth and stencil it tests against.
+                        for (on, at) in [
+                            (shader.depth_input, vmlab_hv_agx::translate::DEPTH_INPUT_BINDING),
+                            (shader.stencil_input, vmlab_hv_agx::translate::STENCIL_INPUT_BINDING),
+                        ] {
+                            if on {
+                                bindings.push(binding(at, vk::DescriptorType::INPUT_ATTACHMENT));
+                            }
+                        }
                     }
                     // #1958: a module that reads a descriptor this set does
                     // not hold is refused before the host compiles it.
