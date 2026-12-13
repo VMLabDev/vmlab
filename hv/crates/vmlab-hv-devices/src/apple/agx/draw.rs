@@ -1126,6 +1126,11 @@ pub fn plan(
             plan.draws.push(draw);
         }
     }
+    log::debug!(
+        "apple/agx: the VDM stream at {stream:#x}: {} of its {} draws are drawn",
+        plan.draws.len(),
+        walked.len()
+    );
     plan.zs = zs_plan(fragment, &plan, tile.samples.max(1))?;
     plan.occlusion_base = fragment.oclqry_base;
     if fragment.oclqry_base == 0
@@ -1437,9 +1442,15 @@ fn one(
         extent,
     )?
     else {
+        log::debug!("apple/agx: a draw whose every scissor is empty is dropped");
         return Ok(None);
     };
     if d.count == 0 || d.instances == 0 {
+        log::debug!(
+            "apple/agx: a draw of {} vertices and {} instances is dropped",
+            d.count,
+            d.instances
+        );
         return Ok(None);
     }
     let vs_list = d
@@ -1504,6 +1515,9 @@ fn one(
         known,
     )?;
     if discard && !shaders[vs].stores {
+        log::debug!(
+            "apple/agx: a draw under rasterizer discard whose vertex shader stores nothing is dropped"
+        );
         return Ok(None);
     }
     let fs = match fs {

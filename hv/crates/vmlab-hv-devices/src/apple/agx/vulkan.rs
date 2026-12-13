@@ -642,6 +642,10 @@ impl VulkanRenderer {
         // whose depth tests and occlusion queries count; with no stream it
         // has nothing to do.
         if targets.is_empty() && (program != Program::Guest || stream.is_none()) {
+            log::debug!(
+                "apple/agx: a fragment job of no render target and no vertex stream ({:?}) draws nothing",
+                program
+            );
             return Ok(());
         }
         // The samples of the render pass: its targets', or with none those
