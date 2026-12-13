@@ -328,8 +328,8 @@ fn twiddled_every_form() {
 /// tile and the rest unwritten. Through its metadata, a solid tile is the
 /// colour in every texel; a tile marked uncompressed, or of zero metadata,
 /// keeps its texels; another mode and a mix of modes are undefined texels
-/// read as plain (GZ28j, F10); a solid tile whose copies differ is refused
-/// by name.
+/// read as plain (GZ28j, F10), and so is a solid tile whose copies differ
+/// (GZ33j).
 #[test]
 fn a_solid_tile_of_a_compressed_texture_is_its_colour_in_every_texel() {
     let mut s = shape(Tiling::Gpu, RGBA8, 64, 40);
@@ -378,10 +378,13 @@ fn a_solid_tile_of_a_compressed_texture_is_its_colour_in_every_texel() {
     let mut one = guest.clone();
     assert_eq!(t.resolve_compression(&mut one, &other), Ok(1));
     assert_eq!(one, read);
+    // GZ33j (C7 of GZ33c): copies that differ are memory the image never
+    // wrote, read as plain and counted.
     let mut differ = guest.clone();
     differ[first + 4 * 7] ^= 1;
-    let e = t.resolve_compression(&mut differ, &meta).unwrap_err();
-    assert!(e.contains("8 colours differ"), "{e}");
+    let plain = differ.clone();
+    assert_eq!(t.resolve_compression(&mut differ, &meta), Ok(1));
+    assert!(differ == plain, "the tile as its memory holds it");
     // A short metadata buffer is refused, an uncompressed image is as read.
     assert!(
         t.resolve_compression(&mut guest.clone(), &meta[..8])
@@ -400,8 +403,8 @@ fn a_solid_tile_of_a_compressed_texture_is_its_colour_in_every_texel() {
 /// into every sample of the tile's first 8 pixels. Through its metadata
 /// the tile is the colour in every sample of each of its pixels, a tile
 /// cut by the image's edge as far as the image goes, and every other
-/// sample keeps its value; copies that differ in one sample are refused
-/// by name.
+/// sample keeps its value; copies that differ in one sample are read
+/// plain (GZ33j).
 #[test]
 fn a_solid_tile_of_a_multisampled_texture_is_its_colour_in_every_sample() {
     for (samples, pw, ph) in [(4u32, 8u32, 8u32), (2, 16, 8)] {
@@ -453,15 +456,14 @@ fn a_solid_tile_of_a_multisampled_texture_is_its_colour_in_every_sample() {
                 }
             }
         }
-        // One sample of the copies differs: refused by name.
+        // One sample of the copies differs: memory the image never wrote,
+        // read as plain and counted (GZ33j).
         let first = t.offset(0, 0, pw, ph) as usize;
         let mut differ = guest.clone();
         differ[first + 8 * n - 4] ^= 1;
-        let e = t.resolve_compression(&mut differ, &meta).unwrap_err();
-        assert!(
-            e.contains(&format!("{} colours differ", 8 * samples)),
-            "{e}"
-        );
+        let plain = differ.clone();
+        assert_eq!(t.resolve_compression(&mut differ, &meta), Ok(1));
+        assert!(differ[first..first + 8 * n] == plain[first..first + 8 * n]);
     }
 }
 
