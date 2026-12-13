@@ -291,6 +291,9 @@ pub struct Shader {
     /// [`translate::STENCIL_INPUT_BINDING`], in the layout of local read.
     pub depth_input: bool,
     pub stencil_input: bool,
+    /// A vertex program writes `Position` (GZ33h): a draw that
+    /// rasterizes needs it, a draw under rasterizer discard does not.
+    pub position: bool,
 }
 
 impl Shader {
@@ -327,6 +330,7 @@ impl Shader {
             stencil_ref: false,
             depth_input: false,
             stencil_input: false,
+            position: false,
         }
     }
 
@@ -1553,6 +1557,14 @@ fn one(
         );
         return Ok(None);
     }
+    // GZ33h: Mesa's rasterization shader of a draw that discards may
+    // write no position, which no rasterizer reads then.
+    if !discard && !shaders[vs].position {
+        return Err(format!(
+            "the vertex shader at {:#x} writes no position",
+            fragment.usc_base.wrapping_add(vs_list)
+        ));
+    }
     let fs = match fs {
         Some(fs) => shader(
             users,
@@ -2275,11 +2287,9 @@ fn build(
     let i = &t.interface;
     let mut unstored = Vec::new();
     match stage {
-        Stage::Vertex => {
-            if !i.writes_position {
-                return Err(format!("{what} at {va:#x} writes no position"));
-            }
-        }
+        // GZ33h: whether a vertex program writes the position is the
+        // draw's to check (`Shader::position`).
+        Stage::Vertex => {}
         _ => {
             if !i.tiles.is_empty() || !i.images.is_empty() {
                 return Err(format!(
@@ -2391,6 +2401,7 @@ fn build(
         stencil_ref: i.writes_stencil,
         depth_input: i.depth_input,
         stencil_input: i.stencil_input,
+        position: i.writes_position,
     })
 }
 
