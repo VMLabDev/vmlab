@@ -191,6 +191,7 @@ pub async fn build_template(
         BuildRun {
             version: &version,
             control: &control,
+            macos: None,
         },
     )
     .await;
@@ -1164,9 +1165,11 @@ async fn run_build(
             work.to_path_buf(),
             log.clone(),
         );
+        let given = run.macos.clone();
         let (prepared, agent_version) = cancelable(&run.control.cancel, async move {
-            tokio::task::spawn_blocking(move || {
-                super::macos::prepare(&owned, &at, &into, &|line| sink(line))
+            tokio::task::spawn_blocking(move || match given {
+                Some(prepare) => prepare(&owned, &at, &into, &|line| sink(line)),
+                None => super::macos::prepare(&owned, &at, &into, &|line| sink(line)),
             })
             .await
             .context("the macOS build step panicked")?
@@ -1758,6 +1761,8 @@ fn refuse_backed_source(src: &Path) -> Result<()> {
 struct BuildRun<'a> {
     version: &'a str,
     control: &'a BuildControl,
+    /// The macOS step, when not [`super::macos::prepare`]: a test's.
+    macos: Option<super::macos::Prepare>,
 }
 
 async fn cancelable<T, E>(
@@ -2788,6 +2793,95 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         );
         assert!(!store.exists(&def.arch, &def.name, Some("1")));
         assert_eq!(result.unwrap_err().to_string(), "build cancelled");
+    }
+
+    /// F3 of the review of #2218: the macOS build runs from `run_build`
+    /// through `seal_base` on made-up inputs — a made-up restore image whose
+    /// `OS` member is a made-up UDIF image of a made-up GPT disk with one
+    /// APFS partition. The store holds the version with its disk, the four
+    /// files of the boot set beside it and the mark `apple-derived`; the
+    /// composed disk is one the checker of MC12a accepts. Only the step's
+    /// check of the image against the manifest and the agent of MC13 are
+    /// the test's own.
+    #[tokio::test]
+    async fn a_macos_build_runs_through_the_seal_on_made_up_inputs() {
+        use crate::template::macos::{self, BootSet, OS_MEMBER};
+        use crate::template::store::APPLE_DERIVED_FILE;
+        use vmlab_hv_firmware::apple::apfs::write::gpt;
+        use vmlab_hv_firmware::apple::apfs::{Window, check};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let (set, bodies) = macos::tests::made_up_restore_image(&root.join("restore.ipsw"));
+        let def = def(r#"import <vmlab.wcl>
+            template "mac" { arch = "aarch64" version = "1" board = "j274" profile = "macos-m1"
+              disk = 2049MiB source "image" { path = "restore.ipsw" } }"#);
+        let store = TemplateStore::new(tmp.path().join("templates"));
+        let profiles = crate::profiles::ProfileSet::shipped().unwrap();
+        let control = super::BuildControl::default();
+        let log: crate::scripting::OutputSink = std::sync::Arc::new(|_| {});
+        let agent = b"made-up agent for aarch64-apple-darwin".repeat(100);
+        let prepare: macos::Prepare = std::sync::Arc::new(move |def, root, work, log| {
+            let image = macos::restore_image_of(def, root)?;
+            let prepared = macos::prepare_from(
+                &image,
+                &set,
+                OS_MEMBER,
+                &agent,
+                def.disk.unwrap(),
+                work,
+                log,
+            )?;
+            Ok((prepared, "made-up".to_string()))
+        });
+        let meta = super::run_build(
+            &def,
+            &root,
+            &work,
+            &store,
+            &profiles,
+            &log,
+            super::BuildRun {
+                version: "1",
+                control: &control,
+                macos: Some(prepare),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(meta.agent_version.as_deref(), Some("made-up"));
+        assert_eq!(meta.disk, Some(2049 << 20));
+
+        let installed = store.installed("aarch64", "mac", "1").unwrap().unwrap();
+        assert!(installed.disk_path.exists());
+        assert!(installed.dir.join(APPLE_DERIVED_FILE).exists());
+        let sealed = BootSet::in_dir(&installed.dir);
+        assert!(sealed.missing().is_empty(), "{:?}", sealed.missing());
+        for (f, body) in [
+            &sealed.kernelcache,
+            &sealed.device_tree,
+            &sealed.trust_cache,
+            &sealed.sep_firmware,
+        ]
+        .into_iter()
+        .zip(&bodies)
+        {
+            assert_eq!(&std::fs::read(f).unwrap(), body, "{}", f.display());
+        }
+
+        let file = std::fs::File::open(work.join("macos-disk.img")).unwrap();
+        let parts = gpt::partitions(&file, 4096).unwrap();
+        assert_eq!(parts.len(), 1);
+        let part = Window {
+            inner: &file,
+            offset: parts[0].offset(4096),
+            len: parts[0].len(4096),
+        };
+        let report = check::check(&part);
+        assert!(report.accepted(), "{report}");
     }
 
     /// Two builds of one short name — the same template for two

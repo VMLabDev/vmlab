@@ -1532,6 +1532,57 @@ a made-up machine, from a made-up restore image with a stored and with a
 deflated `OS` member, through the composer to a disk the checker accepts,
 with the four boot files on the Preboot volume and beside the disk.
 
+MC12-u (card #2223) wrote the reader of UDIF disk images, in
+`hv/crates/vmlab-hv-firmware/src/apple/udif.rs`, and `disk::user_container`
+takes the GPT disk inside a UDIF image through it, so the real build no
+longer stops at a UDIF refusal. Apple publishes no text of UDIF: the
+layout of the trailer (`koly`), the XML property list with its `blkx`
+tables, the block tables (`mish`) and the chunk kinds are the facts F1 to
+F7 of `udif::FACTS`, *from memory* of public descriptions; no open
+implementation was read. The reader reads zero fill, raw, ignored, zlib and
+LZFSE chunks (the decoder of MC3), refuses ADC, bzip2 and LZMA by name and
+any other kind by number, and decodes a chunk only when a read reaches it,
+keeping at most 64 MiB of decoded chunks, so the 7 GB image is never in
+memory. Every length and offset is checked: the trailer, the property list
+and the data fork inside the file, the chunks of each table one after
+another from its first sector, the tables covering the disk once with no
+gap, a raw chunk's length its sectors', every chunk's bytes inside the data
+fork, a compressed chunk at most 32 MiB and decoding to exactly its
+sectors. The fuzz target `apple_udif` (T17 of
+`docs/reviews/fuzz-coverage.md`) runs `udif::fuzzing::one`, which the tests
+also run for a fixed number of iterations. The real image settled what the
+descriptions left open: a chunk's first sector counts from its table's, its
+offset from the data fork's start plus the table's data offset (0 on all
+seven tables).
+
+The real `OS` member, read on helios (F5, MD9): a UDIF image of version 4,
+one segment, its data fork at 0 and a property list of 501,228 bytes; a
+disk of 19,050,563 sectors in seven tables (the MBR, the primary GPT header
+and table, the EFI system partition of 409,600 sectors in 200 chunks, the
+`Apple_APFS` partition of 18,640,896 sectors in 8,079 chunks, the backup
+table and header); 8,113 LZFSE chunks, 167 raw and 4 ignored, no zlib and
+no zero fill. The next refusal was the firmlink list: `usr/share/firmlinks`
+of the system volume is compressed (decmpfs, FB1). It is of kind 8, LZVN in
+the resource fork, one chunk that decodes to 680 bytes with 44 bytes after
+its end opcode. The composer now reads a compressed file of kinds 1, 3, 7,
+8, 11 and 12 (FB14 of `content::FIRST_BOOT`, *from memory* of public
+descriptions of decmpfs), and the LZVN decoder of MC3 reads a bare stream
+(`lzfse::lzvn`). With that, the build's steps up to the seal ran on the
+user's restore image (the test
+`the_users_restore_image_composes_a_disk_the_checker_accepts`, run in
+release on request with `VMLAB_MACOS_COMPOSE_WORK`): the boot set taken
+out, the disk of 21,474,836,480 bytes (9,172,525,056 bytes allocated)
+composed in 77 seconds, and the checker of MC12a accepted its container
+with no violation and no note. Its volumes are `Macintosh HD` (system),
+`Macintosh HD - Data` (data), `Preboot` and `VM`. The agent was a made-up
+file, since helios holds no agent built for `aarch64-apple-darwin`. The
+image, the boot set and the composed disk stay in the ignored work folder
+`b2223` on helios (F4); nothing was booted. F3 of the review of #2218 is a
+test that runs `run_build` through `seal_base` on a made-up restore image
+whose `OS` member is a made-up UDIF image of a made-up GPT disk with one
+APFS partition (`template::build`,
+`a_macos_build_runs_through_the_seal_on_made_up_inputs`).
+
 ### What the result asks of the plan
 
 - **BR1. MS4 does not measure what MR1 hoped.** A RAM disk root is not
