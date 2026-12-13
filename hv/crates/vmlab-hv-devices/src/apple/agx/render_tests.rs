@@ -8716,27 +8716,30 @@ fn a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts() {
     );
 }
 
-/// GZ32v (GD34 of GS1) on a device: the storing loop of
+/// GZ32v (GD34 of GS1) on a device: the two overlapping storing loops of
 /// [`a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts`]
-/// under sixteen layers of overdraw, sixteen draws of the same triangle,
-/// under the same pinned budget of 2 million steps. It runs in parts from
-/// the start (GD30 of GZ32l); the parts that grew on the empty rows at the
-/// top reach the rows of the sixteen layers and one is refused by the
-/// count (GR26). A fragment that has stored cannot run again, so the
-/// render does not start again: it ran once, and the refusal names the
-/// parts that ran and stored before the refused one.
+/// under a pinned budget of 200,000 steps, a tenth of that test's. (The
+/// spilled scene holds two draws: a third's words would reach the vertex
+/// shader's code.) The render runs in parts from the start (GD30 of
+/// GZ32l); the parts that grew on the empty rows at the top reach the
+/// rows where the two overlap, and one is refused by the count (GR26). A
+/// fragment that has stored cannot run again, so the render does not
+/// start again: it ran once, and the refusal names the parts that ran
+/// and stored before the refused one.
 #[test]
-fn a_storing_fragment_loop_under_overdraw_keeps_the_refusal_and_names_the_parts_that_stored() {
+fn a_storing_fragment_loop_refused_in_a_part_keeps_the_refusal_and_names_the_parts_that_stored() {
     const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
     let left = [[-0.9, -0.9], [0.5, -0.9], [-0.2, 0.9]];
-    let scene = looping_spill_scene(&[(left, RED); 16]);
+    let right = [[-0.5, -0.9], [0.9, -0.9], [0.2, 0.9]];
+    let scene = looping_spill_scene(&[(left, RED), (right, BLUE)]);
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
         return;
     }
-    renderer.pin_render_steps(2_000_000);
+    renderer.pin_render_steps(200_000);
     let notes = run_job_to(&scene, &mut renderer, false);
-    eprintln!("GZ32v: the storing loop under overdraw: {notes:?}");
+    eprintln!("GZ32v: the storing loop refused in a part: {notes:?}");
     assert_eq!(
         renderer.last_render_runs(),
         Some(1),
