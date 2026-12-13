@@ -201,11 +201,12 @@ fn a_description_of_the_boot_set_is_checked() {
     let good = description(dir.path(), "apple-m1");
     super::super::validate(&good).unwrap();
     crate::builder::validate(&good).unwrap();
-    let (images, names) =
+    let (images, names, irq) =
         super::super::kernel_collection_images(&good, files(dir.path()), "-v", 2 * BLOCK, zeros)
             .unwrap();
     // No user's tree: no node names (HM2).
     assert!(names.is_empty());
+    assert_eq!(irq, None);
     assert!(images.entry_state.is_some());
     assert_eq!(images.x0 % PAGE, 0);
 
@@ -266,6 +267,52 @@ fn the_first_cpu_starts_at_the_entry_with_the_entry_state() {
     assert_eq!(state.pc() % PAGE, 0);
 }
 
+#[test]
+fn dockchannel_socket_input_raises_the_made_up_trees_aic_line() {
+    use super::super::macos_tree::testing::made_up_tree;
+    use std::io::Write;
+    use vmlab_hv_devices::apple::{aic, dockchannel as dc};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path(), "apple-m1");
+    let mut tree = made_up_tree();
+    let path = dir.path().join("tree");
+    let socket = dir.path().join("dock");
+    let irq = 123u32;
+    tree.root
+        .at_mut("/arm-io/dockchannel-uart")
+        .unwrap()
+        .set("interrupts", irq.to_le_bytes().to_vec());
+    std::fs::write(&path, adt::encode_foreign(&tree).unwrap()).unwrap();
+    let Boot::AppleKernelCollection { device_tree, .. } = &mut desc.boot else {
+        unreachable!()
+    };
+    *device_tree = Some(path);
+    desc.ports = serde_json::from_value(serde_json::json!([{
+        "transport": "com1", "name": "dockchannel-uart", "socket": socket
+    }]))
+    .unwrap();
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read = |addr| {
+        let mut word = [0; 4];
+        bus.read(addr, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let line = || read(map::AIC + aic::HW_STATE + u64::from(irq / 32) * 4) & (1 << (irq % 32));
+    bus.write(map::DOCKCHANNEL + dc::RX_THRESHOLD, &[2]);
+    bus.write(map::DOCKCHANNEL_IRQ + dc::IRQ_MASK, &[2]);
+    assert_eq!(line(), 0);
+    let mut client = std::os::unix::net::UnixStream::connect(socket).unwrap();
+    client.write_all(b"ab").unwrap();
+    let virt = assembled.shared.virt.get().unwrap();
+    virt.apple.as_ref().unwrap().poll();
+    assert_ne!(line(), 0);
+    assert_eq!(read(map::DOCKCHANNEL + dc::DATA_RX16), 0x6261);
+    bus.write(map::DOCKCHANNEL_IRQ + dc::IRQ_FLAGS, &[2]);
+    assert_eq!(line(), 0);
+}
+
 /// The user's tree (card MC4): filled, checked against the machine, and
 /// laid out with the layout's memory map, its node names kept for HM2.
 #[test]
@@ -281,7 +328,7 @@ fn a_user_tree_is_checked_filled_and_laid_out() {
     write(&tree::made_up_tree());
     let mut set = files(dir.path());
     set.device_tree = Some(Box::leak(path.clone().into_boxed_path()));
-    let (images, names) =
+    let (images, names, _) =
         super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
     assert_eq!(node_of(&names, tree::ABSENT), Some("/arm-io/made-up0"));
 
@@ -338,7 +385,8 @@ fn a_user_tree_is_checked_filled_and_laid_out() {
         .unwrap()
         .set("chip-id", vec![0; 4]);
     write(&blank);
-    let (images, _) = super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
+    let (images, _, _) =
+        super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
     let (_, bytes) = images
         .loads
         .iter()
