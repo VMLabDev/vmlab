@@ -2,6 +2,7 @@
 # GZ33m (#2242): the device test binary built with draw.rs before the fix (a97071158, the parent of the fix), in b2242/old, as b2242/dev/devices-tests-old.
 set -eu
 b=/home/vmlab/src/stc/b2242
+[ -n "$b" ] && [ "$b" != / ] || exit 1
 export PATH=$HOME/.cargo/bin:$PATH
 cd "$b/src"
 [ -d "$b/old" ] || git worktree add -q --detach "$b/old" HEAD
@@ -20,5 +21,6 @@ for line in open(sys.argv[1]):
     if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["name"] == "vmlab_hv_devices":
         print(m["executable"])
 ' "$b/dev/build-old.json" | tail -1)
+[ -n "$bin" ] && [ -f "$bin" ] || exit 1
 cp "$bin" "$b/dev/devices-tests-old"
 echo built old
