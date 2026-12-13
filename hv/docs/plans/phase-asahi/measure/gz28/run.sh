@@ -27,7 +27,9 @@
 # VMLAB_HV_AGX_RENDER_STEPS pins the budget of a render's steps on either
 # side (GZ32a; into the container since GZ32l, #2165);
 # GZ28_PRINT=1 prints each case's output and the end of its .qpa log into
-# the run's log (card #1969); GZ28_VALIDATE=1 adds Khronos validation with
+# the run's log (card #1969); VMLAB_HV_TEST_APPLE_GZ28_IMAGES=1 (with
+# GZ28_BATCH=1) records the images a case logs as `@I` lines, into the
+# lavapipe container too since GZ32p (#2189); GZ28_VALIDATE=1 adds Khronos validation with
 # GPU-assisted checks to a lavapipe run, its messages in results/vvl-<time>.txt.
 # GZ28_BATCH is the count of cases run by one start of deqp-vk, from a
 # case file (GZ31x, #2131): 0, the default, runs the whole slice in one
@@ -106,6 +108,7 @@ for line in sys.stdin:
 		-e VALIDATE="${GZ28_VALIDATE:-}" -e HVLOG="${VMLAB_HV_LOG:-}" \
 		-e RENDER_STEPS="${VMLAB_HV_AGX_RENDER_STEPS:-}" \
 		-e VMLAB_HV_TEST_APPLE_GZ28_PRINT="${GZ28_PRINT:-}" \
+		-e VMLAB_HV_TEST_APPLE_GZ28_IMAGES="${VMLAB_HV_TEST_APPLE_GZ28_IMAGES:-}" \
 		-e VMLAB_HV_TEST_APPLE_GZ28_BATCH="${GZ28_BATCH:-0}" \
 		-e NAMES="${GZ28_NAMES:+/in/names.txt}" -e CASES="${GZ28_CASES:+/in/cases.txt}" \
 		-v "$b/results:/out" -v "$(realpath "$gpu"):/in/linux.macho:ro" \

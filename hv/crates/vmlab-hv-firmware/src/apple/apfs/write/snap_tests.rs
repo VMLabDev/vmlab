@@ -50,6 +50,7 @@ fn file_records() -> Vec<(Vec<u8>, Vec<u8>)> {
         Some((HELLO.len() as u64, u64::from(BS))),
     ));
     r.push(testing::drec(2, "hello.txt", 16, S_IFREG, false));
+    r.push(testing::dstream_id(16, 1));
     r.push(testing::file_extent(16, 0, u64::from(BS), FILE_BLOCK));
     r
 }

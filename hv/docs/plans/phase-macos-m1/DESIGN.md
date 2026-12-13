@@ -1365,7 +1365,40 @@ long names, written on a volume of plain keys, one of hashed keys and one
 that folds case, accepted and read back record for record, and each
 broken form refused by its rule. The places with a layout and no rule are
 O37 to O40 of `OPEN`. Data streams, extents, extended attributes and the
-extent reference tree are the second half (MC12d).
+extent reference tree are the second half.
+
+MC12c-w2 (card #2177) wrote the second half. `files::layout` gives the
+records of a tree and the data streams of its files and of the extended
+attributes that do not stay embedded; `write/volume.rs` places each
+stream in blocks of the allocator, so the space manager of MC12b2 marks
+them in use and the volume counts them, writes the data there and its
+file extents from logical address zero, each at most the file's
+`extent_blocks`, and derives the extent reference tree from every file
+extent, its own or a caller's: one physical extent of kind
+APFS_KIND_NEW for each physically contiguous run of one stream, owned by
+the stream and referenced once. By MQ13 the rules come from apfsprogs
+(b9c4cb4: `apfsck` `extents.c`, `xattr.c`, `inode.c`, `key.c`) and
+linux-apfs-rw (756ccb7: `inode.c`, `xattr.c`, `extents.c`), read for
+facts and not copied, each named where it is used: a file's stream is
+named by its inode number and has a dstream-id record of reference count
+1, an attribute's stream takes the next identifier and has no such
+record, INO_EXT_TYPE_DSTREAM is flagged XF_SYSTEM_FIELD, an attribute
+name is at most 256 bytes with its null character, and a physical
+extent's reference count counts the streams whose extents lie in it. The
+reader reads an attribute embedded or from its stream
+(`Volume::xattrs`) and the extent reference tree (`Volume::phys_extents`).
+The checker has four new rules (`dstream-id`, `file-extents`,
+`phys-extent`, `extent-refs`) and wider `xattr` and `dstream` rules. The
+proof is a tree of files of no data, of one byte, of one block, of eleven
+blocks in four extents, of 300 KiB, a hard link and directory stats over
+files with data, and attributes embedded, empty, at
+XATTR_MAX_EMBEDDED_SIZE and in streams, on each kind of volume, accepted
+and read back byte for byte; each broken form is refused by its rule. The
+made-up container of MC12a now holds the dstream-id record and the extent
+reference tree of its Preboot file. The places with a layout and no rule
+are O45 to O51 of `OPEN`. The writer makes no clone, no sparse file and
+none of the attributes apfsck gives a meaning (O47). What Apple's driver
+asks of all this stays MU20, for MC12c by a boot.
 
 MC12c-w3 (card #2178) wrote AW8, the snapshot, in `write/volume.rs`
 (`VolumeSpec::snapshot`), with the layouts, the reader and the facts in
