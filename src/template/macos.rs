@@ -622,8 +622,7 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Stri
     };
     let composed = disk::compose(&inputs, &mut read)
         .map_err(|e| anyhow::anyhow!("the disk composer of B6b: {e}"))?;
-    let out_file =
-        File::create(out).with_context(|| format!("cannot create {}", out.display()))?;
+    let out_file = File::create(out).with_context(|| format!("cannot create {}", out.display()))?;
     composed
         .write_to(&out_file)
         .map_err(|e| anyhow::anyhow!("writing the composed disk {}: {e}", out.display()))?;
@@ -695,7 +694,8 @@ pub fn prepare(
         asset.repo_path()
     ));
     check_restore_image(&image, &asset, true)?;
-    let agent = crate::agent_asset::ensure_agent_asset(crate::agent_asset::AgentOs::Macos, &def.arch)?;
+    let agent =
+        crate::agent_asset::ensure_agent_asset(crate::agent_asset::AgentOs::Macos, &def.arch)?;
     let prepared = prepare_from(
         &image,
         &BOOT_SET,
@@ -999,7 +999,12 @@ mod tests {
 
     /// The made-up restore image of a made-up machine: the boot set's
     /// members and the `OS` member, stored or deflated.
-    fn made_up_ipsw(bodies: &[Vec<u8>; 4], set: &[BootFile; 4], os: &[u8], deflate: bool) -> Vec<u8> {
+    fn made_up_ipsw(
+        bodies: &[Vec<u8>; 4],
+        set: &[BootFile; 4],
+        os: &[u8],
+        deflate: bool,
+    ) -> Vec<u8> {
         let mut entries: Vec<Entry<'_>> = set
             .iter()
             .zip(bodies)
@@ -1083,7 +1088,10 @@ mod tests {
             let pre = role(APFS_VOL_ROLE_PREBOOT);
             for (f, body) in set.iter().zip(&bodies) {
                 let id = pre
-                    .lookup(&c, &format!("{}/restore/{}", prepared.preboot_dir, f.member))
+                    .lookup(
+                        &c,
+                        &format!("{}/restore/{}", prepared.preboot_dir, f.member),
+                    )
                     .unwrap();
                 assert_eq!(&pre.read_file(&c, id).unwrap(), body, "{}", f.member);
             }
@@ -1105,14 +1113,34 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let ipsw = dir.path().join("restore.ipsw");
         std::fs::write(&ipsw, made_up_ipsw(&bodies, &set, &udif, false)).unwrap();
-        let err = prepare_from(&ipsw, &set, OS_MEMBER, b"agent", 3 << 30, dir.path(), &|_| {})
-            .unwrap_err();
+        let err = prepare_from(
+            &ipsw,
+            &set,
+            OS_MEMBER,
+            b"agent",
+            3 << 30,
+            dir.path(),
+            &|_| {},
+        )
+        .unwrap_err();
         let err = format!("{err:#}");
         assert!(err.contains("UDIF") && err.contains(OS_MEMBER), "{err}");
-        assert!(BootSet::in_dir(&dir.path().join("boot-set")).missing().is_empty());
+        assert!(
+            BootSet::in_dir(&dir.path().join("boot-set"))
+                .missing()
+                .is_empty()
+        );
 
-        let err = prepare_from(&ipsw, &set, "no-such.dmg", b"agent", 3 << 30, dir.path(), &|_| {})
-            .unwrap_err();
+        let err = prepare_from(
+            &ipsw,
+            &set,
+            "no-such.dmg",
+            b"agent",
+            3 << 30,
+            dir.path(),
+            &|_| {},
+        )
+        .unwrap_err();
         assert!(format!("{err:#}").contains("no-such.dmg"), "{err:#}");
     }
 

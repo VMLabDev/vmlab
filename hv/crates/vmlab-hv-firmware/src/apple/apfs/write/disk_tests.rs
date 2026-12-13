@@ -45,7 +45,10 @@ const BOOT: [(&str, usize); 4] = [
     ("kernelcache.release.mac13g", 300 * 1024 + 11),
     ("Firmware/all_flash/DeviceTree.j274ap.im4p", 36 * 1024 + 5),
     ("Firmware/096-63007-081.dmg.trustcache", 21 * 1024 + 9),
-    ("Firmware/all_flash/sep-firmware.j274.RELEASE.im4p", 64 * 1024 + 1),
+    (
+        "Firmware/all_flash/sep-firmware.j274.RELEASE.im4p",
+        64 * 1024 + 1,
+    ),
 ];
 
 fn bytes(seed: &str, len: usize) -> Vec<u8> {
@@ -206,10 +209,18 @@ fn reads_back(disk: &dyn Source, d: &Disk<'_>, user: &dyn Source, agent: &[u8]) 
     );
     for f in &d.firmlinks {
         let id = data.lookup(&c, &f.data).unwrap();
-        assert_eq!(data.inode(&c, id).unwrap().mode & S_IFMT, S_IFDIR, "{}", f.data);
+        assert_eq!(
+            data.inode(&c, id).unwrap().mode & S_IFMT,
+            S_IFDIR,
+            "{}",
+            f.data
+        );
     }
     let id = data.lookup(&c, AGENT_PATH.trim_start_matches('/')).unwrap();
-    assert!(data.read_file(&c, id).unwrap() == agent, "the agent differs");
+    assert!(
+        data.read_file(&c, id).unwrap() == agent,
+        "the agent differs"
+    );
     let id = data
         .lookup(&c, LAUNCH_PATH.trim_start_matches('/'))
         .unwrap();
@@ -322,7 +333,10 @@ fn a_container_without_one_system_volume_is_refused() {
     let one = |name: &str, role: u16, n: u8| VolumeSpec::new(name, role, [n; 16]);
     let agent = agent();
     for (vols, why) in [
-        (vec![one("VM", APFS_VOL_ROLE_VM, 1)], "no volume of the system role"),
+        (
+            vec![one("VM", APFS_VOL_ROLE_VM, 1)],
+            "no volume of the system role",
+        ),
         (
             vec![
                 one("A", APFS_VOL_ROLE_SYSTEM, 1),
@@ -374,6 +388,11 @@ fn a_missing_input_is_refused_by_name() {
     let mut i = inputs(&user, &agent);
     i.firmlinks = Some(parse_firmlinks(FIRMLINKS).unwrap());
     i.size = 600 << 20;
-    let err = compose(&i, &mut |n| Ok(files.get(n).cloned())).err().unwrap();
-    assert!(err.contains("[nx-max-file-systems]") || err.contains("volumes"), "{err}");
+    let err = compose(&i, &mut |n| Ok(files.get(n).cloned()))
+        .err()
+        .unwrap();
+    assert!(
+        err.contains("[nx-max-file-systems]") || err.contains("volumes"),
+        "{err}"
+    );
 }
