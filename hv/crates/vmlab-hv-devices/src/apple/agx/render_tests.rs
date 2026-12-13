@@ -8711,7 +8711,7 @@ fn capture_scene_of(
     } else {
         capture.extend(&pos2[0x12..]);
     }
-    let vertex = |code_at: u64, code: &[u8], uniforms: u64, words: u64, vbo: u64| {
+    let vertex = |code_at: u64, code: &[u8], uniforms: u64, words: u64, vbo: u64, last: u32| {
         write(code_at, code);
         let mut halves = [0u16; 32];
         let mut put32 = |half: usize, v: u32| {
@@ -8721,7 +8721,7 @@ fn capture_scene_of(
         let base = p["vbo_base"].as_u64().unwrap() as usize;
         put32(base, vbo as u32);
         put32(base + 2, (vbo >> 32) as u32);
-        put32(base + 4, 2);
+        put32(base + 4, last);
         put32(p["clip_z"].as_u64().unwrap() as usize, 0.0f32.to_bits());
         put32(p["point_size"].as_u64().unwrap() as usize, 1.0f32.to_bits());
         put32(CAPTURE_HALF, CAPTURED as u32);
@@ -8738,8 +8738,10 @@ fn capture_scene_of(
             ),
         );
     };
-    vertex(VS_CODE, &capture, VS_UNIFORMS, VS_WORDS, VERTICES);
-    vertex(REPLAY_CODE, &pos2, REPLAY_UNIFORMS, REPLAY_WORDS, CAPTURED);
+    // The last vertex each draw's loads reach: the replay reads three.
+    let last = vertices.len() as u32 - 1;
+    vertex(VS_CODE, &capture, VS_UNIFORMS, VS_WORDS, VERTICES, last);
+    vertex(REPLAY_CODE, &pos2, REPLAY_UNIFORMS, REPLAY_WORDS, CAPTURED, 2);
     let floats: Vec<u8> = vertices
         .iter()
         .flatten()
