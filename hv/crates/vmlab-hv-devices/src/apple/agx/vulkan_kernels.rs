@@ -1302,8 +1302,9 @@ impl<'a> Dispatches<'a> {
                     // The budget the last submission sized.
                     push[40..48].copy_from_slice(&self.gpu.step_budget.to_le_bytes());
                     self.record_part(k, set, &push, part, dispatch.at, true)?;
-                    self.gpu.resumes += 1;
                     (took, saved) = self.submit_part()?;
+                    // Counted once it ran: a late job stops before it (GD32).
+                    self.gpu.resumes += 1;
                 }
                 if resumes != 0 {
                     log::debug!(
