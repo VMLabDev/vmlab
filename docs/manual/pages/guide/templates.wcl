@@ -353,11 +353,12 @@ SRC
     the image holds it: the kernel file, the device tree, the static trust
     cache and the SEP firmware, each checked by the size and SHA-256 the
     manifest's version records. These are sealed beside the disk, and the
-    clone's boot stage reads them in place of iBoot. The disk itself is
-    written by vmlab's APFS writer, which is built in parts. Until every
-    part is there the build stops after the boot set and names each part it
-    lacks and the card that builds it, for example the sealed system volume
-    and the Preboot and data volumes.
+    clone's boot stage reads them in place of iBoot. vmlab's APFS writer
+    then composes the disk: the image's system volume kept as it is, a data
+    volume with the agent, a Preboot volume with the four boot files, and
+    an empty VM volume, behind a GPT. The image holds its system volume in a
+    UDIF disk image, which vmlab does not read yet, so the build of the real
+    restore image stops there and says so.
   DOC
 
   p <<DOC

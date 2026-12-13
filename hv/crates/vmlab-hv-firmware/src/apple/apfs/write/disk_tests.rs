@@ -333,7 +333,8 @@ fn a_container_without_one_system_volume_is_refused() {
     ] {
         let img = write(&ContainerSpec {
             block_size: BS,
-            block_count: (64 << 20) / u64::from(BS),
+            // Two volumes: more than 512 MiB (page 32).
+            block_count: (600 << 20) / u64::from(BS),
             uuid: [5; 16],
             volumes: vols,
             time: TIME,
