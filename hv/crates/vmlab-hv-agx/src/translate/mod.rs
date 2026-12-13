@@ -564,7 +564,7 @@ pub fn translate(
         });
     }
     let found = bindless::find(program)?;
-    let sparse = residency_slots(program, &found)?;
+    let sparse = residency_slots(program, &found, bindings)?;
     let mut t = Tx::new(stage, bindings, uniform_halves, &sparse);
     t.group = subgroup::group(program, stage)?;
     t.stack_words = stack::stack_words(program);
@@ -681,8 +681,15 @@ pub fn translate(
 
 /// The texture slots that the program samples in the sparse form, in the
 /// order of their first sample (GZ27b); a texture at a computed offset is
-/// left to `sample.rs` to refuse.
-fn residency_slots(program: &Program, found: &bindless::Found) -> Result<Vec<u32>, TranslateError> {
+/// left to `sample.rs` to refuse. GZ33f: a load of an image the device
+/// names by address or as a storage image of its own (`image.rs`) reads
+/// no block: its code is resident (`Tx::put_loaded`), and its slot is no
+/// sampled texture that the device could make a block of.
+fn residency_slots(
+    program: &Program,
+    found: &bindless::Found,
+    bindings: &Bindings,
+) -> Result<Vec<u32>, TranslateError> {
     let mut slots = Vec::new();
     let parts = [
         (program.preamble.as_deref(), true, "preamble"),
@@ -702,6 +709,12 @@ fn residency_slots(program: &Program, found: &bindless::Found) -> Result<Vec<u32
                 },
                 _ => continue,
             };
+            let storage = bindings.address_images.iter().any(|a| a.slot == slot)
+                || (ins.modifier("rw") == Some(1)
+                    && bindings.image_loads.iter().any(|(ts, _)| *ts == slot));
+            if storage {
+                continue;
+            }
             if !slots.contains(&slot) {
                 if slots.len() == residency::MAX_RESIDENCY_SLOTS {
                     return Err(outside(
