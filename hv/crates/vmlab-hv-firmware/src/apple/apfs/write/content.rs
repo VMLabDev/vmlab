@@ -131,7 +131,12 @@ pub fn parse_firmlinks(text: &[u8]) -> Result<Vec<Firmlink>, String> {
                 "firmlink line {at}: the data path {data:?} is not relative"
             ));
         }
-        let system = format!("/{}", parts(system).map_err(|e| format!("firmlink line {at}: {e}"))?.join("/"));
+        let system = format!(
+            "/{}",
+            parts(system)
+                .map_err(|e| format!("firmlink line {at}: {e}"))?
+                .join("/")
+        );
         let data = parts(data)
             .map_err(|e| format!("firmlink line {at}: {e}"))?
             .join("/");
@@ -169,7 +174,7 @@ pub fn data_path(firmlinks: &[Firmlink], path: &str) -> Result<String, String> {
         .iter()
         .filter_map(|f| {
             let sys: Vec<&str> = f.system.split('/').filter(|s| !s.is_empty()).collect();
-            want.starts_with(&sys).then(|| (sys.len(), f))
+            want.starts_with(&sys).then_some((sys.len(), f))
         })
         .max_by_key(|(n, _)| *n)
         .map(|(n, f)| {
@@ -179,7 +184,9 @@ pub fn data_path(firmlinks: &[Firmlink], path: &str) -> Result<String, String> {
                 .join("/")
         })
         .ok_or_else(|| {
-            format!("no firmlink of the system volume covers {path}: the data volume cannot hold it")
+            format!(
+                "no firmlink of the system volume covers {path}: the data volume cannot hold it"
+            )
         })
 }
 
