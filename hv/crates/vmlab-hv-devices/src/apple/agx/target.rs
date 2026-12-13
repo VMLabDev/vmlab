@@ -1331,10 +1331,12 @@ impl Target {
     /// the tile. GZ28l (F10, the rule of GZ28j): a tile in any other mode
     /// is memory the image never wrote, as the model writes only those
     /// two, whose texels Vulkan leaves undefined, so it is loaded as a
-    /// plain one and counted, for the caller to log. A solid tile whose
-    /// copies differ, or that lies past the image, and a short metadata
-    /// buffer are still refused by name. Gives the solid and the undefined
-    /// tiles.
+    /// plain one and counted, for the caller to log. GZ33j (C7 of GZ33c):
+    /// so is a solid tile whose copies differ, which neither Mesa's clear
+    /// nor the model writes: a buffer the guest's allocator gave again,
+    /// whose old metadata calls the tile solid over values written since.
+    /// A solid tile that lies past the image and a short metadata buffer
+    /// are still refused by name. Gives the solid and the undefined tiles.
     pub fn load_meta(
         &self,
         guest: &[u8],
@@ -1381,10 +1383,8 @@ impl Target {
                     })?;
                     let mut colour = copies[..bytes].to_vec();
                     if copies.chunks_exact(bytes).any(|c| c != colour) {
-                        return Err(format!(
-                            "render target {}: the solid tile ({tx}, {ty}) of layer {z} holds copies that differ",
-                            self.index
-                        ));
+                        found.undefined += 1;
+                        continue;
                     }
                     self.format.swap_host(&mut colour);
                     for y in y0..(y0 + ph).min(self.height) {

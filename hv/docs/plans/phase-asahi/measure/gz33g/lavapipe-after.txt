@@ -1,0 +1,12 @@
+@R dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.device.payload_local.buffer.guard_local.physbuffer.frag Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.coherent.atomic_fence.atomicwrite.device.payload_local.buffer.guard_local.physbuffer.frag 6.5
+@R dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.device.payload_local.buffer.guard_local.physbuffer.frag Pass (Pass)
+@T dEQP-VK.memory_model.message_passing.ext.u32.noncoherent.atomic_fence.atomicwrite.device.payload_local.buffer.guard_local.physbuffer.frag 3.6
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_local.physbuffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_local.physbuffer.comp 3.1
+@R dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.workgroup.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.coherent.fence_fence.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.workgroup.comp 2.9
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_local.physbuffer.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.atomic_fence.atomicwrite.subgroup.payload_nonlocal.workgroup.guard_local.physbuffer.comp 2.9
+@R dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.workgroup.comp Pass (Pass)
+@T dEQP-VK.memory_model.write_after_read.ext.u32.noncoherent.fence_fence.atomicwrite.subgroup.payload_local.buffer.guard_nonlocal.workgroup.comp 2.1

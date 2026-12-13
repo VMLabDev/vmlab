@@ -971,9 +971,12 @@ impl Plan {
 
     /// Whether a draw is issued one primitive at a time: its fragment
     /// shader reads the tile, or writes a spilled render target by address
-    /// (GZ26b4), whose order between primitives the host gives only so.
+    /// (GZ26b4), whose order between primitives the host gives only so, or
+    /// reads the depth and stencil attachment for its tests (GZ33j, C9 of
+    /// GZ33c), which sees the depth of the draw's earlier primitives only
+    /// in a rendering begun after them.
     pub fn split(&self, d: &Draw) -> bool {
-        self.reads_tile(d) || self.shaders[d.fs].stores
+        self.reads_tile(d) || self.shaders[d.fs].stores || self.reads_zs_of(d)
     }
 
     /// Whether draw `n` begins a rendering of its own (GZ30a): the draw
@@ -1199,6 +1202,13 @@ pub fn plan(
     let mut plan = Plan::default();
     let mut known: HashMap<ShaderKey, usize> = HashMap::new();
     let mut index_bytes = 0u64;
+    // GZ33j (N2 of #2216): the format of the host's depth attachment, which
+    // the draws' own tests follow, from every draw of the job before any
+    // is translated.
+    let stencils = walked
+        .iter()
+        .any(|d| zs::state(&d.ppp).is_ok_and(|s| s.stencil.is_some()));
+    let host_unorm16 = host_depth_unorm16(&zs::Buffers::of(&fragment.zs)?, stencils);
     for (n, d) in walked.iter().enumerate() {
         let what = |why: String| format!("draw {n}: {why}");
         if let Some(draw) = one(
@@ -1212,6 +1222,7 @@ pub fn plan(
             &mut plan.shaders,
             &mut known,
             &mut index_bytes,
+            host_unorm16,
         )
         .map_err(what)?
         {
@@ -1224,6 +1235,17 @@ pub fn plan(
         walked.len()
     );
     plan.zs = zs_plan(fragment, &plan, tile.samples.max(1))?;
+    if let Some(z) = &plan.zs
+        && plan.draws.iter().any(|d| plan.shaders[d.fs].depth_input)
+        && host_depth_unorm16(&z.buffers, z.stencil) != host_unorm16
+    {
+        // Only a draw the host skips (a rasterizer discard) with a stencil
+        // test gets here.
+        return Err(
+            "a fragment shader runs its depth test for a host depth format the job does not take (GZ33j)"
+                .into(),
+        );
+    }
     plan.occlusion_base = fragment.oclqry_base;
     if fragment.oclqry_base == 0
         && let Some(n) = plan.draws.iter().position(|d| d.occlusion.is_some())
@@ -1232,6 +1254,17 @@ pub fn plan(
             "draw {n}: an occlusion query in a job whose isp_oclqry_base is 0"
         ));
     }
+    split_draws(&mut plan)?;
+    // N1 of #2228: the job's host queries, bounded before a pool is made.
+    plan.host_query_ranges()?;
+    Ok(plan)
+}
+
+/// The draws of `plan` that are issued one primitive at a time
+/// ([`Plan::split`]) made lists: a strip or a fan is drawn as the list of
+/// its primitives (GZ11e L9), and the primitives of the job are bounded by
+/// [`MAX_SPLIT_PRIMITIVES`].
+pub fn split_draws(plan: &mut Plan) -> Result<(), String> {
     let mut split = 0u64;
     for n in 0..plan.draws.len() {
         if !plan.split(&plan.draws[n]) {
@@ -1268,9 +1301,7 @@ pub fn plan(
             ));
         }
     }
-    // N1 of #2228: the job's host queries, bounded before a pool is made.
-    plan.host_query_ranges()?;
-    Ok(plan)
+    Ok(())
 }
 
 /// The depth and stencil attachment of the job: the buffers its words name,
@@ -1476,6 +1507,7 @@ fn one(
     shaders: &mut Vec<Shader>,
     known: &mut HashMap<ShaderKey, usize>,
     index_bytes: &mut u64,
+    host_unorm16: bool,
 ) -> Result<Option<Draw>, String> {
     let topology = Topology::of(d.primitive)?;
     let cull = d
@@ -1654,7 +1686,7 @@ fn one(
                 // point draw from `sprite_coord_mode`
                 // (`agx_point_object_type`).
                 point_coord: point_coord(topology, &d.ppp),
-                zs_tests: zs_tests(&state, fragment)?,
+                zs_tests: zs_tests(&state, host_unorm16)?,
             },
             extended(fs.counts.samplers),
             shaders,
@@ -2063,10 +2095,16 @@ enum Link {
 /// `state`, which a fragment program's `zs_emit` runs in the program before
 /// it writes guest memory (`translate::ZsTests`); `None` where the draw
 /// tests neither. A depth is rounded to 16-bit unorm where the job's depth
-/// buffer is, as the hardware stores and tests it.
+/// buffer is on the host (`host_unorm16`, [`host_depth_unorm16`]), as the
+/// host tests it.
+///
+/// GZ33j (N2 of #2216): a 16-bit unorm depth with a stencil is a float
+/// depth on the host (`D32_SFLOAT_S8_UINT`), whose test compares the depth
+/// unrounded. The program then compares it unrounded too, so that the
+/// program's test and the host's agree at the edge of a 16-bit step.
 pub fn zs_tests(
     state: &zs::State,
-    fragment: &Fragment,
+    host_unorm16: bool,
 ) -> Result<Option<translate::ZsTests>, String> {
     let depth = (state.depth_compare != Compare::Always).then_some(state.depth_compare as u8);
     let face = |f: &zs::StencilFace| translate::StencilTest {
@@ -2078,12 +2116,19 @@ pub fn zs_tests(
     if depth.is_none() && stencil.is_none() {
         return Ok(None);
     }
-    let buffers = zs::Buffers::of(&fragment.zs)?;
     Ok(Some(translate::ZsTests {
         depth,
-        depth_unorm16: buffers.depth_format == zs::DepthFormat::Unorm16,
+        depth_unorm16: depth.is_some() && host_unorm16,
         stencil,
     }))
+}
+
+/// GZ33j (N2 of #2216): whether the host's depth attachment of a job is
+/// 16-bit unorm: the job's depth buffer is, and no buffer or draw of it
+/// has a stencil (`stencils`), which would make the attachment
+/// `D32_SFLOAT_S8_UINT` (the host format of [`ZsPlan`]).
+pub fn host_depth_unorm16(buffers: &zs::Buffers, stencils: bool) -> bool {
+    buffers.depth_format == zs::DepthFormat::Unorm16 && buffers.stencil.is_none() && !stencils
 }
 
 /// Whether a `Sampler states` value is extended: each sampler is followed by

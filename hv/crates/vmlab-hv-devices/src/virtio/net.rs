@@ -2864,6 +2864,28 @@ mod tests {
                     .unwrap();
             }
             self.next_desc += descs.len() as u16;
+            self.publish(mem, head);
+            head
+        }
+
+        /// Add one descriptor that points at an indirect table of `len`
+        /// bytes. The flag is written before the head is published: the
+        /// worker may serve the queue without a notify.
+        fn add_indirect(&mut self, mem: &GuestMemory, table: u64, len: u32) -> u16 {
+            let head = self.next_desc;
+            let mut raw = [0u8; 16];
+            raw[0..8].copy_from_slice(&table.to_le_bytes());
+            raw[8..12].copy_from_slice(&len.to_le_bytes());
+            raw[12..14].copy_from_slice(&4u16.to_le_bytes());
+            mem.write_slice(&raw, GuestAddress(self.desc + 16 * u64::from(head)))
+                .unwrap();
+            self.next_desc += 1;
+            self.publish(mem, head);
+            head
+        }
+
+        /// Put `head` on the avail ring and advance its index.
+        fn publish(&self, mem: &GuestMemory, head: u16) {
             let avail_idx: u16 = mem.read_obj(GuestAddress(self.avail + 2)).unwrap();
             mem.write_obj(
                 head,
@@ -2872,7 +2894,6 @@ mod tests {
             .unwrap();
             mem.write_obj(avail_idx.wrapping_add(1), GuestAddress(self.avail + 2))
                 .unwrap();
-            head
         }
 
         fn used_idx(&self, mem: &GuestMemory) -> u16 {
@@ -4160,13 +4181,7 @@ mod tests {
         f.mem
             .write_slice(&descriptors, GuestAddress(table))
             .unwrap();
-        let head = f.vqs[1].add_chain(&f.mem, &[(table, 32, false)]);
-        f.mem
-            .write_obj(
-                4u16,
-                GuestAddress(f.vqs[1].desc + u64::from(head) * 16 + 12),
-            )
-            .unwrap();
+        let head = f.vqs[1].add_indirect(&f.mem, table, 32);
         f.dev.queue_notify(TXQ);
         let mut prefix = [0u8; 4];
         switch.read_exact(&mut prefix).unwrap();

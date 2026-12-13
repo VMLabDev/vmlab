@@ -1750,8 +1750,8 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
 /// uncompressed, and the kernel reaches the image as one that is not
 /// compressed. GZ28j (F10): a tile whose metadata is neither plain nor
 /// solid is memory the image never wrote; its texels are kept, it is
-/// marked uncompressed and the job runs. A solid tile whose copies differ
-/// still fails the job by name before anything is dispatched.
+/// marked uncompressed and the job runs, and so is a solid tile whose
+/// copies differ (GZ33j).
 #[test]
 fn a_kernel_that_writes_a_compressed_image_has_it_decompressed_before_its_launch() {
     kernel_on_compressed_image(|tree, _| {
@@ -1972,16 +1972,27 @@ fn kernel_on_compressed_image(place: impl Fn(&super::miptree::Miptree, u64) -> u
     );
     assert_eq!(read(meta_va, meta_size)[at..at + 8], plain, "tile (1, 0)");
 
-    // A solid tile whose copies differ is refused by name.
+    // GZ33j (C7 of GZ33c): a solid tile whose copies differ is memory the
+    // image never wrote, its texels kept and the tile marked, and the job
+    // runs.
     let mut meta = read(meta_va, meta_size);
     let first = tree.metadata_offset(0, 0, 0, 0).unwrap() as usize;
     meta[first..first + 8].copy_from_slice(&solid_tile_word(16).unwrap().to_le_bytes());
     write(meta_va, &meta);
     write(image_va + 16, &[0xee; 16]);
+    let before = read(image_va, tree.size as usize);
     let mut r = Recorder::default();
-    let err = compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap_err();
-    assert!(err.contains("copies that differ"), "{err}");
-    assert!(r.dispatches.is_empty(), "{:?}", r.events);
+    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
+    assert_eq!(r.dispatches.len(), 1, "{:?}", r.events);
+    assert!(
+        read(image_va, tree.size as usize) == before,
+        "the texels kept"
+    );
+    assert_eq!(
+        read(meta_va, meta_size)[first..first + 8],
+        plain,
+        "tile (0, 0)"
+    );
 }
 
 /// GD14's check follows a kernel that writes device memory by a global
