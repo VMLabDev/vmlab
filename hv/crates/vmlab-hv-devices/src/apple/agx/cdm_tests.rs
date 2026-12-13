@@ -3307,7 +3307,11 @@ fn the_parts_of_a_render_cover_each_pixel_once_at_every_size_and_budget() {
     for extent in [(1920, 1080), (16384, 16384)] {
         let regions = render_parts_of(extent, cdm::MAX_RENDER_STEPS, 3, usize::MAX);
         let pixels: u64 = regions.iter().map(|r| r.pixels()).sum();
-        assert_eq!(pixels, u64::from(extent.0) * u64::from(extent.1), "{extent:?}");
+        assert_eq!(
+            pixels,
+            u64::from(extent.0) * u64::from(extent.1),
+            "{extent:?}"
+        );
         assert!(regions.len() < cdm::MAX_RENDER_PARTS as usize, "{extent:?}");
     }
 }
