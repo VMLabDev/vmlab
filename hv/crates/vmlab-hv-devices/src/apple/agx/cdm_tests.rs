@@ -1988,7 +1988,11 @@ fn kernel_on_compressed_image(place: impl Fn(&super::miptree::Miptree, u64) -> u
         read(image_va, tree.size as usize) == before,
         "the texels kept"
     );
-    assert_eq!(read(meta_va, meta_size)[first..first + 8], plain, "tile (0, 0)");
+    assert_eq!(
+        read(meta_va, meta_size)[first..first + 8],
+        plain,
+        "tile (0, 0)"
+    );
 }
 
 /// GD14's check follows a kernel that writes device memory by a global
