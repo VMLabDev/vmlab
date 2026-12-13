@@ -626,7 +626,10 @@ mod tests {
         let p = set.get(crate::config::model::MACOS_M1_PROFILE).unwrap();
         assert_eq!((p.cpus, p.memory), (Some(8), Some(8 << 30)));
         assert_eq!(p.agent_transport, AgentTransport::BoardUart);
-        assert_eq!((p.machine, p.firmware, p.display.as_deref()), (None, None, None));
+        assert_eq!(
+            (p.machine, p.firmware, p.display.as_deref()),
+            (None, None, None)
+        );
         assert_eq!(p.acpi_shutdown, Some(false));
     }
 

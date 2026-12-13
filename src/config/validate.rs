@@ -6084,12 +6084,14 @@ lab "l" {
         assert!(es.is_empty(), "{es:#?}");
         let es = vm("aarch64/macos", &format!(r#"m1n1 = "{}""#, m1n1.display()));
         assert!(
-            es.iter().any(|e| e.contains("not an m1n1 Mach-O") && e.contains("A7")),
+            es.iter()
+                .any(|e| e.contains("not an m1n1 Mach-O") && e.contains("A7")),
             "{es:#?}"
         );
         let es = vm("aarch64/macos", r#"gpu { mode = "agx" }"#);
         assert!(
-            es.iter().any(|e| e.contains("no GPU model") && e.contains("A7")),
+            es.iter()
+                .any(|e| e.contains("no GPU model") && e.contains("A7")),
             "{es:#?}"
         );
         let es = vm("ghcr.io/someone/macos:13.5", "");
@@ -6166,7 +6168,10 @@ lab "l" {
             "{es:#?}"
         );
         assert!(!es.iter().any(|e| e.contains("has no CD drive")), "{es:#?}");
-        let es = mac("", r#"source "template" { from = "ghcr.io/someone/macos:13.5" }"#);
+        let es = mac(
+            "",
+            r#"source "template" { from = "ghcr.io/someone/macos:13.5" }"#,
+        );
         assert!(
             es.iter().any(|e| e.contains("never reaches a registry")),
             "{es:#?}"

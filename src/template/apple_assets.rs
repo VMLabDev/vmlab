@@ -115,7 +115,10 @@ pub fn require(name: &str) -> std::result::Result<std::path::PathBuf, String> {
             return Ok(path);
         }
     }
-    Err(format!("needs the Apple file {}, absent", asset.repo_path()))
+    Err(format!(
+        "needs the Apple file {}, absent",
+        asset.repo_path()
+    ))
 }
 
 fn parse_manifest(text: &str) -> Result<Vec<Asset>> {

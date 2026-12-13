@@ -2022,7 +2022,10 @@ mod tests {
                 .unwrap()
         };
         let why = vmlab_online_snapshot_refusal(&hw("macos-m1")).unwrap();
-        assert!(why.contains("macos-m1, A7") && why.contains("offline"), "{why}");
+        assert!(
+            why.contains("macos-m1, A7") && why.contains("offline"),
+            "{why}"
+        );
         assert_eq!(vmlab_online_snapshot_refusal(&hw("asahi")), None);
     }
 

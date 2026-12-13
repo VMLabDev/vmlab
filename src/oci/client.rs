@@ -3402,11 +3402,21 @@ mod tests {
                 .unwrap();
             }
             let err = registry_with_fake("ghcr.io/owner/macos:13.5", fake.clone())
-                .push(&tdir, 1024, "aarch64", &work.path().join("push"), None, None)
+                .push(
+                    &tdir,
+                    1024,
+                    "aarch64",
+                    &work.path().join("push"),
+                    None,
+                    None,
+                )
                 .await
                 .expect_err("a template with the mark is not pushed");
             let err = format!("{err:#}");
-            assert!(err.contains("apple-derived") && err.contains("push"), "{err}");
+            assert!(
+                err.contains("apple-derived") && err.contains("push"),
+                "{err}"
+            );
             assert!(fake.puts.lock().unwrap().is_empty(), "nothing was uploaded");
         }
     }

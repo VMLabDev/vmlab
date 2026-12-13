@@ -2404,7 +2404,10 @@ mod tests {
         let err = vm("l", &r, &both, QemuAccel::Tcg, &roms())
             .unwrap_err()
             .to_string();
-        assert!(err.contains("not an m1n1 Mach-O") && err.contains("A7"), "{err}");
+        assert!(
+            err.contains("not an m1n1 Mach-O") && err.contains("A7"),
+            "{err}"
+        );
 
         std::fs::remove_file(&set.sep_firmware).unwrap();
         let err = vm("l", &r, &paths, QemuAccel::Tcg, &roms())

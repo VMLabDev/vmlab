@@ -337,7 +337,10 @@ fn extract(file: &mut File, m: &Member, dest: &Path) -> Result<String> {
     let mut reader: Box<dyn Read + '_> = match m.method {
         0 => Box::new(raw),
         8 => Box::new(flate2::read::DeflateDecoder::new(raw)),
-        other => bail!("{} is compressed with method {other}, not stored or deflated", m.name),
+        other => bail!(
+            "{} is compressed with method {other}, not stored or deflated",
+            m.name
+        ),
     };
     let mut out =
         File::create(dest).with_context(|| format!("cannot create {}", dest.display()))?;
@@ -373,11 +376,15 @@ fn extract(file: &mut File, m: &Member, dest: &Path) -> Result<String> {
 /// each under its sealed name and checked by its size and SHA-256. A file
 /// that the image lacks, or that differs, is refused by its key and path.
 pub fn extract_boot_set(ipsw: &Path, set: &[BootFile], dest: &Path) -> Result<()> {
-    let mut file =
-        File::open(ipsw).with_context(|| format!("reading the restore image {}", ipsw.display()))?;
+    let mut file = File::open(ipsw)
+        .with_context(|| format!("reading the restore image {}", ipsw.display()))?;
     let size = file.metadata()?.len();
-    let dir = apple_assets::zip_directory(&mut file, size)?
-        .with_context(|| format!("{} is not a zip archive, as a restore image is", ipsw.display()))?;
+    let dir = apple_assets::zip_directory(&mut file, size)?.with_context(|| {
+        format!(
+            "{} is not a zip archive, as a restore image is",
+            ipsw.display()
+        )
+    })?;
     let found = members(&dir)?;
     std::fs::create_dir_all(dest).with_context(|| format!("cannot create {}", dest.display()))?;
     for want in set {
@@ -707,7 +714,10 @@ mod tests {
     #[test]
     fn the_boot_set_table_names_four_files_with_their_facts() {
         let keys: Vec<_> = BOOT_SET.iter().map(|f| f.key).collect();
-        assert_eq!(keys, ["KernelCache", "DeviceTree", "StaticTrustCache", "SEP"]);
+        assert_eq!(
+            keys,
+            ["KernelCache", "DeviceTree", "StaticTrustCache", "SEP"]
+        );
         for f in BOOT_SET {
             assert!(f.size > 0 && f.sha256.len() == 64, "{f:?}");
             assert!(f.file.starts_with("macos-"), "{f:?}");

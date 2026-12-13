@@ -1168,16 +1168,13 @@ async fn run_build(
             work.to_path_buf(),
             log.clone(),
         );
-        let boot = cancelable(
-            &run.control.cancel,
-            async move {
-                tokio::task::spawn_blocking(move || {
-                    super::macos::prepare(&owned, &at, &into, &|line| sink(line))
-                })
-                .await
-                .context("the macOS build step panicked")?
-            },
-        )
+        let boot = cancelable(&run.control.cancel, async move {
+            tokio::task::spawn_blocking(move || {
+                super::macos::prepare(&owned, &at, &into, &|line| sink(line))
+            })
+            .await
+            .context("the macOS build step panicked")?
+        })
         .await?;
         bail!(
             "template \"{}\": the boot set is in {}, and the disk of B6b is not composed yet \
