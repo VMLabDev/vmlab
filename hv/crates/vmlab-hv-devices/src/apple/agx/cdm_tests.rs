@@ -3253,11 +3253,8 @@ fn render_parts_of(
         );
         assert!(region.width == extent.0 || region.height == 1, "{region:?}");
         start += region.pixels();
-        pixels = cdm::next_render_part(
-            region.pixels(),
-            budget,
-            cdm::thread_most_steps(most_chunks),
-        );
+        pixels =
+            cdm::next_render_part(region.pixels(), budget, cdm::thread_most_steps(most_chunks));
         out.push(region);
     }
     out

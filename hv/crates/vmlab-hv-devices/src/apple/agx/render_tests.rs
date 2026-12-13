@@ -3177,8 +3177,10 @@ fn a_draw_of_few_fragments_past_the_old_share_is_drawn_and_one_past_the_count_is
     renderer.pin_render_steps(budget);
     let notes = run_job_to(&scene, &mut renderer, false);
     assert!(
-        notes.iter().any(|n| n.contains("the threads of draw 0 ran past the")
-            && n.contains("(#1908) in part")),
+        notes
+            .iter()
+            .any(|n| n.contains("the threads of draw 0 ran past the")
+                && n.contains("(#1908) in part")),
         "{notes:?}"
     );
     assert!(!notes.iter().any(|n| n.contains("(#1889)")), "{notes:?}");
@@ -8539,12 +8541,7 @@ fn a_render_in_parts_gives_the_bytes_of_the_whole_render() {
     let scenes: [(&str, fn() -> Scene); 4] = [
         ("a cut quad of derivatives", || lod_scene(2, 0.0, 0)),
         ("a multisampled colour target", || {
-            spill_ms_scene(
-                Dimension::D2,
-                4,
-                SPILLED_MS_SAMPLE,
-                [0.0, 1.0, 0.0, 1.0],
-            )
+            spill_ms_scene(Dimension::D2, 4, SPILLED_MS_SAMPLE, [0.0, 1.0, 0.0, 1.0])
         }),
         ("a multisampled depth and stencil target", || ms_zs_scene(4)),
         ("a wide line", || raster_scene(false, 1, 63, (0, 0), 0.0)),
@@ -8615,7 +8612,11 @@ fn a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts() {
     renderer.pin_render_steps(200_000);
     let notes = run_job(&scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
-    assert_eq!(renderer.last_render_runs(), Some(1), "a storing render ran twice");
+    assert_eq!(
+        renderer.last_render_runs(),
+        Some(1),
+        "a storing render ran twice"
+    );
     let parts = renderer.last_render_parts().expect("a render in parts");
     eprintln!("GZ32l: the storing loop in {parts} parts");
     assert!(parts > 1, "{parts}");

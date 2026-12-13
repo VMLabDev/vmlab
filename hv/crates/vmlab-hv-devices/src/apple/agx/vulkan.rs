@@ -1517,7 +1517,9 @@ fn steps_refusal(
         .filter(|(_, d)| plan.counts_steps(d))
         .map(|(n, _)| n.to_string())
         .collect();
-    let of = part.map_or_else(String::new, |n| format!(" in part {n} of their render (GZ32l)"));
+    let of = part.map_or_else(String::new, |n| {
+        format!(" in part {n} of their render (GZ32l)")
+    });
     if words.count > u64::from(words.limit) {
         // #1908: the render's count, which overdraw reaches.
         return Ok(Some(format!(
@@ -4088,7 +4090,8 @@ impl Gpu {
             // A job that stores no target has no staging bytes: Vulkan
             // makes no buffer of none.
             let staging = self.host_buffer(staging_size.max(16) as u64)?;
-            if let Err(why) = stage_targets(targets, &spans, &metas, &offsets, staging.map, bg, extent)
+            if let Err(why) =
+                stage_targets(targets, &spans, &metas, &offsets, staging.map, bg, extent)
             {
                 self.free(&staging);
                 return Err(why);
@@ -5945,323 +5948,331 @@ impl Gpu {
                 let mut part = 0u32;
                 let mut sums = vec![0u64; query_count as usize];
                 loop {
-                let clip = region;
-                let area = region.map_or(whole, |r| vk::Rect2D {
-                    offset: vk::Offset2D {
-                        x: r.x as i32,
-                        y: r.y as i32,
-                    },
-                    extent: vk::Extent2D {
-                        width: r.width,
-                        height: r.height,
-                    },
-                });
-                d.cmd_begin_rendering(
-                    cb,
-                    &vk::RenderingInfo::default()
-                        .render_area(area)
-                        .layer_count(layers)
-                        .color_attachments(&attachments),
-                );
-                if let Some((pipeline, layout)) = pipeline {
-                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
-                    d.cmd_set_viewport_with_count(
+                    let clip = region;
+                    let area = region.map_or(whole, |r| vk::Rect2D {
+                        offset: vk::Offset2D {
+                            x: r.x as i32,
+                            y: r.y as i32,
+                        },
+                        extent: vk::Extent2D {
+                            width: r.width,
+                            height: r.height,
+                        },
+                    });
+                    d.cmd_begin_rendering(
                         cb,
-                        &[vk::Viewport {
-                            x: 0.0,
-                            y: 0.0,
-                            width: extent.0 as f32,
-                            height: extent.1 as f32,
-                            min_depth: 0.0,
-                            max_depth: 1.0,
-                        }],
+                        &vk::RenderingInfo::default()
+                            .render_area(area)
+                            .layer_count(layers)
+                            .color_attachments(&attachments),
                     );
-                    d.cmd_set_scissor_with_count(cb, &[area]);
-                    // The test shader's table and word; a translated
-                    // background program's table and zero page (GZ26b3).
-                    if let Some((table, second)) = table {
-                        let mut push = [0u8; 16];
-                        push[..8].copy_from_slice(&table.to_le_bytes());
-                        push[8..].copy_from_slice(&second.to_le_bytes());
-                        d.cmd_push_constants(cb, layout, vk::ShaderStageFlags::FRAGMENT, 0, &push);
-                    }
-                    if set != vk::DescriptorSet::null() {
-                        d.cmd_bind_descriptor_sets(
+                    if let Some((pipeline, layout)) = pipeline {
+                        d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
+                        d.cmd_set_viewport_with_count(
                             cb,
-                            vk::PipelineBindPoint::GRAPHICS,
-                            layout,
-                            0,
-                            &[set],
-                            &[],
+                            &[vk::Viewport {
+                                x: 0.0,
+                                y: 0.0,
+                                width: extent.0 as f32,
+                                height: extent.1 as f32,
+                                min_depth: 0.0,
+                                max_depth: 1.0,
+                            }],
                         );
+                        d.cmd_set_scissor_with_count(cb, &[area]);
+                        // The test shader's table and word; a translated
+                        // background program's table and zero page (GZ26b3).
+                        if let Some((table, second)) = table {
+                            let mut push = [0u8; 16];
+                            push[..8].copy_from_slice(&table.to_le_bytes());
+                            push[8..].copy_from_slice(&second.to_le_bytes());
+                            d.cmd_push_constants(
+                                cb,
+                                layout,
+                                vk::ShaderStageFlags::FRAGMENT,
+                                0,
+                                &push,
+                            );
+                        }
+                        if set != vk::DescriptorSet::null() {
+                            d.cmd_bind_descriptor_sets(
+                                cb,
+                                vk::PipelineBindPoint::GRAPHICS,
+                                layout,
+                                0,
+                                &[set],
+                                &[],
+                            );
+                        }
+                        // GZ26b2b: once for each layer, the instance's layer.
+                        let instances = if program == Program::Guest { layers } else { 1 };
+                        d.cmd_draw(cb, 3, instances, 0, 0);
                     }
-                    // GZ26b2b: once for each layer, the instance's layer.
-                    let instances = if program == Program::Guest { layers } else { 1 };
-                    d.cmd_draw(cb, 3, instances, 0, 0);
-                }
-                last_layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
-                if let Some((plan, buffers)) = draws {
-                    d.cmd_end_rendering(cb);
-                    if bg_stores {
-                        shader_writes(
-                            vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
-                            vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    last_layout = vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL;
+                    if let Some((plan, buffers)) = draws {
+                        d.cmd_end_rendering(cb);
+                        if bg_stores {
+                            shader_writes(
+                                vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                                vk::PipelineStageFlags::FRAGMENT_SHADER,
+                            );
+                        }
+                        self.barrier(
+                            cb,
+                            &images[..n],
+                            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                            draw_layout,
+                            vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                            vk::AccessFlags::COLOR_ATTACHMENT_READ
+                                | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                                | vk::AccessFlags::INPUT_ATTACHMENT_READ,
+                            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                                | vk::PipelineStageFlags::FRAGMENT_SHADER,
                         );
-                    }
-                    self.barrier(
-                        cb,
-                        &images[..n],
-                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                        draw_layout,
-                        vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                        vk::AccessFlags::COLOR_ATTACHMENT_READ
-                            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
-                            | vk::AccessFlags::INPUT_ATTACHMENT_READ,
-                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
-                            | vk::PipelineStageFlags::FRAGMENT_SHADER,
-                    );
-                    self.barrier(
-                        cb,
-                        unstored_images,
-                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                        draw_layout,
-                        vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                        vk::AccessFlags::COLOR_ATTACHMENT_READ
-                            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
-                            | vk::AccessFlags::INPUT_ATTACHMENT_READ,
-                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
-                            | vk::PipelineStageFlags::FRAGMENT_SHADER,
-                    );
-                    last_layout = draw_layout;
-                    let colour: Vec<_> = views
-                        .iter()
-                        .map(|view| {
+                        self.barrier(
+                            cb,
+                            unstored_images,
+                            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                            draw_layout,
+                            vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                            vk::AccessFlags::COLOR_ATTACHMENT_READ
+                                | vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                                | vk::AccessFlags::INPUT_ATTACHMENT_READ,
+                            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                                | vk::PipelineStageFlags::FRAGMENT_SHADER,
+                        );
+                        last_layout = draw_layout;
+                        let colour: Vec<_> = views
+                            .iter()
+                            .map(|view| {
+                                vk::RenderingAttachmentInfo::default()
+                                    .image_view(*view)
+                                    .image_layout(draw_layout)
+                                    .load_op(vk::AttachmentLoadOp::LOAD)
+                                    .store_op(vk::AttachmentStoreOp::STORE)
+                            })
+                            .collect();
+                        let zs_attachment = |load: bool| {
+                            let (z, _, _) = zs.as_ref().unwrap();
                             vk::RenderingAttachmentInfo::default()
-                                .image_view(*view)
-                                .image_layout(draw_layout)
-                                .load_op(vk::AttachmentLoadOp::LOAD)
+                                .image_view(zs_image.unwrap().1)
+                                .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
+                                .load_op(if load {
+                                    vk::AttachmentLoadOp::LOAD
+                                } else {
+                                    vk::AttachmentLoadOp::CLEAR
+                                })
                                 .store_op(vk::AttachmentStoreOp::STORE)
-                        })
-                        .collect();
-                    let zs_attachment = |load: bool| {
-                        let (z, _, _) = zs.as_ref().unwrap();
-                        vk::RenderingAttachmentInfo::default()
-                            .image_view(zs_image.unwrap().1)
-                            .image_layout(vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL)
-                            .load_op(if load {
-                                vk::AttachmentLoadOp::LOAD
-                            } else {
-                                vk::AttachmentLoadOp::CLEAR
-                            })
-                            .store_op(vk::AttachmentStoreOp::STORE)
-                            .clear_value(vk::ClearValue {
-                                depth_stencil: vk::ClearDepthStencilValue {
-                                    depth: z.buffers.clear_depth,
-                                    stencil: z.buffers.clear_stencil.into(),
-                                },
-                            })
-                    };
-                    let mut info = vk::RenderingInfo::default()
-                        .render_area(area)
-                        .layer_count(layers)
-                        .color_attachments(&colour);
-                    let depth_info;
-                    let stencil_info;
-                    if let Some((z, host, _)) = &zs {
-                        if host.depth {
-                            depth_info =
-                                zs_attachment(z.buffers.depth.is_some_and(|b| b.load.is_some()));
-                            info = info.depth_attachment(&depth_info);
-                        }
-                        if host.stencil {
-                            stencil_info =
-                                zs_attachment(z.buffers.stencil.is_some_and(|b| b.load.is_some()));
-                            info = info.stencil_attachment(&stencil_info);
-                        }
-                    }
-                    d.cmd_begin_rendering(cb, &info);
-                    // GZ26b4: the order of the stores by address of a
-                    // spilled render target, which Mesa keeps with the
-                    // pixel interlock: the host orders the fragment shader
-                    // writes of a draw after the rendering's earlier draws
-                    // only, so a draw that stores is drawn a primitive at a
-                    // time, and between two primitives that store the
-                    // rendering ends, a barrier makes the first one's stores
-                    // and attachment writes visible, and a rendering that
-                    // loads every attachment begins.
-                    let mut again = info;
-                    let depth_again;
-                    let stencil_again;
-                    if let Some((_, host, _)) = &zs {
-                        if host.depth {
-                            depth_again = zs_attachment(true);
-                            again = again.depth_attachment(&depth_again);
-                        }
-                        if host.stencil {
-                            stencil_again = zs_attachment(true);
-                            again = again.stencil_attachment(&stencil_again);
-                        }
-                    }
-                    let stored = std::cell::Cell::new(false);
-                    let restart = || {
-                        if stored.replace(true) {
-                            d.cmd_end_rendering(cb);
-                            self.store_barrier(cb);
-                            d.cmd_begin_rendering(cb, &again);
-                        }
-                    };
-                    let tile = || self.tile_barrier(cb);
-                    for ((draw, (p, sets)), n) in plan.draws.iter().zip(&recorded).zip(0..) {
-                        let push = plan.push_bytes(draw);
-                        let split: Option<&dyn Fn()> = if plan.shaders[draw.fs].stores {
-                            Some(&restart)
-                        } else if plan.reads_tile(draw) {
-                            Some(&tile)
-                        } else {
-                            None
+                                .clear_value(vk::ClearValue {
+                                    depth_stencil: vk::ClearDepthStencilValue {
+                                        depth: z.buffers.clear_depth,
+                                        stencil: z.buffers.clear_stencil.into(),
+                                    },
+                                })
                         };
-                        // GZ30a: a draw after one whose vertex shader
-                        // stores, Mesa's transform feedback, which the
-                        // GL driver may draw again from the captured
-                        // buffer in the same job.
-                        if plan.resumes_before(n) {
-                            d.cmd_end_rendering(cb);
-                            self.store_barrier(cb);
-                            d.cmd_begin_rendering(cb, &again);
+                        let mut info = vk::RenderingInfo::default()
+                            .render_area(area)
+                            .layer_count(layers)
+                            .color_attachments(&colour);
+                        let depth_info;
+                        let stencil_info;
+                        if let Some((z, host, _)) = &zs {
+                            if host.depth {
+                                depth_info = zs_attachment(
+                                    z.buffers.depth.is_some_and(|b| b.load.is_some()),
+                                );
+                                info = info.depth_attachment(&depth_info);
+                            }
+                            if host.stencil {
+                                stencil_info = zs_attachment(
+                                    z.buffers.stencil.is_some_and(|b| b.load.is_some()),
+                                );
+                                info = info.stencil_attachment(&stencil_info);
+                            }
                         }
-                        let query = query_of.get(n).copied().flatten();
-                        if let (Some(q), Some(o)) = (query, draw.occlusion) {
-                            let flags = if o.counting {
-                                vk::QueryControlFlags::PRECISE
+                        d.cmd_begin_rendering(cb, &info);
+                        // GZ26b4: the order of the stores by address of a
+                        // spilled render target, which Mesa keeps with the
+                        // pixel interlock: the host orders the fragment shader
+                        // writes of a draw after the rendering's earlier draws
+                        // only, so a draw that stores is drawn a primitive at a
+                        // time, and between two primitives that store the
+                        // rendering ends, a barrier makes the first one's stores
+                        // and attachment writes visible, and a rendering that
+                        // loads every attachment begins.
+                        let mut again = info;
+                        let depth_again;
+                        let stencil_again;
+                        if let Some((_, host, _)) = &zs {
+                            if host.depth {
+                                depth_again = zs_attachment(true);
+                                again = again.depth_attachment(&depth_again);
+                            }
+                            if host.stencil {
+                                stencil_again = zs_attachment(true);
+                                again = again.stencil_attachment(&stencil_again);
+                            }
+                        }
+                        let stored = std::cell::Cell::new(false);
+                        let restart = || {
+                            if stored.replace(true) {
+                                d.cmd_end_rendering(cb);
+                                self.store_barrier(cb);
+                                d.cmd_begin_rendering(cb, &again);
+                            }
+                        };
+                        let tile = || self.tile_barrier(cb);
+                        for ((draw, (p, sets)), n) in plan.draws.iter().zip(&recorded).zip(0..) {
+                            let push = plan.push_bytes(draw);
+                            let split: Option<&dyn Fn()> = if plan.shaders[draw.fs].stores {
+                                Some(&restart)
+                            } else if plan.reads_tile(draw) {
+                                Some(&tile)
                             } else {
-                                vk::QueryControlFlags::empty()
+                                None
                             };
-                            d.cmd_begin_query(cb, *queries, q, flags);
-                        }
-                        let views = draw::host_views(
-                            draw,
-                            plan.shaders[draw.vs].layer,
-                            self.features.multi_viewport,
-                        );
-                        self.record_draw(
-                            cb, draw, &views, p, sets, buffers, n, push, split, clip,
-                        );
-                        if let Some(q) = query {
-                            d.cmd_end_query(cb, *queries, q);
+                            // GZ30a: a draw after one whose vertex shader
+                            // stores, Mesa's transform feedback, which the
+                            // GL driver may draw again from the captured
+                            // buffer in the same job.
+                            if plan.resumes_before(n) {
+                                d.cmd_end_rendering(cb);
+                                self.store_barrier(cb);
+                                d.cmd_begin_rendering(cb, &again);
+                            }
+                            let query = query_of.get(n).copied().flatten();
+                            if let (Some(q), Some(o)) = (query, draw.occlusion) {
+                                let flags = if o.counting {
+                                    vk::QueryControlFlags::PRECISE
+                                } else {
+                                    vk::QueryControlFlags::empty()
+                                };
+                                d.cmd_begin_query(cb, *queries, q, flags);
+                            }
+                            let views = draw::host_views(
+                                draw,
+                                plan.shaders[draw.vs].layer,
+                                self.features.multi_viewport,
+                            );
+                            self.record_draw(
+                                cb, draw, &views, p, sets, buffers, n, push, split, clip,
+                            );
+                            if let Some(q) = query {
+                                d.cmd_end_query(cb, *queries, q);
+                            }
                         }
                     }
-                }
-                d.cmd_end_rendering(cb);
-                // GD29 of GZ32l: after a part that is not the last, its
-                // submission, its status and queries, and the next part.
-                let Some(done) = region else { break };
-                start += done.pixels();
-                if start >= pixels_all {
-                    break;
-                }
-                let thread_steps = parts.expect("a region is a part of a render in parts");
-                let (plan, buffers) = draws.expect("a render in parts has draws");
-                shader_writes(vk::AccessFlags::HOST_READ, vk::PipelineStageFlags::HOST);
-                self.time_to(cb, RENDER_TIMESTAMPS);
-                d.end_command_buffer(cb)
-                    .map_err(vkerr("vkEndCommandBuffer"))?;
-                let started = std::time::Instant::now();
-                d.queue_submit(
-                    self.queue,
-                    &[vk::SubmitInfo::default().command_buffers(&[cb])],
-                    self.fence,
-                )
-                .map_err(vkerr("vkQueueSubmit"))?;
-                let waited = d.wait_for_fences(&[self.fence], true, u64::MAX);
-                let host_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-                d.reset_fences(&[self.fence])
-                    .map_err(vkerr("vkResetFences"))?;
-                waited.map_err(vkerr("vkWaitForFences"))?;
-                let took = super::cdm::SubmissionTime {
-                    host_ns,
-                    device_ns: self.timed(RENDER_TIMESTAMPS)?,
-                };
-                // The host's queries of the part, added (GD29).
-                if query_count != 0 {
-                    let mut got = vec![0u64; query_count as usize];
-                    d.get_query_pool_results(
-                        *queries,
-                        0,
-                        &mut got,
-                        vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                    d.cmd_end_rendering(cb);
+                    // GD29 of GZ32l: after a part that is not the last, its
+                    // submission, its status and queries, and the next part.
+                    let Some(done) = region else { break };
+                    start += done.pixels();
+                    if start >= pixels_all {
+                        break;
+                    }
+                    let thread_steps = parts.expect("a region is a part of a render in parts");
+                    let (plan, buffers) = draws.expect("a render in parts has draws");
+                    shader_writes(vk::AccessFlags::HOST_READ, vk::PipelineStageFlags::HOST);
+                    self.time_to(cb, RENDER_TIMESTAMPS);
+                    d.end_command_buffer(cb)
+                        .map_err(vkerr("vkEndCommandBuffer"))?;
+                    let started = std::time::Instant::now();
+                    d.queue_submit(
+                        self.queue,
+                        &[vk::SubmitInfo::default().command_buffers(&[cb])],
+                        self.fence,
                     )
-                    .map_err(vkerr("vkGetQueryPoolResults"))?;
-                    for (sum, n) in sums.iter_mut().zip(got) {
-                        *sum += n;
+                    .map_err(vkerr("vkQueueSubmit"))?;
+                    let waited = d.wait_for_fences(&[self.fence], true, u64::MAX);
+                    let host_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    d.reset_fences(&[self.fence])
+                        .map_err(vkerr("vkResetFences"))?;
+                    waited.map_err(vkerr("vkWaitForFences"))?;
+                    let took = super::cdm::SubmissionTime {
+                        host_ns,
+                        device_ns: self.timed(RENDER_TIMESTAMPS)?,
+                    };
+                    // The host's queries of the part, added (GD29).
+                    if query_count != 0 {
+                        let mut got = vec![0u64; query_count as usize];
+                        d.get_query_pool_results(
+                            *queries,
+                            0,
+                            &mut got,
+                            vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
+                        )
+                        .map_err(vkerr("vkGetQueryPoolResults"))?;
+                        for (sum, n) in sums.iter_mut().zip(got) {
+                            *sum += n;
+                        }
                     }
-                }
-                // A render that a test forces into parts may count no steps.
-                let mut most = 0;
-                if let Some(status) = buffers.steps_status {
-                    let words = take_steps_status(status);
-                    log_render_steps(plan, took, &words, Some(part));
-                    if let Some(why) = steps_refusal(plan, &words, thread_steps, Some(part))? {
-                        return Err(why);
+                    // A render that a test forces into parts may count no steps.
+                    let mut most = 0;
+                    if let Some(status) = buffers.steps_status {
+                        let words = take_steps_status(status);
+                        log_render_steps(plan, took, &words, Some(part));
+                        if let Some(why) = steps_refusal(plan, &words, thread_steps, Some(part))? {
+                            return Err(why);
+                        }
+                        // Each part's device time sizes the next budget, as
+                        // any render's does.
+                        if !self.render_pinned {
+                            budget = super::cdm::next_budget(
+                                budget,
+                                super::cdm::MAX_RENDER_STEPS,
+                                took.budget_ns(),
+                                false,
+                            );
+                        }
+                        set_steps_limit(status, budget);
+                        most = words.most;
                     }
-                    // Each part's device time sizes the next budget, as
-                    // any render's does.
-                    if !self.render_pinned {
-                        budget = super::cdm::next_budget(
-                            budget,
-                            super::cdm::MAX_RENDER_STEPS,
-                            took.budget_ns(),
-                            false,
+                    part += 1;
+                    if part >= super::cdm::MAX_RENDER_PARTS {
+                        return Err(format!(
+                            "a render whose draws need more than {} parts of a submission each (MAX_RENDER_PARTS, GQ14 of GZ32l): {} of its {pixels_all} pixels are not drawn",
+                            super::cdm::MAX_RENDER_PARTS,
+                            pixels_all - start
+                        ));
+                    }
+                    let pixels = forced.unwrap_or(super::cdm::next_render_part(
+                        done.pixels(),
+                        budget,
+                        super::cdm::thread_most_steps(most),
+                    ));
+                    region = Some(super::cdm::render_part(extent, start, pixels));
+                    d.begin_command_buffer(
+                        cb,
+                        &vk::CommandBufferBeginInfo::default()
+                            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                    )
+                    .map_err(vkerr("vkBeginCommandBuffer"))?;
+                    self.time_from(cb, RENDER_TIMESTAMPS);
+                    if query_count != 0 {
+                        d.cmd_reset_query_pool(cb, *queries, 0, query_count);
+                    }
+                    // The attachments back in the layout the background
+                    // program draws in, with the part before's writes visible.
+                    for set in [&images[..n], unstored_images] {
+                        self.barrier(
+                            cb,
+                            set,
+                            last_layout,
+                            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                            vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                            vk::AccessFlags::COLOR_ATTACHMENT_READ
+                                | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
                         );
                     }
-                    set_steps_limit(status, budget);
-                    most = words.most;
-                }
-                part += 1;
-                if part >= super::cdm::MAX_RENDER_PARTS {
-                    return Err(format!(
-                        "a render whose draws need more than {} parts of a submission each (MAX_RENDER_PARTS, GQ14 of GZ32l): {} of its {pixels_all} pixels are not drawn",
-                        super::cdm::MAX_RENDER_PARTS,
-                        pixels_all - start
-                    ));
-                }
-                let pixels = forced.unwrap_or(super::cdm::next_render_part(
-                    done.pixels(),
-                    budget,
-                    super::cdm::thread_most_steps(most),
-                ));
-                region = Some(super::cdm::render_part(extent, start, pixels));
-                d.begin_command_buffer(
-                    cb,
-                    &vk::CommandBufferBeginInfo::default()
-                        .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                )
-                .map_err(vkerr("vkBeginCommandBuffer"))?;
-                self.time_from(cb, RENDER_TIMESTAMPS);
-                if query_count != 0 {
-                    d.cmd_reset_query_pool(cb, *queries, 0, query_count);
-                }
-                // The attachments back in the layout the background
-                // program draws in, with the part before's writes visible.
-                for set in [&images[..n], unstored_images] {
-                    self.barrier(
-                        cb,
-                        set,
-                        last_layout,
-                        vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                        vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                        vk::AccessFlags::COLOR_ATTACHMENT_READ
-                            | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                    shader_writes(
+                        vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
+                        vk::PipelineStageFlags::VERTEX_SHADER
+                            | vk::PipelineStageFlags::FRAGMENT_SHADER,
                     );
-                }
-                shader_writes(
-                    vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
-                    vk::PipelineStageFlags::VERTEX_SHADER
-                        | vk::PipelineStageFlags::FRAGMENT_SHADER,
-                );
                 }
                 if bg_stores || draw_stores {
                     shader_writes(vk::AccessFlags::HOST_READ, vk::PipelineStageFlags::HOST);
