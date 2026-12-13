@@ -679,6 +679,12 @@ impl Tx<'_> {
             }
             None => write,
         };
+        // GZ33r (C8 of GZ33c): a fragment program that runs the draw's
+        // tests writes only for a sample that passed them so far.
+        let write = match self.tests_passed() {
+            Some(passed) => self.m.emit(op::LOGICAL_AND, &b, &[write, passed]),
+            None => write,
+        };
         let then = self.m.id();
         let merge = self.m.id();
         self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);

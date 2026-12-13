@@ -900,11 +900,14 @@ impl Tx<'_> {
     /// C8 of GZ33c); and in a program with neither, before the program, so
     /// that a sample that fails them runs nothing (GZ33j), which the
     /// translation does here, ahead of any store.
+    ///
+    /// GZ33r (C8 of GZ33c, N2 of GZ33o): a plain `store` and an `atomic`
+    /// to guest memory are gated too ([`writes_after_tests`]).
     fn tests_prologue(&mut self, code: &[Instr]) {
         let Some(tests) = self.bindings.zs_tests else {
             return;
         };
-        if !code.iter().any(|i| i.op == Op::Imgw) {
+        if !writes_after_tests(code) {
             return;
         }
         let passed = self.m.variable(num::SC_PRIVATE, &Type::Bool);
@@ -1201,6 +1204,33 @@ impl Tx<'_> {
         self.run_tests(hit);
         Ok(())
     }
+}
+
+/// GZ33r (C8 of GZ33c, N2 of GZ33o): whether a fragment program writes
+/// guest memory that the draw's tests gate on the AGX, so that it runs
+/// them itself (`tests_prologue`): a store by address
+/// (`imgw`, GZ33c), or a plain `store` or an `atomic` after the first
+/// instruction that runs the tests (`zs_emit` or `sample_mask`), or in a
+/// program with neither, which the AGX tests before it runs (GZ33j).
+///
+/// Mesa's `agx_nir_lower_sample_mask.c` puts a `sample_mask` of every
+/// sample at the start of a program that declares `early_fragment_tests`
+/// and writes memory, so its writes follow the tests. Without
+/// `early_fragment_tests`, `agx_nir_lower_frag_sidefx.c` puts the
+/// `zs_emit` after the last write of a render target, or at the end, so
+/// the writes before it are not gated, as the late tests of the API say,
+/// and a program whose writes all come first reads no depth for nothing.
+/// The order is that of the instructions: a write inside a loop that also
+/// runs the tests counts as after them only where it is.
+pub(super) fn writes_after_tests(code: &[Instr]) -> bool {
+    let first = code
+        .iter()
+        .position(|i| matches!(i.op, Op::ZsEmit | Op::SampleMask));
+    code.iter().enumerate().any(|(n, i)| match i.op {
+        Op::Imgw => true,
+        Op::Store | Op::Atomic => first.is_none_or(|f| n > f),
+        _ => false,
+    })
 }
 
 /// The depth and stencil registers of a `zs_emit`'s source: 32 bits of
