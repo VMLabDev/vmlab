@@ -1347,3 +1347,73 @@ fn an_unknown_special_register_of_a_fragment_program_is_refused_by_name() {
     let e = translate(&program, Stage::Fragment, &Bindings::default()).unwrap_err();
     assert!(e.why.contains("special register"), "{e}");
 }
+
+/// GZ33g (C4 of GZ33d): a group of 64 threads with an exchange keeps the
+/// order of its SIMD groups (GD25). Each thread stores 7 times its index
+/// into local memory and reads the word of the thread at its lane XOR 1,
+/// with nothing between them, as Mesa writes a barrier of subgroup scope
+/// (dEQP's `memory_model.write_after_read` at subgroup scope). The
+/// executor runs the threads of a group one after another to the next
+/// barrier, so without the order thread 0 read thread 1's word before
+/// thread 1 wrote it. The instructions are Mesa's of `local_u32` and
+/// `sg_shuffle` (`tests/corpus/`).
+#[test]
+fn a_wide_group_with_an_exchange_reads_local_memory_in_its_simd_groups_order() {
+    let parts: [&[u8]; 15] = [
+        &GRID_X,
+        // mov $r1, thread_index_in_threadgroup
+        &mfsr_r1(51),
+        // iadd $r4, 0, $r1.sx, lsl 2
+        &[0x8e, 0x11, 0x00, 0x20, 0x68, 0x00, 0x10, 0x00],
+        // shuffle $r5, $r1, $r4: the exchange
+        &[0xef, 0x15, 0x82, 0x86, 0x28, 0x00],
+        // mov r5l, $r4l
+        &[0x7e, 0x14, 0x88, 0x08, 0x80, 0x00],
+        // imul r3, $r1.sx, 7
+        &[0x1e, 0x0d, 0x82, 0x76, 0x00, 0x00, 0x00, 0x00],
+        // lstore r3, r5l, 0, i32, x
+        &[0x29, 0x8d, 0x0a, 0x02, 0x14, 0x00, 0x00, 0x00],
+        // xor $r1, ^r1, 1
+        &[0xfe, 0x05, 0xc2, 0x1a, 0x40, 0x00],
+        // iadd r1, 0, ^r1.sx, lsl 2
+        &[0x0e, 0x05, 0x00, 0x20, 0x6c, 0x00, 0x10, 0x00],
+        // lload r4, r1l, 0, i32, x
+        &[0x69, 0x91, 0x02, 0x02, 0x14, 0x00, 0x00, 0x00],
+        // shl $r1, ^r4, 8
+        &[0xae, 0x05, 0x00, 0x80, 0x2c, 0x08, 0x00, 0x00],
+        &BASE_LO,
+        &BASE_HI,
+        &STORE,
+        &STOP,
+    ];
+    let code: Vec<u8> = parts.concat();
+    let program = from_parts(&code, None).unwrap();
+    let local = [64, 1, 1];
+    let b = Bindings {
+        local_size: local,
+        local_bytes: 256,
+        ..Bindings::default()
+    };
+    let t = translate(&program, Stage::Kernel, &b).unwrap();
+    assert_eq!(
+        t.interface.order_barriers, 1,
+        "the barrier of GD25 before the lload"
+    );
+    let mut push = vec![0u32; (crate::translate::KERNEL_PUSH_BYTES / 4) as usize];
+    push[..4].copy_from_slice(&[TABLE as u32, 0, ZERO as u32, 0]);
+    push[4..10].copy_from_slice(&[64, 0, 1, 0, 1, 0]);
+    let grid = Grid {
+        groups: [1, 1, 1],
+        local,
+        limit: None,
+    };
+    let mut m = Memory::new(true);
+    exec::dispatch(&t.spirv, &grid, &[], &push, &mut m).unwrap();
+    for lid in 0..64u64 {
+        assert_eq!(
+            m.page[&(DEVICE_PAGE + 4 * lid)],
+            (((lid ^ 1) * 7) << 8) as u32,
+            "thread {lid}"
+        );
+    }
+}
