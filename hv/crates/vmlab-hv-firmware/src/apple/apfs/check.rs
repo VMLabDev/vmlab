@@ -1724,7 +1724,7 @@ impl Checker<'_, '_> {
                     fault = Some(format!("a hole at {logical} in an attribute's stream"));
                     break;
                 }
-                at += len;
+                at = at.saturating_add(len);
             }
             if fault.is_none() && at != *alloced {
                 fault = Some(format!("extents of {at} bytes, alloced_size {alloced}"));
@@ -1862,7 +1862,7 @@ impl Checker<'_, '_> {
                 let (mut b, end) = (phys, phys + len / u64::from(c.block_size));
                 while b < end {
                     let at = new.partition_point(|p| p.addr + p.blocks <= b);
-                    match new.get(at).filter(|p| p.addr <= b) {
+                    match new.get(at).filter(|p| p.addr <= b && b < p.addr + p.blocks) {
                         Some(p) => {
                             refs[at].insert(*id);
                             b = p.addr + p.blocks;
