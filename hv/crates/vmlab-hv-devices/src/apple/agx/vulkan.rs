@@ -4788,9 +4788,9 @@ impl Gpu {
                     // N3 of GZ33o (#2254): a point the host would have
                     // clamped to its largest is refused by name.
                     if let (Some(plan), Some(status)) = (plan, buffers.point_status) {
-                        // SAFETY: the host-coherent status buffer, written by
-                        // the submission waited for.
-                        let bits = unsafe { point_status_bits(status) };
+                        // The host-coherent status buffer, written by the
+                        // submission waited for (`point_status_bits`).
+                        let bits = point_status_bits(status);
                         point_refusal(plan, bits, self.features.point_size_max, &self.name)?;
                     }
                     let in_parts = from_start || again;
