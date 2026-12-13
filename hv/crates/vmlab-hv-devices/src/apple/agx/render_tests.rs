@@ -9187,7 +9187,10 @@ fn a_strip_draw_whose_every_scissor_is_empty_runs_the_stores_of_its_vertex_shade
     };
     let inside = [at(-0.1, -0.3), at(-0.5, -0.7), at(0.3, -0.7), at(-0.1, 0.4)];
     let outside = [at(0.6, 0.3), at(-0.7, 0.6), at(0.0, 0.85)];
-    let strips: [(u64, &[u32]); 2] = [(0x9, &[0, 1, 2, 3, R, 4, 5, 6]), (0x3, &[0, 1, 2, R, 3, 4, 5, 6])];
+    let strips: [(u64, &[u32]); 2] = [
+        (0x9, &[0, 1, 2, 3, R, 4, 5, 6]),
+        (0x3, &[0, 1, 2, R, 3, 4, 5, 6]),
+    ];
     for (primitive, indices) in strips {
         let scene = capture_scene_of(
             &vertices,
