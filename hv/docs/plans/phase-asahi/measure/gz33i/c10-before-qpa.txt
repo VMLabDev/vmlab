@@ -1,0 +1,42 @@
+ <Text>ShaderType: 1</Text>
+ <Text>Format: VK_FORMAT_G8_B8_R8_3PLANE_420_UNORM</Text>
+ <Text>ImageTiling: VK_IMAGE_TILING_LINEAR</Text>
+ <Text>TextureFilter: VK_FILTER_LINEAR</Text>
+ <Text>AddressModeU: VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE</Text>
+ <Text>AddressModeV: VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE</Text>
+ <Text>ChromaFilter: VK_FILTER_LINEAR</Text>
+ <Text>XChromaOffset: VK_CHROMA_LOCATION_MIDPOINT</Text>
+ <Text>YChromaOffset: VK_CHROMA_LOCATION_COSITED_EVEN</Text>
+ <Text>ExplicitReconstruction: false</Text>
+ <Text>Disjoint: false</Text>
+ <Text>ColorRange: VK_SAMPLER_YCBCR_RANGE_ITU_FULL</Text>
+ <Text>ColorModel: VK_SAMPLER_YCBCR_MODEL_CONVERSION_RGB_IDENTITY</Text>
+ <Text>ComponentMapping: VkComponentMapping = {
+	r = VK_COMPONENT_SWIZZLE_IDENTITY
+	g = VK_COMPONENT_SWIZZLE_IDENTITY
+	b = VK_COMPONENT_SWIZZLE_IDENTITY
+	a = VK_COMPONENT_SWIZZLE_IDENTITY
+}</Text>
+ <Text>FormatFeatures: VK_FORMAT_FEATURE_COSITED_CHROMA_SAMPLES_BIT|VK_FORMAT_FEATURE_DISJOINT_BIT|VK_FORMAT_FEATURE_MIDPOINT_CHROMA_SAMPLES_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_LINEAR_FILTER_BIT|VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_SEPARATE_RECONSTRUCTION_FILTER_BIT|VK_FORMAT_FEATURE_TRANSFER_DST_BIT|VK_FORMAT_FEATURE_TRANSFER_SRC_BIT</Text>
+ <Text>Fail: 0 (0.101852, 0.5625) (0.0196078, 0.501961, 0.211765, 1)</Text>
+ <Text>  Min : (0.015625, 0.496094, 0.207031, 0)</Text>
+ <Text>  Max : (0.0195312, 0.511719, 0.21875, 2)</Text>
+ <Text>  Threshold: (0.00390625, 0.015625, 0.0117188, 2)</Text>
+ <Text>  UMin : 1.22221</Text>
+ <Text>  UMax : 1.22223</Text>
+ <Text>  VMin : 4.5</Text>
+ <Text>  VMax : 4.5</Text>
+ <Text>  IMin : 0</Text>
+ <Text>  IMax : 0</Text>
+ <Text>  JMin : 4</Text>
+ <Text>  JMax : 4</Text>
+ <Text>  LumaAlphaValues : </Text>
+ <Text>    Offset : (0, 4)</Text>
+ <Text>    (  128,     1)(  128,     1)</Text>
+ <Text>    (  159,     1)(  159,     1)</Text>
+ <Text>  ChromaValues : </Text>
+ <Text>    Offset : (-1, 1)</Text>
+ <Text>    (    0,    26)(    0,    26)(   42,    51)</Text>
+ <Text>    (    0,    51)(    0,    51)(   42,    76)</Text>
+ <Text>    (    0,    76)(    0,    76)(   42,   102)</Text>
+ <Result StatusCode="Fail">Result comparison failed</Result>
