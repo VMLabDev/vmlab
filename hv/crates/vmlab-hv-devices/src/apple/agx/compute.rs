@@ -80,7 +80,7 @@
 //! a launch reads from guest memory beside its code (descriptors, textures,
 //! uniforms) is read at each launch as before.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use vmlab_hv_agx::isa::{Kind, Op, Operand};
@@ -965,27 +965,51 @@ fn shares_pages(users: &mut UserVm, slot: u32, a: &WrittenImage, b: &WrittenImag
     if a.address == b.address {
         return false;
     }
-    let mut pages = |w: &WrittenImage| -> Option<HashSet<u64>> {
+    let span = |w: &WrittenImage| -> Option<(u64, u64)> {
         let size = w.miptree().ok()?.through_level(w.level).size.max(1);
-        let first = w.address & !(uat::PAGE - 1);
-        let end = w.address.checked_add(size)?;
-        if (end - first).div_ceil(uat::PAGE) > MAX_ALIAS_PAGES {
-            return None;
-        }
-        let mut out = HashSet::new();
-        let mut at = first;
-        while at < end {
-            if let Ok(pa) = users.translate(slot, at) {
-                out.insert(pa & !(uat::PAGE - 1));
-            }
-            at += uat::PAGE;
-        }
-        Some(out)
+        Some((w.address, w.address.checked_add(size)?))
     };
-    match (pages(a), pages(b)) {
-        (Some(pa), Some(pb)) => !pa.is_disjoint(&pb),
+    match (span(a), span(b)) {
+        (Some(a), Some(b)) => spans_share_pages(users, slot, a, b),
         _ => true,
     }
+}
+
+/// GZ33l (N1 of GZ33f): whether the bytes `a.0..a.1` and `b.0..b.1` of
+/// context `slot` have one guest page, each span read as the sorted
+/// ranges of the pages it maps ([`UserVm::mapped_ranges`]) and the two
+/// lists intersected: a read of each table the span reaches, not a
+/// translation of each page. A span past [`MAX_ALIAS_PAGES`] shares pages
+/// with any.
+pub(crate) fn spans_share_pages(users: &mut UserVm, slot: u32, a: (u64, u64), b: (u64, u64)) -> bool {
+    let mut ranges = |(start, end): (u64, u64)| -> Option<Vec<(u64, u64)>> {
+        let first = start & !(uat::PAGE - 1);
+        if end.checked_sub(first)?.div_ceil(uat::PAGE) > MAX_ALIAS_PAGES {
+            return None;
+        }
+        Some(users.mapped_ranges(slot, first, end))
+    };
+    match (ranges(a), ranges(b)) {
+        (Some(ra), Some(rb)) => ranges_meet(&ra, &rb),
+        _ => true,
+    }
+}
+
+/// Whether two lists of ranges, each sorted and with no two that meet,
+/// have a byte in common.
+fn ranges_meet(a: &[(u64, u64)], b: &[(u64, u64)]) -> bool {
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i].0 < b[j].1 && b[j].0 < a[i].1 {
+            return true;
+        }
+        if a[i].1 <= b[j].1 {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    false
 }
 
 /// Add `images` to the images the job holds, each once.
