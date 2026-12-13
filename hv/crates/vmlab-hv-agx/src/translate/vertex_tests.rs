@@ -1127,7 +1127,9 @@ fn a_fragment_shaders_loads_by_address_after_a_memory_barrier_are_volatile_and_a
     assert!(fenced.get());
     let reads = reads.into_inner();
     let guard = reads.iter().position(|r| r.0 == 0).unwrap();
-    let payload = reads.iter().position(|r| r.0 == 16).unwrap();
+    // A load of four words reads each word with the next one: the
+    // payload's first word is the last read of byte 16.
+    let payload = reads.iter().rposition(|r| r.0 == 16).unwrap();
     assert!(guard < payload, "{reads:?}");
     assert_eq!(reads[guard].1, Some(0));
     assert_eq!(reads[payload].1, Some(0x5a), "{reads:?}");
