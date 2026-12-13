@@ -106,3 +106,6 @@ dEQP-VK.renderpasses.renderpass1.suballocation.multisample_resolve.r32g32b32a32_
 dEQP-VK.subgroups.clustered.graphics.subgroupclusteredor_u16vec3
 dEQP-VK.subgroups.clustered.graphics.subgroupclusteredmax_ivec2
 dEQP-VK.subgroups.quad.graphics.subgroupquadswapdiagonal_bool
+dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.r16g16_unorm.e5b9g9r9_ufloat_pack32.general_general
+dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.r16g16_snorm.e5b9g9r9_ufloat_pack32.general_general
+dEQP-VK.api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.r16g16_sfloat.e5b9g9r9_ufloat_pack32.general_general
