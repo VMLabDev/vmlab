@@ -1,0 +1,3 @@
+dEQP-VK.binding_model.descriptorset_random.sets8.unifindexed.ubolimitlow.sbolimitlow.sampledimghigh.outimgtexlow.noiub.uab.frag.noia.0
+dEQP-VK.binding_model.shader_access.primary_cmd_buf.bind2.with_template.uniform_texel_buffer.vertex_fragment.multiple_descriptor_sets.multiple_contiguous_descriptors.offset_zero
+dEQP-VK.binding_model.shader_access.secondary_cmd_buf.bind2.uniform_texel_buffer.vertex_fragment.multiple_descriptor_sets.multiple_discontiguous_descriptors.offset_nonzero

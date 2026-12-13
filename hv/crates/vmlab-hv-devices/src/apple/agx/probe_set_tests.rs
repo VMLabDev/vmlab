@@ -490,6 +490,71 @@ fn each_element_of_a_table_is_a_view_of_the_type_of_its_tag() {
     assert!(e.contains("which no sample of the program has"), "{e}");
 }
 
+/// GZ33b (Q3 of GZ32t): the table of a draw is one for both programs, so
+/// a fragment program finds the vertex program's key in it and a vertex
+/// program the fragment program's (tag `0x4338` of the
+/// `shader_access.*.bind2...vertex_fragment` cases): the element is bound
+/// blank, the null texture at the zero page in the shape of the first
+/// array, and the program's own elements keep their place. A key of the
+/// program's own stage that no sample has is still refused.
+#[test]
+fn an_element_of_the_other_program_of_the_draw_is_bound_blank() {
+    use super::texture::Dimension;
+    use vmlab_hv_agx::translate::{TableTag, Tag};
+    const VERTEX: Tag = 1 << 17;
+    const PREAMBLE: Tag = 1 << 16;
+    let fragment_tag = PREAMBLE | 0x338;
+    let vertex_tag = VERTEX | 3;
+    let table = draw::Table {
+        textures: vec![
+            table_texture(Dimension::D2, 2, 0x15_0000_0000),
+            table_texture(Dimension::D2, 2, 0x16_0000_0000),
+        ],
+        tags: vec![vertex_tag, fragment_tag],
+        keys: Vec::new(),
+        samplers: Vec::new(),
+        pbes: Vec::new(),
+    };
+    let program = |tag: Tag, class| vmlab_hv_agx::translate::Interface {
+        table_images: 2,
+        table_image: Some(table_image(1, false, class)),
+        table_tags: vec![TableTag {
+            tag,
+            image: table_image(1, false, class),
+            load: false,
+        }],
+        ..Default::default()
+    };
+    let zero = [vk::ComponentSwizzle::ZERO; 4];
+    // The vertex program samples element 0 and leaves element 1 blank.
+    let vertex = program(vertex_tag, Class::Uint);
+    let parts = draw::table_parts(&vertex, &table, &[], &[], "the vertex shader").unwrap();
+    assert_eq!(parts.textures.len(), 2);
+    assert_eq!(parts.textures[0].binding, TABLE_BINDING);
+    assert_eq!(parts.textures[0].texture.address, 0x15_0000_0000);
+    let blank = &parts.textures[1];
+    assert_eq!(blank.binding, TABLE_BINDING + 1);
+    assert_eq!(blank.texture.address, super::sampling::ZERO_PAGE);
+    assert_eq!(blank.image.view_type, vk::ImageViewType::TYPE_2D);
+    assert_eq!(blank.image.components, zero);
+    // The fragment program the other way round.
+    let fragment = program(fragment_tag, Class::Uint);
+    let parts = draw::table_parts(&fragment, &table, &[], &[], "the fragment shader").unwrap();
+    assert_eq!(
+        parts.textures[0].texture.address,
+        super::sampling::ZERO_PAGE
+    );
+    assert_eq!(parts.textures[0].image.components, zero);
+    assert_eq!(parts.textures[1].texture.address, 0x16_0000_0000);
+    // A key of the vertex program's own stage that no sample of it has.
+    let own = draw::Table {
+        tags: vec![vertex_tag, VERTEX | 5],
+        ..table.clone()
+    };
+    let e = draw::table_parts(&vertex, &own, &[], &[], "the vertex shader").unwrap_err();
+    assert!(e.contains("which no sample of the program has"), "{e}");
+}
+
 /// N1 of GZ31t: a load at a computed offset reads the table's copy from
 /// before the draw, so a load of an image the program also writes is
 /// refused by name; a sample of it, or a load of another image, is not.

@@ -2234,7 +2234,8 @@ fn a_launch_with_an_image_atomic_runs_alone_and_the_copies_are_made_again_after_
 /// its arguments in uniforms 0 to 13, four `store`s of a word each.
 const FILL_UINT4: &str = "f2011004f20511041e01c24658c006007e11860980007e15880980007e198a0980007e1d8c0980004521000e00c8f200880008000800080008000800";
 
-/// GZ31b (C2 of `GZ31-REPORT.md`): Mesa's `vkCmdClearColorImage` of an
+/// C2 of `hv/docs/plans/phase-asahi/gz31-report/GZ31b.md`:
+/// Mesa's `vkCmdClearColorImage` of an
 /// image that is not compressed is `libagx_fill_uint4`, a kernel that
 /// stores the colour by address, and deqp-vk records it after a copy into
 /// the image, a kernel that writes the image through its PBE slot, in one
@@ -2418,7 +2419,8 @@ fn a_launch_that_stores_follows_the_write_back_of_the_images_before_it() {
     assert!(r.events[0].starts_with("dispatch") && r.events[1].starts_with("dispatch"));
 }
 
-/// GZ31o (M1, M2 of `GZ31-REPORT.md`): Mesa copies into an image through
+/// M1, M2 of `hv/docs/plans/phase-asahi/gz31-report/GZ31o.md`:
+/// Mesa copies into an image through
 /// a view in a format of its own, and deqp-vk's `format_reinterpret` then
 /// loads it through a view in another, in one job. The job holds a host
 /// storage image for each view, read from guest memory when it is made: a

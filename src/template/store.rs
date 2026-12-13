@@ -578,6 +578,24 @@ impl TemplateStore {
             meta.version,
             staging.display()
         );
+        if let Some(set) = template_macos(staging, meta) {
+            let missing = set.missing();
+            ensure!(
+                missing.is_empty(),
+                "template {}/{}@{} is macOS on the Apple M1 machine but its staging directory {} \
+                 lacks the boot set's {}",
+                meta.arch,
+                meta.name,
+                meta.version,
+                staging.display(),
+                missing
+                    .iter()
+                    .filter_map(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
         let dest = self.version_dir(&meta.arch, &meta.name, &meta.version);
         // An install interrupted mid-swap left the old version beside `dest`.
         recover_swap(&dest)?;
@@ -598,6 +616,12 @@ impl TemplateStore {
         let needed: Vec<PathBuf> = [PathBuf::from(DISK_FILE)]
             .into_iter()
             .chain(template_vars(Path::new(""), meta))
+            .chain(
+                is_macos(meta)
+                    .then_some(super::macos::BOOT_SET.map(|f| PathBuf::from(f.file)))
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(
                 meta.variants
                     .iter()
@@ -1836,6 +1860,44 @@ mod tests {
         m.profile = Some("asahi".into());
         assert_eq!(template_m1n1(dir, &m), Some(dir.join(M1N1_FILE)));
         assert_eq!(template_macos(dir, &m), None);
+    }
+
+    /// F4 of the review of MC14: a macOS version keeps the four files of
+    /// its boot set beside its disk through the install, and a staging
+    /// directory that lacks one is refused by its name.
+    #[test]
+    fn a_macos_install_keeps_the_boot_set_and_refuses_without_it() {
+        let (_tmp, store) = new_store();
+        let mut m = meta("aarch64", "macos", "13.5");
+        m.board = Some(crate::config::model::Board::J274);
+        m.profile = Some("macos-m1".into());
+        let staged = |leave_out: Option<&str>| {
+            fs::create_dir_all(store.root()).unwrap();
+            let staging = tempfile::tempdir_in(store.root()).unwrap().keep();
+            fs::write(staging.join(DISK_FILE), b"disk").unwrap();
+            for f in super::super::macos::BOOT_SET {
+                if Some(f.file) != leave_out {
+                    fs::write(staging.join(f.file), f.key).unwrap();
+                }
+            }
+            staging
+        };
+
+        let err = store
+            .install(&staged(Some("macos-devicetree.im4p")), &m, false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("macos-devicetree.im4p"), "{err}");
+        assert!(!store.version_dir("aarch64", "macos", "13.5").exists());
+
+        store.install(&staged(None), &m, false).unwrap();
+        let dir = store.version_dir("aarch64", "macos", "13.5");
+        let set = template_macos(&dir, &m).unwrap();
+        assert!(set.missing().is_empty(), "{:?}", set.missing());
+        for f in super::super::macos::BOOT_SET {
+            assert_eq!(fs::read_to_string(dir.join(f.file)).unwrap(), f.key);
+        }
+        assert_eq!(template_m1n1(&dir, &m), None);
     }
 
     // ---- compare_versions ---------------------------------------------------

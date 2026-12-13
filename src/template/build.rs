@@ -1164,7 +1164,7 @@ async fn run_build(
             work.to_path_buf(),
             log.clone(),
         );
-        let boot = cancelable(&run.control.cancel, async move {
+        let (prepared, agent_version) = cancelable(&run.control.cancel, async move {
             tokio::task::spawn_blocking(move || {
                 super::macos::prepare(&owned, &at, &into, &|line| sink(line))
             })
@@ -1172,12 +1172,27 @@ async fn run_build(
             .context("the macOS build step panicked")?
         })
         .await?;
-        bail!(
-            "template \"{}\": the boot set is in {}, and the disk of B6b is not composed yet \
-             (phase macos-m1, card MC12)",
-            def.name,
-            boot.kernelcache.parent().unwrap_or(work).display()
-        );
+        // The composed disk is the template's disk: no build VM boots it
+        // (macOS boots at MS5), and the seal keeps the boot set beside it.
+        let meta = seal_base(
+            def,
+            &hw,
+            root,
+            work,
+            &prepared.disk,
+            store,
+            log,
+            version,
+            Some(agent_version),
+            inherited_logins,
+            &run.control.cancel,
+        )
+        .await?;
+        log(format!(
+            "installed {}/{}@{}\n",
+            meta.arch, meta.name, meta.version
+        ));
+        return Ok(meta);
     }
 
     // That hardware decides how the build VM boots, so resolve it before the
@@ -1672,6 +1687,12 @@ async fn seal_base(
         );
         std::fs::copy(&from, staging.join(super::store::M1N1_FILE))
             .with_context(|| format!("copying the m1n1 Mach-O {}", from.display()))?;
+    }
+    // A macOS build seals the boot set it took out of the restore image
+    // beside the disk (phase macos-m1, A2; F4 of the review of MC14): the
+    // boot stage of every clone reads it there.
+    if hw.is_macos() {
+        super::macos::BootSet::in_dir(&work.join("boot-set")).seal_into(&staging)?;
     }
     anyhow::ensure!(!cancel.is_cancelled(), "build cancelled");
     store

@@ -135,7 +135,9 @@ unless it names its own.
 **macOS on the M1 is declared, not booted** (phase macos-m1, MC14): a
 `j274` machine on the `macos-m1` profile boots its template's macOS boot
 set (`template/macos.rs`), its build takes that set out of the user's
-restore image and refuses at the parts of the APFS composer not yet built,
+restore image and composes the disk with the disk composer of B6b
+(`apfs::write::disk`), refusing by name the image's UDIF `OS` member, which
+nothing reads yet,
 and the record's mark `apple-derived` (`store::APPLE_DERIVED_FILE`) bars
 push, export and release.
 **riscv64 VMs run on vmlab-hv's emulator** (§22.7, phase 3b C11): the

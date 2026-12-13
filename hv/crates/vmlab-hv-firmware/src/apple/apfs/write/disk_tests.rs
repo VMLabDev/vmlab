@@ -1,0 +1,398 @@
+//! The disk composer of B6b (MN20; card MC12c-c) end to end, on made-up
+//! inputs, against the reader and the checker of MC12a: the user's image
+//! as the restore image's `OS` image holds its system volume (a GPT and one
+//! APFS partition, not sealed, no snapshot, no group; MU18), and the sealed
+//! made-up container of [`testing`] in a group. Every byte is made up (C2).
+
+use std::collections::HashMap;
+
+use super::super::check;
+use super::super::container::Container;
+use super::super::testing::{self, HELLO};
+use super::super::volume::{
+    self as rvolume, APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE, APFS_VOL_ROLE_DATA,
+    APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_SYSTEM, APFS_VOL_ROLE_VM, S_IFDIR, S_IFMT, Volume,
+};
+use super::super::{Source, Window, u64_at};
+use super::content::{
+    AGENT_PATH, BootObject, FIRMLINKS_PATH, LAUNCH_DESCRIPTION, LAUNCH_PATH, group_dir,
+    parse_firmlinks, restore_objects,
+};
+use super::disk::{
+    DATA_SUFFIX, Disk, Inputs, PREBOOT_NAME, SECTOR, UDIF_REFUSAL, Uuids, VM_NAME, compose,
+    user_container,
+};
+use super::files::FileSpec;
+use super::gpt::{self, APFS_TYPE, DiskSpec};
+use super::{ContainerSpec, Image, VolumeSpec, write};
+
+const BS: u32 = 4096;
+const TIME: u64 = 1_700_000_000_000_000_000;
+/// Two GiB and one MiB: the container has room for four volumes (page 32).
+const DISK: u64 = (2 << 30) + (1 << 20);
+const GROUP: [u8; 16] = *b"group-of-system!";
+const OWN_GROUP: [u8; 16] = *b"composers-group!";
+
+/// A made-up firmlink list of the form FB1 names.
+const FIRMLINKS: &[u8] = b"/Applications\tApplications\n/Library\tLibrary\n/Users\tUsers\n\
+/private\tprivate\n/usr/local\tusr/local\n";
+const SYSTEM_FILE: &str = "System/Library/made-up.txt";
+const SYSTEM_TEXT: &[u8] = b"a made-up file of the system volume\n";
+
+/// The names of MC14's boot set in the restore image (FB9), each with a
+/// made-up size.
+const BOOT: [(&str, usize); 4] = [
+    ("kernelcache.release.mac13g", 300 * 1024 + 11),
+    ("Firmware/all_flash/DeviceTree.j274ap.im4p", 36 * 1024 + 5),
+    ("Firmware/096-63007-081.dmg.trustcache", 21 * 1024 + 9),
+    (
+        "Firmware/all_flash/sep-firmware.j274.RELEASE.im4p",
+        64 * 1024 + 1,
+    ),
+];
+
+fn bytes(seed: &str, len: usize) -> Vec<u8> {
+    let s = seed
+        .bytes()
+        .fold(11u32, |h, b| h.wrapping_mul(31) ^ u32::from(b));
+    (0..len as u32)
+        .map(|i| (i.wrapping_add(s).wrapping_mul(2_654_435_761) >> 9) as u8)
+        .collect()
+}
+
+fn agent() -> Vec<u8> {
+    bytes("agent", 90 * 1024 + 3)
+}
+
+fn files() -> HashMap<String, Vec<u8>> {
+    BOOT.iter()
+        .map(|(n, l)| (n.to_string(), bytes(n, *l)))
+        .collect()
+}
+
+fn objects() -> Vec<BootObject> {
+    restore_objects(BOOT.iter().map(|(n, _)| *n))
+}
+
+fn uuids() -> Uuids {
+    Uuids {
+        disk: [0xd1; 16],
+        partition: [0xa1; 16],
+        container: *b"made-up-composed",
+        data: [2; 16],
+        preboot: [4; 16],
+        vm: [3; 16],
+        group: OWN_GROUP,
+    }
+}
+
+/// The user's image in the form of the restore image's `OS` (MU18): a GPT
+/// disk of 512-byte sectors whose one APFS partition holds a container of
+/// the system volume alone, not sealed, in no group, with its firmlinks.
+fn os_image() -> Image {
+    let system = VolumeSpec {
+        case_insensitive: true,
+        files: vec![
+            FileSpec::dir("System"),
+            FileSpec::dir("System/Library"),
+            FileSpec::with_data(SYSTEM_FILE, SYSTEM_TEXT),
+            FileSpec::dir("usr"),
+            FileSpec::dir("usr/share"),
+            FileSpec::with_data(FIRMLINKS_PATH, FIRMLINKS),
+        ],
+        ..VolumeSpec::new("Macintosh HD", APFS_VOL_ROLE_SYSTEM, [1; 16])
+    };
+    let container = write(&ContainerSpec {
+        block_size: BS,
+        block_count: (64 << 20) / u64::from(BS),
+        uuid: *b"made-up-users-os",
+        volumes: vec![system],
+        time: TIME,
+    })
+    .unwrap();
+    let (disk, _) = gpt::compose(
+        &DiskSpec {
+            sector: 512,
+            size: (64 << 20) + (2 << 20),
+            disk_guid: [7; 16],
+            partition_guid: [8; 16],
+            name: "Macintosh HD".into(),
+        },
+        &container,
+        BS,
+    )
+    .unwrap();
+    disk
+}
+
+fn inputs<'a>(container: &'a dyn Source, agent: &'a [u8]) -> Inputs<'a> {
+    Inputs {
+        container,
+        firmlinks: None,
+        boot_objects: objects(),
+        agent,
+        size: DISK,
+        uuids: uuids(),
+        time: TIME,
+    }
+}
+
+fn volumes(c: &Container<'_>) -> Vec<Volume> {
+    rvolume::volumes(c)
+        .unwrap()
+        .into_iter()
+        .map(Result::unwrap)
+        .collect()
+}
+
+fn by_role(vols: &[Volume], role: u16) -> &Volume {
+    let found: Vec<&Volume> = vols.iter().filter(|v| v.sb.role == role).collect();
+    assert_eq!(found.len(), 1, "one volume of role {role:#x}");
+    found[0]
+}
+
+/// The disk has one APFS partition, where the composer put the container.
+fn partition<'d>(disk: &'d dyn Source, offset: u64) -> Window<'d, dyn Source + 'd> {
+    let parts = gpt::partitions(disk, SECTOR).unwrap();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].type_guid, APFS_TYPE);
+    assert_eq!(parts[0].offset(SECTOR), offset);
+    Window {
+        inner: disk,
+        offset,
+        len: parts[0].len(SECTOR),
+    }
+}
+
+/// Every block of the kept volume is at its own address in `composed`,
+/// with the bytes of the user's container.
+fn same_blocks(user: &dyn Source, composed: &dyn Source, d: &Disk<'_>) {
+    let mut blocks = d.system.blocks.clone();
+    let bs = u64::from(BS);
+    for &(first, count) in blocks.ranges() {
+        for b in first..first + count {
+            let mut want = vec![0; BS as usize];
+            let mut got = vec![0; BS as usize];
+            user.read_at(b * bs, &mut want).unwrap();
+            composed.read_at(b * bs, &mut got).unwrap();
+            assert_eq!(want, got, "block {b}");
+        }
+    }
+}
+
+/// The checker accepts the container in the disk's partition, every block
+/// in use reached, and each input reads back at its place.
+fn reads_back(disk: &dyn Source, d: &Disk<'_>, user: &dyn Source, agent: &[u8]) {
+    let part = partition(disk, d.offset);
+    let report = check::check(&part);
+    assert!(report.accepted(), "{report}");
+    assert!(
+        !report.notes.iter().any(|n| n.contains("not judged")),
+        "every block in use is reached: {report}"
+    );
+    same_blocks(user, &part, d);
+
+    let c = Container::open(&part).unwrap();
+    let vols = volumes(&c);
+    assert_eq!(vols.len(), 4);
+    let sys = by_role(&vols, APFS_VOL_ROLE_SYSTEM);
+    assert_eq!((sys.index, sys.addr), (d.system.index, d.system.addr));
+
+    // The data volume: the firmlink targets, the agent and its launch
+    // description.
+    let data = by_role(&vols, APFS_VOL_ROLE_DATA);
+    assert_eq!(data.sb.volname, format!("{}{DATA_SUFFIX}", sys.sb.volname));
+    assert_eq!(
+        data.sb.volume_group_id,
+        d.data_group.unwrap_or([0; 16]),
+        "the group the system volume names, or none (O53)"
+    );
+    for f in &d.firmlinks {
+        let id = data.lookup(&c, &f.data).unwrap();
+        assert_eq!(
+            data.inode(&c, id).unwrap().mode & S_IFMT,
+            S_IFDIR,
+            "{}",
+            f.data
+        );
+    }
+    let id = data.lookup(&c, AGENT_PATH.trim_start_matches('/')).unwrap();
+    assert!(
+        data.read_file(&c, id).unwrap() == agent,
+        "the agent differs"
+    );
+    let id = data
+        .lookup(&c, LAUNCH_PATH.trim_start_matches('/'))
+        .unwrap();
+    assert_eq!(
+        data.read_file(&c, id).unwrap(),
+        LAUNCH_DESCRIPTION.as_bytes()
+    );
+
+    // The Preboot volume: the four files of the boot set, unchanged.
+    let pre = by_role(&vols, APFS_VOL_ROLE_PREBOOT);
+    assert_eq!(pre.sb.volname, PREBOOT_NAME);
+    let files = files();
+    for (name, len) in BOOT {
+        let path = format!("{}/restore/{name}", group_dir(d.preboot_group));
+        let id = pre.lookup(&c, &path).unwrap();
+        let got = pre.read_file(&c, id).unwrap();
+        assert_eq!(got.len(), len, "{path}");
+        assert!(got == files[name], "{path} differs");
+    }
+
+    // The VM volume: empty.
+    let vm = by_role(&vols, APFS_VOL_ROLE_VM);
+    assert_eq!(vm.sb.volname, VM_NAME);
+    let root = vm.root_dir(&c);
+    assert_eq!(vm.inode(&c, root).unwrap().nchildren_or_nlink, 0);
+}
+
+#[test]
+fn a_disk_composed_from_the_os_images_form_is_accepted_and_reads_back() {
+    let os = os_image();
+    let user = user_container(&os).unwrap();
+    let agent = agent();
+    let files = files();
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let d = compose(&inputs(&user, &agent), &mut read).unwrap();
+    assert_eq!(d.size(), DISK);
+    // The system volume names no group: the data volume is in none, and the
+    // Preboot directory is named by the composer's own (FB12).
+    assert_eq!(d.data_group, None);
+    assert_eq!(d.preboot_group, OWN_GROUP);
+    assert_eq!(d.firmlinks, parse_firmlinks(FIRMLINKS).unwrap());
+    reads_back(&d, &d, &user, &agent);
+
+    // The system volume's own file reads back, unchanged.
+    let part = partition(&d, d.offset);
+    let c = Container::open(&part).unwrap();
+    let vols = volumes(&c);
+    let sys = by_role(&vols, APFS_VOL_ROLE_SYSTEM);
+    let id = sys.lookup(&c, SYSTEM_FILE).unwrap();
+    assert_eq!(sys.read_file(&c, id).unwrap(), SYSTEM_TEXT);
+
+    // Written to a file, the disk is the same.
+    let file = tempfile::tempfile().unwrap();
+    d.write_to(&file).unwrap();
+    assert_eq!(file.metadata().unwrap().len(), DISK);
+    reads_back(&file, &d, &user, &agent);
+}
+
+#[test]
+fn a_sealed_system_volume_in_a_group_keeps_its_seal_and_its_group() {
+    let mut src = testing::container();
+    src.edit(testing::SYS_SB, |b| {
+        let features = u64_at(b, 40) | APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE;
+        b[40..48].copy_from_slice(&features.to_le_bytes());
+        b[1008..1024].copy_from_slice(&GROUP);
+    });
+    let user = user_container(&src).unwrap();
+    let agent = agent();
+    let files = files();
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let mut i = inputs(&user, &agent);
+    // The made-up sealed volume holds no firmlink list: it is given.
+    i.firmlinks = Some(parse_firmlinks(FIRMLINKS).unwrap());
+    let d = compose(&i, &mut read).unwrap();
+    assert_eq!((d.data_group, d.preboot_group), (Some(GROUP), GROUP));
+    reads_back(&d, &d, &user, &agent);
+
+    let part = partition(&d, d.offset);
+    let c = Container::open(&part).unwrap();
+    let vols = volumes(&c);
+    let sys = by_role(&vols, APFS_VOL_ROLE_SYSTEM);
+    assert!(sys.sb.sealed());
+    assert_eq!(sys.sb.volume_group_id, GROUP);
+    let id = sys.lookup(&c, "hello.txt").unwrap();
+    assert_eq!(sys.read_file(&c, id).unwrap(), HELLO);
+    assert_eq!(
+        sys.integrity(&c).unwrap().root_hash.unwrap(),
+        testing::root_hash(&src)
+    );
+    // The source's Preboot volume is not kept: the composer's is the one.
+    let pre = by_role(&vols, APFS_VOL_ROLE_PREBOOT);
+    assert!(pre.lookup(&c, testing::ROOT_HASH_FILE).is_err());
+}
+
+#[test]
+fn a_udif_image_is_refused_by_name() {
+    let mut img = vec![0u8; 8192];
+    img[8192 - 512..8192 - 508].copy_from_slice(b"koly");
+    let err = user_container(&img).err().unwrap();
+    assert_eq!(err, UDIF_REFUSAL);
+    assert!(err.contains("UDIF") && err.contains("MU18"), "{err}");
+
+    let junk = vec![0u8; 8192];
+    let err = user_container(&junk).err().unwrap();
+    assert!(err.contains("neither an APFS container"), "{err}");
+}
+
+#[test]
+fn a_container_without_one_system_volume_is_refused() {
+    let one = |name: &str, role: u16, n: u8| VolumeSpec::new(name, role, [n; 16]);
+    let agent = agent();
+    for (vols, why) in [
+        (
+            vec![one("VM", APFS_VOL_ROLE_VM, 1)],
+            "no volume of the system role",
+        ),
+        (
+            vec![
+                one("A", APFS_VOL_ROLE_SYSTEM, 1),
+                one("B", APFS_VOL_ROLE_SYSTEM, 2),
+            ],
+            "2 volumes of the system role (A, B)",
+        ),
+    ] {
+        let img = write(&ContainerSpec {
+            block_size: BS,
+            // Two volumes: more than 512 MiB (page 32).
+            block_count: (600 << 20) / u64::from(BS),
+            uuid: [5; 16],
+            volumes: vols,
+            time: TIME,
+        })
+        .unwrap();
+        let user = user_container(&img).unwrap();
+        let err = compose(&inputs(&user, &agent), &mut |_| Ok(None))
+            .err()
+            .unwrap();
+        assert!(err.contains(why), "{err}");
+    }
+}
+
+#[test]
+fn a_missing_input_is_refused_by_name() {
+    let src = testing::container();
+    let user = user_container(&src).unwrap();
+    let agent = agent();
+    let files = files();
+    // No firmlink list on the system volume and none given.
+    let err = compose(&inputs(&user, &agent), &mut |n| Ok(files.get(n).cloned()))
+        .err()
+        .unwrap();
+    assert!(err.contains(FIRMLINKS_PATH), "{err}");
+
+    // A boot object the image lacks.
+    let mut i = inputs(&user, &agent);
+    i.firmlinks = Some(parse_firmlinks(FIRMLINKS).unwrap());
+    let err = compose(&i, &mut |n| {
+        Ok(files.get(n).filter(|_| !n.contains("trustcache")).cloned())
+    })
+    .err()
+    .unwrap();
+    assert!(err.contains("096-63007-081.dmg.trustcache"), "{err}");
+
+    // A disk too small for the volumes the container must name.
+    let mut i = inputs(&user, &agent);
+    i.firmlinks = Some(parse_firmlinks(FIRMLINKS).unwrap());
+    i.size = 600 << 20;
+    let err = compose(&i, &mut |n| Ok(files.get(n).cloned()))
+        .err()
+        .unwrap();
+    assert!(
+        err.contains("[nx-max-file-systems]") || err.contains("volumes"),
+        "{err}"
+    );
+}

@@ -80,9 +80,9 @@ pub use computed::{
     BELOW_ZERO_KEY, COMPUTED_LOAD_SLOT, COMPUTED_PBE_SLOT, COMPUTED_PUSH_BYTES, Computed,
     EMPTY_KEY, MAX_COMPUTED_LOADS, MAX_COMPUTED_PBES, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST,
     PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, PROBE_TRIES, PUSH_KERNEL_LOOKUP, PUSH_KERNEL_PROBE,
-    PUSH_LOOKUP, PUSH_PROBE, SAMPLER_KEY, SAMPLER_TABLE_BINDING, TABLE_BINDING, TableTag,
+    PUSH_LOOKUP, PUSH_PROBE, SAMPLER_KEY, SAMPLER_TABLE_BINDING, TABLE_BINDING, TableTag, Tag,
     below_zero, key_address, key_below_zero, key_is_pbe, key_tag, probe_slot, table_entries,
-    tag_place,
+    tag_is_vertex, tag_place,
 };
 pub use flow::MEMORY_STEPS;
 pub use frag::{CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID};
@@ -276,7 +276,7 @@ pub struct Bindings {
     /// by its tag ([`key_tag`]), as the renderer found them at the keys of
     /// the probe. A sample whose tag is not here takes the class of
     /// [`Computed::Table`].
-    pub table_classes: Vec<(u16, Class)>,
+    pub table_classes: Vec<(Tag, Class)>,
     /// GZ31z: the key of each PBE descriptor that an `imgw` at an offset
     /// the program computes put in the probe's set, with the slot of its
     /// image by address in [`Bindings::address_images`] (U3 of GZ31t).
