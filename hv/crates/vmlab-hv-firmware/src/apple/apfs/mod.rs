@@ -29,8 +29,12 @@
 //! - [`testing`]: the made-up container of the tests and the fuzz target.
 //! - [`spaceman`]: the space manager and the reaper (AW2, AW9), and the
 //!   facts of apfsprogs their rules come from ([`spaceman::FACTS`], MQ13).
+//! - [`snapshot`]: the snapshots of a volume (AW8), the facts of
+//!   apfsprogs and linux-apfs-rw their rules come from
+//!   ([`snapshot::FACTS`], MQ13), and a volume as of a snapshot.
 //! - [`write`]: the writer of a container (cards MC12b1 and MC12b2: AW1 to
-//!   AW5, AW9), which the reader and the checker accept.
+//!   AW5, AW9; card MC12c-w3: AW8's snapshot), which the reader and the
+//!   checker accept.
 //!
 //! Where the reference gives a layout and no rule, or contradicts itself,
 //! the reader takes no rule from it and the checker checks nothing there:
@@ -42,6 +46,7 @@ pub mod container;
 pub mod fuzzing;
 pub mod object;
 pub mod seal;
+pub mod snapshot;
 pub mod spaceman;
 pub mod volume;
 pub mod write;
@@ -174,6 +179,10 @@ pub const OPEN: &[&str] = &[
     "O34 the reaper of a new container: nr_next_reap_id 1 and NR_BHM_FLAG are apfsprogs' (S17); the checker asks a reaper with no list for a nonzero nr_next_reap_id and not for 1, since a used container's may be higher, and judges no reaper with a list",
     "O35 what the checker counts as in use (S8): block zero, the checkpoint areas whole, the internal pool and its ring, the physical tree nodes, the object maps and every block their entries name that is not deleted, the file extents, the file extent tree's extents, the free queues, the EFI jumpstart and its extents, the chunk-info and CIB address blocks; where a container names blocks it does not reach (object map snapshots, encryption rolling, a reaper with a list, the keylocker, the media keybag, a blocked-out range, the eviction tree, Fusion), or breaks another rule, a block marked in use with no user is a note and not a refusal; the tier-2 device's sm_addr_offset, which mkapfs sets after the main device's array, is not judged; sm_fs_reserve_block_count and sm_fs_reserve_alloc_count are not checked against the volumes",
     "O36 the size of the checkpoint data area (O25): the writer makes it eight blocks or as many as its objects need, the space manager, the reaper and the two free queue roots, in that order; mkapfs puts the reaper first and makes the area far larger, after newfs_apfs, which no rule asks",
+    "O37 the storage of the snapshot metadata tree: page 55 calls apfs_snap_meta_tree_oid a virtual identifier, and the volume names the tree's type in apfs_snap_meta_tree_type, which apfsprogs and linux-apfs-rw take as OBJ_PHYSICAL | OBJECT_TYPE_BTREE (N7); the reader takes the storage the type names, as for O10, and the writer and the checker take the physical tree",
+    "O38 the identifier of a snapshot name key: page 119 says it is ~0ULL, which obj_id_and_type cannot hold beside the type; the writer writes OBJ_ID_MASK and the checker asks it, as apfsprogs does (N5)",
+    "O39 the order of the snapshot metadata tree's keys: page 71 orders file-system records by identifier and type, and says nothing of two snapshot name keys; the writer orders them by name, and the checker checks the order by identifier and type only",
+    "O40 the snapshot of a new volume: no text gives inum (\"No overview available\", page 118), the transaction of a snapshot that a writer makes in the first transaction, or what a snapshot's extent-reference tree holds for extents that no j_phys_ext_t record names yet (AW6); the writer takes the snapshot in transaction XID, the volume's own, gives inum the volume's apfs_next_obj_id and grows that by one (N2), and moves the volume's extent-reference tree to the snapshot as the writer makes it, empty, with a new empty one for the volume (page 55, N3); the copy of the superblock counts no snapshot and holds the apfs_next_obj_id before it (N3); apfs_snap_meta_ext_oid is written zero (N8); whether Apple's driver boots from such a snapshot is MU20, for MC12c by a boot",
 ];
 
 /// The payload of an Image4 container, as the root hash file of BD4 is

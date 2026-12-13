@@ -17,7 +17,8 @@
 //! - [`btree`]: the B-tree writer (AW4).
 //! - [`volume`]: the volume superblock, roles, the volume group of a system
 //!   and a data volume, the feature flags, and the file-system tree of an
-//!   empty volume (AW5).
+//!   empty volume (AW5); and a volume's snapshot (AW8; card MC12c-w3),
+//!   from the facts N1 to N8 of [`super::snapshot::FACTS`] (MQ13).
 //! - [`gpt`]: the GUID partition table around the container (AW1), and
 //!   its reader.
 //!
@@ -39,7 +40,7 @@
 //! | 1 to [`DESC_BLOCKS`] | the checkpoint descriptor area: the mapping block, then the superblock |
 //! | then [`DATA_BLOCKS`] blocks, or as many as its objects need | the checkpoint data area: the space manager, the reaper, the internal pool's and the main device's free queues (S18, O36) |
 //! | then | the internal pool's bitmap ring and the internal pool ([`spaceman::Plan`]) |
-//! | then, per volume | its file-system tree, its object map's tree, its object map, its extent-reference tree, its snapshot metadata tree, its superblock |
+//! | then, per volume | its file-system tree; with a snapshot, the snapshot's extent-reference tree and the object map's snapshot tree; its object map's tree, its object map, its extent-reference tree; with a snapshot, the snapshot's superblock; its snapshot metadata tree, its superblock |
 //! | then | the container's object map's tree, then the object map |
 //!
 //! A block that a caller's file extent names is skipped by the placement.
@@ -51,6 +52,8 @@ pub mod gpt;
 pub mod spaceman;
 pub mod volume;
 
+#[cfg(test)]
+mod snap_tests;
 #[cfg(test)]
 mod space_tests;
 #[cfg(test)]
@@ -67,9 +70,10 @@ use super::container::{
 };
 use super::object::{
     self, OBJ_EPHEMERAL, OBJ_PHYSICAL, OBJECT_TYPE_BTREE, OBJECT_TYPE_CHECKPOINT_MAP,
-    OBJECT_TYPE_NX_REAPER, OBJECT_TYPE_NX_SUPERBLOCK, OBJECT_TYPE_OMAP, OBJECT_TYPE_SPACEMAN,
-    OID_NX_SUPERBLOCK, OID_RESERVED_COUNT, Storage,
+    OBJECT_TYPE_NX_REAPER, OBJECT_TYPE_NX_SUPERBLOCK, OBJECT_TYPE_OMAP, OBJECT_TYPE_OMAP_SNAPSHOT,
+    OBJECT_TYPE_SPACEMAN, OID_NX_SUPERBLOCK, OID_RESERVED_COUNT, Storage,
 };
+use super::snapshot::{OMAP_SNAPSHOT_KEY_LEN, OMAP_SNAPSHOT_LEN};
 use super::spaceman::{Blocks, OBJECT_TYPE_SPACEMAN_FREE_QUEUE, main_fq_node_limit};
 
 pub use volume::VolumeSpec;
@@ -272,8 +276,30 @@ impl Alloc {
 
     /// Write an object map (pages 44 to 47) of `maps`, (identifier,
     /// block) at [`XID`], each one block: its tree, then the object. Its
-    /// block.
-    pub fn omap(&mut self, maps: &[(u64, u64)], flags: u32) -> Result<u64, String> {
+    /// block. `snapshots`, the transactions of a volume's snapshots, gives
+    /// it a snapshot tree before its tree (N4).
+    pub fn omap(
+        &mut self,
+        maps: &[(u64, u64)],
+        flags: u32,
+        snapshots: &[u64],
+    ) -> Result<u64, String> {
+        let snap_tree = if snapshots.is_empty() {
+            None
+        } else {
+            let mut xids = snapshots.to_vec();
+            xids.sort();
+            let records: Vec<(Vec<u8>, Vec<u8>)> = xids
+                .iter()
+                .map(|x| (x.to_le_bytes().to_vec(), vec![0; OMAP_SNAPSHOT_LEN]))
+                .collect();
+            let tree = self.physical_tree(
+                OBJECT_TYPE_OMAP_SNAPSHOT,
+                Some((OMAP_SNAPSHOT_KEY_LEN, OMAP_SNAPSHOT_LEN)),
+                &records,
+            )?;
+            Some((tree.root_oid, xids.len() as u32, xids[xids.len() - 1]))
+        };
         let mut maps = maps.to_vec();
         maps.sort();
         let records: Vec<(Vec<u8>, Vec<u8>)> = maps
@@ -296,6 +322,11 @@ impl Alloc {
         put32(&mut b, 40, OBJ_PHYSICAL | OBJECT_TYPE_BTREE);
         put32(&mut b, 44, OBJ_PHYSICAL | OBJECT_TYPE_BTREE);
         put64(&mut b, 48, tree.root_oid);
+        if let Some((root, count, newest)) = snap_tree {
+            put32(&mut b, 36, count);
+            put64(&mut b, 56, root);
+            put64(&mut b, 64, newest);
+        }
         object::seal_checksum(&mut b);
         self.put_block(addr, b);
         Ok(addr)
@@ -378,7 +409,7 @@ pub fn write(spec: &ContainerSpec) -> Result<Image, String> {
         fs_oids.push(oid);
         nx_maps.push((oid, addr));
     }
-    let omap_addr = a.omap(&nx_maps, OMAP_MANUALLY_MANAGED)?;
+    let omap_addr = a.omap(&nx_maps, OMAP_MANUALLY_MANAGED, &[])?;
 
     // The checkpoint: its ephemeral objects in the data area, its mapping
     // block and superblock in the descriptor area (pages 26, 30 and 40).
