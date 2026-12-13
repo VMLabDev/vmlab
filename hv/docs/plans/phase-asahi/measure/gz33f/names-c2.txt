@@ -1,0 +1,9 @@
+dEQP-VK.sparse_resources.shader_intrinsics.2d_sparse_read.r8ui.11_37_1
+dEQP-VK.sparse_resources.shader_intrinsics.2d_sparse_read.rgba16_snorm.512_256_1
+dEQP-VK.sparse_resources.shader_intrinsics.2d_sparse_read.r12x4g12x4_unorm_2pack16.11_37_1_nontemporal
+dEQP-VK.sparse_resources.shader_intrinsics.2d_array_sparse_read.rg8i.11_37_3_nontemporal
+dEQP-VK.sparse_resources.shader_intrinsics.cube_sparse_read.r16i.11_11_1_nontemporal
+dEQP-VK.sparse_resources.shader_intrinsics.cube_sparse_read.rg16ui.11_11_1
+dEQP-VK.sparse_resources.shader_intrinsics.cube_sparse_read.rgba32ui.256_256_1
+dEQP-VK.sparse_resources.shader_intrinsics.cube_array_sparse_read.r8.137_137_3
+dEQP-VK.sparse_resources.shader_intrinsics.cube_array_sparse_read.rg8ui.128_128_8
