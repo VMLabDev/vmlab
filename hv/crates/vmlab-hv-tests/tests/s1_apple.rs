@@ -7861,12 +7861,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
             );
             let took = started.elapsed();
             if print {
-                let log = shell(
-                    &mut machine,
-                    &mut serial,
-                    &mut n,
-                    QPA_END,
-                );
+                let log = shell(&mut machine, &mut serial, &mut n, QPA_END);
                 eprintln!("== {name} ==\n{out}\n{log}");
             }
             let mut first = Vec::new();
@@ -7963,12 +7958,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
             );
             let ended = Instant::now();
             if print {
-                let log = shell(
-                    &mut machine,
-                    &mut serial,
-                    &mut n,
-                    QPA_END,
-                );
+                let log = shell(&mut machine, &mut serial, &mut n, QPA_END);
                 eprintln!(
                     "== start {starts} of {} cases ==\n{out}\n{log}",
                     given.len()
