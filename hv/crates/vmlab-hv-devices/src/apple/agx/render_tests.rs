@@ -8746,8 +8746,7 @@ fn capture_scene(triangle: [[f32; 2]; 3], first: [f32; 4], second: [f32; 4]) -> 
                 None,
             ),
         );
-        let (mode, index) = query.unwrap_or((0, 0));
-        let mut record = [
+        let record = [
             header(&[
                 ("Fragment control", 1),
                 ("Fragment front face", 1),
@@ -8757,12 +8756,8 @@ fn capture_scene(triangle: [[f32; 2]; 3], first: [f32; 4], second: [f32; 4]) -> 
                 ("Viewport count", 1),
                 ("Cull", 1),
                 ("Fragment shader", 1),
-                ("Occlusion query", u64::from(query.is_some())),
             ]),
-            pack(
-                "Fragment control",
-                &[("Scissor enable", 1), ("Visibility mode", mode)],
-            ),
+            pack("Fragment control", &[("Scissor enable", 1)]),
             pack(
                 "Fragment face",
                 &[("Depth function", 7), ("Disable depth write", 1)],
