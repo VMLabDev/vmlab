@@ -115,14 +115,14 @@ pub fn uvs_place(index: u32) -> (u32, u32) {
 #[derive(Default)]
 pub(super) struct VertexState {
     position: Option<Id>,
-    point_size: Option<Id>,
+    pub(super) point_size: Option<Id>,
     /// `Layer`, from the low half of the layer and viewport word (GZ26b2b).
     layer: Option<Id>,
     /// `ViewportIndex`, from the high half of that word (GZ28d).
     viewport: Option<Id>,
     /// `ClipDistance`, the array of the user clip distances (GZ31k).
     clip: Option<Id>,
-    push: Option<Id>,
+    pub(super) push: Option<Id>,
     /// The output of each user varying, by UVS index.
     varyings: std::collections::BTreeMap<u32, Id>,
     /// The kept pages of the accesses in loops (#1882, #1915): the page
