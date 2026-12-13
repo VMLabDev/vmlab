@@ -1924,7 +1924,7 @@ property of the host (GU23), and clears 2 cases of the baselines.
 ### The step budget of a draw that loops in every fragment
 
 This subsection is the design addition of card #2129, for R1 of GZ31q
-(`GZ31-REPORT.md`). It is a design: it adds no model code and creates no
+([the report](gz31-report/GZ31q.md)). It is a design: it adds no model code and creates no
 card. The codes continue those of this document: `GF50` to `GF55`, `GD28`
 to `GD31`, `GR25` to `GR27`, `GU24` to `GU28`, `GZ31s` and `GZ31t`, `GQ14`
 to `GQ16`. `O1` to `O6` are the options of this subsection only. Read for
@@ -2142,7 +2142,7 @@ second time, which GD30 uses, not for how long it may run.
   steps. GZ31s measures both, on lavapipe first and then once on
   `renderD129` under the lock, if GQ15 allows it.
   Card #2161 measured a thread of a draw whose steps are loads through
-  the address table (section GZ32j of `GZ31-REPORT.md`): 85.7 ms at
+  the address table (section GZ32j of [the report](gz31-report/GZ32j.md)): 85.7 ms at
   2^23 steps on RADV's device, the rate of the integer loop of GZ32i
   because `MEMORY_STEPS` weighs each access, so the bound holds and no
   budget changed. On RADV most renders of a fragment loop with a live
@@ -2184,7 +2184,7 @@ O3 or O4.
   **Answered by the operator (2026-12-13, via the overseer) for card
   #2165: O1, `MAX_RENDER_PARTS` = 4,096**, about seven minutes of the
   host GPU for one guest job at most. GU27 of section "GZ32l (design row
-  GZ31t)" of `GZ31-REPORT.md` notes that the guest's wait and the model's
+  GZ31t)" of [the report](gz31-report/GZ32l.md) notes that the guest's wait and the model's
   own `JOB_TIMEOUT_NS` end a job long before that.
   Card #2172 (GZ32m): the seven minutes do not exist under any limit,
   and the answer is asked again as a time in GQ17 and GQ18 of the
@@ -2200,13 +2200,13 @@ O3 or O4.
   O1.** The check was not run: the card allowed it only once every
   render stayed under `SUBMISSION_BOUND_NS` on lavapipe, and none of the
   37 did (108 ms to 1,432 ms, Y7 and Y8 of the section "GZ31y (design row
-  GZ31s)" of `GZ31-REPORT.md`). No case ran on the host GPU, so GU25 on
+  GZ31s)" of [the report](gz31-report/GZ31y.md)). No case ran on the host GPU, so GU25 on
   RADV is still open.
   Card #2142 ran the 37 on `renderD129` (section GZ32a of
-  `GZ31-REPORT.md`): a render at its whole budget took 54.5 ms to 75.3 ms
+  [the report](gz31-report/GZ32a.md)): a render at its whole budget took 54.5 ms to 75.3 ms
   on RADV's device, 30 pass and 7 are refused by the count, and GU25's
   second half, one thread at 2^23 steps, is still not measured.
-  Card #2157 measured it (section GZ32i of `GZ31-REPORT.md`): one
+  Card #2157 measured it (section GZ32i of [the report](gz31-report/GZ32i.md)): one
   thread of a draw at 2^23 steps of integer arithmetic took 86 ms to
   89 ms on RADV's device, under `SUBMISSION_BOUND_NS`.
 - **GQ16. Is GZ31t built?** O1: yes, after GZ31s. O2: no, the refusal
@@ -2215,12 +2215,12 @@ O3 or O4.
   O3: decide on the table of GZ31s. Recommended: O3.
   **Decided by the board lead for card #2165: O1, GZ31t is built.** The
   board calls the row GZ32l, because it used GZ31t for #2126: section
-  "GZ32l (design row GZ31t)" of `GZ31-REPORT.md`.
+  "GZ32l (design row GZ31t)" of [the report](gz31-report/GZ32l.md).
 
 ### The time of a job that runs in parts, and a part the count refuses
 
 This subsection is the design of card #2172 (the board's row GZ32m), for
-P11 and P12 of section "GZ32l (design row GZ31t)" of `GZ31-REPORT.md`. It
+P11 and P12 of section "GZ32l (design row GZ31t)" of [the report](gz31-report/GZ32l.md). It
 is a design: it adds no model code and creates no card. The codes
 continue those of this document: `GF56` to `GF61`, `GD32` to `GD34`,
 `GR28` and `GR29`, `GU29` to `GU31`, `GZ32n` and `GZ32o`, `GQ17` and
@@ -2491,7 +2491,7 @@ that clears cases. Do not build A3, A4, B3 or B4.
 ### The thread a job runs on, and the vCPU it holds
 
 This subsection is the design of card #2194 (the board's row GZ32u), for
-Q5 of section GZ32o of `GZ31-REPORT.md` and for GU30. It is a design: it
+Q5 of section GZ32o of [the report](gz31-report/GZ32o.md) and for GU30. It is a design: it
 adds no model code and creates no card. The codes continue those of this
 document: `GF62` to `GF69`, `GD35` and `GD36`, `GR30` to `GR32`, `GU32`
 and `GU33`, `GZ32x` and `GZ32y`, `GQ19`. `C1` to `C5` are the options of

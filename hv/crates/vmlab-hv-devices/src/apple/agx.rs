@@ -341,6 +341,49 @@ pub struct Firmware {
     /// What was logged once already.
     logged: BTreeSet<String>,
     id: String,
+    /// Host time in nanoseconds for the time of a call (GD35): the
+    /// timestamps' clock without the offset of a restore.
+    call_clock: Clock,
+    /// The jobs the renderer was given, counted for the line of a long
+    /// call (GD35).
+    ran: u64,
+    /// The last line of a long call, for a test.
+    long_call: Option<String>,
+}
+
+/// A call that ran a job and held its thread longer than this gets a line
+/// at WARN (GD35, GU32).
+pub const LONG_CALL_NS: u64 = 1_000_000_000;
+
+/// The line of GD35 for a call that ran `jobs` jobs in `took` ns on the
+/// thread `thread`: `None` at or under [`LONG_CALL_NS`] or with no job.
+pub fn long_call_line(took: u64, jobs: u64, thread: &str) -> Option<String> {
+    (jobs > 0 && took > LONG_CALL_NS).then(|| {
+        format!(
+            "one call on the thread {thread} ran {jobs} job{} in {}.{:03} s",
+            if jobs == 1 { "" } else { "s" },
+            took / 1_000_000_000,
+            took % 1_000_000_000 / 1_000_000
+        )
+    })
+}
+
+/// The renderer as the engine of one call sees it: each job it is given
+/// is counted (GD35).
+struct Counted<'a> {
+    renderer: &'a mut dyn Renderer,
+    ran: &'a mut u64,
+}
+
+impl Renderer for Counted<'_> {
+    fn run(&mut self, job: &queue::Job, users: &mut UserVm) -> Result<(), queue::RenderError> {
+        *self.ran += 1;
+        self.renderer.run(job, users)
+    }
+
+    fn reset(&mut self) {
+        self.renderer.reset();
+    }
 }
 
 impl Firmware {
@@ -356,6 +399,9 @@ impl Firmware {
             clock_offset: 0,
             logged: BTreeSet::new(),
             id: id.into(),
+            call_clock: host_clock(),
+            ran: 0,
+            long_call: None,
         }
     }
 
@@ -378,6 +424,37 @@ impl Firmware {
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Another clock for the time of a call, for a test.
+    pub fn set_call_clock(&mut self, clock: Clock) {
+        self.call_clock = clock;
+    }
+
+    /// The last line of a call past [`LONG_CALL_NS`] (GD35).
+    pub fn long_call(&self) -> Option<&str> {
+        self.long_call.as_deref()
+    }
+
+    /// Run `call`, a call of the AP into the firmware, and note its host
+    /// time when it ran a job (GD35): past [`LONG_CALL_NS`], one line at
+    /// WARN with the time, the count of jobs and the thread. A call runs
+    /// every job that is ready (GF64), so this is how long it held the
+    /// thread that made it (GU32).
+    fn timed<T>(&mut self, call: impl FnOnce(&mut Self) -> T) -> T {
+        let started = (self.call_clock)();
+        let before = self.ran;
+        let out = call(self);
+        let jobs = self.ran.wrapping_sub(before);
+        if jobs > 0 {
+            let took = (self.call_clock)().saturating_sub(started);
+            let thread = std::thread::current();
+            if let Some(line) = long_call_line(took, jobs, thread.name().unwrap_or("unnamed")) {
+                log::warn!("{}: {line}", self.id);
+                self.long_call = Some(line);
+            }
+        }
+        out
     }
 
     /// The fault information register, for the `sgx` block.
@@ -441,6 +518,11 @@ impl Firmware {
     /// barrier, the `Flag` that waits for room in the event channel.
     /// `true` when the driver is to get the receive doorbell.
     pub fn poll(&mut self) -> bool {
+        self.timed(Self::look)
+    }
+
+    /// [`Self::poll`], inside a call that is timed already.
+    fn look(&mut self) -> bool {
         if self.state.magic_pending {
             let handoff = Handoff::new(self.vm.memory(), self.regions.handoff);
             if handoff.write_magic() {
@@ -475,11 +557,15 @@ impl Firmware {
             latest.set(now);
             now
         };
+        let mut renderer = Counted {
+            renderer: self.renderer.as_mut(),
+            ran: &mut self.ran,
+        };
         let mut engine = Engine {
             vm: &self.vm,
             users: &mut self.users,
             handoff: self.regions.handoff,
-            renderer: self.renderer.as_mut(),
+            renderer: &mut renderer,
             clock: &now,
             notes: Vec::new(),
             jobs: [0; 3],
@@ -520,7 +606,12 @@ impl Firmware {
 
     /// A message of the AP to a started application endpoint.
     pub fn receive(&mut self, rtkit: &mut Rtkit, ep: u8, msg: u64) {
-        let mut ring = self.poll();
+        self.timed(|firmware| firmware.take(rtkit, ep, msg));
+    }
+
+    /// [`Self::receive`], inside a call that is timed already.
+    fn take(&mut self, rtkit: &mut Rtkit, ep: u8, msg: u64) {
+        let mut ring = self.look();
         match (ep, msg_type(msg)) {
             (EP_FIRMWARE, MSG_INIT) => self.init(msg),
             (EP_DOORBELL, MSG_TX_DOORBELL) => ring |= self.doorbell(msg & 0xffff_ffff_ffff),
