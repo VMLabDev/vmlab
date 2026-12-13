@@ -11,8 +11,8 @@ use super::super::check;
 use super::super::container::Container;
 use super::super::testing;
 use super::super::volume::{
-    self as rvolume, APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, APFS_VOL_ROLE_VM, S_IFDIR, S_IFMT,
-    APFS_VOL_ROLE_PREBOOT, S_IFREG, Volume,
+    self as rvolume, APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_SYSTEM,
+    APFS_VOL_ROLE_VM, S_IFDIR, S_IFMT, S_IFREG, Volume,
 };
 use super::content::{
     AGENT_PATH, BootObject, FIRMLINKS_PATH, FIRST_BOOT, Firmlink, LAUNCH_DESCRIPTION, LAUNCH_PATH,
@@ -293,13 +293,18 @@ const BOOT_OBJECTS: [(&str, usize); 4] = [
     ("kernelcache.release.mac13g", 24 * 1024 * 1024 + 11_123),
     ("Firmware/all_flash/DeviceTree.j274ap.im4p", 36 * 1024 + 5),
     ("Firmware/096-63007-081.dmg.trustcache", 321 * 1024 + 9),
-    ("Firmware/all_flash/sep-firmware.j274.RELEASE.im4p", 6 * 1024 * 1024 + 4_097),
+    (
+        "Firmware/all_flash/sep-firmware.j274.RELEASE.im4p",
+        6 * 1024 * 1024 + 4_097,
+    ),
 ];
 
 /// Made-up bytes for the boot object `name` of `len` bytes, a different
 /// run for each name.
 fn object(name: &str, len: usize) -> Vec<u8> {
-    let seed = name.bytes().fold(7u32, |h, b| h.wrapping_mul(31) ^ u32::from(b));
+    let seed = name
+        .bytes()
+        .fold(7u32, |h, b| h.wrapping_mul(31) ^ u32::from(b));
     (0..len as u32)
         .map(|i| (i.wrapping_add(seed).wrapping_mul(2_654_435_761) >> 11) as u8)
         .collect()
@@ -384,7 +389,10 @@ fn a_boot_object_the_image_lacks_is_refused_by_name() {
         assert!(!e.contains(name), "{name} is there: {e}");
     }
     let e = preboot_files(GROUP, &boot_objects(), &mut |_| Err("cut short".into())).unwrap_err();
-    assert!(e.contains("kernelcache.release.mac13g") && e.contains("cut short"), "{e}");
+    assert!(
+        e.contains("kernelcache.release.mac13g") && e.contains("cut short"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -399,8 +407,14 @@ fn a_list_of_boot_objects_of_a_wrong_form_is_refused() {
         (vec![one("a/../b", "x")], "`..`"),
         (vec![one("/", "x")], "names the root"),
         (vec![one("a/b", "x"), one("a//b/", "y")], "named twice"),
-        (vec![one("a/b", "x"), one("a/b/c", "y")], "a directory of another"),
-        (vec![one("a/b/c", "x"), one("a/b", "y")], "a directory of another"),
+        (
+            vec![one("a/b", "x"), one("a/b/c", "y")],
+            "a directory of another",
+        ),
+        (
+            vec![one("a/b/c", "x"), one("a/b", "y")],
+            "a directory of another",
+        ),
     ] {
         let e = preboot_files(GROUP, &list, &mut read).unwrap_err();
         assert!(e.contains(why), "{list:?}: {e}");

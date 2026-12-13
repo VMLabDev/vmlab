@@ -764,10 +764,7 @@ mod tests {
 
         std::fs::remove_file(&set.trust_cache).unwrap();
         let err = set.seal_into(&work.path().join("again")).unwrap_err();
-        assert!(
-            err.to_string().contains("macos-static.trustcache"),
-            "{err}"
-        );
+        assert!(err.to_string().contains("macos-static.trustcache"), "{err}");
     }
 
     /// The table of the boot set is the four files the boot stage reads,
