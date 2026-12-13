@@ -498,7 +498,8 @@ impl Default for Raster {
 /// !depth_clip` in `hk_cmd_draw.c` and `agx_state.c`), and a word of
 /// neither, which no driver writes, is taken as a depth clip. The host
 /// clamps to the viewport's depth range, which Mesa's Vulkan driver gives
-/// as the scissor's `Min Z` and `Max Z` of a draw that clamps. A draw of
+/// as the scissor's `Min Z` and `Max Z` of a draw that clamps, unless
+/// that range is 0 to 1 ([`Raster::clamp_range`], GZ33q). A draw of
 /// lines whose `Cull` word sets `Primitive MSAA` is of Bresenham lines,
 /// a draw of triangles in polygon mode `Line` is not
 /// ([`Raster::bresenham`]). Read for facts under D3 at `mesa-26.1`.
@@ -526,6 +527,32 @@ pub fn raster(topology: Topology, ppp: &vdm::PppState) -> Result<Raster, String>
     };
     raster.line_width = (face.get("Line width") + 1) as f32 / 16.0;
     Ok(raster)
+}
+
+impl Raster {
+    /// GZ33q: the clamp of a draw whose `Cull` word clamps its depth, with
+    /// `ranges` the `Min Z` and `Max Z` of each scissor entry that its
+    /// viewports read. The hardware clamps to that range, the host's
+    /// `depthClampEnable` to the viewport's depth range. Mesa's Vulkan
+    /// driver writes the viewport's range when the pipeline's
+    /// `depthClampEnable` is on and 0 to 1 when it is off
+    /// (`hk_flush_vp_state`), which it is for a draw whose
+    /// `depthClipEnable` is off alone (N1 of GZ33o): a viewport of 0.5 to
+    /// 1 must then let a depth of 0.25 through. A clamp to 0 to 1 is the
+    /// host's no clamp: a fragment's depth is still clamped to 0 to 1, as
+    /// vmlab-hv enables no `VK_EXT_depth_range_unrestricted`. That last
+    /// clamp is lavapipe's, and Vulkan's own only with `depthClampZeroOne`;
+    /// without it a depth outside 0 to 1 in a fixed-point attachment is
+    /// undefined. A draw with no scissor entry keeps the host's clamp.
+    /// Read for facts under D3 at `mesa-26.3.1`.
+    pub fn clamp_range(&mut self, ranges: &[(f32, f32)]) {
+        if self.depth_clamp
+            && !ranges.is_empty()
+            && ranges.iter().all(|&(min, max)| min <= 0.0 && max >= 1.0)
+        {
+            self.depth_clamp = false;
+        }
+    }
 }
 
 /// The index buffer of a draw, copied from guest memory.
@@ -1555,12 +1582,20 @@ fn one(
     let mut read = |va: u64, buf: &mut [u8]| -> Result<(), String> {
         users.read(slot, va, buf).map_err(|f| f.to_string())
     };
+    // GZ33q: the depth range of each scissor entry read, which is the
+    // range a draw that clamps its depth clamps to ([`Raster::clamp_range`]).
+    let mut ranges = Vec::new();
     let views = views(
         guest,
         state.scissor.then(|| d.ppp.scissor()),
-        |index| zs::read_scissor(&mut read, fragment.zs.scissor_base, index),
+        |index| {
+            let s = zs::read_scissor(&mut read, fragment.zs.scissor_base, index)?;
+            ranges.push((s.min_z, s.max_z));
+            Ok(s)
+        },
         extent,
     );
+    raster.clamp_range(&ranges);
     // GZ33h: a draw under rasterizer discard runs its vertex stage
     // whatever its viewports, which Mesa's Vulkan driver programs from
     // whatever the pipeline has, nothing at all when the pipeline discards
