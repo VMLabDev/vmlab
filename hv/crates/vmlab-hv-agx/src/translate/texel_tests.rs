@@ -308,9 +308,9 @@ fn a_one_channel_store_takes_the_component_its_channel_names() {
 /// GZ31e: the encode of the 11-bit and 10-bit unsigned floats is exact on
 /// every value of the format, so a copy of a texel's bits through floats
 /// (Mesa's copy of an image into R11G11B10) gives the bits back: every
-/// pattern of both widths, denormals and NaNs included (a quiet NaN keeps
-/// its payload; the decode quiets a signalling one, as `f16_to_f32` does),
-/// and the rounding is once, to the nearest even.
+/// pattern of both widths, denormals and NaNs included (GZ33a: a NaN keeps
+/// its payload, signalling or quiet, as RADV's copy does), and the
+/// rounding is once, to the nearest even.
 #[test]
 fn every_value_of_the_packed_float_round_trips_bit_for_bit() {
     let r11 = format(4, Encoding::Rg11B10F, false);
@@ -319,10 +319,15 @@ fn every_value_of_the_packed_float_round_trips_bit_for_bit() {
         for p in 0..(1u32 << bits) {
             let mut word = [0u32; 4];
             word[0] = p << shift;
-            let back = r11.encode(r11.decode(word))[0] >> shift & ((1 << bits) - 1);
+            let value = r11.decode(word)[(shift / 11) as usize];
             let nan = p >> mb == 0x1f && p & ((1 << mb) - 1) != 0;
-            let want = if nan { p | 1 << (mb - 1) } else { p };
-            assert_eq!(back, want, "{width}-bit pattern {p:#x}");
+            if !nan {
+                // Every value but a NaN is the half float's of the bits.
+                let half = crate::exec::f16_to_f32((p << (10 - mb)) as u16);
+                assert_eq!(value, half.to_bits(), "{width}-bit pattern {p:#x}");
+            }
+            let back = r11.encode(r11.decode(word))[0] >> shift & ((1 << bits) - 1);
+            assert_eq!(back, p, "{width}-bit pattern {p:#x}");
         }
     }
     let one = |v: f32| r11.encode(f([v, 0.0, 0.0, 0.0]))[0];

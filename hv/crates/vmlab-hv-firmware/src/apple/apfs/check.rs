@@ -234,6 +234,34 @@ pub fn check(src: &dyn Source) -> Report {
     checker.report
 }
 
+/// The blocks one volume uses, as the checker counts them (S8, O35):
+/// its superblock, its object map with every block the map names that is
+/// not deleted, its trees, its file data, its snapshots. `partial` names
+/// what of the volume the walk does not reach, and `report` what of its
+/// rules the volume breaks (AW7's reader; card MC12c-w4).
+pub struct VolumeBlocks {
+    pub used: Blocks,
+    pub partial: Vec<String>,
+    pub report: Report,
+}
+
+/// Walk the volume `v` of `c` as [`check`] walks it, alone.
+pub fn volume_blocks(c: &Container<'_>, v: &Volume) -> VolumeBlocks {
+    let mut checker = Checker {
+        c,
+        report: Report::default(),
+        used: Blocks::new(),
+        partial: Vec::new(),
+    };
+    checker.used.add(v.addr, 1);
+    checker.volume(v);
+    VolumeBlocks {
+        used: checker.used,
+        partial: checker.partial,
+        report: checker.report,
+    }
+}
+
 struct Checker<'c, 's> {
     c: &'c Container<'s>,
     report: Report,
