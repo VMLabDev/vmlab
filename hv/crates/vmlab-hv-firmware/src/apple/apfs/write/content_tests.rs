@@ -481,7 +481,10 @@ fn a_bad_chunk_of_the_resource_fork_is_refused_by_name() {
         (empty, "chunk 1 of the resource fork ends at byte"),
         (back, "not after its start"),
         (too_long, "chunk 0 of the resource fork takes 65538 bytes"),
-        (shifted, "chunk 0: a stored piece holds 65535 bytes, not 65536"),
+        (
+            shifted,
+            "chunk 0: a stored piece holds 65535 bytes, not 65536",
+        ),
     ] {
         let e = decompressed(&attr, Some(&f), 1 << 20).unwrap_err();
         assert!(e.contains(why), "{why}: {e}");
