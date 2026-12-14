@@ -683,7 +683,7 @@ mod tests {
         std::fs::write(share_dir.join("hello.txt"), b"hi").unwrap();
 
         // The unprivileged passdb requires a real Unix account; use ours.
-        let user = super::super::config::current_unix_user();
+        let user = super::super::config::current_unix_user().unwrap();
         let pass = "TestPass123abc";
 
         // Twice: the second start finds the passdb (kept with the lab) from
@@ -793,7 +793,7 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("secret.txt"), b"s").unwrap();
 
-        let user = super::super::config::current_unix_user();
+        let user = super::super::config::current_unix_user().unwrap();
         let pass = "TestPass123abc";
         let config_for = |port| SmbConfig {
             listen_port: port,
@@ -897,7 +897,7 @@ mod tests {
         std::fs::write(new_dir.join("hello.txt"), b"hi").unwrap();
         std::fs::write(old_dir.join("readme.txt"), b"hi").unwrap();
 
-        let user = super::super::config::current_unix_user();
+        let user = super::super::config::current_unix_user().unwrap();
         let pass = "TestPass123abc";
         let share = |name: &str, dir: &PathBuf, smb1| ShareDef {
             name: name.to_string(),
@@ -1077,7 +1077,7 @@ mod tests {
         std::fs::create_dir_all(&shared).unwrap();
         std::fs::write(shared.join("hello.txt"), b"hi").unwrap();
 
-        let user = super::super::config::current_unix_user();
+        let user = super::super::config::current_unix_user().unwrap();
         let pass = "TestPass123abc";
         let config_for = |port| SmbConfig {
             listen_port: port,
