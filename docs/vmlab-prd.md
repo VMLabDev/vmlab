@@ -362,6 +362,8 @@ A running VM can be handed a USB device plugged into the host, and given it back
 
 **Selectors.** A device is named by `<vid>:<pid>`, `<vid>:<pid>@<serial>` or `port:<bus>-<port>[.<port>...]`. A selector matching nothing is refused; one matching several is refused with every candidate listed by its `port:` selector.
 
+Embedded template first-boot scripts cannot call `usb_attach` or `usb_attach_force` successfully on any machine, even with `usb = true`. Both return an error naming the target before selector resolution. Use a lab provision or the CLI to attach host devices.
+
 **Attach** (`machine.usb_attach`; `vmlab usb attach`; wscript `usb_attach`) refuses, in this order:
 
 1. A container — USB passthrough is for VMs.
