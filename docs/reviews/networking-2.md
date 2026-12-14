@@ -512,10 +512,11 @@ themselves.
   never sends it data and probes its window once a second for as long as
   the guest answers (`src/net/nat/vtcp.rs:374`, `:503-511`). It harms only
   itself, and holds one of its own slots.
-- N18. A query for a name under the lab's own suffix that the zone does not
-  hold is forwarded to the host's upstream resolver
-  (`src/net/dns.rs:284-288`), which so learns names of machines that are
-  mistyped or not yet up. The UDP forward's receive loop repeats a failing
+- N18. **Only the DNS issue was fixed in #2343.** `DnsZone::lookup` returns
+  NXDOMAIN for unknown names at or below the configured suffix, keeping
+  mistyped or unregistered machine names off the upstream resolver.
+  **UDP forwarding and SMB redirects remain open.** The UDP forward's
+  receive loop repeats a failing
   `recv_from` without a pause (`src/net/nat/forward.rs:143-149`), which the
   fix of F11 changed for the TCP loop only. Per-machine SMB redirects are
   granted to the whole segment: the guard admits any guest to every

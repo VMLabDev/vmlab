@@ -48,7 +48,7 @@ pub const ANSWER_TTL: u32 = 60;
 // ---------------------------------------------------------------------------
 
 /// Result of a zone lookup, in precedence order: sinkhole verdicts first,
-/// then exact records, then wildcards, then forward-if-upstream.
+/// then exact records, then wildcards. Only external misses can forward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DnsAnswer {
     A(Ipv4Addr),
@@ -95,7 +95,7 @@ pub struct DnsZone {
     /// Lab DNS suffix (default `vmlab.internal`); [`DnsZone::register`]
     /// appends it to bare names.
     pub suffix: String,
-    /// Upstream resolver for unmatched queries; `None` means NXDOMAIN.
+    /// Upstream resolver for external misses. Without one, all misses get NXDOMAIN.
     pub upstream: Option<SocketAddr>,
     /// Exact FQDN → address (auto-registrations and exact static entries).
     records: HashMap<String, RecordEntry>,
@@ -150,11 +150,17 @@ impl DnsZone {
         self.next_id
     }
 
+    /// Match the zone apex or a descendant on a DNS label boundary.
+    fn is_local(&self, name: &str) -> bool {
+        name.strip_suffix(&self.suffix)
+            .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+    }
+
     /// Fully qualify a name against the zone suffix (no-op when it already
     /// carries it).
     fn fqdn(&self, name: &str) -> String {
         let n = normalize(name);
-        if n == self.suffix || n.ends_with(&format!(".{}", self.suffix)) {
+        if self.is_local(&n) {
             n
         } else {
             format!("{n}.{}", self.suffix)
@@ -242,8 +248,8 @@ impl DnsZone {
     }
 
     /// Resolve a query name. Precedence: sinkhole (most-specific pattern
-    /// wins, declaration order breaks ties) > exact record > wildcard >
-    /// forward-if-upstream-else-NXDOMAIN.
+    /// wins, declaration order breaks ties) > exact record > wildcard.
+    /// The zone is authoritative for its suffix, including missing names.
     pub fn lookup(&self, qname: &str) -> DnsAnswer {
         let name = normalize(qname);
 
@@ -274,7 +280,7 @@ impl DnsZone {
             return DnsAnswer::A(w.ip);
         }
 
-        if self.upstream.is_some() {
+        if self.upstream.is_some() && !self.is_local(&name) {
             DnsAnswer::Forward
         } else {
             DnsAnswer::Nxdomain
@@ -854,6 +860,7 @@ mod tests {
         let m = udp.payload();
         let id = u16::from_be_bytes([m[0], m[1]]);
         assert_ne!(m[2] & 0x80, 0, "QR must be set on responses");
+        assert_ne!(m[2] & 0x04, 0, "AA must be set on local responses");
         let rcode = m[3] & 0x0F;
         let ancount = u16::from_be_bytes([m[6], m[7]]);
         // Skip the echoed question.
@@ -1085,6 +1092,27 @@ mod tests {
         assert_eq!(rcode, RCODE_NOERROR);
         assert_eq!(ancount, 1);
         assert_eq!(answer, Some((QTYPE_A, ANSWER_TTL, ip(10))));
+    }
+
+    #[test]
+    fn local_misses_stay_authoritative_with_an_upstream() {
+        let mut zone = DnsZone::new("Lab.Example.");
+        zone.upstream = Some(upstream());
+        let server = DnsServer::new(zone);
+
+        for name in ["lab.example", "missing.LAB.example", "vm.dev.lab.example"] {
+            for qtype in [QTYPE_A, QTYPE_AAAA, QTYPE_ANY, QTYPE_CNAME] {
+                let frame = query_frame(7, name, qtype);
+                let DnsAction::Reply(reply) = server.handle(&frame, SERVER_MAC) else {
+                    panic!("expected a local reply for {name} type {qtype}");
+                };
+                assert_eq!(parse_reply(&reply), (7, RCODE_NXDOMAIN, 0, None));
+            }
+        }
+        assert!(matches!(
+            server.handle(&query_frame(8, "otherlab.example", QTYPE_A), SERVER_MAC),
+            DnsAction::ForwardUpstream { .. }
+        ));
     }
 
     #[test]
