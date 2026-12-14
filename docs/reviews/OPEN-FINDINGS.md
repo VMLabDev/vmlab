@@ -270,16 +270,16 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | F14 | A VGA mode of height 0 makes every publish fail | fixed | #1072 (`98350f65`) |
 | F15 | `gui = true` on a template build opens no viewer, and says the wrong thing | fixed | #1073 (`de0f189c`) |
 | N16 | First-pass N8–10 and N12 persist for stream and input peers | open | N8–10 fixed by #2285; N12 remains, `src/hvdisplay.rs:280` · W040 |
-| N17 | Leased CPU copy increments sequence separately | open | `hv/crates/vmlab-hv-display/src/core.rs:962` · W043 |
+| N17 | Leased CPU copy increments sequence separately | fixed | #2311 |
 | N18 | Pointer input captures full screens for dimensions | open | `src/labd/display/mod.rs:147` · W044 |
 | N19 | PNG conversion runs on async workers | open | `src/labd/hypervisor/vmlab_hv/display.rs:72` · W044 |
 | N20 | GPU captures still use RFB | open | `src/labd/display/mod.rs:122` · W044 |
 | N21 | Button state changes before successful delivery | open | `src/labd/hypervisor/vmlab_hv/display.rs:100` · W045 |
 | N22 | Pointer events repeat unchanged button masks | open | `hv/crates/vmlab-hv-display/src/rfb.rs:179` · W045 |
 | N23 | Ungrabbed keyboard input is lost | open | `hv/crates/vmlab-hv-viewer/src/input.rs:247` · W046 |
-| N24 | Native viewer inherits terminal and session | open | `src/viewer.rs:50` · W047 |
-| N25 | Target substitution precedes whitespace splitting | open | `src/viewer.rs:214` · W047 |
-| N26 | Arbitrary fallback port can underflow display number | open | `src/cli/console.rs:164` · W047 |
+| N24 | Native viewer inherits terminal and session | fixed | #2312 |
+| N25 | Target substitution precedes whitespace splitting | fixed | #2312 |
+| N26 | Arbitrary fallback port can underflow display number | fixed | #2312 |
 | N27 | Letterbox input deliberately clamps to guest bounds | not a fault | `hv/crates/vmlab-hv-viewer/src/input.rs:290` |
 | N28 | Viewer depends on server pidfd availability | open | `hv/crates/vmlab-hv-viewer/src/connection.rs:99` · W046 |
 | N29 | Stale CPU fallback can cause repeated reconnects | open | `hv/crates/vmlab-hv-display/src/core.rs:951` · W048 |
@@ -362,7 +362,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N4 | PAM script places environment in process arguments | open | `guest/agent/src/unix/login.rs:443` · W064 |
 | N5 | Root selects a login without password authentication | not a fault | `guest/agent/src/unix/login.rs:474` |
 | N6 | Terminal socket access depends on umask and directory privacy | open | `src/labd/vm_agent.rs:3254` · W065 |
-| N7 | Directory iteration errors are skipped | open | `guest/agent/src/fileops.rs:407` · W066 |
+| N7 | Directory iteration errors are skipped | fixed | #2314 · W066 |
 | N8 | Legacy JSON nesting consumes native stack | open | `guest/agent-legacy/src/json.c:84` · W067 |
 | N9 | Legacy integer parsing and window updates can wrap | open | `guest/agent-legacy/src/json.c:313` · W067 |
 | N10 | Windows conversion accepts overlong encodings | open | `guest/agent-legacy/src/plat_win32.c:101` · W067 |
@@ -390,7 +390,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N5 | Time updates open files for writing | open | `guest/agent/src/fileops.rs:359` · W070 |
 | N6 | Protocol mismatch stops control reader even after boot | open | `src/labd/container_ctl.rs:124` · W071 |
 | N7 | Windows time adjustment can mimic a reboot | open | `src/labd/boot_id.rs:58` · W072 |
-| N8 | Directory iterator errors still disappear | open | `guest/agent/src/fileops.rs:407` · W066 |
+| N8 | Directory iterator errors still disappear | fixed | #2314 · W066 |
 | N9 | Session sockets change mode only after bind | open | `src/labd/app_share.rs:448` · W004 |
 
 ## [install-release.md](install-release.md)
@@ -1264,11 +1264,9 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W039 | Bound display peers and validate pixel descriptors | `display` N8, N9, N10 · `display-2` N16 | M | neither |
 | W040 | Input reconnect and event handling | `display` N11, N12 | M | neither |
 | W042 | Report unsupported keysyms | `display` N14 | S | neither |
-| W043 | CPU copy sequencing | `display-2` N17 | S | neither |
 | W044 | Reduce capture and PNG work | `display-2` N18, N19, N20 | M | VM |
 | W045 | Pointer and key delivery | `display-2` N21, N22, N30 | M | neither |
 | W046 | Viewer input and host compatibility | `display-2` N23, N28 | M | VM |
-| W047 | Viewer process and address arguments | `display-2` N24, N25, N26 | S | neither |
 | W048 | Persist frame import fallback | `display-2` N29 | M | VM |
 | W049 | Arm variable store updates | `firmware` N3 | M | VM |
 | W050 | Verify archives before caching | `firmware` N5 | S | neither |
@@ -1287,7 +1285,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W063 | Record decoding and memory use | `guest-agents` N1, N2 | M | neither |
 | W064 | Unix login arguments, identity and working directory | `guest-agents` N3, N4 · `guest-agents-2` N3, N4 | M | VM |
 | W065 | Terminal socket privacy | `guest-agents` N6 | S | neither |
-| W066 | Report iterator errors | `guest-agents` N7 · `guest-agents-2` N8 | S | neither |
 | W067 | Legacy parser limits and DOS stack | `guest-agents` N8, N9, N10 · `legacy-agents` N2 | M | VM |
 | W068 | Guest text in script and terminal output | `guest-agents` N13 · `wscript` N4 | M | neither |
 | W069 | Pull link handling and space reserve | `guest-agents-2` N1, N2 · `wscript` N2 | M | neither |

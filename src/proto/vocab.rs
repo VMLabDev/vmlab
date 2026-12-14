@@ -568,6 +568,12 @@ vocabulary! {
             machine: String,
             request: vmlab_hv_proto::debug::DebugRequest,
         },
+        /// Ask a running VM to keep the given MiB of RAM.
+        #[one_way("cli", "The operator sets live memory targets through the CLI.")]
+        MachineBalloon = "machine.balloon" {
+            machine: String,
+            target_mib: u64,
+        },
         /// The machine's guest IP, optionally for one NIC index.
         #[one_way(
             "cli",
