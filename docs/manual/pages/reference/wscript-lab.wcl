@@ -456,14 +456,16 @@ SRC
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
-      | "`host_port`" | "int" | "The host port to listen on, bound on every host address." |
+      | "`host_port`" | "int" | "The requested host port. Use `0` to let the host choose a free port." |
       | "`vm`" | "string" | "The machine whose port to reach, by name." |
       | "`guest_port`" | "int" | "The port inside that machine." |
   }
   p <<DOC
-    Returns the forward's id. The forward is TCP only and is resolved once: the
-    machine's first agent-reported IPv4 address at the time of the call, so
-    the machine must be up and leased. It fails when either port is out of
+    Returns the TCP port the host actually bound. The forward listens on
+    every host address unless worktree isolation limits it to loopback.
+    Under isolation a fixed port may shift, so use the returned port to connect.
+    The forward resolves the machine's IPv4 address on this segment once,
+    when installed. It fails when either port is out of
     range, when the machine does not exist, when the agent reports no IPv4
     address yet, when the segment has no NAT (a forward needs egress to
     originate the guest-side connection), when the host port is already in
@@ -476,7 +478,8 @@ fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let Ok(web) = lab.container("web") else { return }
     let r = web.wait_ready(120)
-    let id = lan.forward(8080, "web", 80)
+    let port = lan.forward(0, "web", 80).expect("forward")
+    lab.log(fmt("Web server on port {}", port))
 }
 SRC
   }

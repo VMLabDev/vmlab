@@ -11579,24 +11579,19 @@ fn main(lab: Lab) {
                 .switch
                 .add_channel_port(PortClass::Guest { isolated: false })
         };
-        // A port that was free a moment ago; `seg.forward()` takes a number.
-        let host_port = std::net::TcpListener::bind("0.0.0.0:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        // Ask for an automatic port and connect using only the value
+        // reported to the script (docs/reviews/wscript.md N5).
+        let script = r#"use vmlab
 
-        let script = format!(
-            r#"use vmlab
-
-fn main(lab: Lab) {{
+fn main(lab: Lab) {
     let lan = lab.segment("lan").expect("segment")
-    let id = lan.forward({host_port}, "rogue", 80).expect("forward")
-    lab.log("forward " + fmt("{{}}", id))
-}}
+    let port = lan.forward(0, "rogue", 80).expect("forward")
+    lab.log(fmt("{}", port))
+}
 "#
-        );
-        let sink: crate::scripting::OutputSink = Arc::new(|_: String| {});
+        .to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: crate::scripting::OutputSink = Arc::new(move |line| tx.send(line).unwrap());
         crate::scripting::run_script_source(
             lab.clone(),
             script,
@@ -11609,6 +11604,8 @@ fn main(lab: Lab) {{
         .await
         .expect("script");
 
+        let host_port: u16 = rx.try_recv().unwrap().trim().parse().unwrap();
+        assert_ne!(host_port, 0);
         // Held open: the forward opens toward the guest once it accepts.
         let _client = tokio::net::TcpStream::connect(("127.0.0.1", host_port))
             .await

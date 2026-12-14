@@ -468,12 +468,10 @@ review.
   escape sequences on that path by search (`src/cli`, `src/proto`,
   `src/labd/provisioning.rs`). `vmlab exec` has the same property, so it is
   not a script fault.
-- N5. `seg.forward` returns the forward's id, not its port
-  (`runner.rs:392-412`). With `host_port = 0`, or with a port shifted under
-  worktree isolation, the script cannot learn the port (the shift is only in
-  the `forward.installed` event). No script method removes a forward, so the
-  id has no use. A script forward does not follow the machine to a new
-  address after a restart, as a declared forward does.
+- N5. Fixed in card #2371. `seg.forward` now returns the bound host port,
+  including automatic ports and ports shifted under worktree isolation
+  (`src/scripting/runner.rs`, `SegmentHandle::add_forward`). A script forward
+  still resolves the guest address once at installation.
 - N6. `m.logs(n)` reads the whole console log and fails on one byte that is
   not UTF-8 (`src/labd/vm.rs:2736-2745`). This is
   `docs/reviews/containers.md` F4. It holds for a VM's serial log too.

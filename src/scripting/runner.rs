@@ -506,16 +506,14 @@ impl SegmentHandle {
         };
         let port = family.as_ref().map_or(host_port, |(_, _, port)| *port);
         let host_addr = std::net::SocketAddr::from((bind, port));
-        let id = self.with_services(|s| {
-            let id = s
-                .add_forward(host_addr, guest_ip, guest_port, Proto::Tcp)
-                .map(|(id, _)| id as i64)?;
+        let bound_port = self.with_services(|s| {
+            let (_, bound_port) = s.add_forward(host_addr, guest_ip, guest_port, Proto::Tcp)?;
             // As a declared forward does: the engine frames what it sends to
             // this address to the NIC that holds it.
             if let Some(mac) = guest_mac {
                 s.learn_mac(guest_ip, mac);
             }
-            Ok(id)
+            Ok(bound_port)
         })?;
         if let Some((locked, record, _)) = family {
             locked.save(&record).map_err(|e| format!("{e:#}"))?;
@@ -533,7 +531,7 @@ impl SegmentHandle {
                 );
             }
         }
-        Ok(id)
+        Ok(i64::from(bound_port))
     }
 
     /// Connect (`enable`) or disconnect this segment and `other` for daemon

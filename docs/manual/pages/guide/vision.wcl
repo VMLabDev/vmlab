@@ -208,11 +208,15 @@ takes the same choices as `--scale` and `--layout`.
 DOC
 
   p <<'DOC'
-`m.wait_for_text(pattern, timeout_secs)` grabs the screen once a second, runs
-OCR over the whole of it and returns as soon as the regex matches.
+`m.wait_for_text(pattern, timeout_secs)` runs OCR over the whole screen
+and waits one second after each miss before trying again.
 `m.wait_for_text_opts(pattern, timeout_secs, opts)` reads each grab the way
 `ocr_opts` does; a region makes each attempt faster and keeps the rest of the
-screen from matching. The returned `TextMatch` carries only the matched
+screen from matching. Give either wait enough time for at least one capture
+and OCR pass. The deadline cuts off even the first pass. With zero seconds
+both text waits skip capture, while `wait_for_image` checks once.
+Use `ocr` or `ocr_opts` for a single read.
+The returned `TextMatch` carries only the matched
 text in `text`. OCR is
 fuzzy: different tesseract versions read edge glyphs differently, and a VGA
 text console's `w` and `~` still come back as `u` and `™`, so match a
