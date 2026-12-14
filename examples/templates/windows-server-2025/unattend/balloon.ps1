@@ -3,7 +3,8 @@ $source = Join-Path $PSScriptRoot 'drivers\balloon'
 
 # Stage the signed package even when the build VM has no balloon device.
 pnputil.exe /add-driver "$source\balloon.inf" /install
-if ($LASTEXITCODE -notin 0, 3010) {
+# 259 means no matching device needs this driver. Verify staging below.
+if ($LASTEXITCODE -notin 0, 259, 3010) {
     throw "pnputil failed for balloon.inf ($LASTEXITCODE)"
 }
 if (!(Get-WindowsDriver -Online | Where-Object { (Split-Path $_.OriginalFileName -Leaf) -eq 'balloon.inf' })) {
