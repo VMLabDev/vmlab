@@ -246,6 +246,8 @@ type Vm {
   @range(1) cpus: i64?
   @doc("RAM as a byte size, e.g. `8GiB`/`512MiB`; inherited if omitted")
   memory: std.ByteSize?
+  @doc("Allow Linux KSM to merge anonymous guest RAM. Off by default. Keep off for untrusted samples.")
+  ksm: bool?
   @doc("Primary disk size, e.g. `64GiB` — scratch VMs only (rejected on cloned VMs)")
   disk: std.ByteSize?
   @doc("Path to an ISO to attach as a CD-ROM (relative to lab root)")
@@ -404,6 +406,8 @@ type Container {
   @range(1) cpus: i64?
   @doc("RAM for the micro-VM, e.g. `512MiB`; inherited from `profile` if omitted — one of the two must supply it")
   memory: std.ByteSize?
+  @doc("Allow Linux KSM to merge anonymous guest RAM. Off by default. Keep off for untrusted samples.")
+  ksm: bool?
   @doc("Hypervisor that runs the micro-VM: `qemu` | `vmlab` (vmlab-hv: x86_64 under KVM, PRD §22); unset = the host config's default for containers, itself `qemu` unless set")
   @options(["qemu", "vmlab"]) hypervisor: utf8?
   @doc("VM/container names this one starts after, once each is ready — start order only, never their provisioning (no cycles)")

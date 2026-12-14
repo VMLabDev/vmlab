@@ -35,6 +35,9 @@ pub struct MachineDescription {
     /// Exit cleanly with shutdown{guest_reset} instead of resetting in place.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exit_on_reset: bool,
+    /// Request Linux same-page merging on private anonymous guest RAM.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ksm: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vfio: Vec<VfioDevice>,
     #[serde(default, skip_serializing_if = "Machine::is_microvm")]
@@ -208,6 +211,26 @@ impl std::fmt::Debug for AppleSmc {
 }
 
 impl MachineDescription {
+    /// In-process shares on Arm virt still use anonymous guest RAM.
+    pub fn uses_memfd_ram(&self) -> bool {
+        matches!(self.machine, Machine::Pc | Machine::Apple(_))
+            || (matches!(self.machine, Machine::Microvm | Machine::Q35) && !self.shares.is_empty())
+    }
+
+    pub fn ksm_warning(&self) -> Option<String> {
+        if !self.ksm {
+            return None;
+        }
+        let reason = if !self.vfio.is_empty() {
+            "VFIO pins guest RAM"
+        } else if self.uses_memfd_ram() {
+            "guest RAM is backed by a shared memfd"
+        } else {
+            return None;
+        };
+        Some(format!("{}: KSM has no effect because {reason}", self.name))
+    }
+
     pub fn redacted(&self) -> Self {
         let mut description = self.clone();
         if let Some(smc) = &mut description.applesmc {

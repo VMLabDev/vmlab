@@ -1035,6 +1035,7 @@ fn real_kernel_boots_and_resets() {
         window_display: None,
         fw_cfg: vec![],
         exit_on_reset: true,
+        ksm: false,
         vfio: vec![],
         machine: Default::default(),
         cpu: Default::default(),

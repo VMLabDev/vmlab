@@ -587,6 +587,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
     let profile = r.string("profile").unspan();
     let cpus = r.int_at_least("cpus", 1).unspan();
     let memory = r.size("memory").unspan();
+    let ksm = r.bool("ksm").unspan().unwrap_or(false);
     let disk = r.size("disk").unspan();
     let cdrom = r.path("cdrom").unspan();
     let floppy = r.path("floppy").unspan();
@@ -678,6 +679,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
         profile,
         cpus,
         memory,
+        ksm,
         disk,
         cdrom,
         floppy,
@@ -776,6 +778,7 @@ fn extract_container(b: &Block, issues: &mut IssueList) -> Option<Container> {
     let profile = r.string("profile").unspan();
     let cpus = r.int_at_least("cpus", 1).unspan();
     let memory = r.size("memory").unspan();
+    let ksm = r.bool("ksm").unspan().unwrap_or(false);
     let hypervisor = r.keyword("hypervisor", HypervisorKind::NAMES).unspan();
     let depends_on = r.string_list("depends_on");
     let depends_on_provision = r.string_list("depends_on_provision");
@@ -840,6 +843,7 @@ fn extract_container(b: &Block, issues: &mut IssueList) -> Option<Container> {
         profile,
         cpus,
         memory,
+        ksm,
         hypervisor,
         depends_on,
         depends_on_provision,

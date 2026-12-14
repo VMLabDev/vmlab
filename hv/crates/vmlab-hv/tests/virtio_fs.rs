@@ -292,6 +292,7 @@ fn machine(dir: &Dir, share: &Path, initrd: &Path, read_only: bool) -> MachineDe
         window_display: None,
         fw_cfg: vec![],
         exit_on_reset: false,
+        ksm: false,
         vfio: vec![],
         machine: Default::default(),
         cpu: Default::default(),
