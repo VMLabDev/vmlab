@@ -124,7 +124,7 @@ SRC
       | "`name`" | "utf8" | "required" | "Variable name." |
       | "`value`" | "utf8" | "required" | "Variable value." |
   }
-  p "A name that is empty or contains `=` is rejected."
+  p "Each name must be unique within the container. Names are case-sensitive, must be nonempty and cannot contain `=`."
 
   h2 "volume {}"
   p <<DOC
@@ -149,7 +149,11 @@ SRC
     Validation rejects a volume with both `host` and `name`, or neither. A
     `host` path must be a directory under the lab root. A `name` becomes a
     directory name, so it cannot be empty, `.`, `..`, or contain a slash.
-    `target` must start with `/`. Named volumes are lab-scoped: they survive
+    Each `target` must be an absolute path below the container root and unique
+    within the container. Validation compares paths case-sensitively after
+    collapsing repeated slashes and resolving `.` and `..` without following
+    symlinks. For example, `/data/` and `/data` count as the same target.
+    Named volumes are lab-scoped: they survive
     `down` and a per-container destroy, and only lab `destroy` removes them.
     Volume contents are outside snapshot scope.
   DOC

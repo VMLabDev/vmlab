@@ -1112,6 +1112,11 @@ VM and container names share one namespace: DNS, `depends_on` waves,
 across both kinds. A container with no NICs is valid — air-gapped, still
 reachable via `exec`/`cp` over the agent channel — unless it declares
 volumes, which are network-mounted (validation error, mirroring §7.5).
+Within each container, `env` names and `volume` targets must each be unique.
+Both comparisons are case-sensitive. Validation compares absolute targets
+after collapsing repeated slashes and resolving `.` and `..` lexically,
+stopping at the container root. A volume cannot target that root.
+
 **The BusyBox shim is a fallback, last on `PATH`.** cinit copies a static
 BusyBox into every container's scratch layer at `/.vmlab/busybox`, with an
 applet directory `/.vmlab/bin`, so a distroless image with no shell still gets
