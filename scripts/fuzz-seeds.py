@@ -36,6 +36,16 @@ payload = json.dumps({"type": "hello", "proto_version": 1, "token": "seed"}).enc
 (agent / "hello").write_bytes(b"VMLB" + struct.pack("<IBI", len(payload), 0, 0) + payload)
 (agent / "data").write_bytes(b"VMLB" + struct.pack("<IBI", 3, 1, 7) + b"abc")
 
+channels = root / "agent_records" / "corpus"
+channels.mkdir(parents=True, exist_ok=True)
+reply = b'{"id":1,"reply":"data"}'
+(channels / "fileops").write_bytes(struct.pack("<II", len(reply), 3) + reply + b"abc")
+for name, record in [
+    ("watch", b'{"record":"batch","entries":[{"path":"file"}]}'),
+    ("app", b'{"record":"window_closed","id":1}'),
+]:
+    (channels / name).write_bytes((struct.pack("<I", len(record)) + record) * 2)
+
 
 def checksum(data):
     if len(data) % 2:
