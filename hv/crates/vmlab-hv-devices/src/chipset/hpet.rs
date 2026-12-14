@@ -93,8 +93,7 @@ impl Hpet {
             }
             if timer.config & 2 != 0 {
                 self.status |= 1 << index;
-            } else {
-                let route = self.route(index);
+            } else if let Some(route) = self.route(index) {
                 self.irqs[route].set_level(true);
                 self.irqs[route].set_level(false);
             }
@@ -102,20 +101,24 @@ impl Hpet {
         self.update_irqs();
     }
 
-    fn route(&self, index: usize) -> usize {
+    // Keep the programmed selector readable even when it has no output.
+    fn route(&self, index: usize) -> Option<usize> {
         if self.legacy_replacement() && index < 2 {
-            if index == 0 { 2 } else { 8 }
-        } else {
-            ((self.timers[index].config >> 9) & 31) as usize
+            return Some(if index == 0 { 2 } else { 8 });
         }
+        let route = ((self.timers[index].config >> 9) & 31) as usize;
+        (ROUTES & (1 << route) != 0).then_some(route)
     }
 
     fn update_irqs(&self) {
         let mut levels = [false; 32];
         for i in 0..3 {
-            if self.config & 1 != 0 && self.status & (1 << i) != 0 && self.timers[i].config & 6 == 6
+            if self.config & 1 != 0
+                && self.status & (1 << i) != 0
+                && self.timers[i].config & 6 == 6
+                && let Some(route) = self.route(i)
             {
-                levels[self.route(i)] = true;
+                levels[route] = true;
             }
         }
         for (irq, high) in self.irqs.iter().zip(levels) {
@@ -299,6 +302,33 @@ mod tests {
         hpet.read(offset, &mut data);
         u64::from_le_bytes(data)
     }
+    #[test]
+    fn hpet_delivers_only_advertised_routes() {
+        for mode in [4u64, 6] {
+            for route in 0..32 {
+                let lines: [Arc<Line>; 32] = std::array::from_fn(|_| Arc::new(Line::default()));
+                let mut hpet = Hpet::new(
+                    std::array::from_fn(|i| lines[i].clone() as Arc<dyn IrqLine>),
+                    Arc::new(|_| {}),
+                );
+                let routes = read(&mut hpet, 0x140) >> 32;
+                write(&mut hpet, 0x140, mode | (route << 9));
+                write(&mut hpet, 0x148, 1);
+                write(&mut hpet, 0x10, 1);
+                hpet.advance(10);
+                for (gsi, line) in lines.iter().enumerate() {
+                    let routed = gsi == route as usize && routes & (1 << route) != 0;
+                    assert_eq!(
+                        line.rises.load(Ordering::SeqCst),
+                        usize::from(routed),
+                        "mode {mode}, route {route}, GSI {gsi}"
+                    );
+                    assert_eq!(line.high.load(Ordering::SeqCst), routed && mode == 6);
+                }
+            }
+        }
+    }
+
     #[test]
     fn p4_hpet_comparators_level_edge_and_legacy() {
         let lines: [Arc<Line>; 32] = std::array::from_fn(|_| Arc::new(Line::default()));
