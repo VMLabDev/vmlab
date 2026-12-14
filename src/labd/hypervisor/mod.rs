@@ -82,6 +82,10 @@ pub trait Process: Send + Sync + 'static {
 /// an adapter does not have to stand up a protocol server to be usable.
 #[async_trait::async_trait]
 pub trait Control: Send + Sync + 'static {
+    fn balloon(&self) -> Option<&dyn Balloon> {
+        None
+    }
+
     /// Whole-machine debugging, when the running backend advertises it.
     fn debugger(&self) -> Option<Arc<dyn Debugger>> {
         None
@@ -164,6 +168,13 @@ pub trait Control: Send + Sync + 'static {
     fn media(&self) -> Option<Arc<dyn Media>> {
         None
     }
+}
+
+/// Guest RAM control on a running VM with a virtio balloon.
+#[async_trait::async_trait]
+pub trait Balloon: Send + Sync {
+    async fn set_target(&self, target_mib: u64) -> Result<()>;
+    async fn stats(&self) -> Result<crate::status::BalloonStatus>;
 }
 
 /// Optional whole-machine debugger capability.

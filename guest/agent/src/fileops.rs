@@ -192,10 +192,48 @@ enum Handle {
     Dir(Box<Mutex<DirCursor>>),
 }
 
-struct DirCursor {
-    iter: std::fs::ReadDir,
-    done: bool,
+struct DirCursor<I = std::fs::ReadDir> {
+    path: String,
+    iter: I,
     error: Option<OpError>,
+}
+
+impl<I: Iterator<Item = std::io::Result<std::fs::DirEntry>>> DirCursor<I> {
+    fn read(&mut self) -> Result<Reply, OpError> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        // The iterator may have advanced past an unreadable entry. A retry
+        // must never turn a partial listing into a successful one.
+        self.read_chunk()
+            .inspect_err(|e| self.error = Some(e.clone()))
+    }
+
+    fn read_chunk(&mut self) -> Result<Reply, OpError> {
+        let mut entries = Vec::new();
+        while entries.len() < READDIR_CHUNK {
+            let Some(entry) = self.iter.next() else {
+                return Ok(Reply::Entries { entries, eof: true });
+            };
+            let entry = entry.context(&self.path)?;
+            let name = entry.file_name().into_string().map_err(|_| OpError {
+                code: ErrorCode::Failure,
+                msg: format!("directory entry {:?} is not UTF-8", entry.path()),
+            })?;
+            let meta = entry.metadata().map_err(|e| OpError {
+                code: ErrorCode::of(&e),
+                msg: format!("{}: {e}", entry.path().display()),
+            })?;
+            entries.push(DirEntry {
+                name,
+                attrs: attrs_of(&meta),
+            });
+        }
+        Ok(Reply::Entries {
+            entries,
+            eof: false,
+        })
+    }
 }
 
 impl Session {
@@ -379,8 +417,8 @@ impl Session {
                 let iter = std::fs::read_dir(&path).context(&path)?;
                 ok(Reply::Handle {
                     handle: self.insert_handle(Handle::Dir(Box::new(Mutex::new(DirCursor {
+                        path,
                         iter,
-                        done: false,
                         error: None,
                     }))))?,
                 })
@@ -391,43 +429,7 @@ impl Session {
                     return Err(bad_handle());
                 };
                 let mut cursor = cursor.lock().expect("dir cursor lock");
-                if let Some(error) = &cursor.error {
-                    return Err(error.clone());
-                }
-                let mut entries = Vec::new();
-                while entries.len() < READDIR_CHUNK {
-                    match cursor.iter.next() {
-                        None => {
-                            cursor.done = true;
-                            break;
-                        }
-                        // An entry that vanished between the listing and the
-                        // stat is skipped, not fatal: a directory read is a
-                        // snapshot of something that keeps moving.
-                        Some(Err(_)) => continue,
-                        Some(Ok(entry)) => {
-                            let Ok(name) = entry.file_name().into_string() else {
-                                let error = OpError {
-                                    code: ErrorCode::Failure,
-                                    msg: format!("directory entry {:?} is not UTF-8", entry.path()),
-                                };
-                                // The iterator has advanced. Keep reporting the
-                                // error so a retry cannot return an incomplete listing.
-                                cursor.error = Some(error.clone());
-                                return Err(error);
-                            };
-                            let Ok(meta) = entry.metadata() else { continue };
-                            entries.push(DirEntry {
-                                name,
-                                attrs: attrs_of(&meta),
-                            });
-                        }
-                    }
-                }
-                ok(Reply::Entries {
-                    entries,
-                    eof: cursor.done,
-                })
+                ok(cursor.read()?)
             }
             Op::Mkdir {
                 path,
@@ -883,4 +885,44 @@ fn digest_file(path: &str) -> std::io::Result<(String, u64)> {
 
 pub fn hex(digest: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readdir_stops_on_iterator_error_and_remembers_it() {
+        let mut cursor = DirCursor {
+            path: "workspace".into(),
+            iter: std::iter::once(Err(std::io::Error::other("listing failed")))
+                .chain(std::iter::from_fn(|| panic!("retried a failed iterator"))),
+            error: None,
+        };
+        for _ in 0..2 {
+            let error = cursor.read().unwrap_err();
+            assert_eq!(error.code, ErrorCode::Failure);
+            assert_eq!(error.msg, "workspace: listing failed");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readdir_reports_metadata_failure_after_enumeration() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vanished");
+        File::create(&path).unwrap();
+        let entry = std::fs::read_dir(dir.path()).unwrap().next().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let mut cursor = DirCursor {
+            path: dir.path().display().to_string(),
+            iter: std::iter::once(entry),
+            error: None,
+        };
+        for _ in 0..2 {
+            let error = cursor.read().unwrap_err();
+            assert_eq!(error.code, ErrorCode::NoSuchFile);
+            assert!(error.msg.contains("vanished"));
+        }
+    }
 }

@@ -282,6 +282,10 @@ pub trait LabServices: Send + Sync + 'static {
 /// [`super::lab::LabRuntime::machine`].
 #[async_trait::async_trait]
 pub trait Machine: Send + Sync + 'static {
+    async fn set_balloon_target(&self, _target_mib: u64) -> Result<()> {
+        Err(crate::proto::CommandError::unsupported("balloon requires a VM").into())
+    }
+
     async fn debug_available(&self) -> bool {
         false
     }

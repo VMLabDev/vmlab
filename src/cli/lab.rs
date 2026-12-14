@@ -965,6 +965,12 @@ fn machine_detail(m: &MachineStatus) -> String {
                 vm.memory
                     .map_or("-".into(), crate::template::meta::format_size),
             );
+            if let Some(b) = &vm.balloon {
+                field("balloon_target", format!("{}MiB", b.target_mib));
+                field("balloon_actual_bytes", b.actual_bytes.to_string());
+                field("balloon_released_bytes", b.released_bytes.to_string());
+                field("balloon_stats", format!("{:?}", b.stats));
+            }
             // The stamp names its own component (`agent=<rev>`,
             // `agent-legacy=<rev>`); the field already says `agent=`.
             let agent = vm
@@ -1807,6 +1813,21 @@ pub fn cmd_vm_screenshot(vm_ref: &str, path: &str) -> Result<()> {
             .await
             .map_err(remote)?;
         println!("{}", result["path"].as_str().unwrap_or(path));
+        Ok(())
+    })
+}
+
+pub fn cmd_vm_balloon(vm_ref: &str, target_mib: u64) -> Result<()> {
+    rt()?.block_on(async {
+        let (lab, machine) = split_vm_ref(vm_ref)?;
+        let (_, client) = lab_client_for(lab).await?;
+        client
+            .send(LabRequest::MachineBalloon {
+                machine,
+                target_mib,
+            })
+            .await
+            .map_err(remote)?;
         Ok(())
     })
 }
@@ -3103,6 +3124,25 @@ mod tests {
             out.contains("state=stopping ready=no cached=yes hypervisor=vmlab health=- exit=-"),
             "got:\n{out}"
         );
+    }
+
+    #[test]
+    fn balloon_status_distinguishes_actual_ram_from_the_target() {
+        let MachineDetail::Vm(mut detail) = vm() else {
+            unreachable!()
+        };
+        detail.balloon = Some(crate::status::BalloonStatus {
+            target_mib: 512,
+            actual_bytes: 768 << 20,
+            released_bytes: 4096,
+            stats: vec![(4, 123)],
+        });
+        let m = addressed("vm", PowerState::Running, true, MachineDetail::Vm(detail));
+        let out = super::machine_detail(&m);
+        assert!(out.contains("balloon_target=512MiB balloon_actual_bytes=805306368"));
+        assert!(out.contains("balloon_released_bytes=4096 balloon_stats=[(4, 123)]"));
+        let json = serde_json::to_value(&m).unwrap();
+        assert_eq!(serde_json::from_value::<MachineStatus>(json).unwrap(), m);
     }
 
     /// The agent stamp already names its component, so it is shown once
