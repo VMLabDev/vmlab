@@ -349,9 +349,10 @@ No proving test, or not a fault by itself.
   which the minimum password age is to stop, was not run. Since card #609 the
   account is that machine's own, so a guest that changes it locks out only
   itself until the next server start.
-- N18. Temporary files of `SmbCredentials::load_or_create`
-  (`src/smb/config.rs:115-120`) stay in the machine's state directory when
-  the daemon dies between the write and the rename. Cosmetic.
+- N18. **Fixed in #2345.** `SmbCredentials::load_or_create` removes an
+  interrupted write's `.creds.tmp` under the directory lock before loading
+  or creating `creds`. Older generic temporary names cannot be distinguished
+  from unrelated files and are left alone.
 
 ## First-pass fixes I checked
 

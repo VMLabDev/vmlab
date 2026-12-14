@@ -366,9 +366,10 @@ line.
 
 ### Other notes for the lead
 
-- O1. `guest/cinit/src/ctl.rs:230` reads a line with no cap. The peer is
-  the host: low hostility, no card drafted. The QMP client that did the
-  same is removed (phase 3d C16).
+- O1. Fixed in #2340. `guest/cinit/src/ctl.rs` bounds command reads to
+  4 MiB including the newline plus one probe byte and drains excess input
+  through the newline. The host checks the same limit before sending.
+  The QMP client was removed in phase 3d C16.
 - O2. `net_frame` leaves the NAT engine out because `NatEngine::handle_frame`
   opens host sockets to the destination a frame names. A target for the guest
   TCP state machine (`nat/vtcp.rs`) needs the engine split from its sockets

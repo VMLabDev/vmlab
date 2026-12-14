@@ -172,7 +172,9 @@ SRC
     An unprivileged Samba holds one account, the host user's, so vmlab runs
     one `smbd` for each machine that shares over SMB. Each has its own
     password, kept in `.vmlab/smb/machines/<machine>/creds`, its own host
-    port, and that machine's shares alone. The gateway sends a machine's
+    port, and that machine's shares alone. If a write stops before vmlab
+    replaces `creds`, the next credential load removes the unfinished
+    `.creds.tmp` file and reuses any valid `creds`. The gateway sends a machine's
     connections to port 445 to its own server, told by its NIC address.
     The user name is the same for every machine. The servers answer no RPC
     pipe, so a guest cannot change the password, and `net view` against the
