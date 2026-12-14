@@ -305,7 +305,7 @@ def release_checkout(tmp_path, docker=STUB_DOCKER,
     """A committed checkout with the release scripts and a `.gitignore`, and the
     environment in which `docker` is the stub. Returns (checkout, env, state)."""
     checkout = tmp_path / 'checkout'
-    for name in (*scripts, 'guest/build-asset.sh'):
+    for name in (*scripts, 'scripts/release-untracked.sh', 'guest/build-asset.sh'):
         (checkout / name).parent.mkdir(parents=True, exist_ok=True)
         (checkout / name).write_bytes((ROOT / name).read_bytes())
         (checkout / name).chmod(0o755)
@@ -322,8 +322,34 @@ def release_checkout(tmp_path, docker=STUB_DOCKER,
     state = tmp_path / 'docker-state'
     env = {k: v for k, v in os.environ.items() if not k.startswith('VMLAB_')}
     env.update(PATH=f"{bin_dir}:{env['PATH']}", STUB_DOCKER_STATE=str(state),
+               GIT_ALLOW_PROTOCOL='file',
                STUB_DOCKER_BUILD='release', XDG_CACHE_HOME=str(tmp_path / 'cache'))
     return checkout, env, state
+
+
+def release_remote(checkout, repo):
+    """Route only the expected GitHub repository to a local Git remote."""
+    remote = checkout.parent / 'remote.git'
+    subprocess.run(['git', 'clone', '-q', '--bare', str(checkout), str(remote)], check=True)
+    subprocess.run(['git', '-C', str(checkout), 'config', f'url.{remote}.insteadOf',
+                    f'https://github.com/{repo}.git'], check=True)
+    return remote
+
+
+@pytest.mark.parametrize('location', ['local', 'remote', 'unreachable'])
+def test_release_tag_preflight(tmp_path, location):
+    checkout, env, state = release_checkout(tmp_path)
+    env['VMLAB_RELEASE_REPO'] = 'example/project'
+    if location != 'unreachable':
+        remote = release_remote(checkout, env['VMLAB_RELEASE_REPO'])
+        target = checkout if location == 'local' else remote
+        subprocess.run(['git', '-C', str(target), 'tag', 'v9.9.9'], check=True)
+    result = subprocess.run([str(checkout / 'scripts/release-local.sh'), '--version', '9.9.9'],
+                            capture_output=True, text=True, env=env)
+    assert result.returncode != 0
+    expected = 'cannot check tag v9.9.9' if location == 'unreachable' else 'tag v9.9.9 exists already'
+    assert expected in result.stderr, result.stderr
+    assert not state.exists()
 
 
 def release_dry_run(checkout, env):
@@ -494,11 +520,17 @@ def signed_release(tmp_path, *args, **extra):
         'scripts/release-sign.sh', 'scripts/release-cosign.sh', 'scripts/release-assets.py',
         'scripts/apple_assets.py', 'hv/apple-assets/MANIFEST.toml',
         'scripts/release-publish.sh', 'scripts/release-verify.sh'))
+    remote = release_remote(checkout, 'VMLabDev/vmlab')
+    subprocess.run(['git', '-C', str(remote), 'tag', 'v9.9.90'], check=True)
     package = checkout / 'target/display-package'
     package.mkdir(parents=True)
     (package / 'PACKAGE.json').write_text('{}\n')
     out = tmp_path / 'out'
     env.pop('COSIGN', None)
+    # The docker stub creates the tag at the start of the image build.
+    clock = tmp_path / 'bin/date'
+    clock.write_text('#!/bin/sh\nset -eu\ntest ! -f "$STUB_DOCKER_STATE/tag"\necho 2026-01-02T03:04:05Z\n')
+    clock.chmod(0o755)
     env.update(VMLAB_VDISPLAY_PACKAGE_DIR=str(package), VMLAB_RELEASE_COSIGN_KEY='stub private half',
                COSIGN_PASSWORD='stub password', **extra)
     result = subprocess.run([str(checkout / 'scripts/release-local.sh'), '--version', '9.9.9',
@@ -506,6 +538,15 @@ def signed_release(tmp_path, *args, **extra):
                             capture_output=True, text=True, env=env)
     runs = state / 'runs'
     return result, [json.loads(line) for line in runs.read_text().splitlines()] if runs.exists() else [], out
+
+
+def test_provenance_starts_before_the_image_build(tmp_path):
+    result, _, out = signed_release(tmp_path)
+    assert result.returncode == 0, result.stderr
+    statement = json.loads((out / 'provenance.json').read_text())
+    metadata = statement['predicate']['runDetails']['metadata']
+    assert metadata['startedOn'] == '2026-01-02T03:04:05Z'
+    assert metadata['invocationId'] == 'helios/2026-01-02T03:04:05Z'
 
 
 def build_image_of(out):

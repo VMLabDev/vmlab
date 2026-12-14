@@ -65,6 +65,7 @@ class StageDisplayPackage(unittest.TestCase):
         self.tool('curl', '''#!/bin/sh
 set -eu
 [ "$5" = -o ]
+printf '%s\\n' "$7" >> "$FIXTURES/urls"
 cat "$FIXTURES/${7##*/}" > "$6" 2>/dev/null || exit 22
 ''')
         self.tool('cosign', '''#!/bin/sh
@@ -75,7 +76,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
 ''')
         self.env = dict(os.environ, PATH=str(self.bin) + ':' + os.environ['PATH'],
                         FIXTURES=str(self.release), COSIGN_LOG=str(self.root / 'cosign.log'),
-                        BASE_URL='https://fixture.invalid')
+                        BASE_URL='https://unrelated.invalid', VMLAB_RELEASE_BASE_URL='')
         # Without COSIGN the script runs cosign in the build container.
         self.env['COSIGN'] = str(self.bin / 'cosign')
         self.staged = source / 'target/signed-package'
@@ -93,6 +94,18 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(words, result.stderr)
         self.assertFalse(self.staged.exists())
+
+    def test_only_the_release_override_changes_download_urls(self):
+        for override, base in [('', 'https://github.com/VMLabDev/vmlab/releases/download'),
+                               ('https://fixture.invalid/', 'https://fixture.invalid')]:
+            urls = self.release / 'urls'
+            urls.write_text('')
+            result = self.stage(VMLAB_RELEASE_BASE_URL=override)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(urls.read_text().splitlines(), [
+                f'{base}/v1.2.3/{name}' for name in
+                ('SHA256SUMS', 'SHA256SUMS.key.bundle', 'SHA256SUMS.bundle', 'vmlab-guest-1.2.3.tar.gz')
+            ])
 
     def test_stages_the_package_of_a_keyless_release(self):
         result = self.stage()

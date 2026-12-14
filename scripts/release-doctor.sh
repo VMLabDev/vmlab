@@ -47,7 +47,7 @@ for_key() {
 echo "release-doctor: $(hostname -s 2>/dev/null || uname -n), checkout $ROOT, signing way: $way"
 
 # ── Host commands ────────────────────────────────────────────────────────────
-for tool in git just python3 sha256sum od; do
+for tool in git just python3 sha256sum od date; do
   if command -v "$tool" >/dev/null 2>&1; then ok "$tool on PATH"; else miss "$tool on PATH: the release scripts call it on the host"; fi
 done
 if command -v gh >/dev/null 2>&1; then
@@ -125,6 +125,10 @@ elif git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
   fi
   if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]; then
     note "tracked files have uncommitted changes: \`just release::local\` refuses that"
+  fi
+  untracked="$(bash "$ROOT/scripts/release-untracked.sh")"
+  if [ -n "$untracked" ]; then
+    note "the checkout has untracked files that \`just release::local\` refuses"
   fi
 else
   miss "a git checkout at $ROOT: the provenance names its HEAD"
