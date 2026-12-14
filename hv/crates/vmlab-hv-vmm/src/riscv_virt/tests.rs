@@ -661,7 +661,14 @@ type Harts = Vec<std::sync::Arc<parking_lot::Mutex<crate::vcpu::emulated::riscv6
 /// interpreter. Its vmstate disk is a qcow2 file in `dir`.
 fn counting(dir: &Path, jit: bool) -> (crate::vm::Vm, Harts, u64) {
     let (program, looped) = counting_program();
-    let desc = description(dir, 1, &program);
+    let (vm, harts) = snapshotting(dir, jit, &program);
+    (vm, harts, looped)
+}
+
+/// A machine of one hart that runs `program`, on the JIT or the
+/// interpreter. Its vmstate disk is a qcow2 file in `dir`.
+fn snapshotting(dir: &Path, jit: bool, program: &[u8]) -> (crate::vm::Vm, Harts) {
+    let desc = description(dir, 1, program);
     let parts = super::assemble(&desc, &NoDevices, super::Options::default()).unwrap();
     for vcpu in &parts.vcpus {
         vcpu.lock().cpu().set_jit(jit);
@@ -692,7 +699,7 @@ fn counting(dir: &Path, jit: bool) -> (crate::vm::Vm, Harts, u64) {
         .map(|(id, vcpu)| (id as u8, vcpu))
         .collect();
     let vm = crate::vm::Vm::from_emulated(parts.shared, numbered, parts.ram).unwrap();
-    (vm, harts, looped)
+    (vm, harts)
 }
 
 fn count(handle: &crate::vm::VmHandle) -> u64 {
@@ -829,6 +836,120 @@ fn a_snapshot_brings_the_machine_back(jit: bool) {
     handle.resume().unwrap();
     handle.quit();
     vm.wait();
+}
+
+/// `jalr rd, imm(rs1)`.
+fn jalr(rd: u32, rs1: u32, imm: i32) -> u32 {
+    i_type(0x67, 0, rd, rs1, imm)
+}
+
+const MTVEC: u16 = 0x305;
+const ECALL: u32 = 0x0000_0073;
+/// The page that the stale-code guest jumps to: zero at the save.
+const LATE_CODE: u64 = map::RAM_BASE + 0x8_0000;
+/// The words after `COUNTER`: the traps the guest took, and the flag that
+/// sends it to `LATE_CODE`.
+const TRAPS: u64 = COUNTER + 8;
+const GO: u64 = COUNTER + 16;
+
+/// The program of a hart that takes every trap at one handler: the handler
+/// counts the trap at `TRAPS`, waits for `GO`, clears it and jumps to
+/// `LATE_CODE`. The program jumps there at once, where the zero page traps.
+fn late_code_program() -> Vec<u8> {
+    const S1: u32 = 9;
+    let mut program = Program::default();
+    // `s0` = COUNTER and `s1` = LATE_CODE, from the PC of the first words.
+    program.push([auipc(S0, 0x100), auipc(S1, 0x80), addi(S1, S1, -4)]);
+    // mtvec = the handler, 4 words on from this `auipc`.
+    program.push([auipc(T0, 0), addi(T0, T0, 4 * 4), csrw(MTVEC, T0)]);
+    program.push([jalr(ZERO, S1, 0)]);
+    // The handler.
+    program.push([ld(T1, S0, 8), addi(T1, T1, 1), sd(T1, S0, 8)]);
+    program.push([
+        ld(T1, S0, 16),
+        bne(T1, ZERO, 8),
+        jal(ZERO, -8),
+        sd(ZERO, S0, 16),
+        jalr(ZERO, S1, 0),
+    ]);
+    program.finish()
+}
+
+fn word(handle: &crate::vm::VmHandle, address: u64) -> u64 {
+    use vm_memory::Bytes;
+    let ram = handle.shared().ram().unwrap();
+    ram.mem
+        .read_obj::<u64>(vm_memory::GuestAddress(address))
+        .unwrap()
+}
+
+fn set_word(handle: &crate::vm::VmHandle, address: u64, value: u64) {
+    use vm_memory::Bytes;
+    let ram = handle.shared().ram().unwrap();
+    ram.mem
+        .write_obj(value, vm_memory::GuestAddress(address))
+        .unwrap();
+}
+
+/// Wait, with no time limit, until the guest took `traps` traps.
+fn trapped(handle: &crate::vm::VmHandle, traps: u64) {
+    while word(handle, TRAPS) < traps {
+        assert!(!handle.shared().exited(), "the machine ended");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// R3 of the memory spike: a load drops the pages that the snapshot holds
+/// no data for, and a dropped page ends the code translated from it. The
+/// guest runs code from a page that was zero at the save; after the load
+/// it jumps there again and must trap on the zeros, not count on code that
+/// the page no longer holds. With the JIT and on the interpreter.
+#[test]
+fn a_load_on_the_riscv64_machine_runs_no_code_of_a_dropped_page() {
+    for jit in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut vm, _harts) = snapshotting(dir.path(), jit, &late_code_program());
+        let handle = vm.handle();
+        vm.start();
+        // The jump to the zero page trapped, and the handler waits.
+        trapped(&handle, 1);
+        handle.pause().unwrap();
+        crate::snapshot::save(&handle, "zero-page").unwrap();
+
+        // Code in the page: count, then trap back to the handler.
+        let code: Vec<u8> = [ld(T1, S0, 0), addi(T1, T1, 1), sd(T1, S0, 0), ECALL]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        {
+            use vm_memory::Bytes;
+            let ram = handle.shared().ram().unwrap();
+            ram.mem
+                .write_slice(&code, vm_memory::GuestAddress(LATE_CODE))
+                .unwrap();
+        }
+        set_word(&handle, GO, 1);
+        handle.resume().unwrap();
+        trapped(&handle, 2);
+        handle.pause().unwrap();
+        assert_eq!(word(&handle, COUNTER), 1, "jit {jit}: the late code ran");
+
+        crate::snapshot::load(&handle, "zero-page").unwrap();
+        assert_eq!(word(&handle, TRAPS), 1);
+        assert_eq!(word(&handle, LATE_CODE), 0, "jit {jit}: the page is zero");
+        set_word(&handle, GO, 1);
+        handle.resume().unwrap();
+        trapped(&handle, 2);
+        handle.pause().unwrap();
+        assert_eq!(
+            word(&handle, COUNTER),
+            0,
+            "jit {jit}: the hart ran code of a dropped page"
+        );
+        handle.resume().unwrap();
+        handle.quit();
+        vm.wait();
+    }
 }
 
 /// A load of a name that no disk has, and a load of a deleted snapshot,
