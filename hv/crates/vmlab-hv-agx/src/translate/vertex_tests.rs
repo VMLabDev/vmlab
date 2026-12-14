@@ -1226,7 +1226,7 @@ fn device_loads(words: &[u32]) -> Vec<bool> {
 /// bytes) is what the payload reads, and the guard's load before it read
 /// the word before.
 #[test]
-fn a_fragment_shaders_loads_by_address_after_a_memory_barrier_are_volatile_and_after_it() {
+fn fragment_barrier_makes_loads_volatile_and_payload_reads_see_the_fenced_store() {
     use std::cell::{Cell, RefCell};
     let program = from_parts(&guard_fence_payload(true), None).unwrap();
     let t = translate(&program, Stage::Fragment, &Bindings::default()).unwrap();
