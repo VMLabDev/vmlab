@@ -470,6 +470,11 @@ These have no proving test, or are not faults by the documents.
 - N8. The daemon binds each session socket and sets mode 0600 after it
   (`src/labd/app_share.rs:279-290`). Between the two calls the mode is that
   of the umask. The review did not check the mode of the run directory.
+  (fixed, card #2281, `72865a6f`: the socket is bound in a 0700 staging
+  directory beside its path, made 0600 there and renamed onto its path.
+  The run directory sits below the runtime directory, which the supervisor
+  keeps 0700 (`paths::ensure_private_dir`), so another user could not
+  reach the socket in that moment either.)
 - N9. The media cache is never pruned. `MediaCache::gc` is dead code
   (`src/media/cache.rs:75-101`), so each edit of a media folder leaves one
   more image in `.vmlab/media`, and a build that the daemon did not finish

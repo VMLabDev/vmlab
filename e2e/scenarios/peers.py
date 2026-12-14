@@ -11,7 +11,7 @@ import threading
 
 from harness import E2E, WORK, ScenarioFailed
 
-PSK = "e2e-peers"
+PSK = "e2e-peers-0123456789abcdefghijklmnop"  # the 32-character floor
 PORTS = {"a": 13957, "b": 13958}
 # Both supervisors serve DHCP on the bridged segment, so leases can race;
 # each guest also carries a fixed secondary address (as examples/peer-a does).
