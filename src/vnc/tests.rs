@@ -382,7 +382,10 @@ async fn connect_gives_up_on_a_server_that_never_answers() {
         let _ = stream.read_to_end(&mut sink);
     });
     let refused = VncClient::connect_within(&path, std::time::Duration::from_millis(50)).await;
-    let error = format!("{:#}", refused.err().expect("a silent server is given up on"));
+    let error = format!(
+        "{:#}",
+        refused.err().expect("a silent server is given up on")
+    );
     assert!(error.contains("vnc.sock"), "{error}");
     assert!(error.contains("handshake"), "{error}");
     server.join().unwrap();

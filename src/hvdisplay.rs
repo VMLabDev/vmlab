@@ -385,10 +385,9 @@ impl NativeStream {
     /// configure given up on together after `patience`.
     pub(crate) async fn connect_within(path: &Path, patience: Duration) -> Result<Self> {
         let at = path.to_path_buf();
-        let (client, surface) =
-            tokio::task::spawn_blocking(move || first_configure(&at, patience))
-                .await
-                .context("vmlab-hv stream connect task")??;
+        let (client, surface) = tokio::task::spawn_blocking(move || first_configure(&at, patience))
+            .await
+            .context("vmlab-hv stream connect task")??;
         let shutdown = client.stream().try_clone()?;
         let (width, height) = (clamp16(surface.width), clamp16(surface.height));
         let (tx, events) = tokio::sync::mpsc::channel(8);
