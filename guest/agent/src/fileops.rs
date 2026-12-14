@@ -391,23 +391,23 @@ impl Session {
                     attrs: attrs_of(&std::fs::symlink_metadata(&path).context(&path)?),
                 })
             }
-            // Path-addressed, and it opens the file only for what needs a
-            // handle: a mode-only setstat must not demand write access to
-            // something the caller only owns.
+            // Only resizing needs data write access. Apply any timestamps
+            // after resizing, on the same handle, since resizing changes mtime.
             Op::Setstat { path, attrs } => {
                 let path = self.path(&path, Last::Follow)?;
                 if let Some(mode) = attrs.mode {
                     set_mode(&path, mode).context(&path)?;
                 }
-                if attrs.size.is_some() || attrs.mtime_ns.is_some() || attrs.atime_ns.is_some() {
+                let times = attrs.mtime_ns.is_some() || attrs.atime_ns.is_some();
+                if let Some(size) = attrs.size {
                     let file =
                         open_bounded(OpenOptions::new().write(true), &path).context(&path)?;
-                    if let Some(size) = attrs.size {
-                        file.set_len(size).context(&path)?;
-                    }
-                    if attrs.mtime_ns.is_some() || attrs.atime_ns.is_some() {
+                    file.set_len(size).context(&path)?;
+                    if times {
                         set_times(&file, &attrs).context(&path)?;
                     }
+                } else if times {
+                    set_path_times(&path, &attrs).context(&path)?;
                 }
                 ok(Reply::Ok)
             }
@@ -752,6 +752,45 @@ fn set_mode(path: &str, mode: u32) -> std::io::Result<()> {
 #[cfg(not(unix))]
 fn set_mode(_path: &str, _mode: u32) -> std::io::Result<()> {
     Ok(())
+}
+
+#[cfg(unix)]
+fn set_path_times(path: &str, attrs: &SetAttrs) -> std::io::Result<()> {
+    fn timestamp(ns: Option<i64>) -> libc::timespec {
+        match ns {
+            Some(ns) => libc::timespec {
+                tv_sec: ns.div_euclid(1_000_000_000) as _,
+                tv_nsec: ns.rem_euclid(1_000_000_000) as _,
+            },
+            None => libc::timespec {
+                tv_sec: 0,
+                tv_nsec: libc::UTIME_OMIT as _,
+            },
+        }
+    }
+
+    refuse_endless(&std::fs::metadata(path)?)?;
+    let path = std::ffi::CString::new(path)?;
+    let times = [timestamp(attrs.atime_ns), timestamp(attrs.mtime_ns)];
+    // SAFETY: the terminated path and both timestamps live through the call.
+    if unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), 0) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn set_path_times(path: &str, attrs: &SetAttrs) -> std::io::Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+    };
+
+    let file = OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    set_times(&file, attrs)
 }
 
 fn set_times(file: &File, attrs: &SetAttrs) -> std::io::Result<()> {

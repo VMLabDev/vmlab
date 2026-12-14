@@ -453,10 +453,9 @@ states. They are listed so that the lead can decide.
   `guest/agent/src/unix/login.rs:331-345`), and `su -l 4242` then fails
   because `su` takes names. First-pass N3 (no `--` before the account) is
   still open (`login.rs:474-481`).
-- N5. `Op::Setstat` with a time or a size opens the path for writing
-  (`guest/agent/src/fileops.rs:359-374`). That fails for a directory, and for
-  a read-only file that the session owns, although `utimensat` would succeed
-  for both.
+- N5. Fixed in #2327. `Op::Setstat` now requires data write access only
+  for resizing. Timestamp updates without a size use `utimensat` on Unix
+  and `FILE_WRITE_ATTRIBUTES` on Windows, including for directories.
 - N6. The ctl reader stops for good on a `boot` event with another protocol
   version at any time, not only at boot (`src/labd/container_ctl.rs:117-123`).
   A replayed or forged line after the start has the effect that F11 removed
