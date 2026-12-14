@@ -211,6 +211,7 @@ pub struct VmShared {
     pub(crate) window_display: Mutex<Option<Arc<Mutex<vmlab_hv_devices::vdisplay::Device>>>>,
     /// Feeds the window device's slots to the display server.
     pub(crate) window_pump: Mutex<Option<crate::display::WindowPump>>,
+    pub(crate) balloon: std::sync::OnceLock<crate::control::BalloonControl>,
     pub(crate) xhci: Mutex<Option<Arc<Mutex<vmlab_hv_devices::usb::XhciController>>>>,
     /// The DWC2 of a Raspberry Pi of group B1, whose hub carries the USB
     /// keyboard and tablet (raspi RC12).
@@ -347,6 +348,7 @@ impl VmShared {
             virtual_display: Mutex::new(None),
             window_display: Mutex::new(None),
             window_pump: Mutex::new(None),
+            balloon: std::sync::OnceLock::new(),
             xhci: Mutex::new(None),
             dwc2: Mutex::new(None),
             usb_hotplug: std::sync::atomic::AtomicBool::new(false),
