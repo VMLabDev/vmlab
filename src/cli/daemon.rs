@@ -101,11 +101,12 @@ async fn existing_supervisor(sock: &Path) -> Result<Option<SupClient>> {
             })?;
         match ping {
             Ok(_) => {
-                let version = tokio::time::timeout_at(deadline, client.send(SupRequest::Version {}))
-                    .await
-                    .with_context(|| {
-                        format!("vmlabd did not answer version — check {}", log.display())
-                    })?;
+                let version =
+                    tokio::time::timeout_at(deadline, client.send(SupRequest::Version {}))
+                        .await
+                        .with_context(|| {
+                            format!("vmlabd did not answer version — check {}", log.display())
+                        })?;
                 same_build("the running vmlabd", version.ok())?;
                 return Ok(Some(client));
             }
