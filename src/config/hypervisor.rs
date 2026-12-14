@@ -286,6 +286,28 @@ fn vm_refusals(
         .map(|h| crate::qemu::qemu_arch(&h.arch).to_string())
         .or_else(|| crate::qemu::resolve::vm_arch(vm).map(|a| crate::qemu::qemu_arch(&a).into()));
     let emulated = arch.as_deref().is_some_and(emulated_guest);
+    if vm.balloon {
+        let accel = hardware
+            .and_then(|h| h.accel.as_ref().map(|a| a.mode))
+            .or(vm.accel);
+        if arch.as_deref() != Some("x86_64")
+            || !host.kvm
+            || host.arch != VMLAB_HOST_ARCH
+            || accel == Some(AccelMode::Tcg)
+        {
+            why.push(format!("vm \"{name}\": balloon = true requires KVM"));
+        }
+        if vm.gpu.as_ref().is_some_and(|g| g.mode == GpuMode::Passthrough) {
+            why.push(format!(
+                "vm \"{name}\": balloon = true conflicts with VFIO passthrough"
+            ));
+        }
+        if let Some(min) = vm.memory_min
+            && hardware.map(|h| h.memory).or(vm.memory).is_some_and(|ram| min > ram)
+        {
+            why.push(format!("vm \"{name}\": memory_min exceeds boot memory"));
+        }
+    }
     if host.arch != VMLAB_HOST_ARCH {
         why.push(
             if x86_guest(&guest_arch(MachineCfg::Vm(vm), host, hardware)) {

@@ -27,7 +27,7 @@ use vmlab_hv_proto::control::{
     Capability, Command, ErrorCode, Event, Outcome, RunState, ShutdownReason,
 };
 
-use super::super::{Control, Debugger, Frames, Hotplug, Input, Media, Process, Snapshots};
+use super::super::{Balloon, Control, Debugger, Frames, Hotplug, Input, Media, Process, Snapshots};
 use super::display::HvDisplay;
 
 /// One running `vmlab-hv`, through its control socket.
@@ -251,7 +251,40 @@ fn command_name(command: &Command) -> String {
 }
 
 #[async_trait::async_trait]
+impl Balloon for HvControl {
+    async fn set_target(&self, target_mib: u64) -> Result<()> {
+        self.call(Command::SetBalloonTarget { target_mib }).await.map(drop)
+    }
+
+    async fn stats(&self) -> Result<crate::status::BalloonStatus> {
+        match send(&self.commands, Command::BalloonStats).await? {
+            Outcome::BalloonStats {
+                target_mib,
+                actual_bytes,
+                released_bytes,
+                stats,
+            } => Ok(crate::status::BalloonStatus {
+                target_mib,
+                actual_bytes,
+                released_bytes,
+                stats,
+            }),
+            other => {
+                refused("balloon_stats", other)?;
+                Err(anyhow!("missing balloon stats"))
+            }
+        }
+    }
+}
+
+#[async_trait::async_trait]
 impl Control for HvControl {
+    fn balloon(&self) -> Option<&dyn Balloon> {
+        self.capabilities
+            .contains(&Capability::Balloon)
+            .then_some(self)
+    }
+
     fn debugger(&self) -> Option<Arc<dyn Debugger>> {
         self.capabilities
             .contains(&Capability::Debug)
@@ -599,6 +632,35 @@ mod tests {
 
     fn ok(_: &Command) -> Outcome {
         Outcome::Ok { status: None }
+    }
+
+    #[tokio::test]
+    async fn balloon_commands_require_the_capability_and_read_the_latest_sample() {
+        let absent = fake_hv(vec![], ok);
+        let control = HvControl::connect(&absent.socket).await.unwrap();
+        assert!(control.balloon().is_none());
+        let hv = fake_hv(vec![Capability::Balloon], |cmd| match cmd {
+            Command::SetBalloonTarget { target_mib: 512 } => ok(cmd),
+            Command::BalloonStats => Outcome::BalloonStats {
+                target_mib: 512,
+                actual_bytes: 768 << 20,
+                released_bytes: 4096,
+                stats: vec![(4, 123)],
+            },
+            _ => Outcome::Error {
+                code: ErrorCode::InvalidArgument,
+                message: "bad target".into(),
+            },
+        });
+        let control = HvControl::connect(&hv.socket).await.unwrap();
+        let device = control.balloon().unwrap();
+        device.set_target(512).await.unwrap();
+        let sample = device.stats().await.unwrap();
+        assert_eq!(sample.target_mib, 512);
+        assert_eq!(sample.actual_bytes, 768 << 20);
+        assert_eq!(sample.released_bytes, 4096);
+        assert_eq!(sample.stats, [(4, 123)]);
+        assert!(device.set_target(9999).await.is_err());
     }
 
     #[tokio::test]

@@ -2404,6 +2404,22 @@ impl super::machine::Machine for VmInstance {
         plan_wait(&plan_stop(&self.stop_facts(false).await))
     }
 
+    async fn set_balloon_target(&self, target_mib: u64) -> Result<()> {
+        let control = self.running_control().await?;
+        let balloon = control.balloon().ok_or_else(|| {
+            crate::proto::CommandError::unsupported("VM has no balloon, set balloon = true")
+        })?;
+        let min = self.cfg.memory_min.unwrap_or(1 << 20) >> 20;
+        let max = self.template().resolved.memory >> 20;
+        if !(min..=max).contains(&target_mib) {
+            return Err(crate::proto::CommandError::invalid(format!(
+                "balloon target must be between {min}MiB and {max}MiB"
+            ))
+            .into());
+        }
+        balloon.set_target(target_mib).await
+    }
+
     async fn debug_available(&self) -> bool {
         self.control
             .lock()
@@ -3087,7 +3103,15 @@ impl super::machine::Machine for VmInstance {
         // declared: a VM that leaves its arch or size to its template still
         // has one.
         let resolved = &self.template().resolved;
+        let balloon = match self.running_control().await {
+            Ok(control) => match control.balloon() {
+                Some(device) => device.stats().await.ok(),
+                None => None,
+            },
+            Err(_) => None,
+        };
         super::machine::MachineDetail::Vm(crate::status::VmStatus {
+            balloon,
             template: self.cfg.template.to_string(),
             variant: self.template().variant.clone(),
             arch: Some(resolved.arch.clone()),
