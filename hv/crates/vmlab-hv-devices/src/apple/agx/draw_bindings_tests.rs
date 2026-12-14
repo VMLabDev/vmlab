@@ -376,7 +376,10 @@ fn a_bresenham_line_wider_than_the_hosts_widest_is_drawn_in_parts() {
     for w in [1.0, 5.0, 8.0] {
         assert_eq!(host_lines("radv", Some(line(w)), Some(8.0), 128), Ok(None));
     }
-    assert_eq!(host_lines("lavapipe", Some(line(widest)), Some(255.0), 128), Ok(None));
+    assert_eq!(
+        host_lines("lavapipe", Some(line(widest)), Some(255.0), 128),
+        Ok(None)
+    );
     assert_eq!(host_lines("radv", None, Some(8.0), 128), Ok(None));
     let refused = |l: HostLines, geometry: u32, why: &str| {
         let e = host_lines("radv", Some(l), Some(8.0), geometry).unwrap_err();
@@ -386,11 +389,32 @@ fn a_bresenham_line_wider_than_the_hosts_widest_is_drawn_in_parts() {
         );
     };
     let l = line(widest);
-    refused(HostLines { bresenham: false, ..l }, 128, "not Bresenham lines");
+    refused(
+        HostLines {
+            bresenham: false,
+            ..l
+        },
+        128,
+        "not Bresenham lines",
+    );
     refused(l, 0, "needs geometryShader, which radv lacks");
-    refused(HostLines { components: 129, ..l }, 128, "gives out 129 components");
+    refused(
+        HostLines {
+            components: 129,
+            ..l
+        },
+        128,
+        "gives out 129 components",
+    );
     refused(HostLines { layer: true, ..l }, 128, "writes the layer");
-    refused(HostLines { viewport: None, ..l }, 128, "several viewports");
+    refused(
+        HostLines {
+            viewport: None,
+            ..l
+        },
+        128,
+        "several viewports",
+    );
     let e = host_lines("host", Some(line(5.0)), None, 128).unwrap_err();
     assert!(e.contains("which needs wideLines, which host lacks"), "{e}");
     assert_eq!(host_lines("host", Some(line(1.0)), None, 128), Ok(None));

@@ -163,7 +163,10 @@ pub fn wide_lines(stage: &LineStage, parts: &LineParts) -> Vec<u32> {
     // The two ends, their window coordinates less the viewport's offset,
     // and the major axis: x-major where |dx| >= |dy| (Vulkan's x-major
     // segments have a slope in [-1, 1]).
-    let scale = [f32::from_bits(parts.scale[0]), f32::from_bits(parts.scale[1])];
+    let scale = [
+        f32::from_bits(parts.scale[0]),
+        f32::from_bits(parts.scale[1]),
+    ];
     let ends = [
         element(&mut m, pos_in, &v4, 0),
         element(&mut m, pos_in, &v4, 1),

@@ -9793,7 +9793,11 @@ fn a_wide_bresenham_line_drawn_in_parts_is_the_line_the_host_draws_whole() {
     let row = ((-0.05 + 1.0) / 2.0 * HEIGHT as f32) as u32;
     for y in [row - 6, row, row + 6] {
         let got = pixel_at(&whole_scene, mid - 20, y);
-        assert!(near(got, TRI_COLOUR), "whole at ({}, {y}): {got:?}", mid - 20);
+        assert!(
+            near(got, TRI_COLOUR),
+            "whole at ({}, {y}): {got:?}",
+            mid - 20
+        );
     }
     for most in [8.0, 5.0] {
         let scene = lines_scene(&lines, 255);
@@ -9820,7 +9824,11 @@ fn a_wide_bresenham_line_drawn_in_parts_is_the_line_the_host_draws_whole() {
         }
         for y in [row - 6, row, row + 6] {
             let got = pixel_at(&scene, mid - 20, y);
-            assert!(near(got, TRI_COLOUR), "parts of {most} at ({}, {y}): {got:?}", mid - 20);
+            assert!(
+                near(got, TRI_COLOUR),
+                "parts of {most} at ({}, {y}): {got:?}",
+                mid - 20
+            );
         }
     }
 }

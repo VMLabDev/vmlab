@@ -93,6 +93,7 @@ pub use kernel::{
     PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS,
     RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES,
 };
+pub use lines::{LineParts, LineStage, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
 pub use residency::{
     MAX_RESIDENCY_SLOTS, RESIDENCY_CODES, RESIDENCY_HEADER, RESIDENCY_LEVELS, RESIDENCY_WORDS,
@@ -101,7 +102,6 @@ pub use residency::{
 };
 pub use sample::{SAMPLER_BINDING, Sampler};
 pub use subgroup::exchange_bytes;
-pub use lines::{LineParts, LineStage, wide_lines};
 pub use texel::{
     AddressImage, Channel, ChannelKind, Encoding, SWIZZLE_ONE, SWIZZLE_ZERO, TexelFormat,
     TexelLayout, TexelTiling,

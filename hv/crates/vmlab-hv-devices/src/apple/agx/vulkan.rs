@@ -8067,7 +8067,9 @@ impl Gpu {
                             &vk::ShaderModuleCreateInfo::default().code(&words),
                             None,
                         )
-                        .map_err(vkerr("vkCreateShaderModule of the geometry shader of wide lines"))?;
+                        .map_err(vkerr(
+                            "vkCreateShaderModule of the geometry shader of wide lines",
+                        ))?;
                 }
                 p.pipeline = self.pipeline_of(
                     p.vs,

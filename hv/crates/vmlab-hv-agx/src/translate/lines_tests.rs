@@ -12,9 +12,15 @@ fn a_line_wider_than_the_host_is_cut_into_the_fewest_parts_that_divide_it() {
     assert_eq!((p.offset(0), p.offset(1)), (-4.0, 4.0));
     assert_eq!(p.scale, [32.0f32.to_bits(), 16.0f32.to_bits()]);
     let p = parts(10.0, 8.0).unwrap();
-    assert_eq!((p.part, p.count(), p.offset(0), p.offset(1)), (5, 2, -2.5, 2.5));
+    assert_eq!(
+        (p.part, p.count(), p.offset(0), p.offset(1)),
+        (5, 2, -2.5, 2.5)
+    );
     let p = parts(11.0, 8.0).unwrap();
-    assert_eq!((p.part, p.count(), p.offset(0), p.offset(10)), (1, 11, -5.0, 5.0));
+    assert_eq!(
+        (p.part, p.count(), p.offset(0), p.offset(10)),
+        (1, 11, -5.0, 5.0)
+    );
     // Mesa's width word steps by a sixteenth: 15.9375 is a line 16 wide.
     assert_eq!(parts(15.9375, 8.0).unwrap().width, 16);
     assert_eq!(parts(8.0, 8.0), None);
@@ -31,7 +37,11 @@ fn a_line_wider_than_the_host_is_cut_into_the_fewest_parts_that_divide_it() {
 fn bresenham(a: (f32, f32), b: (f32, f32), width: u32, shift: f32) -> Vec<(i32, i32)> {
     let x_major = (b.0 - a.0).abs() >= (b.1 - a.1).abs();
     // Swap to an x-major line, and back at the end.
-    let (a, b) = if x_major { (a, b) } else { ((a.1, a.0), (b.1, b.0)) };
+    let (a, b) = if x_major {
+        (a, b)
+    } else {
+        ((a.1, a.0), (b.1, b.0))
+    };
     let (a, b) = if a.0 <= b.0 { (a, b) } else { (b, a) };
     let lift = shift - (width as f32 - 1.0) / 2.0;
     let mut out = Vec::new();
@@ -58,14 +68,14 @@ fn bresenham(a: (f32, f32), b: (f32, f32), width: u32, shift: f32) -> Vec<(i32, 
 #[test]
 fn a_wide_bresenham_line_drawn_in_parts_gives_the_pixels_of_the_whole_line() {
     let lines = [
-        ((3.25, 20.5), (60.75, 20.5)),   // horizontal
-        ((30.5, 2.25), (30.5, 61.0)),    // vertical
-        ((2.3, 10.7), (61.1, 29.4)),     // shallow
-        ((61.1, 29.4), (2.3, 10.7)),     // shallow, the other way
-        ((12.6, 3.1), (29.9, 60.2)),     // steep
-        ((40.2, 59.8), (21.4, 1.9)),     // steep, the other way
-        ((4.5, 4.5), (50.5, 50.5)),      // the diagonal, x-major
-        ((10.0, 50.25), (50.0, 12.75)),  // shallow downward
+        ((3.25, 20.5), (60.75, 20.5)),  // horizontal
+        ((30.5, 2.25), (30.5, 61.0)),   // vertical
+        ((2.3, 10.7), (61.1, 29.4)),    // shallow
+        ((61.1, 29.4), (2.3, 10.7)),    // shallow, the other way
+        ((12.6, 3.1), (29.9, 60.2)),    // steep
+        ((40.2, 59.8), (21.4, 1.9)),    // steep, the other way
+        ((4.5, 4.5), (50.5, 50.5)),     // the diagonal, x-major
+        ((10.0, 50.25), (50.0, 12.75)), // shallow downward
     ];
     for most in [8.0, 5.0, 4.0] {
         let parts = LineParts::of(16.0, most, (64.0, 64.0)).unwrap();
