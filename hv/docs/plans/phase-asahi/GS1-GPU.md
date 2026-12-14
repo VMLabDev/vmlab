@@ -2758,6 +2758,259 @@ C2, C3 or C5.
   good, and GR30 is accepted. Recommended: O2. Only the operator can
   weigh a size M against a failure that the deadline has made rare.
 
+### Rung 3 of GD18: a descriptor offset computed from a loaded value
+
+This subsection is the design of card #2260 (the board's row GZ33v), for
+K1 and K2 of section GZ33n of [the report](gz31-report/GZ33n.md), with
+O1 to O6 of [GZ32t](gz31-report/GZ32t.md) and Z9 of GZ31z. It is a
+design: it adds no model code and creates no card. The codes continue
+those of this document: `GF70` to `GF78`, `GD37` and `GD38`, `GR33` to
+`GR36`, `GU34` to `GU36`, `GZ33w` to `GZ33y`, `GQ20` and `GQ21`. `R1` to
+`R6` are the options of this subsection only. Read for facts under D3,
+nothing copied: of GW2 (Mesa 26.3.1), `hk_descriptor_set.h`,
+`hk_descriptor_set.c`, `hk_nir_lower_descriptors.c` and `hk_device.h` of
+`src/asahi/vulkan`. Of the pinned test tree of GW8,
+`vktBindingDescriptorSetRandomTests.cpp`. Of this repo:
+`translate/computed.rs`, `translate/sample.rs`, `translate/bindless.rs`
+and `translate/mod.rs` of `vmlab-hv-agx` with its `exec.rs`, and
+`apple/agx/draw.rs`, `compute.rs`, `probe_set.rs` and `vulkan.rs` of the
+devices. *Measured* here is counted on this card from the kept lines of
+card #2244 (`measure/gz33n`, the RADV run of section GZ33n) with
+`measure/gz33v/count.py`. Nothing was run for this card. *Read* is read
+from the source named, on this card. *From memory* and *est.* are
+neither.
+
+**Two statements of the card are not exact.**
+
+- "63 of the 72 failures" are K1 and K2. The 2 cases of K3 are in the
+  same group and of the same index kinds, and O5 of GZ32t found their
+  cause to be the same on lavapipe: a key in the set at the wrong
+  element, where the bytes are the PBE descriptor of another binding.
+  So the group is 67 of the 72 (*measured* for the names and index
+  kinds, O5 for the cause).
+- "The probe loads zero where the real draw loads a descriptor's value."
+  The probe's loads from guest memory are real. What gives zero is a
+  sample or an image load whose descriptor is at a computed offset
+  (`sample.rs`, `zero_texel`), and the old value of an atomic
+  (`translate/mod.rs`). A sample of a descriptor that rung 1 found
+  gives its real texel in the probe (*read*). So only a program that
+  takes **two** descriptors at computed offsets, the second chosen by a
+  texel of the first, reaches this.
+
+**The facts.**
+
+- **GF70. The counts** (*measured*). The sample of
+  `binding_model.descriptorset_random` is 878 cases. 85 of its
+  `dynindexed` and `runtimesize` cases are supported: 67 fail and 18
+  pass. Every other kind passes or is not supported (`unifindexed` 54
+  pass, `constant` 6, `noarray` 7). By the first line of a failure in a
+  start of its own: 59 name a key below zero (K1, 7 of them kernels), 2
+  are GX16's count of misses (K1, 64 and 128 samples that gave zero), 4
+  are a texture descriptor that does not decode (K2, 2 of them kernels)
+  and 2 a written image that is linear with mipmaps (K3). 58 are
+  fragment cases and 9 compute cases. Every line of a draw names draw 0.
+  The sample is one case in 40, so the whole group has about 2,700 such
+  cases (*est.*).
+- **GF71. Which cases pass** (*measured*). No passing `dynindexed` or
+  `runtimesize` case has an input attachment (18 of 18 are `noia`), and
+  17 of 18 are `nosampledimg`. 43 of the 67 failures have input
+  attachments, and 51 have sampled images. 31 failures have a high
+  limit of a texture kind (`sampledimghigh`, `storageimghigh`,
+  `ialimithigh`), and no pass has one.
+- **GF72. The test makes one chain of all its reads** (*read*, the test
+  source). Each checked element is read as `temp = <read>(x[accum +
+  i])` and then `accum |= temp - d`, where `d` is the number the
+  descriptor holds. So the index of every read depends on every read
+  before it. The reads through a texture kind are `texelFetch` of a
+  uniform texel buffer, `imageLoad` of a storage texel buffer or a
+  storage image, and `subpassLoad` of an input attachment. A case has
+  at most 128 bindings over its sets and at most 32 elements a binding,
+  under the limit of each kind (sampled images 16 or 4,096, storage
+  images 1 to 4 or 2,048, input attachments 4 or 64). Half of the
+  storage elements are written, not read. The target is 8 by 8 pixels.
+  The number of links of a case, the reads through a texture kind in
+  one stage, is not measured (GU34). From the limits it is some tens
+  for a low limit and can be hundreds for a high one (*est.*).
+- **GF73. The Vulkan driver has no heap of texture descriptors**
+  (*read*). The 24 bytes of a texture are inside the set: a sampled
+  image descriptor is 64 bytes and a storage image descriptor 48 bytes
+  with the texture and the PBE descriptor (`hk_descriptor_set.h`), and
+  the lowered program takes them by an offset into the set
+  (`hk_nir_lower_descriptors.c`). The device keeps a heap of samplers
+  and a table of occlusion queries only (`hk_device.h`). So there is no
+  list that the model could read whole, as GD19 reads the sampler heap.
+- **GF74. What the model has today** (*read*). One probe a draw or a
+  launch. `draw::read_table` refuses a set of keys with one below zero
+  before it reads a descriptor (O2 of GZ32t). A key in the set at a
+  wrong element is read, and refused when its bytes do not decode (K2,
+  K3). A wrong key whose bytes do decode is bound, and the real draw
+  then counts its misses and draws zero (GX16, 2 cases). No dataflow is
+  traced, so the model cannot say before the probe that a program is of
+  this kind.
+- **GF75. The time of a draw with one probe** (*measured*). The 54
+  passing `unifindexed` cases run one probe and the real draw: the case
+  time is 0.4 s at the median and 15.9 s at the most, and the three
+  longest calls of the GZ32x line in the group took 15.4 s, 6.8 s and
+  4.3 s (H6 of GZ33n). The deadline of a job is 10 s (GD32, GQ17). The
+  time of one probe pass by part is not measured (GU35).
+- **GF76. The model has an executor of translated programs on the CPU**
+  (*read*, `exec.rs`). It is the harness of GD5: one invocation at a
+  time, the instructions the translator emits, a step limit, and a
+  grid for a kernel. It has no rasterizer and no texture reader.
+- **GF77. Real programs** (*measured* by GZ21 and GZ30, see GU15). 46 of
+  18,220 shaders with a texture in the eight groups of GZ28 compute a
+  descriptor's offset for each thread. No draw of zink's 29,672 took the
+  probe. A program of this kind needs a texture at a computed offset
+  whose texel picks a second such texture. An engine that keeps every
+  texture in one indexed array and reads a material number from one of
+  them does that, with two or three links (*from memory*, no program of
+  this kind was run).
+- **GF78. A probe with real loads is a probe after another probe**
+  (*read*). A sample gives a real texel only from a host copy, and the
+  model makes a copy only for a descriptor it has read (GD4). In the
+  first probe no copy of a texture at a computed offset exists: each
+  test case is a new device and its first draw (*measured*: draw 0).
+  So "run the probe with real loads" and "a second probe pass" of the
+  card are one option, R2.
+
+**The options.** The column "clears" is of the 67, with what is not
+measured marked.
+
+| | Option | Cost | Clears | Against |
+|---|---|---|---|---|
+| R1 | Keep the refusal as it is. | none | 0 | 8 of the 67 are not refused by this name: 6 stop at a garbage descriptor and 2 draw zero with a count (GF74). |
+| R2 | A second probe pass: the probe form again, with the table of the first pass, whose hits give real texels. | M: *est.* 500 lines with tests | Only a chain of two links. Of the 67 not measured (GU34), few by GF72 (*est.*). | Each pass finds one more link (GF72). A fixed count of two stops where R3 goes on, for the same code. |
+| R3 | The probe repeated until a pass finds no new key, under a bound of passes and GD32's deadline (GD37). | M and S: *est.* 1,000 lines with tests, in GZ33x and GZ33y, after the trace of GZ33w | The cases whose chain is below the bound and whose passes fit the deadline. Not measured (GU34, GU35). All 67 only with a bound in the hundreds, which the deadline does not allow (*est.*, GF75). | One pass a link. A translation and a host pipeline for each pass (GR33). |
+| R4 | Trap the computed load in the real draw. On the host GPU a program cannot stop and wait for the host, and a real draw cannot run again after its stores. What is left is the program on the CPU with a call out at each such load (GF76). | L for kernels: *est.* 2,000 lines, a texel reader and the executor made fit for guest input. XL with a rasterizer for draws. | At most the 9 compute cases (*est.*). | A test tool becomes a path of guest input (GR8). 58 of the 67 are draws. |
+| R5 | No probe: the real program reads the 24 bytes of its descriptor from guest memory and finds the host copy by content. The candidates come from a scan of the buffer that holds the set, each window of 24 bytes that decodes (GF73). | L to XL: *est.* 2,500 lines. It replaces rung 2: the keys by content, the class of a sample chosen in the program and not by tag, the scan and its bounds. | All 67, and a choice that depends on the program's own stores (*est.*, nothing built). | GD18 weighed the scan and refused it: the stream gives no layout and no size of a set. A pool holds stale descriptors, and each that decodes costs a host copy of what it points at, up to `MAX_TABLE_IMAGES`. It changes the path of the 46 programs and the 85 passing cases of the group for 0.2 % of the sample. |
+| R6 | The trace only (GD38): the translator says which computed keys depend on a computed sample, and the renderer names every failure of such a program as rung 3, with the length of its chain. | S: *est.* 250 lines with tests | 0. 8 of the 67 change their line to the name of rung 3. | It is the first third of R3 and measures GU34 and GU35. |
+
+**The decisions**, if GQ20 says so.
+
+- **GD37. Rung 3 is found by repeated probe passes, and what a draw's
+  own stores change stays refused.** This changes GD18: its rung 3
+  becomes two. *Rung 3*: a descriptor offset computed from a texel that
+  the same program took at a computed offset. *Rung 4, refused*: a
+  choice that depends on the program's own stores or atomics, which
+  samples zero and is counted (GX16), as rung 3 was.
+  1. The first pass is today's probe. A program that GD38 calls not
+     dependent takes the path of today unchanged: one probe, the strict
+     read of the table, the real draw.
+  2. For a dependent program the table of a pass is read **tolerant**:
+     a key below zero, at an address the context does not map, or at
+     bytes that do not decode is left out and remembered, not refused.
+  3. Each later pass is the **verify form** of the program, a third
+     value of `Computed`: the stores, atomics, tile writes and image
+     writes left out as in the probe, and each computed sample looked up
+     in the table of the pass before. A hit gives the real texel. A miss
+     puts its key into the set, gives zero and marks its thread, and a
+     marked thread puts no key after that. So every key of a verify pass
+     comes from real values only, and is a key of the real draw.
+  4. The passes end when one puts no key: every thread then saw real
+     texels at every sample, so the table holds every key of the real
+     draw, and the real draw runs with it. They also end, with a refusal
+     by name, when a pass adds no key that could be bound (the chain
+     stands on a descriptor the model refuses, named by the strict read
+     of that key), at `MAX_PROBE_PASSES` (GQ21), and at the deadline of
+     GD32, which is checked between passes with `deadline_checked`. The
+     refusal names rung 3, the passes run and the keys found.
+  5. The same loop for a kernel (`compute.rs`), for the PBE descriptor
+     of an `imgw` and for the state slots a preamble fills.
+- **GD38. The translator traces which computed keys are dependent.**
+  Beside `bindless::find`: the results of the computed samples and
+  image loads are the sources, and a register that an instruction
+  computes from a marked register is marked, to a fixed point over the
+  program. A uniform that the preamble writes from a marked register
+  marks its reads in the main part. A branch on a marked register marks
+  every key after it. The program is dependent when the offset of a
+  computed sample, `imgw` or state store is marked, and the count of
+  such places is the upper bound of its chain. The result of an atomic
+  is a source of its own kind, which no pass makes real (rung 4). The
+  trace decides the cost and the name of a refusal and never a picture:
+  a program wrongly called dependent runs one verify pass more, and one
+  wrongly called not dependent is drawn as today.
+
+**The risks.**
+
+- **GR33. GR17 again: R3 is slow by construction.** A chain of n links
+  costs n + 1 passes, each with a translation and a host pipeline. A
+  program that is refused in milliseconds today can run to the deadline
+  and end as a timeout of the guest. The bound of passes and the
+  refusal by name between passes limit it, and GU35 gives the number
+  before GZ33x is carded.
+- **GR34. The tolerant read hides a fault.** A key left out in step 2
+  that the real draw does take would draw zero. Step 4 closes it: such
+  a key is a miss of every verify pass, the pass adds nothing, and the
+  strict read names it. A test of GZ33x asserts both sides.
+- **GR35. More work on the host for one guest draw** (GR8, GR21). The
+  passes are bounded by a constant and by the deadline, the set by
+  `PROBE_SLOTS` and the table by `MAX_TABLE_IMAGES`, as today. The fuzz
+  target of the probe's set takes the marked keys of a verify pass.
+- **GR36. A verify pass is not the real draw.** Depth and colour writes
+  are off, so it takes the keys of fragments that the real draw kills,
+  which costs copies and no error. What the draws before it in the
+  render pass wrote to the tile is not there (the probed draws run
+  first, `Plan::probe_plan`), so a chain through an input attachment of
+  the pass's own target can differ. How such an attachment reaches the
+  model is GU36.
+
+**The unknowns.**
+
+- **GU34.** The number of links of each of the 67, and of a real
+  program if one is found. GZ33w's line gives the upper bound of GD38
+  in a rerun of `measure/gz33n/names-fail.txt` in the lavapipe
+  container.
+- **GU35.** The time of one probe pass by part: translation, host
+  pipeline, run, read-back. GZ33w adds the parts to the frame's line
+  and reads them in the same rerun.
+- **GU36.** What the driver emits for `subpassLoad` of an input
+  attachment at a computed offset: a sample of the attachment's texture
+  or a load of the tile. GZ33w reads `hk_nir_lower_descriptors.c` and
+  the programs of two `ialimitlow` cases.
+
+**The cards**, in the form of the GZ table. The rules of the GZ table
+hold, with the lines of GR9 and MD15. No test asserts a time.
+
+| Card | Title | What to do | Proof | Size | After | With |
+|---|---|---|---|---|---|---|
+| GZ33w | asahi GPU: the trace of a dependent descriptor offset, and rung 3 by name | GD38 in `translate/bindless.rs` with `translate::dependent_keys`. In `draw.rs` and `compute.rs`: for a dependent program every refusal of the table (`read_table`) and the miss count of GX16 carry the name of rung 3 and the count of dependent places. The parts of a probe's time in the frame's line. GU34, GU35, GU36. *Est.* 250 lines with tests. | Tests at the translator: two independent computed samples are not dependent. A sample whose texel is added to the offset of the next is dependent with 2 places. So is one through a uniform the preamble writes, and one behind a branch on the texel. An atomic's result marks rung 4. A test at the renderer: a table of a dependent program with a key that does not decode is refused as rung 3 and names the places. The 67 again in the lavapipe container: 67 fail, each by the name of rung 3, and the report has the table of chain lengths and of the time of a pass. No case of the group goes back from Pass. | S | none | none |
+| GZ33x | asahi GPU: rung 3 for a draw, by repeated probe passes | Only if GQ20 says so. GD37 parts 1 to 4: the verify form (`translate/computed.rs`, `sample.rs`, `mod.rs`), the tolerant read and the loop (`draw.rs`, `vulkan.rs`), `MAX_PROBE_PASSES`, the deadline between passes, the fuzz target (GR35). GD18's text and the module comment of `computed.rs` say rung 3 and rung 4. *Est.* 700 lines with tests. | Harness: a program that picks texture B by a texel of texture A, which it picks by a value from a buffer, against the host: equal, in 3 passes. A chain longer than the bound is refused as rung 3 and names the passes. A key at bytes that do not decode which the chain does not reach is left out and the draw is equal. One that the chain reaches is refused by its name (GR34). A program that is not dependent runs one probe, counted. Seam: `gz24-pick` in the guest with a dependent pick. The 67 again in the lavapipe container and on `renderD129` by hand: the count that passes, each other by name, none back from Pass in `binding_model`. | M | GZ33w | none |
+| GZ33y | asahi GPU: rung 3 for a kernel | Only with GZ33x. GD37 part 5: the loop in `compute.rs` and `vulkan_kernels.rs`, the `imgw` of a PBE descriptor and the state slots of a preamble in the verify form. *Est.* 300 lines with tests. | Harness: a kernel with the dependent pick of GZ33x, and one that writes an image whose PBE descriptor a texel picks, each against the host. The 9 compute cases of the 67 again in the lavapipe container. | S | GZ33x | none |
+
+**Recommendation.** Card GZ33w now and decide GZ33x and GZ33y by its
+numbers. The 67 are 0.2 % of the sample, in one test group that is
+written so that every read depends on every read before it (GF72), and
+no measured real program is of this kind (GF77). R3 is the only option
+that is sound, keeps today's path for every program that works, and
+costs sizes M and S. Its cost at run time is one pass a link, and
+whether that fits the deadline for more than a few of the 67 is not
+known before GU34 and GU35. GZ33w is small and is needed by R3 in any
+case, it makes the 8 failures that are not named today a refusal by
+name, and its rerun gives both numbers. Build GZ33x when they show that
+a bound of 8 passes clears half of the 67 or more inside the deadline,
+or when a real program of GF77's kind is found. Do not build R2, R4 or
+R5.
+
+- **GQ20. Is rung 3 built?** O1: no. R1 for good, and K1, K2 and K3 are
+  a known refusal as K4 is. O2: GZ33w now, and GZ33x with GZ33y when
+  its numbers show half of the 67 or more inside a bound of 8 passes
+  and the deadline, or when a real program needs it. O3: all three
+  cards now. O4: R5, the table by content with no probe, for all 67 at
+  a size L to XL and the risk of GD18's scan. Recommended: O2. Only the
+  operator can say what 0.2 % of one sample in one test group is worth.
+- **GQ21. The bound of passes, if GZ33x is built.** O1: 8, which holds a
+  real chain of GF77 with room and costs at most 9 times a probe. O2:
+  what the deadline allows, no constant. O3: the number that GU34 shows
+  to clear the 67. Recommended: O1, a confirmation only. A bound in
+  host time alone (O2) makes the result of a case depend on the load of
+  the host.
+
+To make the counts again:
+
+```sh
+python3 hv/docs/plans/phase-asahi/measure/gz33v/count.py hv/docs/plans/phase-asahi/measure
+```
+
 ### Risks of GS3
 
 - **GR17. The probe is wrong or slow** (GD18). It is wrong where a texture
