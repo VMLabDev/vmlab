@@ -275,11 +275,7 @@ impl Balloon {
             if mem.read_slice(&mut bytes, GuestAddress(addr)).is_err() {
                 continue;
             }
-            pfns.extend(
-                bytes
-                    .chunks_exact(4)
-                    .map(|b| u32::from_le_bytes(b.try_into().unwrap())),
-            );
+            pfns.extend(bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)));
         }
         for (start, pages) in page_runs(&pfns) {
             self.released += release(mem, start * BALLOON_PAGE, pages * BALLOON_PAGE);
@@ -300,7 +296,9 @@ impl Balloon {
             }
         }
         self.stats = bytes
-            .chunks_exact(STAT_BYTES)
+            .as_chunks::<STAT_BYTES>()
+            .0
+            .iter()
             .map(|s| {
                 (
                     u16::from_le_bytes([s[0], s[1]]),
