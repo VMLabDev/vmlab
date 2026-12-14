@@ -21,6 +21,11 @@ fn a_line_wider_than_the_host_is_cut_into_the_fewest_parts_that_divide_it() {
         (p.part, p.count(), p.offset(0), p.offset(10)),
         (1, 11, -5.0, 5.0)
     );
+    // Four viewports for two parts: along x, then along y.
+    let p = parts(16.0, 8.0).unwrap();
+    assert_eq!(p.viewports(), 4);
+    let moves: Vec<(f32, f32)> = (0..4).map(|at| p.viewport(at)).collect();
+    assert_eq!(moves, [(-4.0, 0.0), (4.0, 0.0), (0.0, -4.0), (0.0, 4.0)]);
     // Mesa's width word steps by a sixteenth: 15.9375 is a line 16 wide.
     assert_eq!(parts(15.9375, 8.0).unwrap().width, 16);
     assert_eq!(parts(8.0, 8.0), None);

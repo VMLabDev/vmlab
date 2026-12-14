@@ -2127,14 +2127,16 @@ pub struct HostLines {
 /// and how the host draws them: whole (`None`), or, for Bresenham lines
 /// wider than the host's widest (the most of `lineWidthRange`,
 /// `wide_lines`), in parts ([`LineParts`]) by a geometry shader of
-/// `geometry` components a vertex ([`Features::geometry_components`]).
+/// `geometry` components a vertex ([`Features::geometry_components`]),
+/// each part in a viewport of its own of the host's `viewports`
+/// (`maxViewports` with `multiViewport`).
 /// The guest's driver states a wider range than some hosts (Mesa's Vulkan
 /// driver 16 pixels, RADV 8, K6 of GZ33n). A line wider than one pixel
 /// needs `wideLines`, and what the parts cannot give exactly is refused by
 /// name, before anything is recorded: lines that are not Bresenham lines
 /// (a run across the minor axis is the rule of a Bresenham line alone), a
 /// host without `geometryShader` or with fewer components than the
-/// vertex shader gives out, a vertex shader that writes the layer and the
+/// vertex shader gives out, or with fewer viewports than the parts take, a vertex shader that writes the layer and the
 /// viewport, which a geometry shader would have to write instead, and a
 /// draw of several viewports, whose scale the parts would take from one.
 pub fn host_lines(
@@ -2142,6 +2144,7 @@ pub fn host_lines(
     lines: Option<HostLines>,
     wide_lines: Option<f32>,
     geometry: u32,
+    viewports: Option<u32>,
 ) -> Result<Option<LineParts>, String> {
     let Some(l) = lines else {
         return Ok(None);
@@ -2179,6 +2182,12 @@ pub fn host_lines(
             l.components
         ));
     }
+    if viewports.is_none_or(|v| v < parts.viewports()) {
+        return past(format!(
+            "which drawing them in parts needs multiViewport and {} viewports, which {name} lacks",
+            parts.viewports()
+        ));
+    }
     if l.layer {
         return past(
             "whose vertex shader writes the layer and the viewport, which the geometry shader that draws them in parts does not carry".into(),
@@ -2188,6 +2197,28 @@ pub fn host_lines(
         return past("in a draw of several viewports, whose parts take the scale of one".into());
     }
     Ok(Some(parts))
+}
+
+/// The host viewports of a draw of lines in `parts` (GZ34a): the draw's
+/// one viewport, `views`, moved as [`LineParts::viewport`] says, each
+/// with the draw's scissor, which does not move.
+pub fn line_views(parts: &LineParts, views: &draw::Views) -> draw::Views {
+    let (Some(v), Some(s)) = (views.0.first(), views.1.first()) else {
+        return views.clone();
+    };
+    (0..parts.viewports())
+        .map(|at| {
+            let (x, y) = parts.viewport(at);
+            (
+                draw::Viewport {
+                    x: v.x + x,
+                    y: v.y + y,
+                    ..*v
+                },
+                *s,
+            )
+        })
+        .unzip()
 }
 
 /// What [`Gpu::select`] found and made.
@@ -7813,6 +7844,7 @@ impl Gpu {
             }),
             self.features.wide_lines,
             self.features.geometry_components,
+            self.features.multi_viewport,
         )
     }
 
@@ -8123,6 +8155,15 @@ impl Gpu {
         clip: Option<super::cdm::Region>,
     ) {
         let d = &self.device;
+        // GZ34a: a draw of lines in parts takes a viewport for each.
+        let spread;
+        let views = match &p.lines {
+            Some(parts) => {
+                spread = line_views(parts, views);
+                &spread
+            }
+            None => views,
+        };
         // GZ28d: every viewport of the draw, and the scissor of each, as
         // the host takes them (GZ28l, `draw::host_views`).
         let viewports: Vec<vk::Viewport> = views

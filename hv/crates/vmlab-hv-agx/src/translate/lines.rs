@@ -13,13 +13,19 @@
 //! starts, plus `k * p`. The major axis and the ends do not move.
 //!
 //! [`wide_lines`] is the geometry shader that draws them: one invocation a
-//! part (`Invocations`), each copying the line with the position moved by
-//! its offset in pixels, across the minor axis it computes from the two
+//! part (`Invocations`), each copying the line into a viewport of its own
+//! ([`LineParts::viewport`]): the draw's viewport moved by the part's
+//! offset across the minor axis, which the shader computes from the two
 //! ends in window coordinates, the scale of the viewport given as
-//! constants. The user varyings, the clip distances and the primitive ID
-//! pass through. A move of the clip position by `d * w / scale` moves
-//! every point of the line by `d` pixels, so the move is exact in
-//! perspective too.
+//! constants. The renderer gives the host the [`LineParts::viewports`]
+//! moved viewports, part `k`'s moved along x at `k` and along y at
+//! `count + k`. The move is of the viewport's offset, a sum of floats that
+//! holds whole and half pixels exactly, so a line's ends land on the
+//! same fraction of a pixel in every part as in the whole line; a move of
+//! the clip position instead is a product and a quotient, whose rounding
+//! moved the end of a line at a pixel's centre off it on lavapipe. The
+//! position, the user varyings, the clip distances and the primitive ID
+//! pass through.
 
 use crate::spirv::{Id, Module, Type, num, op};
 
@@ -35,7 +41,9 @@ const OP_END_PRIMITIVE: u16 = 219;
 const BUILTIN_POSITION: u32 = 0;
 const BUILTIN_CLIP_DISTANCE: u32 = 3;
 const BUILTIN_INVOCATION_ID: u32 = 8;
+const BUILTIN_VIEWPORT_INDEX: u32 = num::BUILTIN_VIEWPORT_INDEX;
 const CAP_CLIP_DISTANCE: u32 = 32;
+const CAP_MULTI_VIEWPORT: u32 = 57;
 
 /// How the host draws a draw's Bresenham lines wider than its widest
 /// (GZ34a): `width / part` lines `part` pixels wide.
@@ -88,6 +96,26 @@ impl LineParts {
     pub fn offset(&self, k: u32) -> f32 {
         (k * self.part) as f32 + (self.part as f32 - self.width as f32) / 2.0
     }
+
+    /// The viewports the host takes for the parts: twice [`count`], the
+    /// parts of a y-major line and then those of an x-major one.
+    ///
+    /// [`count`]: LineParts::count
+    pub fn viewports(&self) -> u32 {
+        2 * self.count()
+    }
+
+    /// The move (x, y) of the draw's viewport `at` of the
+    /// [`LineParts::viewports`]: along x by part `at`'s offset, or along y
+    /// by part `at - count`'s.
+    pub fn viewport(&self, at: u32) -> (f32, f32) {
+        let n = self.count();
+        if at < n {
+            (self.offset(at), 0.0)
+        } else {
+            (0.0, self.offset(at - n))
+        }
+    }
 }
 
 /// What the geometry shader passes through from the vertex shader: the
@@ -124,6 +152,8 @@ pub fn wide_lines(stage: &LineStage, parts: &LineParts) -> Vec<u32> {
     let pos_in = builtin(&mut m, num::SC_INPUT, &two(&v4), BUILTIN_POSITION);
     let pos_out = builtin(&mut m, num::SC_OUTPUT, &v4, BUILTIN_POSITION);
     let invocation = builtin(&mut m, num::SC_INPUT, &int, BUILTIN_INVOCATION_ID);
+    m.capability(CAP_MULTI_VIEWPORT);
+    let viewport = builtin(&mut m, num::SC_OUTPUT, &int, BUILTIN_VIEWPORT_INDEX);
     let clip_t = Type::Array(Box::new(Type::Float), stage.clip_distances);
     let clip = (stage.clip_distances != 0).then(|| {
         m.capability(CAP_CLIP_DISTANCE);
@@ -191,30 +221,16 @@ pub fn wide_lines(stage: &LineStage, parts: &LineParts) -> Vec<u32> {
         &Type::Bool,
         &[delta[0], delta[1]],
     );
-    // This invocation's part and its move in pixels.
+    // This invocation's part, in the viewport that moves it across the
+    // minor axis: y for an x-major line and x for a y-major one.
     let k = m.emit(op::LOAD, &int, &[invocation]);
-    let k = m.emit(op::CONVERT_S_TO_F, &float, &[k]);
-    let step = m.constant_f32(parts.part as f32);
-    let first = m.constant_f32(parts.offset(0));
-    let along = m.emit(op::F_MUL, &float, &[k, step]);
-    let offset = m.emit(op::F_ADD, &float, &[along, first]);
-    let zero = m.constant_f32(0.0);
+    let count = m.constant_i32(parts.count() as i32);
+    let zero = m.constant_i32(0);
+    let past = m.emit(op::SELECT, &int, &[x_major, count, zero]);
+    let at = m.emit(op::I_ADD, &int, &[k, past]);
     for (end, p) in ends.iter().enumerate() {
-        // The move in clip coordinates: `offset * w / scale` on the minor
-        // axis, y for an x-major line and x for a y-major one.
-        let w = m.emit(op::COMPOSITE_EXTRACT, &float, &[*p, 3]);
-        let moved = m.emit(op::F_MUL, &float, &[offset, w]);
-        let sx = m.constant_f32(scale[0]);
-        let sy = m.constant_f32(scale[1]);
-        let mx = m.emit(op::F_DIV, &float, &[moved, sx]);
-        let my = m.emit(op::F_DIV, &float, &[moved, sy]);
-        let mx = m.emit(op::SELECT, &float, &[x_major, zero, mx]);
-        let my = m.emit(op::SELECT, &float, &[x_major, my, zero]);
-        let by = m.constant_composite(&v4, &[zero; 4]);
-        let by = m.emit(op::COMPOSITE_INSERT, &v4, &[mx, by, 0]);
-        let by = m.emit(op::COMPOSITE_INSERT, &v4, &[my, by, 1]);
-        let at = m.emit(op::F_ADD, &v4, &[*p, by]);
-        m.emit_void(op::STORE, &[pos_out, at]);
+        m.emit_void(op::STORE, &[viewport, at]);
+        m.emit_void(op::STORE, &[pos_out, *p]);
         for &(i, o) in &varyings {
             let v = element(&mut m, i, &float, end as u32);
             m.emit_void(op::STORE, &[o, v]);

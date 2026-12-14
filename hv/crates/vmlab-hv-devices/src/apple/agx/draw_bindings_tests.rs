@@ -368,26 +368,27 @@ fn a_bresenham_line_wider_than_the_hosts_widest_is_drawn_in_parts() {
         layer: false,
         components: 8,
     };
-    let parts = host_lines("radv", Some(line(widest)), Some(8.0), 128)
+    let parts = host_lines("radv", Some(line(widest)), Some(8.0), 128, Some(16))
         .unwrap()
         .unwrap();
     assert_eq!((parts.width, parts.part, parts.count()), (16, 8, 2));
     assert_eq!((parts.offset(0), parts.offset(1)), (-4.0, 4.0));
     for w in [1.0, 5.0, 8.0] {
-        assert_eq!(host_lines("radv", Some(line(w)), Some(8.0), 128), Ok(None));
+        assert_eq!(host_lines("radv", Some(line(w)), Some(8.0), 128, Some(16)), Ok(None));
     }
     assert_eq!(
-        host_lines("lavapipe", Some(line(widest)), Some(255.0), 128),
+        host_lines("lavapipe", Some(line(widest)), Some(255.0), 128, Some(16)),
         Ok(None)
     );
-    assert_eq!(host_lines("radv", None, Some(8.0), 128), Ok(None));
-    let refused = |l: HostLines, geometry: u32, why: &str| {
-        let e = host_lines("radv", Some(l), Some(8.0), geometry).unwrap_err();
+    assert_eq!(host_lines("radv", None, Some(8.0), 128, Some(16)), Ok(None));
+    let refused_on = |l: HostLines, geometry: u32, viewports: Option<u32>, why: &str| {
+        let e = host_lines("radv", Some(l), Some(8.0), geometry, viewports).unwrap_err();
         assert!(
             e.contains("16 pixels wide, past the 8 of radv's lineWidthRange") && e.contains(why),
             "{e}"
         );
     };
+    let refused = |l: HostLines, geometry: u32, why: &str| refused_on(l, geometry, Some(16), why);
     let l = line(widest);
     refused(
         HostLines {
@@ -407,6 +408,9 @@ fn a_bresenham_line_wider_than_the_hosts_widest_is_drawn_in_parts() {
         "gives out 129 components",
     );
     refused(HostLines { layer: true, ..l }, 128, "writes the layer");
+    // Two parts take four viewports.
+    refused_on(l, 128, None, "needs multiViewport and 4 viewports");
+    refused_on(l, 128, Some(3), "needs multiViewport and 4 viewports");
     refused(
         HostLines {
             viewport: None,
@@ -415,9 +419,26 @@ fn a_bresenham_line_wider_than_the_hosts_widest_is_drawn_in_parts() {
         128,
         "several viewports",
     );
-    let e = host_lines("host", Some(line(5.0)), None, 128).unwrap_err();
+    // The viewports of the parts: the draw's moved along x for a y-major
+    // line, then along y for an x-major one, each with its scissor.
+    let viewport = super::draw::Viewport {
+        x: 0.0,
+        y: 128.0,
+        width: 128.0,
+        height: -128.0,
+        min_depth: 0.0,
+        max_depth: 1.0,
+    };
+    let scissor = (0, 0, 128, 128);
+    let (viewports, scissors) =
+        super::vulkan::line_views(&parts, &(vec![viewport], vec![scissor]));
+    let moved: Vec<(f32, f32)> = viewports.iter().map(|v| (v.x, v.y)).collect();
+    assert_eq!(moved, [(-4.0, 128.0), (4.0, 128.0), (0.0, 124.0), (0.0, 132.0)]);
+    assert!(viewports.iter().all(|v| v.width == 128.0 && v.height == -128.0));
+    assert_eq!(scissors, [scissor; 4]);
+    let e = host_lines("host", Some(line(5.0)), None, 128, Some(16)).unwrap_err();
     assert!(e.contains("which needs wideLines, which host lacks"), "{e}");
-    assert_eq!(host_lines("host", Some(line(1.0)), None, 128), Ok(None));
+    assert_eq!(host_lines("host", Some(line(1.0)), None, 128, Some(16)), Ok(None));
 }
 
 /// GZ31k: the depth clip and the depth clamp of a draw are the `Cull`
