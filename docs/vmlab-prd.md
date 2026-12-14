@@ -278,6 +278,8 @@ Each VM block can express:
   gpu "Nvidia2" { address = "0000:05:00.0"  vulkan_icd = "/usr/share/vulkan/icd.d/nvidia_icd.json" }
   ```
 
+  At host config load, `address` and each `passthrough_functions` entry must be full hexadecimal PCI addresses in `dddd:bb:dd.f` form, with device `00` through `1f` and function `0` through `7`. Letters are normalized to lowercase for sysfs.
+
   The label is the name, matched case-insensitively everywhere, so two labels differing only in case are an error. `address` (the host PCI address) is required; `vulkan_icd`, `qemu_binary`, `qemu_env`, `keepawake`, `hide_uncached_memory` and `passthrough_functions` are optional. At most one block carries `default = true`; when exactly one block is declared it is the default without it. A lab's `gpu {}` names one with `host_gpu = "AMD1"`, or names none and takes the default. The lab daemon picks at VM start:
 
   - `host_gpu` declared on this host — that GPU.
