@@ -17,14 +17,14 @@
 //!   flush before poweroff.
 
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use vmlab_cinit_proto::{CtlCommand, CtlEvent, PROTO_VERSION};
+use vmlab_cinit_proto::{CtlCommand, CtlEvent, MAX_COMMAND_LINE, PROTO_VERSION};
 
 /// Resolve a virtio-serial port by its name property.
 pub fn find_virtio_port(name: &str) -> Option<PathBuf> {
@@ -225,19 +225,41 @@ impl Ctl {
     }
 }
 
+/// Read at most one byte past the limit. Drain an oversized line without
+/// buffering its tail, which must never be parsed as a separate command.
+fn read_command_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<usize> {
+    line.clear();
+    let n = reader
+        .take((MAX_COMMAND_LINE + 1) as u64)
+        .read_until(b'\n', line)?;
+    if n > MAX_COMMAND_LINE {
+        if !line.ends_with(b"\n") {
+            reader.skip_until(b'\n')?;
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ctl command exceeds line limit",
+        ));
+    }
+    Ok(n)
+}
+
 /// Read host command lines off the ctl port on a dedicated thread, parsing
 /// each into the channel. Runs for the life of the machine.
 fn spawn_command_reader(file: fs::File, tx: Sender<CtlCommand>) {
     thread::spawn(move || {
         let mut reader = BufReader::new(file);
-        let mut line = String::new();
+        let mut line = Vec::new();
         loop {
-            line.clear();
-            match reader.read_line(&mut line) {
+            match read_command_line(&mut reader, &mut line) {
                 // EOF: host side detached; it may reconnect, don't spin.
                 Ok(0) => thread::sleep(Duration::from_millis(200)),
                 Ok(_) => {
-                    let trimmed = line.trim();
+                    let Ok(text) = std::str::from_utf8(&line) else {
+                        eprintln!("vmlab-cinit: warning: invalid UTF-8 in ctl command");
+                        continue;
+                    };
+                    let trimmed = text.trim();
                     if trimmed.is_empty() {
                         continue;
                     }
@@ -248,15 +270,54 @@ fn spawn_command_reader(file: fs::File, tx: Sender<CtlCommand>) {
                             }
                         }
                         Err(e) => {
-                            eprintln!("vmlab-cinit: warning: bad ctl command {trimmed:?}: {e}")
+                            eprintln!("vmlab-cinit: warning: bad ctl command: {e}")
                         }
                     }
                 }
                 Err(e) => {
                     eprintln!("vmlab-cinit: warning: ctl read failed: {e}");
-                    thread::sleep(Duration::from_millis(200));
+                    if e.kind() != io::ErrorKind::InvalidData {
+                        thread::sleep(Duration::from_millis(200));
+                    }
                 }
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_limit_includes_newline_and_preserves_next_command() {
+        let command = b"{\"cmd\":\"resync\"}\n";
+        for len in [MAX_COMMAND_LINE, MAX_COMMAND_LINE + 1, MAX_COMMAND_LINE * 2] {
+            let mut input = vec![b' '; len - command.len()];
+            input.extend_from_slice(command);
+            input.extend_from_slice(command);
+            let mut reader = BufReader::new(input.as_slice());
+            let mut line = Vec::new();
+            let result = read_command_line(&mut reader, &mut line);
+            if len == MAX_COMMAND_LINE {
+                assert_eq!(result.unwrap(), len);
+            } else {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+                assert!(line.len() <= MAX_COMMAND_LINE + 1);
+            }
+            read_command_line(&mut reader, &mut line).unwrap();
+            assert_eq!(line, command);
+        }
+    }
+
+    #[test]
+    fn unterminated_command_does_not_grow_the_buffer_past_the_probe() {
+        let input = io::repeat(b'x').take((MAX_COMMAND_LINE * 2) as u64);
+        let mut reader = BufReader::new(input);
+        let mut line = Vec::new();
+        let err = read_command_line(&mut reader, &mut line).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(line.len(), MAX_COMMAND_LINE + 1);
+        assert_eq!(read_command_line(&mut reader, &mut line).unwrap(), 0);
+    }
 }
