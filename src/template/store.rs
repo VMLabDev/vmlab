@@ -1489,19 +1489,21 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
 /// `26100.1742.0`, `.1`, `.2`, … Only exact `<prefix>.<digits>` forms count
 /// (one extra all-numeric component); the bare prefix and unrelated versions are
 /// ignored, so changing the declared prefix restarts the counter at `.0`.
-pub fn next_subbuild(prefix: &str, existing: &[String]) -> String {
+pub fn next_subbuild(prefix: &str, existing: &[String]) -> Result<String> {
     let dotted = format!("{prefix}.");
-    let max = existing.iter().filter_map(|v| {
-        let rest = v.strip_prefix(&dotted)?;
+    let mut next = 0;
+    for rest in existing.iter().filter_map(|v| v.strip_prefix(&dotted)) {
         if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
+            continue;
         }
-        rest.parse::<u64>().ok()
-    });
-    match max.max() {
-        Some(n) => format!("{prefix}.{}", n + 1),
-        None => format!("{prefix}.0"),
+        let candidate = rest
+            .parse::<u64>()
+            .ok()
+            .and_then(|n| n.checked_add(1))
+            .with_context(|| format!("build counter exhausted for {prefix}"))?;
+        next = next.max(candidate);
     }
+    Ok(format!("{dotted}{next}"))
 }
 
 /// Resolve a version `pin` against the available `versions`. Prefers the highest
@@ -1923,18 +1925,25 @@ mod tests {
     // ---- next_subbuild ------------------------------------------------------
 
     #[test]
+    fn next_subbuild_refuses_exhausted_or_oversized_counters() {
+        for n in ["18446744073709551615", "18446744073709551616"] {
+            assert!(next_subbuild("1.0", &[format!("1.0.{n}")]).is_err());
+        }
+    }
+
+    #[test]
     fn next_subbuild_appends_and_increments_counter() {
         let s = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
 
         // No existing builds for the prefix -> start at .0.
-        assert_eq!(next_subbuild("26100.1742", &[]), "26100.1742.0");
+        assert_eq!(next_subbuild("26100.1742", &[]).unwrap(), "26100.1742.0");
         // Highest existing trailing component + 1.
         assert_eq!(
-            next_subbuild("26100.1742", &s(&["26100.1742.0"])),
+            next_subbuild("26100.1742", &s(&["26100.1742.0"])).unwrap(),
             "26100.1742.1"
         );
         assert_eq!(
-            next_subbuild("26100.1742", &s(&["26100.1742.0", "26100.1742.3"])),
+            next_subbuild("26100.1742", &s(&["26100.1742.0", "26100.1742.3"])).unwrap(),
             "26100.1742.4"
         );
         // The bare prefix, a different prefix, and a non-dot continuation are all
@@ -1943,12 +1952,13 @@ mod tests {
             next_subbuild(
                 "26100.1742",
                 &s(&["26100.1742", "26100.1743", "26100.17425"])
-            ),
+            )
+            .unwrap(),
             "26100.1742.0"
         );
         // Works for a declared 3-component prefix (counter becomes the 4th).
-        assert_eq!(next_subbuild("3.23.4", &s(&["3.23.4.2"])), "3.23.4.3");
-        assert_eq!(next_subbuild("3.23.4", &[]), "3.23.4.0");
+        assert_eq!(next_subbuild("3.23.4", &s(&["3.23.4.2"])).unwrap(), "3.23.4.3");
+        assert_eq!(next_subbuild("3.23.4", &[]).unwrap(), "3.23.4.0");
     }
 
     // ---- resolve_version_pin ------------------------------------------------
