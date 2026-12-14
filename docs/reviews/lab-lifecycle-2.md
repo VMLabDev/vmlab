@@ -399,9 +399,10 @@ small, or I did not follow them to the end.
   which waits up to 5 s for the killed processes
   (`src/supervisor/mod.rs:582-595`, `src/qemu/process.rs:592-612`). Every
   request that reads the registry waits that long.
-- N11. `SocketGuard::acquire` sleeps on the calling thread, up to one second
-  in all, and makes a blocking connect (`src/proto/server.rs:157-183`). The
-  supervisor calls it from async code (`src/supervisor/mod.rs:691`, `:892`).
+- N11. Fixed by card #2315. `SocketGuard::acquire` runs file operations
+  and lock retries on the blocking pool, as does the supervisor's startup
+  build sweep. The nonblocking socket probe treats a full listen queue as
+  evidence of a live listener.
 - N12. `start_with_deferred_refresh_at` notes the refresh owed to the
   handshake before the start is admitted (`src/labd/lab.rs:1922-1929`). A
   start that the gate refuses leaves the note, and the machine's next start
