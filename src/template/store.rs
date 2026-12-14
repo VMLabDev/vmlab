@@ -1957,7 +1957,10 @@ mod tests {
             "26100.1742.0"
         );
         // Works for a declared 3-component prefix (counter becomes the 4th).
-        assert_eq!(next_subbuild("3.23.4", &s(&["3.23.4.2"])).unwrap(), "3.23.4.3");
+        assert_eq!(
+            next_subbuild("3.23.4", &s(&["3.23.4.2"])).unwrap(),
+            "3.23.4.3"
+        );
         assert_eq!(next_subbuild("3.23.4", &[]).unwrap(), "3.23.4.0");
     }
 
