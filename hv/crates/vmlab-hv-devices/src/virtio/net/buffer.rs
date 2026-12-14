@@ -21,25 +21,32 @@ impl<'a> ReceiveWriter<'a> {
     pub(super) fn new(
         mem: &'a GuestMemory,
         chain: DescriptorChain<&GuestMemory>,
+        limit: usize,
     ) -> io::Result<Self> {
         let mut remaining = 0usize;
-        let slices = chain
-            .writable()
-            .map(|descriptor| {
-                let len = descriptor.len() as usize;
-                remaining = remaining.checked_add(len).ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "receive chain length overflow")
-                })?;
-                mem.get_slice(descriptor.addr(), len)
-                    .map_err(io::Error::other)
-            })
-            .collect::<io::Result<Vec<_>>>()?;
+        let mut slices = Vec::new();
+        for descriptor in chain.writable() {
+            // Validate the whole chain, but retain at most one span per
+            // byte needed, even across many indirect tables in one packet.
+            let slice = mem
+                .get_slice(descriptor.addr(), descriptor.len() as usize)
+                .map_err(io::Error::other)?;
+            if !slice.is_empty() && remaining < limit {
+                remaining += slice.len().min(limit - remaining);
+                slices.push(slice);
+            }
+        }
         Ok(Self {
             slices,
             index: 0,
             offset: 0,
             remaining,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn slice_count(&self) -> usize {
+        self.slices.len()
     }
 
     pub(super) fn available_bytes(&self) -> usize {
@@ -57,8 +64,7 @@ impl<'a> ReceiveWriter<'a> {
     pub(super) fn set_flags(&self, flags: u8) -> io::Result<()> {
         let slice = self
             .slices
-            .iter()
-            .find(|slice| !slice.is_empty())
+            .first()
             .ok_or_else(|| io::Error::new(io::ErrorKind::WriteZero, "missing receive header"))?;
         slice
             .subslice(0, 1)
