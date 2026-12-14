@@ -1542,6 +1542,17 @@ mod tests {
     }
 
     #[test]
+    fn vmstate_section_allowance_covers_the_largest_display_state() {
+        use vmlab_hv_devices::{display, virtio::gpu::Gpu};
+
+        // Budget all three together so even the largest leaves room for other sections.
+        let displays = Gpu::MAX_SNAPSHOT_BYTES + display::VRAM_SIZE + display::cirrus::VRAM_SIZE;
+        let ram = 64 << 20;
+        let ram_stream = ram + (ram / format::PAGE_SIZE) * 9;
+        assert!(vmstate_size_limit(ram) > ram_stream + displays as u64);
+    }
+
+    #[test]
     fn load_rejects_a_vmstate_size_no_machine_of_this_size_can_have_saved() {
         // Card #612: the snapshot table's size sized the read buffer.
         let ram = 64 << 20;
