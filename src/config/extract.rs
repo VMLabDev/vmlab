@@ -1168,6 +1168,16 @@ fn extract_template_variant(b: &Block, issues: &mut IssueList) -> Option<Templat
     })
 }
 
+/// The scheme of `url`, when what comes before its `://` is one.
+fn url_scheme(url: &str) -> Option<&str> {
+    let (scheme, _) = url.split_once("://")?;
+    let mut chars = scheme.chars();
+    let first = chars.next()?;
+    (first.is_ascii_alphabetic()
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')))
+    .then_some(scheme)
+}
+
 fn extract_source(b: &Block, issues: &mut IssueList) -> Option<TemplateSource> {
     let mut r = Reader::new(b, issues);
     let kind = r.label()?;
@@ -1179,8 +1189,13 @@ fn extract_source(b: &Block, issues: &mut IssueList) -> Option<TemplateSource> {
         match (path.clone(), url.clone()) {
             (Some(p), None) => Some(ArtefactSource::Path { path: p, span }),
             (None, Some(u)) if !crate::template::artefact::is_https(&u) => {
+                // The scheme alone: the rest of a URL can carry credentials.
+                let got = url_scheme(&u).map_or_else(
+                    || "no scheme".to_string(),
+                    |scheme| format!("the scheme `{scheme}`"),
+                );
                 r.issue(format!(
-                    "`url` must start with `https://`, got `{u}` — `sha256` pins the \
+                    "`url` must start with `https://`, got {got} — `sha256` pins the \
                      content, not who answers (PRD §6.1)"
                 ));
                 None
