@@ -610,7 +610,11 @@ fn write_under_tests_mask(
     };
     let effects = exec::run_device(&t.spirv, &env, &store).unwrap();
     let after = words.borrow()[&DEVICE_PAGE];
-    (after, t.interface.depth_input, effects.sample_mask.map(|m| m & 1))
+    (
+        after,
+        t.interface.depth_input,
+        effects.sample_mask.map(|m| m & 1),
+    )
 }
 
 /// GZ33r (N2 of GZ33o, C8 of GZ33c): a plain `store` and an `atomic` to

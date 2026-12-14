@@ -1574,7 +1574,10 @@ fn a_store_by_address_in_a_program_with_a_zs_emit_waits_for_its_tests_only() {
         before.extend(zs_emit_of(depth));
         let mut after = zs_emit_of(depth);
         after.push(sample_mask.clone());
-        for (head, what) in [(&before, "sample_mask, zs_emit"), (&after, "zs_emit, sample_mask")] {
+        for (head, what) in [
+            (&before, "sample_mask, zs_emit"),
+            (&after, "zs_emit, sample_mask"),
+        ] {
             let (s, i) = store_after(head, tests, 0.5);
             assert!(i.depth_input, "{what}: the old depth is read");
             assert_eq!(s, stored, "{what}: a zs_emit of {depth} over 0.5");
