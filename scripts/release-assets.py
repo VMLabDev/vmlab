@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The checksum manifest and SLSA provenance of a locally built release.
 
-  release-assets.py prepare DIR VERSION --commit SHA --builder HOST [--image ID]
+  release-assets.py prepare DIR VERSION --commit SHA --builder HOST [--image ID] [--started UTC]
+      Pass the UTC build start (YYYY-MM-DDTHH:MM:SSZ) when known.
       Refuse a directory that lacks one of the four release assets, or whose
       assets are or carry an Apple file (scripts/apple_assets.py, PRD §22.9
       rule C2), then write provenance.json and SHA256SUMS into it. Signing comes after
@@ -77,7 +78,8 @@ def prepare(directory, version, commit, builder, image=None, started=None):
         raise ValueError('invalid builder host name')
     subject = subjects(root, version)
     refuse_apple_files(root, version)
-    started = started or datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    if started is not None:
+        datetime.datetime.strptime(started, '%Y-%m-%dT%H:%M:%SZ')
     statement = {
         '_type': 'https://in-toto.io/Statement/v1',
         'subject': subject,
@@ -92,10 +94,13 @@ def prepare(directory, version, commit, builder, image=None, started=None):
             'runDetails': {
                 # Not a GitHub workflow: the vmlab-build container on a named host.
                 'builder': {'id': f'{BUILD_TYPE}@{commit}#host={builder}'},
-                'metadata': {'invocationId': f'{builder}/{started}', 'startedOn': started},
             },
         },
     }
+    if started is not None:
+        statement['predicate']['runDetails']['metadata'] = {
+            'invocationId': f'{builder}/{started}', 'startedOn': started,
+        }
     provenance = root / 'provenance.json'
     provenance.write_text(json.dumps(statement, sort_keys=True, indent=2) + '\n')
     entries = [(s['name'], s['digest']['sha256']) for s in statement['subject']]
@@ -147,13 +152,14 @@ def main(argv):
     make.add_argument('--commit', required=True)
     make.add_argument('--builder', required=True)
     make.add_argument('--image')
+    make.add_argument('--started')
     check = commands.add_parser('verify')
     check.add_argument('directory')
     arguments = parser.parse_args(argv)
     try:
         if arguments.command == 'prepare':
             prepare(arguments.directory, arguments.version, arguments.commit, arguments.builder,
-                    arguments.image)
+                    arguments.image, arguments.started)
         else:
             for key, value in verify(arguments.directory).items():
                 print(f'{key}={value}')
