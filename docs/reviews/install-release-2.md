@@ -424,12 +424,15 @@ These have no proving test, are small, or are decisions already on record.
   `v`. A tag that is not `vX.Y.Z` (`vnext`) gives a version like `next..1`,
   which `release-local.sh:126` refuses and `just release::version` prints. A
   field with a leading zero is read as octal at lines 112-115.
-- N21. `scripts/release-assets.py:65` sets `startedOn` to the time `prepare`
+- N21. **Fixed in #2364.** The release records UTC before building the image
+  and passes it to `prepare`. Previously, `scripts/release-assets.py:65` set `startedOn` to the time `prepare`
   runs, which is after the build has ended.
-- N22. `scripts/release-display-from.sh:33` reads the variable `BASE_URL`,
+- N22. **Fixed in #2364.** Display staging uses `VMLAB_RELEASE_BASE_URL`.
+  The doctor and build share the untracked-file check.
+  Previously, `scripts/release-display-from.sh:33` read the variable `BASE_URL`,
   a name that other tools export. The download is still checked against a
   signed `SHA256SUMS`, so the result is a failed run and nothing worse.
-  `scripts/release-doctor.sh:126-128` reports changed tracked files and not
+  `scripts/release-doctor.sh:126-128` reported changed tracked files and missed
   the untracked files that `release-local.sh` also refuses.
 
 ## What was read
