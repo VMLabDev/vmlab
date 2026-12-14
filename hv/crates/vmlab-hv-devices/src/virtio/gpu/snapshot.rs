@@ -97,6 +97,12 @@ fn put(out: &mut Vec<u8>, values: &[u32]) {
 }
 
 impl Gpu {
+    /// Upper bound for a 2D snapshot. Each resource has five u32 fields,
+    /// each backing entry a u64 and a u32. Both limits are device-wide.
+    /// Allow 1 KiB for the header, cursor metadata, two queues and flush state.
+    pub const MAX_SNAPSHOT_BYTES: usize =
+        MAX_BYTES + MAX_RESOURCES * 20 + MAX_ENTRIES * 12 + 64 * 64 * 4 + 1024;
+
     fn restore(&mut self, state: &[u8]) -> Result<(), u32> {
         let mut d = Decoder::new(state);
         let has_flush_state = match d.take(8)? {
