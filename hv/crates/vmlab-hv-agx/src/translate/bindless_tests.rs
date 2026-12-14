@@ -381,7 +381,10 @@ fn a_chain_in_a_loop_is_marked_as_one_place_may_be_many_links() {
     // The loop's body samples at r4 and adds the texel to r4: one place,
     // each pass a link. `jmp_any -20`: back over the iadd (8 bytes) and
     // the sample (12).
-    let p = program(&[], &[MOV_R4, SMPF_MEMORY, IADD_R4_R0, "00c0ecffffff", STOP]);
+    let p = program(
+        &[],
+        &[MOV_R4, SMPF_MEMORY, IADD_R4_R0, "00c0ecffffff", STOP],
+    );
     let d = dependent_keys(&p).unwrap();
     assert_eq!(d.places, 1, "{d:?}");
     assert!(d.looped);
