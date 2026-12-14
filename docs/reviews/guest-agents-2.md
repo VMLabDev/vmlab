@@ -469,10 +469,9 @@ states. They are listed so that the lead can decide.
   `boot_clock.rs` sends on a fresh handshake past 2 s of drift) changes it
   and `wait_rebooted` can see a reboot that did not happen. Which Windows
   releases lack `BootId` was not checked.
-- N8. First-pass N7 is still open: `ReadDir` skips an iterator error with
-  `continue` (`guest/agent/src/fileops.rs:407`), and an entry whose
-  `metadata` fails is skipped too (line 419). A syncer walk then sees the
-  entry as absent.
+- N8. Fixed in #2314 along with first-pass N7. `ReadDir` previously
+  skipped iterator and metadata errors, making entries appear absent to
+  the syncer. The cursor now reports either failure until closed.
 - N9. `app_share.rs:279-290` binds the control and connection sockets and
   then sets mode 0600, which leaves a moment with the process umask. It is
   the same shape as first-pass N6 for the terminal socket. Whether other
