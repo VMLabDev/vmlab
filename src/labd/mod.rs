@@ -109,6 +109,7 @@ async fn run_async(lab: String, root: PathBuf) -> Result<()> {
     // it: a second daemon ends here, having touched nothing.
     let sock = crate::paths::lab_socket(&lab);
     let guard = crate::proto::server::SocketGuard::acquire(&sock)
+        .await
         .with_context(|| format!("lab {lab} already has a daemon"))?;
 
     let mut config = crate::config::load_lab_root(&root)
@@ -748,6 +749,15 @@ impl Handler<LabRequest> for LabdHandler {
             }
             LabRequest::MachineDebug { machine, request } => {
                 Ok(json!(machine_of(lab, &machine)?.debug(request).await?))
+            }
+            LabRequest::MachineBalloon {
+                machine,
+                target_mib,
+            } => {
+                machine_of(lab, &machine)?
+                    .set_balloon_target(target_mib)
+                    .await?;
+                Ok(json!(true))
             }
             LabRequest::MachineIp { machine, nic } => {
                 let ip = machine_of(lab, &machine)?.guest_ip(nic).await?;

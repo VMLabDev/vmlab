@@ -468,6 +468,9 @@ pub struct Vm {
     /// Bytes.
     pub memory: Option<u64>,
     pub ksm: bool,
+    pub balloon: bool,
+    /// Lower bound for live balloon targets, in bytes.
+    pub memory_min: Option<u64>,
     /// Primary disk size in bytes — scratch VMs only.
     pub disk: Option<u64>,
     pub cdrom: Option<PathBuf>,

@@ -228,6 +228,15 @@ pub struct NicStatus {
     pub ip: Option<String>,
 }
 
+/// Live guest RAM and the last virtio balloon driver sample.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BalloonStatus {
+    pub target_mib: u64,
+    pub actual_bytes: u64,
+    pub released_bytes: u64,
+    pub stats: Vec<(u16, u64)>,
+}
+
 /// What a VM has and a container does not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmStatus {
@@ -241,6 +250,8 @@ pub struct VmStatus {
     pub cpus: Option<u32>,
     /// Bytes.
     pub memory: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balloon: Option<BalloonStatus>,
     /// The vmlab-agent stamp of the agent running in the guest: what its last
     /// handshake since this start reported, which after an agent refresh or
     /// repair (§19.4) is not the stamp the template sealed. Before an agent
@@ -882,6 +893,7 @@ pub(crate) mod fixtures {
             arch: Some("x86_64".into()),
             cpus: Some(4),
             memory: Some(8 << 30),
+            balloon: None,
             agent_version: Some("0.1.0".into()),
             host_gpu: None,
             keepawake: None,

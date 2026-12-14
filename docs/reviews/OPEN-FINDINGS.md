@@ -362,7 +362,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N4 | PAM script places environment in process arguments | open | `guest/agent/src/unix/login.rs:443` · W064 |
 | N5 | Root selects a login without password authentication | not a fault | `guest/agent/src/unix/login.rs:474` |
 | N6 | Terminal socket access depends on umask and directory privacy | open | `src/labd/vm_agent.rs:3254` · W065 |
-| N7 | Directory iteration errors are skipped | open | `guest/agent/src/fileops.rs:407` · W066 |
+| N7 | Directory iteration errors are skipped | fixed | #2314 · W066 |
 | N8 | Legacy JSON nesting consumes native stack | open | `guest/agent-legacy/src/json.c:84` · W067 |
 | N9 | Legacy integer parsing and window updates can wrap | open | `guest/agent-legacy/src/json.c:313` · W067 |
 | N10 | Windows conversion accepts overlong encodings | open | `guest/agent-legacy/src/plat_win32.c:101` · W067 |
@@ -390,7 +390,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N5 | Time updates open files for writing | open | `guest/agent/src/fileops.rs:359` · W070 |
 | N6 | Protocol mismatch stops control reader even after boot | open | `src/labd/container_ctl.rs:124` · W071 |
 | N7 | Windows time adjustment can mimic a reboot | open | `src/labd/boot_id.rs:58` · W072 |
-| N8 | Directory iterator errors still disappear | open | `guest/agent/src/fileops.rs:407` · W066 |
+| N8 | Directory iterator errors still disappear | fixed | #2314 · W066 |
 | N9 | Session sockets change mode only after bind | open | `src/labd/app_share.rs:448` · W004 |
 
 ## [install-release.md](install-release.md)
@@ -484,7 +484,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | F22 | `lab destroy` removes the directory first, and a failed release is ignored | fixed | #981 (`eb0f852f`) |
 | N9 | Ping failure is still treated as shutdown | open | `src/cli/daemon.rs:35` · W084 |
 | N10 | Registry lock held through orphan reap | fixed | `1013b3da4` |
-| N11 | Socket acquisition sleeps and connects synchronously | open | `src/proto/server.rs:157` · W086 |
+| N11 | Socket acquisition sleeps and connects synchronously | fixed | #2315 |
 | N12 | Deferred refresh can outlive rejected starts | open | `src/labd/lab.rs:2035` · W087 |
 | N13 | SMB setup can outlive cancelled startup | open | `src/labd/lab.rs:2944` · W087 |
 | N14 | Shutdown joins one snapshot of registered tasks | open | `src/lifecycle.rs:64` · W088 |
@@ -1285,7 +1285,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W063 | Record decoding and memory use | `guest-agents` N1, N2 | M | neither |
 | W064 | Unix login arguments, identity and working directory | `guest-agents` N3, N4 · `guest-agents-2` N3, N4 | M | VM |
 | W065 | Terminal socket privacy | `guest-agents` N6 | S | neither |
-| W066 | Report iterator errors | `guest-agents` N7 · `guest-agents-2` N8 | S | neither |
 | W067 | Legacy parser limits and DOS stack | `guest-agents` N8, N9, N10 · `legacy-agents` N2 | M | VM |
 | W068 | Guest text in script and terminal output | `guest-agents` N13 · `wscript` N4 | M | neither |
 | W069 | Pull link handling and space reserve | `guest-agents-2` N1, N2 · `wscript` N2 | M | neither |
@@ -1305,7 +1304,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W083 | Startup failure accounting | `lab-lifecycle` N4, N5, N6 | M | neither |
 | W084 | Supervisor liveness diagnosis | `lab-lifecycle` N7 · `lab-lifecycle-2` N9 | S | neither |
 | W085 | Offline runtime directory cleanup | `lab-lifecycle` N8 | M | neither |
-| W086 | Nonblocking socket acquisition | `lab-lifecycle-2` N11 | S | neither |
 | W087 | Align startup side effects with admission | `lab-lifecycle-2` N12, N13, N16 | M | lab |
 | W088 | Close task registration at shutdown | `lab-lifecycle-2` N14 | M | neither |
 | W089 | Define trusted workspace content policy | `labd-sync` N1, N2 | M | neither |
