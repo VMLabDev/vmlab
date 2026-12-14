@@ -68,9 +68,9 @@ impl SmbCredentials {
     /// has a passdb of its own, holding this account under a strong random
     /// password no other machine is given, and exports that machine's shares
     /// alone.
-    pub fn generate() -> SmbCredentials {
+    fn generate(username: String) -> SmbCredentials {
         SmbCredentials {
-            username: current_unix_user(),
+            username,
             password: random_password(),
         }
     }
@@ -85,6 +85,7 @@ impl SmbCredentials {
     /// password is incorrect" on the next `up`. The file lives under
     /// `.vmlab/smb/` so `destroy` wipes it together with the clones.
     pub fn load_or_create(smb_dir: &Path) -> io::Result<SmbCredentials> {
+        let username = current_unix_user()?;
         fs::create_dir_all(smb_dir)?;
         // Serialize the read and replacement across callers. Lock the
         // directory since persisting the credential replaces its inode.
@@ -104,15 +105,15 @@ impl SmbCredentials {
         };
         if let Some(s) = saved
             && let Some((u, p)) = s.trim().split_once(':')
-            && u == current_unix_user()
+            && u == username
             && !p.is_empty()
         {
             return Ok(SmbCredentials {
-                username: u.to_string(),
+                username,
                 password: p.to_string(),
             });
         }
-        let c = Self::generate();
+        let c = Self::generate(username);
         // Write the private file completely before replacing the old entry.
         // A rename replaces a symlink itself without writing to its target.
         let mut file = tempfile::NamedTempFile::new_in(smb_dir)?;
@@ -270,7 +271,10 @@ impl SmbConfig {
         // makes smbd access the exported tree as this account, so the
         // unprivileged smbd reads host files with the daemon's own identity
         // (no uid switching, no root).
-        let unix_user = current_unix_user();
+        let unix_user = current_unix_user().map_err(|error| ShareRefused {
+            name: "global".to_string(),
+            reason: error.to_string(),
+        })?;
 
         // Protocol floor. NT1 unlocks the SMB1 server for XP-era guests; SMB2_02
         // is the modern floor (covers Windows 7/2008R2 upward).
@@ -552,29 +556,14 @@ fn real_path(path: &std::path::Path) -> PathBuf {
     }
 }
 
-/// Best-effort current unix username for `force user`. Falls back to the uid
-/// or `nobody` when the environment is unhelpful.
-pub fn current_unix_user() -> String {
-    if let Ok(u) = std::env::var("USER")
-        && !u.is_empty()
-    {
-        return u;
-    }
-    if let Ok(u) = std::env::var("LOGNAME")
-        && !u.is_empty()
-    {
-        return u;
-    }
-    // Fall back to `id -un`.
-    if let Ok(out) = Command::new("id").arg("-un").output()
-        && out.status.success()
-    {
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if !s.is_empty() {
-            return s;
-        }
-    }
-    "nobody".to_string()
+/// Samba needs the account that owns the daemon's effective UID.
+pub fn current_unix_user() -> io::Result<String> {
+    let uid = nix::unistd::geteuid();
+    nix::unistd::User::from_uid(uid)
+        .map_err(|error| io::Error::other(format!("looking up Unix user for UID {uid}: {error}")))?
+        .map(|user| user.name)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| io::Error::other(format!("no Unix user for UID {uid}")))
 }
 
 /// Verify the target `smbd` build retains SMB1/NT1 support (PRD §7.5 ⚠:
@@ -909,12 +898,37 @@ mod tests {
     }
 
     #[test]
+    fn smb_identity_ignores_login_environment() {
+        // Change the environment only in a child, isolated from parallel tests.
+        if std::env::var_os("VMLAB_SMB_IDENTITY_CHILD").is_none() {
+            let status = Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(std::thread::current().name().unwrap())
+                .env("VMLAB_SMB_IDENTITY_CHILD", "1")
+                .env("USER", "wrong user")
+                .env("LOGNAME", "wrong login")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let uid = nix::unistd::geteuid();
+        let expected = nix::unistd::User::from_uid(uid).unwrap().unwrap().name;
+        let dir = tempfile::tempdir().unwrap();
+        let creds = SmbCredentials::load_or_create(dir.path()).unwrap();
+        assert_eq!(creds.username, expected);
+        let conf = cfg(false).render_conf().unwrap();
+        assert!(conf.contains(&format!("force user = {expected}\n")));
+    }
+
+    #[test]
     fn credentials_username_is_unix_user_and_password_strong() {
         // Unprivileged passdb constraint: the SMB username must be a real Unix
         // account, so it is the invoking user (same for every VM in a lab).
-        let a = SmbCredentials::generate();
-        let b = SmbCredentials::generate();
-        assert_eq!(a.username, current_unix_user());
+        let a = SmbCredentials::generate(current_unix_user().unwrap());
+        let b = SmbCredentials::generate(current_unix_user().unwrap());
+        assert_eq!(a.username, current_unix_user().unwrap());
         assert_eq!(a.username, b.username);
         assert!(!a.username.is_empty());
         // Strong, random passwords (two draws differ with overwhelming odds).

@@ -1,4 +1,6 @@
-//! Textual Jib syntax. Identifiers retain Sail's mangling; widths are not truncated.
+//! Textual Jib syntax. Identifiers retain Sail's mangling. Decimal escapes
+//! encode bytes in UTF-8 strings. Lists reject trailing commas.
+//! Fixed widths (bits) and vector lengths (elements) are limited to 1,048,576.
 use serde::{Deserialize, Serialize};
 use std::fmt;
 mod format;
@@ -255,43 +257,50 @@ impl Parser<'_> {
         Ok(n)
     }
 
+    // Bound a single mask to 128 KiB and match the interpreter's vector limit.
+    fn size(&self, digits: &str) -> Result<u32, Error> {
+        let size = digits.parse().map_err(|_| self.error("invalid size"))?;
+        if size > 1_048_576 {
+            return Err(self.error("size limit exceeded"));
+        }
+        Ok(size)
+    }
+
     fn string(&mut self) -> Result<String, Error> {
         let raw = self.take()?;
         if !raw.starts_with('"') || !raw.ends_with('"') {
             return Err(self.error("expected string"));
         }
-        let mut result = String::new();
-        let mut chars = raw[1..raw.len() - 1].chars();
-        while let Some(c) = chars.next() {
-            if c != '\\' {
+        let mut result = Vec::new();
+        let mut bytes = raw[1..raw.len() - 1].bytes();
+        while let Some(c) = bytes.next() {
+            if c != b'\\' {
                 result.push(c);
                 continue;
             }
-            match chars.next() {
-                Some('n') => result.push('\n'),
-                Some('r') => result.push('\r'),
-                Some('t') => result.push('\t'),
-                Some('b') => result.push('\u{8}'),
-                Some('"') => result.push('"'),
-                Some('\\') => result.push('\\'),
-                Some(c @ '0'..='9') => {
-                    let mut digits = c.to_string();
+            match bytes.next() {
+                Some(b'n') => result.push(b'\n'),
+                Some(b'r') => result.push(b'\r'),
+                Some(b't') => result.push(b'\t'),
+                Some(b'b') => result.push(8),
+                Some(b'"') => result.push(b'"'),
+                Some(b'\\') => result.push(b'\\'),
+                Some(c @ b'0'..=b'9') => {
+                    let mut value = u16::from(c - b'0');
                     for _ in 0..2 {
-                        digits.push(
-                            chars
-                                .next()
-                                .ok_or_else(|| self.error("short decimal escape"))?,
-                        );
+                        let digit = bytes
+                            .next()
+                            .filter(u8::is_ascii_digit)
+                            .ok_or_else(|| self.error("bad decimal escape"))?;
+                        value = value * 10 + u16::from(digit - b'0');
                     }
-                    let byte: u8 = digits
-                        .parse()
-                        .map_err(|_| self.error("bad decimal escape"))?;
-                    result.push(char::from(byte));
+                    let byte = u8::try_from(value).map_err(|_| self.error("bad decimal escape"))?;
+                    result.push(byte);
                 }
                 _ => return Err(self.error("invalid string escape")),
             }
         }
-        Ok(result)
+        String::from_utf8(result).map_err(|_| self.error("invalid UTF-8 in string"))
     }
 
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
@@ -334,27 +343,16 @@ impl Parser<'_> {
             }
             "%fvec" => {
                 self.expect("(")?;
-                let n = self.number()?;
+                let n = self.size(self.peek())?;
+                self.pos += 1;
                 self.expect(",")?;
                 let t = Box::new(self.ty()?);
                 self.expect(")")?;
                 Type::FixedVector(n, t)
             }
-            s if s.starts_with("%bv") => Type::Bits(Some(
-                s[3..]
-                    .parse()
-                    .map_err(|_| self.error("invalid bit width"))?,
-            )),
-            s if s.starts_with("%i") => Type::Integer(Some(
-                s[2..]
-                    .parse()
-                    .map_err(|_| self.error("invalid integer width"))?,
-            )),
-            s if s.starts_with("%f") => Type::Float(
-                s[2..]
-                    .parse()
-                    .map_err(|_| self.error("invalid float width"))?,
-            ),
+            s if s.starts_with("%bv") => Type::Bits(Some(self.size(&s[3..])?)),
+            s if s.starts_with("%i") => Type::Integer(Some(self.size(&s[2..])?)),
+            s if s.starts_with("%f") => Type::Float(self.size(&s[2..])?),
             _ => return Err(self.error(format!("unknown type {name}"))),
         })
     }
@@ -374,9 +372,6 @@ impl Parser<'_> {
                 return Ok(items);
             }
             self.expect(",")?;
-            if self.eat(end) {
-                return Ok(items);
-            }
         }
     }
 
@@ -503,7 +498,8 @@ impl Parser<'_> {
                     return Err(self.error(format!("unknown operation {op}")));
                 }
                 let width = if self.eat("::<") {
-                    let n = self.number()?;
+                    let n = self.size(self.peek())?;
+                    self.pos += 1;
                     self.expect(">")?;
                     Some(n)
                 } else {
@@ -766,6 +762,31 @@ mod tests {
     }
 
     #[test]
+    fn decimal_escapes_encode_utf8_bytes() {
+        let doc = parse(r#"files "λ\195\169\000""#).unwrap();
+        let expected = Definition::Files(vec!["λé\0".into()]);
+        assert_eq!(doc.definitions, vec![expected]);
+        for s in [r#"files "\128""#, r#"files "\256""#, r#"files "\12""#] {
+            assert!(parse(s).is_err(), "accepted {s}");
+        }
+    }
+
+    #[test]
+    fn fixed_sizes_are_bounded() {
+        parse("val f : (%bv1048576, %i, %bv) -> %unit").unwrap();
+        for s in [
+            "register x: %bv4294967295",
+            "register x: %bv1048577",
+            "register x: %i1048577",
+            "register x: %f1048577",
+            "register x: %fvec(1048577, %bit)",
+            "fn f() { x = @zero_extend::<1048577>(bitzero); end; }",
+        ] {
+            assert_eq!(parse(s).unwrap_err().message, "size limit exceeded");
+        }
+    }
+
+    #[test]
     fn rejects_malformed_input() {
         for s in [
             "fn f() { goto 100; end; }",
@@ -773,6 +794,9 @@ mod tests {
             "fn f() { x = 0b29; end; }",
             "\"unterminated",
             "fn f() { x = @add(1,); }",
+            "fn f() { x = @iadd(1,); end; }",
+            "val f : (%bit,) -> %unit",
+            "enum e { a, }",
         ] {
             assert!(parse(s).is_err(), "accepted {s}");
         }
