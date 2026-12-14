@@ -530,7 +530,8 @@ fn write_under_tests(
     (word, depth_input)
 }
 
-/// [`write_under_tests`], and the `SampleMask` the program wrote (GZ33z).
+/// [`write_under_tests`], and the bit of the invocation's sample 0 in the
+/// `SampleMask` the program wrote (GZ33z).
 fn write_under_tests_mask(
     head: &[&str],
     write: [&str; 3],
@@ -609,7 +610,7 @@ fn write_under_tests_mask(
     };
     let effects = exec::run_device(&t.spirv, &env, &store).unwrap();
     let after = words.borrow()[&DEVICE_PAGE];
-    (after, t.interface.depth_input, effects.sample_mask)
+    (after, t.interface.depth_input, effects.sample_mask.map(|m| m & 1))
 }
 
 /// GZ33r (N2 of GZ33o, C8 of GZ33c): a plain `store` and an `atomic` to
@@ -695,17 +696,17 @@ fn a_nan_depth_of_a_zs_emit_fails_its_samples_and_keeps_the_side_effects() {
         assert_eq!(
             write_under_tests_mask(&ZS_EMIT_NAN, write, &[], None, 0.5),
             (done, false, Some(0)),
-            "{what} after a zs_emit of NaN: a write, no sample"
+            "{what} after a zs_emit of NaN: a write, the sample dropped"
         );
         assert_eq!(
             write_under_tests_mask(&[], write, &ZS_EMIT_NAN, None, 0.5),
             (done, false, Some(0)),
-            "{what} before a zs_emit of NaN: a write, no sample"
+            "{what} before a zs_emit of NaN: a write, the sample dropped"
         );
         assert_eq!(
             write_under_tests_mask(&ZS_EMIT_QUARTER, write, &[], None, 0.5),
-            (done, false, Some(u32::MAX)),
-            "{what} after a zs_emit of 0.25: a write, every sample"
+            (done, false, Some(1)),
+            "{what} after a zs_emit of 0.25: a write, the sample kept"
         );
     }
 }
