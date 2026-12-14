@@ -23,14 +23,14 @@ which are not the finding codes. The map is:
 | `review968_p8_…`, `review968_p8b_…`, `review968_p8c_…` | F18 |
 | `review968_p1_…` | F19 |
 | `review968_p2_…` | F20 |
-| `review968_p6_…` | F21, F22, F26, N28 |
+| `review968_p6_…` | F21, F22, F26, N28 (fixed in #2304) |
 | `review968_p4_…` | F23 |
 | `review968_p3_…` | F24 |
 | `review968_p5_…` | F25 |
 | `review968_p7b_…` | F27 |
 | `review968_p10_…` | F28 |
 | `review968_p11_…` | F29, N22, N23, N24 |
-| `review968_p7_…` | N21, and the check that no host error quotes the PSK |
+| `review968_p7_…` | N21 (fixed in #2304), and the check that no host error quotes the PSK |
 
 F17 has no probe.
 
