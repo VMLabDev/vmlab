@@ -1665,10 +1665,14 @@ mod tests {
 
     /// A supervisor-shaped half: GlobalSegments + a live trunk listener on
     /// 127.0.0.1:0, sockets in a private tempdir.
+    /// A test PSK named `name`, padded to the floor (`TrunkPsk::MIN_CHARS`);
+    /// distinct names stay distinct keys.
+    fn key(name: &str) -> String {
+        format!("{name:0>32}")
+    }
+
     async fn instance(psk: &str) -> Instance {
-        // Padded to the PSK floor (`TrunkPsk::MIN_CHARS`); distinct names stay
-        // distinct keys.
-        let psk = &format!("{psk:0>32}");
+        let psk = &key(psk);
         let dir = tempfile::tempdir().unwrap();
         let (tx, events) = tokio::sync::broadcast::channel(64);
         let globals = GlobalSegments::new_at(
@@ -1752,7 +1756,7 @@ mod tests {
                 continue;
             }
             let mut s = tokio::net::TcpStream::connect(i.addr).await.unwrap();
-            crate::supervisor::trunk_auth::client(&mut s, name, Ipv4Net::default(), "k")
+            crate::supervisor::trunk_auth::client(&mut s, name, Ipv4Net::default(), &key("k"))
                 .await
                 .unwrap();
             let mut answer = [0u8; 3];
@@ -1960,7 +1964,7 @@ mod tests {
             ("10.214.0.0/23", "10.214.2.0/24"),
         ] {
             let b = instance("secret").await;
-            let _trunk = dial_peer(b.addr, "wan", peer.parse().unwrap(), "secret")
+            let _trunk = dial_peer(b.addr, "wan", peer.parse().unwrap(), &key("secret"))
                 .await
                 .unwrap();
 
@@ -1977,7 +1981,7 @@ mod tests {
         let (_, _, subnet) = b.globals.attach("lan", None, None, None).await.unwrap();
         let before = b.globals.list().await;
         let mut trunk = tokio::net::TcpStream::connect(b.addr).await.unwrap();
-        super::super::trunk_auth::client(&mut trunk, "wan", subnet, "secret")
+        super::super::trunk_auth::client(&mut trunk, "wan", subnet, &key("secret"))
             .await
             .unwrap();
         let mut reply = [0; 3];
@@ -2639,7 +2643,7 @@ mod tests {
             let mut s = connect_from([127, 0, 0, 1], i.addr).await;
             // A name the listener refuses after authentication, so that no
             // segment is made: the answer is `NO`, and it is an answer.
-            crate::supervisor::trunk_auth::client(&mut s, "a/b", Ipv4Net::default(), "k")
+            crate::supervisor::trunk_auth::client(&mut s, "a/b", Ipv4Net::default(), &key("k"))
                 .await
                 .unwrap_or_else(|e| panic!("handshake {n}: {e:#}"));
             let mut answer = [0u8; 3];
