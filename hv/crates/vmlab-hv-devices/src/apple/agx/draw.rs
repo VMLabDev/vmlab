@@ -282,6 +282,10 @@ pub struct Shader {
     pub table_samplers: Vec<HostSampler>,
     /// A vertex shader that writes `Layer` (GZ26b2b).
     pub layer: bool,
+    /// GZ34d: where such a shader writes the layer and the viewport again
+    /// as one float, for the geometry shader of wide lines in parts
+    /// (`translate::Interface::layer_varying`).
+    pub layer_varying: Option<(u32, u32)>,
     /// The user clip distances a vertex shader writes to `ClipDistance`
     /// (GZ31k): its draw needs the host's `shaderClipDistance` and as many
     /// `maxClipDistances`.
@@ -340,6 +344,7 @@ impl Shader {
             table_blank: None,
             table_samplers: Vec::new(),
             layer: false,
+            layer_varying: None,
             clip_distances: 0,
             sample_offsets: false,
             primitive_id: false,
@@ -2591,6 +2596,7 @@ fn build(
         table_blank,
         table_samplers,
         layer: i.layer,
+        layer_varying: i.layer_varying,
         clip_distances: i.clip_distances,
         sample_offsets: i.sample_offsets,
         primitive_id: i.primitive_id,
