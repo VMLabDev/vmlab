@@ -744,7 +744,10 @@ fn setstat_updates_times_on_directories_and_read_only_files() {
         );
         assert_eq!(cap.fileops(9).0.reply, Reply::Ok);
         let meta = path.metadata().unwrap();
-        assert_eq!(meta.modified().unwrap(), UNIX_EPOCH + Duration::from_secs(2));
+        assert_eq!(
+            meta.modified().unwrap(),
+            UNIX_EPOCH + Duration::from_secs(2)
+        );
         assert_eq!(meta.accessed().unwrap(), atime);
     }
     assert!(file.metadata().unwrap().permissions().readonly());
