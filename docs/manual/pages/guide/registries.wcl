@@ -71,6 +71,16 @@ page guide_registries {
   DOC
 
   p <<DOC
+    Use a DNS name, IPv4 address or bracketed IPv6 address, optionally
+    followed by a port from 1 to 65535, as in `[::1]:5000/team/base`.
+    Each repository segment starts and ends with an ASCII letter or digit.
+    Inside a segment you can also use dots, underscores and hyphens.
+    Tags use those same characters, may start with an underscore, and must
+    not start with a dot or hyphen. A tag has 1 to 128 characters and
+    defaults to `latest`. Search skips malformed repository names and tags.
+  DOC
+
+  p <<DOC
     The tag is the template version. A push of `x86_64/ubuntu-24.04@24.04.4.1`
     to `ghcr.io/owner/ubuntu-24.04` lands at the tag `24.04.4.1`, and a pull
     of that reference installs the template into the store as

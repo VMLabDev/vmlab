@@ -99,7 +99,7 @@ impl AgentOs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentAsset {
     pub path: PathBuf,
-    /// Content of the optional VERSION file (`"unknown"` when absent).
+    /// Stamp from the VERSION file beside the binary.
     pub version: String,
 }
 
@@ -138,6 +138,11 @@ pub(crate) fn candidate_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Bootstrap can omit an absent flavour, but must report a broken installation.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(crate) struct MissingAgent(String);
+
 fn find_in(dirs: &[PathBuf], os: AgentOs, arch: &str) -> Result<AgentAsset> {
     let key = os.dist_key(arch);
     let mut searched = Vec::new();
@@ -145,9 +150,20 @@ fn find_in(dirs: &[PathBuf], os: AgentOs, arch: &str) -> Result<AgentAsset> {
         let dir = base.join("agent").join(&key);
         let path = dir.join(os.binary());
         if path.is_file() {
-            let version = fs::read_to_string(dir.join(VERSION_FILE))
-                .map(|s| s.trim().to_string())
-                .unwrap_or_else(|_| "unknown".to_string());
+            let stamp = dir.join(VERSION_FILE);
+            let diagnostic = || {
+                format!(
+                    "no usable agent stamp in {}. Rebuild with `{}` and install the binary \
+                     and VERSION together",
+                    stamp.display(),
+                    os.build_hint(&key)
+                )
+            };
+            let contents = fs::read_to_string(&stamp).with_context(diagnostic)?;
+            let version = contents.trim().to_owned();
+            if version.is_empty() || version == "unknown" {
+                bail!(diagnostic());
+            }
             return Ok(AgentAsset { path, version });
         }
         searched.push(dir);
@@ -157,7 +173,7 @@ fn find_in(dirs: &[PathBuf], os: AgentOs, arch: &str) -> Result<AgentAsset> {
         .map(|p| p.display().to_string())
         .collect::<Vec<_>>()
         .join(", ");
-    bail!(
+    bail!(MissingAgent(format!(
         "no {} binary for {key}; searched: {searched}. Build one with `{}` and install \
          it into one of those directories (or point VMLAB_GUEST_ASSET_DIR at guest/dist).",
         if os.is_legacy() {
@@ -166,7 +182,7 @@ fn find_in(dirs: &[PathBuf], os: AgentOs, arch: &str) -> Result<AgentAsset> {
             "vmlab-agent"
         },
         os.build_hint(&key)
-    )
+    )))
 }
 
 /// The text a provision types at the TempleOS shell to land the agent:
@@ -252,7 +268,7 @@ mod tests {
     fn finds_linux_and_windows_flavours() {
         let tmp = tempfile::tempdir().unwrap();
         write_asset(tmp.path(), "linux-x86_64", "vmlab-agent", Some("agent=abc"));
-        write_asset(tmp.path(), "windows-x86_64", "vmlab-agent.exe", None);
+        write_asset(tmp.path(), "windows-x86_64", "vmlab-agent.exe", Some("win"));
         let dirs = vec![tmp.path().to_path_buf()];
 
         let linux = find_in(&dirs, AgentOs::Linux, "x86_64").unwrap();
@@ -262,7 +278,7 @@ mod tests {
 
         let win = find_in(&dirs, AgentOs::Windows, "x86_64").unwrap();
         assert!(win.path.ends_with("agent/windows-x86_64/vmlab-agent.exe"));
-        assert_eq!(win.version, "unknown");
+        assert_eq!(win.version, "win");
     }
 
     /// The macOS agent is the Rust one, keyed by arch like Linux's, and its
@@ -315,8 +331,13 @@ mod tests {
             "vmlab-agent-legacy.exe",
             Some("agent-legacy=1"),
         );
-        write_asset(tmp.path(), "windows-9x-x86", "vmlab-agent-legacy.exe", None);
-        write_asset(tmp.path(), "dos-i386", "VMLABAGT.EXE", None);
+        write_asset(
+            tmp.path(),
+            "windows-9x-x86",
+            "vmlab-agent-legacy.exe",
+            Some("agent-legacy=1"),
+        );
+        write_asset(tmp.path(), "dos-i386", "VMLABAGT.EXE", Some("dos"));
         let dirs = vec![tmp.path().to_path_buf()];
         for arch in ["x86", "x86_64"] {
             let nt = find_in(&dirs, AgentOs::WindowsNt, arch).unwrap();
@@ -343,6 +364,20 @@ mod tests {
             format!("{err}").contains("build-agent-legacy.sh dos-i386"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn unusable_stamp_names_the_selected_asset_and_rebuild_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = [tmp.path().join("hi"), tmp.path().join("lo")];
+        write_asset(&dirs[1], "macos-aarch64", "vmlab-agent", Some("agent=ok"));
+        for stamp in [None, Some("  "), Some("unknown")] {
+            write_asset(&dirs[0], "macos-aarch64", "vmlab-agent", stamp);
+            let err = find_in(&dirs, AgentOs::Macos, "aarch64").unwrap_err();
+            let msg = err.to_string();
+            assert!(msg.contains("hi/agent/macos-aarch64/VERSION"), "{msg}");
+            assert!(msg.contains("build-agent.sh macos-aarch64"), "{msg}");
+        }
     }
 
     #[test]

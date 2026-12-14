@@ -1,13 +1,10 @@
-//! Host USB passthrough (PRD §5.2.1): what the host has plugged in, how a
-//! selector names one device, and every refusal an attach can meet before
-//! QEMU is asked to do anything.
+//! Host USB passthrough (PRD §5.2.1).
 //!
-//! Pure over its inputs. The device list is read from sysfs under a root the
-//! caller passes ([`scan`]), and an attach's every decision —
-//! [`plan_attach`] — is a value computed before the QMP `device_add` it
-//! leads to (ADR-0003). The lab daemon executes the plan
-//! ([`crate::labd::vm`]); the supervisor's `usb.list` folds in which machine
-//! holds each device.
+//! [`scan`] lists devices under a caller-supplied sysfs root. [`plan_attach`]
+//! resolves a selector and checks whether the host device can be attached.
+//! It returns either a refusal or the arguments for vmlab-hv's `device_add`
+//! (ADR-0003). The lab daemon executes the plan ([`crate::labd::vm`]).
+//! The supervisor's `usb.list` reports which machine holds each device.
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 /// Where the kernel lists USB devices.
 pub const SYSFS_ROOT: &str = "/sys/bus/usb/devices";
-/// Where the device nodes QEMU opens live.
+/// Root directory for the USB device nodes vmlab-hv opens.
 pub const DEV_ROOT: &str = "/dev/bus/usb";
 /// The host's mount table, one line per mount.
 pub const MOUNT_TABLE: &str = "/proc/self/mountinfo";
@@ -89,15 +86,14 @@ impl HostDevice {
         format!("port:{}", self.port)
     }
 
-    /// The device node QEMU opens.
+    /// The device node vmlab-hv opens.
     pub fn node(&self, dev_root: &Path) -> PathBuf {
         dev_root
             .join(format!("{:03}", self.bus))
             .join(format!("{:03}", self.devnum))
     }
 
-    /// The port path below the bus — what QEMU's `usb-host` calls
-    /// `hostport` (`1-2.1.4` → `2.1.4`).
+    /// The `hostport` argument is the port path without the bus prefix (`1-2.1.4` → `2.1.4`).
     pub fn hostport(&self) -> &str {
         self.port
             .split_once('-')
@@ -490,10 +486,8 @@ pub fn resolve_attached<'a>(
     )
 }
 
-/// Attachments whose device is no longer the one plugged in at that port —
-/// unplugged, or replugged (a new device number). QEMU keeps a `usb-host`
-/// device whose host device left, detached from the guest's bus and with no
-/// event said; these are what the tracking has to drop.
+/// Attachments with no matching bus, port and device number in sysfs.
+/// Reconnecting a device at the same port gives it a new device number.
 pub fn departed<'a>(attached: &'a [Attachment], host: &[HostDevice]) -> Vec<&'a Attachment> {
     attached
         .iter()
@@ -505,8 +499,7 @@ pub fn departed<'a>(attached: &'a [Attachment], host: &[HostDevice]) -> Vec<&'a 
         .collect()
 }
 
-/// Whether this process can open `node` read-write — what QEMU's `usb-host`
-/// needs, and what a stock `root:root 0664` node does not grant.
+/// Whether this process has the read-write access vmlab-hv needs for `node`.
 pub fn node_accessible(node: &Path) -> bool {
     use nix::unistd::{AccessFlags, access};
     access(node, AccessFlags::R_OK | AccessFlags::W_OK).is_ok()
@@ -733,8 +726,7 @@ pub fn mounted_refusal(dev: &HostDevice, mounts: &[HostMount]) -> String {
     )
 }
 
-/// Everything an attach decided before QEMU is asked: which device, and the
-/// `device_add` arguments that pin it.
+/// The selected device and the arguments for vmlab-hv's `device_add`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AttachPlan {
     pub device: HostDevice,
@@ -789,9 +781,7 @@ pub fn plan_attach(
             "id": dev.qdev_id(),
             "bus": format!("{CONTROLLER_ID}.0"),
             "hostbus": dev.bus,
-            // The device number pins this plug-in: a different device later
-            // plugged into the same socket does not match, so QEMU's
-            // auto-attach cannot hand it to the guest unasked.
+            // The device number distinguishes a replug at the same port.
             "hostaddr": dev.devnum,
             "hostport": dev.hostport(),
         }),
@@ -810,11 +800,8 @@ pub fn container_refusal(name: &str) -> String {
 
 /// The refusal for an online snapshot while devices are attached.
 ///
-/// Not a QEMU limit: 11.1 saves a `usb-host` device's state and loads it
-/// back while the device is still attached. Loading it once the device is
-/// gone fails ("Unknown section or instance '…/usb-host'"), and nothing
-/// guarantees the device is plugged in, at that port, on the day of the
-/// restore — so the snapshot is refused rather than taken unrestorable.
+/// A restore cannot count on the same host devices being available at
+/// the same ports, so the daemon refuses the snapshot at capture time.
 pub fn snapshot_refusal(vm: &str, attached: &[Attachment]) -> String {
     format!(
         "\"{vm}\" holds host USB devices ({}) — an online snapshot of it could only be \

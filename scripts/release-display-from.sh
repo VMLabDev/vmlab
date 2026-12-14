@@ -24,14 +24,12 @@
 #   checkout  the checkout that gets the package (default: this one)
 # Env: COSIGN, VMLAB_BUILD_IMAGE  cosign runs in the vmlab-build container:
 #                scripts/release-cosign.sh
-#      BASE_URL  the release download URL (default: the GitHub releases of
-#                VMLabDev/vmlab)
+#      VMLAB_RELEASE_BASE_URL  release download URL (default: GitHub releases of VMLabDev/vmlab)
 
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BASE_URL="${BASE_URL:-https://github.com/VMLabDev/vmlab/releases/download}"
-BASE_URL="${BASE_URL%/}"
+base_url="${VMLAB_RELEASE_BASE_URL:-https://github.com/VMLabDev/vmlab/releases/download}"
 
 die() {
   echo "release-display: error: $*" >&2
@@ -57,7 +55,7 @@ cleanup() {
 trap cleanup EXIT
 
 fetch() {
-  curl -fsSL --proto '=https' --tlsv1.2 -o "$work/$1" "$BASE_URL/$tag/$1"
+  curl -fsSL --proto '=https' --tlsv1.2 -o "$work/$1" "${base_url%/}/$tag/$1"
 }
 
 bundle="vmlab-guest-$version.tar.gz"

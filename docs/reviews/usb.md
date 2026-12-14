@@ -557,7 +557,6 @@ These have no proving test, or are not faults against the specification.
   now report a first-boot refusal before device lookup on every machine
   handle (`MachineHandle::usb_attach` in `src/scripting/mod.rs`). The shared
   machine API keeps its call-time capability diagnostics (§10.3).
-- N11. `src/usb/mod.rs:1-10` and `src/labd/usb.rs:9-16` still describe QEMU
-  as the hypervisor of this path. vmlab-hv reports a lost device itself
-  (`vmm/vm.rs:511-530`), and the 2 s sysfs sweep then finds the attachment
-  gone on the hypervisor side and relies on `DeviceNotFound`. Cosmetic.
+- N11. Fixed in #2368. The comments in `src/usb/mod.rs` and
+  `src/labd/usb.rs` now describe vmlab-hv's USB hot-plug commands and
+  how the daemon's sysfs sweep handles a device vmlab-hv already removed.
