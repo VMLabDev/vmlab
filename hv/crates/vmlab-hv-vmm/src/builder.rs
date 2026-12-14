@@ -771,14 +771,10 @@ pub fn build(
         layout.regions[0] = (0, 0x30000);
         layout.regions.insert(1, (0x50000, 0x50000));
     }
-    // A machine with shares hands its RAM to virtiofsd: back it with a
-    // shared memfd. Everything else maps anonymous private memory.
     let mut ram = if pc {
         GuestRam::pc(layout.clone(), kvm.vm.clone())?
-    } else if desc.shares.is_empty() {
-        GuestRam::anonymous(layout.clone())?
     } else {
-        GuestRam::shared_memfd(layout.clone())?
+        GuestRam::for_machine(layout.clone(), desc)?
     };
     register_memslots(&kvm.vm, &ram)?;
     if firmware_machine {
@@ -1931,6 +1927,8 @@ pub(crate) fn machine_digest(desc: &MachineDescription) -> [u8; 32] {
     // holds: KVM keeps it outside the PIT state, and a snapshot taken before
     // a profile changed it restores under the new policy.
     desc.pit_ticks = Default::default();
+    // Host page merging changes no guest-visible state.
+    desc.ksm = false;
     let bytes = serde_json::to_vec(&desc).unwrap_or_default();
     Sha256::digest(&bytes).into()
 }
@@ -2278,12 +2276,66 @@ mod tests {
         assert_ne!(machine_digest(&machine), replay);
     }
 
+    #[test]
+    fn ksm_marks_only_eligible_guest_regions_and_preserves_snapshot_identity() {
+        use vmlab_hv_proto::machine::{AppleBoard, FsShare, VfioDevice};
+
+        let check = |machine: &MachineDescription, expected: bool| {
+            let ram = GuestRam::for_machine(MemLayout::q35(8).unwrap(), machine).unwrap();
+            crate::memory::assert_mapping_flag(&ram, "mg", expected);
+        };
+        let mut machine = desc();
+        machine.machine = Machine::Q35;
+        check(&machine, false);
+        let digest = machine_digest(&machine);
+        machine.ksm = true;
+        assert_eq!(digest, machine_digest(&machine));
+        check(&machine, true);
+        assert!(machine.ksm_warning().is_none());
+        machine.vfio.push(VfioDevice {
+            host: "0000:65:00.0".into(),
+            pci: PciAddress {
+                bus: 0,
+                device: 6,
+                function: 0,
+            },
+        });
+        check(&machine, false);
+        let warning = machine.ksm_warning().unwrap();
+        assert!(warning.contains("test") && warning.contains("VFIO"));
+        machine.vfio.clear();
+        machine.shares.push(FsShare {
+            pci: None,
+            tag: "data".into(),
+            socket: None,
+            path: Some("/data".into()),
+            read_only: true,
+        });
+        for model in [
+            Machine::Q35,
+            Machine::Microvm,
+            Machine::Pc,
+            Machine::Apple(AppleBoard::J274),
+        ] {
+            machine.machine = model;
+            check(&machine, false);
+            let warning = machine.ksm_warning().unwrap();
+            assert!(warning.contains("test") && warning.contains("memfd"));
+        }
+        machine.machine = Machine::Virt;
+        check(&machine, true);
+        machine.machine = Machine::Pc;
+        machine.ksm = false;
+        assert!(machine.ksm_warning().is_none());
+    }
+
     fn desc() -> MachineDescription {
         MachineDescription {
             virtual_display: None,
             window_display: None,
             fw_cfg: vec![],
             exit_on_reset: false,
+            ksm: false,
             vfio: vec![],
             machine: Default::default(),
             cpu: Default::default(),

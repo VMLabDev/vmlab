@@ -2839,7 +2839,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     };
     // A shared memfd, which the window of the test DART maps again (card
     // Z9), with the huge pages that anonymous RAM had.
-    let ram = GuestRam::shared_memfd(layout)?;
+    let ram = GuestRam::for_machine(layout, desc)?;
     use vm_memory::{GuestMemoryBackend as _, GuestMemoryRegion as _};
     for region in ram.mem.iter() {
         // SAFETY: the whole mapping of a RAM region, which `ram` owns.
