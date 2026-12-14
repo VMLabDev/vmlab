@@ -2409,14 +2409,8 @@ impl super::machine::Machine for VmInstance {
         let balloon = control.balloon().ok_or_else(|| {
             crate::proto::CommandError::unsupported("VM has no balloon, set balloon = true")
         })?;
-        let min = self.cfg.memory_min.unwrap_or(1 << 20) >> 20;
-        let max = self.template().resolved.memory >> 20;
-        if !(min..=max).contains(&target_mib) {
-            return Err(crate::proto::CommandError::invalid(format!(
-                "balloon target must be between {min}MiB and {max}MiB"
-            ))
-            .into());
-        }
+        let ram = self.template().resolved.memory;
+        check_balloon_target(self.cfg.memory_min, ram, target_mib)?;
         balloon.set_target(target_mib).await
     }
 
@@ -3504,6 +3498,18 @@ impl KeepAwake {
     }
 }
 
+fn check_balloon_target(memory_min: Option<u64>, ram: u64, target_mib: u64) -> Result<()> {
+    let min = memory_min.unwrap_or(1 << 20) >> 20;
+    let max = ram >> 20;
+    if !(min..=max).contains(&target_mib) {
+        return Err(crate::proto::CommandError::invalid(format!(
+            "balloon target must be between {min}MiB and {max}MiB"
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 // The x86 flash layout enforced by vmlab-hv-devices' pflash.
 const OVMF_CODE_SIZE: u64 = 0x37c000;
 const OVMF_VARS_SIZE: u64 = 0x84000;
@@ -3529,6 +3535,16 @@ fn check_vmlab_ovmf_layout(fw: &qemu::firmware::UefiFirmware) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{clone_source, clone_source_refusal, no_agent_hint};
+
+    #[test]
+    fn balloon_targets_are_bounded_by_the_floor_and_boot_ram() {
+        let check = |target| super::check_balloon_target(Some(512 << 20), 2 << 30, target);
+        assert!(check(511).is_err());
+        assert!(check(512).is_ok());
+        assert!(check(2048).is_ok());
+        assert!(check(2049).is_err());
+        assert!(super::check_balloon_target(None, 2 << 30, 0).is_err());
+    }
 
     fn write_disk_pattern(path: &std::path::Path) {
         let mut image = vmlab_disk::open(path, vmlab_disk::Format::Qcow2, false).unwrap();

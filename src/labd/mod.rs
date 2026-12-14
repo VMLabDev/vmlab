@@ -753,7 +753,9 @@ impl Handler<LabRequest> for LabdHandler {
                 machine,
                 target_mib,
             } => {
-                machine_of(lab, &machine)?.set_balloon_target(target_mib).await?;
+                machine_of(lab, &machine)?
+                    .set_balloon_target(target_mib)
+                    .await?;
                 Ok(json!(true))
             }
             LabRequest::MachineIp { machine, nic } => {

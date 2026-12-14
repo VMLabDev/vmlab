@@ -297,13 +297,20 @@ fn vm_refusals(
         {
             why.push(format!("vm \"{name}\": balloon = true requires KVM"));
         }
-        if vm.gpu.as_ref().is_some_and(|g| g.mode == GpuMode::Passthrough) {
+        if vm
+            .gpu
+            .as_ref()
+            .is_some_and(|g| g.mode == GpuMode::Passthrough)
+        {
             why.push(format!(
                 "vm \"{name}\": balloon = true conflicts with VFIO passthrough"
             ));
         }
         if let Some(min) = vm.memory_min
-            && hardware.map(|h| h.memory).or(vm.memory).is_some_and(|ram| min > ram)
+            && hardware
+                .map(|h| h.memory)
+                .or(vm.memory)
+                .is_some_and(|ram| min > ram)
         {
             why.push(format!("vm \"{name}\": memory_min exceeds boot memory"));
         }

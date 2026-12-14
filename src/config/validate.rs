@@ -5773,11 +5773,27 @@ lab "l" {
         for (arch, settings, reason) in [
             ("aarch64", "balloon = true", "balloon = true requires KVM"),
             ("riscv64", "balloon = true", "balloon = true requires KVM"),
-            ("x86", r#"balloon = true accel = "tcg""#, "balloon = true requires KVM"),
-            ("x86_64", r#"balloon = true gpu { mode = "passthrough" }"#, "balloon = true conflicts with VFIO"),
+            (
+                "x86",
+                r#"balloon = true accel = "tcg""#,
+                "balloon = true requires KVM",
+            ),
+            (
+                "x86_64",
+                r#"balloon = true gpu { mode = "passthrough" }"#,
+                "balloon = true conflicts with VFIO",
+            ),
             ("x86_64", "memory_min = 1GiB", "memory_min requires balloon"),
-            ("x86_64", "balloon = true memory_min = 1KiB", "memory_min must"),
-            ("x86_64", "balloon = true memory_min = 3GiB", "memory_min exceeds"),
+            (
+                "x86_64",
+                "balloon = true memory_min = 1KiB",
+                "memory_min must",
+            ),
+            (
+                "x86_64",
+                "balloon = true memory_min = 3GiB",
+                "memory_min exceeds",
+            ),
         ] {
             let errors = check(&host, arch, settings);
             assert!(errors.iter().any(|e| e.contains(reason)), "{errors:?}");
@@ -5785,7 +5801,11 @@ lab "l" {
         let mut host = host;
         host.facts.kvm = false;
         let errors = check(&host, "x86_64", "balloon = true");
-        assert!(errors.iter().any(|e| e.contains("balloon = true requires KVM")));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("balloon = true requires KVM"))
+        );
     }
 
     /// QEMU runs no machine (phase 3d C16): a machine a setting puts there

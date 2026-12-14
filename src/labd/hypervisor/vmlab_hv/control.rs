@@ -253,7 +253,9 @@ fn command_name(command: &Command) -> String {
 #[async_trait::async_trait]
 impl Balloon for HvControl {
     async fn set_target(&self, target_mib: u64) -> Result<()> {
-        self.call(Command::SetBalloonTarget { target_mib }).await.map(drop)
+        self.call(Command::SetBalloonTarget { target_mib })
+            .await
+            .map(drop)
     }
 
     async fn stats(&self) -> Result<crate::status::BalloonStatus> {

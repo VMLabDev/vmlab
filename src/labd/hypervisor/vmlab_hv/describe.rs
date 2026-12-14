@@ -2544,7 +2544,10 @@ mod tests {
 
     #[test]
     fn balloon_uses_the_next_pci_slot_and_starts_empty() {
-        let hw = declared(r#"profile = "linux-modern" firmware = "seabios" balloon = true"#, None);
+        let hw = declared(
+            r#"profile = "linux-modern" firmware = "seabios" balloon = true"#,
+            None,
+        );
         let d = vm("l", &hw, &vm_paths(), QemuAccel::Kvm, &roms()).unwrap();
         let balloon = d.balloon.unwrap();
         assert_eq!(balloon.pci, at(6));
