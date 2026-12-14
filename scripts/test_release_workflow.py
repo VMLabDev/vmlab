@@ -499,6 +499,10 @@ def signed_release(tmp_path, *args, **extra):
     (package / 'PACKAGE.json').write_text('{}\n')
     out = tmp_path / 'out'
     env.pop('COSIGN', None)
+    # The docker stub creates the tag at the start of the image build.
+    clock = tmp_path / 'bin/date'
+    clock.write_text('#!/bin/sh\nset -eu\ntest ! -f "$STUB_DOCKER_STATE/tag"\necho 2026-01-02T03:04:05Z\n')
+    clock.chmod(0o755)
     env.update(VMLAB_VDISPLAY_PACKAGE_DIR=str(package), VMLAB_RELEASE_COSIGN_KEY='stub private half',
                COSIGN_PASSWORD='stub password', **extra)
     result = subprocess.run([str(checkout / 'scripts/release-local.sh'), '--version', '9.9.9',
@@ -506,6 +510,15 @@ def signed_release(tmp_path, *args, **extra):
                             capture_output=True, text=True, env=env)
     runs = state / 'runs'
     return result, [json.loads(line) for line in runs.read_text().splitlines()] if runs.exists() else [], out
+
+
+def test_provenance_starts_before_the_image_build(tmp_path):
+    result, _, out = signed_release(tmp_path)
+    assert result.returncode == 0, result.stderr
+    statement = json.loads((out / 'provenance.json').read_text())
+    metadata = statement['predicate']['runDetails']['metadata']
+    assert metadata['startedOn'] == '2026-01-02T03:04:05Z'
+    assert metadata['invocationId'] == 'helios/2026-01-02T03:04:05Z'
 
 
 def build_image_of(out):
