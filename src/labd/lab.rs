@@ -35,6 +35,17 @@ use crate::template::store::Purpose;
 
 mod reload;
 
+/// [`share_plan::BindProbe`] with the ports a test holds reported taken.
+#[cfg(test)]
+struct HeldOrBound(BTreeSet<u16>);
+
+#[cfg(test)]
+impl share_plan::PortProbe for HeldOrBound {
+    fn is_free(&self, port: u16) -> bool {
+        !self.0.contains(&port) && share_plan::BindProbe.is_free(port)
+    }
+}
+
 struct RunningSmb {
     // Drop access before stopping the children.
     routes: HashMap<String, SmbRoute>,
@@ -107,6 +118,10 @@ pub struct LabRuntime {
     /// test doubles.
     #[cfg(test)]
     doubles: std::sync::Mutex<Option<reload::MachineDoubles>>,
+    /// Localhost ports a test says another process holds, which
+    /// [`Self::smb_port_probe`] reports taken.
+    #[cfg(test)]
+    smb_ports_held: std::sync::Mutex<BTreeSet<u16>>,
     /// Held for writing while a reload rebuilds machines, and for reading by
     /// every start across looking its machine up and starting it (PRD §7.1):
     /// a start never boots an instance a reload has just replaced.
@@ -659,6 +674,8 @@ impl LabRuntime {
             machines: std::sync::RwLock::new(set),
             #[cfg(test)]
             doubles: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            smb_ports_held: Default::default(),
             rebuild_gate: tokio::sync::RwLock::new(()),
             starts: Default::default(),
             script_shutdown: Default::default(),
@@ -740,6 +757,7 @@ impl LabRuntime {
             config: std::sync::RwLock::new(config),
             machines: std::sync::RwLock::new(set),
             doubles: std::sync::Mutex::new(None),
+            smb_ports_held: Default::default(),
             rebuild_gate: tokio::sync::RwLock::new(()),
             starts: Default::default(),
             script_shutdown: Default::default(),
@@ -1296,7 +1314,7 @@ impl LabRuntime {
         // the caller stops waiting for the blocking task.
         let result = tokio::task::spawn_blocking(move || {
             let smb = current.as_mut().expect("SMB state is locked");
-            let ports = share_plan::available_smb_ports(&share_plan::BindProbe);
+            let ports = share_plan::available_smb_ports(&lab.smb_port_probe());
             for (machine, result) in smb.servers.restart_missing(&ports) {
                 match result {
                     Ok(port) => {
@@ -1322,6 +1340,34 @@ impl LabRuntime {
         if let Err(error) = result {
             tracing::error!(%error, "SMB recovery task failed");
         }
+    }
+
+    /// Whether an SMB server can take a localhost port: bind it and see.
+    #[cfg(not(test))]
+    fn smb_port_probe(&self) -> impl share_plan::PortProbe {
+        share_plan::BindProbe
+    }
+
+    #[cfg(test)]
+    fn smb_port_probe(&self) -> impl share_plan::PortProbe {
+        HeldOrBound(
+            self.smb_ports_held
+                .lock()
+                .expect("held SMB ports lock")
+                .clone(),
+        )
+    }
+
+    /// Have the SMB port probe report `port` taken, as if another process
+    /// held it. A test cannot hold a killed server's port with a socket of
+    /// its own: every test process walks the same port range, and another
+    /// one's `smbd` can take the port between the kill and that bind.
+    #[cfg(test)]
+    fn hold_smb_port_for_test(&self, port: u16) {
+        self.smb_ports_held
+            .lock()
+            .expect("held SMB ports lock")
+            .insert(port);
     }
 
     pub(super) async fn watch_smb(self: &Arc<Self>, cancel: tokio_util::sync::CancellationToken) {
@@ -1403,7 +1449,7 @@ impl LabRuntime {
                 windows_guests: &windows_guests,
                 gateways: &gateways,
             },
-            &share_plan::BindProbe,
+            &self.smb_port_probe(),
         )
     }
 
@@ -10256,7 +10302,7 @@ lab "t" {
         crate::config::load_lab_source(src, "<test>", dir).expect("lab source")
     }
 
-    // These tests use the same localhost range and some take over a just-freed port.
+    // These tests use the same localhost port range.
     static SMB_TEST_PORTS: Mutex<()> = Mutex::const_new(());
 
     const SMB_LAB: &str = r#"import <vmlab.wcl>
@@ -10489,20 +10535,6 @@ lab "t" {
         )
     }
 
-    fn occupy_killed_smb_port(port: u16) -> std::net::TcpListener {
-        use socket2::{Domain, Socket, Type};
-
-        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
-        // The server has been reaped, but its readiness connection can still
-        // leave the local port in TIME_WAIT.
-        socket.set_reuse_address(true).unwrap();
-        socket
-            .bind(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into())
-            .unwrap();
-        socket.listen(1).unwrap();
-        socket.into()
-    }
-
     #[tokio::test]
     async fn smb_lifecycle_ensure_shares_restarts_a_killed_server() {
         let _ports = SMB_TEST_PORTS.lock().await;
@@ -10518,7 +10550,7 @@ lab "t" {
             port
         };
         let loopback = std::net::Ipv4Addr::LOCALHOST;
-        let _unrelated = occupy_killed_smb_port(old_port);
+        lab.hold_smb_port_for_test(old_port);
         crate::labd::machine::LabServices::ensure_shares(lab.as_ref()).await;
         let new_port = lab
             .smb
@@ -10561,8 +10593,8 @@ lab "t" {
             smb.kill_for_test("web");
             port
         };
-        // Keep the freed port occupied so a restart cannot reinstall it.
-        let _unrelated = occupy_killed_smb_port(port);
+        // Another process holds the freed port, so a restart cannot reinstall it.
+        lab.hold_smb_port_for_test(port);
         let mut events = lab.events.subscribe();
         let cancel = tokio_util::sync::CancellationToken::new();
         let watch = tokio::spawn({
@@ -10594,7 +10626,7 @@ lab "t" {
             port
         };
         let loopback = std::net::Ipv4Addr::LOCALHOST;
-        let _unrelated = occupy_killed_smb_port(old_port);
+        lab.hold_smb_port_for_test(old_port);
         let services = lab.network.lock().await.segments["corp"]
             .services
             .clone()
