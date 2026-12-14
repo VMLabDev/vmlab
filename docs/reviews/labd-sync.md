@@ -466,10 +466,10 @@ consequences that the lead may want stated.
 - **N5. Every walk hashes both trees in full** (`syncer.rs:1628-1629` clears
   the scan cache). With F1's triggers (each new host directory, each guest
   directory rename) that is a full hash for a `mkdir`.
-- **N6. The ledger is saved with no `fsync`** (`ledger.rs:308-321`). After a
-  host crash it can be empty. An empty ledger loads safely, but `reseed_owed`
-  and `halted` are lost with it. The paths that differ then halt as conflicts
-  instead of being overwritten, so this is not a loss.
+- **N6. Fixed in #2330.** `Ledger::save` syncs the temporary file before
+  rename and the directory afterwards so a host crash after a successful save
+  preserves `reseed_owed` and `halted`. A regression test injects failures
+  on both sides of the rename.
 - **N7. Host names a Windows guest cannot hold are not refused before
   transfer.** `validate_entry_name` runs with `windows = false` on host paths
   (`apply.rs:78`). A host name with `\` reaches the agent as a separator, one
