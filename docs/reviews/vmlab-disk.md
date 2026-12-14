@@ -429,11 +429,10 @@ These have no proving test yet. Each one is from reading.
   one cluster off, and `rewrite_snapshot_table` then decrements a cluster that
   is not part of the table, or misses one. It needs a table that ends near a
   cluster boundary, about 900 snapshots with 64 KiB clusters.
-- N4. `flush_metadata` resets the free-cluster scan to cluster 0
-  (`qcow2/mod.rs:940`). The first allocation after every flush reads refcount
-  blocks from the start of the image until it has 4096 free clusters. On a
-  large full image this is a read of every refcount block per guest flush.
-  It is a cost, not a wrong result.
+- N4. Fixed in #2358. `flush_done` preserves the free-cluster scan cursor
+  and cached holes. After a successful flush, `release_retired_clusters`
+  returns still-free clusters behind the cursor to the cache, so allocation
+  no longer rescans the image from cluster 0 after every guest flush.
 - N5. The crate still takes no lock on an image (no `flock` or OFD lock in the
   crate). Two writable opens of one file overwrite each other's metadata. This
   is F1 of `docs/reviews/snapshots.md`, closed there with a reservation in the

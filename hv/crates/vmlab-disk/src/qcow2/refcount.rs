@@ -27,8 +27,8 @@ use crate::{Error, Result};
 /// A cluster this session frees is *retired*: it must not be handed out
 /// until the flush that makes its old mapping's removal durable. Retired
 /// clusters stay out of the set, so an allocation never walks them (a guest
-/// discard retires thousands at once). The flush clears the retired list
-/// and resets the scan, which then finds them as ordinary holes.
+/// discard retires thousands at once). The flush returns holes behind
+/// the scan cursor to the set. The scan will find the rest as it advances.
 #[derive(Default)]
 pub(crate) struct FreeClusters {
     set: BTreeSet<u64>,
@@ -161,7 +161,7 @@ impl Qcow2Image {
     /// Set a cluster's refcount, allocating its refblock if needed. The
     /// free map follows the refcount: a cluster leaves it on any write, so
     /// the map can never hand out a cluster twice. A cluster set to zero is
-    /// retired and returns through the scan after the next flush.
+    /// retired until the next flush.
     pub(crate) fn set_cluster_refcount(&mut self, cluster_idx: u64, value: u64) -> Result<()> {
         let rbe = self.refblock_entries();
         let table_index = cluster_idx / rbe;
@@ -173,8 +173,18 @@ impl Qcow2Image {
         self.free.set.remove(&cluster_idx);
         if value == 0 {
             self.retired.insert(cluster_idx);
+        } else {
+            self.retired.remove(&cluster_idx);
         }
         Ok(())
+    }
+
+    pub(super) fn release_retired_clusters(&mut self) {
+        for cluster in self.retired.drain() {
+            if cluster < self.free.scan_next {
+                self.free.set.insert(cluster);
+            }
+        }
     }
 
     /// Grow the in-memory refcount table (entries) so index `len` is
@@ -531,6 +541,29 @@ impl Qcow2Image {
 mod tests {
     use super::super::{ReadSource, testsupport};
     use crate::DiskImage;
+
+    #[test]
+    fn flush_preserves_free_scan_progress() {
+        let (_dir, mut img) = testsupport::blank(8 << 20);
+        img.write_at(0, &[0x41; 512]).unwrap();
+        let cursor = img.free.scan_next;
+        let holes = img.free.set.clone();
+        assert!(cursor > 0 && !holes.is_empty());
+        img.flush().unwrap();
+        assert_eq!(img.free.scan_next, cursor);
+        assert_eq!(img.free.set, holes);
+    }
+
+    #[test]
+    fn flush_does_not_release_a_referenced_cluster() {
+        let (_dir, mut img) = testsupport::blank(8 << 20);
+        let host = img.alloc_cluster().unwrap();
+        let index = host / img.cluster_size;
+        img.dec_refcount(index).unwrap();
+        img.set_cluster_refcount(index, 1).unwrap();
+        img.flush().unwrap();
+        assert_ne!(img.alloc_cluster().unwrap(), host);
+    }
 
     /// A guest discard retires thousands of clusters at once. They must
     /// neither be handed out before the flush nor sit in the free map,
