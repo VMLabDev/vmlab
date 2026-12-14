@@ -294,13 +294,62 @@ print('RFB 3.8 handshake and Raw pixels passed')
 
 /// Review F10 (docs/reviews/display-2.md). The key and the button that an
 /// RFB client holds down are released when its connection ends.
+fn key(s: &mut UnixStream, keysym: u32, down: bool) {
+    let mut event = vec![4, u8::from(down), 0, 0];
+    event.extend(keysym.to_be_bytes());
+    s.write_all(&event).unwrap();
+}
+
+#[test]
+fn unsupported_keysyms_warn_once_per_connection_and_input_continues() {
+    struct Warnings;
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    impl log::Log for Warnings {
+        fn enabled(&self, meta: &log::Metadata<'_>) -> bool {
+            meta.level() == log::Level::Warn
+        }
+        fn log(&self, record: &log::Record<'_>) {
+            if self.enabled(record.metadata())
+                && record.args().to_string().contains("unsupported RFB keysym")
+            {
+                COUNT.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        fn flush(&self) {}
+    }
+    log::set_logger(&Warnings).unwrap();
+    log::set_max_level(log::LevelFilter::Warn);
+    let (server, _, messages) = channel_server();
+    for expected in 1..=2 {
+        let (a, mut b) = socket();
+        let serving = server.clone();
+        let worker = std::thread::spawn(move || serving.serve_rfb(a));
+        handshake(&mut b);
+        key(&mut b, 0x0101f600, true);
+        key(&mut b, 0x0101f600, false);
+        key(&mut b, 0x00e9, true);
+        key(&mut b, 0x61, true);
+        key(&mut b, 0x61, false);
+        for down in [true, false] {
+            let event = messages
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap();
+            assert_eq!(
+                event,
+                M::Key {
+                    qcode: "a".into(),
+                    down
+                }
+            );
+        }
+        drop(b);
+        let _ = worker.join().unwrap();
+        assert_eq!(COUNT.load(Ordering::Relaxed), expected);
+    }
+}
+
 #[test]
 fn a_disconnect_releases_what_the_client_held() {
-    fn key(s: &mut UnixStream, keysym: u32, down: bool) {
-        let mut event = vec![4, u8::from(down), 0, 0];
-        event.extend(keysym.to_be_bytes());
-        s.write_all(&event).unwrap();
-    }
     let (server, _, messages) = channel_server();
     let (a, mut b) = socket();
     let serving = server.clone();
