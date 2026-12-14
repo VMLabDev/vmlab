@@ -425,6 +425,9 @@ These have no proving test, or are design points rather than faults.
   prefixing the rootfs, so an image symlink is followed on the micro-VM's
   side. They only decide which shell and home to offer. The exec itself
   happens inside the chroot. Cosmetic.
+  Fixed in #2283: both probes, and the passwd, group and shell probes of
+  `guest/agent/src/unix/login.rs` against a container root, resolve the path
+  inside the rootfs with `in_root::resolve`.
 - N6. In idle mode an exec session only chroots (`setns_pid` is 0), so it
   runs in the micro-VM's PID namespace and its `/proc` shows cinit and the
   agent. Cosmetic.
