@@ -903,10 +903,10 @@ impl ContainerInstance {
 
             self.check_scratch_image()?;
             self.dirs
-                .prepare_scratch(
-                    &parts.image.manifest_digest,
-                    crate::template::qimg::create_blank,
-                )
+                .prepare_scratch(&parts.image.manifest_digest, async |path, size| {
+                    crate::template::qimg::create_blank(path, size).await?;
+                    Ok(())
+                })
                 .await?;
 
             // virtiofsd daemons must be listening before QEMU spawns (its
