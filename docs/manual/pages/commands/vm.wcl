@@ -21,6 +21,7 @@ page cmd_vm {
     rows:
       | "Subcommand" | "Meaning" |
       | "`start`" | "Start one VM." |
+      | "`balloon`" | "Set the RAM a running VM should keep." |
       | "`ip`" | "Print a VM's IP address (defaults to the first NIC with a lease)." |
       | "`stop`" | "Stop one VM (graceful ladder; `--force` to kill)." |
       | "`restart`" | "Restart one VM." |
@@ -109,6 +110,28 @@ page cmd_vm {
     `<vm>: rebuilt from the new declaration`. A VM whose clone was made from
     a different template than the one the file now names refuses to boot;
     see [Editing the lab file between runs](cmd_up).
+  DOC
+
+  h2 "vmlab vm balloon"
+
+  code sh { source = "vmlab vm balloon <VM> <SIZE>" }
+
+  p <<DOC
+    Set `balloon = true` on a KVM VM without VFIO passthrough and start
+    it with a virtio balloon driver installed. For a VM with `memory = 4GiB`
+    and `memory_min = 1GiB`, run `vmlab vm balloon client01 2GiB` to ask
+    the guest to keep 2 GiB. Use `4GiB` to return all RAM. The VM name can
+    include a lab prefix. Use whole MiB (bare or with `MiB`) or whole
+    `GiB`. A new start restores full RAM.
+  DOC
+
+  p <<DOC
+    Success means the request was accepted. The guest adjusts asynchronously.
+    Check `vmlab status --verbose` or the VM's `balloon` in
+    `vmlab status --json`. Compare `target_mib` with `actual_bytes` of
+    guest RAM. The cumulative `released_bytes` includes free page reports.
+    The `stats` list holds virtio tag and value pairs and stays empty
+    until the driver supplies a sample.
   DOC
 
   h2 "vmlab vm ip"

@@ -34,6 +34,28 @@ page guide_templates {
   DOC
 
   p <<DOC
+    On x86, a `linux-modern` template build with agent verification runs
+    `modprobe virtio_balloon` before sealing. If it fails, check that the
+    installed kernel includes the driver and that the guest has `modprobe`.
+    Container micro-VMs load the driver from vmlab's initramfs.
+  DOC
+
+  p <<DOC
+    The Windows Server 2025 example stages the virtio-win Balloon driver
+    and registers `blnsvr.exe` as the automatic `BalloonService`. The
+    Windows driver does not report free pages. Only an explicit balloon
+    target can return memory to the host. Installing the driver alone
+    does not reclaim memory or set a target.
+  DOC
+
+  p <<DOC
+    On a KVM machine with a balloon attached, a vmlab-hv control client
+    can use `set_balloon_target` to specify how many MiB the guest should
+    keep. The guest may take time to respond. Read `balloon_stats` for
+    the current size or listen for `balloon_changed` events.
+  DOC
+
+  p <<DOC
     A template can also declare `login` blocks for accounts its build
     creates. The build records these plaintext credentials in `template.wcl`.
     A machine with no login declarations inherits them for explicit

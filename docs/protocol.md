@@ -83,6 +83,7 @@ the code is the contract.
 | `machine.destroy` | `machine: String`, `discard: bool` | `cli` | Stop one machine and delete everything it materialised. `discard` is the flag of `destroy`, for this machine's workspace. |
 | `machine.capabilities` | `machine: String` | `cli` | What this machine can do beyond the universal commands, probed live: a display, a console log, in-place reboot, and whichever features its agent negotiated. |
 | `machine.debug` | `machine: String`, `request: vmlab_hv_proto::debug::DebugRequest` | `cli` | Whole-machine debugger operation on a backend advertising the capability. |
+| `machine.balloon` | `machine: String`, `target_mib: u64` | `cli` | Ask a running VM to keep the given MiB of RAM. |
 | `machine.ip` | `machine: String`, `nic: Option<usize>` | `cli` | The machine's guest IP, optionally for one NIC index. |
 | `machine.screenshot` | `machine: String`, `path: String` | `cli` | Write a PNG of the machine's framebuffer to a host path. |
 | `machine.sendkeys` | `machine: String`, `keys: String` | `cli` | Send a key chord to the machine's display. |
@@ -149,6 +150,7 @@ Deliberate, with the reason recorded beside the declaration:
 - `lab.reload` — A boot verb asks for a reload when it finds the daemon running an edited-away file it cannot replace; a script runs inside the daemon whose file it would be reloading.
 - `run` — A scratch script is a shell verb: it comes from a file the caller already has and streams its output back to the terminal that ran it. What the console runs is declared playbooks.
 - `machine.debug` — The native debugger is driven by the CLI or its GDB bridge; daemon-to-daemon orchestration does not debug guests.
+- `machine.balloon` — The operator sets live memory targets through the CLI.
 - `machine.ip` — A scripting shortcut over data the console already holds: the lab status projection carries every machine's address, so the console reads it there rather than asking a second time.
 - `machine.mouse_move` — The console drives a machine through a live VNC canvas, where a human moves the pointer themselves. Scripted pointer input is for callers that have no canvas.
 - `machine.mouse_click` — Scripted input, for the same reason as `machine.mouse_move`: a console user clicks the VNC canvas directly.

@@ -152,6 +152,14 @@ start.
 **Guest RAM merging** (§5.2) is off unless a VM or container sets `ksm = true`.
 The host can merge anonymous RAM on KVM and emulated machines. The daemon
 warns by name for shared memfd RAM and VFIO. Keep KSM off in untrusted labs.
+VMs opt into free page reporting with `balloon = true` (KVM only, no
+VFIO). `vmlab vm balloon <vm> <size>` requests RAM to keep between
+`memory_min` (default 1 MiB) and boot RAM. See `status --verbose` or
+`status --json` for live progress and driver statistics.
+
+On KVM machines with a balloon, vmlab-hv advertises `balloon` for
+`set_balloon_target` (MiB to keep) and `balloon_stats`. The device reports
+guest size changes through `balloon_changed` (see `hv/docs/control-protocol.md`).
 **Existing x86 QEMU identities migrate at the next start** (§22.3), including
 identities inferred from old disks and inherited by clones from frozen worktree
 generations. Explicit machine and host settings still take precedence. Machine
@@ -280,6 +288,10 @@ Module map under `src/`:
 - `guest_asset.rs` + `guest/` — the container micro-VM kernel/initramfs:
   `vmlab-cinit` (guest PID 1), `cinit-proto` (host↔init contract, shared
   crate), `build-asset.sh` (pinned Alpine, rootless build).
+  The initramfs loads `virtio_balloon`. For templates, `template/agent_install.rs`
+  checks `modprobe virtio_balloon` on x86 `linux-modern` guests during agent
+  verification. The Windows Server 2025 example stages Balloon and checks
+  `blnsvr.exe` in `unattend/balloon.ps1`.
 - `guest/fetch-firmware.sh` — the UEFI firmware vmlab ships (§5.2): Debian's
   OVMF/AAVMF variable stores, plain and with keys enrolled, pinned by version
   and sha256 into `guest/dist/firmware/<arch>/`; `build-ovmf.sh` and

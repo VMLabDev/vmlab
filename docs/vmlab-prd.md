@@ -120,7 +120,12 @@ All XDG paths respect the corresponding environment variables.
 ### Host configuration
 
 `~/.config/vmlab/config.wcl` imports `<vmlab-host.wcl>` and holds host-specific
-settings in `host {}`. `apple_smc_osk` has no default and accepts only an inline
+settings in at most one `host {}` block. An absent file selects defaults.
+A present path must resolve to a readable regular file. Each entry in
+`trusted_template_repositories` must name an explicit registry and an untagged
+repository or namespace ending in `/`. Wildcards are invalid.
+
+`apple_smc_osk` has no default and accepts only an inline
 string of exactly 64 printable ASCII characters. Obtain it from your own Apple
 hardware using the public `smc_read` approach to read `OSK0` then `OSK1`, and
 concatenate the values without a separator. vmlab neither ships nor downloads
@@ -222,6 +227,22 @@ decorator and schema validation structurally cannot see:
 
 ### 5.2 VM hardware surface
 
+A VM may set `balloon = true` (default off) for virtio free page reporting
+and live memory targets. Reject it by name without KVM or with VFIO
+passthrough. The VM starts with full boot RAM. Optional `memory_min`
+requires the balloon and bounds targets from below (default 1 MiB,
+positive whole MiB up to boot RAM). `vmlab vm balloon <vm> <size>` asks
+a running VM to keep that much RAM, in whole MiB (bare or `MiB`) or
+whole `GiB`, up to boot RAM. The target lasts for this run.
+`status --verbose` and JSON machine status report the target, actual
+guest RAM, cumulative released bytes and latest virtio statistics.
+
+On a KVM machine configured with a virtio-balloon, the vmlab-hv control
+socket accepts `set_balloon_target` in MiB of RAM to keep. The guest
+adjusts asynchronously. `balloon_stats` reads the current size and last
+driver sample. `balloon_changed` reports changes in guest RAM in bytes.
+Machines without a balloon reject both commands as `unsupported`.
+
 `ksm = true` on a `vm` or `container` opts that machine into Linux Kernel
 Samepage Merging. The default is off. At launch vmlab-hv applies
 `MADV_MERGEABLE` to each anonymous guest RAM region, including on emulated
@@ -277,6 +298,8 @@ Each VM block can express:
   }
   gpu "Nvidia2" { address = "0000:05:00.0"  vulkan_icd = "/usr/share/vulkan/icd.d/nvidia_icd.json" }
   ```
+
+  At host config load, `address` and each `passthrough_functions` entry must be full hexadecimal PCI addresses in `dddd:bb:dd.f` form, with device `00` through `1f` and function `0` through `7`. Letters are normalized to lowercase for sysfs.
 
   The label is the name, matched case-insensitively everywhere, so two labels differing only in case are an error. `address` (the host PCI address) is required; `vulkan_icd`, `qemu_binary`, `qemu_env`, `keepawake`, `hide_uncached_memory` and `passthrough_functions` are optional. At most one block carries `default = true`; when exactly one block is declared it is the default without it. A lab's `gpu {}` names one with `host_gpu = "AMD1"`, or names none and takes the default. The lab daemon picks at VM start:
 
@@ -416,6 +439,14 @@ the redacted description: it is never on an argv or in a file.
 ## 6. Templates
 
 ### 6.1 Template definition and build
+
+During agent verification, x86 and x86_64 `linux-modern` templates must
+pass `modprobe virtio_balloon` in the installed guest. Container guests
+load the driver from the initramfs (§18). The Windows Server 2025 example
+stages virtio-win's Balloon driver and verifies automatic startup of
+`BalloonService` (`blnsvr.exe`). Windows needs a balloon target to return
+memory because the driver lacks free page reporting. These build checks
+require no attached balloon device.
 
 Templates are defined in `template {}` blocks — in a dedicated WCL file or alongside a lab — and built with `vmlab template build`. A template block specifies:
 
@@ -943,6 +974,8 @@ All blocking calls take timeouts and return wscript `Result`s; an error propagat
 ---
 
 ## 11. Console access
+
+The native viewer starts through `setsid` in its own session with all three standard streams connected to `/dev/null`. A VNC `host.viewer` template accepts shell-style quoting without running a shell. vmlab replaces `{}` inside each parsed argument with the socket path, or appends one `unix://<path>` argument when there is no placeholder. Only ports 5900–5999 map to display numbers for `gvncviewer` and `vncviewer`. If all are busy, `remote-viewer` and `--tcp` can still use an arbitrary free port.
 
 Every VM gets a VNC display served on a unix socket (TCP optional, off by default). `vmlab console [lab/]vm` connects — launching a configured viewer, with a TCP-forward fallback for environments (WSL2) where the viewer lives on the Windows side. SPICE is explicitly deferred. VMs are headless by default in the sense that nothing attaches unless asked; the display always exists so screenshots and console attach work at any moment.
 
@@ -1718,6 +1751,9 @@ properties §19 fixes:
    would deliver under 1 MB/s where the raw channel does 80.
 3. **A full filesystem vocabulary, in vmlab's spelling** —
    `open/close/read/write/stat/lstat/fstat/setstat/opendir/readdir/mkdir/rmdir/remove/rename/realpath`.
+   If directory iteration or an entry's metadata lookup fails, `readdir`
+   reports the error on this and subsequent reads of the handle. The caller
+   must reopen the directory to start a fresh listing.
    A tidier abstraction discovers at implementation time that it cannot
    express `realpath` on a Windows drive letter. Two concrete instances of why
    the vocabulary carries platform detail rather than hiding it:
@@ -2970,7 +3006,8 @@ OCR, image matching, `send_keys`, `type_text` and the mouse use it, and so
 does the console recorder (§11.1), which reconnects across a restart or a
 restore like it does to RFB and draws the guest's own pointer where the guest
 puts it. vmlab-hv serves RFB on `vnc.sock` beside it for human viewers, so
-`vmlab console` and `gui = true` work unchanged. The lab daemon treats the
+`vmlab console` and `gui = true` work unchanged. An RFB connection requests
+CPU copies of frames only after the viewer sends ClientInit. The lab daemon treats the
 display peer as untrusted: it takes a frame buffer only when it is shared
 memory (a memfd) at least as large as the surface it holds, and it gives up
 on a handshake on `display.sock` or `vnc.sock` that has not finished within

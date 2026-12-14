@@ -414,9 +414,28 @@ pub enum AppCmd {
     Run(app::RunArgs),
 }
 
+fn balloon_mib(size: &str) -> Result<u64, String> {
+    let (number, scale) = match size.strip_suffix("GiB") {
+        Some(n) => (n, 1024),
+        None => (size.strip_suffix("MiB").unwrap_or(size), 1),
+    };
+    number
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(scale))
+        .filter(|&n| n > 0 && n <= u64::MAX >> 20)
+        .ok_or_else(|| "expected positive RAM to keep, e.g. 768MiB or 2GiB".into())
+}
+
 /// Per-VM power control and interaction (PRD §12, §10.3).
 #[derive(Subcommand)]
 pub enum VmCmd {
+    /// Ask a running VM to keep SIZE of RAM (MiB by default, or e.g. 2GiB)
+    Balloon {
+        vm: String,
+        #[arg(value_parser = balloon_mib)]
+        size: u64,
+    },
     /// Start one VM
     Start {
         vm: String,
@@ -783,6 +802,7 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
             VmCmd::Start { vm, record } => record
                 .requests()
                 .and_then(|r| lab::cmd_machine_power(&vm, lab::PowerOp::Start, false, r)),
+            VmCmd::Balloon { vm, size } => lab::cmd_vm_balloon(&vm, size),
             VmCmd::Ip { vm, nic } => lab::cmd_machine_ip(&vm, nic),
             VmCmd::Stop { vm, force } => {
                 lab::cmd_machine_power(&vm, lab::PowerOp::Stop, force, Vec::new())
@@ -995,6 +1015,25 @@ fn init_daemon_tracing() {
 mod tests {
     use super::exit_code_for;
     use crate::proto::{CommandError, ErrorCode};
+
+    #[test]
+    fn vm_balloon_parses_ram_to_keep_in_whole_mib() {
+        use clap::Parser;
+        let parse = |size: &str| super::Cli::try_parse_from(["vmlab", "vm", "balloon", "a", size]);
+        for (size, expected) in [("512", 512), ("768MiB", 768), ("2GiB", 2048)] {
+            let super::Command::Vm {
+                cmd: super::VmCmd::Balloon { vm, size },
+            } = parse(size).unwrap().command
+            else {
+                unreachable!()
+            };
+            assert_eq!(vm, "a");
+            assert_eq!(size, expected);
+        }
+        for bad in ["0", "-1", "100KiB", "18446744073709551615GiB"] {
+            assert!(parse(bad).is_err());
+        }
+    }
 
     /// Story 15 of the wire-protocol spec: a script branches on why the verb
     /// failed. That only works if the code survives the `anyhow` the verbs

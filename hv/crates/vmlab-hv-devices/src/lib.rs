@@ -269,7 +269,7 @@ pub trait VirtioInterrupt: Send + Sync {
 /// A virtio device behind a transport. Virtio devices hold guest-visible
 /// state (queues, features), so they implement [`Snapshot`]; the transport
 /// saves its own state and the VMM snapshots the device through it.
-pub trait VirtioDevice: Snapshot + Send {
+pub trait VirtioDevice: Snapshot + Send + std::any::Any {
     /// Virtio device id (2 = block, 1 = net, 3 = console, 26 = fs).
     fn device_type(&self) -> u32;
     /// Maximum size of each queue; the length is the queue count.

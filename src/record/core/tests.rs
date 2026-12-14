@@ -40,6 +40,17 @@ const GREEN: [u8; 3] = [0, 255, 0];
 const BLACK: [u8; 3] = [0, 0, 0];
 
 #[test]
+fn truncated_rectangle_does_not_repeat_pixels_at_four_gib() {
+    let mut core = Core::new(settings(10, Size::new(8, 4), None));
+    // Clip to one column. Row 32768 starts at byte 2^32 in the source.
+    core.connected(Duration::ZERO, 1, 32769);
+    core.rect(Duration::ZERO, 0, 0, 32768, 32769, &solid(1, 1, RED));
+    let fb = core.fb.as_ref().unwrap();
+    assert_eq!(fb.get_pixel(0, 0).0, RED);
+    assert_eq!(fb.get_pixel(0, 32768).0, BLACK);
+}
+
+#[test]
 fn native_wait_excludes_initial_time_but_accepts_guest_black() {
     let mut core = Core::new(settings(10, Size::new(8, 4), Some(0.2)));
     core.wait_for_frame();

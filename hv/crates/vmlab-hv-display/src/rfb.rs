@@ -79,7 +79,6 @@ struct ClientState {
 impl DisplayServer {
     pub fn serve_rfb(&self, mut stream: UnixStream) -> io::Result<()> {
         let session = self.session(&stream)?;
-        let _cpu = self.cpu_client();
         stream.write_all(b"RFB 003.008\n")?;
         if &read::<12>(&mut stream)? != b"RFB 003.008\n" {
             return Err(invalid("RFB 3.8 required"));
@@ -91,6 +90,7 @@ impl DisplayServer {
         stream.write_all(&0u32.to_be_bytes())?;
         read::<1>(&mut stream)?;
         session.established()?;
+        let _cpu = self.cpu_client();
         // A source that fails now does not refuse the client: it gets the
         // last valid frame.
         self.publish_or_warn();

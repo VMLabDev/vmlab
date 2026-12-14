@@ -1,6 +1,6 @@
 # Review findings on main
 
-At `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14, 396 items remain open in 239 [proposed assignments](#open-work). 482 are fixed and 58 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
+The review covered `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. Of those findings, 369 remain open in 229 [proposed assignments](#open-work). 509 are fixed and 58 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
 
 Codes are local to the linked review. Lowercase suffixes separate six residual cases from the original fixes. The fuzz inventory uses P for parsers, T for targets and R for runs. Only its proposed coverage work (N), findings (D) and observations (O) are triaged.
 
@@ -78,7 +78,7 @@ This is a source and history review. For the Windows kernel driver, the reposito
 | N13 | Firmware size resolver failures disappear during validation | open | `src/config/validate.rs:2544` · W011 |
 | N14 | Template extraction allows zero CPUs | open | `src/config/extract.rs:1028` · W011 |
 | N15 | Login user spelling is unchecked | open | `src/config/validate.rs:1539` · W010 |
-| N16 | GPU address is read as an ordinary string | open | `src/config/host.rs:405` · W013 |
+| N16 | GPU address is read as an ordinary string | fixed | #2303 (`src/config/host.rs`) |
 | N17 | Host changes can mix fresh and cached settings | open | `src/oci/client.rs:756` · W014 |
 | N18 | Profile loading fails explicitly on a bad file | not a fault | `src/profiles/mod.rs:219` |
 | N19 | Removal joins store components without validating each | open | `src/template/store.rs:762` · W015 |
@@ -101,14 +101,14 @@ This is a source and history review. For the Windows kernel driver, the reposito
 | F27 | A secret under a mistyped field name is printed | fixed | #975 (`df634e56`) |
 | F28 | Two instance ids give one effective name | fixed | #979 (`cc13d3f8`) |
 | F29 | TCP and UDP forwards on one host port are duplicates | fixed | #979 (`cc13d3f8`) |
-| N21 | Only the first host block is read | open | `src/config/host.rs:284` · W016 |
+| N21 | Only the first host block is read | fixed | #2304 |
 | N22 | Volume targets and environment names can repeat | fixed | #2305 |
 | N23 | Subnet host bits and DNS server placement go unchecked | open | `src/config/validate.rs:114` · W012 |
 | N24 | Resolver errors for zero VM memory are dropped | open | `src/config/validate.rs:2544` · W011 |
 | N25 | Login family depends on profile spelling | open | `src/config/validate.rs:1524` · W018 |
 | N26 | macOS hardware and login tests disagree on custom names | open | `src/config/hypervisor.rs:885` · W018 |
-| N27 | Nonregular config paths silently select defaults | open | `src/config/host.rs:240` · W016 |
-| N28 | Malformed trust entries load silently | open | `src/config/host.rs:347` · W016 |
+| N27 | Nonregular config paths silently select defaults | fixed | #2304 |
+| N28 | Malformed trust entries load silently | fixed | #2304 |
 | N29 | Store reference components are unchecked | open | `src/config/model.rs:1657` · W015 |
 | N30 | Rejected source URLs appear in diagnostics | fixed | #2282 |
 | N31 | Duplicate architecture refusal wording was cosmetic | not a fault | `docs/reviews/config-2.md:400` |
@@ -131,11 +131,11 @@ The probes reproduce cases from [config-2.md](config-2.md). Rows use the parent 
 | F27 | A secret under a mistyped field name is printed | fixed | p7b · #975 (`df634e56`) |
 | F28 | Two instance ids give one effective name | fixed | p10 · #979 (`cc13d3f8`) |
 | F29 | TCP and UDP forwards on one host port are duplicates | fixed | p11 · #979 (`cc13d3f8`) |
-| N21 | Only the first host block is read | open | p7 · `src/config/host.rs:284` · W016 |
+| N21 | Only the first host block is read | fixed | p7 · #2304 |
 | N22 | Volume targets and environment names can repeat | fixed | p11 · #2305 |
 | N23 | Subnet host bits and DNS server placement go unchecked | open | p11 · `src/config/validate.rs:114` · W012 |
 | N24 | Resolver errors for zero VM memory are dropped | open | p11 · `src/config/validate.rs:2544` · W011 |
-| N28 | Malformed trust entries load silently | open | p6 · `src/config/host.rs:347` · W016 |
+| N28 | Malformed trust entries load silently | fixed | p6 · #2304 |
 
 ## [containers.md](containers.md)
 
@@ -245,7 +245,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N2 | Same-pass clipboard readback can race guest updates | open | `hv/crates/vmlab-hv-viewer/src/clipboard.rs:175` · W035 |
 | N3 | Non-I/O render errors end the viewer | open | `hv/crates/vmlab-hv-viewer/src/shell.rs:42` · W036 |
 | N4 | Client without resize negotiation must reconnect | not a fault | `hv/crates/vmlab-hv-display/src/rfb.rs:249` |
-| N5 | CPU client registration precedes handshake | open | `hv/crates/vmlab-hv-display/src/rfb.rs:82` · W037 |
+| N5 | CPU client registration precedes handshake | fixed | #2306 |
 | N6 | Pointer moves also invalidate cursor shape | open | `hv/crates/vmlab-hv-display/src/core.rs:690` · W038 |
 | N7 | Readback retries immediately on WouldBlock | open | `hv/crates/vmlab-hv-display/src/core.rs:1266` · W038 |
 | N8 | VNC connection lacks handshake deadline | fixed | #2285 |
@@ -253,7 +253,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N10 | Native pixels come from peer-selected file descriptors | fixed | #2285 |
 | N11 | Reconnect may replay a partially sent input batch | open | `src/hvdisplay.rs:310` · W040 |
 | N12 | Input channel leaves LED notifications unread | open | `src/hvdisplay.rs:280` · W040 |
-| N13 | Large rectangle offsets use 32-bit arithmetic | open | `src/record/core.rs:386` · W041 |
+| N13 | Large rectangle offsets use 32-bit arithmetic | fixed | #2307 |
 | N14 | Unknown keysyms disappear silently | open | `hv/crates/vmlab-hv-display/src/rfb.rs:347` · W042 |
 | N15 | Event delivery lacks backpressure | open | `hv/crates/vmlab-hv-viewer/src/shell.rs:481` · W036 |
 
@@ -270,16 +270,16 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | F14 | A VGA mode of height 0 makes every publish fail | fixed | #1072 (`98350f65`) |
 | F15 | `gui = true` on a template build opens no viewer, and says the wrong thing | fixed | #1073 (`de0f189c`) |
 | N16 | First-pass N8–10 and N12 persist for stream and input peers | open | N8–10 fixed by #2285; N12 remains, `src/hvdisplay.rs:280` · W040 |
-| N17 | Leased CPU copy increments sequence separately | open | `hv/crates/vmlab-hv-display/src/core.rs:962` · W043 |
+| N17 | Leased CPU copy increments sequence separately | fixed | #2311 |
 | N18 | Pointer input captures full screens for dimensions | open | `src/labd/display/mod.rs:147` · W044 |
 | N19 | PNG conversion runs on async workers | open | `src/labd/hypervisor/vmlab_hv/display.rs:72` · W044 |
 | N20 | GPU captures still use RFB | open | `src/labd/display/mod.rs:122` · W044 |
 | N21 | Button state changes before successful delivery | open | `src/labd/hypervisor/vmlab_hv/display.rs:100` · W045 |
 | N22 | Pointer events repeat unchanged button masks | open | `hv/crates/vmlab-hv-display/src/rfb.rs:179` · W045 |
 | N23 | Ungrabbed keyboard input is lost | open | `hv/crates/vmlab-hv-viewer/src/input.rs:247` · W046 |
-| N24 | Native viewer inherits terminal and session | open | `src/viewer.rs:50` · W047 |
-| N25 | Target substitution precedes whitespace splitting | open | `src/viewer.rs:214` · W047 |
-| N26 | Arbitrary fallback port can underflow display number | open | `src/cli/console.rs:164` · W047 |
+| N24 | Native viewer inherits terminal and session | fixed | #2312 |
+| N25 | Target substitution precedes whitespace splitting | fixed | #2312 |
+| N26 | Arbitrary fallback port can underflow display number | fixed | #2312 |
 | N27 | Letterbox input deliberately clamps to guest bounds | not a fault | `hv/crates/vmlab-hv-viewer/src/input.rs:290` |
 | N28 | Viewer depends on server pidfd availability | open | `hv/crates/vmlab-hv-viewer/src/connection.rs:99` · W046 |
 | N29 | Stale CPU fallback can cause repeated reconnects | open | `hv/crates/vmlab-hv-display/src/core.rs:951` · W048 |
@@ -362,7 +362,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N4 | PAM script places environment in process arguments | open | `guest/agent/src/unix/login.rs:443` · W064 |
 | N5 | Root selects a login without password authentication | not a fault | `guest/agent/src/unix/login.rs:474` |
 | N6 | Terminal socket access depends on umask and directory privacy | open | `src/labd/vm_agent.rs:3254` · W065 |
-| N7 | Directory iteration errors are skipped | open | `guest/agent/src/fileops.rs:407` · W066 |
+| N7 | Directory iteration errors are skipped | fixed | #2314 · W066 |
 | N8 | Legacy JSON nesting consumes native stack | open | `guest/agent-legacy/src/json.c:84` · W067 |
 | N9 | Legacy integer parsing and window updates can wrap | open | `guest/agent-legacy/src/json.c:313` · W067 |
 | N10 | Windows conversion accepts overlong encodings | open | `guest/agent-legacy/src/plat_win32.c:101` · W067 |
@@ -390,7 +390,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N5 | Time updates open files for writing | open | `guest/agent/src/fileops.rs:359` · W070 |
 | N6 | Protocol mismatch stops control reader even after boot | open | `src/labd/container_ctl.rs:124` · W071 |
 | N7 | Windows time adjustment can mimic a reboot | open | `src/labd/boot_id.rs:58` · W072 |
-| N8 | Directory iterator errors still disappear | open | `guest/agent/src/fileops.rs:407` · W066 |
+| N8 | Directory iterator errors still disappear | fixed | #2314 · W066 |
 | N9 | Session sockets change mode only after bind | open | `src/labd/app_share.rs:448` · W004 |
 
 ## [install-release.md](install-release.md)
@@ -1240,10 +1240,8 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W010 | Template login validation and secret handling | `config` N6, N7, N15 · `template-build` N4 | M | neither |
 | W011 | Check imported hardware limits and local resolver errors | `config` N8, N13, N14 · `config-2` N24 · `templates-registry` N12 | M | neither |
 | W012 | Validate network declarations against segments | `config` N9, N10, N11, N12 · `config-2` N23 | M | neither |
-| W013 | Validate host GPU addresses | `config` N16 | S | neither |
 | W014 | Host configuration reload consistency | `config` N17 | M | lab |
 | W015 | Validate store lookup and removal components | `config` N19 · `config-2` N29 | M | neither |
-| W016 | Host file and trust list diagnostics | `config-2` N21, N27, N28 | S | neither |
 | W018 | Unify guest family selection | `config-2` N25, N26 | M | neither |
 | W019 | Redact rejected URLs | `config-2` N30 | S | neither |
 | W020 | Healthcheck process accounting | `containers` N3, N7 | M | VM |
@@ -1261,17 +1259,13 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W034 | External workspace policy | `dev-machines` N10 | M | neither |
 | W035 | Clipboard consent and synchronization | `display` N1, N2 | M | VM |
 | W036 | Viewer render limits and queue pressure | `display` N3, N15 | L | VM |
-| W037 | Delay CPU registration | `display` N5 | S | neither |
 | W038 | Display invalidation and retry pacing | `display` N6, N7 | M | neither |
 | W039 | Bound display peers and validate pixel descriptors | `display` N8, N9, N10 · `display-2` N16 | M | neither |
 | W040 | Input reconnect and event handling | `display` N11, N12 | M | neither |
-| W041 | Recorder rectangle offsets | `display` N13 | S | neither |
 | W042 | Report unsupported keysyms | `display` N14 | S | neither |
-| W043 | CPU copy sequencing | `display-2` N17 | S | neither |
 | W044 | Reduce capture and PNG work | `display-2` N18, N19, N20 | M | VM |
 | W045 | Pointer and key delivery | `display-2` N21, N22, N30 | M | neither |
 | W046 | Viewer input and host compatibility | `display-2` N23, N28 | M | VM |
-| W047 | Viewer process and address arguments | `display-2` N24, N25, N26 | S | neither |
 | W048 | Persist frame import fallback | `display-2` N29 | M | VM |
 | W049 | Arm variable store updates | `firmware` N3 | M | VM |
 | W050 | Verify archives before caching | `firmware` N5 | S | neither |
@@ -1290,7 +1284,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W063 | Record decoding and memory use | `guest-agents` N1, N2 | M | neither |
 | W064 | Unix login arguments, identity and working directory | `guest-agents` N3, N4 · `guest-agents-2` N3, N4 | M | VM |
 | W065 | Terminal socket privacy | `guest-agents` N6 | S | neither |
-| W066 | Report iterator errors | `guest-agents` N7 · `guest-agents-2` N8 | S | neither |
 | W067 | Legacy parser limits and DOS stack | `guest-agents` N8, N9, N10 · `legacy-agents` N2 | M | VM |
 | W068 | Guest text in script and terminal output | `guest-agents` N13 · `wscript` N4 | M | neither |
 | W069 | Pull link handling and space reserve | `guest-agents-2` N1, N2 · `wscript` N2 | M | neither |

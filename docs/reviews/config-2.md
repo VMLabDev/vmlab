@@ -360,10 +360,7 @@ limit.
 
 No proving test, or not checked far enough to be a finding.
 
-- N21. A second `host {}` block in the host config is ignored without a
-  word: `HostConfig::parse` reads the first (`src/config/host.rs:265`). Seen
-  in the probes. The lab file's schema refuses a second single child
-  (`field 'dns' expects a single 'dns' child, found 2`).
+- N21. Fixed in #2304. Each extra `host {}` block gets a positioned error.
 - N22. A container's volumes are not compared: two volumes with one
   `target`, and a `target = "/"`, pass. Two `env` blocks with one name pass
   too. Seen in the probes. I did not trace which one wins in the guest.
@@ -384,13 +381,10 @@ No proving test, or not checked far enough to be a finding.
   (`src/config/hypervisor.rs:320-322`) and `login_family` tests the prefix.
   A user profile `macos-15` is macOS for the login rules and not for the
   hypervisor's CPU model rule, unless it sets `apple_smc`.
-- N27. `HostConfig::load_default` returns the defaults when `config.wcl` is
-  not a regular file (`src/config/host.rs:239-241`). A dangling symlink is
-  the defaults, not an error.
-- N28. `trusted_template_repositories` entries are not checked: `""`, `"/"`
-  and a bare host load. None of them widens the trust (`repository_trusted`
-  needs an exact name or a namespace prefix), so an entry with a mistake
-  trusts nothing and says nothing.
+- N27. Fixed in #2304. The loader reports nonregular files and dangling
+  symlinks and uses defaults for a missing file.
+- N28. Fixed in #2304. The loader reports malformed
+  `trusted_template_repositories` entries by index.
 - N29. `parse_template_ref` (`src/config/model.rs:1407-1458`) accepts any
   text as a store template's name and version: `x86_64/..` and
   `x86_64/t@../../x`. The lab file is trusted and the install path checks
