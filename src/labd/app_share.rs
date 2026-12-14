@@ -1132,8 +1132,14 @@ mod tests {
         assert!(seen);
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        let left: Vec<_> = std::fs::read_dir(&run).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(left, [std::ffi::OsString::from("app-4294967295-conns.sock")]);
+        let left: Vec<_> = std::fs::read_dir(&run)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            [std::ffi::OsString::from("app-4294967295-conns.sock")]
+        );
         let (client, server) = tokio::join!(UnixStream::connect(&path), listener.accept());
         client.unwrap();
         server.unwrap();
