@@ -820,23 +820,39 @@ impl VulkanRenderer {
             for one in &mut probed {
                 one.draw = at[one.draw];
             }
-            let resolved = std::time::Instant::now();
-            draw::resolve(users, job.vm_slot, &fragment, &targets, &tile, p, &probed)?;
-            probe_parts.translate_ns = resolved.elapsed().as_nanos() as u64;
-            let converting = std::time::Instant::now();
             // GD38 (GZ33w): a host copy of the table of a dependent draw
             // that is refused names rung 3 too.
             let dependence = at.iter().map(|n| p.dependence(&p.draws[*n])).fold(
                 vmlab_hv_agx::translate::Dependence::default(),
                 vmlab_hv_agx::translate::Dependence::and,
             );
-            textures = self.textures(users, job.vm_slot, p).map_err(|why| {
-                match dependence.dependent() {
-                    true => format!("{}: {why}", dependence.name()),
-                    false => why,
-                }
-            })?;
+            let resolved = std::time::Instant::now();
+            let made = draw::resolve(users, job.vm_slot, &fragment, &targets, &tile, p, &probed);
+            probe_parts.translate_ns = resolved.elapsed().as_nanos() as u64;
+            let converting = std::time::Instant::now();
+            let made = made.and_then(|()| {
+                self.textures(users, job.vm_slot, p).map_err(|why| {
+                    match dependence.dependent() {
+                        true => format!("{}: {why}", dependence.name()),
+                        false => why,
+                    }
+                })
+            });
             probe_parts.convert_ns = converting.elapsed().as_nanos() as u64;
+            // GU35 (GZ33w): one probe pass by part, also where its table is
+            // refused, which ends the job before the frame's line.
+            log::debug!(
+                "apple/agx: a probe pass of {} draw(s): setup {} us, host pipeline {} us, run {} us, read-back {} us, table and translation {} us, conversion {} us{}",
+                at.len(),
+                probe_parts.setup_ns / 1000,
+                probe_parts.pipeline_ns / 1000,
+                probe_parts.run_ns / 1000,
+                probe_parts.read_back_ns / 1000,
+                probe_parts.translate_ns / 1000,
+                probe_parts.convert_ns / 1000,
+                if made.is_err() { ", refused" } else { "" }
+            );
+            textures = made?;
             let now = started.elapsed();
             probe_ns = (now - converted).as_nanos() as u64;
             converted = now;

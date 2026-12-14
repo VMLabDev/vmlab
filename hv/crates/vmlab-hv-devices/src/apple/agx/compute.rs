@@ -1112,32 +1112,47 @@ pub fn run(
                 held.clear();
             }
             hold(&mut held, images);
+            let ran = std::time::Instant::now();
             let bytes = device.probe(users, dispatch)?;
+            let run_ns = ran.elapsed().as_nanos() as u64;
             if by_address {
                 device.forget_images();
                 held.clear();
             }
-            let (keys, lost) = super::probe_set::read_set(&bytes).map_err(what)?;
-            if lost != 0 {
-                log::warn!(
-                    "apple/agx: GX16: the probe of the launch at {at:#x} lost {lost} key(s) of descriptors at computed offsets (rung 3 of GD18{}): their samples give zero",
-                    draw::dependent_note(dependence)
-                );
-            }
-            let table = draw::read_table(users, job.vm_slot, &keys).map_err(what)?;
             let before = std::time::Instant::now();
-            dispatch = translate(
-                job,
-                users,
-                &kernel,
-                &|f| device.binds_storage(f),
-                cache,
-                Some((&table, &keys)),
-            )
-            .map_err(|e| match dependence.dependent() {
-                true => format!("{}: {e}", dependence.name()),
-                false => e,
-            })?;
+            let made = super::probe_set::read_set(&bytes)
+                .map_err(what)
+                .and_then(|(keys, lost)| {
+                    if lost != 0 {
+                        log::warn!(
+                            "apple/agx: GX16: the probe of the launch at {at:#x} lost {lost} key(s) of descriptors at computed offsets (rung 3 of GD18{}): their samples give zero",
+                            draw::dependent_note(dependence)
+                        );
+                    }
+                    let table = draw::read_table(users, job.vm_slot, &keys).map_err(what)?;
+                    translate(
+                        job,
+                        users,
+                        &kernel,
+                        &|f| device.binds_storage(f),
+                        cache,
+                        Some((&table, &keys)),
+                    )
+                    .map_err(|e| match dependence.dependent() {
+                        true => format!("{}: {e}", dependence.name()),
+                        false => e,
+                    })
+                });
+            translating += before.elapsed();
+            // GU35 (GZ33w): one probe pass of a launch by part, also where
+            // its table is refused.
+            log::debug!(
+                "apple/agx: a probe pass of the launch at {at:#x}: run {} us with its host pipeline, table and translation {} us{}",
+                run_ns / 1000,
+                before.elapsed().as_micros(),
+                if made.is_err() { ", refused" } else { "" }
+            );
+            dispatch = made?;
             translating += before.elapsed();
         }
         // GD14: a launch that reaches images by address sees the images
