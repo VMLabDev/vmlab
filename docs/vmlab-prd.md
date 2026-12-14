@@ -1144,7 +1144,10 @@ are flattened (whiteout-aware, tar-level, no host privileges) into a squashfs
 mounted read-only, with a per-container
 scratch qcow2 as the overlayfs writable layer. Config reaches the guest as a
 `ContainerSpec` pushed over the ctl channel (the virtio-serial port that also
-carries lifecycle events and stop/resync commands). Volumes attach as
+carries lifecycle events and stop/resync commands). Host commands, including
+the spec, are limited to 4 MiB of JSON per line including the newline. The
+host refuses larger commands and cinit skips oversized lines through the
+next newline. Volumes attach as
 **vhost-user-fs devices** — one `virtiofsd` per volume, spawned by the lab
 daemon with `--migration-mode` where the binary has it (§7.5) so its FUSE
 session state rides the snapshot's migration stream — mounted natively by cinit (`mount -t
