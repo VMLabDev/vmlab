@@ -2596,9 +2596,9 @@ connection (`guest/agent-proto/src/app.rs`):
   with `DISPLAY` and `XAUTHORITY` set. Each X client connection is parked,
   announced and adopted like waypipe's. On the host, the CLI checks the
   connection's cookie and swaps in the real cookie of the host's display before
-  splicing it to the host X server. The CLI drops a connection with the wrong
-  cookie or an incomplete setup after 30 seconds. The deadline covers only
-  the guest setup, including authorization.
+  splicing it to the host X server. The CLI drops a connection immediately
+  on a wrong cookie. The guest has 30 seconds to send the full setup,
+  including authorization.
 - **console.** The agent starts the program in the console session inside a
   job. Its capture helper in that session copies each top-level window of the
   job into a slot of the window device. vmlab-hv serves each slot as a surface

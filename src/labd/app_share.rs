@@ -764,6 +764,9 @@ async fn splice(stream: UnixStream, mut session: AgentSession) {
         loop {
             let n = client_rx.read(&mut buf).await.map_err(|_| ())?;
             if n == 0 {
+                // Send EOF even when the guest already half-closed its end:
+                // two half-closes also produce POLLHUP.
+                sender.eof().await.map_err(|_| ())?;
                 // A timed-out X11 proxy drops both halves. Don't wait for
                 // a silent guest to send EOF after the client is gone.
                 let mut fds = [PollFd::new(client_rx.as_ref().as_fd(), PollFlags::empty())];
@@ -772,7 +775,7 @@ async fn splice(stream: UnixStream, mut session: AgentSession) {
                 if events.contains(PollFlags::POLLHUP) {
                     return Err(());
                 }
-                return sender.eof().await.map_err(|_| ());
+                return Ok(());
             }
             sender.send(&buf[..n]).await.map_err(|_| ())?;
         }
@@ -1421,6 +1424,7 @@ mod tests {
         };
         agent.say(AgentMsg::Opened { id }).await;
         drop(client);
+        assert!(matches!(agent.next_ctrl().await, HostMsg::Eof { id: ch } if ch == id));
         assert!(matches!(agent.next_ctrl().await, HostMsg::Close { id: ch } if ch == id));
     }
 
