@@ -90,7 +90,7 @@ class Machine:
                      'scripts/release-cosign.sh', 'scripts/release-assets.py', 'scripts/apple_assets.py',
                      'hv/apple-assets/MANIFEST.toml', 'scripts/release-keygen.sh',
                      'scripts/release-trust.sh', 'scripts/release-doctor.sh', 'scripts/install-cosign.sh',
-                     'install.sh']:
+                     'scripts/release-untracked.sh', 'install.sh']:
             (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
             (self.checkout / name).write_bytes((ROOT / name).read_bytes())
         # The checkout as it is before `release::trust`: the switch is off.
@@ -423,6 +423,23 @@ def test_this_checkout_has_one_public_key():
 
 
 # ── release::doctor ─────────────────────────────────────────────────────────
+
+def test_doctor_warns_about_untracked_build_inputs(tmp_path):
+    machine = Machine(tmp_path)
+    git = ['git', '-C', str(machine.checkout)]
+    subprocess.run([*git, 'init', '-q'], check=True)
+    (machine.checkout / '.gitignore').write_text('/target/\n')
+    subprocess.run([*git, 'add', '-A'], check=True)
+    subprocess.run([*git, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                    'commit', '-qm', 'fixture'], check=True)
+    for directory in ('target', '.cargo'):
+        path = machine.checkout / directory
+        path.mkdir()
+        (path / '.gitignore').write_text('*\n')
+        (path / 'config.toml').touch()
+        result = machine.script('release-doctor.sh')
+        assert ('untracked files' in result.stdout) == (directory == '.cargo'), result.stdout
+
 
 def test_the_doctor_says_whether_the_variables_are_set_and_never_their_values(tmp_path):
     machine = Machine(tmp_path)

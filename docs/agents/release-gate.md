@@ -89,7 +89,7 @@ release directory `target/release-local/v<version>/` (or `--out DIR`):
 | `vmlab-fastpath-<version>-linux-x86_64` | the fast-path helper |
 | `vmlab-guest-<version>.tar.gz`, `.sha256` | the strict guest bundle |
 | `vmlab-hv-<version>-linux-x86_64.tar.gz`, `.sha256` | the hypervisor bundle |
-| `provenance.json` | SLSA v1 statement. The builder id names the host and the commit: `.../scripts/release-local.sh@<commit>#host=helios` |
+| `provenance.json` | SLSA v1 statement. The builder id names the host and the commit (`.../scripts/release-local.sh@<commit>#host=helios`). `startedOn` records UTC just before the image build. |
 | `SHA256SUMS` | the four assets and `provenance.json` |
 | `SHA256SUMS.key.bundle` | only with `--signing key`: the signature of `SHA256SUMS`, made by cosign in the container |
 
@@ -169,6 +169,8 @@ SignTool (the former `vdisplay-sign` job on a GitHub Windows runner).
   it when a source file changed after signing. When no build input of
   `guest/vdisplay-windows` changed since a published release, stage the
   package of that release: `scripts/release-display-from.sh <tag> [checkout]`.
+  Set `VMLAB_RELEASE_BASE_URL` to override the GitHub release download URL.
+  The script ignores `BASE_URL`.
   It downloads the guest bundle of the release, verifies the signature of its
   `SHA256SUMS` with cosign the way `install.sh` does (an unsigned release is
   refused), and stages the package through `package.py`, which compares every
@@ -331,7 +333,8 @@ such machine and holds nothing that another cannot get. The steps:
   when something is missing, and changes nothing. It checks the host commands,
   docker, the image and its cosign, 15 GiB of free space, the checkout, the
   staged display package, the public key of the repo, and whether the two
-  variables are set. It never reads or prints their values.
+  variables are set. It never reads or prints their values. It warns about
+  tracked changes and untracked files that the release build refuses.
 - M4. The two environment variables, for a signed release only:
   `VMLAB_RELEASE_COSIGN_KEY` (the content of `cosign.key`) and
   `COSIGN_PASSWORD`. Set them from the secret store for the build command
