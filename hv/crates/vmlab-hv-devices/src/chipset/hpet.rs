@@ -93,8 +93,7 @@ impl Hpet {
             }
             if timer.config & 2 != 0 {
                 self.status |= 1 << index;
-            } else {
-                let route = self.route(index);
+            } else if let Some(route) = self.route(index) {
                 self.irqs[route].set_level(true);
                 self.irqs[route].set_level(false);
             }
@@ -102,20 +101,24 @@ impl Hpet {
         self.update_irqs();
     }
 
-    fn route(&self, index: usize) -> usize {
+    // Keep the programmed selector readable even when it has no output.
+    fn route(&self, index: usize) -> Option<usize> {
         if self.legacy_replacement() && index < 2 {
-            if index == 0 { 2 } else { 8 }
-        } else {
-            ((self.timers[index].config >> 9) & 31) as usize
+            return Some(if index == 0 { 2 } else { 8 });
         }
+        let route = ((self.timers[index].config >> 9) & 31) as usize;
+        (ROUTES & (1 << route) != 0).then_some(route)
     }
 
     fn update_irqs(&self) {
         let mut levels = [false; 32];
         for i in 0..3 {
-            if self.config & 1 != 0 && self.status & (1 << i) != 0 && self.timers[i].config & 6 == 6
+            if self.config & 1 != 0
+                && self.status & (1 << i) != 0
+                && self.timers[i].config & 6 == 6
+                && let Some(route) = self.route(i)
             {
-                levels[self.route(i)] = true;
+                levels[route] = true;
             }
         }
         for (irq, high) in self.irqs.iter().zip(levels) {

@@ -634,9 +634,11 @@ not a fault.
 - N-FLOPPY-N. The floppy always moves 512-byte sectors and ignores the size
   code N and DTL. QEMU sizes the transfer from `128 << min(N, 7)`. The DMA
   count bounds it, no crash.
-- N-HPET. HPET routes are not checked against the advertised route mask
-  (`hpet.rs:109`). A guest can pulse any GSI 0-31 through its own wired-OR
-  source: spurious interrupts to itself only.
+- N-HPET. Fixed in #2369. HPET now checks the advertised route mask for
+  both edge pulses and level assertions. Unsupported selectors remain
+  readable but drive no output. Legacy replacement still routes timers
+  0 and 1 to GSIs 2 and 8. `hpet_delivers_only_advertised_routes` checks
+  all 32 selectors in both trigger modes.
 - N-A20. The PS/2 output port and port 0x92 each set the A20 gate directly,
   the last writer wins, as in QEMU. Not a fault. The snapshot order (PS/2
   before A20, `builder.rs:915` and `1693`) restores the saved gate.
