@@ -113,8 +113,17 @@ impl Drop for SocketGuard {
 impl SocketGuard {
     /// Take the guard of the socket at `path` (parent directories created),
     /// or fail with [`std::io::ErrorKind::AddrInUse`], naming the holder,
-    /// when a live daemon has it. Never waits.
-    pub fn acquire(path: &Path) -> std::io::Result<SocketGuard> {
+    /// when a live daemon has it. File I/O and retries run off the executor.
+    pub async fn acquire(path: &Path) -> std::io::Result<SocketGuard> {
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || Self::acquire_blocking(&path))
+            .await
+            .map_err(std::io::Error::other)?
+    }
+
+    /// For synchronous callers already running on a blocking thread.
+    pub(crate) fn acquire_blocking(path: &Path) -> std::io::Result<SocketGuard> {
+        use socket2::{Domain, SockAddr, Socket, Type};
         use std::io::{Read as _, Seek as _, Write as _};
         use std::os::unix::fs::MetadataExt as _;
 
@@ -179,8 +188,17 @@ impl SocketGuard {
                 _ => continue,
             }
         };
-        if std::os::unix::net::UnixStream::connect(path).is_ok() {
-            return Err(in_use(" that still accepts connections"));
+        // A full Unix listen queue returns EAGAIN on Linux. It still
+        // belongs to a live listener, and waiting for it could take forever.
+        let probe = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+        probe.set_nonblocking(true)?;
+        match probe.connect(&SockAddr::unix(path)?) {
+            Ok(()) => return Err(in_use(" that still accepts connections")),
+            Err(e) => match e.kind() {
+                std::io::ErrorKind::WouldBlock => return Err(in_use(" with a full listen queue")),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {}
+                _ => return Err(e),
+            },
         }
         lock.set_len(0)?;
         lock.rewind()?;
@@ -208,7 +226,7 @@ impl<R: WireRequest + Send + 'static> Server<R> {
         handler: Arc<dyn Handler<R>>,
         events: broadcast::Sender<Event>,
     ) -> std::io::Result<Server<R>> {
-        Self::bind_guarded(SocketGuard::acquire(path)?, handler, events)
+        Self::bind_guarded(SocketGuard::acquire(path).await?, handler, events)
     }
 
     /// [`bind_with_events`](Self::bind_with_events) for a daemon that took
@@ -507,6 +525,47 @@ mod tests {
             .unwrap();
         client.send(LabRequest::Ping {}).await.unwrap();
         drop(third);
+    }
+
+    #[tokio::test]
+    async fn a_lock_retry_lets_the_holder_run() {
+        use nix::fcntl::{Flock, FlockArg};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("control.sock");
+        let file = std::fs::File::create(tmp.path().join("control.sock.lock")).unwrap();
+        let holder = Flock::lock(file, FlockArg::LockExclusiveNonblock).unwrap();
+
+        // Poll bind first. On this single-thread runtime a blocking retry
+        // would exhaust every attempt before the second branch could run.
+        let (server, ()) = tokio::join!(
+            biased;
+            Server::bind(&sock, Arc::new(Echo)),
+            async { drop(holder) },
+        );
+        let _server = server.unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_full_listen_queue_still_owns_the_socket() {
+        use socket2::{Domain, SockAddr, Socket, Type};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("control.sock");
+        let listener = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        listener.bind(&SockAddr::unix(&sock).unwrap()).unwrap();
+        listener.listen(0).unwrap();
+        // Linux admits one connection even with a backlog of zero.
+        let _queued = UnixStream::connect(&sock).await.unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            Server::bind(&sock, Arc::new(Echo)),
+        )
+        .await
+        .expect("the probe must not wait for an accept");
+        let err = result.err().expect("the listener still owns the path");
+        assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
     }
 
     /// A socket file nobody listens on, left by a daemon that was killed, is
