@@ -929,16 +929,20 @@ impl State {
             return Err(SCANOUT);
         }
         d.u32()?;
-        let response: Vec<_> = chain
-            .clone()
-            .filter(|desc| desc.is_write_only())
-            .map(|desc| (desc.addr(), desc.len()))
-            .collect();
-        let room: u64 = response.iter().map(|&(_, len)| u64::from(len)).sum();
-        if room < u64::from(vblank::RESPONSE_LEN) {
-            return Err(INVALID);
+        // Each saved span must supply at least one byte of the fixed reply.
+        let mut response = Vec::new();
+        let mut remaining = vblank::RESPONSE_LEN;
+        for desc in chain.clone().writable() {
+            let len = desc.len().min(remaining);
+            if len != 0 {
+                response.push((desc.addr(), len));
+                remaining -= len;
+                if remaining == 0 {
+                    return Ok(response);
+                }
+            }
         }
-        Ok(response)
+        Err(INVALID)
     }
 
     /// Answer a command with `error` alone. The used length.
