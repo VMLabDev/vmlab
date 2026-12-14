@@ -248,9 +248,9 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N5 | CPU client registration precedes handshake | open | `hv/crates/vmlab-hv-display/src/rfb.rs:82` · W037 |
 | N6 | Pointer moves also invalidate cursor shape | open | `hv/crates/vmlab-hv-display/src/core.rs:690` · W038 |
 | N7 | Readback retries immediately on WouldBlock | open | `hv/crates/vmlab-hv-display/src/core.rs:1266` · W038 |
-| N8 | VNC connection lacks handshake deadline | open | `src/vnc.rs:107` · W039 |
-| N9 | Native stream limits each read separately | open | `src/hvdisplay.rs:361` · W039 |
-| N10 | Native pixels come from peer-selected file descriptors | open | `src/hvdisplay.rs:191` · W039 |
+| N8 | VNC connection lacks handshake deadline | fixed | #2285 |
+| N9 | Native stream limits each read separately | fixed | #2285 |
+| N10 | Native pixels come from peer-selected file descriptors | fixed | #2285 |
 | N11 | Reconnect may replay a partially sent input batch | open | `src/hvdisplay.rs:310` · W040 |
 | N12 | Input channel leaves LED notifications unread | open | `src/hvdisplay.rs:280` · W040 |
 | N13 | Large rectangle offsets use 32-bit arithmetic | open | `src/record/core.rs:386` · W041 |
@@ -269,7 +269,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | F13 | The viewer replaces a non-text host clipboard at focus | fixed | #1073 (`de0f189c`) |
 | F14 | A VGA mode of height 0 makes every publish fail | fixed | #1072 (`98350f65`) |
 | F15 | `gui = true` on a template build opens no viewer, and says the wrong thing | fixed | #1073 (`de0f189c`) |
-| N16 | First-pass N8–10 and N12 persist for stream and input peers | open | `src/vnc.rs:107`, `src/hvdisplay.rs:191`, `src/hvdisplay.rs:280`, `src/hvdisplay.rs:361` · W039 |
+| N16 | First-pass N8–10 and N12 persist for stream and input peers | open | N8–10 fixed by #2285; N12 remains, `src/hvdisplay.rs:280` · W040 |
 | N17 | Leased CPU copy increments sequence separately | open | `hv/crates/vmlab-hv-display/src/core.rs:962` · W043 |
 | N18 | Pointer input captures full screens for dimensions | open | `src/labd/display/mod.rs:147` · W044 |
 | N19 | PNG conversion runs on async workers | open | `src/labd/hypervisor/vmlab_hv/display.rs:72` · W044 |
