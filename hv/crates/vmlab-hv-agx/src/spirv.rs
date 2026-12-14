@@ -314,7 +314,7 @@ pub struct Module {
 /// Each instruction of `words`, a module, checked to lie inside it; `None`
 /// where the module is shorter than its header or an instruction runs past
 /// its end.
-fn instructions(words: &[u32]) -> Option<Vec<&[u32]>> {
+pub(crate) fn instructions(words: &[u32]) -> Option<Vec<&[u32]>> {
     if words.len() < 5 {
         return None;
     }

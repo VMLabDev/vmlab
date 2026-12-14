@@ -2310,7 +2310,7 @@ fn triangle_scene_drawn(
     scissor: [u64; 4],
     one_draw: bool,
 ) -> Scene {
-    triangle_scene_with(vertices, cull_back, scissor, one_draw, None)
+    triangle_scene_with(vertices, cull_back, scissor, one_draw, None, None)
 }
 
 /// The triangle scene's vertices drawn as points of `size` pixels, in one
@@ -2322,6 +2322,22 @@ fn points_scene(vertices: &[[f32; 2]], size: f32) -> Scene {
         [0, 0, WIDTH.into(), HEIGHT.into()],
         true,
         Some(size),
+        None,
+    )
+}
+
+/// GZ34a: the triangle scene's vertices as one draw of Bresenham lines
+/// (the `Cull` word's `Primitive MSAA`, as Mesa's Vulkan driver writes a
+/// pipeline of `VK_LINE_RASTERIZATION_MODE_BRESENHAM`), each pair a line,
+/// with the front `Fragment face` word's `Line width` `width`.
+fn lines_scene(vertices: &[[f32; 2]], width: u64) -> Scene {
+    triangle_scene_with(
+        vertices,
+        false,
+        [0, 0, WIDTH.into(), HEIGHT.into()],
+        true,
+        None,
+        Some(width),
     )
 }
 
@@ -2333,6 +2349,7 @@ fn triangle_scene_with(
     scissor: [u64; 4],
     one_draw: bool,
     points: Option<f32>,
+    lines: Option<u64>,
 ) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
@@ -2433,7 +2450,11 @@ fn triangle_scene_with(
         pack("Fragment control", &[("Scissor enable", 1)]),
         pack(
             "Fragment face",
-            &[("Depth function", 7), ("Disable depth write", 1)],
+            &[
+                ("Depth function", 7),
+                ("Disable depth write", 1),
+                ("Line width", lines.unwrap_or(15)),
+            ],
         ),
         pack(
             "Fragment face",
@@ -2461,6 +2482,7 @@ fn triangle_scene_with(
                 ("Front face CCW", 0),
                 ("Cull back", u64::from(cull_back)),
                 ("Flat shading vertex", 3),
+                ("Primitive MSAA", u64::from(lines.is_some())),
             ],
         ),
         pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
@@ -2476,6 +2498,8 @@ fn triangle_scene_with(
         .ppp((RECORDS, record.len() as u64 / 4));
     if points.is_some() {
         s.draw(0, vertices.len() as u64, 0);
+    } else if lines.is_some() {
+        s.draw(1, vertices.len() as u64 / 2 * 2, 0);
     } else if one_draw {
         s.draw(6, vertices.len() as u64 / 3 * 3, 0);
     } else {
@@ -9723,6 +9747,80 @@ fn a_launch_that_resumes_past_its_deadline_stops_after_its_first_submission() {
         assert_eq!(renderer.resumed_submissions(), Some(0), "{mode:?}");
         if mode == ImportMode::Copy {
             assert_eq!(out_words(&scene, 64), vec![UNWRITTEN; 64]);
+        }
+    }
+}
+
+/// GZ34a (T8 of GZ33t, K6 of GZ33n): a Bresenham line 16 pixels wide (the
+/// `Line width` 255) drawn in parts, on the host limited to a widest of 8
+/// (RADV's) and of 5, gives the same pixels as the host draws it whole,
+/// where its widest is 16 or more (lavapipe's 255): horizontal, vertical,
+/// shallow and steep diagonal lines, the diagonal, and their ends, each
+/// line in both directions. Without such a host the whole draw is itself
+/// in parts, and the test only checks that the parts draw the line.
+#[test]
+fn a_wide_bresenham_line_drawn_in_parts_is_the_line_the_host_draws_whole() {
+    let lines: [[f32; 2]; 16] = [
+        [-0.8, -0.05],
+        [0.75, -0.05], // horizontal
+        [0.02, -0.85],
+        [0.02, 0.8], // vertical
+        [-0.9, -0.6],
+        [0.85, 0.1], // shallow
+        [0.3, 0.75],
+        [-0.45, -0.9], // steep, the other way
+        [-0.7, -0.7],
+        [0.6, 0.6], // diagonal in clip space, shallow in pixels
+        [0.55, 0.4],
+        [-0.6, 0.85], // shallow, the other way
+        [-0.25, -0.8],
+        [-0.05, 0.9], // steep
+        [0.9, -0.9],
+        [0.45, -0.2], // steep downward
+    ];
+    let image = |scene: &Scene| read(scene, LINEAR, (HEIGHT * STRIDE) as usize);
+    let whole_scene = lines_scene(&lines, 255);
+    let mut whole = VulkanRenderer::new(whole_scene.memory.clone(), node());
+    if open(&mut whole).is_none() {
+        return;
+    }
+    let widest = whole.limit_line_width(f32::MAX);
+    let notes = run_job(&whole_scene, &mut whole);
+    assert!(notes.is_empty(), "whole: {notes:?}");
+    let reference = image(&whole_scene);
+    // The middle of the horizontal line is drawn, 8 rows to either side.
+    let mid = WIDTH / 2;
+    let row = ((-0.05 + 1.0) / 2.0 * HEIGHT as f32) as u32;
+    for y in [row - 6, row, row + 6] {
+        let got = pixel_at(&whole_scene, mid - 20, y);
+        assert!(near(got, TRI_COLOUR), "whole at ({}, {y}): {got:?}", mid - 20);
+    }
+    for most in [8.0, 5.0] {
+        let scene = lines_scene(&lines, 255);
+        let mut parts = VulkanRenderer::new(scene.memory.clone(), node());
+        open(&mut parts).expect("the device opened once");
+        parts.limit_line_width(most);
+        let notes = run_job(&scene, &mut parts);
+        assert!(notes.is_empty(), "parts of {most}: {notes:?}");
+        let got = image(&scene);
+        if widest.is_some_and(|w| w >= 16.0) {
+            let differ: Vec<(u32, u32)> = (0..HEIGHT)
+                .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let at = (y * STRIDE + 4 * x) as usize;
+                    got[at..at + 4] != reference[at..at + 4]
+                })
+                .collect();
+            assert!(
+                differ.is_empty(),
+                "parts of {most}: {} pixels differ from the whole line, first {:?}",
+                differ.len(),
+                &differ[..differ.len().min(8)]
+            );
+        }
+        for y in [row - 6, row, row + 6] {
+            let got = pixel_at(&scene, mid - 20, y);
+            assert!(near(got, TRI_COLOUR), "parts of {most} at ({}, {y}): {got:?}", mid - 20);
         }
     }
 }

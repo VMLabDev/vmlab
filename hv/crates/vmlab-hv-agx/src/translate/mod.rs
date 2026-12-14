@@ -60,6 +60,7 @@ mod flow;
 mod frag;
 mod image;
 mod kernel;
+mod lines;
 mod memory;
 mod order;
 mod residency;
@@ -100,6 +101,7 @@ pub use residency::{
 };
 pub use sample::{SAMPLER_BINDING, Sampler};
 pub use subgroup::exchange_bytes;
+pub use lines::{LineParts, LineStage, wide_lines};
 pub use texel::{
     AddressImage, Channel, ChannelKind, Encoding, SWIZZLE_ONE, SWIZZLE_ZERO, TexelFormat,
     TexelLayout, TexelTiling,
