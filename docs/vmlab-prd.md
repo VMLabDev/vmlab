@@ -227,6 +227,15 @@ decorator and schema validation structurally cannot see:
 
 ### 5.2 VM hardware surface
 
+`ksm = true` on a `vm` or `container` opts that machine into Linux Kernel
+Samepage Merging. The default is off. At launch vmlab-hv applies
+`MADV_MERGEABLE` to each anonymous guest RAM region, including on emulated
+machines. The daemon warns by machine name and skips merging for VFIO and
+shared memfd RAM (pc, Apple M1 and x86 machines with virtio-fs shares).
+Host KSM scanning is administered separately. Merging can reveal another
+VM's pages and aid Rowhammer attacks. Labs with untrusted samples must
+keep it off.
+
 Each VM block can express:
 
 - `cpus`, `memory`, `template`, `profile`

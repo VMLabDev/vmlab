@@ -289,3 +289,116 @@ fn dma_chunk_boundaries_and_invalid_register_accesses() {
     assert_eq!(dma(&mut device, &mem, 8, 0, u64::MAX), 0);
     assert_eq!(read(&mut device, 4), b"QEMU");
 }
+
+#[test]
+fn dma_read_far_past_the_item_end_is_refused_and_writes_nothing() {
+    use vmlab_hv_firmware::fw_cfg::DMA_READ_PAST_END_MAX;
+    let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x40000)]).unwrap();
+    let mut device = FwCfg::new(mem.clone());
+    let key = device.add_file("f", b"abcd".to_vec(), false).unwrap();
+    let longest = (4 + DMA_READ_PAST_END_MAX) as u32;
+    mem.write_slice(&[0xaa; 0x30000], GuestAddress(0x2000))
+        .unwrap();
+    assert_eq!(
+        dma(
+            &mut device,
+            &mem,
+            ((key as u32) << 16) | 8 | 2,
+            longest + 1,
+            0x2000
+        ),
+        1
+    );
+    let mut untouched = vec![0; longest as usize + 1];
+    mem.read_slice(&mut untouched, GuestAddress(0x2000))
+        .unwrap();
+    assert!(untouched.iter().all(|byte| *byte == 0xaa));
+    // The refused read left the stream where it was.
+    assert_eq!(read(&mut device, 1), b"a");
+    assert_eq!(dma(&mut device, &mem, 8 | 2, 0, 0x2000), 0);
+    assert_eq!(
+        dma(
+            &mut device,
+            &mem,
+            ((key as u32) << 16) | 8 | 2,
+            longest,
+            0x2000
+        ),
+        0
+    );
+    let mut filled = vec![0; longest as usize + 1];
+    mem.read_slice(&mut filled, GuestAddress(0x2000)).unwrap();
+    assert_eq!(&filled[..4], b"abcd");
+    assert!(filled[4..longest as usize].iter().all(|byte| *byte == 0));
+    assert_eq!(filled[longest as usize], 0xaa);
+    // An unknown item has no bytes: the same bound holds from its start,
+    // and for a guest length of 4 GiB.
+    for length in [DMA_READ_PAST_END_MAX as u32 + 1, u32::MAX] {
+        assert_eq!(
+            dma(&mut device, &mem, (0x1234 << 16) | 8 | 2, length, 0x2000),
+            1
+        );
+    }
+}
+
+#[test]
+fn snapshot_keeps_read_only_files_as_digests() {
+    let (mut device, mem) = setup();
+    let splash: Vec<u8> = (0..1 << 20).map(|i| (i % 251) as u8).collect();
+    device
+        .add_file("bootsplash.jpg", splash.clone(), false)
+        .unwrap();
+    let rw = device.add_file("rw", b"abcd".to_vec(), true).unwrap();
+    let state = device.save_state().unwrap();
+    assert!(state.len() < 4096, "snapshot of {} bytes", state.len());
+    assert_eq!(
+        dma(&mut device, &mem, ((rw as u32) << 16) | 8 | 16, 2, 0x2000),
+        0
+    );
+    device.restore_state(&state).unwrap();
+    assert_eq!(device.file("rw"), Some(b"abcd".as_slice()));
+    assert_eq!(device.file("bootsplash.jpg"), Some(splash.as_slice()));
+    assert_eq!(device.save_state().unwrap(), state);
+    let mut other = FwCfg::new(mem.clone());
+    let mut changed = splash.clone();
+    changed[1000] ^= 1;
+    other.add_file("bootsplash.jpg", changed, false).unwrap();
+    other.add_file("rw", b"abcd".to_vec(), true).unwrap();
+    assert!(other.restore_state(&state).is_err());
+    let mut missing = serde_json::from_slice::<serde_json::Value>(&state).unwrap();
+    let entry = &mut missing["entries"][rw.to_string()];
+    entry.as_object_mut().unwrap().remove("data");
+    assert!(
+        device
+            .restore_state(&serde_json::to_vec(&missing).unwrap())
+            .is_err()
+    );
+}
+
+#[test]
+fn snapshot_of_version_1_still_restores() {
+    let (mut device, _) = setup();
+    let entry = |data: &[u8]| serde_json::json!({"data": data, "writable": false, "name": null});
+    let v1 = serde_json::json!({
+        "version": 1,
+        "selector": 1,
+        "offset": 0,
+        "dma_address": 0,
+        "entries": {
+            "0": entry(b"QEMU"),
+            "1": entry(&3u32.to_le_bytes()),
+            "25": entry(&[0; 4]),
+        },
+    });
+    device
+        .restore_state(&serde_json::to_vec(&v1).unwrap())
+        .unwrap();
+    assert_eq!(read(&mut device, 1), [3]);
+    let mut changed = v1.clone();
+    changed["entries"]["0"]["data"] = serde_json::json!(b"QEMV");
+    assert!(
+        device
+            .restore_state(&serde_json::to_vec(&changed).unwrap())
+            .is_err()
+    );
+}
