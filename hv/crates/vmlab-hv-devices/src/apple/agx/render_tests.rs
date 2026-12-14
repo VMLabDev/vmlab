@@ -9815,6 +9815,14 @@ fn a_wide_bresenham_line_drawn_in_parts_is_the_line_the_host_draws_whole() {
                     got[at..at + 4] != reference[at..at + 4]
                 })
                 .collect();
+            for &(x, y) in &differ {
+                let at = (y * STRIDE + 4 * x) as usize;
+                eprintln!(
+                    "parts of {most}: ({x}, {y}) whole {:?} parts {:?}",
+                    &reference[at..at + 4],
+                    &got[at..at + 4]
+                );
+            }
             assert!(
                 differ.is_empty(),
                 "parts of {most}: {} pixels differ from the whole line, first {:?}",
