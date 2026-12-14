@@ -206,7 +206,7 @@ The probes reproduce cases from [config-2.md](config-2.md). Rows use the parent 
 | N2 | Resolution accepts paths outside the halt | open | `src/labd/workspace/plan.rs:843` · W029 |
 | N3 | Guest edits can land between flush and suspension | open | `src/labd/lab.rs:4689`, `src/labd/lab.rs:4675` · W030 |
 | N4 | Reload can miss a suspended syncer | open | `src/labd/lab/reload.rs:294` · W030 |
-| N5 | Pull can grant all host users write access | open | `src/labd/workspace/guest.rs:161` · W031 |
+| N5 | Pull can grant all host users write access | fixed | #2288 |
 | N6 | Destroy ignores ledger removal failure | open | `src/labd/lab.rs:1909` · W032 |
 | N7 | Changing roots discards halt and re-seed state | open | `src/labd/workspace/ledger.rs:372` · W032 |
 | N8 | Marker overstates status completeness | open | `src/labd/workspace/halt.rs:200` · W029 |
@@ -551,7 +551,7 @@ The probes reproduce cases from [labd-sync.md](labd-sync.md). Rows use the paren
 | F18 | A rule file has no bound, and the prune list is quadratic in its lines | fixed | #960 (`e6a0626d`) |
 | F19 | F4's fix is incomplete: a refused symlink or a case collision holds a re-seed for ever | fixed | #957 (`fa70d598`) |
 | F20 | A guest symlink whose `lstat` size is not its target length cannot be replaced | fixed | #960 (`e6a0626d`) |
-| N14 | Pull carries guest permission bits | open | `src/labd/workspace/guest.rs:174` · W031 |
+| N14 | Pull carries guest permission bits | fixed | #2288 |
 | N15 | Prune prefixes can suppress file reports | open | `guest/agent/src/watch/mod.rs:177` · W097 |
 | N16 | Unmatched resolution paths disappear silently | open | `src/labd/lab.rs:4201` · W029 |
 | N17 | Walk changes lack a quiet period | open | `src/labd/workspace/watcher.rs:328` · W098 |

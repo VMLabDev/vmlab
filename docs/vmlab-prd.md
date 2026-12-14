@@ -1982,6 +1982,11 @@ modification is not yet propagated; **mode-only changes are not conflicts** and
 are not synced across kinds, since a bit that cannot be represented on one side
 cannot be a disagreement; and **file↔directory replacement is a conflict**.
 
+When pulling a regular file, the syncer creates the host temporary file
+with owner read and write access plus the guest's read and execute bits
+(`0600 | (mode & 0155)`). A guest without a mode uses `0644`. The host
+umask applies at creation, including when replacing an existing file.
+
 #### Windows costs vmlab three actions
 
 Each is a precondition of the *mechanism* — a different category from "the
