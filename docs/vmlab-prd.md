@@ -775,7 +775,7 @@ Multiple labs run simultaneously. VM names are scoped per lab; the CLI addresses
 
 - **Auto-registration:** every guest NIC registers as `<vm>.<lab>.<suffix>` (and a short `<vm>.<suffix>` alias where unambiguous within the segment). Suffix configurable; default **`vmlab.internal`** (avoiding `.local`/mDNS collisions).
 - **Static entries:** arbitrary name→IP records declared per segment or per lab, wildcards supported.
-- **Forwarding:** unresolved queries go to a configurable upstream, defaulting to the host's resolver — guests on NAT'd segments get working public DNS for free.
+- **Forwarding:** the segment DNS server returns authoritative NXDOMAIN for unknown names at or below the configured suffix. It forwards unresolved queries outside that suffix to a configurable upstream, defaulting to the host's resolver.
 - Global segments resolve names across all attached labs.
 - Per-segment override of the DNS server handed out via DHCP, or full opt-out — AD labs need the DC to own DNS.
 
