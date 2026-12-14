@@ -104,6 +104,9 @@ pub struct MachineHandle {
     /// first-boot script that reboots its guest can wait for it to come back.
     /// Everywhere else they mean full readiness.
     pub(crate) first_boot_gated: bool,
+    /// Applies to every target of an embedded template script, including
+    /// other VMs whose readiness is not gated by this run.
+    template_first_boot: bool,
     /// Who guest work through this handle runs as — the **wscript rung** of
     /// §19.2's precedence ladder, resolved once by
     /// [`MachineHandle::as_identity`].
@@ -396,6 +399,7 @@ impl MachineHandle {
             last_pointer: self.last_pointer.clone(),
             ref_base: self.ref_base.clone(),
             first_boot_gated: self.first_boot_gated,
+            template_first_boot: self.template_first_boot,
             logon,
             run: self.run,
             output: self.output.clone(),
@@ -477,6 +481,13 @@ impl MachineHandle {
     }
 
     fn usb_attach(&self, selector: &str, force: bool) -> Result<ScriptUsbDevice, String> {
+        if self.template_first_boot {
+            return Err(format!(
+                "template first-boot scripts cannot attach host USB devices to \"{}\". \
+                 Use a lab provision or vmlab usb attach instead.",
+                self.name()
+            ));
+        }
         let runtime = self.runtime.clone();
         let machine = self.name().to_string();
         let selector = selector.to_string();
@@ -614,6 +625,7 @@ impl LabHandle {
             last_pointer: Default::default(),
             ref_base: self.ref_base.clone(),
             first_boot_gated,
+            template_first_boot: self.owner.as_ref().is_some_and(|owner| owner.first_boot),
             // The agent identity, which is what everything vmlab does on its
             // own behalf keeps (§19.2). A script asks for another by name.
             logon: None,

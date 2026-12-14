@@ -552,11 +552,11 @@ These have no proving test, or are not faults against the specification.
   `Transfer::new_isochronous` allocate about 12 MiB of packet descriptors
   (`usb/host/device.rs:134-143`) before the kernel refuses the URB. The
   allocation is freed at once.
-- N10. The script functions `usb_attach` and `usb_attach_force` are on every
-  machine handle (`src/scripting/mod.rs:1257-1267`). Whether a script
-  embedded in a template from a registry can reach them on a clone with
-  `usb = true` was not checked. If it can, a template can take host devices,
-  the keyboard included.
+- N10. Fixed in #2355. An admitted template first-boot script could attach
+  host devices to any USB-enabled VM. Both `usb_attach` and `usb_attach_force`
+  now report a first-boot refusal before device lookup on every machine
+  handle (`MachineHandle::usb_attach` in `src/scripting/mod.rs`). The shared
+  machine API keeps its call-time capability diagnostics (§10.3).
 - N11. `src/usb/mod.rs:1-10` and `src/labd/usb.rs:9-16` still describe QEMU
   as the hypervisor of this path. vmlab-hv reports a lost device itself
   (`vmm/vm.rs:511-530`), and the 2 s sysfs sweep then finds the attachment
