@@ -1666,6 +1666,9 @@ mod tests {
     /// A supervisor-shaped half: GlobalSegments + a live trunk listener on
     /// 127.0.0.1:0, sockets in a private tempdir.
     async fn instance(psk: &str) -> Instance {
+        // Padded to the PSK floor (`TrunkPsk::MIN_CHARS`); distinct names stay
+        // distinct keys.
+        let psk = &format!("{psk:0>32}");
         let dir = tempfile::tempdir().unwrap();
         let (tx, events) = tokio::sync::broadcast::channel(64);
         let globals = GlobalSegments::new_at(

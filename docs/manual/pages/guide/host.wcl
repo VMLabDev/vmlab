@@ -52,7 +52,7 @@ SRC
       | "`dns_suffix`" | "The suffix under which every machine's name is registered in segment DNS." | "`vmlab.internal`" |
       | "`dns_upstream`" | "The resolver `ip[:port]` segment DNS forwards to." | "the host's resolver" |
       | "`disk_low_percent`" | "The free-space percentage below which the `host.disk_low` watchdog fires. See [Events and handlers](guide_events)." | "`10`" |
-      | "`psk`" | "The pre-shared key that authenticates cross-host segment trunks." | "none" |
+      | "`psk`" | "The pre-shared key that authenticates cross-host segment trunks, at least 32 characters, such as the output of `openssl rand -base64 32`." | "none" |
       | "`trunk_port`" | "The TCP port the supervisor listens on for inbound cross-host trunks." | "`13947`" |
       | "`viewer`" | "The VNC viewer command; `{}` is replaced by the target." | "auto-detected" |
       | "`fastpath`" | "The network fast path: `auto`, `off`, `sockmap` or `afxdp`. See [vmlab fastpath](cmd_fastpath)." | "`auto`" |

@@ -513,6 +513,11 @@ No proving test, or not checked far enough to be a finding.
   (`src/config/host.rs:247`). An empty one is refused only when a trunk is
   opened (`src/supervisor/trunk_auth.rs:31`). I did not review whether the
   handshake lets a peer test guesses offline.
+  Fixed in card #2280. It does (networking N1), so `HostConfig::parse`
+  refuses a `psk` shorter than `TrunkPsk::MIN_CHARS` (32) characters
+  without quoting it, and both sides of the handshake check it again. Tests
+  `a_short_psk_is_refused` (`src/config/host.rs`) and
+  `a_short_psk_is_refused_on_both_sides` (`src/supervisor/trunk_auth.rs`).
 - N6. A template definition's `login { password }` is written into the
   store metadata (`src/template/meta.rs:511-512`) and into the OCI config
   blob (`src/oci/config_blob.rs:153`), so a push publishes it. The schema
