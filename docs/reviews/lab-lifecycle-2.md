@@ -389,12 +389,9 @@ Three facts are used by several findings:
 These have no proving test that runs without fault injection, or they are
 small, or I did not follow them to the end.
 
-- N9. `ensure_supervisor` takes a supervisor that accepts and does not
-  answer `ping` for one on its way out, and since F6's fix it waits for it
-  with no limit (`src/cli/daemon.rs:35-46`, `:95-105`). With a hung
-  supervisor every verb waits for good and says "vmlabd is stopping its
-  labs' machines", which is not what happens. This replaces N7, whose 60 s
-  limit is gone.
+- N9. Fixed by card #2329. `ensure_supervisor` waits through teardown
+  while the supervisor answers ping with `conflict`. Silence and broken
+  connections produce errors pointing to `vmlabd.log`.
 - N10. `daemon_exited` holds the registry lock across `reap_lab_orphans`,
   which waits up to 5 s for the killed processes
   (`src/supervisor/mod.rs:582-595`, `src/qemu/process.rs:592-612`). Every
