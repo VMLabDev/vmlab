@@ -1551,3 +1551,33 @@ fn a_store_by_address_without_a_zs_emit_waits_for_the_tests_where_the_agx_runs_t
         );
     }
 }
+
+/// GZ33z (an open point of GZ33r): a program with a `zs_emit` and a
+/// `sample_mask` runs the tests for its store by address at the `zs_emit`
+/// only, as the AGX does (rule 5 of Mesa's `agx_nir_lower_sample_mask.c`:
+/// `zs_emit` triggers the tests, and a `sample_mask` then only
+/// discards). A `sample_mask 255, 255` at `FragCoord.z` 0.25 ahead of a
+/// `zs_emit` of 0.75 under a `GREATER` test over 0.5 would fail, and the
+/// `zs_emit`'s test passes: the store happens. A `zs_emit` of 0.25 fails
+/// its test, and no store happens.
+#[test]
+fn a_store_by_address_in_a_program_with_a_zs_emit_waits_for_its_tests_only() {
+    use vmlab_hv_agx::translate::ZsTests;
+
+    let tests = Some(ZsTests {
+        depth: Some(GREATER),
+        ..ZsTests::default()
+    });
+    let sample_mask = "c17fbf0f".to_string(); // sample_mask 255, 255
+    for (depth, stored) in [(0.75f32, true), (0.25, false)] {
+        let mut before = vec![sample_mask.clone()];
+        before.extend(zs_emit_of(depth));
+        let mut after = zs_emit_of(depth);
+        after.push(sample_mask.clone());
+        for (head, what) in [(&before, "sample_mask, zs_emit"), (&after, "zs_emit, sample_mask")] {
+            let (s, i) = store_after(head, tests, 0.5);
+            assert!(i.depth_input, "{what}: the old depth is read");
+            assert_eq!(s, stored, "{what}: a zs_emit of {depth} over 0.5");
+        }
+    }
+}
