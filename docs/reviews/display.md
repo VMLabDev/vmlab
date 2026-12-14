@@ -436,14 +436,25 @@ written down.
   (`src/labd/display/mod.rs:116-118`). A QEMU that accepts and does not
   answer holds a scripted input call for ever. Whether a caller above adds a
   timeout was not checked.
+  Fixed by card #2285. `VncClient::connect` gives up on the connect and the
+  handshake together after 10 s (`HANDSHAKE_TIMEOUT`); test
+  `connect_gives_up_on_a_server_that_never_answers` in `src/vnc/tests.rs`.
 - N9. `NativeStream::connect` sets the 10 s read timeout for each message,
   not for the whole wait (`src/hvdisplay.rs:259-269`). A server that sends
   cursor messages and no configure keeps the call open. `capture_blocking`
   uses one deadline and is right (`139-149`).
+  Fixed by card #2285. `first_configure` holds one deadline for the
+  handshake and every read until the first configure; test
+  `the_stream_gives_up_on_a_server_that_never_configures` in
+  `src/hvdisplay/tests.rs`.
 - N10. `hvdisplay` reads pixels with `pread` from a descriptor that the peer
   chose (`src/hvdisplay.rs:117-123`). A descriptor of a file system that
   blocks (FUSE) holds a blocking-pool thread with no deadline. The capture
   deadline covers the socket only.
+  Fixed by card #2285. `Surface::configure` takes a buffer only when
+  `F_GET_SEALS` answers for it (a memfd or another shmem or hugetlbfs file)
+  and it holds the whole surface (`pixel_buffer`); test
+  `configure_refuses_a_buffer_that_is_not_shared_memory`.
 - N11. `InputConn::send` sends the whole batch again after a reconnect
   (`src/hvdisplay.rs:215-234`). If the first connection failed after part of
   the batch was delivered, those keys arrive twice. A restart of the
