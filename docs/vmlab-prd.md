@@ -120,7 +120,12 @@ All XDG paths respect the corresponding environment variables.
 ### Host configuration
 
 `~/.config/vmlab/config.wcl` imports `<vmlab-host.wcl>` and holds host-specific
-settings in `host {}`. `apple_smc_osk` has no default and accepts only an inline
+settings in at most one `host {}` block. An absent file selects defaults.
+A present path must resolve to a readable regular file. Each entry in
+`trusted_template_repositories` must name an explicit registry and an untagged
+repository or namespace ending in `/`. Wildcards are invalid.
+
+`apple_smc_osk` has no default and accepts only an inline
 string of exactly 64 printable ASCII characters. Obtain it from your own Apple
 hardware using the public `smc_read` approach to read `OSK0` then `OSK1`, and
 concatenate the values without a separator. vmlab neither ships nor downloads
@@ -2975,7 +2980,8 @@ OCR, image matching, `send_keys`, `type_text` and the mouse use it, and so
 does the console recorder (§11.1), which reconnects across a restart or a
 restore like it does to RFB and draws the guest's own pointer where the guest
 puts it. vmlab-hv serves RFB on `vnc.sock` beside it for human viewers, so
-`vmlab console` and `gui = true` work unchanged. The lab daemon treats the
+`vmlab console` and `gui = true` work unchanged. An RFB connection requests
+CPU copies of frames only after the viewer sends ClientInit. The lab daemon treats the
 display peer as untrusted: it takes a frame buffer only when it is shared
 memory (a memfd) at least as large as the surface it holds, and it gives up
 on a handshake on `display.sock` or `vnc.sock` that has not finished within

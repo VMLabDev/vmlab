@@ -420,6 +420,8 @@ written down.
   the handshake (`display/rfb.rs:82`). A connection to `vnc.sock` that sends
   nothing keeps `needs_cpu()` true, and the GPU device then makes a CPU copy
   of each frame. The cost was not measured.
+  Fixed by card #2306. `serve_rfb` registers the CPU client after ClientInit
+  and session establishment, before publishing the first frame.
 - N6. Cursor: the cursor sequence number changes on every move of the guest
   pointer, because the position is part of `Cursor` (`display/core.rs:312-331`).
   A native client then gets the whole shape again for each move
@@ -464,10 +466,9 @@ written down.
   socket is full and that client's frames thread on the server stays in
   `send`. It holds no lock there and input still flows, so no effect was
   found.
-- N13. Recorder, outside the scope: `src/record/core.rs:269` computes
-  `(row * w + col) * 4` in `u32`. It wraps for a rectangle of more than 2^30
-  pixels. The bounds check on line 270 keeps it from reading outside the
-  buffer.
+- N13. Fixed in #2307. The recorder's `Core::rect` indexes complete BGRx
+  pixels with `usize`. A truncated rectangle can no longer repeat the first
+  pixel or panic when the source byte offset reaches 4 GiB.
 - N14. RFB server: a keysym that is not in the US table is dropped without a
   message (`display/rfb.rs:150-155`, `336-445`). A viewer with another layout
   loses those keys.
