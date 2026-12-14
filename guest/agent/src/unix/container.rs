@@ -7,7 +7,7 @@
 use std::ffi::CString;
 use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use nix::unistd::{ForkResult, Pid, chdir, chroot, fork};
@@ -159,11 +159,24 @@ pub fn new_platform(config_path: &str) -> UnixPlatform {
 /// session to: `login "dev"` on a container is a person saying "attach me as
 /// `dev`", and `/app` is where the *workload* runs. The floor is the workload,
 /// so it keeps the workload's directory.
+///
+/// The home is looked for the way the session's own `chdir` will find it,
+/// inside the container ([`in_container`]), not on the micro-VM's side of an
+/// image symlink (containers review N5).
 pub(super) fn container_home(ctx: &ContainerCtx, session: Option<&Session>) -> Option<String> {
     let session = session?;
     (session.declared && session.account.home != "/")
         .then(|| session.account.home.clone())
-        .filter(|home| Path::new(&format!("{}{home}", ctx.rootfs)).is_dir())
+        .filter(|home| in_container(&ctx.rootfs, home).is_some_and(|path| path.is_dir()))
+}
+
+/// `inside`, a path as the container names it, on the agent's side of
+/// `rootfs` with every symlink followed inside the container
+/// ([`super::in_root::resolve`]): an absolute image link such as
+/// `/bin -> /usr/bin` lands in the rootfs, never in the micro-VM. `None` for
+/// a link loop.
+fn in_container(rootfs: &str, inside: &str) -> Option<PathBuf> {
+    super::in_root::resolve(Path::new(rootfs), inside, crate::mux::Last::Follow).ok()
 }
 
 /// The trampoline command line `nsexec_main` parses back out: the holder
@@ -213,14 +226,14 @@ pub(super) fn parse_credentials(field: &str) -> Option<Credentials> {
 
 /// Container shell (paths as the post-chroot child sees them): prefer the
 /// static BusyBox cinit injects so troubleshooting commands are consistent
-/// across images, then the image's own /bin/sh (see cinit's mounts).
+/// across images, then the image's own /bin/sh (see cinit's mounts). Each is
+/// looked for inside the container ([`in_container`]), where the chrooted
+/// child will exec it (containers review N5).
 pub(super) fn container_shell(rootfs: &str) -> Option<Vec<String>> {
     let executable = |inside: &str| {
-        let full = format!("{rootfs}{inside}");
-        Path::new(&full)
-            .metadata()
-            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
+        in_container(rootfs, inside)
+            .and_then(|full| full.metadata().ok())
+            .is_some_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     };
     if executable(vmlab_agent_proto::BUSYBOX_FALLBACK) {
         return Some(vec![
