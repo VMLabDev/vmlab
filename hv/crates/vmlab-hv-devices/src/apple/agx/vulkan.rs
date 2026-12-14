@@ -4550,9 +4550,10 @@ impl Gpu {
             // GZ31d C4: a host format that is not core's colour attachment.
             let checked = checked.and_then(|()| self.colour_attachments(targets));
             // GZ31k, GZ33t (K6 of GZ33n), GZ34a: the width of the lines.
+            let gpu = &*self;
             let checked = checked.and_then(|()| {
                 plan.iter()
-                    .flat_map(|p| p.draws.iter().map(move |d| self.draw_lines(p, d)))
+                    .flat_map(|p| p.draws.iter().map(move |d| gpu.draw_lines(p, d)))
                     .try_for_each(|r| r.map(drop))
             });
             let layered = layers > 1
