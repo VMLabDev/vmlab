@@ -4,6 +4,7 @@
 //! Docker's standard config/credential helpers and are only referenced by
 //! registry host.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -116,16 +117,36 @@ fn read_at(path: &Path) -> Result<SettingsFile> {
         .with_context(|| format!("cannot parse registry settings {}", path.display()))
 }
 
-fn write_at(path: &Path, settings: &SettingsFile) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
-    }
-    let temp = path.with_extension("json.tmp");
-    let text = serde_json::to_string_pretty(settings).context("serialising registry settings")?;
-    std::fs::write(&temp, format!("{text}\n"))
-        .with_context(|| format!("cannot write {}", temp.display()))?;
-    std::fs::rename(&temp, path).with_context(|| format!("cannot replace {}", path.display()))?;
+fn update_at(path: &Path, namespace: &str, change: impl FnOnce(&mut SettingsFile)) -> Result<()> {
+    let parent = path.parent().context("registry settings need a directory")?;
+    std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+
+    // The settings inode changes on every rename. Lock a stable sibling
+    // from before the read through publication of the replacement.
+    let lock_path = path.with_extension("json.lock");
+    let lock = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .with_context(|| format!("cannot open {}", lock_path.display()))?;
+    lock.lock()
+        .with_context(|| format!("cannot lock {}", lock_path.display()))?;
+    let mut settings = read_at(path)?;
+    settings
+        .entries
+        .retain(|entry| match normalise_namespace(&entry.namespace) {
+            Ok(existing) => existing != namespace,
+            Err(_) => true,
+        });
+    change(&mut settings);
+
+    let mut temp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("cannot create temporary file in {}", parent.display()))?;
+    let text = serde_json::to_string_pretty(&settings).context("serialising registry settings")?;
+    writeln!(temp, "{text}").with_context(|| format!("cannot write {}", temp.path().display()))?;
+    temp.persist(path)
+        .with_context(|| format!("cannot replace {}", path.display()))?;
     Ok(())
 }
 
@@ -152,17 +173,11 @@ pub fn removed() -> Result<Vec<String>> {
 
 fn add_at(path: &Path, namespace: &str, use_for: RegistryUse) -> Result<RegistryEntry> {
     let namespace = normalise_namespace(namespace)?;
-    let mut settings = read_at(path)?;
-    settings
-        .entries
-        .retain(|entry| match normalise_namespace(&entry.namespace) {
-            Ok(existing) => existing != namespace,
-            Err(_) => true,
-        });
-    settings.removed.retain(|removed| removed != &namespace);
     let entry = RegistryEntry { namespace, use_for };
-    settings.entries.push(entry.clone());
-    write_at(path, &settings)?;
+    update_at(path, &entry.namespace, |settings| {
+        settings.removed.retain(|removed| removed != &entry.namespace);
+        settings.entries.push(entry.clone());
+    })?;
     Ok(entry)
 }
 
@@ -172,17 +187,11 @@ pub fn add(namespace: &str, use_for: RegistryUse) -> Result<RegistryEntry> {
 
 fn remove_at(path: &Path, namespace: &str) -> Result<()> {
     let namespace = normalise_namespace(namespace)?;
-    let mut settings = read_at(path)?;
-    settings
-        .entries
-        .retain(|entry| match normalise_namespace(&entry.namespace) {
-            Ok(existing) => existing != namespace,
-            Err(_) => true,
-        });
-    if !settings.removed.contains(&namespace) {
-        settings.removed.push(namespace);
-    }
-    write_at(path, &settings)
+    update_at(path, &namespace, |settings| {
+        if !settings.removed.contains(&namespace) {
+            settings.removed.push(namespace.clone());
+        }
+    })
 }
 
 pub fn remove(namespace: &str) -> Result<()> {
@@ -217,6 +226,45 @@ mod tests {
                 .iter()
                 .any(|entry| entry.namespace == "ghcr.io/vmlabdev/vmlab-templates")
         );
+    }
+
+    #[test]
+    fn concurrent_adds_and_removals_preserve_every_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config").join(FILE_NAME);
+        let roots = defaults();
+        let start = std::sync::Barrier::new(roots.len() * 2);
+        std::thread::scope(|scope| {
+            for (i, root) in roots.iter().enumerate() {
+                let (start, path) = (&start, &path);
+                scope.spawn(move || {
+                    start.wait();
+                    let name = format!("registry.example.com/team{i}");
+                    add_at(path, &name, RegistryUse::Both).unwrap();
+                });
+                scope.spawn(move || {
+                    start.wait();
+                    remove_at(path, &root.namespace).unwrap();
+                });
+            }
+        });
+        let expected: Vec<_> = (0..roots.len())
+            .map(|i| RegistryEntry {
+                namespace: format!("registry.example.com/team{i}"),
+                use_for: RegistryUse::Both,
+            })
+            .collect();
+        assert_eq!(list_at(&path).unwrap(), expected);
+    }
+
+    #[test]
+    fn updates_leave_an_existing_temporary_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let old_temp = path.with_extension("json.tmp");
+        std::fs::write(&old_temp, "untouched").unwrap();
+        remove_at(&path, "docker.io/library").unwrap();
+        assert_eq!(std::fs::read_to_string(old_temp).unwrap(), "untouched");
     }
 
     #[test]
