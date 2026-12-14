@@ -346,8 +346,11 @@ fn the_fragment_face_names_the_polygon_mode_and_the_line_width() {
 /// (`radv_physical_device.c`): two lines 8 wide, 4 pixels to either side.
 /// What the parts cannot give exactly stays refused by name: lines that
 /// are not Bresenham lines, a host without `geometryShader` or with too
-/// few of its components, a vertex shader that writes the layer, a draw
-/// of several viewports. A host without `wideLines` takes width 1 alone.
+/// few of its components or viewports, a vertex shader that writes the
+/// layer at no place the geometry shader reads. GZ34d: a draw of several
+/// viewports draws the parts in its first, or, where its vertex shader
+/// picks the viewport and the layer, in each, as far as the host's 16
+/// viewports go. A host without `wideLines` takes width 1 alone.
 #[test]
 fn a_bresenham_line_wider_than_the_hosts_widest_is_drawn_in_parts() {
     use super::cmdbuf::by_name;
@@ -364,8 +367,8 @@ fn a_bresenham_line_wider_than_the_hosts_widest_is_drawn_in_parts() {
     let line = |width: f32| HostLines {
         width,
         bresenham: true,
-        viewport: Some((128.0, 128.0)),
-        layer: false,
+        viewports: &[(128.0, 128.0)],
+        layer: None,
         components: 8,
     };
     let parts = host_lines("radv", Some(line(widest)), Some(8.0), 128, Some(16))
@@ -410,17 +413,64 @@ fn a_bresenham_line_wider_than_the_hosts_widest_is_drawn_in_parts() {
         128,
         "gives out 129 components",
     );
-    refused(HostLines { layer: true, ..l }, 128, "writes the layer");
-    // Two parts take four viewports.
-    refused_on(l, 128, None, "needs multiViewport and 4 viewports");
-    refused_on(l, 128, Some(3), "needs multiViewport and 4 viewports");
     refused(
         HostLines {
-            viewport: None,
+            layer: Some(false),
             ..l
         },
         128,
-        "several viewports",
+        "writes the layer and the viewport at no place",
+    );
+    // Two parts take four viewports.
+    refused_on(l, 128, None, "needs multiViewport and 4 viewports");
+    refused_on(l, 128, Some(3), "needs multiViewport and 4 viewports");
+    // GZ34d: several viewports. A vertex shader that picks none draws in
+    // the first; one that picks the viewport and the layer in each, four
+    // host viewports a viewport, so 4 of RADV's 16 at most.
+    let five = [
+        (128.0, 128.0),
+        (64.0, 32.0),
+        (8.0, 8.0),
+        (16.0, 16.0),
+        (2.0, 2.0),
+    ];
+    let first = host_lines(
+        "radv",
+        Some(HostLines {
+            viewports: &five,
+            ..l
+        }),
+        Some(8.0),
+        128,
+        Some(16),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!((first.views, first.viewports()), (1, 4));
+    assert_eq!(first, parts);
+    let layered = host_lines(
+        "radv",
+        Some(HostLines {
+            viewports: &five[..4],
+            layer: Some(true),
+            ..l
+        }),
+        Some(8.0),
+        128,
+        Some(16),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!((layered.views, layered.viewports()), (4, 16));
+    assert_eq!(layered.scales[1], [32.0f32.to_bits(), 16.0f32.to_bits()]);
+    refused(
+        HostLines {
+            viewports: &five,
+            layer: Some(true),
+            ..l
+        },
+        128,
+        "needs multiViewport and 20 viewports, 4 for each of 5 of the draw's",
     );
     // The viewports of the parts: the draw's moved along x for a y-major
     // line, then along y for an x-major one, each with its scissor.
@@ -439,6 +489,47 @@ fn a_bresenham_line_wider_than_the_hosts_widest_is_drawn_in_parts() {
         moved,
         [(-4.0, 128.0), (4.0, 128.0), (0.0, 124.0), (0.0, 132.0)]
     );
+    // GZ34d: the views of a vertex shader that picks one: four moves of
+    // each of the draw's viewports, in their order, with its scissor.
+    let other = super::draw::Viewport {
+        x: 64.0,
+        width: 64.0,
+        height: -32.0,
+        ..viewport
+    };
+    let two = host_lines(
+        "radv",
+        Some(HostLines {
+            viewports: &[(128.0, -128.0), (64.0, -32.0)],
+            layer: Some(true),
+            ..l
+        }),
+        Some(8.0),
+        128,
+        Some(16),
+    )
+    .unwrap()
+    .unwrap();
+    let (vs, ss) = super::vulkan::line_views(
+        &two,
+        &(vec![viewport, other], vec![scissor, (64, 0, 64, 32)]),
+    );
+    let moved: Vec<(f32, f32, f32)> = vs.iter().map(|v| (v.x, v.y, v.width)).collect();
+    assert_eq!(
+        moved,
+        [
+            (-4.0, 128.0, 128.0),
+            (4.0, 128.0, 128.0),
+            (0.0, 124.0, 128.0),
+            (0.0, 132.0, 128.0),
+            (60.0, 128.0, 64.0),
+            (68.0, 128.0, 64.0),
+            (64.0, 124.0, 64.0),
+            (64.0, 132.0, 64.0),
+        ]
+    );
+    assert_eq!(ss[..4], [scissor; 4]);
+    assert_eq!(ss[4..], [(64, 0, 64, 32); 4]);
     assert!(
         viewports
             .iter()

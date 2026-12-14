@@ -2174,18 +2174,20 @@ pub fn host_attachments(
 
 /// What [`host_lines`] takes of a draw that draws lines (GZ34a).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HostLines {
+pub struct HostLines<'a> {
     /// The guest's width, in pixels.
     pub width: f32,
     /// Bresenham lines ([`draw::Raster::bresenham`]).
     pub bresenham: bool,
-    /// The width and height of the draw's one viewport; `None` for a draw
-    /// of several.
-    pub viewport: Option<(f32, f32)>,
-    /// The vertex shader writes the layer and the viewport.
-    pub layer: bool,
+    /// The width and height of each of the draw's viewports (GZ34d).
+    pub viewports: &'a [(f32, f32)],
+    /// The vertex shader writes the layer and the viewport, and whether
+    /// it writes them again where a geometry shader reads them
+    /// (`draw::Shader::layer_varying`, GZ34d).
+    pub layer: Option<bool>,
     /// The components of a vertex of the vertex shader's outputs: the
-    /// position, the user varyings and the clip distances.
+    /// position, the user varyings, the clip distances and the float of
+    /// the layer and viewport.
     pub components: u32,
 }
 
@@ -2202,12 +2204,19 @@ pub struct HostLines {
 /// name, before anything is recorded: lines that are not Bresenham lines
 /// (a run across the minor axis is the rule of a Bresenham line alone), a
 /// host without `geometryShader` or with fewer components than the
-/// vertex shader gives out, or with fewer viewports than the parts take, a vertex shader that writes the layer and the
-/// viewport, which a geometry shader would have to write instead, and a
-/// draw of several viewports, whose scale the parts would take from one.
+/// vertex shader gives out, or with fewer viewports than the parts take,
+/// and a vertex shader that writes the layer and the viewport but not
+/// again where the geometry shader reads them.
+///
+/// GZ34d: the parts are drawn in the draw's first viewport, which every
+/// line of a draw whose vertex shader picks none lands in; where it picks
+/// one, in each of the draw's viewports, `2 * parts` host viewports for
+/// each, and the geometry shader writes the layer. A draw of 16 pixels
+/// wide lines on RADV (8, two parts, `maxViewports` 16) takes at most 4
+/// such viewports.
 pub fn host_lines(
     name: &str,
-    lines: Option<HostLines>,
+    lines: Option<HostLines<'_>>,
     wide_lines: Option<f32>,
     geometry: u32,
     viewports: Option<u32>,
@@ -2231,7 +2240,11 @@ pub fn host_lines(
             l.width
         ))
     };
-    let Some(parts) = LineParts::of(l.width, most, l.viewport.unwrap_or((0.0, 0.0))) else {
+    let views = match l.layer {
+        Some(_) => l.viewports,
+        None => &l.viewports[..l.viewports.len().min(1)],
+    };
+    let Some(parts) = LineParts::of(l.width, most, views) else {
         return Ok(None);
     };
     if !l.bresenham {
@@ -2248,40 +2261,43 @@ pub fn host_lines(
             l.components
         ));
     }
-    if viewports.is_none_or(|v| v < parts.viewports()) {
+    if views.len() > vmlab_hv_agx::translate::MAX_LINE_VIEWS
+        || viewports.is_none_or(|v| v < parts.viewports())
+    {
         return past(format!(
-            "which drawing them in parts needs multiViewport and {} viewports, which {name} lacks",
-            parts.viewports()
+            "which drawing them in parts needs multiViewport and {} viewports, {} for each of {} of the draw's, which {name} lacks",
+            2 * parts.count() * views.len() as u32,
+            2 * parts.count(),
+            views.len()
         ));
     }
-    if l.layer {
+    if l.layer == Some(false) {
         return past(
-            "whose vertex shader writes the layer and the viewport, which the geometry shader that draws them in parts does not carry".into(),
+            "whose vertex shader writes the layer and the viewport at no place the geometry shader that draws them in parts reads".into(),
         );
-    }
-    if l.viewport.is_none() {
-        return past("in a draw of several viewports, whose parts take the scale of one".into());
     }
     Ok(Some(parts))
 }
 
 /// The host viewports of a draw of lines in `parts` (GZ34a): the draw's
-/// one viewport, `views`, moved as [`LineParts::viewport`] says, each
-/// with the draw's scissor, which does not move.
+/// viewports of `views` (GZ34d: the first [`LineParts::views`]), each
+/// moved as [`LineParts::viewport`] says, with its scissor, which does not
+/// move.
 pub fn line_views(parts: &LineParts, views: &draw::Views) -> draw::Views {
-    let (Some(v), Some(s)) = (views.0.first(), views.1.first()) else {
+    if views.0.len() < parts.views as usize || views.1.len() < parts.views as usize {
         return views.clone();
-    };
+    }
     (0..parts.viewports())
         .map(|at| {
-            let (x, y) = parts.viewport(at);
+            let (view, (x, y)) = parts.viewport(at);
+            let (v, s) = (&views.0[view as usize], views.1[view as usize]);
             (
                 draw::Viewport {
                     x: v.x + x,
                     y: v.y + y,
                     ..*v
                 },
-                *s,
+                s,
             )
         })
         .unzip()
@@ -7920,17 +7936,18 @@ impl Gpu {
     /// GZ34a): whole, in parts, or refused.
     fn draw_lines(&self, plan: &Plan, d: &draw::Draw) -> Result<Option<LineParts>, String> {
         let vs = &plan.shaders[d.vs];
+        let sizes: Vec<(f32, f32)> = d.viewports.iter().map(|v| (v.width, v.height)).collect();
         host_lines(
             &self.name,
             d.draws_lines().then(|| HostLines {
                 width: d.raster.line_width,
                 bresenham: d.raster.bresenham,
-                viewport: match d.viewports.as_slice() {
-                    [v] => Some((v.width, v.height)),
-                    _ => None,
-                },
-                layer: vs.layer,
-                components: 4 + vs.varyings.len() as u32 + vs.clip_distances,
+                viewports: &sizes,
+                layer: vs.layer.then_some(vs.layer_varying.is_some()),
+                components: 4
+                    + vs.varyings.len() as u32
+                    + vs.clip_distances
+                    + u32::from(vs.layer_varying.is_some()),
             }),
             self.features.wide_lines,
             self.features.geometry_components,
@@ -8181,6 +8198,7 @@ impl Gpu {
                             varyings: &vs.varyings,
                             clip_distances: vs.clip_distances,
                             primitive_id: fs.primitive_id,
+                            layer: vs.layer_varying,
                         },
                         &parts,
                     );
