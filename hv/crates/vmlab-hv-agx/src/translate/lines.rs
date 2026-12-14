@@ -106,7 +106,11 @@ impl LineParts {
         }
         let width = (width + 0.5).floor().max(1.0) as u32;
         let most = (most.floor() as u32).max(1);
-        let divisors = || (1..=most.min(width)).rev().filter(|p| width.is_multiple_of(*p));
+        let divisors = || {
+            (1..=most.min(width))
+                .rev()
+                .filter(|p| width.is_multiple_of(*p))
+        };
         let part = divisors()
             .find(|p| (width - p).is_multiple_of(2))
             .or_else(|| divisors().next())
@@ -216,15 +220,18 @@ pub fn wide_lines(stage: &LineStage, parts: &LineParts) -> Vec<u32> {
     let layer_out = stage
         .layer
         .map(|_| builtin(&mut m, num::SC_OUTPUT, &int, BUILTIN_LAYER));
-    let layer_vars = stage.layer.zip(layer_out).map(|((location, component), o)| {
-        let i = m.variable(num::SC_INPUT, &two(&float));
-        m.decorate(i, num::DEC_LOCATION, &[location]);
-        if component != 0 {
-            m.decorate(i, num::DEC_COMPONENT, &[component]);
-        }
-        interface.push(i);
-        (i, o)
-    });
+    let layer_vars = stage
+        .layer
+        .zip(layer_out)
+        .map(|((location, component), o)| {
+            let i = m.variable(num::SC_INPUT, &two(&float));
+            m.decorate(i, num::DEC_LOCATION, &[location]);
+            if component != 0 {
+                m.decorate(i, num::DEC_COMPONENT, &[component]);
+            }
+            interface.push(i);
+            (i, o)
+        });
     let mut varyings: Vec<(Id, Id)> = Vec::new();
     for &(location, component) in stage.varyings {
         let mut place = |m: &mut Module, storage: u32, t: &Type| {

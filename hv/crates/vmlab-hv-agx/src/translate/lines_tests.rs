@@ -32,8 +32,8 @@ fn a_line_wider_than_the_host_is_cut_into_the_fewest_parts_that_divide_it() {
         for most in 1..w {
             let p = parts(w as f32, most as f32).unwrap();
             let whole = (0..p.count()).all(|k| p.offset(k).fract() == 0.0);
-            let even_fits =
-                !w.is_multiple_of(2) || (2..=most).any(|q| q.is_multiple_of(2) && w.is_multiple_of(q));
+            let even_fits = !w.is_multiple_of(2)
+                || (2..=most).any(|q| q.is_multiple_of(2) && w.is_multiple_of(q));
             assert_eq!(whole, even_fits, "{w} on {most}");
         }
     }
@@ -271,6 +271,7 @@ fn the_geometry_shader_of_the_parts_carries_the_layer_and_the_viewport() {
         !crate::spirv::instructions(&bare)
             .unwrap()
             .iter()
-            .any(|i| (i[0] & 0xffff) as u16 == op::DECORATE && i[2..] == [num::DEC_BUILTIN, BUILTIN_LAYER])
+            .any(|i| (i[0] & 0xffff) as u16 == op::DECORATE
+                && i[2..] == [num::DEC_BUILTIN, BUILTIN_LAYER])
     );
 }

@@ -2670,7 +2670,12 @@ fn two_viewport_scene_of(word: Option<u32>, lines: Option<u64>) -> Scene {
             (scene, vertices)
         }
         Some(width) => {
-            let vertices = vec![[-0.613, -0.307], [0.587, 0.091], [0.109, -0.693], [-0.203, 0.611]];
+            let vertices = vec![
+                [-0.613, -0.307],
+                [0.587, 0.091],
+                [0.109, -0.693],
+                [-0.203, 0.611],
+            ];
             (lines_scene(&vertices, width), vertices)
         }
     };
@@ -9929,7 +9934,8 @@ fn lines_in_parts(
             if differ.is_none() {
                 // No whole line to compare with: the parts draw something.
                 assert!(
-                    got.chunks(4).any(|p| near([p[0], p[1], p[2], p[3]], TRI_COLOUR)),
+                    got.chunks(4)
+                        .any(|p| near([p[0], p[1], p[2], p[3]], TRI_COLOUR)),
                     "parts of {most}, {line:?} draw nothing"
                 );
             }
@@ -10064,7 +10070,11 @@ fn a_wide_line_in_parts_with_its_ends_near_a_tie_differs_at_most_at_an_end() {
             let (a, b) = (window_of(line[0]), window_of(line[1]));
             let x_major = (b.0 - a.0).abs() >= (b.1 - a.1).abs();
             for &(x, y) in &differ {
-                let c = if x_major { x as f32 + 0.5 } else { y as f32 + 0.5 };
+                let c = if x_major {
+                    x as f32 + 0.5
+                } else {
+                    y as f32 + 0.5
+                };
                 let near_end = [a, b].iter().any(|e| {
                     let e = if x_major { e.0 } else { e.1 };
                     (c - e).abs() <= 1.0
@@ -10102,15 +10112,13 @@ fn a_draw_of_two_viewports_draws_its_wide_lines_in_parts() {
             // The lines land in the half the word names.
             let drawn = |image: &[u8], left: bool| {
                 (0..HEIGHT).any(|y| {
-                    (0..WIDTH)
-                        .filter(|x| (*x < WIDTH / 2) == left)
-                        .any(|x| {
-                            let at = (y * STRIDE + 4 * x) as usize;
-                            near(
-                                [image[at], image[at + 1], image[at + 2], image[at + 3]],
-                                TRI_COLOUR,
-                            )
-                        })
+                    (0..WIDTH).filter(|x| (*x < WIDTH / 2) == left).any(|x| {
+                        let at = (y * STRIDE + 4 * x) as usize;
+                        near(
+                            [image[at], image[at + 1], image[at + 2], image[at + 3]],
+                            TRI_COLOUR,
+                        )
+                    })
                 })
             };
             let right = word == Some(0x0001_0000);
@@ -10120,10 +10128,19 @@ fn a_draw_of_two_viewports_draws_its_wide_lines_in_parts() {
                 open(&mut parts).expect("the device opened once");
                 parts.limit_line_width(*most);
                 let notes = run_job(&scene, &mut parts);
-                assert!(notes.is_empty(), "parts of {most}, {word:?} {width}: {notes:?}");
+                assert!(
+                    notes.is_empty(),
+                    "parts of {most}, {word:?} {width}: {notes:?}"
+                );
                 let got = read(&scene, LINEAR, (HEIGHT * STRIDE) as usize);
-                assert!(drawn(&got, !right), "{word:?} {width} in parts of {most}: not drawn");
-                assert!(!drawn(&got, right), "{word:?} {width} in parts of {most}: the other half");
+                assert!(
+                    drawn(&got, !right),
+                    "{word:?} {width} in parts of {most}: not drawn"
+                );
+                assert!(
+                    !drawn(&got, right),
+                    "{word:?} {width} in parts of {most}: the other half"
+                );
                 if widest.is_some_and(|w| w >= width as f32) {
                     let differ = (0..HEIGHT)
                         .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))

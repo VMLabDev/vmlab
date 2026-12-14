@@ -427,7 +427,13 @@ fn a_bresenham_line_wider_than_the_hosts_widest_is_drawn_in_parts() {
     // GZ34d: several viewports. A vertex shader that picks none draws in
     // the first; one that picks the viewport and the layer in each, four
     // host viewports a viewport, so 4 of RADV's 16 at most.
-    let five = [(128.0, 128.0), (64.0, 32.0), (8.0, 8.0), (16.0, 16.0), (2.0, 2.0)];
+    let five = [
+        (128.0, 128.0),
+        (64.0, 32.0),
+        (8.0, 8.0),
+        (16.0, 16.0),
+        (2.0, 2.0),
+    ];
     let first = host_lines(
         "radv",
         Some(HostLines {
