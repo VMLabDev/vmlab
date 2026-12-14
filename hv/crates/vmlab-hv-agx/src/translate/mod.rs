@@ -70,12 +70,12 @@ mod subgroup;
 mod texel;
 mod vertex;
 
+pub use bindless::{Dependence, computed_samples, computed_state_slots, dependent_keys};
 pub use bindless::{
     Descriptor, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, HEAP_IMAGE_SLOT, HeapImage,
     MAX_HEAP_IMAGES, MAX_HEAP_SAMPLERS, MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors, heap_images,
     memory_image_loads,
 };
-pub use bindless::{Dependence, computed_samples, computed_state_slots, dependent_keys};
 pub use computed::{
     BELOW_ZERO_KEY, COMPUTED_LOAD_SLOT, COMPUTED_PBE_SLOT, COMPUTED_PUSH_BYTES, Computed,
     EMPTY_KEY, MAX_COMPUTED_LOADS, MAX_COMPUTED_PBES, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST,

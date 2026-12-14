@@ -301,15 +301,32 @@ fn two_independent_computed_samples_are_not_dependent() {
 
 #[test]
 fn a_texel_added_to_the_offset_of_the_next_sample_is_dependent_with_2_places() {
-    let p = program(&[], &[MOV_R4, SMPF_MEMORY, IADD_R4_R0, SMPF_MEMORY_ARRAY, STOP]);
+    let p = program(
+        &[],
+        &[MOV_R4, SMPF_MEMORY, IADD_R4_R0, SMPF_MEMORY_ARRAY, STOP],
+    );
     let d = dependent_keys(&p).unwrap();
-    assert_eq!(d, Dependence { places: 2, atomic: 0 });
+    assert_eq!(
+        d,
+        Dependence {
+            places: 2,
+            atomic: 0
+        }
+    );
     assert!(d.name().starts_with("rung 3 of GD18"), "{}", d.name());
     assert!(d.name().contains("2 dependent place(s)"), "{}", d.name());
     // A third sample at the same offset is on the chain too.
     let p = program(
         &[],
-        &[MOV_R4, SMPF_MEMORY, IADD_R4_R0, SMPF_MEMORY_ARRAY, IADD_R4_R0, SMPF_MEMORY, STOP],
+        &[
+            MOV_R4,
+            SMPF_MEMORY,
+            IADD_R4_R0,
+            SMPF_MEMORY_ARRAY,
+            IADD_R4_R0,
+            SMPF_MEMORY,
+            STOP,
+        ],
     );
     assert_eq!(dependent_keys(&p).unwrap().places, 3);
     // The texel written over before the offset takes it: not dependent.
@@ -330,7 +347,14 @@ fn a_texel_through_a_uniform_the_preamble_writes_is_dependent() {
 fn a_sample_behind_a_branch_on_a_texel_is_dependent() {
     let p = program(
         &[],
-        &[MOV_R4, SMPF_MEMORY, IF_R0, SMPF_MEMORY_ARRAY, POP_EXEC, STOP],
+        &[
+            MOV_R4,
+            SMPF_MEMORY,
+            IF_R0,
+            SMPF_MEMORY_ARRAY,
+            POP_EXEC,
+            STOP,
+        ],
     );
     assert_eq!(dependent_keys(&p).unwrap().places, 2);
 }
@@ -339,7 +363,13 @@ fn a_sample_behind_a_branch_on_a_texel_is_dependent() {
 fn an_atomics_result_marks_rung_4() {
     let p = program(&[], &[ATOMIC_R2, MOV_R4_R2, SMPF_MEMORY, STOP]);
     let d = dependent_keys(&p).unwrap();
-    assert_eq!(d, Dependence { places: 0, atomic: 1 });
+    assert_eq!(
+        d,
+        Dependence {
+            places: 0,
+            atomic: 1
+        }
+    );
     assert!(d.dependent());
     assert!(d.name().starts_with("rung 4 of GD18"), "{}", d.name());
 }

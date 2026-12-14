@@ -826,7 +826,9 @@ impl Marks {
     }
 
     fn has(&self, bit: usize) -> bool {
-        self.0.get(bit / 64).is_some_and(|w| w & (1 << (bit % 64)) != 0)
+        self.0
+            .get(bit / 64)
+            .is_some_and(|w| w & (1 << (bit % 64)) != 0)
     }
 
     /// Adds `other`; whether that changed the set.
@@ -843,7 +845,9 @@ impl Marks {
     }
 
     fn texels(&self) -> impl Iterator<Item = usize> + '_ {
-        (1..self.0.len() * 64).filter(|b| self.has(*b)).map(|b| b - 1)
+        (1..self.0.len() * 64)
+            .filter(|b| self.has(*b))
+            .map(|b| b - 1)
     }
 
     fn any_texel(&self) -> bool {
@@ -956,7 +960,11 @@ fn trace_dependence(program: &Program, found: &Found) -> Dependence {
                 m.add(&control);
                 if let Some((id, src)) = places.get(&(preamble, ins.offset)) {
                     let mut o = control.clone();
-                    for h in ins.srcs.get(*src).map_or(Vec::new(), |s| halves_of(s, preamble)) {
+                    for h in ins
+                        .srcs
+                        .get(*src)
+                        .map_or(Vec::new(), |s| halves_of(s, preamble))
+                    {
                         if let Some(v) = halves.get(&h) {
                             o.add(v);
                         }
@@ -967,7 +975,12 @@ fn trace_dependence(program: &Program, found: &Found) -> Dependence {
                     Op::Load | Op::Lload | Op::StackLoad | Op::LdTile => {
                         m.add(&memory);
                     }
-                    Op::Store | Op::Lstore | Op::StackStore | Op::StTile | Op::Imgw | Op::Imgwblk => {
+                    Op::Store
+                    | Op::Lstore
+                    | Op::StackStore
+                    | Op::StTile
+                    | Op::Imgw
+                    | Op::Imgwblk => {
                         changed |= memory.add(&m);
                     }
                     Op::Atomic | Op::Latomic => {

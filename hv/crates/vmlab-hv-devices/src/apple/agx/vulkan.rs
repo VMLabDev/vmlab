@@ -826,19 +826,16 @@ impl VulkanRenderer {
             let converting = std::time::Instant::now();
             // GD38 (GZ33w): a host copy of the table of a dependent draw
             // that is refused names rung 3 too.
-            let dependence = at
-                .iter()
-                .map(|n| p.dependence(&p.draws[*n]))
-                .fold(
-                    vmlab_hv_agx::translate::Dependence::default(),
-                    vmlab_hv_agx::translate::Dependence::and,
-                );
-            textures = self
-                .textures(users, job.vm_slot, p)
-                .map_err(|why| match dependence.dependent() {
+            let dependence = at.iter().map(|n| p.dependence(&p.draws[*n])).fold(
+                vmlab_hv_agx::translate::Dependence::default(),
+                vmlab_hv_agx::translate::Dependence::and,
+            );
+            textures = self.textures(users, job.vm_slot, p).map_err(|why| {
+                match dependence.dependent() {
                     true => format!("{}: {why}", dependence.name()),
                     false => why,
-                })?;
+                }
+            })?;
             probe_parts.convert_ns = converting.elapsed().as_nanos() as u64;
             let now = started.elapsed();
             probe_ns = (now - converted).as_nanos() as u64;
