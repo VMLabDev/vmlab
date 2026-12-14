@@ -796,7 +796,7 @@ pub fn decide(
     sealed: Option<&str>,
     shipped: &str,
 ) -> Refresh {
-    // The fallback `VERSION`-less assets read as — nothing to compare with.
+    // An unstamped asset gives us nothing to compare with.
     if shipped == "unknown" || shipped.is_empty() {
         return Refresh::Skip("the shipped agent asset carries no VERSION stamp".into());
     }
@@ -808,6 +808,7 @@ pub fn decide(
         return Refresh::Current;
     }
     match installed_stamp(handshake, recorded, sealed) {
+        Some("unknown" | "") => Refresh::Skip("no usable installed agent stamp".into()),
         Some(installed) if installed == shipped => Refresh::Current,
         installed => Refresh::Update {
             from: installed.unwrap_or(handshake).to_string(),
@@ -1155,8 +1156,18 @@ mod tests {
         );
     }
 
-    /// An asset with no `VERSION` file reads as "unknown", which no stamp can
-    /// be compared with.
+    #[test]
+    fn an_old_unknown_seal_is_not_evidence_of_a_stale_agent() {
+        assert!(matches!(
+            decide("0.1.0", None, Some("unknown"), "agent=new"),
+            Refresh::Skip(_)
+        ));
+        assert!(matches!(
+            decide("agent=old", None, Some("unknown"), "agent=new"),
+            Refresh::Update { .. }
+        ));
+    }
+
     #[test]
     fn an_unstamped_asset_is_skipped() {
         assert!(matches!(
