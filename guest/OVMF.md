@@ -124,9 +124,8 @@ the input digests and the SHA256 of all four images. Two builds in a fresh
 Set `firmware_debug = true` on an x86_64 OVMF VM to select the matching DEBUG
 CODE image. Secure boot, the native-network selector and the existing VARS
 remain unchanged. The build omits `DEBUG_ON_SERIAL_PORT`, so firmware logs
-use I/O port 0x402 rather than taking over COM1. QEMU routes the debug port
-and the guest UART into one append-only multiplexed file; the pinned vmlab-hv
-already captures port 0x402 into `serial.log`. Read it with
+use I/O port 0x402 rather than taking over COM1. vmlab-hv captures port 0x402
+alongside the guest UART in `serial.log`. Read it with
 `vmlab logs <lab>/<vm>`. DEBUG is opt-in because logs are verbose and can expose
 guest boot paths. It is not the performance benchmark build.
 
@@ -136,7 +135,7 @@ RELEASE/DEBUG, plain/secure and iPXE/native networking use the same flash layout
 
 ## Set the boot display size
 
-On a QEMU or vmlab-hv x86_64 OVMF VM, set both `firmware_width` and `firmware_height` to
+On an x86_64 OVMF VM, set both `firmware_width` and `firmware_height` to
 request a GOP mode at boot. Width is 320..8192 and height is 200..8192. The host
 passes decimal ASCII in fw_cfg files `opt/vmlab/gop-width` and
 `opt/vmlab/gop-height`. The bundled firmware applies a valid pair ahead of the
@@ -148,10 +147,6 @@ applies. These files set the firmware's boot default, not the running guest's
 resolution, and do not implement live viewer resizing. Overrides must advertise
 `gop_resolution: true` in `features.json`; unsupported firmware is reported
 rather than silently ignoring an explicit size request.
-
-vmlab-hv receives the same decimal bytes through MachineDescription.fw_cfg.
-Its binary must include revision 450de8c, matching the pinned protocol; older
-binaries reject these launch fields. No hypervisor source is changed here.
 
 ## Add trusted lab signers
 
@@ -168,15 +163,20 @@ guest assets after changing the rendered BMP. No firmware lookup names change.
 
 ## vmlab-hv firmware inputs
 
-Both vmlab-hv crates are pinned to
-`450de8c37bfc1235f9404308de1429e9bb037f5c`. MachineDescription.fw_cfg carries
-inline decimal resolution bytes and a host-file source for bootsplash.jpg.
-SeaBIOS also receives etc/boot-menu-wait as a little-endian u16: zero for
-bundled POST branding, 1000 ms for stock fallback. Boot::Firmware.boot_menu is
-false for OVMF and bundled SeaBIOS, true only for stock splash fallback.
+vmlab uses the local `vmlab-hv-proto` crate under `hv/crates/`. Build vmlab
+and vmlab-hv from the same checkout. Older binaries that lack support for
+`MachineDescription.fw_cfg` reject that field at launch.
+
+For OVMF, vmlab passes the requested resolution inline in
+`MachineDescription.fw_cfg` as decimal ASCII. For a SeaBIOS splash, it passes
+the host file for `bootsplash.jpg` and a little-endian `u16` delay in
+`etc/boot-menu-wait`. The delay is zero for bundled POST branding and 1000 ms
+for the stock fallback. Only the stock fallback sets `Boot::Firmware.boot_menu`
+to true.
+
 The hypervisor captures the read-only inputs at launch. A changed firmware
 input can invalidate a saved snapshot, so preserve the original splash and
-resolution when restoring one. See the upstream docs/control-protocol.md.
+resolution when restoring one. See [Extra firmware files](../hv/docs/control-protocol.md#extra-firmware-files).
 
 ## Logo PR baseline outputs
 
