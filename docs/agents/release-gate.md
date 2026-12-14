@@ -102,8 +102,12 @@ untracked file that the committed `.gitignore` files do not ignore (an exclude
 in `.git/info/exclude`, in your own git configuration or in an untracked
 `.gitignore` does not count), a checkout with anything in `.ci-cache/` (what
 an earlier build or check in that checkout left: remove the directory, or run
-checks with `VMLAB_TARGET_ROOT` set), and a
-version whose tag exists. It uploads nothing. Start it like every heavy run on helios.
+checks with `VMLAB_TARGET_ROOT` set), and a version whose tag exists locally.
+Before building a publishable version, it also checks the exact tag over Git
+HTTPS on GitHub (`VMLAB_RELEASE_REPO`, default `VMLabDev/vmlab`). A match or
+a failed lookup stops the build. Use the same repository for publishing.
+The check does not reserve the tag. Version `0.0.0-dry-run` skips the remote
+lookup. The build uploads nothing. Start it like every heavy run on helios.
 
 The command rebuilds the `vmlab-build` image first, so the image has the
 toolchains that the commit pins. It takes the id of the image that this build

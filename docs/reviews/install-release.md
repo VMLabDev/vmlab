@@ -421,10 +421,10 @@ These have no proving test, or are decisions already on record.
 - N7. Fixed in #2341. Under `--pre`, `install.sh` checks `http_get` before
   reading a tag. The offline dry run covers a failed request, a partial
   response with a tag, and a successful empty list.
-- N8. `scripts/release-local.sh:90-92` refuses a version whose tag exists
-  locally only. Without `git fetch --tags` it can build a version that
-  exists on GitHub. `gh release create` then refuses it, so nothing wrong is
-  published.
+- N8. Fixed in #2363. `scripts/release-local.sh` checks the local tag and,
+  for publishable versions, the exact tag in the GitHub destination before
+  building. It stops if the remote lookup fails. The offline tests cover
+  local and remote collisions, an unavailable remote and a similar tag.
 - N9. The Windows display package of a release is taken from an earlier
   build when the hashes of its inputs match (`guest/vdisplay-windows/package.py`
   via `guest/package.sh:121-123`). That proves the inputs, not that the
