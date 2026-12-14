@@ -58,7 +58,7 @@ PACKAGES=(
 # resolve_modules skips the builtin ones. virtiofs mounts the vhost-user-fs
 # volume devices (proto v4; fuse comes along via modules.dep).
 WANTED_MODULES=(
-  virtio_blk virtio_net af_packet squashfs overlay crc32c_generic ext4
+  virtio_blk virtio_net virtio_balloon af_packet squashfs overlay crc32c_generic ext4
   cifs cmac gcm ccm ctr ghash_generic nls_utf8 virtiofs
 )
 
@@ -238,6 +238,38 @@ resolve_modules() {
   printf '%s\n' "${order[@]}"
 }
 
+stage_modules() {
+  local arch="$1" root="$2" kextract="$3" kmoddir="$4"
+  local kver="${kmoddir##*/}"
+  local moddest="$root/lib/modules/$kver"
+  mkdir -p "$moddest"
+  local meta
+  for meta in modules.dep modules.alias modules.builtin modules.builtin.modinfo \
+    modules.symbols modules.order; do
+    [ -n "$moddest" ] && [ "$moddest" != / ] || { echo "VML-88: moddest is empty or /" >&2; exit 1; }
+    [[ -f "$kmoddir/$meta" ]] && cp "$kmoddir/$meta" "$moddest/"
+  done
+
+  local -a module_paths=()
+  # No process substitution: die inside resolve_modules must stop the script,
+  # and builtin skips make a count-based check meaningless.
+  local resolved="$kextract/resolved-modules"
+  resolve_modules "$kmoddir/modules.dep" "${WANTED_MODULES[@]}" >"$resolved"
+  mapfile -t module_paths <"$resolved"
+  [[ ${#module_paths[@]} -gt 0 ]] || die "module resolution produced no modules"
+  : >"$root/etc/vmlab-modules"
+  local mpath mname
+  for mpath in "${module_paths[@]}"; do
+    mkdir -p "$moddest/$(dirname "$mpath")"
+    cp "$kmoddir/$mpath" "$moddest/$mpath"
+    mname="$(basename "$mpath")"
+    mname="${mname%.gz}"
+    mname="${mname%.ko}"
+    echo "${mname//-/_}" >>"$root/etc/vmlab-modules"
+  done
+  log "$arch: modules: $(tr '\n' ' ' <"$root/etc/vmlab-modules")"
+}
+
 # The udhcpc hook: applies the lease and records ip + dns for cinit.
 # See guest/cinit/src/net.rs for why udhcpc rather than a native DHCP client.
 write_udhcpc_script() {
@@ -384,33 +416,7 @@ build_arch() {
   vmlinuz="$kextract/boot/vmlinuz-virt"
   [[ -f "$vmlinuz" ]] || die "no boot/vmlinuz-virt in linux-virt package"
 
-  local moddest="$root/lib/modules/$kver"
-  mkdir -p "$moddest"
-  local meta
-  for meta in modules.dep modules.alias modules.builtin modules.builtin.modinfo \
-    modules.symbols modules.order; do
-    [ -n "$moddest" ] && [ "$moddest" != / ] || { echo "VML-88: moddest is empty or /" >&2; exit 1; }
-    [[ -f "$kmoddir/$meta" ]] && cp "$kmoddir/$meta" "$moddest/"
-  done
-
-  local -a module_paths=()
-  # No process substitution: die inside resolve_modules must stop the script,
-  # and builtin skips make a count-based check meaningless.
-  local resolved="$kextract/resolved-modules"
-  resolve_modules "$kmoddir/modules.dep" "${WANTED_MODULES[@]}" >"$resolved"
-  mapfile -t module_paths <"$resolved"
-  [[ ${#module_paths[@]} -gt 0 ]] || die "module resolution produced no modules"
-  : >"$root/etc/vmlab-modules"
-  local mpath mname
-  for mpath in "${module_paths[@]}"; do
-    mkdir -p "$moddest/$(dirname "$mpath")"
-    cp "$kmoddir/$mpath" "$moddest/$mpath"
-    mname="$(basename "$mpath")"
-    mname="${mname%.gz}"
-    mname="${mname%.ko}"
-    echo "${mname//-/_}" >>"$root/etc/vmlab-modules"
-  done
-  log "$arch: modules: $(tr '\n' ' ' <"$root/etc/vmlab-modules")"
+  stage_modules "$arch" "$root" "$kextract" "$kmoddir"
 
   # -- pack --------------------------------------------------------------------
   local out="$DIST_DIR/$arch"

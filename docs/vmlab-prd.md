@@ -408,6 +408,14 @@ the redacted description: it is never on an argv or in a file.
 
 ### 6.1 Template definition and build
 
+During agent verification, x86 and x86_64 `linux-modern` templates must
+pass `modprobe virtio_balloon` in the installed guest. Container guests
+load the driver from the initramfs (§18). The Windows Server 2025 example
+stages virtio-win's Balloon driver and verifies automatic startup of
+`BalloonService` (`blnsvr.exe`). Windows needs a balloon target to return
+memory because the driver lacks free page reporting. These build checks
+require no attached balloon device.
+
 Templates are defined in `template {}` blocks — in a dedicated WCL file or alongside a lab — and built with `vmlab template build`. A template block specifies:
 
 - **Source** — one of:
