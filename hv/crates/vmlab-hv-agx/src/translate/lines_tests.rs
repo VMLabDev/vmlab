@@ -95,6 +95,42 @@ fn a_wide_bresenham_line_drawn_in_parts_gives_the_pixels_of_the_whole_line() {
     }
 }
 
+/// GZ34d (N2 of #2268): a line whose parts are an odd number of pixels
+/// wide, so each part moves a whole and a half pixels (10 on RADV's 8 is
+/// two parts of 5 at -2.5 and 2.5, 14 two of 7 at -3.5 and 3.5, 15 three
+/// of 5, 6 on a widest of 4 two of 3 at -1.5 and 1.5, 9 three of 3), gives
+/// the pixels of the line drawn whole, each pixel once, as the even parts
+/// of the test above do; and so do the ends on a pixel's centre or edge.
+#[test]
+fn a_wide_line_in_parts_of_an_odd_width_gives_the_pixels_of_the_whole_line() {
+    let lines = [
+        ((3.25, 20.5), (60.75, 20.5)),
+        ((30.5, 2.25), (30.5, 61.0)),
+        ((2.3, 10.7), (61.1, 29.4)),
+        ((61.1, 29.4), (2.3, 10.7)),
+        ((12.6, 3.1), (29.9, 60.2)),
+        ((40.2, 59.8), (21.4, 1.9)),
+        ((4.5, 4.5), (50.5, 50.5)),
+        ((10.0, 50.25), (50.0, 12.75)),
+        // Ends on a pixel's centre and on its edge, both axes.
+        ((20.5, 3.5), (30.5, 60.0)),
+        ((7.0, 40.0), (58.5, 22.5)),
+    ];
+    for (width, most, part) in [(10, 8.0, 5), (14, 8.0, 7), (15, 8.0, 5), (6, 4.0, 3), (9, 4.0, 3)] {
+        let parts = LineParts::of(width as f32, most, (64.0, 64.0)).unwrap();
+        assert_eq!(parts.part, part, "{width} on {most}");
+        assert_eq!(parts.part % 2, 1);
+        for (a, b) in lines {
+            let whole = bresenham(a, b, width, 0.0);
+            let mut drawn: Vec<(i32, i32)> = (0..parts.count())
+                .flat_map(|k| bresenham(a, b, parts.part, parts.offset(k)))
+                .collect();
+            drawn.sort();
+            assert_eq!(drawn, whole, "{a:?} to {b:?} on a widest of {most}");
+        }
+    }
+}
+
 /// `spirv-val` on a module for Vulkan 1.2, where the tool is installed.
 fn spirv_valid(words: &[u32], name: &str) {
     if std::process::Command::new("spirv-val")
