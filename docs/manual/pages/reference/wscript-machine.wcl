@@ -1199,6 +1199,12 @@ SRC
   }
 
   h2 "Machine.usb_attach"
+
+  p <<DOC
+    In a template first-boot script, both `usb_attach` and `usb_attach_force`
+    return an error for every machine, even when `usb = true`. Attach the
+    device from a lab provision or with `vmlab usb attach`.
+  DOC
   p "Hot-plug a host USB device into this VM (wscript surface 3)."
   code wscript { source = "fn usb_attach(self, selector: string) -> Result[UsbDevice, string]" }
   table {
