@@ -785,8 +785,9 @@ that the lead should know about.
 - N12. A template's metadata sets the default `cpus` and `memory` of its
   clones. A pulled template can state any value. I did not check what
   validation caps them.
-- N13. `registries.json` is read, changed and written with a fixed
-  temporary name and no lock (`src/template/registries.rs:119-129`).
+- N13. Fixed in #2376. Registry additions and removals hold an exclusive
+  lock on `registries.json.lock` from the initial read through atomic
+  replacement of `registries.json` using a unique temporary file.
 - N14. A manifest's variant list may name one variant twice
   (`src/oci/manifest.rs:342-369`). The pull then fetches it twice into one
   directory.
