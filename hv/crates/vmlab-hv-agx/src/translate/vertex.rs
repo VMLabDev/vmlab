@@ -120,6 +120,9 @@ pub(super) struct VertexState {
     layer: Option<Id>,
     /// `ViewportIndex`, from the high half of that word (GZ28d).
     viewport: Option<Id>,
+    /// GZ34d: the two as one float, `layer * 16 + viewport`, at the UVS
+    /// place of the word ([`super::Interface::layer_varying`]).
+    layer_word: Option<Id>,
     /// `ClipDistance`, the array of the user clip distances (GZ31k).
     clip: Option<Id>,
     pub(super) push: Option<Id>,
@@ -250,6 +253,23 @@ impl Tx<'_> {
             self.m.emit_void(op::STORE, &[v, zero]);
             self.vs.viewport = Some(v);
             self.iface.layer = true;
+            // GZ34d: the two again as a user varying at the word's own
+            // place in the UVS, which no other output takes, for the
+            // geometry shader of wide lines in parts: a geometry shader
+            // cannot read `Layer` or `ViewportIndex`, and must write both.
+            if let Some(index) = self.bindings.uvs_layer.filter(|i| *i < UVS_LIMIT) {
+                let v = self.m.variable(num::SC_OUTPUT, &Type::Float);
+                let (location, component) = uvs_place(index);
+                self.m.decorate(v, num::DEC_LOCATION, &[location]);
+                if component != 0 {
+                    self.m.decorate(v, num::DEC_COMPONENT, &[component]);
+                }
+                self.interface.push(v);
+                let zero = self.m.constant_f32(0.0);
+                self.m.emit_void(op::STORE, &[v, zero]);
+                self.vs.layer_word = Some(v);
+                self.iface.layer_varying = Some((location, component));
+            }
         }
         // GZ31k: the user clip distances, each 0 until the program writes
         // it, which clips nothing.
@@ -315,6 +335,10 @@ impl Tx<'_> {
             self.m.emit_void(op::STORE, &[var, layer]);
             let var = self.vs.viewport.ok_or("no viewport output")?;
             self.m.emit_void(op::STORE, &[var, viewport]);
+            if let Some(var) = self.vs.layer_word {
+                let word = self.layer_word(layer, viewport);
+                self.m.emit_void(op::STORE, &[var, word]);
+            }
             return Ok(());
         }
         // GZ31k: the distance of a user clip plane.
@@ -400,6 +424,12 @@ impl Tx<'_> {
                 let new = self.m.emit(op::SELECT, &int, &[hit, value, old]);
                 self.m.emit_void(op::STORE, &[var, new]);
             }
+            if let Some(var) = self.vs.layer_word {
+                let word = self.layer_word(low, high);
+                let old = self.m.emit(op::LOAD, &Type::Float, &[var]);
+                let new = self.m.emit(op::SELECT, &Type::Float, &[hit, word, old]);
+                self.m.emit_void(op::STORE, &[var, new]);
+            }
         }
         Ok(())
     }
@@ -433,6 +463,21 @@ impl Tx<'_> {
         let high = self.m.emit(op::SELECT, &u32_type(), &[inside, high, zero]);
         let high = self.m.emit(op::BITCAST, &int, &[high]);
         (low, high)
+    }
+
+    /// GZ34d: the layer `layer` and the viewport `viewport` (of
+    /// [`Tx::layer_viewport`]) as one float, `layer * 16 + viewport`: the
+    /// layer is below 65536 and the viewport below 16, so the sum is below
+    /// 2^20 and the float holds it exactly.
+    fn layer_word(&mut self, layer: Id, viewport: Id) -> Id {
+        let int = Type::Int {
+            width: 32,
+            signed: true,
+        };
+        let sixteen = self.m.constant_i32(16);
+        let shifted = self.m.emit(op::I_MUL, &int, &[layer, sixteen]);
+        let sum = self.m.emit(op::I_ADD, &int, &[shifted, viewport]);
+        self.m.emit(op::CONVERT_S_TO_F, &Type::Float, &[sum])
     }
 
     fn builtin_output(&mut self, t: &Type, builtin: u32) -> Id {
