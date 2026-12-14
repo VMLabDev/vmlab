@@ -1122,7 +1122,10 @@ mod tests {
         let mut seen = false;
         let listener = bind_staged(&path, |tmp| {
             seen = true;
-            assert!(!path.exists(), "the socket is at its path before it is private");
+            assert!(
+                !path.exists(),
+                "the socket is at its path before it is private"
+            );
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(tmp), 0o600, "{tmp:?}");
             assert_eq!(mode(tmp.parent().unwrap()), 0o700, "{tmp:?}");
