@@ -35,7 +35,7 @@ type HostConfig {
   dns_upstream: utf8?
   @doc("`host.disk_low` watchdog threshold percent (0–100); default 10")
   disk_low_percent: i64?
-  @doc("Pre-shared key for cross-host segment links")
+  @doc("Pre-shared key for cross-host segment links: at least 32 characters, random")
   psk: utf8?
   @doc("Apple SMC OSK from your own Apple hardware: exactly 64 printable ASCII characters; required for apple_smc = true; no default")
   apple_smc_osk: utf8?

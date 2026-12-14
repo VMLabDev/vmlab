@@ -4,6 +4,12 @@
 //! (`net/switch.rs`): a peer that does not read the tag would deliver an
 //! isolated NIC's frames to its guests. Frames remain plaintext and
 //! unauthenticated. Use a trusted network or a VPN.
+//!
+//! The dialer proves itself first, so whatever it dials, also a host that
+//! took a wrong `connect` address, receives an HMAC under the PSK over values
+//! it saw and can test guesses offline at any rate. The PSK's length floor
+//! (`TrunkPsk::MIN_CHARS`, checked when the host config is read and again
+//! here on both sides) is what keeps that from finding it.
 use anyhow::{Result, ensure};
 use hmac::{Hmac, Mac};
 use ipnet::Ipv4Net;
@@ -40,7 +46,7 @@ pub(super) async fn client(
     subnet: Ipv4Net,
     psk: &str,
 ) -> Result<()> {
-    ensure!(!psk.is_empty(), "empty trunk PSK");
+    crate::config::host::TrunkPsk::check(psk)?;
     ensure!(
         !segment.is_empty() && segment.len() <= 128,
         "invalid trunk segment length"
@@ -75,7 +81,7 @@ pub(super) async fn client(
 }
 
 pub(super) async fn server(stream: &mut TcpStream, psk: &str) -> Result<(String, Ipv4Net)> {
-    ensure!(!psk.is_empty(), "empty trunk PSK");
+    crate::config::host::TrunkPsk::check(psk)?;
     let server: [u8; 32] = rand::random();
     stream.write_all(MAGIC).await?;
     stream.write_all(&server).await?;
@@ -134,6 +140,25 @@ mod tests {
         }
     }
 
+    /// Neither side runs the handshake under a PSK shorter than the floor,
+    /// whoever constructed it (networking review N1, config review N5).
+    #[tokio::test]
+    async fn a_short_psk_is_refused_on_both_sides() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut dialled = TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (mut accepted, _) = listener.accept().await.unwrap();
+        let short = "s".repeat(crate::config::host::TrunkPsk::MIN_CHARS - 1);
+        let subnet = "10.214.0.0/24".parse().unwrap();
+        for psk in ["", short.as_str()] {
+            let error = client(&mut dialled, "wan", subnet, psk).await.unwrap_err();
+            assert!(error.to_string().contains("at least 32"), "{error}");
+            let error = server(&mut accepted, psk).await.unwrap_err();
+            assert!(error.to_string().contains("at least 32"), "{error}");
+        }
+    }
+
     #[tokio::test]
     async fn silent_peer_times_out() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -144,7 +169,7 @@ mod tests {
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(20),
-                server(&mut stream, "secret")
+                server(&mut stream, &"s".repeat(32))
             )
             .await
             .is_err()
