@@ -400,7 +400,9 @@ are choices and not faults.
 - N16. First-pass N8, N9, N10 and N12 still hold as written. N9's sentence
   about `capture_blocking` is corrected by F11.
   N8, N9 and N10 are fixed by card #2285. N12 remains (W040).
-- N17. F5's fix left one path: a `CpuCopy` while the current frame is
+- N17. Fixed by #2311. Capture now checks the sequence of the last frame
+  replacement, so delivering a leased CPU copy preserves pending damage.
+  F5's fix left one path: a `CpuCopy` while the current frame is
   `Pixels::Leased` adds 1 to `state.seq` outside the capture lock
   (`display/core.rs:669-673`). `capture` reads `seq`, calls
   `source.frame()`, which consumes the source's damage, and `replace` then
@@ -446,16 +448,16 @@ are choices and not faults.
   On a compositor without it the grab fails at every click, the error is
   printed, and no key ever reaches the guest. Which compositors lack the
   protocol was not checked.
-- N24. The native viewer is started with the caller's terminal and session
+- N24. **Fixed in #2312.** The native viewer is started with the caller's terminal and session
   (`src/viewer.rs:54-60`), where the VNC bridge helper gets a session of its
   own and no terminal (`238-260`). Closing the terminal ends the viewer, its
   messages appear in that terminal, and a viewer that ends this way sends no
   key release (F10).
-- N25. `spawn_child` splits the viewer command at white space after it put
+- N25. **Fixed in #2312.** `spawn_child` splits the viewer command at white space after it put
   the target in (`src/viewer.rs:206-220`). A socket path with a space, or a
   `host.viewer` with a quoted argument, is cut into wrong arguments. The
   runtime directory rarely has a space.
-- N26. When none of the ports 5900 to 5999 is free the bridge takes any
+- N26. **Fixed in #2312.** When none of the ports 5900 to 5999 is free the bridge takes any
   port, and `display = port - 5900` wraps (`src/cli/console.rs:135-142`).
   `gvncviewer` and `vncviewer` are then given a display number that does not
   exist (`src/viewer.rs:192-198`).
