@@ -646,7 +646,7 @@ impl Switch {
         Ok(tokio::spawn(async move {
             loop {
                 let stream = switch
-                    .accept_stream(async || Ok(listener.accept().await?.0))
+                    .accept_stream(|| async { Ok(listener.accept().await?.0) })
                     .await;
                 let id = switch
                     .add_stream_port_with_config(stream, class, config)
@@ -658,10 +658,10 @@ impl Switch {
 
     // -- internals ----------------------------------------------------------
 
-    async fn accept_stream(
-        &self,
-        mut accept: impl AsyncFnMut() -> std::io::Result<UnixStream>,
-    ) -> UnixStream {
+    async fn accept_stream<F>(&self, mut accept: impl FnMut() -> F) -> UnixStream
+    where
+        F: Future<Output = std::io::Result<UnixStream>>,
+    {
         let mut errors = super::accept::AcceptErrors::default();
         loop {
             match accept().await {
@@ -1282,7 +1282,9 @@ mod tests {
         ]
         .into_iter();
         let start = tokio::time::Instant::now();
-        let _stream = sw.accept_stream(async || attempts.next().unwrap()).await;
+        let _stream = sw
+            .accept_stream(|| std::future::ready(attempts.next().unwrap()))
+            .await;
         assert_eq!(start.elapsed(), crate::net::accept::PAUSE);
         assert!(attempts.next().is_none());
     }
