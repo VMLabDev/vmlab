@@ -1664,6 +1664,7 @@ impl VmInstance {
             let super::hypervisor::Running { proc, control } = self
                 .emulator()
                 .start_emulator(super::hypervisor::LaunchSpec {
+                    ksm: self.cfg.ksm,
                     label: format!("vmlab-hv:{}", self.cfg.name),
                     machine,
                     env: render.env,

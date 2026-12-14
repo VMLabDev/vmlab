@@ -149,6 +149,9 @@ CD-ROMs and NICs on INTx in QEMU's slots, a 2D virtio-gpu and the xHCI
 of the USB tablet and keyboard on INTx after them (#1442), one to eight
 vCPUs, what it refuses failing `up` by name with no fallback, and existing QEMU identities migrating at the next
 start.
+**Guest RAM merging** (§5.2) is off unless a VM or container sets `ksm = true`.
+The host can merge anonymous RAM on KVM and emulated machines. The daemon
+warns by name for shared memfd RAM and VFIO. Keep KSM off in untrusted labs.
 **Existing x86 QEMU identities migrate at the next start** (§22.3), including
 identities inferred from old disks and inherited by clones from frozen worktree
 generations. Explicit machine and host settings still take precedence. Machine

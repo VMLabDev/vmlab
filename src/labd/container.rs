@@ -900,6 +900,7 @@ impl ContainerInstance {
             let super::hypervisor::Running { proc, control } = self
                 .hv
                 .start_emulator(super::hypervisor::LaunchSpec {
+                    ksm: self.cfg.ksm,
                     label: format!("{}:{}", hypervisor_label(self.hypervisor), self.cfg.name),
                     machine,
                     // A micro-VM has no GPU, but its emulator still starts
@@ -1892,6 +1893,7 @@ mod tests {
             profile: Some("container".into()),
             cpus: None,
             memory: None,
+            ksm: false,
             hypervisor: None,
             depends_on: vec![],
             depends_on_provision: vec![],
