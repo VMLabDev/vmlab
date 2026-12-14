@@ -32,6 +32,21 @@ pub struct GuestRam {
 }
 
 impl GuestRam {
+    /// PC additionally needs A20 aliases and uses Self::pc.
+    pub(crate) fn for_machine(
+        layout: MemLayout,
+        desc: &vmlab_hv_proto::MachineDescription,
+    ) -> Result<Self, VmmError> {
+        if desc.uses_memfd_ram() {
+            return Self::shared_memfd(layout);
+        }
+        let ram = Self::anonymous(layout)?;
+        if desc.ksm && desc.vfio.is_empty() {
+            advise(&ram.mem, libc::MADV_MERGEABLE, "MADV_MERGEABLE")?;
+        }
+        Ok(ram)
+    }
+
     /// Anonymous private RAM.
     pub fn anonymous(layout: MemLayout) -> Result<Self, VmmError> {
         let mem = mmap_anonymous(&layout)
@@ -97,18 +112,15 @@ impl GuestRam {
 
 /// Exclude every guest-RAM mapping, including CPU-only aliases, from host cores.
 pub(crate) fn dont_dump(mem: &GuestMemory) -> Result<(), VmmError> {
+    advise(mem, libc::MADV_DONTDUMP, "MADV_DONTDUMP")
+}
+
+fn advise(mem: &GuestMemory, advice: i32, name: &str) -> Result<(), VmmError> {
     for region in mem.iter() {
         // SAFETY: each region owns this page-aligned mapping for its full length.
-        if unsafe {
-            libc::madvise(
-                region.as_ptr().cast(),
-                region.len() as usize,
-                libc::MADV_DONTDUMP,
-            )
-        } != 0
-        {
+        if unsafe { libc::madvise(region.as_ptr().cast(), region.len() as usize, advice) } != 0 {
             return Err(VmmError::Memory(format!(
-                "MADV_DONTDUMP: {}",
+                "{name}: {}",
                 std::io::Error::last_os_error()
             )));
         }
@@ -353,6 +365,26 @@ pub(crate) fn resident_pages(mem: &GuestMemory) -> usize {
 }
 
 #[cfg(test)]
+pub(crate) fn assert_mapping_flag(ram: &GuestRam, flag: &str, expected: bool) {
+    let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+    for region in ram.mem.iter() {
+        let address = region.as_ptr() as usize;
+        let mut lines = smaps.lines();
+        let found = lines.any(|line| {
+            let Some((lo, hi)) = line.split_whitespace().next().unwrap().split_once('-') else {
+                return false;
+            };
+            let start = usize::from_str_radix(lo, 16).unwrap();
+            let end = usize::from_str_radix(hi, 16).unwrap();
+            (start..end).contains(&address)
+        });
+        assert!(found);
+        let flags = lines.find(|line| line.starts_with("VmFlags:")).unwrap();
+        assert_eq!(flags.split_whitespace().any(|f| f == flag), expected);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -454,28 +486,8 @@ mod tests {
             GuestRam::anonymous(MemLayout::new(8).unwrap()).unwrap(),
             GuestRam::shared_memfd(MemLayout::new(8).unwrap()).unwrap(),
         ];
-        let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
         for memory in memories {
-            for region in memory.mem.iter() {
-                let address = region.as_ptr() as u64;
-                let mut selected = false;
-                let mut excluded = false;
-                for line in smaps.lines() {
-                    let mut fields = line.split_whitespace();
-                    let first = fields.next().unwrap_or_default();
-                    if let Some((start, end)) = first.split_once('-')
-                        && let (Ok(start), Ok(end)) =
-                            (u64::from_str_radix(start, 16), u64::from_str_radix(end, 16))
-                    {
-                        selected = (start..end).contains(&address);
-                    }
-                    if selected && first == "VmFlags:" {
-                        excluded = fields.any(|flag| flag == "dd");
-                        break;
-                    }
-                }
-                assert!(excluded, "guest mapping must carry MADV_DONTDUMP");
-            }
+            assert_mapping_flag(&memory, "dd", true);
         }
     }
 

@@ -185,6 +185,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     // What the machine does not present in 3b (DESIGN.md V4), each by name.
     let unsupported = [
         (!desc.vfio.is_empty(), "vfio"),
+        (desc.balloon.is_some(), "balloon"),
         (desc.virtual_display.is_some(), "virtual_display"),
         (desc.window_display.is_some(), "window_display"),
         (desc.usb.is_some(), "usb"),
@@ -369,7 +370,7 @@ pub fn assemble(
         mmio64_base: map::PCI_MMIO64_BASE,
         mmio64_size: map::PCI_MMIO64_SIZE,
     };
-    let ram = GuestRam::anonymous(layout)?;
+    let ram = GuestRam::for_machine(layout, desc)?;
 
     // The images of a boot: the SBI firmware at the base of RAM, the tree
     // at the end, and the ROM that starts the one with the other.

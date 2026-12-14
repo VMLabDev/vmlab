@@ -474,6 +474,15 @@ fn a_description_that_is_not_a_riscv64_virt_machine_is_refused_by_name() {
     type Change = Box<dyn Fn(&mut MachineDescription)>;
     let cases: Vec<(Change, &str)> = vec![
         (Box::new(|d| d.vcpus = 9), "vcpus in 1..=8"),
+        (
+            Box::new(|d| {
+                d.balloon = Some(vmlab_hv_proto::machine::Balloon {
+                    pci: None,
+                    target_mib: None,
+                })
+            }),
+            "`balloon` is not a part of the riscv64 virt",
+        ),
         (Box::new(|d| d.memory_mib = 32), "out of range"),
         (
             Box::new(|d| d.accel = vmlab_hv_proto::machine::Accel::Kvm),

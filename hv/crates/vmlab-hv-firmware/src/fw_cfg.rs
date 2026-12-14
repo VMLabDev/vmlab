@@ -11,6 +11,11 @@ pub const IO_SIZE: u16 = 12;
 const DIRECTORY: u16 = 0x19;
 const FIRST_FILE: u16 = 0x20;
 
+/// The most zero bytes one DMA read writes past the end of its item. A
+/// longer read fails with the error bit and writes nothing, so a guest
+/// length of up to 4 GiB costs no more than the item and this tail.
+pub const DMA_READ_PAST_END_MAX: usize = 64 * 1024;
+
 pub fn validate_file_name(name: &str) -> Result<(), String> {
     if name.is_empty() || name.len() >= 56 || !name.is_ascii() || name.contains('\0') {
         return Err("fw_cfg filename must contain 1..55 non-NUL ASCII bytes".into());
@@ -264,16 +269,29 @@ impl FwCfg {
         }
         if control & 2 != 0 {
             address.checked_add(length as u64).ok_or(())?;
-            let mut buffer = [0; 4096];
-            let mut done = 0;
-            while done < length {
-                let n = buffer.len().min(length - done);
-                self.stream_read(&mut buffer[..n]);
-                self.memory
-                    .write_slice(&buffer[..n], GuestAddress(address + done as u64))
-                    .map_err(|_| ())?;
-                done += n;
+            let data = self
+                .state
+                .entries
+                .get(&self.state.selector)
+                .map_or(&[][..], |entry| entry.data.as_slice());
+            let start = usize::try_from(self.state.offset)
+                .unwrap_or(usize::MAX)
+                .min(data.len());
+            let n = length.min(data.len() - start);
+            // The item's bytes bound the work: a read reaching far past its
+            // end is refused rather than zero-filled on the vCPU thread.
+            if length - n > DMA_READ_PAST_END_MAX {
+                return Err(());
             }
+            self.memory
+                .write_slice(&data[start..start + n], GuestAddress(address))
+                .map_err(|_| ())?;
+            if length > n {
+                self.memory
+                    .write_slice(&vec![0; length - n], GuestAddress(address + n as u64))
+                    .map_err(|_| ())?;
+            }
+            self.state.offset = self.state.offset.saturating_add(length as u64);
         } else if control & 16 != 0 {
             let entry = self.state.entries.get_mut(&self.state.selector).ok_or(())?;
             let start = usize::try_from(self.state.offset).map_err(|_| ())?;
@@ -384,14 +402,129 @@ impl BusDevice for FwCfgMmio {
     }
 }
 
+/// The snapshot form of an entry. A read-only entry is the host's input
+/// and is the same on both sides of a compatible restore, so it is kept as
+/// its length and digest: a splash image costs 32 bytes, not four bytes of
+/// JSON per byte. Only a writable entry carries its bytes.
+#[derive(Serialize, Deserialize)]
+struct SavedEntry {
+    name: Option<String>,
+    writable: bool,
+    len: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    data: Option<Vec<u8>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedState {
+    version: u32,
+    selector: u16,
+    offset: u64,
+    dma_address: u64,
+    entries: BTreeMap<u16, SavedEntry>,
+}
+
+#[derive(Deserialize)]
+struct Version {
+    version: u32,
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(data)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+impl FwCfg {
+    /// The state of `saved` over this device's read-only bytes, or `None`
+    /// when the two configurations differ.
+    fn restored(&self, saved: SavedState) -> Option<State> {
+        if saved.entries.len() != self.state.entries.len() {
+            return None;
+        }
+        let mut entries = BTreeMap::new();
+        for (key, entry) in saved.entries {
+            let old = self.state.entries.get(&key)?;
+            if old.name != entry.name
+                || old.writable != entry.writable
+                || old.data.len() as u64 != entry.len
+            {
+                return None;
+            }
+            let data = if old.writable {
+                entry.data.filter(|data| data.len() == old.data.len())?
+            } else if entry.sha256.as_deref() == Some(sha256_hex(&old.data).as_str()) {
+                old.data.clone()
+            } else {
+                return None;
+            };
+            entries.insert(
+                key,
+                Entry {
+                    data,
+                    writable: old.writable,
+                    name: old.name.clone(),
+                },
+            );
+        }
+        Some(State {
+            version: 1,
+            selector: saved.selector,
+            offset: saved.offset,
+            dma_address: saved.dma_address,
+            entries,
+        })
+    }
+}
+
 impl Snapshot for FwCfg {
     fn state_id(&self) -> String {
         "fw-cfg".into()
     }
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
-        serde_json::to_vec(&self.state).map_err(|e| DeviceError::State(e.to_string()))
+        let state = &self.state;
+        let saved = SavedState {
+            version: 2,
+            selector: state.selector,
+            offset: state.offset,
+            dma_address: state.dma_address,
+            entries: state
+                .entries
+                .iter()
+                .map(|(key, entry)| {
+                    let (sha256, data) = if entry.writable {
+                        (None, Some(entry.data.clone()))
+                    } else {
+                        (Some(sha256_hex(&entry.data)), None)
+                    };
+                    let saved = SavedEntry {
+                        name: entry.name.clone(),
+                        writable: entry.writable,
+                        len: entry.data.len() as u64,
+                        sha256,
+                        data,
+                    };
+                    (*key, saved)
+                })
+                .collect(),
+        };
+        serde_json::to_vec(&saved).map_err(|e| DeviceError::State(e.to_string()))
     }
     fn restore_state(&mut self, data: &[u8]) -> Result<(), DeviceError> {
+        let incompatible = || DeviceError::State("incompatible fw_cfg configuration".into());
+        let version: Version =
+            serde_json::from_slice(data).map_err(|e| DeviceError::State(e.to_string()))?;
+        if version.version == 2 {
+            let saved: SavedState =
+                serde_json::from_slice(data).map_err(|e| DeviceError::State(e.to_string()))?;
+            self.state = self.restored(saved).ok_or_else(incompatible)?;
+            return Ok(());
+        }
+        // Version 1, written before #2286, carries every entry's bytes.
         let state: State =
             serde_json::from_slice(data).map_err(|e| DeviceError::State(e.to_string()))?;
         if state.version != 1
@@ -405,9 +538,7 @@ impl Snapshot for FwCfg {
                 })
             })
         {
-            return Err(DeviceError::State(
-                "incompatible fw_cfg configuration".into(),
-            ));
+            return Err(incompatible());
         }
         self.state = state;
         Ok(())

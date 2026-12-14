@@ -1077,6 +1077,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     }
     let unsupported = [
         (!desc.shares.is_empty(), "shares"),
+        (desc.balloon.is_some(), "balloon"),
         (desc.audio.is_some(), "audio"),
         (desc.tablet.is_some() || desc.usb.is_some(), "usb"),
         (desc.usb_keyboard, "usb_keyboard"),
@@ -1707,7 +1708,7 @@ pub fn assemble(
         mmio64_base: 0,
         mmio64_size: 0,
     };
-    let ram = GuestRam::anonymous(layout)?;
+    let ram = GuestRam::for_machine(layout, desc)?;
     // The SD card, which the firmware stage reads and the EMMC2 holds.
     let card_image = match desc.disks.first() {
         Some(disk) => {

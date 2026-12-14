@@ -35,6 +35,9 @@ pub struct MachineDescription {
     /// Exit cleanly with shutdown{guest_reset} instead of resetting in place.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exit_on_reset: bool,
+    /// Request Linux same-page merging on private anonymous guest RAM.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ksm: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vfio: Vec<VfioDevice>,
     #[serde(default, skip_serializing_if = "Machine::is_microvm")]
@@ -126,6 +129,25 @@ pub struct MachineDescription {
     pub rtc_base: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floppy: Option<PathBuf>,
+    /// A virtio-balloon with free page reporting. Only a KVM machine (q35,
+    /// pc, microvm) takes one, and none with VFIO passthrough.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balloon: Option<Balloon>,
+}
+
+/// The virtio-balloon of a machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Balloon {
+    /// Its PCI function. q35 and pc require one; microvm places it itself
+    /// and refuses one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pci: Option<PciAddress>,
+    /// The guest RAM in MiB the balloon asks the guest to keep from boot:
+    /// the balloon asks for the rest of `memory_mib`. Absent: all of it,
+    /// so the balloon starts empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_mib: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +211,26 @@ impl std::fmt::Debug for AppleSmc {
 }
 
 impl MachineDescription {
+    /// In-process shares on Arm virt still use anonymous guest RAM.
+    pub fn uses_memfd_ram(&self) -> bool {
+        matches!(self.machine, Machine::Pc | Machine::Apple(_))
+            || (matches!(self.machine, Machine::Microvm | Machine::Q35) && !self.shares.is_empty())
+    }
+
+    pub fn ksm_warning(&self) -> Option<String> {
+        if !self.ksm {
+            return None;
+        }
+        let reason = if !self.vfio.is_empty() {
+            "VFIO pins guest RAM"
+        } else if self.uses_memfd_ram() {
+            "guest RAM is backed by a shared memfd"
+        } else {
+            return None;
+        };
+        Some(format!("{}: KSM has no effect because {reason}", self.name))
+    }
+
     pub fn redacted(&self) -> Self {
         let mut description = self.clone();
         if let Some(smc) = &mut description.applesmc {

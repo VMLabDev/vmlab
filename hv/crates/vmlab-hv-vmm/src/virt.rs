@@ -551,6 +551,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     crate::clock::rtc_base(desc.rtc_base.as_deref())?;
     let unsupported = [
         (!desc.vfio.is_empty(), "vfio"),
+        (desc.balloon.is_some(), "balloon"),
         (desc.virtual_display.is_some(), "virtual_display"),
         (desc.window_display.is_some(), "window_display"),
         (desc.tpm.is_some(), "tpm"),
@@ -930,7 +931,7 @@ pub fn assemble(
         mmio64_base: map::PCI_MMIO64_BASE,
         mmio64_size: map::PCI_MMIO64_SIZE,
     };
-    let ram = GuestRam::anonymous(layout)?;
+    let ram = GuestRam::for_machine(layout, desc)?;
     // The lockstep's CPU, else the model that the description names, else
     // the CPU of the product (`vmlab-v8.0`).
     let model = options.model.or_else(|| {

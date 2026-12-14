@@ -9,6 +9,7 @@
 //! [`mmio`] is the virtio-mmio transport (VIRTIO 1.2 §4.2, version 2) of
 //! the virtio devices beside the Apple M1 machine's own.
 
+pub mod balloon;
 pub mod block;
 pub mod console;
 pub mod fs;

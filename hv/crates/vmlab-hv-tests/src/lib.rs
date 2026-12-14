@@ -463,6 +463,7 @@ pub fn launch(spec: &MachineSpec, assets: &Assets) -> Guest {
         window_display: None,
         fw_cfg: vec![],
         exit_on_reset: false,
+        ksm: false,
         vfio: vec![],
         machine: if spec.aarch64 {
             vmlab_hv_proto::machine::Machine::Virt
@@ -481,6 +482,7 @@ pub fn launch(spec: &MachineSpec, assets: &Assets) -> Guest {
         smbios_type2: false,
         pit_ticks: Default::default(),
         floppy: None,
+        balloon: None,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,

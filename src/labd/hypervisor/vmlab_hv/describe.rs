@@ -126,6 +126,7 @@ pub(crate) fn container(
         fw_cfg: Vec::new(),
         // A guest reset happens in place, as under QEMU.
         exit_on_reset: false,
+        ksm: false,
         machine: Machine::Microvm,
         gic: None,
         cpu_model: None,
@@ -216,6 +217,7 @@ pub(crate) fn container(
         usb: None,
         rtc_base,
         floppy: None,
+        balloon: None,
     })
 }
 
@@ -778,6 +780,7 @@ pub(crate) fn vm(
         // A guest reset happens in place, as under QEMU: the process, its
         // sockets and every connection to them stay (PRD §22).
         exit_on_reset: false,
+        ksm: false,
         machine: if pc { Machine::Pc } else { Machine::Q35 },
         // vmlab-hv names the macos profile's QEMU CPU string by its base
         // model; every other declared model passes as written.
@@ -878,6 +881,7 @@ pub(crate) fn vm(
         usb,
         rtc_base: rtc_base("vm", name, &resolved.rtc_base)?,
         floppy: paths.floppy.clone(),
+        balloon: None,
     })
 }
 
@@ -1072,6 +1076,7 @@ fn virt(
         window_display: None,
         fw_cfg: Vec::new(),
         exit_on_reset: false,
+        ksm: false,
         machine: Machine::Virt,
         // The GICv3 with its ITS above 8 vCPUs (phase-aarch64-v8x
         // DESIGN.md V8). Up to 8 the field stays absent, which vmlab-hv
@@ -1130,6 +1135,7 @@ fn virt(
         usb,
         rtc_base: rtc_base("vm", name, &resolved.rtc_base)?,
         floppy: None,
+        balloon: None,
     })
 }
 
@@ -1289,6 +1295,7 @@ fn riscv_virt(
         window_display: None,
         fw_cfg: Vec::new(),
         exit_on_reset: false,
+        ksm: false,
         machine: Machine::Virt,
         gic: None,
         cpu_model: None,
@@ -1333,6 +1340,7 @@ fn riscv_virt(
         usb: None,
         rtc_base: rtc_base("vm", name, &resolved.rtc_base)?,
         floppy: None,
+        balloon: None,
     })
 }
 
@@ -1531,6 +1539,7 @@ fn board_machine(
     Ok(MachineDescription {
         fw_cfg: Vec::new(),
         exit_on_reset: false,
+        ksm: false,
         vfio: Vec::new(),
         machine,
         cpu: CpuPolicy::Host,
@@ -1593,6 +1602,7 @@ fn board_machine(
         audio: None,
         rtc_base: None,
         floppy: None,
+        balloon: None,
     })
 }
 
