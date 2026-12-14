@@ -463,6 +463,7 @@ fn a_description_that_is_not_a_virt_machine_is_refused_by_name() {
         "GICv2 requires vcpus in 1..=8",
     );
     refused(&|d| d.vcpus = 33, "GICv3 requires vcpus in 1..=32");
+    refused(&|d| d.balloon = Some(vmlab_hv_proto::machine::Balloon { pci: None, target_mib: None }), "`balloon` is not a part of the aarch64 virt");
     let mut more = good.clone();
     more.vcpus = 9;
     assert!(crate::validate(&more).is_ok());

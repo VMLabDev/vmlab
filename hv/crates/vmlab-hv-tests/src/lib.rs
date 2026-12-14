@@ -481,6 +481,7 @@ pub fn launch(spec: &MachineSpec, assets: &Assets) -> Guest {
         smbios_type2: false,
         pit_ticks: Default::default(),
         floppy: None,
+        balloon: None,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,

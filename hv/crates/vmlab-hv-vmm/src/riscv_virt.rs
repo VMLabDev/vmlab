@@ -185,6 +185,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     // What the machine does not present in 3b (DESIGN.md V4), each by name.
     let unsupported = [
         (!desc.vfio.is_empty(), "vfio"),
+        (desc.balloon.is_some(), "balloon"),
         (desc.virtual_display.is_some(), "virtual_display"),
         (desc.window_display.is_some(), "window_display"),
         (desc.usb.is_some(), "usb"),
