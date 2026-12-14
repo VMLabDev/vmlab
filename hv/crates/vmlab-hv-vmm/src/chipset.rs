@@ -247,8 +247,8 @@ fn restore_pc_registers(
             "invalid pc platform state".into(),
         ));
     }
-    *fast_a20.lock() = bytes[12];
     smi.lock().restore_state(&bytes[..12])?;
+    *fast_a20.lock() = bytes[12];
     Ok(())
 }
 
