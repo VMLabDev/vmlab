@@ -309,7 +309,8 @@ concurrent requests cannot replace a newer capture with an older one.
 `DisplayServer::publish_frame(Frame)` accepts an already captured device flush.
 It does not call the source and may run while the device is locked. A source
 capture that races with a newer publication cannot replace that publication.
-`needs_cpu()` reports native shm clients, CpuCopy clients and RFB connections.
+`needs_cpu()` reports native shm clients, CpuCopy clients and established RFB
+connections. An RFB client counts from ClientInit until disconnect.
 Native input-only and dma-buf-only connections do not request readback.
 
 The q35 adapter publishes native virtio-gpu frames on RESOURCE_FLUSH and

@@ -245,7 +245,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N2 | Same-pass clipboard readback can race guest updates | open | `hv/crates/vmlab-hv-viewer/src/clipboard.rs:175` · W035 |
 | N3 | Non-I/O render errors end the viewer | open | `hv/crates/vmlab-hv-viewer/src/shell.rs:42` · W036 |
 | N4 | Client without resize negotiation must reconnect | not a fault | `hv/crates/vmlab-hv-display/src/rfb.rs:249` |
-| N5 | CPU client registration precedes handshake | open | `hv/crates/vmlab-hv-display/src/rfb.rs:82` · W037 |
+| N5 | CPU client registration precedes handshake | fixed | #2306 |
 | N6 | Pointer moves also invalidate cursor shape | open | `hv/crates/vmlab-hv-display/src/core.rs:690` · W038 |
 | N7 | Readback retries immediately on WouldBlock | open | `hv/crates/vmlab-hv-display/src/core.rs:1266` · W038 |
 | N8 | VNC connection lacks handshake deadline | fixed | #2285 |
@@ -1260,7 +1260,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W034 | External workspace policy | `dev-machines` N10 | M | neither |
 | W035 | Clipboard consent and synchronization | `display` N1, N2 | M | VM |
 | W036 | Viewer render limits and queue pressure | `display` N3, N15 | L | VM |
-| W037 | Delay CPU registration | `display` N5 | S | neither |
 | W038 | Display invalidation and retry pacing | `display` N6, N7 | M | neither |
 | W039 | Bound display peers and validate pixel descriptors | `display` N8, N9, N10 · `display-2` N16 | M | neither |
 | W040 | Input reconnect and event handling | `display` N11, N12 | M | neither |
