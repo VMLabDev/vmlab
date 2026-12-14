@@ -114,7 +114,7 @@ usage() {
     '  --skip-checks       skip runtime tool checks' \
     '  --insecure-skip-signature  unsafe: skip cosign, still check SHA256SUMS' \
     '  --release-key FILE  cosign public key for a key-signed release (testing)' \
-    '  --fetch ASSET       only download ASSET, verified, into this directory' \
+    '  --fetch ASSET       download verified ASSET here, refusing existing names' \
     '  --help              show this help'
   exit "${1:-0}"
 }
@@ -255,15 +255,12 @@ url="$BASE_URL/$tag/$asset"
 
 verify_dir="$(mktemp -d)"
 [ -n "$verify_dir" ] && [ "$verify_dir" != / ] || err "unsafe verification directory"
-bin_stage=""
 cleanup_release() {
-  if [ -n "$bin_stage" ] && [ "$bin_stage" != / ]; then
-    rm -rf -- "$bin_stage"
-  fi
   [ -n "$verify_dir" ] && [ "$verify_dir" != / ] || return 1
   rm -rf "$verify_dir"
 }
 trap cleanup_release EXIT
+trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 download_file "$BASE_URL/$tag/SHA256SUMS" "$verify_dir/SHA256SUMS" || err "release has no checksum manifest"
@@ -327,7 +324,9 @@ if [ -n "$FETCH" ]; then
   download_file "$BASE_URL/$tag/$FETCH" "$fetch_tmp" || err "download failed: $BASE_URL/$tag/$FETCH"
   verify_asset "$FETCH" "$fetch_tmp"
   [ -n "$fetch_tmp" ] && [ "$fetch_tmp" != / ] || err "fetch_tmp is empty or /"
-  mv "$fetch_tmp" "./$FETCH"
+  # Some versions of mv -n report success even when they skip the move.
+  mv -nT -- "$fetch_tmp" "./$FETCH" && [ ! -e "$fetch_tmp" ] \
+    || err "cannot save ./$FETCH without overwriting an existing path"
   printf 'Fetched: %s (verified against SHA256SUMS of vmlab %s)\n' "$FETCH" "$ver"
   exit 0
 fi
@@ -364,37 +363,47 @@ mkdir -p -- "$BIN_DIR"
 # renames stay on the destination filesystem even when TMPDIR is elsewhere.
 bin_stage="$(mktemp -d -- "$BIN_DIR/.vmlab-install.XXXXXX")"
 [ -n "$bin_stage" ] && [ "$bin_stage" != / ] || err "unsafe binary staging directory"
-[ -n "$tmp" ] && [ "$tmp" != / ] || err "tmp is empty or /"
-cp -- "$tmp" "$bin_stage/vmlab"
-chmod 0755 "$bin_stage/vmlab"
-if [ -n "$HELPER" ]; then
-  [ -n "$helper_tmp" ] && [ "$helper_tmp" != / ] || err "helper_tmp is empty or /"
-  cp -- "$helper_tmp" "$bin_stage/vmlab-fastpath"
-  # Only the owner may execute a helper that holds file capabilities.
-  chmod 0700 "$bin_stage/vmlab-fastpath"
-fi
-
-# No helper from this release: the helper of an earlier install, which may
-# still hold file capabilities, goes away before the new vmlab arrives. Its
-# daemons would start it otherwise, an older privileged binary than the user
-# was told about. Removing the file removes its capabilities with it.
-if [ -z "$HELPER" ]; then
-  old_helper="$BIN_DIR/vmlab-fastpath"
-  if [ -e "$old_helper" ] || [ -L "$old_helper" ]; then
-    rm -f -- "$old_helper" \
-      || err "this release gave no $helper_asset, and the vmlab-fastpath of the earlier install at $old_helper cannot be removed. Nothing was installed. Remove it and install again."
-    warn "this release gave no $helper_asset, so the eBPF fast path stays off; the userspace network fabric needs no privilege. Removed the vmlab-fastpath of the earlier install ($old_helper) and its capabilities with it: it is not the helper of this vmlab."
-  else
-    warn "this release has no $helper_asset, so the eBPF fast path stays off; the userspace network fabric needs no privilege."
+# The reader owns cleanup even if SIGKILL prevents the worker from
+# reporting success. Reserve fd 3 for the result, apart from tool output.
+(
+  [ -n "$tmp" ] && [ "$tmp" != / ] || err "tmp is empty or /"
+  cp -- "$tmp" "$bin_stage/vmlab"
+  chmod 0755 "$bin_stage/vmlab"
+  if [ -n "$HELPER" ]; then
+    [ -n "$helper_tmp" ] && [ "$helper_tmp" != / ] || err "helper_tmp is empty or /"
+    cp -- "$helper_tmp" "$bin_stage/vmlab-fastpath"
+    # Only the owner may execute a helper that holds file capabilities.
+    chmod 0700 "$bin_stage/vmlab-fastpath"
   fi
-fi
 
-mv -fT -- "$bin_stage/vmlab" "$BIN_DIR/vmlab"
-if [ -n "$HELPER" ]; then
-  mv -fT -- "$bin_stage/vmlab-fastpath" "$HELPER"
-fi
-rmdir -- "$bin_stage"
-bin_stage=""
+  # No helper from this release: the helper of an earlier install, which may
+  # still hold file capabilities, goes away before the new vmlab arrives. Its
+  # daemons would start it otherwise, an older privileged binary than the user
+  # was told about. Removing the file removes its capabilities with it.
+  if [ -z "$HELPER" ]; then
+    old_helper="$BIN_DIR/vmlab-fastpath"
+    if [ -e "$old_helper" ] || [ -L "$old_helper" ]; then
+      rm -f -- "$old_helper" \
+        || err "this release gave no $helper_asset, and the vmlab-fastpath of the earlier install at $old_helper cannot be removed. Nothing was installed. Remove it and install again."
+      warn "this release gave no $helper_asset, so the eBPF fast path stays off; the userspace network fabric needs no privilege. Removed the vmlab-fastpath of the earlier install ($old_helper) and its capabilities with it: it is not the helper of this vmlab."
+    else
+      warn "this release has no $helper_asset, so the eBPF fast path stays off; the userspace network fabric needs no privilege."
+    fi
+  fi
+
+  mv -fT -- "$bin_stage/vmlab" "$BIN_DIR/vmlab"
+  if [ -n "$HELPER" ]; then
+    mv -fT -- "$bin_stage/vmlab-fastpath" "$HELPER"
+  fi
+  printf "done\n" >&3
+) 3>&1 >&2 | (
+  trap "" HUP INT TERM
+  read -r result || result=interrupted
+  [ -n "$bin_stage" ] && [ "$bin_stage" != / ] || exit 1
+  rm -f -- "$bin_stage/vmlab" "$bin_stage/vmlab-fastpath"
+  rmdir -- "$bin_stage"
+  [ "$result" = done ]
+)
 
 printf 'Installed: %s\n' "$("$BIN_DIR/vmlab" --version 2>/dev/null || echo "$BIN_DIR/vmlab")"
 
@@ -474,17 +483,28 @@ esac
 [ -O . ] && [ "$(stat -c %a .)" = 700 ] && [ -z "$(ls -A .)" ] || exit 4
 name=${here##*/}
 [ -n "$name" ] || exit 4
-trap '"'"'rm -f ./vmlab-fastpath; cd .. && rmdir "./$name"'"'"' EXIT
-cat > ./vmlab-fastpath
-got=$(sha256sum ./vmlab-fastpath | cut -d" " -f1)
-[ "$got" = "$want" ] || exit 3
-# chown drops file capabilities, so it comes before setcap.
-[ -n "$owner" ] || exit 5
-chown "$owner" ./vmlab-fastpath
-# Owner only: file capabilities go to whoever executes the file (F2).
-chmod 700 ./vmlab-fastpath
-setcap "$caps" ./vmlab-fastpath
-mv -fT ./vmlab-fastpath ../vmlab-fastpath
+# Both processes inherit the checked directory. The reader never needs to
+# reopen a staging path in the user-controlled bin directory.
+(
+  trap '"'"'printf "%s\n" "$?" >&3'"'"' EXIT
+  cat > ./vmlab-fastpath
+  got=$(sha256sum ./vmlab-fastpath | cut -d" " -f1)
+  [ "$got" = "$want" ] || exit 3
+  # chown drops file capabilities, so it comes before setcap.
+  [ -n "$owner" ] || exit 5
+  chown "$owner" ./vmlab-fastpath
+  # Owner only: file capabilities go to whoever executes the file (F2).
+  chmod 700 ./vmlab-fastpath
+  setcap "$caps" ./vmlab-fastpath
+  mv -fT ./vmlab-fastpath ../vmlab-fastpath
+) 3>&1 >&2 | (
+  trap "" HUP INT TERM
+  read -r status || status=1
+  rm -f ./vmlab-fastpath
+  cd ..
+  rmdir "./$name"
+  exit "$status"
+)
 '
 
 fastpath_caps() {
