@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """GZ33w (#2265): the tables of the rerun of the 67 on lavapipe.
 
-count.py <lavapipe .txt of measure/gz33w/rerun.sh> [<passes> <deadline s>]
+count.py <lavapipe .txt or .txt.gz of measure/gz33w/rerun.sh> [<passes> <deadline s>]
 
 For each case: its result, whether the first line of vmlab-hv (the WARN of
 a long call left out, D5 of GZ33d) names rung 3 by GD38, the dependent
@@ -12,6 +12,7 @@ pass, and the rule of GZ33v's Recommendation: how many cases lie inside
 n + 1 passes of the time measured.
 """
 
+import gzip
 import json
 import re
 import statistics
@@ -37,7 +38,8 @@ def main():
     result = {}
     first = {}
     lines = defaultdict(list)
-    for line in open(path, encoding="utf-8", errors="replace"):
+    opener = gzip.open if path.endswith(".gz") else open
+    for line in opener(path, "rt", encoding="utf-8", errors="replace"):
         if line.startswith("@R "):
             _, name, res = line.rstrip("\n").split(" ", 2)
             result[name] = res.split(" ")[0]
