@@ -876,7 +876,7 @@ MSG
     `kvm` module's `ignore_msrs` parameter is on, KVM answers each read with a
     general-protection fault. On an AMD host that happens on every boot.
     `vmlab up` prints the warning above for any VM it starts on QEMU under KVM whose
-    profile name starts with `macos` or whose `apple_smc` resolves on, but it
+    profile resolves to the macOS family or whose `apple_smc` resolves on, but it
     still starts the VM. vmlab-hv reads those MSRs as 0 for a macOS guest,
     so a VM on vmlab-hv gets no warning and needs no module parameter.
   DOC

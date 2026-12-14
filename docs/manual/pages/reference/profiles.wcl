@@ -53,6 +53,7 @@ SRC
   code wcl { source = <<'SRC'
 profile "<name>" {
   description     = "…"
+  family          = "windows"
   machine         = "q35"
   firmware        = "ovmf"
   secure_boot     = false
@@ -124,10 +125,11 @@ SRC
   p <<DOC
     The profile a machine resolves against is the one it names, else the one
     its template recorded, else the default. Validation reports an unknown
-    profile name on the block that names it. A `login {}` block's family
-    rules read the resolved profile's name: `windows*` is Windows, `linux*`
-    is Linux, `macos*` is macOS and follows the Linux rules, and any other
-    name is unknown and gets none of them.
+    profile name on the block that names it. Set `family` to `"windows"`, `"linux"` or
+    `"macos"` to classify the guest regardless of the profile name. Otherwise
+    vmlab uses the corresponding name prefix. With no match, validation
+    skips family-specific checks and guest commands default to Linux.
+    Containers always use Linux.
   DOC
 
   h2 "Shipped profiles"

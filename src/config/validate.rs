@@ -10,7 +10,7 @@ use super::hypervisor::{
 };
 use super::model::*;
 use super::{Issue, IssueList};
-use crate::profiles::Profile;
+use crate::profiles::{GuestOs, Profile};
 use crate::qemu::resolve::{
     Layer, default_profile, effective_profile_name, key_store_conflict, nested_cpu_model_conflict,
     nested_tcg_conflict, resolve_accel, resolve_cpu_model, resolve_firmware, resolve_key_store,
@@ -308,8 +308,9 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
                 ),
             ));
         }
-        let share_family =
-            login_family(effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta()).as_deref());
+        let profile_name = effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta());
+        let profile = profile_name.as_deref().and_then(|name| ctx.profile(name));
+        let family = profile.as_ref().and_then(Profile::guest_os);
         for share in &vm.shares {
             // The path the server is given: `~` is the home directory there,
             // so it is here too (docs/reviews/config-2.md F19).
@@ -343,7 +344,7 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
                     format!("share name \"{}\": {problem}", share.name.escape_debug()),
                 ));
             }
-            if let Some(problem) = share_guest_problem(&share.guest, share_family) {
+            if let Some(problem) = share_guest_problem(&share.guest, family) {
                 issues.push(Issue::at(share.span, format!("share guest path {problem}")));
             }
             // Whatever the transport: `auto` can land on SMB, and a virtiofs
@@ -363,22 +364,9 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
         // The family a VM's logins are judged against is the §5.2 resolved
         // profile, so a lab that names its profile only on the template still
         // gets the Windows rules.
-        check_logins(
-            "vm",
-            &vm.name,
-            &vm.logins,
-            login_family(effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta()).as_deref()),
-            &mut issues,
-        );
+        check_logins("vm", &vm.name, &vm.logins, family, &mut issues);
         if let Some(dev) = &vm.dev {
-            let profile = effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta());
-            check_dev_arguments(
-                dev,
-                &file.root,
-                login_family(profile.as_deref()),
-                profile.and_then(|name| ctx.profile(&name)).as_ref(),
-                &mut issues,
-            );
+            check_dev_arguments(dev, &file.root, family, profile.as_ref(), &mut issues);
         }
         for m in &vm.media {
             check_media(&file.root, m, &mut issues);
@@ -401,19 +389,9 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
                 ));
             }
         }
-        check_window_device(
-            vm,
-            effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta()).as_deref(),
-            &mut issues,
-        );
+        check_window_device(vm, profile_name.as_deref(), family, &mut issues);
         if let Some(gpu) = &vm.gpu {
-            check_virtual_display_family(
-                gpu,
-                login_family(
-                    effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta()).as_deref(),
-                ),
-                &mut issues,
-            );
+            check_virtual_display_family(gpu, family, &mut issues);
             check_gpu(
                 &format!("vm \"{}\"", vm.name),
                 gpu,
@@ -551,14 +529,14 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             "container",
             &c.name,
             &c.logins,
-            LoginFamily::Linux,
+            Some(GuestOs::Linux),
             &mut issues,
         );
         if let Some(dev) = &c.dev {
             check_dev_arguments(
                 dev,
                 &file.root,
-                LoginFamily::Linux,
+                Some(GuestOs::Linux),
                 c.profile
                     .as_deref()
                     .and_then(|name| ctx.profile(name))
@@ -642,8 +620,8 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             TemplateRef::Store { arch, .. } => Some(arch.as_str()),
             _ => vm.arch.as_deref(),
         };
-        let family =
-            login_family(effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta()).as_deref());
+        let profile = effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta());
+        let family = profile_family(ctx, profile.as_deref());
         for p in &vm.playbooks {
             check_playbook(p, &file.root, family, &mut issues);
             // A guest-resident binary is the guest's own business; only a
@@ -669,7 +647,7 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
         }
         // A container always runs vmlab's own Linux guest (§18).
         for p in &c.playbooks {
-            check_playbook(p, &file.root, LoginFamily::Linux, &mut issues);
+            check_playbook(p, &file.root, Some(GuestOs::Linux), &mut issues);
         }
     }
 
@@ -950,7 +928,7 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
                 .as_ref()
                 .and_then(|meta| meta.profile.as_deref())
         });
-        let base_family = login_family(base_profile);
+        let base_family = profile_family(ctx, base_profile);
         if let Some(gpu) = &t.gpu {
             check_virtual_display_family(gpu, base_family, &mut issues);
         }
@@ -959,7 +937,7 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
                 let family = variant
                     .profile
                     .as_deref()
-                    .map_or(base_family, |p| login_family(Some(p)));
+                    .map_or(base_family, |p| profile_family(ctx, Some(p)));
                 check_virtual_display_family(gpu, family, &mut issues);
             }
         }
@@ -990,7 +968,7 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
         check_logins("template", &t.name, &t.logins, base_family, &mut issues);
         let variant_playbooks = t.variants.iter().flat_map(|v| {
             let family = match &v.profile {
-                Some(p) => login_family(Some(p)),
+                Some(p) => profile_family(ctx, Some(p)),
                 None => base_family,
             };
             v.playbooks.iter().map(move |p| (p, family))
@@ -1547,40 +1525,10 @@ impl TemplateLayer {
     }
 }
 
-/// The guest OS family a machine's `login {}` blocks — and its playbooks'
-/// guest paths — are judged against.
-///
-/// Three-valued where its siblings are two-valued, and deliberately so. Both
-/// of §19.2's family rules are statements about a *known* family — "the agent
-/// is SYSTEM, so a passwordless logon is impossible" and "root is root" — and
-/// neither is a claim vmlab can make about `custom`, whose whole contract is
-/// that nothing is assumed (§5.3), or about a VM whose profile is only
-/// knowable once its registry template is pulled. Those machines are left to
-/// fail loudly at logon time (§19.2) rather than rejected here on a guess.
-///
-/// Not the same question as [`crate::labd::guest_os::guest_os_of`] (which
-/// picks a config-weave binary) or [`crate::smb::guest_os_hint`] (which picks
-/// a share mount command); both answer `Linux` for everything they cannot
-/// place, which is the right default for *doing* something and the wrong one
-/// for *rejecting* something.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LoginFamily {
-    Windows,
-    Linux,
-    /// A root agent like Linux's, so the same identity rules; its own family
-    /// because config-weave ships no binary for it.
-    Macos,
-    /// No profile resolved, or one that names no family.
-    Unknown,
-}
-
-fn login_family(profile: Option<&str>) -> LoginFamily {
-    match profile {
-        Some(p) if p.starts_with("windows") => LoginFamily::Windows,
-        Some(p) if p.starts_with("linux") => LoginFamily::Linux,
-        Some(p) if p.starts_with("macos") => LoginFamily::Macos,
-        _ => LoginFamily::Unknown,
-    }
+/// Only enforce family rules for a known guest. A custom profile may
+/// declare no family and a registry template may still be unavailable.
+fn profile_family(ctx: &dyn ValidationContext, name: Option<&str>) -> Option<GuestOs> {
+    ctx.profile(name?)?.guest_os()
 }
 
 /// §19.2's rules for a machine's identities — the ones WCL's own schema
@@ -1593,7 +1541,7 @@ fn check_logins(
     kind: &str,
     machine: &str,
     logins: &[Login],
-    family: LoginFamily,
+    family: Option<GuestOs>,
     issues: &mut IssueList,
 ) {
     let mut labels: HashSet<&str> = HashSet::new();
@@ -1602,7 +1550,7 @@ fn check_logins(
         // A Windows agent runs as LocalSystem and mints the logon with
         // `LogonUser`, so there is no credential-free route to the account —
         // every one of them is an S4U logon, which carries no network credentials.
-        if family == LoginFamily::Windows && login.password.is_none() {
+        if family == Some(GuestOs::Windows) && login.password.is_none() {
             issues.push(Issue::at(
                 login.span,
                 format!(
@@ -1615,7 +1563,7 @@ fn check_logins(
         // Elevation is a Windows concept: it selects the linked token. On
         // Linux and macOS root is root, and a non-root user is not
         // elevatable without sudo — so the field could only be read nowhere.
-        if matches!(family, LoginFamily::Linux | LoginFamily::Macos) && login.elevated.is_some() {
+        if matches!(family, Some(GuestOs::Linux | GuestOs::Macos)) && login.elevated.is_some() {
             issues.push(Issue::at(
                 login.span,
                 format!(
@@ -1654,7 +1602,7 @@ fn check_logins(
         // Autologon is Winlogon's (apps console H7), and it logs on the one
         // account the console session belongs to.
         if login.autologon {
-            if matches!(family, LoginFamily::Linux | LoginFamily::Macos) {
+            if matches!(family, Some(GuestOs::Linux | GuestOs::Macos)) {
                 issues.push(Issue::at(
                     login.span,
                     format!(
@@ -1698,7 +1646,7 @@ fn check_logins(
 /// declared: the play is named, the folder is a real playbook, the
 /// variables can survive the trip to config-weave's `--var KEY=VALUE`, and
 /// the guest paths are absolute for the machine's `family`.
-fn check_playbook(p: &Playbook, root: &Path, family: LoginFamily, issues: &mut IssueList) {
+fn check_playbook(p: &Playbook, root: &Path, family: Option<GuestOs>, issues: &mut IssueList) {
     if p.play.is_empty() {
         issues.push(Issue::at(
             p.span,
@@ -1717,7 +1665,7 @@ fn check_playbook(p: &Playbook, root: &Path, family: LoginFamily, issues: &mut I
     }
     // config-weave cross-builds Linux and Windows guests only, so a macOS
     // guest has nothing vmlab could push.
-    if family == LoginFamily::Macos && p.guest_bin.is_none() {
+    if family == Some(GuestOs::Macos) && p.guest_bin.is_none() {
         issues.push(Issue::at(
             p.span,
             format!(
@@ -1727,7 +1675,7 @@ fn check_playbook(p: &Playbook, root: &Path, family: LoginFamily, issues: &mut I
             ),
         ));
     }
-    if family == LoginFamily::Windows
+    if family == Some(GuestOs::Windows)
         && let Some(bin) = &p.guest_bin
         && !bin.to_ascii_lowercase().ends_with(".exe")
     {
@@ -1781,19 +1729,19 @@ fn check_playbook(p: &Playbook, root: &Path, family: LoginFamily, issues: &mut I
 
 /// Why `path` is not an absolute guest path for `family`, or `None` when it
 /// is. A known family takes only its own form; an unknown one either, since
-/// rejecting on a guess is what the three-valued family exists to avoid.
-fn guest_path_problem(path: &str, family: LoginFamily) -> Option<String> {
+/// validation cannot reject a path based on a guess.
+fn guest_path_problem(path: &str, family: Option<GuestOs>) -> Option<String> {
     use crate::config::model::{is_unix_absolute, is_windows_absolute};
     let ok = match family {
-        LoginFamily::Linux | LoginFamily::Macos => is_unix_absolute(path),
-        LoginFamily::Windows => is_windows_absolute(path),
-        LoginFamily::Unknown => is_unix_absolute(path) || is_windows_absolute(path),
+        Some(GuestOs::Linux | GuestOs::Macos) => is_unix_absolute(path),
+        Some(GuestOs::Windows) => is_windows_absolute(path),
+        None => is_unix_absolute(path) || is_windows_absolute(path),
     };
     (!ok).then(|| {
         let form = match family {
-            LoginFamily::Linux | LoginFamily::Macos => "an absolute path (`/…`)",
-            LoginFamily::Windows => "an absolute drive-letter path (`C:\\…`)",
-            LoginFamily::Unknown => "an absolute guest path (`/…` or `C:\\…`)",
+            Some(GuestOs::Linux | GuestOs::Macos) => "an absolute path (`/…`)",
+            Some(GuestOs::Windows) => "an absolute drive-letter path (`C:\\…`)",
+            None => "an absolute guest path (`/…` or `C:\\…`)",
         };
         format!("must be {form}, got \"{path}\"")
     })
@@ -1803,24 +1751,24 @@ fn guest_path_problem(path: &str, family: LoginFamily) -> Option<String> {
 /// is: an absolute path, or on Windows a drive letter (`S:`), which is mapped
 /// with `net use` (§7.5). A relative path would be made and mounted under the
 /// agent's working directory.
-fn share_guest_problem(guest: &str, family: LoginFamily) -> Option<String> {
+fn share_guest_problem(guest: &str, family: Option<GuestOs>) -> Option<String> {
     let drive = crate::smb::mount::is_drive_letter(guest);
     match family {
-        LoginFamily::Windows if drive => None,
-        LoginFamily::Windows => guest_path_problem(guest, family).map(|_| {
+        Some(GuestOs::Windows) if drive => None,
+        Some(GuestOs::Windows) => guest_path_problem(guest, family).map(|_| {
             format!(
                 "must be a drive letter (`S:`) or an absolute drive-letter path (`C:\\…`), got \
                  \"{guest}\""
             )
         }),
-        LoginFamily::Unknown if drive => None,
-        LoginFamily::Unknown => guest_path_problem(guest, family).map(|_| {
+        None if drive => None,
+        None => guest_path_problem(guest, family).map(|_| {
             format!(
                 "must be an absolute guest path (`/…` or `C:\\…`) or a drive letter (`S:`), got \
                  \"{guest}\""
             )
         }),
-        LoginFamily::Linux | LoginFamily::Macos => guest_path_problem(guest, family),
+        Some(GuestOs::Linux | GuestOs::Macos) => guest_path_problem(guest, family),
     }
 }
 
@@ -2100,8 +2048,8 @@ fn check_dependency_cycles(
 }
 
 /// The version-one driver supports Windows guests.
-fn check_virtual_display_family(gpu: &Gpu, family: LoginFamily, issues: &mut IssueList) {
-    if gpu.virtual_display && matches!(family, LoginFamily::Linux | LoginFamily::Macos) {
+fn check_virtual_display_family(gpu: &Gpu, family: Option<GuestOs>, issues: &mut IssueList) {
+    if gpu.virtual_display && matches!(family, Some(GuestOs::Linux | GuestOs::Macos)) {
         issues.push(Issue::at(gpu.span, "virtual_display requires a Windows guest driver in version 1; this guest profile is not Windows"));
     }
 }
@@ -2110,10 +2058,14 @@ fn check_virtual_display_family(gpu: &Gpu, family: LoginFamily, issues: &mut Iss
 /// memory only with it, a size vmlab-hv takes, and a Windows guest, whose
 /// helper is the only writer there is. What the resolved hardware decides
 /// (the hypervisor, q35, Secure Boot) is in [`super::hypervisor`]'s lists.
-fn check_window_device(vm: &Vm, profile: Option<&str>, issues: &mut IssueList) {
+fn check_window_device(
+    vm: &Vm,
+    profile: Option<&str>,
+    family: Option<GuestOs>,
+    issues: &mut IssueList,
+) {
     use vmlab_hv_proto::machine::WindowDisplay;
     let name = &vm.name;
-    let family = login_family(profile);
     // Unsaid, a profile that has the device by default (AC11) may size it.
     let declared = vm
         .window_device
@@ -2135,7 +2087,7 @@ fn check_window_device(vm: &Vm, profile: Option<&str>, issues: &mut IssueList) {
             ));
         }
     }
-    if vm.window_device == Some(true) && matches!(family, LoginFamily::Linux | LoginFamily::Macos) {
+    if vm.window_device == Some(true) && matches!(family, Some(GuestOs::Linux | GuestOs::Macos)) {
         issues.push(Issue::at(
             vm.span,
             format!(
@@ -2580,21 +2532,16 @@ pub fn vm_hypervisors(lab: &Lab, ctx: &dyn ValidationContext) -> Vec<(String, Hy
 /// elsewhere) — and the daemon's own check, which always resolves, finishes
 /// the refusal.
 fn vm_hardware(vm: &Vm, ctx: &dyn ValidationContext) -> Option<crate::qemu::ResolvedVm> {
-    let meta = match &vm.template {
-        TemplateRef::Scratch => None,
-        TemplateRef::Store {
-            arch,
-            name,
-            version,
-            ..
-        } => Some(ctx.template_meta(arch, name, version.as_deref())?),
-        TemplateRef::Registry { .. } => return None,
-    };
-    let profiles = match effective_profile_name(vm, meta.as_ref()) {
+    let layer = TemplateLayer::of(vm, ctx);
+    if !layer.is_known() {
+        return None;
+    }
+    let meta = layer.meta();
+    let profiles = match effective_profile_name(vm, meta) {
         Some(name) => crate::profiles::ProfileSet::of([ctx.profile(&name)?]),
         None => crate::profiles::ProfileSet::of([]),
     };
-    crate::qemu::resolve_vm(vm, meta.as_ref(), &profiles).ok()
+    crate::qemu::resolve_vm(vm, meta, &profiles).ok()
 }
 
 /// Why the directory `served` cannot be handed to a guest of the lab at
@@ -2623,7 +2570,7 @@ fn share_over_lab_state(root: &Path, served: &Path) -> Option<String> {
 fn check_dev_arguments(
     dev: &DevDecl,
     root: &Path,
-    family: LoginFamily,
+    family: Option<GuestOs>,
     profile: Option<&Profile>,
     issues: &mut IssueList,
 ) {
@@ -4655,9 +4602,9 @@ lab "l" {{ vm "a" {{ template = "x86_64/t" gpu {{ {gpu} }} }} }}"#
             &Permissive,
             &mut issues,
         );
-        check_virtual_display_family(gpu, LoginFamily::Windows, &mut issues);
+        check_virtual_display_family(gpu, Some(GuestOs::Windows), &mut issues);
         assert!(issues.is_empty(), "{issues:?}");
-        check_virtual_display_family(gpu, LoginFamily::Linux, &mut issues);
+        check_virtual_display_family(gpu, Some(GuestOs::Linux), &mut issues);
         assert!(issues.iter().any(|i| i.message.contains("Windows")));
     }
 
@@ -4713,6 +4660,59 @@ template "t" {{
                 && es[1].contains("empty string"),
             "{es:#?}"
         );
+    }
+
+    #[test]
+    fn custom_windows_family_checks_inherited_logins_and_workspace_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("desk.wcl"),
+            r#"import <vmlab-profile.wcl>
+profile "desk" { family = "windows" }"#,
+        )
+        .unwrap();
+        let mut ctx = Hardware::with_meta(TemplateMeta {
+            profile: Some("desk".into()),
+            ..blank_meta("x86_64", "t", None)
+        });
+        ctx.profiles = crate::profiles::ProfileSet::load(dir.path()).unwrap();
+        let file = lab(
+            r#"import <vmlab.wcl>
+lab "l" {
+  @dev(workspace_guest = "/src")
+  vm "a" { template = "x86_64/t" login "dev" { user = "dev" } }
+}"#,
+        );
+        let errors = validate(&file, &ctx);
+        for expected in ["has no `password`", "absolute drive-letter path"] {
+            assert!(
+                errors.iter().any(|i| i.message.contains(expected)),
+                "{errors:#?}"
+            );
+        }
+        let hw = vm_hardware(&file.lab.vms[0], &ctx).unwrap();
+        assert_eq!(hw.guest_os, GuestOs::Windows);
+    }
+
+    #[test]
+    fn macos_variant_checks_both_login_and_cpu_without_an_smc() {
+        let mut meta = variant_meta();
+        meta.variants[0].profile = Some("macos-15".into());
+        let mut ctx = Hardware::with_meta(meta);
+        ctx.profiles = crate::profiles::ProfileSet::of([Profile {
+            name: "macos-15".into(),
+            ..Profile::default()
+        }]);
+        let errors = hw_errs(
+            &ctx,
+            r#"import <vmlab.wcl>
+lab "l" { vm "a" { template = "x86_64/t#standard"
+  login "dev" { user = "dev" elevated = true }
+} }"#,
+        );
+        for expected in ["declares `elevated`", "macos profile's cpu_model only"] {
+            assert!(errors.iter().any(|m| m.contains(expected)), "{errors:#?}");
+        }
     }
 
     /// §19.2's first rule: the Windows agent is LocalSystem and mints the

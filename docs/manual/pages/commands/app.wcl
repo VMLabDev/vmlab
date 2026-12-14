@@ -39,9 +39,8 @@ page cmd_app {
 
   p <<DOC
     The command reads the guest family from the machine's effective profile
-    in the lab file: a profile whose name starts with `windows` is a Windows
-    guest, one starting with `macos` a macOS guest, and every other machine,
-    containers included, is a Linux guest. A macOS guest is refused before
+    in the lab file. The profile's `family` takes precedence over its name
+    prefix. Containers and unclassified guests use Linux. A macOS guest is refused before
     anything else is checked, because vmlab has no protocol for it.
     It reads the host session from its own environment. `WAYLAND_DISPLAY`
     set means Wayland. Otherwise `DISPLAY` set means X11. With neither, it
