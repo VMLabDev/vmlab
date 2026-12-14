@@ -1755,6 +1755,9 @@ properties §19 fixes:
    If directory iteration or an entry's metadata lookup fails, `readdir`
    reports the error on this and subsequent reads of the handle. The caller
    must reopen the directory to start a fresh listing.
+   A `setstat` timestamp update works on directories and read-only files
+   when the session may change their timestamps. Only resizing requires
+   permission to write file data.
    A tidier abstraction discovers at implementation time that it cannot
    express `realpath` on a Windows drive letter. Two concrete instances of why
    the vocabulary carries platform detail rather than hiding it:
