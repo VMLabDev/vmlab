@@ -1991,6 +1991,11 @@ modification is not yet propagated; **mode-only changes are not conflicts** and
 are not synced across kinds, since a bit that cannot be represented on one side
 cannot be a disagreement; and **file↔directory replacement is a conflict**.
 
+When pulling a regular file, the syncer creates the host temporary file
+with owner read and write access plus the guest's read and execute bits
+(`0600 | (mode & 0155)`). A guest without a mode uses `0644`. The host
+umask applies at creation, including when replacing an existing file.
+
 #### Windows costs vmlab three actions
 
 Each is a precondition of the *mechanism* — a different category from "the
@@ -2058,7 +2063,9 @@ at all, so a `vmlab` shim inside the guest could not call back even if one were
 shipped. The seam-crossing worry is softer than it looks, because the host copy
 is a plain directory on the developer's own workstation — inspecting it is `cd`,
 not a remote operation. Only the *guest* copy is behind the seam, which is why a
-`diff` that pulls the guest version host-side earns its place. Resolution routes
+`diff` that pulls the guest version host-side earns its place. For an explicitly
+named path, `diff` reports special files such as FIFOs as unreadable and still
+shows the other side. Resolution routes
 are per-path `--host` / `--guest`, `--all` for the batch, and a free third route
 needing no verb at all: make both sides identical by hand and the next pass
 adopts them as agreed.
