@@ -33,6 +33,15 @@ fn install(lab: Lab) -> Result[unit, string] {
     lab.log("Windows Setup running; unattended install takes 20-40 minutes...")
     vm.wait_ready(5400)?
 
+    let balloon = vm.exec("powershell.exe", [
+        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+        "$cd = Get-Volume -FileSystemLabel UNATTEND -ErrorAction Stop; & ($cd.DriveLetter + ':/balloon.ps1')"
+    ])?
+    if balloon.exit_code != 0 {
+        return Err("Balloon setup failed: " + balloon.stdout + balloon.stderr)
+    }
+    lab.log(balloon.stdout)
+
     match vm.exec("cmd.exe", ["/c", "ver"]) {
         Ok(r)  => lab.log("installed: " + r.stdout.trim()),
         Err(e) => lab.log("version check failed (agent is up though): " + e),

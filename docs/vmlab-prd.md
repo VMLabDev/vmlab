@@ -120,7 +120,12 @@ All XDG paths respect the corresponding environment variables.
 ### Host configuration
 
 `~/.config/vmlab/config.wcl` imports `<vmlab-host.wcl>` and holds host-specific
-settings in `host {}`. `apple_smc_osk` has no default and accepts only an inline
+settings in at most one `host {}` block. An absent file selects defaults.
+A present path must resolve to a readable regular file. Each entry in
+`trusted_template_repositories` must name an explicit registry and an untagged
+repository or namespace ending in `/`. Wildcards are invalid.
+
+`apple_smc_osk` has no default and accepts only an inline
 string of exactly 64 printable ASCII characters. Obtain it from your own Apple
 hardware using the public `smc_read` approach to read `OSK0` then `OSK1`, and
 concatenate the values without a separator. vmlab neither ships nor downloads
@@ -278,6 +283,8 @@ Each VM block can express:
   gpu "Nvidia2" { address = "0000:05:00.0"  vulkan_icd = "/usr/share/vulkan/icd.d/nvidia_icd.json" }
   ```
 
+  At host config load, `address` and each `passthrough_functions` entry must be full hexadecimal PCI addresses in `dddd:bb:dd.f` form, with device `00` through `1f` and function `0` through `7`. Letters are normalized to lowercase for sysfs.
+
   The label is the name, matched case-insensitively everywhere, so two labels differing only in case are an error. `address` (the host PCI address) is required; `vulkan_icd`, `qemu_binary`, `qemu_env`, `keepawake`, `hide_uncached_memory` and `passthrough_functions` are optional. At most one block carries `default = true`; when exactly one block is declared it is the default without it. A lab's `gpu {}` names one with `host_gpu = "AMD1"`, or names none and takes the default. The lab daemon picks at VM start:
 
   - `host_gpu` declared on this host — that GPU.
@@ -416,6 +423,14 @@ the redacted description: it is never on an argv or in a file.
 ## 6. Templates
 
 ### 6.1 Template definition and build
+
+During agent verification, x86 and x86_64 `linux-modern` templates must
+pass `modprobe virtio_balloon` in the installed guest. Container guests
+load the driver from the initramfs (§18). The Windows Server 2025 example
+stages virtio-win's Balloon driver and verifies automatic startup of
+`BalloonService` (`blnsvr.exe`). Windows needs a balloon target to return
+memory because the driver lacks free page reporting. These build checks
+require no attached balloon device.
 
 Templates are defined in `template {}` blocks — in a dedicated WCL file or alongside a lab — and built with `vmlab template build`. A template block specifies:
 
@@ -2965,9 +2980,10 @@ OCR, image matching, `send_keys`, `type_text` and the mouse use it, and so
 does the console recorder (§11.1), which reconnects across a restart or a
 restore like it does to RFB and draws the guest's own pointer where the guest
 puts it. vmlab-hv serves RFB on `vnc.sock` beside it for human viewers, so
-`vmlab console` and `gui = true` work unchanged. The RFB server ignores
-keysyms outside its US keyboard map and logs a warning on the first such
-event per connection without recording the key. The lab daemon treats the
+`vmlab console` and `gui = true` work unchanged. An RFB connection requests
+CPU copies of frames only after the viewer sends ClientInit. The RFB server
+ignores keysyms outside its US keyboard map and logs a warning on the first
+such event per connection without recording the key. The lab daemon treats the
 display peer as untrusted: it takes a frame buffer only when it is shared
 memory (a memfd) at least as large as the surface it holds, and it gives up
 on a handshake on `display.sock` or `vnc.sock` that has not finished within

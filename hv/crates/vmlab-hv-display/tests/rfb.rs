@@ -11,12 +11,14 @@ fn read<const N: usize>(s: &mut UnixStream) -> [u8; N] {
     s.read_exact(&mut b).unwrap();
     b
 }
-fn handshake(s: &mut UnixStream) {
+fn negotiate_security(s: &mut UnixStream) {
     assert_eq!(&read::<12>(s), b"RFB 003.008\n");
     s.write_all(b"RFB 003.008\n").unwrap();
     assert_eq!(read::<2>(s), [1, 1]);
     s.write_all(&[1]).unwrap();
     assert_eq!(read::<4>(s), [0; 4]);
+}
+fn initialize(s: &mut UnixStream) {
     s.write_all(&[1]).unwrap();
     assert_eq!(read::<4>(s), [0, 4, 0, 3]);
     assert_eq!(read::<16>(s), PIXEL_FORMAT);
@@ -24,6 +26,25 @@ fn handshake(s: &mut UnixStream) {
     let mut name = vec![0; n as usize];
     s.read_exact(&mut name).unwrap();
     assert_eq!(name, b"vmlab-hv");
+}
+fn handshake(s: &mut UnixStream) {
+    negotiate_security(s);
+    initialize(s);
+}
+
+#[test]
+fn rfb_needs_cpu_only_after_client_init() {
+    let (server, _, _) = server();
+    let (a, mut b) = socket();
+    let serving = server.clone();
+    let worker = std::thread::spawn(move || serving.serve_rfb(a));
+    negotiate_security(&mut b);
+    assert!(!server.needs_cpu());
+    initialize(&mut b);
+    assert!(server.needs_cpu());
+    drop(b);
+    worker.join().unwrap().unwrap();
+    assert!(!server.needs_cpu());
 }
 
 #[test]

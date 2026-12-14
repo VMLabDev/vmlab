@@ -420,6 +420,8 @@ written down.
   the handshake (`display/rfb.rs:82`). A connection to `vnc.sock` that sends
   nothing keeps `needs_cpu()` true, and the GPU device then makes a CPU copy
   of each frame. The cost was not measured.
+  Fixed by card #2306. `serve_rfb` registers the CPU client after ClientInit
+  and session establishment, before publishing the first frame.
 - N6. Cursor: the cursor sequence number changes on every move of the guest
   pointer, because the position is part of `Cursor` (`display/core.rs:312-331`).
   A native client then gets the whole shape again for each move
