@@ -311,16 +311,25 @@ pub fn store_login_at(
     // A config that is a symlink (a dotfile manager's) is written through:
     // the rename below replaces the file the link names, and the link stays.
     let target = follow_symlinks(path)?;
-    if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
-    }
+    let parent = match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+    // Keep the resolved directory locked through persist. The config itself
+    // may be absent, and every successful rename replaces its inode.
+    let dir = std::fs::File::open(parent)
+        .with_context(|| format!("cannot open {}", parent.display()))?;
+    dir.lock()
+        .with_context(|| format!("cannot lock {}", parent.display()))?;
     // The file is Docker's and the user's: other registries' credentials,
     // `credHelpers`, proxies. One this cannot read as a JSON object is left
     // exactly as it is and the login refused, never replaced by an empty one.
-    let mut root = match std::fs::read_to_string(path) {
-        Ok(text) if text.trim().is_empty() => serde_json::Map::new(),
-        Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
+    let original = read_config(&target)?;
+    let mut root = match original.as_deref() {
+        None => serde_json::Map::new(),
+        Some(text) if text.trim().is_empty() => serde_json::Map::new(),
+        Some(text) => match serde_json::from_str::<serde_json::Value>(text) {
             Ok(serde_json::Value::Object(root)) => root,
             Ok(_) => bail!(
                 "{} is not a JSON object; fix or move it, then log in again (it was left unchanged)",
@@ -331,10 +340,6 @@ pub fn store_login_at(
                 path.display()
             ),
         },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => serde_json::Map::new(),
-        Err(error) => {
-            return Err(error).with_context(|| format!("cannot read {}", path.display()));
-        }
     };
     let auth = BASE64.encode(format!("{username}:{password}"));
     let auths = root
@@ -354,10 +359,6 @@ pub fn store_login_at(
     // A temporary file of its own name, private (0600) from its creation:
     // two logins at once do not share it, and the password is at no moment
     // readable by another local user, whatever mode the old file had.
-    let parent = match target.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => std::path::Path::new("."),
-    };
     let mut temp = tempfile::Builder::new()
         .prefix(".config.json.")
         .suffix(".tmp")
@@ -368,7 +369,28 @@ pub fn store_login_at(
         let written = temp.write_all(format!("{text}\n").as_bytes());
         written.with_context(|| format!("cannot write {}", temp.path().display()))?;
     }
-    temp.persist(&target)
+    persist_config(temp, &target, original.as_deref())
+}
+
+fn read_config(path: &std::path::Path) -> Result<Option<String>> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
+fn persist_config(
+    temp: tempfile::NamedTempFile,
+    target: &std::path::Path,
+    original: Option<&str>,
+) -> Result<()> {
+    // External writers can ignore the lock. Catch changes visible before
+    // rename, though the comparison and rename cannot be atomic together.
+    if read_config(target)?.as_deref() != original {
+        bail!("{} changed during login; retry the login", target.display());
+    }
+    temp.persist(target)
         .map_err(|error| error.error)
         .with_context(|| format!("cannot replace {}", target.display()))?;
     Ok(())
@@ -404,6 +426,36 @@ fn follow_symlinks(path: &std::path::Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_logins_keep_every_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for i in 0..8 {
+                let (path, start) = (&path, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    store_login_at(path, &format!("registry{i}.example"), "", "").unwrap();
+                });
+            }
+        });
+        let root: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(root["auths"].as_object().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn login_refuses_to_replace_an_external_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let temp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        let edited = r#"{"auths":{"other.example":{}}}"#;
+        std::fs::write(&path, edited).unwrap();
+        assert!(persist_config(temp, &path, Some("{}")).is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), edited);
+    }
 
     #[cfg(unix)]
     #[test]
