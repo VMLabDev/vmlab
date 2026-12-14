@@ -374,7 +374,10 @@ fn a_bresenham_line_wider_than_the_hosts_widest_is_drawn_in_parts() {
     assert_eq!((parts.width, parts.part, parts.count()), (16, 8, 2));
     assert_eq!((parts.offset(0), parts.offset(1)), (-4.0, 4.0));
     for w in [1.0, 5.0, 8.0] {
-        assert_eq!(host_lines("radv", Some(line(w)), Some(8.0), 128, Some(16)), Ok(None));
+        assert_eq!(
+            host_lines("radv", Some(line(w)), Some(8.0), 128, Some(16)),
+            Ok(None)
+        );
     }
     assert_eq!(
         host_lines("lavapipe", Some(line(widest)), Some(255.0), 128, Some(16)),
@@ -430,15 +433,24 @@ fn a_bresenham_line_wider_than_the_hosts_widest_is_drawn_in_parts() {
         max_depth: 1.0,
     };
     let scissor = (0, 0, 128, 128);
-    let (viewports, scissors) =
-        super::vulkan::line_views(&parts, &(vec![viewport], vec![scissor]));
+    let (viewports, scissors) = super::vulkan::line_views(&parts, &(vec![viewport], vec![scissor]));
     let moved: Vec<(f32, f32)> = viewports.iter().map(|v| (v.x, v.y)).collect();
-    assert_eq!(moved, [(-4.0, 128.0), (4.0, 128.0), (0.0, 124.0), (0.0, 132.0)]);
-    assert!(viewports.iter().all(|v| v.width == 128.0 && v.height == -128.0));
+    assert_eq!(
+        moved,
+        [(-4.0, 128.0), (4.0, 128.0), (0.0, 124.0), (0.0, 132.0)]
+    );
+    assert!(
+        viewports
+            .iter()
+            .all(|v| v.width == 128.0 && v.height == -128.0)
+    );
     assert_eq!(scissors, [scissor; 4]);
     let e = host_lines("host", Some(line(5.0)), None, 128, Some(16)).unwrap_err();
     assert!(e.contains("which needs wideLines, which host lacks"), "{e}");
-    assert_eq!(host_lines("host", Some(line(1.0)), None, 128, Some(16)), Ok(None));
+    assert_eq!(
+        host_lines("host", Some(line(1.0)), None, 128, Some(16)),
+        Ok(None)
+    );
 }
 
 /// GZ31k: the depth clip and the depth clamp of a draw are the `Cull`
