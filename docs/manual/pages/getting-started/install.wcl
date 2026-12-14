@@ -28,7 +28,8 @@ page gs_install {
 
   p <<DOC
     The installer downloads a prebuilt Linux x86_64 binary from the GitHub
-    release and places it in `~/.local/bin`. From the same release it then
+    release and installs it as `~/.local/bin/vmlab` with mode 0755.
+    From the same release it then
     installs the guest assets into `~/.local/share/vmlab/guest/`, which the
     section on guest assets below describes. vmlab publishes pre-releases only,
     so pass `--pre`. Without it the installer looks for a stable release, finds

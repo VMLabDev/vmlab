@@ -415,9 +415,9 @@ These have no proving test, or are decisions already on record.
 - N5. libcap's `cap_set_file` does `lstat` and then `setxattr` on the path,
   so even a symlink check inside `setcap` leaves a narrow race of its own.
   Covered by F1's fix, not tested apart.
-- N6. With umask 002 the installer leaves `vmlab` and the helper mode 0775.
-  On a host where the user's group is shared, a group member can rewrite
-  `vmlab`. On the usual one-user-per-group hosts it does not matter.
+- N6. Fixed in #2328. With umask 002, `vmlab` was group-writable (0775).
+  The installer now sets mode 0755 before the rename. The helper already
+  used mode 0700. The release dry run checks both modes under 002 and 077.
 - N7. `install.sh:182-183`: under `--pre`, a GitHub API failure (rate limit)
   ends with "could not find any release", because the pipe hides the
   failure of `http_get`. Cosmetic.

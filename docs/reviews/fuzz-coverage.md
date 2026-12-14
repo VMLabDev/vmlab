@@ -33,8 +33,9 @@ has a proptest, quickcheck or other randomised test.
 | T16 | `apple_agx_probe_set` | `fuzz/` | GZ24b | the probe's set of a texture at a computed offset in the M1's GPU model (`vmlab-hv-devices/src/apple/agx/`, compiled by its paths): `probe_set::read_set` and `table_keys`, the buffer a probe draw wrote read back as a draw's table |
 | T17 | `apple_udif` | `fuzz/` | MC12-u | the UDIF disk image of the restore image's `OS` member (`vmlab-hv-firmware/src/apple/udif.rs`, compiled by its path): `Udif::open` with the trailer, the XML property list, base64 and the block tables, and reads of the disk through zero fill, raw, ignored, zlib and LZFSE chunks |
 | T18 | `apple_decmpfs` | `fuzz/` | #2237 | a compressed file of an APFS volume, the firmlink list of the user's system volume (`vmlab-hv-firmware/src/apple/apfs/write/content.rs` and `lzfse.rs`, compiled by their paths): `content::decompressed` with the decmpfs header, the kinds 1, 3, 7 and 11 in the attribute, the chunk table and the chunks of the kinds 8 and 12 in the resource fork, stored pieces, and the bare LZVN decoder `lzfse::lzvn` |
+| T19 | `agent_records` | `guest/agent-proto/fuzz/` | #2326 | File RPC responses with raw payloads, watch records and app records through their streaming `RecordDecoder`s, with a round trip for each complete record |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17 and T18. The
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18 and T19. The
 bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16, T17 and T18 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
 `agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one`, `apple::udif::fuzzing::one` and `apple::apfs::write::decmpfs_fuzzing::one`, which the tests
 of `vmlab-hv-firmware` (T8, T9, T11, T17, T18) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
@@ -118,7 +119,7 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | Code | Parser | Entry | Target |
 |---|---|---|---|
 | P43 | agent frames and control messages | `guest/agent-proto` `FrameDecoder`, `src/labd/vm_agent.rs:2358` | yes, T3 |
-| P44 | records inside agent channels: file RPC responses, watch records, app records | `guest/agent-proto/src/fileops.rs:361`, `watch.rs:153`, `app.rs:130` | no |
+| P44 | records inside agent channels: file RPC responses, watch records, app records | `guest/agent-proto/src/fileops.rs:369`, `watch.rs:153`, `app.rs:241` | **yes, T19** |
 | P45 | guest-reported paths of the workspace syncer | `src/labd/workspace/ignore.rs:441`, `scan.rs:388`, `apply.rs:73` | no |
 | P46 | boot identity, playbook reports (guest `exec` output) | `src/labd/boot_id.rs:99`, `:110`, `:127`, `src/labd/playbook.rs:319` | no |
 | P47 | container init events | `src/labd/container_ctl.rs:82`, `:177`, `guest/cinit-proto` | no |
@@ -155,7 +156,7 @@ are in C and HolyC.
 
 | Code | Parser | Entry | Target |
 |---|---|---|---|
-| P68 | Rust agent: frames, `HostMsg`, file RPC requests, watch requests, clipboard helper | `guest/agent/src/main.rs:211`, `mux.rs:510`, `fileops.rs`, `watch/mod.rs:122`, `clipboard.rs:194` | part, T3: frames and `HostMsg`, not the records |
+| P68 | Rust agent: frames, `HostMsg`, file RPC requests, watch requests, clipboard helper | `guest/agent/src/main.rs:211`, `mux.rs:510`, `fileops.rs`, `watch/mod.rs:122`, `clipboard.rs:194` | part, T3 covers frames and `HostMsg`, T19 covers watch records |
 | P69 | cinit: control commands, kernel command line, container spec | `guest/cinit/src/ctl.rs:230`, `cmdline.rs:22` | no |
 | P70 | legacy C agent: wire decoder and JSON parser | `guest/agent-legacy/src/wire.c:40`, `:73`, `json.c:149`, `:240`, `:303` | no (conformance tests only) |
 | P71 | TempleOS agent: frame reader and JSON parser in HolyC | `guest/agent-templeos/VmlabAgt.HC:73`, `:222` | no, and no native way to fuzz it |
@@ -209,7 +210,7 @@ P58). The reasons:
 |---|---|---|---|
 | N1 | FUSE server over a temporary directory, in a bwrap sandbox (P1) | most hostile parser without a target | a `hv/fuzz` crate that links virgl, `Reader::from_slices` behind `cfg(fuzzing)`, a sandboxed runner |
 | N2 | device models driven by a script of register writes over a guest-memory image: virtio-blk (P2), AHCI and IDE (P11, P12), xHCI and UHCI (P14, P15), virtio-gpu 2D (P6), e1000 RX and TSO (P18) | guest memory walkers, several with `unsafe` | the same `hv/fuzz` crate, one harness shape for all |
-| N3 | agent channel records (P44) | guest input on every file transfer and every sync | small: three `RecordDecoder`s in the existing `guest/agent-proto/fuzz` crate |
+| N3 | agent channel records (P44) | guest input on every file transfer and every sync | **Fixed in #2326** by T19 |
 | N4 | vmstate decode and each device's `restore_state` (P28) | a template can carry a vmstate | small for `snapshot::format`, which takes a byte slice |
 | N5 | layer flatten and template unpack (P61, P63) | registry tar with hostile paths | medium: temporary files, no `sqfstar` needed for the survey pass |
 | N6 | recorder core and RFB client (P50, P51) | guest-influenced through QEMU | recorder small, RFB client needs a reader that is not a `UnixStream` |
