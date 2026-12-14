@@ -188,11 +188,31 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             })
             || desc.nics.iter().any(|nic| nic.pci.is_some())
             || desc.shares.iter().any(|share| share.pci.is_some())
-            || desc.audio.is_some())
+            || desc.audio.is_some()
+            || desc.balloon.is_some_and(|balloon| balloon.pci.is_some()))
     {
         return Err(VmmError::InvalidMachine(
             "q35 devices and explicit PCI addresses require machine=q35".into(),
         ));
+    }
+    if let Some(balloon) = desc.balloon {
+        // VFIO maps all of guest RAM into the IOMMU and pins it: a page
+        // the balloon hands back stays pinned, and one the guest touches
+        // again is a new page the device would not reach (`vfio.rs`).
+        if !desc.vfio.is_empty() {
+            return Err(VmmError::InvalidMachine(
+                "`balloon` cannot run with VFIO passthrough: VFIO pins all of guest RAM".into(),
+            ));
+        }
+        if balloon
+            .target_mib
+            .is_some_and(|target| target > desc.memory_mib)
+        {
+            return Err(VmmError::InvalidMachine(format!(
+                "`balloon` target_mib is more than memory_mib {}",
+                desc.memory_mib
+            )));
+        }
     }
     let image = match (&desc.machine, &desc.boot) {
         (Machine::Microvm, Boot::Kernel { kernel, .. }) => kernel,
@@ -453,6 +473,9 @@ fn validate_q35_devices(desc: &MachineDescription) -> Result<(), VmmError> {
             }
         }
     }
+    if let Some(balloon) = desc.balloon {
+        add(balloon.pci, "balloon")?;
+    }
     for reserved in [(31, 0), (31, 3)] {
         if used.contains(&reserved) {
             return Err(VmmError::InvalidMachine(format!(
@@ -462,6 +485,32 @@ fn validate_q35_devices(desc: &MachineDescription) -> Result<(), VmmError> {
         }
     }
     Ok(())
+}
+
+/// The virtio-balloon of a KVM machine, asking from boot for the part of
+/// `memory_mib` above its `target_mib`. It serves its queues on the vCPU
+/// thread that kicks them: it registers no doorbell.
+fn build_balloon(
+    memory_mib: u64,
+    balloon: vmlab_hv_proto::machine::Balloon,
+    mem: &vmlab_hv_devices::GuestMemory,
+    wiring: crate::factory::PciWiring,
+) -> Arc<Mutex<vmlab_hv_devices::virtio::pci::VirtioPciDevice>> {
+    use vmlab_hv_devices::virtio::balloon::{BALLOON_PAGE, Balloon};
+    let keep = balloon.target_mib.unwrap_or(memory_mib).min(memory_mib);
+    let pages = ((memory_mib - keep) << 20) / BALLOON_PAGE;
+    let device = Balloon::new("balloon0", u32::try_from(pages).unwrap_or(u32::MAX));
+    let mut transport = vmlab_hv_devices::virtio::pci::VirtioPciDevice::new(
+        "balloon0",
+        Box::new(device),
+        mem.clone(),
+        Some(wiring.msi),
+        wiring.intx,
+    );
+    if let Some(doorbells) = wiring.doorbells {
+        transport.set_queue_doorbells(doorbells);
+    }
+    Arc::new(Mutex::new(transport))
 }
 
 fn validate_legacy_features(desc: &MachineDescription) -> Result<(), VmmError> {
@@ -1488,6 +1537,16 @@ pub fn build(
             snap_nodes.push(DeviceNode::Virtio(node));
         }
     }
+    if let Some(balloon) = desc.balloon {
+        let node = build_balloon(
+            desc.memory_mib,
+            balloon,
+            &ram.device_mem,
+            wiring(balloon.pci, 5, false)?,
+        );
+        place(node.clone(), balloon.pci)?;
+        snap_nodes.push(DeviceNode::Virtio(node));
+    }
     // One NIC per interface. e1000 and PCnet are pc's emulated models; the
     // rest is virtio-net.
     for nic in desc.nics.iter().filter(|nic| nic.model != NicModel::Virtio) {
@@ -2350,6 +2409,7 @@ mod tests {
             smbios_type2: false,
             pit_ticks: Default::default(),
             floppy: None,
+            balloon: None,
             serial_log_port: Default::default(),
             hyperv: vec![],
             display: None,
@@ -2377,6 +2437,107 @@ mod tests {
             audio: None,
             rtc_base: None,
         }
+    }
+
+    /// The virtio-balloon of card #2293: microvm places it, q35 and pc
+    /// need its address, and VFIO passthrough refuses it by name.
+    #[test]
+    fn a_balloon_is_validated_on_the_kvm_machines() {
+        use vmlab_hv_proto::machine::{Balloon, PciAddress, VfioDevice};
+        let error = |machine: &MachineDescription| validate(machine).unwrap_err().to_string();
+        let at = PciAddress {
+            bus: 0,
+            device: 6,
+            function: 0,
+        };
+        let mut machine = desc();
+        machine.balloon = Some(Balloon {
+            pci: None,
+            target_mib: Some(128),
+        });
+        // A microvm takes it; the only error left is the missing kernel.
+        assert!(
+            error(&machine).contains("does not exist"),
+            "{}",
+            error(&machine)
+        );
+        machine.balloon = Some(Balloon {
+            pci: None,
+            target_mib: Some(512),
+        });
+        assert!(error(&machine).contains("`balloon` target_mib is more than memory_mib"));
+        machine.balloon = Some(Balloon {
+            pci: Some(at),
+            target_mib: None,
+        });
+        assert!(error(&machine).contains("explicit PCI addresses require machine=q35"));
+
+        let mut q35 = desc();
+        q35.machine = Machine::Q35;
+        q35.boot = serde_json::from_value(serde_json::json!({
+            "kind": "firmware", "firmware": "seabios", "code": "/no/bios.bin"
+        }))
+        .unwrap();
+        q35.balloon = Some(Balloon {
+            pci: None,
+            target_mib: None,
+        });
+        assert!(error(&q35).contains("q35 balloon requires an explicit PCI address"));
+        q35.balloon = Some(Balloon {
+            pci: Some(at),
+            target_mib: None,
+        });
+        assert!(error(&q35).contains("does not exist"), "{}", error(&q35));
+        q35.vfio = vec![VfioDevice {
+            host: "0000:01:00.0".into(),
+            pci: PciAddress {
+                bus: 0,
+                device: 7,
+                function: 0,
+            },
+        }];
+        assert!(
+            error(&q35).contains("`balloon` cannot run with VFIO passthrough"),
+            "{}",
+            error(&q35)
+        );
+    }
+
+    /// The target the description gives is the balloon's `num_pages`.
+    #[test]
+    fn the_balloon_asks_for_the_memory_above_its_target() {
+        use vmlab_hv_devices::PciDevice as _;
+        let mem =
+            vmlab_hv_devices::GuestMemory::from_ranges(&[(vm_memory::GuestAddress(0), 1 << 20)])
+                .unwrap();
+        let wiring = || crate::factory::PciWiring {
+            msi: Arc::new(NoMsi),
+            intx: None,
+            transitional: false,
+            msix_vectors: 5,
+            doorbells: None,
+        };
+        let balloon = |target_mib| vmlab_hv_proto::machine::Balloon {
+            pci: None,
+            target_mib,
+        };
+        let pages = |node: &Arc<Mutex<vmlab_hv_devices::virtio::pci::VirtioPciDevice>>| {
+            let mut word = [0u8; 4];
+            node.lock().device().read_config(0, &mut word);
+            u32::from_le_bytes(word)
+        };
+        let node = super::build_balloon(1024, balloon(Some(768)), &mem, wiring());
+        assert_eq!(pages(&node), 256 << 8);
+        // A virtio device: vendor 0x1af4, modern id 0x1040 + 5.
+        assert_eq!(node.lock().config_read(0), 0x1045_1af4);
+        let node = super::build_balloon(1024, balloon(None), &mem, wiring());
+        assert_eq!(pages(&node), 0);
+    }
+
+    struct NoMsi;
+
+    impl vmlab_hv_devices::MsiSink for NoMsi {
+        fn signal(&self, _: vmlab_hv_devices::MsiMessage) {}
     }
 
     #[test]

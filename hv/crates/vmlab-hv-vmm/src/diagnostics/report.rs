@@ -399,7 +399,9 @@ fn safe_fields(path: &str) -> &'static [&'static str] {
             "audio",
             "rtc_base",
             "floppy",
+            "balloon",
         ],
+        "balloon" => &["pci", "target_mib"],
         "boot" => &[
             "kind",
             "kernel",
@@ -448,7 +450,7 @@ fn safe_fields(path: &str) -> &'static [&'static str] {
             "vnc_socket",
         ],
         "tablet" | "usb" | "console_pci" | "ahci_pci" | "vfio[].pci" | "audio.pci"
-        | "disks[].pci" | "nics[].pci" | "shares[].pci" | "display.pci" => {
+        | "balloon.pci" | "disks[].pci" | "nics[].pci" | "shares[].pci" | "display.pci" => {
             &["bus", "device", "function"]
         }
         _ => &[],

@@ -17,6 +17,29 @@ DATA = b"fixture APK"
 SHA = hashlib.sha256(DATA).hexdigest()
 
 
+class InitramfsTest(unittest.TestCase):
+    def test_balloon_module_and_cinit_load_list(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "root"
+            (root / "etc").mkdir(parents=True)
+            kernel = Path(tmp) / "6.12-virt"
+            kernel.mkdir()
+            module = "virtio_balloon.ko.gz"
+            (kernel / module).touch()
+            (kernel / "modules.dep").write_text(f"{module}:\n")
+            # Model every other requested driver as built in.
+            subprocess.run([
+                "bash", "-c", """
+                set -eu
+                source "$1"
+                printf '%s.ko\\n' "${WANTED_MODULES[@]}" >"$3/modules.builtin"
+                stage_modules x86_64 "$2" "$4" "$3"
+                """, "bash", ASSET_SCRIPT, root, kernel, tmp,
+            ], check=True)
+            self.assertTrue((root / "lib/modules" / kernel.name / module).is_file())
+            self.assertEqual((root / "etc/vmlab-modules").read_text(), "virtio_balloon\n")
+
+
 class GuestApkTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()

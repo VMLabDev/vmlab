@@ -78,7 +78,7 @@ This is a source and history review. For the Windows kernel driver, the reposito
 | N13 | Firmware size resolver failures disappear during validation | open | `src/config/validate.rs:2544` · W011 |
 | N14 | Template extraction allows zero CPUs | open | `src/config/extract.rs:1028` · W011 |
 | N15 | Login user spelling is unchecked | open | `src/config/validate.rs:1539` · W010 |
-| N16 | GPU address is read as an ordinary string | open | `src/config/host.rs:405` · W013 |
+| N16 | GPU address is read as an ordinary string | fixed | #2303 (`src/config/host.rs`) |
 | N17 | Host changes can mix fresh and cached settings | open | `src/oci/client.rs:756` · W014 |
 | N18 | Profile loading fails explicitly on a bad file | not a fault | `src/profiles/mod.rs:219` |
 | N19 | Removal joins store components without validating each | open | `src/template/store.rs:762` · W015 |
@@ -1240,7 +1240,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W010 | Template login validation and secret handling | `config` N6, N7, N15 · `template-build` N4 | M | neither |
 | W011 | Check imported hardware limits and local resolver errors | `config` N8, N13, N14 · `config-2` N24 · `templates-registry` N12 | M | neither |
 | W012 | Validate network declarations against segments | `config` N9, N10, N11, N12 · `config-2` N23 | M | neither |
-| W013 | Validate host GPU addresses | `config` N16 | S | neither |
 | W014 | Host configuration reload consistency | `config` N17 | M | lab |
 | W015 | Validate store lookup and removal components | `config` N19 · `config-2` N29 | M | neither |
 | W016 | Host file and trust list diagnostics | `config-2` N21, N27, N28 | S | neither |

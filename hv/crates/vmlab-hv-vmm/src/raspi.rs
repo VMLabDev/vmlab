@@ -1077,6 +1077,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     }
     let unsupported = [
         (!desc.shares.is_empty(), "shares"),
+        (desc.balloon.is_some(), "balloon"),
         (desc.audio.is_some(), "audio"),
         (desc.tablet.is_some() || desc.usb.is_some(), "usb"),
         (desc.usb_keyboard, "usb_keyboard"),

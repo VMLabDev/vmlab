@@ -2,10 +2,11 @@
 //! is guest-driven: the build attaches the VMLAB bootstrap ISO
 //! ([`super::bootstrap`]) and the template's unattended-install hook
 //! (cloud-init runcmd / subiquity late-commands / autounattend
-//! FirstLogonCommands) runs its install script. This side only proves the
+//! FirstLogonCommands) runs its install script. This side proves the
 //! channel end-to-end — wait for the agent's handshake on `vmlab.agent.0` —
 //! and returns the answering agent's version for the sealed metadata. Fresh
 //! Windows builds also read the bootstrap report through the agent.
+//! Modern x86 Linux builds check the installed kernel's balloon driver.
 //!
 //! Skips are non-fatal (logged loudly): templates opting out (`agent =
 //! false`) and vintage guests without an agent channel. The sealed metadata
@@ -95,6 +96,29 @@ pub async fn verify(
     )?;
 
     let info = handle.info();
+    let profile = machine.profile();
+    if check_balloon(&info.os, &machine.arch(), profile.as_deref()) {
+        // Also runs on the verification boot after an offline install.
+        // modprobe accepts built-ins and needs no balloon device.
+        let output = handle
+            .exec(
+                vec!["modprobe".into(), "virtio_balloon".into()],
+                vec![],
+                None,
+                None,
+                Duration::from_secs(30),
+                None,
+            )
+            .await
+            .context("cannot run modprobe virtio_balloon in the template")?;
+        anyhow::ensure!(
+            output.exit_code == 0,
+            "modprobe virtio_balloon exited {}: {}",
+            output.exit_code,
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        log("virtio_balloon: loaded or built in\n".into());
+    }
     if fresh_install && info.os == "windows" && !is_legacy_agent(&info.agent_version) {
         let (_, report) = handle
             .pull_bytes(r"C:\ProgramData\vmlab\install-report.log", 64 * 1024)
@@ -106,9 +130,13 @@ pub async fn verify(
     Ok(Some(verified_version(
         info,
         staged,
-        machine.profile().as_deref(),
+        profile.as_deref(),
         log,
     )))
+}
+
+fn check_balloon(os: &str, arch: &str, profile: Option<&str>) -> bool {
+    os == "linux" && crate::qemu::qemu_arch(arch) == "x86_64" && profile == Some("linux-modern")
 }
 
 fn verify_windows_install(report: &str, log: &(dyn Fn(String) + Sync)) -> Result<()> {
@@ -180,6 +208,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn balloon_probe_is_for_modern_linux_on_kvm() {
+        let modern = Some("linux-modern");
+        assert!(check_balloon("linux", "x86_64", modern));
+        assert!(check_balloon("linux", "x86", modern));
+        assert!(!check_balloon("linux", "aarch64", modern));
+        assert!(!check_balloon("linux", "x86_64", Some("linux-generic")));
+        assert!(!check_balloon("windows", "x86_64", modern));
+    }
 
     #[test]
     fn windows_install_report_records_staging_and_reports_failures() {
