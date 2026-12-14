@@ -745,12 +745,10 @@ that the lead should know about.
   `:181-184`). The registry controls the tag anyway. The gap matters when a
   blob GET is redirected to another host, which may be plain HTTP
   (`:1422-1425`).
-- N3. Sums of sizes that the registry states can overflow:
-  `Download::new` (`src/oci/client.rs:1067`), `done` (`:1081`), the layer sum
-  (`src/oci/image/pull.rs:218`), and `next_subbuild`'s `n + 1`
-  (`src/template/store.rs:1075`) on a tag `1.0.18446744073709551615`. In a
-  debug build these panic. In a release build they wrap, and the build
-  counter restarts at 0.
+- N3. Fixed in card #2346. Template progress uses the checked download
+  total and rejects updates beyond it. Image pulls check the layer sum
+  and bound streamed progress by each declared size. `next_subbuild`
+  refuses exhausted counters such as `1.0.18446744073709551615`.
 - N4. `quote` (`src/template/meta.rs:830-845`) escapes five characters. The
   free-text fields of a config blob (`profile`, `firmware`, `display`,
   `cpu_model`, `origin`, `registry`, `agent_version`, a login's `user` and
