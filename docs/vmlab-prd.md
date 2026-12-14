@@ -119,6 +119,11 @@ An instance renames the lab, not its file: a fixed `host_port` (§9.8, §18) —
 
 All XDG paths respect the corresponding environment variables.
 
+`install.sh --fetch ASSET` saves the verified asset under its own name in the
+current directory and refuses any existing entry. During installation, a
+separate process cleans up the binary and fast-path staging directories if
+the worker copying or granting the files dies.
+
 ### Host configuration
 
 `~/.config/vmlab/config.wcl` imports `<vmlab-host.wcl>` and holds host-specific
@@ -514,7 +519,7 @@ Templates are distributable through standard OCI registries (GHCR, Docker Hub, H
   - *Pull.* `vmlab template pull <ref>#<variant>`, and a lab's registry reference with `#<variant>`, fetch the base, **the default variant** and the variant named; a bare reference fetches the base and the default; `--all-variants` fetches every variant. The default always comes along so that a bare reference resolves in the local store to the same variant it resolves to in the registry — a version holding a lone non-default variant would otherwise make that variant the default. A base the store already holds with the same digest is not downloaded again, nor a variant it holds with the same digest: only the missing overlays' chunks are fetched, and each arriving variant's block is merged into the local `template.wcl`, keeping the variants already installed. A variant the store holds with **another** digest — rebuilt and pushed again onto the same version — replaces the held overlay only when no clone in any registered lab is backed by it, the same in-use check a variant rebuild and `template rm` make: a clone is a delta against the overlay it was made from. While one is, a pull that only brought that variant along as the default keeps the held overlay and fetches the rest, and a pull that asked for it by name or with `--all-variants` is refused, naming the machines. Each overlay is reassembled into `variants/<variant>/disk.qcow2`, verified against its own digest and against the base it names, and set to the relative backing `../../disk.qcow2`. A lab whose machines name variants of one registry reference fetches them in one pull of that reference, and a machine naming a variant the store's copy lacks is a pull of that variant even when the version is cached.
   - *Older clients.* A client that predates variants pulling the version tag gets the base manifest — the base's chunks alone, its whole-image digest, a config blob it reads as before — and installs a valid base-only template; the variant annotations are annotations it ignores. Pointed at a `<version>--<variant>` tag, it refuses the manifest for its missing whole-image digest rather than assembling base and overlay into one image.
 - **Lab references.** A lab's `template =` may be a registry reference with an accompanying explicit `arch`; `vmlab up` pulls it if absent from the store (and never re-pulls implicitly when present — updates are explicit via `pull`).
-- **Auth.** Standard registry authentication, reusing existing Docker-style credential configuration/helpers where present so `ghcr.io` logins already on the machine just work. `vmlab template login` provided for standalone setups.
+- **Auth.** Standard registry authentication, reusing existing Docker-style credential configuration/helpers where present so `ghcr.io` logins already on the machine just work. `vmlab template login` provided for standalone setups. Concurrent vmlab logins serialize Docker config updates and refuse to overwrite external edits detected before replacement.
 
 
 ### 6.5 The `scratch` template
