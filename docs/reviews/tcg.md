@@ -484,6 +484,9 @@ These have no proving test, or are not faults.
   a list accepts a trailing comma. A type such as `%bv4294967295` is
   accepted, and `Interpreter::default_value` (`tcg/lib.rs:176`) would then
   allocate a 512 MiB mask. All three need a changed Jib text.
+  Fixed by card #2333. The parser decodes decimal escapes as bytes and
+  checks the resulting UTF-8, rejects trailing commas and caps type and
+  operation widths at 1,048,576 bits and fixed vectors at 1,048,576 elements.
 - N9. `LockstepMemory` (`tcg/lockstep.rs`) keeps the whole-memory
   reservation generation that card #9 replaced in `FlatMemory`. It is used
   only by the comparison tool, with one hart.

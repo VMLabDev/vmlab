@@ -132,6 +132,7 @@ impl DisplayServer {
         input: &crate::core::InputClient,
     ) -> io::Result<()> {
         let mut buttons = 0u8;
+        let mut warned_keysym = false;
         loop {
             match read::<1>(stream)?[0] {
                 0 => {
@@ -164,6 +165,10 @@ impl DisplayServer {
                             qcode: qcode.to_owned(),
                             down: b[0] != 0,
                         })?;
+                    } else if !warned_keysym {
+                        // Keysyms can reveal typed text. Report only the layout limitation.
+                        log::warn!("Ignoring unsupported RFB keysym (US keyboard layout only)");
+                        warned_keysym = true;
                     }
                 }
                 5 => {
