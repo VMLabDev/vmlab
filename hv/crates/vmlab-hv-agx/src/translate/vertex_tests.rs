@@ -577,6 +577,75 @@ fn a_load_of_rg11b10f_keeps_nans_infinities_denormals_and_the_largest_values() {
     }
 }
 
+/// GZ33u (K5 of GZ33n): a load of `rgb9e5` in the module gives the model's
+/// values, and the store's word of those values is the canonical word: the
+/// least exponent that holds the largest channel. Among the words are the
+/// least value (one at exponent 0, 2^-24), the largest (511 at exponent
+/// 31, 65408), zero, and four words of the copy of
+/// `b10g11r11_ufloat_pack32` into `e5b9g9r9_ufloat_pack32` on lavapipe,
+/// with the word the copy wrote (`measure/gz33u/e5.py`): the same values,
+/// other bits. dEQP compares the bits, so the copy fails, as on the chip
+/// (Mesa's `asahi-agx2-fails.txt`).
+#[test]
+fn a_load_of_rgb9e5_gives_the_values_whose_store_is_the_canonical_word() {
+    let word = |r: u32, g: u32, b: u32, e: u32| r | g << 9 | b << 18 | e << 27;
+    let f = |v: f32| v.to_bits();
+    let p = |e: i32| 2f32.powi(e);
+    // The word, its values, and the word a store of them writes.
+    let words: [(u32, [u32; 3], u32); 7] = [
+        (word(1, 0, 0, 0), [f(p(-24)), 0, 0], word(1, 0, 0, 0)),
+        (
+            word(511, 511, 511, 31),
+            [f(65408.0); 3],
+            word(511, 511, 511, 31),
+        ),
+        (0, [0, 0, 0], 0),
+        (
+            0x4010_0a01,
+            [f(p(-16)), f(5.0 * p(-16)), f(p(-14))],
+            0x1402_8040,
+        ),
+        (
+            0x51d4_728e,
+            [f(142.0 * p(-14)), f(57.0 * p(-14)), f(117.0 * p(-14))],
+            0x4ba8_e51c,
+        ),
+        (
+            0x52d4_ba97,
+            [f(151.0 * p(-14)), f(93.0 * p(-14)), f(181.0 * p(-14))],
+            0x4da9_752e,
+        ),
+        (
+            0x5294_aa95,
+            [f(149.0 * p(-14)), f(85.0 * p(-14)), f(165.0 * p(-14))],
+            0x4d29_552a,
+        ),
+    ];
+    let mut bytes = LOAD4;
+    for (k, bit) in [7usize, 8, 9, 48].into_iter().enumerate() {
+        set_bit(&mut bytes, bit, 13 & (1 << k) != 0);
+    }
+    let ins = decode_one(&bytes, 0).unwrap();
+    assert!(ins.disasm(0).contains("rgb9e5"), "{}", ins.disasm(0));
+    let format = TexelFormat::isa_packed("rgb9e5").unwrap();
+    let memory = Memory::new(VA, |i| {
+        if i % 4 == 0 {
+            words[(i / 4) % words.len()].0
+        } else {
+            0xdead_beef
+        }
+    });
+    let program = from_parts(&fetch_program(&bytes), None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    for (v, (w, want, stored)) in words.iter().enumerate() {
+        let want = [want[0], want[1], want[2], f(1.0)];
+        assert_eq!(format.decode([*w, 0, 0, 0]), want, "{w:#x}: the model");
+        let fx = run(&t.spirv, &uniforms(VA), &memory, v as u32).unwrap();
+        assert_eq!(fx.position, Some(want), "{w:#x}: the module");
+        assert_eq!(format.encode(want)[0], *stored, "{w:#x}: the store's word");
+    }
+}
+
 /// GZ31c: the words of three vertices in `rgb10a2`, R in the low bits:
 /// all ones, all zeros, and channels of 1023, 512, 1 and alpha 1.
 const RGB10A2_WORDS: [u32; 3] = [u32::MAX, 0, 1023 | 512 << 10 | 1 << 20 | 1 << 30];

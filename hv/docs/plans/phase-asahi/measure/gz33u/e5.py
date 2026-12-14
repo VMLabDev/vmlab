@@ -36,6 +36,8 @@ for case, ms in cases.items():
             groups[-1][1].extend(int(w, 16) for w in m.split(': ', 2)[2].split())
     after = [w for n, w in groups if n.startswith('after')]
     src = [w for n, w in groups if n.startswith('sampled')]
+    if not after:
+        continue
     first, last = after[0], after[-1]
     print(case.split('dEQP-VK.')[-1])
     print(f'  groups {len(groups)}: {len(after)} after a job, {len(src)} sampled')
@@ -71,3 +73,20 @@ for case, ms in cases.items():
         print(f'  {n:5d} {k}')
     nc = sum(1 for w in s if canon(w) != w)
     print(f'  {nc} of {len(s)} source words are not canonical')
+
+# The words of each e5b9g9r9 texture a kernel samples (the image a copy
+# back to a buffer reads): how many are not canonical, and the share of
+# random words that are not.
+for case, ms in cases.items():
+    tex = collections.OrderedDict()
+    for m in ms:
+        if ' part ' in m and m.split(': ', 2)[1].startswith('sampled'):
+            name = m.split(': ', 1)[0]
+            tex.setdefault(name, []).extend(int(w, 16) for w in m.split(': ', 2)[2].split())
+    for name, words in tex.items():
+        nc = [w for w in words if canon(w) != w]
+        print(f'{case.split("dEQP-VK.")[-1]}: {name}: sampled, {len(words)} words, {len(words) - nc.__len__()} canonical, {len(nc)} not')
+import random
+rng = random.Random(2259)
+sample = [rng.getrandbits(32) for _ in range(100000)]
+print(f'random words: {sum(1 for w in sample if canon(w) != w)} of {len(sample)} are not canonical')
