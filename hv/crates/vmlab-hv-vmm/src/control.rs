@@ -514,7 +514,8 @@ mod balloon_tests {
         mem.write_obj(10u32.to_le(), GuestAddress(0x1008)).unwrap();
         mem.write_obj(1u16.to_le(), GuestAddress(0x2002)).unwrap();
         mem.write_obj(4u16.to_le(), GuestAddress(0x4000)).unwrap();
-        mem.write_obj(4096u64.to_le(), GuestAddress(0x4002)).unwrap();
+        mem.write_obj(4096u64.to_le(), GuestAddress(0x4002))
+            .unwrap();
         {
             let mut transport = node.lock();
             let device = transport.device_mut();
