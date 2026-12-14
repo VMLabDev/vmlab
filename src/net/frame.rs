@@ -246,6 +246,7 @@ pub struct Ipv4View<'a> {
 // Each header view exposes its complete field surface, consumers or not.
 #[allow(dead_code)]
 impl<'a> Ipv4View<'a> {
+    /// Reject malformed lengths and invalid header checksums, including options.
     pub fn parse(buf: &'a [u8]) -> Option<Self> {
         if buf.len() < IPV4_MIN_HEADER_LEN {
             return None;
@@ -261,7 +262,8 @@ impl<'a> Ipv4View<'a> {
         if total_len < header_len || total_len > buf.len() {
             return None;
         }
-        Some(Self { buf })
+        let packet = Self { buf };
+        packet.checksum_valid().then_some(packet)
     }
 
     pub fn version(&self) -> u8 {
@@ -832,11 +834,10 @@ mod tests {
     }
 
     #[test]
-    fn ipv4_corrupt_checksum_detected() {
+    fn ipv4_rejects_corrupt_header() {
         let mut p = ipv4_build(IP_A, IP_B, IPPROTO_TCP, 64, b"x", 1).unwrap();
         p[8] = p[8].wrapping_add(1); // mutate TTL without fixing checksum
-        let v = Ipv4View::parse(&p).unwrap();
-        assert!(!v.checksum_valid());
+        assert!(Ipv4View::parse(&p).is_none());
     }
 
     #[test]
@@ -877,6 +878,9 @@ mod tests {
         assert_eq!(v.options(), &[0x01, 0x01, 0x01, 0x00]);
         assert_eq!(v.payload(), b"data");
         assert!(v.checksum_valid());
+
+        p[23] ^= 1; // Change the last option byte without updating the checksum.
+        assert!(Ipv4View::parse(&p).is_none());
     }
 
     #[test]
