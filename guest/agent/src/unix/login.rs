@@ -1067,7 +1067,11 @@ mod tests {
         let logins = Logins::for_container(root.to_str().unwrap());
         let session = logins.log_in("dev", true).unwrap();
         assert_eq!(session.account.uid, me);
-        assert!(!session.account.groups.contains(&4242), "{:?}", session.account.groups);
+        assert!(
+            !session.account.groups.contains(&4242),
+            "{:?}",
+            session.account.groups
+        );
     }
 
     /// Rootless container tooling puts its state in the runtime directory and
