@@ -59,8 +59,30 @@ impl std::fmt::Debug for TrunkPsk {
 }
 
 impl TrunkPsk {
-    pub fn new(value: String) -> Self {
-        Self(value)
+    /// The fewest characters a PSK may have. The trunk handshake gives a
+    /// peer an HMAC under the PSK over values it can see, so a PSK must
+    /// survive guessing offline at any rate (docs/reviews/networking.md N1):
+    /// 32 random characters from `openssl rand -base64 32` do.
+    pub const MIN_CHARS: usize = 32;
+
+    /// A PSK of at least [`TrunkPsk::MIN_CHARS`] characters, else why not.
+    pub fn parse(value: String) -> Result<Self> {
+        Self::check(&value)?;
+        Ok(Self(value))
+    }
+
+    /// Refuses a PSK shorter than [`TrunkPsk::MIN_CHARS`] characters. The
+    /// message never quotes the key.
+    pub fn check(value: &str) -> Result<()> {
+        let chars = value.chars().count();
+        anyhow::ensure!(
+            chars >= Self::MIN_CHARS,
+            "host.psk must be at least {} characters, and this one has {chars}: \
+             a captured or dialled trunk handshake lets a peer test guesses offline, \
+             so use a random key such as the output of `openssl rand -base64 32`",
+            Self::MIN_CHARS
+        );
+        Ok(())
     }
 
     pub fn expose(&self) -> &str {
@@ -333,7 +355,12 @@ impl HostConfig {
             if let Some(v) = r.int_in("disk_low_percent", 0, 100).unspan() {
                 cfg.disk_low_percent = v;
             }
-            cfg.psk = r.string("psk").unspan().map(TrunkPsk::new);
+            if let Some(v) = r.string("psk") {
+                match TrunkPsk::parse(v.value) {
+                    Ok(psk) => cfg.psk = Some(psk),
+                    Err(why) => r.issue_at(v.span, why.to_string()),
+                }
+            }
             if let Some(v) = r.string("apple_smc_osk") {
                 match AppleSmcOsk::parse(v.value) {
                     Ok(key) => cfg.apple_smc_osk = Some(key),
@@ -618,12 +645,37 @@ mod tests {
     #[test]
     fn the_psk_is_hidden_from_debug() {
         let host = HostConfig::parse(
-            "import <vmlab-host.wcl>\nhost { psk = \"sekrit-psk\" }",
+            "import <vmlab-host.wcl>\nhost { psk = \"sekrit-psk-0123456789abcdefghijklmn\" }",
             "<test>",
         )
         .unwrap();
         assert!(host.psk.is_some());
         assert!(!format!("{host:?}").contains("sekrit-psk"));
+    }
+
+    /// A short PSK is refused when the host config is read, not when a
+    /// trunk first opens, and the error never quotes it (config review N5,
+    /// networking review N1).
+    #[test]
+    fn a_short_psk_is_refused() {
+        for value in ["", "k", &"p".repeat(TrunkPsk::MIN_CHARS - 1)] {
+            let source = format!("import <vmlab-host.wcl>\nhost {{ psk = \"{value}\" }}");
+            let error = HostConfig::parse(&source, "<test>").unwrap_err();
+            assert!(
+                error.to_string().contains("at least 32 characters"),
+                "{error}"
+            );
+            if !value.is_empty() {
+                assert!(!format!("{error:?}").contains(&format!("\"{value}\"")));
+            }
+        }
+        let value = "p".repeat(TrunkPsk::MIN_CHARS);
+        let source = format!("import <vmlab-host.wcl>\nhost {{ psk = \"{value}\" }}");
+        let host = HostConfig::parse(&source, "<test>").unwrap();
+        assert_eq!(
+            host.psk.as_ref().map(TrunkPsk::expose),
+            Some(value.as_str())
+        );
     }
 
     #[test]
@@ -716,7 +768,7 @@ host {
   subnet_pool      = "10.99.0.0/16"
   dns_suffix       = "lab.local"
   disk_low_percent = 5
-  psk              = "sekrit"
+  psk              = "sekrit-0123456789abcdefghijklmnopq"
   trunk_port       = 13948
   oci_chunk_size   = 128MiB
   fastpath         = "sockmap"
@@ -734,7 +786,10 @@ host {
         assert_eq!(cfg.subnet_pool.to_string(), "10.99.0.0/16");
         assert_eq!(cfg.dns_suffix, "lab.local");
         assert_eq!(cfg.disk_low_percent, 5);
-        assert_eq!(cfg.psk.as_ref().map(TrunkPsk::expose), Some("sekrit"));
+        assert_eq!(
+            cfg.psk.as_ref().map(TrunkPsk::expose),
+            Some("sekrit-0123456789abcdefghijklmnopq")
+        );
         assert_eq!(cfg.trunk_port, 13948);
         assert_eq!(cfg.oci_chunk_size, 128 << 20);
         assert_eq!(cfg.fastpath, crate::net::fastpath::FastpathMode::Sockmap);
