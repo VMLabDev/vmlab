@@ -267,6 +267,9 @@ pub struct Shader {
     /// The probe form of such a program, and where its real form is read
     /// from once the probe has run.
     pub probe: Option<Source>,
+    /// GD38 (GZ33w): which of its keys at computed offsets depend on a
+    /// value the probe makes zero, for the name of a refusal.
+    pub dependence: translate::Dependence,
     /// The real form's table: element `i` at binding
     /// [`translate::TABLE_BINDING`] `+ i`, the texture of the draw's key `i`.
     pub table: Vec<TextureUse>,
@@ -279,6 +282,10 @@ pub struct Shader {
     pub table_samplers: Vec<HostSampler>,
     /// A vertex shader that writes `Layer` (GZ26b2b).
     pub layer: bool,
+    /// GZ34d: where such a shader writes the layer and the viewport again
+    /// as one float, for the geometry shader of wide lines in parts
+    /// (`translate::Interface::layer_varying`).
+    pub layer_varying: Option<(u32, u32)>,
     /// The user clip distances a vertex shader writes to `ClipDistance`
     /// (GZ31k): its draw needs the host's `shaderClipDistance` and as many
     /// `maxClipDistances`.
@@ -332,10 +339,12 @@ impl Shader {
             point_check: false,
             stores: false,
             probe: None,
+            dependence: translate::Dependence::default(),
             table: Vec::new(),
             table_blank: None,
             table_samplers: Vec::new(),
             layer: false,
+            layer_varying: None,
             clip_distances: 0,
             sample_offsets: false,
             primitive_id: false,
@@ -865,6 +874,13 @@ impl Plan {
     pub fn checks_points(&self, d: &Draw) -> bool {
         self.shaders[d.vs].point_check
             && (d.topology == Topology::Points || d.raster.polygon == PolygonMode::Point)
+    }
+
+    /// GD38 (GZ33w): the dependence of the keys of `d`'s two programs.
+    pub fn dependence(&self, d: &Draw) -> translate::Dependence {
+        self.shaders[d.vs]
+            .dependence
+            .and(self.shaders[d.fs].dependence)
     }
 
     /// Whether a draw runs a probe first: a shader of it is in the probe
@@ -2332,6 +2348,9 @@ fn build(
     };
     // GZ24: a texture at a computed offset is the probe form until the
     // draw's probe has run, then the table of the descriptors it found.
+    // GD38 (GZ33w): the name a refusal of its table takes.
+    let dependence =
+        translate::dependent_keys(&program).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     let computed = match table {
         None if translate::computed_samples(&program)
             .map_err(|e| format!("{what} at {va:#x}: {e}"))?
@@ -2572,10 +2591,12 @@ fn build(
         point_check: i.checks_point_size,
         stores: i.stores,
         probe: (computed == Computed::Probe).then_some(source),
+        dependence,
         table: table_uses,
         table_blank,
         table_samplers,
         layer: i.layer,
+        layer_varying: i.layer_varying,
         clip_distances: i.clip_distances,
         sample_offsets: i.sample_offsets,
         primitive_id: i.primitive_id,
@@ -3493,6 +3514,27 @@ pub fn table_classes(table: &Table) -> Result<Vec<(translate::Tag, Class)>, Stri
     Ok(out)
 }
 
+/// GD38 (GZ33w): `why`, a refusal of the table of `what` (a draw or a
+/// launch), with the name of rung 3 and the count of its dependent places
+/// first when the program is dependent.
+pub fn dependent_refusal(dependence: translate::Dependence, what: &str, why: String) -> String {
+    if dependence.dependent() {
+        format!("{what}: {}: {why}", dependence.name())
+    } else {
+        format!("{what}: {why}")
+    }
+}
+
+/// GD38 (GZ33w): the name of the rung for a line of GX16, or nothing for a
+/// program that is not dependent.
+pub fn dependent_note(dependence: translate::Dependence) -> String {
+    if dependence.dependent() {
+        format!("; {}", dependence.name())
+    } else {
+        String::new()
+    }
+}
+
 /// The real form of each probed draw of `plan` (GZ24): the descriptor at
 /// each key of its set, read from guest memory, and its shaders in the
 /// probe form translated again with the table of those, as new shaders of
@@ -3509,15 +3551,19 @@ pub fn resolve(
 ) -> Result<(), String> {
     for p in probed {
         let n = p.draw;
-        let what = |why: String| format!("draw {n}: {why}");
         if n >= plan.draws.len() {
-            return Err(what("a probe of no draw".into()));
+            return Err(format!("draw {n}: a probe of no draw"));
         }
+        // GD38 (GZ33w): every refusal of the table of a dependent draw
+        // names rung 3 and its places.
+        let dependence = plan.dependence(&plan.draws[n]);
+        let what = |why: String| dependent_refusal(dependence, &format!("draw {n}"), why);
         let keys = probe_set::table_keys(&p.keys).map_err(what)?;
         if p.lost != 0 {
             log::warn!(
-                "apple/agx: GX16: the probe of draw {n} lost {} key(s) of textures at computed offsets (rung 3 of GD18): their samples give zero",
-                p.lost
+                "apple/agx: GX16: the probe of draw {n} lost {} key(s) of textures at computed offsets (rung 3 of GD18{}): their samples give zero",
+                p.lost,
+                dependent_note(dependence)
             );
         }
         let descriptors = read_table(users, slot, &keys).map_err(what)?;

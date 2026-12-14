@@ -148,6 +148,16 @@ pub(super) struct FragState {
     /// ([`plain_writes_tested`]): the program runs the tests at a
     /// `sample_mask` or before it, not at a `zs_emit`.
     plain_writes_tested: bool,
+    /// GZ33z: the program has a `zs_emit`, which runs the tests where the
+    /// AGX runs them, so a `sample_mask` runs none (rule 5 of Mesa's
+    /// `agx_nir_lower_sample_mask.c`).
+    tests_at_zs_emit: bool,
+    /// GZ33z: the samples whose `zs_emit` depth is a NaN, which fail the
+    /// depth test (`Tx::nan_bits`), a private mask; `None` in a program with
+    /// no `zs_emit` of depth.
+    nan_failed: Option<Id>,
+    /// GZ33z: the `SampleMask` input (`gl_SampleMaskIn`).
+    sample_mask_in: Option<Id>,
 }
 
 /// Where an iterator interpolates.
@@ -817,7 +827,17 @@ impl Tx<'_> {
             // holds every component and the host attachment takes all of
             // them. lavapipe wrote every component of an integer attachment
             // whose write mask was partial.
-            if class != Class::Float && self.partial_store(code, offset, rt) {
+            //
+            // GZ34c: so does a target whose stores can leave out one of
+            // the draw's samples (`some_samples_store`): the sample a
+            // store leaves out keeps the tile's value on the AGX, where
+            // the host would take the output's 0. Mesa's epilog masks the
+            // stores so after a discard in a program of
+            // `early_fragment_tests` (`masked_samples` of
+            // `agx_nir_prolog_epilog.c`), whose tests already ran.
+            if (class != Class::Float && self.partial_store(code, offset, rt))
+                || some_samples_store(code, offset, self.bindings.samples)
+            {
                 self.load_tile(rt, class)
                     .map_err(|w| outside(ins, "main", w))?;
                 continue;
@@ -837,11 +857,28 @@ impl Tx<'_> {
             width: 32,
             signed: true,
         };
+        // GZ33z: a `zs_emit` of depth can fail its samples by a NaN depth
+        // (`nan_bits`), which the program says through `SampleMask`.
+        let depth_emit = code
+            .iter()
+            .filter(|i| i.op == Op::ZsEmit)
+            .any(|i| zs_parts(&i.srcs[1]).is_some_and(|(d, _)| d.is_some()));
+        if depth_emit && self.fs.nan_failed.is_none() {
+            let failed = self.m.variable(num::SC_PRIVATE, &u32_type());
+            let zero = self.m.constant_u32(0);
+            self.m.emit_void(op::STORE, &[failed, zero]);
+            self.fs.nan_failed = Some(failed);
+        }
         if code.iter().any(|i| i.op == Op::SampleMask) && self.fs.killed.is_none() {
             let killed = self.m.variable(num::SC_PRIVATE, &u32_type());
             let zero = self.m.constant_u32(0);
             self.m.emit_void(op::STORE, &[killed, zero]);
             self.fs.killed = Some(killed);
+        }
+        if (self.fs.killed.is_some() || self.fs.nan_failed.is_some())
+            && self.fs.sample_mask.is_none()
+        {
+            let zero = self.m.constant_u32(0);
             let arr = Type::Array(Box::new(int.clone()), 1);
             let out = self.m.variable(num::SC_OUTPUT, &arr);
             self.m
@@ -912,6 +949,7 @@ impl Tx<'_> {
         let Some(tests) = self.bindings.zs_tests else {
             return;
         };
+        self.fs.tests_at_zs_emit = code.iter().any(|i| i.op == Op::ZsEmit);
         let plain = plain_writes_tested(code);
         if !plain && !code.iter().any(|i| i.op == Op::Imgw) {
             return;
@@ -1015,6 +1053,17 @@ impl Tx<'_> {
             return;
         };
         let mut pass = self.m.constant_bool(true);
+        // GZ33z: a NaN depth the program wrote fails the depth test,
+        // whatever its compare function (`Self::nan_bits`).
+        if let Some(v) = self.fs.frag_depth
+            && self.fs.nan_failed.is_some()
+        {
+            let z = self.m.emit(op::LOAD, &Type::Float, &[v]);
+            let bits = self.m.emit(op::BITCAST, &u32_type(), &[z]);
+            let nan = self.nan_bits(bits);
+            let ok = self.m.emit(op::LOGICAL_NOT, &Type::Bool, &[nan]);
+            pass = self.m.emit(op::LOGICAL_AND, &Type::Bool, &[pass, ok]);
+        }
         if let (Some(compare), Some(input)) = (tests.depth, self.fs.depth_input) {
             let mut z = match self.fs.frag_depth {
                 Some(v) => self.m.emit(op::LOAD, &Type::Float, &[v]),
@@ -1090,11 +1139,23 @@ impl Tx<'_> {
 
     /// GZ33r: [`Self::tests_passed`] for a plain `store` or `atomic`, where
     /// the program gates them ([`plain_writes_tested`]); `None` elsewhere.
+    ///
+    /// GZ33z (N2 of #2253): and on the invocation's live samples in a
+    /// program with a `sample_mask` ([`Self::has_live_sample`]). The AGX
+    /// predicates a plain store of a thread with no live sample, and Mesa
+    /// guards an atomic in software with the same condition
+    /// (`agx_nir_lower_frag_sidefx.c`, `nir_lower_helper_writes`).
     pub(super) fn plain_write_passed(&mut self) -> Option<Id> {
-        if !self.fs.plain_writes_tested {
-            return None;
+        let live = self.has_live_sample();
+        let passed = if self.fs.plain_writes_tested {
+            self.tests_passed()
+        } else {
+            None
+        };
+        match (live, passed) {
+            (Some(l), Some(p)) => Some(self.m.emit(op::LOGICAL_AND, &Type::Bool, &[l, p])),
+            (l, p) => l.or(p),
         }
-        self.tests_passed()
     }
 
     /// `internal_coverage_mask` of a fragment program (GZ26b4, and S4 of
@@ -1112,37 +1173,41 @@ impl Tx<'_> {
             let zero = self.m.constant_u32(0);
             bit = self.m.emit(op::SELECT, &u32_type(), &[passed, bit, zero]);
         }
-        let Some(killed) = self.fs.killed else {
+        let Some(dead) = self.dead_samples() else {
             return bit;
         };
-        let killed = self.m.emit(op::LOAD, &u32_type(), &[killed]);
-        let live = self.m.emit(op::NOT, &u32_type(), &[killed]);
+        let live = self.m.emit(op::NOT, &u32_type(), &[dead]);
         self.m.emit(op::BITWISE_AND, &u32_type(), &[bit, live])
     }
 
-    pub(super) fn sample_mask(&mut self, ins: &Instr) -> Result<(), String> {
-        if self.stage != Stage::Fragment {
-            return Err("sample_mask outside a fragment program".into());
+    /// GZ33z: the samples of the pixel that `sample_mask` killed so far,
+    /// and those whose `zs_emit` depth is a NaN; `None` where the program
+    /// has neither.
+    fn dead_samples(&mut self) -> Option<Id> {
+        let u = u32_type();
+        let killed = self.fs.killed.map(|k| self.m.emit(op::LOAD, &u, &[k]));
+        let failed = self.fs.nan_failed.map(|f| self.m.emit(op::LOAD, &u, &[f]));
+        match (killed, failed) {
+            (Some(k), Some(f)) => Some(self.m.emit(op::BITWISE_OR, &u, &[k, f])),
+            (k, f) => k.or(f),
         }
-        let target = self.samples(&ins.srcs[0])?;
-        let live = self.samples(&ins.srcs[1])?;
-        let (killed, out) = self
+    }
+
+    /// GZ33z: write `SampleMask`, every sample less the dead ones
+    /// ([`Self::dead_samples`]).
+    fn write_sample_mask(&mut self) -> Result<(), String> {
+        let out = self
             .fs
-            .killed
-            .zip(self.fs.sample_mask)
-            .ok_or("a sample_mask the prologue did not see")?;
+            .sample_mask
+            .ok_or("a sample_mask or zs_emit the prologue did not see")?;
+        let Some(dead) = self.dead_samples() else {
+            return Ok(());
+        };
         let int = Type::Int {
             width: 32,
             signed: true,
         };
-        let not_live = self.m.emit(op::NOT, &u32_type(), &[live]);
-        let kill = self
-            .m
-            .emit(op::BITWISE_AND, &u32_type(), &[target, not_live]);
-        let old = self.m.emit(op::LOAD, &u32_type(), &[killed]);
-        let now = self.m.emit(op::BITWISE_OR, &u32_type(), &[old, kill]);
-        self.m.emit_void(op::STORE, &[killed, now]);
-        let keep = self.m.emit(op::NOT, &u32_type(), &[now]);
+        let keep = self.m.emit(op::NOT, &u32_type(), &[dead]);
         let keep = self.m.emit(op::BITCAST, &int, &[keep]);
         let zero = self.m.constant_u32(0);
         let ptr = self.m.emit(
@@ -1151,9 +1216,81 @@ impl Tx<'_> {
             &[out, zero],
         );
         self.m.emit_void(op::STORE, &[ptr, keep]);
+        Ok(())
+    }
+
+    /// GZ33z: whether the 32 bits `bits` are a NaN float, by integer
+    /// operations: a module with `OpIsNan` needs the host's
+    /// `SignedZeroInfNanPreserve` (GZ32d).
+    fn nan_bits(&mut self, bits: Id) -> Id {
+        let u = u32_type();
+        let abs = self.m.constant_u32(0x7fff_ffff);
+        let inf = self.m.constant_u32(0x7f80_0000);
+        let magnitude = self.m.emit(op::BITWISE_AND, &u, &[bits, abs]);
+        self.m
+            .emit(op::U_GREATER_THAN, &Type::Bool, &[magnitude, inf])
+    }
+
+    /// GZ33z (N2 of #2253): whether the invocation still has a live
+    /// sample: one of `SampleMask`'s input (`gl_SampleMaskIn`, the
+    /// invocation's samples) that no `sample_mask` killed so far. A NaN
+    /// depth of a `zs_emit` does not count: its tests are late, and a
+    /// write still happens for the sample (`agx_nir_lower_frag_sidefx.c`).
+    /// `None` in a program with no `sample_mask`.
+    pub(super) fn has_live_sample(&mut self) -> Option<Id> {
+        let killed = self.fs.killed?;
+        let int = Type::Int {
+            width: 32,
+            signed: true,
+        };
+        let var = match self.fs.sample_mask_in {
+            Some(v) => v,
+            None => {
+                let arr = Type::Array(Box::new(int.clone()), 1);
+                let v = self.input(&arr, num::BUILTIN_SAMPLE_MASK);
+                self.fs.sample_mask_in = Some(v);
+                v
+            }
+        };
+        let u = u32_type();
+        let zero = self.m.constant_u32(0);
+        let ptr = self.m.emit(
+            op::ACCESS_CHAIN,
+            &Type::Pointer(num::SC_INPUT, Box::new(int.clone())),
+            &[var, zero],
+        );
+        let covered = self.m.emit(op::LOAD, &int, &[ptr]);
+        let covered = self.m.emit(op::BITCAST, &u, &[covered]);
+        let killed = self.m.emit(op::LOAD, &u, &[killed]);
+        let live = self.m.emit(op::NOT, &u, &[killed]);
+        let live = self.m.emit(op::BITWISE_AND, &u, &[covered, live]);
+        Some(self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[live, zero]))
+    }
+
+    pub(super) fn sample_mask(&mut self, ins: &Instr) -> Result<(), String> {
+        if self.stage != Stage::Fragment {
+            return Err("sample_mask outside a fragment program".into());
+        }
+        let target = self.samples(&ins.srcs[0])?;
+        let live = self.samples(&ins.srcs[1])?;
+        let killed = self
+            .fs
+            .killed
+            .ok_or("a sample_mask the prologue did not see")?;
+        let not_live = self.m.emit(op::NOT, &u32_type(), &[live]);
+        let kill = self
+            .m
+            .emit(op::BITWISE_AND, &u32_type(), &[target, not_live]);
+        let old = self.m.emit(op::LOAD, &u32_type(), &[killed]);
+        let now = self.m.emit(op::BITWISE_OR, &u32_type(), &[old, kill]);
+        self.m.emit_void(op::STORE, &[killed, now]);
+        self.write_sample_mask()?;
+        let zero = self.m.constant_u32(0);
         // GZ33j (C8 of GZ33c): a sample it names and keeps live runs the
-        // draw's tests here, as Mesa's `sample_mask` does.
-        if self.fs.passed.is_some() {
+        // draw's tests here, as Mesa's `sample_mask` does. GZ33z: not in a
+        // program with a `zs_emit`, which runs them there and only there
+        // (rule 5 of `agx_nir_lower_sample_mask.c`).
+        if self.fs.passed.is_some() && !self.fs.tests_at_zs_emit {
             let bit = self.sample_bit();
             let named = self.m.emit(op::BITWISE_AND, &u32_type(), &[target, live]);
             let named = self.m.emit(op::BITWISE_AND, &u32_type(), &[bit, named]);
@@ -1198,6 +1335,30 @@ impl Tx<'_> {
                 f = self.m.emit(op::SELECT, &Type::Float, &[hit, f, old]);
             }
             self.m.emit_void(op::STORE, &[var, f]);
+            // GZ33z: a NaN depth fails the depth test of the samples it is
+            // written for, whatever the compare function: Mesa makes a
+            // draw whose depth test is `NEVER` and whose shader writes
+            // memory test `ALWAYS` and write the depth NaN
+            // (`insert_z_write`, `force_never_in_shader` of
+            // `hk_cmd_draw.c`), "to work around the hardware discarding
+            // depth=NEVER". The host tests no NaN so, so the program drops
+            // those samples from `SampleMask`.
+            let failed = self
+                .fs
+                .nan_failed
+                .ok_or("a zs_emit the prologue did not see")?;
+            let u = u32_type();
+            let named = match mask.kind {
+                Kind::Imm if mask.value & 0xff == 0xff => self.m.constant_u32(u32::MAX),
+                _ => self.samples(&mask)?,
+            };
+            let nan = self.nan_bits(bits);
+            let zero = self.m.constant_u32(0);
+            let drop = self.m.emit(op::SELECT, &u, &[nan, named, zero]);
+            let old = self.m.emit(op::LOAD, &u, &[failed]);
+            let now = self.m.emit(op::BITWISE_OR, &u, &[old, drop]);
+            self.m.emit_void(op::STORE, &[failed, now]);
+            self.write_sample_mask()?;
         }
         if let Some(h) = stencil {
             let int = Type::Int {
@@ -1220,6 +1381,37 @@ impl Tx<'_> {
         self.run_tests(hit);
         Ok(())
     }
+}
+
+/// GZ34c: whether the `st_tile`s of the target at tile offset `offset`
+/// can leave out one of the draw's `samples` samples.
+///
+/// - The immediates of their sample masks miss one. A background program
+///   of a multisampled target stores each sample by an immediate of its
+///   own, which together name every sample.
+/// - One has its sample mask in a register, in a program with a
+///   `sample_mask`. Mesa masks the colour so after a discard in a program
+///   of `early_fragment_tests`, whose tests ran at the start by a
+///   `sample_mask` of every sample (`run_tests_at_start`; rule 4 of
+///   `agx_nir_lower_sample_mask.c`). A program with no `sample_mask` has
+///   no discard, and a register there is the sample of a loop over every
+///   sample (GZ9d, a multisampled background program), which leaves none
+///   out.
+fn some_samples_store(code: &[Instr], offset: u32, samples: u32) -> bool {
+    let every = (1u32 << samples.clamp(1, 8)) - 1;
+    let discards = code.iter().any(|i| i.op == Op::SampleMask);
+    let mut named = 0;
+    for i in code
+        .iter()
+        .filter(|i| i.op == Op::StTile && i.immediate("offset") == Some(u64::from(offset)))
+    {
+        match i.srcs.get(2) {
+            Some(s) if s.kind == Kind::Imm => named |= s.value as u32,
+            _ if discards => return true,
+            _ => named = every,
+        }
+    }
+    named & every != every
 }
 
 /// GZ33r (C8 of GZ33c, N2 of GZ33o): whether the draw's tests gate a

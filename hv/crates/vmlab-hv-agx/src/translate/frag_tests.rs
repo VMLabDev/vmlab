@@ -498,6 +498,111 @@ fn a_partial_store_into_an_integer_target_loads_the_target_and_writes_all() {
     );
 }
 
+/// `ldimm r4l, 1.0`, `ldimm r4h, 1.0`, `ldimm r5l, 1.0` and `ldimm r5h,
+/// 1.0` (half floats): the colour a [`store_of_samples`] writes.
+const WHITE_R4_R5: [&str; 4] = ["6210003c", "6212003c", "6214003c", "6216003c"];
+
+/// `st_tile r4l_r4h_r5l_r5h, 0, <samples>, 0, u8norm, xyzw` (GZ34c): the
+/// samples in `r6l` (`ldimm r6l, <samples>` first, after a
+/// [`SAMPLE_MASK_ALL`], as Mesa's early tests of a program that discards)
+/// or as an immediate.
+fn store_of_samples(samples: Option<u16>) -> Vec<String> {
+    let mut code: Vec<String> = vec![SAMPLE_MASK_ALL.into()];
+    code.extend(WHITE_R4_R5.iter().map(|s| s.to_string()));
+    match samples {
+        Some(m) => {
+            code.push(format!("6218{:02x}{:02x}", m & 0xff, m >> 8));
+            code.push("09104004f0300000".into());
+        }
+        None => code.push("09100004f0000000".into()),
+    }
+    code
+}
+
+/// GZ34c: a `st_tile` of some samples (its sample mask in a register, or
+/// an immediate that does not name every sample) starts its target at the
+/// tile's value, read as an input attachment: a sample it leaves out keeps
+/// what the tile had, as on the AGX, where before the host wrote the
+/// output's 0 into it. Mesa's epilog masks the colour so after a
+/// `gl_SampleMask` of a program of `early_fragment_tests`
+/// (`fragment_operations.early_fragment.sample_count_early_fragment_tests_depth_samples_4`
+/// wrote alpha 0 into the samples the shader dropped).
+#[test]
+fn a_store_of_some_samples_keeps_the_tile_in_the_samples_it_leaves_out() {
+    let b = bindings(Vec::new());
+    let tile = [
+        0.25f32.to_bits(),
+        0.5f32.to_bits(),
+        0.75f32.to_bits(),
+        1.0f32.to_bits(),
+    ];
+    let colour = |samples: Option<u16>| -> ([f32; 4], usize) {
+        let mut main = vec!["480c0000".to_string()];
+        main.extend(store_of_samples(samples));
+        main.push("8800".into());
+        let main: Vec<&str> = main.iter().map(String::as_str).collect();
+        let program = from_parts(&hex(&main), None).unwrap();
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        let none = |_, _, _, _| [0u32; 4];
+        let read = |_, _, _, _| tile;
+        let words = [0u32; 16];
+        let env = Env {
+            frag_coord: [0.5, 0.5, 0.5, 1.0],
+            sample_id: 0,
+            invocation: [0, 0, 0],
+            uniforms: &words,
+            fetch: &none,
+            read: &read,
+            inputs: &input,
+            sample: &exec::no_samples,
+            vertex: [0; 2],
+            push: &[],
+            memory: &exec::no_memory,
+        };
+        let e = exec::run(&t.spirv, &env).unwrap();
+        (
+            e.outputs[&0].map(f32::from_bits),
+            t.interface.attachments.len(),
+        )
+    };
+    let tile = tile.map(f32::from_bits);
+    // The register names no sample: the tile's value, read.
+    assert_eq!(colour(Some(0)), (tile, 1));
+    // It names the invocation's sample 0: the store's white.
+    assert_eq!(colour(Some(1)), ([1.0; 4], 1));
+    // It names sample 1 only: the tile's value.
+    assert_eq!(colour(Some(2)), (tile, 1));
+    // An immediate of no sample: the tile's value.
+    assert_eq!(colour(None), (tile, 1));
+    // A store of every sample reads no tile.
+    let program = from_parts(&hex(&[STORE]), None).unwrap();
+    let t = translate(&program, Stage::Fragment, &b).unwrap();
+    assert!(t.interface.attachments.is_empty());
+    // Nor do stores of sample 0 and of sample 1, by immediates, of a
+    // target of two samples, as a background program writes one; of four
+    // samples they leave out 2 and 3, and read it.
+    let mut main: Vec<&str> = WHITE_R4_R5.to_vec();
+    main.extend(["09100004f0040000", "09100004f0080000", "8800"]);
+    let program = from_parts(&hex(&main), None).unwrap();
+    let reads = |samples: u32| {
+        let b = Bindings {
+            samples,
+            ..bindings(Vec::new())
+        };
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        t.interface.attachments.len()
+    };
+    assert_eq!(reads(2), 0);
+    assert_eq!(reads(4), 1);
+    // A store whose samples are in a register, in a program with no
+    // `sample_mask`, is of a loop over every sample: it reads no tile.
+    let mut main: Vec<&str> = WHITE_R4_R5.to_vec();
+    main.extend(["62180100", "09104004f0300000", "8800"]);
+    let program = from_parts(&hex(&main), None).unwrap();
+    let t = translate(&program, Stage::Fragment, &b).unwrap();
+    assert!(t.interface.attachments.is_empty());
+}
+
 /// `sample_mask 255, 255`: Mesa's early test of every sample
 /// (`agx_nir_lower_sample_mask.c`, `run_tests_at_start`).
 const SAMPLE_MASK_ALL: &str = "c17fbf0f";
@@ -526,6 +631,19 @@ fn write_under_tests(
     tests: Option<crate::translate::ZsTests>,
     old: f32,
 ) -> (u32, bool) {
+    let (word, depth_input, _) = write_under_tests_mask(head, write, tail, tests, old);
+    (word, depth_input)
+}
+
+/// [`write_under_tests`], and the bit of the invocation's sample 0 in the
+/// `SampleMask` the program wrote (GZ33z).
+fn write_under_tests_mask(
+    head: &[&str],
+    write: [&str; 3],
+    tail: &[&str],
+    tests: Option<crate::translate::ZsTests>,
+    old: f32,
+) -> (u32, bool, Option<u32>) {
     use crate::translate::{DEPTH_INPUT_BINDING, PAGE, TABLE_SECOND, TABLE_TOP};
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -595,9 +713,13 @@ fn write_under_tests(
         push: &push,
         memory: &memory,
     };
-    exec::run_device(&t.spirv, &env, &store).unwrap();
+    let effects = exec::run_device(&t.spirv, &env, &store).unwrap();
     let after = words.borrow()[&DEVICE_PAGE];
-    (after, t.interface.depth_input)
+    (
+        after,
+        t.interface.depth_input,
+        effects.sample_mask.map(|m| m & 1),
+    )
 }
 
 /// GZ33r (N2 of GZ33o, C8 of GZ33c): a plain `store` and an `atomic` to
@@ -657,6 +779,78 @@ fn a_plain_store_and_an_atomic_wait_for_the_tests_where_the_agx_runs_them() {
             write_under_tests(&[SAMPLE_MASK_ALL], write, &ZS_EMIT_QUARTER, greater, 0.5),
             (done, false),
             "{what} after a sample_mask in a program that tests at its zs_emit"
+        );
+    }
+}
+
+/// `sample_mask 255, 0`: Mesa's discard of every sample
+/// (`agx_nir_lower_sample_mask.c`).
+const SAMPLE_MASK_KILL: &str = "c17f8003";
+
+/// `zs_emit r0h, r2` of every sample at the depth NaN, after `ldimm r1l,
+/// 1`, `and r0h, 255, r1l` and `ldimm r2, 0x7fc00000`.
+const ZS_EMIT_NAN: [&str; 4] = ["62040100", "7e023f20840c", "62090000c07f", "41020420"];
+
+/// GZ33z (`rasterization.frag_side_effects.*.depth_never`): Mesa draws a
+/// depth test of `NEVER` whose shader writes memory with the AGX's test
+/// `ALWAYS` and a `zs_emit` of a NaN depth (`insert_z_write`,
+/// `force_never_in_shader`), which fails the AGX's test. The host passes
+/// it, so the program drops the samples of a NaN depth from `SampleMask`:
+/// no colour and no depth are written, and the write to memory before or
+/// after the `zs_emit` still happens, as the late tests of Vulkan want. A
+/// depth that is a number keeps every sample.
+#[test]
+fn a_nan_depth_of_a_zs_emit_fails_its_samples_and_keeps_the_side_effects() {
+    for (write, what, done) in [(PLAIN_STORE, "store", 7), (ATOMIC_ADD, "atomic", 6)] {
+        assert_eq!(
+            write_under_tests_mask(&ZS_EMIT_NAN, write, &[], None, 0.5),
+            (done, false, Some(0)),
+            "{what} after a zs_emit of NaN: a write, the sample dropped"
+        );
+        assert_eq!(
+            write_under_tests_mask(&[], write, &ZS_EMIT_NAN, None, 0.5),
+            (done, false, Some(0)),
+            "{what} before a zs_emit of NaN: a write, the sample dropped"
+        );
+        assert_eq!(
+            write_under_tests_mask(&ZS_EMIT_QUARTER, write, &[], None, 0.5),
+            (done, false, Some(1)),
+            "{what} after a zs_emit of 0.25: a write, the sample kept"
+        );
+    }
+}
+
+/// GZ33z (N2 of #2253): the AGX predicates a plain store of a thread with
+/// no live sample, and Mesa guards an atomic so in software
+/// (`agx_nir_lower_frag_sidefx.c`, `nir_lower_helper_writes`): after a
+/// `sample_mask 255, 0` (a discard) neither writes, with tests or
+/// without. Before it both do, and a `sample_mask` that keeps the sample
+/// live leaves the write to the tests (GZ33r).
+#[test]
+fn a_plain_store_and_an_atomic_wait_for_a_live_sample() {
+    use crate::translate::ZsTests;
+
+    let greater = Some(ZsTests {
+        depth: Some(4),
+        ..ZsTests::default()
+    });
+    for (write, what, done) in [(PLAIN_STORE, "store", 7), (ATOMIC_ADD, "atomic", 6)] {
+        for (tests, old) in [(None, 0.5), (greater, 0.0)] {
+            assert_eq!(
+                write_under_tests_mask(&[SAMPLE_MASK_KILL], write, &[], tests, old),
+                (1, tests.is_some(), Some(0)),
+                "{what} after a discard ({tests:?}): no write"
+            );
+            assert_eq!(
+                write_under_tests_mask(&[], write, &[SAMPLE_MASK_KILL], tests, old).0,
+                done,
+                "{what} before a discard ({tests:?}): a write"
+            );
+        }
+        assert_eq!(
+            write_under_tests(&[SAMPLE_MASK_ALL], write, &[], greater, 0.0),
+            (done, true),
+            "{what} after a sample_mask that tests and keeps the sample"
         );
     }
 }

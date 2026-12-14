@@ -2310,7 +2310,7 @@ fn triangle_scene_drawn(
     scissor: [u64; 4],
     one_draw: bool,
 ) -> Scene {
-    triangle_scene_with(vertices, cull_back, scissor, one_draw, None)
+    triangle_scene_with(vertices, cull_back, scissor, one_draw, None, None)
 }
 
 /// The triangle scene's vertices drawn as points of `size` pixels, in one
@@ -2322,6 +2322,22 @@ fn points_scene(vertices: &[[f32; 2]], size: f32) -> Scene {
         [0, 0, WIDTH.into(), HEIGHT.into()],
         true,
         Some(size),
+        None,
+    )
+}
+
+/// GZ34a: the triangle scene's vertices as one draw of Bresenham lines
+/// (the `Cull` word's `Primitive MSAA`, as Mesa's Vulkan driver writes a
+/// pipeline of `VK_LINE_RASTERIZATION_MODE_BRESENHAM`), each pair a line,
+/// with the front `Fragment face` word's `Line width` `width`.
+fn lines_scene(vertices: &[[f32; 2]], width: u64) -> Scene {
+    triangle_scene_with(
+        vertices,
+        false,
+        [0, 0, WIDTH.into(), HEIGHT.into()],
+        true,
+        None,
+        Some(width),
     )
 }
 
@@ -2333,6 +2349,7 @@ fn triangle_scene_with(
     scissor: [u64; 4],
     one_draw: bool,
     points: Option<f32>,
+    lines: Option<u64>,
 ) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
@@ -2433,7 +2450,11 @@ fn triangle_scene_with(
         pack("Fragment control", &[("Scissor enable", 1)]),
         pack(
             "Fragment face",
-            &[("Depth function", 7), ("Disable depth write", 1)],
+            &[
+                ("Depth function", 7),
+                ("Disable depth write", 1),
+                ("Line width", lines.unwrap_or(15)),
+            ],
         ),
         pack(
             "Fragment face",
@@ -2461,6 +2482,7 @@ fn triangle_scene_with(
                 ("Front face CCW", 0),
                 ("Cull back", u64::from(cull_back)),
                 ("Flat shading vertex", 3),
+                ("Primitive MSAA", u64::from(lines.is_some())),
             ],
         ),
         pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
@@ -2476,6 +2498,8 @@ fn triangle_scene_with(
         .ppp((RECORDS, record.len() as u64 / 4));
     if points.is_some() {
         s.draw(0, vertices.len() as u64, 0);
+    } else if lines.is_some() {
+        s.draw(1, vertices.len() as u64 / 2 * 2, 0);
     } else if one_draw {
         s.draw(6, vertices.len() as u64 / 3 * 3, 0);
     } else {
@@ -2631,9 +2655,30 @@ fn a_point_past_the_hosts_largest_point_is_refused_by_name() {
 /// word, `st_var` at the UVS index after the point size, and the `Output
 /// Select` names it; without, the shader writes none.
 fn two_viewport_scene(word: Option<u32>) -> Scene {
+    two_viewport_scene_of(word, None)
+}
+
+/// GZ34d: [`two_viewport_scene`], or with `lines` (the `Line width`
+/// word) its draw two Bresenham lines across each half instead of the
+/// triangle: a shallow one and a steep one.
+fn two_viewport_scene_of(word: Option<u32>, lines: Option<u64>) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
-    let vertices = [[-0.5, -0.5], [0.5, -0.5], [0.0, 0.5]];
-    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let (scene, vertices) = match lines {
+        None => {
+            let vertices = vec![[-0.5, -0.5], [0.5, -0.5], [0.0, 0.5]];
+            let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+            (scene, vertices)
+        }
+        Some(width) => {
+            let vertices = vec![
+                [-0.613, -0.307],
+                [0.587, 0.091],
+                [0.109, -0.693],
+                [-0.203, 0.611],
+            ];
+            (lines_scene(&vertices, width), vertices)
+        }
+    };
     let write = |va: u64, bytes: &[u8]| {
         scene
             .memory
@@ -2705,7 +2750,11 @@ fn two_viewport_scene(word: Option<u32>) -> Scene {
         pack("Fragment control", &[("Scissor enable", 1)]),
         pack(
             "Fragment face",
-            &[("Depth function", 7), ("Disable depth write", 1)],
+            &[
+                ("Depth function", 7),
+                ("Disable depth write", 1),
+                ("Line width", lines.unwrap_or(15)),
+            ],
         ),
         pack(
             "Fragment face",
@@ -2727,7 +2776,13 @@ fn two_viewport_scene(word: Option<u32>) -> Scene {
         ));
     }
     record.extend([
-        pack("Cull", &[("Flat shading vertex", 3)]),
+        pack(
+            "Cull",
+            &[
+                ("Flat shading vertex", 3),
+                ("Primitive MSAA", u64::from(lines.is_some())),
+            ],
+        ),
         pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
         pack("Fragment Shader Word 1", &[("Pipeline", rel(FS_WORDS))]),
         pack("Fragment Shader Word 2", &[]),
@@ -2739,7 +2794,11 @@ fn two_viewport_scene(word: Option<u32>) -> Scene {
     s.barrier(false)
         .vertex_shader(rel(VS_WORDS), if layered { 6 } else { 5 })
         .ppp((RECORDS, record.len() as u64 / 4));
-    s.draw(6, 3, 0);
+    if lines.is_some() {
+        s.draw(1, vertices.len() as u64, 0);
+    } else {
+        s.draw(6, 3, 0);
+    }
     s.terminate();
     write(STREAM, &s.words);
     scene
@@ -9723,6 +9782,381 @@ fn a_launch_that_resumes_past_its_deadline_stops_after_its_first_submission() {
         assert_eq!(renderer.resumed_submissions(), Some(0), "{mode:?}");
         if mode == ImportMode::Copy {
             assert_eq!(out_words(&scene, 64), vec![UNWRITTEN; 64]);
+        }
+    }
+}
+
+/// GZ34a (T8 of GZ33t, K6 of GZ33n): a Bresenham line 16 pixels wide (the
+/// `Line width` 255) drawn in parts, on the host limited to a widest of 8
+/// (RADV's) and of 5, gives the same pixels as the host draws it whole,
+/// where its widest is 16 or more (lavapipe's 255): horizontal, vertical,
+/// shallow and steep diagonal lines, the diagonal, and their ends, each
+/// line in both directions. Without such a host the whole draw is itself
+/// in parts, and the test only checks that the parts draw the line.
+#[test]
+fn a_wide_bresenham_line_drawn_in_parts_is_the_line_the_host_draws_whole() {
+    // No end on a pixel's centre or edge: lavapipe rounds a position
+    // behind a geometry shader differently from one without it (GZ34a
+    // report), and an end exactly on such a tie lands on its other side.
+    let lines: [[f32; 2]; 16] = [
+        [-0.803, -0.047],
+        [0.757, -0.047], // horizontal
+        [0.023, -0.853],
+        [0.023, 0.817], // vertical
+        [-0.907, -0.611],
+        [0.853, 0.097], // shallow
+        [0.307, 0.761],
+        [-0.443, -0.887], // steep, the other way
+        [-0.703, -0.697],
+        [0.611, 0.603], // diagonal in clip space, shallow in pixels
+        [0.553, 0.409],
+        [-0.607, 0.853], // shallow, the other way
+        [-0.247, -0.813],
+        [-0.053, 0.907], // steep
+        [0.893, -0.897],
+        [0.451, -0.203], // steep downward
+    ];
+    let image = |scene: &Scene| read(scene, LINEAR, (HEIGHT * STRIDE) as usize);
+    let whole_scene = lines_scene(&lines, 255);
+    let mut whole = VulkanRenderer::new(whole_scene.memory.clone(), node());
+    if open(&mut whole).is_none() {
+        return;
+    }
+    let widest = whole.limit_line_width(f32::MAX);
+    let notes = run_job(&whole_scene, &mut whole);
+    assert!(notes.is_empty(), "whole: {notes:?}");
+    let reference = image(&whole_scene);
+    // The middle of the horizontal line is drawn, 8 rows to either side.
+    let mid = WIDTH / 2;
+    let row = ((-0.047 + 1.0) / 2.0 * HEIGHT as f32) as u32;
+    for y in [row - 6, row, row + 6] {
+        let got = pixel_at(&whole_scene, mid - 20, y);
+        assert!(
+            near(got, TRI_COLOUR),
+            "whole at ({}, {y}): {got:?}",
+            mid - 20
+        );
+    }
+    for most in [8.0, 5.0] {
+        let scene = lines_scene(&lines, 255);
+        let mut parts = VulkanRenderer::new(scene.memory.clone(), node());
+        open(&mut parts).expect("the device opened once");
+        parts.limit_line_width(most);
+        let notes = run_job(&scene, &mut parts);
+        assert!(notes.is_empty(), "parts of {most}: {notes:?}");
+        let got = image(&scene);
+        if widest.is_some_and(|w| w >= 16.0) {
+            let differ: Vec<(u32, u32)> = (0..HEIGHT)
+                .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let at = (y * STRIDE + 4 * x) as usize;
+                    got[at..at + 4] != reference[at..at + 4]
+                })
+                .collect();
+            for &(x, y) in &differ {
+                let at = (y * STRIDE + 4 * x) as usize;
+                eprintln!(
+                    "parts of {most}: ({x}, {y}) whole {:?} parts {:?}",
+                    &reference[at..at + 4],
+                    &got[at..at + 4]
+                );
+            }
+            assert!(
+                differ.is_empty(),
+                "parts of {most}: {} pixels differ from the whole line, first {:?}",
+                differ.len(),
+                &differ[..differ.len().min(8)]
+            );
+        }
+        for y in [row - 6, row, row + 6] {
+            let got = pixel_at(&scene, mid - 20, y);
+            assert!(
+                near(got, TRI_COLOUR),
+                "parts of {most} at ({}, {y}): {got:?}",
+                mid - 20
+            );
+        }
+    }
+}
+
+/// GZ34d: each line of `lines` (pairs of clip coordinates) drawn as a
+/// Bresenham line `width` pixels wide, alone in a scene, once whole on the
+/// host's own widest and again in parts on the host limited to each of
+/// `limits`. For each limit and line, the pixels where the parts differ
+/// from the whole line, where the host's widest is `width` or more, else
+/// `None`; and the host's name. `None` without a device.
+#[allow(clippy::type_complexity)]
+fn lines_in_parts(
+    lines: &[[f32; 2]],
+    width: u32,
+    limits: &[f32],
+) -> Option<(String, Vec<(f32, usize, Option<Vec<(u32, u32)>>)>)> {
+    let word = u64::from(width * 16 - 1);
+    let image = |scene: &Scene| read(scene, LINEAR, (HEIGHT * STRIDE) as usize);
+    let mut name = String::new();
+    let mut out = Vec::new();
+    for (at, line) in lines.chunks(2).enumerate() {
+        let scene = lines_scene(line, word);
+        let mut whole = VulkanRenderer::new(scene.memory.clone(), node());
+        match whole.open() {
+            Ok(gpu) => name = gpu.describe(),
+            Err(_) => {
+                open(&mut whole)?;
+            }
+        }
+        let widest = whole.limit_line_width(f32::MAX);
+        let notes = run_job(&scene, &mut whole);
+        assert!(notes.is_empty(), "whole {line:?}: {notes:?}");
+        let reference = image(&scene);
+        assert!(
+            reference
+                .chunks(4)
+                .any(|p| near([p[0], p[1], p[2], p[3]], TRI_COLOUR)),
+            "the whole line {line:?} draws nothing"
+        );
+        for &most in limits {
+            let scene = lines_scene(line, word);
+            let mut parts = VulkanRenderer::new(scene.memory.clone(), node());
+            open(&mut parts).expect("the device opened once");
+            parts.limit_line_width(most);
+            let notes = run_job(&scene, &mut parts);
+            assert!(notes.is_empty(), "parts of {most}, {line:?}: {notes:?}");
+            let got = image(&scene);
+            let differ = widest.is_some_and(|w| w >= width as f32).then(|| {
+                (0..HEIGHT)
+                    .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                    .filter(|&(x, y)| {
+                        let at = (y * STRIDE + 4 * x) as usize;
+                        got[at..at + 4] != reference[at..at + 4]
+                    })
+                    .collect::<Vec<_>>()
+            });
+            if differ.is_none() {
+                // No whole line to compare with: the parts draw something.
+                assert!(
+                    got.chunks(4)
+                        .any(|p| near([p[0], p[1], p[2], p[3]], TRI_COLOUR)),
+                    "parts of {most}, {line:?} draw nothing"
+                );
+            }
+            out.push((most, at, differ));
+        }
+    }
+    Some((name, out))
+}
+
+/// The window position of clip coordinates `c` in the scene's viewport,
+/// the framebuffer, rows down as the host counts them.
+fn window_of(c: [f32; 2]) -> (f32, f32) {
+    (
+        (c[0] + 1.0) * WIDTH as f32 / 2.0,
+        (c[1] + 1.0) * HEIGHT as f32 / 2.0,
+    )
+}
+
+/// GZ34d: `lines_in_parts` with every compared limit giving the whole
+/// line's pixels.
+fn assert_lines_in_parts(lines: &[[f32; 2]], width: u32, limits: &[f32]) {
+    let Some((name, runs)) = lines_in_parts(lines, width, limits) else {
+        return;
+    };
+    for (most, at, differ) in runs {
+        if let Some(differ) = differ {
+            assert!(
+                differ.is_empty(),
+                "{name}: a line {width} wide in parts of {most}, {:?}: {} pixels differ from the whole line, first {:?}",
+                &lines[2 * at..2 * at + 2],
+                differ.len(),
+                &differ[..differ.len().min(8)]
+            );
+        }
+    }
+}
+
+/// GZ34d (N2 of #2268): a line whose parts are an odd number of pixels
+/// wide, each moved a whole and a half pixels across the minor axis, gives
+/// the pixels of the line the host draws whole: 6 pixels on a widest of 4
+/// and of 5 (two parts of 3 at -1.5 and 1.5, which RADV draws whole too),
+/// 10 on RADV's 8 (two of 5 at -2.5 and 2.5), 14 (two of 7) and 9 on a
+/// widest of 4 (three of 3), compared where the host draws the width whole.
+#[test]
+fn a_wide_line_in_parts_of_an_odd_width_is_the_line_the_host_draws_whole() {
+    let lines: [[f32; 2]; 10] = [
+        [-0.803, -0.047],
+        [0.757, -0.047], // horizontal
+        [0.023, -0.853],
+        [0.023, 0.817], // vertical
+        [-0.907, -0.611],
+        [0.853, 0.097], // shallow
+        [0.307, 0.761],
+        [-0.443, -0.887], // steep, the other way
+        [0.553, 0.409],
+        [-0.607, 0.853], // shallow, the other way
+    ];
+    assert_lines_in_parts(&lines, 6, &[4.0, 5.0]);
+    assert_lines_in_parts(&lines, 10, &[8.0]);
+    assert_lines_in_parts(&lines, 14, &[8.0]);
+    assert_lines_in_parts(&lines, 9, &[4.0]);
+}
+
+/// GZ34d (N3 of #2268, A7 of GZ34a): lines whose ends lie exactly on a
+/// pixel's centre or edge, in clip coordinates that a float holds exactly
+/// (the viewport is 100 by 70 pixels: an x of 0.25 is the centre 62.5, a
+/// y of 0.5 the centre 52.5, 0 the edges 50 and 35), drawn in parts give
+/// the pixels of the line the host draws whole: 16 pixels wide on a widest
+/// of 8 and 5, 8 on 4 and 6 on 4, which RADV compares too.
+#[test]
+fn a_wide_line_in_parts_with_its_ends_on_a_pixel_centre_or_edge_is_the_whole_line() {
+    let lines: [[f32; 2]; 14] = [
+        [-0.25, -0.5],
+        [0.25, 0.5], // steep, ends on centres
+        [0.5, 0.5],
+        [0.25, -0.5], // steep the other way, centres
+        [0.0, -0.5],
+        [0.0, 0.5], // vertical on a column's edge, ends on centres
+        [-0.5, 0.0],
+        [-0.25, -0.5], // steep, from an edge to a centre
+        [-0.75, 0.0],
+        [0.75, 0.5], // shallow, ends on centres across
+        [0.5, -0.5],
+        [-0.5, 0.0], // shallow the other way, ends on edges across
+        [-0.75, 0.0],
+        [0.5, 0.0], // horizontal on a row's edge
+    ];
+    assert_lines_in_parts(&lines, 16, &[8.0, 5.0]);
+    assert_lines_in_parts(&lines, 8, &[4.0]);
+    assert_lines_in_parts(&lines, 6, &[4.0]);
+}
+
+/// GZ34d (A7 of GZ34a): lines whose ends lie within a rounding of a
+/// pixel's centre or edge, in clip coordinates a float does not hold
+/// exactly (-0.9 of 70 rows is 3.5, -0.8 is 7.0). A host that maps the
+/// position to the window the same way with and without a geometry shader
+/// draws the parts as the whole line. Lavapipe does not: without a
+/// geometry shader its vertex program does the mapping as one fused
+/// multiply-add (`generate_viewport` in Mesa's `draw_llvm.c`), behind one
+/// it is a multiply and then an add in C (`draw_cliptest_tmp.h`), and an
+/// end a rounding from such a tie lands on its other side. There the parts
+/// may differ from the whole line only in the run of pixels at an end.
+#[test]
+fn a_wide_line_in_parts_with_its_ends_near_a_tie_differs_at_most_at_an_end() {
+    let lines: [[f32; 2]; 8] = [
+        [0.3, 0.75],
+        [-0.45, -0.9], // steep, an end at 3.5
+        [-0.25, -0.8],
+        [-0.05, 0.9], // steep, an end at 7.0
+        [-0.9, -0.6],
+        [0.85, 0.1], // shallow
+        [0.9, -0.9],
+        [0.45, -0.2], // steep downward
+    ];
+    for (width, limits) in [(16, &[8.0, 5.0][..]), (8, &[4.0][..])] {
+        let Some((name, runs)) = lines_in_parts(&lines, width, limits) else {
+            return;
+        };
+        let fused = name.contains("llvmpipe");
+        for (most, at, differ) in runs {
+            let Some(differ) = differ else { continue };
+            let line = &lines[2 * at..2 * at + 2];
+            eprintln!(
+                "{name}: {line:?} {width} wide in parts of {most}: {} pixels differ, {:?}",
+                differ.len(),
+                &differ[..differ.len().min(4)]
+            );
+            if !fused {
+                assert!(differ.is_empty(), "{name}: {line:?} in parts of {most}");
+                continue;
+            }
+            let (a, b) = (window_of(line[0]), window_of(line[1]));
+            let x_major = (b.0 - a.0).abs() >= (b.1 - a.1).abs();
+            for &(x, y) in &differ {
+                let c = if x_major {
+                    x as f32 + 0.5
+                } else {
+                    y as f32 + 0.5
+                };
+                let near_end = [a, b].iter().any(|e| {
+                    let e = if x_major { e.0 } else { e.1 };
+                    (c - e).abs() <= 1.0
+                });
+                assert!(
+                    near_end,
+                    "{name}: {line:?} in parts of {most} differs at ({x}, {y}), not at an end"
+                );
+            }
+        }
+    }
+}
+
+/// GZ34d (refused by name in GZ34a): a draw of two viewports, its wide
+/// Bresenham lines drawn in parts, gives the pixels of the lines the host
+/// draws whole: with a vertex shader that picks no viewport (the lines in
+/// the first), and with one that writes the layer and viewport word for
+/// viewport 0 and for viewport 1 (the right half, scissored to its top),
+/// whose layer and viewport the geometry shader of the parts carries. 16
+/// pixels on a widest of 8 and 5, and 8 on 4, which RADV compares too.
+#[test]
+fn a_draw_of_two_viewports_draws_its_wide_lines_in_parts() {
+    for word in [None, Some(0), Some(0x0001_0000)] {
+        for (width, limits) in [(16u64, &[8.0, 5.0][..]), (8, &[4.0][..])] {
+            let w = width * 16 - 1;
+            let scene = two_viewport_scene_of(word, Some(w));
+            let mut whole = VulkanRenderer::new(scene.memory.clone(), node());
+            if open(&mut whole).is_none() {
+                return;
+            }
+            let widest = whole.limit_line_width(f32::MAX);
+            let notes = run_job(&scene, &mut whole);
+            assert!(notes.is_empty(), "whole {word:?} {width}: {notes:?}");
+            let reference = read(&scene, LINEAR, (HEIGHT * STRIDE) as usize);
+            // The lines land in the half the word names.
+            let drawn = |image: &[u8], left: bool| {
+                (0..HEIGHT).any(|y| {
+                    (0..WIDTH).filter(|x| (*x < WIDTH / 2) == left).any(|x| {
+                        let at = (y * STRIDE + 4 * x) as usize;
+                        near(
+                            [image[at], image[at + 1], image[at + 2], image[at + 3]],
+                            TRI_COLOUR,
+                        )
+                    })
+                })
+            };
+            let right = word == Some(0x0001_0000);
+            for most in limits {
+                let scene = two_viewport_scene_of(word, Some(w));
+                let mut parts = VulkanRenderer::new(scene.memory.clone(), node());
+                open(&mut parts).expect("the device opened once");
+                parts.limit_line_width(*most);
+                let notes = run_job(&scene, &mut parts);
+                assert!(
+                    notes.is_empty(),
+                    "parts of {most}, {word:?} {width}: {notes:?}"
+                );
+                let got = read(&scene, LINEAR, (HEIGHT * STRIDE) as usize);
+                assert!(
+                    drawn(&got, !right),
+                    "{word:?} {width} in parts of {most}: not drawn"
+                );
+                assert!(
+                    !drawn(&got, right),
+                    "{word:?} {width} in parts of {most}: the other half"
+                );
+                if widest.is_some_and(|w| w >= width as f32) {
+                    let differ = (0..HEIGHT)
+                        .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                        .filter(|&(x, y)| {
+                            let at = (y * STRIDE + 4 * x) as usize;
+                            got[at..at + 4] != reference[at..at + 4]
+                        })
+                        .collect::<Vec<_>>();
+                    assert!(
+                        differ.is_empty(),
+                        "{word:?} {width} in parts of {most}: {} pixels differ, first {:?}",
+                        differ.len(),
+                        &differ[..differ.len().min(8)]
+                    );
+                }
+            }
         }
     }
 }

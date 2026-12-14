@@ -338,19 +338,25 @@ fn the_fragment_face_names_the_polygon_mode_and_the_line_width() {
     );
 }
 
-/// GZ33t (K6 of GZ33n): a draw of lines wider than the host's widest is
-/// refused by name, where the host would clamp it. dEQP's wide Bresenham
-/// cases draw at the widest the guest's driver states, 16 pixels (Mesa's
-/// `lineWidthRange` of `hk_physical_device.c`, the `Line width` 255), and
-/// RADV's widest is 8 (`radv_physical_device.c`): the host drew those
-/// lines 8 pixels wide, half of the reference's. Lavapipe's widest is 255,
-/// where they pass. A host without `wideLines` takes width 1 alone.
+/// GZ34a (T8 of GZ33t, K6 of GZ33n): a draw of Bresenham lines wider
+/// than the host's widest is drawn in parts, where GZ33t refused it.
+/// dEQP's wide Bresenham cases draw at the widest the guest's driver
+/// states, 16 pixels (Mesa's `lineWidthRange` of `hk_physical_device.c`,
+/// the `Line width` 255), and RADV's widest is 8
+/// (`radv_physical_device.c`): two lines 8 wide, 4 pixels to either side.
+/// What the parts cannot give exactly stays refused by name: lines that
+/// are not Bresenham lines, a host without `geometryShader` or with too
+/// few of its components or viewports, a vertex shader that writes the
+/// layer at no place the geometry shader reads. GZ34d: a draw of several
+/// viewports draws the parts in its first, or, where its vertex shader
+/// picks the viewport and the layer, in each, as far as the host's 16
+/// viewports go. A host without `wideLines` takes width 1 alone.
 #[test]
-fn a_line_wider_than_the_hosts_widest_is_refused_by_name() {
+fn a_bresenham_line_wider_than_the_hosts_widest_is_drawn_in_parts() {
     use super::cmdbuf::by_name;
     use super::draw::{Topology, raster};
     use super::vdm::{Part, PppState};
-    use super::vulkan::host_line_width;
+    use super::vulkan::{HostLines, host_lines};
     let mut ppp = PppState::default();
     ppp.parts.insert(
         Part::FrontFace,
@@ -358,17 +364,184 @@ fn a_line_wider_than_the_hosts_widest_is_refused_by_name() {
     );
     let widest = raster(Topology::Lines, &ppp).unwrap().line_width;
     assert_eq!(widest, 16.0);
-    let e = host_line_width("radv", [5.0, widest], Some(8.0)).unwrap_err();
-    assert!(
-        e.contains("16 pixels wide, past the 8 of radv's lineWidthRange"),
-        "{e}"
+    let line = |width: f32| HostLines {
+        width,
+        bresenham: true,
+        viewports: &[(128.0, 128.0)],
+        layer: None,
+        components: 8,
+    };
+    let parts = host_lines("radv", Some(line(widest)), Some(8.0), 128, Some(16))
+        .unwrap()
+        .unwrap();
+    assert_eq!((parts.width, parts.part, parts.count()), (16, 8, 2));
+    assert_eq!((parts.offset(0), parts.offset(1)), (-4.0, 4.0));
+    for w in [1.0, 5.0, 8.0] {
+        assert_eq!(
+            host_lines("radv", Some(line(w)), Some(8.0), 128, Some(16)),
+            Ok(None)
+        );
+    }
+    assert_eq!(
+        host_lines("lavapipe", Some(line(widest)), Some(255.0), 128, Some(16)),
+        Ok(None)
     );
-    assert_eq!(host_line_width("radv", [1.0, 5.0, 8.0], Some(8.0)), Ok(()));
-    assert_eq!(host_line_width("lavapipe", [widest], Some(255.0)), Ok(()));
-    assert_eq!(host_line_width("radv", [], Some(8.0)), Ok(()));
-    let e = host_line_width("host", [5.0], None).unwrap_err();
+    assert_eq!(host_lines("radv", None, Some(8.0), 128, Some(16)), Ok(None));
+    let refused_on = |l: HostLines, geometry: u32, viewports: Option<u32>, why: &str| {
+        let e = host_lines("radv", Some(l), Some(8.0), geometry, viewports).unwrap_err();
+        assert!(
+            e.contains("16 pixels wide, past the 8 of radv's lineWidthRange") && e.contains(why),
+            "{e}"
+        );
+    };
+    let refused = |l: HostLines, geometry: u32, why: &str| refused_on(l, geometry, Some(16), why);
+    let l = line(widest);
+    refused(
+        HostLines {
+            bresenham: false,
+            ..l
+        },
+        128,
+        "not Bresenham lines",
+    );
+    refused(l, 0, "needs geometryShader, which radv lacks");
+    refused(
+        HostLines {
+            components: 129,
+            ..l
+        },
+        128,
+        "gives out 129 components",
+    );
+    refused(
+        HostLines {
+            layer: Some(false),
+            ..l
+        },
+        128,
+        "writes the layer and the viewport at no place",
+    );
+    // Two parts take four viewports.
+    refused_on(l, 128, None, "needs multiViewport and 4 viewports");
+    refused_on(l, 128, Some(3), "needs multiViewport and 4 viewports");
+    // GZ34d: several viewports. A vertex shader that picks none draws in
+    // the first; one that picks the viewport and the layer in each, four
+    // host viewports a viewport, so 4 of RADV's 16 at most.
+    let five = [
+        (128.0, 128.0),
+        (64.0, 32.0),
+        (8.0, 8.0),
+        (16.0, 16.0),
+        (2.0, 2.0),
+    ];
+    let first = host_lines(
+        "radv",
+        Some(HostLines {
+            viewports: &five,
+            ..l
+        }),
+        Some(8.0),
+        128,
+        Some(16),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!((first.views, first.viewports()), (1, 4));
+    assert_eq!(first, parts);
+    let layered = host_lines(
+        "radv",
+        Some(HostLines {
+            viewports: &five[..4],
+            layer: Some(true),
+            ..l
+        }),
+        Some(8.0),
+        128,
+        Some(16),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!((layered.views, layered.viewports()), (4, 16));
+    assert_eq!(layered.scales[1], [32.0f32.to_bits(), 16.0f32.to_bits()]);
+    refused(
+        HostLines {
+            viewports: &five,
+            layer: Some(true),
+            ..l
+        },
+        128,
+        "needs multiViewport and 20 viewports, 4 for each of 5 of the draw's",
+    );
+    // The viewports of the parts: the draw's moved along x for a y-major
+    // line, then along y for an x-major one, each with its scissor.
+    let viewport = super::draw::Viewport {
+        x: 0.0,
+        y: 128.0,
+        width: 128.0,
+        height: -128.0,
+        min_depth: 0.0,
+        max_depth: 1.0,
+    };
+    let scissor = (0, 0, 128, 128);
+    let (viewports, scissors) = super::vulkan::line_views(&parts, &(vec![viewport], vec![scissor]));
+    let moved: Vec<(f32, f32)> = viewports.iter().map(|v| (v.x, v.y)).collect();
+    assert_eq!(
+        moved,
+        [(-4.0, 128.0), (4.0, 128.0), (0.0, 124.0), (0.0, 132.0)]
+    );
+    // GZ34d: the views of a vertex shader that picks one: four moves of
+    // each of the draw's viewports, in their order, with its scissor.
+    let other = super::draw::Viewport {
+        x: 64.0,
+        width: 64.0,
+        height: -32.0,
+        ..viewport
+    };
+    let two = host_lines(
+        "radv",
+        Some(HostLines {
+            viewports: &[(128.0, -128.0), (64.0, -32.0)],
+            layer: Some(true),
+            ..l
+        }),
+        Some(8.0),
+        128,
+        Some(16),
+    )
+    .unwrap()
+    .unwrap();
+    let (vs, ss) = super::vulkan::line_views(
+        &two,
+        &(vec![viewport, other], vec![scissor, (64, 0, 64, 32)]),
+    );
+    let moved: Vec<(f32, f32, f32)> = vs.iter().map(|v| (v.x, v.y, v.width)).collect();
+    assert_eq!(
+        moved,
+        [
+            (-4.0, 128.0, 128.0),
+            (4.0, 128.0, 128.0),
+            (0.0, 124.0, 128.0),
+            (0.0, 132.0, 128.0),
+            (60.0, 128.0, 64.0),
+            (68.0, 128.0, 64.0),
+            (64.0, 124.0, 64.0),
+            (64.0, 132.0, 64.0),
+        ]
+    );
+    assert_eq!(ss[..4], [scissor; 4]);
+    assert_eq!(ss[4..], [(64, 0, 64, 32); 4]);
+    assert!(
+        viewports
+            .iter()
+            .all(|v| v.width == 128.0 && v.height == -128.0)
+    );
+    assert_eq!(scissors, [scissor; 4]);
+    let e = host_lines("host", Some(line(5.0)), None, 128, Some(16)).unwrap_err();
     assert!(e.contains("which needs wideLines, which host lacks"), "{e}");
-    assert_eq!(host_line_width("host", [1.0], None), Ok(()));
+    assert_eq!(
+        host_lines("host", Some(line(1.0)), None, 128, Some(16)),
+        Ok(None)
+    );
 }
 
 /// GZ31k: the depth clip and the depth clamp of a draw are the `Cull`

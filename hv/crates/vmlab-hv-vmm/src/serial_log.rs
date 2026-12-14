@@ -113,6 +113,53 @@ mod tests {
         format!("line {n:06}\n").into_bytes()
     }
 
+    #[test]
+    fn trace_lines_reports_case_header_offsets_across_a_cut() {
+        const HEADER: &[u8] = b"Test case 'a'..\r\n";
+        const RESULT: &[u8] = b"  Pass\n";
+        // Install the process-wide logger only in the child.
+        if let Some(path) = std::env::var_os("VMLAB_HV_TRACE_TEST_PATH") {
+            crate::diagnostics::report::init_logging().unwrap();
+            let mut log = CappedLog::open(Path::new(&path), 256)
+                .unwrap()
+                .trace_lines("apple_uart0_lines");
+            log.write_all(&[b'x'; 255]).unwrap();
+            log.write_all(b"\n").unwrap();
+            log.write_all(HEADER).unwrap();
+            log.write_all(RESULT).unwrap();
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("serial.log");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "serial_log::tests::trace_lines_reports_case_header_offsets_across_a_cut",
+                "--nocapture",
+            ])
+            .env("VMLAB_HV_TRACE_TEST_PATH", &path)
+            .env("VMLAB_HV_LOG", "apple_uart0_lines=trace")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        let offsets: Vec<usize> = stderr
+            .lines()
+            .map(|line| {
+                let record: serde_json::Value = serde_json::from_str(line).unwrap();
+                assert_eq!(record["target"], "apple_uart0_lines");
+                assert_eq!(record["level"], "TRACE");
+                record["message"].as_str().unwrap().parse().unwrap()
+            })
+            .collect();
+        // The header's newline is traced before the cut. The next offset
+        // counts from the new start of the file, including the cut note.
+        let kept = [CUT_NOTE, HEADER, RESULT].concat();
+        assert_eq!(std::fs::read(path).unwrap(), kept);
+        assert_eq!(offsets, [256, 256 + HEADER.len(), kept.len()]);
+    }
+
     /// A guest that writes without pause does not grow the file past the cap
     /// (containers review F4), and the newest output is what stays.
     #[test]

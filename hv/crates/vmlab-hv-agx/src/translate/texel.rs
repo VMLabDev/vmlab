@@ -1403,6 +1403,13 @@ impl Tx<'_> {
             Some(passed) => self.m.emit(op::LOGICAL_AND, &Type::Bool, &[cond, passed]),
             None => cond,
         };
+        // GZ33z (N2 of #2253): nor for a thread whose samples a
+        // `sample_mask` killed, which the AGX predicates off
+        // (`frag::has_live_sample`).
+        let cond = match self.has_live_sample() {
+            Some(live) => self.m.emit(op::LOGICAL_AND, &Type::Bool, &[cond, live]),
+            None => cond,
+        };
         match self.ks.active {
             Some(var) => {
                 let a = self.m.emit(op::LOAD, &Type::Bool, &[var]);

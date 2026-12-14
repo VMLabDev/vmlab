@@ -67,6 +67,7 @@ use vmlab_hv_agx::translate::{
     Class, PROBE_BYTES, PROBE_MISSES, PROBE_SLOTS_AT, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS,
     PUSH_LOOKUP, PUSH_PROBE, STEPS_PUSH_BYTES,
 };
+use vmlab_hv_agx::translate::{LineParts, LineStage};
 
 use super::background::{self, Background};
 use super::compute;
@@ -308,6 +309,26 @@ pub struct Timing {
     pub render_ns: u64,
     pub write_back_ns: u64,
     pub probe_ns: u64,
+    /// GU35 (GZ33w): the probe by part.
+    pub probe_parts: ProbeParts,
+}
+
+/// GU35 of GS1 (GZ33w): the time of one probe pass by part.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProbeParts {
+    /// The probe's render outside the three parts below: its staging, its
+    /// buffers and its sets.
+    pub setup_ns: u64,
+    /// The host pipelines of the probe form.
+    pub pipeline_ns: u64,
+    /// Its submissions, less the pipelines made in them.
+    pub run_ns: u64,
+    /// The read of its sets.
+    pub read_back_ns: u64,
+    /// The table and the translation of the real form (`draw::resolve`).
+    pub translate_ns: u64,
+    /// The host copies of the table's textures.
+    pub convert_ns: u64,
 }
 
 impl VulkanRenderer {
@@ -526,6 +547,18 @@ impl VulkanRenderer {
             }
         }
         Ok(self.gpu.as_ref().unwrap())
+    }
+
+    /// GZ34a: the open device's widest line as `most`, as a host whose
+    /// `lineWidthRange` ends there, for a test that draws a line wider
+    /// than that in parts on a host that draws it whole: the device's own
+    /// widest, `None` without `wideLines` or a device.
+    #[cfg(test)]
+    pub(super) fn limit_line_width(&mut self, most: f32) -> Option<f32> {
+        let gpu = self.gpu.as_mut()?;
+        let widest = gpu.features.wide_lines;
+        gpu.features.wide_lines = widest.map(|w| w.min(most));
+        widest
     }
 }
 
@@ -770,12 +803,14 @@ impl VulkanRenderer {
         // found, whose textures are converted then.
         let mut textures = textures;
         let mut probe_ns = 0;
+        let mut probe_parts = ProbeParts::default();
         let mut probed_draws = 0;
         if let Some(p) = plan.as_mut()
             && let Some((probe_plan, at)) = p.probe_plan()
         {
             probed_draws = at.len();
             let mut probed = Vec::new();
+            let pass = std::time::Instant::now();
             self.gpu.as_mut().unwrap().render(
                 users,
                 job.vm_slot,
@@ -789,11 +824,48 @@ impl VulkanRenderer {
                 &textures,
                 Pass::Probe(&mut probed),
             )?;
+            let rendered = pass.elapsed().as_nanos() as u64;
+            let gpu = self.gpu.as_ref().unwrap();
+            probe_parts.pipeline_ns = gpu.pipeline_ns;
+            probe_parts.run_ns = gpu.run_ns.saturating_sub(gpu.pipeline_ns);
+            probe_parts.read_back_ns = gpu.read_back_ns;
+            probe_parts.setup_ns = rendered.saturating_sub(gpu.run_ns + gpu.read_back_ns);
             for one in &mut probed {
                 one.draw = at[one.draw];
             }
-            draw::resolve(users, job.vm_slot, &fragment, &targets, &tile, p, &probed)?;
-            textures = self.textures(users, job.vm_slot, p)?;
+            // GD38 (GZ33w): a host copy of the table of a dependent draw
+            // that is refused names rung 3 too.
+            let dependence = at.iter().map(|n| p.dependence(&p.draws[*n])).fold(
+                vmlab_hv_agx::translate::Dependence::default(),
+                vmlab_hv_agx::translate::Dependence::and,
+            );
+            let resolved = std::time::Instant::now();
+            let made = draw::resolve(users, job.vm_slot, &fragment, &targets, &tile, p, &probed);
+            probe_parts.translate_ns = resolved.elapsed().as_nanos() as u64;
+            let converting = std::time::Instant::now();
+            let made = made.and_then(|()| {
+                self.textures(users, job.vm_slot, p)
+                    .map_err(|why| match dependence.dependent() {
+                        true => format!("{}: {why}", dependence.name()),
+                        false => why,
+                    })
+            });
+            probe_parts.convert_ns = converting.elapsed().as_nanos() as u64;
+            // GU35 (GZ33w): one probe pass by part, also where its table is
+            // refused, which ends the job before the frame's line.
+            log::debug!(
+                "apple/agx: a probe pass of {} draw(s): translation of the job {} us, setup {} us, host pipeline {} us, run {} us, read-back {} us, table and translation {} us, conversion {} us{}",
+                at.len(),
+                translated.as_micros(),
+                probe_parts.setup_ns / 1000,
+                probe_parts.pipeline_ns / 1000,
+                probe_parts.run_ns / 1000,
+                probe_parts.read_back_ns / 1000,
+                probe_parts.translate_ns / 1000,
+                probe_parts.convert_ns / 1000,
+                if made.is_err() { ", refused" } else { "" }
+            );
+            textures = made?;
             let now = started.elapsed();
             probe_ns = (now - converted).as_nanos() as u64;
             converted = now;
@@ -827,15 +899,22 @@ impl VulkanRenderer {
             render_ns: (started.elapsed() - converted).as_nanos() as u64,
             write_back_ns: gpu.write_back_ns,
             probe_ns,
+            probe_parts,
         };
         // GU3 (GZ11): the frame by part, for whoever asks the log for it,
         // and how many of its draws ran a probe first (GU15 of GZ30).
         log::debug!(
-            "apple/agx: a frame of {} draw(s): translation {} us, conversion {} us, probe {} us, render pass {} us, write-back {} us, {} draw(s) with a probe",
+            "apple/agx: a frame of {} draw(s): translation {} us, conversion {} us, probe {} us (setup {} us, host pipeline {} us, run {} us, read-back {} us, table and translation {} us, conversion {} us), render pass {} us, write-back {} us, {} draw(s) with a probe",
             timing.draws,
             timing.translate_ns / 1000,
             timing.convert_ns / 1000,
             timing.probe_ns / 1000,
+            probe_parts.setup_ns / 1000,
+            probe_parts.pipeline_ns / 1000,
+            probe_parts.run_ns / 1000,
+            probe_parts.read_back_ns / 1000,
+            probe_parts.translate_ns / 1000,
+            probe_parts.convert_ns / 1000,
             (timing.render_ns - timing.write_back_ns.min(timing.render_ns)) / 1000,
             timing.write_back_ns / 1000,
             probed_draws
@@ -1206,6 +1285,10 @@ struct GuestPipeline {
 struct DrawPipeline {
     vs: vk::ShaderModule,
     fs: vk::ShaderModule,
+    /// GZ34a: the geometry shader that draws wide lines in parts, or null,
+    /// and the parts.
+    gs: vk::ShaderModule,
+    lines: Option<LineParts>,
     sets: [vk::DescriptorSetLayout; 2],
     layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
@@ -1240,6 +1323,9 @@ struct HostRaster {
     bresenham: bool,
     /// GZ33h: `rasterizerDiscardEnable`, the vertex stage alone.
     discard: bool,
+    /// GZ34a: Bresenham lines wider than the host's widest, drawn in
+    /// parts by a geometry shader ([`host_lines`]).
+    lines: Option<LineParts>,
 }
 
 impl HostRaster {
@@ -1250,6 +1336,7 @@ impl HostRaster {
         depth_clamp: false,
         bresenham: false,
         discard: false,
+        lines: None,
     };
 
     /// The host form of a draw's [`draw::Raster`].
@@ -1264,6 +1351,7 @@ impl HostRaster {
             depth_clamp: r.depth_clamp,
             bresenham: r.bresenham,
             discard: r.discard,
+            lines: None,
         }
     }
 }
@@ -1865,6 +1953,11 @@ struct Features {
     /// `wideLines`, with the most of `lineWidthRange`: a draw of lines
     /// wider than one pixel (GZ31k).
     wide_lines: Option<f32>,
+    /// GZ34a: the components a vertex of a geometry shader takes in and
+    /// gives out, the smaller of `maxGeometryInputComponents` and
+    /// `maxGeometryOutputComponents`; 0 without `geometryShader`. A line
+    /// wider than [`Features::wide_lines`] is drawn in parts by one.
+    geometry_components: u32,
     /// The most of `pointSizeRange`: a point the host draws larger than
     /// that it clamps, so a draw of points the guest writes larger is
     /// refused by name (N3 of GZ33o, #2254).
@@ -2079,29 +2172,135 @@ pub fn host_attachments(
     Ok(())
 }
 
-/// The host check of the width of a job's lines (GZ31k, GZ33t): the
-/// widths of its draws that draw lines. A line wider than one pixel needs
-/// `wideLines`, and one wider than the host's widest (the most of
-/// `lineWidthRange`, `wide_lines`) is refused by name: the host would
-/// clamp it, and the guest's driver states a wider range (Mesa's Vulkan
-/// driver 16 pixels, RADV 8, K6 of GZ33n), so the line would be drawn
-/// narrower than the program asked. A refusal by name, before anything
-/// is recorded.
-pub fn host_line_width(
+/// What [`host_lines`] takes of a draw that draws lines (GZ34a).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HostLines<'a> {
+    /// The guest's width, in pixels.
+    pub width: f32,
+    /// Bresenham lines ([`draw::Raster::bresenham`]).
+    pub bresenham: bool,
+    /// The width and height of each of the draw's viewports (GZ34d).
+    pub viewports: &'a [(f32, f32)],
+    /// The vertex shader writes the layer and the viewport, and whether
+    /// it writes them again where a geometry shader reads them
+    /// (`draw::Shader::layer_varying`, GZ34d).
+    pub layer: Option<bool>,
+    /// The components of a vertex of the vertex shader's outputs: the
+    /// position, the user varyings, the clip distances and the float of
+    /// the layer and viewport.
+    pub components: u32,
+}
+
+/// The host check of the width of a draw's lines (GZ31k, GZ33t, GZ34a),
+/// and how the host draws them: whole (`None`), or, for Bresenham lines
+/// wider than the host's widest (the most of `lineWidthRange`,
+/// `wide_lines`), in parts ([`LineParts`]) by a geometry shader of
+/// `geometry` components a vertex ([`Features::geometry_components`]),
+/// each part in a viewport of its own of the host's `viewports`
+/// (`maxViewports` with `multiViewport`).
+/// The guest's driver states a wider range than some hosts (Mesa's Vulkan
+/// driver 16 pixels, RADV 8, K6 of GZ33n). A line wider than one pixel
+/// needs `wideLines`, and what the parts cannot give exactly is refused by
+/// name, before anything is recorded: lines that are not Bresenham lines
+/// (a run across the minor axis is the rule of a Bresenham line alone), a
+/// host without `geometryShader` or with fewer components than the
+/// vertex shader gives out, or with fewer viewports than the parts take,
+/// and a vertex shader that writes the layer and the viewport but not
+/// again where the geometry shader reads them.
+///
+/// GZ34d: the parts are drawn in the draw's first viewport, which every
+/// line of a draw whose vertex shader picks none lands in; where it picks
+/// one, in each of the draw's viewports, `2 * parts` host viewports for
+/// each, and the geometry shader writes the layer. A draw of 16 pixels
+/// wide lines on RADV (8, two parts, `maxViewports` 16) takes at most 4
+/// such viewports.
+pub fn host_lines(
     name: &str,
-    widths: impl IntoIterator<Item = f32>,
+    lines: Option<HostLines<'_>>,
     wide_lines: Option<f32>,
-) -> Result<(), String> {
-    let widest = widths.into_iter().fold(1.0, f32::max);
-    match wide_lines {
-        None if widest != 1.0 => Err(format!(
-            "a draw of lines {widest} pixels wide, which needs wideLines, which {name} lacks (GZ31k)"
-        )),
-        Some(most) if widest > most => Err(format!(
-            "a draw of lines {widest} pixels wide, past the {most} of {name}'s lineWidthRange, which would draw them {most} pixels wide (GZ33t)"
-        )),
-        _ => Ok(()),
+    geometry: u32,
+    viewports: Option<u32>,
+) -> Result<Option<LineParts>, String> {
+    let Some(l) = lines else {
+        return Ok(None);
+    };
+    let most = match wide_lines {
+        None if l.width != 1.0 => {
+            return Err(format!(
+                "a draw of lines {} pixels wide, which needs wideLines, which {name} lacks (GZ31k)",
+                l.width
+            ));
+        }
+        None => return Ok(None),
+        Some(most) => most,
+    };
+    let past = |why: String| {
+        Err(format!(
+            "a draw of lines {} pixels wide, past the {most} of {name}'s lineWidthRange, {why} (GZ34a)",
+            l.width
+        ))
+    };
+    let views = match l.layer {
+        Some(_) => l.viewports,
+        None => &l.viewports[..l.viewports.len().min(1)],
+    };
+    let Some(parts) = LineParts::of(l.width, most, views) else {
+        return Ok(None);
+    };
+    if !l.bresenham {
+        return past("which are not Bresenham lines, the only lines drawn in parts".into());
     }
+    if geometry == 0 {
+        return past(format!(
+            "which drawing them in parts needs geometryShader, which {name} lacks"
+        ));
+    }
+    if l.components > geometry {
+        return past(format!(
+            "whose vertex shader gives out {} components, past the {geometry} of a geometry shader on {name}, which draws them in parts",
+            l.components
+        ));
+    }
+    if views.len() > vmlab_hv_agx::translate::MAX_LINE_VIEWS
+        || viewports.is_none_or(|v| v < parts.viewports())
+    {
+        return past(format!(
+            "which drawing them in parts needs multiViewport and {} viewports, {} for each of {} of the draw's, which {name} lacks",
+            2 * parts.count() * views.len() as u32,
+            2 * parts.count(),
+            views.len()
+        ));
+    }
+    if l.layer == Some(false) {
+        return past(
+            "whose vertex shader writes the layer and the viewport at no place the geometry shader that draws them in parts reads".into(),
+        );
+    }
+    Ok(Some(parts))
+}
+
+/// The host viewports of a draw of lines in `parts` (GZ34a): the draw's
+/// viewports of `views` (GZ34d: the first [`LineParts::views`]), each
+/// moved as [`LineParts::viewport`] says, with its scissor, which does not
+/// move.
+pub fn line_views(parts: &LineParts, views: &draw::Views) -> draw::Views {
+    if views.0.len() < parts.views as usize || views.1.len() < parts.views as usize {
+        return views.clone();
+    }
+    (0..parts.viewports())
+        .map(|at| {
+            let (view, (x, y)) = parts.viewport(at);
+            let (v, s) = (&views.0[view as usize], views.1[view as usize]);
+            (
+                draw::Viewport {
+                    x: v.x + x,
+                    y: v.y + y,
+                    ..*v
+                },
+                s,
+            )
+        })
+        .unzip()
 }
 
 /// What [`Gpu::select`] found and made.
@@ -2189,6 +2388,12 @@ pub struct Gpu {
     features: Features,
     /// The time of the last job's write-back to guest RAM (GU3).
     write_back_ns: u64,
+    /// GU35 (GZ33w): of the last render, the time of making its draws'
+    /// host pipelines, of its submissions with the pipelines (the run),
+    /// and of reading its probe's sets or its misses back.
+    pipeline_ns: u64,
+    run_ns: u64,
+    read_back_ns: u64,
     /// The start of the job that runs, in host time, and its deadline
     /// from there (GD32): [`JOB_DEADLINE_NS`], less in a test.
     job_started: std::time::Instant,
@@ -3025,6 +3230,9 @@ impl Gpu {
                 local_read,
                 features,
                 write_back_ns: 0,
+                pipeline_ns: 0,
+                run_ns: 0,
+                read_back_ns: 0,
                 job_started: std::time::Instant::now(),
                 job_deadline_ns: JOB_DEADLINE_NS,
                 step_budget: super::cdm::MAX_THREAD_STEPS,
@@ -3375,6 +3583,14 @@ impl Gpu {
                     .min(props.limits.max_descriptor_set_input_attachments),
                 sample_offsets: maintenance8 && base.shader_image_gather_extended != 0,
                 primitive_id: base.geometry_shader != 0,
+                geometry_components: if base.geometry_shader != 0 {
+                    props
+                        .limits
+                        .max_geometry_input_components
+                        .min(props.limits.max_geometry_output_components)
+                } else {
+                    0
+                },
                 fused_fma,
                 float_preserve,
                 robust_images: robust_images(robustness2, access2, f13.robust_image_access != 0),
@@ -4001,6 +4217,7 @@ impl Gpu {
         unsafe {
             self.pipeline_of(
                 vert,
+                vk::ShaderModule::null(),
                 frag,
                 layout,
                 formats,
@@ -4031,6 +4248,7 @@ impl Gpu {
     unsafe fn pipeline_of(
         &self,
         vert: vk::ShaderModule,
+        geom: vk::ShaderModule,
         frag: vk::ShaderModule,
         layout: vk::PipelineLayout,
         formats: &[vk::Format],
@@ -4047,22 +4265,22 @@ impl Gpu {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
-            let stages = [
+            let stage = |stage, module| {
                 vk::PipelineShaderStageCreateInfo::default()
-                    .stage(vk::ShaderStageFlags::VERTEX)
-                    .module(vert)
-                    .name(c"main"),
-                vk::PipelineShaderStageCreateInfo::default()
-                    .stage(vk::ShaderStageFlags::FRAGMENT)
-                    .module(frag)
-                    .name(c"main"),
-            ];
-            // GZ25d: a null `frag` is a pipeline of the vertex stage alone.
-            let stages = if frag == vk::ShaderModule::null() {
-                &stages[..1]
-            } else {
-                &stages[..]
+                    .stage(stage)
+                    .module(module)
+                    .name(c"main")
             };
+            let mut stages = vec![stage(vk::ShaderStageFlags::VERTEX, vert)];
+            // GZ34a: a geometry shader that draws wide lines in parts.
+            if geom != vk::ShaderModule::null() {
+                stages.push(stage(vk::ShaderStageFlags::GEOMETRY, geom));
+            }
+            // GZ25d: a null `frag` is a pipeline of the vertex stage alone.
+            if frag != vk::ShaderModule::null() {
+                stages.push(stage(vk::ShaderStageFlags::FRAGMENT, frag));
+            }
+            let stages = &stages[..];
             let vertex = vk::PipelineVertexInputStateCreateInfo::default();
             let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
                 .topology(topology)
@@ -4273,6 +4491,9 @@ impl Gpu {
         mut pass: Pass<'_>,
     ) -> Result<(), String> {
         self.write_back_ns = 0;
+        self.pipeline_ns = 0;
+        self.run_ns = 0;
+        self.read_back_ns = 0;
         let probe = matches!(pass, Pass::Probe(_));
         // Each target as it is in guest RAM, for the load and the
         // write-back of the padding.
@@ -4453,18 +4674,12 @@ impl Gpu {
                 checked.and_then(|()| self.multisampled(targets, samples, program, zs.as_ref()));
             // GZ31d C4: a host format that is not core's colour attachment.
             let checked = checked.and_then(|()| self.colour_attachments(targets));
-            // GZ31k, GZ33t (K6 of GZ33n): the width of the lines.
+            // GZ31k, GZ33t (K6 of GZ33n), GZ34a: the width of the lines.
+            let gpu = &*self;
             let checked = checked.and_then(|()| {
-                host_line_width(
-                    &self.name,
-                    plan.iter().flat_map(|p| {
-                        p.draws
-                            .iter()
-                            .filter(|d| d.draws_lines())
-                            .map(|d| d.raster.line_width)
-                    }),
-                    self.features.wide_lines,
-                )
+                plan.iter()
+                    .flat_map(|p| p.draws.iter().map(move |d| gpu.draw_lines(p, d)))
+                    .try_for_each(|r| r.map(drop))
             });
             let layered = layers > 1
                 || plan.is_some_and(|p| {
@@ -4761,6 +4976,7 @@ impl Gpu {
                             set_steps_limit(status, self.render_steps);
                         }
                     }
+                    let run = std::time::Instant::now();
                     let rendered = self.record_and_wait(
                     targets,
                     &offsets,
@@ -4806,6 +5022,7 @@ impl Gpu {
                         },
                     }),
                 )?;
+                    self.run_ns += run.elapsed().as_nanos() as u64;
                     // N3 of GZ33o (#2254): a point the host would have
                     // clamped to its largest is refused by name.
                     if let (Some(plan), Some(status)) = (plan, buffers.point_status) {
@@ -4871,6 +5088,7 @@ impl Gpu {
                     self.occlusion_write_back(users, slot, plan, queries, &rendered.queries)?;
                 }
                 // GZ24: the probe's sets, or the real draws' misses.
+                let read_back = std::time::Instant::now();
                 for (n, mapped) in buffers.probes.iter().enumerate() {
                     let Some((map, len)) = *mapped else { continue };
                     let bytes = std::slice::from_raw_parts(map as *const u8, len);
@@ -4885,13 +5103,20 @@ impl Gpu {
                             let misses =
                                 u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
                             if misses != 0 {
+                                // GD38 (GZ33w): with the name of rung 3 and
+                                // the places of a dependent draw.
+                                let note = plan
+                                    .and_then(|p| p.draws.get(n).map(|d| p.dependence(d)))
+                                    .map(draw::dependent_note)
+                                    .unwrap_or_default();
                                 log::warn!(
-                                    "apple/agx: GX16: draw {n} took {misses} sample(s) of textures at computed offsets its probe did not see (rung 3 of GD18): they gave zero"
+                                    "apple/agx: GX16: draw {n} took {misses} sample(s) of textures at computed offsets its probe did not see (rung 3 of GD18{note}): they gave zero"
                                 );
                             }
                         }
                     }
                 }
+                self.read_back_ns = read_back.elapsed().as_nanos() as u64;
                 Ok(())
             })
             .and_then(|()| match (&zs, &zs_buffer) {
@@ -5609,8 +5834,10 @@ impl Gpu {
                     (vk::Format::UNDEFINED, vk::Format::UNDEFINED),
                     |(_, host, _)| host.formats(),
                 );
+                let made = std::time::Instant::now();
                 let pipelines =
                     self.draw_pipelines(plan, &formats, zs_formats, buffers.probe, samples)?;
+                self.pipeline_ns += made.elapsed().as_nanos() as u64;
                 for (d, p) in plan.draws.iter().zip(&pipelines) {
                     let sets = self
                         .device
@@ -7705,6 +7932,29 @@ impl Gpu {
         }
     }
 
+    /// How the host draws the lines of draw `d` of `plan` ([`host_lines`],
+    /// GZ34a): whole, in parts, or refused.
+    fn draw_lines(&self, plan: &Plan, d: &draw::Draw) -> Result<Option<LineParts>, String> {
+        let vs = &plan.shaders[d.vs];
+        let sizes: Vec<(f32, f32)> = d.viewports.iter().map(|v| (v.width, v.height)).collect();
+        host_lines(
+            &self.name,
+            d.draws_lines().then(|| HostLines {
+                width: d.raster.line_width,
+                bresenham: d.raster.bresenham,
+                viewports: &sizes,
+                layer: vs.layer.then_some(vs.layer_varying.is_some()),
+                components: 4
+                    + vs.varyings.len() as u32
+                    + vs.clip_distances
+                    + u32::from(vs.layer_varying.is_some()),
+            }),
+            self.features.wide_lines,
+            self.features.geometry_components,
+            self.features.multi_viewport,
+        )
+    }
+
     /// The pipeline of each of `plan`'s draws, for attachments of
     /// `formats`, from the cache or made (GP-b step 4).
     unsafe fn draw_pipelines(
@@ -7727,7 +7977,10 @@ impl Gpu {
                 d.provoking_last,
                 probe,
                 samples,
-                HostRaster::of(&d.raster),
+                HostRaster {
+                    lines: self.draw_lines(plan, d).ok().flatten(),
+                    ..HostRaster::of(&d.raster)
+                },
             )
         };
         let keys: Vec<DrawKey> = plan.draws.iter().map(key).collect();
@@ -7800,6 +8053,8 @@ impl Gpu {
         let mut p = DrawPipeline {
             vs: vk::ShaderModule::null(),
             fs: vk::ShaderModule::null(),
+            gs: vk::ShaderModule::null(),
+            lines: rasterize.lines,
             sets: [vk::DescriptorSetLayout::null(); 2],
             layout: vk::PipelineLayout::null(),
             pipeline: vk::Pipeline::null(),
@@ -7936,8 +8191,30 @@ impl Gpu {
                     Topology::TriangleStrip => vk::PrimitiveTopology::TRIANGLE_STRIP,
                     Topology::TriangleFan => vk::PrimitiveTopology::TRIANGLE_FAN,
                 };
+                // GZ34a: wide Bresenham lines in parts.
+                if let Some(parts) = rasterize.lines {
+                    let words = vmlab_hv_agx::translate::wide_lines(
+                        &LineStage {
+                            varyings: &vs.varyings,
+                            clip_distances: vs.clip_distances,
+                            primitive_id: fs.primitive_id,
+                            layer: vs.layer_varying,
+                        },
+                        &parts,
+                    );
+                    p.gs = self
+                        .device
+                        .create_shader_module(
+                            &vk::ShaderModuleCreateInfo::default().code(&words),
+                            None,
+                        )
+                        .map_err(vkerr(
+                            "vkCreateShaderModule of the geometry shader of wide lines",
+                        ))?;
+                }
                 p.pipeline = self.pipeline_of(
                     p.vs,
+                    p.gs,
                     p.fs,
                     p.layout,
                     formats,
@@ -7986,6 +8263,15 @@ impl Gpu {
         clip: Option<super::cdm::Region>,
     ) {
         let d = &self.device;
+        // GZ34a: a draw of lines in parts takes a viewport for each.
+        let spread;
+        let views = match &p.lines {
+            Some(parts) => {
+                spread = line_views(parts, views);
+                &spread
+            }
+            None => views,
+        };
         // GZ28d: every viewport of the draw, and the scissor of each, as
         // the host takes them (GZ28l, `draw::host_views`).
         let viewports: Vec<vk::Viewport> = views
@@ -8033,12 +8319,17 @@ impl Gpu {
             d.cmd_set_cull_mode(cb, cull);
             // GZ31k: the width of the draw's lines, at most the host's
             // widest; 1 on a host without `wideLines`. The plan's check
-            // (`host_line_width`) refuses a draw of lines wider than either.
+            // (`host_lines`) refuses a draw of lines wider than either,
+            // or draws them in parts, each as wide as a part (GZ34a).
             d.cmd_set_line_width(
                 cb,
-                self.features
-                    .wide_lines
-                    .map_or(1.0, |most| draw.raster.line_width.min(most)),
+                match p.lines {
+                    Some(parts) => parts.part as f32,
+                    None => self
+                        .features
+                        .wide_lines
+                        .map_or(1.0, |most| draw.raster.line_width.min(most)),
+                },
             );
             // `Front face CCW` is gallium's counter-clockwise, rows counted
             // down as the host counts them, under a viewport that gives the
@@ -8232,6 +8523,7 @@ impl Gpu {
             }
             self.device.destroy_shader_module(p.vs, None);
             self.device.destroy_shader_module(p.fs, None);
+            self.device.destroy_shader_module(p.gs, None);
         }
     }
 
@@ -8565,6 +8857,7 @@ impl Gpu {
             match pass {
                 ZsPass::SpreadDepth | ZsPass::SpreadStencil => self.pipeline_of(
                     self.vert,
+                    vk::ShaderModule::null(),
                     if pass == ZsPass::SpreadDepth {
                         self.zs_spread_depth
                     } else {
