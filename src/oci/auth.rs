@@ -315,11 +315,12 @@ pub fn store_login_at(
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => std::path::Path::new("."),
     };
-    std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("cannot create {}", parent.display()))?;
     // Keep the resolved directory locked through persist. The config itself
     // may be absent, and every successful rename replaces its inode.
-    let dir = std::fs::File::open(parent)
-        .with_context(|| format!("cannot open {}", parent.display()))?;
+    let dir =
+        std::fs::File::open(parent).with_context(|| format!("cannot open {}", parent.display()))?;
     dir.lock()
         .with_context(|| format!("cannot lock {}", parent.display()))?;
     // The file is Docker's and the user's: other registries' credentials,
