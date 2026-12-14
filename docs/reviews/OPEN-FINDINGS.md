@@ -210,7 +210,7 @@ The probes reproduce cases from [config-2.md](config-2.md). Rows use the parent 
 | N6 | Destroy ignores ledger removal failure | open | `src/labd/lab.rs:1909` · W032 |
 | N7 | Changing roots discards halt and re-seed state | open | `src/labd/workspace/ledger.rs:372` · W032 |
 | N8 | Marker overstates status completeness | open | `src/labd/workspace/halt.rs:200` · W029 |
-| N9 | Diff can block on a named FIFO | open | `src/labd/workspace/diff.rs:211` · W033 |
+| N9 | Diff can block on a named FIFO | fixed | #2289 |
 | N10 | Absolute or parent paths can select a workspace outside the lab | open | `src/config/validate.rs:2578` · W034 |
 | N11 | CLI uses only the selected name from shipped profiles | not a fault | `src/cli/dev.rs:497` |
 
@@ -557,7 +557,7 @@ The probes reproduce cases from [labd-sync.md](labd-sync.md). Rows use the paren
 | N17 | Walk changes lack a quiet period | open | `src/labd/workspace/watcher.rs:328` · W098 |
 | N18 | Missing parents cause delayed placement retries | open | `src/labd/workspace/apply.rs:863` · W098 |
 | N19 | Persistent locks trigger repeated scans | open | `src/labd/workspace/syncer.rs:1492` · W099 |
-| N20 | Named special files can block diff | open | `src/labd/workspace/diff.rs:211` · W033 |
+| N20 | Named special files can block diff | fixed | #2289 |
 | N21 | Oversize files can survive guest rewind | open | `src/labd/workspace/reseed.rs:125` · W100 |
 | N22 | Host scan opens paths without no-follow protection | open | `src/labd/workspace/scan.rs:577` · W096 |
 
@@ -1260,7 +1260,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W030 | Serialize restore with edits and reload | `dev-machines` N3, N4 | M | lab |
 | W031 | Host permission policy on pull | `dev-machines` N5 · `labd-sync-2` N14 | S | neither |
 | W032 | Ledger lifecycle across destroy and root changes | `dev-machines` N6, N7 | M | neither |
-| W033 | Reject special diff inputs | `dev-machines` N9 · `labd-sync-2` N20 | S | neither |
 | W034 | External workspace policy | `dev-machines` N10 | M | neither |
 | W035 | Clipboard consent and synchronization | `display` N1, N2 | M | VM |
 | W036 | Viewer render limits and queue pressure | `display` N3, N15 | L | VM |

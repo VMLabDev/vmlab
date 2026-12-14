@@ -168,7 +168,8 @@ SRC
     beside the host's. The host copy is a directory on this workstation;
     only the guest's is behind the seam, which is why the verb exists rather
     than opening a shell and looking. With no path and no halt it is refused,
-    because there is nothing to name.
+    because there is nothing to name. If you name a FIFO, socket or device,
+    `diff` skips its contents and still shows the other side.
   DOC
 
   p <<DOC

@@ -205,13 +205,44 @@ fn host_side(path: &Path) -> Option<SideCopy> {
             Err(e) => SideCopy::unreadable(format!("host: cannot read the link target ({e})")),
         });
     }
+    if !meta.is_file() {
+        return Some(SideCopy::unreadable("host: special file".into()));
+    }
     if meta.len() > INLINE {
         return Some(SideCopy::too_large(meta.len()));
     }
-    match std::fs::read(path) {
-        Ok(bytes) => Some(SideCopy::of(&bytes)),
+    match read_host_file(path) {
+        Ok(copy) => Some(copy),
         Err(e) => Some(SideCopy::unreadable(format!("host: cannot read it ({e})"))),
     }
+}
+
+fn read_host_file(path: &Path) -> std::io::Result<SideCopy> {
+    use nix::fcntl::OFlag;
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // A FIFO or link may have replaced the file since symlink_metadata.
+    // Avoid waiting for a writer or following a link, then check the handle.
+    let file = std::fs::File::options()
+        .read(true)
+        .custom_flags((OFlag::O_NONBLOCK | OFlag::O_NOFOLLOW).bits())
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Ok(SideCopy::unreadable("host: special file".into()));
+    }
+    if meta.len() > INLINE {
+        return Ok(SideCopy::too_large(meta.len()));
+    }
+    let mut bytes = Vec::new();
+    file.take(INLINE + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > INLINE {
+        return Ok(SideCopy::unreadable(format!(
+            "host: over the {INLINE}-byte inline cap"
+        )));
+    }
+    Ok(SideCopy::of(&bytes))
 }
 
 async fn guest_side(guest: &dyn GuestFs, path: &str) -> Option<SideCopy> {
@@ -291,6 +322,37 @@ mod tests {
             sides.guest.unwrap().text.as_deref(),
             Some("the guest's version")
         );
+        assert!(!sides.identical);
+    }
+
+    #[test]
+    fn a_named_fifo_is_rejected_without_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        // Bound the test even if a blocking open returns in a regression.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let named = host_side(&fifo).unwrap();
+            let replaced = read_host_file(&fifo).unwrap();
+            tx.send([named, replaced]).unwrap();
+        });
+        for copy in rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap() {
+            assert_eq!(copy.omitted.as_deref(), Some("host: special file"));
+            assert!(copy.text.is_none() && copy.digest.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_named_host_socket_leaves_the_guest_copy_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let _socket = std::os::unix::net::UnixListener::bind(dir.path().join("sock")).unwrap();
+        let guest = Arc::new(FakeGuest::new());
+        guest.file("/src/sock", "guest", 1);
+        let sides = one(&guest, &workspace(dir.path()), "sock").await;
+        let host = sides.host.unwrap();
+        assert_eq!(host.omitted.as_deref(), Some("host: special file"));
+        assert_eq!(sides.guest.unwrap().text.as_deref(), Some("guest"));
         assert!(!sides.identical);
     }
 
