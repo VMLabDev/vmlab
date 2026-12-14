@@ -439,15 +439,36 @@ impl ClientRequests {
 /// A private socket at `path`: the same run directory as `term-<id>.sock`,
 /// readable by the daemon's user alone.
 fn bind(path: &Path) -> Result<UnixListener> {
+    bind_staged(path, |_| {})
+}
+
+/// [`bind`], with `staged` called on the bound socket before it is moved to
+/// `path`, for the test that it is never at `path` with the umask's mode.
+///
+/// `bind` creates the socket with the mode the umask leaves, so it is bound
+/// in a fresh directory only the daemon's user can enter (`.s` and six random
+/// characters, beside `path`), made 0600 there, and then renamed onto `path`.
+/// The staged path is never longer than the longest socket name the run
+/// directory's budget reserves (`paths::MACHINE_SOCKET_NAME_MAX`).
+fn bind_staged(path: &Path, staged: impl FnOnce(&Path)) -> Result<UnixListener> {
     use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::remove_file(path);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).ok();
-    }
+    let parent = path
+        .parent()
+        .with_context(|| format!("{} has no directory", path.display()))?;
+    std::fs::create_dir_all(parent).ok();
+    let stage = tempfile::Builder::new()
+        .prefix(".s")
+        .rand_bytes(6)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(parent)
+        .with_context(|| format!("staging a socket in {}", parent.display()))?;
+    let tmp = stage.path().join("s");
     let listener =
-        UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        UnixListener::bind(&tmp).with_context(|| format!("binding {}", path.display()))?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))
         .with_context(|| format!("restricting {}", path.display()))?;
+    staged(&tmp);
+    std::fs::rename(&tmp, path).with_context(|| format!("placing {}", path.display()))?;
     Ok(listener)
 }
 
@@ -1083,6 +1104,48 @@ mod tests {
             let mode = std::fs::metadata(sock).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "{sock:?}");
         }
+    }
+
+    /// A session socket is not at its path until it is 0600, and before that
+    /// it sits in a directory only the daemon's user can enter, so it is
+    /// never reachable with the mode the umask leaves (appshare-media N8,
+    /// guest-agents-2 N9). The staging directory goes away and the socket
+    /// still takes connections at its path.
+    #[tokio::test]
+    async fn a_session_socket_is_private_before_it_is_at_its_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        std::fs::create_dir(&run).unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = run.join("app-4294967295-conns.sock");
+        let mut seen = false;
+        let listener = bind_staged(&path, |tmp| {
+            seen = true;
+            assert!(
+                !path.exists(),
+                "the socket is at its path before it is private"
+            );
+            let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(tmp), 0o600, "{tmp:?}");
+            assert_eq!(mode(tmp.parent().unwrap()), 0o700, "{tmp:?}");
+            assert!(tmp.as_os_str().len() <= path.as_os_str().len(), "{tmp:?}");
+        })
+        .unwrap();
+        assert!(seen);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let left: Vec<_> = std::fs::read_dir(&run)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            left,
+            [std::ffi::OsString::from("app-4294967295-conns.sock")]
+        );
+        let (client, server) = tokio::join!(UnixStream::connect(&path), listener.accept());
+        client.unwrap();
+        server.unwrap();
     }
 
     /// An X11 open carries the caller's cookie to the agent and needs no

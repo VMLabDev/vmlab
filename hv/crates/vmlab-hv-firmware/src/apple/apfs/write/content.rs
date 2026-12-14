@@ -50,8 +50,9 @@ pub const FIRMLINKS_PATH: &str = "usr/share/firmlinks";
 pub const AGENT_PATH: &str = "/Library/vmlab/vmlab-agent";
 /// The agent's launch daemon, as the booted system names it.
 pub const LAUNCH_PATH: &str = "/Library/LaunchDaemons/dev.vmlab.agent.plist";
-/// The owner and group of everything the composer writes: root and wheel.
+/// The user ID of root, the owner of everything the composer writes.
 pub const ROOT: u32 = 0;
+/// The group ID of wheel, the group of everything the composer writes.
 pub const WHEEL: u32 = 0;
 
 /// The launch description of the agent: the text the Intel installer

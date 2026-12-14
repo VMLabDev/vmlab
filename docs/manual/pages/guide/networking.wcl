@@ -359,8 +359,12 @@ SRC
     proofs of the PSK, with a five-second handshake timeout. It never sends
     the key. Both hosts must upgrade together: v1 peers are incompatible.
     Ethernet frames remain unencrypted and have no cryptographic integrity
-    protection after authentication. Use a trusted network or a VPN. Use a
-    strong random PSK, since a captured handshake permits offline guesses.
+    protection after authentication. Use a trusted network or a VPN. The
+    dialing side proves itself first, so a captured handshake, or a host that
+    a wrong `connect` address reaches, permits offline guesses at the PSK.
+    vmlab therefore refuses a PSK shorter than 32 characters when it reads the
+    host configuration. Use a random one, such as the output of
+    `openssl rand -base64 32`.
   DOC
 
   p <<DOC

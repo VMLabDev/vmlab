@@ -828,6 +828,12 @@ These have no test that proves them, or they are not faults by themselves.
   guesses against it at any rate. A short PSK does not survive that. The
   module comment already says the frames themselves are plaintext and need a
   trusted network.
+  Fixed in card #2280 by a length floor, not a protocol change: the host
+  config refuses a PSK shorter than 32 characters and the handshake checks
+  it on both sides, so a random key such as `openssl rand -base64 32`
+  outlasts offline guessing. The module comment, the manual's networking
+  guide and PRD §9.2 say why. Removing the offline oracle itself would need a
+  PAKE and a trunk protocol version 5. Tests as for config N5.
 - N2. The worktree host guard fails open. `host_addresses`
   (`src/net/nat/guard.rs:64-69`) returns an empty set when `getifaddrs`
   fails, and logs a warning. The guard then refuses only loopback and
