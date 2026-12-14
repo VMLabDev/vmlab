@@ -91,6 +91,14 @@ impl SmbCredentials {
         // directory since persisting the credential replaces its inode.
         let dir = File::open(smb_dir)?;
         dir.lock()?;
+        // Only the lock holder stages a replacement. A crash can leave it
+        // behind even when the previous credential is still usable.
+        const STAGING: &str = ".creds.tmp";
+        if let Err(error) = fs::remove_file(smb_dir.join(STAGING))
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
         let path = smb_dir.join("creds");
         let saved = match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.is_file() => match fs::read_to_string(&path) {
@@ -116,7 +124,10 @@ impl SmbCredentials {
         let c = Self::generate(username);
         // Write the private file completely before replacing the old entry.
         // A rename replaces a symlink itself without writing to its target.
-        let mut file = tempfile::NamedTempFile::new_in(smb_dir)?;
+        let mut file = tempfile::Builder::new()
+            .prefix(STAGING)
+            .rand_bytes(0)
+            .tempfile_in(smb_dir)?;
         write!(file, "{}:{}", c.username, c.password)?;
         file.persist(path).map_err(|error| error.error)?;
         Ok(c)
@@ -957,6 +968,24 @@ mod tests {
             0o600
         );
         assert!(SmbCredentials::load_or_create(dir.path()).unwrap() == first);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn interrupted_credential_writes_are_cleaned_before_creation_and_reuse() {
+        let dir = tempfile::tempdir().unwrap();
+        let staging = dir.path().join(".creds.tmp");
+        let other = dir.path().join(".tmpABC123");
+        fs::write(&other, []).unwrap();
+        std::os::unix::fs::symlink(&other, &staging).unwrap();
+        let first = SmbCredentials::load_or_create(dir.path()).unwrap();
+        assert!(!staging.is_symlink());
+        assert_eq!(fs::metadata(&other).unwrap().len(), 0);
+
+        fs::write(&staging, []).unwrap();
+        assert!(SmbCredentials::load_or_create(dir.path()).unwrap() == first);
+        assert!(!staging.try_exists().unwrap());
+        assert!(other.is_file());
     }
 
     #[cfg(unix)]
