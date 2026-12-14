@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
-use wcl_lang::{Document, Environment, Registry, Value, disk_loader};
+use wcl_lang::Value;
 
 use super::block::{Reader, Unspan, finish};
 
@@ -324,21 +324,13 @@ impl HostConfig {
     }
 
     pub fn parse(source: &str, name: &str) -> Result<Self> {
-        if !source.contains("import <vmlab-host.wcl>") {
-            return Err(anyhow!(
-                "host config {name} is missing `import <vmlab-host.wcl>` at the top"
-            ));
-        }
-        let mut registry = Registry::new();
-        registry.register("vmlab-host.wcl", HOST_SCHEMA_WCL);
-        let doc = Document::open_at_with_loader(
+        let doc = super::open_schema(
             source,
             name,
-            None,
-            &Environment::new(),
-            registry.loader(disk_loader()),
-        )
-        .map_err(|e| anyhow!("parse error in {name}: {e}"))?;
+            Path::new(name).parent(),
+            "vmlab-host.wcl",
+            HOST_SCHEMA_WCL,
+        )?;
         let mut issues = super::schema_issues(&doc);
         let mut cfg = Self::default();
         let mut moved = Vec::new();
@@ -1467,11 +1459,9 @@ gpu "Nvidia2" { address = "0000:05:00.0"  keepawake = "off" }
             "import <vmlab-host.wcl>\n\n\n\n\n\n\n\ngpu \"g\" { address = \"0000:01:00.0\" keepawake = \"bogus\" }\n",
         )
         .unwrap();
-        let top = format!(
-            "import <vmlab-host.wcl>\nimport \"{}\"\nhost {{ disk_low_percent = 10 }}\n",
-            inc.display()
-        );
-        let err = HostConfig::parse(&top, "config.wcl").unwrap_err();
+        let top = "import <vmlab-host.wcl>\nimport \"inc.wcl\"\nhost { disk_low_percent = 10 }\n";
+        let path = dir.path().join("config.wcl");
+        let err = HostConfig::parse(top, path.to_str().unwrap()).unwrap_err();
         let text = format!("{err:#}");
         assert!(text.contains("`keepawake` must be one of"), "{text}");
         assert!(text.contains(&format!("{}:9:", inc.display())), "{text}");
