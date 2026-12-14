@@ -153,7 +153,7 @@ The probes reproduce cases from [config-2.md](config-2.md). Rows use the parent 
 | N2 | CIFS fallback shared the lab credential | fixed | #609 |
 | N3 | Healthcheck descendants can leave the kill group | open | `guest/cinit/src/health.rs:102` · W020 |
 | N4 | Start failure publishes stopped before teardown | fixed | `46984f5d3` |
-| N5 | Root-prefixed shell and home probes can follow absolute links outside rootfs | open | `guest/agent/src/unix/container.rs:162` · W021 |
+| N5 | Root-prefixed shell and home probes can follow absolute links outside rootfs | fixed | #2283 |
 | N6 | Idle exec uses the micro-VM PID namespace by design | not a fault | `guest/agent/src/unix/container.rs:23` |
 | N7 | Bursts can evict unclaimed healthcheck exits | open | `guest/cinit/src/reap.rs:21` · W020 |
 | N8 | Partial scratch disks survive failed creation | fixed | #2287 · W022 |
@@ -302,7 +302,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N2 | Unsigned option ROM policy is documented | not a fault | `guest/SECUREBOOT.md:62` |
 | N3 | Arm secure variable store lacks x86 refresh | open | `guest/fetch-firmware.sh:188` · W049 |
 | N4 | Archive hashes identify inputs independently of labels | not a fault | `guest/build-ovmf.sh:11` |
-| N5 | Failed checks can leave bad cached archives | open | `guest/build-ovmf.sh:24` · W050 |
+| N5 | Failed checks can leave bad cached archives | fixed | #2284 |
 | N6 | DMA length can occupy a vCPU for a long transfer | open | `hv/crates/vmlab-hv-firmware/src/fw_cfg.rs:267` · W051 |
 | N7 | Shadow SMI byte writes have no observed effect | not a fault | `hv/crates/vmlab-hv-vmm/src/smm/fwcfg.rs:147` |
 | N8 | Flash protection errors persist until cleared as designed | not a fault | `hv/crates/vmlab-hv-devices/src/pflash/mod.rs:94` |
