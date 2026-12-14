@@ -110,7 +110,7 @@ This is a source and history review. For the Windows kernel driver, the reposito
 | N27 | Nonregular config paths silently select defaults | open | `src/config/host.rs:240` · W016 |
 | N28 | Malformed trust entries load silently | open | `src/config/host.rs:347` · W016 |
 | N29 | Store reference components are unchecked | open | `src/config/model.rs:1657` · W015 |
-| N30 | Rejected source URLs appear in diagnostics | open | `src/config/extract.rs:1181` · W019 |
+| N30 | Rejected source URLs appear in diagnostics | fixed | #2282 |
 | N31 | Duplicate architecture refusal wording was cosmetic | not a fault | `docs/reviews/config-2.md:400` |
 
 ## [config-2-probes.md](config-2-probes.md)

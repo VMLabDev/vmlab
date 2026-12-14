@@ -397,6 +397,9 @@ No proving test, or not checked far enough to be a finding.
 - N30. A `url` source that is not `https` is quoted whole in the issue
   (`src/config/extract.rs:1153-1158`). A URL with credentials in it would be
   printed. `diagnostic_source` does not cover a `url`.
+  Fixed by card #2282. The issue names the scheme alone, and every excerpt
+  stars a `url`'s user information, query and fragment (`url_secrets` in
+  `src/config/mod.rs`).
 - N31. `src/config/hypervisor.rs`: no fault found. An aarch64 VM on an
   aarch64 host gets two refusal sentences for one cause (`:226-237` and
   `:251-254`), which is cosmetic.
