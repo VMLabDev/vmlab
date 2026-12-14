@@ -91,6 +91,67 @@ pub enum Node {
     Software,
 }
 
+/// The Vulkan drivers of a test process (#2322). Each render test opens
+/// its own renderer, and more than a hundred of them run in parallel. An
+/// instance destroyed while it is the last one lets the loader `dlclose`
+/// the drivers, and the NVIDIA driver can be torn down under its own
+/// worker thread, which crashes the test binary. So the first open makes
+/// one instance that is never destroyed, which keeps every driver loaded,
+/// and a node whose device was refused is refused again from the cache,
+/// with no new instance: a host with no software device skips each test
+/// without loading a driver.
+#[cfg(test)]
+mod test_drivers {
+    use std::sync::{Mutex, OnceLock};
+
+    use ash::vk;
+
+    use super::{Node, VkResult};
+
+    /// The instance that keeps the drivers loaded, if the loader made one.
+    struct Pin {
+        _entry: ash::Entry,
+        _instance: ash::Instance,
+    }
+
+    static PIN: OnceLock<Option<Pin>> = OnceLock::new();
+    static REFUSED: Mutex<Vec<(Node, String)>> = Mutex::new(Vec::new());
+
+    /// Keep the drivers loaded; the cached refusal of `node`, if any.
+    pub(super) fn pin(node: &Node) -> VkResult<()> {
+        PIN.get_or_init(|| {
+            // SAFETY: the loader is called with structures ash builds; the
+            // instance is never destroyed, on purpose.
+            unsafe {
+                let entry = ash::Entry::load().ok()?;
+                let instance = entry
+                    .create_instance(&vk::InstanceCreateInfo::default(), None)
+                    .ok()?;
+                // The drivers start what they start on enumeration, under
+                // this instance and not under a test's.
+                let _ = instance.enumerate_physical_devices();
+                Some(Pin {
+                    _entry: entry,
+                    _instance: instance,
+                })
+            }
+        });
+        let refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+        match refused.iter().find(|(n, _)| n == node) {
+            Some((_, why)) => Err(why.clone()),
+            None => Ok(()),
+        }
+    }
+
+    /// Remember that no device of `node` is fit, for the tests after.
+    pub(super) fn refused(node: &Node, why: &str) {
+        let mut refused = REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+        if !refused.iter().any(|(n, _)| n == node) {
+            refused.push((node.clone(), why.to_string()));
+        }
+    }
+}
+
 /// How guest RAM reaches the device. `Auto` is the order of GZ1; the
 /// others are for the tests, which prove each way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3130,6 +3191,8 @@ impl Gpu {
         // SAFETY: the loader is called with structures ash builds and with
         // handles of this instance; every object is destroyed on failure
         // or by Drop.
+        #[cfg(test)]
+        test_drivers::pin(node)?;
         unsafe {
             let entry = ash::Entry::load().map_err(|e| format!("the Vulkan loader: {e}"))?;
             let app = vk::ApplicationInfo::default()
@@ -3161,6 +3224,8 @@ impl Gpu {
                 Ok(selected) => selected,
                 Err(why) => {
                     instance.destroy_instance(None);
+                    #[cfg(test)]
+                    test_drivers::refused(node, &why);
                     return Err(why);
                 }
             };
