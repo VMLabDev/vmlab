@@ -253,7 +253,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N10 | Native pixels come from peer-selected file descriptors | fixed | #2285 |
 | N11 | Reconnect may replay a partially sent input batch | open | `src/hvdisplay.rs:310` · W040 |
 | N12 | Input channel leaves LED notifications unread | open | `src/hvdisplay.rs:280` · W040 |
-| N13 | Large rectangle offsets use 32-bit arithmetic | open | `src/record/core.rs:386` · W041 |
+| N13 | Large rectangle offsets use 32-bit arithmetic | fixed | #2307 |
 | N14 | Unknown keysyms disappear silently | open | `hv/crates/vmlab-hv-display/src/rfb.rs:347` · W042 |
 | N15 | Event delivery lacks backpressure | open | `hv/crates/vmlab-hv-viewer/src/shell.rs:481` · W036 |
 
@@ -1263,7 +1263,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W038 | Display invalidation and retry pacing | `display` N6, N7 | M | neither |
 | W039 | Bound display peers and validate pixel descriptors | `display` N8, N9, N10 · `display-2` N16 | M | neither |
 | W040 | Input reconnect and event handling | `display` N11, N12 | M | neither |
-| W041 | Recorder rectangle offsets | `display` N13 | S | neither |
 | W042 | Report unsupported keysyms | `display` N14 | S | neither |
 | W044 | Reduce capture and PNG work | `display-2` N18, N19, N20 | M | VM |
 | W045 | Pointer and key delivery | `display-2` N21, N22, N30 | M | neither |
