@@ -6,11 +6,82 @@ use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::sync::Arc;
 
+use vmlab_hv_devices::virtio::balloon::{BALLOON_PAGE, Balloon};
+use vmlab_hv_devices::virtio::pci::VirtioPciDevice;
 use vmlab_hv_proto::control::{Capability, Command, ErrorCode, Outcome, RunState};
 use vmlab_hv_proto::server::Server;
 
 use crate::error::VmmError;
-use crate::vm::VmHandle;
+use crate::vm::{VmHandle, VmShared};
+
+/// The same transport the guest and snapshot registry use.
+pub(crate) struct BalloonControl {
+    node: Arc<parking_lot::Mutex<VirtioPciDevice>>,
+    memory_mib: u64,
+}
+
+impl BalloonControl {
+    pub(crate) fn install(
+        vm: &Arc<VmShared>,
+        node: Arc<parking_lot::Mutex<VirtioPciDevice>>,
+        memory_mib: u64,
+    ) {
+        let weak = Arc::downgrade(vm);
+        Self::device(&mut node.lock()).on_actual_change(move |pages| {
+            if let Some(vm) = weak.upgrade() {
+                vm.emit(vmlab_hv_proto::control::Event::BalloonChanged {
+                    actual_bytes: Self::remaining(memory_mib, pages),
+                });
+            }
+        });
+        assert!(vm.balloon.set(Self { node, memory_mib }).is_ok());
+    }
+
+    fn device(node: &mut VirtioPciDevice) -> &mut Balloon {
+        (node.device_mut() as &mut dyn std::any::Any)
+            .downcast_mut()
+            .expect("balloon transport")
+    }
+
+    fn remaining(memory_mib: u64, pages: u32) -> u64 {
+        (memory_mib << 20).saturating_sub(u64::from(pages) * BALLOON_PAGE)
+    }
+
+    fn set_target(&self, target_mib: u64) -> Outcome {
+        let pages = self
+            .memory_mib
+            .checked_sub(target_mib)
+            .and_then(|mib| u32::try_from(mib * ((1 << 20) / BALLOON_PAGE)).ok());
+        let Some(pages) = pages else {
+            return Outcome::Error {
+                code: ErrorCode::InvalidArgument,
+                message: "target_mib exceeds guest RAM or balloon capacity".into(),
+            };
+        };
+        Self::device(&mut self.node.lock()).set_target_pages(pages);
+        Outcome::Ok { status: None }
+    }
+
+    fn stats(&self) -> Outcome {
+        let mut node = self.node.lock();
+        let balloon = Self::device(&mut node);
+        balloon.request_stats();
+        // A guest can supply a full MiB of binary tuples. Allow 32 bytes
+        // per JSON pair and reserve space for the reply envelope.
+        if balloon.stats().len() > (vmlab_hv_proto::codec::MAX_LINE_BYTES - 512) / 32 {
+            return Outcome::Error {
+                code: ErrorCode::Internal,
+                message: "balloon statistics exceed the control message limit".into(),
+            };
+        }
+        Outcome::BalloonStats {
+            target_mib: Self::remaining(self.memory_mib, balloon.target_pages()) >> 20,
+            actual_bytes: Self::remaining(self.memory_mib, balloon.actual_pages()),
+            released_bytes: balloon.released_bytes(),
+            stats: balloon.stats().to_vec(),
+        }
+    }
+}
 
 /// Maps control [`Command`]s to the machine. Protocol mechanics (handshake,
 /// framing, reply ids) live in `vmlab-hv-proto`'s server; this is the VMM's
@@ -121,6 +192,19 @@ impl ControlHandler {
                     message,
                 },
             },
+            Command::SetBalloonTarget { .. } | Command::BalloonStats => {
+                let Some(balloon) = self.vm.shared().balloon.get() else {
+                    return Outcome::Error {
+                        code: ErrorCode::Unsupported,
+                        message: "machine has no balloon".into(),
+                    };
+                };
+                if let Command::SetBalloonTarget { target_mib } = command {
+                    balloon.set_target(target_mib)
+                } else {
+                    balloon.stats()
+                }
+            }
             Command::Status => Outcome::Ok {
                 status: Some(self.vm.status()),
             },
@@ -313,6 +397,9 @@ pub fn serve_with_network(
     if vm.shared().usb_hotplug() {
         capabilities.push(Capability::Hotplug);
     }
+    if vm.shared().balloon.get().is_some() {
+        capabilities.push(Capability::Balloon);
+    }
     if vm.shared().has_optical() {
         capabilities.push(Capability::Media);
     }
@@ -349,6 +436,140 @@ pub fn serve_with_network(
             }
         })
         .map_err(|e| VmmError::Control(format!("spawning control thread: {e}")))
+}
+
+#[cfg(test)]
+mod balloon_tests {
+    use parking_lot::Mutex;
+    use virtio_queue::{Queue, QueueT};
+    use vm_memory::{Bytes, GuestAddress};
+    use vmlab_hv_devices::{GuestMemory, VirtioInterrupt};
+    use vmlab_hv_proto::client::Client;
+    use vmlab_hv_proto::control::Event;
+
+    use super::*;
+    use crate::bus::{IoBus, MmioBus};
+    use crate::pci::PciRoot;
+
+    fn machine() -> VmHandle {
+        VmHandle::from_shared(VmShared::emulated(
+            IoBus::new(),
+            MmioBus::new(),
+            Arc::new(Mutex::new(PciRoot::new(1 << 32))),
+            ((0, 0), (0, 0)),
+        ))
+    }
+
+    struct Interrupt;
+    impl VirtioInterrupt for Interrupt {
+        fn notify_queue(&self, _: u16) {}
+        fn notify_config(&self) {}
+    }
+
+    #[test]
+    fn balloon_over_the_control_socket() {
+        let vm = machine();
+        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 1 << 20)]).unwrap();
+        let node = Arc::new(Mutex::new(VirtioPciDevice::new(
+            "balloon0",
+            Box::new(Balloon::new("balloon0", 0)),
+            mem.clone(),
+            None,
+            None,
+        )));
+        BalloonControl::install(vm.shared(), node.clone(), 1024);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let server = serve(&path, &vm).unwrap();
+        let mut client = Client::connect(path).unwrap();
+        assert!(client.has_capability(Capability::Balloon));
+        let set = |target_mib| Command::SetBalloonTarget { target_mib };
+        assert_eq!(client.call(set(768)).unwrap(), Outcome::Ok { status: None });
+        assert!(matches!(
+            client.call(set(1025)).unwrap(),
+            Outcome::Error {
+                code: ErrorCode::InvalidArgument,
+                ..
+            }
+        ));
+        assert_eq!(
+            client.call(Command::BalloonStats).unwrap(),
+            Outcome::BalloonStats {
+                target_mib: 768,
+                actual_bytes: 1024 << 20,
+                released_bytes: 0,
+                stats: vec![],
+            }
+        );
+        assert!(client.take_events().is_empty());
+
+        // Offer one free-memory sample on queue 2, descriptor 0.
+        let mut stats = Queue::new(16).unwrap();
+        stats.set_desc_table_address(Some(0x1000), Some(0));
+        stats.set_avail_ring_address(Some(0x2000), Some(0));
+        stats.set_used_ring_address(Some(0x3000), Some(0));
+        stats.set_ready(true);
+        mem.write_obj(0x4000u64.to_le(), GuestAddress(0x1000))
+            .unwrap();
+        mem.write_obj(10u32.to_le(), GuestAddress(0x1008)).unwrap();
+        mem.write_obj(1u16.to_le(), GuestAddress(0x2002)).unwrap();
+        mem.write_obj(4u16.to_le(), GuestAddress(0x4000)).unwrap();
+        mem.write_obj(4096u64.to_le(), GuestAddress(0x4002)).unwrap();
+        {
+            let mut transport = node.lock();
+            let device = transport.device_mut();
+            device.ack_features(device.features());
+            let queues = vec![Queue::new(16).unwrap(), Queue::new(16).unwrap(), stats];
+            device
+                .activate(mem.clone(), Arc::new(Interrupt), queues)
+                .unwrap();
+            device.queue_notify(2);
+            for _ in 0..2 {
+                device.write_config(4, &1u32.to_le_bytes());
+            }
+        }
+        let actual_bytes = (1024 << 20) - BALLOON_PAGE;
+        assert_eq!(
+            client.call(Command::BalloonStats).unwrap(),
+            Outcome::BalloonStats {
+                target_mib: 768,
+                actual_bytes,
+                released_bytes: 0,
+                stats: vec![(4, 4096)],
+            }
+        );
+        assert_eq!(mem.read_obj::<u16>(GuestAddress(0x3002)).unwrap(), 1);
+        assert_eq!(
+            client.take_events(),
+            vec![Event::BalloonChanged { actual_bytes }]
+        );
+        drop(client);
+        drop(vm);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn no_balloon_refuses_both_commands() {
+        let vm = machine();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("control.sock");
+        let server = serve(&path, &vm).unwrap();
+        let mut client = Client::connect(path).unwrap();
+        assert!(!client.has_capability(Capability::Balloon));
+        let set = Command::SetBalloonTarget { target_mib: 512 };
+        for command in [set, Command::BalloonStats] {
+            assert!(matches!(
+                client.call(command).unwrap(),
+                Outcome::Error {
+                    code: ErrorCode::Unsupported,
+                    ..
+                }
+            ));
+        }
+        drop(client);
+        drop(vm);
+        server.join().unwrap();
+    }
 }
 
 #[cfg(test)]

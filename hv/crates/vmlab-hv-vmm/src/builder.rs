@@ -1537,6 +1537,7 @@ pub fn build(
             snap_nodes.push(DeviceNode::Virtio(node));
         }
     }
+    let mut balloon_node = None;
     if let Some(balloon) = desc.balloon {
         let node = build_balloon(
             desc.memory_mib,
@@ -1545,6 +1546,7 @@ pub fn build(
             wiring(balloon.pci, 5, false)?,
         );
         place(node.clone(), balloon.pci)?;
+        balloon_node = Some(node.clone());
         snap_nodes.push(DeviceNode::Virtio(node));
     }
     // One NIC per interface. e1000 and PCnet are pc's emulated models; the
@@ -1920,6 +1922,9 @@ pub fn build(
     *shared.vga.lock() = vga;
     *shared.virtual_display.lock() = virtual_display;
     *shared.window_display.lock() = window_display;
+    if let Some(node) = balloon_node {
+        crate::control::BalloonControl::install(&shared, node, desc.memory_mib);
+    }
     *shared.xhci.lock() = xhci;
     *shared.optical.lock() = optical;
     shared

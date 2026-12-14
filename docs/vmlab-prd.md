@@ -222,6 +222,12 @@ decorator and schema validation structurally cannot see:
 
 ### 5.2 VM hardware surface
 
+On a KVM machine configured with a virtio-balloon, the vmlab-hv control
+socket accepts `set_balloon_target` in MiB of RAM to keep. The guest
+adjusts asynchronously. `balloon_stats` reads the current size and last
+driver sample. `balloon_changed` reports changes in guest RAM in bytes.
+Machines without a balloon reject both commands as `unsupported`.
+
 `ksm = true` on a `vm` or `container` opts that machine into Linux Kernel
 Samepage Merging. The default is off. At launch vmlab-hv applies
 `MADV_MERGEABLE` to each anonymous guest RAM region, including on emulated
