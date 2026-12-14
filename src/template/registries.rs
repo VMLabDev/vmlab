@@ -118,8 +118,11 @@ fn read_at(path: &Path) -> Result<SettingsFile> {
 }
 
 fn update_at(path: &Path, namespace: &str, change: impl FnOnce(&mut SettingsFile)) -> Result<()> {
-    let parent = path.parent().context("registry settings need a directory")?;
-    std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+    let parent = path
+        .parent()
+        .context("registry settings need a directory")?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("cannot create {}", parent.display()))?;
 
     // The settings inode changes on every rename. Lock a stable sibling
     // from before the read through publication of the replacement.
@@ -175,7 +178,9 @@ fn add_at(path: &Path, namespace: &str, use_for: RegistryUse) -> Result<Registry
     let namespace = normalise_namespace(namespace)?;
     let entry = RegistryEntry { namespace, use_for };
     update_at(path, &entry.namespace, |settings| {
-        settings.removed.retain(|removed| removed != &entry.namespace);
+        settings
+            .removed
+            .retain(|removed| removed != &entry.namespace);
         settings.entries.push(entry.clone());
     })?;
     Ok(entry)
