@@ -204,7 +204,10 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                 "`balloon` cannot run with VFIO passthrough: VFIO pins all of guest RAM".into(),
             ));
         }
-        if balloon.target_mib.is_some_and(|target| target > desc.memory_mib) {
+        if balloon
+            .target_mib
+            .is_some_and(|target| target > desc.memory_mib)
+        {
             return Err(VmmError::InvalidMachine(format!(
                 "`balloon` target_mib is more than memory_mib {}",
                 desc.memory_mib
@@ -2401,7 +2404,11 @@ mod tests {
             target_mib: Some(128),
         });
         // A microvm takes it; the only error left is the missing kernel.
-        assert!(error(&machine).contains("does not exist"), "{}", error(&machine));
+        assert!(
+            error(&machine).contains("does not exist"),
+            "{}",
+            error(&machine)
+        );
         machine.balloon = Some(Balloon {
             pci: None,
             target_mib: Some(512),
@@ -2448,8 +2455,9 @@ mod tests {
     #[test]
     fn the_balloon_asks_for_the_memory_above_its_target() {
         use vmlab_hv_devices::PciDevice as _;
-        let mem = vmlab_hv_devices::GuestMemory::from_ranges(&[(vm_memory::GuestAddress(0), 1 << 20)])
-            .unwrap();
+        let mem =
+            vmlab_hv_devices::GuestMemory::from_ranges(&[(vm_memory::GuestAddress(0), 1 << 20)])
+                .unwrap();
         let wiring = || crate::factory::PciWiring {
             msi: Arc::new(NoMsi),
             intx: None,

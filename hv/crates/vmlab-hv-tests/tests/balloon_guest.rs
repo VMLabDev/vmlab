@@ -75,8 +75,7 @@ impl BalloonVm {
     /// The resident anonymous and shared memory of the `vmlab-hv`
     /// process, in KiB: guest RAM is one or the other.
     fn host_rss_kib(&self) -> u64 {
-        let status =
-            std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).unwrap();
+        let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id())).unwrap();
         status
             .lines()
             .filter(|line| line.starts_with("RssAnon:") || line.starts_with("RssShmem:"))

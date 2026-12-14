@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use virtio_queue::{Queue, QueueT};
-use vm_memory::{ByteValued, Bytes, FileOffset, GuestAddress, GuestMemoryBackend, Le16, Le32, Le64};
+use vm_memory::{
+    ByteValued, Bytes, FileOffset, GuestAddress, GuestMemoryBackend, Le16, Le32, Le64,
+};
 
 use super::*;
 use crate::{GuestMemory, Snapshot, VirtioDevice, VirtioInterrupt};
@@ -186,7 +188,11 @@ fn inflate_and_deflate(mem: GuestMemory) {
     let mut f = Fixture::new(mem);
     f.frames(0, &data_pfns());
     assert_eq!(f.used_idx(0), 1, "the inflate buffer is used");
-    assert_eq!(resident(&f.mem, DATA, PAGES * 4096), 0, "inflate lowers RSS");
+    assert_eq!(
+        resident(&f.mem, DATA, PAGES * 4096),
+        0,
+        "inflate lowers RSS"
+    );
     assert_eq!(f.balloon.released_bytes(), PAGES * 4096);
     assert_eq!(
         f.mem.read_obj::<u8>(GuestAddress(DATA)).unwrap(),
@@ -241,7 +247,11 @@ fn reported_block(mem: GuestMemory) {
     f.submit(3, 0, DATA, block as u32, WRITE);
     assert_eq!(f.used_idx(3), 1, "the report is acknowledged");
     assert!(f.interrupt.queues.lock().contains(&3));
-    assert_eq!(resident(&f.mem, DATA, block), 0, "the reported block is released");
+    assert_eq!(
+        resident(&f.mem, DATA, block),
+        0,
+        "the reported block is released"
+    );
     assert_eq!(f.balloon.released_bytes(), block);
 }
 
@@ -322,7 +332,10 @@ fn the_stats_buffer_is_held_until_asked_for() {
     assert_eq!(f.used_idx(2), 0, "the device holds the buffer");
     assert!(f.balloon.request_stats());
     assert_eq!(f.used_idx(2), 1);
-    assert!(!f.balloon.request_stats(), "nothing held after the hand back");
+    assert!(
+        !f.balloon.request_stats(),
+        "nothing held after the hand back"
+    );
     queue_stats(&mut f, 1, 8192);
     assert_eq!(f.balloon.stats()[0], (4, 8192));
 }
@@ -367,7 +380,11 @@ fn device_state_round_trips_through_a_snapshot() {
     f.frames(0, &data_pfns());
     assert_eq!(f.used_idx(0), 2);
 
-    assert!(Balloon::new("balloon0", 0).restore_state(&state[..10]).is_err());
+    assert!(
+        Balloon::new("balloon0", 0)
+            .restore_state(&state[..10])
+            .is_err()
+    );
     let mut longer = state.clone();
     longer.push(0);
     assert!(Balloon::new("balloon0", 0).restore_state(&longer).is_err());

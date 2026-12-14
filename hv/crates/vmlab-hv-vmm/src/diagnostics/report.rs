@@ -449,8 +449,8 @@ fn safe_fields(path: &str) -> &'static [&'static str] {
             "socket",
             "vnc_socket",
         ],
-        "tablet" | "usb" | "console_pci" | "ahci_pci" | "vfio[].pci" | "audio.pci" | "balloon.pci"
-        | "disks[].pci" | "nics[].pci" | "shares[].pci" | "display.pci" => {
+        "tablet" | "usb" | "console_pci" | "ahci_pci" | "vfio[].pci" | "audio.pci"
+        | "balloon.pci" | "disks[].pci" | "nics[].pci" | "shares[].pci" | "display.pci" => {
             &["bus", "device", "function"]
         }
         _ => &[],

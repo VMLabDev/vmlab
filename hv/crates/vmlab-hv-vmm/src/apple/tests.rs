@@ -97,7 +97,15 @@ fn a_description_of_the_j274_passes_and_what_the_machine_lacks_is_refused() {
     eight.vcpus = 8;
     validate(&eight).unwrap();
     refused(&|d| d.memory_mib = 4096, "8192 or 16384");
-    refused(&|d| d.balloon = Some(vmlab_hv_proto::machine::Balloon { pci: None, target_mib: None }), "`balloon` is not a part of the Apple M1");
+    refused(
+        &|d| {
+            d.balloon = Some(vmlab_hv_proto::machine::Balloon {
+                pci: None,
+                target_mib: None,
+            })
+        },
+        "`balloon` is not a part of the Apple M1",
+    );
     refused(&|d| d.accel = vmlab_hv_proto::machine::Accel::Kvm, "tcg");
     refused(
         &|d| d.cpu_model = Some("vmlab-v8.5".into()),
