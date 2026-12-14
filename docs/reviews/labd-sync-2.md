@@ -486,6 +486,7 @@ These have no test proposed, so they are not in the list.
   whose directory is still in its quiet period fails the pass once and is
   retried 5 s later.
 - **N19. A lock that is never released costs a pass every second**
+  (fixed, card #2342). Lock retries now back off from one to 30 seconds.
   (`syncer.rs:1326-1328`). Each pass scans the host tree and asks the guest
   about every agreed path. A stale `.git/index.lock` after a crashed git does
   this until somebody removes it.
