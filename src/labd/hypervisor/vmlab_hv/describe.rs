@@ -754,6 +754,10 @@ pub(crate) fn vm(
             })
         })
         .transpose()?;
+    let balloon = resolved.balloon.then(|| vmlab_hv_proto::machine::Balloon {
+        pci: Some(slots.next()),
+        target_mib: None,
+    });
     if slots.0 >= 0x1b {
         bail!("vm \"{name}\": more PCI devices than q35's bus 0 has slots for under vmlab-hv");
     }
@@ -881,7 +885,7 @@ pub(crate) fn vm(
         usb,
         rtc_base: rtc_base("vm", name, &resolved.rtc_base)?,
         floppy: paths.floppy.clone(),
-        balloon: None,
+        balloon,
     })
 }
 
@@ -1644,6 +1648,7 @@ mod tests {
             "x86_64",
         );
         let d = container("lab1", &r, &paths()).unwrap();
+        assert!(d.balloon.is_none());
         assert!(d.fw_cfg.is_empty());
         assert_eq!(d.name, "vmlab:lab1/web");
         assert_eq!((d.arch, d.accel), (Arch::X86_64, Accel::Kvm));
@@ -2535,6 +2540,18 @@ mod tests {
             device,
             function: 0,
         })
+    }
+
+    #[test]
+    fn balloon_uses_the_next_pci_slot_and_starts_empty() {
+        let hw = declared(
+            r#"profile = "linux-modern" firmware = "seabios" balloon = true"#,
+            None,
+        );
+        let d = vm("l", &hw, &vm_paths(), QemuAccel::Kvm, &roms()).unwrap();
+        let balloon = d.balloon.unwrap();
+        assert_eq!(balloon.pci, at(6));
+        assert_eq!(balloon.target_mib, None);
     }
 
     /// vmlab-hv's `docs/hwref/q35-seabios-linux-modern` capture of QEMU's
