@@ -149,13 +149,7 @@ pub(crate) fn drop_pages(mem: &GuestMemory, base: u64, len: u64) -> Result<(), S
         // SAFETY: the range is whole pages inside the region's own mapping.
         // Either advice keeps the mapping, and the vCPUs are parked.
         let dropped = aligned
-            && unsafe {
-                libc::madvise(
-                    region.as_ptr().add(offset).cast(),
-                    count,
-                    advice,
-                )
-            } == 0;
+            && unsafe { libc::madvise(region.as_ptr().add(offset).cast(), count, advice) } == 0;
         if dropped {
             region.get_mmap().bitmap().mark_dirty(offset, count);
             continue;
@@ -388,8 +382,14 @@ mod tests {
     #[test]
     fn dropped_guest_pages_leave_the_host_and_read_zeros() {
         let rams = [
-            ("anonymous", GuestRam::anonymous(MemLayout::new(32).unwrap()).unwrap()),
-            ("memfd", GuestRam::shared_memfd(MemLayout::new(32).unwrap()).unwrap()),
+            (
+                "anonymous",
+                GuestRam::anonymous(MemLayout::new(32).unwrap()).unwrap(),
+            ),
+            (
+                "memfd",
+                GuestRam::shared_memfd(MemLayout::new(32).unwrap()).unwrap(),
+            ),
         ];
         for (kind, ram) in rams {
             fill(&ram, 0xa5);
@@ -414,7 +414,10 @@ mod tests {
             let written = (page.0 - base) as usize;
             assert!(bytes[..written].iter().all(|b| *b == 0), "{kind}: below");
             assert!(bytes[written..written + 4096].iter().all(|b| *b == 0x5a));
-            assert!(bytes[written + 4096..].iter().all(|b| *b == 0), "{kind}: above");
+            assert!(
+                bytes[written + 4096..].iter().all(|b| *b == 0),
+                "{kind}: above"
+            );
             if let Some(file) = &ram._file {
                 let other = mmap_regions(&ram.layout, file).unwrap();
                 let mut other_bytes = vec![0u8; size as usize];
