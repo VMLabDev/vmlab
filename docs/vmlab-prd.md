@@ -91,7 +91,9 @@ All control sockets are unix domain sockets under `$XDG_RUNTIME_DIR/vmlab/`: `vm
 
 **Segment trunks.** A lab daemon attaches to a supervisor-hosted global segment over a frame-forwarding trunk connection (unix socket locally). The **same trunk protocol over TCP** is what connects two supervisors for cross-host segments (§9.2) — one mechanism, two transports. A frame on a trunk carries the class of the switch port it entered the segment on (service, guest, or isolated guest), so the switch at the far end applies port isolation (§9.1) to it as to a frame of its own ports.
 
-**Daemon lifetime.** The CLI auto-starts the supervisor in a dedicated transient systemd user scope when it can. Lab daemons and their machines inherit that scope, so stopping the unit that ran `vmlab up` leaves them running. If the scope cannot be started, the CLI starts the supervisor directly. The supervisor still detaches from the terminal session, but the daemons remain in the starter's cgroup and can be stopped with it. A systemd scope lasts only as long as its user manager is running.
+**Daemon lifetime.** Before auto-starting a supervisor, the CLI checks for an existing one. Once connected, it allows 10 seconds for `ping` and `version` together. While `ping` returns `conflict` during shutdown, the CLI keeps checking without a total teardown deadline. A timeout or broken ping fails the command and names `vmlabd.log`.
+
+The CLI auto-starts the supervisor in a dedicated transient systemd user scope when it can. Lab daemons and their machines inherit that scope, so stopping the unit that ran `vmlab up` leaves them running. If the scope cannot be started, the CLI starts the supervisor directly. The supervisor still detaches from the terminal session, but the daemons remain in the starter's cgroup and can be stopped with it. A systemd scope lasts only as long as its user manager is running.
 
 ### 3.2 Lab identity and instances
 
@@ -720,6 +722,8 @@ Everything is logged: daemon log, per-lab log, per-VM log (QEMU stdout/stderr, Q
 ## 9. Networking
 
 The daemon contains a complete userspace network stack. This is vmlab's defining feature and the section with the most novel implementation surface.
+
+The daemon's IPv4 parser rejects packets with an invalid header checksum. The checksum covers the entire header, including any options. Layer 2 switching between guests is unchanged.
 
 ### 9.1 The switch
 
@@ -1986,7 +1990,8 @@ The agreement point is a **host-side sync ledger**: one record per relative path
 carrying a content digest plus **each side's own** `(size, mtime)` as a
 change-detector. It lives in the lab's `.vmlab/`, per (machine, workspace), so
 `destroy` wipes it — the guest tree is gone and there is nothing left to have
-agreed with. Four properties:
+agreed with. The host flushes the temporary ledger to disk before renaming it
+and flushes the containing directory before reporting success. Four properties:
 
 - **Host-side only.** A guest-held copy is exactly the surviving guest-side state
   the workspace disk was retired to eliminate, and it can disagree with the

@@ -593,10 +593,8 @@ they are consequences of a finding above.
 - N6. A lab daemon that fails to start (an invalid lab file, a corrupt
   `state.json`) leaves a `failed` entry and emits `lab.daemon_crashed`
   (`src/supervisor/mod.rs:364-391`), although nothing crashed. Cosmetic.
-- N7. `ensure_supervisor` treats a supervisor that accepts a connection but
-  does not answer `ping` as one that is shutting down, waits 60 s and says
-  "try again shortly" (`src/cli/daemon.rs:43-47`). A hung supervisor gives
-  that message every time, with no way out named.
+- N7. Fixed by card #2329. A silent supervisor times out after 10 seconds
+  and the CLI names the supervisor log. See also lab-lifecycle-2 N9.
 - N8. The daemon-less branch of `cmd_destroy` and `cmd_lab_destroy` removes
   the lab directory before the release that reaps orphaned hypervisors
   (`src/cli/lab.rs:500-513`, `:1320-1341`), and it does not remove the
