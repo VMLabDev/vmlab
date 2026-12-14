@@ -384,6 +384,13 @@ impl VulkanRenderer {
         self.gpu.as_ref().map(|gpu| gpu.draws.len())
     }
 
+    /// The host's largest point (`pointSizeRange`), once the device is
+    /// open: for a test of the refusal of N3 of GZ33o.
+    #[cfg(test)]
+    pub fn largest_point(&self) -> Option<f32> {
+        self.gpu.as_ref().map(|gpu| gpu.features.point_size_max)
+    }
+
     /// Set the budget of a render's steps (#1889), once the device is
     /// open: for a test of the refusal.
     #[cfg(test)]
@@ -1530,6 +1537,49 @@ unsafe fn steps_most(status: *mut u8) -> u32 {
     }
 }
 
+/// N3 of GZ33o (#2254): the word [`DRAW_STATUS_POINT`] of the status
+/// buffer at `status`: the bits of the largest point size a vertex thread
+/// wrote past the host's largest point, 0 for none.
+///
+/// # Safety
+///
+/// As for [`take_steps_status`].
+///
+/// [`DRAW_STATUS_POINT`]: vmlab_hv_agx::translate::DRAW_STATUS_POINT
+unsafe fn point_status_bits(status: *mut u8) -> u32 {
+    // SAFETY: the function's contract.
+    unsafe {
+        std::ptr::read_volatile(
+            status
+                .add(vmlab_hv_agx::translate::DRAW_STATUS_POINT as usize)
+                .cast::<u32>(),
+        )
+    }
+}
+
+/// N3 of GZ33o (#2254): the refusal of a render whose draws of points
+/// wrote a point size past `most`, the host's largest point
+/// (`pointSizeRange`), which the host clamps without a word; `bits` is the
+/// word of [`point_status_bits`]. Every draw of points that checks its size
+/// is named, because the word is the render's.
+fn point_refusal(plan: &Plan, bits: u32, most: f32, host: &str) -> Result<(), String> {
+    if bits == 0 {
+        return Ok(());
+    }
+    let draws: Vec<String> = plan
+        .draws
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| plan.checks_points(d))
+        .map(|(n, _)| n.to_string())
+        .collect();
+    Err(format!(
+        "draw {} wrote a point size of {}, past {most}, the largest point of {host}, which would clamp it (N3 of GZ33o)",
+        draws.join(", "),
+        f32::from_bits(bits)
+    ))
+}
+
 /// GD34 of GS1: the words a refusal of a render that stores gains, which
 /// name the parts that ran and stored before `part`, the refused one, a
 /// render whose parts run from the start (GD30 of GZ32l).
@@ -1678,6 +1728,12 @@ struct DrawBuffers {
     /// #1889: the word a thread of a draw past its budget of steps sets,
     /// mapped, when a draw's shader counts its steps.
     steps_status: Option<*mut u8>,
+    /// N3 of GZ33o (#2254): the same status buffer, mapped, when a draw
+    /// of points checks its point size; its word [`DRAW_STATUS_POINT`] is
+    /// the largest size past the host's largest point.
+    ///
+    /// [`DRAW_STATUS_POINT`]: vmlab_hv_agx::translate::DRAW_STATUS_POINT
+    point_status: Option<*mut u8>,
     /// GZ24: each draw's probe buffer, mapped, and its bytes: the set and
     /// the lost count of a probe, the miss count of a real draw.
     probes: Vec<Option<(*mut u8, usize)>>,
@@ -1809,6 +1865,10 @@ struct Features {
     /// `wideLines`, with the most of `lineWidthRange`: a draw of lines
     /// wider than one pixel (GZ31k).
     wide_lines: Option<f32>,
+    /// The most of `pointSizeRange`: a point the host draws larger than
+    /// that it clamps, so a draw of points the guest writes larger is
+    /// refused by name (N3 of GZ33o, #2254).
+    point_size_max: f32,
     /// `multiViewport`, with `maxViewports`: a draw of several viewports
     /// (GZ28d).
     multi_viewport: Option<u32>,
@@ -3269,6 +3329,7 @@ impl Gpu {
                 bresenham: has(ash::ext::line_rasterization::NAME) && flines.bresenham_lines != 0,
                 fill_non_solid: base.fill_mode_non_solid != 0,
                 wide_lines: (base.wide_lines != 0).then_some(props.limits.line_width_range[1]),
+                point_size_max: props.limits.point_size_range[1],
                 clip_distances: if base.shader_clip_distance != 0 {
                     props.limits.max_clip_distances
                 } else {
@@ -4594,6 +4655,15 @@ impl Gpu {
                 }
                 Some(plan)
                     if !self.features.vertex_stores
+                        && plan.draws.iter().any(|d| plan.checks_points(d)) =>
+                {
+                    Err(format!(
+                        "a draw of points whose size the host checks against its largest point, which needs vertexPipelineStoresAndAtomics, which {} lacks (N3 of GZ33o)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.vertex_stores
                         && plan.draws.iter().any(|d| plan.shaders[d.vs].stores) =>
                 {
                     Err(format!(
@@ -4715,6 +4785,14 @@ impl Gpu {
                         },
                     }),
                 )?;
+                    // N3 of GZ33o (#2254): a point the host would have
+                    // clamped to its largest is refused by name.
+                    if let (Some(plan), Some(status)) = (plan, buffers.point_status) {
+                        // The host-coherent status buffer, written by the
+                        // submission waited for (`point_status_bits`).
+                        let bits = point_status_bits(status);
+                        point_refusal(plan, bits, self.features.point_size_max, &self.name)?;
+                    }
                     let in_parts = from_start || again;
                     // #1889: the budget of the next render from this one's
                     // rate, and the refusal of a job a thread of whose draws
@@ -7426,8 +7504,12 @@ impl Gpu {
             // with a computed texture: a probe's set, or a real draw's
             // miss count and the sorted keys of its table.
             out.probe = probe;
-            // #1889: the status word of the draws that count their steps.
-            let status = if plan.draws.iter().any(|d| plan.counts_steps(d)) {
+            // #1889: the status word of the draws that count their steps,
+            // and N3 of GZ33o that of the draws of points that check
+            // their point size.
+            let steps = plan.draws.iter().any(|d| plan.counts_steps(d));
+            let points = plan.draws.iter().any(|d| plan.checks_points(d));
+            let status = if steps || points {
                 let bytes = vmlab_hv_agx::translate::DRAW_STATUS_BYTES;
                 let word = self.host_buffer(bytes)?;
                 std::ptr::write_bytes(word.map, 0, bytes as usize);
@@ -7441,7 +7523,16 @@ impl Gpu {
                         .add(vmlab_hv_agx::translate::DRAW_STATUS_LIMIT as usize),
                     4,
                 );
-                out.steps_status = Some(word.map);
+                // N3 of GZ33o: the host's largest point, which a vertex
+                // thread compares its point size with.
+                std::ptr::copy_nonoverlapping(
+                    self.features.point_size_max.to_le_bytes().as_ptr(),
+                    word.map
+                        .add(vmlab_hv_agx::translate::DRAW_STATUS_POINT_LIMIT as usize),
+                    4,
+                );
+                out.steps_status = steps.then_some(word.map);
+                out.point_status = points.then_some(word.map);
                 let address = word.address;
                 extra.push(word);
                 address
@@ -7454,6 +7545,8 @@ impl Gpu {
                 if plan.counts_steps(d) {
                     push[PUSH_DRAW_BUDGET as usize..PUSH_DRAW_BUDGET as usize + 8]
                         .copy_from_slice(&thread_steps.to_le_bytes());
+                }
+                if plan.counts_steps(d) || plan.checks_points(d) {
                     push[PUSH_DRAW_STATUS as usize..PUSH_DRAW_STATUS as usize + 8]
                         .copy_from_slice(&status.to_le_bytes());
                 }

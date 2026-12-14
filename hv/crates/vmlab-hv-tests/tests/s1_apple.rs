@@ -1240,7 +1240,11 @@ fn watched_deqp_output_survives_split_lines_and_a_restart() {
             .map(|case| (case.name, case.result))
             .collect::<Vec<_>>()
     };
-    let first = settle_start(&["dEQP-VK.a", "dEQP-VK.b", "dEQP-VK.c"], &results(&out));
+    let first = settle_start(
+        &["dEQP-VK.a", "dEQP-VK.b", "dEQP-VK.c"],
+        &results(&out),
+        false,
+    );
     assert_eq!(first.bad.as_deref(), Some("dEQP-VK.b"));
     assert_eq!(first.again, ["dEQP-VK.c"]);
 
@@ -1249,7 +1253,7 @@ fn watched_deqp_output_survives_split_lines_and_a_restart() {
     serial.write_all(restart).unwrap();
     let out = log.poll("@@B2@@", "@@E2@@", |_| {}).unwrap();
     assert_eq!(log.bytes, restart);
-    let last = settle_start(&first.again, &results(&out));
+    let last = settle_start(&first.again, &results(&out), false);
     assert_eq!(
         last.records,
         [("dEQP-VK.c".into(), Some("Pass (OK)".into()))]
@@ -7632,15 +7636,47 @@ struct Settled<'a> {
 /// `ResourceError`), or it crashed or hung.
 const DEQP_ENDS_A_START: &[&str] = &["DeviceLost", "ResourceError", "Crash", "Timeout"];
 
+/// N4 of GZ33o (#2254): the result the runner gives a case that a start
+/// of `deqp-vk` which ran to its end did not run: the case list names it
+/// and the binary has no such case (`image.astc_sample.sample_alias`).
+const DEQP_NOT_IN_BINARY: &str = "NotSupported (not in the deqp-vk binary)";
+
+/// Whether a start of `deqp-vk` ran to its end: it printed the totals of
+/// its run (`Test run totals:`), which a crash or a hang does not.
+fn deqp_start_finished(out: &str) -> bool {
+    out.lines().any(|line| line.trim() == "Test run totals:")
+}
+
+/// The result of the case `name` that a start of `deqp-vk` of that one
+/// case gave in `out`, or [`DEQP_NOT_IN_BINARY`] when the start ran no
+/// case and ran to its end (N4 of GZ33o).
+fn deqp_one_result(out: &str, name: &str) -> Option<String> {
+    let cases = deqp_cases(out);
+    if cases.is_empty() && deqp_start_finished(out) {
+        return Some(DEQP_NOT_IN_BINARY.to_string());
+    }
+    cases
+        .into_iter()
+        .find(|case| case.name == name)
+        .and_then(|case| case.result)
+}
+
 /// The cases of one start of `deqp-vk` over the case file of `given`:
 /// `ran` is each case it started, in its order, with its result. The
 /// cases up to the first that gave no result or a result of
 /// [`DEQP_ENDS_A_START`] are recorded, and that case is the one that ended
-/// the start; a start that ran fewer cases than it was given without one
-/// was ended by its last case. A start that ran no case records the first
+/// the start. When no case ended it and the start ran to its end
+/// (`finished`, [`deqp_start_finished`]), each case given that it did not
+/// run is recorded with [`DEQP_NOT_IN_BINARY`] (N4 of GZ33o); else a
+/// start that ran fewer cases than it was given was ended by its last
+/// case. A start that ran no case and did not finish records the first
 /// case given, with no result, so that each start records one case at
 /// least.
-fn settle_start<'a>(given: &[&'a str], ran: &[(String, Option<String>)]) -> Settled<'a> {
+fn settle_start<'a>(
+    given: &[&'a str],
+    ran: &[(String, Option<String>)],
+    finished: bool,
+) -> Settled<'a> {
     let mut records = Vec::new();
     let mut bad = None;
     for (name, result) in ran {
@@ -7652,6 +7688,13 @@ fn settle_start<'a>(given: &[&'a str], ran: &[(String, Option<String>)]) -> Sett
         if ends {
             bad = Some(name.clone());
             break;
+        }
+    }
+    if bad.is_none() && finished {
+        for name in given {
+            if !records.iter().any(|(done, _)| done == name) {
+                records.push((name.to_string(), Some(DEQP_NOT_IN_BINARY.to_string())));
+            }
         }
     }
     if records.is_empty()
@@ -7878,10 +7921,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                         .map(|line| format!("@I {name} {}", line.trim())),
                 );
             }
-            let result = deqp_results(&out)
-                .into_iter()
-                .find(|(case, _)| case == *name)
-                .map(|(_, result)| result);
+            let result = deqp_one_result(&out, name);
             let ring = shell(&mut machine, &mut serial, &mut n, "dmesg -c");
             let now = gpu_lines(&machine);
             let new = now[seen.min(now.len())..].to_vec();
@@ -7975,8 +8015,11 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                 &ran.iter()
                     .map(|case| (case.name.clone(), case.result.clone()))
                     .collect::<Vec<_>>(),
+                deqp_start_finished(&out),
             );
-            let kept = settled.records.len();
+            // The kernel's ring goes with the last case that ran, not with
+            // a case the binary lacks (N4 of GZ33o).
+            let kept = settled.records.len().min(ran.len().max(1));
             for (i, (name, result)) in settled.records.iter().enumerate() {
                 let last = i + 1 == kept;
                 let at = stamps.get(i).copied().unwrap_or(ended);
@@ -7989,7 +8032,15 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                         at.saturating_duration_since(sent).as_secs_f64()
                     ));
                 }
-                let text = ran.get(i).map(|case| case.text.as_str()).unwrap_or(&out);
+                // N4 of GZ33o: a case the binary lacks ran no text and
+                // made no line of vmlab-hv; it is recorded after the cases
+                // that ran.
+                let absent = result.as_deref() == Some(DEQP_NOT_IN_BINARY);
+                let text = match ran.get(i) {
+                    Some(case) => case.text.as_str(),
+                    None if absent => "",
+                    None => &out,
+                };
                 tally.case(
                     name,
                     result.as_deref(),
@@ -7999,7 +8050,7 @@ fn deqp_vk_cases_each_give_a_result(list: &str, row: &str, what: &str) {
                     if last { &ring } else { "" },
                     until.saturating_duration_since(at).as_secs_f64(),
                     first,
-                    &lines[i],
+                    lines.get(i).map_or(&[][..], Vec::as_slice),
                 );
             }
             if let Some(bad) = &settled.bad {
@@ -8139,7 +8190,7 @@ fn a_start_of_deqp_vk_is_settled_case_by_case() {
         ("d", Some("Pass (ok)")),
     ];
     assert_eq!(
-        settle_start(&given, &ran(&all)),
+        settle_start(&given, &ran(&all), false),
         Settled {
             records: records(&all),
             bad: None,
@@ -8151,7 +8202,7 @@ fn a_start_of_deqp_vk_is_settled_case_by_case() {
         ("b", Some("DeviceLost (VK_ERROR_DEVICE_LOST)")),
     ];
     assert_eq!(
-        settle_start(&given, &ran(&lost)),
+        settle_start(&given, &ran(&lost), false),
         Settled {
             records: records(&lost),
             bad: Some("b".into()),
@@ -8161,7 +8212,7 @@ fn a_start_of_deqp_vk_is_settled_case_by_case() {
     // A run that went on after a lost device: what ran after it is not kept.
     let on = [("a", Some("DeviceLost (lost)")), ("b", Some("Fail (lost)"))];
     assert_eq!(
-        settle_start(&given, &ran(&on)),
+        settle_start(&given, &ran(&on), false),
         Settled {
             records: records(&[("a", Some("DeviceLost (lost)"))]),
             bad: Some("a".into()),
@@ -8170,7 +8221,7 @@ fn a_start_of_deqp_vk_is_settled_case_by_case() {
     );
     let crash = [("a", Some("Pass (ok)")), ("b", None)];
     assert_eq!(
-        settle_start(&given, &ran(&crash)),
+        settle_start(&given, &ran(&crash), false),
         Settled {
             records: records(&crash),
             bad: Some("b".into()),
@@ -8179,7 +8230,7 @@ fn a_start_of_deqp_vk_is_settled_case_by_case() {
     );
     let between = [("a", Some("Pass (ok)")), ("b", Some("InternalError (x)"))];
     assert_eq!(
-        settle_start(&given, &ran(&between)),
+        settle_start(&given, &ran(&between), false),
         Settled {
             records: records(&between),
             bad: Some("b".into()),
@@ -8187,7 +8238,7 @@ fn a_start_of_deqp_vk_is_settled_case_by_case() {
         }
     );
     assert_eq!(
-        settle_start(&given, &[]),
+        settle_start(&given, &[], false),
         Settled {
             records: records(&[("a", None)]),
             bad: Some("a".into()),
@@ -8197,13 +8248,77 @@ fn a_start_of_deqp_vk_is_settled_case_by_case() {
     // The order deqp-vk ran them in is kept; the rest in the order given.
     let order = [("c", Some("Pass (ok)")), ("a", Some("Crash (x)"))];
     assert_eq!(
-        settle_start(&given, &ran(&order)),
+        settle_start(&given, &ran(&order), false),
         Settled {
             records: records(&order),
             bad: Some("a".into()),
             again: vec!["b", "d"],
         }
     );
+}
+
+/// N4 of GZ33o (#2254): a case that the case list names and the
+/// `deqp-vk` binary lacks is run by no start, and a start that ran to its
+/// end (its totals printed) says so by name: in a start of many it is
+/// `NotSupported`, and the case before it is not blamed for ending the
+/// start; alone it is `NotSupported` too, not `NoResult`. A start that
+/// ended without its totals (a crash) is settled as before.
+#[test]
+fn a_case_the_deqp_vk_binary_lacks_is_named_not_supported() {
+    let totals = "\
+Test run totals:
+  Passed:        0/0 (0.0%)
+  Failed:        0/0 (0.0%)
+  Not supported: 0/0 (0.0%)
+  Warnings:      0/0 (0.0%)
+  Waived:        0/0 (0.0%)
+deqp-vk exit 0
+";
+    assert!(deqp_start_finished(totals));
+    let alone = format!("Writing test log into /tmp/cases.qpa\n{totals}");
+    assert_eq!(
+        deqp_one_result(&alone, "dEQP-VK.image.astc_sample.sample_alias").as_deref(),
+        Some(DEQP_NOT_IN_BINARY)
+    );
+    // A start that crashed before its first case gives no result.
+    assert!(!deqp_start_finished("Writing test log\ndeqp-vk exit 139\n"));
+    assert_eq!(
+        deqp_one_result("Writing test log\ndeqp-vk exit 139\n", "dEQP-VK.a"),
+        None
+    );
+    let given = ["a", "absent", "c"];
+    let ran = vec![
+        ("a".to_string(), Some("Pass (ok)".to_string())),
+        ("c".to_string(), Some("Fail (no)".to_string())),
+    ];
+    assert_eq!(
+        settle_start(&given, &ran, true),
+        Settled {
+            records: vec![
+                ("a".into(), Some("Pass (ok)".into())),
+                ("c".into(), Some("Fail (no)".into())),
+                ("absent".into(), Some(DEQP_NOT_IN_BINARY.into())),
+            ],
+            bad: None,
+            again: vec![],
+        }
+    );
+    // The same start without its totals: the last case ended it.
+    assert_eq!(settle_start(&given, &ran, false).bad.as_deref(), Some("c"));
+    // A start of the one absent case, run to its end.
+    assert_eq!(
+        settle_start(&["absent"], &[], true),
+        Settled {
+            records: vec![("absent".into(), Some(DEQP_NOT_IN_BINARY.into()))],
+            bad: None,
+            again: vec![],
+        }
+    );
+    // A case that lost the device ends the start, totals or not.
+    let lost = vec![("a".to_string(), Some("DeviceLost (x)".to_string()))];
+    let settled = settle_start(&given, &lost, true);
+    assert_eq!(settled.bad.as_deref(), Some("a"));
+    assert_eq!(settled.again, ["absent", "c"]);
 }
 
 /// GZ31x: the output of a start of `deqp-vk` read case by case, a

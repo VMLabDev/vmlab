@@ -88,9 +88,9 @@ pub use flow::MEMORY_STEPS;
 pub use frag::{CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID};
 pub use kernel::{
     DRAW_STATUS_BYTES, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, DRAW_STATUS_MOST,
-    KERNEL_PUSH_BYTES, PUSH_BUDGET, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL,
-    PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS, RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT,
-    SAVED, STATUS_SAVED, STEPS_PUSH_BYTES,
+    DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, KERNEL_PUSH_BYTES, PUSH_BUDGET, PUSH_DRAW_BUDGET,
+    PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS,
+    RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES,
 };
 pub use memory::DEVICE_SEQUENCE;
 pub use residency::{
@@ -477,6 +477,13 @@ pub struct Interface {
     /// A vertex program writes `Position`, and `PointSize`.
     pub writes_position: bool,
     pub writes_point_size: bool,
+    /// N3 of GZ33o (#2254): a vertex program of a draw that writes
+    /// `PointSize` checks it against the host's largest point: its push
+    /// constants are [`STEPS_PUSH_BYTES`], with the status word's address
+    /// at [`PUSH_DRAW_STATUS`] (0 for no check), and a size past the limit
+    /// at [`DRAW_STATUS_POINT_LIMIT`] raises [`DRAW_STATUS_POINT`]. The
+    /// check stores, so it needs `vertexPipelineStoresAndAtomics`.
+    pub checks_point_size: bool,
     /// A vertex program writes `Layer` (GZ26b2b), a fragment program reads
     /// it: the host's `shaderOutputLayer`, through
     /// `SPV_EXT_shader_viewport_index_layer`.
@@ -627,6 +634,12 @@ pub fn translate(
         // The outputs of `st_var`; the vertex and instance numbers follow
         // the preamble.
         t.vertex_output_prologue(&program.main);
+        // N3 of GZ33o (#2254): a draw's vertex shader that writes the
+        // point size checks it against the host's largest point. The push
+        // constants are not made yet, so they take the layout it needs.
+        debug_assert!(t.vs.push.is_none());
+        t.point_check = bindings.count_steps && t.vs.point_size.is_some();
+        t.iface.checks_point_size = t.point_check;
     }
     if stage == Stage::Kernel {
         // GX13: the two barriers Mesa names unknown only in its sequence.
@@ -668,6 +681,9 @@ pub fn translate(
         t.vertex_prologue();
     }
     t.part(&program.main, "main")?;
+    if let (true, Some(size)) = (t.point_check, t.vs.point_size) {
+        t.point_size_check(size);
+    }
     // #1912: local memory and imageblocks are the group's, which a later
     // submission does not see as the group left them: such a kernel gets no
     // save area, and its threads are refused as before. So does a kernel
@@ -808,6 +824,9 @@ struct Tx<'a> {
     /// (#1889, [`Bindings::count_steps`]): its push constants are
     /// [`STEPS_PUSH_BYTES`].
     draw_steps: bool,
+    /// N3 of GZ33o: a vertex shader of a draw that writes `PointSize`
+    /// checks it ([`Interface::checks_point_size`]).
+    point_check: bool,
     /// The derivatives of the next instruction, taken ahead of the
     /// selection on the execution flag that runs it (GR3, [`flow`]).
     hoisted: Option<Hoisted>,
@@ -954,6 +973,7 @@ impl<'a> Tx<'a> {
             loops: 0,
             ifs: Some(0),
             draw_steps: false,
+            point_check: false,
             hoisted: None,
             fs: frag::FragState::default(),
             vs: vertex::VertexState::default(),

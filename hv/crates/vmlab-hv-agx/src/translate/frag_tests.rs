@@ -497,3 +497,166 @@ fn a_partial_store_into_an_integer_target_loads_the_target_and_writes_all() {
         (0b0110, 0)
     );
 }
+
+/// `sample_mask 255, 255`: Mesa's early test of every sample
+/// (`agx_nir_lower_sample_mask.c`, `run_tests_at_start`).
+const SAMPLE_MASK_ALL: &str = "c17fbf0f";
+/// `ldimm r2, 0` and `ldimm r3, 16`: the base `0x10_0000_0000` in `dr2`.
+const BASE: [&str; 2] = ["620900000000", "620d10000000"];
+/// `ldimm r0, 0`, `ldimm r1, 7` and `store r1, dr2, r0.sx, i32, x, a`:
+/// 7 into the first word at the base.
+const PLAIN_STORE: [&str; 3] = ["620100000000", "620507000000", "4509040400c01200"];
+/// `ldimm r0, 5`, `ldimm r1, 0` and `atomic _, r0, dr2, r1.sx, add,
+/// coherent1, a`: 5 added to the first word at the base.
+const ATOMIC_ADD: [&str; 3] = ["620105000000", "620500000000", "1500248400500000"];
+
+/// `zs_emit r0h, r2` of every sample at the depth 0.25, after `ldimm r1l,
+/// 1`, `and r0h, 255, r1l` and `ldimm r2, 0.25`.
+const ZS_EMIT_QUARTER: [&str; 4] = ["62040100", "7e023f20840c", "62090000803e", "41020420"];
+
+/// GZ33r: the program `head`, the write `write` (a [`PLAIN_STORE`] or an
+/// [`ATOMIC_ADD`]) into the word `OUT` that holds 1, and `tail`, as a
+/// fragment program of one sample at `FragCoord.z` 0.25 under the tests
+/// `tests`, over the old depth `old`: the word after it, and whether the
+/// translation reads the depth input.
+fn write_under_tests(
+    head: &[&str],
+    write: [&str; 3],
+    tail: &[&str],
+    tests: Option<crate::translate::ZsTests>,
+    old: f32,
+) -> (u32, bool) {
+    use crate::translate::{DEPTH_INPUT_BINDING, PAGE, TABLE_SECOND, TABLE_TOP};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    const OUT: u64 = 0x10_0000_0000;
+    const TABLE: u64 = 0x1000_0000;
+    const ZERO: u64 = 0x2000_0000;
+    const DEVICE_PAGE: u64 = 0x5000_0000;
+    let mut parts: Vec<&str> = head.to_vec();
+    parts.extend(BASE);
+    parts.extend(write);
+    parts.extend(tail);
+    parts.push("8800");
+    let program = from_parts(&hex(&parts), None).unwrap();
+    let b = Bindings {
+        samples: 1,
+        zs_tests: tests,
+        ..Bindings::default()
+    };
+    let t = translate(&program, Stage::Fragment, &b).unwrap();
+    assert!(t.interface.stores, "a draw's write");
+
+    // The address table maps the page of OUT at DEVICE_PAGE.
+    let top = TABLE + 8 * ((OUT >> 25) & (TABLE_TOP - 1));
+    let second = TABLE + 8 * (TABLE_TOP + ((OUT >> 14) & (TABLE_SECOND - 1)));
+    let mut words: HashMap<u64, u32> = HashMap::from([
+        (top, (TABLE + 8 * TABLE_TOP) as u32),
+        (top + 4, ((TABLE + 8 * TABLE_TOP) >> 32) as u32),
+        (second, DEVICE_PAGE as u32),
+        (second + 4, (DEVICE_PAGE >> 32) as u32),
+        (ZERO, 0),
+        (ZERO + 4, 0),
+    ]);
+    for i in 0..PAGE / 4 {
+        words.insert(DEVICE_PAGE + 4 * i, 0);
+    }
+    words.insert(DEVICE_PAGE, 1);
+    let words = RefCell::new(words);
+    let memory = |a: u64| {
+        if (TABLE..TABLE + 8 * (TABLE_TOP + TABLE_SECOND)).contains(&a) {
+            return Some(words.borrow().get(&a).copied().unwrap_or(0));
+        }
+        words.borrow().get(&a).copied()
+    };
+    let store = |a: u64, v: u32| {
+        assert_eq!(a, DEVICE_PAGE, "the one word at the base");
+        words.borrow_mut().insert(a, v);
+        true
+    };
+    let depth = |binding: u32, _: u32, _: u32, _: u32| -> [u32; 4] {
+        assert_eq!(binding, DEPTH_INPUT_BINDING, "only the depth input is read");
+        [old.to_bits(), 0, 0, 0]
+    };
+    let none = |_: u32, _: u32, _: u32, _: u32| -> [u32; 4] { panic!("no texel fetch") };
+    let push = [TABLE as u32, 0, ZERO as u32, 0];
+    let uniforms = vec![0u32; (t.interface.uniform_halves as usize).div_ceil(2).max(8)];
+    let env = Env {
+        frag_coord: [0.5, 0.5, 0.25, 1.0],
+        sample_id: 0,
+        invocation: [0, 0, 0],
+        uniforms: &uniforms,
+        fetch: &none,
+        read: &depth,
+        inputs: &exec::no_inputs,
+        sample: &exec::no_samples,
+        vertex: [0; 2],
+        push: &push,
+        memory: &memory,
+    };
+    exec::run_device(&t.spirv, &env, &store).unwrap();
+    let after = words.borrow()[&DEVICE_PAGE];
+    (after, t.interface.depth_input)
+}
+
+/// GZ33r (N2 of GZ33o, C8 of GZ33c): a plain `store` and an `atomic` to
+/// guest memory wait for the draw's tests where the AGX runs them, as a
+/// store by address does (GZ33c, GZ33j). Under `early_fragment_tests`
+/// Mesa tests every sample with a `sample_mask` at the start of a program
+/// that writes memory, so `dEQP-VK.fragment_operations.early_fragment.
+/// early_fragment_tests_depth`'s `imageAtomicAdd` counts only the
+/// fragments that pass the depth test. A program with no instruction that
+/// tests is tested before it runs. A `GREATER` test of the depth 0.25
+/// passes over 0.0 and fails over 0.5. Without tests nothing is read and
+/// the write happens. A `zs_emit` runs the tests late and kills no sample
+/// (Mesa's `agx_nir_lower_frag_sidefx.c` puts one into a program with side
+/// effects so that they happen for a pixel that fails), so a program with
+/// one writes before it and after it, and reads no depth for it.
+#[test]
+fn a_plain_store_and_an_atomic_wait_for_the_tests_where_the_agx_runs_them() {
+    use crate::translate::ZsTests;
+
+    let greater = Some(ZsTests {
+        depth: Some(4),
+        ..ZsTests::default()
+    });
+    for (write, what, done) in [(PLAIN_STORE, "store", 7), (ATOMIC_ADD, "atomic", 6)] {
+        for (head, place) in [
+            (&[SAMPLE_MASK_ALL][..], "sample_mask"),
+            (&[][..], "neither"),
+        ] {
+            let at = format!("{what} after {place}");
+            assert_eq!(
+                write_under_tests(head, write, &[], None, 0.5),
+                (done, false),
+                "{at}: no tests, a write and no depth read"
+            );
+            assert_eq!(
+                write_under_tests(head, write, &[], greater, 0.0),
+                (done, true),
+                "{at}: 0.25 > 0.0 passes, a write"
+            );
+            assert_eq!(
+                write_under_tests(head, write, &[], greater, 0.5),
+                (1, true),
+                "{at}: 0.25 > 0.5 fails, no write"
+            );
+        }
+        assert_eq!(
+            write_under_tests(&ZS_EMIT_QUARTER, write, &[], greater, 0.5),
+            (done, false),
+            "{what} after a zs_emit that fails: the late tests do not gate it"
+        );
+        assert_eq!(
+            write_under_tests(&[], write, &ZS_EMIT_QUARTER, greater, 0.5),
+            (done, false),
+            "{what} before the zs_emit: the late tests do not gate it"
+        );
+        assert_eq!(
+            write_under_tests(&[SAMPLE_MASK_ALL], write, &ZS_EMIT_QUARTER, greater, 0.5),
+            (done, false),
+            "{what} after a sample_mask in a program that tests at its zs_emit"
+        );
+    }
+}
