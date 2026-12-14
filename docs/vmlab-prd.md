@@ -119,6 +119,11 @@ An instance renames the lab, not its file: a fixed `host_port` (§9.8, §18) —
 
 All XDG paths respect the corresponding environment variables.
 
+`install.sh --fetch ASSET` saves the verified asset under its own name in the
+current directory and refuses any existing entry. During installation, a
+separate process cleans up the binary and fast-path staging directories if
+the worker copying or granting the files dies.
+
 ### Host configuration
 
 `~/.config/vmlab/config.wcl` imports `<vmlab-host.wcl>` and holds host-specific

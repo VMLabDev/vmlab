@@ -400,8 +400,7 @@ bin_stage="$(mktemp -d -- "$BIN_DIR/.vmlab-install.XXXXXX")"
   trap "" HUP INT TERM
   read -r result || result=interrupted
   [ -n "$bin_stage" ] && [ "$bin_stage" != / ] || exit 1
-  rm -f -- "$bin_stage/vmlab" "$bin_stage/vmlab-fastpath"
-  rmdir -- "$bin_stage"
+  rm -rf -- "$bin_stage"
   [ "$result" = done ]
 )
 
