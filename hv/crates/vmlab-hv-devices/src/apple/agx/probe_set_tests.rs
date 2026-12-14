@@ -805,11 +805,13 @@ fn a_table_of_a_dependent_program_that_does_not_decode_is_refused_as_rung_3() {
     vs.dependence = Dependence {
         places: 1,
         atomic: 0,
+        looped: false,
     };
     let mut fs = shader(false, true);
     fs.dependence = Dependence {
         places: 1,
         atomic: 0,
+        looped: false,
     };
     plan.shaders = vec![vs, fs, shader(false, false)];
     let draw = a_draw(0, 1);

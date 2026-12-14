@@ -310,7 +310,8 @@ fn a_texel_added_to_the_offset_of_the_next_sample_is_dependent_with_2_places() {
         d,
         Dependence {
             places: 2,
-            atomic: 0
+            atomic: 0,
+            looped: false,
         }
     );
     assert!(d.name().starts_with("rung 3 of GD18"), "{}", d.name());
@@ -367,9 +368,22 @@ fn an_atomics_result_marks_rung_4() {
         d,
         Dependence {
             places: 0,
-            atomic: 1
+            atomic: 1,
+            looped: false,
         }
     );
     assert!(d.dependent());
     assert!(d.name().starts_with("rung 4 of GD18"), "{}", d.name());
+}
+
+#[test]
+fn a_chain_in_a_loop_is_marked_as_one_place_may_be_many_links() {
+    // The loop's body samples at r4 and adds the texel to r4: one place,
+    // each pass a link. `jmp_any -20`: back over the iadd (8 bytes) and
+    // the sample (12).
+    let p = program(&[], &[MOV_R4, SMPF_MEMORY, IADD_R4_R0, "00c0ecffffff", STOP]);
+    let d = dependent_keys(&p).unwrap();
+    assert_eq!(d.places, 1, "{d:?}");
+    assert!(d.looped);
+    assert!(d.name().contains(", in a loop)"), "{}", d.name());
 }

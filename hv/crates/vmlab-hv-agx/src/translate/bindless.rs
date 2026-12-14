@@ -771,6 +771,9 @@ pub struct Dependence {
     pub places: u32,
     /// The places whose offset an atomic's result feeds (rung 4).
     pub atomic: u32,
+    /// A place of the chain is in a part with a loop: one place may then be
+    /// many links, and `places` is no bound of the chain.
+    pub looped: bool,
 }
 
 impl Dependence {
@@ -785,6 +788,7 @@ impl Dependence {
         Dependence {
             places: self.places + other.places,
             atomic: self.atomic + other.atomic,
+            looped: self.looped || other.looped,
         }
     }
 
@@ -793,8 +797,9 @@ impl Dependence {
         let mut out = String::new();
         if self.places != 0 {
             out = format!(
-                "rung 3 of GD18 (GD38: a descriptor offset computed from a texel taken at a computed offset, {} dependent place(s))",
-                self.places
+                "rung 3 of GD18 (GD38: a descriptor offset computed from a texel taken at a computed offset, {} dependent place(s){})",
+                self.places,
+                if self.looped { ", in a loop" } else { "" }
             );
         }
         if self.atomic != 0 {
@@ -935,10 +940,18 @@ fn trace_dependence(program: &Program, found: &Found) -> Dependence {
     let mut halves: HashMap<Half, Marks> = HashMap::new();
     let mut memory = Marks::default();
     let mut at_place: Vec<Marks> = vec![Marks::default(); places.len()];
+    let mut in_loop = vec![false; places.len()];
     for (preamble, part) in parts {
         let looped = part
             .iter()
             .any(|i| matches!(i.op, Op::JmpAny | Op::WhileIcmp | Op::WhileFcmp));
+        if looped {
+            for ((pre, _), (id, _)) in &places {
+                if *pre == preamble {
+                    in_loop[*id] = true;
+                }
+            }
+        }
         let mut control = Marks::default();
         for _ in 0..MAX_TRACE_PASSES {
             let mut changed = false;
@@ -1025,6 +1038,7 @@ fn trace_dependence(program: &Program, found: &Found) -> Dependence {
     Dependence {
         places: chain.iter().filter(|c| **c).count() as u32,
         atomic,
+        looped: chain.iter().zip(&in_loop).any(|(c, l)| *c && *l),
     }
 }
 
