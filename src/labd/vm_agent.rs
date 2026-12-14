@@ -2257,8 +2257,14 @@ impl FileOps {
     /// where the developer authors, so this is the direction that carries
     /// their work onto the canonical copy, and it runs on the same session as
     /// the stat-walk that decided to run it.
-    pub async fn pull_to(&self, remote: &str, local: &Path) -> Result<(String, u64)> {
-        let file = tokio::fs::File::create(local)
+    pub async fn pull_to(&self, remote: &str, local: &Path, mode: u32) -> Result<(String, u64)> {
+        // Apply the host umask before writing any bytes. A later chmod
+        // would bypass it, and an existing file would ignore the mode.
+        let file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(local)
             .await
             .with_context(|| format!("creating {}", local.display()))?;
         self.pull(remote, &mut FileSink::new(file)).await
@@ -4682,7 +4688,11 @@ mod tests {
                                     },
                                     mtime_ns: 1_700_000_000_000_000_000,
                                     atime_ns: 1_700_000_000_000_000_000,
-                                    mode: Some(0o644),
+                                    mode: Some(match path.as_str() {
+                                        "/world-writable" => 0o777,
+                                        "/no-access" => 0,
+                                        _ => 0o644,
+                                    }),
                                 },
                             },
                             Vec::new(),
@@ -5466,12 +5476,42 @@ mod tests {
         let ops = agent.open_fileops(None).await.unwrap();
 
         let dest = work.path().join("from-guest.bin");
-        let (sha, len) = ops.pull_to("/guest/some-file", &dest).await.unwrap();
+        let (sha, len) = ops.pull_to("/guest/some-file", &dest, 0o600).await.unwrap();
         assert_eq!(len, 10_000);
         let landed = std::fs::read(&dest).unwrap();
         assert_eq!(landed.len(), 10_000);
         use sha2::{Digest, Sha256};
         assert_eq!(sha, hex::encode(Sha256::digest(&landed)));
+    }
+
+    #[tokio::test]
+    async fn workspace_pull_applies_host_permissions_at_creation() {
+        use crate::labd::workspace::guest::GuestFs;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+        let (_dir, path) = mock_agent(true).await;
+        let work = tempfile::tempdir().unwrap();
+        let agent = AgentHandle::connect(&path, HANDSHAKE).await.unwrap();
+        let ops = agent.open_fileops(None).await.unwrap();
+        let source = work.path().join("source");
+        std::fs::write(&source, b"data").unwrap();
+        for (remote, mode) in [("/world-writable", 0o755), ("/no-access", 0o600)] {
+            ops.push(&source, remote, None).await.unwrap();
+            let dest = work.path().join(&remote[1..]);
+            GuestFs::pull(&ops, remote, &dest).await.unwrap();
+            // Compare with the same host's umask without changing it for other tests.
+            let reference = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(mode)
+                .open(dest.with_extension("reference"))
+                .unwrap();
+            assert_eq!(
+                std::fs::metadata(&dest).unwrap().permissions().mode(),
+                reference.metadata().unwrap().permissions().mode()
+            );
+            assert_eq!(std::fs::read(dest).unwrap(), b"data");
+        }
     }
 
     #[tokio::test]
@@ -5484,7 +5524,10 @@ mod tests {
         std::fs::write(&source, vec![7; TRANSFER_CHUNK * 4]).unwrap();
         ops.push(&source, "/growing-hostile", None).await.unwrap();
         let dest = work.path().join("dest");
-        let err = ops.pull_to("/growing-hostile", &dest).await.unwrap_err();
+        let err = ops
+            .pull_to("/growing-hostile", &dest, 0o600)
+            .await
+            .unwrap_err();
         assert!(format!("{err:#}").contains("stat size"));
         assert!(std::fs::metadata(&dest).unwrap().len() <= TRANSFER_CHUNK as u64);
         let err = agent
@@ -5510,7 +5553,10 @@ mod tests {
         ops.push(&source, "/claims-everything", None).await.unwrap();
 
         let dest = work.path().join("dest");
-        let err = ops.pull_to("/claims-everything", &dest).await.unwrap_err();
+        let err = ops
+            .pull_to("/claims-everything", &dest, 0o600)
+            .await
+            .unwrap_err();
         let said = format!("{err:#}");
         assert!(said.contains("the host has room for"), "{said}");
         assert!(!said.contains(ENDLESS_STOPPED), "{said}");

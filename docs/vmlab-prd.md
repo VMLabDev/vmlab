@@ -1132,7 +1132,9 @@ implicitly; `vmlab container destroy` (or editing the `image =` line) clears
 the pin. **A writable layer cannot change image.** The scratch qcow2 is an
 overlayfs upper layer, valid only over the rootfs it was made on, so the
 manifest digest it was made over is recorded beside it
-(`.vmlab/containers/<name>/scratch-image`). When the pinned digest differs
+(`.vmlab/containers/<name>/scratch-image`). Each file is published by
+rename once complete, the digest first. If creation stops before the disk
+appears, the next start replaces any leftover digest. When the pinned digest differs
 while the layer exists (an edited `image =` line, or a tag pulled again to
 another digest), `up` and `container start` refuse to boot it. `up` refuses
 before starting anything when the new image is already cached, and at that
@@ -1988,6 +1990,11 @@ modification is not yet propagated; **mode-only changes are not conflicts** and
 are not synced across kinds, since a bit that cannot be represented on one side
 cannot be a disagreement; and **file↔directory replacement is a conflict**.
 
+When pulling a regular file, the syncer creates the host temporary file
+with owner read and write access plus the guest's read and execute bits
+(`0600 | (mode & 0155)`). A guest without a mode uses `0644`. The host
+umask applies at creation, including when replacing an existing file.
+
 #### Windows costs vmlab three actions
 
 Each is a precondition of the *mechanism* — a different category from "the
@@ -2055,7 +2062,9 @@ at all, so a `vmlab` shim inside the guest could not call back even if one were
 shipped. The seam-crossing worry is softer than it looks, because the host copy
 is a plain directory on the developer's own workstation — inspecting it is `cd`,
 not a remote operation. Only the *guest* copy is behind the seam, which is why a
-`diff` that pulls the guest version host-side earns its place. Resolution routes
+`diff` that pulls the guest version host-side earns its place. For an explicitly
+named path, `diff` reports special files such as FIFOs as unreadable and still
+shows the other side. Resolution routes
 are per-path `--host` / `--guest`, `--all` for the batch, and a free third route
 needing no verb at all: make both sides identical by hand and the next pass
 adopts them as agreed.

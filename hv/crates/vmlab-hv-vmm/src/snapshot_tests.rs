@@ -606,6 +606,89 @@ fn load_clears_pages_that_were_zero_at_save() {
     assert_eq!(bytes, [0; 4096]);
 }
 
+/// R3 of the memory spike: a load of a snapshot whose RAM is mostly zero
+/// leaves the host holding about the snapshot's data, not the whole of
+/// guest RAM, on anonymous RAM and on memfd RAM, and the guest reads zeros
+/// wherever the snapshot had them.
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn load_leaves_the_host_holding_only_the_saved_data() {
+    const PAGE: usize = 4096;
+    const HUGE: usize = 2 << 20;
+    for memfd in [false, true] {
+        let Some(m) = machine_with_ram_setup(
+            &counter_payload(),
+            16,
+            false,
+            |_, _| {},
+            |kvm, ram| {
+                if !memfd {
+                    return;
+                }
+                for slot in 0..ram.layout().regions.len() {
+                    let region = kvm_bindings::kvm_userspace_memory_region {
+                        slot: slot as u32,
+                        ..Default::default()
+                    };
+                    // SAFETY: no vCPU exists yet; this removes a RAM slot.
+                    unsafe { kvm.vm.set_user_memory_region(region) }.unwrap();
+                }
+                *ram = GuestRam::shared_memfd(ram.layout().clone()).unwrap();
+                register_memslots(&kvm.vm, ram).unwrap();
+            },
+        ) else {
+            return;
+        };
+        m.handle.pause().expect("pause");
+        let ram = m.handle.shared().ram().unwrap();
+        let regions: Vec<(u64, u64)> = ram.layout().regions.clone();
+        let read_all = || -> Vec<Vec<u8>> {
+            regions
+                .iter()
+                .map(|&(base, len)| {
+                    let mut bytes = vec![0u8; len as usize];
+                    ram.mem.read_slice(&mut bytes, GuestAddress(base)).unwrap();
+                    bytes
+                })
+                .collect()
+        };
+        let at_save = read_all();
+        // The pages that hold data, and the huge pages around them.
+        let mut data = 0;
+        let mut extents = std::collections::BTreeSet::new();
+        for (&(base, _), bytes) in regions.iter().zip(&at_save) {
+            for (index, page) in bytes.chunks(PAGE).enumerate() {
+                if page.iter().any(|byte| *byte != 0) {
+                    data += 1;
+                    extents.insert((base as usize + index * PAGE) / HUGE);
+                }
+            }
+        }
+        let total: usize = regions.iter().map(|&(_, len)| len as usize / PAGE).sum();
+        assert!(
+            extents.len() * HUGE / PAGE < total,
+            "the snapshot is mostly zero"
+        );
+        snapshot::save(&m.handle, "sparse").expect("save");
+
+        // The guest touches all of its RAM after the save.
+        for &(base, len) in &regions {
+            ram.mem
+                .write_slice(&vec![0xa5; len as usize], GuestAddress(base))
+                .unwrap();
+        }
+        assert_eq!(crate::memory::resident_pages(&ram.mem), total);
+
+        snapshot::load(&m.handle, "sparse").expect("load");
+        let held = crate::memory::resident_pages(&ram.mem);
+        assert!(
+            (data..=extents.len() * HUGE / PAGE).contains(&held),
+            "memfd {memfd}: {held} of {total} pages held for {data} pages of data"
+        );
+        assert!(read_all() == at_save, "memfd {memfd}: RAM is the save's");
+    }
+}
+
 #[test]
 #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
 fn snapshot_is_visible_to_qemu_img_with_vm_state() {

@@ -285,6 +285,13 @@ cannot read, because a build leaving a root-owned artefact in the tree must
 not stop the dev machine.
 DOC
 
+  p <<'DOC'
+For a new or replaced file pulled from the guest, the syncer requests owner
+read and write access and carries over the guest's read and execute bits.
+Only the owner can write. A Windows guest supplies no mode, so the syncer
+requests `0644`. The host umask applies in both cases.
+DOC
+
   h3 "The stat-walk"
 
   p <<'DOC'
