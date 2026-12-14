@@ -615,6 +615,10 @@ Anything else is a validation error. An offline restore is unaffected: the machi
 
 ### 7.4 Guest agent
 
+The lab daemon hands each interactive terminal to its client through an
+owner-only Unix socket. Only a client with the daemon's effective host UID
+can claim the session, within one minute of opening it.
+
 The vmlab guest agent (`vmlab-agent`, one multiplexed virtio-serial channel — `vmlab.agent.0`) is the channel for: readiness detection, interactive terminals, streaming command execution with captured stdout/stderr/exit code, digest-verified file transfer in both directions, log tailing, metrics, clipboard, reading and setting the guest clock (`get_time`, `set_time`, §7.3), structured OS info, per-NIC IP address reporting, and graceful shutdown/reboot. Template builds stage the agent binaries plus an install script on an auto-attached **VMLAB bootstrap ISO**; the template's unattended-install hook (cloud-init runcmd, installer late-commands, autounattend first-logon) runs the script, and the build verifies the agent's handshake before sealing. A VM without an agent still works for screen-driven automation but never reports **ready** — provision scripts targeting it must rely on screen/time waits.
 
 **The legacy tier.** A profile names the agent channel's device with `agent_transport`: `"virtio-serial"` (the default, above), `"isa-serial"`, or `"none"` (no agent is possible; the guest is screen-driven and never reports ready). With `isa-serial` the same host socket is wired to a 16550 UART on COM1, the serial console log moves to COM2, and the guest runs **`vmlab-agent-legacy`** (`guest/agent-legacy`): the same wire protocol, in C89 because Rust has no supported target for NT4 through XP/2003, Windows 9x/ME or DOS. It advertises two features, `exec` and `set_time` (§7.3), and refuses every other open by name on the channel that asked, so every surface degrades truthfully — readiness, `vmlab exec`, `os_info` and the stop ladder work; a terminal, `vmlab cp` and `repair-agent` say what is missing. A `logon` on an exec is refused: nothing in that tier mints one. Two limits are deliberate: QEMU times UART transmit to the baud rate (about 11 KB/s at 115200), which is why no file transfer is offered; and DOS runs one program at a time, so on DOS the agent is the foreground program, output arrives after the command exits, stdin is acknowledged and discarded, and the agent answers nothing else while a command runs. The bootstrap ISO carries the three legacy builds (`legacy/nt`, `legacy/9x`, `legacy/dos`, 8.3-safe because DOS reads no Joliet) with an install script each; `install.cmd` defers to the NT one on a 4.x/5.x kernel. A Linux guest too old for virtio-serial needs no C agent: `vmlab-agent` takes COM1 itself when the VM has no virtio-serial controller, with its full feature set at serial speed. **TempleOS** joins the tier in its own language (`guest/agent-templeos`): HolyC, compiled by the guest, one task polling the same UART and advertising `exec` alone. A command there *is* HolyC source, which `ExePrint` compiles and runs. It cannot ride the bootstrap ISO, because TempleOS reads no ISO 9660 and has no network, so the one way in is the screen: `vmlab::templeos_agent_script()` returns the source as statements to type, and the provision that types them registers the agent in `~/MakeHome.HC.Z`, which `StartOS.HC` includes at every later boot. A command's output is captured by a hook the agent adds to the kernel's StdOut key-device chain, ahead of the DolDoc one: while a command runs it claims whatever the agent's task prints, which needs no window or document, and the DolDoc markup is reduced to the text the screen would show. A compile error or an uncaught exception is exit code 1 with the OS's own report as the output.
@@ -1961,8 +1965,10 @@ indexes write-once — and that majority syncs freely because no two writers eve
 produce different content at one path. The conflict surface is the small mutable
 set (`index`, `HEAD`, `refs/`, `packed-refs`, `config`, `logs/`), and the rules
 are: never sync `*.lock`; **defer** the mutable set while a lock is held on
-either side; never auto-merge. That deferral is *timing*, not a conflict rule —
-see below.
+either side; never auto-merge. The syncer retries after one second, doubling
+the delay up to 30 seconds while the deferral persists. Watch events and
+explicit flushes can trigger earlier passes. The delay resets when the
+lock deferral clears.
 
 **The size guard refuses loudly, per file, before transfer.** It halts on the
 offending path, names the file and the rule, and states the two ways out (add an
