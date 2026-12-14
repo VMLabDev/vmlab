@@ -284,7 +284,7 @@ fn ranges_outside_ram_or_not_whole_pages_are_left_alone() {
     assert_eq!(release(&mem, DATA + 1, 4096), 0);
     assert_eq!(release(&mem, DATA, 100), 0);
     assert_eq!(release(&mem, RAM as u64, 4096), 0);
-    assert_eq!(release(&mem, u64::MAX & !4095, 8192), 0);
+    assert_eq!(release(&mem, !4095, 8192), 0);
     assert_eq!(resident(&mem, DATA, 4096), 1);
     // A range that runs past the end of RAM releases its RAM part only.
     let last = RAM as u64 - 4096;
