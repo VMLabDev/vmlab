@@ -127,7 +127,12 @@ pub async fn verify(
         verify_windows_install(&String::from_utf8_lossy(&report), log)?;
     }
 
-    Ok(Some(verified_version(info, staged, profile.as_deref(), log)))
+    Ok(Some(verified_version(
+        info,
+        staged,
+        profile.as_deref(),
+        log,
+    )))
 }
 
 fn check_balloon(os: &str, arch: &str, profile: Option<&str>) -> bool {
