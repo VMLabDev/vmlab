@@ -1081,6 +1081,12 @@ without it, and the default network fabric needs no privileges at all (§1.1,
 §13). Template artifacts in OCI registries (§6.4) and `container {}` machines
 (§18) are unrelated to this image and remain.
 
+For native releases, `just release::doctor` warns about tracked changes
+and untracked inputs that the local build refuses. Release provenance
+records the UTC start before building the build image. Display package
+staging uses `VMLAB_RELEASE_BASE_URL` for a download override and ignores
+`BASE_URL`. See [the release gate](agents/release-gate.md).
+
 ---
 
 ## 15. Suggested milestones

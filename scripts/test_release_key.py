@@ -90,7 +90,7 @@ class Machine:
                      'scripts/release-cosign.sh', 'scripts/release-assets.py', 'scripts/apple_assets.py',
                      'hv/apple-assets/MANIFEST.toml', 'scripts/release-keygen.sh',
                      'scripts/release-trust.sh', 'scripts/release-doctor.sh', 'scripts/install-cosign.sh',
-                     'install.sh']:
+                     'scripts/release-untracked.sh', 'install.sh']:
             (self.checkout / name).parent.mkdir(parents=True, exist_ok=True)
             (self.checkout / name).write_bytes((ROOT / name).read_bytes())
         # The checkout as it is before `release::trust`: the switch is off.

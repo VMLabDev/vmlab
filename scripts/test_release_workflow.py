@@ -305,7 +305,7 @@ def release_checkout(tmp_path, docker=STUB_DOCKER,
     """A committed checkout with the release scripts and a `.gitignore`, and the
     environment in which `docker` is the stub. Returns (checkout, env, state)."""
     checkout = tmp_path / 'checkout'
-    for name in (*scripts, 'guest/build-asset.sh'):
+    for name in (*scripts, 'scripts/release-untracked.sh', 'guest/build-asset.sh'):
         (checkout / name).parent.mkdir(parents=True, exist_ok=True)
         (checkout / name).write_bytes((ROOT / name).read_bytes())
         (checkout / name).chmod(0o755)
