@@ -386,12 +386,12 @@ SRC
     rows:
       | "Parameter" | "Type" | "Meaning" |
       | "`cidr`" | "string" | "An IPv4 network in CIDR form, or a single address." |
-      | "`proto`" | "string" | "`tcp`, `udp` or `icmp`." |
+      | "`proto`" | "string" | "`tcp` or `udp`. ICMP has no ports." |
       | "`port`" | "int" | "The destination port, 0 to 65535." |
   }
   p <<DOC
     Returns a rule id for `Segment.unblock`. It fails on a malformed `cidr`,
-    an unknown `proto`, a port out of range, a gone segment, or a segment
+    an unsupported `proto`, a port out of range, a gone segment, or a segment
     without network services.
   DOC
   code wscript { source = <<'SRC'

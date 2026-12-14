@@ -11526,6 +11526,37 @@ lab "t" {
         }
     }
 
+    #[tokio::test]
+    async fn script_block_port_accepts_tcp_and_udp_but_rejects_icmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lab, _engine) = claimed_lease_lab(dir.path()).await;
+        let script = r#"use vmlab
+
+fn main(lab: Lab) {
+    let lan = lab.segment("lan").expect("segment")
+    let tcp = lan.block_port("192.0.2.0/24", "tcp", 80).expect("tcp")
+    let udp = lan.block_port("192.0.2.0/24", "udp", 80).expect("udp")
+    let icmp = lan.block_port("192.0.2.0/24", "icmp", 80).expect("icmp")
+}
+"#;
+        let error = crate::scripting::run_script_source(
+            lab,
+            script.into(),
+            "block-port.ws",
+            dir.path().to_path_buf(),
+            None,
+            None,
+            Arc::new(|_| {}),
+        )
+        .await
+        .unwrap_err();
+        let error = format!("{error:#}");
+        assert!(
+            error.contains("icmp: `port` requires `proto` to be `tcp` or `udp`"),
+            "{error}"
+        );
+    }
+
     /// A script's `seg.forward()` goes to the address the segment's DHCP
     /// server leased to the machine's NIC, as a declared forward does
     /// (docs/reviews/wscript.md F1). `rogue` reports `victim`'s leased

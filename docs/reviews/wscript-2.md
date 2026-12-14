@@ -436,10 +436,9 @@ or they belong to another review.
   sink of `up` joins chunks into lines (`LinePrefix`,
   `src/labd/provisioning.rs:89-103`), and its buffer for a line that never
   ends has no limit of its own.
-- N20. `seg.block_port(cidr, "icmp", port)` is accepted
-  (`src/scripting/runner.rs:346-378`). I did not check what the rule engine
-  does with an ICMP rule that has a port, or whether validation refuses the
-  same rule in the lab file. It belongs to the networking review.
+- N20. Fixed in #2378. `SegmentHandle::rule_block` rejects a port unless
+  the protocol is TCP or UDP, matching lab file validation. The script
+  test `script_block_port_accepts_tcp_and_udp_but_rejects_icmp` covers all three.
 - N21. The queue that frees values without recursion (the fix of F2,
   `vendor/wscript-core/src/value.rs:149-192`) keeps what is left in it when
   the drop of a host value panics. The values stay on the thread, which the

@@ -418,6 +418,9 @@ impl SegmentHandle {
             Some("icmp") => Some(L4Proto::Icmp),
             Some(o) => return Err(format!("unknown proto `{o}`")),
         };
+        if port.is_some() && !matches!(proto, Some(L4Proto::Tcp | L4Proto::Udp)) {
+            return Err("`port` requires `proto` to be `tcp` or `udp`".into());
+        }
         let port = match port {
             None => None,
             Some(p) => Some(u16::try_from(p).map_err(|_| format!("port {p} out of range"))?),
