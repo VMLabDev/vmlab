@@ -472,6 +472,10 @@ Templates are defined in `template {}` blocks — in a dedicated WCL file or alo
 
 Build flow: create working qcow2 → boot per template hardware → run build provision scripts → graceful shutdown → move qcow2 + metadata into the store under `<arch>/<name>/<version>/`. Metadata records both the baked `agent_version` and the host wscript-surface version used by embedded first-boot scripts. A failed build leaves nothing in the store.
 
+Each selected agent binary requires a readable `VERSION` beside it. A missing,
+blank, unreadable or `unknown` stamp fails the build with the path and rebuild
+command, including when another agent on the bootstrap ISO has a valid stamp.
+
 **Inspecting a running build.** The build VM runs in a one-machine lab named `build-<arch>-<name>`, as a VM called `build`, under the supervisor rather than a lab daemon. While it boots, the supervisor serves that lab's control socket for inspection and input only, so `build-<arch>-<name>/build` is a machine reference the existing verbs take: `vmlab vm screenshot`, `ocr` and `find-image`, `vmlab console`, `vmlab vm sendkeys`, `mouse-move`, `click` and `drag`, and `vmlab machine capabilities`. Everything else — power, snapshots, exec, file copies, playbooks — is refused with `unsupported`: the build owns its VM, and the image it seals is what it built. The build log prints the reference once the VM's display is up, and `vmlab template status` lists every running build and push with it. A lab of that name already running under its own daemon keeps its socket; the build then says it cannot be inspected by name.
 
 **Variants (§6.6).** A template block may declare `variant "<name>" { … }` children. Each takes `default`, `description` and `first_boot`; overrides of the base hardware (`profile`, `cpus`, `memory`, `firmware`, `tpm`, `secure_boot`, `display`, `cpu_model`, `accel`, `qemu_args`, and `nic`/`media` children); a build-only `gpu {}` replacing the template's, as `nic` does; and `provision`/`playbook` children, run in declaration order. §5.1 checks the names (the variant grammar, `base` reserved, no duplicates) and the default rule (exactly one `default = true`, or a lone variant); the build checks them again, because it reads its file without the lab validator.
@@ -1650,7 +1654,8 @@ written to the asset's `VERSION`) with the stamp of the asset the repair verb
 would push. **The host is the source of truth**: a different stamp in either
 direction is replaced. An agent whose handshake predates the stamp is judged by
 the host's record — the asset last pushed into the machine, else the
-template's sealed `agent_version`. The machine is marked `diverged` exactly as
+template's sealed `agent_version`. An empty or `unknown` fallback stamp skips
+the refresh. After a push the machine is marked `diverged` exactly as
 a repair marks it, `machine.agent_updated` is emitted, and `up` prints
 `agent: updated "<vm>" (<old> → <new>)`. **`up` never starts waiting on a
 machine just to refresh it**: the refresh runs inline only for a VM `up`
