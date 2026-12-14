@@ -440,7 +440,9 @@ These have no proving test, or are not faults by the documents.
   defaults). FreeRDP gets `/cert:ignore` (`src/appshare/rdp.rs:70`). The
   connection runs over the agent channel to the guest's own loopback, so
   there is no third party to guard against, and the guest is the server.
-- N3. Nothing bounds the connections of one session. Each `pending` record
+- N3. **Fixed in #2382.** The CLI and daemon each limit a session to 64
+  concurrent connections. The daemon also bounds queued refusal notes at 64.
+  Previously nothing bounded the connections of one session. Each `pending` record
   makes the CLI start a task and connect (`src/appshare/mod.rs:438-441`,
   `:475-487`), and each connection makes the daemon open an agent channel
   (`src/labd/app_share.rs:424-464`) and, on refusal, queue a note on an
@@ -449,9 +451,9 @@ These have no proving test, or are not faults by the documents.
   descriptors until the open timeout of each. PRD §1.2 asks that
   guest-to-host channels bound resource use. No document gives the bound,
   so there is no test to name.
-- N4. A guest connection that never sends its X11 setup holds its task for
-  the whole session (`src/appshare/x11.rs:322-327`). The count is bounded
-  only as in N3.
+- N4. **Fixed in #2382.** The CLI gives each guest 30 seconds to send the
+  complete X11 setup in `src/appshare/x11.rs`. A stalled connection closes
+  and the daemon releases its agent channel.
 - N5. `--detach` gives the helper null stdio (`src/cli/app.rs:153-157`).
   The check of the host session runs before the detach. Every later
   refusal is lost: a wrong login, a guest without waypipe and no fallback,

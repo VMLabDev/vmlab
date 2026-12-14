@@ -37,6 +37,7 @@ use tokio::net::{UnixListener, UnixStream};
 use vmlab_agent_proto::app::{self, AppMode, AppRecord};
 use vmlab_agent_proto::features;
 
+use crate::appshare::MAX_APP_CONNECTIONS;
 use crate::labd::guest_os::GuestOs;
 use crate::labd::one_shot::ACCEPT_GRACE;
 use crate::labd::vm_agent::{AgentHandle, AgentSession, Logon, SessionEvent};
@@ -377,7 +378,7 @@ fn serve(
     let app = session.id;
     let resize = agent.has_feature(features::APP_CONSOLE_RESIZE);
     tokio::spawn(async move {
-        let (notes_tx, notes) = tokio::sync::mpsc::unbounded_channel();
+        let (notes_tx, notes) = tokio::sync::mpsc::channel(MAX_APP_CONNECTIONS);
         let accepting = conns_listener
             .map(|listener| tokio::spawn(accept_conns(listener, agent, app, notes_tx)));
         let requests = accepting.is_none().then(|| ClientRequests::new(resize));
@@ -567,7 +568,7 @@ impl AgentRecords {
 async fn relay_control(
     mut session: AgentSession,
     listener: UnixListener,
-    mut notes: tokio::sync::mpsc::UnboundedReceiver<String>,
+    mut notes: tokio::sync::mpsc::Receiver<String>,
     mut requests: Option<ClientRequests>,
     closed: Closed,
 ) {
@@ -581,7 +582,7 @@ async fn relay_control(
         tokio::select! {
             accepted = listener.accept() => break accepted.ok().map(|(stream, _)| stream),
             _ = &mut grace => break None,
-            Some(text) = notes.recv(), if !over => backlog.extend(note(text)),
+            // Leave refusal notes in their bounded queue until a client reads.
             ev = session.recv(), if !over => match records.relay_of(ev, &closed).await {
                 Some(Relay::More(bytes)) => {
                     backlog.extend(bytes);
@@ -710,12 +711,12 @@ async fn accept_conns(
     listener: UnixListener,
     agent: AgentHandle,
     app: u32,
-    notes: tokio::sync::mpsc::UnboundedSender<String>,
+    notes: tokio::sync::mpsc::Sender<String>,
 ) {
     let mut splices = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
-            accepted = listener.accept() => match accepted {
+            accepted = listener.accept(), if splices.len() < MAX_APP_CONNECTIONS => match accepted {
                 Ok((stream, _)) => {
                     splices.spawn(conn(stream, agent.clone(), app, notes.clone()));
                 }
@@ -734,7 +735,7 @@ async fn conn(
     stream: UnixStream,
     agent: AgentHandle,
     app: u32,
-    notes: tokio::sync::mpsc::UnboundedSender<String>,
+    notes: tokio::sync::mpsc::Sender<String>,
 ) {
     match agent.open_app_conn(app).await {
         Ok(session) => splice(stream, session).await,
@@ -743,7 +744,7 @@ async fn conn(
         // Its client sees only the close, so the reason goes to the CLI.
         Err(e) => {
             tracing::warn!("app session {app}: opening a connection failed: {e:#}");
-            let _ = notes.send(format!("a connection could not be opened: {e:#}"));
+            let _ = notes.try_send(format!("a connection could not be opened: {e:#}"));
         }
     }
 }
@@ -755,43 +756,40 @@ async fn conn(
 async fn splice(stream: UnixStream, mut session: AgentSession) {
     let (mut client_rx, mut client_tx) = stream.into_split();
     let sender = session.sender();
-    let mut up = tokio::spawn(async move {
+    let up = async move {
+        use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+        use std::os::fd::AsFd;
+
         let mut buf = vec![0u8; 64 * 1024];
         loop {
-            match client_rx.read(&mut buf).await {
-                Ok(0) => {
-                    let _ = sender.eof().await;
-                    return;
+            let n = client_rx.read(&mut buf).await.map_err(|_| ())?;
+            if n == 0 {
+                // A timed-out X11 proxy drops both halves. Don't wait for
+                // a silent guest to send EOF after the client is gone.
+                let mut fds = [PollFd::new(client_rx.as_ref().as_fd(), PollFlags::empty())];
+                poll(&mut fds, PollTimeout::ZERO).map_err(|_| ())?;
+                let events = fds[0].revents().unwrap_or(PollFlags::empty());
+                if events.contains(PollFlags::POLLHUP) {
+                    return Err(());
                 }
-                Ok(n) => {
-                    if sender.send(&buf[..n]).await.is_err() {
-                        return;
-                    }
-                }
-                Err(_) => return,
+                return sender.eof().await.map_err(|_| ());
             }
-        }
-    });
-    let half_closed = loop {
-        match session.recv().await {
-            Some(SessionEvent::Data(bytes)) => {
-                if client_tx.write_all(&bytes).await.is_err() {
-                    break false;
-                }
-            }
-            Some(SessionEvent::Eof) => {
-                let _ = client_tx.shutdown().await;
-                break true;
-            }
-            Some(SessionEvent::Stderr(_)) => {}
-            Some(SessionEvent::Exited(_) | SessionEvent::Error(_)) | None => break false,
+            sender.send(&buf[..n]).await.map_err(|_| ())?;
         }
     };
-    if half_closed {
-        let _ = (&mut up).await;
-    } else {
-        up.abort();
-    }
+    let down = async {
+        loop {
+            match session.recv().await {
+                Some(SessionEvent::Data(bytes)) => {
+                    client_tx.write_all(&bytes).await.map_err(|_| ())?;
+                }
+                Some(SessionEvent::Eof) => return client_tx.shutdown().await.map_err(|_| ()),
+                Some(SessionEvent::Stderr(_)) => {}
+                Some(SessionEvent::Exited(_) | SessionEvent::Error(_)) | None => return Err(()),
+            }
+        }
+    };
+    let _ = tokio::try_join!(up, down);
     session.close().await;
 }
 
@@ -1375,6 +1373,55 @@ mod tests {
         }
         assert!(gone(&path_of(&reply, "control")).await);
         assert!(gone(&path_of(&reply, "conns")).await);
+    }
+
+    #[tokio::test]
+    async fn connections_wait_for_a_free_agent_channel() {
+        let (_dir, mut agent, _app, reply) = x11_session().await;
+        let _control = UnixStream::connect(path_of(&reply, "control"))
+            .await
+            .unwrap();
+        let path = path_of(&reply, "conns");
+        let mut clients = Vec::new();
+        let mut ids = Vec::new();
+        for _ in 0..MAX_APP_CONNECTIONS {
+            clients.push(UnixStream::connect(&path).await.unwrap());
+            let HostMsg::OpenAppConn { id, .. } = agent.next_ctrl().await else {
+                panic!("expected open_app_conn");
+            };
+            ids.push(id);
+        }
+        let _extra = UnixStream::connect(&path).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), agent.seen.recv())
+                .await
+                .is_err()
+        );
+        agent
+            .say(AgentMsg::Error {
+                id: Some(ids[0]),
+                msg: "no parked connection".into(),
+            })
+            .await;
+        assert!(matches!(
+            agent.next_ctrl().await,
+            HostMsg::OpenAppConn { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_disconnected_proxy_releases_a_silent_channel() {
+        let (_dir, mut agent, _app, reply) = x11_session().await;
+        let _control = UnixStream::connect(path_of(&reply, "control"))
+            .await
+            .unwrap();
+        let client = UnixStream::connect(path_of(&reply, "conns")).await.unwrap();
+        let HostMsg::OpenAppConn { id, .. } = agent.next_ctrl().await else {
+            panic!("expected open_app_conn");
+        };
+        agent.say(AgentMsg::Opened { id }).await;
+        drop(client);
+        assert!(matches!(agent.next_ctrl().await, HostMsg::Close { id: ch } if ch == id));
     }
 
     /// A connection to `conns` becomes an `open_app_conn` naming the session,

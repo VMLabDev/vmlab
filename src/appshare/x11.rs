@@ -9,10 +9,14 @@
 
 use std::net::{IpAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UnixStream;
+
+/// One budget for the entire guest prefix, including padded authorization.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The only authorization protocol a shared app's client may present.
 const MIT_MAGIC_COOKIE: &[u8] = b"MIT-MAGIC-COOKIE-1";
@@ -506,7 +510,9 @@ async fn splice<S: AsyncRead + AsyncWrite + Unpin>(
 /// closed, and reported as an error; it never reaches the host server.
 pub async fn proxy(mut guest: UnixStream, display: &HostDisplay, cookie: &str) -> Result<()> {
     let session_cookie = decode_cookie(cookie)?;
-    let setup = read_setup(&mut guest).await?;
+    let setup = tokio::time::timeout(SETUP_TIMEOUT, read_setup(&mut guest))
+        .await
+        .context("timed out reading the X11 connection setup")??;
     let prefix = match rewrite_setup(&setup, &session_cookie, display.cookie.as_deref()) {
         Ok(prefix) => prefix,
         Err(reply) => {
@@ -878,6 +884,29 @@ mod tests {
         assert_eq!(usize::from(order.read([reply[6], reply[7]])), pad4(n) / 4);
         assert_eq!(reply.len(), 8 + pad4(n));
         assert_eq!(&reply[8..8 + n], COOKIE_REFUSED.as_bytes());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_and_partial_setups_time_out() {
+        let display = HostDisplay {
+            endpoint: Endpoint::Local {
+                abstract_name: None,
+                path: PathBuf::new(),
+            },
+            cookie: None,
+        };
+        let setup = client_setup(ByteOrder::Lsb, MIT_MAGIC_COOKIE, &[0; 16]);
+        for n in [0, 11, setup.len() - 1] {
+            let (guest, mut client) = UnixStream::pair().unwrap();
+            client.write_all(&setup[..n]).await.unwrap();
+            let cookie = mint_cookie();
+            let err = tokio::time::timeout(SETUP_TIMEOUT * 2, proxy(guest, &display, &cookie))
+                .await
+                .expect("the proxy must enforce its own deadline")
+                .unwrap_err();
+            assert!(err.to_string().contains("timed out"));
+            assert_eq!(client.read(&mut [0]).await.unwrap(), 0);
+        }
     }
 
     /// Through `proxy`, a wrong cookie is answered and refused before any
