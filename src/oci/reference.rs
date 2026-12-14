@@ -103,7 +103,8 @@ fn looks_like_registry_host(segment: &str) -> bool {
 fn valid_host(host: &str) -> bool {
     let name = match host.rsplit_once(':') {
         Some((name, port)) if !host.ends_with(']') => {
-            if !port.bytes().all(|b| b.is_ascii_digit()) || !matches!(port.parse::<u16>(), Ok(1..)) {
+            if !port.bytes().all(|b| b.is_ascii_digit()) || !matches!(port.parse::<u16>(), Ok(1..))
+            {
                 return false;
             }
             name
@@ -174,13 +175,34 @@ mod tests {
     #[test]
     fn registry_host_is_a_name_or_address_with_an_optional_port() {
         for host in [
-            "a@b.io", "a?b.io", "a#b.io", "a\\b.io", "a b.io", "%61.io", "a..io",
-            "-a.io", "a-.io", "a.io:", "a.io:0", "a.io:+1", "a.io:65536", "a.io:x",
-            "a.io:1:2", "127.1", "[bad:host]", "::1",
+            "a@b.io",
+            "a?b.io",
+            "a#b.io",
+            "a\\b.io",
+            "a b.io",
+            "%61.io",
+            "a..io",
+            "-a.io",
+            "a-.io",
+            "a.io:",
+            "a.io:0",
+            "a.io:+1",
+            "a.io:65536",
+            "a.io:x",
+            "a.io:1:2",
+            "127.1",
+            "[bad:host]",
+            "::1",
         ] {
             assert!(Reference::parse(&format!("{host}/a/b")).is_err(), "{host}");
         }
-        for host in ["REG-1.example", "reg:5000", "127.0.0.1", "[::1]", "[::1]:5000"] {
+        for host in [
+            "REG-1.example",
+            "reg:5000",
+            "127.0.0.1",
+            "[::1]",
+            "[::1]:5000",
+        ] {
             assert_eq!(Reference::parse(&format!("{host}/a/b")).unwrap().host, host);
         }
     }
@@ -188,14 +210,20 @@ mod tests {
     #[test]
     fn repository_separators_are_interior() {
         for repo in ["_a/b", "a./b", "a/-b", "a/b_"] {
-            assert!(Reference::parse(&format!("ghcr.io/{repo}")).is_err(), "{repo}");
+            assert!(
+                Reference::parse(&format!("ghcr.io/{repo}")).is_err(),
+                "{repo}"
+            );
         }
     }
 
     #[test]
     fn tags_are_bounded_path_components() {
         for tag in ["", ".a", "-a", "a:b", "a?", "a#", "a%20", "a\\b", "a ", "é"] {
-            assert!(Reference::parse(&format!("ghcr.io/a:{tag}")).is_err(), "{tag}");
+            assert!(
+                Reference::parse(&format!("ghcr.io/a:{tag}")).is_err(),
+                "{tag}"
+            );
             assert!(with_version_tag("ghcr.io/a", tag).is_err());
         }
         let tag = format!("_A.{}", "-".repeat(125));
