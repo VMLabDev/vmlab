@@ -310,7 +310,8 @@ fn dma_read_far_past_the_item_end_is_refused_and_writes_nothing() {
         1
     );
     let mut untouched = vec![0; longest as usize + 1];
-    mem.read_slice(&mut untouched, GuestAddress(0x2000)).unwrap();
+    mem.read_slice(&mut untouched, GuestAddress(0x2000))
+        .unwrap();
     assert!(untouched.iter().all(|byte| *byte == 0xaa));
     // The refused read left the stream where it was.
     assert_eq!(read(&mut device, 1), b"a");
@@ -333,7 +334,10 @@ fn dma_read_far_past_the_item_end_is_refused_and_writes_nothing() {
     // An unknown item has no bytes: the same bound holds from its start,
     // and for a guest length of 4 GiB.
     for length in [DMA_READ_PAST_END_MAX as u32 + 1, u32::MAX] {
-        assert_eq!(dma(&mut device, &mem, (0x1234 << 16) | 8 | 2, length, 0x2000), 1);
+        assert_eq!(
+            dma(&mut device, &mem, (0x1234 << 16) | 8 | 2, length, 0x2000),
+            1
+        );
     }
 }
 
@@ -341,7 +345,9 @@ fn dma_read_far_past_the_item_end_is_refused_and_writes_nothing() {
 fn snapshot_keeps_read_only_files_as_digests() {
     let (mut device, mem) = setup();
     let splash: Vec<u8> = (0..1 << 20).map(|i| (i % 251) as u8).collect();
-    device.add_file("bootsplash.jpg", splash.clone(), false).unwrap();
+    device
+        .add_file("bootsplash.jpg", splash.clone(), false)
+        .unwrap();
     let rw = device.add_file("rw", b"abcd".to_vec(), true).unwrap();
     let state = device.save_state().unwrap();
     assert!(state.len() < 4096, "snapshot of {} bytes", state.len());
@@ -362,9 +368,11 @@ fn snapshot_keeps_read_only_files_as_digests() {
     let mut missing = serde_json::from_slice::<serde_json::Value>(&state).unwrap();
     let entry = &mut missing["entries"][rw.to_string()];
     entry.as_object_mut().unwrap().remove("data");
-    assert!(device
-        .restore_state(&serde_json::to_vec(&missing).unwrap())
-        .is_err());
+    assert!(
+        device
+            .restore_state(&serde_json::to_vec(&missing).unwrap())
+            .is_err()
+    );
 }
 
 #[test]
@@ -388,7 +396,9 @@ fn snapshot_of_version_1_still_restores() {
     assert_eq!(read(&mut device, 1), [3]);
     let mut changed = v1.clone();
     changed["entries"]["0"]["data"] = serde_json::json!(b"QEMV");
-    assert!(device
-        .restore_state(&serde_json::to_vec(&changed).unwrap())
-        .is_err());
+    assert!(
+        device
+            .restore_state(&serde_json::to_vec(&changed).unwrap())
+            .is_err()
+    );
 }
