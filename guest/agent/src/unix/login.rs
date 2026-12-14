@@ -381,10 +381,27 @@ pub fn resolve_in(selector: &str, db: &dyn AccountDb) -> Result<Account, String>
     Ok(account)
 }
 
+/// `path`, as the guest names it, on the agent's side of `root`. On Linux
+/// every symlink is followed inside `root` ([`super::in_root::resolve`]), so a
+/// container image's absolute link (`/bin -> /usr/bin`, `/etc/passwd ->
+/// /config/passwd`) is read in the container and never in the micro-VM around
+/// it (containers review N5); on a VM `root` is `/` and nothing changes.
+/// `None` for a link loop.
+fn in_guest(root: &Path, path: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        super::in_root::resolve(root, path, crate::mux::Last::Follow).ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Some(root.join(path.trim_start_matches('/')))
+    }
+}
+
 /// Fill in a shell for an account whose passwd entry names none (or names one
 /// the guest does not have), so a terminal still lands somewhere.
 pub fn usable_shell(root: &Path, shell: &str) -> String {
-    let exists = |s: &str| !s.is_empty() && root.join(s.trim_start_matches('/')).exists();
+    let exists = |s: &str| !s.is_empty() && in_guest(root, s).is_some_and(|p| p.exists());
     if exists(shell) {
         return shell.to_string();
     }
@@ -405,7 +422,7 @@ pub fn usable_shell(root: &Path, shell: &str) -> String {
 /// mechanism that silently does none of what this module exists for. A guest
 /// with `/etc/pam.d` has a `su` that is the real one.
 pub fn choose_mechanism(root: &Path) -> Mechanism {
-    let has = |p: &str| root.join(p.trim_start_matches('/')).exists();
+    let has = |p: &str| in_guest(root, p).is_some_and(|p| p.exists());
     if !(has("/etc/pam.d/su-l") || has("/etc/pam.d/su")) {
         return Mechanism::Setuid;
     }
@@ -590,8 +607,12 @@ impl Logins {
     /// The account `selector` names, from the files under this guest's root.
     #[cfg(target_os = "linux")]
     fn lookup(&self, selector: &str) -> Result<Account, String> {
-        let read = |file: &str| std::fs::read_to_string(self.root.join(file)).unwrap_or_default();
-        resolve_account(selector, &read("etc/passwd"), &read("etc/group"))
+        let read = |file: &str| {
+            in_guest(&self.root, file)
+                .and_then(|path| std::fs::read_to_string(path).ok())
+                .unwrap_or_default()
+        };
+        resolve_account(selector, &read("/etc/passwd"), &read("/etc/group"))
     }
 
     /// The account `selector` names, from the directory service.
@@ -993,6 +1014,64 @@ mod tests {
         touch(dir.path(), "bin/bash");
         assert_eq!(usable_shell(dir.path(), "/bin/bash"), "/bin/bash");
         assert_eq!(usable_shell(dir.path(), ""), "/bin/bash");
+    }
+
+    /// Containers review N5: a container's root is the micro-VM's `root`
+    /// argument here, and an image's absolute link names a path inside it.
+    /// The shell probe follows it there, not into the micro-VM.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_shell_probe_follows_links_inside_the_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("rootfs");
+        let outer = dir.path().join("outer-bin");
+        touch(&outer, "zsh");
+        touch(&root, "bin/sh");
+        std::fs::create_dir_all(root.join("usr")).unwrap();
+        // `/usr/local -> <outer>`: absolute, so it names the container's
+        // own path of that name, which the container lacks.
+        std::os::unix::fs::symlink(&outer, root.join("usr/local")).unwrap();
+        assert_eq!(usable_shell(&root, "/usr/local/zsh"), "/bin/sh");
+
+        // `/opt/shells -> /usr/lib/n5-shells`, with the shell in the
+        // container and nowhere in the micro-VM.
+        touch(&root, "usr/lib/n5-shells/fish");
+        std::fs::create_dir_all(root.join("opt")).unwrap();
+        std::os::unix::fs::symlink("/usr/lib/n5-shells", root.join("opt/shells")).unwrap();
+        assert_eq!(usable_shell(&root, "/opt/shells/fish"), "/opt/shells/fish");
+    }
+
+    /// Containers review N5, for the accounts: an image whose `/etc/passwd`
+    /// is an absolute link is read through that link inside the container.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_account_files_are_read_inside_the_container() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("rootfs");
+        let me = nix::unistd::Uid::effective().as_raw();
+        std::fs::create_dir_all(root.join("config")).unwrap();
+        std::fs::create_dir_all(root.join("etc")).unwrap();
+        std::fs::write(
+            root.join("config/passwd"),
+            format!("dev:x:{me}:{me}::/home/dev:/bin/sh\n"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("/config/passwd", root.join("etc/passwd")).unwrap();
+        // A group file beside the container, reached by an absolute link from
+        // its `/etc/group`, must not be read as the container's.
+        let outer = dir.path().join("outer-group");
+        std::fs::write(&outer, "outsiders:x:4242:dev\n").unwrap();
+        std::os::unix::fs::symlink(&outer, root.join("etc/group")).unwrap();
+        touch(&root, "bin/sh");
+
+        let logins = Logins::for_container(root.to_str().unwrap());
+        let session = logins.log_in("dev", true).unwrap();
+        assert_eq!(session.account.uid, me);
+        assert!(
+            !session.account.groups.contains(&4242),
+            "{:?}",
+            session.account.groups
+        );
     }
 
     /// Rootless container tooling puts its state in the runtime directory and
