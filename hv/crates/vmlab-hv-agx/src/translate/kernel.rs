@@ -130,6 +130,15 @@ pub const DRAW_STATUS_CARRY: u64 = 12;
 /// count of chunks by an atomic maximum beside its add to the count, once
 /// a chunk. The host sizes the next part of a render in parts from it.
 pub const DRAW_STATUS_MOST: u64 = 16;
+/// N3 of GZ33o (#2254): the largest point size a vertex thread of a
+/// draw wrote past the host's largest point, as the bits of the float (an
+/// atomic maximum: a larger positive float has larger bits), 0 for none,
+/// and the host's largest point that it compares with, a float the host
+/// writes ([`Interface::checks_point_size`](super::Interface)). The host
+/// clamps a larger point without a word, so the renderer refuses the draw
+/// by name instead.
+pub const DRAW_STATUS_POINT: u64 = 20;
+pub const DRAW_STATUS_POINT_LIMIT: u64 = 24;
 /// The bytes of the status word's buffer of a draw that counts its steps.
 pub const DRAW_STATUS_BYTES: u64 = 32;
 
@@ -540,6 +549,55 @@ impl Tx<'_> {
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);
         self.m.emit(op::LOAD, &b, &[flag])
+    }
+
+    /// N3 of GZ33o (#2254): at the end of a vertex shader of a draw that
+    /// writes `PointSize`, where the status word has an address
+    /// ([`PUSH_DRAW_STATUS`]): a size past the host's largest point
+    /// ([`DRAW_STATUS_POINT_LIMIT`]) raises [`DRAW_STATUS_POINT`] to its
+    /// bits, by which the host refuses the draw.
+    pub(super) fn point_size_check(&mut self, size_var: Id) {
+        let w = u64_type();
+        let u = u32_type();
+        let f = Type::Float;
+        let b = Type::Bool;
+        let status = self.push_word(PUSH_DRAW_STATUS);
+        let c0 = self.m.constant_u64(0);
+        let named = self.m.emit(op::I_NOT_EQUAL, &b, &[status, c0]);
+        let then = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[named, then, merge]);
+        self.m.label(then);
+        let ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u.clone()));
+        let size = self.m.emit(op::LOAD, &f, &[size_var]);
+        let at = self.m.constant_u64(DRAW_STATUS_POINT_LIMIT);
+        let at = self.m.emit(op::I_ADD, &w, &[status, at]);
+        let limit = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
+        let limit = self
+            .m
+            .emit(op::LOAD, &u, &[limit, MEMORY_ACCESS_ALIGNED, 4]);
+        let limit = self.m.emit(op::BITCAST, &f, &[limit]);
+        let over = self.m.emit(op::F_ORD_GREATER_THAN, &b, &[size, limit]);
+        let raise = self.m.id();
+        let raised = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[raised, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[over, raise, raised]);
+        self.m.label(raise);
+        let bits = self.m.emit(op::BITCAST, &u, &[size]);
+        let at = self.m.constant_u64(DRAW_STATUS_POINT);
+        let at = self.m.emit(op::I_ADD, &w, &[status, at]);
+        let word = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
+        let scope = self.m.constant_u32(SCOPE_DEVICE);
+        let relaxed = self.m.constant_u32(0);
+        self.m
+            .emit(OP_ATOMIC_U_MAX, &u, &[word, scope, relaxed, bits]);
+        self.m.emit_void(op::BRANCH, &[raised]);
+        self.m.label(raised);
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
     }
 
     pub(super) fn store(&mut self, ins: &Instr) -> Result<(), String> {
