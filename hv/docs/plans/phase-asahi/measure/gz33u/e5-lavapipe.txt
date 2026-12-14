@@ -1,0 +1,17 @@
+api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.b10g11r11_ufloat_pack32.e5b9g9r9_ufloat_pack32.optimal_general
+  groups 17: 2 after a job, 5 sampled
+    texel 1308: source 40100a01 result 14028040 values [1.52587890625e-05, 7.62939453125e-05, 6.103515625e-05] -> [1.52587890625e-05, 7.62939453125e-05, 6.103515625e-05]
+    texel 1323: source 51d4728e result 4ba8e51c values [0.0086669921875, 0.00347900390625, 0.00714111328125] -> [0.0086669921875, 0.00347900390625, 0.00714111328125]
+    texel 1382: source 52d4ba97 result 4da9752e values [0.00921630859375, 0.00567626953125, 0.01104736328125] -> [0.00921630859375, 0.00567626953125, 0.01104736328125]
+    texel 1423: source 5294aa95 result 4d29552a values [0.00909423828125, 0.00518798828125, 0.01007080078125] -> [0.00909423828125, 0.00518798828125, 0.01007080078125]
+   3072 not written (the first state)
+   1008 the same bits as a source word
+     16 the canonical word of a source word, other bits, the same values
+  95 of 4096 source words are not canonical
+api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.b10g11r11_ufloat_pack32.e5b9g9r9_ufloat_pack32.optimal_general: the kernel of the launch at 0x2ffff50c00: sampled, 8192 words, 8097 canonical, 95 not
+api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.b10g11r11_ufloat_pack32.e5b9g9r9_ufloat_pack32.optimal_general: the kernel of the launch at 0x2ffff50c24: sampled, 4096 words, 4001 canonical, 95 not
+api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.b10g11r11_ufloat_pack32.e5b9g9r9_ufloat_pack32.optimal_general: the kernel of the launch at 0x2ffff50c48: sampled, 4096 words, 4001 canonical, 95 not
+api.copy_and_blit.core.image_to_image.all_formats.color.2d_to_2d.b10g11r11_ufloat_pack32.e5b9g9r9_ufloat_pack32.optimal_general: the kernel of the launch at 0x2ffff50c6c: sampled, 4096 words, 4001 canonical, 95 not
+random words: 12133 of 100000 are not canonical
+image.queue_transfer.2d.16x15x16.e5b9g9r9_ufloat_pack32: the kernel of the launch at 0x2fffef8000: sampled, 65536 words, 65536 canonical, 0 not
+random words: 12133 of 100000 are not canonical

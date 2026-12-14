@@ -611,6 +611,17 @@ pub fn translate(
         .flatten()
         .chain(&program.main)
         .any(|ins| ins.op == Op::FlushMemoryToTexture);
+    // GZ33t (K8 of GZ33n): the loads by address of a fragment shader with
+    // a memory barrier are `Volatile`, as a kernel's are (GZ13's F1), so
+    // that a host that keeps a load in a cache of its own reads another
+    // invocation's store after the barrier.
+    t.volatile_loads = stage == Stage::Fragment
+        && program
+            .preamble
+            .iter()
+            .flatten()
+            .chain(&program.main)
+            .any(|ins| memory::is_memory_barrier(ins.op));
     // #1889: a draw's shader with a loop counts its steps, as a kernel's
     // thread does.
     t.draw_steps = bindings.count_steps
@@ -805,6 +816,9 @@ struct Tx<'a> {
     /// atomic (GF25): its images are bytes of guest memory, which the
     /// atomics reach by address (GD14, GZ16b).
     by_address: bool,
+    /// GZ33t: a fragment shader with a memory barrier reads memory by
+    /// address with `Volatile` loads, as a kernel does (GZ13's F1).
+    volatile_loads: bool,
     /// The offset of the last instruction of the structured part being
     /// translated: its `stop` ends the part, not a thread.
     part_end: Option<usize>,
@@ -966,6 +980,7 @@ impl<'a> Tx<'a> {
             images: HashMap::new(),
             storage: HashMap::new(),
             by_address: false,
+            volatile_loads: false,
             part_end: None,
             known: HashMap::new(),
             written_uniforms: HashSet::new(),
