@@ -9464,6 +9464,46 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
         assert_eq!(ev.data["reason"], "unplugged");
     }
 
+    #[tokio::test]
+    async fn template_first_boot_cannot_attach_host_usb_to_any_vm() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lab, _sys, _a) = usb_lab(dir.path());
+        let (sink, said) = numbered(&shared(dir.path()));
+        let script = r#"use vmlab
+
+fn main(lab: Lab) {
+    let own = lab.this_vm().expect("owner")
+    let other = lab.vm("b").expect("other")
+    match own.usb_attach("port:1-9") {
+        Ok(_) => lab.log("unexpected attach"),
+        Err(e) => lab.log(e),
+    }
+    match other.usb_attach_force("port:1-10") {
+        Ok(_) => lab.log("unexpected forced attach"),
+        Err(e) => lab.log(e),
+    }
+}
+"#;
+        crate::scripting::run_script_source(
+            lab.clone(),
+            script.into(),
+            "first-boot.ws",
+            dir.path().to_path_buf(),
+            Some(crate::scripting::ScriptOwner::first_boot("a")),
+            None,
+            sink,
+        )
+        .await
+        .expect("script");
+        assert!(lab.usb_attached(None).await.unwrap().is_empty());
+        for vm in ["a", "b"] {
+            said_at(
+                &said,
+                &format!("template first-boot scripts cannot attach host USB devices to \"{vm}\""),
+            );
+        }
+    }
+
     /// The wscript surface (§5.2.1) over the same runtime calls.
     #[tokio::test]
     async fn usb_from_wscript() {

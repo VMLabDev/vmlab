@@ -484,6 +484,24 @@ esac
         return [p.name for p in (self.root / 'installed').iterdir()
                 if p.name not in ('vmlab', 'vmlab-fastpath')]
 
+    def test_killed_grant_cleans_private_copy(self):
+        self.fastpath_tools(swap_in=None)
+        self.tool('setcap', '#!/bin/sh\nset -eu\nkill -KILL "$PPID"\n')
+        result = self.install('--no-guest', '--fastpath')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('setcap failed', result.stderr)
+        self.assertEqual(self.staging_left(), [])
+
+    def test_killed_binary_copy_cleans_stage(self):
+        self.old_install()
+        self.tool('chmod', '#!/bin/sh\nset -eu\ncase "$2" in\n'
+                  '  */.vmlab-install.*/vmlab) kill -KILL "$PPID" ;;\n'
+                  '  *) exec /bin/chmod "$@" ;;\nesac\n')
+        result = self.install('--no-guest')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('old helper', (self.root / 'installed/vmlab-fastpath').read_text())
+        self.assertEqual(self.staging_left(), [])
+
     def test_fastpath_grants_the_helper_and_never_the_binary(self):
         self.fastpath_tools(swap_in=None)
         result = self.install('--no-guest', '--fastpath')
@@ -698,6 +716,27 @@ fi
         self.assertEqual(self.verified_with(), ['--bundle'])
         self.assertFalse((self.root / 'installed').exists())
         self.assertFalse((self.root / 'guest').exists())
+
+    def test_fetch_refuses_existing_destinations(self):
+        name = f'{self.HV}.tar.gz'
+        dest = self.root / 'fetched' / name
+        dest.parent.mkdir()
+        dest.write_bytes(b'original')
+        result, _ = self.fetch(name)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('Fetched:', result.stdout)
+        self.assertEqual(dest.read_bytes(), b'original')
+        dest.unlink()
+        dest.mkdir()
+        result, _ = self.fetch(name)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('Fetched:', result.stdout)
+        self.assertEqual(list(dest.iterdir()), [])
+        dest.rmdir()
+        dest.symlink_to('missing')
+        result, _ = self.fetch(name)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(dest.is_symlink())
 
     def test_fetch_refuses_without_a_good_signature(self):
         self.env['BAD_SIGNATURE'] = '1'
