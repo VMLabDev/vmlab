@@ -26,6 +26,17 @@
 //! moved the end of a line at a pixel's centre off it on lavapipe. The
 //! position, the user varyings, the clip distances and the primitive ID
 //! pass through.
+//!
+//! GZ34d: the parts move by whole pixels where the width allows
+//! ([`LineParts::of`]), since a host that takes a line's ends on its own
+//! centre decides them on another fraction after a half-pixel move. A draw
+//! of several viewports draws the parts in its first, where every line of
+//! a vertex shader that picks none lands; one whose vertex shader picks
+//! the viewport and the layer draws them in each of its viewports
+//! ([`LineParts::views`]), the shader reading the two from the float the
+//! vertex shader writes at the UVS place of their word
+//! ([`LineStage::layer`]), taking that viewport's scale for the major
+//! axis, and writing `Layer` and the viewport of the part in that view.
 
 use crate::spirv::{Id, Module, Type, num, op};
 
