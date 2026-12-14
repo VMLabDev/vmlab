@@ -831,12 +831,11 @@ impl VulkanRenderer {
             probe_parts.translate_ns = resolved.elapsed().as_nanos() as u64;
             let converting = std::time::Instant::now();
             let made = made.and_then(|()| {
-                self.textures(users, job.vm_slot, p).map_err(|why| {
-                    match dependence.dependent() {
+                self.textures(users, job.vm_slot, p)
+                    .map_err(|why| match dependence.dependent() {
                         true => format!("{}: {why}", dependence.name()),
                         false => why,
-                    }
-                })
+                    })
             });
             probe_parts.convert_ns = converting.elapsed().as_nanos() as u64;
             // GU35 (GZ33w): one probe pass by part, also where its table is
