@@ -152,9 +152,19 @@ fn redacted_sources(doc: &Document, files: &sources::Sources) -> Vec<String> {
         };
         let local = (offset, offset + span.1.saturating_sub(span.0));
         let (start, end) = secret_value(&texts[file], name, local);
-        for b in &mut out[file][start..end] {
-            if *b != b'\n' {
-                *b = b'*';
+        let ranges = if name == "url" {
+            url_secrets(&texts[file][start..end])
+                .into_iter()
+                .map(|(s, e)| (start + s, start + e))
+                .collect()
+        } else {
+            vec![(start, end)]
+        };
+        for (start, end) in ranges {
+            for b in &mut out[file][start..end] {
+                if *b != b'\n' {
+                    *b = b'*';
+                }
             }
         }
     }
@@ -199,7 +209,8 @@ pub fn diagnostic(source: &str, name: &str, root: &Path, issues: IssueList) -> C
 
 /// The fields under `block` whose value a diagnostic must not print, by
 /// name and span: any `password`, the `value` beside a `secret` that is not
-/// plainly false, and what a mistyped name hides from those two rules.
+/// plainly false, what a mistyped name hides from those two rules, and any
+/// `url`, of which only the parts [`url_secrets`] names are starred.
 ///
 /// The schema reports a field it does not know with a label on that field, so
 /// a `password` written `passwd` would be printed by the diagnostic about the
@@ -212,6 +223,11 @@ fn secret_fields<'a>(block: &wcl_lang::Block<'a>, out: &mut Vec<(&'a str, model:
     let mut r = block::Reader::new(block, &mut unused);
     if let Some(span) = r.field_span("password") {
         out.push(("password", span));
+    }
+    // A `url` is printed but for what can carry a credential: see
+    // [`url_secrets`].
+    if let Some(span) = r.field_span("url") {
+        out.push(("url", span));
     }
     // A `secret` that does not evaluate to a bool is an issue of its own,
     // and no reason to print the value.
@@ -233,6 +249,30 @@ fn secret_fields<'a>(block: &wcl_lang::Block<'a>, out: &mut Vec<(&'a str, model:
     for child in block.blocks() {
         secret_fields(&child, out);
     }
+}
+
+/// The byte ranges of the URL text `value` (as written, quotes included)
+/// that can carry a credential: the user information before the host's `@`,
+/// and the query and the fragment, where a signed or token URL keeps its key.
+/// Each range ends on a character boundary and stops short of a closing quote.
+fn url_secrets(value: &str) -> Vec<(usize, usize)> {
+    let end = value.len() - usize::from(value.len() > 1 && value.ends_with('"'));
+    let start = usize::from(value.starts_with('"'));
+    let after_scheme = value.find("://").map_or(start, |i| i + 3).min(end);
+    let tail = value[after_scheme..end]
+        .find(['?', '#'])
+        .map_or(end, |i| after_scheme + i);
+    let authority_end = value[after_scheme..tail]
+        .find('/')
+        .map_or(tail, |i| after_scheme + i);
+    let mut ranges = Vec::new();
+    if let Some(at) = value[after_scheme..authority_end].rfind('@') {
+        ranges.push((after_scheme, after_scheme + at));
+    }
+    if tail < end {
+        ranges.push((tail + 1, end));
+    }
+    ranges
 }
 
 /// The bytes of the field `name` at `span` to star out, on character
@@ -1121,6 +1161,19 @@ template "base" {{
                 err.issues.iter().map(|i| &i.message).collect::<Vec<_>>()
             );
         }
+        // Review config-2 N30: the message names the scheme, never the URL.
+        let err = match load("http://user:hunter2@example.com/x.iso?sig=t0ken") {
+            Ok(_) => panic!("a plain HTTP URL must not validate"),
+            Err(e) => e,
+        };
+        let messages: Vec<_> = err.issues.iter().map(|i| &i.message).collect();
+        assert!(
+            messages.iter().any(|m| m.contains("the scheme `http`")),
+            "{messages:?}"
+        );
+        for secret in ["hunter2", "t0ken", "example.com"] {
+            assert!(!messages.iter().any(|m| m.contains(secret)), "{messages:?}");
+        }
     }
 
     /// Review F15: the artefact cache names its files by this value, so it
@@ -1408,6 +1461,38 @@ lab "l" {
         ] {
             assert!(out.contains(kept), "{kept}: {out}");
         }
+    }
+
+    /// Review config-2 N30: a `url` in an excerpt keeps its scheme, host and
+    /// path, and loses its user information, query and fragment.
+    #[test]
+    fn redaction_stars_the_credentials_of_a_url() {
+        let source = r#"import <vmlab.wcl>
+lab "l" { vm "a" { template = "x86_64/base" } }
+template "base" {
+  arch    = "x86_64"
+  version = "1.0"
+  profile = "linux-modern"
+  disk    = 20GiB
+  source "iso" { url = "http://üser:hunter2@example.com/x.iso?sig=t0ken#frag" sha256 = "abc" }
+}
+"#;
+        let out = redacted(source);
+        assert_eq!(out.len(), source.len());
+        for secret in ["üser", "hunter2", "t0ken", "frag"] {
+            assert!(!out.contains(secret), "{out}");
+        }
+        assert!(out.contains(r#"url = "http://"#), "{out}");
+        assert!(out.contains(r#"@example.com/x.iso?"#), "{out}");
+        assert!(out.contains(r#"" sha256 = "abc""#), "{out}");
+    }
+
+    #[test]
+    fn url_secrets_leave_a_plain_url_alone() {
+        assert!(url_secrets(r#""https://example.com/a@b/x.iso""#).is_empty());
+        assert_eq!(url_secrets(r#""u:p@h/x""#), vec![(1, 4)]);
+        assert_eq!(url_secrets(r#""https://h/x?k""#), vec![(13, 14)]);
+        assert!(url_secrets("\"").is_empty());
     }
 
     #[test]

@@ -24,7 +24,8 @@ by SHA256 and applies Debian's patch series. A local DSC patch pins the iSCSI
 default-value array to four bytes, removing inferred-size variation between
 the DEC default `"yes"` and the component override `"no"`. The runtime value
 remains `"no"`. The Python hash seed is fixed. Downloads are cached under
-`guest/.cache/edk2/`. The fixed build epoch is the upstream commit's timestamp.
+`guest/.cache/edk2/` only after their SHA256 matches, and a cached archive
+that fails it is downloaded again. The fixed build epoch is the upstream commit's timestamp.
 
 The build follows Debian's `debian/rules` for `OvmfPkg/OvmfPkgX64.dsc`,
 X64, GCC, RELEASE/DEBUG, and 4 MiB flash. Both images enable CC measurement,

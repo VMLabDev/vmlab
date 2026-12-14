@@ -110,7 +110,7 @@ This is a source and history review. For the Windows kernel driver, the reposito
 | N27 | Nonregular config paths silently select defaults | open | `src/config/host.rs:240` · W016 |
 | N28 | Malformed trust entries load silently | open | `src/config/host.rs:347` · W016 |
 | N29 | Store reference components are unchecked | open | `src/config/model.rs:1657` · W015 |
-| N30 | Rejected source URLs appear in diagnostics | open | `src/config/extract.rs:1181` · W019 |
+| N30 | Rejected source URLs appear in diagnostics | fixed | #2282 |
 | N31 | Duplicate architecture refusal wording was cosmetic | not a fault | `docs/reviews/config-2.md:400` |
 
 ## [config-2-probes.md](config-2-probes.md)
@@ -153,7 +153,7 @@ The probes reproduce cases from [config-2.md](config-2.md). Rows use the parent 
 | N2 | CIFS fallback shared the lab credential | fixed | #609 |
 | N3 | Healthcheck descendants can leave the kill group | open | `guest/cinit/src/health.rs:102` · W020 |
 | N4 | Start failure publishes stopped before teardown | fixed | `46984f5d3` |
-| N5 | Root-prefixed shell and home probes can follow absolute links outside rootfs | open | `guest/agent/src/unix/container.rs:162` · W021 |
+| N5 | Root-prefixed shell and home probes can follow absolute links outside rootfs | fixed | #2283 |
 | N6 | Idle exec uses the micro-VM PID namespace by design | not a fault | `guest/agent/src/unix/container.rs:23` |
 | N7 | Bursts can evict unclaimed healthcheck exits | open | `guest/cinit/src/reap.rs:21` · W020 |
 | N8 | Partial scratch disks survive failed creation | open | `src/labd/container.rs:876` · W022 |
@@ -248,9 +248,9 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N5 | CPU client registration precedes handshake | open | `hv/crates/vmlab-hv-display/src/rfb.rs:82` · W037 |
 | N6 | Pointer moves also invalidate cursor shape | open | `hv/crates/vmlab-hv-display/src/core.rs:690` · W038 |
 | N7 | Readback retries immediately on WouldBlock | open | `hv/crates/vmlab-hv-display/src/core.rs:1266` · W038 |
-| N8 | VNC connection lacks handshake deadline | open | `src/vnc.rs:107` · W039 |
-| N9 | Native stream limits each read separately | open | `src/hvdisplay.rs:361` · W039 |
-| N10 | Native pixels come from peer-selected file descriptors | open | `src/hvdisplay.rs:191` · W039 |
+| N8 | VNC connection lacks handshake deadline | fixed | #2285 |
+| N9 | Native stream limits each read separately | fixed | #2285 |
+| N10 | Native pixels come from peer-selected file descriptors | fixed | #2285 |
 | N11 | Reconnect may replay a partially sent input batch | open | `src/hvdisplay.rs:310` · W040 |
 | N12 | Input channel leaves LED notifications unread | open | `src/hvdisplay.rs:280` · W040 |
 | N13 | Large rectangle offsets use 32-bit arithmetic | open | `src/record/core.rs:386` · W041 |
@@ -269,7 +269,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | F13 | The viewer replaces a non-text host clipboard at focus | fixed | #1073 (`de0f189c`) |
 | F14 | A VGA mode of height 0 makes every publish fail | fixed | #1072 (`98350f65`) |
 | F15 | `gui = true` on a template build opens no viewer, and says the wrong thing | fixed | #1073 (`de0f189c`) |
-| N16 | First-pass N8–10 and N12 persist for stream and input peers | open | `src/vnc.rs:107`, `src/hvdisplay.rs:191`, `src/hvdisplay.rs:280`, `src/hvdisplay.rs:361` · W039 |
+| N16 | First-pass N8–10 and N12 persist for stream and input peers | open | N8–10 fixed by #2285; N12 remains, `src/hvdisplay.rs:280` · W040 |
 | N17 | Leased CPU copy increments sequence separately | open | `hv/crates/vmlab-hv-display/src/core.rs:962` · W043 |
 | N18 | Pointer input captures full screens for dimensions | open | `src/labd/display/mod.rs:147` · W044 |
 | N19 | PNG conversion runs on async workers | open | `src/labd/hypervisor/vmlab_hv/display.rs:72` · W044 |
@@ -302,7 +302,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N2 | Unsigned option ROM policy is documented | not a fault | `guest/SECUREBOOT.md:62` |
 | N3 | Arm secure variable store lacks x86 refresh | open | `guest/fetch-firmware.sh:188` · W049 |
 | N4 | Archive hashes identify inputs independently of labels | not a fault | `guest/build-ovmf.sh:11` |
-| N5 | Failed checks can leave bad cached archives | open | `guest/build-ovmf.sh:24` · W050 |
+| N5 | Failed checks can leave bad cached archives | fixed | #2284 |
 | N6 | DMA length can occupy a vCPU for a long transfer | open | `hv/crates/vmlab-hv-firmware/src/fw_cfg.rs:267` · W051 |
 | N7 | Shadow SMI byte writes have no observed effect | not a fault | `hv/crates/vmlab-hv-vmm/src/smm/fwcfg.rs:147` |
 | N8 | Flash protection errors persist until cleared as designed | not a fault | `hv/crates/vmlab-hv-devices/src/pflash/mod.rs:94` |

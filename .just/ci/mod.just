@@ -34,12 +34,17 @@ main:
 
 # Everything a change must pass before it can merge
 [group('ci')]
-check: path-check apple-assets shell-paths ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test hv-fmt-check lint test tap-test wscript-test guest-check guest-windows-check guest-macos-check guest-macos-cross-build ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
+check: path-check apple-assets shell-paths firmware-fetch-test ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test hv-fmt-check lint test tap-test wscript-test guest-check guest-windows-check guest-macos-check guest-macos-cross-build ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
 	@python3 -c 'import pathlib, sys; root = pathlib.Path(sys.argv[1]); [print("Test results:", root / "test-results" / (name + ".json")) for name in sys.argv[2:]]' {{quote(test_result_root)}} main hv tap wscript guest-cinit-proto guest-cinit guest-agent-proto guest-agent agent-conformance
 
 # Run the long emulator differential and stress suites in the full group test
 [group('ci')]
 slow: (hv-test 'slow')
+
+# Prove the firmware scripts cache a source archive only after its digest matches (firmware review N5), with a fake curl
+[group('ci')]
+firmware-fetch-test:
+	python3 -m unittest discover -s guest/tests -p 'test_firmware_fetch.py'
 
 # Test the CI runner's evidence handling and test partitioning
 [group('ci')]
