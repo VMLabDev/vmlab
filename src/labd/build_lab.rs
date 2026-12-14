@@ -62,6 +62,7 @@ pub fn serves(req: &LabRequest) -> bool {
         | LabRequest::MachineRestart { .. }
         | LabRequest::MachineDestroy { .. }
         | LabRequest::MachineDebug { .. }
+        | LabRequest::MachineBalloon { .. }
         | LabRequest::Shutdown {}
         // State the sealed image would carry, or a build would roll back.
         | LabRequest::SnapshotTake { .. }

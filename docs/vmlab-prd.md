@@ -227,6 +227,16 @@ decorator and schema validation structurally cannot see:
 
 ### 5.2 VM hardware surface
 
+A VM may set `balloon = true` (default off) for virtio free page reporting
+and live memory targets. Reject it by name without KVM or with VFIO
+passthrough. The VM starts with full boot RAM. Optional `memory_min`
+requires the balloon and bounds targets from below (default 1 MiB,
+positive whole MiB up to boot RAM). `vmlab vm balloon <vm> <size>` asks
+a running VM to keep that much RAM, in whole MiB (bare or `MiB`) or
+whole `GiB`, up to boot RAM. The target lasts for this run.
+`status --verbose` and JSON machine status report the target, actual
+guest RAM, cumulative released bytes and latest virtio statistics.
+
 On a KVM machine configured with a virtio-balloon, the vmlab-hv control
 socket accepts `set_balloon_target` in MiB of RAM to keep. The guest
 adjusts asynchronously. `balloon_stats` reads the current size and last
@@ -1740,6 +1750,9 @@ properties §19 fixes:
    would deliver under 1 MB/s where the raw channel does 80.
 3. **A full filesystem vocabulary, in vmlab's spelling** —
    `open/close/read/write/stat/lstat/fstat/setstat/opendir/readdir/mkdir/rmdir/remove/rename/realpath`.
+   If directory iteration or an entry's metadata lookup fails, `readdir`
+   reports the error on this and subsequent reads of the handle. The caller
+   must reopen the directory to start a fresh listing.
    A tidier abstraction discovers at implementation time that it cannot
    express `realpath` on a Windows drive letter. Two concrete instances of why
    the vocabulary carries platform detail rather than hiding it:

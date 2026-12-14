@@ -387,6 +387,20 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             check_disk_block(&file.root, d, &mut issues);
         }
         check_disk_names(&format!("vm \"{}\"", vm.name), &vm.extra_disks, &mut issues);
+        if let Some(min) = vm.memory_min {
+            let name = &vm.name;
+            if !vm.balloon {
+                issues.push(Issue::at(
+                    vm.span,
+                    format!("vm \"{name}\": memory_min requires balloon = true"),
+                ));
+            } else if min == 0 || !min.is_multiple_of(1 << 20) {
+                issues.push(Issue::at(
+                    vm.span,
+                    format!("vm \"{name}\": memory_min must be a positive whole number of MiB"),
+                ));
+            }
+        }
         check_window_device(
             vm,
             effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta()).as_deref(),
@@ -5743,6 +5757,55 @@ lab "l" {
             .into_iter()
             .map(|i| i.message)
             .collect()
+    }
+
+    #[test]
+    fn balloon_requires_kvm_without_vfio_and_an_in_range_floor() {
+        let host = HvHost::kvm();
+        let check = |host: &HvHost, arch: &str, settings: &str| {
+            hv_errs(
+                host,
+                &format!(r#"vm "v" {{ template = "{arch}/t" memory = 2GiB {settings} }}"#),
+            )
+        };
+        let valid = check(&host, "x86_64", "balloon = true memory_min = 1GiB");
+        assert!(valid.is_empty(), "{valid:?}");
+        for (arch, settings, reason) in [
+            ("aarch64", "balloon = true", "balloon = true requires KVM"),
+            ("riscv64", "balloon = true", "balloon = true requires KVM"),
+            (
+                "x86",
+                r#"balloon = true accel = "tcg""#,
+                "balloon = true requires KVM",
+            ),
+            (
+                "x86_64",
+                r#"balloon = true gpu { mode = "passthrough" }"#,
+                "balloon = true conflicts with VFIO",
+            ),
+            ("x86_64", "memory_min = 1GiB", "memory_min requires balloon"),
+            (
+                "x86_64",
+                "balloon = true memory_min = 1KiB",
+                "memory_min must",
+            ),
+            (
+                "x86_64",
+                "balloon = true memory_min = 3GiB",
+                "memory_min exceeds",
+            ),
+        ] {
+            let errors = check(&host, arch, settings);
+            assert!(errors.iter().any(|e| e.contains(reason)), "{errors:?}");
+        }
+        let mut host = host;
+        host.facts.kvm = false;
+        let errors = check(&host, "x86_64", "balloon = true");
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("balloon = true requires KVM"))
+        );
     }
 
     /// QEMU runs no machine (phase 3d C16): a machine a setting puts there
