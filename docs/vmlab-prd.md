@@ -91,7 +91,9 @@ All control sockets are unix domain sockets under `$XDG_RUNTIME_DIR/vmlab/`: `vm
 
 **Segment trunks.** A lab daemon attaches to a supervisor-hosted global segment over a frame-forwarding trunk connection (unix socket locally). The **same trunk protocol over TCP** is what connects two supervisors for cross-host segments (§9.2) — one mechanism, two transports. A frame on a trunk carries the class of the switch port it entered the segment on (service, guest, or isolated guest), so the switch at the far end applies port isolation (§9.1) to it as to a frame of its own ports.
 
-**Daemon lifetime.** The CLI auto-starts the supervisor in a dedicated transient systemd user scope when it can. Lab daemons and their machines inherit that scope, so stopping the unit that ran `vmlab up` leaves them running. If the scope cannot be started, the CLI starts the supervisor directly. The supervisor still detaches from the terminal session, but the daemons remain in the starter's cgroup and can be stopped with it. A systemd scope lasts only as long as its user manager is running.
+**Daemon lifetime.** Before auto-starting a supervisor, the CLI checks for an existing one. Once connected, it allows 10 seconds for `ping` and `version` together. While `ping` returns `conflict` during shutdown, the CLI keeps checking without a total teardown deadline. A timeout or broken ping fails the command and names `vmlabd.log`.
+
+The CLI auto-starts the supervisor in a dedicated transient systemd user scope when it can. Lab daemons and their machines inherit that scope, so stopping the unit that ran `vmlab up` leaves them running. If the scope cannot be started, the CLI starts the supervisor directly. The supervisor still detaches from the terminal session, but the daemons remain in the starter's cgroup and can be stopped with it. A systemd scope lasts only as long as its user manager is running.
 
 ### 3.2 Lab identity and instances
 
@@ -650,7 +652,7 @@ vm "dev01" {
 
 Share contents are outside snapshot scope on both transports (§7.3).
 
-**Access model.** vmlab generates one SMB credential per machine automatically; a share is mappable only with its owning VM's credential, scoping shares to their declaring VM even on a shared segment. Under strategy 2 an unprivileged passdb holds one account, the host user's, so each sharing machine gets an `smbd` of its own: its own password (`.vmlab/smb/machines/<machine>/creds`), its own host port and its shares alone, with the gateway sending port 445 from that machine's NIC to it. The servers answer no RPC pipe (`rpc start on demand helpers = no`), because an unprivileged `smbd` grants every session administrator rights there and a guest could set the account's password; the share list (`net view`) goes with it. Authenticated NTLMv2 + SMB signing is the baseline — required anyway because current Windows hardening (guest-auth blocking, signing requirements on recent Windows 11) rejects unauthenticated shares. None of this is user-visible: credentials are plumbed by vmlab.
+**Access model.** vmlab generates one SMB credential per machine automatically; a share is mappable only with its owning VM's credential, scoping shares to their declaring VM even on a shared segment. Under strategy 2 an unprivileged passdb holds one account, the host account for the daemon's effective UID, so each sharing machine gets an `smbd` of its own: its own password (`.vmlab/smb/machines/<machine>/creds`), its own host port and its shares alone, with the gateway sending port 445 from that machine's NIC to it. If that UID cannot be resolved to a Unix account, SMB startup fails. The servers answer no RPC pipe (`rpc start on demand helpers = no`), because an unprivileged `smbd` grants every session administrator rights there and a guest could set the account's password; the share list (`net view`) goes with it. Authenticated NTLMv2 + SMB signing is the baseline — required anyway because current Windows hardening (guest-auth blocking, signing requirements on recent Windows 11) rejects unauthenticated shares. None of this is user-visible: credentials are plumbed by vmlab.
 
 **A share stays clear of the lab's state.** A share's host directory, and a container volume's host directory, may not hold the lab's state directory (`.vmlab`) or lie inside it, on either transport: `share { host = "." }` in a lab root is a validation error, and so is a share of a parent of the lab or of `~` when the lab is under it. The state directory holds the SMB server's own configuration, which `smbd` reads again when it changes, and every machine's disks, so a guest that reached it would not be confined to the declared directory (§2). The SMB server refuses to start with such a share however the configuration was built. Named volumes, which vmlab places under the state directory itself, are not affected.
 
@@ -720,6 +722,8 @@ Everything is logged: daemon log, per-lab log, per-VM log (QEMU stdout/stderr, Q
 ## 9. Networking
 
 The daemon contains a complete userspace network stack. This is vmlab's defining feature and the section with the most novel implementation surface.
+
+The daemon's IPv4 parser rejects packets with an invalid header checksum. The checksum covers the entire header, including any options. Layer 2 switching between guests is unchanged.
 
 ### 9.1 The switch
 
@@ -3012,7 +3016,9 @@ does the console recorder (§11.1), which reconnects across a restart or a
 restore like it does to RFB and draws the guest's own pointer where the guest
 puts it. vmlab-hv serves RFB on `vnc.sock` beside it for human viewers, so
 `vmlab console` and `gui = true` work unchanged. An RFB connection requests
-CPU copies of frames only after the viewer sends ClientInit. The lab daemon treats the
+CPU copies of frames only after the viewer sends ClientInit. The RFB server
+ignores keysyms outside its US keyboard map and logs a warning on the first
+such event per connection without recording the key. The lab daemon treats the
 display peer as untrusted: it takes a frame buffer only when it is shared
 memory (a memfd) at least as large as the surface it holds, and it gives up
 on a handshake on `display.sock` or `vnc.sock` that has not finished within

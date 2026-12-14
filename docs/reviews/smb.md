@@ -436,10 +436,10 @@ No proving test, or not a fault by itself.
   can both spawn an `smbd` on one state directory. I expect the second to
   fail on the first one's pid file and to print "SMB server failed to
   start" although shares work. Not proven.
-- N4. `current_unix_user` (`src/smb/config.rs:358-379`) trusts `$USER`
-  before it asks `id`. A daemon started with a `$USER` that is not its uid
-  writes that name into `force user` and `valid users` unchecked
-  (`:280-284`). The value is the host user's own, not a guest's.
+- N4. Fixed by card #2332. `current_unix_user` resolves the daemon's
+  effective UID for the SMB credential and `force user`. The regression
+  test `smb_identity_ignores_login_environment` sets misleading `USER` and
+  `LOGNAME` values in a child process.
 - N5. `share_host_problem` (`:350-354`) refuses line breaks only. A host
   path that ends in `\` continues onto the next line of `smb.conf`, and
   leading or trailing spaces are dropped by Samba. Both lose the share, not
