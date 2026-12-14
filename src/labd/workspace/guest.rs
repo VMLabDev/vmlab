@@ -111,9 +111,9 @@ impl GuestFs for FileOps {
     }
 
     async fn pull(&self, remote: &str, local: &Path) -> Result<()> {
-        FileOps::pull_to(self, remote, local).await?;
         let mode = FileOps::lstat(self, remote).await?.and_then(|a| a.mode);
-        set_host_mode(local, mode)
+        FileOps::pull_to(self, remote, local, pull_mode(mode)).await?;
+        Ok(())
     }
 
     async fn read_capped(&self, path: &str, limit: u64) -> Result<Option<Vec<u8>>> {
@@ -169,14 +169,10 @@ fn host_mode(local: &Path) -> Result<u32> {
     Ok(meta.permissions().mode() & CARRIED_MODE)
 }
 
-/// Give a pulled host file the guest's permission bits. `None` is a Windows
-/// agent, which reports none, and leaves the host's default in place.
-fn set_host_mode(local: &Path, mode: Option<u32>) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    let Some(mode) = mode else { return Ok(()) };
-    std::fs::set_permissions(local, std::fs::Permissions::from_mode(mode & CARRIED_MODE)).map_err(
-        |e| anyhow::Error::new(e).context(format!("setting the mode of {}", local.display())),
-    )
+/// Request owner read/write for verification and editing. Only read and
+/// execute bits can come from the guest. Windows reports no mode.
+fn pull_mode(mode: Option<u32>) -> u32 {
+    0o600 | (mode.unwrap_or(0o644) & 0o155)
 }
 
 /// The directory a guest path sits in, in whichever separator it came with.
@@ -971,21 +967,19 @@ mod tests {
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(host_mode(&script).unwrap(), 0o755);
 
-        set_host_mode(&script, Some(0o4750)).unwrap();
-        let mode = std::fs::metadata(&script).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(mode, 0o750, "setuid stayed behind");
+        assert_eq!(pull_mode(Some(0o4750)), 0o750, "setuid stayed behind");
     }
 
-    /// A Windows agent reports no mode, and the host file keeps its own.
     #[test]
-    fn no_guest_mode_leaves_the_host_default() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a.txt");
-        std::fs::write(&file, "a").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).unwrap();
+    fn only_the_owner_can_write_a_pulled_file() {
+        assert_eq!(pull_mode(Some(0o777)), 0o755);
+        assert_eq!(pull_mode(Some(0o666)), 0o644);
+        assert_eq!(pull_mode(None), 0o644);
+    }
 
-        set_host_mode(&file, None).unwrap();
-        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o640);
+    #[test]
+    fn the_guest_cannot_deny_the_owner_read_access_for_verification() {
+        assert_eq!(pull_mode(Some(0)), 0o600);
+        assert_eq!(pull_mode(Some(0o222)), 0o600);
     }
 }
