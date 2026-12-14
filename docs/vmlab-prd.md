@@ -1965,8 +1965,10 @@ indexes write-once — and that majority syncs freely because no two writers eve
 produce different content at one path. The conflict surface is the small mutable
 set (`index`, `HEAD`, `refs/`, `packed-refs`, `config`, `logs/`), and the rules
 are: never sync `*.lock`; **defer** the mutable set while a lock is held on
-either side; never auto-merge. That deferral is *timing*, not a conflict rule —
-see below.
+either side; never auto-merge. The syncer retries after one second, doubling
+the delay up to 30 seconds while the deferral persists. Watch events and
+explicit flushes can trigger earlier passes. The delay resets when the
+lock deferral clears.
 
 **The size guard refuses loudly, per file, before transfer.** It halts on the
 offending path, names the file and the rule, and states the two ways out (add an
