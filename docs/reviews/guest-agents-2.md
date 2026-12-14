@@ -476,7 +476,9 @@ states. They are listed so that the lead can decide.
 - N9. `app_share.rs:279-290` binds the control and connection sockets and
   then sets mode 0600, which leaves a moment with the process umask. It is
   the same shape as first-pass N6 for the terminal socket. Whether other
-  local users can reach the run directory was not checked.
+  local users can reach the run directory was not checked. (fixed, card
+  #2281, `72865a6f`, as appshare-media N8; the runtime directory above the
+  run directory is 0700, so other local users cannot reach it.)
 
 ## Other work seen
 
