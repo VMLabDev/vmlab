@@ -44,24 +44,35 @@ GPU.
   input attachment, as a target the program reads (`ld_tile`) and a
   partial store into an integer target (GZ31m) already do
   (`output_prologue`, `some_samples_store`, `translate/frag.rs`). The
-  stores can leave out a sample when one has its sample mask in a
-  register, or when the immediates of all of them miss one of the draw's
-  samples. A background program of a multisampled target stores each
-  sample by an immediate of its own, which together name every sample, so
-  it reads no tile.
+  stores can leave out a sample when the immediates of all their sample
+  masks miss one of the draw's samples, or when one has its mask in a
+  register in a program with a `sample_mask`: Mesa masks the colour so
+  only after a discard in a program of `early_fragment_tests`, whose tests
+  ran by a `sample_mask` of every sample at the start
+  (`run_tests_at_start`; a write of `gl_SampleMask` is a discard,
+  `agx_nir_lower_sample_intrinsics.c`). A register in a program with no
+  `sample_mask` is the sample of a loop over every sample (GZ9d, a
+  multisampled background program), which leaves none out, so it reads no
+  tile. The first form of the fix read the tile for every register mask,
+  and `just ci::check` failed
+  `mesas_multisampled_spilled_render_targets_are_written_a_sample_at_a_time`
+  (`vmlab-hv-devices`), whose background program stores each sample by a
+  register.
 - C5. The test is
   `a_store_of_some_samples_keeps_the_tile_in_the_samples_it_leaves_out`
   (`vmlab-hv-agx`, `translate/frag_tests.rs`). A `st_tile` of white whose
   mask is a register naming no sample, or sample 1 only, or an immediate
   of no sample, gives the tile's value read from the input attachment; one
-  whose register names the invocation's sample 0 gives white. A store of
-  every sample reads no tile, nor do stores of sample 0 and sample 1 by
-  immediates into a target of 2 samples; into one of 4 samples they read
-  it.
+  whose register names the invocation's sample 0 gives white (each after
+  a `sample_mask 255, 255`). A store of every sample reads no tile, nor
+  do stores of sample 0 and sample 1 by immediates into a target of 2
+  samples (into one of 4 samples they read it), nor a store by a register
+  in a program with no `sample_mask`.
 
 ### The reruns on lavapipe
 
-- C6. At `5f5e017a5` (`next`, before) and `9b413cbd3` (this card's code),
+- C6. At `5f5e017a5` (`next`, before) and `78bc9934e` (this card's code;
+  `9b413cbd3`, the first form of the fix, gave the same results),
   each list in one start of deqp-vk (`GZ28_BATCH=0`):
 
 | Run | Pass | Fail | NoResult | NotSupported |
@@ -87,7 +98,7 @@ GPU.
   `NotSupported` are `depth_bounds`.
 
   The eight `early_fragment` cases of R8 of GZ33r, each alone and printed
-  (`GZ28_BATCH=1`, `GZ28_PRINT=1`), at `9b413cbd3`:
+  (`GZ28_BATCH=1`, `GZ28_PRINT=1`), at `78bc9934e`:
   `early_fragment_tests_depth` and `_stencil`,
   `discard_early_fragment_tests_depth` and `_stencil` and
   `samplemask_early_fragment_tests_depth_samples_4` pass;
