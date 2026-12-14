@@ -338,6 +338,39 @@ fn the_fragment_face_names_the_polygon_mode_and_the_line_width() {
     );
 }
 
+/// GZ33t (K6 of GZ33n): a draw of lines wider than the host's widest is
+/// refused by name, where the host would clamp it. dEQP's wide Bresenham
+/// cases draw at the widest the guest's driver states, 16 pixels (Mesa's
+/// `lineWidthRange` of `hk_physical_device.c`, the `Line width` 255), and
+/// RADV's widest is 8 (`radv_physical_device.c`): the host drew those
+/// lines 8 pixels wide, half of the reference's. Lavapipe's widest is 255,
+/// where they pass. A host without `wideLines` takes width 1 alone.
+#[test]
+fn a_line_wider_than_the_hosts_widest_is_refused_by_name() {
+    use super::cmdbuf::by_name;
+    use super::draw::{Topology, raster};
+    use super::vdm::{Part, PppState};
+    use super::vulkan::host_line_width;
+    let mut ppp = PppState::default();
+    ppp.parts.insert(
+        Part::FrontFace,
+        by_name("Fragment face").pack(&[("Polygon mode", 0), ("Line width", 255)]),
+    );
+    let widest = raster(Topology::Lines, &ppp).unwrap().line_width;
+    assert_eq!(widest, 16.0);
+    let e = host_line_width("radv", [5.0, widest], Some(8.0)).unwrap_err();
+    assert!(
+        e.contains("16 pixels wide, past the 8 of radv's lineWidthRange"),
+        "{e}"
+    );
+    assert_eq!(host_line_width("radv", [1.0, 5.0, 8.0], Some(8.0)), Ok(()));
+    assert_eq!(host_line_width("lavapipe", [widest], Some(255.0)), Ok(()));
+    assert_eq!(host_line_width("radv", [], Some(8.0)), Ok(()));
+    let e = host_line_width("host", [5.0], None).unwrap_err();
+    assert!(e.contains("which needs wideLines, which host lacks"), "{e}");
+    assert_eq!(host_line_width("host", [1.0], None), Ok(()));
+}
+
 /// GZ31k: the depth clip and the depth clamp of a draw are the `Cull`
 /// word's, which Mesa's drivers set one of; a word of neither clips.
 #[test]
