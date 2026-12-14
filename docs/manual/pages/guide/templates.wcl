@@ -49,6 +49,13 @@ page guide_templates {
   DOC
 
   p <<DOC
+    On a KVM machine with a balloon attached, a vmlab-hv control client
+    can use `set_balloon_target` to specify how many MiB the guest should
+    keep. The guest may take time to respond. Read `balloon_stats` for
+    the current size or listen for `balloon_changed` events.
+  DOC
+
+  p <<DOC
     A template can also declare `login` blocks for accounts its build
     creates. The build records these plaintext credentials in `template.wcl`.
     A machine with no login declarations inherits them for explicit
