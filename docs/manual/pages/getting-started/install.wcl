@@ -97,8 +97,10 @@ page gs_install {
     `vmlab-hv-<version>-linux-x86_64.tar.gz`, from the same release as your
     CLI and checks it the way it checks the CLI: the cosign signature of the
     release's `SHA256SUMS`, then the bundle against its line in that file.
-    The bundle reaches the current directory only when both checks pass, and
-    the commands below unpack it only then. Do not check the bundle against
+    The bundle reaches the current directory only when both checks pass and
+    its name is unused. If a file, directory or symlink already has that name,
+    `--fetch` fails. Run the commands below in a fresh directory to keep an
+    earlier download. Do not check the bundle against
     the `.sha256` file published beside it. No signature covers that file,
     so whoever can replace the bundle can replace it too. Set `VERSION`
     below to the version of your CLI without the leading `v`.
