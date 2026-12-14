@@ -874,9 +874,13 @@ seg.redirect(from, to, opts)
 seg.dns_set(name, ip)    seg.dns_sinkhole(pattern)   seg.dns_clear(...)
 seg.route_to(other_segment)          # opt-in inter-segment routing, both ways (§9.6)
 seg.unroute_to(other_segment)        # take the pair apart again
-seg.forward(host_port, vm, guest_port) -> rule_id
+seg.forward(host_port, vm, guest_port) -> bound_host_port
 seg.rules() -> [Rule]
 ```
+
+`seg.forward` returns the TCP port the host actually bound. Pass `0` to let
+the host choose a free port. A fixed port may shift under worktree isolation
+(§21.7). The script forward resolves its guest address once at installation.
 
 ### 10.3 Machine handle
 
