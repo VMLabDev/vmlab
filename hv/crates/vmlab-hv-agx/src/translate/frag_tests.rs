@@ -498,6 +498,80 @@ fn a_partial_store_into_an_integer_target_loads_the_target_and_writes_all() {
     );
 }
 
+/// `ldimm r4l, 1.0`, `ldimm r4h, 1.0`, `ldimm r5l, 1.0` and `ldimm r5h,
+/// 1.0` (half floats): the colour a [`store_of_samples`] writes.
+const WHITE_R4_R5: [&str; 4] = ["6210003c", "6212003c", "6214003c", "6216003c"];
+
+/// `st_tile r4l_r4h_r5l_r5h, 0, <samples>, 0, u8norm, xyzw` (GZ34c): the
+/// samples in `r6l` (`ldimm r6l, <samples>` first) or as an immediate.
+fn store_of_samples(samples: Option<u16>) -> Vec<String> {
+    let mut code: Vec<String> = WHITE_R4_R5.iter().map(|s| s.to_string()).collect();
+    match samples {
+        Some(m) => {
+            code.push(format!("6218{:02x}{:02x}", m & 0xff, m >> 8));
+            code.push("09104004f0300000".into());
+        }
+        None => code.push("09100004f0000000".into()),
+    }
+    code
+}
+
+/// GZ34c: a `st_tile` of some samples (its sample mask in a register, or
+/// an immediate that does not name every sample) starts its target at the
+/// tile's value, read as an input attachment: a sample it leaves out keeps
+/// what the tile had, as on the AGX, where before the host wrote the
+/// output's 0 into it. Mesa's epilog masks the colour so after a
+/// `gl_SampleMask` of a program of `early_fragment_tests`
+/// (`fragment_operations.early_fragment.sample_count_early_fragment_tests_depth_samples_4`
+/// wrote alpha 0 into the samples the shader dropped).
+#[test]
+fn a_store_of_some_samples_keeps_the_tile_in_the_samples_it_leaves_out() {
+    let b = bindings(Vec::new());
+    let tile = [0.25f32.to_bits(), 0.5f32.to_bits(), 0.75f32.to_bits(), 1.0f32.to_bits()];
+    let colour = |samples: Option<u16>| -> ([f32; 4], usize) {
+        let mut main = vec!["480c0000".to_string()];
+        main.extend(store_of_samples(samples));
+        main.push("8800".into());
+        let main: Vec<&str> = main.iter().map(String::as_str).collect();
+        let program = from_parts(&hex(&main), None).unwrap();
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        let none = |_, _, _, _| [0u32; 4];
+        let read = |_, _, _, _| tile;
+        let words = [0u32; 16];
+        let env = Env {
+            frag_coord: [0.5, 0.5, 0.5, 1.0],
+            sample_id: 0,
+            invocation: [0, 0, 0],
+            uniforms: &words,
+            fetch: &none,
+            read: &read,
+            inputs: &input,
+            sample: &exec::no_samples,
+            vertex: [0; 2],
+            push: &[],
+            memory: &exec::no_memory,
+        };
+        let e = exec::run(&t.spirv, &env).unwrap();
+        (
+            e.outputs[&0].map(f32::from_bits),
+            t.interface.attachments.len(),
+        )
+    };
+    let tile = tile.map(f32::from_bits);
+    // The register names no sample: the tile's value, read.
+    assert_eq!(colour(Some(0)), (tile, 1));
+    // It names the invocation's sample 0: the store's white.
+    assert_eq!(colour(Some(1)), ([1.0; 4], 1));
+    // It names sample 1 only: the tile's value.
+    assert_eq!(colour(Some(2)), (tile, 1));
+    // An immediate of no sample: the tile's value.
+    assert_eq!(colour(None), (tile, 1));
+    // A store of every sample reads no tile.
+    let program = from_parts(&hex(&[STORE]), None).unwrap();
+    let t = translate(&program, Stage::Fragment, &b).unwrap();
+    assert!(t.interface.attachments.is_empty());
+}
+
 /// `sample_mask 255, 255`: Mesa's early test of every sample
 /// (`agx_nir_lower_sample_mask.c`, `run_tests_at_start`).
 const SAMPLE_MASK_ALL: &str = "c17fbf0f";

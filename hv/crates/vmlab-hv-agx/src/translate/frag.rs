@@ -827,7 +827,17 @@ impl Tx<'_> {
             // holds every component and the host attachment takes all of
             // them. lavapipe wrote every component of an integer attachment
             // whose write mask was partial.
-            if class != Class::Float && self.partial_store(code, offset, rt) {
+            //
+            // GZ34c: so does a target that a store of some samples writes
+            // (its mask in a register, or an immediate of not every
+            // sample): the sample a store leaves out keeps the tile's
+            // value on the AGX, where the host would take the output's 0.
+            // Mesa's epilog masks the stores so after a discard in a
+            // program of `early_fragment_tests` (`masked_samples` of
+            // `agx_nir_prolog_epilog.c`), whose tests already ran.
+            if (class != Class::Float && self.partial_store(code, offset, rt))
+                || some_samples_store(code, offset)
+            {
                 self.load_tile(rt, class)
                     .map_err(|w| outside(ins, "main", w))?;
                 continue;
@@ -1371,6 +1381,19 @@ impl Tx<'_> {
         self.run_tests(hit);
         Ok(())
     }
+}
+
+/// GZ34c: whether a `st_tile` of the target at tile offset `offset`
+/// writes some samples only: its sample mask is a register, or an
+/// immediate that does not name every sample (`0xff`).
+fn some_samples_store(code: &[Instr], offset: u32) -> bool {
+    code.iter()
+        .filter(|i| i.op == Op::StTile && i.immediate("offset") == Some(u64::from(offset)))
+        .any(|i| {
+            i.srcs
+                .get(2)
+                .is_some_and(|s| !(s.kind == Kind::Imm && (s.value as u32 & 0xff) == 0xff))
+        })
 }
 
 /// GZ33r (C8 of GZ33c, N2 of GZ33o): whether the draw's tests gate a
