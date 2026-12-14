@@ -1,6 +1,6 @@
 # Review findings on main
 
-The review began at `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. After #2313, 368 items remain open in 228 [proposed assignments](#open-work). 510 are fixed and 58 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
+The review covered `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. Of those findings, 369 remain open in 229 [proposed assignments](#open-work). 509 are fixed and 58 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
 
 Codes are local to the linked review. Lowercase suffixes separate six residual cases from the original fixes. The fuzz inventory uses P for parsers, T for targets and R for runs. Only its proposed coverage work (N), findings (D) and observations (O) are triaged.
 
@@ -102,7 +102,7 @@ This is a source and history review. For the Windows kernel driver, the reposito
 | F28 | Two instance ids give one effective name | fixed | #979 (`cc13d3f8`) |
 | F29 | TCP and UDP forwards on one host port are duplicates | fixed | #979 (`cc13d3f8`) |
 | N21 | Only the first host block is read | fixed | #2304 |
-| N22 | Volume targets and environment names can repeat | open | `src/config/validate.rs:556` · W017 |
+| N22 | Volume targets and environment names can repeat | fixed | #2305 |
 | N23 | Subnet host bits and DNS server placement go unchecked | open | `src/config/validate.rs:114` · W012 |
 | N24 | Resolver errors for zero VM memory are dropped | open | `src/config/validate.rs:2544` · W011 |
 | N25 | Login family depends on profile spelling | open | `src/config/validate.rs:1524` · W018 |
@@ -132,7 +132,7 @@ The probes reproduce cases from [config-2.md](config-2.md). Rows use the parent 
 | F28 | Two instance ids give one effective name | fixed | p10 · #979 (`cc13d3f8`) |
 | F29 | TCP and UDP forwards on one host port are duplicates | fixed | p11 · #979 (`cc13d3f8`) |
 | N21 | Only the first host block is read | fixed | p7 · #2304 |
-| N22 | Volume targets and environment names can repeat | open | p11 · `src/config/validate.rs:556` · W017 |
+| N22 | Volume targets and environment names can repeat | fixed | p11 · #2305 |
 | N23 | Subnet host bits and DNS server placement go unchecked | open | p11 · `src/config/validate.rs:114` · W012 |
 | N24 | Resolver errors for zero VM memory are dropped | open | p11 · `src/config/validate.rs:2544` · W011 |
 | N28 | Malformed trust entries load silently | fixed | p6 · #2304 |
@@ -361,7 +361,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N3 | su receives the account without an option terminator | open | `guest/agent/src/unix/login.rs:474` · W064 |
 | N4 | PAM script places environment in process arguments | open | `guest/agent/src/unix/login.rs:443` · W064 |
 | N5 | Root selects a login without password authentication | not a fault | `guest/agent/src/unix/login.rs:474` |
-| N6 | Terminal socket access depends on umask and directory privacy | fixed | #2313 |
+| N6 | Terminal socket access depends on umask and directory privacy | open | `src/labd/vm_agent.rs:3254` · W065 |
 | N7 | Directory iteration errors are skipped | fixed | #2314 · W066 |
 | N8 | Legacy JSON nesting consumes native stack | open | `guest/agent-legacy/src/json.c:84` · W067 |
 | N9 | Legacy integer parsing and window updates can wrap | open | `guest/agent-legacy/src/json.c:313` · W067 |
@@ -1242,7 +1242,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W012 | Validate network declarations against segments | `config` N9, N10, N11, N12 · `config-2` N23 | M | neither |
 | W014 | Host configuration reload consistency | `config` N17 | M | lab |
 | W015 | Validate store lookup and removal components | `config` N19 · `config-2` N29 | M | neither |
-| W017 | Container target and environment uniqueness | `config-2` N22 | S | neither |
 | W018 | Unify guest family selection | `config-2` N25, N26 | M | neither |
 | W019 | Redact rejected URLs | `config-2` N30 | S | neither |
 | W020 | Healthcheck process accounting | `containers` N3, N7 | M | VM |
@@ -1284,6 +1283,7 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W062 | Bound boot control lines | `fuzz-coverage` O1 | S | neither |
 | W063 | Record decoding and memory use | `guest-agents` N1, N2 | M | neither |
 | W064 | Unix login arguments, identity and working directory | `guest-agents` N3, N4 · `guest-agents-2` N3, N4 | M | VM |
+| W065 | Terminal socket privacy | `guest-agents` N6 | S | neither |
 | W067 | Legacy parser limits and DOS stack | `guest-agents` N8, N9, N10 · `legacy-agents` N2 | M | VM |
 | W068 | Guest text in script and terminal output | `guest-agents` N13 · `wscript` N4 | M | neither |
 | W069 | Pull link handling and space reserve | `guest-agents-2` N1, N2 · `wscript` N2 | M | neither |

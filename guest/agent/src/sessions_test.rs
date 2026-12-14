@@ -712,6 +712,48 @@ fn a_failed_operation_answers_a_coded_error_and_the_session_lives() {
     }
 }
 
+#[test]
+fn setstat_updates_times_on_directories_and_read_only_files() {
+    use std::time::{Duration, UNIX_EPOCH};
+    use vmlab_agent_proto::fileops::SetAttrs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, b"contents").unwrap();
+    let mut permissions = file.metadata().unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&file, permissions).unwrap();
+
+    let (mux, mut cap) = capture_mux();
+    let p = platform();
+    open(&mux, &p, HostMsg::OpenFileOps { id: 9, logon: None });
+    assert_eq!(cap.ctrl(), AgentMsg::Opened { id: 9 });
+    for path in [dir.path(), file.as_path()] {
+        let atime = path.metadata().unwrap().accessed().unwrap();
+        ask(
+            &mux,
+            9,
+            1,
+            Op::Setstat {
+                path: path.to_str().unwrap().into(),
+                attrs: SetAttrs {
+                    mtime_ns: Some(2_000_000_000),
+                    ..Default::default()
+                },
+            },
+        );
+        assert_eq!(cap.fileops(9).0.reply, Reply::Ok);
+        let meta = path.metadata().unwrap();
+        assert_eq!(
+            meta.modified().unwrap(),
+            UNIX_EPOCH + Duration::from_secs(2)
+        );
+        assert_eq!(meta.accessed().unwrap(), atime);
+    }
+    assert!(file.metadata().unwrap().permissions().readonly());
+    assert_eq!(std::fs::read(file).unwrap(), b"contents");
+}
+
 /// The directory half a tree push and the syncer both need: `mkdir` with its
 /// case-sensitivity flag, `opendir`/`readdir`, `rename`, `remove`, `rmdir`
 /// and `realpath`.
@@ -1069,7 +1111,7 @@ fn a_digest_of_a_fifo_is_refused() {
             flags: write,
             mode: None,
         },
-        // The open a size or time change makes for itself.
+        // A time change still refuses a FIFO without opening it.
         Op::Setstat {
             path: fifo.clone(),
             attrs: vmlab_agent_proto::fileops::SetAttrs {

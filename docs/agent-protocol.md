@@ -257,7 +257,7 @@ Unknown, closed, and wrong-kind handles return `bad_handle`.
 | `read` | `data` plus raw bytes. Reads at the requested offset. A short or empty result means EOF, not an arbitrary partial read. A length above 131072 is refused. |
 | `write` | `ok` after all raw bytes are written at offset, or at EOF for append. No implicit truncate or flush-to-durable-storage guarantee. |
 | `fstat`, `stat`, `lstat` | `attrs`. Stat follows symlinks; lstat describes the link. Size is bytes; times are signed epoch nanoseconds. |
-| `fsetstat`, `setstat` | `ok`. Only supplied attributes change. Size truncates or extends. Mode is ignored on Windows. |
+| `fsetstat`, `setstat` | `ok`. Only supplied attributes change. Size truncates or extends. Without a size, `setstat` can update timestamps on directories and read-only files with permission to change timestamps. Mode is ignored on Windows. |
 | `open_dir` | Directory `handle`. |
 | `read_dir` | `entries`, at most 512 at a time, plus `eof`. No `.` or `..`. Entry attributes describe links without following them. Order is filesystem-dependent. |
 | `mkdir` | `ok`. Optional mode and case-sensitivity requirement. Windows must enable the NTFS flag while empty or report unsupported. Already-case-sensitive filesystems satisfy it directly. |
