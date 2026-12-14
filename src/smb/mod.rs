@@ -543,7 +543,7 @@ mod tests {
         let xp = lab.credentials("xp").unwrap().clone();
         // Unprivileged passdb: the username is the Unix user for every
         // machine. The password is what tells them apart.
-        assert_eq!(web.username, config::current_unix_user());
+        assert_eq!(web.username, config::current_unix_user().unwrap());
         assert_eq!(web.username, xp.username);
         assert!(!web.password.is_empty());
         // stable within the instance
@@ -559,7 +559,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let vmlab_dir = tmp.path().join(".vmlab");
         std::fs::create_dir_all(vmlab_dir.join("smb")).unwrap();
-        let user = config::current_unix_user();
+        let user = config::current_unix_user().unwrap();
         std::fs::write(
             vmlab_dir.join("smb/creds"),
             format!("{user}:LabWidePassword"),
@@ -607,7 +607,7 @@ mod tests {
         // the share scoped to the server's one authenticated account
         let data = &xp.shares[0];
         assert_eq!(data.name, "data");
-        assert_eq!(data.allowed_user, config::current_unix_user());
+        assert_eq!(data.allowed_user, config::current_unix_user().unwrap());
         assert!(data.readonly);
 
         let web = lab.build_config("web", 14450).unwrap();
@@ -724,7 +724,7 @@ mod tests {
         let joined = steps[1].args.join(" ");
         assert!(joined.contains("//10.0.0.1/src"));
         assert!(joined.contains("vers=3.0"));
-        assert!(joined.contains(&format!("username={}", config::current_unix_user())));
+        assert!(joined.contains(&format!("username={}", config::current_unix_user().unwrap())));
     }
 
     #[test]
