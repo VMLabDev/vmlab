@@ -408,14 +408,11 @@ These have no proving test, are small, or are decisions already on record.
   of the earlier version stay beside the new `vmlab`, and the warning says
   "the guest assets are not" installed. This is F5's shape for the guest
   bundle. Whether a new `vmlab` refuses older guest assets was not checked.
-- N16. `install.sh:305`: `--fetch` moves the asset with `mv` and no `-T`.
-  When the current directory holds a directory of that name, the file lands
-  inside it and the installer prints `Fetched`. It also replaces an existing
-  file of that name without a word.
-- N17. A root script of the grant that is killed (`install.sh:421-451`)
-  leaves a directory `.vmlab-fastpath.XXXXXX` of root's in the user's bin
-  directory, which the user cannot empty. The installer's own
-  `.vmlab-install.XXXXXX` stays after a `SIGKILL` too.
+- N16. Fixed in #2352. `install.sh --fetch` uses `mv -nT` and checks for a
+  skipped move before reporting success. Existing entries stay untouched.
+- N17. Fixed in #2352. A separate reader cleans each staging directory on
+  worker exit, including `SIGKILL`. The grant reader inherits the checked
+  directory. Killing both processes or losing power can still leave files.
 - N18. `install.sh:365-368` renames `vmlab` before the helper. An exit
   between the two leaves the new `vmlab` beside the old capable helper, which
   is what F5's fix set out to prevent. The window is two renames.
