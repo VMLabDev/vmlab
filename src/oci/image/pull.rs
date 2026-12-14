@@ -19,7 +19,7 @@ use super::flatten::{CancelOnDrop, flatten_to_squashfs};
 use super::model::{ImageConfig, oci_arch};
 use super::reference::{ImageReference, Selector, parse_image_reference};
 use crate::oci::auth;
-use crate::oci::client::{HttpTransport, Transport, digest_of};
+use crate::oci::client::{HttpTransport, Transport, digest_of, sum_sizes};
 use crate::oci::manifest::{Descriptor, ImageIndex, ManifestOrIndex, parse_manifest_or_index};
 
 /// Progress of an image pull's layer-download phase (the shape mirrors the
@@ -214,7 +214,7 @@ pub(crate) async fn pull_with_transport(
     let staging = std::sync::Arc::new(cache.staging_dir()?);
     let holds = cache.staging_dir()?;
     let layers_total = manifest.layers.len();
-    let bytes_total: u64 = manifest.layers.iter().map(|d| d.size).sum();
+    let bytes_total = sum_sizes(manifest.layers.iter().map(|d| d.size))?;
     let mut bytes_done: u64 = 0;
     progress(ImagePullProgress {
         layer: 0,
@@ -226,12 +226,13 @@ pub(crate) async fn pull_with_transport(
     for (i, layer) in manifest.layers.iter().enumerate() {
         let hold = holds.path().join(format!("layer-{i:04}"));
         if !cache.hold_blob(&layer.digest, &hold)? {
-            let base = bytes_done;
+            // The checked total bounds every prefix, but the server can
+            // stream more than it declared for this layer.
             let mut on_bytes = |n: u64| {
                 progress(ImagePullProgress {
                     layer: i,
                     layers: layers_total,
-                    bytes_done: base + n,
+                    bytes_done: bytes_done + n.min(layer.size),
                     bytes_total,
                 });
             };
@@ -632,6 +633,29 @@ mod tests {
                 .manifest_digest,
             manifest
         );
+    }
+
+    #[tokio::test]
+    async fn pull_rejects_overflowing_layer_total_before_progress() {
+        let hub = FakeHub::default();
+        let repo = "library/nginx";
+        let digest = seed_image(&hub, repo, None, "linux", "amd64", false);
+        let raw = hub.get_manifest(repo, &digest).await.unwrap().unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_slice(&raw.body).unwrap();
+        manifest["layers"][0]["size"] = u64::MAX.into();
+        hub.put_manifest(
+            repo,
+            "latest",
+            media_types::DOCKER_MANIFEST,
+            serde_json::to_vec(&manifest).unwrap(),
+        );
+        let (_tmp, cache) = new_cache();
+        let reference = parse_image_reference("nginx").unwrap();
+        let result = pull_with_transport(&reference, "x86_64", &cache, &hub, &mut |_| {
+            panic!("unexpected progress")
+        })
+        .await;
+        assert!(result.unwrap_err().to_string().contains("overflow"));
     }
 
     #[tokio::test]
