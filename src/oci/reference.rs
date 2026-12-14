@@ -27,7 +27,6 @@ const DEFAULT_TAG: &str = "latest";
 impl Reference {
     /// Parse `[registry/]owner/name[:tag]`, requiring an explicit registry.
     pub fn parse(reference: &str) -> Result<Self> {
-        let reference = reference.trim();
         if reference.is_empty() {
             bail!("empty registry reference");
         }
@@ -63,14 +62,16 @@ impl Reference {
                  registry"
             );
         }
-        if tag.is_empty() {
-            bail!("reference `{reference}` has an empty tag");
+        if !valid_host(&host) {
+            bail!("invalid registry host");
+        }
+        if !valid_tag(&tag) {
+            bail!("invalid registry tag");
         }
         if !repository_is_plain(&repository) {
             bail!(
                 "reference `{reference}` has an invalid repository `{repository}`: each \
-                 `/`-separated segment is letters, digits, `.`, `_` and `-`, and is not `.` \
-                 or `..`"
+                 `/`-separated segment needs ASCII letters or digits with interior `.`, `_` or `-`"
             );
         }
 
@@ -99,6 +100,41 @@ fn looks_like_registry_host(segment: &str) -> bool {
     segment == "localhost" || segment.contains('.') || segment.contains(':')
 }
 
+fn valid_host(host: &str) -> bool {
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if !host.ends_with(']') => {
+            if !port.bytes().all(|b| b.is_ascii_digit()) || !matches!(port.parse::<u16>(), Ok(1..)) {
+                return false;
+            }
+            name
+        }
+        _ => host,
+    };
+    if let Some(addr) = name.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return addr.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        // Refuse abbreviated or non-decimal IPv4 spellings rewritten by the URL parser.
+        && reqwest::Url::parse(&format!("https://{name}"))
+            .is_ok_and(|url| url.host_str().is_some_and(|s| s.eq_ignore_ascii_case(name)))
+}
+
+pub(crate) fn valid_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 128
+        && !tag.starts_with(['.', '-'])
+        && tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 /// Whether `repository` reaches a registry as the path it is written as.
 ///
 /// The repository goes into the request path as text
@@ -107,13 +143,12 @@ fn looks_like_registry_host(segment: &str) -> bool {
 /// ends the path at `?` or `#`. With any of those the repository that answers
 /// is not the one the text names, and the text is what the trust list
 /// (`host.trusted_template_repositories`) is matched against. So every
-/// segment is non-empty, holds only ASCII letters, digits, `.`, `_` and `-`,
-/// and is not a dot segment.
+/// segment starts and ends with an ASCII letter or digit and allows
+/// `.`, `_` and `-` inside.
 pub(crate) fn repository_is_plain(repository: &str) -> bool {
     repository.split('/').all(|segment| {
-        !segment.is_empty()
-            && segment != "."
-            && segment != ".."
+        segment.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && segment.ends_with(|c: char| c.is_ascii_alphanumeric())
             && segment
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
@@ -126,12 +161,47 @@ pub(crate) fn repository_is_plain(repository: &str) -> bool {
 /// so a single package holds every version of a template (PRD §6.4).
 pub fn with_version_tag(reference: &str, version: &str) -> Result<String> {
     let r = Reference::parse(reference)?;
+    if !valid_tag(version) {
+        bail!("invalid registry version tag");
+    }
     Ok(format!("{}/{}:{}", r.host, r.repository, version))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_host_is_a_name_or_address_with_an_optional_port() {
+        for host in [
+            "a@b.io", "a?b.io", "a#b.io", "a\\b.io", "a b.io", "%61.io", "a..io",
+            "-a.io", "a-.io", "a.io:", "a.io:0", "a.io:+1", "a.io:65536", "a.io:x",
+            "a.io:1:2", "127.1", "[bad:host]", "::1",
+        ] {
+            assert!(Reference::parse(&format!("{host}/a/b")).is_err(), "{host}");
+        }
+        for host in ["REG-1.example", "reg:5000", "127.0.0.1", "[::1]", "[::1]:5000"] {
+            assert_eq!(Reference::parse(&format!("{host}/a/b")).unwrap().host, host);
+        }
+    }
+
+    #[test]
+    fn repository_separators_are_interior() {
+        for repo in ["_a/b", "a./b", "a/-b", "a/b_"] {
+            assert!(Reference::parse(&format!("ghcr.io/{repo}")).is_err(), "{repo}");
+        }
+    }
+
+    #[test]
+    fn tags_are_bounded_path_components() {
+        for tag in ["", ".a", "-a", "a:b", "a?", "a#", "a%20", "a\\b", "a ", "é"] {
+            assert!(Reference::parse(&format!("ghcr.io/a:{tag}")).is_err(), "{tag}");
+            assert!(with_version_tag("ghcr.io/a", tag).is_err());
+        }
+        let tag = format!("_A.{}", "-".repeat(125));
+        assert!(Reference::parse(&format!("ghcr.io/a:{tag}")).is_ok());
+        assert!(Reference::parse(&format!("ghcr.io/a:{tag}x")).is_err());
+    }
 
     #[test]
     fn version_becomes_the_tag() {

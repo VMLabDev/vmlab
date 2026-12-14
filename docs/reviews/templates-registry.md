@@ -775,11 +775,9 @@ that the lead should know about.
 - N9. `put_blob_file` reads a whole chunk into memory and `put_blob` clones
   it for each attempt (`src/oci/client.rs:1614-1654`), so a push holds twice
   the chunk size, 1 GiB at the default.
-- N10. `Reference::parse` (`src/oci/reference.rs:30-76`) accepts any
-  characters in host, repository and tag. They go into request paths as
-  written. `image/reference.rs` validates all three. A repository name from
-  a registry's catalog reaches `Registry::new` this way
-  (`src/template/catalog.rs:110`).
+- N10. Fixed in #2367. `Reference::parse` checks the registry host, port,
+  repository segments and tag before constructing request paths. Search
+  skips malformed catalog names and tags before requesting manifests.
 - N11. `first_boot` and `secure_boot_vars` of a template definition are
   joined to the template root with no check (`src/template/build.rs:1387-1392`,
   `:1413-1416`), so a definition can embed any readable file in metadata
