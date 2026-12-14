@@ -248,6 +248,10 @@ type Vm {
   memory: std.ByteSize?
   @doc("Allow Linux KSM to merge anonymous guest RAM. Off by default. Keep off for untrusted samples.")
   ksm: bool?
+  @doc("Attach a virtio balloon for free page reporting and live memory targets on KVM without VFIO.")
+  balloon: bool?
+  @doc("Minimum RAM to keep with balloon = true, in whole MiB. Defaults to 1MiB.")
+  memory_min: std.ByteSize?
   @doc("Primary disk size, e.g. `64GiB` — scratch VMs only (rejected on cloned VMs)")
   disk: std.ByteSize?
   @doc("Path to an ISO to attach as a CD-ROM (relative to lab root)")

@@ -588,6 +588,8 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
     let cpus = r.int_at_least("cpus", 1).unspan();
     let memory = r.size("memory").unspan();
     let ksm = r.bool("ksm").unspan().unwrap_or(false);
+    let balloon = r.bool("balloon").unspan().unwrap_or(false);
+    let memory_min = r.size("memory_min").unspan();
     let disk = r.size("disk").unspan();
     let cdrom = r.path("cdrom").unspan();
     let floppy = r.path("floppy").unspan();
@@ -680,6 +682,8 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
         cpus,
         memory,
         ksm,
+        balloon,
+        memory_min,
         disk,
         cdrom,
         floppy,

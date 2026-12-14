@@ -31,6 +31,7 @@ pub struct ResolvedVm {
     pub cpus: u32,
     /// Bytes.
     pub memory: u64,
+    pub balloon: bool,
     pub machine: String,
     /// The single-board computer the VM is (phase raspi RV1), VM >
     /// template. A board decides its machine, its devices and its boot:
@@ -742,6 +743,7 @@ pub fn resolve_vm(
         name: lab_vm.name.clone(),
         profile: profile_name,
         arch,
+        balloon: lab_vm.balloon,
         cpus: lab_vm
             .cpus
             .or(template.and_then(|t| t.cpus))

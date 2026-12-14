@@ -372,6 +372,8 @@ impl Core {
             return;
         };
         let (fw, fh) = (fb.width(), fb.height());
+        // The pixel index fits in 32 bits for u16 dimensions, the byte offset may not.
+        let (pixels, _) = bgrx.as_chunks::<4>();
         let mut changed = 0u64;
         for row in 0..u32::from(h) {
             let py = u32::from(y) + row;
@@ -383,11 +385,11 @@ impl Core {
                 if px >= fw {
                     break;
                 }
-                let i = ((row * u32::from(w) + col) * 4) as usize;
-                if i + 3 >= bgrx.len() {
+                let i = row as usize * usize::from(w) + col as usize;
+                let Some(&[b, g, r, _]) = pixels.get(i) else {
                     break;
-                }
-                let rgb = image::Rgb([bgrx[i + 2], bgrx[i + 1], bgrx[i]]);
+                };
+                let rgb = image::Rgb([r, g, b]);
                 if *fb.get_pixel(px, py) != rgb {
                     fb.put_pixel(px, py, rgb);
                     changed += 1;

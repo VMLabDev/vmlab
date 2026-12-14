@@ -466,10 +466,9 @@ written down.
   socket is full and that client's frames thread on the server stays in
   `send`. It holds no lock there and input still flows, so no effect was
   found.
-- N13. Recorder, outside the scope: `src/record/core.rs:269` computes
-  `(row * w + col) * 4` in `u32`. It wraps for a rectangle of more than 2^30
-  pixels. The bounds check on line 270 keeps it from reading outside the
-  buffer.
+- N13. Fixed in #2307. The recorder's `Core::rect` indexes complete BGRx
+  pixels with `usize`. A truncated rectangle can no longer repeat the first
+  pixel or panic when the source byte offset reaches 4 GiB.
 - N14. Fixed in #2308. The RFB server warns once per connection when it
   drops a keysym outside the US table. It omits the key value and continues
   to forward supported keys (`vmlab-hv-display/src/rfb.rs`).

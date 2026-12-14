@@ -99,6 +99,7 @@ pub struct Balloon {
     num_pages: u32,
     /// `actual`: the pages the driver says the balloon holds.
     actual: u32,
+    on_change: Option<Box<dyn Fn(u32) + Send>>,
     mem: Option<GuestMemory>,
     interrupt: Option<Arc<dyn VirtioInterrupt>>,
     queues: Vec<Queue>,
@@ -120,6 +121,7 @@ impl Balloon {
             acked_features: 0,
             num_pages: target_pages,
             actual: 0,
+            on_change: None,
             mem: None,
             interrupt: None,
             queues: Vec::new(),
@@ -140,6 +142,20 @@ impl Balloon {
         self.num_pages = pages;
         if let Some(interrupt) = &self.interrupt {
             interrupt.notify_config();
+        }
+    }
+
+    /// Notify the host when the number of pages held changes.
+    pub fn on_actual_change(&mut self, notify: impl Fn(u32) + Send + 'static) {
+        self.on_change = Some(Box::new(notify));
+    }
+
+    fn set_actual(&mut self, pages: u32) {
+        if self.actual != pages {
+            self.actual = pages;
+            if let Some(notify) = &self.on_change {
+                notify(pages);
+            }
         }
     }
 
@@ -444,7 +460,7 @@ impl VirtioDevice for Balloon {
                 actual[(at - 4) as usize] = byte;
             }
         }
-        self.actual = u32::from_le_bytes(actual);
+        self.set_actual(u32::from_le_bytes(actual));
     }
 
     fn activate(
@@ -472,7 +488,7 @@ impl VirtioDevice for Balloon {
 
     fn reset(&mut self) {
         self.acked_features = 0;
-        self.actual = 0;
+        self.set_actual(0);
         self.mem = None;
         self.interrupt = None;
         self.queues.clear();
@@ -574,7 +590,6 @@ impl Snapshot for Balloon {
         }
         self.acked_features = acked & self.features;
         self.num_pages = num_pages;
-        self.actual = actual;
         self.stats_head = held.then_some(head);
         self.stats = stats;
         if self.mem.is_some() {
@@ -584,6 +599,7 @@ impl Snapshot for Balloon {
         } else {
             self.pending_queues = Some(states);
         }
+        self.set_actual(actual);
         Ok(())
     }
 }

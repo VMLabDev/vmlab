@@ -196,6 +196,9 @@ pub struct Cursor {
 }
 pub(crate) struct State {
     pub frame: Arc<Frame>,
+    /// Sequence at the last frame replacement. A leased CpuCopy advances
+    /// delivery (seq) without superseding a capture that has consumed damage.
+    frame_seq: u64,
     pub seq: u64,
     pub cursor: Cursor,
     pub cursor_seq: u64,
@@ -363,6 +366,7 @@ impl DisplayServer {
                 capture: Mutex::new(()),
                 state: Mutex::new(State {
                     frame: Arc::new(frame),
+                    frame_seq: 1,
                     seq: 1,
                     cursor: Cursor::default(),
                     cursor_seq: 1,
@@ -512,15 +516,15 @@ impl DisplayServer {
     fn capture(&self, force: bool) -> io::Result<()> {
         // Keep capture order and publication order identical for dirty sources.
         let _capture = self.shared.capture.lock().unwrap();
-        let seq = self.shared.state.lock().unwrap().seq;
+        let frame_seq = self.shared.state.lock().unwrap().frame_seq;
         let frame = self.shared.source.frame()?;
         frame.validate()?;
-        self.replace(frame, force, Some(seq))
+        self.replace(frame, force, Some(frame_seq))
     }
 
     fn replace(&self, mut frame: Frame, force: bool, expected: Option<u64>) -> io::Result<()> {
         let mut state = self.shared.state.lock().unwrap();
-        if expected.is_some_and(|seq| seq != state.seq) {
+        if expected.is_some_and(|seq| seq != state.frame_seq) {
             return Ok(());
         }
         let previous = &state.frame;
@@ -552,6 +556,7 @@ impl DisplayServer {
         }
         state.frame = Arc::new(frame);
         state.seq += 1;
+        state.frame_seq = state.seq;
         state.revision += 1;
         self.shared.changed.notify_all();
         Ok(())
@@ -955,12 +960,11 @@ impl DisplayServer {
                         // without the mode and sends no dma-buf configure in between.
                         s.cpu_copy = true;
                     }
-                    if matches!(
-                        self.shared.state.lock().unwrap().frame.pixels,
-                        Pixels::Leased { .. }
-                    ) {
-                        self.shared.state.lock().unwrap().seq += 1;
+                    let mut state = self.shared.state.lock().unwrap();
+                    if matches!(state.frame.pixels, Pixels::Leased { .. }) {
+                        state.seq += 1;
                     } else {
+                        drop(state);
                         self.capture(true)?;
                     }
                 }
