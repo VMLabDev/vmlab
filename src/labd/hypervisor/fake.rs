@@ -1008,6 +1008,10 @@ fn serve_vmlab_hv(
                 code: ErrorCode::Unsupported,
                 message: "passed TAP queues are not advertised by this fake".into(),
             },
+            Command::SetBalloonTarget { .. } | Command::BalloonStats => Outcome::Error {
+                code: ErrorCode::Unsupported,
+                message: "machine has no balloon".into(),
+            },
             Command::SetLogFilter { .. } | Command::DumpDiagnostics => Outcome::Error {
                 code: ErrorCode::Unsupported,
                 message: "diagnostics are not advertised by this fake".into(),
