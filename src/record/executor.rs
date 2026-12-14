@@ -21,7 +21,7 @@ use anyhow::{Context, Result, anyhow};
 use tokio::sync::{mpsc, watch};
 
 use super::core::{Core, CursorShape, Frames};
-use super::encoder::{Encoder, EncoderPlan};
+use super::encoder::{Encoder, EncoderPlan, MAX_VIDEO_BYTES};
 use super::input::TimedInput;
 use super::{Settings, timeline_path};
 use crate::hvdisplay::NativeStream;
@@ -106,7 +106,7 @@ pub struct Finished {
     pub duration: Duration,
     /// The timeline sidecar, when one was asked for.
     pub timeline: Option<PathBuf>,
-    /// Why it ended, when it was not asked to: the max duration, or an error.
+    /// Why it ended on its own (duration, byte limit or error).
     pub ended_by: Option<String>,
 }
 
@@ -149,7 +149,7 @@ impl Recorder {
         })
     }
 
-    /// Whether the recording ended on its own (max duration, or ffmpeg died).
+    /// Whether the recording ended on its own.
     pub fn is_finished(&self) -> bool {
         self.task.is_finished()
     }
@@ -192,10 +192,17 @@ async fn run(
     let mut ticks = tokio::time::interval(dt);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut ended_by = None;
+    let mut encoder_exited = false;
     let write = loop {
         tokio::select! {
             biased;
             _ = stopped.changed() => break Ok(()),
+            exit = encoder.wait_for_exit() => {
+                // Skip the flush. finish() checks the cached exit status.
+                encoder_exited = true;
+                ended_by = Some("ffmpeg exited early".into());
+                break exit;
+            }
             _ = ticks.tick() => {}
         }
         let frames = core
@@ -227,7 +234,7 @@ async fn run(
     // what it left behind.
     let (frames, duration, timeline) = {
         let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-        let frames = if write.is_ok() {
+        let frames = if write.is_ok() && !encoder_exited {
             c.finish(started.elapsed())
         } else {
             Frames::default()
@@ -252,9 +259,10 @@ async fn run(
         Err(e) => Err(e),
     };
     if let Err(e) = write {
-        // A stalled write may have sent a partial frame. Dropping the
-        // encoder kills ffmpeg and avoids trying to finalise that frame.
-        if e.kind() == std::io::ErrorKind::TimedOut {
+        // At -fs ffmpeg stops reading but can keep stdin open throughout
+        // the MP4 faststart rewrite. Give it the full trailer timeout in
+        // finish(). Below the limit a stall can mean a partial frame.
+        if e.kind() == std::io::ErrorKind::TimedOut && !at_video_limit(&output) {
             return Err(e).with_context(|| {
                 format!("ffmpeg timed out writing frames to {}", output.display())
             });
@@ -262,6 +270,13 @@ async fn run(
         ended_by = Some(format!("writing a frame to ffmpeg: {e}"));
     }
     let path = encoder.finish().await?;
+    // At -fs ffmpeg closes its pipe successfully, possibly mid-write.
+    // Only classify that as a limit after checking its exit status.
+    if at_video_limit(&path) {
+        ended_by = Some(format!(
+            "reached the maximum video size of {MAX_VIDEO_BYTES} bytes"
+        ));
+    }
 
     let timeline = match timeline {
         Some((events, cuts)) => {
@@ -286,6 +301,10 @@ async fn run(
         timeline,
         ended_by,
     })
+}
+
+fn at_video_limit(path: &std::path::Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() >= MAX_VIDEO_BYTES)
 }
 
 async fn write_frames(encoder: &mut Encoder, frames: &Frames) -> std::io::Result<()> {
@@ -432,6 +451,57 @@ mod tests {
             }
         }
         unreachable!("the last attempt returns or panics")
+    }
+
+    #[tokio::test]
+    async fn byte_limit_ends_a_recording_without_a_duration() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = fake::spawn(16, 16, vec![]);
+        // Simulate ffmpeg reaching -fs with a sparse file and closing stdin.
+        let rec = start_with_encoder_script(
+            dir.path(),
+            &server,
+            r#"while [ "$1" != "-fs" ]; do shift; done
+exec truncate -s "$2" "$3""#,
+        )
+        .await;
+        let done = rec.task.await.unwrap().unwrap();
+        assert_eq!(std::fs::metadata(done.path).unwrap().len(), MAX_VIDEO_BYTES);
+        assert!(done.ended_by.unwrap().contains("maximum video size"));
+    }
+
+    #[tokio::test]
+    async fn byte_limit_allows_a_slow_trailer_during_a_frame_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = fake::spawn(16, 16, vec![]);
+        // Read only the start of a frame larger than the pipe, then keep
+        // stdin open until the simulated faststart rewrite is released.
+        let rec = start_with_encoder_script(
+            dir.path(),
+            &server,
+            r#"while [ "$1" != "-fs" ]; do shift; done
+head -c 1 >/dev/null
+truncate -s "$2" "$3"
+while [ ! -f "$3.release" ]; do sleep 0.01; done"#,
+        )
+        .await;
+        let output = dir.path().join("recording.mp4");
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !at_video_limit(&output) {
+                assert!(!rec.is_finished());
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("encoder never received the first frame");
+
+        tokio::time::pause();
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        tokio::time::resume();
+        assert!(!rec.is_finished(), "write timeout interrupted the trailer");
+        std::fs::write(dir.path().join("recording.mp4.release"), []).unwrap();
+        let done = rec.task.await.unwrap().unwrap();
+        assert!(done.ended_by.unwrap().contains("maximum video size"));
     }
 
     #[tokio::test]

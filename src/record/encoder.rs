@@ -19,6 +19,10 @@ use tokio::task::JoinSet;
 
 use super::{Format, Settings};
 
+/// Per video, independent of the lab disk watchdog and optional duration.
+/// ffmpeg checks -fs between packets and still writes the trailer.
+pub(super) const MAX_VIDEO_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
 const WRITE_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 // MP4 faststart can rewrite the entire recording after stdin closes.
 const TRAILER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -179,6 +183,8 @@ impl EncoderPlan {
         }
         args.push("-r".into());
         args.push(settings.fps.to_string());
+        args.push("-fs".into());
+        args.push(MAX_VIDEO_BYTES.to_string());
         args.push(output.display().to_string());
         Self {
             program: ffmpeg.to_path_buf(),
@@ -245,6 +251,11 @@ impl Encoder {
             io::Error::new(io::ErrorKind::BrokenPipe, "ffmpeg stdin already closed")
         })?;
         write_frame_with_progress(stdin, rgb).await
+    }
+
+    /// ffmpeg can reach -fs between writes, even during an idle cut.
+    pub(super) async fn wait_for_exit(&mut self) -> io::Result<()> {
+        self.child.wait().await.map(|_| ())
     }
 
     /// Close stdin so ffmpeg writes its trailer, and wait for it.
@@ -372,6 +383,16 @@ mod tests {
 
     fn settings(path: &str, opts: RecordOptions) -> Settings {
         Settings::resolve(Path::new(path), &opts).unwrap()
+    }
+
+    #[test]
+    fn both_formats_limit_output_bytes_without_a_duration() {
+        for name in ["out.mp4", "out.webm"] {
+            let s = settings(name, RecordOptions::default());
+            let plan = EncoderPlan::new(Path::new("ffmpeg"), &s, Path::new(name));
+            let suffix = format!("-fs 8589934592 {name}");
+            assert!(plan.args.join(" ").ends_with(&suffix));
+        }
     }
 
     #[test]
