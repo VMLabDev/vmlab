@@ -102,7 +102,8 @@ async fn resolve_in(
                         c.name()
                     ));
                     let image = Scratch::new(dir, sha256);
-                    c.decompress(dl.path(), image.path()).await?;
+                    let budget = byte_budget(limits.max_bytes, free_space(dir));
+                    c.decompress(dl.path(), image.path(), budget).await?;
                     image.publish(&cached)?;
                 }
             }
@@ -193,20 +194,29 @@ impl Compression {
     }
 
     /// Decompress `src` into `dest`, which the caller owns and publishes.
-    async fn decompress(self, src: &Path, dest: &Path) -> Result<()> {
-        let (prog, args): (&str, &[&str]) = match self {
-            Compression::Xz => ("xz", &["--decompress", "--stdout"]),
-            Compression::Gzip => ("gzip", &["--decompress", "--stdout"]),
-        };
-        let out =
-            std::fs::File::create(dest).with_context(|| format!("creating {}", dest.display()))?;
-        let status = tokio::process::Command::new(prog)
-            .args(args)
-            .arg(src)
-            .stdout(std::process::Stdio::from(out))
-            .status()
+    async fn decompress(self, src: &Path, dest: &Path, budget: u64) -> Result<()> {
+        use tokio::io::AsyncReadExt;
+
+        let prog = self.name();
+        let mut out = tokio::fs::File::create(dest)
             .await
+            .with_context(|| format!("creating {}", dest.display()))?;
+        let mut child = tokio::process::Command::new(prog)
+            .args(["--decompress", "--stdout"])
+            .arg(src)
+            .stdout(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
             .with_context(|| format!("running `{prog}` (is it installed?)"))?;
+        let mut stdout = child.stdout.take().context("missing decompressor stdout")?;
+        let mut limited = (&mut stdout).take(budget);
+        tokio::io::copy(&mut limited, &mut out).await?;
+        // Distinguish an exact fit from a truncated stream without writing past the limit.
+        if stdout.read(&mut [0]).await? != 0 {
+            let _ = child.kill().await;
+            bail!("decompressed artefact exceeds the cache limit of {budget} bytes");
+        }
+        let status = child.wait().await?;
         if !status.success() {
             bail!("`{prog}` failed to decompress {}", src.display());
         }
@@ -233,11 +243,11 @@ const DOWNLOAD_LIMITS: DownloadLimits = DownloadLimits {
     max_bytes: 32 << 30,
 };
 
-/// What a download leaves free on the filesystem of the cache. The template
+/// What a download or decompression leaves free in the cache. The template
 /// store, and usually the disks of running labs, are on it too.
 const FREE_RESERVE: u64 = 1 << 30;
 
-/// How many bytes one download may write: `max_bytes`, and never into the
+/// How many bytes one download or decompression may write: `max_bytes`, and never into the
 /// last [`FREE_RESERVE`] of `free`, the free space where it writes.
 fn byte_budget(max_bytes: u64, free: Option<u64>) -> u64 {
     match free {
@@ -570,6 +580,36 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[tokio::test]
+    async fn decompression_stops_at_the_cache_budget() {
+        use std::io::Write;
+
+        let image = vec![0; 128 * 1024];
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&image).unwrap();
+        let gzip = encoder.finish().unwrap();
+        let digest = sha256_hex(&gzip);
+        let mut mirror = mirror(gzip).await;
+        mirror.release_first.take().unwrap().send(()).unwrap();
+        let source = url_source(format!("http://{}/disk.gz", mirror.addr), &digest);
+        let tmp = tempfile::tempdir().unwrap();
+        let mut limits = DownloadLimits {
+            max_bytes: image.len() as u64 - 1,
+            ..DOWNLOAD_LIMITS
+        };
+        let err = resolve_in(tmp.path(), &source, |_| {}, limits)
+            .await
+            .expect_err("even one extra decompressed byte must fail");
+        assert!(err.to_string().contains("decompressed artefact"), "{err:#}");
+        assert!(entries(tmp.path()).is_empty());
+
+        limits.max_bytes += 1;
+        let cached = resolve_in(tmp.path(), &source, |_| {}, limits)
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(cached).unwrap(), image);
     }
 
     #[tokio::test]
