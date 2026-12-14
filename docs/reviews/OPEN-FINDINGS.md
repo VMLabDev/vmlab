@@ -303,10 +303,10 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N3 | Arm secure variable store lacks x86 refresh | open | `guest/fetch-firmware.sh:188` · W049 |
 | N4 | Archive hashes identify inputs independently of labels | not a fault | `guest/build-ovmf.sh:11` |
 | N5 | Failed checks can leave bad cached archives | open | `guest/build-ovmf.sh:24` · W050 |
-| N6 | DMA length can occupy a vCPU for a long transfer | open | `hv/crates/vmlab-hv-firmware/src/fw_cfg.rs:267` · W051 |
+| N6 | DMA length can occupy a vCPU for a long transfer | fixed | #2286 |
 | N7 | Shadow SMI byte writes have no observed effect | not a fault | `hv/crates/vmlab-hv-vmm/src/smm/fwcfg.rs:147` |
 | N8 | Flash protection errors persist until cleared as designed | not a fault | `hv/crates/vmlab-hv-devices/src/pflash/mod.rs:94` |
-| N9 | Snapshot JSON expands fw_cfg file bytes | open | `hv/crates/vmlab-hv-firmware/src/fw_cfg.rs:391` · W051 |
+| N9 | Snapshot JSON expands fw_cfg file bytes | fixed | #2286 |
 | N10 | Default SMBIOS UUID is zero | open | `hv/crates/vmlab-hv-firmware/src/smbios.rs:24` · W052 |
 | N11 | Flash restore overwrites VARS in place | open | `hv/crates/vmlab-hv-devices/src/pflash/mod.rs:283` · W053 |
 | N12 | Cloning firmware state is part of freeze semantics | not a fault | `src/freeze/plan.rs:185` |

@@ -406,6 +406,14 @@ These have no proving test, or are not faults.
   fills guest memory in 4 KiB steps on the vCPU thread with the device locked
   (`fw_cfg.rs:241-252`, `smm/fwcfg.rs:193-207`). The guest stalls only
   itself. QEMU behaves the same.
+  Fixed in card #2286. A DMA read copies the item's remaining bytes in one
+  write and zero-fills at most `DMA_READ_PAST_END_MAX` (64 KiB) past its
+  end. A longer read sets the error bit and writes nothing, also in
+  `SmiFwCfg`. This differs from QEMU, which zero-fills any length. Tests
+  `dma_read_far_past_the_item_end_is_refused_and_writes_nothing`
+  (`hv/crates/vmlab-hv-firmware/tests/fw_cfg.rs`) and
+  `smi_dma_read_far_past_its_item_is_refused_before_negotiating`
+  (`hv/crates/vmlab-hv-vmm/src/smm/tests.rs`).
 - N7. `SmiFwCfg` accepts byte writes through the data port into
   `etc/smi/requested-features` (`smm/fwcfg.rs:147`). QEMU removed data-port
   writes. The inner `FwCfg` ignores them, so the two copies of the bytes can
@@ -418,6 +426,12 @@ These have no proving test, or are not faults.
   (`fw_cfg.rs:314-316`), about four bytes of text per byte, and the reset
   path keeps one more copy. With a splash image this is some megabytes per
   machine.
+  Fixed in card #2286. The snapshot state is version 2: a read-only entry
+  is its name, length and SHA-256, and only a writable entry carries its
+  bytes. A restore checks the digest against the device's own bytes, so a
+  changed input is still refused. Version 1 states still restore. Tests
+  `snapshot_keeps_read_only_files_as_digests` and
+  `snapshot_of_version_1_still_restores`.
 - N10. vmlab-hv gives every VM an all-zero SMBIOS system UUID.
   `SmbiosConfig::uuid` has no source in the machine description
   (`hv/vmlab-hv-vmm/src/builder.rs:1626-1630`). The QEMU argv passed no
