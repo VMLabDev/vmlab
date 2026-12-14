@@ -212,9 +212,11 @@ framebuffer pixels and may be negative.
 Payload: `surface_id: u64 @0`. Total length 16. No fds. Client to server.
 The ID must name the latest configure. Surface IDs start at 1, so before the
 first configure, and on a connection without frames, every CpuCopy closes the
-connection and captures nothing. The server captures the current source,
-performs synchronized CPU readback through `FrameSource::readback` for dma-buf,
-sends a shm configure when needed, and publishes
+connection and captures nothing. For a leased frame the server uses its cached
+CPU pixels or synchronized readback. This advances the delivery sequence and
+leaves an in-flight source capture valid. Otherwise the server captures the
+current source and uses `FrameSource::readback` for dma-buf.
+The server sends a shm configure when needed and publishes
 a full frame. The connection then remains in CPU mode. Other clients retain
 their independently negotiated transport. A readback failure closes only
 the affected connection. Clients without dmabuf_ok receive CPU frames directly.

@@ -42,6 +42,12 @@ pub enum Command {
         request: crate::debug::DebugRequest,
     },
     Status,
+    /// Guest RAM to keep, in MiB, as in the machine description.
+    SetBalloonTarget {
+        target_mib: u64,
+    },
+    /// Read the last sample and request the next one.
+    BalloonStats,
     Resume,
     Pause,
     /// ACPI power button press; the guest decides what to do.
@@ -121,6 +127,13 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Outcome {
+    BalloonStats {
+        target_mib: u64,
+        actual_bytes: u64,
+        released_bytes: u64,
+        /// VIRTIO_BALLOON_S_* tags and their driver-supplied values.
+        stats: Vec<(u16, u64)>,
+    },
     Debug {
         response: crate::debug::DebugResponse,
     },
@@ -173,6 +186,7 @@ pub enum ErrorCode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
+    Balloon,
     Debug,
     Diagnostics,
     Snapshots,
@@ -192,6 +206,10 @@ pub enum Capability {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
+    /// RAM remaining after subtracting the pages held by the balloon.
+    BalloonChanged {
+        actual_bytes: u64,
+    },
     DebugStopped {
         stop: crate::debug::DebugStop,
     },
