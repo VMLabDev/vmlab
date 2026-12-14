@@ -179,13 +179,7 @@ fn validate_repository(reference: &str, repository: &str) -> Result<()> {
 
 /// Tags are 1–128 chars of `[A-Za-z0-9_.-]`, not starting with `.` or `-`.
 fn validate_tag(reference: &str, tag: &str) -> Result<()> {
-    let ok = !tag.is_empty()
-        && tag.len() <= 128
-        && !tag.starts_with(['.', '-'])
-        && tag
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    if !ok {
+    if !crate::oci::reference::valid_tag(tag) {
         bail!("container image reference `{reference}` has an invalid tag `{tag}`");
     }
     Ok(())
