@@ -484,3 +484,9 @@ established, or are not faults against the specification.
   connect-change bit and the port-enable bit. The module comment gives QEMU's
   decoding as the model for byte reads. Whether QEMU decodes byte writes the
   same way was not checked against the oracle file.
+  **Resolved by card #2356 as intentional QEMU compatibility (HV-D30).**
+  On QEMU 11.1.3 with a USB tablet on `pc`, qtest read PORTSC1 as
+  `0x0087` after a word write of 4, then `0x0081` after a byte write of
+  2 at offset `0x11`. A byte write of zero at `0x10` also cleared reset
+  (`0x0281` to `0x0081`). The test
+  `portsc_byte_writes_replace_the_word_like_qemu` covers both offsets.
