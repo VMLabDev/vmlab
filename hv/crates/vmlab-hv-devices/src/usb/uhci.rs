@@ -321,6 +321,7 @@ impl UhciController {
 
     pub fn write(&mut self, offset: u64, data: &[u8]) {
         match data.len() {
+            // QEMU zero-extends PORTSC byte writes even at odd offsets (usb-2 N23).
             1 => self.write_word(offset, u16::from(data[0])),
             2 => self.write_word(offset, u16::from_le_bytes([data[0], data[1]])),
             4 if offset == 8 => {
