@@ -42,8 +42,13 @@ const BUILTIN_POSITION: u32 = 0;
 const BUILTIN_CLIP_DISTANCE: u32 = 3;
 const BUILTIN_INVOCATION_ID: u32 = 8;
 const BUILTIN_VIEWPORT_INDEX: u32 = num::BUILTIN_VIEWPORT_INDEX;
+const BUILTIN_LAYER: u32 = 9;
 const CAP_CLIP_DISTANCE: u32 = 32;
 const CAP_MULTI_VIEWPORT: u32 = 57;
+
+/// The most viewports of a draw the parts are drawn in (GZ34d), the
+/// guest's 16.
+pub const MAX_LINE_VIEWS: usize = 16;
 
 /// How the host draws a draw's Bresenham lines wider than its widest
 /// (GZ34a): `width / part` lines `part` pixels wide.
@@ -53,10 +58,13 @@ pub struct LineParts {
     pub width: u32,
     /// The host's width of each part, a divisor of `width`.
     pub part: u32,
-    /// Half the width and half the height of the draw's viewport, the
+    /// GZ34d: the draw's viewports the parts are drawn in: 1, its first,
+    /// unless its vertex shader picks one, then each of the draw's.
+    pub views: u32,
+    /// Half the width and half the height of each of those viewports, the
     /// bits of each float: the scale from normalised device coordinates to
-    /// pixels.
-    pub scale: [u32; 2],
+    /// pixels. Those past `views` are 0.
+    pub scales: [[u32; 2]; MAX_LINE_VIEWS],
 }
 
 impl LineParts {
@@ -64,25 +72,43 @@ impl LineParts {
     /// `most`, in a viewport `viewport` (its width and height) pixels, or
     /// `None` where the host draws it whole. The width is rounded to the
     /// nearest whole pixel, as a Bresenham line's is; each part is the
-    /// widest divisor of it the host draws, so the parts are as few as
-    /// the host allows and none overlaps another.
-    pub fn of(width: f32, most: f32, viewport: (f32, f32)) -> Option<LineParts> {
+    /// widest divisor of it the host draws whose parts move by whole
+    /// pixels, so the parts are as few as that allows and none overlaps
+    /// another.
+    ///
+    /// GZ34d (N2 of #2268): a part moves `(part - width) / 2` plus whole
+    /// parts, a half pixel where the width is even and the part odd (6 in
+    /// parts of 3 at -1.5 and 1.5). A host that takes a line's ends by the
+    /// diamond-exit rule on the line's own centre, as lavapipe does for
+    /// every width, decides the end of a part moved by a half pixel on
+    /// another fraction across the minor axis than the whole line's, and
+    /// gains or loses the end pixel there. A move by whole pixels keeps
+    /// every fraction, so an even width takes even parts (6 on a widest of
+    /// 4 is three parts of 2, 10 on 8 five of 2); a part of a half-pixel
+    /// move is left only where no even part fits.
+    ///
+    /// `viewports` are the width and height of each viewport the parts
+    /// are drawn in (GZ34d), at most [`MAX_LINE_VIEWS`] of them taken.
+    pub fn of(width: f32, most: f32, viewports: &[(f32, f32)]) -> Option<LineParts> {
         if width <= most {
             return None;
         }
         let width = (width + 0.5).floor().max(1.0) as u32;
         let most = (most.floor() as u32).max(1);
-        let part = (1..=most.min(width))
-            .rev()
-            .find(|p| width.is_multiple_of(*p))
+        let divisors = || (1..=most.min(width)).rev().filter(|p| width.is_multiple_of(*p));
+        let part = divisors()
+            .find(|p| (width - p).is_multiple_of(2))
+            .or_else(|| divisors().next())
             .unwrap_or(1);
+        let mut scales = [[0; 2]; MAX_LINE_VIEWS];
+        for (s, v) in scales.iter_mut().zip(viewports) {
+            *s = [(v.0.abs() / 2.0).to_bits(), (v.1.abs() / 2.0).to_bits()];
+        }
         Some(LineParts {
             width,
             part,
-            scale: [
-                (viewport.0.abs() / 2.0).to_bits(),
-                (viewport.1.abs() / 2.0).to_bits(),
-            ],
+            views: viewports.len().clamp(1, MAX_LINE_VIEWS) as u32,
+            scales,
         })
     }
 
@@ -97,23 +123,27 @@ impl LineParts {
         (k * self.part) as f32 + (self.part as f32 - self.width as f32) / 2.0
     }
 
-    /// The viewports the host takes for the parts: twice [`count`], the
-    /// parts of a y-major line and then those of an x-major one.
+    /// The viewports the host takes for the parts: for each of the
+    /// [`views`], twice [`count`], the parts of a y-major line and then
+    /// those of an x-major one.
     ///
     /// [`count`]: LineParts::count
+    /// [`views`]: LineParts::views
     pub fn viewports(&self) -> u32 {
-        2 * self.count()
+        2 * self.count() * self.views
     }
 
-    /// The move (x, y) of the draw's viewport `at` of the
-    /// [`LineParts::viewports`]: along x by part `at`'s offset, or along y
-    /// by part `at - count`'s.
-    pub fn viewport(&self, at: u32) -> (f32, f32) {
+    /// The draw's viewport whose move viewport `at` of the
+    /// [`LineParts::viewports`] is, and the move (x, y): along x by part
+    /// `k`'s offset at `k`, or along y by part `k - count`'s, `k` counted
+    /// from the first of that viewport's.
+    pub fn viewport(&self, at: u32) -> (u32, (f32, f32)) {
         let n = self.count();
+        let (view, at) = (at / (2 * n), at % (2 * n));
         if at < n {
-            (self.offset(at), 0.0)
+            (view, (self.offset(at), 0.0))
         } else {
-            (0.0, self.offset(at - n))
+            (view, (0.0, self.offset(at - n)))
         }
     }
 }
@@ -121,12 +151,15 @@ impl LineParts {
 /// What the geometry shader passes through from the vertex shader: the
 /// places (location, component) of its scalar user varyings, the size of
 /// its `ClipDistance` (0 for none), and whether the fragment shader reads
-/// `PrimitiveId`.
+/// `PrimitiveId`; and (GZ34d) the place where a vertex shader that writes
+/// the layer and the viewport writes them again as one float,
+/// `layer * 16 + viewport` ([`super::Interface::layer_varying`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LineStage<'a> {
     pub varyings: &'a [(u32, u32)],
     pub clip_distances: u32,
     pub primitive_id: bool,
+    pub layer: Option<(u32, u32)>,
 }
 
 /// The geometry shader of [`LineParts`] `parts` behind a vertex shader of
@@ -168,6 +201,19 @@ pub fn wide_lines(stage: &LineStage, parts: &LineParts) -> Vec<u32> {
             builtin(&mut m, num::SC_OUTPUT, &int, num::BUILTIN_PRIMITIVE_ID),
         )
     });
+    // GZ34d: `Layer` out, and the layer and viewport float in.
+    let layer_out = stage
+        .layer
+        .map(|_| builtin(&mut m, num::SC_OUTPUT, &int, BUILTIN_LAYER));
+    let layer_vars = stage.layer.zip(layer_out).map(|((location, component), o)| {
+        let i = m.variable(num::SC_INPUT, &two(&float));
+        m.decorate(i, num::DEC_LOCATION, &[location]);
+        if component != 0 {
+            m.decorate(i, num::DEC_COMPONENT, &[component]);
+        }
+        interface.push(i);
+        (i, o)
+    });
     let mut varyings: Vec<(Id, Id)> = Vec::new();
     for &(location, component) in stage.varyings {
         let mut place = |m: &mut Module, storage: u32, t: &Type| {
@@ -190,13 +236,39 @@ pub fn wide_lines(stage: &LineStage, parts: &LineParts) -> Vec<u32> {
         let p = m.emit(op::ACCESS_CHAIN, &ptr, &[var, at]);
         m.emit(op::LOAD, t, &[p])
     };
+    // GZ34d: the layer and the viewport the vertex shader picks, from
+    // the first vertex, a viewport past the draw's count being its first
+    // (GZ28l); else viewport 0.
+    let zero = m.constant_i32(0);
+    let (layer, view) = match (stage.layer, layer_vars) {
+        (Some(_), Some((i, _))) => {
+            let word = element(&mut m, i, &float, 0);
+            let word = m.emit(op::CONVERT_F_TO_S, &int, &[word]);
+            let fifteen = m.constant_i32(15);
+            let four = m.constant_i32(4);
+            let view = m.emit(op::BITWISE_AND, &int, &[word, fifteen]);
+            let layer = m.emit(op::SHIFT_RIGHT_ARITHMETIC, &int, &[word, four]);
+            let views = m.constant_i32(parts.views as i32);
+            let inside = m.emit(op::S_LESS_THAN, &Type::Bool, &[view, views]);
+            let view = m.emit(op::SELECT, &int, &[inside, view, zero]);
+            (Some(layer), view)
+        }
+        _ => (None, zero),
+    };
+    // The scale of that viewport: a constant for each of the views.
+    let mut scale = [0; 2];
+    for (axis, s) in scale.iter_mut().enumerate() {
+        *s = m.constant_f32(f32::from_bits(parts.scales[0][axis]));
+        for at in 1..parts.views {
+            let this = m.constant_f32(f32::from_bits(parts.scales[at as usize][axis]));
+            let atc = m.constant_i32(at as i32);
+            let hit = m.emit(op::I_EQUAL, &Type::Bool, &[view, atc]);
+            *s = m.emit(op::SELECT, &float, &[hit, this, *s]);
+        }
+    }
     // The two ends, their window coordinates less the viewport's offset,
     // and the major axis: x-major where |dx| >= |dy| (Vulkan's x-major
     // segments have a slope in [-1, 1]).
-    let scale = [
-        f32::from_bits(parts.scale[0]),
-        f32::from_bits(parts.scale[1]),
-    ];
     let ends = [
         element(&mut m, pos_in, &v4, 0),
         element(&mut m, pos_in, &v4, 1),
@@ -207,8 +279,7 @@ pub fn wide_lines(stage: &LineStage, parts: &LineParts) -> Vec<u32> {
         for axis in 0..2 {
             let c = m.emit(op::COMPOSITE_EXTRACT, &float, &[*p, axis as u32]);
             let ndc = m.emit(op::F_DIV, &float, &[c, w]);
-            let s = m.constant_f32(scale[axis]);
-            window[end][axis] = m.emit(op::F_MUL, &float, &[ndc, s]);
+            window[end][axis] = m.emit(op::F_MUL, &float, &[ndc, scale[axis]]);
         }
     }
     let mut delta = [0; 2];
@@ -222,14 +293,20 @@ pub fn wide_lines(stage: &LineStage, parts: &LineParts) -> Vec<u32> {
         &[delta[0], delta[1]],
     );
     // This invocation's part, in the viewport that moves it across the
-    // minor axis: y for an x-major line and x for a y-major one.
+    // minor axis: y for an x-major line and x for a y-major one, among
+    // the moves of its view.
     let k = m.emit(op::LOAD, &int, &[invocation]);
     let count = m.constant_i32(parts.count() as i32);
-    let zero = m.constant_i32(0);
     let past = m.emit(op::SELECT, &int, &[x_major, count, zero]);
     let at = m.emit(op::I_ADD, &int, &[k, past]);
+    let stride = m.constant_i32(2 * parts.count() as i32);
+    let first = m.emit(op::I_MUL, &int, &[view, stride]);
+    let at = m.emit(op::I_ADD, &int, &[at, first]);
     for (end, p) in ends.iter().enumerate() {
         m.emit_void(op::STORE, &[viewport, at]);
+        if let (Some(value), Some((_, o))) = (layer, layer_vars) {
+            m.emit_void(op::STORE, &[o, value]);
+        }
         m.emit_void(op::STORE, &[pos_out, *p]);
         for &(i, o) in &varyings {
             let v = element(&mut m, i, &float, end as u32);

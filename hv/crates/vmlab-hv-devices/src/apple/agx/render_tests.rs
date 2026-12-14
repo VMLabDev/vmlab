@@ -2655,9 +2655,25 @@ fn a_point_past_the_hosts_largest_point_is_refused_by_name() {
 /// word, `st_var` at the UVS index after the point size, and the `Output
 /// Select` names it; without, the shader writes none.
 fn two_viewport_scene(word: Option<u32>) -> Scene {
+    two_viewport_scene_of(word, None)
+}
+
+/// GZ34d: [`two_viewport_scene`], or with `lines` (the `Line width`
+/// word) its draw two Bresenham lines across each half instead of the
+/// triangle: a shallow one and a steep one.
+fn two_viewport_scene_of(word: Option<u32>, lines: Option<u64>) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
-    let vertices = [[-0.5, -0.5], [0.5, -0.5], [0.0, 0.5]];
-    let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let (scene, vertices) = match lines {
+        None => {
+            let vertices = vec![[-0.5, -0.5], [0.5, -0.5], [0.0, 0.5]];
+            let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+            (scene, vertices)
+        }
+        Some(width) => {
+            let vertices = vec![[-0.613, -0.307], [0.587, 0.091], [0.109, -0.693], [-0.203, 0.611]];
+            (lines_scene(&vertices, width), vertices)
+        }
+    };
     let write = |va: u64, bytes: &[u8]| {
         scene
             .memory
@@ -2729,7 +2745,11 @@ fn two_viewport_scene(word: Option<u32>) -> Scene {
         pack("Fragment control", &[("Scissor enable", 1)]),
         pack(
             "Fragment face",
-            &[("Depth function", 7), ("Disable depth write", 1)],
+            &[
+                ("Depth function", 7),
+                ("Disable depth write", 1),
+                ("Line width", lines.unwrap_or(15)),
+            ],
         ),
         pack(
             "Fragment face",
@@ -2751,7 +2771,13 @@ fn two_viewport_scene(word: Option<u32>) -> Scene {
         ));
     }
     record.extend([
-        pack("Cull", &[("Flat shading vertex", 3)]),
+        pack(
+            "Cull",
+            &[
+                ("Flat shading vertex", 3),
+                ("Primitive MSAA", u64::from(lines.is_some())),
+            ],
+        ),
         pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
         pack("Fragment Shader Word 1", &[("Pipeline", rel(FS_WORDS))]),
         pack("Fragment Shader Word 2", &[]),
@@ -2763,7 +2789,11 @@ fn two_viewport_scene(word: Option<u32>) -> Scene {
     s.barrier(false)
         .vertex_shader(rel(VS_WORDS), if layered { 6 } else { 5 })
         .ppp((RECORDS, record.len() as u64 / 4));
-    s.draw(6, 3, 0);
+    if lines.is_some() {
+        s.draw(1, vertices.len() as u64, 0);
+    } else {
+        s.draw(6, 3, 0);
+    }
     s.terminate();
     write(STREAM, &s.words);
     scene
@@ -10043,6 +10073,72 @@ fn a_wide_line_in_parts_with_its_ends_near_a_tie_differs_at_most_at_an_end() {
                     near_end,
                     "{name}: {line:?} in parts of {most} differs at ({x}, {y}), not at an end"
                 );
+            }
+        }
+    }
+}
+
+/// GZ34d (refused by name in GZ34a): a draw of two viewports, its wide
+/// Bresenham lines drawn in parts, gives the pixels of the lines the host
+/// draws whole: with a vertex shader that picks no viewport (the lines in
+/// the first), and with one that writes the layer and viewport word for
+/// viewport 0 and for viewport 1 (the right half, scissored to its top),
+/// whose layer and viewport the geometry shader of the parts carries. 16
+/// pixels on a widest of 8 and 5, and 8 on 4, which RADV compares too.
+#[test]
+fn a_draw_of_two_viewports_draws_its_wide_lines_in_parts() {
+    for word in [None, Some(0), Some(0x0001_0000)] {
+        for (width, limits) in [(16u64, &[8.0, 5.0][..]), (8, &[4.0][..])] {
+            let w = width * 16 - 1;
+            let scene = two_viewport_scene_of(word, Some(w));
+            let mut whole = VulkanRenderer::new(scene.memory.clone(), node());
+            if open(&mut whole).is_none() {
+                return;
+            }
+            let widest = whole.limit_line_width(f32::MAX);
+            let notes = run_job(&scene, &mut whole);
+            assert!(notes.is_empty(), "whole {word:?} {width}: {notes:?}");
+            let reference = read(&scene, LINEAR, (HEIGHT * STRIDE) as usize);
+            // The lines land in the half the word names.
+            let drawn = |image: &[u8], left: bool| {
+                (0..HEIGHT).any(|y| {
+                    (0..WIDTH)
+                        .filter(|x| (*x < WIDTH / 2) == left)
+                        .any(|x| {
+                            let at = (y * STRIDE + 4 * x) as usize;
+                            near(
+                                [image[at], image[at + 1], image[at + 2], image[at + 3]],
+                                TRI_COLOUR,
+                            )
+                        })
+                })
+            };
+            let right = word == Some(0x0001_0000);
+            for most in limits {
+                let scene = two_viewport_scene_of(word, Some(w));
+                let mut parts = VulkanRenderer::new(scene.memory.clone(), node());
+                open(&mut parts).expect("the device opened once");
+                parts.limit_line_width(*most);
+                let notes = run_job(&scene, &mut parts);
+                assert!(notes.is_empty(), "parts of {most}, {word:?} {width}: {notes:?}");
+                let got = read(&scene, LINEAR, (HEIGHT * STRIDE) as usize);
+                assert!(drawn(&got, !right), "{word:?} {width} in parts of {most}: not drawn");
+                assert!(!drawn(&got, right), "{word:?} {width} in parts of {most}: the other half");
+                if widest.is_some_and(|w| w >= width as f32) {
+                    let differ = (0..HEIGHT)
+                        .flat_map(|y| (0..WIDTH).map(move |x| (x, y)))
+                        .filter(|&(x, y)| {
+                            let at = (y * STRIDE + 4 * x) as usize;
+                            got[at..at + 4] != reference[at..at + 4]
+                        })
+                        .collect::<Vec<_>>();
+                    assert!(
+                        differ.is_empty(),
+                        "{word:?} {width} in parts of {most}: {} pixels differ, first {:?}",
+                        differ.len(),
+                        &differ[..differ.len().min(8)]
+                    );
+                }
             }
         }
     }
