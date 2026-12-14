@@ -681,7 +681,7 @@ U0 VaHandleCtrl()
     VaEnd;
     Sleep(200);
     if (!StrCmp(mode,"reboot")) Reboot;
-    // PIIX4 PM1a control: SLP_EN with the S5 type QEMU's i440fx uses.
+    // vmlab-hv powers off when PM1a control has SLP_EN set and SLP_TYP 0.
     OutU16(0x604,0x2000);
     Sleep(2000);
     VaSendError(-1,"shutdown: power-off did not take");
