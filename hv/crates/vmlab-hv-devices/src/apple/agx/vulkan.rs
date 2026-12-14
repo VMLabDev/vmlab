@@ -3188,11 +3188,11 @@ impl Gpu {
 
     /// Open the device of `node`, check GH1 and GH2, and import guest RAM.
     pub fn open(node: &Node, memory: &GuestMemory, mode: ImportMode) -> VkResult<Self> {
+        #[cfg(test)]
+        test_drivers::pin(node)?;
         // SAFETY: the loader is called with structures ash builds and with
         // handles of this instance; every object is destroyed on failure
         // or by Drop.
-        #[cfg(test)]
-        test_drivers::pin(node)?;
         unsafe {
             let entry = ash::Entry::load().map_err(|e| format!("the Vulkan loader: {e}"))?;
             let app = vk::ApplicationInfo::default()
