@@ -88,6 +88,24 @@ include the original code and message in their generic error report.
 Unknown outcomes are malformed, since a consumer cannot classify them as
 success or failure.
 
+## KVM memory balloon
+
+The server advertises `balloon` only when the machine has the device.
+Without it both commands return `unsupported`.
+
+- `{"command":"set_balloon_target","target_mib":768}` asks the guest to
+  keep 768 MiB. The full boot RAM size deflates the balloon. A target
+  above boot RAM or requiring more than 32 bits of 4 KiB pages returns
+  `invalid_argument` without changing the target. An `ok` reply confirms
+  the request. The guest adjusts asynchronously.
+- `{"command":"balloon_stats"}` returns outcome `balloon_stats` with
+  `target_mib`, `actual_bytes` (boot RAM less the pages the driver holds),
+  `released_bytes` (cumulative inflation and free page releases) and
+  `stats` (the last array of virtio tag and value pairs, initially empty).
+  The read returns any held buffer to request another sample without waiting.
+- `{"type":"event","event":"balloon_changed","actual_bytes":805306368}`
+  reports a change in the actual guest size, including partial progress.
+
 ## Capabilities and events
 
 Unknown capability strings decode as `Capability::Unknown(String)`.

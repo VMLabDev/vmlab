@@ -190,6 +190,7 @@ fn observe(
         Event::Suspend => "SUSPEND",
         Event::Wakeup => "WAKEUP",
         Event::DeviceDeleted { .. } => "DEVICE_DELETED",
+        Event::BalloonChanged { .. } => return,
         Event::Exiting { .. } | Event::DiagnosticsDumped { .. } | Event::DebugStopped { .. } => {
             return;
         }
@@ -229,6 +230,7 @@ async fn call(client: &Arc<Mutex<Client>>, command: Command) -> Result<Option<Ru
 fn refused(what: &str, outcome: Outcome) -> Result<Option<RunState>> {
     match outcome {
         Outcome::Debug { .. } => Err(anyhow!("unexpected debugger reply to `{what}`")),
+        Outcome::BalloonStats { .. } => Err(anyhow!("unexpected balloon reply to `{what}`")),
         Outcome::Ok { status } => Ok(status),
         Outcome::Error { code, message } => Err(anyhow!(
             "vmlab-hv refused `{what}`: {message} ({})",
