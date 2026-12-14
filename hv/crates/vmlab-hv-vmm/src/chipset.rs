@@ -17,7 +17,7 @@ use vmlab_hv_devices::chipset::{
     rtc::Rtc,
     smbus::Smbus,
 };
-use vmlab_hv_devices::{BusDevice, IrqLine, PciDevice};
+use vmlab_hv_devices::{BusDevice, IrqLine, PciDevice, Snapshot};
 
 use crate::{error::VmmError, layout::MemLayout, q35::PirqRouter};
 
@@ -227,21 +227,29 @@ impl vmlab_hv_devices::Snapshot for ChipsetRegisters {
         Ok(bytes)
     }
     fn restore_state(&mut self, bytes: &[u8]) -> Result<(), vmlab_hv_devices::DeviceError> {
-        let smi = if self.0.bridge.is_some() {
-            if bytes.len() != 13 {
-                return Err(vmlab_hv_devices::DeviceError::State(
-                    "invalid pc platform state".into(),
-                ));
-            }
-            *self.0.fast_a20.lock() = bytes[12];
-            &bytes[..12]
+        if self.0.bridge.is_some() {
+            restore_pc_registers(&self.0.smi, &self.0.fast_a20, bytes)?;
         } else {
-            bytes
-        };
-        self.0.smi.lock().restore_state(smi)?;
+            self.0.smi.lock().restore_state(bytes)?;
+        }
         self.0.smi_pending.store(false, Ordering::SeqCst);
         Ok(())
     }
+}
+
+fn restore_pc_registers(
+    smi: &Mutex<crate::smm::SmiControl>,
+    fast_a20: &Mutex<u8>,
+    bytes: &[u8],
+) -> Result<(), vmlab_hv_devices::DeviceError> {
+    if bytes.len() != 13 {
+        return Err(vmlab_hv_devices::DeviceError::State(
+            "invalid pc platform state".into(),
+        ));
+    }
+    smi.lock().restore_state(&bytes[..12])?;
+    *fast_a20.lock() = bytes[12];
+    Ok(())
 }
 
 impl Chipset {
@@ -702,6 +710,24 @@ fn install_irq_routes(vm: &VmFd) -> Result<(), VmmError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pc_restore_validates_smi_before_changing_fast_a20() {
+        let smi = Mutex::new(crate::smm::SmiControl::default());
+        let fast_a20 = Mutex::new(2);
+        let before = smi.lock().save_state().unwrap();
+        let mut state = before.clone();
+        state.push(0);
+        state[1] = 2; // Invalid SMI lock flag.
+        assert!(restore_pc_registers(&smi, &fast_a20, &state).is_err());
+        assert_eq!(*fast_a20.lock(), 2);
+        assert_eq!(smi.lock().save_state().unwrap(), before);
+
+        state[1] = 1;
+        restore_pc_registers(&smi, &fast_a20, &state).unwrap();
+        assert_eq!(*fast_a20.lock(), 0);
+        assert_eq!(smi.lock().save_state().unwrap(), &state[..12]);
+    }
 
     #[test]
     #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
