@@ -1136,6 +1136,12 @@ fn run_parsed(
                     bits: env.sample_id as u32 as u64,
                     width: 32,
                 },
+                // GZ33z: an invocation of the executor covers its one
+                // sample.
+                Some(num::BUILTIN_SAMPLE_MASK) => Val::Composite(vec![Val::Int {
+                    bits: 1u64 << (env.sample_id.clamp(0, 31) as u32),
+                    width: 32,
+                }]),
                 // GZ30b: the executor's point is a square of
                 // [`POINT_SIDE`] pixels at the origin, its coordinate from
                 // the upper left.
