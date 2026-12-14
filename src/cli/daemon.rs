@@ -32,17 +32,8 @@ pub fn abs_path(path: &Path) -> Result<PathBuf> {
 /// user, auto-started by the CLI).
 pub async fn ensure_supervisor() -> Result<SupClient> {
     let sock = crate::paths::supervisor_socket();
-    if let Ok(client) = SupClient::connect(&sock).await {
-        if client.send(SupRequest::Ping {}).await.is_ok() {
-            same_build(
-                "the running vmlabd",
-                client.send(SupRequest::Version {}).await.ok(),
-            )?;
-            return Ok(client);
-        }
-        // Something holds the socket and will not serve: a supervisor on its
-        // way out. A new one cannot bind until it has gone.
-        wait_supervisor_gone(&sock).await;
+    if let Some(client) = existing_supervisor(&sock).await? {
+        return Ok(client);
     }
 
     // The supervisor does not start on a host config that does not load.
@@ -64,14 +55,15 @@ pub async fn ensure_supervisor() -> Result<SupClient> {
         Err(err) => return Err(err).context("launching the vmlabd scope"),
     };
 
-    let startup_wait = std::time::Duration::from_secs(10);
-    let mut deadline = tokio::time::Instant::now() + startup_wait;
+    let mut deadline = tokio::time::Instant::now() + SUPERVISOR_WAIT;
     while tokio::time::Instant::now() < deadline {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if let Ok(client) = SupClient::connect(&sock).await
-            && client.send(SupRequest::Ping {}).await.is_ok()
-        {
-            return Ok(client);
+        if let Ok(client) = SupClient::connect(&sock).await {
+            match tokio::time::timeout_at(deadline, client.send(SupRequest::Ping {})).await {
+                Ok(Ok(_)) => return Ok(client),
+                Ok(Err(_)) => {}
+                Err(_) => break,
+            }
         }
         if let Some(child) = &mut scoped
             && let Some(status) = child.try_wait().context("checking the vmlabd scope")?
@@ -79,13 +71,58 @@ pub async fn ensure_supervisor() -> Result<SupClient> {
             tracing::debug!(%status, "scoped vmlabd exited before readiness, trying direct spawn");
             spawn_supervisor(false).context("spawning vmlabd without a systemd scope")?;
             scoped = None;
-            deadline = tokio::time::Instant::now() + startup_wait;
+            deadline = tokio::time::Instant::now() + SUPERVISOR_WAIT;
         }
     }
     bail!(
         "supervisor did not come up — check {}",
         crate::paths::state_dir().join("vmlabd.log").display()
     )
+}
+
+const SUPERVISOR_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// During teardown the supervisor keeps serving and rejects ping with
+/// Conflict. Only that reply warrants waiting for a potentially long stop.
+async fn existing_supervisor(sock: &Path) -> Result<Option<SupClient>> {
+    let notice = tokio::time::Instant::now() + SHUTDOWN_NOTICE;
+    let mut noticed = false;
+    let log = crate::paths::state_dir().join("vmlabd.log");
+    while let Ok(client) = SupClient::connect(sock).await {
+        let deadline = tokio::time::Instant::now() + SUPERVISOR_WAIT;
+        let ping = tokio::time::timeout_at(deadline, client.send(SupRequest::Ping {}))
+            .await
+            .with_context(|| {
+                format!(
+                    "vmlabd did not answer ping within {}s — check {}",
+                    SUPERVISOR_WAIT.as_secs(),
+                    log.display()
+                )
+            })?;
+        match ping {
+            Ok(_) => {
+                let version = tokio::time::timeout_at(deadline, client.send(SupRequest::Version {}))
+                    .await
+                    .with_context(|| {
+                        format!("vmlabd did not answer version — check {}", log.display())
+                    })?;
+                same_build("the running vmlabd", version.ok())?;
+                return Ok(Some(client));
+            }
+            Err(e) if e.code() == crate::proto::ErrorCode::Conflict => {
+                if !noticed && tokio::time::Instant::now() >= notice {
+                    eprintln!("vmlabd is stopping its labs' machines; waiting for it to exit");
+                    noticed = true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            Err(e) => {
+                return Err(remote(e))
+                    .with_context(|| format!("vmlabd ping failed — check {}", log.display()));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// When `vmlab daemon stop` says it is still waiting: the supervisor releases
@@ -405,6 +442,67 @@ pub fn cmd_daemon(cmd: DaemonCmd) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::UnixListener;
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_supervisor_has_a_ping_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("vmlabd.sock");
+        let _listener = UnixListener::bind(&sock).unwrap();
+        let result = tokio::time::timeout(SUPERVISOR_WAIT * 2, existing_supervisor(&sock))
+            .await
+            .expect("silent listener blocked the CLI");
+        let error = result.err().expect("expected a ping timeout").to_string();
+        assert!(error.contains("did not answer ping"), "{error}");
+        assert!(error.contains("vmlabd.log"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn disconnected_ping_is_not_a_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("vmlabd.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let disconnect = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            BufReader::new(stream)
+                .lines()
+                .next_line()
+                .await
+                .unwrap()
+                .unwrap();
+        };
+        let probe = tokio::time::timeout(SUPERVISOR_WAIT, existing_supervisor(&sock));
+        let ((), result) = tokio::join!(disconnect, probe);
+        let error = result.unwrap().err().expect("expected a ping failure");
+        assert!(error.to_string().contains("ping failed"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn supervisor_conflict_waits_for_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("vmlabd.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let shutdown = async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            let req: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let reply = crate::proto::Message::Resp {
+                id: req["id"].as_u64().unwrap(),
+                ok: None,
+                err: Some("vmlabd is shutting down".into()),
+                code: Some(crate::proto::ErrorCode::Conflict),
+            };
+            let line = serde_json::to_string(&reply).unwrap() + "\n";
+            stream.write_all(line.as_bytes()).await.unwrap();
+        };
+        let ((), result) = tokio::join!(shutdown, existing_supervisor(&sock));
+        assert!(result.unwrap().is_none());
+    }
 
     /// `up` prints one line for each orphaned guest the supervisor ended
     /// (lab-lifecycle-2 F16), and none for a reply of an older supervisor.
