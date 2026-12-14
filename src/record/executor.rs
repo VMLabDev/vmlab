@@ -434,11 +434,15 @@ mod tests {
         unreachable!("the last attempt returns or panics")
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn stop_returns_when_the_encoder_stops_reading() {
         let dir = tempfile::tempdir().unwrap();
         let server = fake::spawn(16, 16, vec![]);
         let rec = start_with_encoder_script(dir.path(), &server, "exec sleep infinity").await;
+        // The clock is paused only now: a paused clock jumps ahead whenever
+        // the runtime is idle, and would end the VNC handshake's deadline
+        // while the fake server's answer is still on its way.
+        tokio::time::pause();
         // Even before the first tick, finalization owes at least one frame.
         // The default frame is larger than the pipe and the child never reads.
         let error = tokio::time::timeout(Duration::from_secs(60), rec.stop())

@@ -11,11 +11,20 @@ export SOURCE_DATE_EPOCH=1749578690 LC_ALL=C TZ=UTC PYTHONDONTWRITEBYTECODE=1
 umask 022
 mkdir -p "$CACHE" "$OUT"
 archive="$CACHE/seabios-$VERSION.tar.gz"
+# Only a verified archive enters the cache, and one that fails its digest
+# (left by an older script) is downloaded again rather than kept.
+if [[ -f "$archive" ]] && ! echo "$SHA256  $archive" | sha256sum -c --quiet - >/dev/null 2>&1; then
+  echo "build-seabios: cached $(basename "$archive") fails its digest; downloading it again" >&2
+  rm -f "$archive"
+fi
 if [[ ! -f "$archive" ]]; then
-  curl -fSL --retry 3 "https://www.seabios.org/downloads/seabios-$VERSION.tar.gz" -o "$archive.tmp"
+  rm -f "$archive.tmp"
+  curl -fSL --retry 3 "https://www.seabios.org/downloads/seabios-$VERSION.tar.gz" -o "$archive.tmp" ||
+    { rm -f "$archive.tmp"; echo "build-seabios: error: download failed: seabios-$VERSION.tar.gz" >&2; exit 1; }
+  echo "$SHA256  $archive.tmp" | sha256sum -c --quiet - ||
+    { rm -f "$archive.tmp"; echo "build-seabios: error: digest mismatch: seabios-$VERSION.tar.gz" >&2; exit 1; }
   mv "$archive.tmp" "$archive"
 fi
-echo "$SHA256  $archive" | sha256sum -c --quiet -
 work="$(mktemp -d "$CACHE/build.XXXXXX")"
 [ -n "$work" ] && [ -d "$work" ] || { echo "VML-88: work is empty or missing" >&2; exit 1; }
 # shellcheck disable=SC2064

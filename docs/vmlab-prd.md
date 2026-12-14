@@ -1124,7 +1124,9 @@ implicitly; `vmlab container destroy` (or editing the `image =` line) clears
 the pin. **A writable layer cannot change image.** The scratch qcow2 is an
 overlayfs upper layer, valid only over the rootfs it was made on, so the
 manifest digest it was made over is recorded beside it
-(`.vmlab/containers/<name>/scratch-image`). When the pinned digest differs
+(`.vmlab/containers/<name>/scratch-image`). Each file is published by
+rename once complete, the digest first. If creation stops before the disk
+appears, the next start replaces any leftover digest. When the pinned digest differs
 while the layer exists (an edited `image =` line, or a tag pulled again to
 another digest), `up` and `container start` refuse to boot it. `up` refuses
 before starting anything when the new image is already cached, and at that
@@ -2947,7 +2949,11 @@ OCR, image matching, `send_keys`, `type_text` and the mouse use it, and so
 does the console recorder (§11.1), which reconnects across a restart or a
 restore like it does to RFB and draws the guest's own pointer where the guest
 puts it. vmlab-hv serves RFB on `vnc.sock` beside it for human viewers, so
-`vmlab console` and `gui = true` work unchanged.
+`vmlab console` and `gui = true` work unchanged. The lab daemon treats the
+display peer as untrusted: it takes a frame buffer only when it is shared
+memory (a memfd) at least as large as the surface it holds, and it gives up
+on a handshake on `display.sock` or `vnc.sock` that has not finished within
+10 s, and on a recording stream with no surface by then.
 
 **Snapshots.** Every snapshot records the hypervisor that took it. An online
 snapshot holds RAM and device state in that hypervisor's own format, so

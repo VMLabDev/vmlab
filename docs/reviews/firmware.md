@@ -402,6 +402,11 @@ These have no proving test, or are not faults.
   the cache before they check its hash. A bad download stays and fails every
   later run until it is removed by hand. `fetch-firmware.sh:104` says so in
   its message. The other two do not.
+  Fixed, card #2284: every firmware script (`build-ovmf.sh`,
+  `build-aavmf.sh`, `build-riscv-virt.sh`, `build-seabios.sh`,
+  `fetch-firmware.sh`) checks the `.tmp` download before it moves it into the
+  cache, and downloads a cached archive that fails its digest again
+  (`guest/tests/test_firmware_fetch.py`).
 - N6. A fw_cfg DMA read takes its length from the guest, up to 4 GiB, and
   fills guest memory in 4 KiB steps on the vCPU thread with the device locked
   (`fw_cfg.rs:241-252`, `smm/fwcfg.rs:193-207`). The guest stalls only
