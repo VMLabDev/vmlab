@@ -313,10 +313,13 @@ fn configure_of(surface_id: u64, width: u32, height: u32, stride: u32) -> Messag
     }
 }
 
-/// A buffer of `len` bytes to pass as a surface's descriptor.
+/// A memfd of `len` bytes to pass as a surface's descriptor, as vmlab-hv
+/// passes one.
 fn buffer_of(len: u64) -> File {
-    let file = tempfile::tempfile().expect("a buffer file");
-    file.set_len(len).expect("sizing the buffer file");
+    let fd = rustix::fs::memfd_create("vmlab-test-frame", rustix::fs::MemfdFlags::CLOEXEC)
+        .expect("a buffer memfd");
+    let file = File::from(fd);
+    file.set_len(len).expect("sizing the buffer memfd");
     file
 }
 
@@ -347,9 +350,33 @@ fn configure_refuses_a_surface_larger_than_the_protocol_limit() {
     }
     let largest = Surface::configure(
         &configure_of(1, 16_384, 4_096, 65_536),
-        vec![buffer_of(0).into()],
+        vec![buffer_of(256 << 20).into()],
     );
     assert!(largest.is_ok(), "the largest surface is still accepted");
+}
+
+/// Review N10 (docs/reviews/display.md): the pixels are read with `pread`
+/// from the descriptor the peer passed, on a blocking-pool thread under no
+/// deadline, so a descriptor of a file system that blocks would hold that
+/// thread. Only shared memory is taken: a pipe and a character device are
+/// refused, and so is a memfd smaller than the surface it is said to hold.
+#[test]
+fn configure_refuses_a_buffer_that_is_not_shared_memory() {
+    let (pipe, _writer) = std::io::pipe().expect("a pipe");
+    let null = File::open("/dev/null").expect("/dev/null");
+    for (what, fd) in [
+        ("a pipe", std::os::fd::OwnedFd::from(pipe)),
+        ("/dev/null", null.into()),
+    ] {
+        let refused = Surface::configure(&configure_of(1, 4, 4, 16), vec![fd]);
+        let error = format!("{:#}", refused.err().expect("refused"));
+        assert!(error.contains("not shared memory"), "{what}: {error}");
+    }
+    let short = Surface::configure(&configure_of(1, 4, 4, 16), vec![buffer_of(63).into()]);
+    let error = format!("{:#}", short.err().expect("a short buffer is refused"));
+    assert!(error.contains("63 bytes"), "{error}");
+    let exact = Surface::configure(&configure_of(1, 4, 4, 16), vec![buffer_of(64).into()]);
+    assert!(exact.is_ok(), "a memfd of the surface's size is taken");
 }
 
 /// The same refusal at the socket: a server that reconfigures to a width of
@@ -624,5 +651,43 @@ fn input_gives_up_on_a_server_that_stops_reading() {
     let error = format!("{:#}", input.send(&batch).unwrap_err());
     assert!(error.contains("display.sock"), "{error}");
     drop(stop);
+    server.join().unwrap();
+}
+
+/// Review N9 (docs/reviews/display.md): the stream's connect waits for the
+/// first configure under one deadline, not one per message. This server
+/// answers the Hello and then sends a cursor position every 10 ms and never
+/// a configure; a read timeout set once would be renewed by each of them.
+/// No clock is asserted on: without the deadline this test does not end.
+#[tokio::test]
+async fn the_stream_gives_up_on_a_server_that_never_configures() {
+    use vmlab_hv_display::{receive, send};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("display.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let Message::Hello { capabilities, .. } = receive(&stream).unwrap().message else {
+            panic!("the client opens with a Hello");
+        };
+        let hello = Message::Hello {
+            version: vmlab_hv_display::protocol::VERSION,
+            capabilities,
+        };
+        send(&stream, &hello, &[]).unwrap();
+        // Until the client has gone and a write fails.
+        let moved = Message::CursorState {
+            x: 1,
+            y: 1,
+            visible: true,
+        };
+        while send(&stream, &moved, &[]).is_ok() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    });
+    let refused = NativeStream::connect_within(&path, Duration::from_millis(100)).await;
+    let error = format!("{:#}", refused.err().expect("the server never configures"));
+    assert!(error.contains("display.sock"), "{error}");
     server.join().unwrap();
 }
