@@ -327,6 +327,44 @@ fn fw_cfg_low_half_dma_after_a_64_bit_one() {
 }
 
 #[test]
+fn smi_dma_read_far_past_its_item_is_refused_before_negotiating() {
+    let memory = GuestMemory::from_ranges(&[(GuestAddress(0), 0x40000)]).unwrap();
+    let mut fw = SmiFwCfg::new(FwCfg::new(memory.clone()), memory.clone()).unwrap();
+    let ok = selector(&mut fw, "etc/smi/features-ok");
+    let length = 0x20000u32;
+    memory
+        .write_slice(&vec![0xaa; length as usize], GuestAddress(0x2000))
+        .unwrap();
+    let mut descriptor = Vec::new();
+    descriptor.extend(((u32::from(ok) << 16) | 8 | 2).to_be_bytes());
+    descriptor.extend(length.to_be_bytes());
+    descriptor.extend(0x2000u64.to_be_bytes());
+    memory
+        .write_slice(&descriptor, GuestAddress(0x1000))
+        .unwrap();
+    fw.write(4, &0u32.to_be_bytes());
+    fw.write(8, &0x1000u32.to_be_bytes());
+    let mut completion = [0; 4];
+    memory
+        .read_slice(&mut completion, GuestAddress(0x1000))
+        .unwrap();
+    assert_eq!(completion, 1u32.to_be_bytes());
+    let mut untouched = vec![0; length as usize];
+    memory
+        .read_slice(&mut untouched, GuestAddress(0x2000))
+        .unwrap();
+    assert!(untouched.iter().all(|byte| *byte == 0xaa));
+    assert!(!fw.broadcast());
+    // The refused read did not consume the check: a real one still locks.
+    dma(&mut fw, &memory, ok, 2, 1);
+    let mut result = [0];
+    memory
+        .read_slice(&mut result, GuestAddress(0x2000))
+        .unwrap();
+    assert_eq!(result, [1]);
+}
+
+#[test]
 fn edk2_dma_negotiation() {
     let (mut fw, memory) = firmware();
     let request = selector(&mut fw, "etc/smi/requested-features");

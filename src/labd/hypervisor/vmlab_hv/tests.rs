@@ -49,6 +49,7 @@ fn container_launch(run: &Path) -> Launch {
 
 fn spec(run: &Path, machine: Launch) -> LaunchSpec {
     LaunchSpec {
+        ksm: false,
         label: "vmlab-hv:web".into(),
         machine,
         env: Default::default(),
@@ -261,10 +262,9 @@ async fn a_container_is_launched_from_its_description_and_controlled() {
 
     let hv = VmlabHv::new(Some(bin.clone()));
     assert_eq!(hv.emulator_binary("x86_64"), bin.display().to_string());
-    let running = hv
-        .start_emulator(spec(run, container_launch(run)))
-        .await
-        .expect("starts");
+    let mut launch = spec(run, container_launch(run));
+    launch.ksm = true;
+    let running = hv.start_emulator(launch).await.expect("starts");
 
     let args = std::fs::read_to_string(&argv).unwrap();
     assert_eq!(
@@ -279,6 +279,7 @@ async fn a_container_is_launched_from_its_description_and_controlled() {
     let description: vmlab_hv_proto::MachineDescription =
         serde_json::from_slice(&std::fs::read(run.join("machine.json")).unwrap()).unwrap();
     assert_eq!(description.name, "vmlab:lab1/web");
+    assert!(description.ksm);
     // The launch header leads the log, as QEMU's does.
     let log = std::fs::read_to_string(run.join("vmlab-hv.log")).unwrap();
     assert!(
