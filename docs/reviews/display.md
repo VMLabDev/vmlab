@@ -468,9 +468,9 @@ written down.
   `(row * w + col) * 4` in `u32`. It wraps for a rectangle of more than 2^30
   pixels. The bounds check on line 270 keeps it from reading outside the
   buffer.
-- N14. RFB server: a keysym that is not in the US table is dropped without a
-  message (`display/rfb.rs:150-155`, `336-445`). A viewer with another layout
-  loses those keys.
+- N14. Fixed in #2308. The RFB server warns once per connection when it
+  drops a keysym outside the US table. It omits the key value and continues
+  to forward supported keys (`vmlab-hv-display/src/rfb.rs`).
 - N15. Viewer: packets go to the event loop through an unbounded queue
   (`viewer/shell.rs:480-482`). Frames are limited by the three held buffers.
   Cursor shapes are not, so a guest that changes its cursor faster than the

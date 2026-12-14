@@ -432,7 +432,9 @@ format, then MSB-first transparency bits with each row rounded up to a byte.
 A hidden cursor has zero dimensions. LED-state carries one byte.
 
 KeyEvent maps X11 keysyms to US physical qcodes, including modifiers,
-navigation, F1-F12, and keypad keys. Unknown keysyms are ignored.
+navigation, F1-F12, and keypad keys. The server ignores unsupported keysyms
+and logs one warning per affected connection without including the key value.
+Subsequent supported keys still reach the guest.
 PointerEvent clamps coordinates to the framebuffer, forwards held buttons,
 and translates wheel-bit rising edges into Scroll. Clipboard input is consumed
 and ignored, with a 1 MiB limit. SetEncodings is limited to 256 encodings.
