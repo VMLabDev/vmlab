@@ -400,7 +400,9 @@ are choices and not faults.
 - N16. First-pass N8, N9, N10 and N12 still hold as written. N9's sentence
   about `capture_blocking` is corrected by F11.
   N8, N9 and N10 are fixed by card #2285. N12 remains (W040).
-- N17. F5's fix left one path: a `CpuCopy` while the current frame is
+- N17. Fixed by #2311. Capture now checks the sequence of the last frame
+  replacement, so delivering a leased CPU copy preserves pending damage.
+  F5's fix left one path: a `CpuCopy` while the current frame is
   `Pixels::Leased` adds 1 to `state.seq` outside the capture lock
   (`display/core.rs:669-673`). `capture` reads `seq`, calls
   `source.frame()`, which consumes the source's damage, and `replace` then

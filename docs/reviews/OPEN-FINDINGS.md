@@ -270,7 +270,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | F14 | A VGA mode of height 0 makes every publish fail | fixed | #1072 (`98350f65`) |
 | F15 | `gui = true` on a template build opens no viewer, and says the wrong thing | fixed | #1073 (`de0f189c`) |
 | N16 | First-pass N8–10 and N12 persist for stream and input peers | open | N8–10 fixed by #2285; N12 remains, `src/hvdisplay.rs:280` · W040 |
-| N17 | Leased CPU copy increments sequence separately | open | `hv/crates/vmlab-hv-display/src/core.rs:962` · W043 |
+| N17 | Leased CPU copy increments sequence separately | fixed | #2311 |
 | N18 | Pointer input captures full screens for dimensions | open | `src/labd/display/mod.rs:147` · W044 |
 | N19 | PNG conversion runs on async workers | open | `src/labd/hypervisor/vmlab_hv/display.rs:72` · W044 |
 | N20 | GPU captures still use RFB | open | `src/labd/display/mod.rs:122` · W044 |
@@ -1264,7 +1264,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W039 | Bound display peers and validate pixel descriptors | `display` N8, N9, N10 · `display-2` N16 | M | neither |
 | W040 | Input reconnect and event handling | `display` N11, N12 | M | neither |
 | W042 | Report unsupported keysyms | `display` N14 | S | neither |
-| W043 | CPU copy sequencing | `display-2` N17 | S | neither |
 | W044 | Reduce capture and PNG work | `display-2` N18, N19, N20 | M | VM |
 | W045 | Pointer and key delivery | `display-2` N21, N22, N30 | M | neither |
 | W046 | Viewer input and host compatibility | `display-2` N23, N28 | M | VM |
