@@ -361,7 +361,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N3 | su receives the account without an option terminator | open | `guest/agent/src/unix/login.rs:474` · W064 |
 | N4 | PAM script places environment in process arguments | open | `guest/agent/src/unix/login.rs:443` · W064 |
 | N5 | Root selects a login without password authentication | not a fault | `guest/agent/src/unix/login.rs:474` |
-| N6 | Terminal socket access depends on umask and directory privacy | open | `src/labd/vm_agent.rs:3254` · W065 |
+| N6 | Terminal socket access depends on umask and directory privacy | fixed | #2313 |
 | N7 | Directory iteration errors are skipped | open | `guest/agent/src/fileops.rs:407` · W066 |
 | N8 | Legacy JSON nesting consumes native stack | open | `guest/agent-legacy/src/json.c:84` · W067 |
 | N9 | Legacy integer parsing and window updates can wrap | open | `guest/agent-legacy/src/json.c:313` · W067 |
@@ -1287,7 +1287,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W062 | Bound boot control lines | `fuzz-coverage` O1 | S | neither |
 | W063 | Record decoding and memory use | `guest-agents` N1, N2 | M | neither |
 | W064 | Unix login arguments, identity and working directory | `guest-agents` N3, N4 · `guest-agents-2` N3, N4 | M | VM |
-| W065 | Terminal socket privacy | `guest-agents` N6 | S | neither |
 | W066 | Report iterator errors | `guest-agents` N7 · `guest-agents-2` N8 | S | neither |
 | W067 | Legacy parser limits and DOS stack | `guest-agents` N8, N9, N10 · `legacy-agents` N2 | M | VM |
 | W068 | Guest text in script and terminal output | `guest-agents` N13 · `wscript` N4 | M | neither |
