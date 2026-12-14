@@ -661,7 +661,10 @@ mod tests {
         for value in ["", "k", &"p".repeat(TrunkPsk::MIN_CHARS - 1)] {
             let source = format!("import <vmlab-host.wcl>\nhost {{ psk = \"{value}\" }}");
             let error = HostConfig::parse(&source, "<test>").unwrap_err();
-            assert!(error.to_string().contains("at least 32 characters"), "{error}");
+            assert!(
+                error.to_string().contains("at least 32 characters"),
+                "{error}"
+            );
             if !value.is_empty() {
                 assert!(!format!("{error:?}").contains(&format!("\"{value}\"")));
             }
@@ -669,7 +672,10 @@ mod tests {
         let value = "p".repeat(TrunkPsk::MIN_CHARS);
         let source = format!("import <vmlab-host.wcl>\nhost {{ psk = \"{value}\" }}");
         let host = HostConfig::parse(&source, "<test>").unwrap();
-        assert_eq!(host.psk.as_ref().map(TrunkPsk::expose), Some(value.as_str()));
+        assert_eq!(
+            host.psk.as_ref().map(TrunkPsk::expose),
+            Some(value.as_str())
+        );
     }
 
     #[test]
