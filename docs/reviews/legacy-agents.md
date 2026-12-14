@@ -479,10 +479,11 @@ code states. They are listed so that the lead can decide.
   `\f` into the letters `b`, `f`, and every `\u` escape into `?`, also one
   for an ASCII character. serde_json writes `\b`, `\f` and `\u00XX` for
   control characters only.
-- N12. The TempleOS agent says the power-off port is that of PIIX4 on
-  i440fx (`VmlabAgt.HC:626`), and the profile text says i440fx. x86 guests
-  run on vmlab-hv's q35 now. The port is right there too
-  (`hv/crates/vmlab-hv-vmm/src/pm.rs:18`). Only the words are old.
+- N12. Fixed by card #2365. The TempleOS power-off comment now describes
+  vmlab-hv's PM1a write (`VmlabAgt.HC:684`). The profile correctly names
+  i440fx. It selects `pc` (`src/profiles/shipped.wcl:134`), which uses
+  PIIX4 (`hv/crates/vmlab-hv-vmm/src/chipset.rs:296`). Sleep type 0
+  requests power-off (`hv/crates/vmlab-hv-devices/src/chipset/lpc.rs:302`).
 - N13. The agent socket of vmlab-hv is bound with the process umask and
   serves the first client that connects (`serial/socket.rs:19-37`). On the
   legacy tier that client can run commands as SYSTEM, or in ring 0 on
@@ -502,9 +503,9 @@ code states. They are listed so that the lead can decide.
   only where a grandchild holds the stdin pipe and does not read.
 - N18. On DOS a spawn that fails for another reason than "not found" gives
   exit 127 and no text (`plat_dos.c:232-237`, `265`).
-- N19. `guest/agent-legacy/README.md:10` says the agent advertises one
-  feature. The hello carries two, `exec` and `set_time`
-  (`agent.c:154`).
+- N19. Fixed by card #2365. `guest/agent-legacy/README.md:11` now lists
+  both features in the hello, `exec` and `set_time`
+  (`guest/agent-legacy/src/agent.c:160`).
 - N20. The ISA UART of vmlab-hv does not overrun: it takes host bytes only
   while the receive FIFO has room (`serial.rs:191-197`, `251-262`). So the
   polling agents lose no host byte while a command runs. The comment in

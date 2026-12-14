@@ -129,6 +129,17 @@ if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
 fi
 [ "$image_as_is" -eq 0 ] || [ "$version" = "$DRY_VERSION" ] \
   || die "--image-as-is is for the version $DRY_VERSION only: a real version is built in the image of its own build/Dockerfile"
+# Check the publish destination even when the checkout has stale tags or
+# origin is a mirror. Only exit 2 means the requested ref was absent.
+if [ "$version" != "$DRY_VERSION" ]; then
+  repo="${VMLAB_RELEASE_REPO:-VMLabDev/vmlab}"
+  if GIT_TERMINAL_PROMPT=0 git ls-remote --exit-code --refs --tags \
+      "https://github.com/$repo.git" "refs/tags/v$version" >/dev/null 2>&1; then
+    die "the tag v$version exists already on $repo"
+  else
+    [ "$?" -eq 2 ] || die "cannot check tag v$version on $repo: check GitHub access"
+  fi
+fi
 [ -n "$builder" ] || builder="$(hostname -s 2>/dev/null || uname -n)"
 out="${out:-$ROOT/target/release-local/v$version}"
 log "version $version at $commit, built on $builder, into $out"
