@@ -242,6 +242,53 @@ fn cpu_copy_captures_current_source_without_producer_publication() {
     h.join().unwrap().unwrap();
 }
 
+#[test]
+fn leased_cpu_copy_does_not_discard_an_in_flight_capture() {
+    use std::sync::Mutex;
+    use vmlab_hv_display::{BufferLease, Client, DisplayServer, Frame, FrameSource};
+
+    struct DirtySource(Mutex<Option<(Arc<Client>, u64)>>);
+    impl FrameSource for DirtySource {
+        fn frame(&self) -> std::io::Result<Frame> {
+            if let Some((client, surface)) = self.0.lock().unwrap().take() {
+                // Complete the copy after consuming damage but before replace.
+                let dirty = frame(9, 4, 3);
+                client.cpu_copy(surface)?;
+                ready(&client);
+                return Ok(dirty);
+            }
+            let mut initial = frame(1, 4, 3);
+            initial.pixels = Pixels::Leased {
+                buffers: Arc::new(vec![Arc::new(File::open("/dev/zero")?.into())]),
+                buffer: 0,
+                acquire: None,
+                lease: BufferLease::new(),
+                cpu: None,
+                readback: Arc::new(|| Ok(vec![1; 48])),
+            };
+            Ok(initial)
+        }
+
+        fn readback(&self, _: &Frame) -> std::io::Result<Vec<u8>> {
+            unreachable!()
+        }
+    }
+
+    let source = Arc::new(DirtySource(Mutex::new(None)));
+    let server = DisplayServer::new(source.clone(), Arc::new(Sink::default())).unwrap();
+    let (c, worker) = client(&server, C::FRAMES | C::CPU_COPY);
+    let c = Arc::new(c);
+    let (surface, fds) = configure(&c);
+    ready(&c);
+    *source.0.lock().unwrap() = Some((c.clone(), surface));
+    server.publish().unwrap();
+    let (_, buffer, _, damage) = ready(&c);
+    assert_eq!(damage, frame(9, 4, 3).damage);
+    assert_eq!(pixels(&fds[buffer as usize], 48), vec![9; 48]);
+    drop(c);
+    worker.join().unwrap().unwrap();
+}
+
 /// Review F5: a connection gets its first surface id, 1, with its first
 /// configure. Before that, and for ever without the frames capability, no id
 /// names a surface, 0 included.

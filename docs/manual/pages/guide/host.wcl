@@ -219,6 +219,13 @@ DOC
   h3 "The viewer"
 
   p <<'DOC'
+In a VNC `viewer` command, quote arguments containing spaces with single or
+double quotes. vmlab parses the command without running a shell, then inserts
+the socket path wherever `{}` appears. Without a placeholder, it appends
+`unix://<socket path>` as one argument.
+DOC
+
+  p <<'DOC'
 `vmlab console` and `gui = true` launch a viewer chosen the same way. An
 explicit `viewer` in the host config wins and is dialled at the VNC unix
 socket directly. Otherwise vmlab takes the first of `remote-viewer`,

@@ -45,7 +45,8 @@ page cmd_console {
     `--lab-socket <control.sock>`, and `--machine <name>` to the native
     viewer. The viewer waits for the display socket and reconnects after
     guest reboots. Closing its window leaves the VM running. `gui = true`
-    opens the same viewer on `vmlab up`.
+    opens the same viewer on `vmlab up`. The native viewer needs `setsid`
+    on `PATH` and stays open when you close the terminal.
   DOC
 
   p <<DOC
@@ -67,7 +68,9 @@ page cmd_console {
     unix-to-TCP bridge open, launches the viewer against it, and prints
     `opened <lab>/<vm> in a viewer (closes with the window)`. The terminal is
     free straight away, and the bridge ends when the viewer window closes.
-    This path requires the VM's `vnc.sock` to exist.
+    This path requires the VM's `vnc.sock` to exist. If all display ports
+    from 5900 through 5999 are busy, `gvncviewer` and `vncviewer` cannot
+    start through the bridge. Use `--tcp` to get a free port instead.
   DOC
 
   p <<DOC
