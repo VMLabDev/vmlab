@@ -752,6 +752,296 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
     Ok(found)
 }
 
+/// GD38 of GS1 (GZ33w): which keys of a program at computed offsets depend
+/// on a value that the probe does not make real.
+///
+/// The probe gives zero for a sample or an image load whose descriptor is
+/// at a computed offset, and for the old value of an atomic. A key whose
+/// offset is computed from such a value is not the real draw's key: rung
+/// 3 of GD18 for a texel, rung 4 for an atomic. The trace never decides a
+/// picture, only the name and the cost of a refusal: a program wrongly
+/// called dependent would run one probe pass more, one wrongly called not
+/// dependent is drawn as today.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Dependence {
+    /// The places at computed offsets on a chain (rung 3): each whose
+    /// offset a texel taken at a computed offset feeds, and each whose
+    /// texel feeds one. An upper bound of the links of the chain; 0 when
+    /// the program is not dependent.
+    pub places: u32,
+    /// The places whose offset an atomic's result feeds (rung 4).
+    pub atomic: u32,
+    /// A place of the chain is in a part with a loop: one place may then be
+    /// many links, and `places` is no bound of the chain.
+    pub looped: bool,
+}
+
+impl Dependence {
+    /// Whether a key of the program depends on a value the probe makes
+    /// zero.
+    pub fn dependent(&self) -> bool {
+        self.places != 0 || self.atomic != 0
+    }
+
+    /// The two of one draw: its vertex and fragment programs.
+    pub fn and(self, other: Dependence) -> Dependence {
+        Dependence {
+            places: self.places + other.places,
+            atomic: self.atomic + other.atomic,
+            looped: self.looped || other.looped,
+        }
+    }
+
+    /// The name of the rung, for a refusal or a line of the log.
+    pub fn name(&self) -> String {
+        let mut out = String::new();
+        if self.places != 0 {
+            out = format!(
+                "rung 3 of GD18 (GD38: a descriptor offset computed from a texel taken at a computed offset, {} dependent place(s){})",
+                self.places,
+                if self.looped { ", in a loop" } else { "" }
+            );
+        }
+        if self.atomic != 0 {
+            if !out.is_empty() {
+                out.push_str(" and ");
+            }
+            out.push_str(&format!(
+                "rung 4 of GD18 (GD38: a descriptor offset computed from an atomic's result, {} place(s))",
+                self.atomic
+            ));
+        }
+        out
+    }
+}
+
+/// A set of what a value depends on: bit 0 an atomic's result, bit `1 + i`
+/// the texel of the place `i` at a computed offset.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Marks(Vec<u64>);
+
+impl Marks {
+    const ATOMIC: usize = 0;
+
+    fn set(&mut self, bit: usize) {
+        if self.0.len() <= bit / 64 {
+            self.0.resize(bit / 64 + 1, 0);
+        }
+        self.0[bit / 64] |= 1 << (bit % 64);
+    }
+
+    fn has(&self, bit: usize) -> bool {
+        self.0
+            .get(bit / 64)
+            .is_some_and(|w| w & (1 << (bit % 64)) != 0)
+    }
+
+    /// Adds `other`; whether that changed the set.
+    fn add(&mut self, other: &Marks) -> bool {
+        if self.0.len() < other.0.len() {
+            self.0.resize(other.0.len(), 0);
+        }
+        let mut changed = false;
+        for (w, o) in self.0.iter_mut().zip(&other.0) {
+            changed |= *w | o != *w;
+            *w |= o;
+        }
+        changed
+    }
+
+    fn texels(&self) -> impl Iterator<Item = usize> + '_ {
+        (1..self.0.len() * 64)
+            .filter(|b| self.has(*b))
+            .map(|b| b - 1)
+    }
+
+    fn any_texel(&self) -> bool {
+        self.texels().next().is_some()
+    }
+}
+
+/// The most passes over a part with a loop: the marks only grow, and past
+/// this the trace keeps what it has (a program called not dependent is
+/// drawn as today).
+const MAX_TRACE_PASSES: usize = 64;
+
+/// GD38 (GZ33w): the [`Dependence`] of `program`, or why
+/// [`descriptors`] refuses it.
+///
+/// The sources are the results of the samples and image loads at a
+/// computed offset (directly, or through a state slot that a store at a
+/// computed offset filled) and of the atomics. A half written from a
+/// marked half is marked, a load from memory takes the marks of every
+/// store before it, a branch on a marked half marks every write and key
+/// after it in its part, and a uniform the preamble writes carries its
+/// marks into the main part. Straight code before the first control flow
+/// of a part without a loop replaces the marks of a half; after it, and in
+/// a part with a loop, which is traced again until nothing changes, marks
+/// are only added.
+pub fn dependent_keys(program: &Program) -> Result<Dependence, TranslateError> {
+    let found = find(program)?;
+    Ok(trace_dependence(program, &found))
+}
+
+fn trace_dependence(program: &Program, found: &Found) -> Dependence {
+    if !found.has_computed() {
+        return Dependence::default();
+    }
+    let pre: &[Instr] = program.preamble.as_deref().unwrap_or(&[]);
+    let parts: [(bool, &[Instr]); 2] = [(true, pre), (false, &program.main)];
+    // The places at computed offsets, by the part and offset of the
+    // instruction, with the source that holds the offset.
+    let mut places: HashMap<(bool, usize), (usize, usize)> = HashMap::new();
+    let mut place = |at: (bool, usize), src: usize| {
+        let n = places.len();
+        places.entry(at).or_insert((n, src));
+    };
+    let mut keys: Vec<_> = found.computed.keys().copied().collect();
+    keys.sort_unstable();
+    for at in keys {
+        place(at, 1);
+    }
+    let mut stores: Vec<_> = found.computed_slots.values().copied().collect();
+    stores.sort_unstable();
+    for at in stores {
+        place((true, at), 1);
+    }
+    let mut pbes: Vec<_> = found.computed_pbes.keys().copied().collect();
+    pbes.sort_unstable();
+    for at in pbes {
+        place(at, 2);
+    }
+    // The place whose texel an instruction gives, if any.
+    let source = |preamble: bool, ins: &Instr| -> Option<usize> {
+        if !matches!(ins.op, Op::Smpf | Op::Smpi) {
+            return None;
+        }
+        if let Some((id, _)) = places.get(&(preamble, ins.offset))
+            && found.computed.contains_key(&(preamble, ins.offset))
+        {
+            return Some(*id);
+        }
+        let slot = |sampler: bool, o: &Operand| {
+            found
+                .computed_slots
+                .get(&(sampler, o.value as u32))
+                .and_then(|at| places.get(&(true, *at)))
+                .map(|(id, _)| *id)
+        };
+        match (ins.srcs[1].kind, ins.srcs.get(2).map(|s| s.kind)) {
+            (Kind::Ts, _) if ins.srcs[0].kind == Kind::None => slot(false, &ins.srcs[1]),
+            _ => None,
+        }
+        .or_else(|| match ins.srcs.get(2) {
+            Some(s) if s.kind == Kind::Ss => slot(true, s),
+            _ => None,
+        })
+    };
+    let mut halves: HashMap<Half, Marks> = HashMap::new();
+    let mut memory = Marks::default();
+    let mut at_place: Vec<Marks> = vec![Marks::default(); places.len()];
+    let mut in_loop = vec![false; places.len()];
+    for (preamble, part) in parts {
+        let looped = part
+            .iter()
+            .any(|i| matches!(i.op, Op::JmpAny | Op::WhileIcmp | Op::WhileFcmp));
+        if looped {
+            for ((pre, _), (id, _)) in &places {
+                if *pre == preamble {
+                    in_loop[*id] = true;
+                }
+            }
+        }
+        let mut control = Marks::default();
+        for _ in 0..MAX_TRACE_PASSES {
+            let mut changed = false;
+            let mut straight = !looped;
+            for ins in part {
+                let mut m = Marks::default();
+                for s in &ins.srcs {
+                    for h in halves_of(s, preamble) {
+                        if let Some(v) = halves.get(&h) {
+                            m.add(v);
+                        }
+                    }
+                }
+                if is_flow(ins.op) {
+                    straight = false;
+                    changed |= control.add(&m);
+                    continue;
+                }
+                m.add(&control);
+                if let Some((id, src)) = places.get(&(preamble, ins.offset)) {
+                    let mut o = control.clone();
+                    for h in ins
+                        .srcs
+                        .get(*src)
+                        .map_or(Vec::new(), |s| halves_of(s, preamble))
+                    {
+                        if let Some(v) = halves.get(&h) {
+                            o.add(v);
+                        }
+                    }
+                    changed |= at_place[*id].add(&o);
+                }
+                match ins.op {
+                    Op::Load | Op::Lload | Op::StackLoad | Op::LdTile => {
+                        m.add(&memory);
+                    }
+                    Op::Store
+                    | Op::Lstore
+                    | Op::StackStore
+                    | Op::StTile
+                    | Op::Imgw
+                    | Op::Imgwblk => {
+                        changed |= memory.add(&m);
+                    }
+                    Op::Atomic | Op::Latomic => {
+                        changed |= memory.add(&m);
+                        m.set(Marks::ATOMIC);
+                    }
+                    _ => {}
+                }
+                if let Some(id) = source(preamble, ins) {
+                    m.set(1 + id);
+                }
+                for d in &ins.dests {
+                    for h in halves_of(d, preamble) {
+                        if straight {
+                            halves.insert(h, m.clone());
+                        } else {
+                            changed |= halves.entry(h).or_default().add(&m);
+                        }
+                    }
+                }
+            }
+            if !looped || !changed {
+                break;
+            }
+        }
+    }
+    let mut chain = vec![false; at_place.len()];
+    let mut atomic = 0;
+    for (id, m) in at_place.iter().enumerate() {
+        if m.has(Marks::ATOMIC) {
+            atomic += 1;
+        }
+        if m.any_texel() {
+            chain[id] = true;
+            for t in m.texels() {
+                if let Some(c) = chain.get_mut(t) {
+                    *c = true;
+                }
+            }
+        }
+    }
+    Dependence {
+        places: chain.iter().filter(|c| **c).count() as u32,
+        atomic,
+        looped: chain.iter().zip(&in_loop).any(|(c, l)| *c && *l),
+    }
+}
+
 /// The number of samplers the module's heap array holds, and whether they
 /// are the bound sampler state slots (GZ24: a job with no heap, whose words
 /// bind samplers), or why a sampler in a register cannot be taken.

@@ -1200,7 +1200,8 @@ fn a_fragment_shader_stores_its_sample_masks_and_the_samples_of_the_tile() {
 /// killed, as Mesa's store of a multisampled spilled render target reads
 /// it (`store_memory`): a `gl_SampleMask` of 0 keeps that store from
 /// every sample. `input_sample_mask` (124), the rasteriser's coverage,
-/// stays the sample's bit.
+/// stays the sample's bit. GZ33z: the plain store of a killed sample
+/// does not happen, so only a live sample writes either.
 #[test]
 fn the_coverage_mask_drops_the_samples_sample_mask_killed() {
     // `sample_mask 255, 0` kills every sample, `sample_mask 4, 0` sample 2.
@@ -1221,13 +1222,16 @@ fn the_coverage_mask_drops_the_samples_sample_mask_killed() {
             (Imm, target, Imm, 0)
         );
     }
+    // GZ33z (N2 of #2253): a sample that was killed stores nothing at all,
+    // as the AGX predicates the store of a thread with no live sample.
     for (kill, sr, sample_id, want) in [
-        (all, 60u32, 2i32, 0u32),
-        (all, 60, 0, 0),
-        (two, 60, 2, 0),
-        (two, 60, 1, 2),
-        (two, 124, 2, 4),
-        (all, 124, 3, 8),
+        (all, 60u32, 2i32, None),
+        (all, 60, 0, None),
+        (two, 60, 2, None),
+        (two, 60, 1, Some(2u32)),
+        (two, 124, 2, None),
+        (two, 124, 1, Some(2)),
+        (all, 124, 3, None),
     ] {
         let mut code = kill.to_vec();
         code.extend(kernel(sr, STORE, BASE_LO));
@@ -1262,7 +1266,9 @@ fn the_coverage_mask_drops_the_samples_sample_mask_killed() {
         exec::run_device(&t.spirv, &env, &store).unwrap();
         assert_eq!(
             *writes.borrow(),
-            vec![(DEVICE_PAGE + 12, want)],
+            want.map(|w| (DEVICE_PAGE + 12, w))
+                .into_iter()
+                .collect::<Vec<_>>(),
             "sr {sr}, kill {kill:x?}, sample {sample_id}"
         );
     }
