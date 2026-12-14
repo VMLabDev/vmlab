@@ -743,7 +743,9 @@ pub fn resolve_vm(
     Ok(ResolvedVm {
         name: lab_vm.name.clone(),
         profile: profile_name,
-        guest_os: profile.guest_os().unwrap_or(crate::profiles::GuestOs::Linux),
+        guest_os: profile
+            .guest_os()
+            .unwrap_or(crate::profiles::GuestOs::Linux),
         arch,
         balloon: lab_vm.balloon,
         cpus: lab_vm

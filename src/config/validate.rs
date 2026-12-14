@@ -4676,13 +4676,11 @@ profile "desk" { family = "windows" }"#,
             ..blank_meta("x86_64", "t", None)
         });
         ctx.profiles = crate::profiles::ProfileSet::load(dir.path()).unwrap();
-        let file = lab(
-            r#"import <vmlab.wcl>
+        let file = lab(r#"import <vmlab.wcl>
 lab "l" {
   @dev(workspace_guest = "/src")
   vm "a" { template = "x86_64/t" login "dev" { user = "dev" } }
-}"#,
-        );
+}"#);
         let errors = validate(&file, &ctx);
         for expected in ["has no `password`", "absolute drive-letter path"] {
             assert!(
