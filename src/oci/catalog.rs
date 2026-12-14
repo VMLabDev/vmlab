@@ -97,6 +97,12 @@ pub async fn list_repositories_filtered(
     } else {
         list_via_catalog(namespace, &host, &owner, &subpath).await?
     };
+    // Catalog entries are repository names. A colon in the leaf must
+    // never be interpreted as a tag by Registry::new.
+    repos.retain(|repo| {
+        repo.split_once('/')
+            .is_some_and(|(_, path)| super::reference::repository_is_plain(path))
+    });
     if let Some(q) = query.map(str::to_lowercase).filter(|q| !q.is_empty()) {
         repos.retain(|repo| {
             repo.rsplit('/')
@@ -165,6 +171,10 @@ fn split_namespace(namespace: &str) -> Result<(String, String, String)> {
         anyhow!("namespace `{namespace}` needs an owner, e.g. ghcr.io/owner[/group]")
     })?;
     let subpath = parts.next().unwrap_or("").to_string();
+    let parsed = super::reference::Reference::parse(ns)?;
+    if parsed.source() != ns {
+        bail!("registry namespace cannot include a tag");
+    }
     Ok((host.to_string(), owner.to_string(), subpath))
 }
 
@@ -591,6 +601,8 @@ mod tests {
             ("harbor.example.com".into(), "team".into(), "project".into())
         );
         assert!(split_namespace("ghcr.io").is_err());
+        assert!(split_namespace("ghcr.io/owner:tag").is_err());
+        assert!(split_namespace("ghcr.io/owner?query").is_err());
     }
 
     #[test]

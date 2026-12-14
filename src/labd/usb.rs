@@ -7,13 +7,13 @@
 //! the watch that notices a device unplugged from the host while a VM holds
 //! it.
 //!
-//! **An unplug says nothing.** QEMU's `usb-host` device outlives its host
-//! device: it detaches from the guest's bus and waits for a match to
-//! reappear, with no QMP event either way. The watch reads sysfs instead and
-//! removes the `usb-host` device itself — which also stops a *different*
-//! device later plugged into that socket from being handed to the guest
-//! unasked (the attach pins the device number too, so it would not match,
-//! but a lingering device is still a lie in `vmlab usb list`).
+//! When vmlab-hv detects a lost host device, it detaches it and emits
+//! `device_deleted`. The daemon checks its own attachment records against
+//! sysfs every two seconds while any device is attached. If a device is
+//! missing or its number has changed, the daemon sends `device_del`.
+//! The adapter treats `DeviceNotFound` as success if vmlab-hv already
+//! removed the device. On success the daemon drops the record and emits
+//! `usb.detached` with reason `unplugged`.
 
 use std::path::PathBuf;
 use std::sync::Arc;

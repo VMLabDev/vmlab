@@ -166,9 +166,8 @@ async fn resolve_search_row(
         Ok(t) => t,
         Err(e) => return (None, Some(format!("{repo}: {e:#}"))),
     };
-    // A tag that cannot be shown is not a version of anything vmlab
-    // published. The tags beside it are still listed.
-    tags.retain(|tag| showable(tag));
+    // The selected tag goes straight into a manifest request path.
+    tags.retain(|tag| crate::oci::reference::valid_tag(tag));
     if !containers
         && tags.iter().any(|t| t == "latest")
         && let Ok((version, mut arches)) = registry.tag_version("latest").await
@@ -320,7 +319,7 @@ mod tests {
         );
 
         // The tags beside it are still listed.
-        let (row, _) = search_row(&["1.0\u{1b}[2J", "0.9"], &["x86_64"]).await;
+        let (row, _) = search_row(&["1.0\u{1b}[2J", "2.0?query", "0.9"], &["x86_64"]).await;
         let row = row.expect("the printable tag is a row");
         assert_eq!(row.version, "0.9");
         assert_eq!(row.reference, "registry.example/acme/ubuntu:0.9");
