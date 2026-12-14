@@ -445,7 +445,8 @@ impl HostConfig {
                 for (index, function) in functions.iter_mut().enumerate() {
                     if !normalize_pci_address(function) {
                         r.issue_at(
-                            r.field_span("passthrough_functions").unwrap_or(address.span),
+                            r.field_span("passthrough_functions")
+                                .unwrap_or(address.span),
                             format!(
                                 "host gpu \"{name}\": `passthrough_functions` entry {} must be a \
                                  PCI address like 0000:01:00.1",
@@ -875,7 +876,10 @@ gpu "A" { address = "FFFF:FF:1F.0" passthrough_functions = ["FFFF:FF:1F.7"] }
         .unwrap();
         let gpu = &cfg.gpus[0];
         assert_eq!(gpu.address, "ffff:ff:1f.0");
-        assert_eq!(gpu.passthrough_functions.as_ref().unwrap()[0], "ffff:ff:1f.7");
+        assert_eq!(
+            gpu.passthrough_functions.as_ref().unwrap()[0],
+            "ffff:ff:1f.7"
+        );
     }
 
     /// Host GPUs are named by their label, in declaration order, and the one
