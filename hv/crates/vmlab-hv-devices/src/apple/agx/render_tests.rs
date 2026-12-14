@@ -9818,20 +9818,6 @@ fn a_wide_bresenham_line_drawn_in_parts_is_the_line_the_host_draws_whole() {
                     got[at..at + 4] != reference[at..at + 4]
                 })
                 .collect();
-            if !differ.is_empty() {
-                for y in 0..12 {
-                    let row = |img: &[u8]| -> String {
-                        (0..WIDTH)
-                            .map(|x| {
-                                let at = (y * STRIDE + 4 * x) as usize;
-                                if img[at] == 255 { '#' } else { '.' }
-                            })
-                            .collect()
-                    };
-                    eprintln!("{y:2} whole {}", row(&reference));
-                    eprintln!("{y:2} parts {}", row(&got));
-                }
-            }
             for &(x, y) in &differ {
                 let at = (y * STRIDE + 4 * x) as usize;
                 eprintln!(
