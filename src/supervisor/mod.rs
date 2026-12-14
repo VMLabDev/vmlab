@@ -178,6 +178,7 @@ async fn run_async() -> Result<()> {
     // also writes or spawns a lab daemon the first already has.
     let sock = crate::paths::supervisor_socket();
     let guard = crate::proto::server::SocketGuard::acquire(&sock)
+        .await
         .context("a supervisor is already running")?;
 
     // An unreadable host config is not the defaults: this process reads it
@@ -198,12 +199,16 @@ async fn run_async() -> Result<()> {
 
     // Reap abandoned build labs before listening, so a new build cannot
     // start in the runtime directory being reaped.
-    let swept = sweep_leftover_builds(
-        &crate::template::build::builds_dir(),
-        &runtime_dir,
-        &registry,
-        crate::qemu::process::kill_build_orphans,
-    );
+    let (registry, swept) = tokio::task::spawn_blocking(move || {
+        let swept = sweep_leftover_builds(
+            &crate::template::build::builds_dir(),
+            &runtime_dir,
+            &registry,
+            crate::qemu::process::kill_build_orphans,
+        );
+        (registry, swept)
+    })
+    .await?;
     if swept != 0 {
         tracing::info!("cleared {swept} build working director(y|ies) left by a previous run");
     }
@@ -386,7 +391,8 @@ fn reap_leftover_build(
     let _other_guard = if saved_runtime == runtime {
         None
     } else {
-        match crate::proto::server::SocketGuard::acquire(&saved_runtime.join("vmlabd.sock")) {
+        let sock = saved_runtime.join("vmlabd.sock");
+        match crate::proto::server::SocketGuard::acquire_blocking(&sock) {
             Ok(guard) => Some(guard),
             Err(error) => {
                 tracing::warn!("cannot reap build in {}: {error}", work.display());
@@ -820,7 +826,7 @@ impl Supervisor {
         // machines. A successor beside it would start each of them a second
         // time on the same disks, so ask the socket's guard, which a live
         // daemon holds, and refuse rather than spawn.
-        let guard = match crate::proto::server::SocketGuard::acquire(&sock) {
+        let guard = match crate::proto::server::SocketGuard::acquire(&sock).await {
             Ok(free) => free,
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
                 return Err(CommandError::conflict(format!(
@@ -1036,6 +1042,7 @@ impl Supervisor {
         // A missing entry can also mean the supervisor lost track of a live
         // daemon. Only reap once we can exclude a current owner of the socket.
         let _guard = crate::proto::server::SocketGuard::acquire(&sock)
+            .await
             .map_err(|e| format!("cannot reap processes for lab {name}: {e}"))?;
         crate::qemu::process::reap_lab_orphans(name, entry.as_ref().map(|e| e.root.as_path()))
             .await
