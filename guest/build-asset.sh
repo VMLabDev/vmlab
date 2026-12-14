@@ -240,6 +240,7 @@ resolve_modules() {
 
 stage_modules() {
   local arch="$1" root="$2" kextract="$3" kmoddir="$4"
+  [ -n "$kmoddir" ] && [ -d "$kmoddir" ] && [ "$kmoddir" != / ] || die "invalid module directory"
   local kver="${kmoddir##*/}"
   local moddest="$root/lib/modules/$kver"
   mkdir -p "$moddest"
