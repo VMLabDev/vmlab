@@ -726,6 +726,7 @@ The daemon contains a complete userspace network stack. This is vmlab's defining
 Each segment is a virtual L2 switch inside its owning daemon (lab daemon for lab-scoped segments, supervisor for global ones — §3). Every VM NIC connects via a QEMU **stream-socket netdev** over a unix socket in `$XDG_RUNTIME_DIR/vmlab/`; the owning daemon does MAC-learning frame forwarding between ports of the same segment. Consequences, all deliberate:
 
 - **No privileges required.** No tap devices, no bridges, no macvlan, no CAP_NET_ADMIN — which is precisely what makes WSL2 a first-class host.
+- If the daemon temporarily runs out of file descriptors or otherwise fails to accept a NIC connection, it waits 100 ms and retries on the same Unix socket until it succeeds or the listener is stopped.
 - The daemon sees every frame, which is what makes DHCP, DNS, routing, filtering, and redirection (below) implementable as switch participants rather than external services.
 - **Port isolation:** any NIC may set `isolated = true`. The switch then drops guest-to-guest frames for that port (the private-VLAN model) — the NIC can reach the daemon's gateway services (DHCP/DNS), the segment's NAT port, port-forwards, and daemon routing, but never neighbouring guests. Works on any segment, built-in or declared. On a global segment (§9.2) that covers the guests of every other lab and host on it: the NIC reaches the segment's shared gateway behind the trunk, and no guest there.
 - Throughput is a stated non-goal (§1.2). The netdev attachment is designed so a vhost-user or tap backend can be substituted per segment later without changing lab semantics.
@@ -738,7 +739,7 @@ The substitution seam above is exercised by two opt-in eBPF fast-path tiers, sel
 - **sockmap** — the stream-socket attachment is kept, but sk_skb programs splice known guest-to-guest unicast between the QEMU sockets in-kernel; everything else passes to the daemon's readers unchanged. Functionally validated but *measured slower* than the userspace fabric (af_unix redirects ride the kernel's psock backlog workqueue), so `auto` never selects it — it exists for explicit evaluation via `fastpath = "sockmap"`.
 - **userspace** — the fabric exactly as specified above; always the fallback.
 
-The rootless guarantee is untouched: both kernel tiers need CAP_BPF + CAP_NET_ADMIN, and each daemon *proves* a tier works on its host (loading the programs and pushing frames through throwaway taps/sockets) before using it — a daemon without a privileged helper, or on WSL2, degrades to `userspace` silently. The daemons never hold those capabilities: every privileged step (creating a tap, loading and attaching vmlab's embedded BPF objects, writing their maps) is a request to `vmlab-fastpath`, a helper installed beside `vmlab` that each daemon starts on a socket of its own and that exits with it. A tap keeps its XDP program until the tap itself is destroyed: the program is attached to the device, not held by the helper, so a tap that outlives the helper or the daemon in a hypervisor's descriptor still passes no guest frame to the host's network stack. Its request vocabulary is closed — those steps and nothing else; a devmap slot may only point at a tap the helper created, MACs must be unicast, passed descriptors must be the unix sockets the sockmap tier expects — and it refuses anything else. Installed as an ordinary user from a terminal, `install.sh` asks whether to grant the helper, and only the helper, those two capabilities as file capabilities (`sudo setcap cap_bpf,cap_net_admin+ep`), defaulting to no; `--fastpath`/`--no-fastpath` decide without asking, and with no terminal it prints the command. It offers nothing to root, on WSL2, or on a `nosuid` mount. The `vmlab` binary itself has no file capabilities. Lab semantics are tier-invariant by construction: only frames the daemon provably doesn't need to see (known unicast between two non-isolated guest ports of one segment) are ever forwarded in-kernel; the gateway MAC and service/trunk ports never enter the kernel forwarding tables. Selection can be forced with the `fastpath` host-config field (`auto`/`off`/`sockmap`/`afxdp`) or `VMLAB_FASTPATH`.
+The rootless guarantee is untouched: both kernel tiers need CAP_BPF + CAP_NET_ADMIN, and each daemon *proves* a tier works on its host (loading the programs and pushing frames through throwaway taps/sockets) before using it — a daemon without a privileged helper, or on WSL2, degrades to `userspace` silently. The daemons never hold those capabilities: every privileged step (creating a tap, loading and attaching vmlab's embedded BPF objects, writing their maps) is a request to `vmlab-fastpath`, a helper installed beside `vmlab` that each daemon starts on a socket of its own and that exits with it. A tap keeps its XDP program until the tap itself is destroyed: the program is attached to the device, not held by the helper, so a tap that outlives the helper or the daemon in a hypervisor's descriptor still passes no guest frame to the host's network stack. Its request vocabulary is closed — those steps and nothing else; a devmap slot may only point at a tap the helper created, MACs must be unicast, passed descriptors must be the unix sockets the sockmap tier expects — and it refuses anything else. Installed as an ordinary user from a terminal, `install.sh` asks whether to grant the helper, and only the helper, those two capabilities as file capabilities (`sudo setcap cap_bpf,cap_net_admin+ep`), defaulting to no; `--fastpath`/`--no-fastpath` decide without asking, and with no terminal it prints the command. It offers nothing to root, on WSL2, or on a `nosuid` mount. `install.sh` sets mode 0755 on `vmlab` and 0700 on `vmlab-fastpath` regardless of umask. The `vmlab` binary itself has no file capabilities. Lab semantics are tier-invariant by construction: only frames the daemon provably doesn't need to see (known unicast between two non-isolated guest ports of one segment) are ever forwarded in-kernel; the gateway MAC and service/trunk ports never enter the kernel forwarding tables. Selection can be forced with the `fastpath` host-config field (`auto`/`off`/`sockmap`/`afxdp`) or `VMLAB_FASTPATH`.
 
 ### 9.2 Segments and namespacing
 
@@ -1111,6 +1112,11 @@ VM and container names share one namespace: DNS, `depends_on` waves,
 across both kinds. A container with no NICs is valid — air-gapped, still
 reachable via `exec`/`cp` over the agent channel — unless it declares
 volumes, which are network-mounted (validation error, mirroring §7.5).
+Within each container, `env` names and `volume` targets must each be unique.
+Both comparisons are case-sensitive. Validation compares absolute targets
+after collapsing repeated slashes and resolving `.` and `..` lexically,
+stopping at the container root. A volume cannot target that root.
+
 **The BusyBox shim is a fallback, last on `PATH`.** cinit copies a static
 BusyBox into every container's scratch layer at `/.vmlab/busybox`, with an
 applet directory `/.vmlab/bin`, so a distroless image with no shell still gets
@@ -1749,6 +1755,9 @@ properties §19 fixes:
    If directory iteration or an entry's metadata lookup fails, `readdir`
    reports the error on this and subsequent reads of the handle. The caller
    must reopen the directory to start a fresh listing.
+   A `setstat` timestamp update works on directories and read-only files
+   when the session may change their timestamps. Only resizing requires
+   permission to write file data.
    A tidier abstraction discovers at implementation time that it cannot
    express `realpath` on a Windows drive letter. Two concrete instances of why
    the vocabulary carries platform detail rather than hiding it:

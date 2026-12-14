@@ -1,6 +1,6 @@
 # Review findings on main
 
-Of the items reviewed at `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14, 369 remain open in 229 [proposed assignments](#open-work). 509 are fixed and 58 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
+The review covered `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. Of those findings, 369 remain open in 229 [proposed assignments](#open-work). 509 are fixed and 58 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
 
 Codes are local to the linked review. Lowercase suffixes separate six residual cases from the original fixes. The fuzz inventory uses P for parsers, T for targets and R for runs. Only its proposed coverage work (N), findings (D) and observations (O) are triaged.
 
@@ -102,7 +102,7 @@ This is a source and history review. For the Windows kernel driver, the reposito
 | F28 | Two instance ids give one effective name | fixed | #979 (`cc13d3f8`) |
 | F29 | TCP and UDP forwards on one host port are duplicates | fixed | #979 (`cc13d3f8`) |
 | N21 | Only the first host block is read | fixed | #2304 |
-| N22 | Volume targets and environment names can repeat | open | `src/config/validate.rs:556` · W017 |
+| N22 | Volume targets and environment names can repeat | fixed | #2305 |
 | N23 | Subnet host bits and DNS server placement go unchecked | open | `src/config/validate.rs:114` · W012 |
 | N24 | Resolver errors for zero VM memory are dropped | open | `src/config/validate.rs:2544` · W011 |
 | N25 | Login family depends on profile spelling | open | `src/config/validate.rs:1524` · W018 |
@@ -132,7 +132,7 @@ The probes reproduce cases from [config-2.md](config-2.md). Rows use the parent 
 | F28 | Two instance ids give one effective name | fixed | p10 · #979 (`cc13d3f8`) |
 | F29 | TCP and UDP forwards on one host port are duplicates | fixed | p11 · #979 (`cc13d3f8`) |
 | N21 | Only the first host block is read | fixed | p7 · #2304 |
-| N22 | Volume targets and environment names can repeat | open | p11 · `src/config/validate.rs:556` · W017 |
+| N22 | Volume targets and environment names can repeat | fixed | p11 · #2305 |
 | N23 | Subnet host bits and DNS server placement go unchecked | open | p11 · `src/config/validate.rs:114` · W012 |
 | N24 | Resolver errors for zero VM memory are dropped | open | p11 · `src/config/validate.rs:2544` · W011 |
 | N28 | Malformed trust entries load silently | fixed | p6 · #2304 |
@@ -254,7 +254,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N11 | Reconnect may replay a partially sent input batch | open | `src/hvdisplay.rs:310` · W040 |
 | N12 | Input channel leaves LED notifications unread | open | `src/hvdisplay.rs:280` · W040 |
 | N13 | Large rectangle offsets use 32-bit arithmetic | fixed | #2307 |
-| N14 | Unknown keysyms disappear silently | fixed | #2308 |
+| N14 | Unknown keysyms disappear silently | open | `hv/crates/vmlab-hv-display/src/rfb.rs:347` · W042 |
 | N15 | Event delivery lacks backpressure | open | `hv/crates/vmlab-hv-viewer/src/shell.rs:481` · W036 |
 
 ## [display-2.md](display-2.md)
@@ -643,7 +643,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N3 | Multicast destinations bypass local address matching | open | `src/net/nat/guard.rs:81` · W109 |
 | N4 | Helper quotas apply per process by design | not a fault | `PRD-§9.1.1` |
 | N5 | Removing a port leaves its devmap slot | open | `src/net/fastpath/engine.rs:89` · W110 |
-| N6 | One accept error ends the NIC listener | open | `src/net/switch.rs:655` · W111 |
+| N6 | One accept error ends the NIC listener | fixed | #2316 |
 | N7 | Restart loses in-memory DHCP leases | open | `src/net/dhcp.rs:144` · W112 |
 | N8 | UDP remotes share a forwarding loop | open | `src/net/nat/forward.rs:165` · W113 |
 | N9 | IPv4 parsing omits checksum validation | open | `src/net/frame.rs:249` · W114 |
@@ -1242,7 +1242,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W012 | Validate network declarations against segments | `config` N9, N10, N11, N12 · `config-2` N23 | M | neither |
 | W014 | Host configuration reload consistency | `config` N17 | M | lab |
 | W015 | Validate store lookup and removal components | `config` N19 · `config-2` N29 | M | neither |
-| W017 | Container target and environment uniqueness | `config-2` N22 | S | neither |
 | W018 | Unify guest family selection | `config-2` N25, N26 | M | neither |
 | W019 | Redact rejected URLs | `config-2` N30 | S | neither |
 | W020 | Healthcheck process accounting | `containers` N3, N7 | M | VM |
@@ -1263,6 +1262,7 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W038 | Display invalidation and retry pacing | `display` N6, N7 | M | neither |
 | W039 | Bound display peers and validate pixel descriptors | `display` N8, N9, N10 · `display-2` N16 | M | neither |
 | W040 | Input reconnect and event handling | `display` N11, N12 | M | neither |
+| W042 | Report unsupported keysyms | `display` N14 | S | neither |
 | W044 | Reduce capture and PNG work | `display-2` N18, N19, N20 | M | VM |
 | W045 | Pointer and key delivery | `display-2` N21, N22, N30 | M | neither |
 | W046 | Viewer input and host compatibility | `display-2` N23, N28 | M | VM |
@@ -1327,7 +1327,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W108 | Win32 process cleanup | `legacy-agents` N17 | M | VM |
 | W109 | Worktree destination filtering | `networking` N2, N3 | M | lab |
 | W110 | Fast-path map lifetime | `networking` N5 | M | lab |
-| W111 | Retry transient accepts | `networking` N6 | S | neither |
 | W112 | Lease and reservation consistency | `networking` N7, N10 | M | lab |
 | W113 | UDP remote isolation | `networking` N8 | M | neither |
 | W114 | IPv4 checksum validation | `networking` N9 | S | neither |

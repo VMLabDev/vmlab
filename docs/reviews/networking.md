@@ -853,10 +853,10 @@ These have no test that proves them, or they are not faults by themselves.
   `PORTS[tag]`. While the hypervisor still holds the tap, a frame the daemon
   injects with that tag still reaches the old tap. The tag is reused by the
   next NIC, which overwrites the slot.
-- N6. A unix NIC listener ends on the first `accept` error
-  (`src/net/switch.rs:404-407`). After one `EMFILE` the socket file still
-  exists, but no hypervisor can connect that NIC again until the machine is
-  attached again.
+- N6. Fixed in #2316. A single `EMFILE` used to stop the Unix NIC listener
+  while leaving its socket file in place. `Switch::accept_stream` now uses
+  `AcceptErrors` to wait 100 ms after each failure and warn once until the
+  next successful accept. The hypervisor can reconnect on the same socket.
 - N7. DHCP leases live only in memory. If a lab daemon is restarted while
   its guests run, the new daemon can lease an address a running guest still
   holds, until that guest renews and gets a NAK. I did not check whether a

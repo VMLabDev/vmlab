@@ -567,7 +567,30 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             );
         }
 
+        let mut env_names = HashSet::new();
+        for var in &c.env {
+            if !env_names.insert(&var.name) {
+                issues.push(Issue::at(
+                    var.span,
+                    format!("duplicate environment variable `{}`", var.name),
+                ));
+            }
+        }
+
+        let mut targets = HashSet::new();
         for v in &c.volumes {
+            let target = volume_target_components(&v.target);
+            if target.is_empty() {
+                issues.push(Issue::at(
+                    v.span,
+                    "volume cannot mount over the container root",
+                ));
+            } else if !targets.insert(target) {
+                issues.push(Issue::at(
+                    v.span,
+                    format!("duplicate volume target `{}`", v.target),
+                ));
+            }
             if let VolumeSource::Host(host) = &v.source {
                 let path = file.root.join(host);
                 if !path.is_dir() {
@@ -994,6 +1017,22 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
     }
 
     issues
+}
+
+/// Compare absolute guest paths lexically. As in cinit, `..` stops at the
+/// container root. Image symlinks are unavailable during validation.
+fn volume_target_components(target: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            name => parts.push(name),
+        }
+    }
+    parts
 }
 
 /// §5.1 for a template's `variant` blocks (§6.6): each name is a legal,
@@ -5224,6 +5263,78 @@ lab "l" { container "c" { image = "alpine" mode = :idle } }"#,
                 expected,
             );
         }
+    }
+
+    #[test]
+    fn container_uniqueness_rejects_duplicate_env_names() {
+        assert_err(
+            r#"import <vmlab.wcl>
+lab "l" {
+  container "c" { image = "nginx"
+    env { name = "MODE" value = "one" }
+    env { name = "MODE" value = "two" }
+  }
+}"#,
+            "duplicate environment variable `MODE`",
+        );
+    }
+
+    #[test]
+    fn container_uniqueness_rejects_duplicate_volume_targets() {
+        for target in ["/data", "//data/./", "/tmp/../data"] {
+            assert_err(
+                &format!(
+                    r#"import <vmlab.wcl>
+lab "l" {{
+  segment "s" {{ }}
+  container "c" {{ image = "nginx" nic {{ segment = "s" }}
+    volume {{ name = "first" target = "/data" }}
+    volume {{ name = "second" target = "{target}" }}
+  }}
+}}"#
+                ),
+                "duplicate volume target",
+            );
+        }
+    }
+
+    #[test]
+    fn container_uniqueness_reserves_the_root() {
+        for target in ["/", "/./", "/data/.."] {
+            assert_err(
+                &format!(
+                    r#"import <vmlab.wcl>
+lab "l" {{
+  segment "s" {{ }}
+  container "c" {{ image = "nginx" nic {{ segment = "s" }}
+    volume {{ name = "data" target = "{target}" }}
+  }}
+}}"#
+                ),
+                "cannot mount over the container root",
+            );
+        }
+    }
+
+    #[test]
+    fn container_uniqueness_is_case_sensitive_and_per_container() {
+        let es = errs(
+            r#"import <vmlab.wcl>
+lab "l" {
+  segment "s" { }
+  container "a" { image = "nginx" nic { segment = "s" }
+    env { name = "MODE" value = "one" }
+    env { name = "mode" value = "two" }
+    volume { name = "shared" target = "/data" }
+    volume { name = "other" target = "/Data" }
+  }
+  container "b" { image = "nginx" nic { segment = "s" }
+    env { name = "MODE" value = "two" }
+    volume { name = "shared" target = "/data" }
+  }
+}"#,
+        );
+        assert!(es.is_empty(), "{es:#?}");
     }
 
     #[test]
