@@ -96,10 +96,10 @@ page guide_networking {
 
   p <<DOC
     Static entries are `record` blocks, per segment or lab-wide, with
-    wildcards allowed in the name. Queries nothing in the lab answers are
-    forwarded upstream, to the host's own resolver unless `dns_upstream`
-    names another, so a guest on a NAT segment gets working public DNS for
-    free. A segment's `dns` child hands out a different server over DHCP,
+    wildcards allowed in the name. The segment DNS server returns NXDOMAIN
+    for unknown names at or below `dns_suffix`. It forwards unresolved
+    queries outside that suffix to the host's resolver unless `dns_upstream`
+    names another. A segment's `dns` child hands out a different server over DHCP,
     which an Active Directory lab needs so the DC owns resolution, or sets
     `enabled = false` to suppress the DHCP option entirely. `vmlab dns`
     prints the zones the lab's segments currently serve.

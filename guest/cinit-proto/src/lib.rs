@@ -182,6 +182,10 @@ pub enum CtlEvent {
     Exited { code: i32 },
 }
 
+/// Maximum encoded command size including the newline. Leave room for the
+/// container's full environment, arguments and volume list in the boot spec.
+pub const MAX_COMMAND_LINE: usize = 4 * 1024 * 1024;
+
 /// Commands the host sends to cinit, one JSON object per line.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]

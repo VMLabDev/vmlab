@@ -22,7 +22,7 @@ use tokio::net::UnixStream;
 use tokio::net::unix::OwnedWriteHalf;
 use tokio::sync::{Mutex, RwLock, broadcast, watch};
 
-use vmlab_cinit_proto::{CtlCommand, CtlEvent, PROTO_VERSION};
+use vmlab_cinit_proto::{CtlCommand, CtlEvent, MAX_COMMAND_LINE, PROTO_VERSION};
 
 /// Broadcast capacity: cinit emits a handful of events over a container's
 /// whole life, so 64 gives slow subscribers plenty of slack.
@@ -190,6 +190,10 @@ impl CtlHandle {
     pub async fn send(&self, cmd: &CtlCommand) -> Result<()> {
         let mut line = serde_json::to_string(cmd)?;
         line.push('\n');
+        anyhow::ensure!(
+            line.len() <= MAX_COMMAND_LINE,
+            "ctl command exceeds {MAX_COMMAND_LINE} bytes"
+        );
         let deadline = tokio::time::Instant::now() + SEND_TIMEOUT;
         let mut writer = tokio::time::timeout_at(deadline, self.inner.writer.lock())
             .await
@@ -562,6 +566,23 @@ mod tests {
 
         let ctl = CtlHandle::connect(&path).await.unwrap();
         ctl.wait_started(LONG).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn oversized_spec_is_rejected_before_writing() {
+        let (_dir, path) = spawn_mock(|_stream| async move {
+            std::future::pending::<()>().await;
+        })
+        .await;
+        let ctl = CtlHandle::connect(&path).await.unwrap();
+        let spec = serde_json::from_value(serde_json::json!({
+            "hostname": "large",
+            "env": [["PAD", "x".repeat(MAX_COMMAND_LINE)]],
+        }))
+        .unwrap();
+        let err = ctl.send(&CtlCommand::Spec { spec }).await.unwrap_err();
+        assert!(err.to_string().contains("ctl command exceeds"), "{err:#}");
+        ctl.send(&CtlCommand::Resync).await.unwrap();
     }
 
     /// Review F2: a peer that floods `boot` and never reads fills the socket
