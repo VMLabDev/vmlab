@@ -33,7 +33,9 @@ page gs_install {
     installs the guest assets into `~/.local/share/vmlab/guest/`, which the
     section on guest assets below describes. vmlab publishes pre-releases only,
     so pass `--pre`. Without it the installer looks for a stable release, finds
-    none, and stops with a message telling you to add the flag.
+    none, and stops with a message telling you to add the flag. If `--pre`
+    reports that it could not fetch releases from the GitHub API, retry
+    later or pin a known version to skip the lookup.
   DOC
 
   code sh { source = "curl -fsSL https://vmlab.io/install.sh | sh -s -- --pre" }

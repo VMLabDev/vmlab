@@ -418,9 +418,9 @@ These have no proving test, or are decisions already on record.
 - N6. Fixed in #2328. With umask 002, `vmlab` was group-writable (0775).
   The installer now sets mode 0755 before the rename. The helper already
   used mode 0700. The release dry run checks both modes under 002 and 077.
-- N7. `install.sh:182-183`: under `--pre`, a GitHub API failure (rate limit)
-  ends with "could not find any release", because the pipe hides the
-  failure of `http_get`. Cosmetic.
+- N7. Fixed in #2341. Under `--pre`, `install.sh` checks `http_get` before
+  reading a tag. The offline dry run covers a failed request, a partial
+  response with a tag, and a successful empty list.
 - N8. `scripts/release-local.sh:90-92` refuses a version whose tag exists
   locally only. Without `git fetch --tags` it can build a version that
   exists on GitHub. `gh release create` then refuses it, so nothing wrong is

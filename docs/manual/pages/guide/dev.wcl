@@ -426,9 +426,10 @@ host shell. Most of `.git` is content-addressed or write-once and syncs
 freely. The mutable set, `index`, `HEAD`, `ORIG_HEAD`, `FETCH_HEAD`,
 `packed-refs`, `config`, and everything under `refs/` and `logs/`, is
 **deferred** while a `*.lock` is held on either side. Lock files themselves
-never sync. That deferral is timing, not a conflict rule: nothing is reported,
-nothing needs resolving, and the loop looks again after a second so a lock
-released in the guest does not stall until the next unrelated edit. Running
+never sync. You do not need to resolve a conflict when Git holds a lock.
+The syncer checks again after one second, then doubles the delay up to
+30 seconds while the lock persists. This lets sync resume even if the
+guest sends no notification when Git releases the lock. Running
 git on both sides at once can still reach an ordinary halt, where both copies
 survive.
 DOC

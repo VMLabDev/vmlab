@@ -190,14 +190,20 @@ const STOP_UNWIND: Duration = Duration::from_secs(30);
 /// the stop wait it reports for each syncer that runs.
 pub(crate) const LAST_PASS_BOUND: Duration = VERB_TIMEOUT.saturating_add(STOP_UNWIND);
 
-/// How soon a pass that deferred `.git`'s mutable set looks again.
-///
-/// A deferral has to re-arm the loop itself, because the thing that clears it
-/// is a *deletion in the guest* and nothing guarantees the host hears about it:
-/// waiting for the next unrelated edit would leave the mutable set stalled for
-/// as long as the developer happened not to type. Short, because a git lock is
-/// held for milliseconds and the cost of looking is one `lstat`.
-const LOCK_RETRY: Duration = Duration::from_secs(1);
+/// A guest lock can disappear without a watch event. Retry promptly at
+/// first, then back off because each check runs a full reconciliation.
+const FIRST_RETRY: Duration = Duration::from_secs(1);
+const MAX_LOCK_RETRY: Duration = Duration::from_secs(30);
+
+fn lock_retry(delay: &mut Duration, deferred: bool) -> Option<Duration> {
+    if !deferred {
+        *delay = FIRST_RETRY;
+        return None;
+    }
+    let current = *delay;
+    *delay = (current * 2).min(MAX_LOCK_RETRY);
+    Some(current)
+}
 
 /// How long a verb waits for the guest to answer the drain its pass settles
 /// on — see [`settle_guest`].
@@ -1116,8 +1122,9 @@ async fn run(
     // the overflow *symptom* — one lost event in a log is not.
     let mut rescans = 0u64;
     let mut passes = 0u64;
-    // When to run a pass nothing else will ask for — see [`LOCK_RETRY`].
+    // When to run a pass nothing else will ask for.
     let mut look_again: Option<Instant> = None;
+    let mut lock_delay = FIRST_RETRY;
     // The re-seed has just completed, so the watch about to open is the one
     // (re)open that is **not** a discontinuity — see below.
     let mut seeded = false;
@@ -1489,11 +1496,15 @@ async fn run(
                     for path in done.found_guest {
                         guest_debounce.touch(path, now);
                     }
-                    look_again = if !done.report.deferred.is_empty() {
-                        Some(Instant::now() + LOCK_RETRY)
-                    } else {
-                        done.report.trouble.as_ref().map(|_| Instant::now() + RETRY)
-                    };
+                    look_again = [
+                        lock_retry(&mut lock_delay, done.lock_deferred),
+                        done.rule_deferred.then_some(FIRST_RETRY),
+                        done.report.trouble.as_ref().map(|_| RETRY),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .map(|delay| now + delay);
                     marker = done.marker;
                     syncer.restore_resolutions(done.unresolved);
                     // Guest-side work the canonical copy has not seen: owed
@@ -2174,6 +2185,9 @@ struct Passed {
     /// they are **de-prioritised rather than dropped**: a path nothing touches
     /// again would otherwise wait for a discontinuity to be noticed at all.
     deferred: BTreeSet<String>,
+    /// Keep retry reasons separate even when the report truncates its paths.
+    lock_deferred: bool,
+    rule_deferred: bool,
     /// Host writes whose decisions were deferred still need fresh digests.
     host_deferred: BTreeSet<String>,
     /// Guest-side locks still held, to re-ask about next pass.
@@ -2967,6 +2981,8 @@ async fn pass(
             None => rehash_host.intersection(&undecided).cloned().collect(),
         },
         deferred: owed,
+        lock_deferred: !deferred.is_empty(),
+        rule_deferred: !rule_deferred.is_empty(),
         locks: held,
         refused: guest_refusals(&oversize),
         sighted,
@@ -5735,6 +5751,17 @@ mod tests {
         );
         assert_eq!(guest.text("/src/main.rs"), None);
         syncers.stop("dev01").await;
+    }
+
+    #[test]
+    fn persistent_git_lock_backs_off_until_the_deferral_clears() {
+        let mut delay = FIRST_RETRY;
+        for seconds in [1, 2, 4, 8, 16, 30, 30] {
+            let expected = Duration::from_secs(seconds);
+            assert_eq!(lock_retry(&mut delay, true), Some(expected));
+        }
+        assert_eq!(lock_retry(&mut delay, false), None);
+        assert_eq!(lock_retry(&mut delay, true), Some(Duration::from_secs(1)));
     }
 
     /// **Never sync `*.lock`, and defer the mutable set while one is held** —
