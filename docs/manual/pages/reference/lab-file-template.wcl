@@ -150,6 +150,13 @@ SRC
     skipped and the build log says so.
   DOC
   p <<DOC
+    Each agent binary selected for the build needs a readable `VERSION`
+    file beside it. If the file is missing, unreadable, blank or contains
+    `unknown`, the build reports its path and a rebuild command. Reinstall
+    the binary and its matching `VERSION` together. This applies to every
+    agent included on the bootstrap ISO.
+  DOC
+  p <<DOC
     How long the build waits depends on the source. A `qcow2` or `template`
     build verifies before its first provision and gives the agent ten
     minutes from boot. An `iso` or `scratch` build's provisions are the

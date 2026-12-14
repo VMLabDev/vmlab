@@ -174,7 +174,7 @@ fault, and the state of the first-pass findings.
   read/write shadow banks writable, and the direct-kernel reset latch now
   has a versioned section with a zero default for older snapshots.
   F15, F16, F17 and F18 had no fix at the time of this review.
-- N-F1-ALLOWANCE. The bound of the F1 fix allows 1 GiB of sections beside
+- N-F1-ALLOWANCE. Fixed in #2370. The bound of the F1 fix allows 1 GiB of sections beside
   RAM (`snapshot.rs:817`). The largest sections found are the Cirrus VRAM
   (4 MiB), the standard VGA VRAM and the virtio-gpu 2D resources (256 MiB of
   pixels at most, `devices/virtio/gpu/mod.rs:101`), so a machine cannot save
@@ -231,5 +231,6 @@ fault, and the state of the first-pass findings.
 
 ## Other work seen
 
-- The vmstate section allowance of N-F1-ALLOWANCE is a constant with no test
-  that ties it to the largest device section.
+- N-F1-ALLOWANCE was fixed in #2370. The VMM test checks that the load
+  limit covers worst-case RAM records, the virtio-gpu 2D snapshot bound
+  and both VGA memory sizes together.

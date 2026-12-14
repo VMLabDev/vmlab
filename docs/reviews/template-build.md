@@ -401,9 +401,11 @@ No proving test, or not a fault by itself.
 - N11. Fixed in #2353. `src/template/artefact.rs` bounds gzip and xz output
   by the download ceiling and the cache space available after download,
   keeping the same free-space reserve. Excess output fails before publication.
-- N12. An agent asset with no `VERSION` file is sealed as
-  `agent_version = "unknown"` (`src/agent_asset.rs:146-149`). `decide` then
-  compares that word with the shipped stamp.
+- N12. Fixed in #2366. `src/agent_asset.rs` rejects a missing, unreadable,
+  blank or `unknown` stamp with the path and rebuild command. Bootstrap
+  propagates the error even when another flavour is available. The M1
+  build seals the asset stamp directly. Handshake builds seal the guest's
+  stamp. Refresh skips an old `unknown` seal when it is the only evidence.
 
 ## Checked and found sound
 
