@@ -645,23 +645,31 @@ impl Switch {
         let switch = Arc::clone(self);
         Ok(tokio::spawn(async move {
             loop {
-                match listener.accept().await {
-                    Ok((stream, _)) => {
-                        let id = switch
-                            .add_stream_port_with_config(stream, class, config)
-                            .await;
-                        debug!(switch = %switch.name, %id, "accepted stream port");
-                    }
-                    Err(error) => {
-                        debug!(switch = %switch.name, %error, "unix accept failed");
-                        break;
-                    }
-                }
+                let stream = switch
+                    .accept_stream(async || Ok(listener.accept().await?.0))
+                    .await;
+                let id = switch
+                    .add_stream_port_with_config(stream, class, config)
+                    .await;
+                debug!(switch = %switch.name, %id, "accepted stream port");
             }
         }))
     }
 
     // -- internals ----------------------------------------------------------
+
+    async fn accept_stream(
+        &self,
+        mut accept: impl AsyncFnMut() -> std::io::Result<UnixStream>,
+    ) -> UnixStream {
+        let mut errors = super::accept::AcceptErrors::default();
+        loop {
+            match accept().await {
+                Ok(stream) => return stream,
+                Err(error) => errors.failed(&self.name, &error).await,
+            }
+        }
+    }
 
     fn alloc_port(&self, class: PortClass) -> PortId {
         let id = PortId(self.next_port.fetch_add(1, Ordering::Relaxed));
@@ -1262,6 +1270,21 @@ mod tests {
         assert_eq!(sw.stats().ports, 2);
         drop(a); // drops both tx and rx
         wait_for(|| sw.stats().ports == 1, "channel port removal").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unix_accept_recovers_after_descriptor_exhaustion() {
+        let sw = Switch::new("seg0".into());
+        let (stream, _peer) = UnixStream::pair().unwrap();
+        let mut attempts = [
+            Err(std::io::Error::from_raw_os_error(nix::libc::EMFILE)),
+            Ok(stream),
+        ]
+        .into_iter();
+        let start = tokio::time::Instant::now();
+        let _stream = sw.accept_stream(async || attempts.next().unwrap()).await;
+        assert_eq!(start.elapsed(), crate::net::accept::PAUSE);
+        assert!(attempts.next().is_none());
     }
 
     #[tokio::test]

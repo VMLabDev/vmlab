@@ -643,7 +643,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N3 | Multicast destinations bypass local address matching | open | `src/net/nat/guard.rs:81` · W109 |
 | N4 | Helper quotas apply per process by design | not a fault | `PRD-§9.1.1` |
 | N5 | Removing a port leaves its devmap slot | open | `src/net/fastpath/engine.rs:89` · W110 |
-| N6 | One accept error ends the NIC listener | open | `src/net/switch.rs:655` · W111 |
+| N6 | One accept error ends the NIC listener | fixed | #2316 |
 | N7 | Restart loses in-memory DHCP leases | open | `src/net/dhcp.rs:144` · W112 |
 | N8 | UDP remotes share a forwarding loop | open | `src/net/nat/forward.rs:165` · W113 |
 | N9 | IPv4 parsing omits checksum validation | open | `src/net/frame.rs:249` · W114 |
@@ -1330,7 +1330,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W108 | Win32 process cleanup | `legacy-agents` N17 | M | VM |
 | W109 | Worktree destination filtering | `networking` N2, N3 | M | lab |
 | W110 | Fast-path map lifetime | `networking` N5 | M | lab |
-| W111 | Retry transient accepts | `networking` N6 | S | neither |
 | W112 | Lease and reservation consistency | `networking` N7, N10 | M | lab |
 | W113 | UDP remote isolation | `networking` N8 | M | neither |
 | W114 | IPv4 checksum validation | `networking` N9 | S | neither |
