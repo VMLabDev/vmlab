@@ -1406,6 +1406,62 @@ mod tests {
         );
     }
 
+    /// Containers review N5: an image's absolute symlink names a path inside
+    /// the container, where the chrooted shell will exec. Followed on the
+    /// micro-VM's side, it offered a shell the container lacks and missed one
+    /// it has.
+    #[test]
+    fn container_shell_follows_image_links_inside_the_rootfs() {
+        let dir = tempfile::tempdir().unwrap();
+        let outer = dir.path().join("outer");
+        let rootfs = dir.path().join("rootfs");
+        fs::create_dir_all(rootfs.join("bin")).unwrap();
+        // Executable in the micro-VM only, named by an absolute link.
+        touch_exe(outer.join("sh").to_str().unwrap());
+        std::os::unix::fs::symlink(outer.join("sh"), rootfs.join("bin/sh")).unwrap();
+        let root = rootfs.to_str().unwrap();
+        assert_eq!(container_shell(root), None);
+
+        // An absolute link to a directory the container has and the
+        // micro-VM does not: the shim is found where the chroot will see it.
+        let shim = rootfs.join("opt/vmlab-n5-shim");
+        fs::create_dir_all(&shim).unwrap();
+        touch_exe(shim.join("busybox").to_str().unwrap());
+        std::os::unix::fs::symlink("/opt/vmlab-n5-shim", rootfs.join(".vmlab")).unwrap();
+        assert_eq!(
+            container_shell(root),
+            Some(vec![
+                vmlab_agent_proto::BUSYBOX_FALLBACK.to_string(),
+                "sh".to_string()
+            ])
+        );
+    }
+
+    /// Containers review N5, for the home a declared login lands in.
+    #[test]
+    fn container_home_follows_image_links_inside_the_rootfs() {
+        let dir = tempfile::tempdir().unwrap();
+        let rootfs = dir.path().join("rootfs");
+        fs::create_dir_all(&rootfs).unwrap();
+        // `/home` links out to a directory the micro-VM has and the
+        // container does not.
+        let outer = dir.path().join("outer-home");
+        fs::create_dir_all(outer.join("dev")).unwrap();
+        std::os::unix::fs::symlink(outer, rootfs.join("home")).unwrap();
+        let ctx = test_ctx(rootfs.to_str().unwrap(), vec![]);
+        let dev = test_session("dev", 1000, Mechanism::Setuid, true);
+        assert_eq!(container::container_home(&ctx, Some(&dev)), None);
+
+        // `/home -> /data/home`, absolute, with the home in the container.
+        fs::remove_file(rootfs.join("home")).unwrap();
+        fs::create_dir_all(rootfs.join("data/home/dev")).unwrap();
+        std::os::unix::fs::symlink("/data/home", rootfs.join("home")).unwrap();
+        assert_eq!(
+            container::container_home(&ctx, Some(&dev)),
+            Some("/home/dev".to_string())
+        );
+    }
+
     fn test_ctx(rootfs: &str, env: Vec<(String, String)>) -> ContainerCtx {
         ContainerCtx {
             rootfs: rootfs.to_string(),

@@ -111,7 +111,14 @@ need() {
 fetch_deb() {
   local pkg="$1" ver="$2" sha="$3"
   local file="$CACHE_DIR/${pkg}_${ver}_all.deb"
+  # Only a verified .deb enters the cache, and one that fails its digest (left
+  # by an older script) is downloaded again rather than kept.
+  if [[ -f "$file" ]] && ! echo "$sha  $file" | sha256sum -c --quiet - >/dev/null 2>&1; then
+    log "cached $(basename "$file") fails its digest; downloading it again"
+    rm -f "$file"
+  fi
   if [[ ! -f "$file" ]]; then
+    rm -f "$file.tmp"
     log "fetching $pkg $ver"
     local url="$MIRROR/pool/main/$(pool_dir "$pkg")/${pkg}_${ver//+/%2B}_all.deb"
     if ! curl -fsSL -o "$file.tmp" "$url"; then
@@ -125,10 +132,10 @@ fetch_deb() {
       curl -fsSL -o "$file.tmp" "$SNAPSHOT/file/$hash" \
         || die "download failed: $SNAPSHOT/file/$hash ($pkg $ver)"
     fi
+    echo "$sha  $file.tmp" | sha256sum -c --quiet - >/dev/null 2>&1 \
+      || { rm -f "$file.tmp"; die "sha256 mismatch for $pkg $ver"; }
     mv "$file.tmp" "$file"
   fi
-  echo "$sha  $file" | sha256sum -c --quiet - >/dev/null 2>&1 \
-    || die "sha256 mismatch for $file (delete it to re-download)"
   echo "$file"
 }
 
