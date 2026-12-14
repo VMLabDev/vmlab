@@ -553,7 +553,30 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             );
         }
 
+        let mut env_names = HashSet::new();
+        for var in &c.env {
+            if !env_names.insert(&var.name) {
+                issues.push(Issue::at(
+                    var.span,
+                    format!("duplicate environment variable `{}`", var.name),
+                ));
+            }
+        }
+
+        let mut targets = HashSet::new();
         for v in &c.volumes {
+            let target = volume_target_components(&v.target);
+            if target.is_empty() {
+                issues.push(Issue::at(
+                    v.span,
+                    "volume cannot mount over the container root",
+                ));
+            } else if !targets.insert(target) {
+                issues.push(Issue::at(
+                    v.span,
+                    format!("duplicate volume target `{}`", v.target),
+                ));
+            }
             if let VolumeSource::Host(host) = &v.source {
                 let path = file.root.join(host);
                 if !path.is_dir() {
@@ -980,6 +1003,22 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
     }
 
     issues
+}
+
+/// Compare absolute guest paths lexically. As in cinit, `..` stops at the
+/// container root. Image symlinks are unavailable during validation.
+fn volume_target_components(target: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            name => parts.push(name),
+        }
+    }
+    parts
 }
 
 /// §5.1 for a template's `variant` blocks (§6.6): each name is a legal,

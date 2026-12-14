@@ -367,6 +367,8 @@ No proving test, or not checked far enough to be a finding.
 - N22. A container's volumes are not compared: two volumes with one
   `target`, and a `target = "/"`, pass. Two `env` blocks with one name pass
   too. Seen in the probes. I did not trace which one wins in the guest.
+  **Fixed in #2305.** Validation rejects root mounts, repeated volume
+  targets and repeated environment names within a container.
 - N23. A segment `subnet` with host bits set (`10.1.1.5/24`) is kept as
   written, and a `dns { server }` outside the segment's subnet passes. Seen
   in the probes. The gateway and the overlap check use `network()`. I did not
