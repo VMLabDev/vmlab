@@ -110,7 +110,7 @@ This is a source and history review. For the Windows kernel driver, the reposito
 | N27 | Nonregular config paths silently select defaults | open | `src/config/host.rs:240` · W016 |
 | N28 | Malformed trust entries load silently | open | `src/config/host.rs:347` · W016 |
 | N29 | Store reference components are unchecked | open | `src/config/model.rs:1657` · W015 |
-| N30 | Rejected source URLs appear in diagnostics | open | `src/config/extract.rs:1181` · W019 |
+| N30 | Rejected source URLs appear in diagnostics | fixed | #2282 |
 | N31 | Duplicate architecture refusal wording was cosmetic | not a fault | `docs/reviews/config-2.md:400` |
 
 ## [config-2-probes.md](config-2-probes.md)
@@ -153,7 +153,7 @@ The probes reproduce cases from [config-2.md](config-2.md). Rows use the parent 
 | N2 | CIFS fallback shared the lab credential | fixed | #609 |
 | N3 | Healthcheck descendants can leave the kill group | open | `guest/cinit/src/health.rs:102` · W020 |
 | N4 | Start failure publishes stopped before teardown | fixed | `46984f5d3` |
-| N5 | Root-prefixed shell and home probes can follow absolute links outside rootfs | open | `guest/agent/src/unix/container.rs:162` · W021 |
+| N5 | Root-prefixed shell and home probes can follow absolute links outside rootfs | fixed | #2283 |
 | N6 | Idle exec uses the micro-VM PID namespace by design | not a fault | `guest/agent/src/unix/container.rs:23` |
 | N7 | Bursts can evict unclaimed healthcheck exits | open | `guest/cinit/src/reap.rs:21` · W020 |
 | N8 | Partial scratch disks survive failed creation | open | `src/labd/container.rs:876` · W022 |
