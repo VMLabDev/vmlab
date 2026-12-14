@@ -308,6 +308,26 @@ pub struct Timing {
     pub render_ns: u64,
     pub write_back_ns: u64,
     pub probe_ns: u64,
+    /// GU35 (GZ33w): the probe by part.
+    pub probe_parts: ProbeParts,
+}
+
+/// GU35 of GS1 (GZ33w): the time of one probe pass by part.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ProbeParts {
+    /// The probe's render outside the three parts below: its staging, its
+    /// buffers and its sets.
+    pub setup_ns: u64,
+    /// The host pipelines of the probe form.
+    pub pipeline_ns: u64,
+    /// Its submissions, less the pipelines made in them.
+    pub run_ns: u64,
+    /// The read of its sets.
+    pub read_back_ns: u64,
+    /// The table and the translation of the real form (`draw::resolve`).
+    pub translate_ns: u64,
+    /// The host copies of the table's textures.
+    pub convert_ns: u64,
 }
 
 impl VulkanRenderer {
@@ -770,12 +790,14 @@ impl VulkanRenderer {
         // found, whose textures are converted then.
         let mut textures = textures;
         let mut probe_ns = 0;
+        let mut probe_parts = ProbeParts::default();
         let mut probed_draws = 0;
         if let Some(p) = plan.as_mut()
             && let Some((probe_plan, at)) = p.probe_plan()
         {
             probed_draws = at.len();
             let mut probed = Vec::new();
+            let pass = std::time::Instant::now();
             self.gpu.as_mut().unwrap().render(
                 users,
                 job.vm_slot,
@@ -789,11 +811,48 @@ impl VulkanRenderer {
                 &textures,
                 Pass::Probe(&mut probed),
             )?;
+            let rendered = pass.elapsed().as_nanos() as u64;
+            let gpu = self.gpu.as_ref().unwrap();
+            probe_parts.pipeline_ns = gpu.pipeline_ns;
+            probe_parts.run_ns = gpu.run_ns.saturating_sub(gpu.pipeline_ns);
+            probe_parts.read_back_ns = gpu.read_back_ns;
+            probe_parts.setup_ns = rendered.saturating_sub(gpu.run_ns + gpu.read_back_ns);
             for one in &mut probed {
                 one.draw = at[one.draw];
             }
-            draw::resolve(users, job.vm_slot, &fragment, &targets, &tile, p, &probed)?;
-            textures = self.textures(users, job.vm_slot, p)?;
+            // GD38 (GZ33w): a host copy of the table of a dependent draw
+            // that is refused names rung 3 too.
+            let dependence = at.iter().map(|n| p.dependence(&p.draws[*n])).fold(
+                vmlab_hv_agx::translate::Dependence::default(),
+                vmlab_hv_agx::translate::Dependence::and,
+            );
+            let resolved = std::time::Instant::now();
+            let made = draw::resolve(users, job.vm_slot, &fragment, &targets, &tile, p, &probed);
+            probe_parts.translate_ns = resolved.elapsed().as_nanos() as u64;
+            let converting = std::time::Instant::now();
+            let made = made.and_then(|()| {
+                self.textures(users, job.vm_slot, p)
+                    .map_err(|why| match dependence.dependent() {
+                        true => format!("{}: {why}", dependence.name()),
+                        false => why,
+                    })
+            });
+            probe_parts.convert_ns = converting.elapsed().as_nanos() as u64;
+            // GU35 (GZ33w): one probe pass by part, also where its table is
+            // refused, which ends the job before the frame's line.
+            log::debug!(
+                "apple/agx: a probe pass of {} draw(s): translation of the job {} us, setup {} us, host pipeline {} us, run {} us, read-back {} us, table and translation {} us, conversion {} us{}",
+                at.len(),
+                translated.as_micros(),
+                probe_parts.setup_ns / 1000,
+                probe_parts.pipeline_ns / 1000,
+                probe_parts.run_ns / 1000,
+                probe_parts.read_back_ns / 1000,
+                probe_parts.translate_ns / 1000,
+                probe_parts.convert_ns / 1000,
+                if made.is_err() { ", refused" } else { "" }
+            );
+            textures = made?;
             let now = started.elapsed();
             probe_ns = (now - converted).as_nanos() as u64;
             converted = now;
@@ -827,15 +886,22 @@ impl VulkanRenderer {
             render_ns: (started.elapsed() - converted).as_nanos() as u64,
             write_back_ns: gpu.write_back_ns,
             probe_ns,
+            probe_parts,
         };
         // GU3 (GZ11): the frame by part, for whoever asks the log for it,
         // and how many of its draws ran a probe first (GU15 of GZ30).
         log::debug!(
-            "apple/agx: a frame of {} draw(s): translation {} us, conversion {} us, probe {} us, render pass {} us, write-back {} us, {} draw(s) with a probe",
+            "apple/agx: a frame of {} draw(s): translation {} us, conversion {} us, probe {} us (setup {} us, host pipeline {} us, run {} us, read-back {} us, table and translation {} us, conversion {} us), render pass {} us, write-back {} us, {} draw(s) with a probe",
             timing.draws,
             timing.translate_ns / 1000,
             timing.convert_ns / 1000,
             timing.probe_ns / 1000,
+            probe_parts.setup_ns / 1000,
+            probe_parts.pipeline_ns / 1000,
+            probe_parts.run_ns / 1000,
+            probe_parts.read_back_ns / 1000,
+            probe_parts.translate_ns / 1000,
+            probe_parts.convert_ns / 1000,
             (timing.render_ns - timing.write_back_ns.min(timing.render_ns)) / 1000,
             timing.write_back_ns / 1000,
             probed_draws
@@ -2189,6 +2255,12 @@ pub struct Gpu {
     features: Features,
     /// The time of the last job's write-back to guest RAM (GU3).
     write_back_ns: u64,
+    /// GU35 (GZ33w): of the last render, the time of making its draws'
+    /// host pipelines, of its submissions with the pipelines (the run),
+    /// and of reading its probe's sets or its misses back.
+    pipeline_ns: u64,
+    run_ns: u64,
+    read_back_ns: u64,
     /// The start of the job that runs, in host time, and its deadline
     /// from there (GD32): [`JOB_DEADLINE_NS`], less in a test.
     job_started: std::time::Instant,
@@ -3025,6 +3097,9 @@ impl Gpu {
                 local_read,
                 features,
                 write_back_ns: 0,
+                pipeline_ns: 0,
+                run_ns: 0,
+                read_back_ns: 0,
                 job_started: std::time::Instant::now(),
                 job_deadline_ns: JOB_DEADLINE_NS,
                 step_budget: super::cdm::MAX_THREAD_STEPS,
@@ -4273,6 +4348,9 @@ impl Gpu {
         mut pass: Pass<'_>,
     ) -> Result<(), String> {
         self.write_back_ns = 0;
+        self.pipeline_ns = 0;
+        self.run_ns = 0;
+        self.read_back_ns = 0;
         let probe = matches!(pass, Pass::Probe(_));
         // Each target as it is in guest RAM, for the load and the
         // write-back of the padding.
@@ -4761,6 +4839,7 @@ impl Gpu {
                             set_steps_limit(status, self.render_steps);
                         }
                     }
+                    let run = std::time::Instant::now();
                     let rendered = self.record_and_wait(
                     targets,
                     &offsets,
@@ -4806,6 +4885,7 @@ impl Gpu {
                         },
                     }),
                 )?;
+                    self.run_ns += run.elapsed().as_nanos() as u64;
                     // N3 of GZ33o (#2254): a point the host would have
                     // clamped to its largest is refused by name.
                     if let (Some(plan), Some(status)) = (plan, buffers.point_status) {
@@ -4871,6 +4951,7 @@ impl Gpu {
                     self.occlusion_write_back(users, slot, plan, queries, &rendered.queries)?;
                 }
                 // GZ24: the probe's sets, or the real draws' misses.
+                let read_back = std::time::Instant::now();
                 for (n, mapped) in buffers.probes.iter().enumerate() {
                     let Some((map, len)) = *mapped else { continue };
                     let bytes = std::slice::from_raw_parts(map as *const u8, len);
@@ -4885,13 +4966,20 @@ impl Gpu {
                             let misses =
                                 u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
                             if misses != 0 {
+                                // GD38 (GZ33w): with the name of rung 3 and
+                                // the places of a dependent draw.
+                                let note = plan
+                                    .and_then(|p| p.draws.get(n).map(|d| p.dependence(d)))
+                                    .map(draw::dependent_note)
+                                    .unwrap_or_default();
                                 log::warn!(
-                                    "apple/agx: GX16: draw {n} took {misses} sample(s) of textures at computed offsets its probe did not see (rung 3 of GD18): they gave zero"
+                                    "apple/agx: GX16: draw {n} took {misses} sample(s) of textures at computed offsets its probe did not see (rung 3 of GD18{note}): they gave zero"
                                 );
                             }
                         }
                     }
                 }
+                self.read_back_ns = read_back.elapsed().as_nanos() as u64;
                 Ok(())
             })
             .and_then(|()| match (&zs, &zs_buffer) {
@@ -5609,8 +5697,10 @@ impl Gpu {
                     (vk::Format::UNDEFINED, vk::Format::UNDEFINED),
                     |(_, host, _)| host.formats(),
                 );
+                let made = std::time::Instant::now();
                 let pipelines =
                     self.draw_pipelines(plan, &formats, zs_formats, buffers.probe, samples)?;
+                self.pipeline_ns += made.elapsed().as_nanos() as u64;
                 for (d, p) in plan.draws.iter().zip(&pipelines) {
                     let sets = self
                         .device

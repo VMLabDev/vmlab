@@ -252,3 +252,141 @@ fn a_constant_does_not_reach_a_read_in_a_loop_that_does_not_hold_its_write() {
     assert_eq!(descriptors(&p).unwrap()[0].offset, 112);
     assert_eq!(computed_samples(&p).unwrap(), 0);
 }
+
+// GD38 (GZ33w): the trace of a dependent descriptor offset.
+
+/// The memory form of `SMPF_MEMORY` on a 2D array: a second sample at
+/// the offset in `r4`.
+const SMPF_MEMORY_ARRAY: &str = "31814000c8630f4a01000000";
+/// `iadd r4, ^r4.sx, ^r0.sx`: the texel's first word added to the offset.
+const IADD_R4_R0: &str = "0e11c8066c000000";
+/// `if r0, 0, 1, ieq`: a branch on the texel.
+const IF_R0: &str = "520840020000";
+/// `pop_exec 1`.
+const POP_EXEC: &str = "520e00000000";
+/// `atomic r2, r2, du0, 2, add, coherent1, a`.
+const ATOMIC_R2: &str = "1510208d00d00400";
+/// `mov r4, r2`.
+const MOV_R4_R2: &str = "7e11440a8000";
+
+#[test]
+fn the_instructions_of_the_trace_print_as_mesa_prints_them() {
+    let line = |code: &str| {
+        let bytes = hex(&[code]);
+        let ins = decode_one(&bytes, 0).unwrap();
+        assert_eq!(ins.len(), bytes.len(), "{code}");
+        let d = ins.disasm(0);
+        let mut words = d.split_whitespace();
+        words.next();
+        words.next();
+        words.collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(line(IADD_R4_R0), "iadd r4, ^r4.sx, ^r0.sx");
+    assert_eq!(line(IF_R0), "if r0, 0, 1, ieq");
+    assert_eq!(line(POP_EXEC), "pop_exec 1");
+    assert_eq!(line(ATOMIC_R2), "atomic r2, r2, du0, 2, add, coherent1, a");
+    assert_eq!(line(MOV_R4_R2), "mov r4, r2");
+}
+
+#[test]
+fn two_independent_computed_samples_are_not_dependent() {
+    let p = program(&[], &[MOV_R4, SMPF_MEMORY, SMPF_MEMORY_ARRAY, STOP]);
+    assert_eq!(computed_samples(&p).unwrap(), 2);
+    let d = dependent_keys(&p).unwrap();
+    assert!(!d.dependent(), "{d:?}");
+    // No computed offset at all: nothing to trace.
+    let p = program(&[TS0, SS1, STOP], &[SMPF, STOP]);
+    assert_eq!(dependent_keys(&p).unwrap(), Dependence::default());
+}
+
+#[test]
+fn a_texel_added_to_the_offset_of_the_next_sample_is_dependent_with_2_places() {
+    let p = program(
+        &[],
+        &[MOV_R4, SMPF_MEMORY, IADD_R4_R0, SMPF_MEMORY_ARRAY, STOP],
+    );
+    let d = dependent_keys(&p).unwrap();
+    assert_eq!(
+        d,
+        Dependence {
+            places: 2,
+            atomic: 0,
+            looped: false,
+        }
+    );
+    assert!(d.name().starts_with("rung 3 of GD18"), "{}", d.name());
+    assert!(d.name().contains("2 dependent place(s)"), "{}", d.name());
+    // A third sample at the same offset is on the chain too.
+    let p = program(
+        &[],
+        &[
+            MOV_R4,
+            SMPF_MEMORY,
+            IADD_R4_R0,
+            SMPF_MEMORY_ARRAY,
+            IADD_R4_R0,
+            SMPF_MEMORY,
+            STOP,
+        ],
+    );
+    assert_eq!(dependent_keys(&p).unwrap().places, 3);
+    // The texel written over before the offset takes it: not dependent.
+    let p = program(&[], &[SMPF_MEMORY, MOV_R4, SMPF_MEMORY_ARRAY, STOP]);
+    assert!(!dependent_keys(&p).unwrap().dependent());
+}
+
+#[test]
+fn a_texel_through_a_uniform_the_preamble_writes_is_dependent() {
+    // The preamble samples at an offset it computes (GZ31s), puts the
+    // texel into u10, and the main part samples at u10.
+    let p = program(&[SMPF_MEMORY, MOV_U10, STOP], &[MOV_R4, SMPF_MEMORY, STOP]);
+    assert_eq!(computed_samples(&p).unwrap(), 2);
+    assert_eq!(dependent_keys(&p).unwrap().places, 2);
+}
+
+#[test]
+fn a_sample_behind_a_branch_on_a_texel_is_dependent() {
+    let p = program(
+        &[],
+        &[
+            MOV_R4,
+            SMPF_MEMORY,
+            IF_R0,
+            SMPF_MEMORY_ARRAY,
+            POP_EXEC,
+            STOP,
+        ],
+    );
+    assert_eq!(dependent_keys(&p).unwrap().places, 2);
+}
+
+#[test]
+fn an_atomics_result_marks_rung_4() {
+    let p = program(&[], &[ATOMIC_R2, MOV_R4_R2, SMPF_MEMORY, STOP]);
+    let d = dependent_keys(&p).unwrap();
+    assert_eq!(
+        d,
+        Dependence {
+            places: 0,
+            atomic: 1,
+            looped: false,
+        }
+    );
+    assert!(d.dependent());
+    assert!(d.name().starts_with("rung 4 of GD18"), "{}", d.name());
+}
+
+#[test]
+fn a_chain_in_a_loop_is_marked_as_one_place_may_be_many_links() {
+    // The loop's body samples at r4 and adds the texel to r4: one place,
+    // each pass a link. `jmp_any -20`: back over the iadd (8 bytes) and
+    // the sample (12).
+    let p = program(
+        &[],
+        &[MOV_R4, SMPF_MEMORY, IADD_R4_R0, "00c0ecffffff", STOP],
+    );
+    let d = dependent_keys(&p).unwrap();
+    assert_eq!(d.places, 1, "{d:?}");
+    assert!(d.looped);
+    assert!(d.name().contains(", in a loop)"), "{}", d.name());
+}
