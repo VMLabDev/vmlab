@@ -5213,6 +5213,78 @@ lab "l" { container "c" { image = "alpine" mode = :idle } }"#,
     }
 
     #[test]
+    fn container_uniqueness_rejects_duplicate_env_names() {
+        assert_err(
+            r#"import <vmlab.wcl>
+lab "l" {
+  container "c" { image = "nginx"
+    env { name = "MODE" value = "one" }
+    env { name = "MODE" value = "two" }
+  }
+}"#,
+            "duplicate environment variable `MODE`",
+        );
+    }
+
+    #[test]
+    fn container_uniqueness_rejects_duplicate_volume_targets() {
+        for target in ["/data", "//data/./", "/tmp/../data"] {
+            assert_err(
+                &format!(
+                    r#"import <vmlab.wcl>
+lab "l" {{
+  segment "s" {{ }}
+  container "c" {{ image = "nginx" nic {{ segment = "s" }}
+    volume {{ name = "first" target = "/data" }}
+    volume {{ name = "second" target = "{target}" }}
+  }}
+}}"#
+                ),
+                "duplicate volume target",
+            );
+        }
+    }
+
+    #[test]
+    fn container_uniqueness_reserves_the_root() {
+        for target in ["/", "/./", "/data/.."] {
+            assert_err(
+                &format!(
+                    r#"import <vmlab.wcl>
+lab "l" {{
+  segment "s" {{ }}
+  container "c" {{ image = "nginx" nic {{ segment = "s" }}
+    volume {{ name = "data" target = "{target}" }}
+  }}
+}}"#
+                ),
+                "cannot mount over the container root",
+            );
+        }
+    }
+
+    #[test]
+    fn container_uniqueness_is_case_sensitive_and_per_container() {
+        let es = errs(
+            r#"import <vmlab.wcl>
+lab "l" {
+  segment "s" { }
+  container "a" { image = "nginx" nic { segment = "s" }
+    env { name = "MODE" value = "one" }
+    env { name = "mode" value = "two" }
+    volume { name = "shared" target = "/data" }
+    volume { name = "other" target = "/Data" }
+  }
+  container "b" { image = "nginx" nic { segment = "s" }
+    env { name = "MODE" value = "two" }
+    volume { name = "shared" target = "/data" }
+  }
+}"#,
+        );
+        assert!(es.is_empty(), "{es:#?}");
+    }
+
+    #[test]
     fn container_volume_and_env_rules() {
         assert_any_err(
             r#"import <vmlab.wcl>
