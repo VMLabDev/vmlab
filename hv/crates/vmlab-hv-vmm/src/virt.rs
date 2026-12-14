@@ -551,6 +551,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
     crate::clock::rtc_base(desc.rtc_base.as_deref())?;
     let unsupported = [
         (!desc.vfio.is_empty(), "vfio"),
+        (desc.balloon.is_some(), "balloon"),
         (desc.virtual_display.is_some(), "virtual_display"),
         (desc.window_display.is_some(), "window_display"),
         (desc.tpm.is_some(), "tpm"),
