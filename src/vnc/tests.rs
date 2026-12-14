@@ -362,3 +362,28 @@ async fn a_vanished_socket_refuses_connections_until_it_reappears() {
     let c = VncClient::connect(&server.path).await.unwrap();
     assert_eq!((c.width, c.height), (6, 6));
 }
+
+/// Review N8 (docs/reviews/display.md): a unix socket takes a connection as
+/// soon as its listener exists, so a QEMU that is stopped or hung accepts
+/// and never sends its `ProtocolVersion`. The connect gives up on it, naming
+/// the socket, instead of holding a scripted input call for ever. No clock
+/// is asserted on: without the deadline this test does not end.
+#[tokio::test]
+async fn connect_gives_up_on_a_server_that_never_answers() {
+    use std::io::Read;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vnc.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        // Say nothing, and hold the connection until the client leaves.
+        let mut sink = Vec::new();
+        let _ = stream.read_to_end(&mut sink);
+    });
+    let refused = VncClient::connect_within(&path, std::time::Duration::from_millis(50)).await;
+    let error = format!("{:#}", refused.err().expect("a silent server is given up on"));
+    assert!(error.contains("vnc.sock"), "{error}");
+    assert!(error.contains("handshake"), "{error}");
+    server.join().unwrap();
+}
