@@ -75,6 +75,20 @@ pub const DEVICE_SEQUENCE: [Op; 7] = [
     Op::DeviceBarrier1,
 ];
 
+/// Whether `op` is one of the memory barriers of GF24 (GX13).
+pub(super) fn is_memory_barrier(op: Op) -> bool {
+    matches!(
+        op,
+        Op::MemoryBarrier
+            | Op::MemoryBarrier2
+            | Op::MemoryBarrier3
+            | Op::UnknownBarrier1
+            | Op::UnknownBarrier2
+            | Op::DeviceBarrier1
+            | Op::DeviceBarrier2
+    )
+}
+
 /// Whether a part of a kernel has a thread group barrier.
 pub(super) fn has_barrier(program: &Program) -> bool {
     program.main.iter().any(|i| i.op == Op::Barrier)
