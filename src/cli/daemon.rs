@@ -446,12 +446,26 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test]
     async fn silent_supervisor_has_a_ping_deadline() {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("vmlabd.sock");
-        let _listener = UnixListener::bind(&sock).unwrap();
-        let result = tokio::time::timeout(SUPERVISOR_WAIT * 2, existing_supervisor(&sock))
+        let listener = UnixListener::bind(&sock).unwrap();
+        let probe = existing_supervisor(&sock);
+        tokio::pin!(probe);
+        // Let real socket I/O finish before allowing virtual time to advance.
+        let receive_ping = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(stream).lines();
+            assert!(lines.next_line().await.unwrap().is_some());
+            lines
+        };
+        let _peer = tokio::select! {
+            _ = &mut probe => panic!("probe finished without a reply"),
+            peer = receive_ping => peer,
+        };
+        tokio::time::pause();
+        let result = tokio::time::timeout(SUPERVISOR_WAIT * 2, probe)
             .await
             .expect("silent listener blocked the CLI");
         let error = result.err().expect("expected a ping timeout").to_string();
