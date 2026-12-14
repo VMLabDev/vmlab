@@ -1202,8 +1202,7 @@ impl Qcow2Image {
     fn flush_done(&mut self) {
         #[cfg(test)]
         self.crash_checkpoint("mappings");
-        self.retired.clear();
-        self.free = FreeClusters::default();
+        self.release_retired_clusters();
     }
 
     fn is_dirty(&self) -> bool {
