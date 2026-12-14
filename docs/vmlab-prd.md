@@ -721,6 +721,8 @@ Everything is logged: daemon log, per-lab log, per-VM log (QEMU stdout/stderr, Q
 
 The daemon contains a complete userspace network stack. This is vmlab's defining feature and the section with the most novel implementation surface.
 
+The daemon's IPv4 parser rejects packets with an invalid header checksum. The checksum covers the entire header, including any options. Layer 2 switching between guests is unchanged.
+
 ### 9.1 The switch
 
 Each segment is a virtual L2 switch inside its owning daemon (lab daemon for lab-scoped segments, supervisor for global ones — §3). Every VM NIC connects via a QEMU **stream-socket netdev** over a unix socket in `$XDG_RUNTIME_DIR/vmlab/`; the owning daemon does MAC-learning frame forwarding between ports of the same segment. Consequences, all deliberate:
