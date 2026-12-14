@@ -70,9 +70,11 @@ page cmd_record {
     An idle stretch is a run of frame intervals in which the framebuffer
     changed by at most 64x64 pixels and vmlab sent no input; a blinking caret
     or a clock does not break it, and a click on a static screen is never
-    cut. The recording also ends on its own when `--max-duration` of video
-    has been written, and when the `host.disk_low` watchdog fires. Either
-    way the file is finalised and `record.stopped` names the reason.
+    cut. Every video has an 8 GiB limit, even without `--max-duration`.
+    The last packet and trailer can take the file slightly over that limit.
+    The timeline file is separate. Reaching the size or duration limit or
+    triggering the `host.disk_low` watchdog finalises the recording.
+    `record.stopped` names the reason.
   DOC
 
   h2 "vmlab record stop"

@@ -518,8 +518,9 @@ These have no proving test, or they are choices of design.
   changed, ffmpeg writes another file, and `Finished.path` names the
   original one. ffmpeg runs with `-y`, so a file at the path is replaced
   without a question.
-- N8. A recording without `max_duration` has no size limit of its own. It
-  ends when the disk watchdog trips.
+- N8. Fixed in #2344. Both formats use ffmpeg's `-fs` to finalise each
+  video at 8 GiB independently of `max_duration` and the disk watchdog.
+  The final packet and trailer can take the file slightly over the limit.
 - N9. A region with width or height 0 is accepted by `ocr::plan`
   (`src/vision/ocr.rs:136-144`): the crop is empty, the scaled size is
   1 x 1, and tesseract reads a black pixel. The result is an empty text and
