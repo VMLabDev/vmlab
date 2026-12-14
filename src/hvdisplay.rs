@@ -170,12 +170,17 @@ impl Surface {
         if u64::from(*stride) * u64::from(*height) > MAX_SURFACE_BYTES {
             bail!("vmlab-hv surface {width}x{height} stride {stride} exceeds 256 MiB");
         }
+        let size = u64::from(*stride) * u64::from(*height);
+        let buffers = fds
+            .into_iter()
+            .map(|fd| pixel_buffer(fd, size))
+            .collect::<Result<_>>()?;
         Ok(Self {
             id: *surface_id,
             width: *width,
             height: *height,
             stride: *stride,
-            buffers: fds.into_iter().map(File::from).collect(),
+            buffers,
         })
     }
 
@@ -198,6 +203,28 @@ impl Surface {
         }
         Ok(out)
     }
+}
+
+/// A buffer descriptor the peer passed, taken only when it is shared memory
+/// of at least `size` bytes. The pixels are read with `pread` on the lab
+/// daemon's blocking pool, under no deadline, so a descriptor that the peer
+/// chose from a file system that can block (FUSE, NFS, a pipe) would hold a
+/// thread for as long as that file system liked. vmlab-hv sends memfds.
+/// `F_GET_SEALS` answers only for shmem and hugetlbfs files — a memfd or a
+/// tmpfs file — and is refused for every other descriptor, which is the test.
+fn pixel_buffer(fd: std::os::fd::OwnedFd, size: u64) -> Result<File> {
+    if let Err(e) = rustix::fs::fcntl_get_seals(&fd) {
+        bail!("vmlab-hv passed a surface buffer that is not shared memory ({e})");
+    }
+    let file = File::from(fd);
+    let len = file
+        .metadata()
+        .context("the size of a vmlab-hv surface buffer")?
+        .len();
+    if len < size {
+        bail!("vmlab-hv passed a surface buffer of {len} bytes for a surface of {size}");
+    }
+    Ok(file)
 }
 
 /// One full frame from the machine's display, as RGB.
@@ -351,27 +378,16 @@ impl NativeStream {
     /// knows the screen size — the server sends one to every new client,
     /// paused machine or not.
     pub async fn connect(path: &Path) -> Result<Self> {
+        Self::connect_within(path, FIRST_FRAME).await
+    }
+
+    /// [`Self::connect`], with the handshake and the wait for the first
+    /// configure given up on together after `patience`.
+    pub(crate) async fn connect_within(path: &Path, patience: Duration) -> Result<Self> {
         let at = path.to_path_buf();
-        let (client, surface) = tokio::task::spawn_blocking(move || {
-            let client = connect(
-                &at,
-                Capabilities::FRAMES | Capabilities::CURSOR | Capabilities::FRAME_FLAGS,
-                FIRST_FRAME,
-            )?;
-            client.stream().set_read_timeout(Some(FIRST_FRAME))?;
-            loop {
-                let Packet { message, fds } = client
-                    .receive()
-                    .with_context(|| format!("waiting for a surface on {}", at.display()))?;
-                if let Message::SurfaceConfigure { .. } = message {
-                    let surface = Surface::configure(&message, fds)?;
-                    client.stream().set_read_timeout(None)?;
-                    return Ok::<_, anyhow::Error>((client, surface));
-                }
-            }
-        })
-        .await
-        .context("vmlab-hv stream connect task")??;
+        let (client, surface) = tokio::task::spawn_blocking(move || first_configure(&at, patience))
+            .await
+            .context("vmlab-hv stream connect task")??;
         let shutdown = client.stream().try_clone()?;
         let (width, height) = (clamp16(surface.width), clamp16(surface.height));
         let (tx, events) = tokio::sync::mpsc::channel(8);
@@ -400,6 +416,36 @@ impl NativeStream {
 impl Drop for NativeStream {
     fn drop(&mut self) {
         let _ = self.shutdown.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// Connect and read until the server's first configure, under one deadline
+/// for the whole wait. A read timeout bounds one read, so a server that kept
+/// sending cursor messages and never a configure would outlast one set once.
+fn first_configure(path: &Path, patience: Duration) -> Result<(Client, Surface)> {
+    let deadline = Instant::now() + patience;
+    let client = connect(
+        path,
+        Capabilities::FRAMES | Capabilities::CURSOR | Capabilities::FRAME_FLAGS,
+        patience,
+    )?;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            bail!(
+                "no display surface on {} within {patience:?}",
+                path.display()
+            );
+        }
+        client.stream().set_read_timeout(Some(remaining))?;
+        let Packet { message, fds } = client
+            .receive()
+            .with_context(|| format!("waiting for a surface on {}", path.display()))?;
+        if let Message::SurfaceConfigure { .. } = message {
+            let surface = Surface::configure(&message, fds)?;
+            client.stream().set_read_timeout(None)?;
+            return Ok((client, surface));
+        }
     }
 }
 

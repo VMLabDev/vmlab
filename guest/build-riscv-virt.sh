@@ -29,14 +29,22 @@ log() { echo "build-riscv-virt: $*" >&2; }
 
 fetch() {
   local name="$1" sha="$2" snapshot="$3"
-  if [[ ! -f "$CACHE/$name" ]]; then
-    curl -fSL --retry 3 "https://deb.debian.org/debian/pool/main/e/edk2/${name//+/%2B}" \
-      -o "$CACHE/$name.tmp" ||
-      curl -fSL --retry 3 "https://snapshot.debian.org/file/$snapshot" -o "$CACHE/$name.tmp"
-    [ -n "$CACHE" ] && [ "$CACHE" != / ] || { echo "VML-88: CACHE is empty or /" >&2; exit 1; }
-    mv "$CACHE/$name.tmp" "$CACHE/$name"
+  [ -n "$CACHE" ] && [ "$CACHE" != / ] || { echo "VML-88: CACHE is empty or /" >&2; exit 1; }
+  # Only a verified archive enters the cache, and one that fails its digest
+  # (left by an older script) is downloaded again rather than kept.
+  if [[ -f "$CACHE/$name" ]] && ! echo "$sha  $CACHE/$name" | sha256sum -c --quiet - >/dev/null 2>&1; then
+    log "cached $name fails its digest; downloading it again"
+    rm -f "$CACHE/$name"
   fi
-  echo "$sha  $CACHE/$name" | sha256sum -c --quiet - || die "digest mismatch: $name"
+  [[ -f "$CACHE/$name" ]] && return 0
+  rm -f "$CACHE/$name.tmp"
+  curl -fSL --retry 3 "https://deb.debian.org/debian/pool/main/e/edk2/${name//+/%2B}" \
+    -o "$CACHE/$name.tmp" ||
+    curl -fSL --retry 3 "https://snapshot.debian.org/file/$snapshot" -o "$CACHE/$name.tmp" ||
+    { rm -f "$CACHE/$name.tmp"; die "download failed: $name"; }
+  echo "$sha  $CACHE/$name.tmp" | sha256sum -c --quiet - ||
+    { rm -f "$CACHE/$name.tmp"; die "digest mismatch: $name"; }
+  mv "$CACHE/$name.tmp" "$CACHE/$name"
 }
 
 # The riscv64 cross compiler prefix: GCC_RISCV64_PREFIX when set, else the

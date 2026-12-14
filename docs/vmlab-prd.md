@@ -2952,7 +2952,11 @@ OCR, image matching, `send_keys`, `type_text` and the mouse use it, and so
 does the console recorder (§11.1), which reconnects across a restart or a
 restore like it does to RFB and draws the guest's own pointer where the guest
 puts it. vmlab-hv serves RFB on `vnc.sock` beside it for human viewers, so
-`vmlab console` and `gui = true` work unchanged.
+`vmlab console` and `gui = true` work unchanged. The lab daemon treats the
+display peer as untrusted: it takes a frame buffer only when it is shared
+memory (a memfd) at least as large as the surface it holds, and it gives up
+on a handshake on `display.sock` or `vnc.sock` that has not finished within
+10 s, and on a recording stream with no surface by then.
 
 **Snapshots.** Every snapshot records the hypervisor that took it. An online
 snapshot holds RAM and device state in that hypervisor's own format, so

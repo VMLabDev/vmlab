@@ -92,6 +92,11 @@ const MAX_UPDATE_BYTES: usize = 2 * MAX_SCREEN_BYTES;
 /// How much of a refusal reason is read and reported.
 const MAX_REASON_BYTES: usize = 1024;
 
+/// How long the RFB handshake may take, from the connect to the end of
+/// `ServerInit`. A unix socket takes a connection as soon as its listener
+/// exists, so a QEMU that is stopped or hung accepts and never answers.
+const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// How long a capture may take end to end before it is given up on.
 const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -104,7 +109,24 @@ pub struct VncClient {
 impl VncClient {
     /// Connect to a VM's VNC unix socket and complete the RFB 3.8 handshake
     /// (Security type "None" — QEMU's default on these sockets).
+    /// The connect and the handshake are given up on together after
+    /// [`HANDSHAKE_TIMEOUT`].
     pub async fn connect(sock: &Path) -> Result<Self> {
+        Self::connect_within(sock, HANDSHAKE_TIMEOUT).await
+    }
+
+    pub(crate) async fn connect_within(sock: &Path, patience: std::time::Duration) -> Result<Self> {
+        tokio::time::timeout(patience, Self::open(sock))
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "the VNC server on {} did not finish its handshake within {patience:?}",
+                    sock.display()
+                )
+            })?
+    }
+
+    async fn open(sock: &Path) -> Result<Self> {
         let mut stream = UnixStream::connect(sock)
             .await
             .with_context(|| format!("connecting VNC socket {}", sock.display()))?;
