@@ -77,3 +77,10 @@ o-subgroups-131-0 subgroups 65 400 131
 o-reconvergence-21-0 reconvergence 10 400 21
 r-o4-api api 0 999999 1 names-fail-o4.txt 1
 r-o4-subgroups subgroups 0 999999 1 names-fail-o4.txt 1
+n-dynamic_state dynamic_state 0 999999 1 names-next.txt 1
+n-rasterization rasterization 0 999999 1 names-next.txt 1
+n-memory_model memory_model 0 999999 1 names-next.txt 1
+n-draw draw 0 999999 1 names-next.txt 1
+n-glsl glsl 0 999999 1 names-next.txt 1
+n-pipeline.monolithic pipeline.monolithic 0 999999 1 names-next.txt 1
+n-fragment_operations fragment_operations 0 999999 1 names-next.txt 1

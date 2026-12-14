@@ -79,3 +79,11 @@ queue ended at line 77 2026-12-14T14:46:03+10:00
 r-o4-api list=api from=0 count=999999 every=1 names=names-fail-o4.txt batch=1 exit=0 wall=105 b242f3be0 2026-12-14T14:49:20+10:00 results/api-0-20261214-144735.txt
 r-o4-subgroups list=subgroups from=0 count=999999 every=1 names=names-fail-o4.txt batch=1 exit=0 wall=60 b242f3be0 2026-12-14T14:50:20+10:00 results/subgroups-0-20261214-144920.txt
 queue ended at line 79 2026-12-14T14:50:20+10:00
+n-dynamic_state list=dynamic_state from=0 count=999999 every=1 names=names-next.txt batch=1 exit=0 wall=172 bdfedf62e 2026-12-14T15:18:30+10:00 results/dynamic_state-0-20261214-151538.txt
+n-rasterization list=rasterization from=0 count=999999 every=1 names=names-next.txt batch=1 exit=0 wall=119 bdfedf62e 2026-12-14T15:20:29+10:00 results/rasterization-0-20261214-151830.txt
+n-memory_model list=memory_model from=0 count=999999 every=1 names=names-next.txt batch=1 exit=0 wall=92 bdfedf62e 2026-12-14T15:22:01+10:00 results/memory_model-0-20261214-152029.txt
+n-draw list=draw from=0 count=999999 every=1 names=names-next.txt batch=1 exit=0 wall=52 bdfedf62e 2026-12-14T15:22:53+10:00 results/draw-0-20261214-152201.txt
+n-glsl list=glsl from=0 count=999999 every=1 names=names-next.txt batch=1 exit=0 wall=54 bdfedf62e 2026-12-14T15:23:47+10:00 results/glsl-0-20261214-152253.txt
+n-pipeline.monolithic list=pipeline.monolithic from=0 count=999999 every=1 names=names-next.txt batch=1 exit=0 wall=92 bdfedf62e 2026-12-14T15:25:19+10:00 results/pipeline.monolithic-0-20261214-152347.txt
+n-fragment_operations list=fragment_operations from=0 count=999999 every=1 names=names-next.txt batch=1 exit=0 wall=59 bdfedf62e 2026-12-14T15:26:18+10:00 results/fragment_operations-0-20261214-152519.txt
+queue ended at line 86 2026-12-14T15:26:18+10:00
