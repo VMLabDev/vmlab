@@ -60,6 +60,7 @@ mod flow;
 mod frag;
 mod image;
 mod kernel;
+mod lines;
 mod memory;
 mod order;
 mod residency;
@@ -92,6 +93,7 @@ pub use kernel::{
     PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS,
     RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES,
 };
+pub use lines::{LineParts, LineStage, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
 pub use residency::{
     MAX_RESIDENCY_SLOTS, RESIDENCY_CODES, RESIDENCY_HEADER, RESIDENCY_LEVELS, RESIDENCY_WORDS,
