@@ -580,6 +580,75 @@ fn a_load_of_rg11b10f_keeps_nans_infinities_denormals_and_the_largest_values() {
     }
 }
 
+/// GZ33u (K5 of GZ33n): a load of `rgb9e5` in the module gives the model's
+/// values, and the store's word of those values is the canonical word: the
+/// least exponent that holds the largest channel. Among the words are the
+/// least value (one at exponent 0, 2^-24), the largest (511 at exponent
+/// 31, 65408), zero, and four words of the copy of
+/// `b10g11r11_ufloat_pack32` into `e5b9g9r9_ufloat_pack32` on lavapipe,
+/// with the word the copy wrote (`measure/gz33u/e5.py`): the same values,
+/// other bits. dEQP compares the bits, so the copy fails, as on the chip
+/// (Mesa's `asahi-agx2-fails.txt`).
+#[test]
+fn a_load_of_rgb9e5_gives_the_values_whose_store_is_the_canonical_word() {
+    let word = |r: u32, g: u32, b: u32, e: u32| r | g << 9 | b << 18 | e << 27;
+    let f = |v: f32| v.to_bits();
+    let p = |e: i32| 2f32.powi(e);
+    // The word, its values, and the word a store of them writes.
+    let words: [(u32, [u32; 3], u32); 7] = [
+        (word(1, 0, 0, 0), [f(p(-24)), 0, 0], word(1, 0, 0, 0)),
+        (
+            word(511, 511, 511, 31),
+            [f(65408.0); 3],
+            word(511, 511, 511, 31),
+        ),
+        (0, [0, 0, 0], 0),
+        (
+            0x4010_0a01,
+            [f(p(-16)), f(5.0 * p(-16)), f(p(-14))],
+            0x1402_8040,
+        ),
+        (
+            0x51d4_728e,
+            [f(142.0 * p(-14)), f(57.0 * p(-14)), f(117.0 * p(-14))],
+            0x4ba8_e51c,
+        ),
+        (
+            0x52d4_ba97,
+            [f(151.0 * p(-14)), f(93.0 * p(-14)), f(181.0 * p(-14))],
+            0x4da9_752e,
+        ),
+        (
+            0x5294_aa95,
+            [f(149.0 * p(-14)), f(85.0 * p(-14)), f(165.0 * p(-14))],
+            0x4d29_552a,
+        ),
+    ];
+    let mut bytes = LOAD4;
+    for (k, bit) in [7usize, 8, 9, 48].into_iter().enumerate() {
+        set_bit(&mut bytes, bit, 13 & (1 << k) != 0);
+    }
+    let ins = decode_one(&bytes, 0).unwrap();
+    assert!(ins.disasm(0).contains("rgb9e5"), "{}", ins.disasm(0));
+    let format = TexelFormat::isa_packed("rgb9e5").unwrap();
+    let memory = Memory::new(VA, |i| {
+        if i % 4 == 0 {
+            words[(i / 4) % words.len()].0
+        } else {
+            0xdead_beef
+        }
+    });
+    let program = from_parts(&fetch_program(&bytes), None).unwrap();
+    let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
+    for (v, (w, want, stored)) in words.iter().enumerate() {
+        let want = [want[0], want[1], want[2], f(1.0)];
+        assert_eq!(format.decode([*w, 0, 0, 0]), want, "{w:#x}: the model");
+        let fx = run(&t.spirv, &uniforms(VA), &memory, v as u32).unwrap();
+        assert_eq!(fx.position, Some(want), "{w:#x}: the module");
+        assert_eq!(format.encode(want)[0], *stored, "{w:#x}: the store's word");
+    }
+}
+
 /// GZ31c: the words of three vertices in `rgb10a2`, R in the low bits:
 /// all ones, all zeros, and channels of 1023, 512, 1 and alpha 1.
 const RGB10A2_WORDS: [u32; 3] = [u32::MAX, 0, 1023 | 512 << 10 | 1 << 20 | 1 << 30];
@@ -1098,4 +1167,121 @@ fn the_vertex_and_instance_numbers_are_r5_and_r6() {
     };
     let fx = exec::run(&t.spirv, &env).unwrap();
     assert_eq!(fx.position, Some([41, 7, 0, 0]));
+}
+
+/// The words of `load r8_r9_r10_r11` at element `r0` of `du0` (16 bytes
+/// an element), Mesa's device-wide sequence of memory barriers, and the
+/// same load of the next element: the guard, the fence and the payload of
+/// dEQP's `memory_model.message_passing` in a fragment shader.
+fn guard_fence_payload(fence: bool) -> Vec<u8> {
+    const SEQUENCE: [[u8; 2]; 7] = [
+        [0xf5, 0x96],
+        [0xf5, 0x33],
+        [0xf5, 0x9a],
+        [0xf5, 0x9e],
+        [0xf5, 0x03],
+        [0xf5, 0x99],
+        [0xf5, 0x9d],
+    ];
+    let mut code = vec![0x62, 0x01, 0, 0, 0, 0]; // ldimm r0, 0
+    code.extend(LOAD4);
+    code.extend([0x38, 0x00]); // wait a
+    if fence {
+        code.extend(SEQUENCE.iter().flatten());
+    }
+    code.extend([0x62, 0x01, 1, 0, 0, 0]); // ldimm r0, 1
+    code.extend(LOAD4);
+    code.extend([0x38, 0x00]);
+    code.extend(STOP);
+    code
+}
+
+/// The `OpLoad`s of a module through a physical storage buffer pointer,
+/// each as whether its memory operand is `Volatile`.
+fn device_loads(words: &[u32]) -> Vec<bool> {
+    let mut pointers = std::collections::HashSet::new();
+    let mut loads = Vec::new();
+    let mut i = 5;
+    while i < words.len() {
+        let (n, opcode) = ((words[i] >> 16) as usize, words[i] as u16);
+        // OpConvertUToPtr: result type, result, value.
+        if opcode == 120 {
+            pointers.insert(words[i + 2]);
+        }
+        if opcode == op::LOAD && pointers.contains(&words[i + 3]) {
+            loads.push(n > 4 && words[i + 4] & 1 != 0);
+        }
+        i += n;
+    }
+    loads
+}
+
+/// GZ33t (K8 of GZ33n): a fragment shader with a memory barrier reads
+/// memory by address with `Volatile` loads, as a kernel does (GZ13's F1).
+/// RADV keeps a load that is not `Volatile` in a cache of the compute
+/// unit, where another invocation's store after the guard is not seen; a
+/// fragment shader without a memory barrier keeps its plain loads. On the
+/// executor the payload's load runs after the fence: a store that another
+/// invocation makes visible at the fence (here at its atomic on the zero
+/// bytes) is what the payload reads, and the guard's load before it read
+/// the word before.
+#[test]
+fn a_fragment_shaders_loads_by_address_after_a_memory_barrier_are_volatile_and_after_it() {
+    use std::cell::{Cell, RefCell};
+    let program = from_parts(&guard_fence_payload(true), None).unwrap();
+    let t = translate(&program, Stage::Fragment, &Bindings::default()).unwrap();
+    let loads = device_loads(&t.spirv);
+    // Two words of the address table and the word a load reads, each
+    // through a pointer made from an address: the guest's words are the
+    // ones that are `Volatile`.
+    assert!(loads.iter().filter(|v| **v).count() >= 8, "{loads:?}");
+    let program = from_parts(&guard_fence_payload(false), None).unwrap();
+    let plain = translate(&program, Stage::Fragment, &Bindings::default()).unwrap();
+    assert!(device_loads(&plain.spirv).iter().all(|v| !v));
+
+    // The guard is element 0 and the payload element 1; the payload word
+    // changes when the fence's atomic reaches the zero bytes.
+    let memory = Memory::new(VA, |i| i as u32);
+    let fenced = Cell::new(false);
+    let reads = RefCell::new(Vec::new());
+    let read = |a: u64| {
+        let v = if a == DEVICE_PAGE + 16 && fenced.get() {
+            Some(0x5a)
+        } else {
+            memory.word(a)
+        };
+        if (DEVICE_PAGE..DEVICE_PAGE + PAGE).contains(&a) {
+            reads.borrow_mut().push((a - DEVICE_PAGE, v));
+        }
+        v
+    };
+    let store = |a: u64, v: u32| {
+        assert_eq!((a, v), (ZERO, 0), "the fence writes zero on the zero bytes");
+        fenced.set(true);
+        true
+    };
+    let push = [TABLE as u32, 0, ZERO as u32, 0];
+    let env = Env {
+        frag_coord: [0.5, 0.5, 0.0, 1.0],
+        sample_id: 0,
+        invocation: [0; 3],
+        uniforms: &uniforms(VA),
+        fetch: &none,
+        read: &none,
+        inputs: &exec::no_inputs,
+        vertex: [0, 0],
+        push: &push,
+        memory: &read,
+        sample: &exec::no_samples,
+    };
+    exec::run_device(&t.spirv, &env, &store).unwrap();
+    assert!(fenced.get());
+    let reads = reads.into_inner();
+    let guard = reads.iter().position(|r| r.0 == 0).unwrap();
+    // A load of four words reads each word with the next one: the
+    // payload's first word is the last read of byte 16.
+    let payload = reads.iter().rposition(|r| r.0 == 16).unwrap();
+    assert!(guard < payload, "{reads:?}");
+    assert_eq!(reads[guard].1, Some(0));
+    assert_eq!(reads[payload].1, Some(0x5a), "{reads:?}");
 }

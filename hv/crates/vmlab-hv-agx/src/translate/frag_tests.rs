@@ -526,6 +526,19 @@ fn write_under_tests(
     tests: Option<crate::translate::ZsTests>,
     old: f32,
 ) -> (u32, bool) {
+    let (word, depth_input, _) = write_under_tests_mask(head, write, tail, tests, old);
+    (word, depth_input)
+}
+
+/// [`write_under_tests`], and the bit of the invocation's sample 0 in the
+/// `SampleMask` the program wrote (GZ33z).
+fn write_under_tests_mask(
+    head: &[&str],
+    write: [&str; 3],
+    tail: &[&str],
+    tests: Option<crate::translate::ZsTests>,
+    old: f32,
+) -> (u32, bool, Option<u32>) {
     use crate::translate::{DEPTH_INPUT_BINDING, PAGE, TABLE_SECOND, TABLE_TOP};
     use std::cell::RefCell;
     use std::collections::HashMap;
@@ -595,9 +608,13 @@ fn write_under_tests(
         push: &push,
         memory: &memory,
     };
-    exec::run_device(&t.spirv, &env, &store).unwrap();
+    let effects = exec::run_device(&t.spirv, &env, &store).unwrap();
     let after = words.borrow()[&DEVICE_PAGE];
-    (after, t.interface.depth_input)
+    (
+        after,
+        t.interface.depth_input,
+        effects.sample_mask.map(|m| m & 1),
+    )
 }
 
 /// GZ33r (N2 of GZ33o, C8 of GZ33c): a plain `store` and an `atomic` to
@@ -657,6 +674,78 @@ fn a_plain_store_and_an_atomic_wait_for_the_tests_where_the_agx_runs_them() {
             write_under_tests(&[SAMPLE_MASK_ALL], write, &ZS_EMIT_QUARTER, greater, 0.5),
             (done, false),
             "{what} after a sample_mask in a program that tests at its zs_emit"
+        );
+    }
+}
+
+/// `sample_mask 255, 0`: Mesa's discard of every sample
+/// (`agx_nir_lower_sample_mask.c`).
+const SAMPLE_MASK_KILL: &str = "c17f8003";
+
+/// `zs_emit r0h, r2` of every sample at the depth NaN, after `ldimm r1l,
+/// 1`, `and r0h, 255, r1l` and `ldimm r2, 0x7fc00000`.
+const ZS_EMIT_NAN: [&str; 4] = ["62040100", "7e023f20840c", "62090000c07f", "41020420"];
+
+/// GZ33z (`rasterization.frag_side_effects.*.depth_never`): Mesa draws a
+/// depth test of `NEVER` whose shader writes memory with the AGX's test
+/// `ALWAYS` and a `zs_emit` of a NaN depth (`insert_z_write`,
+/// `force_never_in_shader`), which fails the AGX's test. The host passes
+/// it, so the program drops the samples of a NaN depth from `SampleMask`:
+/// no colour and no depth are written, and the write to memory before or
+/// after the `zs_emit` still happens, as the late tests of Vulkan want. A
+/// depth that is a number keeps every sample.
+#[test]
+fn a_nan_depth_of_a_zs_emit_fails_its_samples_and_keeps_the_side_effects() {
+    for (write, what, done) in [(PLAIN_STORE, "store", 7), (ATOMIC_ADD, "atomic", 6)] {
+        assert_eq!(
+            write_under_tests_mask(&ZS_EMIT_NAN, write, &[], None, 0.5),
+            (done, false, Some(0)),
+            "{what} after a zs_emit of NaN: a write, the sample dropped"
+        );
+        assert_eq!(
+            write_under_tests_mask(&[], write, &ZS_EMIT_NAN, None, 0.5),
+            (done, false, Some(0)),
+            "{what} before a zs_emit of NaN: a write, the sample dropped"
+        );
+        assert_eq!(
+            write_under_tests_mask(&ZS_EMIT_QUARTER, write, &[], None, 0.5),
+            (done, false, Some(1)),
+            "{what} after a zs_emit of 0.25: a write, the sample kept"
+        );
+    }
+}
+
+/// GZ33z (N2 of #2253): the AGX predicates a plain store of a thread with
+/// no live sample, and Mesa guards an atomic so in software
+/// (`agx_nir_lower_frag_sidefx.c`, `nir_lower_helper_writes`): after a
+/// `sample_mask 255, 0` (a discard) neither writes, with tests or
+/// without. Before it both do, and a `sample_mask` that keeps the sample
+/// live leaves the write to the tests (GZ33r).
+#[test]
+fn a_plain_store_and_an_atomic_wait_for_a_live_sample() {
+    use crate::translate::ZsTests;
+
+    let greater = Some(ZsTests {
+        depth: Some(4),
+        ..ZsTests::default()
+    });
+    for (write, what, done) in [(PLAIN_STORE, "store", 7), (ATOMIC_ADD, "atomic", 6)] {
+        for (tests, old) in [(None, 0.5), (greater, 0.0)] {
+            assert_eq!(
+                write_under_tests_mask(&[SAMPLE_MASK_KILL], write, &[], tests, old),
+                (1, tests.is_some(), Some(0)),
+                "{what} after a discard ({tests:?}): no write"
+            );
+            assert_eq!(
+                write_under_tests_mask(&[], write, &[SAMPLE_MASK_KILL], tests, old).0,
+                done,
+                "{what} before a discard ({tests:?}): a write"
+            );
+        }
+        assert_eq!(
+            write_under_tests(&[SAMPLE_MASK_ALL], write, &[], greater, 0.0),
+            (done, true),
+            "{what} after a sample_mask that tests and keeps the sample"
         );
     }
 }

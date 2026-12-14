@@ -2145,6 +2145,31 @@ pub fn host_attachments(
     Ok(())
 }
 
+/// The host check of the width of a job's lines (GZ31k, GZ33t): the
+/// widths of its draws that draw lines. A line wider than one pixel needs
+/// `wideLines`, and one wider than the host's widest (the most of
+/// `lineWidthRange`, `wide_lines`) is refused by name: the host would
+/// clamp it, and the guest's driver states a wider range (Mesa's Vulkan
+/// driver 16 pixels, RADV 8, K6 of GZ33n), so the line would be drawn
+/// narrower than the program asked. A refusal by name, before anything
+/// is recorded.
+pub fn host_line_width(
+    name: &str,
+    widths: impl IntoIterator<Item = f32>,
+    wide_lines: Option<f32>,
+) -> Result<(), String> {
+    let widest = widths.into_iter().fold(1.0, f32::max);
+    match wide_lines {
+        None if widest != 1.0 => Err(format!(
+            "a draw of lines {widest} pixels wide, which needs wideLines, which {name} lacks (GZ31k)"
+        )),
+        Some(most) if widest > most => Err(format!(
+            "a draw of lines {widest} pixels wide, past the {most} of {name}'s lineWidthRange, which would draw them {most} pixels wide (GZ33t)"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// What [`Gpu::select`] found and made.
 struct Selected {
     physical: vk::PhysicalDevice,
@@ -4506,6 +4531,19 @@ impl Gpu {
                 checked.and_then(|()| self.multisampled(targets, samples, program, zs.as_ref()));
             // GZ31d C4: a host format that is not core's colour attachment.
             let checked = checked.and_then(|()| self.colour_attachments(targets));
+            // GZ31k, GZ33t (K6 of GZ33n): the width of the lines.
+            let checked = checked.and_then(|()| {
+                host_line_width(
+                    &self.name,
+                    plan.iter().flat_map(|p| {
+                        p.draws
+                            .iter()
+                            .filter(|d| d.draws_lines())
+                            .map(|d| d.raster.line_width)
+                    }),
+                    self.features.wide_lines,
+                )
+            });
             let layered = layers > 1
                 || plan.is_some_and(|p| {
                     p.draws
@@ -4547,23 +4585,6 @@ impl Gpu {
                 {
                     Err(format!(
                         "a draw in the polygon mode Line or Point, which needs fillModeNonSolid, which {} lacks (GZ31k)",
-                        self.name
-                    ))
-                }
-                Some(plan)
-                    if plan.draws.iter().any(|d| {
-                        d.draws_lines()
-                            && d.raster.line_width != 1.0
-                            && self.features.wide_lines.is_none()
-                    }) =>
-                {
-                    Err(format!(
-                        "a draw of lines {} pixels wide, which needs wideLines, which {} lacks (GZ31k)",
-                        plan.draws
-                            .iter()
-                            .filter(|d| d.draws_lines())
-                            .map(|d| d.raster.line_width)
-                            .fold(1.0, f32::max),
                         self.name
                     ))
                 }
@@ -8101,8 +8122,8 @@ impl Gpu {
             }
             d.cmd_set_cull_mode(cb, cull);
             // GZ31k: the width of the draw's lines, at most the host's
-            // widest, as Vulkan clamps it; 1 on a host without `wideLines`,
-            // which the plan's check refuses when the draw has wider lines.
+            // widest; 1 on a host without `wideLines`. The plan's check
+            // (`host_line_width`) refuses a draw of lines wider than either.
             d.cmd_set_line_width(
                 cb,
                 self.features

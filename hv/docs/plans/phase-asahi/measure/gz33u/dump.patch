@@ -1,0 +1,173 @@
+diff --git a/hv/crates/vmlab-hv-devices/src/apple/agx/compute.rs b/hv/crates/vmlab-hv-devices/src/apple/agx/compute.rs
+index ef00963e9..3f79787ec 100644
+--- a/hv/crates/vmlab-hv-devices/src/apple/agx/compute.rs
++++ b/hv/crates/vmlab-hv-devices/src/apple/agx/compute.rs
+@@ -542,6 +542,32 @@ pub fn translate(
+     })
+ }
+ 
++/// GZ33u measurement only: the images of the R9G9B9E5 kernels.
++static GZ33U_SEEN: std::sync::Mutex<Vec<(u64, u64)>> = std::sync::Mutex::new(Vec::new());
++static GZ33U_R11: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++fn gz33u_words(what: &str, name: &str, bytes: &[u8]) {
++    for (part, chunk) in bytes.chunks(1024).enumerate() {
++        let words: Vec<String> = chunk
++            .chunks(4)
++            .map(|c| format!("{:08x}", u32::from_le_bytes([c[0], c[1], c[2], c[3]])))
++            .collect();
++        log::warn!("apple/agx: gz33u: {what}: {name} part {part}: {}", words.join(" "));
++    }
++}
++
++/// GZ33u measurement only: each image of an R9G9B9E5 kernel at the end
++/// of a job.
++fn gz33u_after(users: &mut UserVm, job: &Job) {
++    let seen = GZ33U_SEEN.lock().unwrap().clone();
++    for (address, size) in seen {
++        let mut bytes = vec![0u8; size as usize];
++        let read = users.read(job.vm_slot, address, &mut bytes).is_ok();
++        log::warn!("apple/agx: gz33u: the start of a job: after {address:#x} bytes {size} read {read}");
++        gz33u_words("the start of a job", &format!("after {address:#x}"), &bytes);
++    }
++}
++
+ fn translate_kernel(
+     job: &Job,
+     users: &mut UserVm,
+@@ -693,6 +719,60 @@ fn translate_kernel(
+         }
+     }
+     bindings.computed_pbes = computed_pbes;
++    // GZ33u measurement only (not committed): every image of a kernel
++    // that touches an image an R9G9B9E5 kernel touched, its words as the
++    // kernel finds them, in parts of 256 words, and the kernel.
++    {
++        let r11 = found
++            .iter()
++            .any(|(_, image, _, _)| image.channels == u64::from(target::values::R9G9B9E5));
++        let mut seen = GZ33U_SEEN.lock().unwrap();
++        if r11 {
++            for (_, image, written, _) in &found {
++                let size = super::miptree::Miptree::new(image.shape)
++                    .map(|t| t.through_level(image.level).size)
++                    .unwrap_or(0);
++                if *written && !seen.iter().any(|(a, _)| *a == image.address) {
++                    seen.push((image.address, size));
++                }
++            }
++        }
++        GZ33U_R11.store(r11, std::sync::atomic::Ordering::Relaxed);
++        if found.iter().any(|(_, image, _, _)| seen.iter().any(|(a, _)| *a == image.address)) {
++            let code: Vec<String> = kernel
++                .program
++                .main
++                .iter()
++                .map(|i| i.disasm(0))
++                .filter(|d| {
++                    ["smpi", "load ", "store ", "st_tile", "imgw", "fadd", "fmov", "f_to", "and "]
++                        .iter()
++                        .any(|k| d.contains(k))
++                })
++                .map(|d| d.split_whitespace().skip(2).collect::<Vec<_>>().join(" "))
++                .collect();
++            log::warn!("apple/agx: gz33u: {what}: kernel: {}", code.join(" | "));
++            for (ts, image, written, _) in &found {
++                let size = super::miptree::Miptree::new(image.shape)
++                    .map(|t| t.through_level(image.level).size)
++                    .unwrap_or(0);
++                let mut bytes = vec![0u8; size as usize];
++                let read = users.read(job.vm_slot, image.address, &mut bytes).is_ok();
++                log::warn!(
++                    "apple/agx: gz33u: {what}: slot {ts} written {written} at {:#x} level {} {}x{}x{} {:?} channels {:#x} kind {} bytes {size} read {read}",
++                    image.address,
++                    image.level,
++                    image.shape.width,
++                    image.shape.height,
++                    image.shape.layers,
++                    image.shape.tiling,
++                    image.channels,
++                    image.kind,
++                );
++                gz33u_words(&what, &format!("slot {ts}"), &bytes);
++            }
++        }
++    }
+     // GZ31e: a written image of the packed float R11G11B10 is reached by
+     // address too, its texels encoded in the kernel bit for bit
+     // (`translate::TexelFormat::encode`): Mesa's copy into it is a bitwise
+@@ -792,6 +872,27 @@ fn translate_kernel(
+         job.sampler_heap,
+         &what,
+     )?;
++    if GZ33U_R11.load(std::sync::atomic::Ordering::Relaxed) || sampled.textures.iter().any(|t| t.texture.channels == u64::from(target::values::R9G9B9E5)) {
++        for t in &sampled.textures {
++            let size = super::miptree::Miptree::new(t.texture.shape)
++                .map(|m| m.size)
++                .unwrap_or(0);
++            let mut bytes = vec![0u8; size as usize];
++            let read = users.read(job.vm_slot, t.texture.address, &mut bytes).is_ok();
++            log::warn!(
++                "apple/agx: gz33u: {what}: sampled {} at {:#x} {}x{}x{} {:?} channels {:#x} kind {} bytes {size} read {read}",
++                t.binding,
++                t.texture.address,
++                t.texture.shape.width,
++                t.texture.shape.height,
++                t.texture.shape.layers,
++                t.texture.shape.tiling,
++                t.texture.channels,
++                t.texture.kind,
++            );
++            gz33u_words(&what, &format!("sampled {}", t.binding), &bytes);
++        }
++    }
+     let mut uniforms = background::uniforms(users, job.vm_slot, &kernel.list, i.uniform_halves)?;
+     background::zero_levels(&uniforms, &i.zero_levels).map_err(|e| format!("{what}: {e}"))?;
+     // GZ27b, #1890: the residency block of each texture the kernel samples
+@@ -1047,6 +1148,10 @@ pub fn run(
+     // stores by address.
+     let mut held: Vec<WrittenImage> = Vec::new();
+     let mut stored = false;
++    // GZ33u measurement only: the images of the last R11G11B10 job, as
++    // the next compute job finds them.
++    gz33u_after(users, job);
++    GZ33U_SEEN.lock().unwrap().clear();
+     for launch in launches(job, users)? {
+         // GD10: an indirect launch's words may be the stores of the
+         // dispatches before it.
+@@ -1214,6 +1319,7 @@ pub fn run(
+     if pending {
+         device.wait(users)?;
+     }
++    GZ33U_R11.store(false, std::sync::atomic::Ordering::Relaxed);
+     // GU12 (GZ18b): the job by part, for whoever asks the log for it.
+     let total = started.elapsed();
+     log::debug!(
+diff --git a/hv/crates/vmlab-hv-devices/src/apple/agx/draw.rs b/hv/crates/vmlab-hv-devices/src/apple/agx/draw.rs
+index b8bb1d0be..a68fa1e15 100644
+--- a/hv/crates/vmlab-hv-devices/src/apple/agx/draw.rs
++++ b/hv/crates/vmlab-hv-devices/src/apple/agx/draw.rs
+@@ -3178,6 +3178,23 @@ pub fn read_table(users: &mut UserVm, slot: u32, keys: &[u64]) -> Result<Table,
+             users
+                 .read(slot, at, &mut bytes)
+                 .map_err(|f| format!("the PBE descriptor at a computed offset at {at:#x}: {f}"))?;
++            // GZ33u measurement only (not committed): the PBE's bytes, the
++            // 96 bytes on each side, and every key of the table.
++            {
++                let mut around = [0u8; 216];
++                let read = users.read(slot, at - 96, &mut around).is_ok();
++                let hex: Vec<String> = around
++                    .chunks(8)
++                    .map(|c| format!("{:016x}", u64::from_le_bytes(c.try_into().unwrap())))
++                    .collect();
++                let all: Vec<String> = keys.iter().map(|k| format!("{k:#x}")).collect();
++                log::warn!(
++                    "apple/agx: gz33u: pbe key {key:#x} at {at:#x} bytes {} around(-96) read {read} {} keys {}",
++                    bytes.iter().map(|b| format!("{b:02x}")).collect::<String>(),
++                    hex.join(" "),
++                    all.join(" ")
++                );
++            }
+             table.pbes.push((*key, bytes));
+         } else if key & translate::SAMPLER_KEY != 0 {
+             let at = key & !translate::SAMPLER_KEY;

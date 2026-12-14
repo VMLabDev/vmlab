@@ -1,0 +1,9 @@
+after-again-memory_model.txt.gz results/memory_model-0-20261214-093813.txt
+after-lines.txt.gz results/rasterization-0-20261214-092450.txt
+after-memory_model.txt.gz results/memory_model-0-20261214-092234.txt
+after-rasterization.txt.gz results/rasterization-0-20261214-092358.txt
+before-lines.txt.gz results/rasterization-0-20261214-091602.txt
+before-memory_model.txt.gz results/memory_model-0-20261214-091314.txt
+before-rasterization.txt.gz results/rasterization-0-20261214-091508.txt
+lavapipe-after-memory_model.txt.gz results/lavapipe-memory_model-0-20261214-092613.txt
+lavapipe-after-rasterization.txt.gz results/lavapipe-rasterization-0-20261214-092810.txt
