@@ -21,7 +21,7 @@ use anyhow::{Context, Result, anyhow};
 use tokio::sync::{mpsc, watch};
 
 use super::core::{Core, CursorShape, Frames};
-use super::encoder::{Encoder, EncoderPlan};
+use super::encoder::{Encoder, EncoderPlan, MAX_VIDEO_BYTES};
 use super::input::TimedInput;
 use super::{Settings, timeline_path};
 use crate::hvdisplay::NativeStream;
@@ -106,7 +106,7 @@ pub struct Finished {
     pub duration: Duration,
     /// The timeline sidecar, when one was asked for.
     pub timeline: Option<PathBuf>,
-    /// Why it ended, when it was not asked to: the max duration, or an error.
+    /// Why it ended on its own (duration, byte limit or error).
     pub ended_by: Option<String>,
 }
 
@@ -149,7 +149,7 @@ impl Recorder {
         })
     }
 
-    /// Whether the recording ended on its own (max duration, or ffmpeg died).
+    /// Whether the recording ended on its own.
     pub fn is_finished(&self) -> bool {
         self.task.is_finished()
     }
@@ -192,10 +192,17 @@ async fn run(
     let mut ticks = tokio::time::interval(dt);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut ended_by = None;
+    let mut encoder_exited = false;
     let write = loop {
         tokio::select! {
             biased;
             _ = stopped.changed() => break Ok(()),
+            exit = encoder.wait_for_exit() => {
+                // Skip the flush. finish() checks the cached exit status.
+                encoder_exited = true;
+                ended_by = Some("ffmpeg exited early".into());
+                break exit;
+            }
             _ = ticks.tick() => {}
         }
         let frames = core
@@ -227,7 +234,7 @@ async fn run(
     // what it left behind.
     let (frames, duration, timeline) = {
         let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-        let frames = if write.is_ok() {
+        let frames = if write.is_ok() && !encoder_exited {
             c.finish(started.elapsed())
         } else {
             Frames::default()
@@ -262,6 +269,13 @@ async fn run(
         ended_by = Some(format!("writing a frame to ffmpeg: {e}"));
     }
     let path = encoder.finish().await?;
+    // At -fs ffmpeg closes its pipe successfully, possibly mid-write.
+    // Only classify that as a limit after checking its exit status.
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() >= MAX_VIDEO_BYTES) {
+        ended_by = Some(format!(
+            "reached the maximum video size of {MAX_VIDEO_BYTES} bytes"
+        ));
+    }
 
     let timeline = match timeline {
         Some((events, cuts)) => {
@@ -432,6 +446,23 @@ mod tests {
             }
         }
         unreachable!("the last attempt returns or panics")
+    }
+
+    #[tokio::test]
+    async fn byte_limit_ends_a_recording_without_a_duration() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = fake::spawn(16, 16, vec![]);
+        // Simulate ffmpeg reaching -fs with a sparse file and closing stdin.
+        let rec = start_with_encoder_script(
+            dir.path(),
+            &server,
+            r#"while [ "$1" != "-fs" ]; do shift; done
+exec truncate -s "$2" "$3""#,
+        )
+        .await;
+        let done = rec.task.await.unwrap().unwrap();
+        assert_eq!(std::fs::metadata(done.path).unwrap().len(), MAX_VIDEO_BYTES);
+        assert!(done.ended_by.unwrap().contains("maximum video size"));
     }
 
     #[tokio::test]
