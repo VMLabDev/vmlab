@@ -623,8 +623,8 @@ not a fault.
 - N-SMRAM-RESTORE. A changed snapshot can restore `Smram` open flags that
   disagree with a locked `SmramControl`. The next owned config write
   repairs it.
-- N-PC-RESTORE. `ChipsetRegisters::restore_state` on pc writes `fast_a20`
-  before it validates the SMI bytes, so a refused restore is partial.
+- N-PC-RESTORE. Fixed in #2359. PC register restore validates and restores
+  SMI before writing `fast_a20`. An invalid SMI payload leaves both unchanged.
 - N-PIT. Confirmed and fixed. KVM services PIT programming inside
   `KVM_RUN`. Port 0x61 and HPET configuration writes drain and exclude
   KVM runs around the read-modify-write sequence.

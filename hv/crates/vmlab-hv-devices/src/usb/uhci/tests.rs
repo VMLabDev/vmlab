@@ -128,6 +128,24 @@ fn qemu_oracle_uhci_with_the_full_speed_tablet() {
     Machine::new().replay(None);
 }
 
+#[test]
+fn portsc_byte_writes_replace_the_word_like_qemu() {
+    // QEMU 11.1.3, pc with -usb -device usb-tablet (usb-2 N23).
+    let mut uhci = Machine::new().uhci;
+    uhci.bar_write(4, 0x10, &PORT_PE.to_le_bytes());
+    assert_eq!(uhci.read_word(0x10), 0x0087);
+
+    // Even at the odd offset, 2 acknowledges CSC instead of setting reset.
+    uhci.bar_write(4, 0x11, &[2]);
+    assert_eq!(uhci.read_word(0x10), 0x0081);
+
+    // An even byte write also replaces the high byte.
+    uhci.bar_write(4, 0x10, &PORT_RESET.to_le_bytes());
+    assert_eq!(uhci.read_word(0x10), 0x0281);
+    uhci.bar_write(4, 0x10, &[0]);
+    assert_eq!(uhci.read_word(0x10), 0x0081);
+}
+
 /// Snapshot an addressed, configured tablet with a NAKing interrupt TD,
 /// restore into a fresh controller, inject input and see the report land.
 #[test]
