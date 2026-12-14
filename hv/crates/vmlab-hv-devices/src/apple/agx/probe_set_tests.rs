@@ -221,6 +221,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         table_blank: None,
         table_samplers: Vec::new(),
         layer: false,
+        layer_varying: None,
         clip_distances: 0,
         sample_offsets: false,
         primitive_id: false,
