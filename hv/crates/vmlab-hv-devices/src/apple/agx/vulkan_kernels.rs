@@ -223,7 +223,7 @@ pub(super) struct Dispatches<'a> {
     /// address.
     probe_map: Option<*mut u8>,
     probe_bytes: Option<Vec<u8>>,
-    misses: Vec<(u64, *mut u8)>,
+    misses: Vec<(u64, *mut u8, vmlab_hv_agx::translate::Dependence)>,
 }
 
 impl<'a> Dispatches<'a> {
@@ -1307,11 +1307,13 @@ impl<'a> Dispatches<'a> {
                     self.probe_map = Some(buffer.map);
                     self.held.push(buffer);
                 }
-                KernelComputed::Table { keys, .. } => {
+                KernelComputed::Table {
+                    keys, dependence, ..
+                } => {
                     let buffer = self.gpu.host_buffer(PROBE_SLOTS_AT)?;
                     std::ptr::write_bytes(buffer.map, 0, PROBE_SLOTS_AT as usize);
                     word(&mut push, PUSH_KERNEL_PROBE, buffer.address);
-                    self.misses.push((dispatch.at, buffer.map));
+                    self.misses.push((dispatch.at, buffer.map, *dependence));
                     self.held.push(buffer);
                     let bytes = 8 * keys.len().max(1);
                     let table = self.gpu.host_buffer(bytes as u64)?;
@@ -1575,7 +1577,7 @@ impl<'a> Dispatches<'a> {
     /// back to 0, so that a launch submitted in parts, or one whose last
     /// part was submitted as it was recorded (#1912), logs every miss once.
     unsafe fn log_misses(&mut self) {
-        for (at, map) in &self.misses {
+        for (at, map, dependence) in &self.misses {
             // SAFETY: the function's contract: the buffer of
             // `PROBE_SLOTS_AT` bytes is held until the next wait, mapped
             // and host-coherent, and the submission that wrote it has been
@@ -1584,7 +1586,8 @@ impl<'a> Dispatches<'a> {
             let misses = super::super::probe_set::take_misses(bytes);
             if misses != 0 {
                 log::warn!(
-                    "apple/agx: GX16: the launch at {at:#x} took {misses} sample(s) of descriptors at computed offsets its probe did not see (rung 3 of GD18): they gave zero"
+                    "apple/agx: GX16: the launch at {at:#x} took {misses} sample(s) of descriptors at computed offsets its probe did not see (rung 3 of GD18{}): they gave zero",
+                    super::super::draw::dependent_note(*dependence)
                 );
             }
         }

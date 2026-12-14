@@ -60,6 +60,7 @@ mod flow;
 mod frag;
 mod image;
 mod kernel;
+mod lines;
 mod memory;
 mod order;
 mod residency;
@@ -70,12 +71,12 @@ mod subgroup;
 mod texel;
 mod vertex;
 
+pub use bindless::{Dependence, computed_samples, computed_state_slots, dependent_keys};
 pub use bindless::{
     Descriptor, DescriptorKind, HEAP_BINDING, HEAP_FIRST_HANDLE, HEAP_IMAGE_SLOT, HeapImage,
     MAX_HEAP_IMAGES, MAX_HEAP_SAMPLERS, MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors, heap_images,
     memory_image_loads,
 };
-pub use bindless::{computed_samples, computed_state_slots};
 pub use computed::{
     BELOW_ZERO_KEY, COMPUTED_LOAD_SLOT, COMPUTED_PBE_SLOT, COMPUTED_PUSH_BYTES, Computed,
     EMPTY_KEY, MAX_COMPUTED_LOADS, MAX_COMPUTED_PBES, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST,
@@ -92,6 +93,7 @@ pub use kernel::{
     PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS,
     RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES,
 };
+pub use lines::{LineParts, LineStage, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
 pub use residency::{
     MAX_RESIDENCY_SLOTS, RESIDENCY_CODES, RESIDENCY_HEADER, RESIDENCY_LEVELS, RESIDENCY_WORDS,
