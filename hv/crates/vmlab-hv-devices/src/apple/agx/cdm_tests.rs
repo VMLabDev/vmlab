@@ -3339,7 +3339,7 @@ fn a_kernel_with_a_descriptor_at_a_computed_offset_runs_its_probe_first() {
     assert!(!probe.stores && !probe.samples());
     let real = &r.dispatches[1];
     assert!(real.samples());
-    let KernelComputed::Table { keys, parts } = &real.computed else {
+    let KernelComputed::Table { keys, parts, .. } = &real.computed else {
         panic!("{:?}", real.computed);
     };
     // The texture first, then the sampler, as the table sorts them.
@@ -3356,7 +3356,7 @@ fn a_kernel_with_a_descriptor_at_a_computed_offset_runs_its_probe_first() {
     // A probe that found nothing: one blank image, one default sampler.
     let mut r = Recorder::default();
     compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap();
-    let KernelComputed::Table { keys, parts } = &r.dispatches[1].computed else {
+    let KernelComputed::Table { keys, parts, .. } = &r.dispatches[1].computed else {
         panic!("{:?}", r.dispatches[1].computed);
     };
     assert_eq!(keys, &vec![vmlab_hv_agx::translate::EMPTY_KEY]);

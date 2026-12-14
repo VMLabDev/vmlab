@@ -216,6 +216,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         point_check: false,
         stores: false,
         probe: None,
+        dependence: vmlab_hv_agx::translate::Dependence::default(),
         table: Vec::new(),
         table_blank: None,
         table_samplers: Vec::new(),
@@ -771,4 +772,61 @@ fn a_shader_of_either_stage_takes_the_images_of_the_computed_pbes() {
     assert_eq!(b.address_images.len(), 1);
     assert_eq!(b.address_images[0].slot, COMPUTED_PBE_SLOT);
     assert_eq!(b.address_images[0].layout.base, at);
+}
+
+/// GD38 (GZ33w): a table of a dependent program with a key whose bytes do
+/// not decode is refused as rung 3 and names the dependent places; the
+/// same refusal of a program that is not dependent is as before. A draw's
+/// dependence is its two programs'.
+#[test]
+fn a_table_of_a_dependent_program_that_does_not_decode_is_refused_as_rung_3() {
+    use vmlab_hv_agx::translate::Dependence;
+    let table = draw::Table {
+        textures: vec![[0xff; TEXTURE_SIZE]],
+        tags: vec![3],
+        keys: vec![0x15_0000_0000],
+        samplers: Vec::new(),
+        pbes: Vec::new(),
+    };
+    let interface = vmlab_hv_agx::translate::Interface {
+        table_images: 1,
+        table_image: Some(table_image(1, false, Class::Float)),
+        table_tags: vec![vmlab_hv_agx::translate::TableTag {
+            tag: 3,
+            image: table_image(1, false, Class::Float),
+            load: false,
+        }],
+        ..Default::default()
+    };
+    let e = draw::table_parts(&interface, &table, &[], &[], "the fragment shader").unwrap_err();
+    assert!(e.contains("computed texture 0"), "{e}");
+    let mut plan = Plan::default();
+    let mut vs = shader(false, true);
+    vs.dependence = Dependence {
+        places: 1,
+        atomic: 0,
+    };
+    let mut fs = shader(false, true);
+    fs.dependence = Dependence {
+        places: 1,
+        atomic: 0,
+    };
+    plan.shaders = vec![vs, fs, shader(false, false)];
+    let draw = a_draw(0, 1);
+    let dependence = plan.dependence(&draw);
+    assert_eq!(dependence.places, 2);
+    let why = draw::dependent_refusal(dependence, "draw 0", e.clone());
+    assert!(
+        why.starts_with("draw 0: rung 3 of GD18 (GD38: a descriptor offset computed from a texel taken at a computed offset, 2 dependent place(s)): "),
+        "{why}"
+    );
+    assert!(why.ends_with(&e), "{why}");
+    let plain = a_draw(2, 2);
+    assert!(!plan.dependence(&plain).dependent());
+    assert_eq!(
+        draw::dependent_refusal(plan.dependence(&plain), "draw 0", e.clone()),
+        format!("draw 0: {e}")
+    );
+    assert_eq!(draw::dependent_note(plan.dependence(&plain)), "");
+    assert!(draw::dependent_note(dependence).starts_with("; rung 3 of GD18 (GD38"));
 }

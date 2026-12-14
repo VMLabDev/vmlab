@@ -182,6 +182,8 @@ pub enum KernelComputed {
     Table {
         keys: Vec<u64>,
         parts: draw::TableParts,
+        /// GD38 (GZ33w): for the name of rung 3 in the line of its misses.
+        dependence: translate::Dependence,
     },
 }
 
@@ -814,6 +816,8 @@ fn translate_kernel(
             // A kernel's load of an image it writes reads the table's copy,
             // as before GZ31z (GZ31t T5): no address is checked.
             parts: draw::table_parts(i, t, &[], &[], &what)?,
+            dependence: translate::dependent_keys(&kernel.program)
+                .map_err(|e| format!("{what}: {e}"))?,
         },
         None => KernelComputed::None,
     };
@@ -1088,7 +1092,17 @@ pub fn run(
             }
             let images: Vec<WrittenImage> = dispatch.images.iter().map(|u| u.image).collect();
             let at = dispatch.at;
-            let what = |e: String| format!("the kernel of the launch at {at:#x}: {e}");
+            // GD38 (GZ33w): every refusal of the table of a dependent
+            // kernel names rung 3 and its places.
+            let dependence = translate::dependent_keys(&kernel.program)
+                .map_err(|e| format!("the kernel of the launch at {at:#x}: {e}"))?;
+            let what = |e: String| {
+                draw::dependent_refusal(
+                    dependence,
+                    &format!("the kernel of the launch at {at:#x}"),
+                    e,
+                )
+            };
             let by_address = dispatch.by_address;
             for c in &dispatch.decompress {
                 decompress(users, job.vm_slot, c).map_err(what)?;
@@ -1106,7 +1120,8 @@ pub fn run(
             let (keys, lost) = super::probe_set::read_set(&bytes).map_err(what)?;
             if lost != 0 {
                 log::warn!(
-                    "apple/agx: GX16: the probe of the launch at {at:#x} lost {lost} key(s) of descriptors at computed offsets (rung 3 of GD18): their samples give zero"
+                    "apple/agx: GX16: the probe of the launch at {at:#x} lost {lost} key(s) of descriptors at computed offsets (rung 3 of GD18{}): their samples give zero",
+                    draw::dependent_note(dependence)
                 );
             }
             let table = draw::read_table(users, job.vm_slot, &keys).map_err(what)?;
@@ -1118,7 +1133,11 @@ pub fn run(
                 &|f| device.binds_storage(f),
                 cache,
                 Some((&table, &keys)),
-            )?;
+            )
+            .map_err(|e| match dependence.dependent() {
+                true => format!("{}: {e}", dependence.name()),
+                false => e,
+            })?;
             translating += before.elapsed();
         }
         // GD14: a launch that reaches images by address sees the images
