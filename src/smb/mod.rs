@@ -724,7 +724,10 @@ mod tests {
         let joined = steps[1].args.join(" ");
         assert!(joined.contains("//10.0.0.1/src"));
         assert!(joined.contains("vers=3.0"));
-        assert!(joined.contains(&format!("username={}", config::current_unix_user().unwrap())));
+        assert!(joined.contains(&format!(
+            "username={}",
+            config::current_unix_user().unwrap()
+        )));
     }
 
     #[test]
