@@ -1736,6 +1736,9 @@ properties §19 fixes:
    would deliver under 1 MB/s where the raw channel does 80.
 3. **A full filesystem vocabulary, in vmlab's spelling** —
    `open/close/read/write/stat/lstat/fstat/setstat/opendir/readdir/mkdir/rmdir/remove/rename/realpath`.
+   If directory iteration or an entry's metadata lookup fails, `readdir`
+   reports the error on this and subsequent reads of the handle. The caller
+   must reopen the directory to start a fresh listing.
    A tidier abstraction discovers at implementation time that it cannot
    express `realpath` on a Windows drive letter. Two concrete instances of why
    the vocabulary carries platform detail rather than hiding it:

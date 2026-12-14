@@ -622,7 +622,8 @@ code states. They are listed so that the lead can decide.
   (`fileops.rs:401`). On Linux the iterator ends after an error. On Windows
   the standard library can return the same `FindNextFileW` error on every
   call, and the loop would then run without end while it holds the cursor
-  lock. No way to produce that error in a test was found.
+  lock. Fixed in #2314. The cursor stops on the first error and returns it
+  on retries. A test injects an error and rejects any further iteration.
 - N8. The legacy JSON parser recurses once per nesting level
   (`json.c:84`). The comment says the depth is three. The real bound is the
   token count of 256. Whether 256 levels fit the stack of the DOS build was
