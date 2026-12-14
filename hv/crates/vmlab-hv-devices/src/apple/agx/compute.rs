@@ -1073,6 +1073,8 @@ pub fn run(
             cache,
             None,
         )?;
+        // GU35 (GZ33w): the probe form's translation, a part of its pass.
+        let probe_form_us = before.elapsed().as_micros();
         translating += before.elapsed();
         dispatched += 1;
         // GZ28v: a kernel that takes a descriptor at an offset it computes
@@ -1147,7 +1149,8 @@ pub fn run(
             // GU35 (GZ33w): one probe pass of a launch by part, also where
             // its table is refused.
             log::debug!(
-                "apple/agx: a probe pass of the launch at {at:#x}: run {} us with its host pipeline, table and translation {} us{}",
+                "apple/agx: a probe pass of the launch at {at:#x}: translation of the probe form {} us, run {} us with its host pipeline, table and translation {} us{}",
+                probe_form_us,
                 run_ns / 1000,
                 before.elapsed().as_micros(),
                 if made.is_err() { ", refused" } else { "" }

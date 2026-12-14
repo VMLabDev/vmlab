@@ -842,8 +842,9 @@ impl VulkanRenderer {
             // GU35 (GZ33w): one probe pass by part, also where its table is
             // refused, which ends the job before the frame's line.
             log::debug!(
-                "apple/agx: a probe pass of {} draw(s): setup {} us, host pipeline {} us, run {} us, read-back {} us, table and translation {} us, conversion {} us{}",
+                "apple/agx: a probe pass of {} draw(s): translation of the job {} us, setup {} us, host pipeline {} us, run {} us, read-back {} us, table and translation {} us, conversion {} us{}",
                 at.len(),
+                translated.as_micros(),
                 probe_parts.setup_ns / 1000,
                 probe_parts.pipeline_ns / 1000,
                 probe_parts.run_ns / 1000,
