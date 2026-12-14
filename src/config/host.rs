@@ -429,9 +429,32 @@ impl HostConfig {
         }
         for block in doc.blocks().filter(|b| b.kind() == "gpu") {
             let mut r = Reader::new(&block, &mut issues);
-            let (Some(name), Some(address)) = (r.label(), r.required_string("address")) else {
+            let (Some(name), Some(mut address)) = (r.label(), r.required_string("address")) else {
                 continue;
             };
+            if !normalize_pci_address(&mut address.value) {
+                r.issue_at(
+                    address.span,
+                    format!(
+                        "host gpu \"{name}\": `address` must be a PCI address like 0000:01:00.0"
+                    ),
+                );
+            }
+            let mut passthrough_functions = r.opt_string_list("passthrough_functions");
+            if let Some(functions) = &mut passthrough_functions {
+                for (index, function) in functions.iter_mut().enumerate() {
+                    if !normalize_pci_address(function) {
+                        r.issue_at(
+                            r.field_span("passthrough_functions").unwrap_or(address.span),
+                            format!(
+                                "host gpu \"{name}\": `passthrough_functions` entry {} must be a \
+                                 PCI address like 0000:01:00.1",
+                                index + 1
+                            ),
+                        );
+                    }
+                }
+            }
             let qemu_binary = r.path("qemu_binary");
             if let Some(path) = &qemu_binary
                 && !path.value.is_absolute()
@@ -478,7 +501,7 @@ impl HostConfig {
                     .unspan()
                     .unwrap_or_default(),
                 hide_uncached_memory,
-                passthrough_functions: r.opt_string_list("passthrough_functions"),
+                passthrough_functions,
             };
             if let Some(prev) = cfg
                 .gpus
@@ -535,6 +558,16 @@ impl HostConfig {
             None => host_resolver(),
         }
     }
+}
+
+/// Linux sysfs names use lowercase domain:bus:device.function with a
+/// five-bit device number and a three-bit function number.
+fn normalize_pci_address(address: &mut str) -> bool {
+    static PCI: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\A[0-9a-f]{4}:[0-9a-f]{2}:[01][0-9a-f]\.[0-7]\z").unwrap()
+    });
+    address.make_ascii_lowercase();
+    PCI.is_match(address)
 }
 
 fn parse_upstream(s: &str) -> Option<std::net::SocketAddr> {
@@ -805,6 +838,44 @@ host {
             cfg.ffmpeg.as_deref(),
             Some(Path::new("/opt/ffmpeg/bin/ffmpeg"))
         );
+    }
+
+    #[test]
+    fn host_gpu_addresses_must_be_complete_pci_addresses() {
+        for address in [
+            "/tmp/gpu",
+            "../0000:01:00.0",
+            "01:00.0",
+            "0000:gg:00.0",
+            "0000:01:20.0",
+            "0000:01:00.8",
+            "0000:01:00.0,extra",
+        ] {
+            let err = host_err(&format!("gpu \"A\" {{ address = \"{address}\" }}\n"));
+            assert!(err.contains("`address` must be a PCI address"), "{err}");
+        }
+        let err = host_err(
+            r#"gpu "A" {
+  address = "0000:01:00.0"
+  passthrough_functions = ["0000:01:00.1", "0000:01:00.8"]
+}
+"#,
+        );
+        assert!(err.contains("`passthrough_functions` entry 2"), "{err}");
+    }
+
+    #[test]
+    fn host_gpu_addresses_use_sysfs_case() {
+        let cfg = HostConfig::parse(
+            r#"import <vmlab-host.wcl>
+gpu "A" { address = "FFFF:FF:1F.0" passthrough_functions = ["FFFF:FF:1F.7"] }
+"#,
+            "<test>",
+        )
+        .unwrap();
+        let gpu = &cfg.gpus[0];
+        assert_eq!(gpu.address, "ffff:ff:1f.0");
+        assert_eq!(gpu.passthrough_functions.as_ref().unwrap()[0], "ffff:ff:1f.7");
     }
 
     /// Host GPUs are named by their label, in declaration order, and the one
