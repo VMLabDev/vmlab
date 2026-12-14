@@ -828,15 +828,15 @@ impl Tx<'_> {
             // them. lavapipe wrote every component of an integer attachment
             // whose write mask was partial.
             //
-            // GZ34c: so does a target that a store of some samples writes
-            // (its mask in a register, or an immediate of not every
-            // sample): the sample a store leaves out keeps the tile's
-            // value on the AGX, where the host would take the output's 0.
-            // Mesa's epilog masks the stores so after a discard in a
-            // program of `early_fragment_tests` (`masked_samples` of
+            // GZ34c: so does a target whose stores can leave out one of
+            // the draw's samples (`some_samples_store`): the sample a
+            // store leaves out keeps the tile's value on the AGX, where
+            // the host would take the output's 0. Mesa's epilog masks the
+            // stores so after a discard in a program of
+            // `early_fragment_tests` (`masked_samples` of
             // `agx_nir_prolog_epilog.c`), whose tests already ran.
             if (class != Class::Float && self.partial_store(code, offset, rt))
-                || some_samples_store(code, offset)
+                || some_samples_store(code, offset, self.bindings.samples)
             {
                 self.load_tile(rt, class)
                     .map_err(|w| outside(ins, "main", w))?;
@@ -1383,17 +1383,24 @@ impl Tx<'_> {
     }
 }
 
-/// GZ34c: whether a `st_tile` of the target at tile offset `offset`
-/// writes some samples only: its sample mask is a register, or an
-/// immediate that does not name every sample (`0xff`).
-fn some_samples_store(code: &[Instr], offset: u32) -> bool {
-    code.iter()
+/// GZ34c: whether the `st_tile`s of the target at tile offset `offset`
+/// can leave out one of the draw's `samples` samples: one has its sample
+/// mask in a register, or the immediates of all of them miss one. A
+/// background program of a multisampled target stores each sample by an
+/// immediate of its own, which together name every sample.
+fn some_samples_store(code: &[Instr], offset: u32, samples: u32) -> bool {
+    let every = (1u32 << samples.clamp(1, 8)) - 1;
+    let mut named = 0;
+    for i in code
+        .iter()
         .filter(|i| i.op == Op::StTile && i.immediate("offset") == Some(u64::from(offset)))
-        .any(|i| {
-            i.srcs
-                .get(2)
-                .is_some_and(|s| !(s.kind == Kind::Imm && (s.value as u32 & 0xff) == 0xff))
-        })
+    {
+        match i.srcs.get(2) {
+            Some(s) if s.kind == Kind::Imm => named |= s.value as u32,
+            _ => return true,
+        }
+    }
+    named & every != every
 }
 
 /// GZ33r (C8 of GZ33c, N2 of GZ33o): whether the draw's tests gate a

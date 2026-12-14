@@ -570,6 +570,22 @@ fn a_store_of_some_samples_keeps_the_tile_in_the_samples_it_leaves_out() {
     let program = from_parts(&hex(&[STORE]), None).unwrap();
     let t = translate(&program, Stage::Fragment, &b).unwrap();
     assert!(t.interface.attachments.is_empty());
+    // Nor do stores of sample 0 and of sample 1, by immediates, of a
+    // target of two samples, as a background program writes one; of four
+    // samples they leave out 2 and 3, and read it.
+    let mut main: Vec<&str> = WHITE_R4_R5.to_vec();
+    main.extend(["09100004f0040000", "09100004f0080000", "8800"]);
+    let program = from_parts(&hex(&main), None).unwrap();
+    let reads = |samples: u32| {
+        let b = Bindings {
+            samples,
+            ..bindings(Vec::new())
+        };
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        t.interface.attachments.len()
+    };
+    assert_eq!(reads(2), 0);
+    assert_eq!(reads(4), 1);
 }
 
 /// `sample_mask 255, 255`: Mesa's early test of every sample
