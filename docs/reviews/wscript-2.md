@@ -405,7 +405,10 @@ or they belong to another review.
   waits and `sleep_ms` at 365 days. This delay is not among them: a very
   large value types one character and then sleeps. It does not panic, and a
   cancellation ends it.
-- N14. `wait_for_text` with a timeout shorter than one OCR run can never
+- N14. Fixed by card #2372. Both text waits enforce the deadline before
+  capture and reject results at expiry. The manual and PRD explain why
+  zero skips OCR while an image wait checks once. The original finding follows.
+  `wait_for_text` with a timeout shorter than one OCR run can never
   match (`src/scripting/mod.rs:1466-1486`): the timeout cuts the OCR that is
   running, and its result is dropped. `wait_for_text(p, 0)` never reads the
   screen, while `wait_for_image(p, 0)` looks one time (`:583-593`). The test
