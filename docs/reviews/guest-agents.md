@@ -613,11 +613,9 @@ code states. They are listed so that the lead can decide.
   were read: the agent is root and `su -l` asks root for no password. So
   `--user dev --password wrong` succeeds. This fits §1.2, but the wire type
   says "the account's password". The `setuid` route was not read.
-- N6. The terminal socket (`src/labd/one_shot.rs`, `vm_agent.rs:2551`) is
-  bound with the process umask, has a name that can be guessed
-  (`term-<channel>.sock`), and serves the first client with no check of the
-  peer. Whether another local user can reach it depends on the mode of the
-  run directory, which was not checked.
+- N6. Fixed in #2313. `src/labd/one_shot.rs` sets owner-only permissions
+  before binding the terminal socket and checks the peer UID before handing
+  over the session. Rejected connections do not reset the deadline.
 - N7. `ReadDir` in the agent skips an entry error with `continue`
   (`fileops.rs:401`). On Linux the iterator ends after an error. On Windows
   the standard library can return the same `FindNextFileW` error on every

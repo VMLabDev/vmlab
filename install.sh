@@ -218,7 +218,9 @@ esac
 if [ -n "$VERSION" ]; then
   tag="v${VERSION#v}"
 elif [ "$PRE" -eq 1 ]; then
-  tag="$(http_get "https://api.github.com/repos/$REPO/releases" | first_tag)"
+  releases="$(http_get "https://api.github.com/repos/$REPO/releases")" ||
+    err "could not fetch releases from the GitHub API for $REPO"
+  tag="$(printf '%s\n' "$releases" | first_tag)"
   [ -n "$tag" ] || err "could not find any release for $REPO"
 else
   tag="$(http_get "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null | first_tag || true)"
