@@ -296,6 +296,28 @@ fn what_a_written_image_cannot_be_is_refused_by_name() {
     assert!(decode_pbe(&pbe3).unwrap_err().contains("3D"));
 }
 
+/// GZ33u (K3 of GZ33n): the 24 bytes that two `descriptorset_random` cases
+/// read at a PBE key of the probe are a buffer's descriptor, zero, its
+/// address and its size 4 (`measure/gz33u`), one 48-byte slot before the
+/// texel buffers' PBE descriptors, the key of K1. Read as a PBE they are a
+/// linear image whose `Level` is 2 (bits 100 to 103 of the address), which
+/// Mesa never writes (`ail_make_miptree` asserts one level of a linear
+/// layout), so they stay refused by name. The texel buffer's PBE of the
+/// same draw, a linear 2D image of level 0, decodes.
+#[test]
+fn a_buffer_descriptor_read_as_a_pbe_is_a_linear_image_with_mipmaps_refused() {
+    let words = |w: [u64; 3]| w.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+    let buffer = words([0, 0x2f_fff6_c980, 4]);
+    let err = decode_pbe(&buffer).unwrap_err();
+    assert!(err.contains("a linear image with mipmaps"), "{err}");
+    assert_eq!(super::cmdbuf::bits(&buffer, 100, 4), 2, "the level");
+    let texel_buffer = words([0x3f_ff00_6842, 0x00ff_fc02_ffff_6c48, 0]);
+    let image = decode_pbe(&texel_buffer).unwrap();
+    assert_eq!(image.shape.tiling, Tiling::Linear);
+    assert_eq!(image.level, 0);
+    assert!(!image.shape.mipmapped);
+}
+
 /// GZ26b4b: the PBE descriptor of a multisampled image, as the tests write
 /// it, decodes to the image: dimension 4 or 8 and its count in `Samples`
 /// (2 is 0 and 4 is 1), its layers those of the view.
