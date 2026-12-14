@@ -14,7 +14,7 @@
 //! to `display.sock` and uses the lab control socket for clipboard requests.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, anyhow};
 
@@ -48,9 +48,16 @@ impl NativeViewer {
 
     /// The viewer waits for its socket and reconnects itself after a reboot.
     pub fn launch(&self, lab: &str, vm: &str) -> Result<()> {
-        self.command(lab, vm)
+        let viewer = self.command(lab, vm);
+        Command::new("setsid")
+            .arg("--")
+            .arg(viewer.get_program())
+            .args(viewer.get_args())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn()
-            .with_context(|| format!("launching native viewer `{}`", self.binary.display()))?;
+            .with_context(|| format!("launching `{}` via setsid", self.binary.display()))?;
         println!("launched {} for {lab}/{vm}", self.binary.display());
         Ok(())
     }
@@ -194,47 +201,44 @@ fn detect_vnc(host: &HostConfig, on_path: &impl Fn(&str) -> bool) -> Option<View
     None
 }
 
-/// Format a bridged TCP endpoint for a viewer. URI-style viewers
-/// (`vnc://…`, e.g. remote-viewer) want the real port; gvncviewer/vncviewer
-/// take a VNC *display* number (`port − 5900`).
-pub fn tcp_target(viewer: &Viewer, host: &str, port: u16, display: u16) -> String {
-    if viewer.cmd.contains("://") {
-        format!("{host}:{port}")
-    } else {
-        format!("{host}:{display}")
-    }
+/// Only conventional display ports have a portable host:display spelling.
+fn display_target(port: u16) -> Result<String> {
+    anyhow::ensure!(
+        (5900..6000).contains(&port),
+        "no free VNC display port (5900–5999), use vmlab console --tcp"
+    );
+    Ok(format!("127.0.0.1:{}", port - 5900))
 }
 
-/// Spawn a viewer against a resolved target, returning the child so the
-/// caller can wait on it. The target is a unix socket path for
-/// [`Transport::Unix`] or a host endpoint from [`tcp_target`] for
-/// [`Transport::Tcp`]. `{}` in the command template is the target; a
-/// template without `{}` (a bare host-config command) gets `unix://<target>`
-/// appended.
-pub fn spawn_child(viewer: &Viewer, target: &str) -> Result<std::process::Child> {
-    let line = if viewer.cmd.contains("{}") {
-        viewer.cmd.replace("{}", target)
-    } else {
-        format!("{} unix://{target}", viewer.cmd)
-    };
-    let mut parts = line.split_whitespace();
+/// Parse only the template. Socket names are literal data, even inside a URI.
+fn viewer_command(viewer: &Viewer, target: &str) -> Result<Command> {
+    let words = shlex::split(&viewer.cmd).context("invalid quoting in viewer command")?;
+    let mut parts = words.iter().map(|word| word.replace("{}", target));
     let prog = parts
         .next()
+        .filter(|prog| !prog.is_empty())
         .ok_or_else(|| anyhow!("empty viewer command"))?;
-    std::process::Command::new(prog)
-        .args(parts)
+    let mut command = Command::new(prog);
+    command.args(parts);
+    if !words.iter().any(|word| word.contains("{}")) {
+        command.arg(format!("unix://{target}"));
+    }
+    Ok(command)
+}
+
+pub fn spawn_child(viewer: &Viewer, target: &str) -> Result<std::process::Child> {
+    let mut command = viewer_command(viewer, target)?;
+    let child = command
         .spawn()
-        .with_context(|| format!("launching viewer `{}`", viewer.cmd))
+        .with_context(|| format!("launching viewer `{}`", viewer.cmd))?;
+    println!("launched {}", command.get_program().to_string_lossy());
+    Ok(child)
 }
 
 /// Spawn a viewer and detach (we don't wait on it). For unix-socket
 /// viewers that talk straight to QEMU's socket.
 pub fn launch(viewer: &Viewer, target: &str) -> Result<()> {
     spawn_child(viewer, target)?;
-    println!(
-        "launched {}",
-        viewer.cmd.split_whitespace().next().unwrap_or("")
-    );
     Ok(())
 }
 
@@ -250,11 +254,10 @@ pub const BRIDGE_PASSWORD_ENV: &str = "VMLAB_VNCBRIDGE_PASSWORD";
 pub fn spawn_bridged(
     viewer: &Viewer,
     port: u16,
-    display: u16,
     password: &str,
 ) -> Result<(std::process::Child, Option<tempfile::NamedTempFile>)> {
-    let (handoff, command) = bridged_command(viewer, port, display, password)?;
-    let child = command_line(&command)
+    let (handoff, mut command) = bridged_command(viewer, port, password)?;
+    let child = command
         .spawn()
         .with_context(|| format!("launching viewer `{}`", viewer.cmd))?;
     Ok((child, handoff))
@@ -265,9 +268,8 @@ pub fn spawn_bridged(
 fn bridged_command(
     viewer: &Viewer,
     port: u16,
-    display: u16,
     password: &str,
-) -> Result<(Option<tempfile::NamedTempFile>, String)> {
+) -> Result<(Option<tempfile::NamedTempFile>, Command)> {
     use std::io::Write;
     let handoff = |suffix: &str, content: &[u8]| -> Result<tempfile::NamedTempFile> {
         let mut file = tempfile::Builder::new()
@@ -279,7 +281,6 @@ fn bridged_command(
         file.flush()?;
         Ok(file)
     };
-    let target = tcp_target(viewer, "127.0.0.1", port, display);
     match viewer.cmd.split_whitespace().next() {
         Some("remote-viewer") => {
             let file = handoff(
@@ -289,23 +290,21 @@ fn bridged_command(
                 )
                 .as_bytes(),
             )?;
-            let command = format!("remote-viewer {}", file.path().display());
+            let mut command = Command::new("remote-viewer");
+            command.arg(file.path());
             Ok((Some(file), command))
         }
         Some("vncviewer") => {
             let file = handoff(".passwd", &crate::vnc_auth::password_file(password))?;
-            let command = format!("vncviewer -passwd {} {target}", file.path().display());
+            let mut command = Command::new("vncviewer");
+            command
+                .arg("-passwd")
+                .arg(file.path())
+                .arg(display_target(port)?);
             Ok((Some(file), command))
         }
-        _ => Ok((None, viewer.cmd.replace("{}", &target))),
+        _ => Ok((None, viewer_command(viewer, &display_target(port)?)?)),
     }
-}
-
-fn command_line(line: &str) -> Command {
-    let mut parts = line.split_whitespace();
-    let mut command = Command::new(parts.next().unwrap_or_default());
-    command.args(parts);
-    command
 }
 
 /// Launch a detached background helper that holds a unix→TCP VNC bridge and
@@ -318,7 +317,6 @@ fn command_line(line: &str) -> Command {
 /// helper hands it to the viewer where it can; the caller prints it for
 /// the viewer that asks the user instead.
 pub fn spawn_detached_bridge(lab: &str, vm: &str) -> Result<String> {
-    use std::process::{Command, Stdio};
     let exe = std::env::current_exe().context("locating vmlab binary")?;
     let exe = exe.to_string_lossy().into_owned();
     let args = ["__vncbridge", "--lab", lab, "--vm", vm];
@@ -399,6 +397,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn quoted_viewer_arguments_and_socket_names_remain_intact() {
+        let mut viewer = Viewer {
+            cmd: r#"'my viewer' --title "lab one" --socket={} '{}'"#.into(),
+            transport: Transport::Unix,
+        };
+        let target = "/tmp/a 'quoted' dir/vnc.sock";
+        let command = viewer_command(&viewer, target).unwrap();
+        assert_eq!(command.get_program(), "my viewer");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [
+                "--title",
+                "lab one",
+                "--socket=/tmp/a 'quoted' dir/vnc.sock",
+                target
+            ]
+        );
+        viewer.cmd = "viewer".into();
+        let command = viewer_command(&viewer, target).unwrap();
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            ["unix:///tmp/a 'quoted' dir/vnc.sock"]
+        );
+        viewer.cmd = "viewer 'unfinished".into();
+        assert!(viewer_command(&viewer, target).is_err());
+    }
+
+    #[test]
+    fn fallback_ports_never_become_display_numbers() {
+        assert_eq!(display_target(5900).unwrap(), "127.0.0.1:0");
+        assert_eq!(display_target(5999).unwrap(), "127.0.0.1:99");
+        for port in [5899, 6000, 49152] {
+            for cmd in ["gvncviewer {}", "vncviewer {}"] {
+                assert!(bridged_command(&tcp_viewer(cmd), port, "").is_err());
+            }
+            let viewer = tcp_viewer("remote-viewer vnc://{}");
+            let (file, _) = bridged_command(&viewer, port, "").unwrap();
+            let contents = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            assert!(contents.contains(&format!("port={port}\n")));
+        }
+    }
+
     // display-2 F9: the bridge asks for a password, so the viewer vmlab
     // starts must be given it, and in a file no other user reads.
     #[test]
@@ -406,9 +447,13 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let (file, command) =
-            bridged_command(&tcp_viewer("remote-viewer vnc://{}"), 5903, 3, "Ab3dEf7h").unwrap();
+            bridged_command(&tcp_viewer("remote-viewer vnc://{}"), 5903, "Ab3dEf7h").unwrap();
         let file = file.unwrap();
-        assert_eq!(command, format!("remote-viewer {}", file.path().display()));
+        assert_eq!(command.get_program(), "remote-viewer");
+        assert_eq!(
+            command.get_args().collect::<Vec<_>>(),
+            [file.path().as_os_str()]
+        );
         assert_eq!(
             std::fs::read_to_string(file.path()).unwrap(),
             "[virt-viewer]\ntype=vnc\nhost=127.0.0.1\nport=5903\npassword=Ab3dEf7h\n"
@@ -419,11 +464,15 @@ mod tests {
         );
 
         let (file, command) =
-            bridged_command(&tcp_viewer("vncviewer {}"), 5903, 3, "password").unwrap();
+            bridged_command(&tcp_viewer("vncviewer {}"), 5903, "password").unwrap();
         let file = file.unwrap();
         assert_eq!(
-            command,
-            format!("vncviewer -passwd {} 127.0.0.1:3", file.path().display())
+            command.get_args().collect::<Vec<_>>(),
+            [
+                OsStr::new("-passwd"),
+                file.path().as_os_str(),
+                OsStr::new("127.0.0.1:3")
+            ]
         );
         assert_eq!(
             std::fs::read(file.path()).unwrap(),
@@ -436,9 +485,9 @@ mod tests {
 
         // gvncviewer takes no password: it asks the user.
         let (file, command) =
-            bridged_command(&tcp_viewer("gvncviewer {}"), 5903, 3, "Ab3dEf7h").unwrap();
+            bridged_command(&tcp_viewer("gvncviewer {}"), 5903, "Ab3dEf7h").unwrap();
         assert!(file.is_none());
-        assert_eq!(command, "gvncviewer 127.0.0.1:3");
+        assert_eq!(command.get_args().collect::<Vec<_>>(), ["127.0.0.1:3"]);
     }
 
     fn available<'a>(binaries: &'a [&'a str]) -> impl Fn(&Path) -> Option<PathBuf> + 'a {
