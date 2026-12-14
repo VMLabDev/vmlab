@@ -300,6 +300,33 @@ mod tests {
         u64::from_le_bytes(data)
     }
     #[test]
+    fn hpet_delivers_only_advertised_routes() {
+        for mode in [4u64, 6] {
+            for route in 0..32 {
+                let lines: [Arc<Line>; 32] = std::array::from_fn(|_| Arc::new(Line::default()));
+                let mut hpet = Hpet::new(
+                    std::array::from_fn(|i| lines[i].clone() as Arc<dyn IrqLine>),
+                    Arc::new(|_| {}),
+                );
+                let routes = read(&mut hpet, 0x140) >> 32;
+                write(&mut hpet, 0x140, mode | (route << 9));
+                write(&mut hpet, 0x148, 1);
+                write(&mut hpet, 0x10, 1);
+                hpet.advance(10);
+                for (gsi, line) in lines.iter().enumerate() {
+                    let routed = gsi == route as usize && routes & (1 << route) != 0;
+                    assert_eq!(
+                        line.rises.load(Ordering::SeqCst),
+                        usize::from(routed),
+                        "mode {mode}, route {route}, GSI {gsi}"
+                    );
+                    assert_eq!(line.high.load(Ordering::SeqCst), routed && mode == 6);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn p4_hpet_comparators_level_edge_and_legacy() {
         let lines: [Arc<Line>; 32] = std::array::from_fn(|_| Arc::new(Line::default()));
         let legacy = Arc::new(AtomicBool::new(false));
