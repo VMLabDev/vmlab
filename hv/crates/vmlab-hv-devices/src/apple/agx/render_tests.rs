@@ -9760,23 +9760,26 @@ fn a_launch_that_resumes_past_its_deadline_stops_after_its_first_submission() {
 /// in parts, and the test only checks that the parts draw the line.
 #[test]
 fn a_wide_bresenham_line_drawn_in_parts_is_the_line_the_host_draws_whole() {
+    // No end on a pixel's centre or edge: lavapipe rounds a position
+    // behind a geometry shader differently from one without it (GZ34a
+    // report), and an end exactly on such a tie lands on its other side.
     let lines: [[f32; 2]; 16] = [
-        [-0.8, -0.05],
-        [0.75, -0.05], // horizontal
-        [0.02, -0.85],
-        [0.02, 0.8], // vertical
-        [-0.9, -0.6],
-        [0.85, 0.1], // shallow
-        [0.3, 0.75],
-        [-0.45, -0.9], // steep, the other way
-        [-0.7, -0.7],
-        [0.6, 0.6], // diagonal in clip space, shallow in pixels
-        [0.55, 0.4],
-        [-0.6, 0.85], // shallow, the other way
-        [-0.25, -0.8],
-        [-0.05, 0.9], // steep
-        [0.9, -0.9],
-        [0.45, -0.2], // steep downward
+        [-0.803, -0.047],
+        [0.757, -0.047], // horizontal
+        [0.023, -0.853],
+        [0.023, 0.817], // vertical
+        [-0.907, -0.611],
+        [0.853, 0.097], // shallow
+        [0.307, 0.761],
+        [-0.443, -0.887], // steep, the other way
+        [-0.703, -0.697],
+        [0.611, 0.603], // diagonal in clip space, shallow in pixels
+        [0.553, 0.409],
+        [-0.607, 0.853], // shallow, the other way
+        [-0.247, -0.813],
+        [-0.053, 0.907], // steep
+        [0.893, -0.897],
+        [0.451, -0.203], // steep downward
     ];
     let image = |scene: &Scene| read(scene, LINEAR, (HEIGHT * STRIDE) as usize);
     let whole_scene = lines_scene(&lines, 255);
@@ -9790,7 +9793,7 @@ fn a_wide_bresenham_line_drawn_in_parts_is_the_line_the_host_draws_whole() {
     let reference = image(&whole_scene);
     // The middle of the horizontal line is drawn, 8 rows to either side.
     let mid = WIDTH / 2;
-    let row = ((-0.05 + 1.0) / 2.0 * HEIGHT as f32) as u32;
+    let row = ((-0.047 + 1.0) / 2.0 * HEIGHT as f32) as u32;
     for y in [row - 6, row, row + 6] {
         let got = pixel_at(&whole_scene, mid - 20, y);
         assert!(
