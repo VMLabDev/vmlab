@@ -144,6 +144,10 @@ pub(super) struct FragState {
     passed: Option<Id>,
     depth_input: Option<Id>,
     stencil_input: Option<Id>,
+    /// GZ33r: whether a plain `store` or `atomic` waits for the flag
+    /// ([`plain_writes_tested`]): the program runs the tests at a
+    /// `sample_mask` or before it, not at a `zs_emit`.
+    plain_writes_tested: bool,
 }
 
 /// Where an iterator interpolates.
@@ -900,13 +904,19 @@ impl Tx<'_> {
     /// C8 of GZ33c); and in a program with neither, before the program, so
     /// that a sample that fails them runs nothing (GZ33j), which the
     /// translation does here, ahead of any store.
+    ///
+    /// GZ33r (C8 of GZ33c, N2 of GZ33o): a plain `store` and an `atomic`
+    /// to guest memory are gated too where the AGX gates them
+    /// ([`plain_writes_tested`]).
     fn tests_prologue(&mut self, code: &[Instr]) {
         let Some(tests) = self.bindings.zs_tests else {
             return;
         };
-        if !code.iter().any(|i| i.op == Op::Imgw) {
+        let plain = plain_writes_tested(code);
+        if !plain && !code.iter().any(|i| i.op == Op::Imgw) {
             return;
         }
+        self.fs.plain_writes_tested = plain;
         let passed = self.m.variable(num::SC_PRIVATE, &Type::Bool);
         let yes = self.m.constant_bool(true);
         self.m.emit_void(op::STORE, &[passed, yes]);
@@ -1078,6 +1088,15 @@ impl Tx<'_> {
         Some(self.m.emit(op::LOAD, &Type::Bool, &[passed]))
     }
 
+    /// GZ33r: [`Self::tests_passed`] for a plain `store` or `atomic`, where
+    /// the program gates them ([`plain_writes_tested`]); `None` elsewhere.
+    pub(super) fn plain_write_passed(&mut self) -> Option<Id> {
+        if !self.fs.plain_writes_tested {
+            return None;
+        }
+        self.tests_passed()
+    }
+
     /// `internal_coverage_mask` of a fragment program (GZ26b4, and S4 of
     /// GZ31h): the samples of the invocation that are still covered. An
     /// invocation runs for one sample here, so its coverage is that
@@ -1201,6 +1220,38 @@ impl Tx<'_> {
         self.run_tests(hit);
         Ok(())
     }
+}
+
+/// GZ33r (C8 of GZ33c, N2 of GZ33o): whether the draw's tests gate a
+/// fragment program's plain `store` and `atomic` to guest memory, so that
+/// it runs them itself (`tests_prologue`): it has one after the first
+/// `sample_mask`, or has one and no `sample_mask`, and it has no
+/// `zs_emit`.
+///
+/// The facts are Mesa's (`agx_nir_lower_sample_mask.c`,
+/// `agx_nir_lower_frag_sidefx.c`). A `sample_mask` runs the tests of the
+/// samples it names and kills the samples that fail, and the AGX
+/// predicates a thread's writes on its live samples. A program that
+/// declares `early_fragment_tests` and writes memory starts with a
+/// `sample_mask` of every sample, so its writes wait for the tests; a
+/// program with no instruction that tests is tested before it runs
+/// (GZ33j). A `zs_emit` runs the tests late and kills no sample: Mesa
+/// puts one, of `FragCoord.z`, into a program that writes memory without
+/// `early_fragment_tests`, "to ensure the side effects happen even for
+/// killed pixels", before its first colour output. So a program with a
+/// `zs_emit` writes whatever its tests give, and only its stores by
+/// address of a spilled render target, which Mesa's epilog masks with
+/// the coverage in software, wait for them (GZ33c). The order is that of
+/// the instructions: a write inside a loop that also runs a `sample_mask`
+/// counts as after it only where it is.
+pub(super) fn plain_writes_tested(code: &[Instr]) -> bool {
+    if code.iter().any(|i| i.op == Op::ZsEmit) {
+        return false;
+    }
+    let first = code.iter().position(|i| i.op == Op::SampleMask);
+    code.iter()
+        .enumerate()
+        .any(|(n, i)| matches!(i.op, Op::Store | Op::Atomic) && first.is_none_or(|f| n > f))
 }
 
 /// The depth and stencil registers of a `zs_emit`'s source: 32 bits of

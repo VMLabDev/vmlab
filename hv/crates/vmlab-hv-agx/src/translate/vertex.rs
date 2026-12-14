@@ -115,14 +115,14 @@ pub fn uvs_place(index: u32) -> (u32, u32) {
 #[derive(Default)]
 pub(super) struct VertexState {
     position: Option<Id>,
-    point_size: Option<Id>,
+    pub(super) point_size: Option<Id>,
     /// `Layer`, from the low half of the layer and viewport word (GZ26b2b).
     layer: Option<Id>,
     /// `ViewportIndex`, from the high half of that word (GZ28d).
     viewport: Option<Id>,
     /// `ClipDistance`, the array of the user clip distances (GZ31k).
     clip: Option<Id>,
-    push: Option<Id>,
+    pub(super) push: Option<Id>,
     /// The output of each user varying, by UVS index.
     varyings: std::collections::BTreeMap<u32, Id>,
     /// The kept pages of the accesses in loops (#1882, #1915): the page
@@ -601,9 +601,10 @@ impl Tx<'_> {
                 Type::Block(Box::new(Type::Array(Box::new(u64_type()), words))),
                 super::KERNEL_PUSH_BYTES,
             )
-        } else if self.draw_steps {
+        } else if self.draw_steps || self.point_check {
             // #1889: the budget and the status word after the two words of
-            // a computed texture, which a module without one leaves unread.
+            // a computed texture, which a module without one leaves unread;
+            // N3 of GZ33o: the status word of the point size check.
             let words = super::STEPS_PUSH_BYTES / 8;
             (
                 Type::Block(Box::new(Type::Array(Box::new(u64_type()), words))),
