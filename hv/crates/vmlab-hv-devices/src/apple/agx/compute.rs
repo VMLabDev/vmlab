@@ -1156,7 +1156,6 @@ pub fn run(
                 if made.is_err() { ", refused" } else { "" }
             );
             dispatch = made?;
-            translating += before.elapsed();
         }
         // GD14: a launch that reaches images by address sees the images
         // the launches before it wrote, in guest memory, and the launches
