@@ -364,7 +364,7 @@ bin_stage="$(mktemp -d -- "$BIN_DIR/.vmlab-install.XXXXXX")"
 [ -n "$bin_stage" ] && [ "$bin_stage" != / ] || err "unsafe binary staging directory"
 [ -n "$tmp" ] && [ "$tmp" != / ] || err "tmp is empty or /"
 cp -- "$tmp" "$bin_stage/vmlab"
-chmod +x "$bin_stage/vmlab"
+chmod 0755 "$bin_stage/vmlab"
 if [ -n "$HELPER" ]; then
   [ -n "$helper_tmp" ] && [ "$helper_tmp" != / ] || err "helper_tmp is empty or /"
   cp -- "$helper_tmp" "$bin_stage/vmlab-fastpath"

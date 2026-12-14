@@ -114,10 +114,10 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         script.write_text(text)
         return script
 
-    def install(self, *args, script=None, checks=False):
+    def install(self, *args, script=None, checks=False, umask=-1):
         return subprocess.run(['sh', str(script or INSTALL), '--version', '1.2.3',
                                '--no-fastpath', *([] if checks else ['--skip-checks']), *args],
-                              env=self.env, capture_output=True, text=True)
+                              env=self.env, capture_output=True, text=True, umask=umask)
 
     def refused(self, result):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -144,6 +144,15 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         result = self.install('--no-guest')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((self.root / 'executed').exists())
+
+    def test_installed_modes_are_independent_of_umask(self):
+        for mask in (0o002, 0o077):
+            with self.subTest(umask=oct(mask)):
+                result = self.install('--no-guest', umask=mask)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                installed = self.root / 'installed'
+                self.assertEqual(oct((installed / 'vmlab').stat().st_mode & 0o777), '0o755')
+                self.assertEqual(oct((installed / 'vmlab-fastpath').stat().st_mode & 0o777), '0o700')
 
     def test_failed_cross_filesystem_copy_preserves_installed_binaries(self):
         shared_memory = Path('/dev/shm')
