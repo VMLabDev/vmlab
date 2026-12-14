@@ -17,7 +17,8 @@ thread ...`, GZ32x) is skipped (D5 of GZ33d). A case that was run again
 alone takes its result and its first line from the rerun.
 
 Prints, in Markdown: per group (the case name cut after `dEQP-VK.` and
-<depth> more parts) the results, the case time and the changes against
+<depth> more parts, but `pipeline.monolithic` and
+`renderpasses.dynamic_rendering` as the lists are) the results, the case time and the changes against
 lavapipe; every case that passes on lavapipe and does not pass on RADV,
 with its first line; the failures grouped by their first line with the
 numbers masked (a case with no line by the message of deqp-vk); and the
@@ -84,6 +85,9 @@ def main():
         return text
 
     def group(n):
+        for two in ("pipeline.monolithic.", "renderpasses.dynamic_rendering."):
+            if n.startswith("dEQP-VK." + two):
+                return two[:-1]
         return ".".join(n.split(".")[1 : 1 + depth])
 
     def bad(result):

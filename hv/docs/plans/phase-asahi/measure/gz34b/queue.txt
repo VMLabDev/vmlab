@@ -1,0 +1,79 @@
+d-compute-203-0 compute 0 400 203
+d-depth-1-0 depth 0 400 1
+d-descriptor_indexing-1-0 descriptor_indexing 0 400 1
+d-device_group-1-0 device_group 0 400 1
+d-draw-103-0 draw 0 400 103
+d-drm_format_modifiers-5-0 drm_format_modifiers 0 400 5
+d-dynamic_state-3-0 dynamic_state 0 400 3
+d-geometry-1-0 geometry 0 400 1
+d-glsl-80-0 glsl 0 400 80
+d-graphicsfuzz-3-0 graphicsfuzz 0 400 3
+d-imageless_framebuffer-1-0 imageless_framebuffer 0 400 1
+d-info-1-0 info 0 400 1
+d-memory_model-58-0 memory_model 0 400 58
+d-multiview-3-0 multiview 0 400 3
+d-query_pool-61-0 query_pool 0 400 61
+d-shader_object-808-0 shader_object 0 400 808
+d-sparse_resources-64-0 sparse_resources 0 400 64
+d-synchronization2-272-0 synchronization2 0 400 272
+d-tessellation-4-0 tessellation 0 400 4
+d-texture-94-0 texture 0 400 94
+d-transform_feedback-446-0 transform_feedback 0 400 446
+d-wsi-120-0 wsi 0 400 120
+d-ycbcr-208-0 ycbcr 0 400 208
+o-compute-203-0 compute 101 400 203
+o-draw-103-0 draw 51 400 103
+r-d-dynamic_state dynamic_state 0 999999 1 names-fail-d.txt 1
+r-d-memory_model memory_model 0 999999 1 names-fail-d.txt 1
+r-d-multiview multiview 0 999999 1 names-fail-d.txt 1
+o-drm_format_modifiers-5-0 drm_format_modifiers 2 400 5
+o-dynamic_state-3-0 dynamic_state 1 400 3
+o-glsl-80-0 glsl 40 400 80
+o-graphicsfuzz-3-0 graphicsfuzz 1 400 3
+o-memory_model-58-0 memory_model 29 400 58
+o-multiview-3-0 multiview 1 400 3
+o-query_pool-61-0 query_pool 30 400 61
+o-shader_object-808-0 shader_object 404 400 808
+o-sparse_resources-64-0 sparse_resources 32 400 64
+o-synchronization2-272-0 synchronization2 136 400 272
+o-tessellation-4-0 tessellation 2 400 4
+o-texture-94-0 texture 47 400 94
+o-transform_feedback-446-0 transform_feedback 223 400 446
+o-wsi-120-0 wsi 60 400 120
+o-ycbcr-208-0 ycbcr 104 400 208
+o-memory-20-0 memory 10 400 20
+o-ssbo-20-0 ssbo 10 700 20
+o-ubo-20-0 ubo 10 700 20
+o-rasterization-20-0 rasterization 10 800 20
+r-o1-draw draw 0 999999 1 names-fail-o1.txt 1
+r-o1-dynamic_state dynamic_state 0 999999 1 names-fail-o1.txt 1
+r-o1-glsl glsl 0 999999 1 names-fail-o1.txt 1
+r-o1-memory_model memory_model 0 999999 1 names-fail-o1.txt 1
+r-o1-multiview multiview 0 999999 1 names-fail-o1.txt 1
+o-fragment_operations-20-0 fragment_operations 10 100 20
+o-clipping-20-0 clipping 10 100 20
+o-renderpasses-40-0 renderpasses 20 1400 40
+o-renderpasses.dynamic_rendering-40-0 renderpasses.dynamic_rendering 20 700 40
+o-robustness-40-0 robustness 20 2500 40
+o-synchronization-40-0 synchronization 20 1700 40
+o-spirv_assembly-40-0 spirv_assembly 20 1600 40
+o-image-40-0 image 20 1800 40
+o-image-40-1 image 72020 1800 40
+o-pipeline.monolithic-200-0 pipeline.monolithic 110 800 200
+o-pipeline.monolithic-200-1 pipeline.monolithic 160110 800 200
+o-binding_model-40-0 binding_model 20 1000 40
+r-o2-rasterization rasterization 0 999999 1 names-fail-o2.txt 1
+r-o2-pipeline.monolithic pipeline.monolithic 0 999999 1 names-fail-o2.txt 1
+o-binding_model-40-1 binding_model 40020 1000 40
+o-binding_model-40-2 binding_model 80020 1000 40
+o-binding_model-40-3 binding_model 120020 1000 40
+o-api-20-0 api 10 4000 20
+r-o3-binding_model binding_model 0 999999 1 names-fail-o3.txt 1
+o-api-20-1 api 80010 4000 20
+o-api-20-2 api 160010 4000 20
+o-api-20-3 api 240010 4000 20
+o-api-20-4 api 320010 4000 20
+o-subgroups-131-0 subgroups 65 400 131
+o-reconvergence-21-0 reconvergence 10 400 21
+r-o4-api api 0 999999 1 names-fail-o4.txt 1
+r-o4-subgroups subgroups 0 999999 1 names-fail-o4.txt 1
