@@ -166,7 +166,7 @@ SRC
 The lab daemon owns every recording, not the CLI that asked for it. A
 recording started with `vmlab record start` carries on after the command
 returns, after the terminal closes, and until something ends it: a
-`vmlab record stop`, its `--max-duration`, or the machine going away. The
+`vmlab record stop`, its `--max-duration`, the 8 GiB video limit, or the machine going away. The
 daemon finalises every recording to a playable file when the machine is
 stopped by `vmlab vm stop`, `vmlab down`, `vmlab destroy` or `vmlab vm
 destroy`, and when the daemon itself exits. The `host.disk_low` watchdog

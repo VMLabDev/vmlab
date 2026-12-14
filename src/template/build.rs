@@ -861,7 +861,7 @@ async fn next_version(
         (false, false) => "fresh",
     };
     let existing = merge_known_versions(registry, local);
-    let next = super::store::next_subbuild(&def.version, &existing);
+    let next = super::store::next_subbuild(&def.version, &existing)?;
     log(format!(
         "auto-version: {next} (prefix {}, {source})\n",
         def.version
@@ -3042,14 +3042,14 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
             Some(s(&["26100.1742.2", "26100.1742.3"])),
             Some(s(&["26100.1742.0", "26100.1742.1"])),
         );
-        assert_eq!(next_subbuild("26100.1742", &known), "26100.1742.4");
+        assert_eq!(next_subbuild("26100.1742", &known).unwrap(), "26100.1742.4");
 
         // Local store higher than the registry (an unpushed local build).
         let known = merge_known_versions(
             Some(s(&["26100.1742.0", "26100.1742.1"])),
             Some(s(&["26100.1742.2", "26100.1742.5"])),
         );
-        assert_eq!(next_subbuild("26100.1742", &known), "26100.1742.6");
+        assert_eq!(next_subbuild("26100.1742", &known).unwrap(), "26100.1742.6");
     }
 
     /// When the registry cannot be read, the local store alone sets the
@@ -3062,13 +3062,13 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         let s = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
 
         let known = merge_known_versions(None, Some(s(&["3.23.4.7"])));
-        assert_eq!(next_subbuild("3.23.4", &known), "3.23.4.8");
+        assert_eq!(next_subbuild("3.23.4", &known).unwrap(), "3.23.4.8");
 
         let known = merge_known_versions(Some(s(&["3.23.4.7"])), None);
-        assert_eq!(next_subbuild("3.23.4", &known), "3.23.4.8");
+        assert_eq!(next_subbuild("3.23.4", &known).unwrap(), "3.23.4.8");
 
         assert_eq!(
-            next_subbuild("3.23.4", &merge_known_versions(None, None)),
+            next_subbuild("3.23.4", &merge_known_versions(None, None)).unwrap(),
             "3.23.4.0"
         );
     }

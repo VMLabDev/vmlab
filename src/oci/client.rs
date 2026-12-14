@@ -1088,7 +1088,10 @@ impl Registry {
             &reference,
         )?;
         ensure_room(dest_store.root(), assembled, &reference)?;
-        let mut download = Download::new(all().flat_map(|c| c.layers.iter()), progress);
+        let chunks = all()
+            .try_fold(0usize, |n, c| n.checked_add(c.layers.len()))
+            .context("the manifest's chunk count overflows")?;
+        let mut download = Download::new(chunks, compressed, progress);
         let base_paths = self
             .download_layers(repo, &base, &chunks_dir.join("base"), &mut download)
             .await?;
@@ -1252,7 +1255,7 @@ impl Registry {
             std::fs::write(&path, &bytes)
                 .with_context(|| format!("cannot write {}", path.display()))?;
             paths.push((path, *size));
-            download.done(layer.size);
+            download.done(layer.size)?;
         }
         Ok(paths)
     }
@@ -1267,7 +1270,7 @@ struct Chunks {
     sizes: Vec<u64>,
 }
 
-fn sum_sizes(mut sizes: impl Iterator<Item = u64>) -> Result<u64> {
+pub(super) fn sum_sizes(mut sizes: impl Iterator<Item = u64>) -> Result<u64> {
     sizes
         .try_fold(0u64, u64::checked_add)
         .ok_or_else(|| anyhow!("the manifest's sizes overflow"))
@@ -1397,12 +1400,12 @@ struct Download<'a> {
 }
 
 impl<'a> Download<'a> {
-    /// Start counting `layers`, reporting the 0-of-N update.
-    fn new<'l>(
-        layers: impl Iterator<Item = &'l Descriptor>,
+    /// Report the 0-of-N update using the totals checked before download.
+    fn new(
+        chunks: usize,
+        bytes_total: u64,
         progress: &'a mut (dyn FnMut(PullProgress) + Send),
     ) -> Self {
-        let (chunks, bytes_total) = layers.fold((0, 0), |(n, b), d| (n + 1, b + d.size));
         let mut d = Self {
             chunk: 0,
             chunks,
@@ -1414,10 +1417,16 @@ impl<'a> Download<'a> {
         d
     }
 
-    fn done(&mut self, size: u64) {
+    fn done(&mut self, size: u64) -> Result<()> {
+        ensure!(self.chunk < self.chunks, "too many downloaded chunks");
+        self.bytes_done = self
+            .bytes_done
+            .checked_add(size)
+            .filter(|&n| n <= self.bytes_total)
+            .context("download exceeds the manifest's byte total")?;
         self.chunk += 1;
-        self.bytes_done += size;
         self.report();
+        Ok(())
     }
 
     fn report(&mut self) {
@@ -3691,6 +3700,17 @@ mod tests {
             .unwrap()
             .expect("the version is in the store");
         assert_eq!(std::fs::read(&held.disk_path).unwrap(), b"one disk");
+    }
+
+    #[test]
+    fn download_rejects_overflow_without_reporting_it() {
+        let mut updates = Vec::new();
+        let mut report = |p| updates.push(p);
+        let mut download = Download::new(2, u64::MAX, &mut report);
+        download.done(u64::MAX).unwrap();
+        assert!(download.done(1).is_err());
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[1].bytes_done, u64::MAX);
     }
 
     #[tokio::test]

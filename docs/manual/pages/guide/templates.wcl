@@ -529,7 +529,8 @@ SRC
     release. vmlab appends a build counter, so building the Ubuntu example
     above once produces `24.04.4.0` and again `24.04.4.1`. The counter
     continues from the highest tag already published when the block names a
-    `registry`, and from the local store otherwise. Change the prefix and the
+    `registry`, and from the local store otherwise. Automatic versioning stops
+    if the next counter would exceed 18446744073709551615. Change the prefix and the
     counter restarts at zero. Pass `--version` to pin a version instead; a
     version already in the store is refused.
   DOC
