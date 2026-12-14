@@ -874,7 +874,8 @@ embedded in older templates continue to compile; new scripts document and use
 ### 10.2 Segment handle
 
 ```
-seg.block(cidr, opts)    seg.unblock(rule_id)
+seg.block(cidr)          seg.unblock(rule_id)
+seg.block_port(cidr, proto, port)     # only tcp or udp, since ICMP has no ports
 seg.redirect(from, to, opts)
 seg.dns_set(name, ip)    seg.dns_sinkhole(pattern)   seg.dns_clear(...)
 seg.route_to(other_segment)          # opt-in inter-segment routing, both ways (§9.6)
