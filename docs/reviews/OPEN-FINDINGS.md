@@ -101,14 +101,14 @@ This is a source and history review. For the Windows kernel driver, the reposito
 | F27 | A secret under a mistyped field name is printed | fixed | #975 (`df634e56`) |
 | F28 | Two instance ids give one effective name | fixed | #979 (`cc13d3f8`) |
 | F29 | TCP and UDP forwards on one host port are duplicates | fixed | #979 (`cc13d3f8`) |
-| N21 | Only the first host block is read | open | `src/config/host.rs:284` · W016 |
+| N21 | Only the first host block is read | fixed | #2304 |
 | N22 | Volume targets and environment names can repeat | open | `src/config/validate.rs:556` · W017 |
 | N23 | Subnet host bits and DNS server placement go unchecked | open | `src/config/validate.rs:114` · W012 |
 | N24 | Resolver errors for zero VM memory are dropped | open | `src/config/validate.rs:2544` · W011 |
 | N25 | Login family depends on profile spelling | open | `src/config/validate.rs:1524` · W018 |
 | N26 | macOS hardware and login tests disagree on custom names | open | `src/config/hypervisor.rs:885` · W018 |
-| N27 | Nonregular config paths silently select defaults | open | `src/config/host.rs:240` · W016 |
-| N28 | Malformed trust entries load silently | open | `src/config/host.rs:347` · W016 |
+| N27 | Nonregular config paths silently select defaults | fixed | #2304 |
+| N28 | Malformed trust entries load silently | fixed | #2304 |
 | N29 | Store reference components are unchecked | open | `src/config/model.rs:1657` · W015 |
 | N30 | Rejected source URLs appear in diagnostics | fixed | #2282 |
 | N31 | Duplicate architecture refusal wording was cosmetic | not a fault | `docs/reviews/config-2.md:400` |
@@ -131,11 +131,11 @@ The probes reproduce cases from [config-2.md](config-2.md). Rows use the parent 
 | F27 | A secret under a mistyped field name is printed | fixed | p7b · #975 (`df634e56`) |
 | F28 | Two instance ids give one effective name | fixed | p10 · #979 (`cc13d3f8`) |
 | F29 | TCP and UDP forwards on one host port are duplicates | fixed | p11 · #979 (`cc13d3f8`) |
-| N21 | Only the first host block is read | open | p7 · `src/config/host.rs:284` · W016 |
+| N21 | Only the first host block is read | fixed | p7 · #2304 |
 | N22 | Volume targets and environment names can repeat | open | p11 · `src/config/validate.rs:556` · W017 |
 | N23 | Subnet host bits and DNS server placement go unchecked | open | p11 · `src/config/validate.rs:114` · W012 |
 | N24 | Resolver errors for zero VM memory are dropped | open | p11 · `src/config/validate.rs:2544` · W011 |
-| N28 | Malformed trust entries load silently | open | p6 · `src/config/host.rs:347` · W016 |
+| N28 | Malformed trust entries load silently | fixed | p6 · #2304 |
 
 ## [containers.md](containers.md)
 
@@ -245,7 +245,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N2 | Same-pass clipboard readback can race guest updates | open | `hv/crates/vmlab-hv-viewer/src/clipboard.rs:175` · W035 |
 | N3 | Non-I/O render errors end the viewer | open | `hv/crates/vmlab-hv-viewer/src/shell.rs:42` · W036 |
 | N4 | Client without resize negotiation must reconnect | not a fault | `hv/crates/vmlab-hv-display/src/rfb.rs:249` |
-| N5 | CPU client registration precedes handshake | open | `hv/crates/vmlab-hv-display/src/rfb.rs:82` · W037 |
+| N5 | CPU client registration precedes handshake | fixed | #2306 |
 | N6 | Pointer moves also invalidate cursor shape | open | `hv/crates/vmlab-hv-display/src/core.rs:690` · W038 |
 | N7 | Readback retries immediately on WouldBlock | open | `hv/crates/vmlab-hv-display/src/core.rs:1266` · W038 |
 | N8 | VNC connection lacks handshake deadline | fixed | #2285 |
@@ -1242,7 +1242,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W012 | Validate network declarations against segments | `config` N9, N10, N11, N12 · `config-2` N23 | M | neither |
 | W014 | Host configuration reload consistency | `config` N17 | M | lab |
 | W015 | Validate store lookup and removal components | `config` N19 · `config-2` N29 | M | neither |
-| W016 | Host file and trust list diagnostics | `config-2` N21, N27, N28 | S | neither |
 | W017 | Container target and environment uniqueness | `config-2` N22 | S | neither |
 | W018 | Unify guest family selection | `config-2` N25, N26 | M | neither |
 | W019 | Redact rejected URLs | `config-2` N30 | S | neither |
@@ -1261,7 +1260,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W034 | External workspace policy | `dev-machines` N10 | M | neither |
 | W035 | Clipboard consent and synchronization | `display` N1, N2 | M | VM |
 | W036 | Viewer render limits and queue pressure | `display` N3, N15 | L | VM |
-| W037 | Delay CPU registration | `display` N5 | S | neither |
 | W038 | Display invalidation and retry pacing | `display` N6, N7 | M | neither |
 | W039 | Bound display peers and validate pixel descriptors | `display` N8, N9, N10 · `display-2` N16 | M | neither |
 | W040 | Input reconnect and event handling | `display` N11, N12 | M | neither |
