@@ -3254,7 +3254,7 @@ async fn close_session(inner: &Arc<Inner>, id: u32) {
 }
 
 /// Re-expose one terminal session as a raw-byte unix socket at `sock_path`:
-/// the first client to connect is bridged to the session; when it hangs up
+/// the first client with the daemon's UID is bridged to the session. When it hangs up
 /// (or the shell exits) the session closes and the socket is unlinked.
 /// Nobody connecting within a minute also closes it.
 pub async fn expose_terminal_socket(session: AgentSession, sock_path: PathBuf) -> Result<()> {
@@ -6463,6 +6463,8 @@ mod tests {
 
     #[tokio::test]
     async fn exposed_terminal_socket_bridges_a_client() {
+        use std::os::unix::fs::PermissionsExt;
+
         let (_dir, path) = mock_agent(true).await;
         let agent = AgentHandle::connect(&path, HANDSHAKE).await.unwrap();
         let session = agent
@@ -6472,6 +6474,8 @@ mod tests {
         let work = tempfile::tempdir().unwrap();
         let sock = work.path().join("term-1.sock");
         expose_terminal_socket(session, sock.clone()).await.unwrap();
+        let mode = std::fs::metadata(&sock).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
 
         let mut client = UnixStream::connect(&sock).await.unwrap();
         // Prompt arrives through the bridge.

@@ -341,6 +341,24 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Usage: install.sh', result.stdout)
 
+    def test_pre_distinguishes_api_failure_from_empty_list(self):
+        self.env.pop('VMLAB_VERSION', None)
+        failure = 'could not fetch releases from the GitHub API'
+        empty = 'could not find any release'
+        for response, expected, unexpected in [
+            ('exit 22', failure, empty),
+            ("""printf '[{"tag_name":"v1.2.3"}'; exit 18""", failure, empty),
+            ("printf '[]'", empty, failure),
+        ]:
+            with self.subTest(response=response):
+                self.tool('curl', f'#!/bin/sh\nset -eu\n{response}\n')
+                result = subprocess.run(['sh', '-s', '--', '--pre'],
+                                        input=INSTALL.read_text(), env=self.env,
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn(unexpected, result.stderr)
+
     def test_latest_redirect_after_api_failure(self):
         self.tool('curl', '''#!/bin/sh
 set -eu
