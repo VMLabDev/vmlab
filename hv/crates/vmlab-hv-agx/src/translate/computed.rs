@@ -37,9 +37,9 @@
 //! GZ31z: each computed sample puts its key with its **tag** in bits 40
 //! to 57 ([`key_tag`], 55 before GZ33b): the stage, the part and the
 //! offset of the sample.
-//! GZ32b: bits 40 and up, not 48, so the offset of a sample may reach
-//! 16 KiB into its part: a GPU address of the guest's user space has 39
-//! bits (`uat::VA_BITS` of the device).
+//! The guest's user-space GPU addresses use 39 bits (`uat::VA_BITS`).
+//! Since GZ33b, the tag stores the offset in 15 bits in units of two
+//! bytes, covering the full 64 KiB of a part ([`TAG_PART_BYTES`]).
 //! The renderer reads the class of each tag's textures from their
 //! descriptors ([`Bindings::table_classes`](super::Bindings)), and the
 //! sample takes its keys' elements as an image of that class and of the

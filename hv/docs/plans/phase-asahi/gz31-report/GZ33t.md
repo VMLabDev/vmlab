@@ -61,7 +61,7 @@ RADV, but with a line of vmlab-hv (T5). On lavapipe the 3 cases pass.
   as a kernel does (`Tx::volatile_loads`, `translate/mod.rs`). G7's atomic
   stays, for lavapipe. A fragment shader without a memory barrier keeps
   its plain loads, so no other draw changes. The test is
-  `a_fragment_shaders_loads_by_address_after_a_memory_barrier_are_volatile_and_after_it`
+  `fragment_barrier_makes_loads_volatile_and_payload_reads_see_the_fenced_store`
   in `translate/vertex_tests.rs`. It translates Mesa's `load`, then the
   barrier sequence, then a second `load`, as a fragment shader. Every load
   of a guest word through an address is `Volatile`, and without the
