@@ -1,0 +1,1 @@
+dEQP-VK.rasterization.primitives.no_stipple.bresenham_lines_with_adjacency_wide
