@@ -75,7 +75,7 @@ pub use bindless::{
     MAX_HEAP_IMAGES, MAX_HEAP_SAMPLERS, MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors, heap_images,
     memory_image_loads,
 };
-pub use bindless::{computed_samples, computed_state_slots};
+pub use bindless::{Dependence, computed_samples, computed_state_slots, dependent_keys};
 pub use computed::{
     BELOW_ZERO_KEY, COMPUTED_LOAD_SLOT, COMPUTED_PBE_SLOT, COMPUTED_PUSH_BYTES, Computed,
     EMPTY_KEY, MAX_COMPUTED_LOADS, MAX_COMPUTED_PBES, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST,
