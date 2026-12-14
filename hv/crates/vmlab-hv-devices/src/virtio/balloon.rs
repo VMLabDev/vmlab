@@ -275,7 +275,13 @@ impl Balloon {
             if mem.read_slice(&mut bytes, GuestAddress(addr)).is_err() {
                 continue;
             }
-            pfns.extend(bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)));
+            pfns.extend(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| u32::from_le_bytes(*b)),
+            );
         }
         for (start, pages) in page_runs(&pfns) {
             self.released += release(mem, start * BALLOON_PAGE, pages * BALLOON_PAGE);
@@ -382,7 +388,10 @@ pub fn release(mem: &GuestMemory, gpa: u64, len: u64) -> u64 {
             continue;
         }
         // The pages changed under any write watch, as a write would.
-        region.get_mmap().bitmap().mark_dirty(offset as usize, count as usize);
+        region
+            .get_mmap()
+            .bitmap()
+            .mark_dirty(offset as usize, count as usize);
         released += count;
     }
     released
