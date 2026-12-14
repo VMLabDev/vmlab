@@ -556,9 +556,9 @@ No proving test, or not checked far enough to be a finding.
 - N15. `login.user` is any string, also empty or starting with `-`. On Linux
   it reaches `su -l`. I did not read `guest/agent/src/unix/login.rs` to see
   how the argument is passed.
-- N16. The host GPU `address` is not checked to be a PCI address
-  (`src/config/host.rs:300`). It reaches `vfio-pci,host=` and sysfs paths.
-  The host config is trusted.
+- N16. Fixed by #2303. Host config loading checks the full PCI address
+  and device and function ranges for `address` and `passthrough_functions`
+  before sysfs lookup or passthrough (`src/config/host.rs`).
 - N17. The lab digest covers the lab file's model only. A changed host
   config or user profile does not restart a running lab daemon, and some
   sites read the host config again at each use

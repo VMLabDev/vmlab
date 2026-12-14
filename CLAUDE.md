@@ -280,6 +280,10 @@ Module map under `src/`:
 - `guest_asset.rs` + `guest/` — the container micro-VM kernel/initramfs:
   `vmlab-cinit` (guest PID 1), `cinit-proto` (host↔init contract, shared
   crate), `build-asset.sh` (pinned Alpine, rootless build).
+  The initramfs loads `virtio_balloon`. For templates, `template/agent_install.rs`
+  checks `modprobe virtio_balloon` on x86 `linux-modern` guests during agent
+  verification. The Windows Server 2025 example stages Balloon and checks
+  `blnsvr.exe` in `unattend/balloon.ps1`.
 - `guest/fetch-firmware.sh` — the UEFI firmware vmlab ships (§5.2): Debian's
   OVMF/AAVMF variable stores, plain and with keys enrolled, pinned by version
   and sha256 into `guest/dist/firmware/<arch>/`; `build-ovmf.sh` and

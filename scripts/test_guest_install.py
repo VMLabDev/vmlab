@@ -1,11 +1,48 @@
 """Exercise the guest-install recipe with prebuilt fixture assets."""
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class WindowsTemplateTest(unittest.TestCase):
+    def test_balloon_media_requires_driver_and_service(self):
+        template = ROOT / 'examples/templates/windows-server-2025'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copy(template / 'fetch-deps.sh', root)
+            iso = root / 'virtio-win.iso'
+            iso.touch()
+            # Supply an extracted ISO fixture at the bsdtar boundary.
+            command = """
+                set -eu
+                bsdtar() {
+                    mkdir -p "$4"/{NetKVM,viostor,Balloon}/2k25/amd64
+                    touch "$4"/{NetKVM,viostor}/2k25/amd64/driver.inf
+                    touch "$4/virtio-win-gt-x64.msi" "$4/Balloon/2k25/amd64/balloon.inf"
+                    if [[ $service == yes ]]; then
+                        touch "$4/Balloon/2k25/amd64/blnsvr.exe"
+                    fi
+                }
+                source ./fetch-deps.sh
+            """
+            for service in ('yes', 'no'):
+                result = subprocess.run(
+                    ['bash', '-c', command], cwd=root, capture_output=True, text=True,
+                    env=dict(os.environ, VIRTIO_ISO=str(iso), service=service),
+                )
+                if service == 'yes':
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    drivers = root / 'unattend/drivers/balloon'
+                    for name in ('balloon.inf', 'blnsvr.exe'):
+                        self.assertTrue((drivers / name).is_file())
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('blnsvr.exe', result.stderr)
 
 
 class GuestInstallTest(unittest.TestCase):
