@@ -84,7 +84,21 @@ lab "console-test" {{
 
     fn viewer(&self, name: &str) -> PathBuf {
         let path = self.root.path().join(name);
-        std::fs::write(&path, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n").unwrap();
+        std::fs::write(
+            &path,
+            r#"#!/bin/sh
+set -eu
+if [ "$1" = "--display" ]; then
+    test "$(ps -o sid= -p "$$")" -eq "$$"
+    for fd in 0 1 2; do
+        test "/proc/$$/fd/$fd" -ef /dev/null
+    done
+fi
+printf '%s\n' "$@" > "$0.args"
+: > "$0.done"
+"#,
+        )
+        .unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
         path
     }
@@ -126,7 +140,15 @@ lab "console-test" {{
         output
     }
 
-    fn recorded(&self, binary: &Path) -> Vec<String> {
+    async fn recorded(&self, binary: &Path) -> Vec<String> {
+        // The detached viewer no longer keeps the CLI output pipe open.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !binary.with_extension("done").exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("viewer failed its session or stdio checks, or did not start");
         std::fs::read_to_string(binary.with_file_name(format!(
             "{}.args",
             binary.file_name().unwrap().to_str().unwrap()
@@ -163,7 +185,7 @@ async fn console_and_gui_launch_native_from_status_without_waiting_for_sockets()
             })
             .await;
         assert_eq!(
-            fixture.recorded(&native),
+            fixture.recorded(&native).await,
             [
                 "--display".into(),
                 fixture
@@ -207,7 +229,7 @@ async fn qemu_keeps_vnc_and_missing_native_falls_back_with_one_notice() {
         let socket = fixture.vnc_socket();
         let _listener = tokio::net::UnixListener::bind(&socket).unwrap();
         let output = fixture.run(&["console", "console-test/vm"]).await;
-        assert_eq!(fixture.recorded(&vnc), [socket.display().to_string()]);
+        assert_eq!(fixture.recorded(&vnc).await, [socket.display().to_string()]);
         assert!(!native.with_file_name("native.args").exists());
         let stderr = String::from_utf8(output.stderr).unwrap();
         if hypervisor == "vmlab" {

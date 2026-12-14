@@ -277,9 +277,9 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N21 | Button state changes before successful delivery | open | `src/labd/hypervisor/vmlab_hv/display.rs:100` · W045 |
 | N22 | Pointer events repeat unchanged button masks | open | `hv/crates/vmlab-hv-display/src/rfb.rs:179` · W045 |
 | N23 | Ungrabbed keyboard input is lost | open | `hv/crates/vmlab-hv-viewer/src/input.rs:247` · W046 |
-| N24 | Native viewer inherits terminal and session | open | `src/viewer.rs:50` · W047 |
-| N25 | Target substitution precedes whitespace splitting | open | `src/viewer.rs:214` · W047 |
-| N26 | Arbitrary fallback port can underflow display number | open | `src/cli/console.rs:164` · W047 |
+| N24 | Native viewer inherits terminal and session | fixed | #2312 |
+| N25 | Target substitution precedes whitespace splitting | fixed | #2312 |
+| N26 | Arbitrary fallback port can underflow display number | fixed | #2312 |
 | N27 | Letterbox input deliberately clamps to guest bounds | not a fault | `hv/crates/vmlab-hv-viewer/src/input.rs:290` |
 | N28 | Viewer depends on server pidfd availability | open | `hv/crates/vmlab-hv-viewer/src/connection.rs:99` · W046 |
 | N29 | Stale CPU fallback can cause repeated reconnects | open | `hv/crates/vmlab-hv-display/src/core.rs:951` · W048 |
@@ -1267,7 +1267,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W044 | Reduce capture and PNG work | `display-2` N18, N19, N20 | M | VM |
 | W045 | Pointer and key delivery | `display-2` N21, N22, N30 | M | neither |
 | W046 | Viewer input and host compatibility | `display-2` N23, N28 | M | VM |
-| W047 | Viewer process and address arguments | `display-2` N24, N25, N26 | S | neither |
 | W048 | Persist frame import fallback | `display-2` N29 | M | VM |
 | W049 | Arm variable store updates | `firmware` N3 | M | VM |
 | W050 | Verify archives before caching | `firmware` N5 | S | neither |
