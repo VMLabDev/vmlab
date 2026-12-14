@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use kvm_bindings::kvm_userspace_memory_region;
 use kvm_ioctls::VmFd;
-use vm_memory::{FileOffset, GuestAddress, GuestMemoryBackend, GuestMemoryRegion};
-use vmlab_hv_devices::{GuestMemory, GuestRegion};
+use vm_memory::bitmap::Bitmap;
+use vm_memory::{Bytes, FileOffset, GuestAddress, GuestMemoryBackend, GuestMemoryRegion};
+use vmlab_hv_devices::{GuestMemory, GuestRegion, WATCH_PAGE};
 
 use crate::error::VmmError;
 use crate::layout::MemLayout;
@@ -122,6 +123,62 @@ fn advise(mem: &GuestMemory, advice: i32, name: &str) -> Result<(), VmmError> {
                 "{name}: {}",
                 std::io::Error::last_os_error()
             )));
+        }
+    }
+    Ok(())
+}
+
+/// Give the host back the guest RAM in `len` bytes at guest address `base`:
+/// afterwards the guest reads zeros there and the host holds no page for it
+/// until the guest, or a restore, writes one (the memory spike, R3). An
+/// anonymous region drops its pages (`MADV_DONTNEED`), a shared memfd region
+/// punches them out of the file (`MADV_REMOVE`), so every other mapping of
+/// the memfd (the A20 aliases, a vhost backend) reads zeros too. Where the
+/// kernel refuses either, the range is written with zeros as before.
+///
+/// Every dropped range then passes the region's write watch, as a write
+/// would: an emulated CPU ends the code that it translated from those pages.
+/// The caller holds every vCPU parked.
+pub(crate) fn drop_pages(mem: &GuestMemory, base: u64, len: u64) -> Result<(), String> {
+    let end = base
+        .checked_add(len)
+        .ok_or_else(|| format!("RAM range {base:#x}+{len:#x} wraps the address space"))?;
+    for region in mem.iter() {
+        let start = region.start_addr().0;
+        let stop = start + region.len();
+        let (from, to) = (base.max(start), end.min(stop));
+        if from >= to {
+            continue;
+        }
+        let (offset, count) = ((from - start) as usize, (to - from) as usize);
+        let advice = if region.file_offset().is_some() {
+            libc::MADV_REMOVE
+        } else {
+            libc::MADV_DONTNEED
+        };
+        let page = WATCH_PAGE as usize;
+        let aligned = offset.is_multiple_of(page) && count.is_multiple_of(page);
+        // SAFETY: the range is whole pages inside the region's own mapping.
+        // Either advice keeps the mapping, and the vCPUs are parked.
+        let dropped = aligned
+            && unsafe { libc::madvise(region.as_ptr().add(offset).cast(), count, advice) } == 0;
+        if dropped {
+            region.get_mmap().bitmap().mark_dirty(offset, count);
+            continue;
+        }
+        if aligned {
+            log::debug!(
+                "dropping guest RAM {from:#x}+{count:#x}: {}; writing zeros",
+                std::io::Error::last_os_error()
+            );
+        }
+        let zeros = [0u8; 64 * 1024];
+        let mut at = 0;
+        while at < count {
+            let n = (count - at).min(zeros.len());
+            mem.write_slice(&zeros[..n], GuestAddress(from + at as u64))
+                .map_err(|e| format!("clearing guest RAM at {:#x}: {e}", from + at as u64))?;
+            at += n;
         }
     }
     Ok(())
@@ -284,6 +341,29 @@ fn register_address_space(
     Ok(())
 }
 
+/// How many pages of `mem` the host holds: resident in an anonymous
+/// mapping, or in the page cache of a memfd. A test measure.
+#[cfg(test)]
+pub(crate) fn resident_pages(mem: &GuestMemory) -> usize {
+    let page = WATCH_PAGE as usize;
+    mem.iter()
+        .map(|region| {
+            let mut vector = vec![0u8; (region.len() as usize).div_ceil(page)];
+            // SAFETY: the region's own page-aligned mapping, and a vector of
+            // one byte for each of its pages.
+            let status = unsafe {
+                libc::mincore(
+                    region.as_ptr().cast(),
+                    region.len() as usize,
+                    vector.as_mut_ptr(),
+                )
+            };
+            assert_eq!(status, 0, "mincore: {}", std::io::Error::last_os_error());
+            vector.iter().filter(|byte| **byte & 1 != 0).count()
+        })
+        .sum()
+}
+
 #[cfg(test)]
 pub(crate) fn assert_mapping_flag(ram: &GuestRam, flag: &str, expected: bool) {
     let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
@@ -307,7 +387,98 @@ pub(crate) fn assert_mapping_flag(ram: &GuestRam, flag: &str, expected: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vm_memory::Bytes;
+
+    /// Fill every byte of `ram` with `byte`.
+    fn fill(ram: &GuestRam, byte: u8) {
+        let block = vec![byte; 1 << 20];
+        for &(base, size) in &ram.layout.regions {
+            let mut at = 0;
+            while at < size {
+                let n = (size - at).min(block.len() as u64) as usize;
+                ram.mem
+                    .write_slice(&block[..n], GuestAddress(base + at))
+                    .unwrap();
+                at += n as u64;
+            }
+        }
+    }
+
+    fn total_pages(ram: &GuestRam) -> usize {
+        let sum: u64 = ram.layout.regions.iter().map(|&(_, size)| size).sum();
+        (sum / WATCH_PAGE) as usize
+    }
+
+    /// R3 of the memory spike: a dropped range costs the host no page and
+    /// reads zeros, on anonymous RAM and on memfd RAM. On memfd RAM the
+    /// pages leave the file, so a second mapping of it reads zeros too.
+    #[test]
+    fn dropped_guest_pages_leave_the_host_and_read_zeros() {
+        let rams = [
+            (
+                "anonymous",
+                GuestRam::anonymous(MemLayout::new(32).unwrap()).unwrap(),
+            ),
+            (
+                "memfd",
+                GuestRam::shared_memfd(MemLayout::new(32).unwrap()).unwrap(),
+            ),
+        ];
+        for (kind, ram) in rams {
+            fill(&ram, 0xa5);
+            let all = total_pages(&ram);
+            assert_eq!(resident_pages(&ram.mem), all, "{kind}: filled");
+            for &(base, size) in &ram.layout.regions {
+                drop_pages(&ram.mem, base, size).unwrap();
+            }
+            assert_eq!(resident_pages(&ram.mem), 0, "{kind}: dropped");
+            // One page written again: the host holds that page, or the huge
+            // page around it, and nothing more.
+            let (base, size) = ram.layout.regions[0];
+            let page = GuestAddress(base + size / 2);
+            ram.mem.write_slice(&[0x5a; 4096], page).unwrap();
+            let held = resident_pages(&ram.mem);
+            assert!(
+                (1..=HUGE_PAGE / 4096).contains(&held),
+                "{kind}: {held} pages after one write"
+            );
+            let mut bytes = vec![0u8; size as usize];
+            ram.mem.read_slice(&mut bytes, GuestAddress(base)).unwrap();
+            let written = (page.0 - base) as usize;
+            assert!(bytes[..written].iter().all(|b| *b == 0), "{kind}: below");
+            assert!(bytes[written..written + 4096].iter().all(|b| *b == 0x5a));
+            assert!(
+                bytes[written + 4096..].iter().all(|b| *b == 0),
+                "{kind}: above"
+            );
+            if let Some(file) = &ram._file {
+                let other = mmap_regions(&ram.layout, file).unwrap();
+                let mut other_bytes = vec![0u8; size as usize];
+                other
+                    .read_slice(&mut other_bytes, GuestAddress(base))
+                    .unwrap();
+                assert_eq!(other_bytes, bytes, "{kind}: a second mapping of the memfd");
+            }
+        }
+    }
+
+    /// A dropped range passes the region's write watch as a write does, so
+    /// an emulated CPU ends the code that it translated from it.
+    #[test]
+    fn dropped_guest_pages_pass_the_write_watch() {
+        let ram = GuestRam::anonymous(MemLayout::new(8).unwrap()).unwrap();
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let region = ram.mem.iter().next().unwrap();
+        let log = seen.clone();
+        assert!(
+            region
+                .get_mmap()
+                .bitmap()
+                .watch(Box::new(move |offset, len| log.lock().push((offset, len))))
+        );
+        let base = region.start_addr().0;
+        drop_pages(&ram.mem, base + 0x3000, 0x5000).unwrap();
+        assert_eq!(*seen.lock(), [(0x3000, 0x5000)]);
+    }
 
     #[test]
     fn guest_ram_is_excluded_from_host_core_dumps() {

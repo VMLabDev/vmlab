@@ -126,6 +126,36 @@ impl ContainerDirs {
     pub fn scratch_image(&self) -> PathBuf {
         self.local.join("scratch-image")
     }
+
+    /// Publish the disk last. A digest alone is ignored and replaced on retry,
+    /// whereas a disk alone is a legacy layer adopted by the next image (§18).
+    async fn prepare_scratch(
+        &self,
+        digest: &str,
+        create: impl AsyncFnOnce(&Path, u64) -> Result<()>,
+    ) -> Result<()> {
+        let disk = self.scratch_disk();
+        let record = self.scratch_image();
+        let existing = disk.try_exists()?;
+        if existing && record.try_exists()? {
+            return Ok(());
+        }
+
+        let stage = tempfile::tempdir_in(&self.local)?;
+        let staged_disk = stage.path().join("scratch.qcow2");
+        if !existing {
+            create(&staged_disk, SCRATCH_SIZE).await?;
+        }
+        let staged_record = stage.path().join("scratch-image");
+        std::fs::write(&staged_record, digest)?;
+        std::fs::rename(staged_record, &record)
+            .with_context(|| format!("publishing {}", record.display()))?;
+        if !existing {
+            std::fs::rename(staged_disk, &disk)
+                .with_context(|| format!("publishing {}", disk.display()))?;
+        }
+        Ok(())
+    }
     /// Debug copy of the merged spec. The guest receives the spec over the
     /// ctl channel (plus the SMB credential, which this copy omits) — this
     /// file exists purely for humans troubleshooting a container.
@@ -546,7 +576,7 @@ impl ContainerInstance {
         let Some(pinned) = self.image_digest() else {
             return Ok(());
         };
-        if !self.dirs.scratch_disk().exists() {
+        if !self.dirs.scratch_disk().try_exists()? {
             return Ok(());
         }
         let recorded = match std::fs::read_to_string(self.dirs.scratch_image()) {
@@ -872,16 +902,12 @@ impl ContainerInstance {
             write_json_atomic(&self.dirs.container_json(), &parts.spec)?;
 
             self.check_scratch_image()?;
-            let digest = &parts.image.manifest_digest;
-            if !self.dirs.scratch_disk().exists() {
-                crate::template::qimg::create_blank(&self.dirs.scratch_disk(), SCRATCH_SIZE)
-                    .await?;
-                std::fs::write(self.dirs.scratch_image(), digest)?;
-            } else if !self.dirs.scratch_image().exists() {
-                // A layer made before its image was recorded is taken to be
-                // of the image pinned now: nothing on disk says otherwise.
-                std::fs::write(self.dirs.scratch_image(), digest)?;
-            }
+            self.dirs
+                .prepare_scratch(&parts.image.manifest_digest, async |path, size| {
+                    crate::template::qimg::create_blank(path, size).await?;
+                    Ok(())
+                })
+                .await?;
 
             // virtiofsd daemons must be listening before QEMU spawns (its
             // vhost-user chardevs connect at startup).
@@ -1995,6 +2021,64 @@ mod tests {
         let c = instance("web");
         // No image bound yet (deferred pull) — nothing to pin.
         assert_eq!(c.snapshot_pin(), None);
+    }
+
+    #[tokio::test]
+    async fn partial_scratch_creation_leaves_a_clean_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = ContainerDirs::new(root.path(), "lab", "web");
+        std::fs::create_dir_all(&dirs.local).unwrap();
+        let err = dirs
+            .prepare_scratch("sha256:aa", async |path, _| {
+                std::fs::write(path, "partial")?;
+                bail!("create failed")
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(err.to_string(), "create failed");
+        assert_eq!(std::fs::read_dir(&dirs.local).unwrap().count(), 0);
+
+        dirs.prepare_scratch("sha256:bb", async |path, _| {
+            std::fs::write(path, "complete")?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(dirs.scratch_disk()).unwrap(), b"complete");
+        assert_eq!(std::fs::read(dirs.scratch_image()).unwrap(), b"sha256:bb");
+    }
+
+    #[tokio::test]
+    async fn scratch_digest_is_replaced_before_the_disk_appears() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = ContainerDirs::new(root.path(), "lab", "web");
+        std::fs::create_dir_all(&dirs.local).unwrap();
+        let record = dirs.scratch_image();
+        std::fs::create_dir(&record).unwrap();
+        async fn create(path: &Path, _: u64) -> Result<()> {
+            std::fs::write(path, "complete")?;
+            Ok(())
+        }
+        dirs.prepare_scratch("sha256:aa", create).await.unwrap_err();
+        assert!(!dirs.scratch_disk().exists());
+        std::fs::remove_dir(&record).unwrap();
+
+        // A previous attempt stopped between renames. Readers holding the
+        // old inode must still see its original contents after replacement.
+        let old = root.path().join("old");
+        std::fs::write(&record, "sha256:aa").unwrap();
+        std::fs::hard_link(&record, &old).unwrap();
+        dirs.prepare_scratch("sha256:bb", create).await.unwrap();
+        assert_eq!(std::fs::read(old).unwrap(), b"sha256:aa");
+        assert_eq!(std::fs::read(record).unwrap(), b"sha256:bb");
+
+        std::fs::remove_file(dirs.scratch_image()).unwrap();
+        dirs.prepare_scratch("sha256:bb", async |_, _| {
+            panic!("must preserve the legacy disk")
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(dirs.scratch_image()).unwrap(), b"sha256:bb");
     }
 
     #[tokio::test]
