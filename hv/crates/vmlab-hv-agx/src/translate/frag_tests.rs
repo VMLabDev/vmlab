@@ -503,9 +503,12 @@ fn a_partial_store_into_an_integer_target_loads_the_target_and_writes_all() {
 const WHITE_R4_R5: [&str; 4] = ["6210003c", "6212003c", "6214003c", "6216003c"];
 
 /// `st_tile r4l_r4h_r5l_r5h, 0, <samples>, 0, u8norm, xyzw` (GZ34c): the
-/// samples in `r6l` (`ldimm r6l, <samples>` first) or as an immediate.
+/// samples in `r6l` (`ldimm r6l, <samples>` first, after a
+/// [`SAMPLE_MASK_ALL`], as Mesa's early tests of a program that discards)
+/// or as an immediate.
 fn store_of_samples(samples: Option<u16>) -> Vec<String> {
-    let mut code: Vec<String> = WHITE_R4_R5.iter().map(|s| s.to_string()).collect();
+    let mut code: Vec<String> = vec![SAMPLE_MASK_ALL.into()];
+    code.extend(WHITE_R4_R5.iter().map(|s| s.to_string()));
     match samples {
         Some(m) => {
             code.push(format!("6218{:02x}{:02x}", m & 0xff, m >> 8));
@@ -591,6 +594,13 @@ fn a_store_of_some_samples_keeps_the_tile_in_the_samples_it_leaves_out() {
     };
     assert_eq!(reads(2), 0);
     assert_eq!(reads(4), 1);
+    // A store whose samples are in a register, in a program with no
+    // `sample_mask`, is of a loop over every sample: it reads no tile.
+    let mut main: Vec<&str> = WHITE_R4_R5.to_vec();
+    main.extend(["62180100", "09104004f0300000", "8800"]);
+    let program = from_parts(&hex(&main), None).unwrap();
+    let t = translate(&program, Stage::Fragment, &b).unwrap();
+    assert!(t.interface.attachments.is_empty());
 }
 
 /// `sample_mask 255, 255`: Mesa's early test of every sample

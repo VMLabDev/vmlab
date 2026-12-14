@@ -1384,12 +1384,22 @@ impl Tx<'_> {
 }
 
 /// GZ34c: whether the `st_tile`s of the target at tile offset `offset`
-/// can leave out one of the draw's `samples` samples: one has its sample
-/// mask in a register, or the immediates of all of them miss one. A
-/// background program of a multisampled target stores each sample by an
-/// immediate of its own, which together name every sample.
+/// can leave out one of the draw's `samples` samples.
+///
+/// - The immediates of their sample masks miss one. A background program
+///   of a multisampled target stores each sample by an immediate of its
+///   own, which together name every sample.
+/// - One has its sample mask in a register, in a program with a
+///   `sample_mask`. Mesa masks the colour so after a discard in a program
+///   of `early_fragment_tests`, whose tests ran at the start by a
+///   `sample_mask` of every sample (`run_tests_at_start`; rule 4 of
+///   `agx_nir_lower_sample_mask.c`). A program with no `sample_mask` has
+///   no discard, and a register there is the sample of a loop over every
+///   sample (GZ9d, a multisampled background program), which leaves none
+///   out.
 fn some_samples_store(code: &[Instr], offset: u32, samples: u32) -> bool {
     let every = (1u32 << samples.clamp(1, 8)) - 1;
+    let discards = code.iter().any(|i| i.op == Op::SampleMask);
     let mut named = 0;
     for i in code
         .iter()
@@ -1397,7 +1407,8 @@ fn some_samples_store(code: &[Instr], offset: u32, samples: u32) -> bool {
     {
         match i.srcs.get(2) {
             Some(s) if s.kind == Kind::Imm => named |= s.value as u32,
-            _ => return true,
+            _ if discards => return true,
+            _ => named = every,
         }
     }
     named & every != every
