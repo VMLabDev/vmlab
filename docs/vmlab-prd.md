@@ -1124,7 +1124,9 @@ implicitly; `vmlab container destroy` (or editing the `image =` line) clears
 the pin. **A writable layer cannot change image.** The scratch qcow2 is an
 overlayfs upper layer, valid only over the rootfs it was made on, so the
 manifest digest it was made over is recorded beside it
-(`.vmlab/containers/<name>/scratch-image`). When the pinned digest differs
+(`.vmlab/containers/<name>/scratch-image`). Each file is published by
+rename once complete, the digest first. If creation stops before the disk
+appears, the next start replaces any leftover digest. When the pinned digest differs
 while the layer exists (an edited `image =` line, or a tag pulled again to
 another digest), `up` and `container start` refuse to boot it. `up` refuses
 before starting anything when the new image is already cached, and at that

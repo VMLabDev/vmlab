@@ -1004,18 +1004,12 @@ fn restore(
         )));
     }
 
-    // Zero records are sparse in the stream. An in-place load must clear
-    // pages that the guest has dirtied since capture before applying data.
-    let zeros = [0u8; 64 * 1024];
+    // Zero records are sparse in the stream. An in-place load drops every
+    // page of the saved regions before it applies the data, so a page the
+    // snapshot holds no data for reads zeros and costs the host nothing.
     for &(base, len) in &regions {
-        let mut offset = 0;
-        while offset < len {
-            let count = (len - offset).min(zeros.len() as u64) as usize;
-            ram.mem
-                .write_slice(&zeros[..count], GuestAddress(base + offset))
-                .map_err(|e| SnapshotError::Internal(format!("clearing restored RAM: {e}")))?;
-            offset += count as u64;
-        }
+        crate::memory::drop_pages(&ram.mem, base, len)
+            .map_err(|e| SnapshotError::Internal(format!("clearing restored RAM: {e}")))?;
     }
 
     format::decode_ram_regions(&mut reader, |base, run| {
