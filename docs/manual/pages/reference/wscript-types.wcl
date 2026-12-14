@@ -181,7 +181,7 @@ SRC
     Closes ffmpeg's input, lets it write the trailer and waits for it, as
     [vmlab record stop](cmd_record) does, then returns the video's path.
     After it the file plays. A second `stop`, or a `stop` after the daemon
-    has already finalised the recording (its `max_duration` was reached, the
+    has already finalised the recording (it reached its duration or byte limit, the
     machine was stopped, the disk ran low), fails with
     "machine `win01` is not recording". A handle the script drops without
     stopping is finalised by the daemon when the run ends.
