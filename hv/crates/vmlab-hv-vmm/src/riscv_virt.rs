@@ -369,7 +369,7 @@ pub fn assemble(
         mmio64_base: map::PCI_MMIO64_BASE,
         mmio64_size: map::PCI_MMIO64_SIZE,
     };
-    let ram = GuestRam::anonymous(layout)?;
+    let ram = GuestRam::for_machine(layout, desc)?;
 
     // The images of a boot: the SBI firmware at the base of RAM, the tree
     // at the end, and the ROM that starts the one with the other.

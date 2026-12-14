@@ -330,7 +330,7 @@ impl Hypervisor for VmlabHv {
     }
 
     async fn start_emulator(&self, spec: LaunchSpec) -> Result<Running> {
-        let description = match &spec.machine {
+        let mut description = match &spec.machine {
             Launch::Container {
                 lab,
                 resolved,
@@ -360,6 +360,10 @@ impl Hypervisor for VmlabHv {
                 )?
             }
         };
+        description.ksm = spec.ksm;
+        if let Some(warning) = description.ksm_warning() {
+            tracing::warn!("{warning}");
+        }
         let control_sock = &spec.control_sock;
         let machine = machine_file(control_sock);
         if let Some(dir) = machine.parent() {

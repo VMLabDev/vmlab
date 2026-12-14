@@ -283,6 +283,8 @@ pub enum Launch {
 
 /// A prepared machine start.
 pub struct LaunchSpec {
+    /// Allow host page merging for this machine's anonymous RAM.
+    pub ksm: bool,
     /// Process label for logs and diagnostics (`vmlab-hv:dc01`).
     pub label: String,
     /// The machine to launch.

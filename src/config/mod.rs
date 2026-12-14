@@ -809,6 +809,24 @@ lab "l" {
         );
     }
 
+    #[test]
+    fn ksm_is_opt_in_per_machine() {
+        let src = r#"import <vmlab.wcl>
+lab "x" {
+  vm "a" { template = "x86_64/t" ksm = true }
+  vm "b" { template = "x86_64/t" }
+  container "c" { image = "nginx" ksm = true }
+  container "d" { image = "nginx" }
+}"#;
+        let lab = load_lab_source(src, "<test>", Path::new("/tmp"))
+            .unwrap()
+            .lab;
+        assert!(lab.vms[0].ksm);
+        assert!(!lab.vms[1].ksm);
+        assert!(lab.containers[0].ksm);
+        assert!(!lab.containers[1].ksm);
+    }
+
     /// `prevent_sleep` is the VM's own runtime policy: off unless declared,
     /// and read from the VM block alone.
     #[test]

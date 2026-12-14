@@ -467,6 +467,7 @@ pub struct Vm {
     pub cpus: Option<u32>,
     /// Bytes.
     pub memory: Option<u64>,
+    pub ksm: bool,
     /// Primary disk size in bytes — scratch VMs only.
     pub disk: Option<u64>,
     pub cdrom: Option<PathBuf>,
@@ -1117,6 +1118,7 @@ pub struct Container {
     pub cpus: Option<u32>,
     /// Micro-VM RAM in bytes; falls back to the profile.
     pub memory: Option<u64>,
+    pub ksm: bool,
     /// The hypervisor this micro-VM runs on (§22); None = the host config's
     /// default for containers.
     pub hypervisor: Option<crate::config::hypervisor::HypervisorKind>,
