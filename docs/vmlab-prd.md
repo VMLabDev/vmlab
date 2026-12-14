@@ -1755,6 +1755,9 @@ properties §19 fixes:
    If directory iteration or an entry's metadata lookup fails, `readdir`
    reports the error on this and subsequent reads of the handle. The caller
    must reopen the directory to start a fresh listing.
+   A `setstat` timestamp update works on directories and read-only files
+   when the session may change their timestamps. Only resizing requires
+   permission to write file data.
    A tidier abstraction discovers at implementation time that it cannot
    express `realpath` on a Windows drive letter. Two concrete instances of why
    the vocabulary carries platform detail rather than hiding it:
@@ -1983,7 +1986,8 @@ The agreement point is a **host-side sync ledger**: one record per relative path
 carrying a content digest plus **each side's own** `(size, mtime)` as a
 change-detector. It lives in the lab's `.vmlab/`, per (machine, workspace), so
 `destroy` wipes it — the guest tree is gone and there is nothing left to have
-agreed with. Four properties:
+agreed with. The host flushes the temporary ledger to disk before renaming it
+and flushes the containing directory before reporting success. Four properties:
 
 - **Host-side only.** A guest-held copy is exactly the surviving guest-side state
   the workspace disk was retired to eliminate, and it can disagree with the
