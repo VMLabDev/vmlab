@@ -527,7 +527,12 @@ fn store_of_samples(samples: Option<u16>) -> Vec<String> {
 #[test]
 fn a_store_of_some_samples_keeps_the_tile_in_the_samples_it_leaves_out() {
     let b = bindings(Vec::new());
-    let tile = [0.25f32.to_bits(), 0.5f32.to_bits(), 0.75f32.to_bits(), 1.0f32.to_bits()];
+    let tile = [
+        0.25f32.to_bits(),
+        0.5f32.to_bits(),
+        0.75f32.to_bits(),
+        1.0f32.to_bits(),
+    ];
     let colour = |samples: Option<u16>| -> ([f32; 4], usize) {
         let mut main = vec!["480c0000".to_string()];
         main.extend(store_of_samples(samples));
