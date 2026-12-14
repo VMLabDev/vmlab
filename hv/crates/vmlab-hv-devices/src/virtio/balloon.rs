@@ -237,10 +237,10 @@ impl Balloon {
                         self.read_stats(&mem, &buffers);
                         // A driver queues one buffer at a time; one that
                         // queues another gets the older one back.
-                        if let Some(old) = self.stats_head.replace(head) {
-                            if self.queues[index].add_used(&mem, old, 0).is_ok() {
-                                used_any = true;
-                            }
+                        if let Some(old) = self.stats_head.replace(head)
+                            && self.queues[index].add_used(&mem, old, 0).is_ok()
+                        {
+                            used_any = true;
                         }
                         continue;
                     }
@@ -345,7 +345,7 @@ pub fn release(mem: &GuestMemory, gpa: u64, len: u64) -> u64 {
         let start = region.start_addr().0;
         let stop = start + region.len();
         let (from, to) = (gpa.max(start), end.min(stop));
-        if from >= to || region.bitmap().discards() {
+        if from >= to || region.get_mmap().bitmap().discards() {
             continue;
         }
         let (offset, count) = (from - start, to - from);
@@ -384,7 +384,7 @@ pub fn release(mem: &GuestMemory, gpa: u64, len: u64) -> u64 {
             continue;
         }
         // The pages changed under any write watch, as a write would.
-        region.bitmap().mark_dirty(offset as usize, count as usize);
+        region.get_mmap().bitmap().mark_dirty(offset as usize, count as usize);
         released += count;
     }
     released

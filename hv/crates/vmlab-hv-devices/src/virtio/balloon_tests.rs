@@ -39,7 +39,7 @@ impl VirtioInterrupt for RecInterrupt {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 struct Desc {
     addr: Le64,
     len: Le32,
