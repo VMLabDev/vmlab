@@ -723,6 +723,8 @@ Everything is logged: daemon log, per-lab log, per-VM log (QEMU stdout/stderr, Q
 
 The daemon contains a complete userspace network stack. This is vmlab's defining feature and the section with the most novel implementation surface.
 
+The daemon's IPv4 parser rejects packets with an invalid header checksum. The checksum covers the entire header, including any options. Layer 2 switching between guests is unchanged.
+
 ### 9.1 The switch
 
 Each segment is a virtual L2 switch inside its owning daemon (lab daemon for lab-scoped segments, supervisor for global ones — §3). Every VM NIC connects via a QEMU **stream-socket netdev** over a unix socket in `$XDG_RUNTIME_DIR/vmlab/`; the owning daemon does MAC-learning frame forwarding between ports of the same segment. Consequences, all deliberate:
@@ -1757,6 +1759,9 @@ properties §19 fixes:
    If directory iteration or an entry's metadata lookup fails, `readdir`
    reports the error on this and subsequent reads of the handle. The caller
    must reopen the directory to start a fresh listing.
+   A `setstat` timestamp update works on directories and read-only files
+   when the session may change their timestamps. Only resizing requires
+   permission to write file data.
    A tidier abstraction discovers at implementation time that it cannot
    express `realpath` on a Windows drive letter. Two concrete instances of why
    the vocabulary carries platform detail rather than hiding it:
@@ -1985,7 +1990,8 @@ The agreement point is a **host-side sync ledger**: one record per relative path
 carrying a content digest plus **each side's own** `(size, mtime)` as a
 change-detector. It lives in the lab's `.vmlab/`, per (machine, workspace), so
 `destroy` wipes it — the guest tree is gone and there is nothing left to have
-agreed with. Four properties:
+agreed with. The host flushes the temporary ledger to disk before renaming it
+and flushes the containing directory before reporting success. Four properties:
 
 - **Host-side only.** A guest-held copy is exactly the surviving guest-side state
   the workspace disk was retired to eliminate, and it can disagree with the

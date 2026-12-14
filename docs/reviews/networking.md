@@ -866,9 +866,9 @@ These have no test that proves them, or they are not faults by themselves.
   full blocks datagrams from every other remote. A LAN host that sends from
   16 384 source ports uses every ephemeral gateway port for that guest port
   for 60 seconds.
-- N9. `Ipv4View::parse` (`src/net/frame.rs:249-265`) does not verify the
-  header checksum, and no caller does. A corrupt header is processed as
-  written.
+- N9. Fixed in #2331. `Ipv4View::parse` (`src/net/frame.rs:249`) now rejects
+  invalid header checksums after checking lengths. Regression tests cover
+  corruption of both the TTL and the last byte of the IPv4 options.
 - N10. The global segment's lease check in `Directory::admit` reads leases
   once (`src/supervisor/global.rs:419`). A lease granted between that read
   and `sync_dhcp` can collide with a reservation admitted in the same call.
