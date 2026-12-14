@@ -258,7 +258,7 @@ SRC
     rows:
       | "Field" | "Type" | "Default" | "Meaning" |
       | "label" | "utf8" | "required" | "The name. A lab's `host_gpu` matches it case-insensitively." |
-      | "`address`" | "utf8" | "required" | "Host PCI address, as under `/sys/bus/pci/devices/`." |
+      | "`address`" | "utf8" | "required" | "Full PCI address as under `/sys/bus/pci/devices/`, for example `0000:72:00.0`. On load, vmlab checks this field and each `passthrough_functions` entry for hexadecimal `dddd:bb:dd.f` format (device `00` to `1f`, function `0` to `7`) and converts letters to lowercase." |
       | "`vulkan_icd`" | "utf8" | "none" | "Path to a Vulkan ICD JSON a `vulkan` guest's renderer loads, set as `VK_DRIVER_FILES`. Overrides the driver picked from the GPU's kernel driver." |
       | "`default`" | "bool" | "`false`" | "The GPU a lab gets when it names none, or names one this host lacks under virgl or vulkan. A lone `gpu` block is the default without it." |
       | "`qemu_binary`" | "utf8" | "none" | "Absolute path to the QEMU every VM on this GPU runs, in every mode including passthrough, instead of `qemu-system-<arch>` from `PATH`. vmlab also passes it `-L <dir>` (see below)." |

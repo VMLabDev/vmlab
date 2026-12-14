@@ -217,6 +217,7 @@ pub(crate) fn container(
         usb: None,
         rtc_base,
         floppy: None,
+        balloon: None,
     })
 }
 
@@ -880,6 +881,7 @@ pub(crate) fn vm(
         usb,
         rtc_base: rtc_base("vm", name, &resolved.rtc_base)?,
         floppy: paths.floppy.clone(),
+        balloon: None,
     })
 }
 
@@ -1133,6 +1135,7 @@ fn virt(
         usb,
         rtc_base: rtc_base("vm", name, &resolved.rtc_base)?,
         floppy: None,
+        balloon: None,
     })
 }
 
@@ -1337,6 +1340,7 @@ fn riscv_virt(
         usb: None,
         rtc_base: rtc_base("vm", name, &resolved.rtc_base)?,
         floppy: None,
+        balloon: None,
     })
 }
 
@@ -1598,6 +1602,7 @@ fn board_machine(
         audio: None,
         rtc_base: None,
         floppy: None,
+        balloon: None,
     })
 }
 

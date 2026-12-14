@@ -283,6 +283,8 @@ Each VM block can express:
   gpu "Nvidia2" { address = "0000:05:00.0"  vulkan_icd = "/usr/share/vulkan/icd.d/nvidia_icd.json" }
   ```
 
+  At host config load, `address` and each `passthrough_functions` entry must be full hexadecimal PCI addresses in `dddd:bb:dd.f` form, with device `00` through `1f` and function `0` through `7`. Letters are normalized to lowercase for sysfs.
+
   The label is the name, matched case-insensitively everywhere, so two labels differing only in case are an error. `address` (the host PCI address) is required; `vulkan_icd`, `qemu_binary`, `qemu_env`, `keepawake`, `hide_uncached_memory` and `passthrough_functions` are optional. At most one block carries `default = true`; when exactly one block is declared it is the default without it. A lab's `gpu {}` names one with `host_gpu = "AMD1"`, or names none and takes the default. The lab daemon picks at VM start:
 
   - `host_gpu` declared on this host — that GPU.
@@ -421,6 +423,14 @@ the redacted description: it is never on an argv or in a file.
 ## 6. Templates
 
 ### 6.1 Template definition and build
+
+During agent verification, x86 and x86_64 `linux-modern` templates must
+pass `modprobe virtio_balloon` in the installed guest. Container guests
+load the driver from the initramfs (§18). The Windows Server 2025 example
+stages virtio-win's Balloon driver and verifies automatic startup of
+`BalloonService` (`blnsvr.exe`). Windows needs a balloon target to return
+memory because the driver lacks free page reporting. These build checks
+require no attached balloon device.
 
 Templates are defined in `template {}` blocks — in a dedicated WCL file or alongside a lab — and built with `vmlab template build`. A template block specifies:
 
