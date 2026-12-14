@@ -983,7 +983,8 @@ fn receive_merged_header(
             return Ok(Receive::Wait(observed));
         };
         let head = chain.head_index();
-        let writer = ReceiveWriter::new(mem, chain);
+        // Even the last buffer must have room for a full receive header.
+        let writer = ReceiveWriter::new(mem, chain, (need - capacity).max(12));
         entries.push((head, 0));
         let Ok(writer) = writer else {
             publish_receive(mem, q, &entries)?;
@@ -1035,7 +1036,7 @@ fn receive_single(
 ) -> Result<Receive, ()> {
     let head = chain.head_index();
     let need = header.len() + frame.len();
-    let (written, result) = match ReceiveWriter::new(mem, chain) {
+    let (written, result) = match ReceiveWriter::new(mem, chain, need) {
         Ok(mut writer) if writer.available_bytes() >= need => {
             let mut checksum = guest_csum.then(|| CopyChecksum::receive(frame)).flatten();
             if writer.write_all(header).is_ok()
@@ -1310,7 +1311,7 @@ fn process_control(shared: &Arc<Mutex<Shared>>) {
                 && command[..2] == [4, 0]
                 && (1..=vnet.max_pairs).contains(&pairs)
                 && vnet.features & F_MQ != 0;
-            let written = if let Ok(mut writer) = ReceiveWriter::new(mem, chain)
+            let written = if let Ok(mut writer) = ReceiveWriter::new(mem, chain, 1)
                 && writer.available_bytes() >= 1
             {
                 if valid
@@ -3768,6 +3769,25 @@ mod tests {
             .unwrap();
         process_tx(&f.dev.shared, &mut None, 12, false);
         assert_eq!(f.vqs[1].used_idx(&f.mem), 0);
+    }
+
+    #[test]
+    fn receive_keeps_only_spans_needed_for_the_packet() {
+        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+        let mut ring = TestVq::new(0x1000, 8);
+        let mut table = TestVq::new(0x2000, 512);
+        let mut spans = vec![(0x8000, 0, true); 512];
+        spans[200] = (0x8000, 5, true);
+        spans[400] = (0x8100, 8, true);
+        spans[401..].fill((0x8200, 1, true));
+        table.add_chain(&mem, &spans);
+        ring.add_indirect(&mem, table.desc, 512 * 16);
+        let mut queue = ring.queue();
+        let chain = queue.iter(&mem).unwrap().next().unwrap();
+        let mut writer = ReceiveWriter::new(&mem, chain, 13).unwrap();
+        assert_eq!(writer.slice_count(), 2);
+        writer.write_all(&[7; 13]).unwrap();
+        assert_eq!(mem.read_obj::<u8>(GuestAddress(0x8107)).unwrap(), 7);
     }
 
     #[test]

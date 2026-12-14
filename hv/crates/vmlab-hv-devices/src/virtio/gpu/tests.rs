@@ -598,6 +598,24 @@ fn u64_at(bytes: &[u8], at: usize) -> u64 {
 }
 
 #[test]
+fn vblank_keeps_only_spans_needed_for_the_reply() {
+    let mut f = QueueFixture::new(FEATURES);
+    f.gpu.state.lock().vblank = Some(Arc::new(vblank::Clock::idle()));
+    f.put(0, &vblank_wait(0), 48);
+    f.write_desc(1, 0x10800, 0, 3, 2);
+    f.write_desc(2, 0x10800, 16, 3, 3);
+    f.write_desc(3, 0x10810, 32, 3, 4);
+    f.write_desc(4, 0x10830, 64, 2, 0);
+    f.notify();
+
+    let state = f.gpu.state.lock();
+    assert_eq!(
+        state.vblank_waits[0].response,
+        [(GuestAddress(0x10800), 16), (GuestAddress(0x10810), 32)]
+    );
+}
+
+#[test]
 fn a_vblank_wait_is_held_until_a_tick_without_holding_the_commands_behind_it() {
     let mut f = QueueFixture::new(FEATURES);
     // No clock thread: the test is the clock.

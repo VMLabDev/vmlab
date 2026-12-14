@@ -421,14 +421,11 @@ These have no practical test, or were not confirmed.
   A guest that kicks from many vCPUs faster than the worker serves makes the
   channel grow. The length of a `std::sync::mpsc` channel cannot be read, so
   there is no test.
-- N3. Lists sized by a chain's descriptor count. `ReceiveWriter::new` keeps
-  one slice for each writable descriptor (`net/buffer.rs:26-37`), and
-  `receive_merged_header` holds up to a queue size of them
-  (`net.rs:956-982`): 256 chains of 65535 zero-length descriptors are about
-  400 MiB for the time of one frame. A vblank wait keeps the list of the
-  writable descriptors of its chain (`gpu/mod.rs:732-736`), and the queue
-  holds up to 256 waits. Both are freed again, so this is a short peak and
-  not a leak.
+- N3. Fixed in #2357. Empty descriptors and unused tails no longer grow
+  the lists held for a merged receive or a vblank wait. `ReceiveWriter::new`
+  retains nonempty spans up to the remaining packet size, allowing for the
+  12-byte minimum per merged buffer. `State::vblank_wait` retains at most
+  48 spans for its 48-byte response. Both paths have regression tests.
 - N4. virtio-net reads the negotiated features from an atomic before it
   takes the lock (`net.rs:429`, `460`). A worker that is descheduled between
   the two, across `ack_features` and the activation, places one frame with
