@@ -2,7 +2,7 @@
 
 use super::*;
 use serde::{Deserialize, Serialize};
-use vmlab_hv_firmware::fw_cfg::FwCfg;
+use vmlab_hv_firmware::fw_cfg::{DMA_READ_PAST_END_MAX, FwCfg};
 
 #[derive(Default, Serialize, Deserialize)]
 struct Negotiation {
@@ -184,6 +184,12 @@ impl SmiFwCfg {
             return;
         }
         if control & 2 != 0 {
+            // The inner device refused a read this long with the error bit,
+            // which returned above. The bound is kept here as well, since
+            // the loop below is byte by byte.
+            if length > self.negotiation.requested.len() + DMA_READ_PAST_END_MAX {
+                return;
+            }
             for done in (0..length).step_by(4096) {
                 let mut bytes = vec![0; (length - done).min(4096)];
                 self.dynamic_read(&mut bytes);
