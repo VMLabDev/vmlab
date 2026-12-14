@@ -134,7 +134,8 @@ fn stage_with_dirs(work: &Path, arch: &str, asset_dirs: &[PathBuf]) -> Result<St
                 }
                 versions.push((os, asset.version));
             }
-            Err(e) => missing.push(format!("{e:#}")),
+            Err(e) if e.is::<crate::agent_asset::MissingAgent>() => missing.push(format!("{e:#}")),
+            Err(e) => return Err(e),
         }
     }
     if versions.is_empty() {
@@ -211,6 +212,7 @@ mod tests {
         let agent_dir = assets.path().join("agent/linux-x86_64");
         std::fs::create_dir_all(&agent_dir).unwrap();
         std::fs::write(agent_dir.join("vmlab-agent"), b"elf").unwrap();
+        std::fs::write(agent_dir.join("VERSION"), "agent=abc").unwrap();
         let work = tempfile::tempdir().unwrap();
         let staged =
             stage_with_dirs(work.path(), "x86_64", &[assets.path().to_path_buf()]).unwrap();
@@ -236,6 +238,7 @@ mod tests {
             let agent_dir = assets.path().join("agent").join(key);
             std::fs::create_dir_all(&agent_dir).unwrap();
             std::fs::write(agent_dir.join("vmlab-agent.exe"), b"pe").unwrap();
+            std::fs::write(agent_dir.join("VERSION"), "agent=abc").unwrap();
         }
         let driver = assets.path().join("vdisplay-windows/x86_64/ivshmem");
         std::fs::create_dir_all(&driver).unwrap();
@@ -679,6 +682,24 @@ mod tests {
                 .any(|l| !l.starts_with("REM") && l.contains(">>C:\\AUTOEXEC.BAT")),
             "the agent line must follow VMLAUTO, not a fixed AUTOEXEC.BAT"
         );
+    }
+
+    #[test]
+    fn a_stamped_flavour_does_not_hide_a_missing_stamp() {
+        let assets = tempfile::tempdir().unwrap();
+        let linux = assets.path().join("agent/linux-x86_64");
+        let dos = assets.path().join("agent/dos-i386");
+        std::fs::create_dir_all(&linux).unwrap();
+        std::fs::create_dir_all(&dos).unwrap();
+        std::fs::write(linux.join("vmlab-agent"), b"elf").unwrap();
+        std::fs::write(linux.join("VERSION"), "agent=abc").unwrap();
+        std::fs::write(dos.join("VMLABAGT.EXE"), b"dos").unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let err =
+            stage_with_dirs(work.path(), "x86_64", &[assets.path().to_path_buf()]).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("dos-i386/VERSION"), "{msg}");
+        assert!(msg.contains("build-agent-legacy.sh dos-i386"), "{msg}");
     }
 
     #[test]
