@@ -457,8 +457,8 @@ These have no proving test, or are not faults.
 - N14. Both builds set `PcdUninstallMemAttrProtocol`, Debian's workaround for
   old shims. It removes the memory attribute protocol that boot loaders use
   to enforce non-executable data.
-- N15. `guest/OVMF.md` ("vmlab-hv firmware inputs") still says the vmlab-hv
-  crates are pinned to revision `450de8c`. They are in this workspace since
-  ADR-0022.
+- N15. Fixed in card #2339. `guest/OVMF.md` now describes the local
+  vmlab-hv protocol crate introduced by ADR-0022 and links to the
+  firmware inputs in the workspace's control protocol guide.
 - N16. `secure_boot` with the DEBUG CODE variants is allowed. The debug text
   goes to the serial log, which F1 is about.
