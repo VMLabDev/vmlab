@@ -230,7 +230,10 @@ page guide_registries {
     --username <user> --password-stdin` reads the secret from standard input,
     validates the credential against the registry and stores it in the same
     Docker config file (through the symlink when the file is one), so a later
-    push or pull finds it.
+    push or pull finds it. Concurrent vmlab logins take turns updating the
+    file. Avoid running `docker login` or editing the file at the same time.
+    Other tools can ignore the lock. If vmlab detects a change before it
+    saves, it leaves the change in place and asks you to retry.
   DOC
 
   h2 "Finding templates"

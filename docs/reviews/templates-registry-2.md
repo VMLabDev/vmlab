@@ -231,10 +231,10 @@ same host.
 These have no test that proves them on the gate host, or are design choices
 that the lead should know about.
 
-- N17. `store_login_at` reads, changes and writes the docker config with no
-  lock (`src/oci/auth.rs:314-366`). A `docker login` or a second
-  `template login` between the read and the rename loses its entry. The F8
-  fix closed the shared temporary file, not this.
+- N17. Fixed in card #2354. `store_login_at` locks the resolved Docker
+  config directory from before the read through the rename. It refuses
+  to overwrite external edits visible at the final comparison. A writer
+  ignoring the lock can still race that comparison and rename.
 - N18. The flatten's emit pass reads each layer file a second time and does
   not hash it (`src/oci/image/flatten.rs:417`, `LayerStream::verified` at
   `:577-584`). The survey verified the `diff_id`, and the emit pass trusts
@@ -295,8 +295,8 @@ I read the commit of every first-pass fix against the code at `ab017e1b`.
   is. N18 is the one gap I found.
 - F7 (`532f337d`): the data-file bit and extension are checked on the base
   and every variant, on pull and import.
-- F8 (`690c5baa`): a config that does not parse is left alone. See F24 and
-  N17 for what remains.
+- F8 (`690c5baa`): a config that does not parse is left alone. See also F24
+  and N17.
 - F10 (`8c0238b0`), F11 (`4747897b`), F12 (`7fca84a9`), F13 (`b6b19159`),
   F16 (`0412d49f`), F18 and F19 (`3556f8a6`): correct as far as I read. F19
   covers `template search` only (F21).
