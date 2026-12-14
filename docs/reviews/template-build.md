@@ -398,9 +398,9 @@ No proving test, or not a fault by itself.
   version, not from the version it builds onto (`:400-403`). Two
   `--variant` builds of one variant onto two installed versions exclude
   each other with `in use by another build`.
-- N11. A decompressed artefact is not bounded either (`src/template/artefact.rs:175-193`).
-  The compressed file is pinned by the definition's own `sha256`, so only
-  the definition can make it a bomb.
+- N11. Fixed in #2353. `src/template/artefact.rs` bounds gzip and xz output
+  by the download ceiling and the cache space available after download,
+  keeping the same free-space reserve. Excess output fails before publication.
 - N12. An agent asset with no `VERSION` file is sealed as
   `agent_version = "unknown"` (`src/agent_asset.rs:146-149`). `decide` then
   compares that word with the shipped stamp.
