@@ -120,7 +120,12 @@ All XDG paths respect the corresponding environment variables.
 ### Host configuration
 
 `~/.config/vmlab/config.wcl` imports `<vmlab-host.wcl>` and holds host-specific
-settings in `host {}`. `apple_smc_osk` has no default and accepts only an inline
+settings in at most one `host {}` block. An absent file selects defaults.
+A present path must resolve to a readable regular file. Each entry in
+`trusted_template_repositories` must name an explicit registry and an untagged
+repository or namespace ending in `/`. Wildcards are invalid.
+
+`apple_smc_osk` has no default and accepts only an inline
 string of exactly 64 printable ASCII characters. Obtain it from your own Apple
 hardware using the public `smc_read` approach to read `OSK0` then `OSK1`, and
 concatenate the values without a separator. vmlab neither ships nor downloads

@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use wcl_lang::{Document, Environment, Registry, Value, disk_loader};
 
 use super::block::{Reader, Unspan, finish};
@@ -255,14 +255,53 @@ impl Default for HostConfig {
     }
 }
 
+fn valid_trust_entry(entry: &str) -> bool {
+    let source = entry.strip_suffix('/').unwrap_or(entry);
+    let Ok(reference) = crate::oci::reference::Reference::parse(source) else {
+        return false;
+    };
+    // Parsing accepts tags and trims whitespace, but trust matches literal sources.
+    if reference.source() != source {
+        return false;
+    }
+    let host = reference.host.as_str();
+    if host.starts_with('[') {
+        return host.parse::<std::net::SocketAddrV6>().is_ok()
+            || host
+                .strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .is_some_and(|s| s.parse::<std::net::Ipv6Addr>().is_ok());
+    }
+    let name = match host.split_once(':') {
+        Some((name, port)) if port.parse::<u16>().is_ok() => name,
+        Some(_) => return false,
+        None => host,
+    };
+    let name = name.strip_suffix('.').unwrap_or(name);
+    name.len() <= 253 && name.split('.').all(super::validate::is_dns_label)
+}
+
 impl HostConfig {
     /// Load from the XDG config dir; absent file = all defaults.
     pub fn load_default() -> Result<Self> {
-        let path = crate::paths::config_dir().join("config.wcl");
-        if !path.is_file() {
-            return Ok(Self::default());
+        Self::load(&crate::paths::config_dir().join("config.wcl"))
+    }
+
+    fn load(path: &Path) -> Result<Self> {
+        let context = || format!("cannot read host config {}", path.display());
+        let metadata = match path.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            result => result.with_context(context)?,
+        };
+        let metadata = if metadata.is_symlink() {
+            path.metadata().with_context(context)?
+        } else {
+            metadata
+        };
+        if !metadata.is_file() {
+            return Err(anyhow!("{} is not a regular file", path.display()));
         }
-        let source = std::fs::read_to_string(&path)?;
+        let source = std::fs::read_to_string(path).with_context(context)?;
         Self::parse(&source, &path.display().to_string())
     }
 
@@ -303,7 +342,8 @@ impl HostConfig {
         let mut issues = super::schema_issues(&doc);
         let mut cfg = Self::default();
         let mut moved = Vec::new();
-        if let Some(block) = doc.blocks().find(|b| b.kind() == "host") {
+        let mut hosts = doc.blocks().filter(|b| b.kind() == "host");
+        if let Some(block) = hosts.next() {
             let mut r = Reader::new(&block, &mut issues);
             // Every field is an override: absent (or malformed, which is
             // reported) leaves the default in place.
@@ -371,8 +411,19 @@ impl HostConfig {
                 cfg.trunk_port = v;
             }
             cfg.viewer = r.string("viewer").unspan();
-            if let Some(repositories) = r.opt_string_list("trusted_template_repositories") {
-                cfg.trusted_template_repositories = repositories;
+            let field = "trusted_template_repositories";
+            if let Some(span) = r.field_span(field) {
+                cfg.trusted_template_repositories = r.string_list(field);
+                for (index, entry) in cfg.trusted_template_repositories.iter().enumerate() {
+                    if !valid_trust_entry(entry) {
+                        r.issue_at(
+                            span,
+                            format!(
+                                "`{field}[{index}]` must be registry/repository or registry/namespace/ without a tag or wildcard"
+                            ),
+                        );
+                    }
+                }
             }
             cfg.waypipe = r.path("waypipe").unspan();
             cfg.ffmpeg = r.path("ffmpeg").unspan();
@@ -426,6 +477,9 @@ impl HostConfig {
             if let Some(size) = r.int_at_least("workspace_max_file", 1).unspan() {
                 cfg.workspace_max_file = size;
             }
+        }
+        for extra in hosts {
+            Reader::new(&extra, &mut issues).issue("only one `host` block is allowed");
         }
         for block in doc.blocks().filter(|b| b.kind() == "gpu") {
             let mut r = Reader::new(&block, &mut issues);
@@ -676,6 +730,64 @@ mod tests {
             host.psk.as_ref().map(TrunkPsk::expose),
             Some(value.as_str())
         );
+    }
+
+    #[test]
+    fn only_a_missing_host_file_selects_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.wcl");
+        assert_eq!(HostConfig::load(&path).unwrap().trunk_port, 13947);
+        std::fs::create_dir(&path).unwrap();
+        let err = HostConfig::load(&path).unwrap_err().to_string();
+        assert!(err.contains("config.wcl is not a regular file"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_host_symlink_must_resolve_to_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.wcl");
+        let target = dir.path().join("settings.wcl");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let err = HostConfig::load(&path).unwrap_err().to_string();
+        assert!(err.contains("config.wcl"), "{err}");
+        std::fs::write(
+            target,
+            "import <vmlab-host.wcl>\nhost { trunk_port = 1234 }\n",
+        )
+        .unwrap();
+        assert_eq!(HostConfig::load(&path).unwrap().trunk_port, 1234);
+    }
+
+    #[test]
+    fn duplicate_host_points_to_the_second_block() {
+        let err = host_err("host {}\nhost { trunk_port = 1234 }");
+        assert!(err.contains("config.wcl:3:1: only one"), "{err}");
+    }
+
+    #[test]
+    fn malformed_trust_entries_are_reported_by_index() {
+        let err = host_err(
+            r#"host { trusted_template_repositories = ["", "/", "ghcr.io", "ghcr.io/"] }"#,
+        );
+        for index in 0..4 {
+            let location = format!("config.wcl:2:8: `trusted_template_repositories[{index}]`");
+            assert!(err.contains(&location), "{err}");
+        }
+        for bad in [
+            "ghcr.io/org:latest",
+            "ghcr.io/org/*",
+            "ghcr.io/org//",
+            "ghcr.io/../name",
+            " ghcr.io/org",
+            "bad host.io/org",
+            "localhost:bad/org",
+        ] {
+            assert!(!valid_trust_entry(bad), "{bad}");
+        }
+        for good in ["ghcr.io/org/", "localhost:5000/org/name", "[::1]:5000/org/"] {
+            assert!(valid_trust_entry(good), "{good}");
+        }
     }
 
     #[test]

@@ -21,11 +21,19 @@ page ref_host {
     The file is `config.wcl` in vmlab's XDG config directory, which is
     `~/.config/vmlab/` unless `XDG_CONFIG_HOME` moves it. See
     [Files and directories](ref_paths). It is optional: when the file is
-    absent every default applies. When present it must start with
+    absent every default applies. A present path must resolve to a readable
+    regular file. A dangling symlink is an error. The file may contain at
+    most one `host {}` block and must start with
     `import <vmlab-host.wcl>`, and a file without the import is rejected
     with an error naming the missing line. The daemons read it when they
     start, so a change takes effect on the next `vmlab up` after the
     supervisor restarts.
+  DOC
+  p <<DOC
+    In `host {}`, `trusted_template_repositories` replaces the default list
+    of trusted first-boot script publishers. Use `ghcr.io/org/name` for one
+    repository or `ghcr.io/org/` for a namespace. Bare hosts, tags and
+    wildcards are invalid. An empty list trusts none.
   DOC
   code wcl { filename = "~/.config/vmlab/config.wcl" source = <<'SRC'
 import <vmlab-host.wcl>
