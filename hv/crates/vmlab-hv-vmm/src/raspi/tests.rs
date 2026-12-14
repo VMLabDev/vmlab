@@ -1461,6 +1461,22 @@ fn an_initrd_loads_beside_the_tree_that_names_it() {
     assert!(super::validate(&desc).is_err());
 }
 
+/// A virtio-balloon runs on the KVM machines only: a raspi refuses it by
+/// name (card #2293).
+#[test]
+fn a_balloon_is_refused_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let words = Program::b1().finish();
+    let mut desc = b1_description(dir.path(), 1, &words);
+    super::validate(&desc).unwrap();
+    desc.balloon = Some(vmlab_hv_proto::machine::Balloon {
+        pci: None,
+        target_mib: None,
+    });
+    let error = super::validate(&desc).unwrap_err().to_string();
+    assert!(error.contains("`balloon` is not a part of the"), "{error}");
+}
+
 // ---- RC13: the six boards of group B1 --------------------------------------
 
 /// Each board of B1 tells its own revision code through the mailbox (the

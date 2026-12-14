@@ -129,6 +129,25 @@ pub struct MachineDescription {
     pub rtc_base: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floppy: Option<PathBuf>,
+    /// A virtio-balloon with free page reporting. Only a KVM machine (q35,
+    /// pc, microvm) takes one, and none with VFIO passthrough.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balloon: Option<Balloon>,
+}
+
+/// The virtio-balloon of a machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Balloon {
+    /// Its PCI function. q35 and pc require one; microvm places it itself
+    /// and refuses one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pci: Option<PciAddress>,
+    /// The guest RAM in MiB the balloon asks the guest to keep from boot:
+    /// the balloon asks for the rest of `memory_mib`. Absent: all of it,
+    /// so the balloon starts empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_mib: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
