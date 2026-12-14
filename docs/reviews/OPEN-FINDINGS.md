@@ -156,7 +156,7 @@ The probes reproduce cases from [config-2.md](config-2.md). Rows use the parent 
 | N5 | Root-prefixed shell and home probes can follow absolute links outside rootfs | fixed | #2283 |
 | N6 | Idle exec uses the micro-VM PID namespace by design | not a fault | `guest/agent/src/unix/container.rs:23` |
 | N7 | Bursts can evict unclaimed healthcheck exits | open | `guest/cinit/src/reap.rs:21` · W020 |
-| N8 | Partial scratch disks survive failed creation | open | `src/labd/container.rs:876` · W022 |
+| N8 | Partial scratch disks survive failed creation | fixed | #2287 · W022 |
 
 ## [containers-2.md](containers-2.md)
 
@@ -175,7 +175,7 @@ The probes reproduce cases from [config-2.md](config-2.md). Rows use the parent 
 | M1 | Process exit can race delivery of the exit code | open | `src/labd/container.rs:1084` · W023 |
 | M2 | Old readiness loops can observe a new run | fixed | `9869ad110` |
 | M3 | Online restore leaves health stale until replay | open | `src/labd/container.rs:1268` · W024 |
-| M4 | Scratch digest writes are non-atomic | open | `src/labd/container.rs:879` · W022 |
+| M4 | Scratch digest writes are non-atomic | fixed | #2287 · W022 |
 | M5 | Supplementary groups omit image memberships | open | `guest/cinit/src/container.rs:167` · W025 |
 | M6 | Malformed passwd records without seven fields are skipped | not a fault | `guest/cinit/src/users.rs:31` |
 | M7 | Equal route metrics on multiple NICs | fixed | #1103 |
@@ -1249,7 +1249,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W019 | Redact rejected URLs | `config-2` N30 | S | neither |
 | W020 | Healthcheck process accounting | `containers` N3, N7 | M | VM |
 | W021 | Resolve login paths within the rootfs | `containers` N5 | S | neither |
-| W022 | Publish scratch disks and digest records atomically | `containers` N8 · `containers-2` M4 | S | neither |
 | W023 | Coordinate per-run monitor lifetimes | `containers-2` M1 | M | VM |
 | W024 | Reset health on restore | `containers-2` M3 | M | VM |
 | W025 | Image user group resolution | `containers-2` M5 | M | neither |
