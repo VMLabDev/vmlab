@@ -78,6 +78,7 @@ SRC
       | "`profile`" | "utf8" | "from template" | "Guest OS profile supplying hardware defaults. Required for `scratch`." |
       | "`cpus`" | "i64" | "inherited" | "vCPU count, greater than 0. Inherited from template, then profile, if omitted." |
       | "`memory`" | "ByteSize" | "inherited" | "RAM as a byte size, for example `8GiB` or `512MiB`. Inherited if omitted." |
+      | "`ksm`" | "bool" | "`false`" | "Set `ksm = true` to let Linux Kernel Samepage Merging share identical anonymous RAM pages across guests, including emulated guests. The host must already run the KSM scanner. A warning names machines skipped for VFIO or shared memfd RAM (pc, Apple M1 and x86 machines with virtio-fs shares). Page deduplication lets one VM detect pages in another VM and can help Rowhammer attacks. Labs with untrusted samples must keep KSM off." |
       | "`disk`" | "ByteSize" | "none" | "Primary disk size, for example `64GiB`. Scratch VMs only; rejected on cloned VMs." |
       | "`cdrom`" | "utf8" | "none" | "Path to an ISO to attach as a CD-ROM, relative to the lab root." |
       | "`floppy`" | "utf8" | "none" | "Path to a floppy image to attach, relative to the lab root." |

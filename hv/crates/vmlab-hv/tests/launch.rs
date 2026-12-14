@@ -552,6 +552,10 @@ fn paused_machine_resumes_over_the_control_socket() {
     }
     let dir = Dir::new("paused");
     let machine = dir.machine();
+    let mut description: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&machine).unwrap()).unwrap();
+    description["ksm"] = true.into();
+    std::fs::write(&machine, serde_json::to_vec(&description).unwrap()).unwrap();
 
     let mut child = ManagedChild::spawn(
         Command::new(env!("CARGO_BIN_EXE_vmlab-hv"))
@@ -578,6 +582,11 @@ fn paused_machine_resumes_over_the_control_socket() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(client.proto_version(), vmlab_hv_proto::PROTO_VERSION);
+
+    let smaps = std::fs::read_to_string(format!("/proc/{}/smaps", child.id())).unwrap();
+    assert!(smaps.lines().any(|line| {
+        line.starts_with("VmFlags:") && line.split_whitespace().any(|flag| flag == "mg")
+    }));
 
     match client.call(Ctrl::Status).unwrap() {
         Outcome::Ok {
