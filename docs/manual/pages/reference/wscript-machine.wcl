@@ -737,7 +737,8 @@ SRC
       | "`timeout_secs`" | "int" | "How long to keep looking, in seconds." |
   }
   p <<DOC
-    Grabs the screen once a second and runs normalised template matching
+    The wait reads the reference once. File changes take effect on the
+    next call. It grabs the screen once a second and runs normalised template matching
     over the whole of it with a similarity threshold of 0.9. Returns the
     first [Match](ref_ws_types), whose `cx` and `cy` anchor a click. It fails
     with "timed out after <n>s waiting for [<image>] on <name>" when the
@@ -791,7 +792,9 @@ SRC
   }
   p <<DOC
     On each grab the images are tried in list order and the first match
-    wins, at the default threshold over the whole screen. The returned
+    wins, at the default threshold over the whole screen. The wait loads
+    each reference the first time it tries it and reuses it for later grabs.
+    The returned
     `Match` does not say which image matched; compare its position if that
     matters. The errors are those of `Machine.wait_for_image`, with the
     whole list named in the timeout message.

@@ -480,9 +480,8 @@ review.
 - N7. `record` options: `compress_idle` is parsed as `f64`, so `nan` and
   `inf` are accepted (`src/scripting/record.rs`). I did not follow them into
   `src/record`.
-- N8. `wait_for_image` loads and decodes each reference image from disk on
-  every poll (`mod.rs:560-576`). It costs time, and a file that changes
-  under the wait changes the match.
+- N8. Fixed in #2377. Image waits decode each reference on first use and
+  reuse it across screen grabs until the call ends (`mod.rs`, `find_in_frame`).
 - N9. `RecordingHandle::stop` and `TerminalHandle::close` use a plain
   `block_on` and are not cancellable (`record.rs`, `terminal.rs:135-141`). A
   cancelled script that is inside one of them stops only when it returns.
