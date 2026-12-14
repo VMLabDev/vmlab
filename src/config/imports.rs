@@ -20,9 +20,10 @@ pub(crate) fn open_schema(
     // schema declaration cannot stand in for the entry file's own.
     let parsed = parse_for_edit(source, name).map_err(parse_error)?;
     ensure!(
-        parsed.items.iter().any(|item| {
-            matches!(item, Item::Import(i) if i.system && i.path == schema)
-        }),
+        parsed
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Import(i) if i.system && i.path == schema)),
         "missing schema import in {name} — add `import <{schema}>` at the top of the file"
     );
     drop(parsed);
