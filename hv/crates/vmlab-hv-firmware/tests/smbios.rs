@@ -118,6 +118,28 @@ fn fw_cfg_smbios_leaves_bios_record_to_firmware() {
 }
 
 #[test]
+fn system_uuid_is_stable_and_distinguishes_clones_and_labs() {
+    use vmlab_hv_firmware::smbios::{machine_uuid, swap_uuid_fields};
+
+    let uuid = machine_uuid("vmlab:lab/web");
+    let network = 0x121355b6_f1eb855f_a043bca0_925e1746_u128.to_be_bytes();
+    assert_eq!(uuid, network);
+    assert_ne!(uuid, machine_uuid("vmlab:lab/web2"));
+    assert_ne!(uuid, machine_uuid("vmlab:lab-dev/web"));
+
+    let mut options = FirmwareOptions::default();
+    options.smbios.uuid = swap_uuid_fields(uuid);
+    let platform = Platform::default();
+    let generated = generate(&platform, &options.smbios).unwrap();
+    let records = records(&generated.tables);
+    let system = records.iter().find(|record| record[0] == 1).unwrap();
+    let expected = 0xb6551312_ebf15f85_a043bca0_925e1746_u128.to_be_bytes();
+    assert_eq!(system[8..24], expected);
+    let items = numeric_items(&platform, &options).unwrap();
+    assert_eq!(items.iter().find(|item| item.0 == 2).unwrap().1, uuid);
+}
+
+#[test]
 fn smbios_handles_high_memory_and_custom_identity() {
     let platform = Platform {
         vcpus: 8,

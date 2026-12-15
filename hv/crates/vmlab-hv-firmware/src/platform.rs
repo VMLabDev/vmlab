@@ -97,10 +97,7 @@ pub(crate) fn numeric_items_for_ram(
     }
     // The numeric UUID item uses RFC 4122 network order, whereas SMBIOS 2.8
     // stores the first three UUID fields little-endian.
-    let mut uuid = options.smbios.uuid;
-    uuid[..4].reverse();
-    uuid[4..6].reverse();
-    uuid[6..8].reverse();
+    let uuid = smbios::swap_uuid_fields(options.smbios.uuid);
     vec![
         (0x02, uuid.to_vec()),
         (0x03, ram.to_le_bytes().to_vec()),
