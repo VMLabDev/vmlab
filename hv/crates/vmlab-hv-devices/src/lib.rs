@@ -35,6 +35,7 @@ pub mod riscv;
 pub mod rp1;
 pub mod sd;
 pub mod serial;
+mod serial_listener;
 pub mod tpm;
 pub mod usb;
 pub mod vdisplay;

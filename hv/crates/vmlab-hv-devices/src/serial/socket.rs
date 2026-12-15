@@ -2,14 +2,16 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 
+use crate::serial_listener::SerialListener;
+
 pub(super) struct SocketBackend {
-    listener: UnixListener,
+    listener: SerialListener,
     client: Option<UnixStream>,
     path: PathBuf,
     identity: (u64, u64),
@@ -19,8 +21,7 @@ pub(super) struct SocketBackend {
 
 impl SocketBackend {
     pub fn bind(path: &Path) -> io::Result<Self> {
-        let listener = UnixListener::bind(path)?;
-        listener.set_nonblocking(true)?;
+        let listener = SerialListener::bind(path)?;
         let metadata = fs::symlink_metadata(path)?;
         Ok(Self {
             listener,
@@ -34,8 +35,7 @@ impl SocketBackend {
 
     fn accept(&mut self) {
         if self.client.is_none()
-            && let Ok((client, _)) = self.listener.accept()
-            && client.set_nonblocking(true).is_ok()
+            && let Ok(client) = self.listener.accept()
         {
             self.client = Some(client);
         }
@@ -226,6 +226,17 @@ mod tests {
     use crate::serial::HostSocket;
 
     const LIMIT: usize = 4096;
+
+    #[test]
+    fn agent_socket_is_private_in_a_shared_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = dir.path().join("agent.sock");
+        let _backend = SocketBackend::bind(&path).unwrap();
+        assert_eq!(fs::metadata(path).unwrap().mode() & 0o777, 0o600);
+    }
 
     // Fill the kernel send queue before exercising the userspace backlog.
     fn blocked_console(path: &Path) -> (HostSocket, UnixStream, Vec<u8>) {
