@@ -2146,7 +2146,7 @@ pub fn cmd_playbook_run(
             }
             let summary: Vec<String> = counts
                 .iter()
-                .map(|(status, n)| format!("{n} {status}"))
+                .map(|(status, n)| format!("{n} {}", super::text::shown(status, &[])))
                 .collect();
             println!(
                 "{}: {}",

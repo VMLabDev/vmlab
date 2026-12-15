@@ -43,8 +43,8 @@ page cmd_logs {
     costs only the last `--lines`. When more than one file matches, each
     section is introduced with a `==> path <==` header. Event lines in
     `pretty` form show the local time, the event name, and the flattened
-    data; QEMU, serial and console lines are printed as they are in both
-    formats.
+    data. Both formats escape terminal controls in guest text, including
+    serial and console lines. JSON escapes preserve the decoded values.
     With `--follow` the command polls the first matching file every half
     second and prints new lines until Ctrl-C.
   DOC
