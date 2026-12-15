@@ -3150,6 +3150,9 @@ creates a TAP or requires `CAP_NET_ADMIN`.
 When available, the daemon also sends one `/dev/vhost-net` descriptor per
 queue pair. All pairs use vhost-net, or all use the userspace TAP backend
 when those optional files cannot be opened. Attachment errors fail launch.
+The userspace TAP backend drops malformed packets and keeps receiving.
+On switch connections, zero-length frames consume no guest buffers.
+After reset, queue processing uses the newly negotiated header format.
 Backend configuration errors are reported without silently changing the
 datapath. The descriptor
 order is all TAP queues followed by all vhost files, with the pair order

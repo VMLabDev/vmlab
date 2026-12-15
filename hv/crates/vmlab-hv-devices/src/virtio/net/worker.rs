@@ -7,8 +7,8 @@ use virtio_queue::{QueueOwnedT, QueueT};
 use vm_memory::Permissions;
 
 use super::{
-    F_GUEST_CSUM, F_MRG_RXBUF, Header, MAX_FRAME, METADATA_LEN, Shared, TxPacket, hdr_len, lock,
-    needs_interrupt, place_rx_frames, prepare_vnet_tx, process_control,
+    Header, MAX_FRAME, METADATA_LEN, Shared, TxPacket, hdr_len, lock, needs_interrupt,
+    place_rx_frames, prepare_vnet_tx, process_control, tap::TapRead,
 };
 use parking_lot::Mutex;
 
@@ -39,7 +39,7 @@ pub(super) fn process_tap(shared: &Arc<Mutex<Shared>>) {
             for pair in 0..pairs {
                 for _ in 0..64 {
                     match tap.receive(pair) {
-                        Ok(Some(packet)) => {
+                        Ok(TapRead::Packet(packet)) => {
                             if let Some(state) = sh.vnet.as_ref() {
                                 let hash = super::flow_hash(&packet[METADATA_LEN..]);
                                 let destination = state
@@ -69,7 +69,8 @@ pub(super) fn process_tap(shared: &Arc<Mutex<Shared>>) {
                                 }
                             }
                         }
-                        Ok(None) => break,
+                        Ok(TapRead::Dropped) => continue,
+                        Ok(TapRead::WouldBlock) => break,
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                         Err(error) => {
                             sh.tap_error = Some(error.to_string());
@@ -210,11 +211,5 @@ pub(super) fn process_tap(shared: &Arc<Mutex<Shared>>) {
             irq.notify_queue(index);
         }
     }
-    let features = lock(shared).vnet.as_ref().map_or(0, |state| state.features);
-    place_rx_frames(
-        shared,
-        hdr_len(features),
-        features & F_MRG_RXBUF != 0,
-        features & F_GUEST_CSUM != 0,
-    );
+    place_rx_frames(shared);
 }
