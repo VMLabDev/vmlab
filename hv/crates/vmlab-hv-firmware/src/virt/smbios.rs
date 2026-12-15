@@ -40,10 +40,7 @@ pub fn generate(platform: &Platform) -> Result<SmbiosTables, String> {
     // Type 1, system. SMBIOS stores the first three UUID fields little-endian.
     let mut system = structure(1, 27, 0x0100);
     system[4..7].copy_from_slice(&[1, 2, 3]);
-    let mut uuid = platform.uuid;
-    uuid[..4].reverse();
-    uuid[4..6].reverse();
-    uuid[6..8].reverse();
+    let uuid = crate::smbios::swap_uuid_fields(platform.uuid);
     system[8..24].copy_from_slice(&uuid);
     system[24] = 6; // wake-up type: power switch
     records.push(finish(system, &["QEMU", "QEMU Virtual Machine", VERSION]));
