@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 
 use virtio_queue::{DescriptorChain, Queue, QueueOwnedT, QueueState, QueueT};
 use vm_memory::bitmap::Bitmap;
-use vm_memory::{Address, Bytes, GuestAddress, GuestMemoryBackend, VolatileSlice};
+use vm_memory::{Address, Bytes, GuestAddress, Permissions, VolatileSlice};
 use vmm_sys_util::eventfd::EventFd;
 
 use crate::{DeviceError, GuestMemory, Snapshot, VirtioDevice, VirtioInterrupt};
@@ -694,20 +694,27 @@ fn read_guest_frame(
             let mut skip = if entries.is_empty() { hdr } else { 0 };
             let mut written = skip;
             for descriptor in chain.writable() {
-                let slice = mem
-                    .get_slice(descriptor.addr(), descriptor.len() as usize)
-                    .ok()?;
-                capacity = capacity.checked_add(slice.len())?;
-                let offset = skip.min(slice.len());
-                skip -= offset;
-                if offset != 0 {
-                    header.push(slice.subslice(0, offset).ok()?);
-                }
-                let count = (slice.len() - offset).min(remaining);
-                if count != 0 {
-                    payload.push(slice.subslice(offset, count).ok()?);
-                    remaining -= count;
-                    written += count;
+                let spans = vm_memory::GuestMemory::get_slices(
+                    mem,
+                    descriptor.addr(),
+                    descriptor.len() as usize,
+                    Permissions::Write,
+                )
+                .ok()?;
+                for span in spans {
+                    let slice = span.ok()?;
+                    capacity = capacity.checked_add(slice.len())?;
+                    let offset = skip.min(slice.len());
+                    skip -= offset;
+                    if offset != 0 {
+                        header.push(slice.subslice(0, offset).ok()?);
+                    }
+                    let count = (slice.len() - offset).min(remaining);
+                    if count != 0 {
+                        payload.push(slice.subslice(offset, count).ok()?);
+                        remaining -= count;
+                        written += count;
+                    }
                 }
             }
             if capacity < hdr || skip != 0 || payload.len() > 1024 {
@@ -1003,26 +1010,57 @@ fn receive_merged_header(
             return Ok(Receive::Delivered);
         }
     }
-    let mut header = metadata.encode();
-    header[10..].copy_from_slice(&(buffers.len() as u16).to_le_bytes());
-    let mut checksum = guest_csum.then(|| CopyChecksum::receive(frame)).flatten();
-    let mut remaining = frame;
-    for (index, (writer, entry)) in buffers.iter_mut().zip(&mut entries).enumerate() {
-        if index == 0 {
-            writer.write_all(&header).map_err(|_| ())?;
-            entry.1 = 12;
+    finish_merged(
+        mem,
+        q,
+        &mut entries,
+        &mut buffers,
+        frame,
+        guest_csum,
+        metadata,
+    )
+}
+
+fn finish_merged(
+    mem: &GuestMemory,
+    q: &mut Queue,
+    entries: &mut [(u16, u32)],
+    buffers: &mut [ReceiveWriter<'_>],
+    frame: &[u8],
+    guest_csum: bool,
+    metadata: Header,
+) -> Result<Receive, ()> {
+    let copied = (|| {
+        let mut header = metadata.encode();
+        header[10..].copy_from_slice(&(buffers.len() as u16).to_le_bytes());
+        let mut checksum = guest_csum.then(|| CopyChecksum::receive(frame)).flatten();
+        let mut remaining = frame;
+        for (index, (writer, entry)) in buffers.iter_mut().zip(entries.iter_mut()).enumerate() {
+            if index == 0 {
+                writer.write_all(&header).map_err(|_| ())?;
+                entry.1 = 12;
+            }
+            let len = writer.available_bytes().min(remaining.len());
+            writer
+                .write_frame(&remaining[..len], checksum.as_mut())
+                .map_err(|_| ())?;
+            entry.1 += len as u32;
+            remaining = &remaining[len..];
         }
-        let len = writer.available_bytes().min(remaining.len());
-        writer
-            .write_frame(&remaining[..len], checksum.as_mut())
-            .map_err(|_| ())?;
-        entry.1 += len as u32;
-        remaining = &remaining[len..];
+        if checksum.as_ref().is_some_and(CopyChecksum::valid) {
+            buffers[0].set_flags(HDR_F_DATA_VALID).map_err(|_| ())?;
+        }
+        remaining.is_empty().then_some(()).ok_or(())
+    })();
+    if copied.is_err() {
+        // A partial packet is unusable, including any earlier buffers.
+        for (_, len) in entries.iter_mut() {
+            *len = 0;
+        }
+        publish_receive(mem, q, entries)?;
+        return Ok(Receive::Retry);
     }
-    if checksum.as_ref().is_some_and(CopyChecksum::valid) {
-        buffers[0].set_flags(HDR_F_DATA_VALID).map_err(|_| ())?;
-    }
-    publish_receive(mem, q, &entries)?;
+    publish_receive(mem, q, entries)?;
     Ok(Receive::Delivered)
 }
 
@@ -1677,21 +1715,31 @@ fn process_tx_queue(
                 let mut skip = hdr_len;
                 let mut header = [0; 12];
                 let mut total = Some(0usize);
-                for descriptor in chain.readable() {
-                    let Ok(slice) = mem.get_slice(descriptor.addr(), descriptor.len() as usize)
-                    else {
+                'descriptors: for descriptor in chain.readable() {
+                    let Ok(spans) = vm_memory::GuestMemory::get_slices(
+                        mem,
+                        descriptor.addr(),
+                        descriptor.len() as usize,
+                        Permissions::Read,
+                    ) else {
                         total = None;
                         break;
                     };
-                    total = total.and_then(|bytes| bytes.checked_add(slice.len()));
-                    let offset = skip.min(slice.len());
-                    slice
-                        .subslice(0, offset)
-                        .unwrap()
-                        .copy_to(&mut header[hdr_len - skip..hdr_len - skip + offset]);
-                    skip -= offset;
-                    if offset < slice.len() {
-                        packet.slices.push(slice.offset(offset).unwrap());
+                    for span in spans {
+                        let Ok(slice) = span else {
+                            total = None;
+                            break 'descriptors;
+                        };
+                        total = total.and_then(|bytes| bytes.checked_add(slice.len()));
+                        let offset = skip.min(slice.len());
+                        slice
+                            .subslice(0, offset)
+                            .unwrap()
+                            .copy_to(&mut header[hdr_len - skip..hdr_len - skip + offset]);
+                        skip -= offset;
+                        if offset < slice.len() {
+                            packet.slices.push(slice.offset(offset).unwrap());
+                        }
                     }
                 }
                 if let Some(total) = total {
@@ -2341,7 +2389,7 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::sync::atomic::AtomicU32;
     use std::time::Instant;
-    use vm_memory::{Bytes, GuestAddress};
+    use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend};
 
     fn wire_sum(bytes: &[u8]) -> u16 {
         let mut sum: u32 = bytes
@@ -2618,7 +2666,7 @@ mod tests {
         let _switch = f.take_switch_side();
         f.dev.quiesce();
         lock(&f.dev.shared).snapshot_paused = false;
-        let first = f.data(2);
+        let first = DATA_BASE - 2; // The first descriptor crosses regions.
         let second = f.data(3);
         let third = f.data(4);
         f.vqs[0].add_chain(&f.mem, &[(first, 5, true), (second, 20, true)]);
@@ -3300,7 +3348,11 @@ mod tests {
                 pairs,
             )
             .unwrap();
-            let mem = GuestMemory::from_ranges(&[(GuestAddress(0), MEM_SIZE as usize)]).unwrap();
+            let mem = GuestMemory::from_ranges(&[
+                (GuestAddress(0), DATA_BASE as usize),
+                (GuestAddress(DATA_BASE), (MEM_SIZE - DATA_BASE) as usize),
+            ])
+            .unwrap();
             let irq = Arc::new(TestInterrupt::default());
             let vqs = (0..pairs.map_or(2, |pairs| 2 * pairs + 1))
                 .map(|index| TestVq::new(0x1000 + u64::from(index) * 0x20000, 256))
@@ -3772,6 +3824,61 @@ mod tests {
     }
 
     #[test]
+    fn merged_receive_crosses_adjacent_regions_but_rejects_a_gap() {
+        for gap in [0, 4096] {
+            let mem = GuestMemory::from_ranges(&[
+                (GuestAddress(0), 0x8000),
+                (GuestAddress(0x8000 + gap), 4096),
+            ])
+            .unwrap();
+            let mut ring = TestVq::new(0x1000, 8);
+            ring.add_chain(&mem, &[(0x7ffa, 32, true)]);
+            let result = receive_merged(&mem, &mut ring.queue(), &[7; 20], false).unwrap();
+            if gap == 0 {
+                assert!(matches!(result, Receive::Delivered));
+                assert_eq!(ring.used_entry(&mem, 0), (0, 32));
+                assert_eq!(mem.read_obj::<u16>(GuestAddress(0x8004)).unwrap(), 1);
+                assert_eq!(mem.read_obj::<u8>(GuestAddress(0x8019)).unwrap(), 7);
+            } else {
+                assert!(matches!(result, Receive::Retry));
+                assert_eq!(ring.used_entry(&mem, 0), (0, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn merged_write_error_returns_every_popped_chain_empty() {
+        for short in [0, 1] {
+            let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
+            let mut ring = TestVq::new(0x1000, 8);
+            let mut queue = ring.queue();
+            let mut entries = Vec::new();
+            let mut buffers = Vec::new();
+            for address in [0x8000, 0x8100] {
+                let head = ring.add_chain(&mem, &[(address, 16, true)]);
+                let chain = queue.iter(&mem).unwrap().next().unwrap();
+                entries.push((head, 0));
+                buffers.push(ReceiveWriter::new(&mem, chain, 16).unwrap());
+            }
+            // Force a short header or payload after both chains were taken.
+            buffers[short].write_all(&[0; 5]).unwrap();
+            let result = finish_merged(
+                &mem,
+                &mut queue,
+                &mut entries,
+                &mut buffers,
+                &[7; 20],
+                false,
+                Header::default(),
+            );
+            assert!(matches!(result, Ok(Receive::Retry)));
+            assert_eq!(ring.used_idx(&mem), 2);
+            assert_eq!(ring.used_entry(&mem, 0), (0, 0));
+            assert_eq!(ring.used_entry(&mem, 1), (1, 0));
+        }
+    }
+
+    #[test]
     fn receive_keeps_only_spans_needed_for_the_packet() {
         let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x10000)]).unwrap();
         let mut ring = TestVq::new(0x1000, 8);
@@ -4129,7 +4236,11 @@ mod tests {
             .unwrap();
 
         let frame = b"an ethernet frame";
-        f.queue_tx(frame);
+        let address = DATA_BASE - 15;
+        f.mem
+            .write_slice(frame, GuestAddress(address + 12))
+            .unwrap();
+        f.vqs[1].add_chain(&f.mem, &[(address, 12 + frame.len() as u32, false)]);
         f.dev.queue_notify(1);
 
         let mut prefix = [0u8; 4];

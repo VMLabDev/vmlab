@@ -25,9 +25,7 @@ use std::{cmp, fmt};
 use libc::{_SC_PAGESIZE, sysconf};
 use virtio_queue::DescriptorChain;
 use vm_memory::bitmap::{BitmapSlice, MS};
-use vm_memory::{
-    Address, ByteValued, GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress, VolatileSlice,
-};
+use vm_memory::{ByteValued, GuestMemoryBackend, Permissions, VolatileSlice};
 
 use crate::virtio::fs::fuse::abi::virtio_fs::RemovemappingOne;
 use crate::virtio::fs::fuse::file_buf::FileVolatileSlice;
@@ -443,19 +441,16 @@ impl<'a> Reader<'a> {
                 .checked_add(desc.len() as usize)
                 .ok_or(Error::DescriptorChainOverflow)?;
 
-            let region = mem
-                .find_region(desc.addr())
-                .ok_or(Error::FindMemoryRegion)?;
-            let offset = desc
-                .addr()
-                .checked_sub(region.start_addr().raw_value())
-                .unwrap();
-
-            buffers.push_back(
-                region
-                    .get_slice(MemoryRegionAddress(offset.raw_value()), desc.len() as usize)
-                    .map_err(Error::GuestMemoryError)?,
-            );
+            let slices = vm_memory::GuestMemory::get_slices(
+                mem,
+                desc.addr(),
+                desc.len() as usize,
+                Permissions::Read,
+            )
+            .map_err(|_| Error::FindMemoryRegion)?;
+            for slice in slices {
+                buffers.push_back(slice.map_err(Error::GuestMemoryError)?);
+            }
         }
 
         Ok(Reader {
@@ -500,19 +495,16 @@ impl<'a> Writer<'a> {
                 .checked_add(desc.len() as usize)
                 .ok_or(Error::DescriptorChainOverflow)?;
 
-            let region = mem
-                .find_region(desc.addr())
-                .ok_or(Error::FindMemoryRegion)?;
-            let offset = desc
-                .addr()
-                .checked_sub(region.start_addr().raw_value())
-                .unwrap();
-
-            buffers.push_back(
-                region
-                    .get_slice(MemoryRegionAddress(offset.raw_value()), desc.len() as usize)
-                    .map_err(Error::GuestMemoryError)?,
+            let slices = vm_memory::GuestMemory::get_slices(
+                mem,
+                desc.addr(),
+                desc.len() as usize,
+                Permissions::Write,
             )
+            .map_err(|_| Error::FindMemoryRegion)?;
+            for slice in slices {
+                buffers.push_back(slice.map_err(Error::GuestMemoryError)?);
+            }
         }
 
         Ok(Writer {

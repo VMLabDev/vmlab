@@ -4,7 +4,7 @@ use std::io;
 use std::sync::Arc;
 
 use virtio_queue::{QueueOwnedT, QueueT};
-use vm_memory::GuestMemoryBackend;
+use vm_memory::Permissions;
 
 use super::{
     F_GUEST_CSUM, F_MRG_RXBUF, Header, MAX_FRAME, METADATA_LEN, Shared, TxPacket, hdr_len, lock,
@@ -117,14 +117,9 @@ pub(super) fn process_tap(shared: &Arc<Mutex<Shared>>) {
                         let mut skip = hdr;
                         let mut total = 0usize;
                         let mut valid = true;
-                        for descriptor in chain.readable() {
-                            let Ok(slice) =
-                                mem.get_slice(descriptor.addr(), descriptor.len() as usize)
-                            else {
-                                valid = false;
-                                break;
-                            };
-                            let Some(length) = total.checked_add(slice.len()) else {
+                        'descriptors: for descriptor in chain.readable() {
+                            let len = descriptor.len() as usize;
+                            let Some(length) = total.checked_add(len) else {
                                 valid = false;
                                 break;
                             };
@@ -133,16 +128,31 @@ pub(super) fn process_tap(shared: &Arc<Mutex<Shared>>) {
                                 valid = false;
                                 break;
                             }
-                            let take = skip.min(slice.len());
-                            if take != 0 {
-                                slice
-                                    .subslice(0, take)
-                                    .unwrap()
-                                    .copy_to(&mut header[hdr - skip..hdr - skip + take]);
-                                skip -= take;
-                            }
-                            if take != slice.len() {
-                                packet.slices.push(slice.offset(take).unwrap());
+                            let Ok(spans) = vm_memory::GuestMemory::get_slices(
+                                mem,
+                                descriptor.addr(),
+                                len,
+                                Permissions::Read,
+                            ) else {
+                                valid = false;
+                                break;
+                            };
+                            for span in spans {
+                                let Ok(slice) = span else {
+                                    valid = false;
+                                    break 'descriptors;
+                                };
+                                let take = skip.min(slice.len());
+                                if take != 0 {
+                                    slice
+                                        .subslice(0, take)
+                                        .unwrap()
+                                        .copy_to(&mut header[hdr - skip..hdr - skip + take]);
+                                    skip -= take;
+                                }
+                                if take != slice.len() {
+                                    packet.slices.push(slice.offset(take).unwrap());
+                                }
                             }
                         }
                         let len = total.saturating_sub(hdr);
