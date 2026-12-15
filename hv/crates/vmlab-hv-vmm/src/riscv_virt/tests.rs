@@ -87,10 +87,19 @@ fn the_reset_rom_and_the_place_of_the_tree_are_qemus() {
 }
 
 #[test]
+fn system_uuid_matches_numeric_item_in_smbios_order() {
+    let uuid = vmlab_hv_firmware::smbios::machine_uuid("vmlab:lab/web");
+    let (_, tables) = fw_cfg::smbios(1, 512 << 20, uuid);
+    let expected = vmlab_hv_firmware::smbios::swap_uuid_fields(uuid);
+    assert_eq!(tables[8..24], expected);
+    assert_eq!(fw_cfg::numeric_items(1, uuid)[0].1, uuid);
+}
+
+#[test]
 fn the_fw_cfg_items_are_qemus() {
     for (memory, harts, run) in runs() {
         let fw_cfg_run = &run["fw_cfg"];
-        let files = fw_cfg::files(harts, memory << 20, &[]).unwrap();
+        let files = fw_cfg::files(harts, memory << 20, &[], [0; 16]).unwrap();
         let recorded = fw_cfg_run["files"].as_array().unwrap();
         assert_eq!(files.len(), recorded.len());
         for ((name, data), file) in files.iter().zip(recorded) {
@@ -101,7 +110,7 @@ fn the_fw_cfg_items_are_qemus() {
                 "{name} at {memory} MiB, {harts} harts"
             );
         }
-        for (key, data) in fw_cfg::numeric_items(harts) {
+        for (key, data) in fw_cfg::numeric_items(harts, [0; 16]) {
             let recorded = fw_cfg_run["numeric"][format!("{key:#06x}")]
                 .as_str()
                 .unwrap();

@@ -50,7 +50,7 @@ fn put32(data: &mut [u8], at: usize, value: u32) {
 }
 
 /// The SMBIOS tables of a machine with `harts` and `ram_size` bytes of RAM.
-pub fn smbios(harts: u8, ram_size: u64) -> (Vec<u8>, Vec<u8>) {
+pub fn smbios(harts: u8, ram_size: u64, uuid: [u8; 16]) -> (Vec<u8>, Vec<u8>) {
     let kib = ram_size >> 10;
     let mut tables = Vec::new();
 
@@ -60,6 +60,7 @@ pub fn smbios(harts: u8, ram_size: u64) -> (Vec<u8>, Vec<u8>) {
     system[4] = 1;
     system[5] = 2;
     system[6] = 3;
+    system[8..24].copy_from_slice(&vmlab_hv_firmware::smbios::swap_uuid_fields(uuid));
     system[0x18] = 6; // wake-up: power switch
     structure(
         &mut tables,
@@ -152,9 +153,9 @@ pub fn smbios(harts: u8, ram_size: u64) -> (Vec<u8>, Vec<u8>) {
 }
 
 /// The numeric items: the UUID and the count of harts.
-pub fn numeric_items(harts: u8) -> Vec<(u16, Vec<u8>)> {
+pub fn numeric_items(harts: u8, uuid: [u8; 16]) -> Vec<(u16, Vec<u8>)> {
     vec![
-        (0x02, vec![0; 16]),
+        (0x02, uuid.to_vec()),
         (0x05, u16::from(harts).to_le_bytes().to_vec()),
     ]
 }
@@ -164,6 +165,7 @@ pub fn files(
     harts: u8,
     ram_size: u64,
     bootorder: &[String],
+    uuid: [u8; 16],
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut order = Vec::new();
     for path in bootorder {
@@ -178,7 +180,7 @@ pub fn files(
     if !order.is_empty() {
         order.push(0);
     }
-    let (anchor, tables) = smbios(harts, ram_size);
+    let (anchor, tables) = smbios(harts, ram_size, uuid);
     Ok(vec![
         ("bios-geometry".to_string(), Vec::new()),
         ("bootorder".into(), order),
