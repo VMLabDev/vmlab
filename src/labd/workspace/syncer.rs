@@ -1102,7 +1102,7 @@ async fn run(
     // A fresh run is a watch discontinuity by definition: nothing has been
     // drained yet, and the guest may have moved under a ledger that predates
     // this process.
-    let mut rescan = true;
+    let mut rescan = Rescan::both();
     // Whether the walk that is owed follows a **break**: nothing was watching
     // the guest, and it may not even be the same boot. An overflow or an
     // immediate prune-list reopen still gets a walk, but the guest stayed up
@@ -1176,7 +1176,7 @@ async fn run(
             match start_host_watch(&workspace.host_root) {
                 Ok(watch) => {
                     host_watch = watch;
-                    rescan = true;
+                    rescan.host = true;
                     due = true;
                     events.emit(
                         "workspace.rescan",
@@ -1240,7 +1240,7 @@ async fn run(
                     // stat-walk**: the walk asks what the guest did while
                     // nobody was watching, and vmlab already knows.
                     seeded = true;
-                    rescan = false;
+                    rescan = Rescan::default();
                     // The rules may have changed on the host while the machine
                     // was rolled back, and the re-seed has just recomputed
                     // them — so the watch opens on the current list.
@@ -1322,10 +1322,10 @@ async fn run(
                     // not answer — what the guest made while it ran — so the
                     // first pass under it lists the guest tree.
                     let after_reseed = std::mem::take(&mut seeded);
-                    rescan = !after_reseed;
+                    rescan.guest = !after_reseed;
                     listing |= after_reseed;
                     let changed_prune = std::mem::take(&mut prune_reopen);
-                    unwitnessed = rescan && !changed_prune;
+                    unwitnessed = rescan.guest && !changed_prune;
                     due = true;
                 }
                 Err(e) => {
@@ -1384,7 +1384,10 @@ async fn run(
                     for event in host_watch.settle() {
                         match event {
                             HostEvent::Touched(path) => host_debounce.touch(path, now),
-                            HostEvent::Rescan => rescan = true,
+                            HostEvent::Directory(path) => {
+                                rescan.dirs.insert(path);
+                            }
+                            HostEvent::Rescan => rescan.host = true,
                         }
                     }
                     if let Some(watch) = guest_watch.as_deref_mut() {
@@ -1392,7 +1395,7 @@ async fn run(
                             watch,
                             &mut draining,
                             &mut guest_debounce,
-                            &mut rescan,
+                            &mut rescan.guest,
                             syncer.settle,
                             workspace.preconditions.windows,
                         )
@@ -1403,7 +1406,7 @@ async fn run(
                             // what the guest did without asking the watch.
                             Err(e) => drop_watch(
                                 &mut guest_watch,
-                                &mut rescan,
+                                &mut rescan.guest,
                                 &events,
                                 &workspace,
                                 &syncer,
@@ -1443,9 +1446,9 @@ async fn run(
                         .union(&guest_debounce.in_flight())
                         .cloned()
                         .collect(),
-                    rescan,
+                    rescan: &rescan,
                     listing,
-                    unwitnessed: rescan && unwitnessed,
+                    unwitnessed: rescan.any() && unwitnessed,
                     flush,
                     lock_candidates: &lock_candidates,
                     refused: &refused,
@@ -1473,7 +1476,7 @@ async fn run(
                             workspace.machine
                         );
                     }
-                    if rescan {
+                    if rescan.any() {
                         rescans += 1;
                         if flush {
                             // The walk recovered paths whose events were
@@ -1486,7 +1489,7 @@ async fn run(
                         }
                     }
                     // The barrier lifts only on a completed walk.
-                    rescan = false;
+                    rescan = Rescan::default();
                     listing = false;
                     unwitnessed = false;
                     // Nothing the pass declined to decide is forgotten.
@@ -1621,10 +1624,14 @@ async fn run(
             Woke::Host(Some(HostEvent::Touched(path))) => {
                 host_debounce.touch(path, Instant::now());
             }
+            Woke::Host(Some(HostEvent::Directory(path))) => {
+                rescan.dirs.insert(path);
+                due = true;
+            }
             // Coverage was lost host-side, whichever way. The tree is walked
             // again, which is also what re-registers the watch.
             Woke::Host(Some(HostEvent::Rescan)) => {
-                rescan = true;
+                rescan.host = true;
                 due = true;
             }
             Woke::Host(None) => continue,
@@ -1640,7 +1647,7 @@ async fn run(
                         {
                             drop_watch(
                                 &mut guest_watch,
-                                &mut rescan,
+                                &mut rescan.guest,
                                 &events,
                                 &workspace,
                                 &syncer,
@@ -1685,13 +1692,13 @@ async fn run(
                             rescan: Some(why.to_string()),
                             ..syncer.report()
                         });
-                        rescan = true;
+                        rescan.guest = true;
                         due = true;
                     }
                     WatchReport::Error(msg) => {
                         drop_watch(
                             &mut guest_watch,
-                            &mut rescan,
+                            &mut rescan.guest,
                             &events,
                             &workspace,
                             &syncer,
@@ -1705,7 +1712,7 @@ async fn run(
             // and no resync token.
             Woke::Guest(None) => {
                 guest_watch = None;
-                rescan = true;
+                rescan.guest = true;
             }
             Woke::Quiet => {
                 // Something has gone quiet: that is the pass's trigger, and
@@ -1959,6 +1966,63 @@ async fn preconditions(
     Ok(())
 }
 
+/// A walk is a barrier for both sides, but only lost watch coverage makes
+/// every cached digest on a side suspect. Keep overlapping gaps until success.
+#[derive(Default)]
+struct Rescan {
+    host: bool,
+    guest: bool,
+    dirs: BTreeSet<String>,
+}
+
+impl Rescan {
+    fn both() -> Self {
+        Self {
+            host: true,
+            guest: true,
+            dirs: BTreeSet::new(),
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.host || self.guest || !self.dirs.is_empty()
+    }
+
+    fn scan_ledgers(
+        &self,
+        ledger: &Ledger,
+        host_dirty: &BTreeSet<String>,
+        guest_dirty: &BTreeSet<String>,
+    ) -> (Ledger, Ledger) {
+        // Only the scans use these copies. Reconciliation needs the original
+        // agreement even where a watch has lost every event.
+        let cache = |lost: bool| {
+            let mut scan = Ledger::about_nothing();
+            if !lost {
+                scan.entries.clone_from(&ledger.entries);
+                // A dirty path can have the same size and timestamp as its
+                // agreement. Check both copies before deciding its direction.
+                for path in host_dirty.iter().chain(guest_dirty) {
+                    scan.entries.remove(path);
+                }
+            }
+            scan
+        };
+        let mut host = cache(self.host);
+        if !self.dirs.is_empty() {
+            // A directory moved into place can replace an entire subtree
+            // without a single event naming its children.
+            host.entries.retain(|path, _| {
+                !self.dirs.contains(path)
+                    && !path
+                        .match_indices('/')
+                        .any(|(i, _)| self.dirs.contains(&path[..i]))
+            });
+        }
+        (host, cache(self.guest))
+    }
+}
+
 /// What the loop knows that the pass cannot work out for itself.
 struct Pending<'a> {
     /// Guest paths the drain reported and the debounce has let settle.
@@ -1970,7 +2034,7 @@ struct Pending<'a> {
     in_flight: BTreeSet<String>,
     /// Take the stat-walk rather than probing named paths, and do not
     /// propagate anything until it has completed.
-    rescan: bool,
+    rescan: &'a Rescan,
     /// List the guest tree by name, against the ledger as it stands, rather
     /// than probing named paths: the first pass under the watch that opens
     /// behind a re-seed. It finds what the guest made between the re-seed's
@@ -2244,17 +2308,10 @@ async fn pass(
     preconditions(workspace, sessions, guest.as_ref(), events, learned).await?;
 
     let root = workspace.host_root.clone();
-    let mut scan_ledger = ledger.clone();
-    // Watch events can describe same-size writes with a preserved timestamp.
-    // Discard only the scan cache; reconciliation still needs the agreement.
-    if pending.rescan {
-        scan_ledger.entries.clear();
-    } else {
-        for path in pending.host_dirty.iter().chain(pending.guest_dirty) {
-            scan_ledger.entries.remove(path);
-        }
-    }
-    let host_ledger = scan_ledger.clone();
+    let (host_ledger, scan_ledger) =
+        pending
+            .rescan
+            .scan_ledgers(ledger, pending.host_dirty, pending.guest_dirty);
     let cap = workspace.max_file_bytes;
     let (scan, ignores) = tokio::task::spawn_blocking(move || host_scan(&root, &host_ledger, cap))
         .await
@@ -2270,11 +2327,9 @@ async fn pass(
         );
     }
 
-    // A listing is the same descent as the walk, asked against the ledger as
-    // it stands, since only a rescan cleared the scan cache above: the guest is asked for a digest only where its
-    // own `(size, mtime)` no longer matches what the re-seed recorded, and
-    // every name the ledger does not hold comes back with the rest.
-    let mut probe = if pending.rescan || pending.listing {
+    // A walk and a post-reseed listing both need every name. Only a gap in
+    // guest coverage requires rechecking every guest digest.
+    let mut probe = if pending.rescan.any() || pending.listing {
         guest_walk(
             guest.as_ref(),
             &workspace.guest_root,
@@ -2386,7 +2441,7 @@ async fn pass(
     // and a flush over one already holds every changed guest path back.
     let mut sighted = pending.sighted.clone();
     let (mut found_host, mut found_guest) = (BTreeSet::new(), BTreeSet::new());
-    if !pending.rescan {
+    if !pending.rescan.any() {
         let now = Instant::now();
         let unread: BTreeSet<&str> = scan
             .skipped
@@ -2446,7 +2501,7 @@ async fn pass(
             undecided.extend(found_host.iter().chain(found_guest.iter()).cloned());
         }
     }
-    if pending.rescan && pending.flush {
+    if pending.rescan.any() && pending.flush {
         // An overflow loses the named events that would have kept these
         // paths in the debounce set. A walk finds their current contents,
         // but cannot prove they have stopped changing. Leave them owed so
@@ -2504,7 +2559,7 @@ async fn pass(
     // developer and nothing can be resolved.
     let mut held = scan.locks.clone();
     held.extend(probe.locks.iter().cloned());
-    if !pending.rescan {
+    if !pending.rescan.any() {
         // The steady state never walks, so a lock is only known from the
         // watcher having named it once — which means re-asking about the ones
         // already seen rather than waiting to be told again. A lock still
@@ -3399,7 +3454,7 @@ mod tests {
                 guest_dirty: &BTreeSet::new(),
                 host_dirty: &BTreeSet::new(),
                 in_flight: BTreeSet::new(),
-                rescan: true,
+                rescan: &Rescan::both(),
                 listing: false,
                 unwitnessed: false,
                 flush: false,
@@ -3828,11 +3883,16 @@ mod tests {
             } else {
                 BTreeSet::from(["new.rs".into()])
             };
+            let coverage = if rescan {
+                Rescan::both()
+            } else {
+                Rescan::default()
+            };
             let mut pending = Pending {
                 guest_dirty: &dirty,
                 host_dirty: &BTreeSet::new(),
                 in_flight: BTreeSet::new(),
-                rescan,
+                rescan: &coverage,
                 listing: false,
                 unwitnessed: false,
                 flush: false,
@@ -3876,7 +3936,8 @@ mod tests {
             };
             assert!(super::super::bracket::Outstanding::of("dev01", &report).is_some());
             pending.guest_dirty = &failed.deferred;
-            pending.rescan = false;
+            let covered = Rescan::default();
+            pending.rescan = &covered;
             let retried = pass(
                 &ws,
                 sessions.as_ref(),
@@ -4184,6 +4245,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn walks_rehash_only_paths_with_lost_coverage_or_dirty_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let ws = workspace(dir.path(), state.path());
+        let guest = Arc::new(FakeGuest::new());
+        let sessions = OneFake::new(guest.clone());
+        let (events, _rx) = EventLog::recording("lab", state.path().join("events.jsonl"));
+        std::fs::create_dir(dir.path().join("lib")).unwrap();
+        for path in ["lib/a", "library", "dirty"] {
+            std::fs::write(dir.path().join(path), "baseline").unwrap();
+        }
+        isolated_pass(ws.clone(), sessions, events).await;
+        let ledger = Ledger::load(&ws.ledger_path, &ws.host_root, &ws.guest_root);
+        let mut walk = Rescan::default();
+        walk.dirs.insert("lib".into());
+        let dirty = BTreeSet::from(["dirty".into()]);
+        let (host, remote) = walk.scan_ledgers(&ledger, &BTreeSet::new(), &dirty);
+        let (scan, ignores) = host_scan(dir.path(), &host, u64::MAX).unwrap();
+        assert!(scan.tree["lib/a"].digest.is_some());
+        assert!(scan.tree["library"].digest.is_none());
+        guest.file(
+            "/src/dirty",
+            "guestnew",
+            ledger.entries["dirty"].guest.mtime_ns,
+        );
+        let probe = guest_walk(guest.as_ref(), "/src", &ignores, &remote, true, u64::MAX)
+            .await
+            .unwrap();
+        assert!(probe.tree["lib/a"].digest.is_none());
+        assert!(probe.tree["library"].digest.is_none());
+        assert!(probe.tree["dirty"].digest.is_some());
+
+        walk.guest = true;
+        let (host, remote) = walk.scan_ledgers(&ledger, &BTreeSet::new(), &dirty);
+        assert!(host.entries.contains_key("library"));
+        assert!(remote.entries.is_empty());
+        assert!(ledger.entries.contains_key("dirty"));
+    }
+
+    #[tokio::test]
     async fn watcher_events_detect_edits_with_unchanged_size_and_mtime() {
         let dir = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
@@ -4313,7 +4414,7 @@ mod tests {
             guest_dirty: &BTreeSet::new(),
             host_dirty: &BTreeSet::new(),
             in_flight: BTreeSet::new(),
-            rescan: true,
+            rescan: &Rescan::both(),
             listing: false,
             unwitnessed: false,
             flush: false,
@@ -4363,7 +4464,8 @@ mod tests {
         assert_eq!(flushed.report.halt, pending.previous_halt);
         assert_eq!(ledger.ignore_digest, agreed_rules);
 
-        pending.rescan = false;
+        let covered = Rescan::default();
+        pending.rescan = &covered;
         pending.flush = false;
         pending.guest_dirty = &flushed.deferred;
         pending.host_dirty = &flushed.host_deferred;

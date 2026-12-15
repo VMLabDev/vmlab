@@ -35,9 +35,9 @@
 //!   is left strictly alone — never mistaken for absence, which would seed
 //!   straight over whatever is really there.
 //!
-//! **Digests only for suspects.** A side is hashed only where its own
-//! `(size, mtime)` no longer matches its own recorded pair, which is the one
-//! thing the pre-filter is allowed to decide.
+//! **Digests only for suspects.** Regular files reuse a matching local
+//! `(size, mtime)` pair only where the caller retained the agreement in the
+//! scan cache after accounting for watch events and gaps in coverage.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
