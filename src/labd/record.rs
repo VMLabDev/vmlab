@@ -12,12 +12,14 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Result, anyhow};
 use serde_json::json;
-use tokio::sync::Mutex;
+use tokio::sync::oneshot;
+
+use crate::sync::LockRecover;
 
 use super::lab::LabRuntime;
 use crate::proto::CommandError;
@@ -44,19 +46,40 @@ pub struct Prepared {
 }
 
 struct Live {
-    recorder: Recorder,
     path: PathBuf,
-    started_at: chrono::DateTime<chrono::Utc>,
-    settings: Settings,
     owner: Option<RunId>,
+    status: Option<RecordingStatus>,
+    stop: Option<Stop>,
+}
+
+struct Stop {
+    reason: oneshot::Sender<String>,
+    result: oneshot::Receiver<Result<RecordStopped>>,
+}
+
+type Registry = Arc<Mutex<HashMap<String, Live>>>;
+
+/// Own the slot through startup and recording. Even cancellation during
+/// the handshake detaches the tap before another recording can attach.
+struct Reservation {
+    registry: Registry,
+    machine: String,
     tap: Arc<InputTap>,
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut live = self.registry.lock_recover();
+        self.tap.detach();
+        live.remove(&self.machine);
+    }
 }
 
 /// The lab's live recordings, keyed by machine, plus the ones armed for a
 /// machine about to boot.
 #[derive(Default)]
 pub struct Recordings {
-    live: Mutex<HashMap<String, Live>>,
+    live: Registry,
     pending: std::sync::Mutex<HashMap<String, Prepared>>,
     runs: AtomicU64,
 }
@@ -66,13 +89,13 @@ impl Recordings {
         RunId(self.runs.fetch_add(1, Ordering::SeqCst) + 1)
     }
 
-    async fn is_live(&self, machine: &str) -> Option<PathBuf> {
-        self.live.lock().await.get(machine).map(|l| l.path.clone())
+    fn is_live(&self, machine: &str) -> Option<PathBuf> {
+        self.live.lock_recover().get(machine).map(|l| l.path.clone())
     }
 
     #[cfg(test)]
     pub async fn live_machines(&self) -> Vec<String> {
-        self.live.lock().await.keys().cloned().collect()
+        self.live.lock_recover().keys().cloned().collect()
     }
 
     /// Whether a recording is armed for `machine`'s next boot.
@@ -103,7 +126,7 @@ impl LabRuntime {
                 CommandError::unsupported(format!("machine `{machine}` has no display")).into(),
             );
         }
-        if let Some(live) = self.recordings.is_live(machine).await {
+        if let Some(live) = self.recordings.is_live(machine) {
             return Err(CommandError::conflict(format!(
                 "machine `{machine}` is already recording to {}; stop it first (`vmlab record stop {machine}`)",
                 live.display()
@@ -170,79 +193,101 @@ impl LabRuntime {
             CommandError::unsupported(format!("machine `{machine}` has no display"))
         })?;
         let tap = display.input_tap();
-        let mut live = self.recordings.live.lock().await;
-        if let Some(existing) = live.get(&machine) {
-            return Err(CommandError::conflict(format!(
-                "machine `{machine}` is already recording to {}",
-                existing.path.display()
-            ))
-            .into());
-        }
-        let inputs = tap.attach();
-        let recorder = Recorder::start(RecorderSpec {
+        let (reason, mut requested) = oneshot::channel();
+        let (finished, result) = oneshot::channel();
+        let slot = {
+            let mut live = self.recordings.live.lock_recover();
+            if let Some(existing) = live.get(&machine) {
+                return Err(CommandError::conflict(format!(
+                    "machine `{machine}` is already recording to {}",
+                    existing.path.display()
+                ))
+                .into());
+            }
+            live.insert(
+                machine.clone(),
+                Live {
+                    path: output.clone(),
+                    owner,
+                    status: None,
+                    stop: Some(Stop { reason, result }),
+                },
+            );
+            Reservation {
+                registry: self.recordings.live.clone(),
+                machine: machine.clone(),
+                tap,
+            }
+        };
+        let spec = RecorderSpec {
             source: display.stream_source(),
             output: output.clone(),
             settings: settings.clone(),
             ffmpeg,
-            inputs,
-        })
-        .await
-        .map_err(|e| {
-            tap.detach();
-            anyhow!(CommandError::failed(format!(
-                "starting the recording of `{machine}`: {e:#}"
-            )))
-        })?;
-        let started_at = chrono::Utc::now();
-        live.insert(
-            machine.clone(),
-            Live {
-                recorder,
-                path: output.clone(),
-                started_at,
-                settings: settings.clone(),
-                owner,
-                tap,
-            },
-        );
-        drop(live);
-        self.events.emit(
-            "record.started",
-            json!({"vm": machine, "path": output, "options": settings.options()}),
-        );
-        Ok(RecordingStatus {
-            machine,
-            path: output,
-            started_at,
+            inputs: slot.tap.attach(),
+        };
+        let mut recorder = tokio::select! {
+            biased;
+            _ = &mut requested => {
+                return Err(CommandError::failed(format!(
+                    "starting the recording of `{machine}` was cancelled"
+                )).into());
+            }
+            started = Recorder::start(spec) => started.map_err(|e| {
+                anyhow!(CommandError::failed(format!(
+                    "starting the recording of `{machine}`: {e:#}"
+                )))
+            })?,
+        };
+        let status = RecordingStatus {
+            machine: machine.clone(),
+            path: output.clone(),
+            started_at: chrono::Utc::now(),
             elapsed_secs: 0.0,
             options: settings.options(),
-        })
-    }
-
-    /// Finalise `machine`'s recording: close ffmpeg's stdin, let it write
-    /// the trailer, wait for it. `not_found` when nothing is recording.
-    pub async fn record_stop(&self, machine: &str) -> Result<RecordStopped> {
-        let live = self.recordings.live.lock().await.remove(machine);
-        let Some(live) = live else {
-            return Err(
-                CommandError::not_found(format!("machine `{machine}` is not recording")).into(),
-            );
         };
-        self.record_finalise(machine, live, "stopped").await
+        self.recordings
+            .live
+            .lock_recover()
+            .get_mut(&machine)
+            .expect("reserved recording")
+            .status = Some(status.clone());
+        self.events.emit(
+            "record.started",
+            json!({"vm": machine, "path": output, "options": status.options}),
+        );
+
+        // A single task joins the encoder and reports the outcome even if
+        // a stop races completion or the requesting client disconnects.
+        let events = self.events.clone();
+        tokio::spawn(async move {
+            let (result, why) = tokio::select! {
+                reason = requested => (recorder.stop().await, reason.unwrap_or_default()),
+                result = recorder.wait() => (result, "ended".to_string()),
+            };
+            drop(slot);
+            let result = Self::record_finished(&events, &machine, output, result, why);
+            let _ = finished.send(result);
+        });
+        Ok(status)
     }
 
-    async fn record_finalise(&self, machine: &str, live: Live, why: &str) -> Result<RecordStopped> {
-        live.tap.detach();
-        let result = live.recorder.stop().await;
+    fn record_finished(
+        events: &super::events::EventLog,
+        machine: &str,
+        path: PathBuf,
+        result: Result<crate::record::Finished>,
+        why: String,
+    ) -> Result<RecordStopped> {
         match result {
             Ok(done) => {
-                self.events.emit(
+                events.emit(
                     "record.stopped",
                     json!({
                         "vm": machine,
                         "path": done.path,
                         "duration_secs": done.duration.as_secs_f64(),
-                        "reason": done.ended_by.clone().unwrap_or_else(|| why.to_string()),
+                        "reason": done.ended_by.clone().unwrap_or(why),
                     }),
                 );
                 Ok(RecordStopped {
@@ -254,91 +299,85 @@ impl LabRuntime {
                 })
             }
             Err(e) => {
-                self.events.emit(
+                events.emit(
                     "record.stopped",
-                    json!({"vm": machine, "path": live.path, "error": format!("{e:#}")}),
+                    json!({"vm": machine, "path": path, "error": format!("{e:#}")}),
                 );
                 Err(anyhow!(CommandError::failed(format!(
                     "finalising the recording of `{machine}` ({}): {e:#}",
-                    live.path.display()
+                    path.display()
                 ))))
             }
         }
     }
 
-    /// Finalise `machine`'s recording if it has one; nothing otherwise. What
-    /// `vm stop`, `destroy` of one machine and `down` call before the machine
-    /// goes (D6).
-    pub async fn record_finalise_machine(&self, machine: &str, why: &str) {
-        let live = self.recordings.live.lock().await.remove(machine);
-        if let Some(live) = live
-            && let Err(e) = self.record_finalise(machine, live, why).await
-        {
-            tracing::warn!("{machine}: {e:#}");
-        }
-    }
-
-    /// Finalise every live recording in the lab: `destroy`, a full `down`,
-    /// the daemon leaving, the disk watchdog tripping (D14).
-    pub async fn record_finalise_all(&self, why: &str) {
-        let all: Vec<String> = self.recordings.live.lock().await.keys().cloned().collect();
-        for machine in all {
-            self.record_finalise_machine(&machine, why).await;
-        }
-    }
-
-    /// Finalise whatever `run` started and did not stop itself (D7).
-    pub async fn record_finalise_run(&self, run: RunId) {
-        let owned: Vec<String> = self
+    pub async fn record_stop(&self, machine: &str) -> Result<RecordStopped> {
+        let stop = self
             .recordings
             .live
-            .lock()
-            .await
-            .iter()
-            .filter(|(_, l)| l.owner == Some(run))
-            .map(|(m, _)| m.clone())
-            .collect();
-        for machine in owned {
-            self.record_finalise_machine(&machine, "script run ended")
-                .await;
+            .lock_recover()
+            .get_mut(machine)
+            .and_then(|l| l.stop.take());
+        if let Some(stop) = stop {
+            let _ = stop.reason.send("stopped".into());
+            if let Ok(result) = stop.result.await {
+                return result;
+            }
         }
+        Err(CommandError::not_found(format!("machine `{machine}` is not recording")).into())
     }
 
-    /// Every live recording, or `machine`'s alone. A recording that ended on
-    /// its own (its maximum duration, an encoder failure) is finalised here
-    /// and no longer reported.
-    pub async fn record_status(&self, machine: Option<&str>) -> Vec<RecordingStatus> {
-        let finished: Vec<String> = self
+    // Claim the exact recordings selected and signal all of them before
+    // waiting for any trailer. A cancelled handshake has no file to report.
+    async fn record_finalise_matching(&self, why: &str, matches: impl Fn(&str, &Live) -> bool) {
+        let results: Vec<_> = self
             .recordings
             .live
-            .lock()
-            .await
-            .iter()
-            .filter(|(_, l)| l.recorder.is_finished())
-            .map(|(m, _)| m.clone())
-            .collect();
-        for m in finished {
-            self.record_finalise_machine(&m, "ended").await;
-        }
-        let now = chrono::Utc::now();
-        let mut out: Vec<RecordingStatus> = self
-            .recordings
-            .live
-            .lock()
-            .await
-            .iter()
-            .filter(|(m, _)| machine.is_none_or(|want| want == m.as_str()))
-            .map(|(m, l)| RecordingStatus {
-                machine: m.clone(),
-                path: l.path.clone(),
-                started_at: l.started_at,
-                elapsed_secs: (now - l.started_at)
-                    .to_std()
-                    .unwrap_or_default()
-                    .as_secs_f64(),
-                options: l.settings.options(),
+            .lock_recover()
+            .iter_mut()
+            .filter(|(m, l)| matches(m, l))
+            .filter_map(|(_, l)| l.stop.take())
+            .map(|stop| {
+                let _ = stop.reason.send(why.to_string());
+                stop.result
             })
             .collect();
+        for result in results {
+            if let Ok(Err(e)) = result.await {
+                tracing::warn!("{e:#}");
+            }
+        }
+    }
+
+    pub async fn record_finalise_machine(&self, machine: &str, why: &str) {
+        self.record_finalise_matching(why, |m, _| m == machine).await;
+    }
+
+    pub async fn record_finalise_all(&self, why: &str) {
+        self.record_finalise_matching(why, |_, _| true).await;
+    }
+
+    pub async fn record_finalise_run(&self, run: RunId) {
+        self.record_finalise_matching("script run ended", |_, l| l.owner == Some(run))
+            .await;
+    }
+
+    pub async fn record_status(&self, machine: Option<&str>) -> Vec<RecordingStatus> {
+        let now = chrono::Utc::now();
+        let mut out: Vec<_> = self
+            .recordings
+            .live
+            .lock_recover()
+            .values()
+            .filter_map(|l| l.status.clone())
+            .filter(|s| machine.is_none_or(|want| want == s.machine))
+            .collect();
+        for status in &mut out {
+            status.elapsed_secs = (now - status.started_at)
+                .to_std()
+                .unwrap_or_default()
+                .as_secs_f64();
+        }
         out.sort_by(|a, b| a.machine.cmp(&b.machine));
         out
     }
