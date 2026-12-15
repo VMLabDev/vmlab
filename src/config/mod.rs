@@ -936,7 +936,11 @@ lab "x" {
         let src = r#"import <vmlab.wcl>
 lab "l" { vm "v" { template = "x86_64/t" memory = 0 } }"#;
         let err = load_lab_source(src, "<test>", Path::new("/tmp")).unwrap_err();
-        assert!(err.issues.iter().any(|i| i.message.contains("`memory` must")));
+        assert!(
+            err.issues
+                .iter()
+                .any(|i| i.message.contains("`memory` must"))
+        );
 
         let src = r#"import <vmlab.wcl>
 template "t" {
