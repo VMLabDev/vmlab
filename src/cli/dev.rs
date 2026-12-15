@@ -139,11 +139,31 @@ pub fn cmd_dev_sync_resolve(
     let (lab, machine) = sync_target(machine)?;
     let sync: WorkspaceSyncStatus = rt()?.block_on(async {
         let client = running_lab(&lab).await?;
+        let halt_digest = if all {
+            let status = sync_status(&client, &machine).await?;
+            let digest = resolution_digest(&status)?;
+            eprintln!("{}", sync_report(&machine, &status));
+            eprintln!(
+                "Keep the {} copy at all {} paths on {}? Type yes to overwrite the other side.",
+                winner.as_str(),
+                status.conflicts_total,
+                one_line(&machine)
+            );
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            if answer.trim() != "yes" {
+                bail!("resolution cancelled");
+            }
+            Some(digest.to_owned())
+        } else {
+            None
+        };
         let payload = client
             .send(LabRequest::WorkspaceResolve {
                 machine: machine.clone(),
                 paths,
                 all,
+                halt_digest,
                 winner: winner.as_str().to_string(),
             })
             .await
@@ -153,6 +173,15 @@ pub fn cmd_dev_sync_resolve(
     })?;
     print!("{}", sync_report(&machine, &sync));
     Ok(())
+}
+
+fn resolution_digest(sync: &WorkspaceSyncStatus) -> Result<&str> {
+    if sync.halt.is_none() || sync.conflicts_total == 0 {
+        bail!("there is nothing to resolve");
+    }
+    sync.halt_digest
+        .as_deref()
+        .context("the daemon did not provide a halt digest. Update the daemon or name paths")
 }
 
 /// One machine's syncer, off the projection every surface reads.
@@ -208,7 +237,7 @@ pub(crate) fn sync_report(machine: &str, sync: &WorkspaceSyncStatus) -> String {
             if sync.conflicts_total > sync.conflicts.len() {
                 let _ = writeln!(
                     out,
-                    "  … and {} more (not listed; `--all` needs no list)",
+                    "  … and {} more. `--all` includes these unlisted paths.",
                     sync.conflicts_total - sync.conflicts.len(),
                 );
             }
@@ -491,6 +520,7 @@ mod tests {
                 },
             ],
             conflicts_total: 2,
+            halt_digest: Some("batch".into()),
             resolve: Some("`vmlab dev sync resolve <path> --host` or `--guest`".into()),
             volume: None,
             rescan: None,
@@ -519,8 +549,7 @@ mod tests {
     }
 
     /// The cap is *said*, because a truncation nobody is told about reads as
-    /// a complete list — and the way out of the 30 000-file case needs no
-    /// list at all.
+    /// a complete list.
     #[test]
     fn a_capped_halt_says_what_it_did_not_list() {
         let said = sync_report(
@@ -531,7 +560,19 @@ mod tests {
             },
         );
         assert!(said.contains("29998 more"), "{said}");
-        assert!(said.contains("`--all` needs no list"), "{said}");
+        assert!(
+            said.contains("`--all` includes these unlisted paths"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn resolve_all_requires_a_digest_even_when_status_is_capped() {
+        let mut sync = halted_sync();
+        sync.conflicts_total = 30_000;
+        assert_eq!(resolution_digest(&sync).unwrap(), "batch");
+        sync.halt_digest = None;
+        assert!(resolution_digest(&sync).is_err());
     }
 
     /// Everything the syncer declined to do, by name — a `.sock` in the tree,
@@ -545,6 +586,7 @@ mod tests {
                 halt: None,
                 conflicts: Vec::new(),
                 conflicts_total: 0,
+                halt_digest: None,
                 resolve: None,
                 volume: Some("this pass is carrying 4000 paths under target".into()),
                 rescan: Some("the guest's watch lost coverage".into()),
@@ -582,6 +624,7 @@ mod tests {
                 halt: None,
                 conflicts: Vec::new(),
                 conflicts_total: 0,
+                halt_digest: None,
                 resolve: None,
                 ..halted_sync()
             },
@@ -601,6 +644,7 @@ mod tests {
                 halt: None,
                 conflicts: Vec::new(),
                 conflicts_total: 0,
+                halt_digest: None,
                 resolve: None,
                 unsynced: vec!["src/main.rs".into(), "src/lib.rs".into()],
                 ..halted_sync()
@@ -623,6 +667,7 @@ mod tests {
                 halt: None,
                 conflicts: Vec::new(),
                 conflicts_total: 0,
+                halt_digest: None,
                 resolve: None,
                 reseed: Some("a snapshot restore rewound this machine".into()),
                 ..halted_sync()

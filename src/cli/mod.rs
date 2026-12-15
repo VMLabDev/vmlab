@@ -393,8 +393,8 @@ pub enum DevSyncCmd {
         /// The guest's working copy wins: carry it onto the canonical copy
         #[arg(long)]
         guest: bool,
-        /// Every halted path, as the halt currently stands
-        #[arg(long)]
+        /// Confirm the whole halt, including paths omitted from the preview (type yes on stdin)
+        #[arg(long, conflicts_with = "paths")]
         all: bool,
         #[arg(long)]
         machine: Option<String>,
