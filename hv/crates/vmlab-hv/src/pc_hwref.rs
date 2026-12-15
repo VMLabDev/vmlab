@@ -934,7 +934,9 @@ fn compare(case: &Case, dump: &Dump) -> Result<Vec<String>, String> {
         &mut problems,
         same(&actual_rsdp, &expected_rsdp, &format!("{} RSDP", case.name)),
     );
-    let options = case.options(cpuid[..8].try_into().unwrap());
+    let mut options = case.options(cpuid[..8].try_into().unwrap());
+    // The live guest has a machine identity. The QEMU capture used no UUID.
+    options.smbios.uuid = smbios::swap_uuid_fields(smbios::machine_uuid(case.name));
     let expected_smbios = smbios::generate_pc(&case.staged, &options.smbios)?;
     record_check(
         &mut problems,

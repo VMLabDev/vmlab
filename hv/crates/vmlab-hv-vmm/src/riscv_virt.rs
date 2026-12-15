@@ -500,14 +500,15 @@ pub fn assemble(
     }
 
     let mut firmware = vmlab_hv_firmware::FwCfg::new(ram.device_mem.clone());
-    for (key, data) in fw_cfg::numeric_items(harts as u8) {
+    let uuid = vmlab_hv_firmware::smbios::machine_uuid(&desc.name);
+    for (key, data) in fw_cfg::numeric_items(harts as u8, uuid) {
         firmware
             .add_numeric(key, data)
             .map_err(VmmError::InvalidMachine)?;
     }
-    for (name, data) in
-        fw_cfg::files(harts as u8, ram_size, bootorder).map_err(VmmError::InvalidMachine)?
-    {
+    let files =
+        fw_cfg::files(harts as u8, ram_size, bootorder, uuid).map_err(VmmError::InvalidMachine)?;
+    for (name, data) in files {
         firmware
             .add_file(&name, data, false)
             .map_err(VmmError::InvalidMachine)?;
