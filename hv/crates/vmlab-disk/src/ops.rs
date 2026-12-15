@@ -340,6 +340,7 @@ fn resize_with_format(path: &Path, format: Format, new_size: u64) -> Result<()> 
 }
 
 /// Convert `src` (any format) to a fresh qcow2 at `dest`.
+/// Publish the completed image by atomic rename, leaving `dest` unchanged on error.
 ///
 /// * `snapshot`: read `src` at that internal snapshot (`convert -l`), without
 ///   modifying the source.
@@ -353,8 +354,9 @@ pub fn convert(
     backing: Option<&Path>,
     backing_format: Option<&str>,
 ) -> Result<()> {
-    let dest_exists = dest.exists();
-    if dest_exists {
+    use std::os::unix::fs::PermissionsExt;
+
+    if dest.exists() {
         // The destination is replaced, so it must not be an image this
         // convert reads: the source, the `backing` argument, or a file of
         // either backing chain, under any name (review vmlab-disk F11).
@@ -369,9 +371,6 @@ pub fn convert(
             }
         }
     }
-    // The source opens before the destination is removed, so a source that
-    // is missing, refused or lacks the snapshot leaves an existing
-    // destination as it was (review vmlab-disk-2 F14).
     enum Source {
         Raw(crate::raw::RawImage),
         Qcow2(Box<Qcow2Image>),
@@ -387,21 +386,28 @@ pub fn convert(
             Format::Qcow2 => Source::Qcow2(Box::new(Qcow2Image::open(src, true)?)),
         },
     };
-    if dest_exists {
-        std::fs::remove_file(dest)?;
-    }
     let backing_ref = backing.map(|b| (b, backing_format));
     let size = match &source {
         Source::Raw(reader) => reader.size(),
         Source::Qcow2(reader) => reader.size(),
     };
-    let mut dest_img = Qcow2Image::create(dest, size, DEFAULT_CLUSTER_BITS, backing_ref)?;
+    // A sibling keeps relative backing paths valid and the rename on one
+    // filesystem. Match create_new's permissions, subject to the umask.
+    let (file, temp) = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o666))
+        .tempfile_in(dest.parent().unwrap_or(Path::new(".")))?
+        .into_parts();
+    let mut dest_img = Qcow2Image::create_in(file, &temp, size, DEFAULT_CLUSTER_BITS, backing_ref)?;
     match &mut source {
         Source::Raw(reader) => copy_full(reader, &mut dest_img)?,
         Source::Qcow2(reader) if backing.is_some() => copy_own_layer(reader, &mut dest_img)?,
         Source::Qcow2(reader) => copy_full(reader.as_mut(), &mut dest_img)?,
     }
-    dest_img.flush()
+    // Propagate failures clearing and syncing the dirty bit before publication.
+    dest_img.close_clean()?;
+    drop(dest_img);
+    temp.persist(dest).map_err(|err| err.error)?;
+    Ok(())
 }
 
 /// The first file of `image`'s backing chain (the image itself first) that

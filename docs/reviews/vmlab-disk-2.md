@@ -142,8 +142,8 @@ in a way that is not common.
   the destination as it was. In vmlab the destinations are a new working disk
   and a new overlay, so today this loses a file only for the `vmlab-disk` CLI
   and for a caller that converts over a file it wants to keep on failure. The
-  first review's open point under F11 (an interrupted convert leaves a part
-  of an image) has the same cause: the image is written in place.
+  first review's related finding F11a covered partial output after the
+  source opens. Card #2379 fixed it with atomic publication.
 - Shown by: `vmlab-disk create keep.qcow2 --size 1048576`, a write,
   `vmlab-disk convert nosuch.qcow2 keep.qcow2` exits 1 with `No such file or
   directory`, and `keep.qcow2` no longer exists. The same with

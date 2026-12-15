@@ -1233,7 +1233,7 @@ impl Qcow2Image {
         Ok(())
     }
 
-    fn close_clean(&mut self) -> Result<()> {
+    pub(crate) fn close_clean(&mut self) -> Result<()> {
         self.flush()?;
         if self.is_dirty() {
             let features = u64::from_be_bytes(self.header_cluster[72..80].try_into().unwrap())
@@ -1329,16 +1329,6 @@ impl Qcow2Image {
         cluster_bits: u32,
         backing: Option<(&Path, Option<&str>)>,
     ) -> Result<Qcow2Image> {
-        let size = size.checked_next_multiple_of(SECTOR_SIZE).ok_or_else(|| {
-            Error::Unsupported(format!("a {size}-byte disk is over the qcow2 limit"))
-        })?;
-        let backing = backing.map(|(path, format)| BackingRef {
-            name: path.to_string_lossy().into_owned(),
-            format: format.map(str::to_owned),
-        });
-        if let Some(backing) = &backing {
-            check_backing_name_len(&backing.name)?;
-        }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -1351,13 +1341,24 @@ impl Qcow2Image {
         })
     }
 
-    fn create_in(
+    /// Initialise a newly created, empty file owned by the caller.
+    pub(crate) fn create_in(
         file: File,
         path: &Path,
         size: u64,
         cluster_bits: u32,
-        backing: Option<BackingRef>,
+        backing: Option<(&Path, Option<&str>)>,
     ) -> Result<Qcow2Image> {
+        let size = size.checked_next_multiple_of(SECTOR_SIZE).ok_or_else(|| {
+            Error::Unsupported(format!("a {size}-byte disk is over the qcow2 limit"))
+        })?;
+        let backing = backing.map(|(path, format)| BackingRef {
+            name: path.to_string_lossy().into_owned(),
+            format: format.map(str::to_owned),
+        });
+        if let Some(backing) = &backing {
+            check_backing_name_len(&backing.name)?;
+        }
         let cluster_size = 1u64 << cluster_bits;
         let span = (cluster_size / 8) * cluster_size;
         let l1_entries = size.div_ceil(span).max(1);
