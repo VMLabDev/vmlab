@@ -457,6 +457,10 @@ SRC
     <names>` when it has any. The version comes from the archive's metadata.
     The archive's `template.wcl` must import the embedded schema with
     `import <vmlab-meta.wcl>`. Any other import causes the command to fail.
+    Import accepts up to 4096 files and directories. The limit is 8 MiB
+    for `template.wcl`, 128 GiB for each other file and 256 GiB in total.
+    Sparse holes count toward these sizes. Tar headers, extension records
+    and padding may use up to 16 MiB after decompression.
     Every variant is checked before anything is installed: its overlay must
     hash to its block's `sha256`, its `base_sha256` must be the archive's
     base, and its backing file must be `../../disk.qcow2`. A variant that

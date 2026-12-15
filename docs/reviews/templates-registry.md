@@ -757,11 +757,10 @@ that the lead should know about.
 - N5. Fixed in #2502. `TemplateMeta::from_wcl` checks parsed imports before
   evaluation and allows only the embedded `vmlab-meta.wcl` schema. Its
   fallback loader denies all file reads.
-- N6. `import` has no size limits: the zstd stream, the entry sizes and
-  `template.wcl` (read whole into memory) are unbounded
-  (`src/template/store.rs:660-705`, `:909-966`). It also holds the store
-  lock for the whole unpack and both hashes, so every other store change
-  waits, and a read that finds a leftover swap waits too (`:333-344`).
+- N6. Fixed in #2516. Import bounds decompressed tar overhead, entry
+  count, metadata and individual and combined file sizes, including
+  sparse holes. It takes the store lock at installation after unpacking
+  and checking the digests.
 - N7. `remove` and `prune` scan for clones and take the store lock
   afterwards (`src/supervisor/store.rs:213-236`). A clone made between the
   two is not seen.
