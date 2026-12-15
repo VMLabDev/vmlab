@@ -163,7 +163,7 @@ SRC
     li "The name is a DNS label and no other segment in the lab has it."
     li "When a NIC uses `nat = true`, the built-in segment reserves the name `nat`."
     li "`subnet` is a CIDR with zero host bits, and no two declared subnets overlap."
-    li "DNS servers and route gateways must be unicast hosts. When you declare a subnet, both must be usable addresses in it."
+    li "DNS servers and route gateways must be unicast hosts. A route gateway must be on the declared subnet. Guests can reach a DNS server on another network through routing or NAT."
     li "`mtu` is between 576 and 65535."
     li "Every name in `routes_to` is a segment declared in this lab, other than the segment itself."
     li "Neither side of `routes_to` is a `global` segment: daemon routing is lab-local."

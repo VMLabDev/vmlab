@@ -367,7 +367,8 @@ No proving test, or not checked far enough to be a finding.
   **Fixed in #2305.** Validation rejects root mounts, repeated volume
   targets and repeated environment names within a container.
 - N23. Fixed in #2453. Validation rejects segment subnets with host bits
-  set and DNS servers outside the declared subnet's usable addresses.
+  set. An off-subnet DNS server is valid because DHCP can advertise a
+  unicast resolver reachable through routing or NAT.
 - N24. `memory = 0` on a `vm` passes `vmlab validate`, for the reason in
   N13: `vm_hardware` drops the resolver's error.
 - N25. Fixed in #2384. User profiles can declare `family`. Login and guest

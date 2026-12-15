@@ -2700,40 +2700,43 @@ fn check_segment_addresses(seg: &Segment, issues: &mut IssueList) {
         ));
     }
 
-    let mut check_host = |what: &str, ip: Ipv4Addr, span: Span| {
+    for route in &seg.routes {
+        let ip = route.via;
         if !unicast_address(ip) {
-            issues.push(Issue::at(span, format!("{what} {ip} must be unicast")));
+            issues.push(Issue::at(
+                route.span,
+                format!("route via {ip} must be unicast"),
+            ));
         } else if let Some(net) = seg.subnet
             && (!net.contains(&ip) || ip == net.network() || ip == net.broadcast())
         {
             issues.push(Issue::at(
-                span,
+                route.span,
                 format!(
-                    "{what} {ip} must be a usable host on segment \"{}\" subnet {net}",
+                    "route via {ip} must be a usable host on segment \"{}\" subnet {net}",
                     seg.name
                 ),
             ));
         }
-    };
-    if let Some(ip) = seg.dns.server {
-        check_host("dns server", ip, seg.dns.span.unwrap_or(seg.span));
     }
-    for route in &seg.routes {
-        check_host("route via", route.via, route.span);
-    }
-    // DNAT can point outside this segment, including to host loopback (§9.7).
-    for rule in &seg.redirect_rules {
-        let ip = rule.to.ip;
+    // DHCP can advertise a routed resolver (§9.5). DNAT can also point off-link (§9.7).
+    let mut check_target = |what: &str, ip: Ipv4Addr, span: Span| {
         if !unicast_address(ip)
             || seg
                 .subnet
                 .is_some_and(|net| ip == net.network() || ip == net.broadcast())
         {
             issues.push(Issue::at(
-                rule.span,
-                format!("redirect target {ip} must be a unicast host address"),
+                span,
+                format!("{what} {ip} must be a unicast host address"),
             ));
         }
+    };
+    if let Some(ip) = seg.dns.server {
+        check_target("dns server", ip, seg.dns.span.unwrap_or(seg.span));
+    }
+    for rule in &seg.redirect_rules {
+        check_target("redirect target", rule.to.ip, rule.span);
     }
 }
 
@@ -5681,7 +5684,7 @@ lab "l" {
 lab "l" {
   segment "s" {
     subnet = "10.1.1.5/24"
-    dns { server = "192.168.9.9" }
+    dns { server = "224.0.0.1" }
     route { dest = "10.2.0.0/16" via = "10.3.0.1" }
     route { dest = "10.4.0.0/16" via = "10.1.1.255" }
     redirect { from = "10.1.1.10" to = "0.0.0.0" }
@@ -5690,13 +5693,34 @@ lab "l" {
         );
         for expected in [
             "host bits set, use 10.1.1.0/24",
-            "dns server 192.168.9.9",
+            "dns server 224.0.0.1 must be a unicast host address",
             "route via 10.3.0.1",
             "route via 10.1.1.255",
             "redirect target 0.0.0.0",
         ] {
             assert!(errors.iter().any(|e| e.contains(expected)), "{errors:?}");
         }
+    }
+
+    #[test]
+    fn dns_servers_can_be_reached_by_routing_or_nat() {
+        let errors = errs(
+            r#"import <vmlab.wcl>
+lab "l" {
+  segment "corp" { subnet = "10.77.0.0/24" }
+  segment "branch" {
+    subnet = "10.60.0.0/24"
+    routes_to = ["corp"]
+    dns { server = "10.77.0.10" }
+  }
+  segment "internet" {
+    subnet = "10.61.0.0/24"
+    nat = true
+    dns { server = "1.1.1.1" }
+  }
+}"#,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
     }
 
     #[test]
