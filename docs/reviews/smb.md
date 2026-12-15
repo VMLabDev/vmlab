@@ -427,10 +427,10 @@ No proving test, or not a fault by itself.
   and the guest reads, so this may matter. I did not prove it. To try: in a
   Linux guest hold a file of the share open and read it, change the file on
   the host in place, read again through the same descriptor.
-- N2. Ten fixed ports (`src/labd/share_plan.rs:27-28`). The eleventh lab
-  with SMB shares on one host gets no share server, and any process of any
-  user that binds 14450 to 14459 on loopback denies shares to every lab.
-  The error text says so. It is a limit, not a wrong result.
+- N2. Fixed by card #2425. The pool had grown to 100 ports. Startup and
+  recovery now search beyond it for one loopback port per server plus
+  retries. See `a_full_legacy_pool_still_leaves_room_for_servers_and_retries`
+  in `src/labd/share_plan.rs`.
 - N3. `ensure_smb` checks `self.smb` and releases the lock before it starts
   the server (`src/labd/lab.rs:992`, `:1107`). Two starts at the same time
   can both spawn an `smbd` on one state directory. I expect the second to
@@ -452,10 +452,10 @@ No proving test, or not a fault by itself.
   `mount_smbfs` while they run (`src/smb/mount.rs`). Every user of the
   guest can read it. With F2 that was every share of the lab. Since card
   #609 it is the shares of that machine.
-- N8. `remove_run_dir` (`src/smb/server.rs:263-272`) keeps the runtime
-  directory while a pid file exists. After a failed start whose diagnostic
-  re-run came up (`:279-300`), the re-run's pid file is left and the
-  directory stays until the next start. Cosmetic.
+- N8. Fixed in `e2cc37aa1b`, verified by card #2425. After the diagnostic
+  child is reaped, cleanup clears a dead PID before removing the directory.
+  Card #2425 puts that check inside `remove_run_dir` in `src/smb/server.rs`
+  and tests both directory removal and preservation for a live PID.
 - N9. Not checked: what a guest can change on host files beyond their
   content. Samba's defaults store DOS attributes in `user.*` extended
   attributes and map ACL changes to `chmod`.

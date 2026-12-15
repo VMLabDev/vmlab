@@ -185,7 +185,6 @@ impl SmbServer {
             })?;
 
         if let Err(error) = wait_for_start(&mut child, &config, &startup_logs) {
-            clear_stale_pidfile(&config);
             remove_run_dir(&config);
             return Err(error);
         }
@@ -218,7 +217,6 @@ impl SmbServer {
             let _ = c.kill();
             let _ = c.wait();
         }
-        clear_stale_pidfile(&self.config);
         remove_run_dir(&self.config);
     }
 }
@@ -331,6 +329,7 @@ fn clear_stale_pidfile(config: &SmbConfig) {
 /// pidfile still names a live process — another smbd for the same lab, which
 /// is left alone exactly as [`clear_stale_pidfile`] leaves its pidfile.
 fn remove_run_dir(config: &SmbConfig) {
+    clear_stale_pidfile(config);
     if config.pid_path().exists() {
         return;
     }
@@ -617,22 +616,23 @@ mod tests {
     }
 
     #[test]
-    fn stale_smbd_pidfile_is_removed_but_live_pid_is_preserved() {
+    fn runtime_cleanup_removes_a_stale_pid_directory_but_preserves_a_live_one() {
         let tmp = std::env::temp_dir().join(format!(
             "vmlab-smb-pid-test-{}-{}",
             std::process::id(),
             rand::random::<u64>()
         ));
         let config = test_config(tmp.clone());
-        std::fs::create_dir_all(&config.run_dir).unwrap();
-
-        std::fs::write(config.pid_path(), "2147483647\n").unwrap();
-        clear_stale_pidfile(&config);
-        assert!(!config.pid_path().exists());
+        std::fs::create_dir_all(config.ncalrpc_dir()).unwrap();
 
         std::fs::write(config.pid_path(), format!("{}\n", std::process::id())).unwrap();
-        clear_stale_pidfile(&config);
+        remove_run_dir(&config);
         assert!(config.pid_path().exists());
+        assert!(config.ncalrpc_dir().exists());
+
+        std::fs::write(config.pid_path(), "2147483647\n").unwrap();
+        remove_run_dir(&config);
+        assert!(!config.run_dir.exists());
 
         let _ = std::fs::remove_dir_all(tmp);
     }
