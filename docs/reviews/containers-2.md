@@ -499,10 +499,8 @@ rather than faults.
   (`guest/cinit/src/main.rs:183-186`). The processes that exec sessions
   started get no signal first. `sync` runs before the power-off, so the
   scratch layer is consistent.
-- M10. A container that declares volumes must have a NIC
-  (`src/config/validate.rs:514-523`), because a volume can ride CIFS. On a
-  host with virtiofsd the volumes need no network, and the rule still
-  refuses the lab.
+- M10. Fixed in card #2406. Validation uses the share plan's transport
+  selection and requires a NIC for volumes only when they fall back to SMB.
 - M11. A `stop` command that arrives while cinit is between the spec and the
   dispatcher (the mounts and up to 18 seconds of DHCP per NIC without a
   server) waits in the channel (`guest/cinit/src/ctl.rs:181-205`) and is

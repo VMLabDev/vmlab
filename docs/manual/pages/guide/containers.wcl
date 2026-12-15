@@ -138,9 +138,9 @@ page guide_containers {
   p <<DOC
     A `port` block is sugar for a segment `forward` to this container. It
     is installed against the container's lease when it turns ready and
-    reinstalled after a restart. Because volumes and ports both need the
-    segment gateway, a container declaring either must have at least one
-    NIC. A container with no NIC is otherwise valid: air-gapped, still
+    reinstalled after a restart. Ports and SMB volumes require at least
+    one NIC. Virtiofs volumes work without one. A container with no NIC
+    is air-gapped and still
     reachable with `exec`, `cp` and `logs` over the agent channel.
   DOC
 

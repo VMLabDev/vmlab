@@ -433,13 +433,11 @@ These have no proving test, or are not faults by the documents.
   ADR-0016 accept it. The proxy filters no request. A guest process that
   can read the session cookie in the guest (root, or the login) is a full
   client of the host display.
-- N2. `waypipe client` and FreeRDP run as the desktop user with no sandbox
-  and parse bytes that the guest wrote. `client_args`
-  (`src/appshare/waypipe.rs:26-34`) does not pass `--no-gpu`, so the guest's
-  buffers reach the host GPU path of waypipe (from memory of waypipe's
-  defaults). FreeRDP gets `/cert:ignore` (`src/appshare/rdp.rs:70`). The
-  connection runs over the agent channel to the guest's own loopback, so
-  there is no third party to guard against, and the guest is the server.
+- N2. **Fixed in #2404.** The host waypipe client parses guest bytes
+  under Bubblewrap with `--no-gpu` (`src/appshare/waypipe.rs`). It retains
+  access to the selected compositor socket. The fake client tests check
+  socket access and isolation from host files. Commit `7983cded4` removed
+  the FreeRDP client and its certificate override.
 - N3. **Fixed in #2382.** The CLI and daemon each limit a session to 64
   concurrent connections. The daemon also bounds queued refusal notes at 64.
   Previously nothing bounded the connections of one session. Each `pending` record
