@@ -937,7 +937,9 @@ impl TemplateStore {
         overwrite: bool,
         trust_scripts: bool,
     ) -> Result<TemplateMeta> {
-        let _lock = self.lock()?;
+        // StagingDir protects itself against the sweeper. Other writers can
+        // proceed while we read the archive and hash the staged disks.
+        crate::durable_json::ensure_directory(&self.root)?;
         let staging = StagingDir::create(&self.root, STAGING_PREFIX, 0o777)?;
 
         let file =
@@ -974,7 +976,7 @@ impl TemplateStore {
             base_digest = Some(actual);
         }
         verify_variants(staging.path(), &meta, base_digest.as_deref())?;
-        self.install_locked(staging.path(), &meta, overwrite)?;
+        self.install(staging.path(), &meta, overwrite)?;
         Ok(meta)
     }
 
@@ -1402,10 +1404,52 @@ pub(crate) fn verify_base(path: &Path) -> Result<()> {
     Ok(())
 }
 
+const MAX_ARCHIVE_BYTES: u64 = 256 << 30;
+const MAX_ENTRY_BYTES: u64 = 128 << 30;
+const MAX_META_BYTES: u64 = 8 << 20;
+const MAX_TAR_OVERHEAD: u64 = 16 << 20;
+const MAX_ENTRIES: usize = 4096;
+
+// tar consumes extension records (including long names and sparse maps)
+// before yielding an entry. Bound those reads independently of disk sizes.
+struct TarReader<'a, R> {
+    reader: R,
+    remaining: &'a std::cell::Cell<u64>,
+}
+
+impl<R: std::io::Read> std::io::Read for TarReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.remaining.get();
+        if left == 0 && !buf.is_empty() {
+            return Err(std::io::Error::other(
+                "template archive exceeds tar overhead limit",
+            ));
+        }
+        let len = left.min(buf.len() as u64) as usize;
+        let n = self.reader.read(&mut buf[..len])?;
+        self.remaining.set(left - n as u64);
+        Ok(n)
+    }
+}
+
 pub(crate) fn unpack_template(reader: impl std::io::Read, dest: &Path) -> Result<()> {
-    let mut archive = tar::Archive::new(reader);
+    unpack_bounded(reader, dest, MAX_ARCHIVE_BYTES, MAX_TAR_OVERHEAD)
+}
+
+fn unpack_bounded(
+    reader: impl std::io::Read,
+    dest: &Path,
+    mut budget: u64,
+    overhead: u64,
+) -> Result<()> {
+    let remaining = std::cell::Cell::new(overhead);
+    let mut archive = tar::Archive::new(TarReader {
+        reader,
+        remaining: &remaining,
+    });
     let mut seen = std::collections::HashSet::new();
-    for entry in archive.entries()? {
+    for (index, entry) in archive.entries()?.enumerate() {
+        ensure!(index < MAX_ENTRIES, "too many template archive entries");
         let mut entry = entry?;
         let path = entry.path()?.into_owned();
         let parts: Vec<_> = path.components().collect();
@@ -1432,6 +1476,7 @@ pub(crate) fn unpack_template(reader: impl std::io::Read, dest: &Path) -> Result
         let allowed = matches!(text, META_FILE | DISK_FILE | VARS_FILE | M1N1_FILE) || variant_disk;
         // Exports may include the two directory levels for variants.
         if entry.header().entry_type().is_dir() {
+            ensure!(entry.size() == 0, "nonempty archive directory entry");
             ensure!(
                 text == VARIANTS_DIR
                     || (parts.len() == 2
@@ -1456,7 +1501,23 @@ pub(crate) fn unpack_template(reader: impl std::io::Read, dest: &Path) -> Result
             seen.insert(path.clone()),
             "duplicate template archive entry"
         );
+        // Charge the logical size, including holes that hashing will read.
+        let size = entry.size();
+        let limit = if text == META_FILE {
+            MAX_META_BYTES
+        } else {
+            MAX_ENTRY_BYTES
+        };
+        ensure!(size <= limit, "{text} exceeds the {limit} byte entry limit");
+        ensure!(size <= budget, "template archive exceeds total size limit");
+        budget -= size;
+
+        // Allow the payload only while unpacking it. Unread bytes (sparse
+        // holes) must never become credit for later extension records.
+        let left = remaining.get();
+        remaining.set(size);
         ensure!(entry.unpack_in(dest)?, "archive entry escaped staging");
+        remaining.set(left);
     }
     Ok(())
 }
@@ -3012,6 +3073,12 @@ mod tests {
         }
         assert!(found_sparse);
 
+        let decoder = zstd::Decoder::new(File::open(&archive).unwrap()).unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let err = unpack_bounded(decoder, dest.path(), 8 << 20, MAX_TAR_OVERHEAD).unwrap_err();
+        assert!(err.to_string().contains("total size limit"), "{err:#}");
+        assert!(!dest.path().join(DISK_FILE).exists());
+
         let (_tmp2, other) = new_store();
         other.import(&archive, false).unwrap();
         let imported = other.resolve_version("x86_64", "sparse", None).unwrap();
@@ -3824,6 +3891,59 @@ mod tests {
             assert!(victim.import(&archive, false).is_err(), "case {case}");
             assert!(victim.list().unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn archive_limits_apply_before_creating_files() {
+        for (name, limit) in [(META_FILE, MAX_META_BYTES), (DISK_FILE, MAX_ENTRY_BYTES)] {
+            let mut header = tar::Header::new_gnu();
+            header.set_path(name).unwrap();
+            header.set_size(limit + 1);
+            header.set_cksum();
+            let dest = tempfile::tempdir().unwrap();
+            let err = unpack_template(&header.as_bytes()[..], dest.path()).unwrap_err();
+            assert!(err.to_string().contains("entry limit"), "{err:#}");
+            assert!(!dest.path().join(name).exists());
+        }
+    }
+
+    #[test]
+    fn archive_budgets_cover_multiple_files_and_tar_framing() {
+        let mut tar = tar::Builder::new(Vec::new());
+        for name in [META_FILE, DISK_FILE] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(4);
+            header.set_mode(0o644);
+            header.set_cksum();
+            tar.append_data(&mut header, name, &b"data"[..]).unwrap();
+        }
+        let bytes = tar.into_inner().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let err = unpack_bounded(&bytes[..], dest.path(), 7, MAX_TAR_OVERHEAD).unwrap_err();
+        assert!(err.to_string().contains("total size limit"), "{err:#}");
+        assert!(!dest.path().join(DISK_FILE).exists());
+
+        let dest = tempfile::tempdir().unwrap();
+        let err = unpack_bounded(&bytes[..], dest.path(), 8, 512).unwrap_err();
+        assert!(format!("{err:#}").contains("overhead limit"), "{err:#}");
+        let dest = tempfile::tempdir().unwrap();
+        unpack_bounded(&bytes[..], dest.path(), 8, MAX_TAR_OVERHEAD).unwrap();
+    }
+
+    #[test]
+    fn invalid_import_can_finish_while_the_store_is_locked() {
+        let (tmp, store) = new_store();
+        let archive = tmp.path().join("invalid.tar.zst");
+        fs::write(&archive, b"invalid").unwrap();
+        let lock = store.lock().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            tx.send(store.import(&archive, false).is_err()).unwrap();
+        });
+        let result = rx.recv_timeout(std::time::Duration::from_secs(5));
+        drop(lock);
+        worker.join().unwrap();
+        assert_eq!(result, Ok(true));
     }
 
     #[test]
