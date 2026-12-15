@@ -8,7 +8,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Utc};
-use wcl_lang::{Block, Document, Environment, Registry, disk_loader};
+use wcl_lang::{Block, Document, Environment, Registry, ast::Item, parse_for_edit};
 
 use crate::config::IssueList;
 use crate::config::block::{Reader, Unspan, finish};
@@ -477,9 +477,23 @@ impl TemplateMeta {
     /// Parse a `template.wcl` source. `name` labels error messages
     /// (usually the file path).
     pub fn from_wcl(source: &str, name: &str) -> Result<Self> {
-        if !source.contains(SCHEMA_IMPORT) {
+        // Archive metadata is self-contained. Reject other imports before
+        // evaluation, even if the target exists on this host.
+        let parse_error = |e| anyhow!("{name}: parse error: {e}");
+        let parsed = parse_for_edit(source, name).map_err(parse_error)?;
+        let mut schema = false;
+        for item in &parsed.items {
+            if let Item::Import(import) = item {
+                if !import.system || import.path != "vmlab-meta.wcl" {
+                    bail!("{name}: only `{SCHEMA_IMPORT}` is allowed in template metadata");
+                }
+                schema = true;
+            }
+        }
+        if !schema {
             bail!("{name}: missing `{SCHEMA_IMPORT}` — not a vmlab template metadata file");
         }
+        drop(parsed);
         let mut registry = Registry::new();
         registry.register("vmlab-meta.wcl", META_SCHEMA);
         let doc = Document::open_at_with_loader(
@@ -487,9 +501,11 @@ impl TemplateMeta {
             name,
             None,
             &Environment::new(),
-            registry.loader(disk_loader()),
+            registry.loader(std::sync::Arc::new(|_| {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            })),
         )
-        .map_err(|e| anyhow!("{name}: parse error: {e}"))?;
+        .map_err(parse_error)?;
         let mut issues = crate::config::schema_issues(&doc);
         let meta = match doc.blocks().find(|b| b.kind() == "template_meta") {
             Some(block) => extract(&block, &mut issues),
@@ -1167,6 +1183,36 @@ login "dev" { user = "dev" }
         let meta = minimal_meta();
         let back = TemplateMeta::from_wcl(&meta.to_wcl(), "<test>").unwrap();
         assert_eq!(meta, back);
+    }
+
+    #[test]
+    fn metadata_accepts_only_the_embedded_schema_import() {
+        let text = minimal_meta().to_wcl();
+        for extra in [r#"import "./other.wcl""#, "import <other.wcl>"] {
+            let source = format!("{extra}\n{text}");
+            let err = TemplateMeta::from_wcl(&source, "<test>").unwrap_err();
+            assert!(err.to_string().contains("only `import <vmlab-meta.wcl>`"));
+        }
+        let commented = format!("// {text}");
+        let err = TemplateMeta::from_wcl(&commented, "<test>").unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("missing `import <vmlab-meta.wcl>`")
+        );
+    }
+
+    #[test]
+    fn metadata_preserves_control_characters() {
+        let mut meta = with_variants(vec![variant("standard")]);
+        let controls: String = (0u8..=159)
+            .map(char::from)
+            .filter(|c| c.is_control())
+            .collect();
+        let text = format!("before{controls}after");
+        meta.origin = Some(text.clone());
+        meta.variants[0].description = Some(text);
+        let back = TemplateMeta::from_wcl(&meta.to_wcl(), "<test>").unwrap();
+        assert_eq!(back, meta);
     }
 
     #[test]

@@ -62,7 +62,7 @@ struct Inner {
     interrupt: Option<Arc<dyn VirtioInterrupt>>,
     queues: Vec<Queue>,
     /// Queue states restored before activation, applied by `activate`.
-    pending_queues: Option<Vec<QueueState>>,
+    pending_queues: Option<Vec<Queue>>,
 }
 
 type GuestMemory = crate::GuestMemory;
@@ -266,12 +266,8 @@ impl VirtioDevice for InProcessFs {
         mut queues: Vec<Queue>,
     ) -> Result<(), DeviceError> {
         let mut inner = self.inner.lock();
-        if let Some(states) = inner.pending_queues.take() {
-            for (queue, state) in queues.iter_mut().zip(states) {
-                if let Ok(q) = Queue::try_from(state) {
-                    *queue = q;
-                }
-            }
+        if let Some(restored) = inner.pending_queues.take() {
+            queues = restored;
         }
         inner.mem = Some(mem);
         inner.interrupt = Some(interrupt);
@@ -388,21 +384,16 @@ impl Snapshot for InProcessFs {
         if cur != state.len() {
             return Err(bad());
         }
+        let queues = crate::virtio::restore_queues(states, self.queue_max_sizes())?;
         let mut inner = self.inner.lock();
-        inner.acked_features = acked & self.features();
         self.fs.restore_state(session).map_err(|e| {
             DeviceError::State(format!("{}: restoring the FUSE session: {e}", self.id))
         })?;
+        inner.acked_features = acked & self.features();
         if inner.active {
-            // The transport restored first and re-activated the device with
-            // the driver's queue layout: apply the live positions directly.
-            for (queue, st) in inner.queues.iter_mut().zip(states) {
-                if let Ok(q) = Queue::try_from(st) {
-                    *queue = q;
-                }
-            }
+            inner.queues = queues;
         } else {
-            inner.pending_queues = Some(states);
+            inner.pending_queues = Some(queues);
         }
         Ok(())
     }
@@ -860,6 +851,20 @@ mod tests {
         f.submit();
         let out = f.out_header();
         assert_eq!(out.error, -libc::EROFS);
+    }
+
+    #[test]
+    fn damaged_request_queue_rejects_fs_restore() {
+        let mut f = Fixture::new(false);
+        let saved = f.fs.save_state().unwrap();
+        let mut damaged = saved.clone();
+        damaged[17] ^= 1; // hiprio next_avail
+        let size = 15 + QUEUE_STATE_BYTES + 7;
+        damaged[size..size + 2].fill(0);
+        assert!(f.fs.restore_state(&damaged).is_err());
+        assert_eq!(f.fs.save_state().unwrap(), saved);
+        f.fs.reset();
+        assert!(f.fs.restore_state(&damaged).is_err());
     }
 
     #[test]

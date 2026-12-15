@@ -102,6 +102,9 @@ page guide_registries {
     `26100.1742`, vmlab resolves it against the registry's published tags to
     a concrete version before pulling, and a concrete version already in the
     store is used offline without contacting the registry at all.
+    Once the registry resolves a tag, vmlab looks for that exact version.
+    For example, if `latest` names `3.20` and the store holds only a local
+    build of `3.20.1`, vmlab pulls `3.20`.
   DOC
 
   p <<DOC

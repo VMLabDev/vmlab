@@ -62,12 +62,15 @@ impl SetupPacket {
 
 /// A NAK keeps the transfer queued. The VMM calls `XhciController::poll`
 /// when an asynchronous backend becomes ready. IN data is returned in `Ack`;
-/// OUT data is passed to the backend and acknowledged with an empty vector.
+/// OUT data is acknowledged in full by an empty Ack or by byte count in Out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UsbTransfer {
     Ack(Vec<u8>),
+    Out(usize),
     Nak,
     Stall,
+    Babble,
+    TransactionError,
 }
 
 /// Port backend seam for future host USB passthrough. Endpoint addresses
