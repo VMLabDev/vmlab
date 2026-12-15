@@ -164,6 +164,11 @@ fn init() -> Vec<u8> {
 
 /// Run one input.
 pub fn one(data: &[u8]) {
+    session(data, &mut |_| ());
+}
+
+/// Run one input, handing each reply to `seen` once its checks pass.
+fn session(data: &[u8], seen: &mut dyn FnMut(&[u8])) {
     let Some((&flags, mut rest)) = data.split_first() else {
         return;
     };
@@ -196,6 +201,7 @@ pub fn one(data: &[u8]) {
             !out.windows(marker.len()).any(|w| w == marker),
             "a reply carries the contents of a file outside the share"
         );
+        seen(&out);
     };
 
     if flags & 2 == 0 {
@@ -302,7 +308,19 @@ mod tests {
 
     #[test]
     fn the_seed_session_runs_and_stays_inside_the_share() {
-        one(&seed());
+        let mut replies = Vec::new();
+        session(&seed(), &mut |r| replies.push(r.to_vec()));
+        // INIT and the twelve requests, each answered.
+        assert_eq!(replies.len(), 13);
+        let holds = |needle: &[u8]| {
+            replies
+                .iter()
+                .any(|r| r.windows(needle.len()).any(|w| w == needle))
+        };
+        // The READ got the file, the READLINK the link, READDIRPLUS the names.
+        assert!(holds(b"hello, world\n"));
+        assert!(holds(b"../outside"));
+        assert!(holds(b"inner") || holds(b"sub"));
         one(&[1]);
         one(&[]);
     }
