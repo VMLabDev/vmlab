@@ -33,6 +33,14 @@ socket is opened. Convert the MP4 afterwards for anything else.
 DOC
 
   p <<'DOC'
+The recorder passes the resolved path unchanged to `ffmpeg`. MP4 recordings
+store an index with each fragment, covering up to one second of video.
+If recording stops abruptly, you can play the completed fragments. You may
+lose the last fragment and any frames still in memory. If the first fragment
+never finished, there may be nothing to play.
+DOC
+
+  p <<'DOC'
 The video runs at 30 frames per second in a 1920x1080 frame unless `--fps` or
 `--size` says otherwise. Every source frame is scaled into that one size with
 its aspect ratio kept and letterboxed, so a 640x480 firmware screen and the

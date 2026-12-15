@@ -117,7 +117,7 @@ struct VmPlan {
 
 /// How many ports one machine's `smbd` is tried on before the start fails: a
 /// port free when the plan was made can be taken by the time `smbd` binds it.
-const PORT_TRIES: usize = 10;
+pub(crate) const PORT_TRIES: usize = 10;
 
 /// High-level SMB orchestration for one lab.
 #[derive(Debug)]
@@ -219,8 +219,8 @@ impl LabSmb {
         self.servers.remove(machine);
     }
 
-    pub(crate) fn has_missing_servers(&self) -> bool {
-        self.servers.len() < self.vms.len()
+    pub(crate) fn missing_server_count(&self) -> usize {
+        self.vms.len() - self.servers.len()
     }
 
     pub(crate) fn restart_missing(
