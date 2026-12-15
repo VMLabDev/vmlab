@@ -637,7 +637,9 @@ impl TemplateStore {
                     .filter(|rel| staging.join(rel).is_file()),
             )
             .collect();
-        (ops.write_meta)(meta, &staging.join(META_FILE))?;
+        let path = staging.join(META_FILE);
+        (ops.write_meta)(meta, &path)?;
+        verify_metadata(meta, &fs::read_to_string(&path)?)?;
         let mut needed = needed;
         if meta.apple_derived {
             let mark = staging.join(APPLE_DERIVED_FILE);
@@ -1068,16 +1070,7 @@ impl TemplateStore {
         for v in variants {
             sync_tree(&staging_dir.join(VARIANTS_DIR).join(&v.name), &sync_path)?;
         }
-        before_publish(&found.meta)?;
         for v in variants {
-            let vdir = found.dir.join(VARIANTS_DIR).join(&v.name);
-            if vdir.exists() {
-                fs::remove_dir_all(&vdir)
-                    .with_context(|| format!("cannot replace {}", vdir.display()))?;
-            }
-            crate::durable_json::ensure_directory(&found.dir.join(VARIANTS_DIR))?;
-            fs::rename(staging_dir.join(VARIANTS_DIR).join(&v.name), &vdir)
-                .with_context(|| format!("cannot move variant `{}` into the store", v.name))?;
             if v.default {
                 for other in &mut on_disk.variants {
                     other.default = false;
@@ -1088,12 +1081,24 @@ impl TemplateStore {
                 None => on_disk.variants.push(v.clone()),
             }
         }
-        if !variants.is_empty() {
-            sync_path(&found.dir.join(VARIANTS_DIR))?;
-        }
         // A base that carries variants is unsealed (§6.6): mark it, so losing
         // the overlays later never lets a lab clone it.
         on_disk.variants_expected = true;
+        verify_metadata(&on_disk, &on_disk.to_wcl())?;
+        before_publish(&found.meta)?;
+        for v in variants {
+            let vdir = found.dir.join(VARIANTS_DIR).join(&v.name);
+            if vdir.exists() {
+                fs::remove_dir_all(&vdir)
+                    .with_context(|| format!("cannot replace {}", vdir.display()))?;
+            }
+            crate::durable_json::ensure_directory(&found.dir.join(VARIANTS_DIR))?;
+            fs::rename(staging_dir.join(VARIANTS_DIR).join(&v.name), &vdir)
+                .with_context(|| format!("cannot move variant `{}` into the store", v.name))?;
+        }
+        if !variants.is_empty() {
+            sync_path(&found.dir.join(VARIANTS_DIR))?;
+        }
         write_meta_atomic(&found.dir, &on_disk)?;
         read_meta(&found.dir)
     }
@@ -1176,6 +1181,13 @@ pub(crate) fn read_meta(dir: &Path) -> Result<TemplateMeta> {
     meta.variants
         .retain(|v| dir.join(variant_disk_rel(&v.name)).is_file());
     Ok(meta)
+}
+
+fn verify_metadata(expected: &TemplateMeta, source: &str) -> Result<()> {
+    // Never include the values in a mismatch diagnostic. They can contain logins.
+    let actual = TemplateMeta::from_wcl(source, META_FILE)?;
+    ensure!(&actual == expected, "{META_FILE} changed on read-back");
+    Ok(())
 }
 
 /// Replace `template.wcl` in `dir` by writing a sibling and renaming it over,
@@ -2405,6 +2417,19 @@ mod tests {
     }
 
     #[test]
+    fn changed_staged_metadata_keeps_the_old_version() {
+        let err = overwrite_fails_and_keeps_old(&InstallOps {
+            write_meta: |meta, path| {
+                let mut changed = meta.clone();
+                changed.origin = Some("different".into());
+                changed.write_to(path)
+            },
+            ..InstallOps::REAL
+        });
+        assert!(err.to_string().contains("changed on read-back"));
+    }
+
+    #[test]
     fn failed_staging_sync_keeps_the_old_version() {
         for file in [DISK_FILE, META_FILE] {
             let err = overwrite_fails_and_keeps_old(&InstallOps {
@@ -3190,6 +3215,16 @@ mod tests {
         );
         assert_eq!(*asked.borrow(), std::slice::from_ref(&held));
         assert_eq!(fs::metadata(&held).unwrap().ino(), inode, "left in place");
+        assert!(staging.path().join(variant_disk_rel("standard")).is_file());
+
+        // Unreadable merged metadata must leave both overlays in place.
+        let mut invalid = v.clone();
+        invalid.cpu_model = Some(" ".into());
+        let err = store
+            .add_variants("x86_64", "win", "1", staging.path(), &[invalid], &|_| None)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("cpu_model"));
+        assert_eq!(fs::metadata(&held).unwrap().ino(), inode);
         assert!(staging.path().join(variant_disk_rel("standard")).is_file());
 
         // Nothing leans on it: replaced.
