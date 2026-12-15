@@ -577,6 +577,8 @@ No proving test, or not checked far enough to be a finding.
   arguments come from the command line, not from a config file, so this is
   outside this review. The install path does check
   (`src/template/trust.rs:20-28`).
+  Fixed by card #2405. Removal checks every store key and optional variant
+  before taking the lock, including with `--force`.
 - N20. `Redactor::scrub` (`src/labd/playbook_vars.rs:213-232`) replaces a
   secret where it appears as written. A secret that the guest prints in
   another encoding (JSON-escaped, base64, URL-encoded) is not replaced.

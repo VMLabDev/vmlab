@@ -247,6 +247,7 @@ impl TemplateStore {
     /// the store has no guard or holds no such version. An install runs this
     /// itself; a pull calls it before it downloads anything.
     pub fn check_replace(&self, arch: &str, name: &str, version: &str) -> Result<()> {
+        super::trust::store_key(arch, name, Some(version))?;
         let Some(guard) = &self.replace_guard else {
             return Ok(());
         };
@@ -331,6 +332,9 @@ impl TemplateStore {
     pub fn exists(&self, arch: &str, name: &str, version: Option<&str>) -> bool {
         match version {
             Some(v) => {
+                if super::trust::store_key(arch, name, version).is_err() {
+                    return false;
+                }
                 self.recover_swaps(&[self.root.join(arch).join(name)]);
                 self.version_dir(arch, name, v).join(META_FILE).is_file()
             }
@@ -397,11 +401,12 @@ impl TemplateStore {
         name: &str,
         version: Option<&str>,
     ) -> Result<TemplateVersion> {
+        super::trust::store_key(arch, name, version)?;
+        let versions = self.versions_of(arch, name)?;
         let version = match version {
-            Some(v) => resolve_version_pin(&self.versions_of(arch, name).unwrap_or_default(), v)
+            Some(v) => resolve_version_pin(&versions, v)
                 .ok_or_else(|| anyhow!("template {arch}/{name}@{v} not found in the store"))?,
-            None => self
-                .versions_of(arch, name)?
+            None => versions
                 .into_iter()
                 .max_by(|a, b| compare_versions(a, b))
                 .ok_or_else(|| anyhow!("template {arch}/{name} not found in the store"))?,
@@ -418,6 +423,7 @@ impl TemplateStore {
         name: &str,
         version: &str,
     ) -> Result<Option<TemplateVersion>> {
+        super::trust::store_key(arch, name, Some(version))?;
         self.recover_swaps(&[self.root.join(arch).join(name)]);
         self.installed_as_is(arch, name, version)
     }
@@ -432,6 +438,7 @@ impl TemplateStore {
         name: &str,
         version: &str,
     ) -> Result<Option<TemplateVersion>> {
+        super::trust::store_key(arch, name, Some(version))?;
         recover_swap(&self.version_dir(arch, name, version))?;
         self.installed_as_is(arch, name, version)
     }
@@ -463,6 +470,7 @@ impl TemplateStore {
     /// Version directory names present for `<arch>/<name>` (those with
     /// metadata), unsorted.
     pub(crate) fn versions_of(&self, arch: &str, name: &str) -> Result<Vec<String>> {
+        super::trust::store_key(arch, name, None)?;
         let name_dir = self.root.join(arch).join(name);
         self.recover_swaps(std::slice::from_ref(&name_dir));
         let mut versions = Vec::new();
@@ -755,6 +763,10 @@ impl TemplateStore {
         force: bool,
         in_use: &dyn Fn(&[PathBuf]) -> Option<String>,
     ) -> Result<()> {
+        super::trust::store_key(arch, name, Some(version))?;
+        if let Some(variant) = variant {
+            super::trust::component(variant)?;
+        }
         let _lock = self.lock()?;
         if let Some(variant) = variant {
             return self.remove_variant_locked(arch, name, version, variant, force, in_use);
@@ -2686,6 +2698,45 @@ mod tests {
         let free = store.clone().refusing_replace(|_| None);
         free.install(&staging.keep(), &new_meta(), true).unwrap();
         assert_ne!(version_files(&store), before);
+    }
+
+    #[test]
+    fn invalid_store_keys_cannot_alias_an_installed_version() {
+        let (_tmp, store) = new_store();
+        install(&store, &meta("x86_64", "t", "1"), b"x").unwrap();
+        for (arch, name, version) in [
+            ("./x86_64", "t", "1"),
+            ("x86_64", "./t", "1"),
+            ("x86_64", "t", "./1"),
+        ] {
+            assert!(!store.exists(arch, name, Some(version)));
+            assert!(store.installed(arch, name, version).is_err());
+            assert!(store.resolve_version(arch, name, Some(version)).is_err());
+        }
+        assert!(store.versions_of("x86_64", "./t").is_err());
+    }
+
+    #[test]
+    fn force_cannot_bypass_removal_component_checks() {
+        let (_tmp, store) = new_store();
+        let dir = store.version_dir("x86_64", "t", "1");
+        fs::create_dir_all(&dir).unwrap();
+        for (arch, name, version, variant) in [
+            ("./x86_64", "t", "1", None),
+            ("x86_64", "./t", "1", None),
+            ("x86_64", "t", "../t/1", None),
+            ("x86_64", "t", "1", Some("..")),
+        ] {
+            let err = store
+                .remove(arch, name, version, variant, true, &|_| None)
+                .unwrap_err();
+            assert!(err.to_string().contains("invalid template path component"));
+            assert!(dir.is_dir());
+        }
+        store
+            .remove("x86_64", "t", "1", None, true, &|_| None)
+            .unwrap();
+        assert!(!dir.exists());
     }
 
     #[test]

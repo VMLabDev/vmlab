@@ -1701,9 +1701,8 @@ pub fn parse_template_ref(s: &str) -> Result<TemplateRef, String> {
         }
         None => (rest, None),
     };
-    if name.is_empty() || name.contains('/') {
-        return Err(format!("malformed template reference `{whole}`"));
-    }
+    crate::template::trust::store_key(arch, name, version.as_deref())
+        .map_err(|e| format!("malformed template reference `{whole}`: {e}"))?;
     Ok(TemplateRef::Store {
         arch: arch.to_string(),
         name: name.to_string(),
@@ -1844,6 +1843,19 @@ mod tests {
         assert!(parse_template_ref("windows-11").is_err());
         assert!(parse_template_ref("bogusarch/win").is_err());
         assert!(parse_template_ref("x86_64/win@").is_err());
+    }
+
+    #[test]
+    fn store_refs_require_valid_path_components() {
+        for reference in [
+            "x86_64/..",
+            "x86_64/t@../../x",
+            "x86_64/t@/abs#extra",
+            "x86_64/t@.",
+            "x86_64/t@a..b",
+        ] {
+            assert!(parse_template_ref(reference).is_err(), "{reference}");
+        }
     }
 
     /// `#<variant>` on store and registry refs (§6.6): `#base` is its own
