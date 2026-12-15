@@ -80,8 +80,13 @@ fn run_mtool(mut cmd: Command, name: &str) -> Result<()> {
 /// reporting the overage. Sizes are rounded up to whole 512-byte clusters
 /// and each subdirectory is charged one cluster for its entries.
 fn check_capacity(src_folder: &Path) -> Result<()> {
-    let used = dir_cluster_bytes(src_folder)
-        .with_context(|| format!("sizing floppy source {}", src_folder.display()))?;
+    let used: u64 = super::hash::source_entries(src_folder)?
+        .iter()
+        .map(|entry| match entry.file_len {
+            Some(len) => len.div_ceil(SECTOR) * SECTOR,
+            None => SECTOR,
+        })
+        .sum();
     ensure!(
         used <= FLOPPY_DATA_BYTES,
         "contents of {} need {used} bytes after FAT12 cluster rounding, but a 1.44MB floppy \
@@ -90,27 +95,6 @@ fn check_capacity(src_folder: &Path) -> Result<()> {
         used - FLOPPY_DATA_BYTES
     );
     Ok(())
-}
-
-/// Cluster-rounded bytes consumed by the contents of `dir` (not counting
-/// `dir`'s own directory entry, which for the source root lives in the
-/// reserved root-directory sectors).
-fn dir_cluster_bytes(dir: &Path) -> Result<u64> {
-    let mut total = 0u64;
-    for item in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
-        let item = item.with_context(|| format!("reading {}", dir.display()))?;
-        let path = item.path();
-        if path.is_dir() {
-            // A subdirectory occupies at least one cluster for its entries.
-            total += SECTOR + dir_cluster_bytes(&path)?;
-        } else {
-            let len = fs::metadata(&path)
-                .with_context(|| format!("reading metadata of {}", path.display()))?
-                .len();
-            total += len.div_ceil(SECTOR) * SECTOR;
-        }
-    }
-    Ok(total)
 }
 
 /// Validates a FAT volume label: at most 11 characters, uppercased, from a

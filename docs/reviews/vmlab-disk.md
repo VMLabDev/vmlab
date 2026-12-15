@@ -427,12 +427,9 @@ These have no proving test yet. Each one is from reading.
   (`hv/crates/vmlab-hv-devices/src/virtio/block.rs:396`), so no guest contract
   is broken today. A device that maps WRITE_ZEROES with unmap to `discard`
   would be wrong.
-- N3. `old_snapshot_table_clusters` (`qcow2/snapshot.rs:526-530`) sizes the
-  table on disk with `padded_size`, which assumes 24 bytes of extra data per
-  entry (`:43-45`). For a table with other extra data sizes the count can be
-  one cluster off, and `rewrite_snapshot_table` then decrements a cluster that
-  is not part of the table, or misses one. It needs a table that ends near a
-  cluster boundary, about 900 snapshots with 64 KiB clusters.
+- N3. Fixed in #2428. Snapshot creation and deletion use the parser's
+  padded byte count to free the old table. The S2 regression checks both
+  overcounting and undercounting at a 512-byte cluster boundary.
 - N4. Fixed in #2358. `flush_done` preserves the free-cluster scan cursor
   and cached holes. After a successful flush, `release_retired_clusters`
   returns still-free clusters behind the cursor to the cache, so allocation

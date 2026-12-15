@@ -252,6 +252,7 @@ Dev machines (§19) add four rules, all cross-block — the ones WCL's own
 decorator and schema validation structurally cannot see:
 
 - More than one `@dev(default = true)` in a lab, naming both machines (§19.1).
+- A blank `login.user`, a control character in it, or a hyphen as its first non-whitespace character (§19.2).
 - `login { user = … }` with no `password` on a **Windows-family** profile (§19.2).
 - `elevated` on a **Linux-family** or **macOS-family** profile (§19.2, §5.3).
 - More than one `login` with `default = true` on a machine, naming both (§19.2).
@@ -531,6 +532,8 @@ A failed variant build reports which variant failed and stops; the base and ever
 
 `vmlab` can build **ISO and floppy images from folders on disk**, declared inline in template/VM blocks (`media { type = "iso" from = "./unattend/" }`). Built images land in `.vmlab/` and are content-addressed so unchanged folders reuse cached images. Primary use: unattend/answer files, driver bundles, agent installers, payload delivery to guests with no network. A built image is shared by every machine that names the folder, so a guest never writes to it: an ISO is attached read-only, and a floppy, which is writable, is attached as the machine's own copy, kept with its disks.
 
+Media builds follow symbolic links to regular files and directories. A directory cycle or a special file such as a FIFO or device stops the build with an error. The cache hashes the original bytes of each relative path, including names outside UTF-8.
+
 The media cache directory has mode 0700. Images and machine floppy copies have mode 0600, including on reuse. Source permissions stay unchanged. Each successful media lookup or build collects interrupted builds and images last accessed at least 30 days ago, together with their seals.
 
 ### 6.4 OCI registry distribution
@@ -638,6 +641,7 @@ Both **online** and **offline** snapshots are required:
 
 - **Offline** (VM powered off): disk state, and with it the two things a powered-off VM keeps outside its disks — the UEFI variable store and the TPM's permanent state — so a restore gives back boot entries, enrolled keys and sealed secrets that match the disk. No RAM or device state. An offline snapshot taken before vmlab kept these holds disk state only, and restoring it leaves both as they are.
 - **Online** (VM running): disk + RAM + device state, taken without stopping the guest beyond the unavoidable pause.
+  If a virtio queue worker stops or fails to acknowledge the snapshot barrier, vmlab-hv reports a device error on save or restore.
   On x86_64, vmlab-hv locks the VM's OVMF variable store exclusively. Restore needs write access to its directory to replace the store atomically. A host crash during replacement leaves either the old store or the complete snapshot store.
 
 Every snapshot records the VM's **power state at capture time**. Restore must do the right thing: restoring an online snapshot resumes the VM running exactly where it was; restoring an offline snapshot leaves the VM powered off. Snapshots are named, listable, and deletable per VM; a lab-wide snapshot verb captures all VMs (and containers, §18) in a lab under one name (consistency across VMs is best-effort, not coordinated — document this).
@@ -1468,7 +1472,10 @@ security boundary.
 
 **A template may declare the same login blocks.** Its build records them in
 the store entry's `template.wcl`, with plaintext secrets: the template's own
-build already contains them, for example in an unattend file. A clone whose
+build already contains them, for example in an unattend file. A push publishes
+those passwords in the OCI config blob to anyone who can read the template.
+Store and registry imports enforce the same account spelling rules as local
+declarations, unique login labels and at most one explicit default. A clone whose
 machine declares no logins inherits all of its template's logins in declaration
 order. A machine declaring any logins inherits none. There is no merging.
 Inherited logins are marked as coming from the template in machine information.
@@ -3161,6 +3168,9 @@ OCR, image matching, `send_keys`, `type_text` and the mouse use it, and so
 does the console recorder (§11.1), which reconnects across a restart or a
 restore like it does to RFB and draws the guest's own pointer where the guest
 puts it. Scripted input uses the native socket even for a VNC input profile.
+The daemon drains keyboard LED reports even when input is idle. It retries
+an input batch once on a fresh connection if the first message fails to
+write. If a later write fails, it reports the error without replaying the batch.
 Once a chord, click or drag starts, the daemon finishes the release even if
 the caller cancels. A disconnect releases that connection's held input.
 RFB pointer motion reports button changes only, with wheel steps handled

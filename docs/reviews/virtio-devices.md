@@ -724,11 +724,10 @@ Not read:
 
 These have no practical test, or were not confirmed.
 
-- N1. `QueueWorker` (`devices/virtio/worker.rs:224-243`) panics the calling
-  thread with `expect` when its worker thread is gone. The worker ends on a
-  panic in the wrapped device's `queue_notify` or on an `epoll_wait` error
-  (`138-143`). Then the next reset or snapshot barrier panics a vCPU or the
-  control thread. No panic was found in `Block::queue_notify`, so no test.
+- N1. **Fixed in #2427.** `QueueWorker` in `devices/virtio/worker.rs`
+  records a failed command or missing barrier reply without panicking the
+  vCPU or control thread. Activation, save and restore report the failure.
+  Tests cover worker exit, a dropped reply and a full command eventfd.
 - N2. `Block::activate` (`block.rs:800-806`) and the same code in
   `fs/device.rs:267`, `394` and `sound/mod.rs:942` ignore a failed
   `Queue::try_from(state)` and run with the queue the transport built, which
