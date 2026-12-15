@@ -1946,16 +1946,16 @@ impl LabRuntime {
         self.stop_with_forwards(m.as_ref(), true).await?;
         // Settle before removing disks out from under a still-running QEMU.
         wait_settled(&*m).await;
+        // Unlink first. An interrupted destroy may leave a clone needing a
+        // first sync, but a new clone must never inherit old agreements.
+        let ledger = crate::labd::workspace::ledger::Ledger::path(&self.lab_local, name);
+        if let Err(error) = std::fs::remove_file(&ledger)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error).with_context(|| format!("removing {}", ledger.display()));
+        }
         remove_tree(m.local_dir()).await?;
         let _ = remove_tree(m.run_dir()).await;
-        // The guest tree goes with the clone, so there is nothing left for
-        // the ledger to have agreed with (§19.6). Leaving it would let a
-        // re-materialised machine start from an agreement about a tree that
-        // no longer exists.
-        let _ = std::fs::remove_file(crate::labd::workspace::ledger::Ledger::path(
-            &self.lab_local,
-            name,
-        ));
         {
             let mut state = self.state.lock().await;
             let entry = state.machine_mut(name);
@@ -7390,6 +7390,35 @@ lab "t" {
             &ws.guest_root,
         );
         assert!(ledger.reseed_owed, "the restore left its note");
+    }
+
+    #[tokio::test]
+    async fn destroy_requires_ledger_removal_before_deleting_the_clone() {
+        use crate::labd::workspace::ledger::Ledger;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        let sh = shared(dir.path());
+        let lab = lab_of(
+            dir.path(),
+            DEV_WORKSPACE_LAB,
+            vec![FakeMachine::new("dev01", MachineKind::Vm, &sh)],
+        );
+        let ws = lab.workspace_of("dev01").unwrap();
+        let disk = lab.machine("dev01").unwrap().disk_paths().remove(0);
+        std::fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        std::fs::write(&disk, b"clone").unwrap();
+        std::fs::create_dir_all(&ws.ledger_path).unwrap();
+        let error = lab.destroy_machine("dev01", false).await.unwrap_err();
+        assert!(error.to_string().contains("dev01.json"));
+        assert!(disk.exists());
+
+        std::fs::remove_dir(&ws.ledger_path).unwrap();
+        Ledger::new(&ws.host_root, &ws.guest_root)
+            .save(&ws.ledger_path)
+            .unwrap();
+        lab.destroy_machine("dev01", false).await.unwrap();
+        assert!(!ws.ledger_path.exists());
+        assert!(!disk.exists());
     }
 
     /// A restore brackets the workspace from the **ledger**, which does not

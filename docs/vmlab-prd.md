@@ -2334,6 +2334,10 @@ answers from its ledger, and where guest work the host has not taken is left, or
 could be, `destroy`, `vm destroy`, `container destroy` and `lab destroy` refuse
 by name. The same `--discard-guest-changes` flag says to lose it. A workspace
 that owes a re-seed is not refused: its guest tree is rewritten from the host.
+Per-machine destroy removes the ledger before deleting disks and fails if
+an existing ledger cannot be removed. A change to either workspace root
+starts a fresh agreement only after any halt, outstanding stop record or
+owed re-seed has cleared. Until then sync stops and preserves the old ledger.
 
 **There is no resync token, and it costs nothing**, because the list of
 stat-walk triggers — first sync, ledger loss, overflow, post-restore
