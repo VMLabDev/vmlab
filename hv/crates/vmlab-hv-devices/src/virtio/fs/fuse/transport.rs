@@ -676,7 +676,8 @@ pub fn pagesize() -> usize {
     unsafe { sysconf(_SC_PAGESIZE) as usize }
 }
 
-#[cfg(test)]
+// `fuzz/fuzz_targets/fuse.rs` builds requests over plain memory too.
+#[cfg(any(test, fuzzing))]
 impl<'a> Reader<'a> {
     /// A reader over plain memory, one buffer per slice, as a readable
     /// descriptor chain with those lengths would give.
@@ -690,7 +691,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 impl<'a> Writer<'a> {
     /// A writer over plain memory, one buffer per slice, as a writable
     /// descriptor chain with those lengths would give.

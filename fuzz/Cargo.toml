@@ -27,6 +27,15 @@ vmlab-hv-agx = { path = "../hv/crates/vmlab-hv-agx" }
 vm-memory = { version = "0.18", features = ["backend-mmap"] }
 vmlab-disk = { path = "../hv/crates/vmlab-disk" }
 vmlab-hv-proto = { path = "../hv/crates/vmlab-hv-proto" }
+# The FUSE server and the passthrough file system of virtio-fs (`fuse`) are
+# compiled by their paths from `vmlab-hv-devices`, which links virglrenderer;
+# these are what they use.
+arc-swap = "1"
+bitflags = "2"
+libc = "0.2"
+log = "0.4"
+parking_lot = "0.12"
+virtio-queue = "0.18"
 # The parsers of guest frames and registry documents are private modules of
 # the main crate: `vmlab::fuzzing` (compiled under `--cfg fuzzing`, which
 # cargo-fuzz sets) holds each target's body. No eBPF: the fabric under test is
@@ -165,6 +174,13 @@ bench = false
 [[bin]]
 name = "apple_decmpfs"
 path = "fuzz_targets/apple_decmpfs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuse"
+path = "fuzz_targets/fuse.rs"
 test = false
 doc = false
 bench = false
