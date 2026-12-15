@@ -392,8 +392,19 @@ impl LabRuntime {
         let Some(smb) = current.as_mut() else {
             return Vec::new();
         };
+        smb.deferred.clear();
         let now = match self.share_plan().await {
-            Ok(plan) => plan.smb.map(|smb| smb_exports(&smb)).unwrap_or_default(),
+            Ok(plan) => plan.smb.as_ref().map_or_else(String::new, |plan| {
+                for export in &plan.exports {
+                    if smb.servers.credentials(&export.machine).is_none() {
+                        smb.deferred.insert(
+                            export.machine.clone(),
+                            export.shares.iter().map(|s| s.name.clone()).collect(),
+                        );
+                    }
+                }
+                smb_exports(plan)
+            }),
             Err(e) => format!("{e}"),
         };
         if smb.exports == now {
