@@ -141,6 +141,17 @@ current directory and refuses any existing entry. During installation, a
 separate process cleans up the binary and fast-path staging directories if
 the worker copying or granting the files dies.
 
+Unless `--no-guest` is set, an existing guest directory must be owned by
+the installer account and have the expected bundle layout. The installer
+stages the replacement before changing either binary. A download failure
+leaves the previous installation intact. With no guest directory, a failed
+guest download allows a binary-only install with a warning.
+
+The installer moves the old guest directory aside and removes the old
+fast-path helper before publishing the CLI. An interruption can leave the
+new CLI without either component. Recovery restores the old guest bundle
+only if the CLI has not changed. Otherwise it reports the backup path.
+
 ### Host configuration
 
 `~/.config/vmlab/config.wcl` imports `<vmlab-host.wcl>` and holds host-specific
@@ -1686,6 +1697,13 @@ handshake:**
 |---|---|
 | `fileops` | the offset-addressed file vocabulary backing `vmlab cp`, wscript push/pull and the workspace syncer |
 | `watch` | the recursive guest tree watch backing the workspace syncer |
+
+Guest-to-host `vmlab cp` and wscript `copy_from` refuse symlinks anywhere
+in the host destination path, including dangling links. Regular-file pulls
+need a first space measurement and room to stage the entire file alongside
+any old copy. They reserve 5% of filesystem capacity, capped at 1 GiB and
+half the space available. Every 64 MiB a new measurement can reduce the
+remaining allowance. A failed measurement leaves that allowance in force.
 
 `fileops` and `watch` are named separately rather than as one coarse `dev`
 because they have independent consumers — `vmlab cp` has no interest in a tree

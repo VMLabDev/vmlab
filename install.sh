@@ -43,8 +43,8 @@
 # agent build and the UEFI firmware vmlab boots its VMs with (OVMF/AAVMF,
 # secure boot included) — come from the same release as the binary
 # (vmlab-guest-<version>.tar.gz, checked against signed SHA256SUMS) and replace
-# whatever an older install left in the guest directory. A release without
-# them, or a failed download, costs only the guest assets: the binary stays.
+# whatever an older install left in the guest directory. A failed download
+# stops an upgrade when the destination already holds guest assets.
 #
 # The network fabric needs no privilege. Its optional eBPF fast path needs
 # CAP_BPF and CAP_NET_ADMIN, held by one small helper, vmlab-fastpath,
@@ -349,6 +349,115 @@ fi
 [ -n "$BIN_DIR" ] && [ "$BIN_DIR" != / ] || err "BIN_DIR is empty or /"
 mkdir -p -- "$BIN_DIR"
 
+# ── Guest assets ────────────────────────────────────────────────────────────
+# An upgrade must not run the new CLI with an earlier guest bundle.
+# A first install can still proceed without optional guest assets.
+guest_fallback() {
+  if [ -e "$GUEST_DIR" ] || [ -L "$GUEST_DIR" ]; then
+    err "$1
+Leaving the existing installation unchanged. Retry to upgrade the guest assets too."
+  fi
+  warn "$1
+Continuing without guest assets. A VM cloned from a
+published template needs none (a UEFI one falls back to the host's OVMF), but
+a lab container and a template build both do. Build them from source instead:
+  git clone https://github.com/$REPO && cd vmlab && just guest-install"
+}
+
+guest_ready=0
+prepare_guest() {
+  [ -n "$GUEST_DIR" ] && [ "$GUEST_DIR" != / ] || err "unsafe guest directory"
+  # Never delete an arbitrary directory supplied through --guest-dir. Adopt
+  # only owned directories with the bundle layout, regardless of old markers.
+  previous_guest=""
+  if [ -e "$GUEST_DIR" ] || [ -L "$GUEST_DIR" ]; then
+    previous_guest="$(stat -c %d:%i -- "$GUEST_DIR")"
+    if [ -L "$GUEST_DIR" ] || [ ! -d "$GUEST_DIR" ] \
+      || [ "$(stat -c %u -- "$GUEST_DIR" 2>/dev/null || true)" != "$(id -u)" ]; then
+      err "refusing to replace symlink or non-owned guest directory $GUEST_DIR."
+    fi
+    if [ ! -d "$GUEST_DIR/agent" ] || [ ! -d "$GUEST_DIR/firmware" ] \
+      || [ ! -f "$GUEST_DIR/agent/linux-x86_64/vmlab-agent" ] \
+      || [ ! -f "$GUEST_DIR/x86_64/vmlinuz" ] \
+      || [ ! -f "$GUEST_DIR/x86_64/initramfs.img" ]; then
+      err "refusing to replace unrelated guest directory $GUEST_DIR: expected the vmlab guest bundle layout."
+    fi
+  fi
+  gname="vmlab-guest-${ver}.tar.gz"
+  gurl="$BASE_URL/$tag/$gname"
+  printf '\nInstalling guest assets to %s\n' "$GUEST_DIR"
+
+  # Staged beside the target, so the swap below is a rename on one filesystem.
+  gparent="$(dirname "$GUEST_DIR")"
+  mkdir -p "$gparent" || { guest_fallback "cannot create $gparent"; return 0; }
+  gtmp="$(mktemp -d "$gparent/.vmlab-guest.XXXXXX")" \
+    || { guest_fallback "cannot create a staging directory in $gparent"; return 0; }
+  [ -n "$gtmp" ] && [ -d "$gtmp" ] && [ "$gtmp" != / ] \
+    || { guest_fallback "the staging directory in $gparent is missing"; return 0; }
+  # The old guest directory while it is moved aside, else empty. It may be a
+  # long source build (`just guest-install`), so no exit deletes it: it goes
+  # back to $GUEST_DIR, or it stays in the staging directory under a name the
+  # warning gives.
+  gold=""
+  previous_cli=""
+  restore_guest() {
+    [ -n "$gold" ] || return 0
+    [ -d "$gold" ] || return 0
+    # The worker can die just after renaming vmlab. Check the inode, not
+    # its exit status, before putting an earlier bundle beside the CLI.
+    if [ -e "$BIN_DIR/vmlab" ] && { [ -z "$previous_cli" ] ||
+      [ "$(stat -c %d:%i -- "$BIN_DIR/vmlab")" != "$previous_cli" ]; }; then
+      warn "vmlab was replaced. The previous guest directory is saved at $gold"
+      return 1
+    fi
+    # -T: a $GUEST_DIR that something made again is not moved into.
+    if ! mv -T -- "$gold" "$GUEST_DIR"; then
+      warn "cannot put the previous guest directory back at $GUEST_DIR. It is saved at $gold"
+      return 1
+    fi
+    gold=""
+  }
+  cleanup_guest() {
+    [ -n "$gtmp" ] && [ "$gtmp" != / ] || return 1
+    if restore_guest; then
+      rm -rf -- "$gtmp"
+    else
+      rm -rf -- "$gtmp/new" "$gtmp/$gname"
+    fi
+    cleanup_release
+  }
+  trap cleanup_guest EXIT
+
+  if ! download_file "$gurl" "$gtmp/$gname"; then
+    guest_fallback "could not download $gurl."
+    return 0
+  fi
+
+  verify_asset "$gname" "$gtmp/$gname"
+
+  mkdir "$gtmp/new"
+  if ! tar -xzf "$gtmp/$gname" -C "$gtmp/new" || [ ! -d "$gtmp/new/agent" ]; then
+    guest_fallback "$gname did not unpack into a guest directory."
+    return 0
+  fi
+
+  # Take the old bundle out of the search path before publishing vmlab.
+  if [ -e "$GUEST_DIR" ] || [ -L "$GUEST_DIR" ]; then
+    [ "$(stat -c %d:%i -- "$GUEST_DIR")" = "$previous_guest" ] \
+      || err "guest directory changed while downloading: $GUEST_DIR"
+    if [ -e "$BIN_DIR/vmlab" ]; then
+      previous_cli="$(stat -c %d:%i -- "$BIN_DIR/vmlab")"
+    fi
+    gold="$gtmp/old"
+    mv -T -- "$GUEST_DIR" "$gold" || err "cannot move the old $GUEST_DIR aside."
+  fi
+  guest_ready=1
+}
+
+if [ "$NO_GUEST" -eq 0 ]; then
+  prepare_guest
+fi
+
 # Finish both copies before touching the installed binaries. The final
 # renames stay on the destination filesystem even when TMPDIR is elsewhere.
 bin_stage="$(mktemp -d -- "$BIN_DIR/.vmlab-install.XXXXXX")"
@@ -366,19 +475,16 @@ bin_stage="$(mktemp -d -- "$BIN_DIR/.vmlab-install.XXXXXX")"
     chmod 0700 "$bin_stage/vmlab-fastpath"
   fi
 
-  # No helper from this release: the helper of an earlier install, which may
-  # still hold file capabilities, goes away before the new vmlab arrives. Its
-  # daemons would start it otherwise, an older privileged binary than the user
-  # was told about. Removing the file removes its capabilities with it.
-  if [ -z "$HELPER" ]; then
-    old_helper="$BIN_DIR/vmlab-fastpath"
-    if [ -e "$old_helper" ] || [ -L "$old_helper" ]; then
-      rm -f -- "$old_helper" \
-        || err "this release gave no $helper_asset, and the vmlab-fastpath of the earlier install at $old_helper cannot be removed. Nothing was installed. Remove it and install again."
-      warn "this release gave no $helper_asset, so the eBPF fast path stays off; the userspace network fabric needs no privilege. Removed the vmlab-fastpath of the earlier install ($old_helper) and its capabilities with it: it is not the helper of this vmlab."
-    else
-      warn "this release has no $helper_asset, so the eBPF fast path stays off; the userspace network fabric needs no privilege."
+  # An interruption between renames may leave no helper (userspace
+  # networking still works), but never the previous capable helper.
+  old_helper="$BIN_DIR/vmlab-fastpath"
+  if [ -e "$old_helper" ] || [ -L "$old_helper" ]; then
+    rm -f -- "$old_helper" || err "cannot remove the previous helper at $old_helper."
+    if [ -z "$HELPER" ]; then
+      warn "this release gave no $helper_asset. Removed the vmlab-fastpath of the earlier install ($old_helper). The eBPF fast path stays off."
     fi
+  elif [ -z "$HELPER" ]; then
+    warn "this release has no $helper_asset, so the eBPF fast path stays off; the userspace network fabric needs no privilege."
   fi
 
   mv -fT -- "$bin_stage/vmlab" "$BIN_DIR/vmlab"
@@ -393,6 +499,28 @@ bin_stage="$(mktemp -d -- "$BIN_DIR/.vmlab-install.XXXXXX")"
   rm -rf -- "$bin_stage"
   [ "$result" = done ]
 )
+
+if [ "$guest_ready" -eq 1 ]; then
+  if ! mv -T -- "$gtmp/new" "$GUEST_DIR"; then
+    err "cannot move the new guest assets into $GUEST_DIR. Run the installer again."
+  fi
+  gold=""
+  rm -rf -- "$gtmp"
+  trap cleanup_release EXIT
+
+  printf 'Installed guest assets: %s\n' "$(ls "$GUEST_DIR" | tr '\n' ' ')"
+
+  # vmlab searches $VMLAB_GUEST_ASSET_DIR, then /usr/share/vmlab/guest, then
+  # the per-user directory — say so when this install is not the one it finds.
+  default_dir="${XDG_DATA_HOME:-$HOME/.local/share}/vmlab/guest"
+  if [ -n "${VMLAB_GUEST_ASSET_DIR:-}" ] && [ "$VMLAB_GUEST_ASSET_DIR" != "$GUEST_DIR" ]; then
+    printf 'Note: VMLAB_GUEST_ASSET_DIR=%s is set and takes precedence over %s.\n' "$VMLAB_GUEST_ASSET_DIR" "$GUEST_DIR"
+  elif [ "$GUEST_DIR" != "$default_dir" ] && [ "$GUEST_DIR" != /usr/share/vmlab/guest ]; then
+    printf 'Note: vmlab does not look in %s by itself; set VMLAB_GUEST_ASSET_DIR=%s\n' "$GUEST_DIR" "$GUEST_DIR"
+  elif [ "$GUEST_DIR" = "$default_dir" ] && [ -d /usr/share/vmlab/guest ]; then
+    printf 'Note: /usr/share/vmlab/guest exists and takes precedence over %s.\n' "$GUEST_DIR"
+  fi
+fi
 
 printf 'Installed: %s\n' "$("$BIN_DIR/vmlab" --version 2>/dev/null || echo "$BIN_DIR/vmlab")"
 
@@ -558,127 +686,6 @@ fastpath_caps() {
 }
 
 fastpath_caps
-
-# ── Guest assets ────────────────────────────────────────────────────────────
-# The container micro-VM kernel/initramfs, every in-guest agent build and the
-# bundled UEFI firmware, as one tarball from the same release: a lab container
-# and a template build both need them from the host, and a UEFI VM boots the
-# bundled firmware before the host's own OVMF. Nothing here can fail the
-# install — the binary is already in place — so every failure is a warning
-# naming the source-build fallback.
-guest_fallback() {
-  warn "$1
-The vmlab binary is installed; the guest assets are not. A VM cloned from a
-published template needs none (a UEFI one falls back to the host's OVMF), but
-a lab container and a template build both do. Build them from source instead:
-  git clone https://github.com/$REPO && cd vmlab && just guest-install"
-}
-
-install_guest() {
-  [ -n "$GUEST_DIR" ] && [ "$GUEST_DIR" != / ] || err "unsafe guest directory"
-  # Never delete an arbitrary directory supplied through --guest-dir. Adopt
-  # older unmarked installs only when ownership and the bundle layout match.
-  if [ -e "$GUEST_DIR" ] || [ -L "$GUEST_DIR" ]; then
-    if [ -L "$GUEST_DIR" ] || [ ! -d "$GUEST_DIR" ] \
-      || [ "$(stat -c %u -- "$GUEST_DIR" 2>/dev/null || true)" != "$(id -u)" ]; then
-      guest_fallback "refusing to replace symlink or non-owned guest directory $GUEST_DIR."
-      return 0
-    fi
-    if [ ! -d "$GUEST_DIR/agent" ] || [ ! -d "$GUEST_DIR/firmware" ] \
-      || [ ! -f "$GUEST_DIR/agent/linux-x86_64/vmlab-agent" ] \
-      || [ ! -f "$GUEST_DIR/x86_64/vmlinuz" ] \
-      || [ ! -f "$GUEST_DIR/x86_64/initramfs.img" ]; then
-      guest_fallback "refusing to replace unrelated guest directory $GUEST_DIR: expected the vmlab guest bundle layout."
-      return 0
-    fi
-    touch "$GUEST_DIR/.vmlab-guest" || { guest_fallback "cannot mark $GUEST_DIR."; return 0; }
-  fi
-  gname="vmlab-guest-${ver}.tar.gz"
-  gurl="$BASE_URL/$tag/$gname"
-  printf '\nInstalling guest assets to %s\n' "$GUEST_DIR"
-
-  # Staged beside the target, so the swap below is a rename on one filesystem.
-  gparent="$(dirname "$GUEST_DIR")"
-  mkdir -p "$gparent" || { guest_fallback "cannot create $gparent"; return 0; }
-  gtmp="$(mktemp -d "$gparent/.vmlab-guest.XXXXXX")" \
-    || { guest_fallback "cannot create a staging directory in $gparent"; return 0; }
-  [ -n "$gtmp" ] && [ -d "$gtmp" ] && [ "$gtmp" != / ] \
-    || { guest_fallback "the staging directory in $gparent is missing"; return 0; }
-  # The old guest directory while it is moved aside, else empty. It may be a
-  # long source build (`just guest-install`), so no exit deletes it: it goes
-  # back to $GUEST_DIR, or it stays in the staging directory under a name the
-  # warning gives.
-  gold=""
-  gkept=0
-  restore_guest() {
-    [ -n "$gold" ] || return 0
-    [ "$gkept" -eq 0 ] || return 1
-    # -T: a $GUEST_DIR that something made again is not moved into.
-    if { [ -e "$gold" ] || [ -L "$gold" ]; } && ! mv -T -- "$gold" "$GUEST_DIR"; then
-      gkept=1
-      warn "cannot put the previous guest directory back at $GUEST_DIR. It is saved at $gold"
-      return 1
-    fi
-    gold=""
-  }
-  cleanup_guest() {
-    [ -n "$gtmp" ] && [ "$gtmp" != / ] || return 1
-    if restore_guest; then
-      rm -rf -- "$gtmp"
-    else
-      rm -rf -- "$gtmp/new" "$gtmp/$gname"
-    fi
-    cleanup_release
-  }
-  trap cleanup_guest EXIT
-
-  if ! download_file "$gurl" "$gtmp/$gname"; then
-    guest_fallback "could not download $gurl."
-    return 0
-  fi
-
-  verify_asset "$gname" "$gtmp/$gname"
-
-  mkdir "$gtmp/new"
-  if ! tar -xzf "$gtmp/$gname" -C "$gtmp/new" || [ ! -d "$gtmp/new/agent" ]; then
-    guest_fallback "$gname did not unpack into a guest directory."
-    return 0
-  fi
-  touch "$gtmp/new/.vmlab-guest"
-
-  # Swap: the old directory moves aside whole (nothing from an older version
-  # survives in the new one), the new one renames into its place, and the old
-  # one is removed. `gold` is set before the first rename and cleared after
-  # the second, so a failure or a signal anywhere between them reaches
-  # restore_guest, here or in the exit trap.
-  if [ -e "$GUEST_DIR" ] || [ -L "$GUEST_DIR" ]; then
-    gold="$gtmp/old"
-    mv -T -- "$GUEST_DIR" "$gold" || { guest_fallback "cannot move the old $GUEST_DIR aside."; return 0; }
-  fi
-  if ! mv -T -- "$gtmp/new" "$GUEST_DIR"; then
-    restore_guest || true
-    guest_fallback "cannot move the new guest assets into $GUEST_DIR."
-    return 0
-  fi
-  gold=""
-  rm -rf -- "$gtmp"
-  trap cleanup_release EXIT
-
-  printf 'Installed guest assets: %s\n' "$(ls "$GUEST_DIR" | tr '\n' ' ')"
-
-  # vmlab searches $VMLAB_GUEST_ASSET_DIR, then /usr/share/vmlab/guest, then
-  # the per-user directory — say so when this install is not the one it finds.
-  default_dir="${XDG_DATA_HOME:-$HOME/.local/share}/vmlab/guest"
-  if [ -n "${VMLAB_GUEST_ASSET_DIR:-}" ] && [ "$VMLAB_GUEST_ASSET_DIR" != "$GUEST_DIR" ]; then
-    printf 'Note: VMLAB_GUEST_ASSET_DIR=%s is set and takes precedence over %s.\n' "$VMLAB_GUEST_ASSET_DIR" "$GUEST_DIR"
-  elif [ "$GUEST_DIR" != "$default_dir" ] && [ "$GUEST_DIR" != /usr/share/vmlab/guest ]; then
-    printf 'Note: vmlab does not look in %s by itself; set VMLAB_GUEST_ASSET_DIR=%s\n' "$GUEST_DIR" "$GUEST_DIR"
-  elif [ "$GUEST_DIR" = "$default_dir" ] && [ -d /usr/share/vmlab/guest ]; then
-    printf 'Note: /usr/share/vmlab/guest exists and takes precedence over %s.\n' "$GUEST_DIR"
-  fi
-}
-
-[ "$NO_GUEST" -eq 1 ] || install_guest
 
 # ── Runtime tools ───────────────────────────────────────────────────────────
 # vmlab bundles none of these: it looks each one up on PATH the first time it
