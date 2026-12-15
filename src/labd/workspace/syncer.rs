@@ -5623,7 +5623,10 @@ mod tests {
         syncers.start(ws, OneFake::new(guest), events).await;
         let halt = halt_of(&syncers, "dev01").await.unwrap();
         let syncer = syncers.get("dev01").await.unwrap();
-        let report = syncer.resolve(halt.paths(), Winner::Guest).await.unwrap();
+        let report = syncer
+            .resolve(halt.paths(), None, Winner::Guest)
+            .await
+            .unwrap();
         assert_eq!(
             std::fs::read_to_string(path).unwrap(),
             "guest",
