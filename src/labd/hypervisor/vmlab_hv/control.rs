@@ -1051,7 +1051,7 @@ mod tests {
         tokio::select! {
             biased;
             _ = input.send_keys(&["shift"]) => panic!("chord completed before cancellation"),
-            _ = tokio::task::yield_now() => {}
+            _ = std::future::ready(()) => {}
         }
         eventually("key release", || display.inputs.lock().unwrap().len() >= 2).await;
         assert_eq!(

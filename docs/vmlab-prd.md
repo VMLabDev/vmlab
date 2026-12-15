@@ -3102,7 +3102,11 @@ shape and position, resizes, keys by QEMU qcode and an absolute pointer. Screens
 OCR, image matching, `send_keys`, `type_text` and the mouse use it, and so
 does the console recorder (§11.1), which reconnects across a restart or a
 restore like it does to RFB and draws the guest's own pointer where the guest
-puts it. vmlab-hv serves RFB on `vnc.sock` beside it for human viewers, so
+puts it. Scripted input uses the native socket even for a VNC input profile.
+Once a chord, click or drag starts, the daemon finishes the release even if
+the caller cancels. A disconnect releases that connection's held input.
+RFB pointer motion reports button changes only, with wheel steps handled
+separately. vmlab-hv serves RFB on `vnc.sock` beside it for human viewers, so
 `vmlab console` and `gui = true` work unchanged. An RFB connection requests
 CPU copies of frames only after the viewer sends ClientInit. The RFB server
 ignores keysyms outside its US keyboard map and logs a warning on the first
