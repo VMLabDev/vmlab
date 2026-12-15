@@ -36,7 +36,7 @@ page cmd_console {
 
   p <<DOC
     A running template build's VM is reachable the same way, as
-    `build-<arch>-<name>/build`; `vmlab template status` prints the
+    `build-<arch>-<name>/build` or `build-variant-<hash>/build`; `vmlab template status` prints the
     reference (see [vmlab template](cmd_template)).
   DOC
 
