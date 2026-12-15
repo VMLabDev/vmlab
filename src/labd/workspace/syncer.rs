@@ -6770,9 +6770,9 @@ mod tests {
             })
         );
         assert!(
-            events.iter().any(|(name, data)| {
-                name == "workspace.refused" && data["path"] == "big.bin"
-            })
+            events
+                .iter()
+                .any(|(name, data)| { name == "workspace.refused" && data["path"] == "big.bin" })
         );
     }
 
