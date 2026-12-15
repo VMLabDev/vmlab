@@ -567,12 +567,16 @@ These have no test proposed, so they are not in the list.
   (`guest.rs:150-166`). A guest file with mode `0777` makes the canonical file
   writable by every host user. A guest file with mode `000` makes it
   unreadable to the syncer itself.
-- **N6. `destroy_machine` removes the disks, then the ledger, and ignores a
-  failed removal** (`lab.rs:1586-1594`). A crash between the two leaves a
+- **N6 (fixed, card #2385).** Machine destroy now removes the ledger first
+  and reports failure before deleting disks. Previously `destroy_machine`
+  removed the disks, then the ledger, and ignored a
+  failed removal (`lab.rs:1586-1594`). A crash between the two leaves a
   ledger about a tree that is gone. A new clone then meets confirmed
   agreements for paths it does not hold, and halts on each. That is safe and
   confusing.
-- **N7. A ledger about another workspace is dropped whole**
+- **N7 (fixed, card #2385).** Pending work now blocks syncing under new
+  roots and remains visible to offline checks. Previously a ledger about
+  another workspace was dropped whole
   (`ledger.rs:285-303`), with its `reseed_owed` and `halted`. Editing
   `@dev(workspace_guest = …)` between an offline restore and the next `up`
   gets there. The new guest root then takes the first-sync path, which halts
