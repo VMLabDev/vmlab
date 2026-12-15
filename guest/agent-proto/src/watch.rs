@@ -30,6 +30,7 @@
 //! stat-walk, so the loss self-heals through a path that has to exist
 //! anyway).
 
+use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 
 /// Cap on the guest's dirty set. Without one, a container micro-VM's set is
@@ -48,15 +49,13 @@ pub fn dirty_path_bytes(path: &str) -> usize {
     path.len().saturating_mul(6).saturating_add(256)
 }
 
-/// Largest single record either side accepts, a decoder-buffer bound rather
-/// than a policy: a full [`DIRTY_SET_CAP`] batch of long paths fits with room
-/// to spare, and anything larger is a desynced stream.
-pub const MAX_RECORD: usize = 32 * 1024 * 1024;
+/// The per-path allowance includes enough space for the batch envelope.
+pub const MAX_RECORD: usize = DIRTY_SET_BYTES;
 
 /// One record on a watch channel. Each variant travels in one direction
 /// only; a receiver that sees a wrong-direction record treats the channel as
 /// desynced.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "record", rename_all = "snake_case")]
 pub enum WatchRecord {
     /// **agent→host**, unsolicited: the dirty set went empty → non-empty.
@@ -74,6 +73,70 @@ pub enum WatchRecord {
     /// subtree that vanished without per-child events) collapses to this one
     /// value: the host runs a stat-walk and never needs to know which fired.
     Rescan,
+}
+
+// Serde's derived internally tagged enum buffers the entire JSON value
+// before dispatching to a variant. Decode fields directly so even entries
+// preceding the tag are budgeted as they arrive.
+impl<'de> Deserialize<'de> for WatchRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum Tag {
+            Dirty,
+            Drain,
+            Batch,
+            Rescan,
+        }
+
+        #[derive(Deserialize)]
+        struct Record {
+            record: Tag,
+            entries: Option<BatchEntries>,
+        }
+
+        let Record { record, entries } = Record::deserialize(deserializer)?;
+        Ok(match record {
+            Tag::Dirty => Self::Dirty,
+            Tag::Drain => Self::Drain,
+            Tag::Rescan => Self::Rescan,
+            Tag::Batch => Self::Batch {
+                entries: entries.ok_or_else(|| D::Error::missing_field("entries"))?.0,
+            },
+        })
+    }
+}
+
+struct BatchEntries(Vec<StatRecord>);
+
+impl<'de> Deserialize<'de> for BatchEntries {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EntriesVisitor;
+
+        impl<'de> Visitor<'de> for EntriesVisitor {
+            type Value = BatchEntries;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an array of watch entries")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                let mut remaining = DIRTY_SET_BYTES;
+                while let Some(entry) = seq.next_element::<StatRecord>()? {
+                    let cost = dirty_path_bytes(&entry.path);
+                    if entries.len() >= DIRTY_SET_CAP || cost > remaining {
+                        return Err(A::Error::custom("watch batch exceeds dirty set cap"));
+                    }
+                    remaining -= cost;
+                    entries.push(entry);
+                }
+                Ok(BatchEntries(entries))
+            }
+        }
+
+        deserializer.deserialize_seq(EntriesVisitor)
+    }
 }
 
 /// One path's state. Absent `stat` is a **tombstone**: nothing is at `path`
@@ -134,7 +197,7 @@ pub fn encode_record(record: &WatchRecord) -> Vec<u8> {
 /// [`next_record`](Self::next_record) until it yields `None`.
 #[derive(Debug, Default)]
 pub struct RecordDecoder {
-    buf: Vec<u8>,
+    buf: crate::DecodeBuffer,
 }
 
 impl RecordDecoder {
@@ -143,7 +206,7 @@ impl RecordDecoder {
     }
 
     pub fn push(&mut self, bytes: &[u8]) {
-        self.buf.extend_from_slice(bytes);
+        self.buf.push(bytes);
     }
 
     /// The next complete record, or `None` while more bytes are needed. An
@@ -163,7 +226,7 @@ impl RecordDecoder {
         }
         let record = serde_json::from_slice(&self.buf[4..4 + len])
             .map_err(|e| format!("undecodable watch record: {e}"));
-        self.buf.drain(..4 + len);
+        self.buf.advance(4 + len);
         Ok(Some(record?))
     }
 }
@@ -249,6 +312,28 @@ mod tests {
             .unwrap(),
             r#"{"record":"batch","entries":[{"path":"a","stat":{"kind":"dir","size":0,"mtime_ns":1}}]}"#
         );
+    }
+
+    #[test]
+    fn watch_length_is_bounded_by_the_dirty_set_budget() {
+        let mut dec = RecordDecoder::new();
+        dec.push(&(DIRTY_SET_BYTES as u32 + 1).to_le_bytes());
+        assert!(dec.next_record().is_err());
+    }
+
+    #[test]
+    fn small_wire_records_cannot_expand_past_the_dirty_set_budget() {
+        let entry = StatRecord::tombstone("a");
+        let count = DIRTY_SET_BYTES / dirty_path_bytes(&entry.path);
+        for n in [count, count + 1] {
+            let wire = encode_record(&WatchRecord::Batch {
+                entries: vec![entry.clone(); n],
+            });
+            assert!(wire.len() < DIRTY_SET_BYTES);
+            let mut dec = RecordDecoder::new();
+            dec.push(&wire);
+            assert_eq!(dec.next_record().is_ok(), n == count);
+        }
     }
 
     #[test]

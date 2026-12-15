@@ -2204,7 +2204,11 @@ whole-tree rather than locally (`IN_Q_OVERFLOW` is queue-wide; a recursive
 the agent's dirty set must be **capped** or a micro-VM's set is an unbounded
 allocation. All three sources collapse to a single `Rescan` value replacing the
 batch, and the host runs the stat-walk; it never needs to know which fired. The
-cap doubles as the batch bound, so a drain never needs pagination. **The rescan
+cap doubles as the batch bound, so a drain never needs pagination. Both ends
+limit a batch to 20,000 paths and a 4 MiB budget, charging six bytes per
+UTF-8 path byte plus 256 bytes per entry for escaping, metadata and framing.
+The host decodes one watch record at a time. A JSON length over 4 MiB or a
+batch over budget fails the channel and forces a stat-walk. **The rescan
 is a barrier in both directions, not a background task** — this is the
 non-obvious half. Between the overflow and the completed walk the host does not
 know the guest moved; if it kept propagating host→guest it would see "host

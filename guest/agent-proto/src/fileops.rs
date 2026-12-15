@@ -350,7 +350,7 @@ pub fn encode_record<T: Serialize>(msg: &T, payload: &[u8]) -> Vec<u8> {
 /// [`next_record`](Self::next_record) until it yields `None`.
 #[derive(Debug, Default)]
 pub struct RecordDecoder {
-    buf: Vec<u8>,
+    buf: crate::DecodeBuffer,
 }
 
 impl RecordDecoder {
@@ -359,7 +359,7 @@ impl RecordDecoder {
     }
 
     pub fn push(&mut self, bytes: &[u8]) {
-        self.buf.extend_from_slice(bytes);
+        self.buf.push(bytes);
     }
 
     /// The next complete record and its raw payload, or `None` while more
@@ -388,7 +388,7 @@ impl RecordDecoder {
         let parsed: Result<T, String> = serde_json::from_slice(&self.buf[8..8 + meta])
             .map_err(|e| format!("undecodable fileops record: {e}"));
         let payload = self.buf[8 + meta..8 + meta + data].to_vec();
-        self.buf.drain(..8 + meta + data);
+        self.buf.advance(8 + meta + data);
         Ok(Some((parsed?, payload)))
     }
 }
