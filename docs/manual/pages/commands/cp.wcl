@@ -46,6 +46,10 @@ page cmd_cp {
     A pull copies one guest file to the host path. When the host destination
     is an existing directory the guest file's name is kept under it. It
     prints `pulled <bytes> bytes to <path>`.
+    Use a host path without symlinks, including in parent directories.
+    For a regular file, the host needs space to stage the complete copy
+    before replacing the old one. It must be able to measure free space
+    and reserves 5% of capacity, capped at 1 GiB and half the available space.
   DOC
 
   p <<DOC
