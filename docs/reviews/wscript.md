@@ -463,11 +463,9 @@ review.
   drops events without a log line, and a handler that causes its own event
   (a restart inside a `vm.started` handler) loops for ever. Each run builds
   the context and compiles the script again (`runner.rs:190-193`).
-- N4. Guest text reaches the operator's terminal unchanged. `lab.log(r.stdout)`
-  sends what the guest printed to the `up` stream. I found no filter for
-  escape sequences on that path by search (`src/cli`, `src/proto`,
-  `src/labd/provisioning.rs`). `vmlab exec` has the same property, so it is
-  not a script fault.
+- N4. Fixed in #2411. The CLI escapes control characters in streamed
+  script and provision output, including `lab.log(r.stdout)`, and when
+  displaying saved logs. Script values retain the original guest text.
 - N5. Fixed in card #2371. `seg.forward` now returns the bound host port,
   including automatic ports and ports shifted under worktree isolation
   (`src/scripting/runner.rs`, `SegmentHandle::add_forward`). A script forward

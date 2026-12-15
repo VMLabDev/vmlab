@@ -553,7 +553,15 @@ SRC
     driver bundles and payloads reach a guest that has no network. Built
     images land in the lab's `.vmlab/media` and are content-addressed by a
     digest over the folder's contents, the kind and the label, so an
-    unchanged folder never rebuilds.
+    unchanged folder reuses its cached image. Each successful lookup or
+    build removes abandoned temporary files and images last accessed at
+    least 30 days ago, including their seals.
+  DOC
+
+  p <<DOC
+    The cache directory has mode 0700. Images and writable floppy copies
+    have mode 0600. vmlab restores these modes on reuse. Protect the
+    source folder separately if it contains sensitive answer files.
   DOC
 
   p <<DOC
