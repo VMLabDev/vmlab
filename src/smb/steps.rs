@@ -99,21 +99,17 @@ impl MountPlan {
     }
 }
 
-/// The guest OS family, from the resolved profile name (which folds in
-/// template metadata — a lab's `vm {}` block usually omits `profile`).
-///
-/// This is the *share mounting* classification, and `windows-legacy` answers
-/// [`OsHint::WindowsXp`] because an XP-era guest mounts shares very
-/// differently. It is deliberately not the same question as
-/// [`crate::labd::playbook::guest_os_of`], which picks a config-weave binary
-/// and for which XP-versus-modern is irrelevant.
-pub fn guest_os_hint(profile: Option<&str>) -> OsHint {
-    match profile {
-        Some("windows-9x") => OsHint::Windows9x,
-        Some("windows-legacy" | "windows-xp") => OsHint::WindowsXp,
-        Some(p) if p.starts_with("windows") => OsHint::Windows,
-        Some(p) if p.starts_with("macos") => OsHint::Macos,
-        _ => OsHint::Linux,
+/// Legacy Windows profiles need different mount commands.
+pub fn guest_os_hint(os: crate::profiles::GuestOs, profile: Option<&str>) -> OsHint {
+    use crate::profiles::GuestOs;
+    match os {
+        GuestOs::Windows => match profile {
+            Some("windows-9x") => OsHint::Windows9x,
+            Some("windows-legacy" | "windows-xp") => OsHint::WindowsXp,
+            _ => OsHint::Windows,
+        },
+        GuestOs::Macos => OsHint::Macos,
+        GuestOs::Linux => OsHint::Linux,
     }
 }
 
@@ -282,14 +278,25 @@ mod tests {
     /// different questions, both correctly answered.
     #[test]
     fn guest_os_hint_from_the_resolved_profile() {
-        assert_eq!(guest_os_hint(Some("windows-server")), OsHint::Windows);
-        assert_eq!(guest_os_hint(Some("windows-desktop")), OsHint::Windows);
-        assert_eq!(guest_os_hint(Some("windows-legacy")), OsHint::WindowsXp);
-        assert_eq!(guest_os_hint(Some("windows-xp")), OsHint::WindowsXp);
-        assert_eq!(guest_os_hint(Some("windows-9x")), OsHint::Windows9x);
-        assert_eq!(guest_os_hint(Some("linux-modern")), OsHint::Linux);
-        assert_eq!(guest_os_hint(Some("macos")), OsHint::Macos);
-        assert_eq!(guest_os_hint(None), OsHint::Linux);
+        use crate::profiles::GuestOs;
+        assert_eq!(
+            guest_os_hint(GuestOs::Windows, Some("desk")),
+            OsHint::Windows
+        );
+        let hint = |name: Option<&str>| {
+            guest_os_hint(
+                name.and_then(GuestOs::from_name).unwrap_or(GuestOs::Linux),
+                name,
+            )
+        };
+        assert_eq!(hint(Some("windows-server")), OsHint::Windows);
+        assert_eq!(hint(Some("windows-desktop")), OsHint::Windows);
+        assert_eq!(hint(Some("windows-legacy")), OsHint::WindowsXp);
+        assert_eq!(hint(Some("windows-xp")), OsHint::WindowsXp);
+        assert_eq!(hint(Some("windows-9x")), OsHint::Windows9x);
+        assert_eq!(hint(Some("linux-modern")), OsHint::Linux);
+        assert_eq!(hint(Some("macos")), OsHint::Macos);
+        assert_eq!(hint(None), OsHint::Linux);
     }
 
     /// The common path: make the mount point, then mount the tag — and a

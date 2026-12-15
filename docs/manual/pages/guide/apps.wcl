@@ -57,6 +57,13 @@ server, or `vmlab-hv-viewer`.
 DOC
 
   p <<'DOC'
+A waypipe or X11 session can have 64 connections at once, including ones
+still opening. If the guest announces another while all 64 are in use,
+the CLI ends the session. Each X11 client has 30 seconds to send its
+setup and authorization. A timeout closes only that connection.
+DOC
+
+  p <<'DOC'
 The step from waypipe down to X11 is the only automatic one. It happens when
 the host has no `waypipe` and has `DISPLAY` set. The command says it fell
 back, and why, on standard error. `--via waypipe`, `--via x11` and
