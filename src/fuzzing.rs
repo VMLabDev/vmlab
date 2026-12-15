@@ -292,11 +292,13 @@ pub fn rfb_client(data: &[u8]) {
     let Some((&mode, server)) = data.split_first() else {
         return;
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .expect("a current-thread runtime builds");
-    runtime.block_on(async {
+    thread_local! {
+        static RUNTIME: tokio::runtime::Runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a current-thread runtime builds");
+    }
+    RUNTIME.with(|runtime| runtime.block_on(async {
         let Ok(mut client) = VncClient::handshake(ServerBytes(server)).await else {
             return;
         };
@@ -369,7 +371,7 @@ pub fn rfb_client(data: &[u8]) {
             let _ = core.tick(at);
         }
         let _ = core.finish(at + std::time::Duration::from_millis(40));
-    });
+    }));
 }
 
 /// The recorder core (P51) driven by a script of the events its two sources
@@ -395,7 +397,7 @@ pub fn record_core(data: &[u8]) {
     }
     let mut at = Duration::ZERO;
     while !r.0.is_empty() {
-        // Time runs forward by up to about a second between events, or a
+        // Time runs forward by up to about two seconds between events, or a
         // little backward, which the core must tolerate.
         let step = r.u16();
         at = if step & 0x8000 == 0 {
@@ -403,7 +405,9 @@ pub fn record_core(data: &[u8]) {
         } else {
             at.saturating_sub(Duration::from_millis(u64::from(step & 0xff)))
         };
-        if at > Duration::from_secs(120) {
+        // Each interval composes a frame: a long clock costs time, not
+        // coverage.
+        if at > Duration::from_secs(10) {
             break;
         }
         match r.byte() % 10 {
