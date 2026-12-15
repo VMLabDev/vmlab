@@ -124,11 +124,39 @@ pub enum FirmwareKind {
     Seabios,
 }
 
+/// Guest family used by validation, hardware selection and guest commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestOs {
+    Linux,
+    Windows,
+    Macos,
+}
+
+impl GuestOs {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            p if p.starts_with("windows") => Some(Self::Windows),
+            p if p.starts_with("linux") => Some(Self::Linux),
+            p if p.starts_with("macos") => Some(Self::Macos),
+            _ => None,
+        }
+    }
+}
+
+impl Profile {
+    /// Older profiles signal their family through their name. Leave an
+    /// unclassified profile unknown until a runtime command needs a default.
+    pub fn guest_os(&self) -> Option<GuestOs> {
+        self.family.or_else(|| GuestOs::from_name(&self.name))
+    }
+}
+
 /// One guest OS profile. Every field is optional: `custom` assumes nothing
 /// (PRD §5.3) and the QEMU defaults apply for whatever stays unset.
 #[derive(Debug, Clone, Default)]
 pub struct Profile {
     pub name: String,
+    pub family: Option<GuestOs>,
     /// Human-readable summary from the profile's WCL `description`. Nothing
     /// surfaces it yet (there is no `profile list` verb); parsed for schema
     /// parity.
@@ -299,6 +327,16 @@ fn extract_profile(b: &Block, issues: &mut IssueList) -> Option<Profile> {
     let name = r.label();
     let profile = Profile {
         name: String::new(),
+        family: r
+            .keyword(
+                "family",
+                &[
+                    ("windows", GuestOs::Windows),
+                    ("linux", GuestOs::Linux),
+                    ("macos", GuestOs::Macos),
+                ],
+            )
+            .unspan(),
         description: r.string("description").unspan(),
         machine: r
             .keyword("machine", &[("q35", Machine::Q35), ("pc", Machine::I440fx)])
@@ -795,6 +833,21 @@ profile "freebsd" { machine = "q35" firmware = "seabios" }
         let source = format!("import <vmlab-profile.wcl>\n{body}");
         let err = parse_profiles(&source, "p.wcl").expect_err("profile should be rejected");
         format!("{err:#}")
+    }
+
+    #[test]
+    fn family_overrides_the_name_and_unknown_profiles_stay_unclassified() {
+        let source = r#"import <vmlab-profile.wcl>
+profile "windows-test" { family = "linux" }
+profile "desktop" { family = "macos" }
+profile "custom" {}
+"#;
+        let profiles = parse_profiles(source, "p.wcl").unwrap();
+        assert_eq!(profiles[0].guest_os(), Some(GuestOs::Linux));
+        assert_eq!(profiles[1].guest_os(), Some(GuestOs::Macos));
+        assert_eq!(profiles[2].guest_os(), None);
+        let err = profile_err(r#"profile "x" { family = "other" }"#);
+        assert!(err.contains("`family` must be one of windows, linux, macos"));
     }
 
     #[test]

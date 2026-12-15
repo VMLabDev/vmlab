@@ -44,8 +44,8 @@ DOC
   }
 
   p <<'DOC'
-The profile's name also classifies the guest: `windows…` is Windows-family,
-`linux…` Linux-family and `macos…` macOS-family. That is what the `login {}`
+Set `family = "windows"`, `"linux"` or `"macos"` in a profile to classify the
+guest. If omitted, vmlab uses the matching profile name prefix. That is what the `login {}`
 validation rules, the Windows preconditions of the workspace syncer, how a
 share mounts and how a playbook finds config-weave key on. A profile does not install the agent; that happens
 once, at template build, when the build stages the agent binaries on the

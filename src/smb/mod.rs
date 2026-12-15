@@ -733,7 +733,8 @@ mod tests {
     #[test]
     fn a_windows_9x_share_gets_no_modern_windows_step() {
         let lab = sample();
-        let steps = lab.mount_plan("xp", guest_os_hint(Some("windows-9x")));
+        let hint = guest_os_hint(crate::profiles::GuestOs::Windows, Some("windows-9x"));
+        let steps = lab.mount_plan("xp", hint);
         assert!(
             steps
                 .iter()

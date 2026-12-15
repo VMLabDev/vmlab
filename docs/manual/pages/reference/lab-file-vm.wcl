@@ -160,7 +160,7 @@ SRC
     li "`secure_boot_keys` (other than `microsoft`) or `secure_boot_vars` is rejected where secure boot resolves off, naming the layer each side came from. A key store inherited from below the layer that turned secure boot off is not an error. The two are rejected together on one block, and `secure_boot_vars` must name an existing file."
     li "A VM with `share {}` blocks that are not `transport = \"virtiofs\"` needs at least one `nic {}`, because SMB is reachable only over a segment."
     li "A `playbook {}` on a VM whose arch is known to be something other than `x86_64` is rejected unless it names a `guest_bin`; config-weave ships guest binaries for x86_64 only."
-    li "A `playbook {}` on a macOS guest (a profile named `macos…`) is rejected unless it names a `guest_bin`; config-weave ships no macOS binary."
+    li "A `playbook {}` on a macOS guest is rejected unless it names a `guest_bin`; config-weave ships no macOS binary."
   }
   code wcl {
     filename    = "examples/mixed-lab/vmlab.wcl"

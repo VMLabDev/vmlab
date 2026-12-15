@@ -49,26 +49,12 @@ fn unshared(machine: &str) -> String {
 pub const NO_GRAPHICAL_SESSION: &str =
     "no graphical session: neither WAYLAND_DISPLAY nor DISPLAY is set";
 
-/// Which guest family a machine belongs to, as far as sharing an app goes:
-/// Windows when its effective profile name starts with `windows`, macOS when
-/// it starts with `macos`, else Linux (the same rule as `labd::guest_os`). A
-/// container is Linux.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GuestFamily {
-    Linux,
-    Windows,
-    /// No window protocol vmlab carries runs on macOS, so it shares none.
-    Macos,
-}
+pub use crate::profiles::GuestOs as GuestFamily;
 
 impl GuestFamily {
-    /// The family of a machine whose effective profile is `profile`.
+    /// Compatibility fallback for callers with only a profile name.
     pub fn of_profile(profile: Option<&str>) -> Self {
-        match profile {
-            Some(p) if p.starts_with("windows") => Self::Windows,
-            Some(p) if p.starts_with("macos") => Self::Macos,
-            _ => Self::Linux,
-        }
+        profile.and_then(Self::from_name).unwrap_or(Self::Linux)
     }
 
     fn noun(self) -> &'static str {
