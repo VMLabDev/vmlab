@@ -64,10 +64,8 @@ pub struct State {
     /// A symlink's target string, verbatim. Content like any other, and never
     /// translated across the seam.
     pub target: Option<String>,
-    /// This side holds a file the size guard is going to refuse, so it was
-    /// **never hashed** — the guard fires before the transfer, and hashing
-    /// four gigabytes to then refuse them is the same wasted ten minutes in a
-    /// different place.
+    /// The file exceeds the transfer limit. Only an explicit guest win
+    /// requires hashing an oversize host file for destination verification.
     ///
     /// It therefore cannot read as unchanged: an absent digest normally means
     /// *the pre-filter vouched for this side*, and here it means the opposite.
@@ -660,7 +658,7 @@ fn moved(now: Option<&State>, was: Option<&Agreed>) -> Moved {
             if now.kind != was.kind {
                 Moved::ReplacedByOtherKind
             } else if now.oversize {
-                // Never hashed, so its digest cannot vouch for it. Treating
+                // Normally unhashed, so its digest cannot vouch for it. Treating
                 // an unhashed file as unchanged would let a file the guard
                 // exists to refuse pass by in silence.
                 Moved::Modified
@@ -851,11 +849,11 @@ pub fn reconcile(inputs: &Inputs<'_>) -> Plan {
 
         match moving {
             None => {
-                if let Some(was) = was {
+                if let Some(current) = standing {
                     removals.push(Action::Remove {
                         direction,
                         path: path.clone(),
-                        kind: was.kind,
+                        kind: current.kind,
                     });
                 }
             }
@@ -2227,6 +2225,28 @@ mod tests {
                 path: "a.txt".into(),
                 side: Side::new(20, 900),
                 digest: "h".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn guest_deletion_removes_the_current_host_kind() {
+        let l = ledger(&[(
+            "a",
+            agreed(Kind::File, "old", Side::new(12, 100), Side::new(12, 50)),
+        )]);
+        let plan = run_resolved(
+            &tree(&[("a", dir(900))]),
+            &BTreeMap::new(),
+            &l,
+            &resolved(&[("a", Winner::Guest)]),
+        );
+        assert_eq!(
+            plan.actions,
+            vec![Action::Remove {
+                direction: Direction::ToHost,
+                path: "a".into(),
+                kind: Kind::Dir,
             }]
         );
     }

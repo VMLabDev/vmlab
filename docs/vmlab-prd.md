@@ -2304,6 +2304,11 @@ that status and requires a `yes` reply on standard input to confirm the
 entire batch, including unlisted paths. The daemon checks a digest of the
 full ordered list of paths and reasons and refuses a changed batch.
 
+With `--guest`, the syncer hashes an oversize host copy to verify it before
+replacement or deletion. The transfer limit still applies to the guest file.
+When resolving a conflict by deletion, the syncer uses the current kind of
+the entry it removes, even if that kind changed since the last agreement.
+
 **The guest-side signal is a marker file at the workspace root**, listing up to
 200 halted paths and the omitted count. The built-in ignore floor keeps the
 marker out of sync transfers. From inside the
