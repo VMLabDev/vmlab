@@ -874,7 +874,8 @@ embedded in older templates continue to compile; new scripts document and use
 ### 10.2 Segment handle
 
 ```
-seg.block(cidr, opts)    seg.unblock(rule_id)
+seg.block(cidr)          seg.unblock(rule_id)
+seg.block_port(cidr, proto, port)     # only tcp or udp, since ICMP has no ports
 seg.redirect(from, to, opts)
 seg.dns_set(name, ip)    seg.dns_sinkhole(pattern)   seg.dns_clear(...)
 seg.route_to(other_segment)          # opt-in inter-segment routing, both ways (§9.6)
@@ -953,13 +954,16 @@ m.wait_for_any([refs], opts) -> Match       #   region{x,y,w,h}, interval
 m.find_image(ref, opts) -> Match | None     # single-shot, no wait
 m.ocr(opts) -> string                       # Tesseract; opts: region, scale,
                                             #   layout
-m.wait_for_text(pattern, opts) -> TextMatch # OCR-based wait, regex pattern
+m.wait_for_text(pattern, timeout_secs) -> TextMatch # regex pattern
+m.wait_for_text_opts(pattern, timeout_secs, opts) -> TextMatch
 m.record(path, opts) -> Recording           # console video (§11.1); opts: fps,
                                             #   size, compress_idle, timeline,
                                             #   max_duration; r.stop() -> path
 ```
 
 OCR reads the frame (or the region) in greyscale, enlarged `scale` times (1–4, default 3) with a Lanczos3 filter and capped at 16.4 MP, because tesseract misreads console-sized fonts at their own size; `layout` picks tesseract's page segmentation: `block` (psm 6, the default), `sparse` (11), `line` (7) or `auto` (3).
+
+Both text waits include capture and OCR in one timeout. Even the first OCR result must arrive before the deadline. A zero timeout skips capture for text waits and allows one check for `wait_for_image`.
 
 Reference images are paths relative to the lab (convention: `images/` beside `vmlab.wcl`). Matching is normalised template matching with a finite similarity threshold from 0 to 1 inclusive (default 0.9). `Match` carries location + score, so a found image can anchor a relative mouse click. `TextMatch` carries only the matched text.
 
