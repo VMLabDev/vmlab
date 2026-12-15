@@ -9,6 +9,7 @@ use crate::util::{Result, read_in_root};
 pub struct ResolvedUser {
     pub uid: u32,
     pub gid: u32,
+    pub supplementary: Vec<u32>,
     /// Home directory from passwd, when the user was found there (drives the
     /// HOME default in the container env).
     pub home: Option<String>,
@@ -69,31 +70,23 @@ pub fn resolve_user(spec: &str, passwd: &str, group: &str) -> Result<ResolvedUse
     }
 
     let entries = parse_passwd(passwd);
-    let mut resolved = if let Ok(uid) = user_part.parse::<u32>() {
-        match entries.iter().find(|e| e.uid == uid) {
-            Some(e) => ResolvedUser {
-                uid,
-                gid: e.gid,
-                home: Some(e.home.clone()),
-            },
-            None => ResolvedUser {
-                uid,
-                gid: 0,
-                home: None,
-            },
-        }
+    let (uid, entry) = if let Ok(uid) = user_part.parse::<u32>() {
+        (uid, entries.iter().find(|e| e.uid == uid))
     } else {
         let e = entries
             .iter()
             .find(|e| e.name == user_part)
             .ok_or(format!("user {user_part:?} not found in /etc/passwd"))?;
-        ResolvedUser {
-            uid: e.uid,
-            gid: e.gid,
-            home: Some(e.home.clone()),
-        }
+        (e.uid, Some(e))
     };
 
+    let mut resolved = ResolvedUser {
+        uid,
+        gid: entry.map_or(0, |e| e.gid),
+        supplementary: Vec::new(),
+        home: entry.map(|e| e.home.clone()),
+    };
+    // An explicit group replaces all image memberships.
     if let Some(g) = group_part {
         if g.is_empty() {
             return Err(format!("bad user spec {spec:?}: empty group"));
@@ -103,6 +96,22 @@ pub fn resolve_user(spec: &str, passwd: &str, group: &str) -> Result<ResolvedUse
         } else {
             find_group(group, g).ok_or(format!("group {g:?} not found in /etc/group"))?
         };
+    } else if let Some(e) = entry.filter(|e| !e.name.is_empty()) {
+        for line in group.lines() {
+            let mut fields = line.split(':');
+            let Some(gid) = fields.nth(2).and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            if gid != e.gid
+                && fields
+                    .next()
+                    .is_some_and(|members| members.split(',').any(|name| name == e.name))
+            {
+                resolved.supplementary.push(gid);
+            }
+        }
+        resolved.supplementary.sort_unstable();
+        resolved.supplementary.dedup();
     }
     Ok(resolved)
 }
@@ -133,9 +142,24 @@ mod tests {
             ResolvedUser {
                 uid: 101,
                 gid: 102,
+                supplementary: vec![33],
                 home: Some("/var/lib/nginx".into())
             }
         );
+    }
+
+    #[test]
+    fn image_memberships_require_an_exact_passwd_name_and_no_group_override() {
+        let groups = "web:x:33:other,nginx,app\nlogs:x:44:nginx\nalias:x:33:nginx\n\
+                      primary:x:102:nginx\nother:x:55:nginx2,4242\nbad:x:no:nginx\n";
+        for spec in ["nginx", "101"] {
+            let u = resolve_user(spec, PASSWD, groups).unwrap();
+            assert_eq!(u.supplementary, [33, 44]);
+        }
+        for spec in ["nginx:web", "101:44", "4242"] {
+            let u = resolve_user(spec, PASSWD, groups).unwrap();
+            assert!(u.supplementary.is_empty());
+        }
     }
 
     #[test]
@@ -160,6 +184,7 @@ mod tests {
             ResolvedUser {
                 uid: 4242,
                 gid: 0,
+                supplementary: vec![],
                 home: None
             }
         );

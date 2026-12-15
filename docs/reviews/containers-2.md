@@ -480,10 +480,10 @@ rather than faults.
   create and the write leaves an empty file, and every later start refuses
   with a message that names an empty digest. The way out is still the one
   the message gives.
-- M5. The workload's supplementary groups are its primary group only
-  (`guest/cinit/src/container.rs:159`), as the comment at `:136` says. An
-  image whose `USER` relies on a second group in `/etc/group` runs without
-  it. Docker adds those groups.
+- M5. **Fixed, card #2393.** The workload used to lose supplementary
+  memberships. `guest/cinit/src/users.rs` now resolves them from the image's
+  `/etc/group` unless a group is explicit. `guest/cinit/src/container.rs`
+  applies the same groups to the workload and its healthcheck.
 - M6. `parse_passwd` skips a row with fewer than seven fields
   (`guest/cinit/src/users.rs:31`). A hand-written `/etc/passwd` row without
   the shell field makes `user = "<name>"` fail with "not found", and the
