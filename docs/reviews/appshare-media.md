@@ -486,21 +486,14 @@ These have no proving test, or are not faults by the documents.
 - N12. Fixed in #2436. The walk keeps native paths for opening entries and
   hashes their original bytes, so a non-UTF-8 name and its lossy equivalent
   remain distinct (`src/media/hash.rs`).
-- N13. `check_capacity` (`src/media/floppy.rs:82-113`) counts clusters only.
-  It does not count the 224 entries of the root directory, the extra
-  entries of long names, or a directory with more entries than one cluster
-  holds. Such a folder passes the check and fails in `mcopy` with mtools'
-  own message. Two names that differ only in case make `mcopy` ask what to
-  do. With no terminal it copies the first file and exits 1 (run once on
-  helios with `setsid` and an empty stdin), so the build fails and does not
-  hang.
-- N14. The label is checked only at build time (`src/media/iso.rs:74-86`,
-  `src/media/floppy.rs:118-133`), not by `vmlab validate`. A lower-case
-  floppy label and its upper-case form make two cache entries with the same
-  image.
-- N15. Joliet names longer than 64 characters are shortened by the ISO
-  tool without an error (from memory), so a Windows guest can see another
-  name than the folder has.
+- N13. Fixed in #2452. Floppy preflight counts the volume label, VFAT
+  names and subdirectory growth, checks the 224 root slots and rejects
+  case collisions before formatting (`src/media/floppy.rs`).
+- N14. Fixed in #2452. Validation and the cache share the builders' label
+  checks. Floppy cache keys use uppercase labels (`src/media/mod.rs`).
+- N15. Fixed in #2452. On helios, xorriso shortened a 65-character name
+  to 64 when read with `-read_fs norock`. ISO builds now reject longer
+  components and test the Joliet listing at the limit (`src/media/iso.rs`).
 - N16. Fixed in #2419. `src/media/cache.rs` uses a 0700 cache and 0600
   images and machine floppy copies, repairing permissions on reuse.
   Source folder permissions remain the author's responsibility.

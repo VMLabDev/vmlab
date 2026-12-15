@@ -14,7 +14,7 @@ use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
 pub(super) struct Entry {
-    rel: PathBuf,
+    pub(super) rel: PathBuf,
     /// Directories have no file length.
     pub(super) file_len: Option<u64>,
 }
