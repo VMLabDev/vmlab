@@ -372,15 +372,11 @@ No proving test, or not checked far enough to be a finding.
   trace every use of the subnet in `src/labd/network.rs`.
 - N24. `memory = 0` on a `vm` passes `vmlab validate`, for the reason in
   N13: `vm_hardware` drops the resolver's error.
-- N25. The guest family that the login and path rules use is the profile's
-  name prefix (`login_family`, `src/config/validate.rs:1485-1492`). A user
-  profile for Windows that is not named `windows…` is `Unknown`, so a login
-  with no password and a Unix `workspace_guest` pass. The profile has no
-  field for the family.
-- N26. `is_macos` tests the profile name `macos` exactly
-  (`src/config/hypervisor.rs:320-322`) and `login_family` tests the prefix.
-  A user profile `macos-15` is macOS for the login rules and not for the
-  hypervisor's CPU model rule, unless it sets `apple_smc`.
+- N25. Fixed in #2384. User profiles can declare `family`. Login and guest
+  path validation read it from the effective profile.
+- N26. Fixed in #2384. Hardware and login checks use the same family,
+  including the `macos` prefix fallback and the selected template variant.
+  An Apple SMC still triggers the macOS hardware rules.
 - N27. Fixed in #2304. The loader reports nonregular files and dangling
   symlinks and uses defaults for a missing file.
 - N28. Fixed in #2304. The loader reports malformed

@@ -492,10 +492,9 @@ rather than faults.
   (`guest/build-asset.sh:209-213`), and every segment's DHCP server names a
   router. A container with two NICs has two default routes of the same
   metric. Which one the kernel takes was not checked.
-- M8. The hook does not read `$domain`, so `/etc/resolv.conf` has no
-  `search` line (`guest/cinit/src/net.rs:79-100`). Short names resolve
-  because the zone registers them. A name under the segment's domain suffix
-  written without it does not.
+- M8. Fixed in card #2381. The DHCP hook in `guest/build-asset.sh` now
+  records `$domain` per NIC. At startup `guest/cinit/src/net.rs` writes the
+  distinct suffixes to one `search` line in `/etc/resolv.conf`.
 - M9. In idle mode a `stop` powers the micro-VM off at once
   (`guest/cinit/src/main.rs:183-186`). The processes that exec sessions
   started get no signal first. `sync` runs before the power-off, so the

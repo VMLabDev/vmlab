@@ -9,6 +9,7 @@ type ProfileDoc {
 @block("profile")
 type Profile {
   @inline(0) name: utf8
+  family: utf8?         // "windows" | "linux" | "macos", inferred from the name when absent
   description: utf8?
   machine: utf8?        // "q35" | "pc" (i440fx)
   firmware: utf8?       // "ovmf" | "seabios"

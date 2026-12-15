@@ -910,9 +910,9 @@ fn window_device_secure_boot(name: &str) -> String {
 pub const MACOS_CPU_MODEL: &str =
     "Skylake-Client-v4,-hle,-rtm,kvm=on,vendor=GenuineIntel,vmware-cpuid-freq=on";
 
-/// Whether `h` is a macOS guest: the macos profile, or an Apple SMC.
+/// Whether `h` is a macOS guest: a macOS family profile or an Apple SMC.
 pub fn is_macos(h: &ResolvedVm) -> bool {
-    h.profile.as_deref() == Some("macos") || h.apple_smc
+    h.guest_os == crate::profiles::GuestOs::Macos || h.apple_smc
 }
 
 /// What the resolved hardware asks for that vmlab-hv cannot present yet.
