@@ -484,12 +484,10 @@ code states. They are listed so that the lead can decide.
   i440fx. It selects `pc` (`src/profiles/shipped.wcl:134`), which uses
   PIIX4 (`hv/crates/vmlab-hv-vmm/src/chipset.rs:296`). Sleep type 0
   requests power-off (`hv/crates/vmlab-hv-devices/src/chipset/lpc.rs:302`).
-- N13. The agent socket of vmlab-hv is bound with the process umask and
-  serves the first client that connects (`serial/socket.rs:19-37`). On the
-  legacy tier that client can run commands as SYSTEM, or in ring 0 on
-  TempleOS, with no check of the peer. Whether another local user can reach
-  it depends on the mode of the run directory, which was not checked (the
-  same open point as N6 of card #438).
+- N13. Fixed by card #2421. The UART and virtio-serial backends use
+  `serial_listener.rs` to set owner-only permissions before bind and check
+  the peer UID on each connection. A different host user can no longer
+  claim the agent channel in a shared run directory.
 - N14. A hello kills every running command (`agent.c:479`). Proved on the
   POSIX build. This is the design (both sides drop channel state). It is
   listed because it is what makes F4 and F8 costly.

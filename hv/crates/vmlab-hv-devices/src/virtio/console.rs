@@ -24,7 +24,7 @@ use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -33,6 +33,7 @@ use std::thread::{self, JoinHandle};
 
 use virtio_queue::{Queue, QueueOwnedT, QueueState, QueueT};
 
+use crate::serial_listener::SerialListener;
 use crate::virtio::used_needs_interrupt;
 use crate::{DeviceError, GuestMemory, Snapshot, VirtioDevice, VirtioInterrupt};
 
@@ -253,14 +254,14 @@ impl Drop for Console {
 
 /// Bind one port's listener, replacing any socket file a previous machine
 /// left behind, exactly as a respawned QEMU rebinds its ports.
-fn bind_listener(path: &Path) -> io::Result<UnixListener> {
+fn bind_listener(path: &Path) -> io::Result<SerialListener> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
     }
     let _ = std::fs::remove_file(path);
-    UnixListener::bind(path)
+    SerialListener::bind(path)
 }
 
 /// The port a receiveq index (even) moves data for, if it is a port queue.
@@ -309,7 +310,7 @@ fn lock(shared: &Arc<Mutex<Shared>>) -> MutexGuard<'_, Shared> {
 /// Poll every listener and connected client plus the wakeup pipe, and drive
 /// all virtqueue and socket traffic. Nothing here runs on the vCPU path.
 fn run(
-    listeners: Vec<UnixListener>,
+    listeners: Vec<SerialListener>,
     shared: Arc<Mutex<Shared>>,
     cmds: Receiver<Cmd>,
     wake: UnixStream,
@@ -396,18 +397,14 @@ fn run(
 
         let client_base = 1 + listeners.len();
         for (i, listener) in listeners.iter().enumerate() {
-            if clients[i].is_none() && polls[1 + i].revents & libc::POLLIN != 0 {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let _ = stream.set_nonblocking(true);
-                        clients[i] = Some(stream);
-                        let mut sh = lock(&shared);
-                        sh.ports[i].host_open = true;
-                        notify_host_open(&mut sh, i);
-                    }
-                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {}
-                    Err(_) => {}
-                }
+            if clients[i].is_none()
+                && polls[1 + i].revents & libc::POLLIN != 0
+                && let Ok(stream) = listener.accept()
+            {
+                clients[i] = Some(stream);
+                let mut sh = lock(&shared);
+                sh.ports[i].host_open = true;
+                notify_host_open(&mut sh, i);
             }
         }
 
@@ -1984,7 +1981,11 @@ mod tests {
 
     #[test]
     fn port_open_follows_the_host_connection() {
+        use std::os::unix::fs::MetadataExt;
+
         let mut f = Fixture::new();
+        let mode = std::fs::metadata(&f.agent_sock).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o600);
         f.device_ready(8, 4);
         f.post_ctrl_rx(8);
         let client = UnixStream::connect(&f.agent_sock).unwrap();

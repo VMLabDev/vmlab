@@ -644,6 +644,11 @@ Anything else is a validation error. An offline restore is unaffected: the machi
 
 ### 7.4 Guest agent
 
+`vmlab-hv` creates the host Unix sockets for UART and virtio-serial ports
+with owner-only permissions. On every connection, including reconnects, it
+checks that the peer has the hypervisor's effective host UID before passing
+any bytes or reporting the port open to the guest.
+
 The lab daemon hands each interactive terminal to its client through an
 owner-only Unix socket. Only a client with the daemon's effective host UID
 can claim the session, within one minute of opening it.

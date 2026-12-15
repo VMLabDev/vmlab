@@ -4221,6 +4221,7 @@ dependencies = [
  "libpulse-binding",
  "log",
  "magma-gpu",
+ "nix",
  "parking_lot",
  "pipewire",
  "pkg-config",
