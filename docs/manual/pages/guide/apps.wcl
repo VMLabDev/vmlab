@@ -38,7 +38,7 @@ DOC
   table {
     rows:
       | "Guest" | "Host session" | "Protocol" | "Guest needs" | "Host needs" |
-      | "Linux" | "Wayland" | "waypipe" | "`waypipe` on the login's `PATH`" | "`waypipe`" |
+      | "Linux" | "Wayland" | "waypipe" | "`waypipe` on the login's `PATH`" | "`waypipe` and Bubblewrap (`bwrap`)" |
       | "Linux" | "Wayland, host without waypipe" | "X11, through Xwayland" | "nothing" | "Xwayland (`DISPLAY` set)" |
       | "Linux" | "Wayland, guest without waypipe, `app_x11_fallback = true`" | "X11, through Xwayland" | "nothing" | "Xwayland (`DISPLAY` set)" |
       | "Linux" | "X11" | "X11" | "nothing" | "the X server" |
@@ -54,6 +54,15 @@ X server, and the lab daemon stays headless. The daemon opens the agent
 session and hands the CLI two private unix sockets. The CLI then starts the
 host end of the protocol against them: `waypipe client`, a proxy to your X
 server, or `vmlab-hv-viewer`.
+DOC
+
+  p <<'DOC'
+Install Bubblewrap on the host for waypipe. The CLI starts the client with
+`--no-gpu` in a sandbox with a separate network, a clean environment and
+read-only system files. It can reach your Wayland compositor and write to
+its private session directory. Programs that require GPU buffer forwarding
+may fail. If the sandbox cannot start, the session ends. Use `--verbose`
+to see the diagnostics.
 DOC
 
   p <<'DOC'
