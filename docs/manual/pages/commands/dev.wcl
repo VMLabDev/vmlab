@@ -62,7 +62,7 @@ page cmd_dev {
     inside the dev machine could not call back. These verbs are typed in the
     lab directory on the host, not in a shell on the guest. The guest's
     only signal of a halt is the marker file `.vmlab-sync-halt` at its
-    workspace root, which lists the halted paths.
+    workspace root, which lists up to 200 halted paths and counts the rest.
   DOC
 
   p <<DOC
@@ -90,7 +90,7 @@ page cmd_dev {
     same value the console shows, and prints it in the order it matters.
     First the halt, whole, when there is one: the headline names the machine
     and how many paths conflict, or the bulk-delete guard that tripped, then
-    each halted path with its reason, a count of any not listed, and the
+    up to 500 halted paths with reasons, a count of any omitted, and the
     routes out. Without a halt the first line says the workspace is in step
     with its pass count, or is a number of paths behind the canonical copy,
     or has not completed a pass yet.
@@ -117,7 +117,7 @@ the workspace on "dev01" has stopped, both directions, on 2 conflicting paths
   README.md
       both sides changed it since they last agreed
 
-`vmlab dev sync diff <path>` shows the guest copy host-side; `vmlab dev sync resolve <path> --host` or `--guest` picks a side, and `--all` takes the batch. Making both sides identical by hand needs no verb at all — the next pass adopts them as agreed. Both copies are still where they were: a halt writes neither and deletes neither.
+`vmlab dev sync diff <path>` shows the guest copy host-side; `vmlab dev sync resolve <path> --host` or `--guest` picks a side. `--all` asks for confirmation and includes unlisted paths. Making both sides identical by hand needs no verb at all — the next pass adopts them as agreed. Both copies are still where they were: a halt writes neither and deletes neither.
 SRC
   }
 
@@ -200,7 +200,7 @@ SRC
       | "`[PATHS]...`" | "Workspace-relative paths. Omit with `--all`." |
       | "`--host`" | "The canonical host copy wins: carry it into the guest." |
       | "`--guest`" | "The guest's working copy wins: carry it onto the canonical copy." |
-      | "`--all`" | "Every halted path, as the halt currently stands." |
+      | "`--all`" | "Confirm the entire halt, including paths omitted from the preview." |
       | "`--machine <MACHINE>`" | "Which dev machine, through the same ladder as `status`." |
       | "`-h`, `--help`" | "Print help." |
   }
@@ -209,11 +209,15 @@ SRC
     `resolve` records which side wins at the named paths and runs a pass
     that carries it out, then prints the report. There is no default side:
     exactly one of `--host` and `--guest` is required, and the two conflict.
-    Paths are required unless `--all` is given, which the daemon expands
-    from the halt it is holding, so a thirty-thousand-file halt needs no
-    list. `--all` on a workspace that is not halted is refused with
-    `there is nothing to resolve`. Named paths are recorded as given, and
-    the pass that follows carries the chosen side across at each of them.
+    Give exact paths from the halt or use `--all` alone with the side flag.
+    A single unmatched path rejects the entire request. With `--all`, check
+    the total and the preview of up to 500 paths. Confirmation includes
+    every unlisted path. If any path or reason changes before the daemon
+    checks the request, review the new preview and try again.
+    Type `yes` on standard input to confirm. Scripts must also supply
+    `yes` on standard input. There is no `--yes` flag. Any other answer
+    or end of input cancels the request. An empty halt gives
+    `there is nothing to resolve`.
   DOC
 
   callout "The losing copy is overwritten" {

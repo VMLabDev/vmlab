@@ -473,10 +473,8 @@ These have no test proposed, so they are not in the list.
   (`ignore.rs:422`). With the rule `build/` and a synced file named `build`,
   guest changes of that file are never reported. A later pass finds them by
   `stat`.
-- **N16. `dev sync resolve` with a path that matches nothing is dropped with
-  no error** (`src/labd/lab.rs:3670-3693`, `syncer.rs:428-430`). `./a.rs` or a
-  typed mistake leaves the halt as it was, and the verb says nothing about the
-  path.
+- **N16. Fixed in #2454.** An unmatched path such as `./a.rs` when the
+  halt lists `a.rs` now fails the whole request and names the unmatched path.
 - **N17. The limit F6's fix left is easy to reach.** A walk carries changed
   guest files with no quiet period. The syncer's own `mkdir` on the host is a
   directory event, and every directory event is a walk

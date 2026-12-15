@@ -543,18 +543,11 @@ the developer to start the machine with `vmlab up` before using the sync verbs.
 
 These have no test proposed, so they are not in the list.
 
-- **N1. `resolve --all` takes the halt as it is when the command arrives**
-  (`lab.rs:3333-3336`). That can include conflicts that appeared after the
-  developer last looked, and `--all --guest` writes the guest copy over the
-  canonical one at each. The status shows at most 500 paths
-  (`syncer.rs:171`), so for a larger halt the whole list cannot be seen
-  first. The code comment argues for this choice. The lead may want it
-  decided, not inherited.
-- **N2. `resolve` takes any path, not only a halted one.** A resolution
-  applies wherever one side moved (`plan.rs:785-790`). `--host` on a path the
-  guest alone edited overwrites the guest's edit. `--guest` on a path the
-  guest deleted removes the host copy and is exempt from the bulk-delete guard
-  (`plan.rs:881`). The developer asked for it. A mistyped path is the risk.
+- **N1. Fixed in #2454.** `resolve --all` previews up to 500 paths and
+  asks for confirmation of the full count, including omitted paths. The
+  daemon rejects changes to any path or reason using the full halt digest.
+- **N2. Fixed in #2454.** The syncer checks every named path against the
+  halt before queuing any choice, including for guest deletions.
 - **N3. The pre-flight flush and the suspend are two steps**
   (`lab.rs:3891`, then `lab.rs:3740`). Guest work written between them is
   discarded without the flag. The window is short.
@@ -580,8 +573,8 @@ These have no test proposed, so they are not in the list.
   `@dev(workspace_guest = …)` between an offline restore and the next `up`
   gets there. The new guest root then takes the first-sync path, which halts
   where the sides differ, so nothing is overwritten.
-- **N8. The halt marker says the host's status "has them all"**
-  (`halt.rs:200`). The status is capped at 500.
+- **N8. Fixed in #2454.** The marker gives the host status limit of 500
+  paths and explains that confirmation covers the entire halt.
 - **N9. `diff` on a host FIFO blocks** (`diff.rs:179`). The size check passes
   for a FIFO and `std::fs::read` waits for a writer. Only a path the developer
   names can be one, because a special file never enters a halt.
