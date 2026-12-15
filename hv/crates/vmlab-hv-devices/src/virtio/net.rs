@@ -2575,7 +2575,6 @@ mod tests {
                     f.dev.ack_features(F_VERSION_1 | F_MRG_RXBUF);
                 }
                 assert_eq!(read_guest_frame(&f.dev.shared, &mut receiver), Some(Ok(())));
-                );
                 assert_eq!(f.vqs[0].used_idx(&f.mem), 1);
                 assert_eq!(
                     f.mem.read_obj::<u8>(GuestAddress(address)).unwrap(),
@@ -2627,7 +2626,6 @@ mod tests {
             .unwrap();
         producer.write_all(&frame).unwrap();
         assert_eq!(read_guest_frame(&f.dev.shared, &mut receiver), Some(Ok(())));
-        );
         assert_eq!(f.vqs[0].used_idx(&f.mem), 2);
         assert_eq!(f.vqs[0].used_entry(&f.mem, 0).1, 25);
         assert_eq!(f.vqs[0].used_entry(&f.mem, 1).1, 115);
@@ -2663,7 +2661,6 @@ mod tests {
             .unwrap();
         producer.write_all(&frame[..37]).unwrap();
         assert_eq!(read_guest_frame(&f.dev.shared, &mut receiver), Some(Ok(())));
-        );
         assert_eq!(f.vqs[0].used_idx(&f.mem), 0);
         assert!(matches!(
             lock(&f.dev.shared).rx,
