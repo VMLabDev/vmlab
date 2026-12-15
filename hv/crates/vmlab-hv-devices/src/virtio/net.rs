@@ -40,7 +40,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -162,6 +162,9 @@ enum RxRead {
 
 /// Everything the device and its worker thread share.
 struct Shared {
+    // The worker must read features under the same lock as the queues.
+    // Metadata backends keep theirs in VnetState.
+    plain_features: u64,
     tap_mode: bool,
     tap: Option<tap::TapBackend>,
     tap_error: Option<String>,
@@ -213,7 +216,6 @@ fn hdr_len(negotiated: u64) -> usize {
 pub struct Net {
     queue_sizes: Vec<u16>,
     config: NetConfig,
-    negotiated: Arc<AtomicU64>,
     shared: Arc<Mutex<Shared>>,
     commands: Sender<Cmd>,
     wake: UnixStream,
@@ -256,6 +258,7 @@ impl Net {
         let kick = Arc::new(EventFd::new(libc::EFD_NONBLOCK | libc::EFD_CLOEXEC)?);
         let (commands, rx) = mpsc::channel();
         let shared = Arc::new(Mutex::new(Shared {
+            plain_features: 0,
             tap_mode: false,
             tap: None,
             tap_error: None,
@@ -278,30 +281,16 @@ impl Net {
             rx_pending: VecDeque::new(),
             tx_out: Vec::new(),
         }));
-        let negotiated = Arc::new(AtomicU64::new(0));
         let switch = config.switch.clone();
         let worker = thread::Builder::new().name("virtio-net".into()).spawn({
             let shared = shared.clone();
-            let negotiated = negotiated.clone();
             let pending = wake_pending.clone();
             let kick = kick.clone();
-            move || {
-                run(
-                    switch,
-                    retry,
-                    shared,
-                    negotiated,
-                    rx,
-                    wake_worker,
-                    pending,
-                    kick,
-                )
-            }
+            move || run(switch, retry, shared, rx, wake_worker, pending, kick)
         })?;
         Ok(Net {
             queue_sizes: vec![QUEUE_SIZE; usize::from(pairs.map_or(2, |pairs| 2 * pairs + 1))],
             config,
-            negotiated,
             shared,
             commands,
             wake: wake_dev,
@@ -341,12 +330,10 @@ fn lock(shared: &Arc<Mutex<Shared>>) -> MutexGuard<'_, Shared> {
 // ---- the worker thread ------------------------------------------------------
 
 /// Connect to the switch, exchange frames, and reconnect when it drops.
-#[allow(clippy::too_many_arguments)]
 fn run(
     switch: PathBuf,
     retry: Duration,
     shared: Arc<Mutex<Shared>>,
-    negotiated: Arc<AtomicU64>,
     cmds: Receiver<Cmd>,
     wake: UnixStream,
     wake_pending: Arc<AtomicBool>,
@@ -426,8 +413,6 @@ fn run(
             // Rearm before consuming commands. Earlier senders are covered by
             // this drain; later senders must publish another readable byte.
             wake_pending.swap(false, Ordering::AcqRel);
-            let features = negotiated.load(Ordering::Acquire);
-            let hdr = hdr_len(features);
             let mut barriers = Vec::new();
             while let Ok(cmd) = cmds.try_recv() {
                 match cmd {
@@ -437,14 +422,7 @@ fn run(
             }
             // A wakeup is also the device saying shared state changed
             // (activation, restore): give pending work another chance.
-            process_wakeup(
-                &shared,
-                &mut stream,
-                hdr,
-                features & F_MRG_RXBUF != 0,
-                features & F_CSUM != 0,
-                features & F_GUEST_CSUM != 0,
-            );
+            process_wakeup(&shared, &mut stream);
             // A barrier is acknowledged after the pass it woke: the sender
             // may change shared state as soon as it returns, and this pass
             // must not run against that state.
@@ -457,28 +435,13 @@ fn run(
             let revents = polls[2].revents;
             let dead = revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0;
             if revents & libc::POLLIN != 0 {
-                let features = negotiated.load(Ordering::Acquire);
                 let socket = stream.as_mut().unwrap();
-                let received = read_guest_frame(
-                    &shared,
-                    socket,
-                    hdr_len(features),
-                    features & F_MRG_RXBUF != 0,
-                    features & F_GUEST_CSUM != 0,
-                )
-                .unwrap_or_else(|| read_frames(&shared, socket));
+                let received = read_guest_frame(&shared, socket)
+                    .unwrap_or_else(|| read_frames(&shared, socket));
                 match received {
-                    Ok(()) => {
-                        let features = negotiated.load(Ordering::Acquire);
-                        place_rx_frames(
-                            &shared,
-                            hdr_len(features),
-                            features & F_MRG_RXBUF != 0,
-                            features & F_GUEST_CSUM != 0,
-                        );
-                    }
+                    Ok(()) => place_rx_frames(&shared),
                     Err(()) => {
-                        drop_link_and_release_tx(&mut stream, &shared, &negotiated);
+                        drop_link_and_release_tx(&mut stream, &shared);
                         continue;
                     }
                 }
@@ -487,20 +450,14 @@ fn run(
                 && let Some(s) = stream.as_mut()
                 && flush_tx(&shared, s).is_err()
             {
-                drop_link_and_release_tx(&mut stream, &shared, &negotiated);
+                drop_link_and_release_tx(&mut stream, &shared);
                 continue;
             }
             if revents & libc::POLLOUT != 0 {
-                let features = negotiated.load(Ordering::Acquire);
-                process_tx(
-                    &shared,
-                    &mut stream,
-                    hdr_len(features),
-                    features & F_CSUM != 0,
-                );
+                process_tx(&shared, &mut stream);
             }
             if dead {
-                drop_link_and_release_tx(&mut stream, &shared, &negotiated);
+                drop_link_and_release_tx(&mut stream, &shared);
             }
         }
 
@@ -544,26 +501,19 @@ fn drain_wakeup(mut wake: &UnixStream) {
     }
 }
 
-fn process_wakeup(
-    shared: &Arc<Mutex<Shared>>,
-    stream: &mut Option<UnixStream>,
-    hdr: usize,
-    mergeable: bool,
-    csum: bool,
-    guest_csum: bool,
-) {
+fn process_wakeup(shared: &Arc<Mutex<Shared>>, stream: &mut Option<UnixStream>) {
     if lock(shared).tap_mode {
         worker::process_tap(shared);
         return;
     }
-    place_rx_frames(shared, hdr, mergeable, guest_csum);
+    place_rx_frames(shared);
     if let Some(socket) = stream.as_mut()
         && flush_tx(shared, socket).is_err()
     {
         drop_link(stream, shared);
     }
     // Draining staging can remove POLLOUT while guest kicks are suppressed.
-    process_tx(shared, stream, hdr, csum);
+    process_tx(shared, stream);
 }
 
 /// Update the link bit; true when it changed.
@@ -611,19 +561,14 @@ fn drop_link(stream: &mut Option<UnixStream>, shared: &Arc<Mutex<Shared>>) {
 /// left its kick suppressed and waited for `POLLOUT`, which the dead
 /// connection never delivers: without this pass its chains are never
 /// completed and the guest never kicks again.
-fn drop_link_and_release_tx(
-    stream: &mut Option<UnixStream>,
-    shared: &Arc<Mutex<Shared>>,
-    negotiated: &AtomicU64,
-) {
+fn drop_link_and_release_tx(stream: &mut Option<UnixStream>, shared: &Arc<Mutex<Shared>>) {
     drop_link(stream, shared);
     // With a TAP attached the TAP worker owns the transmit queues, and
     // the switch staging never held them back.
     if lock(shared).tap_mode {
         return;
     }
-    let features = negotiated.load(Ordering::Acquire);
-    process_tx(shared, stream, hdr_len(features), features & F_CSUM != 0);
+    process_tx(shared, stream);
 }
 
 /// True while no complete frame is waiting for a receiveq buffer — the worker
@@ -640,12 +585,12 @@ fn rx_may_read(shared: &Arc<Mutex<Shared>>) -> bool {
 fn read_guest_frame(
     shared: &Arc<Mutex<Shared>>,
     stream: &mut UnixStream,
-    hdr: usize,
-    mergeable: bool,
-    guest_csum: bool,
 ) -> Option<Result<(), ()>> {
     let mut guard = lock(shared);
     let sh = &mut *guard;
+    let hdr = hdr_len(sh.plain_features);
+    let mergeable = sh.plain_features & F_MRG_RXBUF != 0;
+    let guest_csum = sh.plain_features & F_GUEST_CSUM != 0;
     if sh.vnet.is_some()
         || sh.snapshot_paused
         || !sh.rx_pending.is_empty()
@@ -677,7 +622,6 @@ fn read_guest_frame(
         return Some(Err(()));
     }
     if len == 0 {
-        sh.rx_pending.push_back(Vec::new());
         return Some(Ok(()));
     }
     let start = q.next_avail();
@@ -868,7 +812,6 @@ fn read_frames(shared: &Arc<Mutex<Shared>>, stream: &mut UnixStream) -> Result<(
                         return Err(());
                     }
                     if len == 0 {
-                        complete.push(Vec::new());
                         sh.rx = RxRead::Idle;
                     } else {
                         sh.rx = RxRead::Body {
@@ -1134,19 +1077,16 @@ fn receive_offload_supported(header: Header, frame: &[u8], features: u64) -> boo
 }
 
 /// Decode metadata before DMA, and leave a blocked flow independent of other RX queues.
-fn place_vnet_rx_frames(
-    shared: &Arc<Mutex<Shared>>,
-    hdr_len: usize,
-    mergeable: bool,
-    guest_csum: bool,
-    #[cfg(test)] mut after_wait: impl FnMut(u16),
-) {
+fn place_vnet_rx_frames(shared: &Arc<Mutex<Shared>>, #[cfg(test)] mut after_wait: impl FnMut(u16)) {
     let mut guard = lock(shared);
     let sh = &mut *guard;
     if sh.snapshot_paused || sh.rx_pending.is_empty() {
         return;
     }
     let Some(vnet) = sh.vnet.as_ref() else { return };
+    let hdr_len = hdr_len(vnet.features);
+    let mergeable = vnet.features & F_MRG_RXBUF != 0;
+    let guest_csum = vnet.features & F_GUEST_CSUM != 0;
     let Some(mem) = sh.mem.as_ref() else { return };
     let mut pending = std::mem::take(&mut sh.rx_pending);
     let mut blocked = vec![false; usize::from(vnet.active_pairs)];
@@ -1409,13 +1349,10 @@ fn needs_receive_interrupt(q: &mut Queue, mem: &GuestMemory, old_used: u16) -> b
 }
 
 /// Move pending frames into free receiveq buffers, header first.
-fn place_rx_frames(shared: &Arc<Mutex<Shared>>, hdr_len: usize, mergeable: bool, guest_csum: bool) {
+fn place_rx_frames(shared: &Arc<Mutex<Shared>>) {
     if lock(shared).vnet.is_some() {
         place_vnet_rx_frames(
             shared,
-            hdr_len,
-            mergeable,
-            guest_csum,
             #[cfg(test)]
             |_| {},
         );
@@ -1440,9 +1377,12 @@ fn place_rx_frames(shared: &Arc<Mutex<Shared>>, hdr_len: usize, mergeable: bool,
         };
         let old_used = q.next_used();
         // Without mergeable buffers, a single chain holds the whole packet.
-        let mut hdr = vec![0u8; hdr_len];
-        let num_buffers_at = hdr.len().saturating_sub(2);
-        hdr[num_buffers_at..].copy_from_slice(&1u16.to_le_bytes());
+        let mergeable = sh.plain_features & F_MRG_RXBUF != 0;
+        let guest_csum = sh.plain_features & F_GUEST_CSUM != 0;
+        let mut hdr = vec![0u8; hdr_len(sh.plain_features)];
+        if hdr.len() == 12 {
+            hdr[10..].copy_from_slice(&1u16.to_le_bytes());
+        }
         let mut used_any = false;
         let mut invalid = false;
         loop {
@@ -1637,29 +1577,18 @@ fn send_tx_batch(stream: &UnixStream, packets: &[TxPacket<'_>], output: &mut Vec
 
 /// Drain transmit descriptors into bounded vectored batches, or drop them
 /// while the link is down.
-fn process_tx(
-    shared: &Arc<Mutex<Shared>>,
-    stream: &mut Option<UnixStream>,
-    hdr_len: usize,
-    csum: bool,
-) {
+fn process_tx(shared: &Arc<Mutex<Shared>>, stream: &mut Option<UnixStream>) {
     process_control(shared);
     let pairs = lock(shared)
         .vnet
         .as_ref()
         .map_or(1, |vnet| vnet.active_pairs);
     for pair in 0..pairs {
-        process_tx_queue(shared, stream, hdr_len, csum, 2 * pair + 1);
+        process_tx_queue(shared, stream, 2 * pair + 1);
     }
 }
 
-fn process_tx_queue(
-    shared: &Arc<Mutex<Shared>>,
-    stream: &mut Option<UnixStream>,
-    hdr_len: usize,
-    csum: bool,
-    tx_queue: u16,
-) {
+fn process_tx_queue(shared: &Arc<Mutex<Shared>>, stream: &mut Option<UnixStream>, tx_queue: u16) {
     loop {
         let mut blocked = false;
         let more;
@@ -1668,6 +1597,9 @@ fn process_tx_queue(
             let mut guard = lock(shared);
             // A plain reborrow lets the field borrows below stay disjoint.
             let sh = &mut *guard;
+            let features = sh.vnet.as_ref().map_or(sh.plain_features, |v| v.features);
+            let hdr_len = hdr_len(features);
+            let csum = features & F_CSUM != 0;
             if sh.snapshot_paused {
                 return;
             }
@@ -1881,10 +1813,12 @@ impl VirtioDevice for Net {
     }
 
     fn ack_features(&mut self, features: u64) {
-        if let Some(vnet) = lock(&self.shared).vnet.as_mut() {
+        let mut sh = lock(&self.shared);
+        if let Some(vnet) = sh.vnet.as_mut() {
             vnet.features = features;
+        } else {
+            sh.plain_features = features;
         }
-        self.negotiated.store(features, Ordering::Release);
     }
 
     fn read_config(&self, offset: u64, data: &mut [u8]) {
@@ -1983,8 +1917,8 @@ impl VirtioDevice for Net {
 
     fn reset(&mut self) {
         self.pending_queues = None;
-        self.negotiated.store(0, Ordering::SeqCst);
         let mut sh = lock(&self.shared);
+        sh.plain_features = 0;
         {
             let Shared {
                 tap,
@@ -2235,7 +2169,10 @@ impl Snapshot for Net {
         let npending = dec.u32()? as usize;
         let mut rx_pending = VecDeque::new();
         for _ in 0..npending {
-            rx_pending.push_back(dec.bytes()?);
+            let frame = dec.bytes()?;
+            if !frame.is_empty() {
+                rx_pending.push_back(frame);
+            }
         }
         let nqueues = dec.u32()? as usize;
         if nqueues != self.queue_sizes.len() {
@@ -2541,7 +2478,9 @@ mod tests {
             header[6..8].copy_from_slice(&start.to_le_bytes());
             header[8..10].copy_from_slice(&offset.to_le_bytes());
             f.mem.write_slice(&header, GuestAddress(f.data(0))).unwrap();
-            process_tx(&f.dev.shared, &mut stream, 12, csum);
+            f.dev
+                .ack_features(F_VERSION_1 | if csum { F_CSUM } else { 0 });
+            process_tx(&f.dev.shared, &mut stream);
             assert_eq!(f.vqs[1].used_idx(&f.mem), index + 1);
             assert!(lock(&f.dev.shared).tx_out.is_empty());
             assert_eq!(
@@ -2577,7 +2516,15 @@ mod tests {
                         f.vqs[0].add_chain(&f.mem, &[(additional, 256, true)]);
                     }
                     lock(&f.dev.shared).rx_pending.push_back(frame.clone());
-                    place_rx_frames(&f.dev.shared, 12, mergeable, guest_csum);
+                    let mut features = F_VERSION_1;
+                    if mergeable {
+                        features |= F_MRG_RXBUF;
+                    }
+                    if guest_csum {
+                        features |= F_GUEST_CSUM;
+                    }
+                    f.dev.ack_features(features);
+                    place_rx_frames(&f.dev.shared);
                     assert_eq!(f.vqs[0].used_idx(&f.mem), if mergeable { 2 } else { 1 });
                     let flags = f.mem.read_obj::<u8>(GuestAddress(address)).unwrap();
                     assert_eq!(
@@ -2624,10 +2571,10 @@ mod tests {
                     .write_all(&(frame.len() as u32).to_be_bytes())
                     .unwrap();
                 producer.write_all(&frame).unwrap();
-                assert_eq!(
-                    read_guest_frame(&f.dev.shared, &mut receiver, 12, true, guest_csum),
-                    Some(Ok(()))
-                );
+                if !guest_csum {
+                    f.dev.ack_features(F_VERSION_1 | F_MRG_RXBUF);
+                }
+                assert_eq!(read_guest_frame(&f.dev.shared, &mut receiver), Some(Ok(())));
                 assert_eq!(f.vqs[0].used_idx(&f.mem), 1);
                 assert_eq!(
                     f.mem.read_obj::<u8>(GuestAddress(address)).unwrap(),
@@ -2678,10 +2625,7 @@ mod tests {
             .write_all(&(frame.len() as u32).to_be_bytes())
             .unwrap();
         producer.write_all(&frame).unwrap();
-        assert_eq!(
-            read_guest_frame(&f.dev.shared, &mut receiver, 12, true, false),
-            Some(Ok(()))
-        );
+        assert_eq!(read_guest_frame(&f.dev.shared, &mut receiver), Some(Ok(())));
         assert_eq!(f.vqs[0].used_idx(&f.mem), 2);
         assert_eq!(f.vqs[0].used_entry(&f.mem, 0).1, 25);
         assert_eq!(f.vqs[0].used_entry(&f.mem, 1).1, 115);
@@ -2716,10 +2660,7 @@ mod tests {
             .write_all(&(frame.len() as u32).to_be_bytes())
             .unwrap();
         producer.write_all(&frame[..37]).unwrap();
-        assert_eq!(
-            read_guest_frame(&f.dev.shared, &mut receiver, 12, true, false),
-            Some(Ok(()))
-        );
+        assert_eq!(read_guest_frame(&f.dev.shared, &mut receiver), Some(Ok(())));
         assert_eq!(f.vqs[0].used_idx(&f.mem), 0);
         assert!(matches!(
             lock(&f.dev.shared).rx,
@@ -2730,7 +2671,7 @@ mod tests {
         producer.write_all(&frame[37..]).unwrap();
         read_frames(&f.dev.shared, &mut receiver).unwrap();
         lock(&f.dev.shared).snapshot_paused = false;
-        place_rx_frames(&f.dev.shared, 12, true, false);
+        place_rx_frames(&f.dev.shared);
         assert_eq!(f.vqs[0].used_idx(&f.mem), 1);
         let mut received = vec![0; frame.len()];
         f.mem
@@ -3059,7 +3000,7 @@ mod tests {
                 lock(&f.dev.shared)
                     .rx_pending
                     .push_back(vnet_body(header, &frame));
-                place_rx_frames(&f.dev.shared, 12, true, true);
+                place_rx_frames(&f.dev.shared);
                 let count = f.vqs[0].used_idx(&f.mem);
                 assert_eq!(count, if supported { 1 } else { 5 });
                 let mut received = [0; 12];
@@ -3160,7 +3101,7 @@ mod tests {
         lock(&f.dev.shared)
             .rx_pending
             .push_back(vnet_body(metadata, &frame));
-        place_rx_frames(&f.dev.shared, 12, true, false);
+        place_rx_frames(&f.dev.shared);
         assert_eq!(f.vqs[0].used_idx(&f.mem), 1);
         assert_eq!(f.mem.read_obj::<u8>(GuestAddress(address)).unwrap(), 0);
     }
@@ -3207,6 +3148,7 @@ mod tests {
         let mut f = Fixture::new_mode(Some(2));
         let _socket = f.take_switch_side();
         f.dev.quiesce();
+        f.disable_merge_and_rx_checksum();
         lock(&f.dev.shared).snapshot_paused = false;
         assert_eq!(f.control_pairs(2, 4), 0);
         let (_, first) = gso_packet(true, 64);
@@ -3231,7 +3173,7 @@ mod tests {
         let first_addr = f.data(0);
         let other_addr = f.data(3);
         f.vqs[2].add_chain(&f.mem, &[(other_addr, 256, true)]);
-        place_vnet_rx_frames(&shared, 12, false, false, |index| {
+        place_vnet_rx_frames(&shared, |index| {
             assert_eq!(index, 0);
             f.vqs[0].add_chain(&f.mem, &[(first_addr, 256, true)]);
         });
@@ -3248,7 +3190,7 @@ mod tests {
             let address = f.data(index);
             f.vqs[0].add_chain(&f.mem, &[(address, 256, true)]);
         }
-        place_rx_frames(&shared, 12, false, false);
+        place_rx_frames(&shared);
         assert_eq!(f.vqs[0].used_idx(&f.mem), 3);
         for (index, frame) in [first, second, third].into_iter().enumerate() {
             let mut received = vec![0; frame.len()];
@@ -3265,6 +3207,7 @@ mod tests {
         let mut f = Fixture::new_mode(Some(2));
         let _socket = f.take_switch_side();
         f.dev.quiesce();
+        f.disable_merge_and_rx_checksum();
         lock(&f.dev.shared).snapshot_paused = false;
         assert_eq!(f.control_pairs(2, 4), 0);
         let (_, mut frame) = gso_packet(true, 128);
@@ -3286,7 +3229,7 @@ mod tests {
         }
         let address = f.data(0);
         f.vqs[2].add_chain(&f.mem, &[(address, 1024, true)]);
-        place_rx_frames(&f.dev.shared, 12, false, false);
+        place_rx_frames(&f.dev.shared);
         assert_eq!(f.vqs[2].used_idx(&f.mem), 1);
         assert_eq!(lock(&f.dev.shared).rx_pending.len(), 1);
         f.dev.quiesce();
@@ -3371,6 +3314,11 @@ mod tests {
             f.dev.ack_features(f.dev.features() & !F_EVENT_IDX);
             f.activate();
             f
+        }
+
+        fn disable_merge_and_rx_checksum(&mut self) {
+            self.dev
+                .ack_features(self.dev.features() & !F_MRG_RXBUF & !F_GUEST_CSUM);
         }
 
         fn activate(&mut self) {
@@ -3464,7 +3412,7 @@ mod tests {
         let mut f = Fixture::new();
         let _switch = f.take_switch_side();
         f.irq.queues.lock().clear();
-        process_tx(&f.dev.shared, &mut None, 12, false);
+        process_tx(&f.dev.shared, &mut None);
         assert_eq!(f.vqs[1].used_idx(&f.mem), 0);
         assert!(f.irq.queues.lock().is_empty());
     }
@@ -3474,10 +3422,11 @@ mod tests {
         let mut f = Fixture::new();
         let _switch = f.take_switch_side();
         f.irq.queues.lock().clear();
+        f.disable_merge_and_rx_checksum();
         lock(&f.dev.shared)
             .rx_pending
             .push_back(b"waiting for a receive buffer".to_vec());
-        place_rx_frames(&f.dev.shared, 12, false, false);
+        place_rx_frames(&f.dev.shared);
         assert_eq!(f.vqs[0].used_idx(&f.mem), 0);
         assert!(f.irq.queues.lock().is_empty());
     }
@@ -3628,7 +3577,7 @@ mod tests {
         assert_eq!(tx.unwrap_err().kind(), io::ErrorKind::WouldBlock);
 
         lock(&f.dev.shared).snapshot_paused = false;
-        place_rx_frames(&f.dev.shared, 12, true, false);
+        place_rx_frames(&f.dev.shared);
         assert_eq!(f.vqs[0].used_idx(&f.mem), 1);
         let mut received = [0; 9];
         f.mem
@@ -3700,6 +3649,7 @@ mod tests {
     fn transmit_staging_is_bounded_when_switch_stops_reading() {
         let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 2 << 20)]).unwrap();
         let shared = Arc::new(Mutex::new(Shared {
+            plain_features: F_VERSION_1,
             tap_mode: false,
             tap: None,
             tap_error: None,
@@ -3727,7 +3677,7 @@ mod tests {
             mem.write_obj(0u16, GuestAddress(ring.used + 2)).unwrap();
             ring.add_chain(&mem, &[(0x100000, payload.len() as u32, false)]);
             lock(&shared).queues[1] = Some(ring.queue());
-            process_tx(&shared, &mut stream, 12, false);
+            process_tx(&shared, &mut stream);
             let bytes = lock(&shared).tx_out.len();
             assert!(
                 bytes <= 1024 * 1024 + MAX_FRAME,
@@ -3760,7 +3710,7 @@ mod tests {
         let event = GuestAddress(f.vqs[1].used + 4 + 8 * u64::from(f.vqs[1].size));
         for index in 1..=4 {
             f.queue_tx(b"next event-index packet");
-            process_tx(&shared, &mut None, 12, false);
+            process_tx(&shared, &mut None);
             assert_eq!(f.vqs[1].used_idx(&f.mem), index);
             assert_eq!(f.mem.read_obj::<u16>(event).unwrap(), index);
         }
@@ -3793,7 +3743,7 @@ mod tests {
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let mut stream = Some(producer);
-        process_wakeup(&f.dev.shared, &mut stream, 12, false, false, false);
+        process_wakeup(&f.dev.shared, &mut stream);
         assert_eq!(
             f.vqs[1].used_idx(&f.mem),
             1,
@@ -3819,7 +3769,7 @@ mod tests {
         f.mem
             .write_obj(f.vqs[1].size + 1, GuestAddress(f.vqs[1].avail + 2))
             .unwrap();
-        process_tx(&f.dev.shared, &mut None, 12, false);
+        process_tx(&f.dev.shared, &mut None);
         assert_eq!(f.vqs[1].used_idx(&f.mem), 0);
     }
 
@@ -3913,7 +3863,7 @@ mod tests {
             }
         }
         lock(&f.dev.shared).rx_pending.push_back(frame.clone());
-        place_rx_frames(&f.dev.shared, 12, true, false);
+        place_rx_frames(&f.dev.shared);
         assert_eq!(f.vqs[0].used_idx(&f.mem), 3);
         assert_eq!(
             f.mem.read_obj::<u16>(GuestAddress(f.data(0) + 10)).unwrap(),
@@ -3950,7 +3900,7 @@ mod tests {
         f.mem.write_slice(&[0x33; 24], GuestAddress(first)).unwrap();
         f.vqs[0].add_chain(&f.mem, &[(first, 24, true)]);
         lock(&f.dev.shared).rx_pending.push_back(frame);
-        place_rx_frames(&f.dev.shared, 12, true, false);
+        place_rx_frames(&f.dev.shared);
         assert_eq!(f.vqs[0].used_idx(&f.mem), 0);
         let mut unchanged = [0; 24];
         f.mem
@@ -3961,7 +3911,7 @@ mod tests {
         assert_eq!(f.mem.read_obj::<u16>(event).unwrap(), 1);
         let second = f.data(1);
         f.vqs[0].add_chain(&f.mem, &[(second, 128, true)]);
-        place_rx_frames(&f.dev.shared, 12, true, false);
+        place_rx_frames(&f.dev.shared);
         assert_eq!(f.vqs[0].used_idx(&f.mem), 2);
         assert!(lock(&f.dev.shared).rx_pending.is_empty());
     }
@@ -3987,7 +3937,7 @@ mod tests {
         f.vqs[0].add_chain(&f.mem, &[(second, 128, true)]);
         lock(&shared).rx_pending.push_back(vec![0x5a; 80]);
         let before = f.irq.queues.lock().len();
-        place_rx_frames(&shared, 12, true, false);
+        place_rx_frames(&shared);
         assert_eq!(f.vqs[0].used_idx(&f.mem), 1);
         assert_eq!(f.vqs[0].used_entry(&f.mem, f.vqs[0].size - 1).1, 24);
         assert_eq!(f.vqs[0].used_entry(&f.mem, 0).1, 68);
@@ -4009,7 +3959,7 @@ mod tests {
                 lock(&f.dev.shared).rx_pending.push_back(vec![0x5a; 80]);
             }
         }
-        place_rx_frames(&f.dev.shared, 12, true, false);
+        place_rx_frames(&f.dev.shared);
         assert_eq!(f.vqs[0].used_idx(&f.mem), 3);
         assert_eq!(f.vqs[0].used_entry(&f.mem, 0).1, 0);
         assert_eq!(f.vqs[0].used_entry(&f.mem, 1).1, 0);
@@ -4028,6 +3978,7 @@ mod tests {
         let mut f = Fixture::new();
         let _switch = f.take_switch_side();
         f.dev.quiesce();
+        f.disable_merge_and_rx_checksum();
         let shared = f.dev.shared.clone();
         {
             let mut state = lock(&shared);
@@ -4042,7 +3993,7 @@ mod tests {
             let buffer = f.data(index as u64);
             f.vqs[0].add_chain(&f.mem, &[(buffer, 128, true)]);
             lock(&shared).rx_pending.push_back(frame.to_vec());
-            place_rx_frames(&shared, 12, false, false);
+            place_rx_frames(&shared);
             assert_eq!(f.vqs[0].used_idx(&f.mem), index);
             let mut received = vec![0; frame.len()];
             f.mem
@@ -4050,7 +4001,7 @@ mod tests {
                 .unwrap();
             assert_eq!(received, frame);
             lock(&shared).rx_pending.push_back(frame.to_vec());
-            place_rx_frames(&shared, 12, false, false);
+            place_rx_frames(&shared);
             let event = GuestAddress(f.vqs[0].used + 4 + 8 * u64::from(f.vqs[0].size));
             assert_eq!(f.mem.read_obj::<u16>(event).unwrap(), index);
             lock(&shared).rx_pending.clear();
@@ -4062,6 +4013,7 @@ mod tests {
         let mut f = Fixture::new();
         let _switch = f.take_switch_side();
         f.dev.quiesce();
+        f.disable_merge_and_rx_checksum();
         lock(&f.dev.shared).snapshot_paused = false;
         let frame = b"retry the pending receive frame";
         let short = f.data(1);
@@ -4069,7 +4021,7 @@ mod tests {
         f.vqs[0].add_chain(&f.mem, &[(short, 8, true)]);
         f.vqs[0].add_chain(&f.mem, &[(full, 128, true)]);
         lock(&f.dev.shared).rx_pending.push_back(frame.to_vec());
-        place_rx_frames(&f.dev.shared, 12, false, false);
+        place_rx_frames(&f.dev.shared);
         assert_eq!(f.vqs[0].used_idx(&f.mem), 2);
         assert_eq!(f.vqs[0].used_entry(&f.mem, 0).1, 0);
         assert_eq!(f.vqs[0].used_entry(&f.mem, 1).1, 12 + frame.len() as u32);
@@ -4090,6 +4042,7 @@ mod tests {
         let mut f = Fixture::new_mode(pairs);
         let _switch = f.take_switch_side();
         f.dev.quiesce();
+        f.disable_merge_and_rx_checksum();
         let oversized = [0x11; 1000];
         let frame = [0x22; 60];
         {
@@ -4108,7 +4061,7 @@ mod tests {
             f.vqs[0].add_chain(&f.mem, &[(addr, 256, true)]);
         }
 
-        place_rx_frames(&f.dev.shared, 12, false, false);
+        place_rx_frames(&f.dev.shared);
 
         assert_eq!(f.vqs[0].used_idx(&f.mem), 2);
         assert_eq!(f.vqs[0].used_entry(&f.mem, 0).1, 0);
@@ -4126,6 +4079,7 @@ mod tests {
         let mut f = Fixture::new();
         let _switch = f.take_switch_side();
         f.dev.quiesce();
+        f.disable_merge_and_rx_checksum();
         {
             let mut state = lock(&f.dev.shared);
             state.snapshot_paused = false;
@@ -4134,7 +4088,7 @@ mod tests {
         f.mem
             .write_obj(f.vqs[0].size + 1, GuestAddress(f.vqs[0].avail + 2))
             .unwrap();
-        place_rx_frames(&f.dev.shared, 12, false, false);
+        place_rx_frames(&f.dev.shared);
         assert_eq!(f.vqs[0].used_idx(&f.mem), 0);
         assert_eq!(lock(&f.dev.shared).rx_pending.len(), 1);
     }
@@ -4166,7 +4120,7 @@ mod tests {
         f.dev.quiesce();
         let state = f.dev.save_state().unwrap();
         f.dev.reset();
-        assert_eq!(f.dev.negotiated.load(Ordering::Acquire), 0);
+        assert_eq!(lock(&f.dev.shared).plain_features, 0);
         f.dev.restore_state(&state).unwrap();
         f.dev.ack_features(f.dev.features());
         f.activate();
@@ -4192,6 +4146,7 @@ mod tests {
     #[test]
     fn frame_decoder_handles_fragmentation_jumbo_and_empty_frames() {
         let shared = Arc::new(Mutex::new(Shared {
+            plain_features: F_VERSION_1,
             tap_mode: false,
             tap: None,
             tap_error: None,
@@ -4223,7 +4178,7 @@ mod tests {
         assert!(matches!(state.rx, RxRead::Idle));
         assert_eq!(
             state.rx_pending.iter().collect::<Vec<_>>(),
-            frames.iter().collect::<Vec<_>>()
+            frames[1..].iter().collect::<Vec<_>>()
         );
     }
 
@@ -4348,6 +4303,20 @@ mod tests {
             !lock(&f.dev.shared).rx_pending.is_empty()
         });
         assert_eq!(lock(&f.dev.shared).rx_pending.front().unwrap(), frame);
+        // The pending frame crossed a modern-to-legacy renegotiation.
+        // A 10-byte header has no num_buffers field.
+        let addr = f.data(2);
+        f.vqs[0].add_chain(&f.mem, &[(addr, 128, true)]);
+        f.dev.ack_features(0);
+        f.activate();
+        wait_for("legacy receive after reset", || {
+            f.vqs[0].used_idx(&f.mem) == 1
+        });
+        assert_eq!(f.vqs[0].used_entry(&f.mem, 0).1, 10 + frame.len() as u32);
+        let mut got = vec![0xff; 10 + frame.len()];
+        f.mem.read_slice(&mut got, GuestAddress(addr)).unwrap();
+        assert_eq!(&got[..10], &[0; 10]);
+        assert_eq!(&got[10..], frame);
         f.switch.as_ref().unwrap().set_nonblocking(true).unwrap();
         assert!(
             matches!(f.switch.as_ref().unwrap().accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock)
@@ -4381,7 +4350,7 @@ mod tests {
     }
 
     #[test]
-    fn switch_rx_reaches_the_guest_behind_a_zeroed_header() {
+    fn switch_rx_skips_empty_frames_and_delivers_the_next_frame_behind_a_zeroed_header() {
         let mut f = Fixture::new();
         let mut switch = f.take_switch_side();
         switch
@@ -4395,7 +4364,7 @@ mod tests {
         // requires; the device relies on it to refresh its poll interest.
         f.dev.queue_notify(0);
 
-        let mut wire = Vec::new();
+        let mut wire = 0u32.to_be_bytes().to_vec();
         wire.extend_from_slice(&(frame.len() as u32).to_be_bytes());
         wire.extend_from_slice(frame);
         switch.write_all(&wire).unwrap();

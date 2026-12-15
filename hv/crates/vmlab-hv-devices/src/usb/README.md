@@ -25,6 +25,12 @@ is 16 KiB, 64-bit, and non-prefetchable. `BusDevice` accesses use the same
 BAR-relative register offsets. The controller has 64 slots, 16 interrupters,
 four USB3 root ports numbered 1..4, and four USB2 ports numbered 5..8.
 
+Detach clears the slot bindings through that root port. A transfer to a
+detached device or a disabled root port stalls. Stop Endpoint on a halted
+endpoint and Address Device on an addressed or configured slot return
+Context State Error. HCRST drops outstanding work and resets attached
+devices before reporting their connections again.
+
 `poll(&mut self)` resumes NAKed transfers and bounded command/transfer ring
 work. The machine calls it periodically while running and when an asynchronous
 backend becomes ready. A cadence of 1 ms services the tablet's HID idle timer;

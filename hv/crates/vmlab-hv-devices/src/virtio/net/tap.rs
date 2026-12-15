@@ -287,6 +287,12 @@ struct Pair {
     call: [EventFd; 2],
 }
 
+pub(super) enum TapRead {
+    Packet(Vec<u8>),
+    Dropped,
+    WouldBlock,
+}
+
 pub(super) struct TapBackend {
     // Drop closes kernel resources before the retained memory mappings.
     pairs: Vec<Pair>,
@@ -634,7 +640,7 @@ impl TapBackend {
         Ok(())
     }
 
-    pub(super) fn receive(&mut self, pair: u16) -> io::Result<Option<Vec<u8>>> {
+    pub(super) fn receive(&mut self, pair: u16) -> io::Result<TapRead> {
         if self.kernel() {
             return Err(invalid("userspace cannot read a vhost-owned TAP"));
         }
@@ -647,28 +653,27 @@ impl TapBackend {
         let count = loop {
             match file.read(&mut body) {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    return Ok(TapRead::WouldBlock);
+                }
                 result => break result?,
             }
         };
-        if count < self.header_len {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "short TAP vnet header",
-            ));
+        // Each read consumes one packet. Count malformed packets against
+        // the worker's budget without taking the backend down.
+        if count < self.header_len || count > self.header_len + MAX_FRAME_LEN {
+            return Ok(TapRead::Dropped);
         }
-        if count > self.header_len + MAX_FRAME_LEN {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "oversized TAP packet",
-            ));
-        }
-        let header = Header::decode(&body[..self.header_len])?;
+        let Ok(header) = Header::decode(&body[..self.header_len]) else {
+            return Ok(TapRead::Dropped);
+        };
         let frame = &body[self.header_len..count];
-        header.validate(frame)?;
+        if header.validate(frame).is_err() {
+            return Ok(TapRead::Dropped);
+        }
         let mut record = header.metadata(pair).to_vec();
         record.extend_from_slice(frame);
-        Ok(Some(record))
+        Ok(TapRead::Packet(record))
     }
 
     pub(super) fn send(&mut self, pair: u16, header: Header, frame: &[u8]) -> io::Result<()> {
@@ -1324,11 +1329,13 @@ mod tests {
             assert_eq!(&packet[..12], &header.encode());
             assert_eq!(&packet[12..count], &frame);
             peers[1].send(&packet[..count]).unwrap();
-            let record = backend.receive(1).unwrap().unwrap();
+            let TapRead::Packet(record) = backend.receive(1).unwrap() else {
+                panic!("expected a TAP packet");
+            };
             let (actual, queue, data) = Header::from_metadata(&record).unwrap();
             assert_eq!((actual, queue, data), (header, 1, frame.as_slice()));
         }
-        assert!(backend.receive(1).unwrap().is_none());
+        assert!(matches!(backend.receive(1).unwrap(), TapRead::WouldBlock));
     }
 
     #[test]
@@ -1390,8 +1397,7 @@ mod tests {
         let mut packet = Header::default().encode().to_vec();
         packet.resize(12 + MAX_FRAME_LEN + 20, 0);
         peers[0].send(&packet).unwrap();
-        let error = backend.receive(0).unwrap_err();
-        assert!(error.to_string().contains("oversized TAP packet"));
+        assert!(matches!(backend.receive(0).unwrap(), TapRead::Dropped));
     }
 
     #[test]
