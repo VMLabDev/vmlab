@@ -71,6 +71,11 @@ page guide_templates {
     emulator boots the image. Omitting the version means the highest in the
     store. `vmlab validate` rejects an archless reference. The `#<variant>`
     suffix is described in the next section.
+
+    Each store key component starts with a lowercase ASCII letter or digit.
+    It can contain those characters plus dots, underscores and hyphens, up
+    to 128 characters in total. Two consecutive dots are invalid. These
+    rules also apply to `vmlab template rm` with `--force`.
   DOC
 
   h2 "Variants"
