@@ -260,7 +260,7 @@ async fn run(
     };
     if let Err(e) = write {
         // At -fs ffmpeg stops reading but can keep stdin open throughout
-        // the MP4 faststart rewrite. Give it the full trailer timeout in
+        // finalisation. Give it the full trailer timeout in
         // finish(). Below the limit a stall can mean a partial frame.
         if e.kind() == std::io::ErrorKind::TimedOut && !at_video_limit(&output) {
             return Err(e).with_context(|| {
@@ -475,7 +475,7 @@ exec truncate -s "$2" "$3""#,
         let dir = tempfile::tempdir().unwrap();
         let server = fake::spawn(16, 16, vec![]);
         // Read only the start of a frame larger than the pipe, then keep
-        // stdin open until the simulated faststart rewrite is released.
+        // stdin open until the simulated trailer write is released.
         let rec = start_with_encoder_script(
             dir.path(),
             &server,

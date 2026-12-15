@@ -3,7 +3,7 @@
 //! machine or the run that started it.
 //!
 //! The daemon, not the CLI, owns a recording, so it outlives the verb that
-//! started it and is always finalised to a playable file. [`Recordings`] is
+//! started it. An orderly shutdown finalises the file. [`Recordings`] is
 //! the registry — shaped like the workspace syncers, one live entry per
 //! machine — and the `impl LabRuntime` below is every verb over it. The
 //! recorder itself knows nothing of a lab ([`crate::record`]); what this

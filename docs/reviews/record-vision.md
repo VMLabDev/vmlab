@@ -479,11 +479,9 @@ Not read:
 
 These have no proving test, or they are choices of design.
 
-- N1. A recording is an MP4 with the index at the end (`+faststart`,
-  `src/record/encoder.rs:146-147`). When the lab daemon dies or is killed,
-  every live MP4 is not playable. WebM survives a cut. The module comment
-  of `src/labd/record.rs` says a recording "is always finalised to a
-  playable file".
+- N1. Fixed in #2424. ffmpeg flushes indexed MP4 fragments at keyframes
+  up to one second apart. Completed fragments survive an interrupted
+  recording even when the encoder cannot write its trailer.
 - N2. The timeline keeps every input for the life of the recording, also
   when no timeline was asked for (`src/record/core.rs:364-368`). With
   `timeline` on, the sidecar `<output>.events.json` holds every text that
@@ -513,11 +511,8 @@ These have no proving test, or they are choices of design.
   died) emits `record.stopped` only when somebody asks for the status or
   stops it (`src/labd/record.rs:310-322`). Nobody is told that ffmpeg died
   in the middle of a run.
-- N7. `EncoderPlan::new` puts the output path into the arguments with
-  `display()` (`src/record/encoder.rs:175`). A path that is not UTF-8 is
-  changed, ffmpeg writes another file, and `Finished.path` names the
-  original one. ffmpeg runs with `-y`, so a file at the path is replaced
-  without a question.
+- N7. Fixed in #2424. `EncoderPlan::new` passes the original output path
+  as an `OsString`, preserving non-UTF-8 bytes in the ffmpeg argument.
 - N8. Fixed in #2344. Both formats use ffmpeg's `-fs` to finalise each
   video at 8 GiB independently of `max_duration` and the disk watchdog.
   The final packet and trailer can take the file slightly over the limit.
