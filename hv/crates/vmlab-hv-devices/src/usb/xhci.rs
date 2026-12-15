@@ -395,6 +395,13 @@ impl XhciController {
         let d = self.devices[p]
             .take()
             .ok_or_else(|| DeviceError::Other("USB port empty".into()))?;
+        // Keep guest contexts until Disable Slot, but sever every route
+        // through this attachment before the port can be reused.
+        for slot in &mut self.state.slots {
+            if slot.port == usize::from(port) {
+                slot.port = 0;
+            }
+        }
         self.set(PORT + p * 16, 0x202a0);
         self.port_event(p);
         Ok(d)
@@ -772,6 +779,14 @@ impl XhciController {
             }
         }
     }
+    fn reset_devices(&mut self) {
+        for port in 1..=PORTS {
+            self.drop_port(port);
+        }
+        for device in self.devices.iter_mut().flatten() {
+            device.reset();
+        }
+    }
     fn commands(&mut self) -> Result<(), DeviceError> {
         for _ in 0..BUDGET {
             if self.state.interrupters[self.interrupter].pending.len() >= BUDGET {
@@ -842,14 +857,13 @@ impl XhciController {
                 // endpoint has no such look: its request is dropped whole.
                 if kind == 15 && ep > 1 && e.kicked && e.context[0] & 7 == 1 {
                     self.serve(slot, ep, true)?;
-                    // The transfer ended in a stall: the endpoint is
-                    // halted, which Stop Endpoint does not change (xHCI
-                    // 4.6.9).
-                    if self.state.slots[slot].endpoints[ep].context[0] & 7 == 2 {
-                        return Ok((CONTEXT_ERROR, slot));
-                    }
                 }
                 let e = &mut self.state.slots[slot].endpoints[ep];
+                // A halt predating Stop Endpoint or caused by the final
+                // transfer above survives the command (xHCI 4.6.9).
+                if kind == 15 && e.context[0] & 7 == 2 {
+                    return Ok((CONTEXT_ERROR, slot));
+                }
                 let stopped = if kind == 15 && e.kicked && e.context[0] & 7 == 1 {
                     let mut ring = e.ring;
                     match ring.pop_within(&self.mem, &mut self.reads)? {
@@ -910,6 +924,9 @@ impl XhciController {
     }
     fn input_context(&mut self, t: Trb, slot: usize) -> Result<u32, DeviceError> {
         let kind = t.kind();
+        if kind == 11 && self.state.slots[slot].context[3] >> 27 >= 2 {
+            return Ok(CONTEXT_ERROR);
+        }
         if kind == 12 && t.control & 0x200 != 0 {
             if self.state.slots[slot].context[3] >> 27 < 2 {
                 return Ok(CONTEXT_ERROR);
@@ -1206,7 +1223,7 @@ impl XhciController {
                 self.state.slots[slot].context[0],
             );
             let address = ((ep / 2) as u8) | if input { 0x80 } else { 0 };
-            let outcome = if !valid {
+            let outcome = if !valid || port == 0 || self.get(PORT + (port - 1) * 16) & 2 == 0 {
                 UsbTransfer::Stall
             } else if stopping {
                 routed(&mut self.devices, port, route)
@@ -1417,9 +1434,7 @@ impl XhciController {
         match off {
             CMD => {
                 if v & 2 != 0 {
-                    for port in 1..=PORTS {
-                        self.drop_port(port);
-                    }
+                    self.reset_devices();
                     let pci = self.state.pci;
                     let msix = self.state.regs[MSIX / 4..MSIX / 4 + INTERRUPTERS * 4].to_vec();
                     self.state = Self::initial_state();
@@ -1869,12 +1884,7 @@ fn endpoint_address(ep: u8) -> u8 {
 // there is no separate transport-wrapped device section.
 impl crate::Resettable for XhciController {
     fn reset(&mut self) -> Result<(), DeviceError> {
-        for port in 1..=PORTS {
-            self.drop_port(port);
-        }
-        for device in self.devices.iter_mut().flatten() {
-            device.reset();
-        }
+        self.reset_devices();
         self.state = Self::initial_state();
         self.apply_identity();
         self.interrupter = 0;
