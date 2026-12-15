@@ -9807,6 +9807,67 @@ lab "t" {
         }
     }
 
+    #[tokio::test]
+    async fn stalled_recording_handshake_does_not_block_status_or_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((lab, _sh, rfb)) = record_lab(dir.path()).await else {
+            return;
+        };
+        lab.record_start("b", None, &small(), None).await.unwrap();
+        // Redirect new connections only. Keep b on the original server.
+        std::fs::remove_file(&rfb.path).unwrap();
+        let listener = tokio::net::UnixListener::bind(&rfb.path).unwrap();
+        let tap = lab.machine("a").unwrap().display().unwrap().input_tap();
+        let start = tokio::spawn({
+            let lab = lab.clone();
+            async move { lab.record_start("a", None, &small(), None).await }
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (_silent, _) = listener.accept().await.unwrap();
+            assert!(tap.attached());
+            let status = lab.record_status(None).await;
+            assert_eq!(status.len(), 1);
+            assert_eq!(status[0].machine, "b");
+            let err = lab
+                .record_start("a", None, &small(), None)
+                .await
+                .unwrap_err();
+            assert_eq!(code_of(&err), Some(crate::proto::ErrorCode::Conflict));
+            lab.record_finalise_all("lab destroyed").await;
+            assert!(start.await.unwrap().is_err());
+            assert!(!tap.attached());
+            assert!(lab.recordings.live_machines().await.is_empty());
+        })
+        .await
+        .expect("shutdown waited for the silent display");
+    }
+
+    #[tokio::test]
+    async fn duration_limit_emits_stopped_without_a_status_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some((lab, _sh, _rfb)) = record_lab(dir.path()).await else {
+            return;
+        };
+        let mut events = lab.events.subscribe();
+        let mut options = small();
+        options.max_duration = Some(0.2);
+        lab.record_start("a", None, &options, None).await.unwrap();
+        assert_eq!(events.recv().await.unwrap().event, "record.started");
+        let stopped = tokio::time::timeout(Duration::from_secs(30), events.recv())
+            .await
+            .expect("no spontaneous stop event")
+            .unwrap();
+        assert_eq!(stopped.event, "record.stopped");
+        assert_eq!(stopped.data["vm"], "a");
+        assert_eq!(
+            stopped.data["reason"],
+            "reached the maximum duration of 0.2 s"
+        );
+        assert!(lab.recordings.live_machines().await.is_empty());
+        assert!(lab.record_stop("a").await.is_err());
+        assert!(events.try_recv().is_err());
+    }
+
     /// Start, status and stop; the second start is a `conflict` naming the
     /// live file, a container is `unsupported`, a bad path or figure is
     /// `invalid_argument`, and stopping what is not recording is `not_found`.

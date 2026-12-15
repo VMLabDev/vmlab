@@ -673,6 +673,11 @@ Without `depends_on_provision`, machines provision in parallel, each running its
 
 ### 7.3 Snapshots
 
+For raw and qcow2 images, `vmlab-disk` holds an exclusive advisory file lock
+while writing. A second writable open by the hypervisor or the disk CLI
+fails immediately. Read-only inspection remains available and may see
+changes in progress. External tools must honor the same lock to participate.
+
 Snapshot deletion runs exclusively against capture and restore on the same
 machine, including across vmlab-hv control connections. Other machines can
 still access lab state while deletion waits on the hypervisor or disks.
@@ -1127,7 +1132,7 @@ The recorder passes the output path to ffmpeg unchanged. MP4 uses fragments with
 
 **ffmpeg.** Found through the host config key `ffmpeg` (a path), else `ffmpeg` on `PATH`, and checked when a recording starts — never at `up` unless `--record` is given — including that the encoder the format needs is built in (`libx264` for MP4, `libvpx-vp9` for WebM). The refusal names both discovery routes and the missing encoder. Everything else in vmlab works without ffmpeg.
 
-**Ownership and lifecycle.** The lab daemon owns every recording, so it outlives the CLI that started it. One recording per machine: a second start is `conflict`, naming the live file. A container has no display: `unsupported`. A bad extension, size, rate or path is `invalid_argument`; a missing ffmpeg or encoder, or a VNC socket that refuses, is `failed`. A guest reboot in the same QEMU needs nothing. `vm restart` and a snapshot restore replace or rewind the VM under the recording, which continues, repeating the last frame while the socket is gone and reconnecting when the new QEMU's appears, so the result is one continuous file. `vm stop`, `down`, `destroy`, `vm destroy` and the lab daemon's own exit finalise the file — ffmpeg's input closed, the trailer written, the process awaited — before anything else goes. Each video has an independent 8 GiB output limit, even without `--max-duration`. The last packet and trailer can take the file slightly over the limit. The timeline sidecar is separate. `--max-duration` finalises at that length of video; the lab's disk watchdog finalises every live recording when it trips. Events: `record.started` and `record.stopped`.
+**Ownership and lifecycle.** The lab daemon owns every recording, so it outlives the CLI that started it. One recording per machine: a second start is `conflict`, naming the live file. A container has no display: `unsupported`. A bad extension, size, rate or path is `invalid_argument`; a missing ffmpeg or encoder, or a VNC socket that refuses, is `failed`. A guest reboot in the same QEMU needs nothing. `vm restart` and a snapshot restore replace or rewind the VM under the recording, which continues, repeating the last frame while the socket is gone and reconnecting when the new QEMU's appears, so the result is one continuous file. `vm stop`, `down`, `destroy`, `vm destroy` and the lab daemon's own exit finalise the file — ffmpeg's input closed, the trailer written, the process awaited — before anything else goes. Each video has an independent 8 GiB output limit, even without `--max-duration`. The last packet and trailer can take the file slightly over the limit. The timeline sidecar is separate. `--max-duration` finalises at that length of video; the lab's disk watchdog finalises every live recording when it trips. A start reserves its machine while connecting to the display. Other recordings remain available and shutdown cancels pending connections. The daemon emits `record.started` on successful startup and `record.stopped` on completion, including when a limit or encoder failure ends the recording without a status request.
 
 **Out of scope.** GIF output; recording a template build VM (`vmlab template build` has no `--record`); audio; a hidden hardware cursor on a virtio-gpu guest, which never reaches VNC, so the last shape stays drawn.
 
@@ -2323,7 +2328,8 @@ noise is a feature: it is the developer noticing.
 **Per-path debounce, both directions** — not a performance tweak: without it the
 syncer reads files mid-write (editors write-temp-then-rename, compilers write in
 chunks) and a partial read guest→host writes a torn version over the canonical
-copy.
+copy. A guest file discovered by a walk waits for the same quiet period.
+If a missing host directory is still settling, its children wait with it.
 
 **Volume warns and continues; it never halts.** The distinction: **the size guard
 refuses because a 4 GB `.vhdx` is unwanted work; a build burst is wanted work

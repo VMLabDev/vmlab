@@ -322,6 +322,7 @@ fn resize_with_format(path: &Path, format: Format, new_size: u64) -> Result<()> 
     match format {
         Format::Raw => {
             let file = std::fs::OpenOptions::new().write(true).open(path)?;
+            crate::lock_writer(&file, path)?;
             let old = file.metadata()?.len();
             if new_size < old {
                 return Err(Error::Unsupported(format!(
@@ -329,6 +330,7 @@ fn resize_with_format(path: &Path, format: Format, new_size: u64) -> Result<()> 
                 )));
             }
             file.set_len(new_size)?;
+            file.unlock()?;
             Ok(())
         }
         Format::Qcow2 => {

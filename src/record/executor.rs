@@ -152,9 +152,14 @@ impl Recorder {
     }
 
     /// Finalise: close ffmpeg's stdin, let it write its trailer, wait.
-    pub async fn stop(self) -> Result<Finished> {
+    pub async fn stop(mut self) -> Result<Finished> {
         let _ = self.stop.send(true);
-        self.task
+        self.wait().await
+    }
+
+    /// Waiting on a JoinHandle is cancel-safe if a stop request wins the race.
+    pub(crate) async fn wait(&mut self) -> Result<Finished> {
+        (&mut self.task)
             .await
             .map_err(|e| anyhow!("recorder task failed: {e}"))?
     }
