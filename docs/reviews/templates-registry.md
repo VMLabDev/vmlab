@@ -750,18 +750,13 @@ that the lead should know about.
   total and rejects updates beyond it. Image pulls check the layer sum
   and bound streamed progress by each declared size. `next_subbuild`
   refuses exhausted counters such as `1.0.18446744073709551615`.
-- N4. `quote` (`src/template/meta.rs:830-845`) escapes five characters. The
-  free-text fields of a config blob (`profile`, `firmware`, `display`,
-  `cpu_model`, `origin`, `registry`, `agent_version`, a login's `user` and
-  `password`, a variant's `description`) may hold any other control
-  character. If the WCL lexer refuses one of them inside a string, the pull
-  installs a `template.wcl` that cannot be read. `list` skips the version,
-  and `installed` fails for it. I did not find out what the lexer accepts. A
-  pull should read its own metadata back before the rename.
-- N5. An imported archive's `template.wcl` is evaluated as a full WCL
-  document with a loader that reads the disk
-  (`src/template/meta.rs:424-447`, `disk_loader` at `:435`), before any check. I did not read what
-  the loader and the WCL built-ins permit.
+- N4. Fixed in #2502. The store reads back staged metadata and compares
+  every field before publishing a version. Incremental pulls check the
+  merged metadata before replacing any overlay. A round-trip test covers
+  control characters in base and variant text.
+- N5. Fixed in #2502. `TemplateMeta::from_wcl` checks parsed imports before
+  evaluation and allows only the embedded `vmlab-meta.wcl` schema. Its
+  fallback loader denies all file reads.
 - N6. `import` has no size limits: the zstd stream, the entry sizes and
   `template.wcl` (read whole into memory) are unbounded
   (`src/template/store.rs:660-705`, `:909-966`). It also holds the store
