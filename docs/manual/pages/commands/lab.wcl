@@ -191,7 +191,9 @@ page cmd_lab {
     The host-wide form of [vmlab destroy](cmd_destroy): asks the daemon to stop every machine and delete the clones,
     volumes and lab-local state, and releases the lab at the supervisor so
     its daemon is reaped. With no reachable daemon but a registry entry, it
-    removes the lab's `.vmlab/` directory itself. A name the registry does
+    first asks the supervisor to release the lab. After a successful release,
+    it cleans up the VM and container runtime directories and removes
+    `.vmlab/` if present. A name the registry does
     not know fails with `lab "<name>" is not running`. Prints `lab "<name>"
     destroyed`. Like `vmlab destroy`, it refuses a main checkout's lab whose
     [worktree lab](guide_worktrees) freeze a linked worktree still uses, and

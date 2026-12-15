@@ -181,6 +181,18 @@ pub fn machine_runtime_dir_in(
     fitted(&parent, machine, 1 + MACHINE_SOCKET_NAME_MAX)
 }
 
+/// Best-effort cleanup after offline release. The lab file may no longer
+/// list every machine. Leave the daemon's control socket alone.
+pub(crate) fn remove_machine_runtime_dirs(lab: &str) {
+    let dir = lab_runtime_dir(lab);
+    if !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    for kind in [MachineKind::Vm, MachineKind::Container] {
+        let _ = std::fs::remove_dir_all(dir.join(kind.dir()));
+    }
+}
+
 /// Lab daemon control socket.
 pub fn lab_socket(lab: &str) -> PathBuf {
     lab_runtime_dir(lab).join("control.sock")
