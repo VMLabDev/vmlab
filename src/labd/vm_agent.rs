@@ -426,25 +426,28 @@ trait PullSink {
     }
 }
 
-/// The share of a filesystem a pull leaves free: a twentieth of it, and no
-/// more than [`PULL_RESERVE_MAX`].
+/// Upper limit on the space a pull leaves free.
 const PULL_RESERVE_MAX: u64 = 1 << 30;
 
 /// How many bytes a pull writes before it measures the free space again.
 /// Other writers share the disk, so one measurement does not hold for long.
 const PULL_REMEASURE: u64 = 64 * 1024 * 1024;
 
-/// The bytes a pull may write into `file`: the free space of its filesystem
-/// less the reserve. `None` where the filesystem reports no size.
-fn pull_room(file: &tokio::fs::File) -> Option<u64> {
-    let stat = nix::sys::statvfs::fstatvfs(file).ok()?;
+/// Leave 5% of the filesystem free, but keep small pulls possible on a
+/// nearly full volume. The previous file still occupies space during staging.
+fn pull_budget(total: u64, free: u64) -> u64 {
+    free - (total / 20).min(PULL_RESERVE_MAX).min(free / 2)
+}
+
+fn pull_room(file: &tokio::fs::File) -> Result<u64> {
+    let stat = nix::sys::statvfs::fstatvfs(file).context("measuring pull destination space")?;
     let unit = stat.fragment_size() as u64;
     let total = (stat.blocks() as u64).saturating_mul(unit);
     if total == 0 {
-        return None;
+        bail!("the pull destination reports no filesystem size");
     }
     let free = (stat.blocks_available() as u64).saturating_mul(unit);
-    Some(free.saturating_sub((total / 20).min(PULL_RESERVE_MAX)))
+    Ok(pull_budget(total, free))
 }
 
 fn no_room(wanted: u64, room: u64) -> anyhow::Error {
@@ -460,7 +463,7 @@ fn no_room(wanted: u64, room: u64) -> anyhow::Error {
 struct FileSink {
     file: tokio::fs::File,
     /// Bytes this pull may still write. `None` for a destination that fills
-    /// no disk: a device, a FIFO, a filesystem without a size.
+    /// no disk: a device or a FIFO.
     left: Option<u64>,
     /// Bytes until `left` is measured again.
     remeasure_in: u64,
@@ -468,12 +471,21 @@ struct FileSink {
 
 impl FileSink {
     /// A sink for a regular file, bounded by the room on its filesystem.
-    fn new(file: tokio::fs::File) -> FileSink {
-        FileSink {
-            left: pull_room(&file),
+    fn new(file: tokio::fs::File) -> Result<FileSink> {
+        Ok(FileSink {
+            left: Some(pull_room(&file)?),
             file,
             remeasure_in: PULL_REMEASURE,
+        })
+    }
+
+    // A later sample can only tighten the original allowance. Otherwise
+    // repeatedly halving the remaining free space would exhaust the reserve.
+    fn remeasure(&mut self, sample: Result<u64>) {
+        if let (Some(left), Ok(room)) = (&mut self.left, sample) {
+            *left = (*left).min(room);
         }
+        self.remeasure_in = PULL_REMEASURE;
     }
 
     /// A sink for a destination that is not a regular file.
@@ -491,8 +503,7 @@ impl PullSink for FileSink {
         let len = chunk.len() as u64;
         if self.left.is_some() {
             if self.remeasure_in < len {
-                self.left = pull_room(&self.file);
-                self.remeasure_in = PULL_REMEASURE;
+                self.remeasure(pull_room(&self.file));
             }
             self.remeasure_in = self.remeasure_in.saturating_sub(len);
         }
@@ -510,6 +521,29 @@ impl PullSink for FileSink {
     fn room(&self) -> Option<u64> {
         self.left
     }
+}
+
+/// Pin each directory before creating or opening its children. A guest with
+/// write access to a share must not redirect the pull through a symlink.
+fn pull_parent(parent: &Path) -> Result<rustix::fd::OwnedFd> {
+    use rustix::fs::{Mode, OFlags, mkdirat, open, openat};
+
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut dir = open(".", flags, Mode::empty())?;
+    for component in parent.components() {
+        let name = component.as_os_str();
+        dir = match openat(&dir, name, flags, Mode::empty()) {
+            Err(rustix::io::Errno::NOENT) => {
+                match mkdirat(&dir, name, Mode::from_raw_mode(0o777)) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(e) => return Err(e.into()),
+                }
+                openat(&dir, name, flags, Mode::empty())?
+            }
+            other => other?,
+        };
+    }
+    Ok(dir)
 }
 
 /// The part-written file of a pull, removed when the pull ends. After the
@@ -552,7 +586,7 @@ async fn create_pull_temp(
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let temp = dir.join(pull_temp_name(&name, std::process::id(), n));
         let mut options = tokio::fs::OpenOptions::new();
-        options.write(true).create_new(true);
+        options.read(true).write(true).create_new(true);
         if private {
             options.mode(0o600);
         }
@@ -575,14 +609,16 @@ fn rename_would_lose(existing: &std::fs::Metadata) -> bool {
 
 /// Write the verified bytes of a pull into the destination that is already
 /// there, keeping its inode and everything that hangs off it.
-async fn copy_into(verified: &Path, target: &Path) -> std::io::Result<()> {
-    let mut from = tokio::fs::File::open(verified).await?;
+async fn copy_into(from: &mut tokio::fs::File, target: &Path) -> std::io::Result<()> {
+    use tokio::io::AsyncSeekExt;
+    from.rewind().await?;
     let mut to = tokio::fs::OpenOptions::new()
         .write(true)
+        .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
         .truncate(true)
         .open(target)
         .await?;
-    tokio::io::copy(&mut from, &mut to).await?;
+    tokio::io::copy(from, &mut to).await?;
     to.flush().await
 }
 
@@ -1372,32 +1408,38 @@ impl AgentHandle {
         local: &Path,
         logon: Option<Logon>,
     ) -> Result<(String, u64)> {
-        if let Some(parent) = local.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            tokio::fs::create_dir_all(parent).await.ok();
-        }
+        use std::os::fd::AsRawFd;
+
         // The guest is asked before the host is touched: an agent that
         // cannot serve the transfer costs the destination nothing.
         let ops = self
             .open_fileops(logon)
             .await
             .with_context(|| format!("pull {remote}"))?;
-        // A destination that is already a file is written through whatever
-        // symlink names it, and keeps its mode.
-        let (target, existing) = match tokio::fs::metadata(local).await {
-            Ok(meta) => (
-                tokio::fs::canonicalize(local)
-                    .await
-                    .unwrap_or_else(|_| local.to_path_buf()),
-                Some(meta),
-            ),
-            Err(_) => (local.to_path_buf(), None),
+        let creating = || format!("creating {}", local.display());
+        let name = local.file_name().context("pull destination must name a file")?;
+        let raw = local.as_os_str().as_encoded_bytes();
+        if raw.ends_with(b"/") || raw.ends_with(b"/.") {
+            bail!("pull destination must name a file");
+        }
+        let parent = pull_parent(local.parent().unwrap_or(Path::new(""))).with_context(creating)?;
+        let beside = PathBuf::from(format!("/proc/self/fd/{}", parent.as_raw_fd()));
+        let target = beside.join(name);
+        let existing = match tokio::fs::symlink_metadata(&target).await {
+            Ok(meta) if meta.is_symlink() => {
+                bail!("refusing to pull onto symlink {}", local.display())
+            }
+            Ok(meta) => Some(meta),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e).with_context(creating),
         };
         if existing.as_ref().is_some_and(|meta| !meta.is_file()) {
             // A device, a FIFO or a directory: nothing a failed pull could
             // lose, and nothing a rename may replace. A directory fails here.
-            let file = tokio::fs::File::create(&target)
+            let file = tokio::fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
+                .open(&target)
                 .await
                 .with_context(|| format!("creating {}", local.display()))?;
             return ops.pull(remote, &mut FileSink::unbounded(file)).await;
@@ -1406,10 +1448,8 @@ impl AgentHandle {
         // the digest has matched, so every failure — a guest path that is not
         // there, a dropped connection, a mismatch — leaves the host file as
         // it was.
-        let creating = || format!("creating {}", local.display());
-        let beside = target.parent().unwrap_or(Path::new(""));
         let mut in_place = existing.as_ref().is_some_and(rename_would_lose);
-        let (file, temp) = match create_pull_temp(beside, &target, false).await {
+        let (file, temp) = match create_pull_temp(&beside, &target, false).await {
             Ok(made) => made,
             // Writing a file that exists takes the right to write it, not
             // the right to create beside it: the bytes wait elsewhere.
@@ -1421,16 +1461,20 @@ impl AgentHandle {
             }
             Err(e) => return Err(e).with_context(creating),
         };
-        let pulled = ops.pull(remote, &mut FileSink::new(file)).await?;
+        let mut sink = FileSink::new(file)?;
+        let pulled = ops.pull(remote, &mut sink).await?;
         if in_place {
             // A rename would need the directory, or would leave another
             // hard link on the old bytes or change the owner. The file is
             // written where it is instead, from bytes already verified.
-            copy_into(&temp.0, &target).await.with_context(creating)?;
+            copy_into(&mut sink.file, &target)
+                .await
+                .with_context(creating)?;
             return Ok(pulled);
         }
         if let Some(meta) = existing {
-            tokio::fs::set_permissions(&temp.0, meta.permissions())
+            sink.file
+                .set_permissions(meta.permissions())
                 .await
                 .with_context(creating)?;
         }
@@ -2266,7 +2310,7 @@ impl FileOps {
             .open(local)
             .await
             .with_context(|| format!("creating {}", local.display()))?;
-        self.pull(remote, &mut FileSink::new(file)).await
+        self.pull(remote, &mut FileSink::new(file)?).await
     }
 
     /// Pull a guest file into memory on this session, verified like any pull,
@@ -5579,6 +5623,27 @@ mod tests {
         assert!(!dest.exists());
     }
 
+    #[test]
+    fn pull_reserve_leaves_room_for_small_files() {
+        let mib = 1 << 20;
+        assert_eq!(pull_budget(100 * mib, 0), 0);
+        assert_eq!(pull_budget(100 * mib, 8192), 4096);
+        assert_eq!(pull_budget(100 * mib, 20 * mib), 15 * mib);
+        assert_eq!(pull_budget(u64::MAX, 4 << 30), 3 << 30);
+    }
+
+    #[tokio::test]
+    async fn a_failed_space_sample_keeps_the_unspent_limit() {
+        let file = tokio::fs::File::from_std(tempfile::tempfile().unwrap());
+        let mut sink = FileSink::new(file).unwrap();
+        sink.remeasure(Ok(4));
+        sink.write(b"abc").await.unwrap();
+        sink.remeasure(Err(anyhow!("measurement failed")));
+        assert_eq!(sink.room(), Some(1));
+        sink.remeasure(Ok(10));
+        assert!(sink.write(b"de").await.is_err());
+    }
+
     /// The room is spent as the bytes land, so a guest whose `stat` was
     /// modest and whose reads are not is stopped by the sink as well.
     #[tokio::test]
@@ -6015,12 +6080,37 @@ mod tests {
         assert_eq!(held, b"pushed bytes");
     }
 
-    /// A pull that succeeds replaces the destination's content in one step,
-    /// keeps the mode the file had, and writes through a symlink to the file
-    /// it names rather than replacing the link.
+    #[tokio::test]
+    async fn a_pull_refuses_live_dangling_and_parent_symlinks() {
+        let (_dir, path) = mock_agent(true).await;
+        let agent = AgentHandle::connect(&path, HANDSHAKE).await.unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let victim = work.path().join("victim");
+        let link = work.path().join("link");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        for live in [false, true] {
+            if live {
+                std::fs::write(&victim, b"old").unwrap();
+            }
+            let err = agent.pull_file("/guest/some-file", &link).await.unwrap_err();
+            assert!(err.to_string().contains("symlink"));
+            assert_eq!(std::fs::read_link(&link).unwrap(), victim);
+            assert_eq!(victim.exists(), live);
+        }
+        assert_eq!(std::fs::read(&victim).unwrap(), b"old");
+
+        let parent = work.path().join("parent");
+        std::os::unix::fs::symlink(work.path(), &parent).unwrap();
+        agent
+            .pull_file("/guest/some-file", &parent.join("new/file"))
+            .await
+            .unwrap_err();
+        assert!(!work.path().join("new").exists());
+    }
+
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_pull_onto_an_existing_file_keeps_its_mode_and_its_symlink() {
+    async fn a_pull_onto_an_existing_file_keeps_its_mode() {
         use std::os::unix::fs::PermissionsExt;
         let (_dir, path) = mock_agent(true).await;
         let agent = AgentHandle::connect(&path, HANDSHAKE).await.unwrap();
@@ -6028,16 +6118,12 @@ mod tests {
         let real = work.path().join("real.bin");
         std::fs::write(&real, b"old").unwrap();
         std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let link = work.path().join("link.bin");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-
-        let (_sha, len) = agent.pull_file("/guest/some-file", &link).await.unwrap();
+        let (_sha, len) = agent.pull_file("/guest/some-file", &real).await.unwrap();
         assert_eq!(len, 10_000);
-        assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(std::fs::read(&real).unwrap().len(), 10_000);
         let mode = std::fs::metadata(&real).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
-        assert_eq!(std::fs::read_dir(work.path()).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(work.path()).unwrap().count(), 1);
     }
 
     /// G8: the part-written file's name is the destination's own plus a
