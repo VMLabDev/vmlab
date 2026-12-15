@@ -505,13 +505,11 @@ themselves.
 - N15. **Fixed in #2443.** At 256 unresolved next hops, `Neighbours::hold`
   evicts the oldest pending entry so a new destination gets an ARP request
   and its packet can be released on reply. Retries keep the original age.
-- N16. An active open that the guest does not answer fails after 6 seconds
-  with "active open task died" (`src/net/nat/vtcp.rs:908-911`, `:297`). The
-  comment says the caller's 10 second timeout reports it.
-- N17. A guest that sends an MSS option of 0 in its SYN gets a flow that
-  never sends it data and probes its window once a second for as long as
-  the guest answers (`src/net/nat/vtcp.rs:374`, `:503-511`). It harms only
-  itself, and holds one of its own slots.
+- N16. **Fixed in #2457.** After five SYN retries, `Flow::run_active`
+  keeps listening for a SYN-ACK until the caller's ten-second timeout.
+  A silent guest now produces a timeout naming the destination.
+- N17. **Fixed in #2457.** `parse_mss` ignores zero in both SYN and SYN-ACK
+  segments, so the flow retains its local MSS and can send data.
 - N18. **Only the DNS issue was fixed in #2343.** `DnsZone::lookup` returns
   NXDOMAIN for unknown names at or below the configured suffix, keeping
   mistyped or unregistered machine names off the upstream resolver.

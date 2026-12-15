@@ -482,18 +482,13 @@ These have no proving test, or they are choices of design.
 - N1. Fixed in #2424. ffmpeg flushes indexed MP4 fragments at keyframes
   up to one second apart. Completed fragments survive an interrupted
   recording even when the encoder cannot write its trailer.
-- N2. The timeline keeps every input for the life of the recording, also
-  when no timeline was asked for (`src/record/core.rs:364-368`). With
-  `timeline` on, the sidecar `<output>.events.json` holds every text that
-  vmlab typed (`InputEvent::Text`), so a password that a script types is in
-  it, in a file made with the umask's mode.
-- N3. The frame work runs on the async workers under a `std::sync::Mutex`:
-  `rect` compares and sets each pixel through `get_pixel` and `put_pixel`,
-  and `base` resizes the whole source for each changed frame
-  (`src/record/core.rs:259-279`, `487-512`). `find_template` runs in the
-  request handler without `spawn_blocking`
-  (`src/labd/display/mod.rs:319-333`). I did not measure what else waits on
-  those workers.
+- N2. Fixed in #2458. The recorder keeps events and cuts only for a
+  requested timeline. Text events carry timing only. The daemon writes
+  the sidecar through a private temporary file, including on replacement.
+- N3. Fixed in #2458. The recorder compares clipped rows directly and
+  runs core operations, including resizing, on the blocking pool with
+  asynchronous lock acquisition. Commit b4bc834fe already moved template
+  matching in the display handler to the blocking pool.
 - N4. The cost of one image search grows with the guest's screen. For each
   of the 8 candidates `scan_full` builds `NccLevel::new`, which makes two
   integral images of the whole screen (`src/vision/matching.rs:351-355`,
