@@ -8458,9 +8458,11 @@ mod tests {
         // is ten times what the loop runs in 300 us at the speed of its
         // superblock (J14), 9,000 MIPS. A deadline of 20 us passed before
         // the run began in 1 of 30 runs on a loaded host, and the CPU then
-        // had no deadline (#1217).
+        // had no deadline (#1217). A deadline of 200 us passed too, under
+        // two gates at once on helios: a machine CPU has five tries, and a
+        // CPU that never leaves its loop fails all five.
         let budget = 30_000_000;
-        for machine in [true, false] {
+        let run = |machine: bool| {
             let mut cpu = cpu(&LOOP);
             cpu.state.set_x(1, budget);
             cpu.clock = Clock::host(0, 1_000_000_000);
@@ -8471,12 +8473,18 @@ mod tests {
                 cpu.lines = Some(std::sync::Arc::new(Lines::default()));
             }
             assert_eq!(cpu.run(budget), Stop::Budget);
-            if machine {
-                assert!(cpu.instructions < budget / 10, "{}", cpu.instructions);
-            } else {
-                assert_eq!(cpu.instructions, budget);
+            cpu.instructions
+        };
+        let mut tries = Vec::new();
+        while tries.len() < 5 {
+            let instructions = run(true);
+            tries.push(instructions);
+            if instructions < budget / 10 {
+                break;
             }
         }
+        assert!(tries.last().unwrap() < &(budget / 10), "{tries:?}");
+        assert_eq!(run(false), budget);
     }
 
     #[test]

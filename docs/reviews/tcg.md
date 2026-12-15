@@ -451,10 +451,13 @@ These have no proving test, or are not faults.
   interrupt runs showed a third, smaller one: 40 to 360 recordings for about
   2500 steps, about five for each interrupt taken. Nothing stops recording
   for an entry PC that keeps missing.
-- N2. After `step` returns `Err`, the hart's state is whatever the model had
+- N2 (fixed, card #2426). After `step` returns `Err`, the hart's state is whatever the model had
   written up to the failing operation, and `steps` and the clock are not
-  advanced. Nothing documents whether the caller may continue. F2 and F3 are
-  the two ways a guest gets there.
+  advanced on the paths observed in F2 and F3. Those guest faults have since
+  been fixed. The `Riscv64` contract now covers host errors in all execution
+  methods. Completed steps count and partial effects remain. A retry returns
+  `HartFailed` until the caller repairs the state and calls `set_pc`.
+  The budget and injected store tests cover refusal and explicit restart.
 - N3. A trace run, a recording and a resumed continuation hold the
   `SharedMemory` transaction lock for their whole length
   (`tcg/trace.rs:672-673`, `1036-1037`, `tcg/continuation.rs:33-34`), up to
