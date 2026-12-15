@@ -205,7 +205,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
             bundle.add(agent, arcname='agent')
         self.prepare()
 
-    def test_guest_marker_allows_upgrade(self):
+    def test_legacy_guest_marker_is_not_recreated(self):
         self.guest_bundle()
         guest = self.root / 'guest'
         self.old_guest(guest)
@@ -214,7 +214,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((guest / 'old').exists())
-        self.assertTrue((guest / '.vmlab-guest').is_file())
+        self.assertFalse((guest / '.vmlab-guest').exists())
         self.assertTrue((guest / 'agent/new').is_file())
 
     def mv_stub(self, body):
@@ -241,7 +241,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         return Path(named.group(1))
 
     def test_failed_guest_swap_keeps_the_old_directory(self):
-        # install-release-2 F15: both the swap and the put-back fail.
+        # A failed swap after publishing the CLI must keep the backup offline.
         guest = self.old_guest_with_work()
         self.mv_stub('[ "$last" != "$VMLAB_GUEST_DIR" ] || exit 1\nexec "$real" "$@"\n')
         result = self.install()
@@ -254,16 +254,49 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         self.assertEqual(self.staging(), [saved.parent])
         self.assertEqual(list(saved.parent.iterdir()), [saved])
 
-    def test_failed_guest_swap_puts_the_old_directory_back(self):
-        # The swap fails and the put-back works: nothing is left in staging.
+    def test_failed_cli_rename_restores_the_old_guest_directory(self):
         guest = self.old_guest_with_work()
-        self.mv_stub('case "$*" in *"/new $VMLAB_GUEST_DIR") exit 1 ;; esac\nexec "$real" "$@"\n')
+        installed = self.old_install()
+        self.mv_stub('[ "$last" != "$VMLAB_INSTALL_DIR/vmlab" ] || exit 1\nexec "$real" "$@"\n')
         result = self.install()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('cannot move the new guest assets', result.stderr)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('old vmlab', (installed / 'vmlab').read_text())
         self.assertEqual((guest / 'work').read_text(), 'old')
-        self.assertFalse((guest / 'agent/new').exists())
         self.assertEqual(self.staging(), [])
+
+    def test_guest_download_failure_preserves_previous_release(self):
+        installed = self.old_install()
+        guest = self.old_guest_with_work()
+        before = {path: path.read_bytes() for path in installed.iterdir()}
+        self.env['TIMEOUT_DOWNLOAD'] = 'vmlab-guest-1.2.3.tar.gz'
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('could not download', result.stderr)
+        self.assertEqual({path: path.read_bytes() for path in installed.iterdir()}, before)
+        self.assertEqual((guest / 'work').read_text(), 'old')
+        self.assertFalse((guest / '.vmlab-guest').exists())
+        self.assertEqual(self.staging(), [])
+
+    def test_first_install_can_continue_without_guest_download(self):
+        self.env['TIMEOUT_DOWNLOAD'] = 'vmlab-guest-1.2.3.tar.gz'
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Continuing without guest assets', result.stderr)
+        self.assertTrue((self.root / 'executed').exists())
+        self.assertEqual(self.staging(), [])
+
+    def test_worker_killed_after_cli_rename_leaves_no_old_helper_or_guest(self):
+        installed = self.old_install()
+        guest = self.old_guest_with_work()
+        self.mv_stub('"$real" "$@"\nif [ "$last" = "$VMLAB_INSTALL_DIR/vmlab" ]; then\n'
+                     '  kill -KILL "$PPID"\nfi\n')
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual((installed / 'vmlab').read_bytes(), (self.dist / self.asset).read_bytes())
+        self.assertFalse((installed / 'vmlab-fastpath').exists())
+        self.assertFalse(guest.exists())
+        self.assertEqual((self.saved_guest(result) / 'work').read_text(), 'old')
+        self.assertEqual(self.staging_left(), [])
 
     def test_signal_between_guest_renames_puts_the_old_directory_back(self):
         # install-release-2 F15: TERM arrives after the old directory moved aside.
@@ -301,7 +334,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         self.assertFalse((guest / '.vmlab-guest').exists())
         result = self.install()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue((guest / '.vmlab-guest').is_file())
+        self.assertFalse((guest / '.vmlab-guest').exists())
         self.assertTrue((guest / 'agent/new').is_file())
         self.assertFalse((guest / 'agent/linux-x86_64/vmlab-agent').exists())
 
@@ -312,7 +345,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         # Simulate stat's ownership result without requiring root/chown.
         self.tool('stat', '#!/bin/sh\nset -eu\nprintf "%s\\n" foreign-uid\n')
         result = self.install()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.refused(result)
         self.assertIn('non-owned', result.stderr)
         self.assertFalse((guest / '.vmlab-guest').exists())
         self.assertEqual((guest / 'x86_64/vmlinuz').read_text(), 'old kernel')
@@ -323,7 +356,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         guest.mkdir()
         (guest / 'valuable').write_text('keep')
         result = self.install()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.refused(result)
         self.assertIn('refusing to replace unrelated', result.stderr)
         self.assertEqual((guest / 'valuable').read_text(), 'keep')
 
@@ -335,7 +368,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         (target / '.vmlab-guest').touch()
         guest.symlink_to(target)
         result = self.install()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.refused(result)
         self.assertTrue(guest.is_symlink())
 
     def test_piped_help(self):

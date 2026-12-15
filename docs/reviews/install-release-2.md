@@ -397,22 +397,17 @@ These have no proving test, are small, or are decisions already on record.
   signature bundle is absent. A present bundle must still verify.
 - N13. Fixed in #2412. `scripts/release-assets.py verify` checks both
   `.sha256` files against the archive names and digests before publication.
-- N14. `install.sh:544` and `:576` write the marker `.vmlab-guest`, and
-  nothing reads it. The comment at `install.sh:529-530` says that unmarked
-  directories are adopted "only when ownership and the bundle layout match",
-  and a marked directory gets exactly the same checks.
-- N15. `install.sh:564-567`: when the guest download fails, the guest assets
-  of the earlier version stay beside the new `vmlab`, and the warning says
-  "the guest assets are not" installed. This is F5's shape for the guest
-  bundle. Whether a new `vmlab` refuses older guest assets was not checked.
+- N14. Fixed in #2440. The installer no longer writes `.vmlab-guest`.
+  It checks ownership and bundle layout even when an old marker exists.
+- N15. Fixed in #2440. A failed guest download with an existing guest
+  directory stops the upgrade before either binary changes.
 - N16. Fixed in #2352. `install.sh --fetch` uses `mv -nT` and checks for a
   skipped move before reporting success. Existing entries stay untouched.
 - N17. Fixed in #2352. A separate reader cleans each staging directory on
   worker exit, including `SIGKILL`. The grant reader inherits the checked
   directory. Killing both processes or losing power can still leave files.
-- N18. `install.sh:365-368` renames `vmlab` before the helper. An exit
-  between the two leaves the new `vmlab` beside the old capable helper, which
-  is what F5's fix set out to prevent. The window is two renames.
+- N18. Fixed in #2440. The installer removes the previous helper before
+  publishing `vmlab`. A killed worker can leave the new CLI without a helper.
 - N19. Fixed in #2412. Signing checks cosign availability before verification
   and reports a failed verification without assuming a key mismatch.
 - N20. `scripts/release-version.sh:67` matches every tag that starts with

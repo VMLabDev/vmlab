@@ -449,15 +449,9 @@ review.
   (searched for "trusted", "absolute", "runs on the host"). Whether to
   confine script paths to the lab root is a design decision, not a bug, so
   it has no test here.
-- N2. `copy_from` through a symlink a guest planted. `pull_file_as` writes
-  through a symlink at the destination on purpose
-  (`src/labd/vm_agent.rs:1242-1252`, "written through whatever symlink names
-  it"). If a script pulls into a directory that the same guest can write
-  through a virtiofs share, the guest can put a symlink at the destination
-  name first, and the pull then overwrites the symlink's target with bytes
-  the guest chose. I did not check that the in-process virtiofs server lets
-  a guest create a symlink with a target outside the share, so this is not a
-  finding.
+- N2. Fixed in #2439. `copy_from` uses the same pull path as `vmlab cp`.
+  The host pins parent directories without following symlinks and refuses
+  a symlink at the destination. In-place opens also use `O_NOFOLLOW`.
 - N3. Handler dispatch (`src/labd/mod.rs:205-226`): each matching event
   starts a run with no limit on the runs in flight, a `Lagged` receiver
   drops events without a log line, and a handler that causes its own event
