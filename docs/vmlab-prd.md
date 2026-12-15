@@ -1967,7 +1967,10 @@ traded away. **Snapshots are not a workspace backup**, and §19 says so plainly.
 @dev(workspace = "./src", workspace_guest = "C:\\src")
 ```
 
-The **host path is required** — the one fact only the lab author knows. The
+The **host path is required**. Use a relative path to an existing subdirectory
+of the lab root. Absolute paths, a leading `~` component and any `..` component
+are refused. Validation and the lab daemon both resolve symbolic links and
+require the result to be strictly below the lab root. The
 **guest path is optional**, defaulting from the profile (`C:\src` on Windows,
 `/src` on Linux, `/Users/Shared/src` on macOS, whose `/` is the sealed system
 volume). It need not exist: the syncer makes it before the watch
