@@ -43,7 +43,7 @@ SRC
       | "Event" | "Payload fields" | "When" |
       | "`lab.up`" | "`vms`: the names started" | "`vmlab up` finished, after provisioning and workspace start." |
       | "`lab.down`" | "none" | "`vmlab down` finished; also on the way through `destroy`." |
-      | "`lab.daemon_crashed`" | "none; `lab` names the lab" | "Emitted by the supervisor when a lab daemon's socket is gone or unresponsive. The registry entry is marked failed." |
+      | "`lab.daemon_crashed`" | "none; `lab` names the lab" | "The supervisor detected an unexpected daemon exit after startup and marked the lab failed." |
       | "`host.disk_low`" | "`path`, `free_percent`" | "Every sixty seconds while free space under the lab's `.vmlab/` is below the host config threshold. The supervisor emits the same event, with an empty `lab`, for the filesystem holding the template store." |
 
   }
