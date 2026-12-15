@@ -385,7 +385,9 @@ impl InputConn {
     pub(crate) fn button(&mut self, bit: u32, down: bool) -> Result<()> {
         self.send_with(|client, held| {
             let mask = if down { *held | bit } else { *held & !bit };
-            client.send(&Message::Buttons { mask }).map_err(|e| (0, e))?;
+            client
+                .send(&Message::Buttons { mask })
+                .map_err(|e| (0, e))?;
             *held = mask;
             Ok(())
         })
