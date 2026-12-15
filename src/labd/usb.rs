@@ -123,7 +123,9 @@ impl LabRuntime {
             return Vec::new();
         };
         let others = tokio::time::timeout(HOLDERS_WAIT, async {
-            let client = crate::proto::client::SupClient::connect(socket).await.ok()?;
+            let client = crate::proto::client::SupClient::connect(socket)
+                .await
+                .ok()?;
             client.send(crate::proto::SupRequest::UsbList {}).await.ok()
         })
         .await
