@@ -179,6 +179,9 @@ fn a_batch_fault_keeps_the_completed_instruction_count() {
         cpu.interpreter.memory.stores = 0;
         let error = cpu.run(2).unwrap_err().to_string();
         assert!(error.contains("injected store failure"), "{error}");
+        // A retry must not issue the failing store a second time.
+        assert!(matches!(cpu.step(), Err(vmlab_hv_tcg::Error::HartFailed)));
+        assert!(matches!(cpu.run(2), Err(vmlab_hv_tcg::Error::HartFailed)));
         assert_eq!(cpu.steps, before + 1);
         assert_eq!(cpu.gpr(3).unwrap(), 1);
         assert_eq!(cpu.interpreter.memory.stores, 1);

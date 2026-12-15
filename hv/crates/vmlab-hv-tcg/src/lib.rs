@@ -48,6 +48,8 @@ pub enum Error {
     Memory(u64),
     #[error("execution limit exceeded")]
     Limit,
+    #[error("hart execution failed previously; restore state and set the PC before restarting")]
+    HartFailed,
     #[error("{function} IR instruction {instruction}: {source}")]
     At {
         function: String,

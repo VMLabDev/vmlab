@@ -63,6 +63,30 @@ fn the_operation_budget_bounds_one_step_and_not_the_guest_lifetime() {
 }
 
 #[test]
+fn a_failed_step_blocks_execution_until_an_explicit_restart() {
+    for specialize in [false, true] {
+        let mut cpu = spinning();
+        cpu.specialize = specialize;
+        let budget = cpu.interpreter.step_operation_budget;
+        cpu.interpreter.step_operation_budget = 1;
+        assert!(is_limit(&cpu.step().unwrap_err()));
+
+        cpu.interpreter.step_operation_budget = budget;
+        let operations = cpu.interpreter.operations;
+        assert!(cpu.step().is_err());
+        assert!(cpu.run(1).is_err());
+        assert!(cpu.run_until_store(1, 0).is_err());
+        assert_eq!(cpu.interpreter.operations, operations);
+        assert_eq!(cpu.steps, 0);
+
+        // The budget ran out before the jump changed any guest state.
+        cpu.set_pc(0x8000_0000);
+        assert!(!cpu.step().unwrap());
+        assert_eq!(cpu.steps, 1);
+    }
+}
+
+#[test]
 fn the_terminal_keeps_only_the_newest_output() {
     let program = Program::default();
     let mut interpreter = Interpreter::new(&program, FlatMemory::new(0, vec![]));
