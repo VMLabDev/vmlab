@@ -318,6 +318,15 @@ impl Core {
         &self.timeline
     }
 
+    pub(super) fn take_timeline(&mut self) -> Option<(Vec<TimelineEntry>, Vec<Cut>)> {
+        self.settings.timeline.then(|| {
+            (
+                std::mem::take(&mut self.timeline),
+                std::mem::take(&mut self.cuts),
+            )
+        })
+    }
+
     /// Whether a cursor shape is known, so the pointer would be drawn.
     pub fn draws_pointer(&self) -> bool {
         self.cursor.is_some()
@@ -371,27 +380,21 @@ impl Core {
         let Some(fb) = self.fb.as_mut() else {
             return;
         };
-        let (fw, fh) = (fb.width(), fb.height());
-        // The pixel index fits in 32 bits for u16 dimensions, the byte offset may not.
+        let stride = fb.width() as usize;
+        let x = usize::from(x);
+        if w == 0 || x >= stride {
+            return;
+        }
+        // Keep the full source stride when clipping the destination. Chunk
+        // before indexing so partial pixels and truncated rows are harmless.
         let (pixels, _) = bgrx.as_chunks::<4>();
+        let (dst, _) = fb.as_chunks_mut::<3>();
+        let rows = dst.chunks_exact_mut(stride).skip(usize::from(y));
         let mut changed = 0u64;
-        for row in 0..u32::from(h) {
-            let py = u32::from(y) + row;
-            if py >= fh {
-                break;
-            }
-            for col in 0..u32::from(w) {
-                let px = u32::from(x) + col;
-                if px >= fw {
-                    break;
-                }
-                let i = row as usize * usize::from(w) + col as usize;
-                let Some(&[b, g, r, _]) = pixels.get(i) else {
-                    break;
-                };
-                let rgb = image::Rgb([r, g, b]);
-                if *fb.get_pixel(px, py) != rgb {
-                    fb.put_pixel(px, py, rgb);
+        for (row, src) in rows.zip(pixels.chunks(usize::from(w))).take(usize::from(h)) {
+            for (pixel, &[b, g, r, _]) in row[x..].iter_mut().zip(src) {
+                if *pixel != [r, g, b] {
+                    *pixel = [r, g, b];
                     changed += 1;
                 }
             }
@@ -468,9 +471,12 @@ impl Core {
                 });
                 self.pointer = Some((*x2, *y2));
             }
-            InputEvent::Keys { .. } | InputEvent::Text { .. } => {}
+            InputEvent::Keys { .. } | InputEvent::Text => {}
         }
         self.input_in_interval = true;
+        if !self.settings.timeline {
+            return;
+        }
         // Video time of this moment: what has been emitted, plus what the
         // open idle run will contribute when this input closes it, plus the
         // way into the current interval.
@@ -589,7 +595,7 @@ impl Core {
             self.emit(start + len, frames as u64);
             self.video += self.dt * frames as u32;
         }
-        if kept < len {
+        if self.settings.timeline && kept < len {
             self.cuts.push(Cut {
                 wall_start: start.as_secs_f64(),
                 wall_end: (start + len).as_secs_f64(),

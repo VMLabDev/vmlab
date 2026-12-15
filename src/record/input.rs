@@ -18,8 +18,8 @@ use tokio::sync::mpsc;
 pub enum InputEvent {
     /// A key chord such as `ctrl-alt-delete`.
     Keys { chord: String },
-    /// Literal text typed one character at a time.
-    Text { text: String },
+    /// Typing began. Never copy the typed characters into the recorder.
+    Text,
     /// The pointer moved to `(x, y)`.
     Move { x: i64, y: i64 },
     /// A button clicked, at `(x, y)` when the caller named a point, else
