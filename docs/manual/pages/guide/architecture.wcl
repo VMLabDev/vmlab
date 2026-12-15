@@ -50,7 +50,14 @@ page guide_architecture {
   }
 
   p <<DOC
-    The split exists for fault and contention isolation. A lab daemon that
+    The supervisor waits up to 120 seconds for a new lab daemon to answer
+    its first ping. If the daemon exits early or times out, startup fails
+    and the name becomes available again. The supervisor ends a timed-out
+    daemon before releasing the name. Neither failure emits a crash event.
+  DOC
+
+  p <<DOC
+    Once startup succeeds, a lab daemon that
     dies takes only its lab with it. The supervisor notices, emits
     `lab.daemon_crashed`, and marks the lab failed. It does not restart the
     lab on its own. Other labs, and the supervisor itself, are unaffected.

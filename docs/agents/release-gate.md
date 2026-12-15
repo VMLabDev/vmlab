@@ -252,17 +252,16 @@ against the `SHA256SUMS` beside it and with the committed
 `build/release-signing.pub` only. It refuses a bundle that a test key made or
 that signs an earlier `SHA256SUMS`.
 
-`install.sh` picks the check by the signature file of the release.
+`install.sh` requires cosign v2.6.1 for signature verification.
 `SHA256SUMS.key.bundle` is verified with `cosign verify-blob --key` against
 `RELEASE_KEY`, a variable at the top of `install.sh`. That variable is the
 switch, and it is on since card 1030 (2026-11-26): it holds the operator's
 public key, the same text as `build/release-signing.pub`, and the installer
 refuses a release that another key signed. With an empty variable the
 installer trusts no key and refuses every key-signed release.
-`SHA256SUMS.bundle` is verified keyless against the
-identity of `ci.yml` as before, so every release that GitHub built still
-installs. `--release-key FILE` verifies with another public key. It is for
-testing a local build.
+Both the installer and display package staging ignore legacy keyless
+signatures from `ci.yml`. Use `--release-key FILE` with the installer to
+test a local build signed with another key.
 
 The operator's public key is committed. No version is signed with it yet: a
 version built with `--signing none`, and every version published before the
@@ -311,8 +310,8 @@ whether K2 is done is the operator's to say:
 - K5. Build with `just release::local ... --signing key`, with the two
   variables in the environment. It checks them before the long build. To sign
   a directory that exists: `just release::sign <dir> key`. Signing needs
-  cosign v2: v3 fails on `--tlog-upload=false`. Verifying works with v2.6.1
-  and v3.
+  cosign v2 because v3 fails on `--tlog-upload=false`. The installer and
+  build image pin v2.6.1 for verification.
 
 ## A new build machine
 

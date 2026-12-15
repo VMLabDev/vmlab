@@ -72,14 +72,8 @@ REPO="VMLabDev/vmlab"
 SOURCE_BUILD="cargo install --git https://github.com/VMLabDev/vmlab --locked"
 
 # ── Release signatures ──────────────────────────────────────────────────────
-# A release is authenticated in one of two ways, by the signature file it has:
-#   SHA256SUMS.bundle      keyless cosign, the GitHub OIDC identity of ci.yml on
-#                          main: every release that GitHub built.
-#   SHA256SUMS.key.bundle  a cosign key pair: a release built outside GitHub
-#                          (scripts/release-sign.sh). Verified with
-#                          `cosign verify-blob --key` against RELEASE_KEY.
-# RELEASE_KEY is the switch for the second way, and it is on: it holds the PEM
-# public key of the releases, the same text as build/release-signing.pub. A
+# Authenticate SHA256SUMS.key.bundle with the release key only.
+# RELEASE_KEY holds the same public key as build/release-signing.pub. A
 # release signed by another key is refused. Empty, it would trust no key and
 # refuse every key-signed release. `just release::trust <cosign.pub>` writes
 # it and the file together (docs/agents/release-gate.md).
@@ -243,7 +237,12 @@ esac
 if [ "$INSECURE_SKIP_SIGNATURE" -eq 1 ]; then
   warn "INSECURE: skipping release signature verification. An attacker can replace both the assets and SHA256SUMS to execute malicious code. Checksums alone do not authenticate the release."
 else
-  have cosign || err "need cosign (v2.6.1 or newer) on PATH to verify release signatures; install it from https://docs.sigstore.dev/cosign/system_config/installation/"
+  # Match the verifier pinned by scripts/install-cosign.sh and build/Dockerfile.
+  required_cosign=v2.6.1
+  have cosign || err "need cosign $required_cosign on PATH to verify release signatures"
+  version_output="$(cosign version 2>&1)" || err "cannot read cosign version, need cosign $required_cosign"
+  version="$(printf '%s\n' "$version_output" | awk '$1 == "GitVersion:" && NF == 2 {print $2}')"
+  [ "$version" = "$required_cosign" ] || err "need cosign $required_cosign on PATH to verify release signatures"
 fi
 have sha256sum || err "need sha256sum on PATH to verify release assets"
 asset="vmlab-${ver}-${suffix}"
@@ -282,26 +281,17 @@ release_key() {
 # pair is in no transparency log, so that check is turned off for it alone.
 verify_signature() {
   key="$(release_key)" || exit 1
-  if download_file "$BASE_URL/$tag/SHA256SUMS.key.bundle" "$verify_dir/SHA256SUMS.key.bundle" 2>/dev/null; then
-    [ -n "$key" ] || err "this release is signed with a release key, and this installer has none to verify it with. Get the current installer from https://vmlab.io/install.sh"
-    cosign verify-blob --key "$key" --bundle "$verify_dir/SHA256SUMS.key.bundle" \
-      --insecure-ignore-tlog=true "$verify_dir/SHA256SUMS" \
-      || err "release signature verification failed"
-    return 0
-  elif [ "$?" -ne 44 ]; then
-    err "download failed: $BASE_URL/$tag/SHA256SUMS.key.bundle"
-  fi
-  [ -z "$RELEASE_KEY_FILE" ] || err "release has no key signature (SHA256SUMS.key.bundle) for --release-key"
-  download_file "$BASE_URL/$tag/SHA256SUMS.bundle" "$verify_dir/SHA256SUMS.bundle" || {
+  download_file "$BASE_URL/$tag/SHA256SUMS.key.bundle" "$verify_dir/SHA256SUMS.key.bundle" || {
     if [ "$?" -eq 44 ]; then
-      err "release has no signature bundle. An unsigned release installs only with --insecure-skip-signature"
+      [ -z "$RELEASE_KEY_FILE" ] || err "release has no key signature (SHA256SUMS.key.bundle) for --release-key"
+      err "release has no key signature (SHA256SUMS.key.bundle). Installing it requires --insecure-skip-signature"
     fi
-    err "download failed: $BASE_URL/$tag/SHA256SUMS.bundle"
+    err "download failed: $BASE_URL/$tag/SHA256SUMS.key.bundle"
   }
-  cosign verify-blob --bundle "$verify_dir/SHA256SUMS.bundle" \
-    --certificate-identity 'https://github.com/VMLabDev/vmlab/.github/workflows/ci.yml@refs/heads/main' \
-    --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-    "$verify_dir/SHA256SUMS" || err "release signature verification failed"
+  [ -n "$key" ] || err "this release is signed with a release key, and this installer has none to verify it with. Get the current installer from https://vmlab.io/install.sh"
+  cosign verify-blob --key "$key" --bundle "$verify_dir/SHA256SUMS.key.bundle" \
+    --insecure-ignore-tlog=true "$verify_dir/SHA256SUMS" \
+    || err "release signature verification failed"
 }
 
 [ "$INSECURE_SKIP_SIGNATURE" -eq 1 ] || verify_signature
