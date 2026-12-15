@@ -17,10 +17,17 @@ pub(crate) fn component(value: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn names(meta: &TemplateMeta) -> Result<()> {
-    for value in [&meta.arch, &meta.name, &meta.version] {
-        component(value)?;
+pub(crate) fn store_key(arch: &str, name: &str, version: Option<&str>) -> Result<()> {
+    component(arch)?;
+    component(name)?;
+    if let Some(version) = version {
+        component(version)?;
     }
+    Ok(())
+}
+
+pub(crate) fn names(meta: &TemplateMeta) -> Result<()> {
+    store_key(&meta.arch, &meta.name, Some(&meta.version))?;
     for variant in &meta.variants {
         component(&variant.name)?;
     }
