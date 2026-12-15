@@ -524,7 +524,7 @@ impl Supervisor {
                     );
                     let mut reg = self.registry.lock().await;
                     reg.remove_daemon(&entry.name, entry.pid);
-                    reg.save();
+                    reg.save_or_warn();
                 }
                 continue;
             }
@@ -564,7 +564,7 @@ impl Supervisor {
             {
                 let mut reg = self.registry.lock().await;
                 reg.record_start(&entry.name, entry.pid, started);
-                reg.save();
+                reg.save_or_warn();
             }
             self.watch_lab_events(entry.name.clone()).await;
             self.watch_adopted_exit(entry.name.clone(), entry.pid, started);
@@ -589,7 +589,7 @@ impl Supervisor {
         if !daemon_running(entry.pid, entry.started) {
             let mut reg = self.registry.lock().await;
             reg.remove_daemon(&entry.name, entry.pid);
-            reg.save();
+            reg.save_or_warn();
             return true;
         }
         let answers = ping_daemon(&crate::paths::lab_socket(&entry.name)).await;
@@ -605,7 +605,7 @@ impl Supervisor {
         let mut reg = self.registry.lock().await;
         if reg.get(&entry.name).is_some_and(|e| e.pid == entry.pid) {
             reg.set_state(&entry.name, LabState::Running);
-            reg.save();
+            reg.save_or_warn();
         }
         false
     }
@@ -637,7 +637,7 @@ impl Supervisor {
             .is_some_and(|e| e.pid == pid && e.state == LabState::Running)
         {
             reg.set_state(lab, LabState::Stopping);
-            reg.save();
+            reg.save_or_warn();
         }
     }
 
@@ -680,7 +680,7 @@ impl Supervisor {
             match reaped {
                 Ok(_) => {
                     reg.remove_daemon(lab, pid);
-                    reg.save();
+                    reg.save_or_warn();
                     return;
                 }
                 Err(error) => tracing::warn!("{error}"),
@@ -699,7 +699,7 @@ impl Supervisor {
     fn crashed(&self, mut reg: tokio::sync::MutexGuard<'_, Registry>, lab: &str, how: &str) {
         tracing::warn!("lab daemon {lab} exited: {how}; marked failed");
         reg.set_state(lab, LabState::Failed);
-        reg.save();
+        reg.save_or_warn();
         drop(reg);
         self.emit(Event::new("lab.daemon_crashed", lab, Value::Null));
     }
@@ -712,7 +712,7 @@ impl Supervisor {
             return;
         }
         reg.set_state(lab, LabState::Failed);
-        reg.save();
+        reg.save_or_warn();
         drop(reg);
         self.emit(Event::new("lab.daemon_crashed", lab, Value::Null));
         tracing::warn!("lab daemon for {lab} is gone; marked failed");
@@ -903,7 +903,21 @@ impl Supervisor {
                 started: process_start_time(pid),
                 state: LabState::Running,
             })?;
-            reg.save();
+            if let Err(error) = reg.save() {
+                drop(reg);
+                child.kill().await.map_err(|kill| {
+                    CommandError::failed(format!(
+                        "cannot register {name}: {error:#}; cannot reap daemon {pid}: {kill}"
+                    ))
+                })?;
+                let mut reg = self.registry.lock().await;
+                reg.remove_daemon(name, pid);
+                // A directory sync can fail after the rename took effect.
+                reg.save_or_warn();
+                return Err(CommandError::failed(format!(
+                    "cannot register {name}: {error:#}"
+                )));
+            }
         }
 
         let ready = async {
@@ -936,7 +950,7 @@ impl Supervisor {
         if let Some(reason) = failure {
             let mut reg = self.registry.lock().await;
             reg.remove_daemon(name, pid);
-            reg.save();
+            reg.save_or_warn();
             return Err(CommandError::failed(format!(
                 "lab daemon for {name} {reason}"
             )));
@@ -998,7 +1012,7 @@ impl Supervisor {
             let entry = reg.get(name).cloned();
             if entry.is_some() {
                 reg.set_state(name, LabState::Stopping);
-                reg.save();
+                reg.save_or_warn();
             }
             entry
         };
@@ -1083,7 +1097,7 @@ impl Supervisor {
                 };
                 if !daemon_running(pid, started) {
                     reg.remove_daemon(name, pid);
-                    reg.save();
+                    reg.save_or_warn();
                     return true;
                 }
             }
@@ -3199,6 +3213,39 @@ mod tests {
     const STARTUP_HELPER: &str = "VMLAB_TEST_STARTUP_ROOT";
 
     #[test]
+    fn registry_write_failure_reaps_the_child_and_releases_the_name() {
+        run_isolated_helper("registry_write_failure_helper", STARTUP_HELPER);
+    }
+
+    #[test]
+    #[ignore = "subprocess helper with isolated registry and paused clock"]
+    fn registry_write_failure_helper() {
+        let Some(root) = std::env::var_os(STARTUP_HELPER) else {
+            return;
+        };
+        paused_runtime().block_on(async {
+            let (supervisor, _) = bare_supervisor();
+            let path = crate::paths::state_dir().join("labs.json");
+            std::fs::create_dir_all(&path).unwrap();
+            let child = tokio::process::Command::new("sleep")
+                .arg("1000")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let pid = child.id().unwrap();
+            let name = "registry-failure";
+            let error = supervisor
+                .start_daemon(name, root.into(), child)
+                .await
+                .unwrap_err();
+            assert!(error.message.contains("labs.json"), "{error}");
+            assert!(path.is_dir());
+            assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+            assert!(supervisor.registry.lock().await.get(name).is_none());
+        });
+    }
+
+    #[test]
     fn startup_timeout_reaps_the_child_and_releases_the_name() {
         run_isolated_helper("startup_timeout_helper", STARTUP_HELPER);
     }
@@ -3473,7 +3520,7 @@ mod tests {
                 if let Some(successor) = successor {
                     let mut registry = self.supervisor.registry.lock().await;
                     registry.upsert(successor).unwrap();
-                    registry.save();
+                    registry.save().unwrap();
                 }
                 Ok(serde_json::Value::Null)
             }
