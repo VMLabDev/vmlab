@@ -1158,9 +1158,10 @@ configuration: `env {}` variables, `volume {}` binds and named volumes,
 `healthcheck {}`, and `nic {}` blocks identical to VM NICs.
 VM and container names share one namespace: DNS, `depends_on` waves,
 `forward { to = "name:port" }` targets, and configuration steps all resolve
-across both kinds. A container with no NICs is valid — air-gapped, still
-reachable via `exec`/`cp` over the agent channel — unless it declares
-volumes, which are network-mounted (validation error, mirroring §7.5).
+across both kinds. A container with no NICs is air-gapped and still
+reachable via `exec`/`cp` over the agent channel. Validation requires a NIC
+for port forwards and for volumes that fall back to SMB. If the host's
+`virtiofsd` can serve every volume, the volumes need no NIC.
 Within each container, `env` names and `volume` targets must each be unique.
 Both comparisons are case-sensitive. Validation compares absolute targets
 after collapsing repeated slashes and resolving `.` and `..` lexically,
