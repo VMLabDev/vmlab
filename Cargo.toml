@@ -209,6 +209,8 @@ unsafe_op_in_unsafe_fn = "deny"
 unexpected_cfgs = { level = "deny", check-cfg = [
     'cfg(vmlab_ci_no_kvm)',
     'cfg(vmlab_ci_no_host_assets)',
+    # cargo-fuzz builds with `--cfg fuzzing` (the `fuse` target).
+    'cfg(fuzzing)',
 ] }
 
 
