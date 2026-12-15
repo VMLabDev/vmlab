@@ -271,7 +271,7 @@ stage_modules() {
   log "$arch: modules: $(tr '\n' ' ' <"$root/etc/vmlab-modules")"
 }
 
-# The udhcpc hook: applies the lease and records ip + dns for cinit.
+# The udhcpc hook applies the lease and records the IP and resolver settings.
 # See guest/cinit/src/net.rs for why udhcpc rather than a native DHCP client.
 write_udhcpc_script() {
   local root="$1"
@@ -279,7 +279,7 @@ write_udhcpc_script() {
   cat >"$root/etc/udhcpc/default.script" <<'EOF'
 #!/bin/sh
 # vmlab micro-VM udhcpc hook. busybox exports: $1 (event), $interface, $ip,
-# $subnet, $router, $staticroutes, $dns. Applies the lease and records it under
+# $subnet, $router, $staticroutes, $dns, $domain. Records the lease under
 # /run/vmlab-net/ for vmlab-cinit (resolv.conf + the net_up event).
 set -efu
 BB=/bin/busybox
@@ -318,6 +318,7 @@ case "$1" in
     clear_routes
     : > "$STATE/$interface.ip"
     : > "$STATE/$interface.dns"
+    : > "$STATE/$interface.domain"
     $BB ifconfig "$interface" 0.0.0.0
     ;;
   bound|renew)
@@ -338,6 +339,7 @@ case "$1" in
       done
     fi
     printf '%s\n' ${dns:-} > "$STATE/$interface.dns"
+    printf '%s\n' "${domain:-}" > "$STATE/$interface.domain"
     printf '%s\n' "$ip" > "$STATE/$interface.ip"
     ;;
 esac
