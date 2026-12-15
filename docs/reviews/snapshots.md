@@ -371,7 +371,8 @@ not faults.
 - N8. A version 2 qcow2 has no dirty bit (`qcow2/mod.rs:950-952`), so the
   refcount rebuild after a crash inside a snapshot operation does not run for
   it. I did not check whether vmlab can produce a version 2 image.
-- N9. `snapshot_apply_impl` writes the new active L1 in place
+- N9. **Fixed in #2485.** Apply syncs a fresh L1 before switching the header.
+  Previously, `snapshot_apply_impl` wrote the new active L1 in place
   (`qcow2/snapshot.rs:424-438`, `mod.rs:921-925`). A crash inside that write
   on an L1 of more than one cluster leaves a mixed table. QEMU does the same.
 - N10. A container's `drop_snapshot` treats every state other than `Running`
