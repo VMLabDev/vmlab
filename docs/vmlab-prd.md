@@ -154,6 +154,13 @@ permitted to inspect QEMU's process arguments can still read it.
 
 A lab file declares, at minimum, a lab name and one or more VMs. Everything else has defaults.
 
+Lab and template definition files require a top-level `import <vmlab.wcl>`.
+Host and profile files require `import <vmlab-host.wcl>` and
+`import <vmlab-profile.wcl>` respectively. Only declarations in the entry
+file count. Quoted disk imports resolve relative to the importing file.
+Every target must resolve to a regular file within the entry file's directory
+tree, including absolute paths, symbolic links and imports from other files.
+
 Illustrative sketch:
 
 ```
@@ -1199,7 +1206,10 @@ eBPF network fast path uses its own narrowly scoped grants.
 
 **Networking.** A container NIC is a VM NIC: the same `-netdev stream` unix
 socket into the segment switch, the same DHCP lease/reservation, DNS
-registration (`<name>.<lab>.<suffix>`), NAT egress, and L3 rules. `port {}`
+registration (`<name>.<lab>.<suffix>`), NAT egress, and L3 rules. At startup,
+if DHCP supplies DNS servers, cinit writes them to `/etc/resolv.conf` and
+lists any distinct DHCP domain suffixes (option 15) in NIC order on one
+`search` line. Without servers it leaves the file alone. `port {}`
 blocks are sugar for the segment forward machinery, installed against the
 container's lease when it turns ready and re-installed after restarts. A
 `port {}` that omits `host` gets an automatic host port, exactly as a

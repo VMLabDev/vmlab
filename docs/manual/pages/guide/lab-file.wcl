@@ -31,6 +31,15 @@ page guide_lab_file {
     [How vmlab runs a lab](guide_architecture) explains.
   DOC
 
+  p <<DOC
+    To split a lab across files, keep the schema import at the top level of
+    the main file and add a line such as `import "parts/templates.wcl"`.
+    Each relative path starts in the directory of the file that imports it.
+    In lab, template definition, host and profile files, every disk import
+    must resolve to a regular file in the main file's directory or a
+    subdirectory. This includes absolute paths, symlinks and nested imports.
+  DOC
+
   code wcl {
     filename    = "examples/mixed-lab/vmlab.wcl"
     source_file = "../../examples/mixed-lab/vmlab.wcl"

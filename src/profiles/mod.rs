@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{Context as _, Result, anyhow};
-use wcl_lang::{Block, Document, Environment, Registry, disk_loader};
+use anyhow::{Context as _, Result};
+use wcl_lang::Block;
 
 use crate::config::IssueList;
 use crate::config::block::{Reader, Unspan, finish, place};
@@ -297,26 +297,14 @@ impl ProfileSet {
     }
 }
 
-fn registry() -> Registry {
-    let mut r = Registry::new();
-    r.register("vmlab-profile.wcl", PROFILE_SCHEMA_WCL);
-    r
-}
-
 fn parse_profiles(source: &str, name: &str) -> Result<Vec<Profile>> {
-    if !source.contains("import <vmlab-profile.wcl>") {
-        return Err(anyhow!(
-            "profile file {name} is missing `import <vmlab-profile.wcl>` at the top"
-        ));
-    }
-    let doc = Document::open_at_with_loader(
+    let doc = crate::config::open_schema(
         source,
         name,
-        None,
-        &Environment::new(),
-        registry().loader(disk_loader()),
-    )
-    .map_err(|e| anyhow!("parse error in {name}: {e}"))?;
+        Path::new(name).parent(),
+        "vmlab-profile.wcl",
+        PROFILE_SCHEMA_WCL,
+    )?;
     let mut issues = crate::config::schema_issues(&doc);
     let mut out = Vec::new();
     for block in doc.blocks() {
@@ -988,11 +976,11 @@ profile "custom" {}
         )
         .unwrap();
         let top = format!(
-            "import <vmlab-profile.wcl>\n// {}\nimport \"{}\"\nprofile \"q\" {{ }}\n",
-            "\u{e9}".repeat(40),
-            inc.display()
+            "import <vmlab-profile.wcl>\n// {}\nimport \"inc.wcl\"\nprofile \"q\" {{ }}\n",
+            "\u{e9}".repeat(40)
         );
-        let err = parse_profiles(&top, "main.wcl").unwrap_err();
+        let path = dir.path().join("main.wcl");
+        let err = parse_profiles(&top, path.to_str().unwrap()).unwrap_err();
         let text = format!("{err:#}");
         assert!(text.contains("`machine` must be one of"), "{text}");
         // In the imported file, at the line and column it is on there.
