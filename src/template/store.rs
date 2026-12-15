@@ -2733,7 +2733,9 @@ mod tests {
             assert!(err.to_string().contains("invalid template path component"));
             assert!(dir.is_dir());
         }
-        store.remove("x86_64", "t", "1", None, true, &|_| None).unwrap();
+        store
+            .remove("x86_64", "t", "1", None, true, &|_| None)
+            .unwrap();
         assert!(!dir.exists());
     }
 
