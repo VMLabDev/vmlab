@@ -2137,7 +2137,10 @@ and flushes the containing directory before reporting success. Four properties:
   *behind* the host, so every file it holds would look older — which
   **disqualifies `newest-wins` outright**, before taste enters.
 - **Digest is the truth; `(size, mtime)` is a pre-filter.** A same-size in-place
-  write is exactly the case the share transports were caught missing.
+  write can land in the same timestamp tick. A dirty event forces a digest
+  check even when both fields match. A watch gap invalidates cached digests
+  on the affected side, both sides at startup. A named host directory change
+  invalidates its subtree, so the walk can reuse hashes elsewhere.
 - **A missing ledger is not a decision.** On first run, or with a wiped `.vmlab/`
   and a live guest, paths whose digests match are adopted as agreed for free and
   paths that differ take the ordinary conflict path. "No ledger means blind

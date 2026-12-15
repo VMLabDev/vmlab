@@ -29,11 +29,8 @@
 //! descriptor it has, a new directory with a new one — and an `IN_IGNORED`
 //! takes the name out of the registry and asks for a walk.
 //!
-//! **Everything that loses coverage collapses to one value.** A queue
-//! overflow, a new directory nobody is watching yet, a watch that could not be
-//! placed: all of them are [`HostEvent::Rescan`], and the syncer answers every
-//! one of them the same way — walk the tree again. It never needs to know
-//! which fired.
+//! A named directory change needs a walk to register new watches, but only
+//! that subtree loses coverage. An overflow can affect the entire host tree.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -77,6 +74,8 @@ const FLAGS: AddWatchFlags = AddWatchFlags::IN_MODIFY
 pub enum HostEvent {
     /// Something happened at this root-relative path.
     Touched(String),
+    /// Walk and re-register, checking content below this name.
+    Directory(String),
     /// Coverage was lost. Walk the tree again; it never matters which of the
     /// several causes fired.
     Rescan,
@@ -322,12 +321,6 @@ fn decode(events: Vec<InotifyEvent>, registry: &std::sync::Mutex<Registry>) -> V
             out.push(HostEvent::Rescan);
             continue;
         }
-        // A directory appearing is coverage this watch does not have yet;
-        // the syncer answers a rescan by walking and re-registering, which
-        // is the only thing that can place a watch inside it.
-        if event.mask.contains(F::IN_ISDIR) {
-            out.push(HostEvent::Rescan);
-        }
         // The kernel took this watch away: its directory was deleted, or the
         // registrar removed it. Where the registry still holds it the
         // directory went by itself, and the name must not keep a descriptor
@@ -357,6 +350,13 @@ fn decode(events: Vec<InotifyEvent>, registry: &std::sync::Mutex<Registry>) -> V
             // An event about the watched directory itself.
             None => dir,
         };
+        if event.mask.contains(F::IN_ISDIR) {
+            if rel.is_empty() {
+                out.push(HostEvent::Rescan);
+            } else {
+                out.push(HostEvent::Directory(rel.clone()));
+            }
+        }
         out.push(HostEvent::Touched(rel));
     }
     out
@@ -508,7 +508,7 @@ mod tests {
                         break;
                     }
                 }
-                Ok(Some(HostEvent::Rescan)) => {}
+                Ok(Some(HostEvent::Rescan | HostEvent::Directory(_))) => {}
                 Ok(None) | Err(_) => break,
             }
         }
@@ -550,6 +550,17 @@ mod tests {
         let events = watch.settle();
         assert!(events.contains(&HostEvent::Touched("edit-255".into())));
         assert!(watch.settle().is_empty());
+    }
+
+    #[test]
+    fn mkdir_limits_lost_coverage_to_the_new_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut watch = HostWatch::start(dir.path()).unwrap();
+        assert!(watch.register(dir.path(), &[String::new()]).is_empty());
+        std::fs::create_dir(dir.path().join("new")).unwrap();
+        let events = watch.settle();
+        assert!(events.contains(&HostEvent::Directory("new".into())));
+        assert!(!events.contains(&HostEvent::Rescan));
     }
 
     /// The kernel drops a watch with its directory, so a directory deleted
