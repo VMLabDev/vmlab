@@ -124,7 +124,7 @@ page guide_lab_file {
     li "`secure_boot_keys` or `secure_boot_vars` where secure boot resolves off, named the same way; both on one block; or a `secure_boot_vars` file that does not exist."
     li "`nested = true` on a VM whose `cpu_model` resolves to a named model, which decides the CPU features itself. The model may have been inherited, so the message names the layer it came from."
     li "`nested = true` on a VM whose `accel` resolves to `tcg`, since nested virtualisation needs KVM. The `accel` may have been inherited, so the message names the layer it came from."
-    li "A `share` that is not explicitly virtiofs, a container `volume`, or a container `port` on a machine with no NIC, because SMB shares, volumes and forwards need a segment to reach the gateway on."
+    li "A machine with no NIC that declares a `share` without explicit virtiofs, a container `volume` that falls back to SMB, or a container `port`."
     li "A container that neither declares `cpus` and `memory` nor names a profile supplying them."
     li "A playbook `var` whose name is not a WCL identifier, or is set twice on one block."
     li "The dev-machine rules: more than one `@dev(default = true)`, a Windows `login` without a `password`, `elevated` on a Linux-family or macOS-family profile, and more than one `login` with `default = true` on a machine."

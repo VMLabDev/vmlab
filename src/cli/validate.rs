@@ -48,6 +48,10 @@ pub(crate) fn host_config(
 }
 
 impl ValidationContext for HostContext {
+    fn container_virtiofsd(&self) -> crate::labd::share_plan::HostVirtiofsd {
+        crate::labd::share_plan::HostVirtiofsd::of(crate::qemu::virtiofsd::found().as_ref())
+    }
+
     fn existing_hypervisor(
         &self,
         machine: &str,
