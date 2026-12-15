@@ -1058,7 +1058,8 @@ The lab daemon records a VM's console to a video file. It holds one long-lived, 
 ## 12. CLI
 
 Human reports, diagnostics and script streams escape terminal controls and
-Unicode direction controls, preserving line feeds and tabs. Guest data
+Unicode direction controls. They display CRLF and LF as line breaks, preserve
+tabs and escape lone carriage returns. Guest data
 streams (exec stdout and stderr, clipboard, OCR, machine logs, tail and
 eventlog) apply this rule independently to each terminal destination.
 Redirected data keeps its original text. JSON uses JSON escapes so decoded

@@ -44,7 +44,8 @@ page cmd_logs {
     section is introduced with a `==> path <==` header. Event lines in
     `pretty` form show the local time, the event name, and the flattened
     data. Both formats escape terminal controls in guest text, including
-    serial and console lines. JSON escapes preserve the decoded values.
+    serial and console lines. For the events file, `jsonl` preserves the
+    decoded JSON values. Serial and console lines remain plain text.
     With `--follow` the command polls the first matching file every half
     second and prints new lines until Ctrl-C.
   DOC

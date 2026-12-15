@@ -70,8 +70,9 @@ page cmd_clipboard {
 
   p <<DOC
     Piping or redirecting stdout preserves the guest's clipboard text byte
-    for byte. On a terminal, controls except tabs and line feeds appear as
-    escapes. Neither form adds a trailing newline. With
+    for byte. On a terminal, vmlab displays CRLF and LF as line breaks,
+    keeps tabs and escapes other controls. Neither form adds a trailing
+    newline. With
     `--json` the text is printed as one JSON string literal instead. The
     agent is given 10 seconds to answer.
   DOC

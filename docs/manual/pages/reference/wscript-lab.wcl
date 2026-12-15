@@ -60,8 +60,8 @@ SRC
   p <<DOC
     The line goes to `lab.log` under the lab's state directory (see
     [Files and directories](ref_paths)) and is streamed live to the `vmlab up`
-    or `vmlab script` invocation that is running the script. The CLI shows
-    terminal controls as escapes, keeping tabs and line feeds. The script
+    or `vmlab script` invocation that is running the script. The CLI displays
+    CRLF and LF as line breaks, keeps tabs and escapes other controls. The script
     still reads the original guest text in `r.stdout`. From an event
     handler it lands in the lab log only. It never fails.
   DOC

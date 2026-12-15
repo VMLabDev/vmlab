@@ -16,10 +16,13 @@ pub(super) fn shown<'a>(text: &'a str, keep: &[char]) -> Cow<'a, str> {
         return Cow::Borrowed(text);
     }
     let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
             c if !escape(c) => out.push(c),
             '\n' => out.push_str("\\n"),
+            // Let the following LF end the line in multiline reports.
+            '\r' if keep.contains(&'\n') && chars.peek() == Some(&'\n') => {}
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             c => out.extend(c.escape_unicode()),
@@ -76,7 +79,14 @@ mod tests {
         let file = tempfile::tempfile().unwrap();
         let text = "output\r\n\x1b[31m";
         assert_eq!(data(text, file), text);
-        assert_eq!(report(text), "output\\r\n\\u{1b}[31m");
+        assert_eq!(report(text), "output\n\\u{1b}[31m");
+    }
+
+    #[test]
+    fn multiline_reports_normalize_crlf_and_escape_lone_carriage_returns() {
+        let text = "first\r\nsecond\roverwrite\r\nthird\nlast\r";
+        assert_eq!(report(text), "first\nsecond\\roverwrite\nthird\nlast\\r");
+        assert_eq!(shown("file\r\nname", &[]), "file\\r\\nname");
     }
 
     #[test]
