@@ -456,9 +456,10 @@ consequences that the lead may want stated.
 - **N2. Symlinks from the guest land on the host with any target**
   (`apply.rs:517-540`). The syncer never follows one. F2 is the one place it
   did. Host tools will follow them.
-- **N3. The check before a rename is not atomic** (`apply.rs:580-581` says so).
-  A write to the destination between `verify_copy` and the rename is
-  overwritten. The window is one round trip.
+- **N3. Fixed in #2399.** Workspace creates refuse to overwrite. Replacements
+  retain the displaced entry and verify it against the plan before cleanup.
+  Tests cover late saves on both sides, including a same-size host edit
+  with an unchanged timestamp.
 - **N4. The loop ends without a word when the host watcher thread ends**
   (`syncer.rs:1232`, `watcher.rs:235-241`). No event is emitted, the syncer
   stays in the running map, and a `dev sync` verb then waits 120 s. A `poll`

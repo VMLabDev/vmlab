@@ -1811,7 +1811,7 @@ properties §19 fixes:
    decision. Serialised against the measured 59–111 ms round trip, a transfer
    would deliver under 1 MB/s where the raw channel does 80.
 3. **A full filesystem vocabulary, in vmlab's spelling** —
-   `open/close/read/write/stat/lstat/fstat/setstat/opendir/readdir/mkdir/rmdir/remove/rename/realpath`.
+   `open/close/read/write/stat/lstat/fstat/setstat/opendir/readdir/mkdir/rmdir/remove/rename/install/realpath`.
    If directory iteration or an entry's metadata lookup fails, `readdir`
    reports the error on this and subsequent reads of the handle. The caller
    must reopen the directory to start a fresh listing.
@@ -2271,9 +2271,17 @@ whether children are reported, the ledger knows exactly what was agreed to be
 there, and anything else in that directory was guest-created and unsynced anyway.
 
 **Every apply is temp-name-then-rename**, both directions, with the temp in the
-**same directory** as its target — so the rename is atomic rather than a
-cross-volume copy, and on Windows it inherits the case-sensitivity flag set at
-`mkdir` — and in the ignore floor so it never becomes a sync object itself.
+**same directory** as its target to avoid cross-volume copies. On Windows
+the temp inherits the case-sensitivity flag set at
+`mkdir`. The ignore floor excludes these names from sync.
+The `install` operation refuses to replace an unexpected arrival. For a
+replacement it exchanges the names and the syncer verifies the displaced
+entry against the plan. Linux exchanges atomically. Windows parks the old
+entry and uses non-overwriting moves, so the name can briefly be absent.
+On mismatch the syncer restores the edit and reports failure. If another
+save prevents recovery, it retains the displaced entry under a unique
+ignored name and reports the path. An interrupted exchange can also leave
+such an entry. Agents without `install` must be updated for workspace sync.
 **The ledger records agreement only after the rename**, never after the last
 write: otherwise a crash between the two leaves the ledger claiming agreement on
 a file that was never placed, the next pass concludes "unchanged", and the
