@@ -266,11 +266,12 @@ pub trait LabServices: Send + Sync + 'static {
     async fn machine_ready(&self, machine: &str);
 
     /// The guest-side commands that mount whatever the lab's smbd exports for
-    /// `machine`. Empty when no SMB server is running.
+    /// `machine`. Record any shares deferred by reload in the mount report.
     async fn smb_mount_plan(
         &self,
         machine: &str,
         os: crate::smb::OsHint,
+        report: &super::mount_report::MountReport,
     ) -> Vec<crate::smb::MountStep>;
 }
 
