@@ -4842,12 +4842,14 @@ impl LabRuntime {
         snap: &str,
         record: &SnapshotRecord,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
-        // A delete can finish while this restore waits for the machine.
+        // A freeze-point restore replaces disks without booting. An online
+        // restore can boot a stopped machine, so it needs a start ticket.
         let reserved = if record.freeze_point.is_some() {
             self.starts.hold(m.name()).await
         } else {
             self.starts.admit(m.name(), self.starts.ticket()?).await?
         };
+        // A delete can finish while this restore waits for the machine.
         {
             let state = self.state.lock().await;
             let current = state
@@ -4860,22 +4862,12 @@ impl LabRuntime {
         }
         match record.freeze_point {
             Some(generation) => {
-                // It replaces the machine's disks, so it holds the
-                // machine's start lock from before its stop to its last
-                // rename: a start waits and boots on the restored disks,
-                // and a destroy waits rather than removing the directory
-                // under the plan. It boots nothing, so it takes no
-                // ticket.
-                // What the plan refuses, it refuses before the stop.
+                // Check the plan before stopping the machine.
                 self.plan_freeze_point_restore(m.as_ref(), snap, generation)
                     .await?;
             }
             None => {
-                // An online restore boots a stopped machine, so it is a
-                // start: refused in a lab that is going away, and held
-                // against a destroy of this machine.
-                // Asked again under the lock, for what changed since the
-                // first answer.
+                // Repeat preflight now that we hold the machine lock.
                 m.check_restore(snap, record.online).await?;
             }
         }
@@ -4989,15 +4981,18 @@ impl LabRuntime {
         }
     }
 
-    /// Delete one machine's snapshot. A locked one refuses (§21.3), and a
-    /// freeze point is a record alone: its state is the frozen files', which
-    /// nothing deletes but a thaw, and the overlay's empty mark of it (when a
-    /// restore left one) goes with it.
-    pub async fn delete_snapshot(&self, vm_name: &str, snap: &str) -> Result<()> {
-        let _working = self.working(format!("the removal of snapshot `{snap}` of {vm_name}"));
-        let m = self
-            .machine(vm_name)
-            .map_err(|_| missing_snapshot(vm_name, snap))?;
+    /// None means an interrupted capture that can be cleaned up. Read the
+    /// pending and active markers together, as capture publishes them.
+    async fn delete_target(&self, vm_name: &str, snap: &str) -> Result<Option<SnapshotRecord>> {
+        let state = self.state.lock().await;
+        let machine = state
+            .machines
+            .get(vm_name)
+            .ok_or_else(|| missing_snapshot(vm_name, snap))?;
+        let record = machine.snapshots.get(snap);
+        if record.is_none() && !machine.pending_snapshots.contains(snap) {
+            return Err(missing_snapshot(vm_name, snap).into());
+        }
         if self
             .active_captures
             .lock_recover()
@@ -5008,17 +5003,6 @@ impl LabRuntime {
             ))
             .into());
         }
-        let _reserved = self.starts.hold(vm_name).await;
-        let _layout = self.freeze_delete.read().await;
-        let state = self.state.lock().await;
-        let machine = state
-            .machines
-            .get(vm_name)
-            .ok_or_else(|| missing_snapshot(vm_name, snap))?;
-        let record = machine.snapshots.get(snap);
-        if record.is_none() && !machine.pending_snapshots.contains(snap) {
-            return Err(missing_snapshot(vm_name, snap).into());
-        }
         if let Some(g) = record.and_then(|r| r.frozen_in) {
             return Err(
                 crate::proto::CommandError::conflict(super::worktree::locked_refusal(
@@ -5027,9 +5011,30 @@ impl LabRuntime {
                 .into(),
             );
         }
-        let freeze_point = record.is_some_and(|r| r.freeze_point.is_some());
-        drop(state);
-        if freeze_point {
+        Ok(record.cloned())
+    }
+
+    /// Delete one machine's snapshot. A locked one refuses (§21.3), and a
+    /// freeze point is a record alone: its state is the frozen files', which
+    /// nothing deletes but a thaw, and the overlay's empty mark of it (when a
+    /// restore left one) goes with it.
+    pub async fn delete_snapshot(&self, vm_name: &str, snap: &str) -> Result<()> {
+        let _working = self.working(format!("the removal of snapshot `{snap}` of {vm_name}"));
+        // Refuse an active capture immediately. After waiting, never apply
+        // the request to a replacement snapshot with the same name.
+        let target = self.delete_target(vm_name, snap).await?;
+        let _reserved = self.starts.hold(vm_name).await;
+        let _layout = self.freeze_delete.read().await;
+        let m = self
+            .machine(vm_name)
+            .map_err(|_| missing_snapshot(vm_name, snap))?;
+        if self.delete_target(vm_name, snap).await? != target {
+            return Err(crate::proto::CommandError::conflict(format!(
+                "{vm_name}: snapshot {snap:?} changed while waiting to delete it"
+            ))
+            .into());
+        }
+        if target.is_some_and(|r| r.freeze_point.is_some()) {
             for disk in m.disk_paths() {
                 let marked = crate::freeze::inspect::disk_facts(&disk)
                     .await?
@@ -6430,6 +6435,58 @@ fn main(lab: Lab) {
         .await
         .unwrap();
         assert_eq!(lines.try_recv().ok(), None);
+    }
+
+    #[tokio::test]
+    async fn a_queued_delete_cannot_remove_a_new_capture_of_the_same_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let mut machine = Arc::into_inner(FakeMachine::new("a", MachineKind::Vm, &sh)).unwrap();
+        let held = Hold::new();
+        machine.hold_capture = Some(held.clone());
+        let lab = lab_of(
+            dir.path(),
+            r#"import <vmlab.wcl>
+lab "t" { vm "a" { template = "x86_64/t" } }"#,
+            vec![Arc::new(machine)],
+        );
+        // A second cleanup queues while the first still owns the machine.
+        let guard = lab.starts.hold("a").await;
+        lab.state
+            .lock()
+            .await
+            .machine_mut("a")
+            .pending_snapshots
+            .insert("s".into());
+        let mut delete = std::pin::pin!(lab.delete_snapshot("a", "s"));
+        assert!(futures::poll!(&mut delete).is_pending());
+        lab.state
+            .lock()
+            .await
+            .machine_mut("a")
+            .pending_snapshots
+            .remove("s");
+
+        // Run the new capture under the machine reservation. A fresh delete
+        // must refuse immediately, even while the backend is blocked.
+        let mut capture = std::pin::pin!(lab.snapshot_to_its_end("a", "s"));
+        assert!(futures::poll!(&mut capture).is_pending());
+        held.reached().await;
+        let mut fresh = std::pin::pin!(lab.delete_snapshot("a", "s"));
+        let std::task::Poll::Ready(Err(error)) = futures::poll!(&mut fresh) else {
+            panic!("delete did not refuse the active capture");
+        };
+        assert_eq!(code_of(&error), Some(crate::proto::ErrorCode::Conflict));
+        held.release();
+        capture.await.unwrap();
+        drop(guard);
+
+        let error = delete.await.unwrap_err();
+        assert_eq!(code_of(&error), Some(crate::proto::ErrorCode::Conflict));
+        let state = lab.state.lock().await;
+        assert!(state.machines["a"].snapshots.contains_key("s"));
+        drop(state);
+        assert_eq!(sh.log.lock().await.len(), 1);
     }
 
     #[tokio::test]
