@@ -4,23 +4,12 @@
 //! `virtio::fs::fuzzing::one`, which the tests of `vmlab-hv-devices` also run
 //! over a seeded mutator.
 //!
-//! The server, the file system and the body are compiled by their paths,
-//! under the module path they have in `vmlab-hv-devices`, whose other modules
-//! link virglrenderer. The target touches the host file system: run it only
+//! The server, the file system and the body are compiled by their paths
+//! (`virtio/fs/mod.rs`). The target touches the host file system: run it only
 //! through `scripts/fuzz.sh`, which puts it in a bwrap sandbox.
 #![no_main]
 
-#[allow(dead_code, unused_imports)]
-mod virtio {
-    pub mod fs {
-        #[path = "../../../../hv/crates/vmlab-hv-devices/src/virtio/fs/fuse/mod.rs"]
-        pub mod fuse;
-        #[path = "../../../../hv/crates/vmlab-hv-devices/src/virtio/fs/fuzzing.rs"]
-        pub mod fuzzing;
-        #[path = "../../../../hv/crates/vmlab-hv-devices/src/virtio/fs/passthrough.rs"]
-        pub mod passthrough;
-    }
-}
+mod virtio;
 
 use libfuzzer_sys::fuzz_target;
 
