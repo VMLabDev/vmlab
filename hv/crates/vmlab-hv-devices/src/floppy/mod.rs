@@ -673,7 +673,13 @@ impl Floppy {
                 return;
             }
             let lba = lba(at, sectors);
+            let remaining = transfer_remaining(&command, at);
+            if remaining == 0 {
+                self.finish(se(seeked), 0, at, n);
+                return;
+            }
             let mut buffer = [0u8; SECTOR];
+            let chunk = &mut buffer[..remaining.min(SECTOR)];
             let mut isa = self.isa.lock();
             if !isa.dma_ready(DMA_CHANNEL) {
                 isa.set_dreq(DMA_CHANNEL, true);
@@ -681,13 +687,13 @@ impl Floppy {
             }
             let media = self.drives[drive].media.as_mut().unwrap();
             if matches!(operation, Operation::Read | Operation::Verify)
-                && media.image.read_at(lba, &mut buffer).is_err()
+                && media.image.read_at(lba, chunk).is_err()
             {
                 drop(isa);
                 self.finish(0x40 | se(seeked), 0x20, at, n);
                 return;
             }
-            let progress = isa.dma_transfer(DMA_CHANNEL, &mut buffer);
+            let progress = isa.dma_transfer(DMA_CHANNEL, chunk);
             drop(isa);
             if operation == Operation::Write {
                 let media = self.drives[drive].media.as_mut().unwrap();
@@ -695,14 +701,14 @@ impl Floppy {
                     self.finish(0x60, 0x02, at, n);
                     return;
                 }
-                if media.image.write_at(lba, &buffer).is_err() {
+                if media.image.write_at(lba, &chunk[..progress.bytes]).is_err() {
                     self.finish(0x40 | se(seeked), 0x20, at, n);
                     return;
                 }
             }
-            let end = self.step(drive, eot, multitrack);
+            let end = progress.bytes == SECTOR && self.step(drive, eot, multitrack);
             let seeked = self.execution.as_ref().unwrap().seeked;
-            if progress.terminal_count || end {
+            if progress.terminal_count || progress.bytes == remaining || end {
                 let at = self.drives[drive].at;
                 self.finish(se(seeked), 0, at, n);
                 return;
@@ -738,7 +744,12 @@ impl Floppy {
             self.finish(0x40 | se(seeked), 0x80, at, command[5]);
             return;
         }
-        let mut buffer = vec![0u8; SECTOR];
+        let remaining = transfer_remaining(&command, at);
+        if remaining == 0 {
+            self.finish(se(seeked), 0, at, command[5]);
+            return;
+        }
+        let mut buffer = vec![0u8; remaining.min(SECTOR)];
         let operation = self.execution.as_ref().unwrap().operation;
         if operation != Operation::Write {
             let media = self.drives[drive].media.as_mut().unwrap();
@@ -773,7 +784,9 @@ impl Floppy {
                 return;
             }
         }
-        if at.sect >= command[6] && !(command[0] & 0x80 != 0 && at.head == 0) {
+        if transfer_remaining(&command, at) <= SECTOR
+            || (at.sect >= command[6] && !(command[0] & 0x80 != 0 && at.head == 0))
+        {
             // QEMU ends a non-DMA transfer at EOT without stepping past it.
             self.finish(se(seeked), 0, at, command[5]);
             return;
@@ -782,6 +795,27 @@ impl Floppy {
         self.execution.as_mut().unwrap().pio.clear();
         self.start_pio();
     }
+}
+
+/// N sizes the whole command. The image and drive still advance in 512-byte
+/// sectors. Derive progress from CHS so a restored command needs no new state.
+fn transfer_remaining(command: &[u8], at: Position) -> usize {
+    let n = command[5];
+    if n == 0 {
+        return usize::from(command[8]); // DTL is the entire transfer.
+    }
+    let start = usize::from(command[4]);
+    let eot = usize::from(command[6]);
+    let mut units = (eot + 1).saturating_sub(start);
+    if command[0] & 0x80 != 0 {
+        units += eot;
+    }
+    let mut current = usize::from(at.sect);
+    if at.head != command[3] & 1 {
+        current += eot;
+    }
+    let bytes = units * (128usize << n.min(7));
+    bytes.saturating_sub(current.saturating_sub(start) * SECTOR)
 }
 
 fn se(seeked: bool) -> u8 {
@@ -967,7 +1001,11 @@ impl Snapshot for Floppy {
                         && self.drives[usize::from(execution.command[1] & 1)]
                             .media
                             .is_some()))
-                && (execution.pio.is_empty() || execution.pio.len() == SECTOR)
+                && (execution.pio.is_empty() || {
+                    let drive = usize::from(execution.command[1] & 1);
+                    let remaining = transfer_remaining(&execution.command, saved.drives[drive].at);
+                    execution.pio.len() == remaining.min(SECTOR)
+                })
                 && (if execution.pio.is_empty() {
                     execution.pio_position == 0
                 } else {
