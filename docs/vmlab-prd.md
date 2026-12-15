@@ -307,7 +307,12 @@ keep it off.
 
 Each VM block can express:
 
-- `cpus`, `memory`, `template`, `profile`
+- `cpus`, `memory`, `template`, `profile`. Explicit CPU counts and RAM sizes
+  must be positive, including in template and variant definitions. A template's
+  declared `disk` size must also be positive. Validation reports hardware
+  resolution errors when the template and profile are locally available.
+  Stored and imported template metadata, including variants, may specify
+  1 to 255 CPUs and positive RAM up to 1 TiB. Machine-specific limits still apply.
 - Additional disks (size, optionally pre-formatted from a folder — see §6.3)
 - CD-ROM and floppy attachments (paths or `media {}` blocks built from folders)
 - `share {}` blocks — host↔guest shared folders (§7.5): host path, guest mount path, optional `readonly = true`

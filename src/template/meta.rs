@@ -497,8 +497,36 @@ impl TemplateMeta {
         };
         crate::config::block::place(&doc, &mut issues, true);
         let meta = finish(name, source, issues, meta)?;
+        meta.ensure_resource_limits()?;
         meta.ensure_logins()?;
         Ok(meta)
+    }
+
+    /// The broadest vmlab-hv limits (xAPIC topology and MemLayout).
+    /// Check even unselected variants before installing an archive.
+    pub(crate) fn ensure_resource_limits(&self) -> Result<()> {
+        let base = (None, self.cpus, self.memory);
+        let variants = self
+            .variants
+            .iter()
+            .map(|v| (Some(&v.name), v.cpus, v.memory));
+        for (variant, cpus, memory) in std::iter::once(base).chain(variants) {
+            let problem = if cpus.is_some_and(|n| !(1..=255).contains(&n)) {
+                "cpus must be in 1..=255"
+            } else if memory.is_some_and(|n| !(1..=1 << 40).contains(&n)) {
+                "memory must be positive and at most 1 TiB"
+            } else {
+                continue;
+            };
+            let suffix = variant.map(|v| format!("#{v}")).unwrap_or_default();
+            bail!(
+                "template `{}/{}@{}{suffix}`: {problem}",
+                self.arch,
+                self.name,
+                self.version
+            );
+        }
+        Ok(())
     }
 
     /// Refuse a `display`, the base's or a variant's, outside
@@ -698,8 +726,6 @@ fn extract(b: &Block, issues: &mut IssueList) -> Option<TemplateMeta> {
     let arch = r.required_string("arch");
     let version = r.required_string("version");
     let profile = r.string("profile").unspan();
-    // `cpus` only guards its sign here: what an already-built store holds is
-    // not this change's business (the lab file's own `cpus` takes 1, §5.1).
     let cpus = r.int_at_least("cpus", 0).unspan();
     let memory = r.size("memory").unspan();
     let disk = r.size("disk").unspan();
@@ -1415,6 +1441,14 @@ login "dev" { user = "dev" }
     }
 
     #[test]
+    fn stored_variant_resources_are_checked_before_selection() {
+        let mut v = variant("large");
+        v.memory = Some((1 << 40) + 1);
+        let err = meta_err_of(&with_variants(vec![v]));
+        assert!(err.contains("#large") && err.contains("memory"), "{err}");
+    }
+
+    #[test]
     fn variant_names_are_checked() {
         let err = meta_err_of(&with_variants(vec![variant("base")]));
         assert!(err.contains("reserved"), "{err}");
@@ -1617,7 +1651,7 @@ login "dev" { user = "dev" }
         for n in [
             8u64 << 30,
             512 << 20,
-            2 << 40,
+            1 << 40,
             1536 << 20,
             1023,
             (1 << 30) + 1,

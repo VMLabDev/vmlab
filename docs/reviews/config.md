@@ -527,26 +527,15 @@ No proving test, or not checked far enough to be a finding.
   config blob. PRD §19.2 specifies plaintext storage.
 - N7. Fixed by #2437. Store and OCI metadata imports call `check_logins`
   to reject duplicate labels and multiple defaults before inheritance.
-- N8. `cpu_model` from a pulled template is passed as the start of the
-  `-cpu` value (`src/qemu/cmdline.rs:512`). It can add CPU properties and
-  nothing else. `cpus` and `memory` from a pulled template have no cap
-  (templates-registry N12).
+- N8. Fixed in #2482. Stored and pulled template defaults are bounded at 255 CPUs and 1 TiB.
 - N9. Fixed in #2453. Lab and segment sinkhole patterns must be nonblank.
 - N10. Fixed in #2453. Validation checks DNS record names, route gateways,
   unicast redirect targets and peer address syntax.
 - N11. Fixed in #2453. Forward targets need a NIC on the declaring segment.
 - N12. Fixed in #2453. Validation rejects a declared `nat` segment when
   any machine uses the implicit NAT segment.
-- N13. `firmware_width` and `firmware_height` have a floor in the extractor
-  and their ceiling only in the resolver (`src/qemu/resolve.rs:548-557`).
-  `vm_hardware` drops the resolver's error
-  (`src/config/validate.rs:2069`), so `vmlab validate` passes a width of
-  100000 and the start refuses it. The schema's `@range` decorators enforce
-  nothing by themselves (`src/config/schema.wcl:15-20`), so each bound exists
-  only where the extractor repeats it.
-- N14. A template definition's `cpus = 0` is accepted by the extractor
-  (`src/config/extract.rs:999`, `:1095`), and `memory = 0` and `disk = 0` by
-  `Reader::size`. I did not find the §5.1 check the comment refers to.
+- N13. Verified in #2482. Commit a736fd118 already checks and tests both firmware dimension ceilings.
+- N14. Fixed in #2482. Template and variant CPU and memory values and template disk sizes must be positive.
 - N15. Fixed by #2437. Login validation rejects blank users, leading
   hyphens and control characters before an account can reach `su -l`.
 - N16. Fixed by #2303. Host config loading checks the full PCI address
