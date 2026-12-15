@@ -358,6 +358,7 @@ fn a_snapshot_in_the_middle_of_a_pio_read_continues_on_a_new_controller() {
         before.extend(rig.r32(0x20).to_le_bytes());
     }
     let state = rig.host.save_state().unwrap();
+    drop(rig.host);
     // The card's image is the same disk: a new controller on it takes the
     // state and the guest reads on.
     let (disk, _) = (

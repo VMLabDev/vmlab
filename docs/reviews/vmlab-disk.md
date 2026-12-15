@@ -434,11 +434,10 @@ These have no proving test yet. Each one is from reading.
   and cached holes. After a successful flush, `release_retired_clusters`
   returns still-free clusters behind the cursor to the cache, so allocation
   no longer rescans the image from cluster 0 after every guest flush.
-- N5. The crate still takes no lock on an image (no `flock` or OFD lock in the
-  crate). Two writable opens of one file overwrite each other's metadata. This
-  is F1 of `docs/reviews/snapshots.md`, closed there with a reservation in the
-  lab daemon and not in the crate. The `vmlab-disk` CLI on a running machine's
-  disk has no protection.
+- N5. Fixed in #2461. Writable raw and qcow2 opens take a nonblocking
+  exclusive file lock before metadata access, including qcow2 creation
+  and recovery and raw resize. S2 tests cover hard links, a competing
+  CLI snapshot, read-only access and release on close.
 - N6. The virtual size is never checked. `Qcow2Image::create` casts the L1
   entry count to `u32` (`qcow2/mod.rs:1053`). `vmstate_base` multiplies without
   a check (`:516-519`), so for a size within one L2 span of `u64::MAX` it
