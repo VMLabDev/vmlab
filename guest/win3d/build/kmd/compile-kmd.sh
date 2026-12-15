@@ -56,10 +56,8 @@ python3 "$(dirname "$0")/mkoverlay.py" "$OBJ/overlay.json" \
 # NTDDI_VERSION for TargetVersion=Windows10 with the 26100 kit.
 CLFLAGS=(
     --driver-mode=cl --target=x86_64-pc-windows-msvc -fms-compatibility-version=19.44
-    /nologo /c /X /kernel /GS /Gy /Gz /Zp8 /GR- /Zc:wchar_t- /EHs-c- /O2 /Oi /Z7 /W3
+    /nologo /X /kernel /GS /Gy /Gz /Zp8 /GR- /Zc:wchar_t- /EHs-c- /O2 /Oi /Z7 /W3
     /Brepro -vfsoverlay "$OBJ/overlay.json"
-    -Wno-nonportable-include-path -Wno-microsoft-include -Wno-pragma-pack
-    -Wno-unknown-pragmas -Wno-ignored-pragma-intrinsic -Wno-microsoft-anon-tag
     -Wno-error=incompatible-function-pointer-types
     /I"$OBJ/gen"
     -imsvc "$CLANG_RES/include"
@@ -75,8 +73,15 @@ CLFLAGS=(
 cc() { # cc OBJDIR SOURCE [extra flags...]
     local objdir=$1 src=$2; shift 2
     local o="$objdir/$(basename "${src%.*}").obj"
+    # Text output keeps path diagnostics in the build log, outside the package.
+    echo "  ANALYZE $src"
+    "$CLANG" "${CLFLAGS[@]}" "$@" --analyze /clang:--analyzer-output /clang:text \
+        /clang:-Xanalyzer /clang:-analyzer-checker=security.ArrayBound "$src"
     echo "  CC $src"
-    "$CLANG" "${CLFLAGS[@]}" "$@" "$src" /Fo"$o"
+    "$CLANG" "${CLFLAGS[@]}" "$@" /c \
+        -Wno-nonportable-include-path -Wno-microsoft-include -Wno-pragma-pack \
+        -Wno-unknown-pragmas -Wno-ignored-pragma-intrinsic -Wno-microsoft-anon-tag \
+        "$src" /Fo"$o"
 }
 
 echo "== VirtioLib"
