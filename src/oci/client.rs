@@ -1806,12 +1806,9 @@ impl HttpTransport {
             return false;
         };
         let secure = url.scheme() == "https"
-            || (url.scheme() == "http"
-                && registry.scheme() == "http"
-                && loopback_registry(&registry));
+            || (url.scheme() == "http" && loopback_registry(&registry));
         secure
-            && url.host_str() == registry.host_str()
-            && url.port_or_known_default() == registry.port_or_known_default()
+            && url.origin() == registry.origin()
             && url.username().is_empty()
             && url.password().is_none()
     }
@@ -1820,23 +1817,30 @@ impl HttpTransport {
         !redirected && self.credential_url(url)
     }
 
+    fn allowed_realm(&self, url: &reqwest::Url) -> bool {
+        let docker_hub = matches!(
+            self.base.as_str(),
+            "https://registry-1.docker.io" | "https://registry-1.docker.io:443"
+        );
+        self.credential_url(url)
+            || (docker_hub
+                && url.scheme() == "https"
+                && url.host_str() == Some("auth.docker.io")
+                && url.port().is_none()
+                && url.username().is_empty()
+                && url.password().is_none())
+    }
+
     fn apply_auth_policy(&self, req: &mut reqwest::Request, token_realm: bool, redirected: bool) {
         let url = req.url();
         let allowed = !redirected
-            && (self.credential_url(url)
-                || (token_realm
-                    && url.scheme() == "https"
-                    && url.username().is_empty()
-                    && url.password().is_none()));
+            && (self.credential_url(url) || (token_realm && self.allowed_realm(url)));
         if !allowed {
             req.headers_mut().remove(reqwest::header::AUTHORIZATION);
         }
     }
 
-    /// Login also permits a separate HTTPS token realm named directly by
-    /// the configured registry, never by a redirected response. Plain HTTP
-    /// is accepted only for a loopback registry and a realm on that same
-    /// origin.
+    /// Login uses the same challenge and realm restrictions as transfers.
     pub(super) async fn validate_login(&self) -> Result<()> {
         let url = reqwest::Url::parse(&self.url("/v2/"))?;
         anyhow::ensure!(
@@ -1867,15 +1871,7 @@ impl HttpTransport {
                 .and_then(|v| v.to_str().ok())
                 .and_then(auth::parse_bearer_challenge)
                 .ok_or_else(|| anyhow!("login failed: registry rejected the credential"))?;
-            let realm = reqwest::Url::parse(&challenge.realm)?;
-            anyhow::ensure!(
-                self.credential_url(&realm)
-                    || (realm.scheme() == "https"
-                        && realm.username().is_empty()
-                        && realm.password().is_none()),
-                "login token realm must use HTTPS without URL credentials"
-            );
-            self.fetch_token(&challenge, true).await?;
+            self.fetch_token(&challenge).await?;
         } else {
             anyhow::ensure!(
                 resp.status().is_success(),
@@ -1887,9 +1883,8 @@ impl HttpTransport {
     }
 
     /// Follow download redirects explicitly, rechecking the destination on
-    /// every hop. `token_realm` is only for the first request to a realm
-    /// named in a direct 401 from the configured HTTPS registry. No
-    /// credentials survive a redirect, including a same-origin redirect.
+    /// every hop. Token requests cannot redirect to a new endpoint.
+    /// No credentials survive a download redirect.
     async fn send_request(
         &self,
         mut req: reqwest::Request,
@@ -1913,6 +1908,7 @@ impl HttpTransport {
             if !resp.status().is_redirection() {
                 return Ok((resp, hop != 0));
             }
+            anyhow::ensure!(!token_realm, "token realm redirect refused");
             if method != reqwest::Method::GET && method != reqwest::Method::HEAD {
                 bail!("registry redirected a non-download request");
             }
@@ -1959,14 +1955,14 @@ impl HttpTransport {
             };
 
             if resp.status() == reqwest::StatusCode::UNAUTHORIZED
+                && self.challenge_source(resp.url(), redirected)
                 && let Some(challenge) = resp
                     .headers()
                     .get(reqwest::header::WWW_AUTHENTICATE)
                     .and_then(|v| v.to_str().ok())
                     .and_then(auth::parse_bearer_challenge)
             {
-                let trusted_source = self.challenge_source(resp.url(), redirected);
-                let token = self.fetch_token(&challenge, trusted_source).await?;
+                let token = self.fetch_token(&challenge).await?;
                 self.tokens.lock().await.insert(scope.to_string(), token);
                 // Retry now that we have a token.
                 if attempt < MAX_RETRIES {
@@ -1982,12 +1978,14 @@ impl HttpTransport {
         }
     }
 
-    fn token_request(
-        &self,
-        challenge: &BearerChallenge,
-        trusted_source: bool,
-    ) -> Result<reqwest::Request> {
-        let mut req = self.client.get(&challenge.realm);
+    fn token_request(&self, challenge: &BearerChallenge) -> Result<reqwest::Request> {
+        // Check before reqwest extracts URL credentials, even for anonymous pulls.
+        let realm = reqwest::Url::parse(&challenge.realm)?;
+        anyhow::ensure!(
+            self.allowed_realm(&realm),
+            "token realm must match the registry origin and omit URL credentials"
+        );
+        let mut req = self.client.get(realm);
         let mut query = Vec::new();
         if let Some(service) = &challenge.service {
             query.push(("service", service.clone()));
@@ -1998,26 +1996,15 @@ impl HttpTransport {
         if !query.is_empty() {
             req = req.query(&query);
         }
-        if trusted_source && let Some(basic) = self.credential.basic_header() {
+        if let Some(basic) = self.credential.basic_header() {
             req = req.header(reqwest::header::AUTHORIZATION, basic);
         }
-        let mut req = req.build()?;
-        self.apply_auth_policy(&mut req, trusted_source, false);
-        Ok(req)
+        Ok(req.build()?)
     }
 
-    /// Only a direct challenge from the HTTPS registry delegates Basic
-    /// credentials to a separate HTTPS realm. Redirects cannot delegate.
-    async fn fetch_token(
-        &self,
-        challenge: &BearerChallenge,
-        trusted_source: bool,
-    ) -> Result<String> {
+    async fn fetch_token(&self, challenge: &BearerChallenge) -> Result<String> {
         let (resp, _) = self
-            .send_request(
-                self.token_request(challenge, trusted_source)?,
-                trusted_source,
-            )
+            .send_request(self.token_request(challenge)?, true)
             .await
             .context("token request failed")?;
         if !resp.status().is_success() {
@@ -2476,7 +2463,7 @@ mod tests {
         };
         let trusted = transport.challenge_source(&source, false);
         assert!(trusted);
-        let request = transport.token_request(&challenge, trusted).unwrap();
+        let request = transport.token_request(&challenge).unwrap();
         assert_eq!(
             request
                 .headers()
@@ -2520,32 +2507,20 @@ mod tests {
         ] {
             let trusted = transport.challenge_source(&source.parse().unwrap(), redirected);
             assert!(!trusted);
-            let request = transport.token_request(&challenge, trusted).unwrap();
-            assert!(
-                !request
-                    .headers()
-                    .contains_key(reqwest::header::AUTHORIZATION)
-            );
         }
         let insecure = BearerChallenge {
             realm: "http://auth.docker.io/token".into(),
             service: None,
             scope: None,
         };
-        assert!(
-            !transport
-                .token_request(&insecure, true)
-                .unwrap()
-                .headers()
-                .contains_key(reqwest::header::AUTHORIZATION)
-        );
+        assert!(transport.token_request(&insecure).is_err());
 
         for target in [
             "https://auth.docker.io/redirected",
             "https://other.example/token",
             "http://auth.docker.io/token",
         ] {
-            let mut request = transport.token_request(&challenge, true).unwrap();
+            let mut request = transport.token_request(&challenge).unwrap();
             *request.url_mut() = target.parse().unwrap();
             transport.apply_auth_policy(&mut request, true, true);
             assert!(
@@ -2619,7 +2594,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string()
-                .contains("token realm must use HTTPS")
+                .contains("token realm must match")
         );
     }
 
@@ -2660,33 +2635,73 @@ mod tests {
         );
     }
 
+    #[test]
+    fn anonymous_token_requests_require_an_allowed_origin() {
+        let transport =
+            HttpTransport::new("registry.example".into(), Credential::Anonymous).unwrap();
+        for realm in [
+            "http://registry.example/token",
+            "https://registry.example:444/token",
+            "https://user@registry.example/token",
+            "https://auth.docker.io/token",
+            "https://127.0.0.1/token",
+            "http://169.254.169.254/token",
+        ] {
+            let challenge = BearerChallenge {
+                realm: realm.into(),
+                ..Default::default()
+            };
+            assert!(transport.token_request(&challenge).is_err(), "{realm}");
+        }
+        assert!(transport.allowed_realm(&"https://registry.example/token".parse().unwrap()));
+        let local = private_transport("localhost:5000");
+        assert!(local.allowed_realm(&"http://localhost:5000/token".parse().unwrap()));
+        assert!(!local.allowed_realm(&"https://localhost:5000/token".parse().unwrap()));
+    }
+
     #[tokio::test]
-    async fn token_realm_does_not_receive_credentials_over_http() {
-        let (realm, captured) =
-            http_once("HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n{\"token\":\"ok\"}".into())
-                .await;
-        let transport = private_transport("registry.example");
-        assert_eq!(
-            transport
-                .fetch_token(
-                    &BearerChallenge {
-                        realm,
-                        service: None,
-                        scope: None
-                    },
-                    true
-                )
+    async fn foreign_and_redirected_challenges_leave_registry_tokens_alone() {
+        for redirected in [false, true] {
+            let (realm, capture) =
+                http_once("HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n{\"token\":\"ok\"}".into())
+                    .await;
+            let (foreign, _) = http_once(format!(
+                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"{realm}\"\r\n\
+                 Content-Length: 0\r\n\r\n"
+            ))
+            .await;
+            let (registry, _) = http_once(format!(
+                "HTTP/1.1 302 Found\r\nLocation: {foreign}\r\nContent-Length: 0\r\n\r\n"
+            ))
+            .await;
+            let host = registry.trim_start_matches("http://");
+            let transport = HttpTransport::new(host.into(), Credential::Anonymous).unwrap();
+            let target = if redirected { registry } else { foreign };
+            let response = transport
+                .send_with_auth("scope", || transport.client.get(&target))
                 .await
-                .unwrap(),
-            "ok"
-        );
-        assert!(
-            !captured
-                .await
-                .unwrap()
-                .to_lowercase()
-                .contains("authorization:")
-        );
+                .unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+            assert!(transport.tokens.lock().await.is_empty());
+            assert!(!capture.is_finished());
+            capture.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn token_requests_refuse_redirects() {
+        let (registry, _) = http_once(
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\n\r\n"
+                .into(),
+        )
+        .await;
+        let transport = private_transport(registry.trim_start_matches("http://"));
+        let challenge = BearerChallenge {
+            realm: registry,
+            ..Default::default()
+        };
+        let err = transport.fetch_token(&challenge).await.unwrap_err();
+        assert!(err.root_cause().to_string().contains("redirect refused"));
     }
 
     #[tokio::test]

@@ -224,12 +224,14 @@ page guide_registries {
 
   p <<DOC
     Basic credentials and Bearer tokens are sent only over HTTPS to the
-    configured registry host and port. There is one exception: Basic
-    credentials may go to a separate HTTPS token realm named by a direct
-    401 challenge from that HTTPS registry, as Docker Hub requires. A
-    challenge received after a redirect cannot delegate credentials. A
-    pagination link or upload location on another origin gets no credentials,
-    and no credentials survive a redirect, including a token realm redirect.
+    configured registry host and port. Only a direct 401 from that registry
+    can trigger a token request, even for anonymous pulls. The token realm
+    must match the registry scheme, host and port and omit URL credentials.
+    Docker Hub is the one exception. `https://registry-1.docker.io` may
+    send vmlab to `https://auth.docker.io` for a token, with Basic
+    credentials when available. Token requests refuse redirects.
+    A pagination link or upload location on another origin gets no credentials,
+    and no credentials survive a download redirect.
     A registry whose host is written as a loopback literal (`localhost`, an
     address in 127.0.0.0/8, or `::1`) is reached over plain HTTP, and it gets
     its credentials over plain HTTP too, `vmlab template login` included,

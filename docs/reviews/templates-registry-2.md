@@ -258,11 +258,16 @@ that the lead should know about.
   supervisor or a lab daemon send a GET to any URL, a loopback or
   link-local address included. Docker does the same. A host that runs other
   services on loopback may want a limit.
+  Fixed in card #2517. Login and transfers require a same-origin realm
+  without URL credentials, except for Docker Hub's HTTPS auth service.
+  Token requests refuse redirects.
 - N21. A token fetched after a 401 from a URL that is not the registry (an
   absolute upload `Location`, a redirect, a `Link` page) is cached under the
   registry's scope (`src/oci/client.rs:1879-1881`). The next request to the
   registry carries the foreign token, gets a 401 and fetches a new one, so
   it costs one attempt of `MAX_RETRIES`.
+  Fixed in card #2517. Only a direct registry 401 can trigger a token
+  request or update the registry token cache.
 - N22. A catalog search resolves every repository the catalog lists, up to
   `MAX_LIST_PAGES` pages of 1000 (`src/oci/client.rs:2201-2250`,
   `src/template/catalog.rs:52-60`). Each costs a tag list, manifests and a
