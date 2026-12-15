@@ -22,6 +22,18 @@ pub mod raw;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+// Lock the open file description so aliases conflict and the final close
+// releases the lock after any work in Drop. Read-only inspection stays free.
+fn lock_writer(file: &File, path: &Path) -> std::io::Result<()> {
+    file.try_lock().map_err(|err| match err {
+        std::fs::TryLockError::WouldBlock => std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            format!("{} is already open for writing", path.display()),
+        ),
+        std::fs::TryLockError::Error(e) => e,
+    })
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("io: {0}")]

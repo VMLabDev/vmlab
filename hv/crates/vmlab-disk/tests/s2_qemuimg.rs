@@ -50,6 +50,51 @@ fn tmpdir(tag: &str) -> tempfile::TempDir {
 }
 
 #[test]
+fn qcow2_excludes_other_writers_until_close() {
+    let dir = tmpdir("writer");
+    let path = dir.path().join("disk.qcow2");
+    let alias = dir.path().join("alias");
+    let mut image = Qcow2Image::create(&path, 1 << 20, 16, None).unwrap();
+    image.flush().unwrap();
+    std::fs::hard_link(&path, &alias).unwrap();
+    assert!(matches!(
+        Qcow2Image::open(&alias, false),
+        Err(vmlab_disk::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock
+    ));
+    drop(image);
+
+    let writer = Qcow2Image::open(&path, false).unwrap();
+    drop(Qcow2Image::open(&alias, true).unwrap());
+    let output = Command::new(env!("CARGO_BIN_EXE_vmlab-disk"))
+        .arg("snapshot")
+        .arg(&alias)
+        .args(["--create", "busy"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("already open for writing"));
+    drop(writer);
+    ops::snapshot_create(&alias, "busy").unwrap();
+    if qemu_img_available() {
+        qemu_check(&path);
+    }
+}
+
+#[test]
+fn raw_excludes_writers_and_resize_until_close() {
+    let dir = tmpdir("raw-writer");
+    let path = dir.path().join("disk.raw");
+    std::fs::write(&path, [0; 512]).unwrap();
+    let writer = vmlab_disk::open(&path, Format::Raw, false).unwrap();
+    drop(vmlab_disk::open(&path, Format::Raw, true).unwrap());
+    assert!(vmlab_disk::open(&path, Format::Raw, false).is_err());
+    assert!(ops::resize(&path, 1024).is_err());
+    assert_eq!(path.metadata().unwrap().len(), 512);
+    drop(writer);
+    ops::resize(&path, 1024).unwrap();
+}
+
+#[test]
 fn scratch_directories_are_isolated_across_processes() {
     let dir = tmpdir("isolation");
     let marker = dir.path().join("marker");

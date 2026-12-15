@@ -16,6 +16,9 @@ pub struct RawImage {
 impl RawImage {
     pub fn open(path: &Path, read_only: bool) -> Result<Self> {
         let file = OpenOptions::new().read(true).write(!read_only).open(path)?;
+        if !read_only {
+            crate::lock_writer(&file, path)?;
+        }
         let size = file.metadata()?.len();
         Ok(RawImage {
             file,

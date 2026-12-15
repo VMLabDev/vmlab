@@ -323,6 +323,9 @@ impl ReadTarget for SliceReadTarget<'_> {
 impl Qcow2Image {
     pub fn open(path: &Path, read_only: bool) -> Result<Self> {
         let file = OpenOptions::new().read(true).write(!read_only).open(path)?;
+        if !read_only {
+            crate::lock_writer(&file, path)?;
+        }
         let mut img = Self::parse(path, file, read_only)?;
         // v2 has no dirty marker, so never trust its refcounts on writable open.
         if !read_only
@@ -1349,6 +1352,7 @@ impl Qcow2Image {
         cluster_bits: u32,
         backing: Option<(&Path, Option<&str>)>,
     ) -> Result<Qcow2Image> {
+        crate::lock_writer(&file, path)?;
         let size = size.checked_next_multiple_of(SECTOR_SIZE).ok_or_else(|| {
             Error::Unsupported(format!("a {size}-byte disk is over the qcow2 limit"))
         })?;
@@ -2259,7 +2263,9 @@ mod tests {
         img.file
             .write_all_at(&0x0010_0000u32.to_be_bytes(), 100)
             .unwrap();
-        match Qcow2Image::open(&img.path, false) {
+        let path = img.path.clone();
+        drop(img);
+        match Qcow2Image::open(&path, false) {
             Err(_) => {}
             Ok(mut opened) => assert!(opened.set_backing("base.qcow2", Some("qcow2")).is_err()),
         }
@@ -2272,7 +2278,9 @@ mod tests {
         let (_dir, img) = testsupport::blank(8 << 20);
         let length = img.cluster_size as u32;
         img.file.write_all_at(&length.to_be_bytes(), 100).unwrap();
-        let mut opened = Qcow2Image::open(&img.path, false).unwrap();
+        let path = img.path.clone();
+        drop(img);
+        let mut opened = Qcow2Image::open(&path, false).unwrap();
         assert!(opened.set_backing("base.qcow2", Some("qcow2")).is_err());
     }
 
