@@ -6760,7 +6760,7 @@ mod tests {
             guest.text("/src/big.bin/child").as_deref(),
             Some("keep this")
         );
-        assert!(guest.get("/src/large.tmp").is_some());
+        assert!(guest.get("/src/large.tmp").is_none());
         assert!(!dir.path().join("large.tmp").exists());
         syncers.stop("dev01").await;
         let events = events_of(state.path());
@@ -6769,13 +6769,41 @@ mod tests {
                 name == "workspace.skipped" && data["path"] == "monitor.sock"
             })
         );
-        for path in ["big.bin", "large.tmp"] {
-            assert!(
-                events
-                    .iter()
-                    .any(|(name, data)| { name == "workspace.refused" && data["path"] == path })
-            );
-        }
+        assert!(
+            events
+                .iter()
+                .any(|(name, data)| { name == "workspace.refused" && data["path"] == "big.bin" })
+        );
+    }
+
+    #[tokio::test]
+    async fn raising_the_cap_after_a_reseed_cannot_import_restored_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("main.rs"), "canonical").unwrap();
+        let (syncers, guest, sessions) = seeded_lab(dir.path(), state.path(), "/src/main.rs").await;
+        syncers.stop("dev01").await;
+        let mut ws = workspace(dir.path(), state.path());
+        ws.max_file_bytes = 64;
+        syncers.mark_rewound(&ws).await.unwrap();
+        guest.file("/src/main.rs", &"x".repeat(128), 1);
+        guest.file("/src/old.tmp", &"y".repeat(128), 1);
+        let (events, _rx) = EventLog::recording("lab", state.path().join("events.jsonl"));
+        syncers.start(ws.clone(), sessions.clone(), events).await;
+        let syncer = syncers.get("dev01").await.unwrap();
+        assert!(eventually(|| syncer.report().passes > 0).await);
+        syncers.stop("dev01").await;
+        assert!(!Ledger::load(&ws.ledger_path, &ws.host_root, &ws.guest_root).reseed_owed);
+
+        ws.max_file_bytes = 256;
+        let (events, _rx) = EventLog::recording("lab", state.path().join("events.jsonl"));
+        syncers.start(ws, sessions, events).await;
+        let syncer = syncers.get("dev01").await.unwrap();
+        assert!(eventually(|| syncer.report().passes > 0).await);
+        syncers.stop("dev01").await;
+        assert!(!dir.path().join("old.tmp").exists());
+        assert!(guest.get("/src/old.tmp").is_none());
+        assert_eq!(guest.text("/src/main.rs").as_deref(), Some("canonical"));
     }
 
     /// A lab whose size cap is 64 bytes, seeded, with a 128-byte `dump.sql`
