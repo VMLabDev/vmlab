@@ -141,6 +141,17 @@ current directory and refuses any existing entry. During installation, a
 separate process cleans up the binary and fast-path staging directories if
 the worker copying or granting the files dies.
 
+Unless `--no-guest` is set, an existing guest directory must be owned by
+the installer account and have the expected bundle layout. The installer
+stages the replacement before changing either binary. A download failure
+leaves the previous installation intact. With no guest directory, a failed
+guest download allows a binary-only install with a warning.
+
+The installer moves the old guest directory aside and removes the old
+fast-path helper before publishing the CLI. An interruption can leave the
+new CLI without either component. Recovery restores the old guest bundle
+only if the CLI has not changed. Otherwise it reports the backup path.
+
 ### Host configuration
 
 `~/.config/vmlab/config.wcl` imports `<vmlab-host.wcl>` and holds host-specific
