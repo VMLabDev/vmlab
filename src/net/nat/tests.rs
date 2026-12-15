@@ -777,6 +777,25 @@ async fn active_open_handshake_and_data() {
     assert_eq!(ack.ack, g_seq);
 }
 
+#[tokio::test(start_paused = true)]
+async fn active_open_silent_guest_times_out_after_retries() {
+    use crate::sync::LockRecover;
+
+    let (engine, rx) = engine();
+    engine.learn_mac(GUEST_IP, GUEST_MAC);
+    let start = tokio::time::Instant::now();
+    let Err(err) = engine.open_tcp_to_guest(GUEST_IP, 81).await else {
+        panic!("silent guest cannot complete the handshake");
+    };
+    assert_eq!(
+        err.to_string(),
+        format!("active open to {GUEST_IP}:81 timed out after 10s")
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(10));
+    assert_eq!(rx.len(), 6, "initial SYN and five retries");
+    assert!(engine.tcp_flows.lock_recover().is_empty());
+}
+
 #[tokio::test]
 async fn active_open_rst_means_refused() {
     let (engine, mut rx) = engine();

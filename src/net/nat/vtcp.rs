@@ -156,6 +156,8 @@ fn parse_mss(mut opts: &[u8]) -> Option<u16> {
             2 => {
                 // MSS: kind 2, len 4, 2 value bytes.
                 return match rest {
+                    // Treat zero as absent so a writable window can carry data.
+                    [4, 0, 0, ..] => None,
                     [4, hi, lo, ..] => Some(u16::from_be_bytes([*hi, *lo])),
                     _ => None,
                 };
@@ -925,7 +927,7 @@ impl Flow {
         &mut self,
         stream: DuplexStream,
         mut rx: mpsc::Receiver<Segment>,
-        est_tx: oneshot::Sender<Result<(), String>>,
+        mut est_tx: oneshot::Sender<Result<(), String>>,
     ) {
         let isn = self.snd_nxt;
         let mss = self.mss_clamp().to_be_bytes();
@@ -934,10 +936,12 @@ impl Flow {
         self.snd_nxt = isn.wrapping_add(1);
         self.rto_at = Some(Instant::now() + RTO);
 
-        // SYN_SENT: wait for SYN-ACK.
+        // After the last retry, still accept a late SYN-ACK until open_active
+        // times out or is cancelled and drops the result receiver.
         loop {
             let deadline = self.rto_at.unwrap_or_else(|| Instant::now() + RTO);
             tokio::select! {
+                _ = est_tx.closed() => return,
                 seg = rx.recv() => {
                     let Some(seg) = seg else { return };
                     if seg.is_rst() {
@@ -961,11 +965,8 @@ impl Flow {
                     let _ = est_tx.send(Err("unexpected segment during handshake".into()));
                     return;
                 }
-                _ = sleep_until(deadline) => {
+                _ = sleep_until(deadline), if self.retries < MAX_RETRIES => {
                     self.retries += 1;
-                    if self.retries > MAX_RETRIES {
-                        return; // caller's 10 s timeout reports the error
-                    }
                     self.emit(isn, 0, TCP_SYN, &[], &opts).await;
                     self.rto_at = Some(Instant::now() + RTO);
                 }
@@ -1066,6 +1067,8 @@ mod unit {
 
     #[test]
     fn mss_option_parsing() {
+        assert_eq!(parse_mss(&[2, 4, 0, 0]), None);
+        assert_eq!(parse_mss(&[2, 4, 0, 1]), Some(1));
         assert_eq!(parse_mss(&[2, 4, 0x05, 0xB4]), Some(1460));
         assert_eq!(parse_mss(&[1, 1, 2, 4, 0x21, 0x00]), Some(0x2100));
         assert_eq!(parse_mss(&[]), None);
