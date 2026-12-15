@@ -180,11 +180,13 @@ fault, and the state of the first-pass findings.
   pixels at most, `devices/virtio/gpu/mod.rs:101`), so a machine cannot save
   a stream that its own load refuses. A new device with more state needs the
   allowance raised, or its own rollback checkpoint becomes unloadable.
-- N-PAM-WO. In the device view a write-only bank (write enable set, read
-  enable clear) maps the shadow shared, so a device reads the shadow where
-  the CPU reads the ROM (`q35.rs:204-205`). The comment says this is
-  deliberate. Whether the 82441FX and the Q35 MCH forward bus-master reads
-  of such a bank to the ROM was not checked against a datasheet.
+- N-PAM-WO. Fixed by #2489. [Intel 440FX, table 2](https://www.bitsavers.org/components/intel/_dataSheets/290549-001_440FX_PCIset_82441FX_82442FX_Prelim_199605.pdf#page=31)
+  says the 82441FX accepts PCI writes only in write-only mode. The ROM
+  alias models the external read target. [Intel 3 Series, §5.1.18](https://www.intel.com/Assets/PDF/datasheet/316966.pdf#page=102)
+  requires both enables for DMI or PEG access, so Q35 uses the same ROM
+  fallback without claiming a hardware guarantee. Emulated device writes
+  reach shadow RAM before the device view drops its private pages.
+  `device_reads_rom_while_writes_go_to_shadow` covers both bridges.
 - N-MSR-MERGE. `restore_kernel_state` adds the saved `ignored-msrs` to the
   live set (`snapshot.rs:1204`) instead of replacing it, so after a load the
   machine keeps the indices of the machine it replaced. It only suppresses a

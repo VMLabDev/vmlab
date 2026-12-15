@@ -76,7 +76,7 @@ pub type GuestSlice<'a> =
 /// (vhost) does not come past here.
 #[derive(Default)]
 pub struct WriteDiscard {
-    discard: std::sync::OnceLock<(usize, usize)>,
+    discard: std::sync::OnceLock<(usize, usize, WriteWatch)>,
     watch: std::sync::OnceLock<WriteWatch>,
 }
 
@@ -87,7 +87,7 @@ pub type WriteWatch = Box<dyn Fn(usize, usize) + Send + Sync>;
 impl std::fmt::Debug for WriteDiscard {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WriteDiscard")
-            .field("discard", &self.discard.get())
+            .field("discard", &self.discards())
             .field("watched", &self.watch.get().is_some())
             .finish()
     }
@@ -97,15 +97,17 @@ impl WriteDiscard {
     const PAGE: usize = 4096;
 
     /// Discard, from now on, the private pages a write leaves in the `len`
-    /// bytes mapped at `host`.
+    /// bytes mapped at `host`. Run `before_discard` on the exact written
+    /// range first so write-only PAM can forward those bytes to shadow RAM.
+    /// This is separate from CPU code tracking in [`Self::watch`].
     ///
     /// # Safety
     /// `host` is the page-aligned start of the mapping this value tracks,
     /// `len` its length, and every page of it is a file mapping (shared, or
     /// private and never meant to keep a write) for as long as the region
     /// lives.
-    pub unsafe fn arm(&self, host: *mut u8, len: usize) {
-        let _ = self.discard.set((host as usize, len));
+    pub unsafe fn arm(&self, host: *mut u8, len: usize, before_discard: WriteWatch) {
+        let _ = self.discard.set((host as usize, len, before_discard));
     }
 
     /// Call `watch`, from now on, after each write that vm-memory makes to
@@ -139,9 +141,13 @@ impl vm_memory::bitmap::Bitmap for WriteDiscard {
         if let Some(watch) = self.watch.get() {
             watch(offset, len);
         }
-        let Some(&(host, size)) = self.discard.get() else {
+        let Some(&(host, size, ref before_discard)) = self.discard.get() else {
             return;
         };
+        if offset >= size || len == 0 {
+            return;
+        }
+        before_discard(offset, len.min(size - offset));
         // vm-memory checks the range before the write. The clamp keeps a
         // caller's wrong range inside the mapping all the same.
         let start = offset.min(size) & !(Self::PAGE - 1);

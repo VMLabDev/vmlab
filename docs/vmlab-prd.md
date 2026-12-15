@@ -3099,6 +3099,11 @@ in-tree; all four are open. A pc VM needs 4c even without a floppy, because the
 QEMU hardware it mirrors always includes the UHCI tablet. The gate guests are FreeDOS 1.3, Windows 98 SE, Windows 7 7600.0.1
 and TempleOS.
 
+The pc floppy controller uses 512-byte image sectors. For DMA and programmed
+I/O, the command's data length (DTL) limits the whole transfer when the size
+code N is zero. Otherwise each requested unit counts as `128 << min(N, 7)`
+bytes. A short write preserves the remaining bytes of the image sector.
+
 **Refusals.** Validation (§5.1), and the lab daemon again before it builds a
 machine and before each start, refuse a machine on vmlab-hv that it cannot run
 yet, naming the machine, the reason and the phase that brings it. A VM runs
@@ -3395,6 +3400,9 @@ MEM-40). It replaces the warnings of §22.2. QEMU stays for aarch64 and riscv64
 guests, under KVM where the host is that architecture and TCG elsewhere, and
 `qemu-img` stays the image tool for every machine.
 
+- **Firmware shadowing.** On pc and q35, a write-only PAM bank serves ROM
+  to CPUs and emulated devices. Their writes update shadow RAM, visible
+  once the guest enables reads. VFIO maps such banks as read-only ROM.
 - **Selection.** Automatic selection puts every x86 VM and every container on
   an x86_64 host on vmlab-hv. It does not fall back to QEMU: a
   `vmlab_refusals` reason is an error from validation (§5.1) and from the lab
