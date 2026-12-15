@@ -47,7 +47,7 @@ struct Display {
     number: u32,
 }
 
-/// Parse `DISPLAY`: `:N`, `:N.S`, `unix:N` and `/path/to/socket:N` are local,
+/// Parse `DISPLAY`: `:N`, `unix:N`, `host/unix:N` and `/path/to/socket:N` are local,
 /// `host:N` is TCP. The screen is irrelevant to a connection and dropped.
 fn parse_display(display: &str) -> Result<Display> {
     let (host, rest) = display
@@ -57,7 +57,10 @@ fn parse_display(display: &str) -> Result<Display> {
     let number: u32 = digits
         .parse()
         .with_context(|| format!("DISPLAY {display:?} has no display number"))?;
-    let endpoint = if host.is_empty() || host == "unix" {
+    let legacy_local = host
+        .strip_suffix("/unix")
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'));
+    let endpoint = if host.is_empty() || host == "unix" || legacy_local {
         let path = format!("/tmp/.X11-unix/X{number}");
         Endpoint::Local {
             abstract_name: Some(path.clone()),
@@ -573,6 +576,15 @@ mod tests {
         assert_eq!(parse_display(":12.1").unwrap(), local(12));
         assert_eq!(parse_display("unix:3").unwrap(), local(3));
         assert_eq!(parse_display("unix:3.0").unwrap(), local(3));
+        assert_eq!(parse_display("host/unix:3").unwrap(), local(3));
+        assert_eq!(parse_display("host/unix:12.1").unwrap(), local(12));
+        assert!(matches!(
+            parse_display("/tmp/unix:3").unwrap().endpoint,
+            Endpoint::Local {
+                abstract_name: None,
+                ..
+            }
+        ));
     }
 
     /// An XQuartz-style display is a socket path named for the whole string,

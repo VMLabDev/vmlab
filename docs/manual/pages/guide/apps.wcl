@@ -229,7 +229,8 @@ SRC
 
   p <<'DOC'
 The third line hands the session to a background helper and gives the
-terminal back. The helper ends when `foot` exits.
+terminal back. It prints the path where the helper will write an error
+if the session fails. The helper ends when `foot` exits.
 DOC
 
   h3 "A Windows VM"

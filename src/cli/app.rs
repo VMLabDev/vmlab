@@ -6,6 +6,8 @@
 //! the only one with the user's desktop session — or hands it to a detached
 //! helper with `--detach`.
 
+use std::path::PathBuf;
+
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::As;
@@ -27,7 +29,7 @@ pub struct RunArgs {
     /// and this desktop session
     #[arg(long, value_enum)]
     pub via: Option<Mode>,
-    /// Hand the session to a background helper and return at once
+    /// Start a background helper and print where it will log errors
     #[arg(long)]
     pub detach: bool,
     /// Show the window protocol clients' diagnostic output
@@ -58,7 +60,7 @@ impl RunArgs {
     /// travels on the helper's stdin ([`RunArgs::helper_stdin`]) and the
     /// argv only says that it is there.
     fn helper_args(&self) -> Vec<String> {
-        let mut out = vec![HELPER_VERB.to_string(), self.machine.clone()];
+        let mut out = vec![self.machine.clone()];
         if let Some(via) = self.via {
             out.extend(["--via".into(), via.as_str().into()]);
         }
@@ -98,6 +100,9 @@ pub struct HelperArgs {
     /// The password is the whole of stdin
     #[arg(long, requires = "user", conflicts_with = "password")]
     pub password_stdin: bool,
+    /// Where to report a refusal after the parent has returned
+    #[arg(long)]
+    pub error_log: Option<PathBuf>,
 }
 
 impl HelperArgs {
@@ -118,8 +123,23 @@ impl HelperArgs {
 
 /// The hidden helper verb: `vmlab app run` with the password taken off
 /// stdin.
-pub fn cmd_app_session(args: HelperArgs) -> Result<()> {
-    cmd_app_run(args.resolve(std::io::stdin().lock())?)
+pub fn cmd_app_session(mut args: HelperArgs) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Save only the final error. Redirecting stderr would also record the
+    // guest program's entire output for the lifetime of the session.
+    let log = args.error_log.take();
+    let result = args.resolve(std::io::stdin().lock()).and_then(cmd_app_run);
+    if let (Some(path), Err(err)) = (log, &result) {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        writeln!(file, "{err:#}")?;
+    }
+    result
 }
 
 /// `vmlab app run` — show a guest program's windows on this desktop, and exit
@@ -135,10 +155,10 @@ pub fn cmd_app_run(args: RunArgs) -> Result<()> {
     let selected = appshare::select_mode(&machine, family, console, args.via, &host)
         .map_err(|msg| anyhow!(msg))?;
     if args.detach {
-        spawn_helper(&args)?;
+        let log = spawn_helper(&args)?;
         println!(
-            "sharing `{}` from {machine} in the background (it ends when the program does)",
-            args.cmd[0]
+            "started background helper for {machine} (errors at {})",
+            log.display()
         );
         return Ok(());
     }
@@ -232,10 +252,13 @@ fn window_device_declared(vm: &crate::config::model::Vm, profile: Option<&str>) 
 
 /// Re-execute this binary as the hidden helper, in its own session with
 /// null stdio, the way the VNC bridge detaches (`viewer::spawn_detached_bridge`).
-fn spawn_helper(args: &RunArgs) -> Result<()> {
+fn spawn_helper(args: &RunArgs) -> Result<PathBuf> {
     use std::process::{Command, Stdio};
 
     let exe = std::env::current_exe().context("locating vmlab binary")?;
+    let dir = crate::paths::runtime_dir();
+    crate::paths::ensure_private_dir(&dir)?;
+    let log = dir.join(format!("app-{:016x}.log", rand::random::<u64>()));
     // `setsid` puts the helper in its own session so closing the terminal
     // doesn't SIGHUP it; fall back to a plain spawn if it isn't installed.
     let mut cmd = match which_setsid() {
@@ -250,6 +273,9 @@ fn spawn_helper(args: &RunArgs) -> Result<()> {
     // stdin is null as it always was.
     let secret = args.helper_stdin();
     let mut child = cmd
+        .arg(HELPER_VERB)
+        .arg("--error-log")
+        .arg(&log)
         .args(args.helper_args())
         .stdin(if secret.is_some() {
             Stdio::piped()
@@ -269,7 +295,7 @@ fn spawn_helper(args: &RunArgs) -> Result<()> {
             .write_all(secret.as_bytes())
             .context("handing the password to the background app session")?;
     }
-    Ok(())
+    Ok(log)
 }
 
 fn which_setsid() -> Option<std::path::PathBuf> {
@@ -313,7 +339,9 @@ mod tests {
     }
 
     fn reparsed(typed: &RunArgs) -> RunArgs {
-        let argv = std::iter::once("vmlab".to_string()).chain(typed.helper_args());
+        let argv = ["vmlab".to_string(), HELPER_VERB.to_string()]
+            .into_iter()
+            .chain(typed.helper_args());
         let Verb::Session(parsed) = Helper::parse_from(argv).verb;
         parsed
             .resolve(typed.helper_stdin().unwrap_or("").as_bytes())
@@ -359,5 +387,27 @@ mod tests {
         let typed = typed(None);
         assert!(!typed.helper_args().iter().any(|a| a == PASSWORD_STDIN));
         assert_eq!(typed.helper_stdin(), None);
+    }
+
+    #[test]
+    fn detached_refusal_is_saved_in_a_private_log() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("app.log");
+        let Verb::Session(args) = Helper::parse_from([
+            "vmlab",
+            HELPER_VERB,
+            "--error-log",
+            log.to_str().unwrap(),
+            "lab/",
+            "--",
+            "foot",
+        ])
+        .verb;
+        assert!(cmd_app_session(args).is_err());
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("malformed reference"), "{text}");
+        assert_eq!(log.metadata().unwrap().permissions().mode() & 0o077, 0);
     }
 }
