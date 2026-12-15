@@ -411,6 +411,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cancellation_interrupts_terminal_close_but_the_guest_gets_close() {
+        use crate::scripting::cancel;
+        use tokio_util::sync::CancellationToken;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.sock");
+        let (_agent, session, peer) = rt.block_on(async {
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let peer = tokio::spawn(flooding_agent(listener, u64::MAX));
+            let agent = AgentHandle::connect(&path, Duration::from_secs(5))
+                .await
+                .unwrap();
+            let session = agent
+                .open_terminal(SCRIPT_COLS, SCRIPT_ROWS, None, vec![], None)
+                .await
+                .unwrap();
+            (agent, session, peer)
+        });
+        let term = TerminalHandle::new("box".into(), rt.handle().clone(), session);
+        let token = CancellationToken::new();
+        let _entered = cancel::enter(token.clone(), None);
+        // This runtime only runs the queued cancellation once close blocks.
+        rt.spawn(async move { token.cancel() });
+        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| term.close()))
+            .unwrap_err();
+        assert!(error.is::<cancel::Cancelled>());
+        assert!(term.state.lock().unwrap().session.is_none());
+        let end = rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), peer).await });
+        assert_eq!(end.unwrap().unwrap(), FloodEnd::ClosedByHost);
+    }
+
     /// A guest whose shell writes without end and never prints the pattern
     /// (`cat /dev/zero`, or a guest turned hostile) must not grow the lab
     /// daemon for the whole of an `expect` timeout: the terminal ends at its
