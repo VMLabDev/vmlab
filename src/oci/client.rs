@@ -305,17 +305,7 @@ impl Registry {
                     .manifests
                     .first()
                     .ok_or_else(|| anyhow!("{repo}:{tag} is an empty index"))?;
-                let fetched = self
-                    .transport
-                    .get_manifest(repo, &first.digest)
-                    .await?
-                    .ok_or_else(|| anyhow!("manifest {} missing from registry", first.digest))?;
-                match parse_manifest_or_index(&fetched.body)? {
-                    ManifestOrIndex::Manifest(m) => (m, arches),
-                    ManifestOrIndex::Index(_) => {
-                        bail!("index entry {} is itself an index", first.digest)
-                    }
-                }
+                (self.fetch_manifest(repo, &first.digest).await?, arches)
             }
         };
         if !manifest.is_vmlab_template() {
@@ -593,10 +583,18 @@ impl Registry {
             config.digest,
             config.size
         );
-        self.transport
+        let bytes = self
+            .transport
             .get_blob_bounded(repo, &config.digest, MAX_CONFIG_BLOB)
             .await
-            .context("downloading config blob")
+            .context("downloading config blob")?;
+        let got = digest_of(&bytes);
+        ensure!(
+            digest_eq(&got, &config.digest),
+            "config blob {} digest mismatch: got {got}",
+            config.digest
+        );
+        Ok(bytes)
     }
 
     /// Upload a config blob unless present, returning its descriptor.
@@ -714,17 +712,7 @@ impl Registry {
             ManifestOrIndex::Manifest(m) => m,
             ManifestOrIndex::Index(index) => {
                 let desc = index.resolve(arch)?;
-                let fetched = self
-                    .transport
-                    .get_manifest(repo, &desc.digest)
-                    .await?
-                    .ok_or_else(|| anyhow!("manifest {} missing from registry", desc.digest))?;
-                match parse_manifest_or_index(&fetched.body)? {
-                    ManifestOrIndex::Manifest(m) => m,
-                    ManifestOrIndex::Index(_) => {
-                        bail!("index entry {} is itself an index", desc.digest)
-                    }
-                }
+                self.fetch_manifest(repo, &desc.digest).await?
             }
         };
 
@@ -2956,6 +2944,47 @@ mod tests {
         }
         let reg = registry_with_fake(&format!("{repo}:26100.1742"), fake);
         assert_eq!(reg.pull_tag().await, "26100.1742.10");
+    }
+
+    #[tokio::test]
+    async fn pull_checks_the_index_entry_and_config_blob_digests() {
+        let fake = std::sync::Arc::new(FakeRegistry::default());
+        let work = tempfile::tempdir().unwrap();
+        push_variants(&fake, work.path()).await;
+        let reg = registry_with_fake("ghcr.io/owner/alpine:3.20", fake.clone());
+
+        let repo = "owner/alpine";
+        let top = fake.get_manifest(repo, "3.20").await.unwrap().unwrap();
+        let ManifestOrIndex::Index(index) = parse_manifest_or_index(&top.body).unwrap() else {
+            panic!("expected an index");
+        };
+        let digest = &index.resolve(None).unwrap().digest;
+        let manifest = arch_manifest(&fake, "3.20").await;
+        // Trailing whitespace changes the digest but leaves the JSON valid.
+        {
+            let mut manifests = fake.manifests.lock().unwrap();
+            let (_, body) = manifests.get_mut(&key(repo, digest)).unwrap();
+            body.push(b' ');
+        }
+        let err = reg.resolve_manifest_meta(None).await.unwrap_err();
+        let expected = format!("manifest {digest} digest mismatch");
+        assert!(err.to_string().contains(&expected), "{err:#}");
+
+        {
+            let mut manifests = fake.manifests.lock().unwrap();
+            let (_, body) = manifests.get_mut(&key(repo, digest)).unwrap();
+            body.pop();
+        }
+        let digest = &manifest.config.digest;
+        fake.blobs
+            .lock()
+            .unwrap()
+            .get_mut(&key(repo, digest))
+            .unwrap()
+            .push(b' ');
+        let err = reg.resolve_manifest_meta(None).await.unwrap_err();
+        let expected = format!("config blob {digest} digest mismatch");
+        assert!(err.to_string().contains(&expected), "{err:#}");
     }
 
     #[tokio::test]

@@ -743,13 +743,9 @@ that the lead should know about.
   zeroed. Nothing verifies a disk at use, and `same_disk` trusts the
   recorded digest, so a later pull does not repair it. The same holds for
   `write_meta_atomic` (`:812-819`) and the docker config.
-- N2. The template pull does not check the digest of the manifest that an
-  index entry names, nor of the config blob (`src/oci/client.rs:607-611`,
-  `:631-635`). The variant path does (`fetch_manifest`, `:917-932`), and so
-  does the container image pull (`src/oci/image/pull.rs:158-161`,
-  `:181-184`). The registry controls the tag anyway. The gap matters when a
-  blob GET is redirected to another host, which may be plain HTTP
-  (`:1422-1425`).
+- N2. Fixed in card #2473. Template pulls and inspection use
+  `fetch_manifest` for index entries. `config_blob` verifies each template
+  config against its descriptor before parsing.
 - N3. Fixed in card #2346. Template progress uses the checked download
   total and rejects updates beyond it. Image pulls check the layer sum
   and bound streamed progress by each declared size. `next_subbuild`
@@ -793,9 +789,8 @@ that the lead should know about.
 - N13. Fixed in #2376. Registry additions and removals hold an exclusive
   lock on `registries.json.lock` from the initial read through atomic
   replacement of `registries.json` using a unique temporary file.
-- N14. A manifest's variant list may name one variant twice
-  (`src/oci/manifest.rs:342-369`). The pull then fetches it twice into one
-  directory.
+- N14. Fixed in card #2473. `Manifest::variants` rejects repeated names
+  before the pull fetches any variant.
 - N15. `send_with_auth` gives up after three attempts of any kind
   (`src/oci/client.rs:1440-1482`). Two 5xx answers followed by a 401 fetch a
   token and return the 401 without using it.
