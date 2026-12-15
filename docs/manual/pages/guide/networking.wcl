@@ -268,7 +268,8 @@ SRC
   }
 
   list {
-    li "**No NAT.** Routed traffic keeps its source address, so a server on one side sees the client's real address. NAT is for internet egress only."
+    li "**No NAT.** Routed traffic keeps its source address. The daemon accepts only guest addresses on the incoming subnet, excluding its network, broadcast and daemon gateway addresses. NAT is for internet egress only."
+    li "**ARP requests.** Each gateway can hold packets for 256 unresolved destinations. When the queue fills, the gateway drops packets for the oldest unresolved destination to ask for a new one."
     li "**Rules apply where a packet leaves.** The `block` and `redirect` rules of the segment a packet is leaving apply to it. In the example, `dmz` guests cannot reach port 22 on `lan`, and everything else crosses. A `redirect` may point into the other segment; its replies are rewritten on the way back."
     li "**Guests learn the route by DHCP.** Each segment of a pair offers the other's subnet through its own gateway in option 121, beside the default route and any `route` blocks. A pair a script connects reaches leases granted after the call. A guest that already holds a lease still gets there through its default route when that is the daemon's gateway."
     li "**Static addresses route themselves.** A guest whose address is configured inside the guest, rather than by a DHCP reservation, needs its own route to the other subnet through its segment's gateway."
