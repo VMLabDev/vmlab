@@ -135,6 +135,44 @@ fn first_rfb_frame_captures_changes_without_connected_clients() {
 }
 
 #[test]
+fn incremental_cursor_updates_ignore_motion_but_report_visibility() {
+    let (server, ..) = server();
+    let mut cursor = Cursor {
+        width: 1,
+        height: 1,
+        argb: vec![1, 2, 3, 255],
+        visible: true,
+        ..Cursor::default()
+    };
+    server.set_cursor(cursor.clone()).unwrap();
+    let (a, mut b) = socket();
+    let s = server.clone();
+    let worker = std::thread::spawn(move || s.serve_rfb(a));
+    handshake(&mut b);
+    encodings(&mut b, &[RAW, RICH_CURSOR, LED_STATE]);
+    request(&mut b, false);
+    assert_eq!(update(&mut b)[1].e, RICH_CURSOR);
+
+    cursor.x = 2;
+    server.set_cursor(cursor.clone()).unwrap();
+    request(&mut b, true);
+    b.set_read_timeout(Some(std::time::Duration::from_millis(100)))
+        .unwrap();
+    assert!(matches!(
+        b.read(&mut [0]).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    ));
+    b.set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
+    cursor.visible = false;
+    server.set_cursor(cursor).unwrap();
+    let u = update(&mut b);
+    assert_eq!((u[1].e, u[1].w, u[1].h), (RICH_CURSOR, 0, 0));
+    drop(b);
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
 fn rfb38_raw_resize_cursors_leds_and_input() {
     let (server, source, sink) = server();
     server
