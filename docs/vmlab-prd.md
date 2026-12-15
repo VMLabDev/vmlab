@@ -2269,7 +2269,10 @@ named path, `diff` reports special files such as FIFOs as unreadable and still
 shows the other side. Resolution routes
 are per-path `--host` / `--guest`, `--all` for the batch, and a free third route
 needing no verb at all: make both sides identical by hand and the next pass
-adopts them as agreed.
+adopts them as agreed. With `--guest`, the syncer hashes an oversize host
+copy to verify it before replacement or deletion. The transfer limit still
+applies to the guest file. A winning deletion uses the losing copy's current
+kind even if it changed since the last agreement.
 
 **The guest-side signal is a marker file at the workspace root**, listing the
 halted paths, in the built-in ignore floor so it never syncs. From inside the

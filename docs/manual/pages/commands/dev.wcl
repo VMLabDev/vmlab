@@ -118,6 +118,8 @@ the workspace on "dev01" has stopped, both directions, on 2 conflicting paths
       both sides changed it since they last agreed
 
 `vmlab dev sync diff <path>` shows the guest copy host-side; `vmlab dev sync resolve <path> --host` or `--guest` picks a side, and `--all` takes the batch. Making both sides identical by hand needs no verb at all — the next pass adopts them as agreed. Both copies are still where they were: a halt writes neither and deletes neither.
+
+With `--guest`, vmlab can replace or delete a host file larger than the transfer limit. Verifying that file can take time. The limit still applies to any file copied from the guest.
 SRC
   }
 
