@@ -356,7 +356,10 @@ impl QemuImg {
         // Keep a bounded diagnostic and drain the rest so a full pipe
         // cannot stall the converter.
         let drain = async {
-            (&mut stderr).take(64 * 1024).read_to_end(&mut message).await?;
+            (&mut stderr)
+                .take(64 * 1024)
+                .read_to_end(&mut message)
+                .await?;
             tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await
         };
         let (status, read) = tokio::join!(Self::wait_for_convert(&mut child, cancel), drain);
