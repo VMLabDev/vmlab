@@ -475,8 +475,14 @@ fn pointer_motion_and_visibility_send_only_cursor_state() {
     };
     server.set_cursor(cursor.clone()).unwrap();
     let (c, worker) = client(&server, C::CURSOR);
-    assert!(matches!(c.receive().unwrap().message, M::CursorShape { .. }));
-    assert!(matches!(c.receive().unwrap().message, M::CursorState { .. }));
+    assert!(matches!(
+        c.receive().unwrap().message,
+        M::CursorShape { .. }
+    ));
+    assert!(matches!(
+        c.receive().unwrap().message,
+        M::CursorState { .. }
+    ));
     for visible in [true, false] {
         cursor.x = 2;
         cursor.visible = visible;
@@ -496,7 +502,10 @@ fn pointer_motion_and_visibility_send_only_cursor_state() {
         c.receive().unwrap().message,
         M::CursorShape { argb, .. } if argb[0] == 7
     ));
-    assert!(matches!(c.receive().unwrap().message, M::CursorState { .. }));
+    assert!(matches!(
+        c.receive().unwrap().message,
+        M::CursorState { .. }
+    ));
     drop(c);
     worker.join().unwrap().unwrap();
 }
