@@ -10,6 +10,7 @@ use super::hypervisor::{
 };
 use super::model::*;
 use super::{Issue, IssueList};
+use crate::labd::network::NAT_SEGMENT;
 use crate::labd::share_plan::{HostVirtiofsd, Transport, container_volume_transport};
 use crate::profiles::{GuestOs, Profile};
 use crate::qemu::resolve::{
@@ -106,6 +107,7 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
     check_dns_label(&lab.name, lab.span, "lab name", &mut issues);
 
     // -- segments -------------------------------------------------------
+    check_dns_rules(&lab.records, &lab.sinkholes, &mut issues);
     let mut seg_names = HashSet::new();
     for seg in &lab.segments {
         if !seg_names.insert(seg.name.to_ascii_lowercase()) {
@@ -115,6 +117,14 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             ));
         }
         check_dns_label(&seg.name, seg.span, "segment name", &mut issues);
+        check_dns_rules(&seg.records, &seg.sinkholes, &mut issues);
+        check_segment_addresses(seg, &mut issues);
+        if seg.name == NAT_SEGMENT && lab.machines().any(|m| m.nics().iter().any(|n| n.nat)) {
+            issues.push(Issue::at(
+                seg.span,
+                "segment \"nat\" is reserved when a machine uses `nic { nat = true }`",
+            ));
+        }
         // A /0 covers the entire auto-subnet pool. At the other end, a
         // segment needs at least two usable addresses for a gateway and guest.
         if let Some(subnet) = seg.subnet
@@ -180,16 +190,25 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             }
         }
         for fwd in &seg.forwards {
-            if !machine_exists(lab, &fwd.vm) {
+            let Some(machine) = lab.machine(&fwd.vm) else {
                 issues.push(Issue::at(
                     fwd.span,
                     format!("forward references undefined vm/container \"{}\"", fwd.vm),
                 ));
-            }
-        }
-        for s in &seg.sinkholes {
-            if s.pattern.is_empty() {
-                issues.push(Issue::at(s.span, "empty sinkhole pattern"));
+                continue;
+            };
+            if !machine
+                .nics()
+                .iter()
+                .any(|nic| nic.segment.as_ref() == Some(&seg.name))
+            {
+                issues.push(Issue::at(
+                    fwd.span,
+                    format!(
+                        "forward target \"{}\" has no NIC on segment \"{}\"",
+                        fwd.vm, seg.name
+                    ),
+                ));
             }
         }
         // Cross-host peering rides the supervisor's shared switch, so a
@@ -209,6 +228,11 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
                 issues.push(Issue::at(
                     c.span,
                     format!("segment \"{}\": connect host must not be empty", seg.name),
+                ));
+            } else if !valid_peer(&c.host) {
+                issues.push(Issue::at(
+                    c.span,
+                    "connect host must be a hostname or IP with an optional port from 1 to 65535",
                 ));
             }
         }
@@ -2175,6 +2199,11 @@ fn check_gpu(
 }
 
 fn check_media(root: &Path, m: &Media, issues: &mut IssueList) {
+    if let Some(label) = &m.label
+        && let Err(err) = crate::media::validated_label(m.kind, label)
+    {
+        issues.push(Issue::at(m.span, err.to_string()));
+    }
     if !root.join(&m.from).is_dir() {
         issues.push(Issue::at(
             m.span,
@@ -2664,6 +2693,94 @@ fn check_dev_defaults(lab: &Lab, issues: &mut IssueList) {
             ),
         ));
     }
+}
+
+fn check_segment_addresses(seg: &Segment, issues: &mut IssueList) {
+    if let Some(net) = seg.subnet
+        && net.addr() != net.network()
+    {
+        issues.push(Issue::at(
+            seg.span,
+            format!("subnet {net} has host bits set, use {}", net.trunc()),
+        ));
+    }
+
+    for route in &seg.routes {
+        let ip = route.via;
+        if !unicast_address(ip) {
+            issues.push(Issue::at(
+                route.span,
+                format!("route via {ip} must be unicast"),
+            ));
+        } else if let Some(net) = seg.subnet
+            && (!net.contains(&ip) || ip == net.network() || ip == net.broadcast())
+        {
+            issues.push(Issue::at(
+                route.span,
+                format!(
+                    "route via {ip} must be a usable host on segment \"{}\" subnet {net}",
+                    seg.name
+                ),
+            ));
+        }
+    }
+    // DHCP can advertise a routed resolver (§9.5). DNAT can also point off-link (§9.7).
+    let mut check_target = |what: &str, ip: Ipv4Addr, span: Span| {
+        if !unicast_address(ip)
+            || seg
+                .subnet
+                .is_some_and(|net| ip == net.network() || ip == net.broadcast())
+        {
+            issues.push(Issue::at(
+                span,
+                format!("{what} {ip} must be a unicast host address"),
+            ));
+        }
+    };
+    if let Some(ip) = seg.dns.server {
+        check_target("dns server", ip, seg.dns.span.unwrap_or(seg.span));
+    }
+    for rule in &seg.redirect_rules {
+        check_target("redirect target", rule.to.ip, rule.span);
+    }
+}
+
+fn unicast_address(ip: Ipv4Addr) -> bool {
+    !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast()
+}
+
+fn check_dns_rules(records: &[DnsRecord], sinkholes: &[SinkholeRule], issues: &mut IssueList) {
+    for record in records {
+        let name = record.name.strip_suffix('.').unwrap_or(&record.name);
+        if name.len() > 253 || !valid_domain(name.strip_prefix("*.").unwrap_or(name)) {
+            issues.push(Issue::at(record.span, "record name must be a DNS name"));
+        }
+    }
+    for rule in sinkholes {
+        if rule.pattern.trim().is_empty() {
+            issues.push(Issue::at(rule.span, "empty sinkhole pattern"));
+        }
+    }
+}
+
+fn valid_domain(name: &str) -> bool {
+    name.len() <= 253 && name.split('.').all(is_dns_label)
+}
+
+fn valid_peer(peer: &str) -> bool {
+    if let Ok(addr) = peer.parse::<std::net::SocketAddrV6>() {
+        return addr.port() != 0 && !addr.ip().is_unspecified() && !addr.ip().is_multicast();
+    }
+    let host = match peer.split_once(':') {
+        Some((host, port)) if port.parse::<u16>().is_ok_and(|p| p != 0) => host,
+        Some(_) => return false,
+        None => peer,
+    };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if host.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return host.parse().is_ok_and(unicast_address);
+    }
+    valid_domain(host)
 }
 
 pub(super) fn is_dns_label(name: &str) -> bool {
@@ -3493,6 +3610,19 @@ template "t" {{
   {variants}
 }}"#
         ))
+    }
+
+    #[test]
+    fn validates_media_labels_by_format() {
+        let errors = variant_errs(
+            r#"media { kind = "floppy" from = "." label = "BAD/LABEL" }
+               media { kind = "iso" from = "." label = "123456789012345678901234567890123" }"#,
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("floppy label")),
+            "{errors:?}"
+        );
+        assert!(errors.iter().any(|e| e.contains("ISO label")), "{errors:?}");
     }
 
     /// The default rules (§6.6): exactly one `default = true`, or a lone
@@ -5548,6 +5678,128 @@ lab "l" {
                 .iter()
                 .any(|message| message.contains("lab-wide and cannot declare targets"))
         );
+    }
+
+    #[test]
+    fn dns_rules_are_checked_at_both_scopes() {
+        for rule in [
+            r#"sinkhole { pattern = "" }"#,
+            r#"record { name = "bad..name" ip = "10.0.0.2" }"#,
+            r#"record { name = "bad.*.name" ip = "10.0.0.2" }"#,
+        ] {
+            let errors = errs(&format!(
+                "import <vmlab.wcl>\nlab \"l\" {{ {rule} segment \"s\" {{ {rule} }} }}"
+            ));
+            assert_eq!(errors.len(), 2, "{rule}: {errors:?}");
+            assert_eq!(errors[0], errors[1]);
+        }
+    }
+
+    #[test]
+    fn segment_addresses_are_checked_against_the_declared_network() {
+        let errors = errs(
+            r#"import <vmlab.wcl>
+lab "l" {
+  segment "s" {
+    subnet = "10.1.1.5/24"
+    dns { server = "224.0.0.1" }
+    route { dest = "10.2.0.0/16" via = "10.3.0.1" }
+    route { dest = "10.4.0.0/16" via = "10.1.1.255" }
+    redirect { from = "10.1.1.10" to = "0.0.0.0" }
+  }
+}"#,
+        );
+        for expected in [
+            "host bits set, use 10.1.1.0/24",
+            "dns server 224.0.0.1 must be a unicast host address",
+            "route via 10.3.0.1",
+            "route via 10.1.1.255",
+            "redirect target 0.0.0.0",
+        ] {
+            assert!(errors.iter().any(|e| e.contains(expected)), "{errors:?}");
+        }
+    }
+
+    #[test]
+    fn dns_servers_can_be_reached_by_routing_or_nat() {
+        let errors = errs(
+            r#"import <vmlab.wcl>
+lab "l" {
+  segment "corp" { subnet = "10.77.0.0/24" }
+  segment "branch" {
+    subnet = "10.60.0.0/24"
+    routes_to = ["corp"]
+    dns { server = "10.77.0.10" }
+  }
+  segment "internet" {
+    subnet = "10.61.0.0/24"
+    nat = true
+    dns { server = "1.1.1.1" }
+  }
+}"#,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn valid_network_rules_allow_wildcards_and_loopback_redirects() {
+        let errors = errs(
+            r#"import <vmlab.wcl>
+lab "l" {
+  record { name = "*.Example.org." ip = "10.1.1.2" }
+  segment "nat" {
+    subnet = "10.1.1.0/24"
+    dns { server = "10.1.1.2" }
+    route { dest = "10.2.0.0/16" via = "10.1.1.1" }
+    redirect { from = "10.1.1.10" to = "127.0.0.1:8080" }
+  }
+}"#,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn forward_requires_a_nic_on_its_segment() {
+        let errors = errs(
+            r#"import <vmlab.wcl>
+lab "l" {
+  segment "s" { forward { to = "v:80" } forward { to = "c:80" } }
+  segment "other" {}
+  vm "v" { template = "x86_64/t" nic { segment = "other" } }
+  container "c" { image = "nginx" nic { nat = true } }
+}"#,
+        );
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0].contains("forward target \"v\" has no NIC on segment \"s\""));
+        assert!(errors[1].contains("forward target \"c\" has no NIC on segment \"s\""));
+    }
+
+    #[test]
+    fn implicit_nat_conflicts_with_a_declared_nat_segment() {
+        assert_err(
+            r#"import <vmlab.wcl>
+lab "l" {
+  segment "nat" {}
+  container "c" { image = "nginx" nic { nat = true } }
+}"#,
+            "segment \"nat\" is reserved",
+        );
+    }
+
+    #[test]
+    fn connect_checks_the_peer_without_resolving_it() {
+        for host in ["bad host", ":99", "peer:0", "peer:65536", "999.1.1.1"] {
+            assert_err(
+                &format!(
+                    r#"import <vmlab.wcl>
+lab "l" {{ segment "s" {{ global = true connect {{ host = "{host}" }} }} }}"#
+                ),
+                "connect host must be a hostname",
+            );
+        }
+        for host in ["peer", "peer.example:42", "127.0.0.1", "[::1]:13947"] {
+            assert!(valid_peer(host), "{host}");
+        }
     }
 
     #[test]
