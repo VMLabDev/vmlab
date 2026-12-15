@@ -500,25 +500,26 @@ pub async fn start_build(
         let variant_sup = sup.clone();
         let (variant_lab, variant_arch, variant_template) =
             (lab.clone(), arch.clone(), template.clone());
-        let on_variant: crate::template::build::VariantStarted = Arc::new(move |variant, build_lab| {
-            variant_sup.template_ops.set_variant(
-                &variant_lab,
-                &variant_arch,
-                &variant_template,
-                variant,
-                build_lab,
-            );
-            variant_sup.emit(Event::new(
-                "template.op.variant",
-                &*variant_lab,
-                json!({
-                    "template": variant_template,
-                    "arch": variant_arch,
-                    "kind": "build",
-                    "variant": variant,
-                }),
-            ));
-        });
+        let on_variant: crate::template::build::VariantStarted =
+            Arc::new(move |variant, build_lab| {
+                variant_sup.template_ops.set_variant(
+                    &variant_lab,
+                    &variant_arch,
+                    &variant_template,
+                    variant,
+                    build_lab,
+                );
+                variant_sup.emit(Event::new(
+                    "template.op.variant",
+                    &*variant_lab,
+                    json!({
+                        "template": variant_template,
+                        "arch": variant_arch,
+                        "kind": "build",
+                        "variant": variant,
+                    }),
+                ));
+            });
         // A variant rebuild must not replace an overlay a clone is backed by;
         // the registered labs are asked at the time, not when the build began.
         let in_use = super::store::in_use_check();
