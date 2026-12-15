@@ -205,6 +205,15 @@ host-to-guest seed eating a developer's work.
 DOC
 
   p <<'DOC'
+Changing `workspace` or `workspace_guest` starts a fresh comparison. If the
+old workspace has a halt, work left over from a stop or a pending re-seed,
+sync stops and keeps the old ledger. Restore the previous roots, run
+`vmlab up` and finish syncing before changing them. When you destroy one
+machine, vmlab removes its ledger first. If removal fails, the disks stay
+in place so you can correct the problem and retry.
+DOC
+
+  p <<'DOC'
 Per path, each side is unchanged, modified, deleted or replaced by the other
 kind relative to the ledger. One side changed: propagate. Both changed:
 conflict, with four riders. Both modified to identical content is not a
