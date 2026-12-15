@@ -22,6 +22,11 @@ pub struct PortForwarder;
 /// expiry as an outbound UDP flow.
 const UDP_PEER_IDLE: Duration = Duration::from_secs(60);
 
+/// Each peer holds a gateway port and two tasks. Leave room for other
+/// hosts even when one sender cycles through its source ports.
+pub(super) const MAX_UDP_PER_SOURCE: usize = 32;
+pub(super) const MAX_UDP_PER_FORWARD: usize = 128;
+
 /// How many connections one TCP forward holds at once (review networking-2
 /// F28). Each is a host socket, a task, a pipe and a vTCP flow of the lab
 /// daemon for as long as its peer keeps it, and whoever reaches the listener
@@ -186,6 +191,10 @@ impl PortForwarder {
                 _ => {
                     // Forget the peers whose task has ended before adding one.
                     remotes.retain(|_, tx| !tx.is_closed());
+                    let same_ip = remotes.keys().filter(|p| p.ip() == from.ip()).count();
+                    if remotes.len() >= MAX_UDP_PER_FORWARD || same_ip >= MAX_UDP_PER_SOURCE {
+                        continue;
+                    }
                     let (to_guest, from_guest) =
                         match engine.udp_bind_guest_flow(guest_ip, guest_port) {
                             Ok(flow) => flow,
@@ -207,7 +216,10 @@ impl PortForwarder {
                     to_peer
                 }
             };
-            let _ = tx.send(buf[..n].to_vec()).await;
+            // Never stall the shared socket on one peer's backlog.
+            if let Ok(slot) = tx.try_reserve() {
+                slot.send(buf[..n].to_vec());
+            }
         }
     }
 

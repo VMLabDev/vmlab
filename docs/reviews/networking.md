@@ -861,11 +861,11 @@ These have no test that proves them, or they are not faults by themselves.
   its guests run, the new daemon can lease an address a running guest still
   holds, until that guest renews and gets a NAK. I did not check whether a
   daemon restart with running guests is possible.
-- N8. The UDP port forward serves all remotes from one loop
-  (`src/net/nat/forward.rs:129-175`). One remote whose 64-slot channel is
-  full blocks datagrams from every other remote. A LAN host that sends from
-  16 384 source ports uses every ephemeral gateway port for that guest port
-  for 60 seconds.
+- N8. Fixed in #2422. The listener in `src/net/nat/forward.rs` drops
+  datagrams when the destination peer's queue is full. Each forward admits
+  up to 32 peers per source IP and 128 in total before allocating any more
+  gateway ports. Tests in `src/net/nat/tests.rs` cover a blocked peer,
+  source port churn and continued service for existing peers at capacity.
 - N9. Fixed in #2331. `Ipv4View::parse` (`src/net/frame.rs:249`) now rejects
   invalid header checksums after checking lengths. Regression tests cover
   corruption of both the TTL and the last byte of the IPv4 options.
