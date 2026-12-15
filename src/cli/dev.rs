@@ -560,7 +560,10 @@ mod tests {
             },
         );
         assert!(said.contains("29998 more"), "{said}");
-        assert!(said.contains("`--all` includes these unlisted paths"), "{said}");
+        assert!(
+            said.contains("`--all` includes these unlisted paths"),
+            "{said}"
+        );
     }
 
     #[test]

@@ -5552,7 +5552,10 @@ mod tests {
                 .resolve(Vec::new(), preview.halt_digest.as_deref(), Winner::Guest)
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains("differs from preview"), "{error}");
+            assert!(
+                error.to_string().contains("differs from preview"),
+                "{error}"
+            );
             assert!(syncer.take_resolutions().is_empty());
         }
     }
