@@ -636,6 +636,11 @@ fn quit_stops_the_machine_with_exit_zero() {
     }
     let dir = Dir::new("quit");
     let machine = dir.machine();
+    let port = dir.path.join("agent.sock");
+    let mut description: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&machine).unwrap()).unwrap();
+    description["ports"] = serde_json::json!([{"name":"vmlab.agent.0", "socket":port}]);
+    std::fs::write(&machine, serde_json::to_vec(&description).unwrap()).unwrap();
 
     let mut child = ManagedChild::spawn(
         Command::new(env!("CARGO_BIN_EXE_vmlab-hv"))
@@ -661,6 +666,9 @@ fn quit_stops_the_machine_with_exit_zero() {
         std::thread::sleep(Duration::from_millis(20));
     };
 
+    // The agent port must already be private when control becomes ready.
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(std::fs::metadata(&port).unwrap().mode() & 0o777, 0o600);
     match client.call(Ctrl::Quit).unwrap() {
         Outcome::Ok { .. } => {}
         other => panic!("quit must succeed, got {other:?}"),
