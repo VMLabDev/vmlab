@@ -1541,16 +1541,22 @@ async fn wait_for_text_match<F>(
 where
     F: std::future::Future<Output = anyhow::Result<String>>,
 {
+    let deadline = tokio::time::Instant::now() + timeout;
     let search = async {
-        loop {
-            let text = read_text().await?;
-            if let Some(found) = re.find(&text) {
+        // timeout_at polls the search first, even when both are ready.
+        while tokio::time::Instant::now() < deadline {
+            let text = read_text().await;
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            if let Some(found) = re.find(&text?) {
                 return Ok(Some(found.as_str().to_owned()));
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
+        Ok(None)
     };
-    tokio::time::timeout(timeout, search)
+    tokio::time::timeout_at(deadline, search)
         .await
         .unwrap_or(Ok(None))
 }
@@ -1604,6 +1610,31 @@ mod tests {
             .to_string();
         assert!(error.contains("sleep_ms"), "{error}");
         assert!(error.contains("exceeds the maximum"), "{error}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_text_zero_skips_capture() {
+        let re = regex::Regex::new("ready").unwrap();
+        let mut started = false;
+        let result = wait_for_text_match(&re, Duration::ZERO, || {
+            started = true;
+            std::future::ready(Ok("ready".to_owned()))
+        })
+        .await;
+        assert!(!started);
+        assert_eq!(result.unwrap(), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_for_text_rejects_a_match_at_the_deadline() {
+        let re = regex::Regex::new("ready").unwrap();
+        let second = Duration::from_secs(1);
+        let result = wait_for_text_match(&re, second, || async {
+            tokio::time::sleep(second).await;
+            Ok("ready".to_owned())
+        })
+        .await;
+        assert_eq!(result.unwrap(), None);
     }
 
     #[tokio::test(start_paused = true)]

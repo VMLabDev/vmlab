@@ -28,7 +28,7 @@ page cmd_app {
       | "`<MACHINE>`" | "The machine, as `[lab/]name`." |
       | "`[CMD]...`" | "The program and its arguments, after `--`." |
       | "`--via <VIA>`" | "The window protocol: `waypipe`, `x11` or `console`. Default: chosen from the guest family, the machine and this desktop session." |
-      | "`--detach`" | "Hand the session to a background helper and return at once." |
+      | "`--detach`" | "Start a background helper and print where it will log errors." |
       | "`--verbose`" | "Show waypipe diagnostics. Application output is always shown." |
       | "`--clipboard`" | "Share this desktop's clipboard with the guest, both ways, for a console session. Without it the guest neither reads nor sets it. The other protocols ignore it." |
       | "`--cwd <DIR>`" | "Guest working directory for the program." |
@@ -108,10 +108,12 @@ page cmd_app {
     `--detach` makes the same protocol choice, re-runs the command as a
     background helper in its own session, prints this line and returns:
   DOC
-  code text { source = "sharing `<cmd>` from <machine> in the background (it ends when the program does)" }
+  code text { source = "started background helper for <machine> (errors at <path>)" }
   p <<DOC
-    The helper has no terminal, so a refusal from the lab daemon is not
-    printed anywhere. Run the command once without `--detach` to see one.
+    This confirms that the helper started. The guest can still refuse the
+    launch. If the session fails, the helper writes the error to the
+    owner-only file at the printed path. A successful session creates no
+    file. Run in the foreground to see program output and live diagnostics.
   DOC
 
   h3 "The console mode"

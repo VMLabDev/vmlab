@@ -914,7 +914,11 @@ SRC
       | "`timeout_secs`" | "int" | "How long to keep looking, in seconds." |
   }
   p <<DOC
-    Grabs and OCRs the whole screen once a second. On a match it returns a
+    Grabs and OCRs the whole screen, waiting one second after each miss.
+    The timeout includes capture and OCR, even on the first attempt.
+    A result must arrive before the deadline to count. With zero seconds,
+    the call times out without a capture. `Machine.wait_for_image` checks
+    once with zero seconds. On a match the text wait returns a
     [TextMatch](ref_ws_types) containing the matched text. It fails with
     "bad pattern: <reason>" for an invalid expression, with
     "timed out after <n>s waiting for /<pattern>/
@@ -942,8 +946,8 @@ SRC
       | "`opts`" | "Map[string, string]" | "The keys `Machine.ocr_opts` takes: `region`, `scale`, `layout`." |
   }
   p <<DOC
-    `Machine.wait_for_text` reading each grab the way `Machine.ocr_opts`
-    does. A region keeps the rest of the screen from slowing each attempt or
+    Uses the same deadline as `Machine.wait_for_text` and reads each grab
+    the way `Machine.ocr_opts` does. A region keeps the rest of the screen from slowing each attempt or
     matching by accident. It fails as `Machine.wait_for_text` does, and as
     `Machine.ocr_opts` does for a bad `opts` map.
   DOC
