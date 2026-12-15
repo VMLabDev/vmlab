@@ -554,7 +554,9 @@ SRC
 
   p <<DOC
     `pull` downloads a published template into the store and prints
-    `pulled <arch>/<name>@<version> into the store`. A reference without a
+    `pulled <arch>/<name>@<version> into the store`. The base and each pulled
+    variant may specify 1 to 255 CPUs and positive memory up to 1 TiB.
+    The machine can have lower limits. A reference without a
     tag pulls `latest`. A multi-architecture index with no `--arch` is
     refused, because the store keys templates by architecture. A version the
     store already holds is used as it stands when its disk is the published

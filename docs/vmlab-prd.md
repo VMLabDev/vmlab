@@ -307,7 +307,12 @@ keep it off.
 
 Each VM block can express:
 
-- `cpus`, `memory`, `template`, `profile`
+- `cpus`, `memory`, `template`, `profile`. Explicit CPU counts and RAM sizes
+  must be positive, including in template and variant definitions. A template's
+  declared `disk` size must also be positive. Validation reports hardware
+  resolution errors when the template and profile are locally available.
+  Stored and imported template metadata, including variants, may specify
+  1 to 255 CPUs and positive RAM up to 1 TiB. Machine-specific limits still apply.
 - Additional disks (size, optionally pre-formatted from a folder — see §6.3)
 - CD-ROM and floppy attachments (paths or `media {}` blocks built from folders)
 - `share {}` blocks — host↔guest shared folders (§7.5): host path, guest mount path, optional `readonly = true`
@@ -1126,6 +1131,8 @@ The lab daemon records a VM's console to a video file. It holds one long-lived, 
 The recorder passes the output path to ffmpeg unchanged. MP4 uses fragments with a keyframe at least once per second of video. After an abrupt interruption, completed fragments remain playable. Buffered frames and the unfinished fragment may be lost. An interruption before the first fragment completes can leave no playable video.
 
 **Pointer and clicks.** QEMU never puts the pointer position on the wire, so the pointer is drawn at the last absolute position vmlab itself sent through the machine's display — `send_keys`, `type_text`, `mouse_move`, `mouse_click` and `mouse_drag`, from a script or the CLI, are the only input source the recorder knows; a human's input through a VNC viewer is not tracked. The pointer is drawn only once a cursor shape rectangle has arrived (virtio-vga and virtio-gpu, qxl, vmware); std VGA, bochs and cirrus guests paint their own pointer into the framebuffer and send none, so nothing is drawn twice. A `DesktopSize` change, a reconnect or a guest reboot resets the shape to unknown until a new one arrives — and QEMU's re-announcement of the shape it already sent (the same pixels with the hotspot zeroed, which it emits at a virtio-gpu reset and beside every `DesktopSize` through a reboot) does not count as new: it hides the pointer, so none is drawn over the shutdown, firmware, kernel and pre-greeter screens, until the guest defines a shape with its own hotspot; a shape whose own hotspot is (0,0) cannot be told apart and stays hidden until the guest sends a different one. Cursor pixels are blended as the premultiplied alpha the guest uploads to its cursor plane. A ripple is drawn at every click vmlab sends and at both ends of a drag, beneath the pointer, so the pointer is never tinted. Captions, key overlays and titles are a video editor's work; there is no audio.
+
+During a display resize, the pointer and click ripples use the scale and letterbox offsets of the held picture until the first pixel of the new screen arrives. Overlay pixels outside the output frame are clipped.
 
 **Idle compression.** Off by default. `--compress-idle[=secs]` (`compress_idle` in opts; threshold 2 s by default) cuts a stretch in which no framebuffer change exceeded a small area — a blinking caret or a clock does not count — and vmlab sent no input, once it is longer than the threshold, to half a second of video. A click on a static screen is activity and is never cut.
 
@@ -2463,7 +2470,10 @@ Re-convergence is a **host-only, digest-based reconcile**. The guarantee is
 directional — nothing flows guest→host, so old guest state cannot come back. The
 guest tree is walked for the sole purpose of deciding what to overwrite and
 delete: overwrite anything differing from host truth, delete anything the ledger
-does not hold, transfer nothing else. The guest is **inspected, never believed**;
+does not hold, transfer nothing else. The size guard still limits host files
+sent to the guest. A restored guest file above the cap is hashed in place
+for verified removal or replacement, so raising the cap later cannot import
+the discarded copy. The guest is **inspected, never believed**;
 it contributes nothing to the ledger. **It must compare by digest**, stated
 rather than left implicit because the cheap mtime version looks correct and
 silently keeps exactly the state the reconcile exists to destroy — a restored

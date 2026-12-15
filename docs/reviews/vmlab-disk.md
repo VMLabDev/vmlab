@@ -458,7 +458,8 @@ These have no proving test yet. Each one is from reading.
   rest stays allocated in the active layer and in every later snapshot until
   the image is deleted. QEMU does the same. It is lost space and the cause
   of F5.
-- N10. `snapshot_apply_impl` calls `ensure_l1_size` (`qcow2/snapshot.rs:428`),
+- N10. **Fixed in #2485.** Apply keeps the old L1 intact until the replacement
+  header is durable. Previously, `snapshot_apply_impl` called `ensure_l1_size` (`qcow2/snapshot.rs:428`),
   which zeroes the tail of the active L1 on disk at once when the snapshot's
   L1 is shorter (`qcow2/refcount.rs:428-439`). The rest of the apply reaches
   the disk at the flush. A kill between the two leaves the old active layer
