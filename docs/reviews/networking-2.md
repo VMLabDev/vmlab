@@ -499,15 +499,12 @@ themselves.
   tasks (`src/supervisor/global.rs:859-862`). A subnet of `0.0.0.0/0` on
   the first of them made every later global segment of the host fail the
   overlap check (`:1048-1050`, `:681-703`).
-- N14. The source address of a routed packet is not checked against the
-  segment it comes from (`src/net/router.rs:198-261`). A guest on one
-  segment sends a packet into a connected segment with a source address of
-  that segment, or of any other network.
-- N15. Packets waiting for ARP are limited to 256 next hops
-  (`src/net/gateway.rs:297-302`). A guest on a connected segment that sends
-  to 256 addresses nobody holds, every 3 seconds, keeps that table full, and
-  a routed packet for a host the gateway has not yet heard from is dropped
-  without an ARP request.
+- N14. **Fixed in #2443.** `Router::decide` checks the source against the
+  incoming subnet before forwarding or answering traffic for a connected
+  peer. It also excludes the network, broadcast and daemon gateway addresses.
+- N15. **Fixed in #2443.** At 256 unresolved next hops, `Neighbours::hold`
+  evicts the oldest pending entry so a new destination gets an ARP request
+  and its packet can be released on reply. Retries keep the original age.
 - N16. An active open that the guest does not answer fails after 6 seconds
   with "active open task died" (`src/net/nat/vtcp.rs:908-911`, `:297`). The
   comment says the caller's 10 second timeout reports it.

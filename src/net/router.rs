@@ -210,6 +210,16 @@ impl Router {
         let Some(peer) = inner.peers_of(from).find(|p| p.subnet.contains(&dst)) else {
             return Decision::NotRouted;
         };
+        // Check guest sources before answering or forwarding. Traffic for
+        // NAT and host services stays on its own admission path.
+        let src = ip.src();
+        if !origin.subnet.contains(&src)
+            || src == origin.subnet.network()
+            || src == origin.subnet.broadcast()
+            || src == origin.gw_ip
+        {
+            return Decision::Drop;
+        }
         // Ethernet padding is not part of the packet.
         let packet = &eth.payload()[..usize::from(ip.total_len()).min(eth.payload().len())];
 
@@ -470,6 +480,35 @@ mod tests {
     async fn send(seg: &Seg, mac: MacAddr, packet: &[u8]) {
         let frame = eth_build(seg.gateway.gw_mac(), mac, ETHERTYPE_IPV4, packet);
         seg.guest.tx.send(Bytes::from(frame)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn routed_packets_need_a_guest_source_on_the_origin_segment() {
+        let router = Router::new();
+        let (a, _) = segment(&router, "a", 1500);
+        let (b, _) = segment(&router, "b", 1500);
+        router.connect("a", "b").unwrap();
+        let decide = |packet: &[u8]| {
+            let frame = eth_build(a.gateway.gw_mac(), MAC_A, ETHERTYPE_IPV4, packet);
+            router.decide("a", &frame)
+        };
+        let echo = icmp_build(ICMP_ECHO_REQUEST, 0, [0; 4], b"hi");
+        for src in [
+            IP_B,
+            IP_C,
+            subnet("a").network(),
+            subnet("a").broadcast(),
+            a.gateway.gw_ip(),
+        ] {
+            assert!(matches!(decide(&syn(src, IP_B, 80, 64)), Decision::Drop));
+            assert!(matches!(decide(&syn(src, IP_B, 80, 1)), Decision::Drop));
+            let ping = ipv4_build(src, b.gateway.gw_ip(), IPPROTO_ICMP, 64, &echo, 3).unwrap();
+            assert!(matches!(decide(&ping), Decision::Drop));
+        }
+        // A guest router can still pass traffic to the NAT uplink.
+        let external = Ipv4Addr::new(192, 0, 2, 1);
+        let packet = syn(IP_C, external, 80, 64);
+        assert!(matches!(decide(&packet), Decision::NotRouted));
     }
 
     #[tokio::test]

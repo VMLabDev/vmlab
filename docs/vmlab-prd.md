@@ -852,6 +852,8 @@ Two distinct mechanisms, both in v1:
    - **Bidirectional.** A pair is unordered: `routes_to = ["b"]` on `a` connects `a` and `b` both ways, and declaring it on either side or both is the same thing.
    - **Guests learn it by DHCP.** Each segment of a pair pushes the other's subnet via its own gateway in option 121, beside the default route. A runtime change reaches leases granted after it; renewals are not forced. Guests with addresses configured inside the guest (not DHCP reservations) add the route themselves.
    - **No NAT.** Routed traffic keeps its source addresses; NAT (§9.7) is for internet egress only.
+   - **Source addresses.** Before forwarding or answering traffic for a connected segment, the daemon silently drops packets whose source is outside the incoming subnet or is its network, broadcast or daemon gateway address.
+   - **ARP resolution.** Each outgoing gateway queues up to 16 packets per unresolved next hop for up to 256 next hops. At capacity, a new destination replaces the oldest unresolved entry and gets an ARP request immediately.
    - **L3 rules apply** (§9.9): `block`/`redirect` rules are enforced on routed traffic at the switch ingress of the segment it is leaving; the segment it enters un-DNATs replies to its own redirects.
    - **Lab-local only.** `routes_to` naming a `global` segment, or declared on one, is refused at validate by name, as is a segment naming itself.
    - Routing runs in the daemon's userspace fabric: a packet for a connected peer arrives at the gateway MAC (which every fast-path tier punts to userspace), leaves the peer's gateway toward the ARP-resolved destination with its TTL decremented, and is never fragmented — an oversized packet with DF set is answered with ICMP fragmentation-needed.
