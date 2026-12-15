@@ -876,11 +876,15 @@ Combined with the no-NIC default (§5.2), the connectivity ladder is: nothing �
 
 **The host's loopback is not part of egress.** A flow leaves the NAT as a connection from the host itself, so the NAT refuses every new flow to `127.0.0.0/8` and `0.0.0.0/8`: a TCP connect gets a RST, UDP and ICMP are dropped. A service bound to loopback stays reachable from the host only. Two things on loopback remain reachable, both put there by the lab: its own host services (the `smbd` behind the gateway:445 redirect) and the target of a `redirect {}` (§9.9) the lab declares onto a loopback address, in the protocol and at the port the rule names. The host's interface addresses stay reachable, which is how a guest reaches a host-side service. Worktree isolation (§21.4) refuses those too.
 
+The userspace TCP engine treats a zero maximum segment size (MSS) in a guest SYN or SYN-ACK as an omitted option. It uses the segment's MTU to size outgoing data in that case.
+
 ### 9.8 Port forwarding
 
 Declared in WCL (`forward { host_port = 13389 to = "dc01:3389" }`) or created at runtime via CLI/script. The daemon listens on the host address and proxies TCP and UDP into the segment. This is the host→guest access path (RDP, SSH, web UIs) and works identically under WSL2 (where Windows-side access then rides WSL's own localhost forwarding). A forward listens on every host interface (`0.0.0.0`) unless it declares `bind`, an IPv4 address the host owns (`forward { bind = "127.0.0.1" host_port = 8443 to = "web:443" }`, and the same field on a container `port {}`); validation refuses anything that is not an IPv4 address literal, and installing the forward fails, naming the address, when the host has no such address. `127.0.0.1` keeps a forward to a service that trusts its caller off the LAN, and Windows on WSL2 still reaches it through localhost forwarding. Under worktree isolation (§21.4) every forward binds `127.0.0.1` whatever it declares, and `up` warns about a `bind` that isolation overrides. A frozen family's port slots (§21.7) test whether a port is free on the address the forward binds.
 
 A TCP forward holds at most 128 connections at once, and the TCP forwards of one segment together at most 256: each is a descriptor and a task of the lab daemon, opened by whoever reaches the listener. A connection past the limit is accepted and closed at once, and the lab daemon's log says so once per run of refusals.
+
+The daemon waits up to ten seconds for a guest to answer a TCP forward's handshake. It retries the SYN five times at one-second intervals and accepts a reply until the deadline.
 
 A UDP forward tracks up to 128 peers, with at most 32 per source IP. Each source IP and port pair holds one gateway port until 60 seconds pass without traffic in either direction. The listener drops datagrams from new peers beyond either limit. If a peer's queue fills, the listener drops further datagrams from that peer until space opens and continues serving other peers.
 
