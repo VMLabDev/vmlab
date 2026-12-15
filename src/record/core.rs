@@ -388,7 +388,7 @@ impl Core {
         // Keep the full source stride when clipping the destination. Chunk
         // before indexing so partial pixels and truncated rows are harmless.
         let (pixels, _) = bgrx.as_chunks::<4>();
-        let (dst, _) = fb.as_mut().as_chunks_mut::<3>();
+        let (dst, _) = fb.as_chunks_mut::<3>();
         let rows = dst.chunks_exact_mut(stride).skip(usize::from(y));
         let mut changed = 0u64;
         for (row, src) in rows.zip(pixels.chunks(usize::from(w))).take(usize::from(h)) {
