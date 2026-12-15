@@ -3027,7 +3027,7 @@ impl super::machine::Machine for VmInstance {
             let hw = &self.template().resolved;
             crate::smb::guest_os_hint(hw.guest_os, hw.profile.as_deref())
         };
-        let smb_steps = lab.smb_mount_plan(vm_name, os_hint).await;
+        let smb_steps = lab.smb_mount_plan(vm_name, os_hint, &report).await;
         if os_hint == crate::smb::OsHint::Windows {
             for share in smb_steps.iter().filter_map(|step| step.share.as_deref()) {
                 report.require_for_provisioning(share);
