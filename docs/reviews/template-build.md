@@ -381,15 +381,10 @@ No proving test, or not a fault by itself.
   before publication. The fallback kills and reaps `qemu-img`.
 - N8. Fixed by #2472. Base and variant hashes run on the blocking pool
   and check for cancellation before each 64 KiB read.
-- N9. A variant build boots an overlay on the base disk in the store
-  (`:552-558`). I did not check whether `template rm` of that version sees
-  the build as a user of the disk. The build's working directory is not a
-  registered lab. If it does not, the result is a failed variant install,
-  because the installer checks the base again.
-- N10. The working directory of a variant build is named from the declared
-  version, not from the version it builds onto (`:400-403`). Two
-  `--variant` builds of one variant onto two installed versions exclude
-  each other with `in use by another build`.
+- N9. Fixed by #2501. A shared lock on the installed version directory
+  excludes removal and replacement until all variant builds release it.
+- N10. Fixed by #2501. The working directory and synthetic lab use the
+  resolved version and variant, so different bases have separate locks.
 - N11. Fixed in #2353. `src/template/artefact.rs` bounds gzip and xz output
   by the download ceiling and the cache space available after download,
   keeping the same free-space reserve. Excess output fails before publication.

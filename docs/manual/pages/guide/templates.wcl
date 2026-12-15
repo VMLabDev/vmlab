@@ -427,7 +427,10 @@ SRC
   h3 "Watching a running build"
 
   p <<DOC
-    The synthetic lab is named `build-<arch>-<name>`, and its VM is
+    While variants build, the store refuses to remove or replace their
+    base version, even with `--force`. A variant runs in
+    `build-variant-<hash>/build`, keyed by the installed version and variant.
+    The base build's synthetic lab is named `build-<arch>-<name>`, and its VM is
     `build`. While the build runs, `build-<arch>-<name>/build` works as a
     machine reference for the screen and input verbs: `vmlab vm screenshot`,
     `ocr`, `find-image`, `sendkeys`, `mouse-move`, `click` and `drag`, and
