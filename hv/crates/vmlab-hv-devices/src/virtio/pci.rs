@@ -571,8 +571,7 @@ impl VirtioPciDevice {
     /// Whether the feature set is fixed until the next reset: a set was
     /// accepted (FEATURES_OK, or DRIVER_OK from a legacy driver), or the
     /// driver reached DRIVER_OK without one and the device runs on the
-    /// empty set. `activated` is the fact: the driver can clear DRIVER_OK
-    /// in the status without a reset, and the device keeps running.
+    /// empty set. Only a reset clears DRIVER_OK.
     fn features_fixed(&self) -> bool {
         self.negotiated.is_some()
             || self.activated
@@ -600,16 +599,12 @@ impl VirtioPciDevice {
                 return;
             }
         }
-        let mut status = new & device_status::FAILED;
-        if new & device_status::ACKNOWLEDGE != 0 {
-            status |= device_status::ACKNOWLEDGE;
-        }
-        if new & device_status::DRIVER != 0 {
-            status |= device_status::DRIVER;
-        }
-        if new & device_status::DRIVER_OK != 0 {
-            status |= device_status::DRIVER_OK;
-        }
+        // Only reset can clear a latched bit, including DEVICE_NEEDS_RESET.
+        let writable = device_status::ACKNOWLEDGE
+            | device_status::DRIVER
+            | device_status::DRIVER_OK
+            | device_status::FAILED;
+        let mut status = self.driver_status | (new & writable);
         if new & device_status::FEATURES_OK != 0 {
             if self.negotiated.is_some() {
                 // The set is fixed until the next reset (VIRTIO 1.2
@@ -805,6 +800,7 @@ impl VirtioPciDevice {
                 };
         }
         if touches(common::QUEUE_ENABLE as usize, 2)
+            && self.driver_status & device_status::DRIVER_OK == 0
             && selected < self.num_queues()
             && val16(common::QUEUE_ENABLE as usize) == 1
         {
@@ -1297,6 +1293,12 @@ impl VirtioPciDevice {
         let has_negotiated = u8at(take(1)?)? != 0;
         let negotiated_bits = u64at(take(8)?)?;
         let negotiated = has_negotiated.then_some(negotiated_bits);
+        if has_negotiated && negotiated_bits & !self.offered_features() != 0 {
+            return Err(DeviceError::State(format!(
+                "{}: unsupported negotiated features",
+                self.id
+            )));
+        }
         let queue_select = u16at(take(2)?)?;
         let command = u16at(take(2)?)?;
         let bar4 = u64at(take(8)?)?;
@@ -2100,12 +2102,11 @@ mod tests {
         // The driver reads back the set that is in force.
         assert_eq!(g.bar32_read(COMMON_CFG_OFF + common::GUEST_FEATURE), 0);
 
-        // Clearing DRIVER_OK in the status is not a reset: the device still
-        // runs, and the set stays fixed.
+        // Trying to clear DRIVER_OK leaves both status and negotiation fixed.
         g.bar8_write(COMMON_CFG_OFF + common::DEVICE_STATUS, 0x03);
         g.bar32_write(COMMON_CFG_OFF + common::GUEST_FEATURE, 1 << 28);
         g.bar8_write(COMMON_CFG_OFF + common::DEVICE_STATUS, 0x0B);
-        assert_eq!(g.bar8_read(COMMON_CFG_OFF + common::DEVICE_STATUS), 0x03);
+        assert_eq!(g.bar8_read(COMMON_CFG_OFF + common::DEVICE_STATUS), 0x07);
         assert_eq!(acked(&g), [0u8; 8]);
         assert_eq!(g.bar32_read(COMMON_CFG_OFF + common::GUEST_FEATURE), 0);
         g.bar8_write(COMMON_CFG_OFF + common::DEVICE_STATUS, 0x0F);
@@ -2193,6 +2194,33 @@ mod tests {
             device_status::DEVICE_NEEDS_RESET
         );
         assert_ne!(status & device_status::DRIVER_OK, 0);
+        g.bar8_write(COMMON_CFG_OFF + common::DEVICE_STATUS, 0x0F);
+        assert_eq!(g.bar8_read(COMMON_CFG_OFF + common::DEVICE_STATUS), status);
+    }
+
+    #[test]
+    fn driver_ok_freezes_queue_enable_until_reset() {
+        let mut g = Guest::new();
+        g.negotiate(0);
+        g.bar8_write(COMMON_CFG_OFF + common::DEVICE_STATUS, 0x0F);
+        g.bar8_write(COMMON_CFG_OFF + common::DEVICE_STATUS, 0x03);
+        assert_eq!(g.bar8_read(COMMON_CFG_OFF + common::DEVICE_STATUS), 0x0F);
+        g.bar16_write(COMMON_CFG_OFF + common::QUEUE_ENABLE, 1);
+        assert_eq!(g.bar16_read(COMMON_CFG_OFF + common::QUEUE_ENABLE), 0);
+        g.bar8_write(COMMON_CFG_OFF + common::DEVICE_STATUS, 0);
+        g.bar16_write(COMMON_CFG_OFF + common::QUEUE_ENABLE, 1);
+        assert_eq!(g.bar16_read(COMMON_CFG_OFF + common::QUEUE_ENABLE), 1);
+    }
+
+    #[test]
+    fn restore_rejects_unoffered_features_before_reset() {
+        let mut g = Guest::new();
+        g.negotiate_and_activate(0);
+        let saved = g.pci.save_state().unwrap();
+        let mut damaged = saved.clone();
+        damaged[25..33].copy_from_slice(&u64::MAX.to_le_bytes());
+        assert!(g.pci.restore_state(&damaged).is_err());
+        assert_eq!(g.pci.save_state().unwrap(), saved);
     }
 
     #[test]

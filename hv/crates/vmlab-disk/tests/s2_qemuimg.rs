@@ -50,6 +50,44 @@ fn tmpdir(tag: &str) -> tempfile::TempDir {
 }
 
 #[test]
+fn vmstate_alignment_cannot_wrap_into_guest_data() {
+    let dir = tmpdir("vmstate-alignment");
+    let path = dir.path().join("disk.qcow2");
+    let mut image = Qcow2Image::create(&path, 1 << 20, 16, None).unwrap();
+    image.write_at(0, &[0x55]).unwrap();
+    drop(image);
+
+    // A sector-aligned header size whose next L1 boundary is 2^64.
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[24..32].copy_from_slice(&(u64::MAX - 511).to_be_bytes());
+    std::fs::write(&path, bytes).unwrap();
+    let mut image = Qcow2Image::open(&path, false).unwrap();
+    assert!(image.write_vmstate(0, &[0xaa]).is_err());
+    assert!(image.read_vmstate(0, &mut [0]).is_err());
+    assert!(image.discard_vmstate(1).is_err());
+    assert!(image.snapshot_create("overflow", 1, 0).is_err());
+    let mut guest = [0];
+    image.read_at(0, &mut guest).unwrap();
+    assert_eq!(guest, [0x55]);
+}
+
+#[test]
+fn empty_vmstate_write_on_a_zero_size_disk_is_a_noop() {
+    let dir = tmpdir("empty-vmstate");
+    let path = dir.path().join("disk.qcow2");
+    let mut image = Qcow2Image::create(&path, 0, 16, None).unwrap();
+    image.flush().unwrap();
+    let before = std::fs::read(&path).unwrap();
+    image.write_vmstate(0, &[]).unwrap();
+    image.flush().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    drop(image);
+    if qemu_img_available() {
+        qemu_check(&path);
+    }
+}
+
+#[test]
 fn qcow2_excludes_other_writers_until_close() {
     let dir = tmpdir("writer");
     let path = dir.path().join("disk.qcow2");

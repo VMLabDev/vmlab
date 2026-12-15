@@ -438,7 +438,12 @@ established, or are not faults against the specification.
   while sysfs still shows the same bus and device number stays listed as
   attached for ever, and a second attach of it is refused as "already
   attached". No way to reach that state without an unplug was found.
-- N15. Every URB status that is not success becomes `Stall`
+- N15. Fixed in #2504. The guest sees Stall Error for EPIPE, Babble Detected
+  for EOVERFLOW and USB Transaction Error for other failed URBs. Successful
+  OUT transfers use the host byte count. Regression tests are
+  `host_urb_status_and_out_length_reach_the_transfer_event` and
+  `control_out_counts_only_the_data_phase`. Previously every URB status
+  that was not success became `Stall`
   (`usb/host/mod.rs:411`): babble, a transaction error and a timeout all
   halt the endpoint with a Stall Error, where a controller reports Babble
   Detected or USB Transaction Error. An OUT transfer is acknowledged with the

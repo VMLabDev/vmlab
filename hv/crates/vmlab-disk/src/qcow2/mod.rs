@@ -677,11 +677,18 @@ impl Qcow2Image {
         self.l2_entries() * self.cluster_size
     }
 
-    /// The offset at which the vmstate area starts: the first L1 entry that
-    /// describes no regular guest cluster (observed from QEMU's savevm).
-    pub(crate) fn vmstate_base(&self) -> u64 {
-        let span = self.l2_span();
-        span * self.size.div_ceil(span)
+    /// VM state starts at the first L1 entry beyond the guest disk. Neither
+    /// alignment nor a relative range may wrap back into guest data.
+    fn vmstate_range(&self, offset: u64, len: u64) -> Result<std::ops::Range<u64>> {
+        let start = self
+            .size
+            .checked_next_multiple_of(self.l2_span())
+            .and_then(|base| base.checked_add(offset))
+            .ok_or_else(|| Error::Unsupported("vmstate offset overflows u64".into()))?;
+        let end = start
+            .checked_add(len)
+            .ok_or_else(|| Error::Unsupported("vmstate range overflows u64".into()))?;
+        Ok(start..end)
     }
 
     fn l2_index_bits(&self) -> u32 {
@@ -1617,7 +1624,7 @@ impl Qcow2Image {
         let old_size = self.size;
         self.ensure_l1_covers(new_size)?;
         // The new area must read as zeros, as `qemu-img resize` makes it.
-        // Mappings past the old size are vmstate (`vmstate_base`), whose
+        // Mappings past the old size are vmstate (`vmstate_range`), whose
         // address moves with the size, so the old vmstate is dropped.
         let cluster_end = old_size.next_multiple_of(self.cluster_size);
         self.drop_mappings_from(cluster_end)?;
@@ -1694,13 +1701,12 @@ impl Qcow2Image {
         self.set_l2_entry(l2_host, self.l2_index_of(cluster_off), ZERO_BIT)
     }
 
-    /// Ensure the active L1 (memory and on-disk region) has at least
-    /// `needed` entries.
+    /// Ensure the active L1 covers all bytes before the exclusive end.
     pub(crate) fn ensure_l1_covers(&mut self, end_offset: u64) -> Result<()> {
         // The count is compared with the limit as a 64-bit value: a cast to
         // `u32` first would wrap for a size of 2 EiB or more (review
         // vmlab-disk-2 F15).
-        let needed = (self.l1_index_of(end_offset - 1) + 1).max(1);
+        let needed = end_offset.div_ceil(self.l2_span());
         if needed > u64::from(MAX_L1_ENTRIES) {
             return Err(Error::Unsupported(format!(
                 "an L1 table of {needed} entries is over the qcow2 limit of {MAX_L1_ENTRIES}"
@@ -1870,20 +1876,14 @@ impl DiskImage for Qcow2Image {
 
     fn write_vmstate(&mut self, offset: u64, buf: &[u8]) -> Result<()> {
         self.check_writable()?;
-        let base = self.vmstate_base();
-        let offset = base
-            .checked_add(offset)
-            .ok_or_else(|| Error::Unsupported("vmstate offset overflows u64".into()))?;
-        self.ensure_l1_covers(offset + buf.len() as u64)?;
-        self.write_bytes(offset, buf)
+        let range = self.vmstate_range(offset, buf.len() as u64)?;
+        self.ensure_l1_covers(range.end)?;
+        self.write_bytes(range.start, buf)
     }
 
     fn read_vmstate(&mut self, offset: u64, buf: &mut [u8]) -> Result<()> {
-        let base = self.vmstate_base();
-        let offset = base
-            .checked_add(offset)
-            .ok_or_else(|| Error::Unsupported("vmstate offset overflows u64".into()))?;
-        self.read_bytes(offset, buf)
+        let range = self.vmstate_range(offset, buf.len() as u64)?;
+        self.read_bytes(range.start, buf)
     }
 
     fn discard_vmstate(&mut self, len: u64) -> Result<()> {
@@ -2534,11 +2534,11 @@ mod tests {
         // 10 MiB disk, 64 KiB clusters: L1 span is 512 MiB, so the vmstate
         // starts at 512 MiB (observed from QEMU's savevm).
         let (_dir, mut img) = testsupport::blank(10 * 1024 * 1024);
-        assert_eq!(img.vmstate_base(), 512 * 1024 * 1024);
+        assert_eq!(img.vmstate_range(0, 0).unwrap().start, 512 * 1024 * 1024);
         img.size = 512 * 1024 * 1024;
-        assert_eq!(img.vmstate_base(), 512 * 1024 * 1024);
+        assert_eq!(img.vmstate_range(0, 0).unwrap().start, 512 * 1024 * 1024);
         img.size = 600 * 1024 * 1024;
-        assert_eq!(img.vmstate_base(), 1024 * 1024 * 1024);
+        assert_eq!(img.vmstate_range(0, 0).unwrap().start, 1024 * 1024 * 1024);
     }
 
     #[test]
@@ -2729,6 +2729,15 @@ mod tests {
 #[cfg(test)]
 mod size_limit_tests {
     use super::*;
+
+    #[test]
+    fn vmstate_end_must_fit_even_when_the_start_fits() {
+        let (_dir, mut img) = testsupport::blank(1 << 20);
+        let offset = u64::MAX - img.l2_span();
+        assert!(img.write_vmstate(offset, &[1]).is_err());
+        assert!(img.read_vmstate(offset, &mut [0]).is_err());
+        assert!(img.snapshot_create("overflow", u64::MAX, 0).is_err());
+    }
 
     /// Review vmlab-disk-2 F15: the L1 entry count wrapped in a cast to
     /// `u32`, so a resize to 2 EiB or more passed the limit of card #555.

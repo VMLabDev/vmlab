@@ -173,7 +173,7 @@ pub struct Console {
     wake: UnixStream,
     worker: Option<JoinHandle<()>>,
     /// Queue states restored before `activate`, applied when it arrives.
-    pending_queues: Option<Vec<Option<QueueState>>>,
+    pending_queues: Option<Vec<Option<Queue>>>,
 }
 
 impl Console {
@@ -938,16 +938,12 @@ impl VirtioDevice for Console {
                 queues.len()
             )));
         }
-        let restored = self.pending_queues.take();
+        let mut restored = self.pending_queues.take().unwrap_or_default().into_iter();
         let mut sh = lock(&self.shared);
         sh.mem = Some(mem);
         sh.interrupt = Some(interrupt);
         for (i, queue) in queues.into_iter().enumerate() {
-            sh.queues[i] = Some(match restored.as_ref().and_then(|r| r[i]) {
-                Some(state) => Queue::try_from(state)
-                    .map_err(|e| DeviceError::State(format!("queue {i}: {e}")))?,
-                None => queue,
-            });
+            sh.queues[i] = Some(restored.next().flatten().unwrap_or(queue));
         }
         drop(sh);
         // Let the worker reconcile and retry pending delivery.
@@ -1102,9 +1098,15 @@ impl Snapshot for Console {
             )));
         }
         let mut queues = Vec::with_capacity(nqueues);
-        for _ in 0..nqueues {
+        for (i, &size) in self.queue_sizes.iter().enumerate() {
             queues.push(if dec.u8()? == 1 {
-                Some(dec_queue(&mut dec)?)
+                let state = dec_queue(&mut dec)?;
+                if state.max_size != size {
+                    return Err(DeviceError::State(format!("queue {i}: wrong maximum")));
+                }
+                let queue = Queue::try_from(state)
+                    .map_err(|e| DeviceError::State(format!("queue {i}: {e}")))?;
+                Some(queue)
             } else {
                 None
             });
@@ -1136,16 +1138,7 @@ impl Snapshot for Console {
             }
         }
         if sh.mem.is_some() {
-            sh.queues = queues
-                .into_iter()
-                .enumerate()
-                .map(|(i, state)| {
-                    state
-                        .map(Queue::try_from)
-                        .transpose()
-                        .map_err(|e| DeviceError::State(format!("queue {i}: {e}")))
-                })
-                .collect::<Result<_, _>>()?;
+            sh.queues = queues;
         } else {
             self.pending_queues = Some(queues);
         }
@@ -2323,6 +2316,20 @@ mod tests {
         let mut got = [0u8; 9];
         f.mem.read_slice(&mut got, GuestAddress(addr)).unwrap();
         assert_eq!(&got, b"held back");
+    }
+
+    #[test]
+    fn bad_console_queue_cannot_change_device_ready() {
+        let mut f = Fixture::new();
+        let saved = f.dev.save_state().unwrap();
+        let mut damaged = saved.clone();
+        damaged[SNAPSHOT_MAGIC.len() + 2] = 1;
+        let last = damaged.len() - 34;
+        damaged[last + 7..last + 9].fill(0);
+        assert!(f.dev.restore_state(&damaged).is_err());
+        assert_eq!(f.dev.save_state().unwrap(), saved);
+        f.dev.reset();
+        assert!(f.dev.restore_state(&damaged).is_err());
     }
 
     #[test]

@@ -52,6 +52,7 @@ fn vec_with_iso_packets(iso_packets: usize) -> Vec<sys::usbdevfs_urb> {
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 pub enum TransferStatus {
     Completed,
+    Babble,
     Error,
     Cancelled,
     NoDevice,
@@ -164,6 +165,8 @@ impl Transfer {
             TransferStatus::Cancelled
         } else if status == -libc::EPIPE {
             TransferStatus::Stalled
+        } else if status == -libc::EOVERFLOW {
+            TransferStatus::Babble
         } else {
             TransferStatus::Error
         }
@@ -173,6 +176,16 @@ impl Transfer {
     /// the original length.
     pub fn actual_length(&self) -> usize {
         self.urb().actual_length as usize
+    }
+
+    /// Control URBs use endpoint zero in both directions.
+    pub fn is_in(&self) -> bool {
+        let direction = if self.endpoint() == 0 {
+            self.buffer[0]
+        } else {
+            self.endpoint()
+        };
+        direction & 0x80 != 0
     }
 
     /// The endpoint address the URB carried.

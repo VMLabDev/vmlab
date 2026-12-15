@@ -702,6 +702,7 @@ Both **online** and **offline** snapshots are required:
 - **Offline** (VM powered off): disk state, and with it the two things a powered-off VM keeps outside its disks — the UEFI variable store and the TPM's permanent state — so a restore gives back boot entries, enrolled keys and sealed secrets that match the disk. No RAM or device state. An offline snapshot taken before vmlab kept these holds disk state only, and restoring it leaves both as they are.
 - **Online** (VM running): disk + RAM + device state, taken without stopping the guest beyond the unavoidable pause.
   If a virtio queue worker stops or fails to acknowledge the snapshot barrier, vmlab-hv reports a device error on save or restore.
+  Online restore rejects negotiated virtio-pci features the device no longer offers and malformed queue records for virtio block, sound, console and in-process filesystem devices.
   On x86_64, vmlab-hv locks the VM's OVMF variable store exclusively. Restore needs write access to its directory to replace the store atomically. A host crash during replacement leaves either the old store or the complete snapshot store.
 
 Every snapshot records the VM's **power state at capture time**. Restore must do the right thing: restoring an online snapshot resumes the VM running exactly where it was; restoring an offline snapshot leaves the VM powered off. Snapshots are named, listable, and deletable per VM; a lab-wide snapshot verb captures all VMs (and containers, §18) in a lab under one name (consistency across VMs is best-effort, not coordinated — document this).
@@ -3240,7 +3241,9 @@ too. `vmlab usb attach` and `detach` (§5.2.1) are vmlab-hv's `device_add` and
 vmlab-hv reports `device_deleted` for the device, as QEMU's `DEVICE_DELETED`.
 Queued transfers cannot reach a disabled root port or a replacement device
 on a reused port. An xHCI controller reset clears the USB input devices'
-configuration and queued reports.
+configuration and queued reports. Host USB completions distinguish endpoint
+stalls, babble and transaction errors (including timeouts). The xHCI reports
+short OUT transfers using the byte count returned by the host.
 
 **Media.** `eject_cdrom()` is vmlab-hv's `eject_media` on the install CD-ROM,
 `cd0`, offered where vmlab-hv advertises `media`: it takes the medium out

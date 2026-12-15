@@ -201,7 +201,7 @@ pub struct VirtioSnd {
     queues: Vec<Queue>,
     queue_sizes: Vec<u16>,
     /// Queue states restored before activation, applied by `activate`.
-    pending_queues: Option<Vec<QueueState>>,
+    pending_queues: Option<Vec<Queue>>,
     /// Stream 0 plays (VIRTIO_SND_D_OUTPUT); stream 1, when it exists,
     /// records (VIRTIO_SND_D_INPUT). The capture stream only exists with
     /// the microphone on, which is the audio plan's D1 requirement.
@@ -1020,12 +1020,8 @@ impl VirtioDevice for VirtioSnd {
         interrupt: Arc<dyn VirtioInterrupt>,
         mut queues: Vec<Queue>,
     ) -> Result<(), DeviceError> {
-        if let Some(states) = self.pending_queues.take() {
-            for (queue, state) in queues.iter_mut().zip(states) {
-                if let Ok(restored) = Queue::try_from(state) {
-                    *queue = restored;
-                }
-            }
+        if let Some(restored) = self.pending_queues.take() {
+            queues = restored;
         }
         self.mem = Some(mem);
         self.interrupt = Some(interrupt);
@@ -1190,13 +1186,12 @@ impl Snapshot for VirtioSnd {
                 used_ring: u64at(26)?,
             });
         }
+        let queues = crate::virtio::restore_queues(states, &self.queue_sizes)?;
         self.acked_features = acked & self.features;
         if self.mem.is_some() {
-            for (q, s) in self.queues.iter_mut().zip(states) {
-                *q = Queue::try_from(s).map_err(|_| invalid("bad sound state"))?;
-            }
+            self.queues = queues;
         } else {
-            self.pending_queues = Some(states);
+            self.pending_queues = Some(queues);
         }
         for i in 0..self.streams.len() {
             let stream = &mut self.streams[i];

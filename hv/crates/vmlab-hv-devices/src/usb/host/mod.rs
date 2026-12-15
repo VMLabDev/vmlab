@@ -394,17 +394,21 @@ impl HostUsbDevice {
                                 .endpoints
                                 .get(&endpoint)
                                 .is_some_and(|ep| ep.ty == EndpointType::Isochronous);
-                            if endpoint == 0 {
+                            if !transfer.is_in() {
+                                UsbTransfer::Out(transfer.actual_length())
+                            } else if endpoint == 0 {
                                 UsbTransfer::Ack(transfer.control_data().to_vec())
-                            } else if isochronous && endpoint & 0x80 != 0 {
+                            } else if isochronous {
                                 UsbTransfer::Ack(transfer.iso_data())
-                            } else if endpoint & 0x80 != 0 {
-                                UsbTransfer::Ack(transfer.data().to_vec())
                             } else {
-                                UsbTransfer::Ack(Vec::new())
+                                UsbTransfer::Ack(transfer.data().to_vec())
                             }
                         }
-                        _ => UsbTransfer::Stall,
+                        TransferStatus::Stalled => UsbTransfer::Stall,
+                        TransferStatus::Babble => UsbTransfer::Babble,
+                        TransferStatus::Cancelled
+                        | TransferStatus::NoDevice
+                        | TransferStatus::Error => UsbTransfer::TransactionError,
                     };
                     self.pending.insert(endpoint, Pending::Done(outcome));
                 }
@@ -804,7 +808,7 @@ impl UsbDevice for HostUsbDevice {
             return outcome;
         }
         if self.device.is_lost() {
-            return UsbTransfer::Stall;
+            return UsbTransfer::TransactionError;
         }
         if self.pending.contains_key(&0) {
             return UsbTransfer::Nak;
@@ -838,11 +842,11 @@ impl UsbDevice for HostUsbDevice {
         if self.job.is_some() {
             return UsbTransfer::Nak;
         }
-        if self.device.is_lost() {
-            return UsbTransfer::Stall;
-        }
         if matches!(self.pending.get(&endpoint), Some(Pending::Done(_))) {
             return self.take_pending(endpoint);
+        }
+        if self.device.is_lost() {
+            return UsbTransfer::TransactionError;
         }
         if self.pending.contains_key(&endpoint) {
             return UsbTransfer::Nak;
@@ -879,11 +883,11 @@ impl UsbDevice for HostUsbDevice {
         if self.job.is_some() {
             return UsbTransfer::Nak;
         }
-        if self.device.is_lost() {
-            return UsbTransfer::Stall;
-        }
         if matches!(self.pending.get(&endpoint), Some(Pending::Done(_))) {
             return self.take_pending(endpoint);
+        }
+        if self.device.is_lost() {
+            return UsbTransfer::TransactionError;
         }
         if self.pending.contains_key(&endpoint) {
             return UsbTransfer::Nak;
@@ -1490,16 +1494,24 @@ mod tests {
     }
 
     #[test]
+    fn control_out_counts_only_the_data_phase() {
+        let (mut host, fake) = device();
+        let request = setup(0x40, 1, 0, 0, 4);
+        assert_eq!(host.control(request, b"abcd"), UsbTransfer::Nak);
+        fake.complete_with(Completion::Data(b"ab".to_vec()));
+        fake.run_irq();
+        assert_eq!(host.control(request, b"abcd"), UsbTransfer::Out(2));
+    }
+
+    #[test]
     fn bulk_out_naks_then_acknowledges() {
         let (mut host, fake) = device();
         // Submission, then the device's IRQ, then the retry.
         assert_eq!(host.transfer(0x02, b"payload", 64), UsbTransfer::Nak);
         assert_eq!(fake.submitted_payloads(), vec![(0x02, b"payload".to_vec())]);
+        fake.complete_with(Completion::Data(b"payload".to_vec()));
         fake.run_irq();
-        assert_eq!(
-            host.transfer(0x02, b"payload", 64),
-            UsbTransfer::Ack(Vec::new())
-        );
+        assert_eq!(host.transfer(0x02, b"payload", 64), UsbTransfer::Out(7));
     }
 
     #[test]
@@ -1589,8 +1601,8 @@ mod tests {
         assert_eq!(host.transfer(0x81, &[], 64), UsbTransfer::Nak);
         fake.unplug();
         assert!(!host.is_lost());
-        // The retry reaps the -ENODEV completions and stalls.
-        assert_eq!(host.transfer(0x81, &[], 64), UsbTransfer::Stall);
+        // The retry reaps the -ENODEV completion.
+        assert_eq!(host.transfer(0x81, &[], 64), UsbTransfer::TransactionError);
         assert!(host.is_lost());
     }
 
@@ -1704,7 +1716,7 @@ mod tests {
             host.endpoint_stopped(0x81),
             UsbTransfer::Ack(b"abcd".to_vec())
         );
-        assert_eq!(host.endpoint_stopped(0x02), UsbTransfer::Ack(Vec::new()));
+        assert_eq!(host.endpoint_stopped(0x02), UsbTransfer::Out(0));
         assert!(host.pending.is_empty());
     }
 
