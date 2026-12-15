@@ -491,7 +491,10 @@ impl Syncer {
                 .context("timed out waiting to check the workspace halt")?;
             let halted = self.halted_paths();
             if halted.is_empty() {
-                anyhow::bail!("there is nothing to resolve on {:?}", self.workspace.machine);
+                anyhow::bail!(
+                    "there is nothing to resolve on {:?}",
+                    self.workspace.machine
+                );
             }
             if all {
                 if halted.len() > REPORTED {
@@ -5527,7 +5530,10 @@ mod tests {
                 halt: Some(halt),
                 ..Report::default()
             });
-            let error = syncer.resolve(paths, true, Winner::Guest).await.unwrap_err();
+            let error = syncer
+                .resolve(paths, true, Winner::Guest)
+                .await
+                .unwrap_err();
             assert!(error.to_string().contains("status"), "{error}");
             assert!(syncer.take_resolutions().is_empty());
         }
