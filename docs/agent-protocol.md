@@ -1140,6 +1140,7 @@ No additional fields.
 | Field | JSON type | When absent | Meaning |
 |---|---|---|---|
 | `path` | `string` | required |  |
+| `no_follow` | `boolean` | false | Refuse a final symlink for workspace scans. Transfers follow the link just as their open does. |
 
 ### fileops.OpenFlags
 
