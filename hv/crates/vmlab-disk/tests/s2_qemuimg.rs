@@ -995,6 +995,40 @@ fn s2_ops_commit() {
     qemu_img(&["compare", &top.to_string_lossy(), &base.to_string_lossy()]);
 }
 
+/// F11a: the source opens and the first MiB copies before a late read fails.
+#[test]
+fn convert_read_failure_never_publishes_partial_output() {
+    require_qemu_img!();
+    let temp = tmpdir("convert-read-error");
+    let raw = temp.path().join("input.raw");
+    let src = temp.path().join("source.qcow2");
+    let dest = temp.path().join("existing.qcow2");
+    let fresh = temp.path().join("fresh.qcow2");
+    std::fs::write(&raw, vec![42; 2 << 20]).unwrap();
+    qemu_img(&[
+        "convert",
+        "-O",
+        "qcow2",
+        &raw.to_string_lossy(),
+        &src.to_string_lossy(),
+    ]);
+    std::fs::copy(&src, &dest).unwrap();
+    let original = std::fs::read(&dest).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(&src).unwrap();
+    file.set_len(file.metadata().unwrap().len() - 512).unwrap();
+    let mut image = Qcow2Image::open(&src, true).unwrap();
+    image.read_at(0, &mut vec![0; 1 << 20]).unwrap();
+    assert!(image.read_at((2 << 20) - 512, &mut [0; 512]).is_err());
+
+    for path in [&dest, &fresh] {
+        assert!(ops::convert(&src, path, None, None, None).is_err());
+        assert!(std::fs::read(&dest).unwrap() == original);
+        assert!(!fresh.exists());
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 3);
+    }
+    qemu_check(&dest);
+}
+
 const PARTIAL_CLUSTER_START: u64 = 1024 * 1024;
 const PARTIAL_CLUSTER_SIZE: u64 = PARTIAL_CLUSTER_START + 512;
 
