@@ -7,6 +7,7 @@
 //! the host.
 
 use std::collections::{BTreeSet, VecDeque};
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -24,7 +25,6 @@ use super::{Format, Settings};
 pub(super) const MAX_VIDEO_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
 const WRITE_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
-// MP4 faststart can rewrite the entire recording after stdin closes.
 const TRAILER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// What a recording start knows about the host's ffmpeg.
@@ -115,14 +115,14 @@ fn on_path(bin: &str) -> Option<PathBuf> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncoderPlan {
     pub program: PathBuf,
-    pub args: Vec<String>,
+    pub args: Vec<OsString>,
 }
 
 impl EncoderPlan {
     /// Raw `rgb24` frames of `settings.size` at `settings.fps` on stdin,
     /// encoded into `output` in the settings' format.
     pub fn new(ffmpeg: &Path, settings: &Settings, output: &Path) -> Self {
-        let mut args: Vec<String> = [
+        let mut args: Vec<OsString> = [
             "-hide_banner",
             "-loglevel",
             "error",
@@ -141,7 +141,7 @@ impl EncoderPlan {
             "-an",
         ]
         .iter()
-        .map(|s| s.to_string())
+        .map(OsString::from)
         .collect();
         match settings.format {
             Format::Mp4 => args.extend(
@@ -154,11 +154,19 @@ impl EncoderPlan {
                     "23",
                     "-pix_fmt",
                     "yuv420p",
+                    // Commit a fragment at least once per second of video.
+                    // Avoid frame reordering shifting the first timestamp.
+                    "-g",
+                    &settings.fps.to_string(),
+                    "-bf",
+                    "0",
                     "-movflags",
-                    "+faststart",
+                    "+frag_keyframe+empty_moov+default_base_moof",
+                    "-flush_packets",
+                    "1",
                 ]
                 .iter()
-                .map(|s| s.to_string()),
+                .map(OsString::from),
             ),
             Format::Webm => args.extend(
                 [
@@ -178,14 +186,14 @@ impl EncoderPlan {
                     "yuv420p",
                 ]
                 .iter()
-                .map(|s| s.to_string()),
+                .map(OsString::from),
             ),
         }
         args.push("-r".into());
-        args.push(settings.fps.to_string());
+        args.push(settings.fps.to_string().into());
         args.push("-fs".into());
-        args.push(MAX_VIDEO_BYTES.to_string());
-        args.push(output.display().to_string());
+        args.push(MAX_VIDEO_BYTES.to_string().into());
+        args.push(output.into());
         Self {
             program: ffmpeg.to_path_buf(),
             args,
@@ -385,13 +393,41 @@ mod tests {
         Settings::resolve(Path::new(path), &opts).unwrap()
     }
 
+    fn joined_args(plan: &EncoderPlan) -> String {
+        let args = plan.args.join(std::ffi::OsStr::new(" "));
+        args.into_string().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_argument_preserves_non_utf8_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+
+        for name in ["out.mp4", "out.webm"] {
+            let s = settings(name, RecordOptions::default());
+            let out = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/\xff")).join(name);
+            let plan = EncoderPlan::new(Path::new("ffmpeg"), &s, &out);
+            assert_eq!(plan.args.last().unwrap(), out.as_os_str());
+        }
+    }
+
+    #[test]
+    fn mp4_indexes_each_second_without_waiting_for_the_trailer() {
+        let s = settings("out.mp4", RecordOptions::default());
+        let plan = EncoderPlan::new(Path::new("ffmpeg"), &s, Path::new("out.mp4"));
+        let args = joined_args(&plan);
+        assert!(args.contains("-g 30 -bf 0"));
+        assert!(args.contains("-movflags +frag_keyframe+empty_moov+default_base_moof"));
+        assert!(args.contains("-flush_packets 1"));
+    }
+
     #[test]
     fn both_formats_limit_output_bytes_without_a_duration() {
         for name in ["out.mp4", "out.webm"] {
             let s = settings(name, RecordOptions::default());
             let plan = EncoderPlan::new(Path::new("ffmpeg"), &s, Path::new(name));
             let suffix = format!("-fs 8589934592 {name}");
-            assert!(plan.args.join(" ").ends_with(&suffix));
+            assert!(joined_args(&plan).ends_with(&suffix));
         }
     }
 
@@ -406,7 +442,7 @@ mod tests {
             },
         );
         let plan = EncoderPlan::new(Path::new("/usr/bin/ffmpeg"), &s, Path::new("/tmp/out.mp4"));
-        let joined = plan.args.join(" ");
+        let joined = joined_args(&plan);
         assert!(
             joined.contains("-f rawvideo -pix_fmt rgb24 -s 1280x720 -r 24 -i pipe:0"),
             "{joined}"
@@ -418,8 +454,42 @@ mod tests {
         assert!(joined.ends_with("/tmp/out.mp4"));
         let s = settings("/tmp/out.webm", RecordOptions::default());
         let plan = EncoderPlan::new(Path::new("ffmpeg"), &s, Path::new("/tmp/out.webm"));
-        assert!(plan.args.join(" ").contains("-c:v libvpx-vp9"));
-        assert!(plan.args.join(" ").contains("-s 1920x1080 -r 30"));
+        assert!(joined_args(&plan).contains("-c:v libvpx-vp9"));
+        assert!(joined_args(&plan).contains("-s 1920x1080 -r 30"));
+    }
+
+    #[tokio::test]
+    async fn interrupted_mp4_still_decodes_completed_fragments() {
+        let Ok(ffmpeg) = check(&probe(None).await, Format::Mp4) else {
+            eprintln!("skipping: no ffmpeg with libx264 on this host");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("cut.mp4");
+        let s = settings(
+            "cut.mp4",
+            RecordOptions {
+                fps: Some(10),
+                size: Some(Size::new(64, 32)),
+                ..Default::default()
+            },
+        );
+        let plan = EncoderPlan::new(&ffmpeg, &s, &out);
+        let mut enc = Encoder::spawn(&plan, &out).unwrap();
+        // Leave ample input for encoder lookahead and pipe buffering.
+        for _ in 0..120 {
+            enc.write_frame(&[200; 64 * 32 * 3]).await.unwrap();
+        }
+        enc.child.kill().await.unwrap();
+        let decoded = Command::new(ffmpeg)
+            .args(["-v", "error", "-i"])
+            .arg(out)
+            .args(["-frames:v", "10", "-f", "rawvideo"])
+            .args(["-pix_fmt", "gray", "pipe:1"])
+            .output()
+            .await
+            .unwrap();
+        assert_eq!(decoded.stdout.len(), 10 * 64 * 32, "{:?}", decoded.stderr);
     }
 
     /// With a real ffmpeg on PATH, a few frames become a file ffprobe reads
