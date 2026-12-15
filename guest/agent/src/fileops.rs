@@ -464,6 +464,11 @@ impl Session {
                 std::fs::rename(&from, &to).context(&from)?;
                 ok(Reply::Ok)
             }
+            Op::Install { from, to, exchange } => {
+                let (from, to) = (self.path(&from, Last::Keep)?, self.path(&to, Last::Keep)?);
+                install(&from, &to, exchange).context(&from)?;
+                ok(Reply::Ok)
+            }
             Op::Realpath { path } => {
                 let resolved = self.path(&path, Last::Follow)?;
                 // Where the session's paths are resolved inside a root (a
@@ -905,6 +910,70 @@ fn realpath(path: &str) -> String {
     }
 }
 
+#[cfg(unix)]
+fn install(from: &str, to: &str, exchange: bool) -> std::io::Result<()> {
+    let from = std::ffi::CString::new(from)?;
+    let to = std::ffi::CString::new(to)?;
+    #[cfg(target_os = "linux")]
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            if exchange {
+                libc::RENAME_EXCHANGE
+            } else {
+                libc::RENAME_NOREPLACE
+            },
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let result = unsafe {
+        libc::renamex_np(
+            from.as_ptr(),
+            to.as_ptr(),
+            if exchange {
+                libc::RENAME_SWAP
+            } else {
+                libc::RENAME_EXCL
+            },
+        )
+    };
+    if result == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn install(from: &str, to: &str, exchange: bool) -> std::io::Result<()> {
+    // Windows lacks an exchange rename. Park the old entry beside the
+    // unique temp. Even recovery must never overwrite a concurrent save.
+    fn move_new(from: &str, to: &str) -> std::io::Result<()> {
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<_>>();
+        if unsafe { MoveFileExW(wide(from).as_ptr(), wide(to).as_ptr(), 0) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    if !exchange {
+        return move_new(from, to);
+    }
+    let parked = format!("{from}.old");
+    move_new(to, &parked)?;
+    if let Err(e) = move_new(from, to) {
+        move_new(&parked, to).map_err(|restore| {
+            std::io::Error::other(format!("{e}, displaced entry at {parked}: {restore}"))
+        })?;
+        return Err(e);
+    }
+    move_new(&parked, from)
+        .map_err(|e| std::io::Error::other(format!("displaced entry at {parked}: {e}")))
+}
+
 fn digest_file(path: &str) -> std::io::Result<(String, u64)> {
     let mut file = open_bounded(OpenOptions::new().read(true), path)?;
     let mut hasher = Sha256::new();
@@ -929,6 +998,22 @@ pub fn hex(digest: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_preserves_the_entry_present_at_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join("temp");
+        let dest = dir.path().join("dest");
+        let (from, to) = (temp.to_str().unwrap(), dest.to_str().unwrap());
+        std::fs::write(from, "incoming").unwrap();
+        assert!(install(from, to, true).is_err());
+        std::fs::write(to, "late edit").unwrap();
+        assert!(install(from, to, false).is_err());
+        assert_eq!(std::fs::read_to_string(to).unwrap(), "late edit");
+        install(from, to, true).unwrap();
+        assert_eq!(std::fs::read_to_string(from).unwrap(), "late edit");
+        assert_eq!(std::fs::read_to_string(to).unwrap(), "incoming");
+    }
 
     #[test]
     fn readdir_stops_on_iterator_error_and_remembers_it() {
