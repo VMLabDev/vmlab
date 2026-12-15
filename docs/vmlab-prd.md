@@ -1132,6 +1132,8 @@ The recorder passes the output path to ffmpeg unchanged. MP4 uses fragments with
 
 **Pointer and clicks.** QEMU never puts the pointer position on the wire, so the pointer is drawn at the last absolute position vmlab itself sent through the machine's display — `send_keys`, `type_text`, `mouse_move`, `mouse_click` and `mouse_drag`, from a script or the CLI, are the only input source the recorder knows; a human's input through a VNC viewer is not tracked. The pointer is drawn only once a cursor shape rectangle has arrived (virtio-vga and virtio-gpu, qxl, vmware); std VGA, bochs and cirrus guests paint their own pointer into the framebuffer and send none, so nothing is drawn twice. A `DesktopSize` change, a reconnect or a guest reboot resets the shape to unknown until a new one arrives — and QEMU's re-announcement of the shape it already sent (the same pixels with the hotspot zeroed, which it emits at a virtio-gpu reset and beside every `DesktopSize` through a reboot) does not count as new: it hides the pointer, so none is drawn over the shutdown, firmware, kernel and pre-greeter screens, until the guest defines a shape with its own hotspot; a shape whose own hotspot is (0,0) cannot be told apart and stays hidden until the guest sends a different one. Cursor pixels are blended as the premultiplied alpha the guest uploads to its cursor plane. A ripple is drawn at every click vmlab sends and at both ends of a drag, beneath the pointer, so the pointer is never tinted. Captions, key overlays and titles are a video editor's work; there is no audio.
 
+During a display resize, the pointer and click ripples use the scale and letterbox offsets of the held picture until the first pixel of the new screen arrives. Overlay pixels outside the output frame are clipped.
+
 **Idle compression.** Off by default. `--compress-idle[=secs]` (`compress_idle` in opts; threshold 2 s by default) cuts a stretch in which no framebuffer change exceeded a small area — a blinking caret or a clock does not count — and vmlab sent no input, once it is longer than the threshold, to half a second of video. A click on a static screen is activity and is never cut.
 
 **Native placeholders.** On vmlab-hv, recording, screenshots and vision negotiate `FRAME_FLAGS` and exclude frames marked `PLACEHOLDER`. A recording attaches while the VM is paused but emits no video until the first guest framebuffer rectangle arrives. This initial wait contributes no video duration or idle cut. After guest output begins, a placeholder holds the last guest picture, as a disconnected display does, and contributes no framebuffer activity to idle detection. Real input still counts as activity. A black guest scanout is guest output, regardless of its pixels. Screenshots and vision wait for a non-placeholder frame within one fixed capture timeout. A recording stopped before any guest output retains the recorder's one-black-frame fallback so the file is playable. QEMU recording is unchanged.
@@ -3219,6 +3221,9 @@ controller, `usbx`, which QEMU adds in the same slot and hangs the tablet on
 too. `vmlab usb attach` and `detach` (§5.2.1) are vmlab-hv's `device_add` and
 `device_del` with QEMU's `usb-host` arguments, and a detach completes when
 vmlab-hv reports `device_deleted` for the device, as QEMU's `DEVICE_DELETED`.
+Queued transfers cannot reach a disabled root port or a replacement device
+on a reused port. An xHCI controller reset clears the USB input devices'
+configuration and queued reports.
 
 **Media.** `eject_cdrom()` is vmlab-hv's `eject_media` on the install CD-ROM,
 `cd0`, offered where vmlab-hv advertises `media`: it takes the medium out

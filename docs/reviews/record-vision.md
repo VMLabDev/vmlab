@@ -527,9 +527,13 @@ These have no proving test, or they are choices of design.
   (`src/record/core.rs:613`, `650`). A release build wraps and the pixel is
   outside the frame, so nothing is drawn. The coordinates come from the
   script.
+  Fixed by card #2484. Both drawing paths saturate pixel offsets so
+  extreme coordinates stay outside the frame and are clipped.
 - N13. After a size change the old picture stays until new pixels come, but
   ripples and the cursor are placed with the new size
   (`src/record/core.rs:236-246`, `518-535`). Cosmetic.
+  Fixed by card #2484. The recorder switches the framebuffer and overlay
+  placement together on the first valid pixel, even when it is black.
 - N14. `run_tesseract` drops stderr (`src/vision/ocr.rs:220`), so a failure
   says only `tesseract failed with exit status 1`. Cosmetic.
 
