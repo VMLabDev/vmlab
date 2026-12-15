@@ -396,6 +396,9 @@ pub struct WorkspaceSyncStatus {
     pub conflicts: Vec<WorkspaceConflictStatus>,
     /// How many paths the halt covers, whether or not they all fit above.
     pub conflicts_total: usize,
+    /// SHA-256 over the full ordered halt, including paths omitted above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub halt_digest: Option<String>,
     /// The routes out, in words. Carried so a surface never has to compose
     /// them and the console can *show* the remedy it does not offer.
     pub resolve: Option<String>,
@@ -974,6 +977,7 @@ pub(crate) mod fixtures {
                         })
                         .collect(),
                     conflicts_total: paths.len(),
+                    halt_digest: None,
                     resolve: Some("`vmlab dev sync resolve <path> --host` or `--guest`".into()),
                     volume: None,
                     rescan: None,

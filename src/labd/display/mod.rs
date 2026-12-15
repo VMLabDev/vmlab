@@ -201,9 +201,7 @@ impl Display {
 
     /// Type literal text, one character at a time, pausing `delay_ms` between.
     pub async fn type_text(&self, text: &str, delay_ms: u64) -> Result<()> {
-        self.host.input_tap().publish(InputEvent::Text {
-            text: text.to_string(),
-        });
+        self.host.input_tap().publish(InputEvent::Text);
         if self.input_vnc() {
             // Resolve all keysyms up front so the input loop owns plain data.
             let mut per_char: Vec<Vec<u32>> = Vec::with_capacity(text.len());
