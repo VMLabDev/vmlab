@@ -134,6 +134,9 @@ pub struct LabRuntime {
     pub(crate) script_shutdown: tokio_util::sync::CancellationToken,
     pub network: Mutex<LabNetwork>,
     pub state: Mutex<LabState>,
+    /// Freeze and thaw replace disks and records together. Deletes take a
+    /// shared guard before reading state and keep it through the record save.
+    pub(super) freeze_delete: tokio::sync::RwLock<()>,
     pub events: Arc<EventLog>,
     /// SMB servers and their gateway access (PRD §7.5), when the lab serves shares.
     smb: Arc<Mutex<Option<RunningSmb>>>,
@@ -696,6 +699,7 @@ impl LabRuntime {
             deferred_refresh: std::sync::Mutex::new(HashMap::new()),
             first_boots: std::sync::Mutex::default(),
             active_captures: std::sync::Mutex::default(),
+            freeze_delete: tokio::sync::RwLock::new(()),
             mount_tasks: std::sync::Mutex::default(),
             shipped_agent: std::sync::RwLock::new(Arc::new(super::agent_repair::shipped_asset)),
             host_cfg,
@@ -781,6 +785,7 @@ impl LabRuntime {
             deferred_refresh: std::sync::Mutex::new(HashMap::new()),
             first_boots: std::sync::Mutex::default(),
             active_captures: std::sync::Mutex::default(),
+            freeze_delete: tokio::sync::RwLock::new(()),
             mount_tasks: std::sync::Mutex::default(),
             shipped_agent: std::sync::RwLock::new(Arc::new(super::agent_repair::shipped_asset)),
             host_cfg,
@@ -4837,6 +4842,22 @@ impl LabRuntime {
         snap: &str,
         record: &SnapshotRecord,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        // A delete can finish while this restore waits for the machine.
+        let reserved = if record.freeze_point.is_some() {
+            self.starts.hold(m.name()).await
+        } else {
+            self.starts.admit(m.name(), self.starts.ticket()?).await?
+        };
+        {
+            let state = self.state.lock().await;
+            let current = state
+                .machines
+                .get(m.name())
+                .and_then(|machine| machine.snapshots.get(snap));
+            if current != Some(record) {
+                return Err(missing_snapshot(m.name(), snap).into());
+            }
+        }
         match record.freeze_point {
             Some(generation) => {
                 // It replaces the machine's disks, so it holds the
@@ -4845,23 +4866,20 @@ impl LabRuntime {
                 // and a destroy waits rather than removing the directory
                 // under the plan. It boots nothing, so it takes no
                 // ticket.
-                let no_start = self.starts.hold(m.name()).await;
                 // What the plan refuses, it refuses before the stop.
                 self.plan_freeze_point_restore(m.as_ref(), snap, generation)
                     .await?;
-                Ok(no_start)
             }
             None => {
                 // An online restore boots a stopped machine, so it is a
                 // start: refused in a lab that is going away, and held
                 // against a destroy of this machine.
-                let admitted = self.starts.admit(m.name(), self.starts.ticket()?).await?;
                 // Asked again under the lock, for what changed since the
                 // first answer.
                 m.check_restore(snap, record.online).await?;
-                Ok(admitted)
             }
         }
+        Ok(reserved)
     }
 
     async fn check_restore(
@@ -4977,18 +4995,9 @@ impl LabRuntime {
     /// restore left one) goes with it.
     pub async fn delete_snapshot(&self, vm_name: &str, snap: &str) -> Result<()> {
         let _working = self.working(format!("the removal of snapshot `{snap}` of {vm_name}"));
-        let mut state = self.state.lock().await;
         let m = self
             .machine(vm_name)
             .map_err(|_| missing_snapshot(vm_name, snap))?;
-        let machine = state
-            .machines
-            .get(vm_name)
-            .ok_or_else(|| missing_snapshot(vm_name, snap))?;
-        let record = machine.snapshots.get(snap);
-        if record.is_none() && !machine.pending_snapshots.contains(snap) {
-            return Err(missing_snapshot(vm_name, snap).into());
-        }
         if self
             .active_captures
             .lock_recover()
@@ -4999,6 +5008,17 @@ impl LabRuntime {
             ))
             .into());
         }
+        let _reserved = self.starts.hold(vm_name).await;
+        let _layout = self.freeze_delete.read().await;
+        let state = self.state.lock().await;
+        let machine = state
+            .machines
+            .get(vm_name)
+            .ok_or_else(|| missing_snapshot(vm_name, snap))?;
+        let record = machine.snapshots.get(snap);
+        if record.is_none() && !machine.pending_snapshots.contains(snap) {
+            return Err(missing_snapshot(vm_name, snap).into());
+        }
         if let Some(g) = record.and_then(|r| r.frozen_in) {
             return Err(
                 crate::proto::CommandError::conflict(super::worktree::locked_refusal(
@@ -5007,7 +5027,9 @@ impl LabRuntime {
                 .into(),
             );
         }
-        if record.is_some_and(|r| r.freeze_point.is_some()) {
+        let freeze_point = record.is_some_and(|r| r.freeze_point.is_some());
+        drop(state);
+        if freeze_point {
             for disk in m.disk_paths() {
                 let marked = crate::freeze::inspect::disk_facts(&disk)
                     .await?
@@ -5016,15 +5038,8 @@ impl LabRuntime {
                     crate::template::qimg::snapshot_delete(&disk, snap).await?;
                 }
             }
-            state.machine_mut(vm_name).snapshots.remove(snap);
-            state.save(&self.lab_local)?;
-            return Ok(());
-        }
-        // "No disk holds it" is the end a delete asks for, with a record as
-        // without one: a record that outlived its snapshot can be neither
-        // restored nor deleted, so it goes. A machine answers this only when
-        // it removed nothing and failed at nothing.
-        if let Err(error) = m.delete_snapshot(snap).await {
+        } else if let Err(error) = m.delete_snapshot(snap).await {
+            // A stale record can be cleared when no disk holds the name.
             let missing = error
                 .downcast_ref::<crate::proto::CommandError>()
                 .is_some_and(|error| error.code == crate::proto::ErrorCode::NotFound);
@@ -5032,6 +5047,7 @@ impl LabRuntime {
                 return Err(error);
             }
         }
+        let mut state = self.state.lock().await;
         let machine = state.machine_mut(vm_name);
         machine.snapshots.remove(snap);
         let pending = machine.pending_snapshots.remove(snap);
@@ -6414,6 +6430,40 @@ fn main(lab: Lab) {
         .await
         .unwrap();
         assert_eq!(lines.try_recv().ok(), None);
+    }
+
+    #[tokio::test]
+    async fn a_blocked_delete_reserves_the_machine_but_releases_lab_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let lab = lab_of(
+            dir.path(),
+            r#"import <vmlab.wcl>
+lab "t" { vm "a" { template = "x86_64/t" } }"#,
+            vec![FakeMachine::new("a", MachineKind::Vm, &sh)],
+        );
+        lab.snapshot("a", "s").await.unwrap();
+        let m = lab.machine("a").unwrap();
+        let record = lab.state.lock().await.machines["a"].snapshots["s"].clone();
+
+        // The double increments seq before waiting for the log in delete_snapshot.
+        let log = sh.log.lock().await;
+        let before = sh.seq.load(Ordering::SeqCst);
+        let delete = lab.delete_snapshot("a", "s");
+        tokio::pin!(delete);
+        tokio::select! {
+            biased;
+            result = &mut delete => panic!("delete did not wait: {result:?}"),
+            _ = std::future::ready(()) => {}
+        }
+        assert_eq!(sh.seq.load(Ordering::SeqCst), before + 1);
+        assert!(lab.state.try_lock().is_ok());
+        assert!(lab.start_lock_held("a"));
+        assert!(lab.freeze_delete.try_write().is_err());
+        drop(log);
+        delete.await.unwrap();
+        assert!(!lab.start_lock_held("a"));
+        assert!(lab.reserve_restore(&m, "s", &record).await.is_err());
     }
 
     #[tokio::test]

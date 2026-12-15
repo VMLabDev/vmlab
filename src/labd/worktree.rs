@@ -52,6 +52,7 @@ impl LabRuntime {
     pub async fn worktree_freeze(&self, snapshot: &str) -> Result<Value> {
         super::vm::validate_snapshot_name(snapshot)?;
         let _working = self.working(format!("a worktree freeze at `{snapshot}`"));
+        let _layout = self.freeze_delete.write().await;
         let mut state = self.state.lock().await;
         let previous = WorktreeConfig::load(&self.lab_local)?;
         let generation = fz::generations(&self.lab_local)
@@ -180,6 +181,7 @@ impl LabRuntime {
         }
         self.refuse_while_depended_on("cannot thaw").await?;
 
+        let _layout = self.freeze_delete.write().await;
         let mut state = self.state.lock().await;
         let mut points = inspect::generation_points(&self.lab_local);
         for m in state.machines.values() {

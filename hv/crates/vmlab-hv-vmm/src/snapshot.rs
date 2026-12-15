@@ -1148,6 +1148,7 @@ fn restore_emulated(
 /// `snapshot_delete {name}`: remove the internal snapshot from every
 /// writable disk that holds it.
 pub fn delete(handle: &VmHandle, name: &str) -> Result<(), SnapshotError> {
+    let _op = handle.shared().begin_snapshot();
     delete_from(&registry(handle)?.disks, name)
 }
 

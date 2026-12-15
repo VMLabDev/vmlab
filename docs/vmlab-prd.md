@@ -637,6 +637,10 @@ Without `depends_on_provision`, machines provision in parallel, each running its
 
 ### 7.3 Snapshots
 
+Snapshot deletion runs exclusively against capture and restore on the same
+machine, including across vmlab-hv control connections. Other machines can
+still access lab state while deletion waits on the hypervisor or disks.
+
 Both **online** and **offline** snapshots are required:
 
 - **Offline** (VM powered off): disk state, and with it the two things a powered-off VM keeps outside its disks — the UEFI variable store and the TPM's permanent state — so a restore gives back boot entries, enrolled keys and sealed secrets that match the disk. No RAM or device state. An offline snapshot taken before vmlab kept these holds disk state only, and restoring it leaves both as they are.
