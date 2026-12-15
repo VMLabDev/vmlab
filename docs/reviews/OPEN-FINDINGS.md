@@ -1,6 +1,6 @@
 # Review findings on main
 
-The review covered `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. Of those findings, 207 remain open in 120 [proposed assignments](#open-work). 669 are fixed and 60 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
+The review covered `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. Of those findings, 177 remain open in 106 [proposed assignments](#open-work). 699 are fixed and 60 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
 
 Codes are local to the linked review. Lowercase suffixes separate six residual cases from the original fixes. The fuzz inventory uses P for parsers, T for targets and R for runs. Only its proposed coverage work (N), findings (D) and observations (O) are triaged.
 
@@ -70,13 +70,13 @@ This is a source and history review. For the Windows kernel driver, the reposito
 | N5 | Weak PSKs pass configuration checks | fixed | #2280 |
 | N6 | Login passwords persist in template metadata | fixed | #2437 |
 | N7 | Imported logins bypass label and default checks | fixed | #2437 |
-| N8 | Pulled resource sizes lack ceilings even after QEMU removal | open | `src/qemu/resolve.rs:752` · W011 |
+| N8 | Pulled resource sizes lack ceilings even after QEMU removal | fixed | #2482 |
 | N9 | Lab sinkhole misses the segment pattern check | fixed | #2453 |
 | N10 | Network records and gateways lack semantic checks | fixed | #2453 |
 | N11 | Forward target membership on segment goes unchecked | fixed | #2453 |
 | N12 | Reserved NAT name fails only during network build | fixed | #2453 |
-| N13 | Firmware size resolver failures disappear during validation | open | `src/config/validate.rs:2544` · W011 |
-| N14 | Template extraction allows zero CPUs | open | `src/config/extract.rs:1028` · W011 |
+| N13 | Firmware size resolver failures disappear during validation | fixed | `a736fd118`, verified in #2482 |
+| N14 | Template extraction allows zero CPUs | fixed | #2482 |
 | N15 | Login user spelling is unchecked | fixed | #2437 |
 | N16 | GPU address is read as an ordinary string | fixed | #2303 (`src/config/host.rs`) |
 | N17 | Host changes can mix fresh and cached settings | open | `src/oci/client.rs:756` · W014 |
@@ -104,7 +104,7 @@ This is a source and history review. For the Windows kernel driver, the reposito
 | N21 | Only the first host block is read | fixed | #2304 |
 | N22 | Volume targets and environment names can repeat | fixed | #2305 |
 | N23 | Subnet host bits and DNS server placement go unchecked | fixed | #2453 |
-| N24 | Resolver errors for zero VM memory are dropped | open | `src/config/validate.rs:2544` · W011 |
+| N24 | Resolver errors for zero VM memory are dropped | fixed | #2482 |
 | N25 | Login family depends on profile spelling | fixed | #2384 |
 | N26 | macOS hardware and login tests disagree on custom names | fixed | #2384 |
 | N27 | Nonregular config paths silently select defaults | fixed | #2304 |
@@ -134,7 +134,7 @@ The probes reproduce cases from [config-2.md](config-2.md). Rows use the parent 
 | N21 | Only the first host block is read | fixed | p7 · #2304 |
 | N22 | Volume targets and environment names can repeat | fixed | p11 · #2305 |
 | N23 | Subnet host bits and DNS server placement go unchecked | fixed | p11 · #2453 |
-| N24 | Resolver errors for zero VM memory are dropped | open | p11 · `src/config/validate.rs:2544` · W011 |
+| N24 | Resolver errors for zero VM memory are dropped | fixed | p11 · #2482 |
 | N28 | Malformed trust entries load silently | fixed | p6 · #2304 |
 
 ## [containers.md](containers.md)
@@ -319,7 +319,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 
 | Code | Finding | State | Evidence |
 | --- | --- | --- | --- |
-| N1 | FUSE sandbox target pending | open | `fuzz/Cargo.toml:1` · W055 |
+| N1 | FUSE sandbox coverage | fixed | #2467 |
 | N2 | Block and storage device model coverage pending | open | `fuzz/Cargo.toml:1` · W056 |
 | N3 | Channel record coverage pending | fixed | #2326 |
 | N4 | Snapshot section and device restore coverage pending | open | `fuzz/Cargo.toml:1` · W058 |
@@ -558,7 +558,7 @@ The probes reproduce cases from [labd-sync.md](labd-sync.md). Rows use the paren
 | N18 | Missing parents cause delayed placement retries | fixed | #2468 |
 | N19 | Persistent locks trigger repeated scans | fixed | #2342 |
 | N20 | Named special files can block diff | fixed | #2289 |
-| N21 | Oversize files can survive guest rewind | open | `src/labd/workspace/reseed.rs:125` · W100 |
+| N21 | Oversize files can survive guest rewind | fixed | #2483 |
 | N22 | Host scan opens paths without no-follow protection | open | `src/labd/workspace/scan.rs:577` · W096 |
 
 ## [labd-sync-2-probes.md](labd-sync-2-probes.md)
@@ -701,8 +701,8 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N9 | Zero-size OCR crops pass planning | open | `src/vision/ocr.rs:135` · W124 |
 | N10 | Flat templates used a special grayscale score | fixed | `84fd9e5c1` |
 | N11 | Screen resize can invalidate click coordinates | open | `src/labd/display/mod.rs:231` · W125 |
-| N12 | Extreme pointer coordinates overflow debug arithmetic | open | `src/record/core.rs:745` · W126 |
-| N13 | Resize can mix old pixels with new overlay positions | open | `src/record/core.rs:353` · W126 |
+| N12 | Extreme pointer coordinates overflow debug arithmetic | fixed | #2484 |
+| N13 | Resize can mix old pixels with new overlay positions | fixed | #2484 |
 | N14 | Tesseract diagnostics drop stderr | open | `src/vision/ocr.rs:257` · W124 |
 
 ## [smb.md](smb.md)
@@ -777,7 +777,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N6 | Incompatible optical media cause an explicit refusal | not a fault | `hv/crates/vmlab-hv-devices/src/ahci/mod.rs:1368` |
 | N7 | Fixed XSAVE area and missing nested state limit fidelity | open | `hv/crates/vmlab-hv-vmm/src/snapshot.rs:722` · W143 |
 | N8 | Version 2 recovery runs unconditionally on writable open | fixed | `30d3ba7aa` |
-| N9 | Active L1 replacement is in place | open | `hv/crates/vmlab-disk/src/qcow2/snapshot.rs:459` · W144 |
+| N9 | Active L1 replacement is in place | fixed | #2485 |
 | N10 | Container deletion treats transitional states as stopped | fixed | `0b153aa61` |
 
 ## [snapshots-2.md](snapshots-2.md)
@@ -885,7 +885,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N9 | Push buffers whole chunks across retries | open | `src/oci/client.rs:2119` · W165 |
 | N10 | Reference parsing accepts malformed components | fixed | #2367 |
 | N11 | Definition asset paths can escape template root | open | `src/template/build.rs:1652` · W151 |
-| N12 | Pulled CPU and memory defaults lack upper limits | open | `src/qemu/resolve.rs:752` · W011 |
+| N12 | Pulled CPU and memory defaults lack upper limits | fixed | #2482 |
 | N13 | Registry list updates share an unlocked temporary name | fixed | #2376 |
 | N14 | Duplicate variant names pass manifest handling | fixed | #2473 |
 | N15 | Authentication and transport share a retry budget | open | `src/oci/client.rs:1924` · W168 |
@@ -902,13 +902,13 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | F24 | `template login` replaces a symlinked docker config | fixed | #926 (`af6ef1ed`) |
 | F25 | The start-up sweep misses two kinds of leftover | fixed | #927 (`56883d8b`) |
 | N17 | Docker login writes can lose concurrent changes | fixed | #2354 |
-| N18 | Layer emission trusts a second read | open | `src/oci/image/flatten.rs:417` · W170 |
+| N18 | Layer emission trusts a second read | fixed | #2474 |
 | N19 | Pre-pull pin and post-pull exact selection differ | open | `src/oci/client.rs:1563` · W171 |
 | N20 | Realm origin and scheme are unrestricted | open | `src/oci/client.rs:1966` · W172 |
 | N21 | Foreign challenge token can enter registry cache | open | `src/oci/client.rs:1949` · W172 |
 | N22 | Catalog fan-out is large despite page limits | open | `src/oci/client.rs:2280` · W173 |
 | N23 | Whole chunks are buffered up to blob limit | open | `src/oci/client.rs:1232` · W165 |
-| N24 | Variant digest is not compared with base digest | open | `src/oci/client.rs:1040` · W170 |
+| N24 | Variant digest is not compared with base digest | fixed | #2474 |
 
 ## [usb.md](usb.md)
 
@@ -934,8 +934,8 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N5 | Claim assumes contiguous interface numbers | open | `hv/crates/vmlab-hv-devices/src/usb/host/mod.rs:446` · W176 |
 | N6 | Return reconnects all claimed interfaces | open | `hv/crates/vmlab-hv-devices/src/usb/host/mod.rs:468` · W176 |
 | N7 | Return omits device reset | open | `hv/crates/vmlab-hv-devices/src/usb/host/device.rs:447` · W176 |
-| N8 | Poll errors discard earlier completions | open | `hv/crates/vmlab-hv-devices/src/usb/host/mod.rs:386` · W177 |
-| N9 | Isochronous packet count depends on selected packet size | open | `hv/crates/vmlab-hv-devices/src/usb/xhci.rs:1227` · W177 |
+| N8 | Poll errors discard earlier completions | fixed | #2475 |
+| N9 | Isochronous packet count depends on selected packet size | fixed | #1080 (`841eb4f94`), verified in #2475 |
 | N10 | USB methods appear on unsupported machine handles | fixed | #2355 |
 | N11 | Module comments name the removed QEMU adapter | fixed | #2368 |
 
@@ -952,7 +952,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | F20 | Device strings are printed raw | fixed | #1078 (`88dc6a7d`) |
 | F21 | SET_INTERFACE leaves the old URBs in flight | fixed | #1079 (`89441d7c`) |
 | N12 | Verify driver return on normal exit as well as kill | open | `hv/crates/vmlab-hv-devices/src/usb/host/mod.rs:956` · W180 |
-| N13 | Slot transfer does not recheck root port enable or device identity | open | `hv/crates/vmlab-hv-devices/src/usb/xhci.rs:1080` · W181 |
+| N13 | Slot transfer does not recheck root port enable or device identity | fixed | #2486 |
 | N14 | Unsolicited deletion events are not consumed | open | `src/labd/hypervisor/vmlab_hv/control.rs:101` · W182 |
 | N15 | Distinct URB failures become stalls | open | `hv/crates/vmlab-hv-devices/src/usb/host/mod.rs:411` · W183 |
 | N16 | Pending transfers repeatedly copy outbound data | open | `hv/crates/vmlab-hv-devices/src/usb/xhci.rs:1186` · W184 |
@@ -960,8 +960,8 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N18 | Partial claim rollback leaves configuration ambiguous | open | `hv/crates/vmlab-hv-devices/src/usb/host/mod.rs:139` · W185 |
 | N19 | One slow command delays other VM controls | open | `src/labd/hypervisor/vmlab_hv/control.rs:207` · W182 |
 | N20 | Isochronous throughput depends on poll rate | open | `hv/crates/vmlab-hv-devices/src/usb/host/mod.rs:901` · W184 |
-| N21 | Stopping a halted endpoint changes its state | open | `hv/crates/vmlab-hv-devices/src/usb/xhci.rs:866` · W181 |
-| N22 | Controller reset omits device reset | open | `hv/crates/vmlab-hv-devices/src/usb/xhci.rs:1419` · W181 |
+| N21 | Stopping a halted endpoint changes its state | fixed | #2486 |
+| N22 | Controller reset omits device reset | fixed | #2486 |
 | N23 | Odd UHCI byte writes replace whole port register | not a fault | #2356 (intentional QEMU compatibility, HV-D30) |
 
 ## [virtio-devices.md](virtio-devices.md)
@@ -994,7 +994,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | F24 | virtio-gpu: a response buffer too small for the payload gets no error header | fixed | #834 (`ea995a94`) |
 | N1 | Worker failure panics the barrier caller | fixed | #2427 |
 | N2 | Activation ignores failed saved queue conversion | open | `hv/crates/vmlab-hv-devices/src/virtio/block.rs:1092` · W188 |
-| N3 | Cross-region descriptors fail single-slice access | open | `hv/crates/vmlab-hv-devices/src/virtio/net.rs:1680` · W189 |
+| N3 | Cross-region descriptors fail single-slice access | fixed | #2476 |
 | N4 | Queue enable after activation can diverge from device state | open | `hv/crates/vmlab-hv-devices/src/virtio/pci.rs:807` · W188 |
 | N5 | Nonzero status writes can clear prior bits | open | `hv/crates/vmlab-hv-devices/src/virtio/pci.rs:603` · W188 |
 | N6 | MSI-X disable may lose pending INTx | open | `hv/crates/vmlab-hv-devices/src/virtio/pci.rs:844` · W190 |
@@ -1003,7 +1003,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N9 | Host link permissions vary with kernel version | open | `hv/crates/vmlab-hv-devices/src/virtio/fs/passthrough.rs:2010` · W192 |
 | N10 | Sound pacing, status placement and snapshot timing need checks | open | `hv/crates/vmlab-hv-devices/src/virtio/sound/mod.rs:794` · W193 |
 | N11 | Console staging can race reset | open | `hv/crates/vmlab-hv-devices/src/virtio/console.rs:657` · W194 |
-| N12 | Receive errors can strand popped chains | open | `hv/crates/vmlab-hv-devices/src/virtio/net.rs:1009` · W189 |
+| N12 | Receive errors can strand popped chains | fixed | #2476 |
 | N13 | Blob unmap and destroyed context fence cleanup need GPU checks | open | `hv/crates/vmlab-hv-devices/src/virtio/gpu/renderer.rs:1827` · W195 |
 
 ## [virtio-devices-2.md](virtio-devices-2.md)
@@ -1020,10 +1020,10 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | F8 | virtio-pci: `FEATURES_OK` is still accepted after `DRIVER_OK` | fixed | #897 (`fa3e7878`) |
 | F9 | virtio-pci: a one-byte write to the low byte of the MSI-X message control turns MSI-X off | fixed | #897 (`fa3e7878`) |
 | F10 | Console, sound, virtio-fs and GPU interrupt a driver that turned interrupts off, and the console interrupts for nothing | fixed | #902 (`22977ea1`) |
-| N1 | Invalid TAP header terminates receive processing | open | `hv/crates/vmlab-hv-devices/src/virtio/net/tap.rs:654` · W196 |
+| N1 | Invalid TAP header terminates receive processing | fixed | #2487 |
 | N2 | Console kick queue has no bound | open | `hv/crates/vmlab-hv-devices/src/virtio/console.rs:961` · W197 |
 | N3 | Descriptor count controls temporary lists | fixed | #2357 |
-| N4 | Feature reads can race reset | open | `hv/crates/vmlab-hv-devices/src/virtio/net.rs:429` · W196 |
+| N4 | Feature reads can race reset | fixed | #2487 |
 | N5 | Pending MSI-X bits survive reset | open | `hv/crates/vmlab-hv-devices/src/virtio/pci.rs:543` · W190 |
 | N6 | Nonzero status can still clear DRIVER_OK | open | `hv/crates/vmlab-hv-devices/src/virtio/pci.rs:603` · W188 |
 | N7 | Restore trusts negotiated features and partially applies queues | open | `hv/crates/vmlab-hv-devices/src/virtio/pci.rs:1297` · W188 |
@@ -1031,7 +1031,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N9 | Control coalescing can hide a disconnect | open | `hv/crates/vmlab-hv-devices/src/virtio/console.rs:130` · W197 |
 | N10 | Filesystem work holds transport lock on kick thread | open | `hv/crates/vmlab-hv-devices/src/virtio/fs/device.rs:283` · W199 |
 | N11 | Host open flags and inode numbers leak through translation | open | `hv/crates/vmlab-hv-devices/src/virtio/fs/passthrough.rs:1774` · W200 |
-| N12 | Empty frames reach guest as header-only packets | open | `hv/crates/vmlab-hv-devices/src/virtio/net.rs:679` · W196 |
+| N12 | Empty frames reach guest as header-only packets | fixed | #2487 |
 | N13 | Row transfers repeatedly traverse backing lists | open | `hv/crates/vmlab-hv-devices/src/virtio/gpu/mod.rs:1225` · W201 |
 | N14 | Constructor limits vectors before queue assertion | not a fault | `hv/crates/vmlab-hv-devices/src/virtio/pci.rs:150` |
 
@@ -1060,7 +1060,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N7 | Empty end offset underflows L1 calculation | open | `hv/crates/vmlab-disk/src/qcow2/mod.rs:1699` · W205 |
 | N8 | Format probe relies on four magic bytes | open | `hv/crates/vmlab-disk/src/qcow2/mod.rs:1974` · W206 |
 | N9 | Applying snapshots retains excess state clusters | open | `hv/crates/vmlab-disk/src/qcow2/snapshot.rs:291` · W207 |
-| N10 | L1 tail is cleared before snapshot apply completes | open | `hv/crates/vmlab-disk/src/qcow2/snapshot.rs:460` · W144 |
+| N10 | L1 tail is cleared before snapshot apply completes | fixed | #2485 |
 | N11 | Linked clones assume qcow2 backing | open | `hv/crates/vmlab-disk/src/ops.rs:91` · W206 |
 | N12 | Recovery appends refcount tables on repeated opens | open | `hv/crates/vmlab-disk/src/qcow2/recovery.rs:64` · W208 |
 
@@ -1123,7 +1123,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N-SMRAM-RESTORE | Saved open flags restore separately from SMRAM lock | open | `hv/crates/vmlab-hv-vmm/src/smm.rs:330` · W215 |
 | N-PC-RESTORE | PC restore updates A20 before validating SMI | fixed | #2359 |
 | N-PIT | PIT updates raced guest programming | fixed | `c2cbf3080` |
-| N-FLOPPY-N | Floppy ignores nonstandard sector lengths | open | `hv/crates/vmlab-hv-devices/src/floppy/mod.rs:34` · W218 |
+| N-FLOPPY-N | Floppy ignores nonstandard sector lengths | fixed | #2488 |
 | N-HPET | HPET does not enforce advertised routes | fixed | #2369 |
 | N-A20 | Last writer controls A20 as intended | not a fault | `hv/crates/vmlab-hv-vmm/src/builder.rs:1067` |
 | N-SERIAL | Serial log grew without bound | fixed | `2aa410e54` |
@@ -1137,7 +1137,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | F3 | Device writes to a write-protected PAM bank are read back by devices | fixed | #942 (`5993a202`) |
 | N-FIXES | First-pass recheck found no incomplete original fix | not a fault | `docs/reviews/vmm-core-2.md:222` |
 | N-F1-ALLOWANCE | Section allowance lacks a test against largest device | fixed | #2370 |
-| N-PAM-WO | Write-only PAM device reads need hardware comparison | open | `hv/crates/vmlab-hv-vmm/src/q35.rs:60` · W221 |
+| N-PAM-WO | Write-only PAM device reads need hardware comparison | fixed | #2489 |
 | N-MSR-MERGE | Saved MSR logging history merges with live set | open | `hv/crates/vmlab-hv-vmm/src/snapshot.rs:1362` · W140 |
 | N-LOWPORT | Delay ports scanned PCI functions | fixed | #1622 |
 | N-IOBUS | Port dispatch held bus lock across callbacks | fixed | #1622 |
@@ -1164,8 +1164,8 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N3 | Console child uses SYSTEM on interactive desktop | open | `guest/vdisplay-windows/install.cpp:108` · W223 |
 | N4 | Verify allocation and control waits in viogpu_allocation.cpp 1079 and viogpu_queue.cpp 167 | open | `guest/win3d/build/kmd/PINS:7` · W224 |
 | N5 | Verify allocation failure bugcheck in viogpu_command.cpp 1085 | open | `guest/win3d/build/kmd/PINS:7` · W224 |
-| N6 | Diagnostic escape visibility lacks caller restrictions | open | `guest/win3d/patches/kmd/kmd-recover-from-timeouts.patch:656` · W225 |
-| N7 | Verify trace-only stall controls stay out of packages | open | `guest/win3d/patches/kmd/kmd-flip-trace-build.patch:60` · W225 |
+| N6 | Diagnostic escape visibility lacks caller restrictions | fixed | #2490 |
+| N7 | Verify trace-only stall controls stay out of packages | fixed | #2490 |
 | N8 | Late cursor completion can signal a newer upload | open | `guest/win3d/patches/kmd/kmd-hardware-pointer.patch:346` · W226 |
 | N9 | Pointer and frame writes occupy disjoint areas | not a fault | `guest/vdisplay-windows/driver.cpp:366` |
 | N10 | Shared layout is copied and mutable index rechecked | not a fault | `guest/vdisplay-windows/protocol.h:87` |
@@ -1189,7 +1189,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | F12 | A region number above `u32::MAX` wraps | fixed | #861 (`26834845`) |
 | N1 | Scripts are trusted as host programs | not a fault | `docs/reviews/wscript.md:450` |
 | N2 | Pull follows destination links in shared trees | fixed | #2439 |
-| N3 | Event handler concurrency lacks a bound | open | `src/labd/mod.rs:215` · W228 |
+| N3 | Event handler concurrency lacks a bound | fixed | #2491 |
 | N4 | Script logging passes guest text unchanged | fixed | #2411 |
 | N5 | Forward returns ID without selected port | fixed | #2371 |
 | N6 | Console tail read the entire log and required UTF-8 | fixed | `2aa410e54` |
@@ -1217,8 +1217,8 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N15 | Zero-time expectation skips new output | open | `src/scripting/terminal.rs:148` · W232 |
 | N16 | Lossy matching can consume partial UTF-8 | open | `src/scripting/terminal.rs:128` · W232 |
 | N17 | Cancellation during restart can leave machine stopped | open | `src/labd/lab.rs:2281` · W235 |
-| N18 | Unbounded handlers can lag and lose events | open | `src/labd/mod.rs:208` · W228 |
-| N19 | Partial prints generate individual log records | open | `src/labd/mod.rs:228` · W228 |
+| N18 | Unbounded handlers can lag and lose events | fixed | #2491 |
+| N19 | Partial prints generate individual log records | fixed | #2491 |
 | N20 | ICMP rule accepts a meaningless port | fixed | #2378 |
 | N21 | Deferred drop queue requires a panicking destructor to retain values | not a fault | `vendor/wscript-core/src/value.rs:149` |
 
@@ -1228,7 +1228,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 
 | ID | Work | Review and codes | Size | Helios |
 | --- | --- | --- | --- | --- |
-| W011 | Check imported hardware limits and local resolver errors | `config` N8, N13, N14 · `config-2` N24 · `templates-registry` N12 | M | neither |
 | W014 | Host configuration reload consistency | `config` N17 | M | lab |
 | W020 | Healthcheck process accounting | `containers` N3, N7 | M | VM |
 | W023 | Coordinate per-run monitor lifetimes | `containers-2` M1 | M | VM |
@@ -1241,7 +1240,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W046 | Viewer input and host compatibility | `display-2` N23, N28 | M | VM |
 | W048 | Persist frame import fallback | `display-2` N29 | M | VM |
 | W049 | Arm variable store updates | `firmware` N3 | M | VM |
-| W055 | FUSE coverage | `fuzz-coverage` N1 | M | neither |
 | W056 | Storage model coverage | `fuzz-coverage` N2 | L | neither |
 | W058 | Snapshot decoding coverage | `fuzz-coverage` N4 | L | neither |
 | W060 | Display coverage | `fuzz-coverage` N6 | M | neither |
@@ -1255,7 +1253,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W093 | Windows name preflight | `labd-sync` N7 | M | VM |
 | W094 | Guest mount watch recovery | `labd-sync` N8 | M | VM |
 | W096 | Scan and digest symlink handling | `labd-sync` N11 · `labd-sync-2` N22 | M | neither |
-| W100 | Re-seed size limits | `labd-sync-2` N21 | M | neither |
 | W101 | Legacy serial readiness | `legacy-agents` N1, N10 | M | VM |
 | W102 | DOS installation and exit diagnostics | `legacy-agents` N3, N7, N18 | M | VM |
 | W103 | Win32 agent service and port lifecycle | `legacy-agents` N4, N5, N8, N9 | L | VM |
@@ -1269,7 +1266,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W119 | UDP retry pacing and SMB redirect scope | `networking-2` N18 | S | neither |
 | W124 | OCR preflight and diagnostics | `record-vision` N9, N14 | S | neither |
 | W125 | Match and click consistency | `record-vision` N11 | M | VM |
-| W126 | Overlay geometry | `record-vision` N12, N13 | M | neither |
 | W127 | Host edit and metadata semantics | `smb` N1, N9 | M | lab |
 | W130 | Share path and name compatibility | `smb` N5, N10 | M | VM |
 | W131 | Legacy authentication policy | `smb` N6 | S | VM |
@@ -1283,7 +1279,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W141 | Validate and stream state before switching | `snapshots` N2, N3 | L | neither |
 | W142 | Quiescent startup for online restore | `snapshots` N4 · `snapshots-2` N17 | L | VM |
 | W143 | Extended CPU state coverage | `snapshots` N7 | L | VM |
-| W144 | Crash-safe L1 replacement | `snapshots` N9 · `vmlab-disk` N10 | M | neither |
 | W146 | Distinguish resync from load failure | `snapshots-2` N14 | M | VM |
 | W147 | Coordinate lab resume | `snapshots-2` N15 | L | lab |
 | W151 | Definition asset scope | `template-build` N1 · `templates-registry` N11 | M | neither |
@@ -1295,28 +1290,23 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W164 | Concurrent index publication | `templates-registry` N8 | M | neither |
 | W165 | Stream registry blob transfers | `templates-registry` N9 · `templates-registry-2` N23 | M | neither |
 | W168 | Classify authentication failures | `templates-registry` N15, N16 | M | neither |
-| W170 | Verify layer and base identity | `templates-registry-2` N18, N24 | M | neither |
 | W171 | Consistent registry pin selection | `templates-registry-2` N19 | M | neither |
 | W172 | Scope challenge handling to origin | `templates-registry-2` N20, N21 | M | neither |
 | W173 | Catalog request budget | `templates-registry-2` N22 | M | neither |
 | W174 | Reserve physical device identity | `usb` N1, N2 | M | lab |
 | W176 | Claim and restore interface state | `usb` N5, N6, N7 | M | VM |
-| W177 | Transfer accounting and completion retention | `usb` N8, N9 | M | neither |
 | W180 | Physical USB return on exit | `usb-2` N12 | M | VM |
-| W181 | xHCI endpoint and reset semantics | `usb-2` N13, N21, N22 | M | neither |
 | W182 | Control event delivery and command latency | `usb-2` N14, N19 | M | VM |
 | W183 | Map completion status | `usb-2` N15 | M | neither |
 | W184 | USB polling cost and throughput | `usb-2` N16, N20 | M | VM |
 | W185 | Configuration claim rollback | `usb-2` N17, N18 | M | VM |
 | W188 | Validate transport and queue state on activation and restore | `virtio-devices` N2, N4, N5 · `virtio-devices-2` N6, N7 | M | neither |
-| W189 | Descriptor boundaries and completion | `virtio-devices` N3, N12 | M | neither |
 | W190 | Interrupt mode switches | `virtio-devices` N6 · `virtio-devices-2` N5, N8 | M | neither |
 | W191 | PCI root lock scope | `virtio-devices` N7 | M | neither |
 | W192 | Filesystem link compatibility | `virtio-devices` N9 | M | neither |
 | W193 | Audio queues and quiescence | `virtio-devices` N10 | L | VM |
 | W194 | Console reset ordering | `virtio-devices` N11 | M | neither |
 | W195 | GPU cleanup and fences | `virtio-devices` N13 | L | VM |
-| W196 | Network receive and reset validation | `virtio-devices-2` N1, N4, N12 | M | neither |
 | W197 | Console notification queues | `virtio-devices-2` N2, N9 | M | neither |
 | W199 | Separate filesystem work from transport lock | `virtio-devices-2` N10 | L | neither |
 | W200 | Filesystem flag and inode translation | `virtio-devices-2` N11 | M | neither |
@@ -1333,15 +1323,11 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W214 | Check direct mapping collisions | `vmm-core` N-SLOTS | M | VM |
 | W215 | SMRAM geometry and restore consistency | `vmm-core` N-TSEG, N-SMRAM-RESTORE | M | VM |
 | W216 | Reset across host kernels | `vmm-core` N-CPUID | M | VM |
-| W218 | Floppy sector handling | `vmm-core` N-FLOPPY-N | M | neither |
-| W221 | Verify PAM read semantics | `vmm-core-2` N-PAM-WO | M | neither |
 | W222 | Backend low-memory coverage | `vmm-core-2` N-VHOST-USER | M | VM |
 | W223 | Windows helper identity | `win3d-driver` N2, N3 | M | VM |
 | W224 | Kernel wait and allocation handling | `win3d-driver` N4, N5 | L | VM |
-| W225 | Diagnostic access and packaging | `win3d-driver` N6, N7 | M | neither |
 | W226 | Cursor completion identity | `win3d-driver` N8 | M | VM |
 | W227 | Driver build analysis | `win3d-driver` N11 | M | neither |
-| W228 | Handler concurrency, lag and logging | `wscript` N3 · `wscript-2` N18, N19 | M | neither |
 | W231 | Cancellation during close | `wscript` N9 | M | neither |
 | W232 | Terminal deadlines and decoding | `wscript-2` N11, N15, N16 | M | neither |
 | W233 | Script input state and delay checks | `wscript-2` N12, N13 | M | neither |
