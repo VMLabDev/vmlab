@@ -626,6 +626,7 @@ Both **online** and **offline** snapshots are required:
 
 - **Offline** (VM powered off): disk state, and with it the two things a powered-off VM keeps outside its disks — the UEFI variable store and the TPM's permanent state — so a restore gives back boot entries, enrolled keys and sealed secrets that match the disk. No RAM or device state. An offline snapshot taken before vmlab kept these holds disk state only, and restoring it leaves both as they are.
 - **Online** (VM running): disk + RAM + device state, taken without stopping the guest beyond the unavoidable pause.
+  On x86_64, vmlab-hv locks the VM's OVMF variable store exclusively. Restore needs write access to its directory to replace the store atomically. A host crash during replacement leaves either the old store or the complete snapshot store.
 
 Every snapshot records the VM's **power state at capture time**. Restore must do the right thing: restoring an online snapshot resumes the VM running exactly where it was; restoring an offline snapshot leaves the VM powered off. Snapshots are named, listable, and deletable per VM; a lab-wide snapshot verb captures all VMs (and containers, §18) in a lab under one name (consistency across VMs is best-effort, not coordinated — document this).
 
@@ -1972,7 +1973,10 @@ traded away. **Snapshots are not a workspace backup**, and §19 says so plainly.
 @dev(workspace = "./src", workspace_guest = "C:\\src")
 ```
 
-The **host path is required** — the one fact only the lab author knows. The
+The **host path is required**. Use a relative path to an existing subdirectory
+of the lab root. Absolute paths, a leading `~` component and any `..` component
+are refused. Validation and the lab daemon both resolve symbolic links and
+require the result to be strictly below the lab root. The
 **guest path is optional**, defaulting from the profile (`C:\src` on Windows,
 `/src` on Linux, `/Users/Shared/src` on macOS, whose `/` is the sealed system
 volume). It need not exist: the syncer makes it before the watch
@@ -3112,7 +3116,11 @@ shape and position, resizes, keys by QEMU qcode and an absolute pointer. Screens
 OCR, image matching, `send_keys`, `type_text` and the mouse use it, and so
 does the console recorder (§11.1), which reconnects across a restart or a
 restore like it does to RFB and draws the guest's own pointer where the guest
-puts it. vmlab-hv serves RFB on `vnc.sock` beside it for human viewers, so
+puts it. Scripted input uses the native socket even for a VNC input profile.
+Once a chord, click or drag starts, the daemon finishes the release even if
+the caller cancels. A disconnect releases that connection's held input.
+RFB pointer motion reports button changes only, with wheel steps handled
+separately. vmlab-hv serves RFB on `vnc.sock` beside it for human viewers, so
 `vmlab console` and `gui = true` work unchanged. An RFB connection requests
 CPU copies of frames only after the viewer sends ClientInit. The RFB server
 ignores keysyms outside its US keyboard map and logs a warning on the first

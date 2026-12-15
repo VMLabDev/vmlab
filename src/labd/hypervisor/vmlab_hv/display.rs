@@ -32,11 +32,10 @@ pub(crate) fn rfb_sock(control: &Path) -> PathBuf {
 const KEY_HOLD: Duration = Duration::from_millis(100);
 
 /// One machine's display socket, as the two capabilities.
+#[derive(Clone)]
 pub(crate) struct HvDisplay {
     path: PathBuf,
     input: Arc<Mutex<InputConn>>,
-    /// The buttons held, because the protocol sends the whole mask.
-    buttons: Arc<Mutex<u32>>,
 }
 
 impl HvDisplay {
@@ -44,19 +43,19 @@ impl HvDisplay {
         Self {
             input: Arc::new(Mutex::new(InputConn::new(path.clone()))),
             path,
-            buttons: Arc::default(),
         }
     }
 
     /// Send on the blocking pool, in order: the connection is shared and
     /// one sender at a time holds it.
-    async fn send(&self, messages: Vec<Message>) -> Result<()> {
+    async fn send(
+        &self,
+        write: impl FnOnce(&mut InputConn) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
         let input = self.input.clone();
         tokio::task::spawn_blocking(move || {
-            input
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .send(&messages)
+            let mut conn = input.lock().unwrap_or_else(|p| p.into_inner());
+            write(&mut conn)
         })
         .await
         .context("vmlab-hv input task")?
@@ -80,35 +79,34 @@ impl Input for HvDisplay {
             qcode: qcode.to_string(),
             down,
         };
-        self.send(keys.iter().map(|k| key(k, true)).collect())
-            .await?;
-        tokio::time::sleep(KEY_HOLD).await;
-        self.send(keys.iter().rev().map(|k| key(k, false)).collect())
-            .await
+        let press: Vec<_> = keys.iter().map(|k| key(k, true)).collect();
+        let release: Vec<_> = keys.iter().rev().map(|k| key(k, false)).collect();
+        // Dropping the caller detaches the task, so key-up still runs.
+        let display = self.clone();
+        tokio::spawn(async move {
+            display.send(move |input| input.send(&press)).await?;
+            tokio::time::sleep(KEY_HOLD).await;
+            display.send(move |input| input.send(&release)).await
+        })
+        .await
+        .context("vmlab-hv chord task")?
     }
 
     async fn pointer_to(&self, x: u32, y: u32, width: u32, height: u32) -> Result<()> {
-        self.send(vec![Message::PointerAbs {
-            x,
-            y,
-            width,
-            height,
-        }])
+        self.send(move |input| {
+            input.send(&[Message::PointerAbs {
+                x,
+                y,
+                width,
+                height,
+            }])
+        })
         .await
     }
 
     async fn button(&self, button: &str, down: bool) -> Result<()> {
         let bit = button_bit(button)?;
-        let mask = {
-            let mut held = self.buttons.lock().unwrap_or_else(|p| p.into_inner());
-            if down {
-                *held |= bit;
-            } else {
-                *held &= !bit;
-            }
-            *held
-        };
-        self.send(vec![Message::Buttons { mask }]).await
+        self.send(move |input| input.button(bit, down)).await
     }
 }
 
@@ -145,7 +143,6 @@ mod tests {
                 Duration::from_millis(50),
             ))),
             path,
-            buttons: Arc::default(),
         };
         let refused = display.pointer_to(1, 2, 4, 4).await;
         assert!(refused.is_err(), "a silent hypervisor took the input");

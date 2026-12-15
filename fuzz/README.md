@@ -2,7 +2,7 @@
 
 Install cargo-fuzz and the pinned nightly from `ebpf/rust-toolchain.toml`. From the repository root,
 run `just fuzz 60` to run every target for 60 seconds each: qcow2, hv-proto,
-agent-proto, vnet-offload, net-frame, oci-document, raspi-stage and
+agent-proto, vnet-offload, net-frame, oci-document, archive, raspi-stage and
 apple-boot-set.
 On shared targets invoke this recipe through the heavy-run wrapper.
 `docs/reviews/fuzz-coverage.md` lists every parser of hostile input and the
@@ -26,6 +26,12 @@ guest NIC sends, through the header views, the DHCP and DNS servers and the L3
 rules of the userspace fabric; it leaves the NAT engine out, which would open
 host sockets. `oci_document` is one document a registry serves: a manifest or
 index, a config blob, a `Www-Authenticate` challenge, a reference.
+
+`FUZZ_TARGETS=archive just fuzz 60` runs the OCI layer survey and template
+unpacker in temporary storage without invoking `sqfstar`. Raw tar inputs
+get a fresh first-header checksum so path mutations reach both parsers.
+Gzip and zstd magic select compressed layers. Zstd also exercises compressed
+template import up to the end of staging. Decoded streams are limited to 2 MiB.
 
 `raspi_stage` is what the firmware stage of a Raspberry Pi reads from the SD
 card at each reset, which the guest can rewrite first: the first byte of an
@@ -123,7 +129,7 @@ Image4 file, and no seed with an Image4 header may be in the checkout (C2).
 The tests in `apfs/fuzzing/tests.rs` run the body for a fixed number of
 iterations over a seeded mutator and over random patches, in the merge bar.
 
-The `net_frame` and `oci_document` targets reach private modules of the main
+The `net_frame`, `archive` and `oci_document` targets reach private modules of the main
 crate, so their bodies are in
 `src/fuzzing.rs`, compiled under `--cfg fuzzing` (cargo-fuzz sets it) and in
 no other build. `fuzz/` is its own workspace: `Cargo.lock` here started as a

@@ -22,9 +22,50 @@ fn system_reset_flushes_vars_and_discards_pending_commands() {
     assert_eq!(read(&mut f, 123, 1), [0x42]);
     f.write(0x1000, &[0xd0]);
     assert_eq!(f.bytes[0x1000], 0xff);
+    drop(f);
     let mut reopened =
         Pflash::open(&dir.path().join("code"), &dir.path().join("vars"), false).unwrap();
     assert_eq!(read(&mut reopened, 123, 1), [0x42]);
+}
+
+#[test]
+fn restore_replaces_vars_and_keeps_exclusive_access() {
+    let (dir, mut f) = flash(false);
+    let vars = dir.path().join("vars");
+    let open = || Pflash::open(&dir.path().join("code"), &vars, false);
+    assert!(open().is_err());
+    let old = File::open(&vars).unwrap();
+    let mut state = f.save_state().unwrap();
+    state[16..].fill(0xaa);
+    f.restore_state(&state).unwrap();
+    assert!(!f.dirty);
+    assert!(open().is_err());
+    assert_eq!(std::fs::read(&vars).unwrap(), &state[16..]);
+    f.write(0, &[0x10]);
+    f.write(0, &[0x22]);
+    f.flush().unwrap();
+    drop(f);
+    let mut reopened = open().unwrap();
+    assert_eq!(read(&mut reopened, 0, 2), [0x22, 0xaa]);
+    let mut original = vec![0; VARS_SIZE];
+    old.read_exact_at(&mut original, 0).unwrap();
+    assert_eq!(original, vec![0xff; VARS_SIZE]);
+}
+
+#[test]
+fn restore_refuses_to_overwrite_a_replaced_store() {
+    let (dir, mut f) = flash(false);
+    let vars = dir.path().join("vars");
+    let original = dir.path().join("original");
+    std::fs::rename(&vars, &original).unwrap();
+    std::fs::write(&vars, vec![0xbb; VARS_SIZE]).unwrap();
+    let mut state = f.save_state().unwrap();
+    state[16..].fill(0xaa);
+    assert!(f.restore_state(&state).is_err());
+    assert_ne!(f.status & PROGRAM_ERROR, 0);
+    assert_eq!(read(&mut f, 0, 1), [0xff]);
+    assert_eq!(std::fs::read(original).unwrap(), vec![0xff; VARS_SIZE]);
+    assert_eq!(std::fs::read(vars).unwrap(), vec![0xbb; VARS_SIZE]);
 }
 
 #[test]

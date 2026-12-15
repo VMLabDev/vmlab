@@ -2588,13 +2588,8 @@ fn check_dev_arguments(
     issues: &mut IssueList,
 ) {
     if let Some(workspace) = &dev.workspace {
-        let host = root.join(workspace);
-        if !host.is_dir() {
-            issues.push(Issue::at(
-                dev.span,
-                format!("@dev workspace {} is not a directory", workspace.display()),
-            ));
-        } else if let Some(problem) = share_over_lab_state(root, &host) {
+        let state = crate::paths::lab_local_dir(root);
+        if let Err(problem) = crate::dev::workspace_root(root, workspace, &state) {
             issues.push(Issue::at(dev.span, format!("@dev workspace: {problem}")));
         }
     }
@@ -4053,8 +4048,26 @@ lab "l" {{
                 "{workspace} → {es:#?}"
             );
         }
-        // A directory beside the state directory is what a workspace is.
-        for workspace in ["src", "./src"] {
+        // N10: these paths reach directories that do not overlap state.
+        let outside = root.path().join("lab-other");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::create_dir(lab_root.join("~")).unwrap();
+        std::os::unix::fs::symlink(&outside, lab_root.join("escape")).unwrap();
+        std::os::unix::fs::symlink("src", lab_root.join("alias")).unwrap();
+        for workspace in [
+            outside.to_str().unwrap(),
+            "../lab-other",
+            "escape",
+            "~",
+            "src/../src",
+        ] {
+            let es = dev_errs(workspace);
+            assert!(
+                es.iter().any(|m| m.contains("below the lab root")),
+                "{workspace} → {es:#?}"
+            );
+        }
+        for workspace in ["src", "./src", "alias"] {
             let es = dev_errs(workspace);
             assert!(es.is_empty(), "{workspace} → {es:#?}");
         }

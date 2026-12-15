@@ -408,6 +408,39 @@ fn unsupported_keysyms_warn_once_per_connection_and_input_continues() {
 }
 
 #[test]
+fn pointer_motion_sends_only_button_changes_and_wheel_edges() {
+    let (server, _, messages) = channel_server();
+    let (a, mut b) = socket();
+    let serving = server.clone();
+    let worker = std::thread::spawn(move || serving.serve_rfb(a));
+    handshake(&mut b);
+    for mask in [0, 1, 1, 9, 9, 1, 0] {
+        b.write_all(&[5, mask, 0, 2, 0, 1]).unwrap();
+    }
+    key(&mut b, 0x61, false);
+    let mark = M::Key {
+        qcode: "a".into(),
+        down: false,
+    };
+    let events = up_to(&messages, &mark);
+    let transitions: Vec<_> = events
+        .into_iter()
+        .filter(|m| !matches!(m, M::PointerAbs { .. }))
+        .collect();
+    assert_eq!(
+        transitions,
+        [
+            M::Buttons { mask: 1 },
+            M::Scroll { dx: 0, dy: -1 },
+            M::Buttons { mask: 0 }
+        ]
+    );
+    drop(b);
+    let _ = worker.join().unwrap();
+    server.shutdown();
+}
+
+#[test]
 fn a_disconnect_releases_what_the_client_held() {
     let (server, _, messages) = channel_server();
     let (a, mut b) = socket();
