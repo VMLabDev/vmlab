@@ -470,9 +470,9 @@ review.
   `src/record`.
 - N8. Fixed in #2377. Image waits decode each reference on first use and
   reuse it across screen grabs until the call ends (`mod.rs`, `find_in_frame`).
-- N9. `RecordingHandle::stop` and `TerminalHandle::close` use a plain
-  `block_on` and are not cancellable (`record.rs`, `terminal.rs:135-141`). A
-  cancelled script that is inside one of them stops only when it returns.
+- N9. Fixed in #2508. Cancellation interrupts the wait in
+  `RecordingHandle::stop` and `TerminalHandle::close`, including terminal
+  closure on buffer overflow. The daemon finishes cleanup independently.
 - N10. A cancelled script unwinds while `Term` holds its state mutex, which
   poisons it (`terminal.rs:91`, `expect("term state")`). Nothing reads it
   after, since the run is over.

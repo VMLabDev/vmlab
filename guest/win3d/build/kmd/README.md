@@ -129,8 +129,14 @@ output deterministic.
   the driver has no ETW provider.
 - **Sources.** VirtioLib (`VirtIO/VirtIOPCICommon.c`, `VirtIOPCILegacy.c`,
   `VirtIOPCIModern.c`, `VirtIORing.c`, `VirtIORing-Packed.c`) is archived with
-  `llvm-lib`. The driver is 14 `.cpp` files from `viogpu/common/` and
+  `llvm-lib`. The driver is 15 `.cpp` files from `viogpu/common/` and
   `viogpu/viogpu3d/`, listed in the script.
+- **Static analysis.** Before compiling each patched VirtioLib and driver
+  source, the pinned clang runs its default static analyzer checks plus
+  `security.ArrayBound` with the same target, headers and defines, including
+  the trace setting. Review the diagnostic paths under `ANALYZE` in the
+  build log. Findings are warnings. An analyzer invocation that exits
+  nonzero stops the build. No reports enter the driver package.
 - **Resources.** `viogpu3d.rc` is UTF-16 and includes mixed-case headers. The
   script converts it to UTF-8, preprocesses it with clang (which has the
   overlay), and compiles the result with `llvm-rc /no-preprocess`.
@@ -284,8 +290,9 @@ timestamps from objects and the PE, and the helpers use
   reports problem code 0 ([docs/evidence/package/README.md](https://github.com/VMLabDev/vmlab-win3d/blob/229203dd8d82c261f4a7a676afb3259fc30ad9ff/docs/evidence/package/README.md)).
 - **Needs a 3D device.** The KMD requires `VIRTIO_GPU_F_VIRGL`, so it fails
   to start on a plain `virtio-vga`. Use vmlab's `gpu { mode = "vulkan" }`.
-- **No static analysis.** Upstream's tree has Static Driver Verifier scripts
-  (`RunSdv.bat`), which need Windows. This build runs none. clang runs with
-  `-Wno-error=incompatible-function-pointer-types` and several
-  MSVC-compatibility warnings off.
+- **Analysis limits.** Static Driver Verifier (`RunSdv.bat`) needs Windows.
+  Clang cannot establish that every user pointer was probed or that every
+  escape length calculation is safe. Both passes keep incompatible function
+  pointer types at warning severity. Only object compilation disables the
+  include, pragma and anonymous tag warnings for MSVC compatibility.
 - **x64 only.** The script builds no other architecture.
