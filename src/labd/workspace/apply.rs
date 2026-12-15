@@ -1761,13 +1761,14 @@ mod tests {
                     }
                 }
 
-                let writes = guest.writes();
+                let writes = guest.writes().len();
                 let done = pass(dir.path(), &guest, &mut ledger).await;
                 assert_eq!(done.left_standing, ["pkg"], "{done:?}");
                 assert_eq!(done.failures.len(), 1, "{done:?}");
                 assert_eq!(done.failures[0].path, "pkg");
                 assert!(!ledger.entries.contains_key("pkg"));
-                assert_eq!(guest.writes(), writes);
+                // Each pass prepares the root, but must stage no replacement.
+                assert_eq!(&guest.writes()[writes..], ["/src"]);
                 if to_host {
                     assert_eq!(std::fs::read(pkg.join("target/out")).unwrap(), b"built");
                 } else {
