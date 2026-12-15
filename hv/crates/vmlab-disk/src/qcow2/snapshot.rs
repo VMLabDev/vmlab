@@ -469,8 +469,8 @@ impl Qcow2Image {
         let clusters = self.l1_bytes_clusters(snap_l1_size);
         let offset = self.alloc_clusters_contiguous(clusters)?;
         let mut table = vec![0; (clusters * self.cluster_size) as usize];
-        for (slot, entry) in table.chunks_exact_mut(8).zip(&self.l1) {
-            slot.copy_from_slice(&entry.to_be_bytes());
+        for (slot, entry) in table.as_chunks_mut::<8>().0.iter_mut().zip(&self.l1) {
+            *slot = entry.to_be_bytes();
         }
         self.write_file(offset, &table)?;
         self.l1_table_offset = offset;
