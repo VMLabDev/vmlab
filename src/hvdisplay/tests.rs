@@ -616,8 +616,7 @@ fn input_gives_up_on_a_server_that_stops_reading() {
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
     let (stop, stopped) = std::sync::mpsc::channel::<()>();
     let server = std::thread::spawn(move || {
-        // Every connection gets its Hello and is then left unread: the
-        // client reconnects once after a failed write.
+        // Count connections so a replay cannot hide behind a second timeout.
         let mut held = Vec::new();
         listener.set_nonblocking(true).unwrap();
         loop {
@@ -639,18 +638,52 @@ fn input_gives_up_on_a_server_that_stops_reading() {
                     Err(std::sync::mpsc::TryRecvError::Empty) => {
                         std::thread::sleep(Duration::from_millis(5));
                     }
-                    _ => return,
+                    _ => return held.len(),
                 },
             }
         }
     });
     let mut input = InputConn::with_patience(path, Duration::from_millis(50));
-    // More than a socket holds unread, so the first try fills the socket and
-    // the one retry on a new connection fills that one.
+    // Several messages fit before a later write times out.
     let batch = vec![Message::Buttons { mask: 1 }; 1 << 18];
     let error = format!("{:#}", input.send(&batch).unwrap_err());
     assert!(error.contains("display.sock"), "{error}");
     drop(stop);
+    assert_eq!(server.join().unwrap(), 1, "replayed a partial batch");
+}
+
+#[test]
+fn idle_input_drains_led_reports_and_closes_on_drop() {
+    use vmlab_hv_display::{receive, send};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("display.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let (drained, done) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let timeout = Some(Duration::from_secs(5));
+        stream.set_read_timeout(timeout).unwrap();
+        stream.set_write_timeout(timeout).unwrap();
+        let hello = receive(&stream).unwrap().message;
+        send(&stream, &hello, &[]).unwrap();
+        let first = receive(&stream).unwrap().message;
+        assert_eq!(first, Message::Buttons { mask: 0 });
+        // More individual packets than the socket can hold without a reader.
+        for i in 0..8192 {
+            send(&stream, &Message::LedState { mask: i % 2 }, &[]).unwrap();
+        }
+        drained.send(()).unwrap();
+        let error = receive(&stream).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+        ));
+    });
+    let mut input = InputConn::new(path);
+    input.send(&[Message::Buttons { mask: 0 }]).unwrap();
+    done.recv().unwrap();
+    drop(input);
     server.join().unwrap();
 }
 

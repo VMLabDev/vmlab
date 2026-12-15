@@ -461,15 +461,12 @@ written down.
   `F_GET_SEALS` answers for it (a memfd or another shmem or hugetlbfs file)
   and it holds the whole surface (`pixel_buffer`); test
   `configure_refuses_a_buffer_that_is_not_shared_memory`.
-- N11. `InputConn::send` sends the whole batch again after a reconnect
-  (`src/hvdisplay.rs:215-234`). If the first connection failed after part of
-  the batch was delivered, those keys arrive twice. A restart of the
-  hypervisor, the usual cause, delivers nothing on the old connection.
-- N12. `InputConn` never reads (`src/hvdisplay.rs:200-203`). The server sends
-  a `LedState` for each LED change, so after a few hundred changes the
-  socket is full and that client's frames thread on the server stays in
-  `send`. It holds no lock there and input still flows, so no effect was
-  found.
+- N11. Fixed by #2438. `InputConn` reconnects once on a failed first
+  write. A later failure closes the connection and returns an error
+  without repeating earlier input.
+- N12. Fixed by #2438. Each `InputSession` drains LED reports on a
+  reader thread even while input is idle. Closing the socket wakes the
+  reader before the session joins it.
 - N13. Fixed in #2307. The recorder's `Core::rect` indexes complete BGRx
   pixels with `usize`. A truncated rectangle can no longer repeat the first
   pixel or panic when the source byte offset reaches 4 GiB.

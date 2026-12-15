@@ -522,14 +522,11 @@ No proving test, or not checked far enough to be a finding.
   without quoting it, and both sides of the handshake check it again. Tests
   `a_short_psk_is_refused` (`src/config/host.rs`) and
   `a_short_psk_is_refused_on_both_sides` (`src/supervisor/trunk_auth.rs`).
-- N6. A template definition's `login { password }` is written into the
-  store metadata (`src/template/meta.rs:511-512`) and into the OCI config
-  blob (`src/oci/config_blob.rs:153`), so a push publishes it. The schema
-  says the password is plain by decision. The manual should say that a push
-  publishes it. I did not read the manual.
-- N7. A pulled template's `logins` are not run through `check_logins`
-  (duplicate labels, two defaults). They are selectable on every clone that
-  declares none.
+- N6. Fixed by #2437. The login guide and template push reference warn
+  that publishing a template exposes its plaintext passwords in the OCI
+  config blob. PRD §19.2 specifies plaintext storage.
+- N7. Fixed by #2437. Store and OCI metadata imports call `check_logins`
+  to reject duplicate labels and multiple defaults before inheritance.
 - N8. `cpu_model` from a pulled template is passed as the start of the
   `-cpu` value (`src/qemu/cmdline.rs:512`). It can add CPU properties and
   nothing else. `cpus` and `memory` from a pulled template have no cap
@@ -557,9 +554,8 @@ No proving test, or not checked far enough to be a finding.
 - N14. A template definition's `cpus = 0` is accepted by the extractor
   (`src/config/extract.rs:999`, `:1095`), and `memory = 0` and `disk = 0` by
   `Reader::size`. I did not find the §5.1 check the comment refers to.
-- N15. `login.user` is any string, also empty or starting with `-`. On Linux
-  it reaches `su -l`. I did not read `guest/agent/src/unix/login.rs` to see
-  how the argument is passed.
+- N15. Fixed by #2437. Login validation rejects blank users, leading
+  hyphens and control characters before an account can reach `su -l`.
 - N16. Fixed by #2303. Host config loading checks the full PCI address
   and device and function ranges for `address` and `passthrough_functions`
   before sysfs lookup or passthrough (`src/config/host.rs`).
