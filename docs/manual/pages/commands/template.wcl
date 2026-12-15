@@ -19,6 +19,13 @@ page cmd_template {
     so it can be stopped from another terminal.
   DOC
 
+  p <<DOC
+    Template installs and registry logins sync the new files before putting
+    them in place, then sync the destination directory. If that last step
+    fails, the command reports an error. The change may already be visible
+    and could be lost on a power failure.
+  DOC
+
   code sh { source = "vmlab template <COMMAND>" }
 
   table {
