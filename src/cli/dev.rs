@@ -10,6 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use super::daemon::{self, remote};
 use super::lab::{effective_profile_name, lab_status, load_lab_here, rt};
+use super::text::shown;
 use crate::config::LabFile;
 use crate::dev::ResolvedDev;
 use crate::dev::select;
@@ -173,40 +174,6 @@ async fn sync_status(client: &LabClient, machine: &str) -> Result<WorkspaceSyncS
                  `@dev(workspace = …)`"
             )
         })
-}
-
-/// Text a guest had a hand in, as a terminal is given it.
-///
-/// A guest decides its own file names and file contents, and a name may hold
-/// any byte but `/` and NUL. Printed raw, an escape sequence in one clears the
-/// screen, moves the cursor or writes the clipboard, and a newline prints a
-/// line that reads as vmlab's own — on the verbs where a developer decides
-/// which copy wins. So every control character is written out as the escape
-/// Rust would spell it with (`\u{1b}`, `\n`), and so are the format characters
-/// that reorder a line or end one. `keep` names the ones the caller lays out
-/// itself.
-fn shown<'a>(text: &'a str, keep: &[char]) -> std::borrow::Cow<'a, str> {
-    let steers = |c: char| {
-        !keep.contains(&c)
-            && (c.is_control()
-                || matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}')
-                || ('\u{2028}'..='\u{202e}').contains(&c)
-                || ('\u{2066}'..='\u{2069}').contains(&c))
-    };
-    if !text.chars().any(steers) {
-        return std::borrow::Cow::Borrowed(text);
-    }
-    let mut out = String::with_capacity(text.len() + 8);
-    for c in text.chars() {
-        match c {
-            c if !steers(c) => out.push(c),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push_str(&format!("\\u{{{:x}}}", c as u32)),
-        }
-    }
-    std::borrow::Cow::Owned(out)
 }
 
 /// A path, or one sentence of the daemon's that may quote a path or a guest's
