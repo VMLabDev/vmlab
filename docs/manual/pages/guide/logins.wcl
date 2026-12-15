@@ -50,9 +50,10 @@ That decision buys the absence of a credential store, a login verb and a
 credential API. vmlab is not a security boundary between you and your guests.
 DOC
 
-  p "`vmlab validate` adds four rules the schema cannot express:"
+  p "`vmlab validate` checks the following login rules."
 
   list {
+    li "Each login needs a unique label. The `user` must contain a non-whitespace character, cannot start with a hyphen after leading whitespace and cannot contain control characters."
     li "A `login` with no `password` on a Windows-family profile is an error. The agent is SYSTEM and every credential-free logon route is one Windows disqualifies."
     li "`elevated` on a Linux-family or macOS-family profile is an error. Root is root, and a non-root user cannot be elevated without sudo. The macOS agent is root too, so a macOS `login` needs no `password`."
     li "More than one `login` with `default = true` on a machine is an error naming both."
@@ -64,6 +65,10 @@ DOC
   p <<'DOC'
 A template may declare the same `login` blocks for accounts its build creates.
 The build stores them, including their plaintext passwords, in `template.wcl`.
+`vmlab template push` publishes those passwords in the OCI config blob.
+Use only disposable lab credentials that everyone with read access may see.
+When loading a template, vmlab checks account names, rejects duplicate login
+labels and allows at most one login marked as the default.
 A machine that declares no logins inherits the template's logins in declaration
 order. If the machine declares any logins, it inherits none: the two lists are
 never merged. Machine information marks an inherited login's origin as `template`.

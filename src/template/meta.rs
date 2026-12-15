@@ -497,7 +497,7 @@ impl TemplateMeta {
         };
         crate::config::block::place(&doc, &mut issues, true);
         let meta = finish(name, source, issues, meta)?;
-        meta.ensure_login_surface()?;
+        meta.ensure_logins()?;
         Ok(meta)
     }
 
@@ -525,8 +525,9 @@ impl TemplateMeta {
         Ok(())
     }
 
-    /// Logins use surface 6 even where the template embeds no script.
-    pub(crate) fn ensure_login_surface(&self) -> Result<()> {
+    /// Store and registry imports bypass lab validation. Check the login
+    /// declarations here, even when the template embeds no script.
+    pub(crate) fn ensure_logins(&self) -> Result<()> {
         if !self.logins.is_empty() {
             if self
                 .wscript_surface
@@ -544,6 +545,17 @@ impl TemplateMeta {
                 self.wscript_surface,
             )
             .map_err(anyhow::Error::msg)?;
+            let mut issues = Vec::new();
+            crate::config::validate::check_logins(
+                "template",
+                &self.name,
+                &self.logins,
+                None,
+                &mut issues,
+            );
+            if let Some(issue) = issues.first() {
+                bail!("{}", issue.message);
+            }
         }
         Ok(())
     }
@@ -1002,7 +1014,7 @@ login "dev" { user = "dev" }
         let effective = meta.effective(Some(&variant));
         assert_eq!(effective.logins.len(), 1);
         assert_eq!(effective.wscript_surface, Some(6.into()));
-        effective.ensure_login_surface().unwrap();
+        effective.ensure_logins().unwrap();
     }
 
     fn full_meta() -> TemplateMeta {
