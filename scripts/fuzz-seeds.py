@@ -261,3 +261,57 @@ io = struct.pack("<QQII", 1, 0, 4096, 0) + bytes(16)
     fuse_request(UNLINK, 10, 1, b"hard\0")))
 (fuse / "read-only").write_bytes(fuse_session(
     fuse_request(CREATE, 1, 1, struct.pack("<IIII", 0o102, 0o100644, 0, 0) + b"new\0"), flags=1))
+
+# rfb_client: a mode byte (even streams, odd captures), then a server's
+# bytes: the version, security None, a 4x2 ServerInit named "test".
+rfb = root / "rfb_client" / "corpus"
+rfb.mkdir(parents=True, exist_ok=True)
+
+
+def rfb_rect(x, y, w, h, encoding, payload=b""):
+    return struct.pack(">HHHHi", x, y, w, h, encoding) + payload
+
+
+def rfb_update(*rects):
+    return struct.pack(">BBH", 0, 0, len(rects)) + b"".join(rects)
+
+
+rfb_hello = (b"RFB 003.008\n" + bytes([1, 1]) + struct.pack(">I", 0)
+             + struct.pack(">HH", 4, 2) + bytes([32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0])
+             + struct.pack(">I", 4) + b"test")
+screen = rfb_rect(0, 0, 4, 2, 0, bytes(range(32)))
+(rfb / "capture").write_bytes(b"\x01" + rfb_hello + bytes([2]) + rfb_update(screen))
+(rfb / "capture-resize").write_bytes(
+    b"\x01" + rfb_hello + rfb_update(rfb_rect(0, 0, 2, 2, -223))
+    + rfb_update(rfb_rect(0, 0, 2, 2, 0, bytes(16))))
+(rfb / "stream").write_bytes(
+    b"\x00" + rfb_hello
+    + rfb_update(screen, rfb_rect(1, 1, 2, 2, -314, struct.pack(">i", 0) + bytes([9, 8, 7, 255] * 4)),
+                 rfb_rect(0, 0, 2, 2, -239, bytes(16) + bytes([0x80, 0x40])),
+                 rfb_rect(0, 0, 0, 0, -261, b"\x01"), rfb_rect(0, 0, 0, 0, -224))
+    + bytes([2]) + struct.pack(">BBBBI", 3, 0, 0, 0, 3) + b"cut"
+    + struct.pack(">BBHH", 1, 0, 0, 1) + bytes(6)
+    + rfb_update(rfb_rect(0, 0, 8, 4, -223)) + rfb_update(rfb_rect(0, 0, 8, 4, 0, bytes(128))))
+(rfb / "refused").write_bytes(b"\x00RFB 003.008\n\x00" + struct.pack(">I", 6) + b"denied")
+
+# record_core: fps, idle compression, wait-for-frame, then events, each a
+# 2-byte clock step and an opcode.
+core = root / "record_core" / "corpus"
+core.mkdir(parents=True, exist_ok=True)
+
+
+def core_event(step, op, body=b""):
+    return struct.pack(">HB", step, op) + body
+
+
+(core / "session").write_bytes(
+    bytes([29, 2]) + struct.pack(">H", 200) + bytes([0])
+    + core_event(0, 0, struct.pack(">HH", 8, 4))
+    + core_event(100, 3, struct.pack(">HHHHH", 0, 0, 8, 4, 128) + bytes(range(128)))
+    + core_event(100, 4, struct.pack(">HHHHB", 1, 1, 2, 2, 1) + bytes([200, 100, 50, 255] * 4))
+    + core_event(100, 6, struct.pack(">iiB", 4, 2, 1))
+    + core_event(100, 7, bytes([3, 1]) + struct.pack(">i", 3) + bytes([1]) + struct.pack(">i", 1))
+    + core_event(2000, 8)
+    + core_event(100, 2, struct.pack(">HH", 16, 9))
+    + core_event(100, 5, struct.pack(">HHHHB", 0, 0, 0, 3, 1))
+    + core_event(100, 1) + core_event(30000, 8) + core_event(0, 9))
