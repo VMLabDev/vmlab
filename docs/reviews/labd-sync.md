@@ -485,9 +485,9 @@ consequences that the lead may want stated.
 - **N10. `dev sync diff` joins the caller's path onto both roots with no
   check** (`diff.rs:145-146`). The caller is the host user, so this is not a
   boundary.
-- **N11. The agent's `Digest` follows a final symlink**
-  (`guest/agent/src/fileops.rs:471-475`), where every other call of the syncer
-  does not. The effect stays in the guest.
+- **N11. Fixed in #2500.** The agent keeps the final component during path
+  resolution and refuses links at digest open. Covered by
+  `fileops_digest_refuses_a_final_symlink`.
 - **N12. Fixed by `f217dd2c6`, verified in #2442.** Named writes bypass
   matching size and mtime on both sides. The test
   `watcher_events_detect_edits_with_unchanged_size_and_mtime` covers both

@@ -159,7 +159,7 @@ pub enum Op {
     /// [`Reply::Digest`]. This is what keeps the whole-file transfer's
     /// strongest property when it retires: a push and a pull still verify
     /// what actually landed, and the workspace syncer leans on the same
-    /// answer for change detection (§19.6).
+    /// answer for change detection (§19.6). A final symlink is refused.
     Digest { path: String },
 }
 

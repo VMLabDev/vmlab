@@ -1957,6 +1957,8 @@ silent regression: **`fileops` carries a `digest` request**, preserving the
 guest-computed verification that today's transfer offers (and which the syncer
 then leans on heavily), and **`mode` moves to `open`/`setstat`**, keeping "Unix
 permission bits, ignored on Windows".
+The `digest` request refuses a symlink in the final path component. The
+syncer uses `readlink` to hash the link target string instead (§19.6).
 
 **A file channel that goes silent fails, and says so.** Every request on a
 `fileops` channel runs under a **progress watchdog**: once nothing at all has

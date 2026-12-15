@@ -1071,6 +1071,32 @@ fn fileops_caps_handles_and_refuses_an_overflowing_offset() {
     mux.remove(30);
 }
 
+#[cfg(unix)]
+#[test]
+fn fileops_digest_refuses_a_final_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("file"), b"abc").unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink("file", &link).unwrap();
+    let (mux, mut cap) = capture_mux();
+    open(
+        &mux,
+        &platform(),
+        HostMsg::OpenFileOps { id: 9, logon: None },
+    );
+    assert_eq!(cap.ctrl(), AgentMsg::Opened { id: 9 });
+    ask(
+        &mux,
+        9,
+        1,
+        Op::Digest {
+            path: link.to_str().unwrap().into(),
+        },
+    );
+    assert!(matches!(cap.fileops(9).0.reply, Reply::Error { .. }));
+    mux.remove(9);
+}
+
 /// Review F8 (guest agents): the file session refuses what is not a file
 /// with an end. A FIFO would hold a worker in `open(2)` until a peer came,
 /// and a digest of `/dev/zero` would read for the life of the agent; a
