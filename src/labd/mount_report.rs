@@ -113,19 +113,21 @@ impl MountReport {
     ) {
         let mut inner = self.lock();
         inner.window = window;
-        inner.shares = shares
-            .into_iter()
-            .map(|share| {
-                (
-                    share.to_string(),
-                    ShareState::Mounting {
-                        attempt: 0,
-                        elapsed: Duration::ZERO,
-                        last: None,
-                    },
-                )
-            })
-            .collect();
+        // A share deferred by reload has no guest command. Keep its reason
+        // when the guest plan replaces the declared names.
+        inner
+            .shares
+            .retain(|_, state| matches!(state, ShareState::Unmountable(_)));
+        for share in shares {
+            inner.shares.insert(
+                share.to_string(),
+                ShareState::Mounting {
+                    attempt: 0,
+                    elapsed: Duration::ZERO,
+                    last: None,
+                },
+            );
+        }
         inner.notes.extend(unsupported.iter().cloned());
     }
 

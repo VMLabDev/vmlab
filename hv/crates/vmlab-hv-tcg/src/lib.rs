@@ -610,12 +610,12 @@ impl<'a, M: Memory> Interpreter<'a, M> {
         }
         if matches!(name, "zext_decode" | "zext_decode_compressed")
             && self.recorder.is_none()
-            && let Some(address) = self.fetch_address
+            && self.fetch_address.is_some()
             && self.decode_dependencies.cacheable
         {
+            // Fetch already supplied the bits. Cacheable decoders cannot
+            // access memory, and any PC dependency is part of the context.
             let key = decode::CacheKey {
-                address,
-                generation: self.memory.generation(),
                 compressed: name == "zext_decode_compressed",
                 instruction: args[0].u64()? as u32,
                 context: self.decode_dependencies.snapshot(&self.globals),
@@ -629,8 +629,9 @@ impl<'a, M: Memory> Interpreter<'a, M> {
             }
             // An exception or an observable decoder write must run again on
             // the next access; memoization must not suppress its effects.
-            if key.context == self.decode_dependencies.snapshot(&self.globals)
-                && key.generation == self.memory.generation()
+            if self
+                .decode_dependencies
+                .unchanged(&self.globals, &key.context)
             {
                 self.decode_cache.insert(key, value.clone());
             }
