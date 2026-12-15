@@ -465,7 +465,9 @@ These have no test proposed, so they are not in the list.
   cannot read it cannot be verified after the pull. Mode-only changes never
   sync, so a later `chmod` on one side does not repair the other. Not run: the
   fake guest does not model modes.
-- **N15. The prune list also covers a file.** The agent drops every report at
+- **N15. The prune list also covers a file.** Fixed in #2400. The agent now
+  checks the kind at the prefix and reports files and tombstones while
+  skipping directory contents. Previously the agent dropped every report at
   or below a prefix (`guest/agent/src/watch/mod.rs:177-183`). A prefix comes
   from the rule text and is kept when the name is ignored as a directory
   (`ignore.rs:422`). With the rule `build/` and a synced file named `build`,
