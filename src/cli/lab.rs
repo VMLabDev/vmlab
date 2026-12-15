@@ -563,39 +563,36 @@ fn refuse_destroy_over_guest_work(lab_local: &std::path::Path, discard: bool) ->
 pub fn cmd_destroy(discard: bool) -> Result<()> {
     rt()?.block_on(async {
         let (name, root) = current_lab()?;
-        // Destroy needs a daemon (to stop VMs and delete state) even if one
-        // isn't currently running — .vmlab may still hold clones.
-        let lab_local = crate::paths::lab_local_dir(&root);
-        match daemon::try_own_lab_daemon(&name, &root).await? {
-            Some(client) => {
-                client
-                    .send(LabRequest::Destroy { discard })
-                    .await
-                    .map_err(remote)?;
-            }
-            None if lab_local.exists() => {
-                refuse_destroy_under_freeze(&root).await?;
-                refuse_destroy_over_guest_work(&lab_local, discard)?;
-                // A daemon that does not answer may still be starting, or
-                // have lost its socket file, and it holds the lab's state
-                // open. The release waits for a start and stops such a
-                // daemon before the directory goes.
-                release_for_destroy(&name, Some(&lab_local)).await?;
-                std::fs::remove_dir_all(&lab_local)
-                    .with_context(|| format!("removing {}", lab_local.display()))?;
-                crate::freeze::ports::release_worktree(&root)?;
-                println!("lab \"{name}\" destroyed");
-                return Ok(());
-            }
-            // Nothing materialised, but a worktree lab may still hold a port
-            // slot (§21.7).
-            None => crate::freeze::ports::release_worktree(&root)?,
+        if let Some(client) = daemon::try_own_lab_daemon(&name, &root).await? {
+            client
+                .send(LabRequest::Destroy { discard })
+                .await
+                .map_err(remote)?;
+            release_for_destroy(&name, None).await?;
+        } else {
+            destroy_offline(&name, &root, discard).await?;
         }
-        // Reap the lab daemon.
-        release_for_destroy(&name, None).await?;
         println!("lab \"{name}\" destroyed");
         Ok(())
     })
+}
+
+async fn destroy_offline(name: &str, root: &std::path::Path, discard: bool) -> Result<()> {
+    let lab_local = crate::paths::lab_local_dir(root);
+    let materialised = lab_local.try_exists()?;
+    if materialised {
+        refuse_destroy_under_freeze(root).await?;
+        refuse_destroy_over_guest_work(&lab_local, discard)?;
+    }
+    // A silent daemon may still be starting or have left guests running.
+    // Reap them before deleting either their disks or their sockets.
+    release_for_destroy(name, materialised.then_some(&lab_local)).await?;
+    crate::paths::remove_machine_runtime_dirs(name);
+    if materialised {
+        std::fs::remove_dir_all(&lab_local)
+            .with_context(|| format!("removing {}", lab_local.display()))?;
+    }
+    crate::freeze::ports::release_worktree(root)
 }
 
 /// The release a destroy asks of the supervisor, which reaps the lab's daemon
@@ -1412,39 +1409,16 @@ fn cmd_lab_destroy(name: &str, discard: bool) -> Result<()> {
     rt()?.block_on(async {
         let labs = registry_labs().await?;
         let root = root_for(&labs, name);
-        match daemon::try_lab_daemon(name).await? {
-            Some(client) => {
-                client
-                    .send(LabRequest::Destroy { discard })
-                    .await
-                    .map_err(remote)?;
-            }
-            None => match &root {
-                // No daemon, but .vmlab may still hold clones to clean up.
-                Some(root) => {
-                    let lab_local = crate::paths::lab_local_dir(root);
-                    if lab_local.exists() {
-                        refuse_destroy_under_freeze(root).await?;
-                        refuse_destroy_over_guest_work(&lab_local, discard)?;
-                        // As `cmd_destroy`: a daemon that does not answer may
-                        // be starting or have crashed over running guests,
-                        // and the release stops both before the directory
-                        // goes.
-                        release_for_destroy(name, Some(&lab_local)).await?;
-                        std::fs::remove_dir_all(&lab_local)
-                            .with_context(|| format!("removing {}", lab_local.display()))?;
-                        // A worktree lab's port slot goes back to the family (§21.7).
-                        crate::freeze::ports::release_worktree(root)?;
-                        println!("lab \"{name}\" destroyed");
-                        return Ok(());
-                    }
-                    crate::freeze::ports::release_worktree(root)?;
-                }
-                None => bail!("lab \"{name}\" is not running"),
-            },
+        if let Some(client) = daemon::try_lab_daemon(name).await? {
+            client
+                .send(LabRequest::Destroy { discard })
+                .await
+                .map_err(remote)?;
+            release_for_destroy(name, None).await?;
+        } else {
+            let root = root.ok_or_else(|| anyhow!("lab \"{name}\" is not running"))?;
+            destroy_offline(name, &root, discard).await?;
         }
-        // Reap the lab daemon.
-        release_for_destroy(name, None).await?;
         println!("lab \"{name}\" destroyed");
         Ok(())
     })
@@ -3720,6 +3694,11 @@ mod tests {
         run_destroy_helper("lab-destroy-order");
     }
 
+    #[test]
+    fn offline_destroy_removes_machine_runtime_dirs() {
+        run_destroy_helper("destroy-order");
+    }
+
     /// Lab-lifecycle F22: `vmlab destroy` discarded the release's result, so
     /// a release that failed (a daemon that survives SIGKILL, an orphan that
     /// cannot be killed) was followed by the removal and "destroyed".
@@ -3755,7 +3734,17 @@ mod tests {
         std::fs::write(lab_local.join("vms/a/disk.qcow2"), b"disk").unwrap();
 
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let fail = case != "lab-destroy-order";
+        use crate::paths::{MachineKind, lab_socket, machine_runtime_dir};
+        let vm = machine_runtime_dir("l", MachineKind::Vm, "a");
+        let container = machine_runtime_dir("l", MachineKind::Container, &"c".repeat(63));
+        let other = machine_runtime_dir("other", MachineKind::Vm, "a");
+        for dir in [&vm, &container, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("agent.sock"), b"").unwrap();
+        }
+        let control = lab_socket("l");
+        std::fs::write(&control, b"").unwrap();
+        let fail = case.ends_with("failed-release");
         let serving = tokio::runtime::Runtime::new().unwrap();
         let _server = serving
             .block_on(crate::proto::server::Server::bind(
@@ -3769,7 +3758,7 @@ mod tests {
             .unwrap();
 
         let result = match case.as_str() {
-            "destroy-failed-release" => {
+            "destroy-order" | "destroy-failed-release" => {
                 std::env::set_current_dir(&root).unwrap();
                 super::cmd_destroy(false)
             }
@@ -3794,6 +3783,12 @@ mod tests {
         } else {
             result.expect("the destroy failed");
             assert!(!lab_local.exists(), "the lab directory is still there");
+        }
+        assert!(control.exists());
+        assert!(other.join("agent.sock").exists());
+        for dir in [vm, container] {
+            assert_eq!(dir.exists(), fail, "{}", dir.display());
+            assert_eq!(dir.join("agent.sock").exists(), fail);
         }
     }
 }

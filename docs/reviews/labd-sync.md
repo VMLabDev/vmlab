@@ -462,9 +462,10 @@ consequences that the lead may want stated.
   (`syncer.rs:1232`, `watcher.rs:235-241`). No event is emitted, the syncer
   stays in the running map, and a `dev sync` verb then waits 120 s. A `poll`
   or `read` error other than `EINTR` and `EAGAIN` gets there.
-- **N5. Every walk hashes both trees in full** (`syncer.rs:1628-1629` clears
-  the scan cache). With F1's triggers (each new host directory, each guest
-  directory rename) that is a full hash for a `mkdir`.
+- **N5. Fixed in #2442.** A named host directory event invalidates its
+  subtree. An overflow or disconnect invalidates the affected side. The walk
+  reuses other matching regular-file hashes. Startup checks both trees
+  because neither watch covered the gap.
 - **N6. Fixed in #2330.** `Ledger::save` syncs the temporary file before
   rename and the directory afterwards so a host crash after a successful save
   preserves `reseed_owed` and `halted`. A regression test injects failures
@@ -486,8 +487,10 @@ consequences that the lead may want stated.
 - **N11. The agent's `Digest` follows a final symlink**
   (`guest/agent/src/fileops.rs:471-475`), where every other call of the syncer
   does not. The effect stays in the guest.
-- **N12. The `(size, mtime)` pre-filter has git's "racily clean" gap.** A
-  second write of the same size in the same timestamp tick as the hash is not
-  seen until the file changes again. The quiet period makes this unlikely.
+- **N12. Fixed by `f217dd2c6`, verified in #2442.** Named writes bypass
+  matching size and mtime on both sides. The test
+  `watcher_events_detect_edits_with_unchanged_size_and_mtime` covers both
+  directions and overflow. #2442 also tests a dirty guest file during a
+  host directory walk.
 - **N13. The flush path sleeps `QUIET` without watching `stop`**
   (`syncer.rs:1024`). A stop waits up to 250 ms more.

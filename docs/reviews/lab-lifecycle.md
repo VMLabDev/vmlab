@@ -593,7 +593,10 @@ they are consequences of a finding above.
   releases the name without a failed entry or a crash event.
 - N7. Fixed by card #2329. A silent supervisor times out after 10 seconds
   and the CLI names the supervisor log. See also lab-lifecycle-2 N9.
-- N8. The daemon-less branch of `cmd_destroy` and `cmd_lab_destroy` removes
+- N8. **Fixed in #2441.** Both offline verbs already released the lab
+  before removing its state. They now also remove the VM and container
+  runtime directories after release succeeds, leaving the control socket
+  alone. Original finding: the daemon-less branch of `cmd_destroy` and `cmd_lab_destroy` removes
   the lab directory before the release that reaps orphaned hypervisors
   (`src/cli/lab.rs:500-513`, `:1320-1341`), and it does not remove the
   machines' runtime directories that `lab.destroy` removes
