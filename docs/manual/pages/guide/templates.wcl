@@ -572,6 +572,16 @@ SRC
     `from` does the same for a larger FAT disk.
   DOC
 
+  p <<DOC
+    `vmlab validate` checks volume labels. ISO labels allow 1 to 32 printable
+    ASCII characters. Floppy labels allow 1 to 11 ASCII letters, digits,
+    spaces, underscores or hyphens. Lowercase letters become uppercase.
+    ISO builds reject file or folder names longer than 64 UTF-16 code
+    units to prevent Joliet truncation. Floppy builds reject names that
+    differ only in case in the same folder. The root holds 224 entries.
+    A label takes one entry and long names take extra entries.
+  DOC
+
   h2 "Linked clones and scratch VMs"
 
   p <<DOC

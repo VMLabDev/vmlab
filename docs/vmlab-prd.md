@@ -544,6 +544,8 @@ A failed variant build reports which variant failed and stops; the base and ever
 
 `vmlab` can build **ISO and floppy images from folders on disk**, declared inline in template/VM blocks (`media { type = "iso" from = "./unattend/" }`). Built images land in `.vmlab/` and are content-addressed so unchanged folders reuse cached images. Primary use: unattend/answer files, driver bundles, agent installers, payload delivery to guests with no network. A built image is shared by every machine that names the folder, so a guest never writes to it: an ISO is attached read-only, and a floppy, which is writable, is attached as the machine's own copy, kept with its disks.
 
+`vmlab validate` checks optional media labels. ISO labels contain 1–32 printable ASCII characters. Floppy labels contain 1–11 ASCII letters, digits, spaces, underscores or hyphens and use uppercase for both caching and formatting. ISO builds reject any source path component inside the folder exceeding 64 UTF-16 code units to prevent Joliet truncation. Floppy builds reject case collisions within a directory and check the 224 root entries and data clusters, counting the label, VFAT long names and subdirectory growth.
+
 Media builds follow symbolic links to regular files and directories. A directory cycle or a special file such as a FIFO or device stops the build with an error. The cache hashes the original bytes of each relative path, including names outside UTF-8.
 
 The media cache directory has mode 0700. Images and machine floppy copies have mode 0600, including on reuse. Source permissions stay unchanged. Each successful media lookup or build collects interrupted builds and images last accessed at least 30 days ago, together with their seals.

@@ -4,6 +4,7 @@
 //! copies the folder contents in with `mcopy -s`. mcopy handles VFAT long
 //! names itself; failures surface mtools stderr verbatim.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -29,7 +30,7 @@ pub fn build_floppy(src_folder: &Path, out: &Path, label: Option<&str>) -> Resul
         src_folder.display()
     );
     let label = label.map(validate_floppy_label).transpose()?;
-    check_capacity(src_folder)?;
+    check_capacity(src_folder, label.is_some())?;
 
     // Blank image first; mformat formats in place.
     fs::write(out, vec![0u8; FLOPPY_IMAGE_BYTES as usize])
@@ -76,30 +77,70 @@ fn run_mtool(mut cmd: Command, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Errors if the folder contents cannot fit the floppy's FAT12 data area,
-/// reporting the overage. Sizes are rounded up to whole 512-byte clusters
-/// and each subdirectory is charged one cluster for its entries.
-fn check_capacity(src_folder: &Path) -> Result<()> {
-    let used: u64 = super::hash::source_entries(src_folder)?
-        .iter()
-        .map(|entry| match entry.file_len {
-            Some(len) => len.div_ceil(SECTOR) * SECTOR,
-            None => SECTOR,
-        })
-        .sum();
+/// FAT can mark the stem and extension lowercase independently. Mixed
+/// case within either part needs a VFAT name in addition to the alias.
+fn directory_slots(name: &str) -> u64 {
+    let short_part = |part: &str| {
+        part.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"$%'-_@~`!(){}^#&".contains(&b))
+            && !(part.bytes().any(|b| b.is_ascii_lowercase())
+                && part.bytes().any(|b| b.is_ascii_uppercase()))
+    };
+    let (stem, ext) = name.split_once('.').unwrap_or((name, ""));
+    if (1..=8).contains(&stem.len()) && ext.len() <= 3 && short_part(stem) && short_part(ext) {
+        1
+    } else {
+        1 + (name.encode_utf16().count() as u64).div_ceil(13)
+    }
+}
+
+/// The root has 14 dedicated sectors. Subdirectories use data clusters
+/// for their 32-byte records, including "." and "..".
+fn check_capacity(src_folder: &Path, labelled: bool) -> Result<()> {
+    let entries = super::hash::source_entries(src_folder)?;
+    let root = Path::new("");
+    let mut slots = HashMap::from([(root, u64::from(labelled))]);
+    let mut names = HashSet::new();
+    let mut clusters = 0u128;
+    for entry in &entries {
+        let path = &entry.rel;
+        let parent = path.parent().unwrap();
+        let name = path.file_name().unwrap().to_string_lossy();
+        ensure!(
+            names.insert((parent, name.to_uppercase())),
+            "case-insensitive FAT12 name collision at {}",
+            path.display()
+        );
+        *slots.entry(parent).or_default() += directory_slots(&name);
+        if let Some(len) = entry.file_len {
+            clusters += u128::from(len.div_ceil(SECTOR));
+        } else {
+            *slots.entry(path.as_path()).or_default() += 2;
+        }
+    }
+    let root_slots = slots.remove(root).unwrap();
     ensure!(
-        used <= FLOPPY_DATA_BYTES,
+        root_slots <= 224,
+        "FAT12 root directory of {} needs {root_slots} entries, maximum is 224",
+        src_folder.display()
+    );
+    for count in slots.values() {
+        clusters += u128::from(count.div_ceil(SECTOR / 32));
+    }
+    let used = clusters * u128::from(SECTOR);
+    ensure!(
+        used <= u128::from(FLOPPY_DATA_BYTES),
         "contents of {} need {used} bytes after FAT12 cluster rounding, but a 1.44MB floppy \
          holds {FLOPPY_DATA_BYTES} bytes: {} bytes over capacity",
         src_folder.display(),
-        used - FLOPPY_DATA_BYTES
+        used - u128::from(FLOPPY_DATA_BYTES)
     );
     Ok(())
 }
 
 /// Validates a FAT volume label: at most 11 characters, uppercased, from a
 /// conservative character set. Returns the uppercased label.
-fn validate_floppy_label(label: &str) -> Result<String> {
+pub(super) fn validate_floppy_label(label: &str) -> Result<String> {
     ensure!(!label.is_empty(), "floppy label must not be empty");
     ensure!(
         label.len() <= FLOPPY_LABEL_MAX,
@@ -151,6 +192,48 @@ mod tests {
         assert!(listing.contains("hello"), "listing: {listing}");
         assert!(listing.contains("payload"), "listing: {listing}");
         assert!(listing.contains("nested"), "listing: {listing}");
+    }
+
+    #[test]
+    fn root_counts_long_names_and_volume_label() {
+        let src = tempfile::tempdir().unwrap();
+        for i in 0..221 {
+            fs::write(src.path().join(format!("f{i}.txt")), []).unwrap();
+        }
+        fs::write(src.path().join("longfilename.txt"), []).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let img = out.path().join("media.img");
+        let err = build_floppy(src.path(), &img, Some("BOOT")).unwrap_err();
+        assert!(err.to_string().contains("225 entries"), "{err}");
+        assert!(!img.exists());
+        build_floppy(src.path(), &img, None).unwrap();
+    }
+
+    #[test]
+    fn subdirectory_grows_past_one_cluster() {
+        let src = tempfile::tempdir().unwrap();
+        let dir = src.path().join("dir");
+        fs::create_dir(&dir).unwrap();
+        fs::File::create(src.path().join("full"))
+            .unwrap()
+            .set_len(FLOPPY_DATA_BYTES - SECTOR)
+            .unwrap();
+        for i in 0..14 {
+            fs::write(dir.join(format!("f{i}")), []).unwrap();
+        }
+        check_capacity(src.path(), false).unwrap();
+        fs::write(dir.join("extra"), []).unwrap();
+        let err = check_capacity(src.path(), false).unwrap_err();
+        assert!(err.to_string().contains("512 bytes over capacity"), "{err}");
+    }
+
+    #[test]
+    fn rejects_case_collisions_within_a_directory() {
+        let src = tempfile::tempdir().unwrap();
+        fs::write(src.path().join("Mixed.txt"), []).unwrap();
+        fs::write(src.path().join("mixed.txt"), []).unwrap();
+        let err = check_capacity(src.path(), false).unwrap_err();
+        assert!(err.to_string().contains("name collision"), "{err}");
     }
 
     #[test]
