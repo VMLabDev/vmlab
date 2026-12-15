@@ -429,10 +429,14 @@ written down.
   incremental request even when no pixel changed (`display/rfb.rs:210-216`,
   `250-275`). Both loops also clone the shape on every pass (`core.rs:546`,
   `rfb.rs:200`). This is load, not a wrong picture.
+  Fixed by card #2394. Native moves send only CursorState. RFB tracks shape
+  and visibility. Both loops share cursor pixels across snapshots.
 - N7. `native_frames` retries at once, with no wait, when the CPU readback
   returns `WouldBlock` (`display/core.rs:710-719`). The loop turns at full
   speed until the readback works. The other retry in the same function waits
   1 ms (`617-620`).
+  Fixed by card #2394. A blocked readback releases the slot and buffer
+  guard before waiting 1 ms to retry.
 - N8. `VncClient::connect` has no timeout (`src/vnc.rs:89-136`), and
   `Display::vnc` opens a new connection for each operation
   (`src/labd/display/mod.rs:116-118`). A QEMU that accepts and does not
