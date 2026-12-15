@@ -4228,16 +4228,12 @@ impl LabRuntime {
     }
 
     /// Say which side wins at halted paths and carry it out (§19.6).
-    ///
-    /// `--all` is expanded **here**, from the halt the daemon is holding,
-    /// rather than from a list the client assembled: a client's list is a
-    /// snapshot of a projection it polled, and resolving against a stale one
-    /// would be a developer answering a question that has since changed.
     pub async fn workspace_resolve(
         &self,
         machine: &str,
         paths: Vec<String>,
         all: bool,
+        halt_digest: Option<&str>,
         winner: &str,
     ) -> Result<crate::status::WorkspaceSyncStatus> {
         let winner = crate::labd::workspace::plan::Winner::parse(winner).ok_or_else(|| {
@@ -4246,17 +4242,10 @@ impl LabRuntime {
             )
         })?;
         let syncer = self.workspaces.expect(machine).await?;
-        let paths = match all {
-            true => syncer.halted_paths(),
-            false => paths,
-        };
-        if paths.is_empty() {
-            anyhow::bail!(
-                "there is nothing to resolve on \"{machine}\": its workspace is not halted, or the \
-                 halt cleared while you were deciding"
-            );
+        if all != halt_digest.is_some() || (all && !paths.is_empty()) {
+            anyhow::bail!("`--all` requires the preview digest and no named paths");
         }
-        Ok(syncer.resolve(paths, winner).await?.project())
+        Ok(syncer.resolve(paths, halt_digest, winner).await?.project())
     }
 
     /// Bring the guest's copy of workspace paths to the host (§19.6).

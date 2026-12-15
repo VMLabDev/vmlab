@@ -797,6 +797,8 @@ The daemon emits structured events, minimally:
 
 `on "<event>" run "<script.ws>"` in the lab file binds events to wscript handler scripts, which receive the event payload and a lab handle. Handler failures are logged, never fatal to the daemon. Typical uses: collect artefacts on crash, alert on disk pressure, restart policies implemented in script rather than baked into the daemon.
 
+When the lab daemon begins cancelling background tasks during shutdown, it stops accepting new handler runs. Handlers already admitted share the daemon's bounded shutdown grace period.
+
 Lab daemons emit their own events and forward them to the supervisor, which maintains the host-wide aggregate stream; subscribers can attach at either level.
 
 ### 8.3 Logging
@@ -888,11 +890,15 @@ Combined with the no-NIC default (§5.2), the connectivity ladder is: nothing �
 
 **The host's loopback is not part of egress.** A flow leaves the NAT as a connection from the host itself, so the NAT refuses every new flow to `127.0.0.0/8` and `0.0.0.0/8`: a TCP connect gets a RST, UDP and ICMP are dropped. A service bound to loopback stays reachable from the host only. Two things on loopback remain reachable, both put there by the lab: its own host services (the `smbd` behind the gateway:445 redirect) and the target of a `redirect {}` (§9.9) the lab declares onto a loopback address, in the protocol and at the port the rule names. The host's interface addresses stay reachable, which is how a guest reaches a host-side service. Worktree isolation (§21.4) refuses those too.
 
+The userspace TCP engine treats a zero maximum segment size (MSS) in a guest SYN or SYN-ACK as an omitted option. It uses the segment's MTU to size outgoing data in that case.
+
 ### 9.8 Port forwarding
 
 Declared in WCL (`forward { host_port = 13389 to = "dc01:3389" }`) or created at runtime via CLI/script. The daemon listens on the host address and proxies TCP and UDP into the segment. This is the host→guest access path (RDP, SSH, web UIs) and works identically under WSL2 (where Windows-side access then rides WSL's own localhost forwarding). A forward listens on every host interface (`0.0.0.0`) unless it declares `bind`, an IPv4 address the host owns (`forward { bind = "127.0.0.1" host_port = 8443 to = "web:443" }`, and the same field on a container `port {}`); validation refuses anything that is not an IPv4 address literal, and installing the forward fails, naming the address, when the host has no such address. `127.0.0.1` keeps a forward to a service that trusts its caller off the LAN, and Windows on WSL2 still reaches it through localhost forwarding. Under worktree isolation (§21.4) every forward binds `127.0.0.1` whatever it declares, and `up` warns about a `bind` that isolation overrides. A frozen family's port slots (§21.7) test whether a port is free on the address the forward binds.
 
 A TCP forward holds at most 128 connections at once, and the TCP forwards of one segment together at most 256: each is a descriptor and a task of the lab daemon, opened by whoever reaches the listener. A connection past the limit is accepted and closed at once, and the lab daemon's log says so once per run of refusals.
+
+The daemon waits up to ten seconds for a guest to answer a TCP forward's handshake. It retries the SYN five times at one-second intervals and accepts a reply until the deadline.
 
 A UDP forward tracks up to 128 peers, with at most 32 per source IP. Each source IP and port pair holds one gateway port until 60 seconds pass without traffic in either direction. The listener drops datagrams from new peers beyond either limit. If a peer's queue fills, the listener drops further datagrams from that peer until space opens and continues serving other peers.
 
@@ -2279,12 +2285,17 @@ not a remote operation. Only the *guest* copy is behind the seam, which is why a
 `diff` that pulls the guest version host-side earns its place. For an explicitly
 named path, `diff` reports special files such as FIFOs as unreadable and still
 shows the other side. Resolution routes
-are per-path `--host` / `--guest`, `--all` for the batch, and a free third route
-needing no verb at all: make both sides identical by hand and the next pass
-adopts them as agreed.
+are per-path `--host` / `--guest`, `--all` for a confirmed batch, and making
+both sides identical by hand so the next pass adopts them as agreed.
+Every named path must exactly match a halted path or the whole request fails.
+Status lists up to 500 paths and reports the omitted count. `--all` previews
+that status and requires a `yes` reply on standard input to confirm the
+entire batch, including unlisted paths. The daemon checks a digest of the
+full ordered list of paths and reasons and refuses a changed batch.
 
-**The guest-side signal is a marker file at the workspace root**, listing the
-halted paths, in the built-in ignore floor so it never syncs. From inside the
+**The guest-side signal is a marker file at the workspace root**, listing up to
+200 halted paths and the omitted count. The built-in ignore floor keeps the
+marker out of sync transfers. From inside the
 guest a halt is otherwise *nothing happening* — the file simply stops updating —
 which is the silent-divergence failure this section keeps ruling out, on the one
 side no control path can reach. A banner at session start was rejected as the
@@ -2493,8 +2504,8 @@ every file in it named. That is correct for the case that actually matters — t
 files most likely to be un-ignored are `.env`, local certs and
 `appsettings.Development.json`, where the two sides differing is the *normal*
 situation and picking a winner silently overwrites a working local config with a
-stale one. The 30 000-file version is rarer, self-inflicted, and one `--all`
-away. **The ignore rules' own digest is part of the ledger**, so the halt can say
+stale one. Even a 30 000-file halt takes one confirmed `--all`.
+**The ignore rules' own digest is part of the ledger**, so the halt can say
 *these conflict because you just changed the rules*. This is also what keeps the
 prune list correct across a rules change, for free: entering scope is already a
 halt, which forces a rescan, so re-registration rides an event that exists.
