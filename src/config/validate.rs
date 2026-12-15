@@ -2175,6 +2175,11 @@ fn check_gpu(
 }
 
 fn check_media(root: &Path, m: &Media, issues: &mut IssueList) {
+    if let Some(label) = &m.label
+        && let Err(err) = crate::media::validated_label(m.kind, label)
+    {
+        issues.push(Issue::at(m.span, err.to_string()));
+    }
     if !root.join(&m.from).is_dir() {
         issues.push(Issue::at(
             m.span,
@@ -3493,6 +3498,16 @@ template "t" {{
   {variants}
 }}"#
         ))
+    }
+
+    #[test]
+    fn validates_media_labels_by_format() {
+        let errors = variant_errs(
+            r#"media { kind = "floppy" from = "." label = "BAD/LABEL" }
+               media { kind = "iso" from = "." label = "123456789012345678901234567890123" }"#,
+        );
+        assert!(errors.iter().any(|e| e.contains("floppy label")), "{errors:?}");
+        assert!(errors.iter().any(|e| e.contains("ISO label")), "{errors:?}");
     }
 
     /// The default rules (§6.6): exactly one `default = true`, or a lone
