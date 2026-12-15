@@ -502,6 +502,7 @@ def test_the_build_image_holds_the_pinned_cosign_and_no_key():
     assert re.search(r'^SHA256=[0-9a-f]{64}$', (ROOT / 'scripts/install-cosign.sh').read_text(), re.M)
     assert 'RUN ./scripts/install-cosign.sh /usr/local/bin' in dockerfile
     assert f'LABEL io.vmlab.cosign="{pin}"' in dockerfile
+    assert f'  required_cosign={pin}' in (ROOT / 'install.sh').read_text().splitlines()
     assert f"GitVersion: *{pin}$".replace('.', r'\.') in dockerfile
     assert '!scripts/install-cosign.sh' in (ROOT / 'build/Dockerfile.dockerignore').read_text()
     # No instruction of the image takes a key or a password.

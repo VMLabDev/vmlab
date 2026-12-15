@@ -58,7 +58,7 @@ class StageDisplayPackage(unittest.TestCase):
                 archive.addfile(info, io.BytesIO(data))
         (self.release / 'SHA256SUMS').write_text(
             f'{sha256(bundle.read_bytes())}  vmlab-guest-1.2.3.tar.gz\n')
-        (self.release / 'SHA256SUMS.bundle').write_text('offline-signature-stub')
+        (self.release / 'SHA256SUMS.key.bundle').write_text('offline-signature-stub')
         self.bin = self.root / 'tools'
         self.bin.mkdir()
         # curl -fsSL --proto =https --tlsv1.2 -o <file> <url>
@@ -104,23 +104,21 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(urls.read_text().splitlines(), [
                 f'{base}/v1.2.3/{name}' for name in
-                ('SHA256SUMS', 'SHA256SUMS.key.bundle', 'SHA256SUMS.bundle', 'vmlab-guest-1.2.3.tar.gz')
+                ('SHA256SUMS', 'SHA256SUMS.key.bundle', 'vmlab-guest-1.2.3.tar.gz')
             ])
 
-    def test_stages_the_package_of_a_keyless_release(self):
-        result = self.stage()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual((self.root / 'cosign.log').read_text().split(), ['--bundle'])
-        for name in MEMBERS + ['PACKAGE.json', 'LICENSE-Microsoft.txt', 'LICENSE-IVSHMEM.txt']:
-            self.assertTrue((self.staged / name).is_file(), name)
+    def test_keyless_release_is_refused(self):
+        (self.release / 'SHA256SUMS.key.bundle').unlink()
+        (self.release / 'SHA256SUMS.bundle').write_text('offline-signature-stub')
+        self.refused(self.stage(), 'has no signature')
+        self.assertFalse((self.root / 'cosign.log').exists())
 
     def test_a_key_signed_release_is_verified_with_the_committed_key(self):
-        (self.release / 'SHA256SUMS.bundle').unlink()
-        (self.release / 'SHA256SUMS.key.bundle').write_text('offline-key-signature-stub')
         result = self.stage('1.2.3')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / 'cosign.log').read_text().split(), ['--key'])
-        self.assertTrue((self.staged / 'PACKAGE.json').is_file())
+        for name in MEMBERS + ['PACKAGE.json', 'LICENSE-Microsoft.txt', 'LICENSE-IVSHMEM.txt']:
+            self.assertTrue((self.staged / name).is_file(), name)
 
     def test_replaces_a_package_that_was_staged_before(self):
         self.staged.mkdir(parents=True)
@@ -129,7 +127,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         self.assertFalse((self.staged / 'stale').exists())
 
     def test_an_unsigned_release_is_refused(self):
-        (self.release / 'SHA256SUMS.bundle').unlink()
+        (self.release / 'SHA256SUMS.key.bundle').unlink()
         self.refused(self.stage(), 'has no signature')
 
     def test_a_bad_signature_is_refused(self):
