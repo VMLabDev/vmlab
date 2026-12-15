@@ -464,11 +464,9 @@ fn the_disk_of_a_pi_4b_is_one_sd_card() {
     };
     virt.memory_mib = 64;
     assert!(!refused(&virt).is_empty());
-    // An empty image is no card.
-    std::fs::File::create(dir.path().join("sd.img"))
-        .unwrap()
-        .set_len(0)
-        .unwrap();
+    // Use a separate empty image so we never truncate a live card.
+    let empty = tempfile::tempdir().unwrap();
+    with_card(&mut desc, empty.path(), 0);
     assert!(refused(&desc).contains("0 bytes"), "{}", refused(&desc));
 }
 

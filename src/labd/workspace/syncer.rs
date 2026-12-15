@@ -99,7 +99,7 @@ use super::locks;
 use super::plan::{
     Action, Deleting, Direction, Inputs, Oversize, State, Volume, Winner, has_moved, reconcile,
 };
-use super::scan::{Skip, guest_locks, guest_walk, host_scan, join_guest, probe_guest};
+use super::scan::{Skip, guest_locks, guest_walk, host_scan_resolving, join_guest, probe_guest};
 use super::watcher::{Debounce, HostEvent, HostWatch, QUIET};
 use super::windows::{GuestRun, Learned, Preconditions, prepare_root, set_line_endings};
 use crate::labd::events::EventLog;
@@ -2357,10 +2357,13 @@ async fn pass(
             .rescan
             .scan_ledgers(ledger, pending.host_dirty, pending.guest_dirty);
     let cap = workspace.max_file_bytes;
-    let (scan, ignores) = tokio::task::spawn_blocking(move || host_scan(&root, &host_ledger, cap))
-        .await
-        .map_err(|e| anyhow::anyhow!("the workspace scan panicked: {e}"))?
-        .with_context(|| format!("walking {}", workspace.host_root.display()))?;
+    let resolved = pending.resolved.clone();
+    let (scan, ignores) = tokio::task::spawn_blocking(move || {
+        host_scan_resolving(&root, &host_ledger, cap, &resolved)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("the workspace scan panicked: {e}"))?
+    .with_context(|| format!("walking {}", workspace.host_root.display()))?;
 
     for failed in watch.register(&workspace.host_root, &scan.dirs) {
         // Never quietly: an unwatched subtree is a subtree that silently
@@ -4306,7 +4309,7 @@ mod tests {
         walk.dirs.insert("lib".into());
         let dirty = BTreeSet::from(["dirty".into()]);
         let (host, remote) = walk.scan_ledgers(&ledger, &BTreeSet::new(), &dirty);
-        let (scan, ignores) = host_scan(dir.path(), &host, u64::MAX).unwrap();
+        let (scan, ignores) = super::super::scan::host_scan(dir.path(), &host, u64::MAX).unwrap();
         assert!(scan.tree["lib/a"].digest.is_some());
         assert!(scan.tree["library"].digest.is_none());
         guest.file(
@@ -5601,6 +5604,35 @@ mod tests {
             guest.text(&marker).is_none(),
             "the marker outlived the halt"
         );
+        syncers.stop("dev01").await;
+    }
+
+    #[tokio::test]
+    async fn guest_resolution_replaces_an_oversize_host_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let mut ws = workspace(dir.path(), state.path());
+        ws.max_file_bytes = 8;
+        let path = dir.path().join("main.rs");
+        std::fs::write(&path, "over the limit").unwrap();
+        let guest = Arc::new(FakeGuest::new());
+        guest.dir("/src");
+        guest.file("/src/main.rs", "guest", 500);
+        let (events, _rx) = EventLog::recording("lab", state.path().join("events.jsonl"));
+        let syncers = WorkspaceSyncers::default();
+        syncers.start(ws, OneFake::new(guest), events).await;
+        let halt = halt_of(&syncers, "dev01").await.unwrap();
+        let syncer = syncers.get("dev01").await.unwrap();
+        let report = syncer
+            .resolve(halt.paths(), None, Winner::Guest)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "guest",
+            "{report:?}"
+        );
+        assert!(report.halt.is_none());
         syncers.stop("dev01").await;
     }
 

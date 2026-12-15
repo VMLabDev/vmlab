@@ -50,7 +50,7 @@ use crate::labd::vm_agent::{ErrorCode, FileOpsError};
 use super::guest::GuestFs;
 use super::ignore::{Ignores, Verdict, join_rel};
 use super::ledger::{Kind, Ledger, Side};
-use super::plan::{State, needs_digest};
+use super::plan::{State, Winner, needs_digest};
 
 /// How many guest probes ride the channel at once. The session is pipelined
 /// and replies may complete out of order, so the window is what turns the
@@ -122,6 +122,15 @@ pub struct GuestProbe {
 /// Blocking, deliberately: it is filesystem work, and the caller runs it off
 /// the runtime rather than pretending otherwise.
 pub fn host_scan(root: &Path, ledger: &Ledger, max_file_bytes: u64) -> Result<(HostScan, Ignores)> {
+    host_scan_resolving(root, ledger, max_file_bytes, &BTreeMap::new())
+}
+
+pub fn host_scan_resolving(
+    root: &Path,
+    ledger: &Ledger,
+    max_file_bytes: u64,
+    resolved: &BTreeMap<String, Winner>,
+) -> Result<(HostScan, Ignores)> {
     let mut ignores = Ignores::new();
     let mut scan = HostScan::default();
     let mut queue = vec![String::new()];
@@ -209,13 +218,10 @@ pub fn host_scan(root: &Path, ledger: &Ledger, max_file_bytes: u64) -> Result<(H
                     }
                 }
             } else if needs_digest(ledger.entries.get(&rel), kind, side, true) {
-                if side.size > max_file_bytes {
-                    // The size guard is going to refuse it, and hashing four
-                    // gigabytes to reach that conclusion is the same wasted
-                    // work the guard exists to prevent. The plan needs only
-                    // the size.
-                    state.oversize = true;
-                } else {
+                state.oversize = side.size > max_file_bytes;
+                // A losing host file never crosses the channel. Apply still
+                // needs its digest to verify what it removes or displaces.
+                if !state.oversize || resolved.get(&rel) == Some(&Winner::Guest) {
                     match digest_file(&path) {
                         Ok(digest) => state.digest = Some(digest),
                         Err(e) => {
