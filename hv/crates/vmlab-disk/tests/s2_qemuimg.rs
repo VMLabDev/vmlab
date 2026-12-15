@@ -85,13 +85,15 @@ fn raw_excludes_writers_and_resize_until_close() {
     let dir = tmpdir("raw-writer");
     let path = dir.path().join("disk.raw");
     std::fs::write(&path, [0; 512]).unwrap();
-    let writer = vmlab_disk::open(&path, Format::Raw, false).unwrap();
+    let mut writer = vmlab_disk::open(&path, Format::Raw, false).unwrap();
     drop(vmlab_disk::open(&path, Format::Raw, true).unwrap());
     assert!(vmlab_disk::open(&path, Format::Raw, false).is_err());
     assert!(ops::resize(&path, 1024).is_err());
     assert_eq!(path.metadata().unwrap().len(), 512);
+    let sync = writer.flush_start().unwrap();
     drop(writer);
     ops::resize(&path, 1024).unwrap();
+    drop(sync);
 }
 
 #[test]

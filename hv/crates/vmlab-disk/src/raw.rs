@@ -29,6 +29,14 @@ impl RawImage {
     }
 }
 
+impl Drop for RawImage {
+    fn drop(&mut self) {
+        if !self.read_only {
+            let _ = self.file.unlock();
+        }
+    }
+}
+
 impl DiskImage for RawImage {
     fn size(&self) -> u64 {
         self.size

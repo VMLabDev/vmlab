@@ -1905,6 +1905,9 @@ impl Drop for Qcow2Image {
         if !self.read_only && !self.poisoned {
             let _ = self.close_clean();
         }
+        if !self.read_only {
+            let _ = self.file.unlock();
+        }
     }
 }
 
@@ -2551,6 +2554,16 @@ mod tests {
         // The lowest hole goes first, then the next.
         assert_eq!(img.alloc_cluster().unwrap(), a);
         assert_eq!(img.alloc_cluster().unwrap(), c);
+    }
+
+    #[test]
+    fn writer_close_releases_lock_even_with_a_duplicate_descriptor() {
+        let (_dir, img) = testsupport::blank(8 << 20);
+        let path = img.path.clone();
+        let duplicate = img.file.try_clone().unwrap();
+        drop(img);
+        drop(Qcow2Image::open(&path, false).unwrap());
+        drop(duplicate);
     }
 
     #[test]
