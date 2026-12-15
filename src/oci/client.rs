@@ -1018,6 +1018,13 @@ impl Registry {
             let variant =
                 TemplateConfig::from_json(&config_bytes)?.into_variant(destination_base)?;
             crate::template::trust::component(&variant.name)?;
+            ensure!(
+                digest_eq(&variant.base_sha256, &whole),
+                "variant `{}`'s config blob records base_sha256 {} but the tag's base is \
+                 {whole} — the template was pushed inconsistently",
+                entry.name,
+                variant.base_sha256
+            );
             let checked = destination_base.effective(Some(&variant));
             let trusted = crate::template::trust::repository_trusted(
                 &crate::config::host::HostConfig::load_default()?.trusted_template_repositories,
@@ -5724,6 +5731,61 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert_eq!(sha256_file(&held).unwrap(), digest_b);
+    }
+
+    #[tokio::test]
+    async fn a_variant_config_naming_another_base_is_refused() {
+        if !have_qemu_tools() {
+            return;
+        }
+        let fake = std::sync::Arc::new(FakeRegistry::default());
+        let work = tempfile::tempdir().unwrap();
+        let (meta, _) = push_variants(&fake, work.path()).await;
+        let repo = "owner/alpine";
+        let registry = registry_with_fake("ghcr.io/owner/alpine:forged", fake.clone());
+
+        // Recompute every descriptor so only the config's base identity is wrong.
+        let mut base = arch_manifest(&fake, "3.20").await;
+        let (mut entries, default) = base.variants().unwrap();
+        let name = "standard";
+        let mut vm = arch_manifest(&fake, &variant_tag("3.20", name)).await;
+        let mut config = TemplateConfig::from_variant(&meta, meta.variant(name).unwrap());
+        config.variant.as_mut().unwrap().base_sha256 = "00".repeat(32);
+        vm.config = registry.put_config(repo, &config).await.unwrap();
+        let entry = entries.iter_mut().find(|e| e.name == name).unwrap();
+        entry.manifest = fake
+            .put_manifest(
+                repo,
+                "wrong-base",
+                &vm.media_type,
+                serde_json::to_vec(&vm).unwrap(),
+            )
+            .await
+            .unwrap();
+        base.set_variants(&entries, default.as_deref());
+        fake.put_manifest(
+            repo,
+            "forged",
+            &base.media_type,
+            serde_json::to_vec(&base).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let store = store_in(work.path(), "store");
+        let err = registry
+            .pull_with_progress(
+                Some("x86_64"),
+                &store,
+                &work.path().join("pull"),
+                false,
+                &VariantWant::default(),
+                &mut |_| panic!("unexpected chunk download"),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("base_sha256"), "{err:#}");
+        assert!(store.list().unwrap().is_empty());
     }
 
     /// A corrupt overlay chunk fails the pull on its digest, and nothing of

@@ -241,6 +241,8 @@ that the lead should know about.
   that the file has not changed since. The files are hard links in the
   pull's own staging directory, so only a process of the same user can
   change them. Hashing the emit stream too and comparing would close it.
+  Fixed in card #2474. Both passes hash through EOF and check the same
+  `diff_id` under the image's decompressed byte limit.
 - N19. Before it pulls, `ensure_registry_template` resolves the registry's
   real version as a pin (`src/oci/client.rs:1503`, `held_for` at
   `:1435-1458`, `resolve_version_pin` at `src/template/store.rs:1377-1390`).
@@ -273,6 +275,8 @@ that the lead should know about.
   blob that disagrees installs a variant that `is_stale` then refuses, with
   a message that says to rebuild it rather than that the publisher's
   metadata is inconsistent.
+  Fixed in card #2474. Pull checks the config's `base_sha256` against
+  the whole-image digest before downloading chunks.
 
 ## First-pass fixes I checked
 
