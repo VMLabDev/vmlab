@@ -154,6 +154,13 @@ permitted to inspect QEMU's process arguments can still read it.
 
 A lab file declares, at minimum, a lab name and one or more VMs. Everything else has defaults.
 
+Lab and template definition files require a top-level `import <vmlab.wcl>`.
+Host and profile files require `import <vmlab-host.wcl>` and
+`import <vmlab-profile.wcl>` respectively. Only declarations in the entry
+file count. Quoted disk imports resolve relative to the importing file.
+Every target must resolve to a regular file within the entry file's directory
+tree, including absolute paths, symbolic links and imports from other files.
+
 Illustrative sketch:
 
 ```
@@ -430,7 +437,7 @@ the plain stream socket and no TAP. The key reaches vmlab-hv through a
 mode-600 pipe at the machine description's path, which is then replaced by
 the redacted description: it is never on an argv or in a file.
 
-**The family.** A profile whose name starts with `macos` makes the machine a macOS guest, the way `windows…` makes a Windows one; vmlab's own surfaces then behave as follows.
+**The family.** A profile may set `family = "windows"`, `"linux"` or `"macos"`. Otherwise the matching name prefix determines the family. With no match, validation skips family-specific rules and guest commands default to Linux. Containers always run Linux. A macOS family VM uses the macOS hardware rules on x86 even without an Apple SMC. The following rules apply to macOS guests.
 
 - **Agent.** `vmlab-agent` built for `x86_64-apple-darwin` rides virtio-serial `vmlab.agent.0`, seen in the guest as `/dev/cu.vmlab.agent.0`, and runs as root under launchd (§7.4).
 - **Boot identity** (§10.3) is `kern.bootsessionuuid`, read with `/usr/sbin/sysctl -n kern.bootsessionuuid`.

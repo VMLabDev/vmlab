@@ -1420,7 +1420,8 @@ impl LabRuntime {
         let windows_guests: BTreeSet<String> = vms
             .iter()
             .filter(|(_, vm)| {
-                crate::smb::guest_os_hint(vm.template().resolved.profile.as_deref())
+                let hw = &vm.template().resolved;
+                crate::smb::guest_os_hint(hw.guest_os, hw.profile.as_deref())
                     == crate::smb::OsHint::Windows
             })
             .map(|(name, _)| name.clone())

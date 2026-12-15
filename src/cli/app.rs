@@ -225,11 +225,18 @@ async fn guest_family(lab: Option<&str>, machine: &str) -> Result<(GuestFamily, 
         .machine(machine)
         .ok_or_else(|| anyhow!("lab \"{}\" has no machine `{machine}`", file.lab.name))?;
     let profile = effective_profile_name(cfg);
-    let console = match cfg {
-        crate::config::model::MachineCfg::Vm(vm) => window_device_declared(vm, profile.as_deref()),
-        crate::config::model::MachineCfg::Container(_) => false,
-    };
-    Ok((GuestFamily::of_profile(profile.as_deref()), console))
+    match cfg {
+        crate::config::model::MachineCfg::Vm(vm) => {
+            let profiles = crate::profiles::ProfileSet::load_default()?;
+            let family = profile
+                .as_deref()
+                .and_then(|name| profiles.get(name))
+                .and_then(crate::profiles::Profile::guest_os)
+                .unwrap_or(GuestFamily::Linux);
+            Ok((family, window_device_declared(vm, profile.as_deref())))
+        }
+        crate::config::model::MachineCfg::Container(_) => Ok((GuestFamily::Linux, false)),
+    }
 }
 
 /// Whether the lab file gives `vm` the window device (apps console AC11):
