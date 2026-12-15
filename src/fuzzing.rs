@@ -10,6 +10,7 @@ use std::net::Ipv4Addr;
 
 use ipnet::Ipv4Net;
 
+pub use crate::archive_fuzz::archive;
 use crate::config::model::{BlockRule, HostPort, MacAddr, RedirectRule, SinkholeMode};
 use crate::net::dhcp::{DhcpConfig, DhcpServer};
 use crate::net::dns::{DnsAction, DnsServer, DnsZone};

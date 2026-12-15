@@ -42,6 +42,7 @@ class ReleaseDryRun(unittest.TestCase):
         (self.dist / self.helper).write_text('#!/bin/sh\nexit 2\n')
         for name in ['vmlab-guest-1.2.3.tar.gz', 'vmlab-hv-1.2.3-linux-x86_64.tar.gz']:
             (self.dist / name).write_bytes(b'fixture')
+            (self.dist / f'{name}.sha256').write_text(f'{ASSETS.digest(self.dist / name)}  {name}\n')
         self.env = dict(os.environ,
                         PATH=str(self.bin) + ':' + os.environ['PATH'],
                         FIXTURES=str(self.dist), MARKER=str(self.root / 'executed'),
@@ -1066,7 +1067,7 @@ esac
         env = self.signer()
         result = self.sign('key', **dict(env, EXPECT_KEY='another public half'))
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn('halves differ', result.stderr)
+        self.assertIn('verification failed', result.stderr)
         self.assertFalse((self.dist / 'SHA256SUMS.key.bundle').exists())
 
     def test_sign_refuses_an_unknown_way_and_a_missing_manifest(self):

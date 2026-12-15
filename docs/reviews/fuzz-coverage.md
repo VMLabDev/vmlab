@@ -34,8 +34,9 @@ has a proptest, quickcheck or other randomised test.
 | T17 | `apple_udif` | `fuzz/` | MC12-u | the UDIF disk image of the restore image's `OS` member (`vmlab-hv-firmware/src/apple/udif.rs`, compiled by its path): `Udif::open` with the trailer, the XML property list, base64 and the block tables, and reads of the disk through zero fill, raw, ignored, zlib and LZFSE chunks |
 | T18 | `apple_decmpfs` | `fuzz/` | #2237 | a compressed file of an APFS volume, the firmlink list of the user's system volume (`vmlab-hv-firmware/src/apple/apfs/write/content.rs` and `lzfse.rs`, compiled by their paths): `content::decompressed` with the decmpfs header, the kinds 1, 3, 7 and 11 in the attribute, the chunk table and the chunks of the kinds 8 and 12 in the resource fork, stored pieces, and the bare LZVN decoder `lzfse::lzvn` |
 | T19 | `agent_records` | `guest/agent-proto/fuzz/` | #2326 | File RPC responses with raw payloads, watch records and app records through their streaming `RecordDecoder`s, with a round trip for each complete record |
+| T20 | `archive` | `fuzz/` | #2410 | OCI layer survey including whiteouts and hard links, and template unpack into temporary staging |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18 and T19. The
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19 and T20. The
 bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16, T17 and T18 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
 `agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one`, `apple::udif::fuzzing::one` and `apple::apfs::write::decmpfs_fuzzing::one`, which the tests
 of `vmlab-hv-firmware` (T8, T9, T11, T17, T18) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
@@ -141,9 +142,9 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P58 | references (template and image) | `src/oci/reference.rs:29`, `src/oci/image/reference.rs:58` | **yes, T7** (local input mostly) |
 | P59 | token, tag list and catalog JSON, `Link` header | `src/oci/client.rs:1530`, `:1747`, `:1799`, `:1816` | no |
 | P60 | catalog providers: Docker Hub and GitHub JSON, the GitHub packages page | `src/oci/catalog.rs:145`, `:261`, `:319`, `:381` | no |
-| P61 | layer flatten: tar in gzip or zstd, whiteouts, path normalising | `src/oci/image/flatten.rs:67`, `:110`, `:267` | no |
+| P61 | layer flatten: tar in gzip or zstd, whiteouts, path normalising | `src/oci/image/flatten.rs` survey | **yes, T20** (survey only) |
 | P62 | chunk assembly (zstd, capped window) | `src/oci/chunking.rs:167` | no |
-| P63 | template archive unpack (tar in zstd) | `src/template/store.rs:909`, through `TemplateStore::import` `:656` | no |
+| P63 | template archive unpack (tar in zstd) | `src/template/store.rs` `unpack_template` | **yes, T20** |
 | P64 | template metadata WCL, also the round trip of registry strings through `to_wcl` | `src/template/meta.rs:338`, `:424` | no |
 | P65 | backing file of a qcow2 header, `qemu-img info` JSON | `src/template/store.rs:837`, `src/template/qimg.rs:358` | no |
 | P66 | version pins against registry tags | `src/template/store.rs:1040`, `:1088`, `:1118` | no |
@@ -212,7 +213,7 @@ P58). The reasons:
 | N2 | device models driven by a script of register writes over a guest-memory image: virtio-blk (P2), AHCI and IDE (P11, P12), xHCI and UHCI (P14, P15), virtio-gpu 2D (P6), e1000 RX and TSO (P18) | guest memory walkers, several with `unsafe` | the same `hv/fuzz` crate, one harness shape for all |
 | N3 | agent channel records (P44) | guest input on every file transfer and every sync | **Fixed in #2326** by T19 |
 | N4 | vmstate decode and each device's `restore_state` (P28) | a template can carry a vmstate | small for `snapshot::format`, which takes a byte slice |
-| N5 | layer flatten and template unpack (P61, P63) | registry tar with hostile paths | medium: temporary files, no `sqfstar` needed for the survey pass |
+| N5 | layer flatten and template unpack (P61, P63) | registry tar with hostile paths | **Fixed in #2410** by T20 |
 | N6 | recorder core and RFB client (P50, P51) | guest-influenced through QEMU | recorder small, RFB client needs a reader that is not a `UnixStream` |
 | N7 | X11 setup (P48), NAT TCP state machine (P39), legacy C agent (P70) | see the list | medium each |
 

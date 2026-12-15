@@ -120,6 +120,9 @@ An instance renames the lab, not its file: a fixed `host_port` (§9.8, §18) —
 `install.sh` requires cosign v2.6.1 and a release key signature over
 `SHA256SUMS` by default. Legacy CI signatures are ignored. The explicit
 `--insecure-skip-signature` opt-out retains asset checksum checks.
+Publication checks the guest and hypervisor archive checksum files and
+requires a valid release signature unless the bundle is absent and the
+publisher explicitly passes `--allow-unsigned`.
 
 All XDG paths respect the corresponding environment variables.
 

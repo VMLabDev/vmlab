@@ -4,6 +4,7 @@ only ever in the environment, and the recipes keygen, trust and doctor.
 docker and cosign are stubs, so this proves the contract of the scripts (what
 reaches an argument list, a file and a message) and no cryptography. The proof
 with a real cosign and a throwaway key is on the card."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -46,7 +47,7 @@ label = os.environ.get('STUB_COSIGN_LABEL', 'v2.6.1')
 if args[:1] in (['info'], ['version']):
     print('/var/lib/docker' if 'DockerRootDir' in ' '.join(args) else '27.0.0')
 elif args[:2] == ['image', 'inspect']:
-    if os.environ.get('STUB_NO_IMAGE'):
+    if os.environ.get('STUB_NO_IMAGE') or (state / 'image-removed').exists():
         sys.exit(1)
     if '-f' in args:
         print(label if 'Labels' in args[args.index('-f') + 1] else 'sha256:' + '0' * 64)
@@ -58,11 +59,15 @@ elif args[:1] == ['run']:
         sys.exit('stub docker: a value in an -e argument')
     digest = lambda path: hashlib.sha256(Path(path).read_bytes()).hexdigest()
     if cosign[0] == 'sign-blob':
+        if os.environ.get('STUB_REMOVE_IMAGE'):
+            (state / 'image-removed').touch()
         assert cosign[1:5] == ['--yes', '--key', 'env://VMLAB_RELEASE_COSIGN_KEY', '--tlog-upload=false']
         assert {'VMLAB_RELEASE_COSIGN_KEY', 'COSIGN_PASSWORD'} <= passed
         key = os.environ['VMLAB_RELEASE_COSIGN_KEY']
         Path(cosign[6]).write_text(f"{os.environ['STUB_PAIR']} {digest(cosign[7])}\n")
     elif cosign[0] == 'verify-blob':
+        if os.environ.get('STUB_RUN_FAILURE'):
+            sys.exit(125)
         assert not passed, 'verifying takes no secret'
         public = Path(cosign[2]).read_text()
         want = f"{hashlib.sha256(public.encode()).hexdigest()} {digest(cosign[6])}\n"
@@ -125,7 +130,8 @@ class Machine:
                      f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz']:
             (dist / name).write_bytes(name.encode())
             if name.endswith('.tar.gz'):
-                (dist / f'{name}.sha256').write_text('sidecar\n')
+                digest = hashlib.sha256((dist / name).read_bytes()).hexdigest()
+                (dist / f'{name}.sha256').write_text(f'{digest}  {name}\n')
         subprocess.run(['python3', str(ROOT / 'scripts/release-assets.py'), 'prepare', str(dist),
                         version, '--commit', COMMIT, '--builder', 'helios'], check=True)
         return dist
@@ -171,6 +177,19 @@ def test_signing_runs_cosign_in_the_container_with_the_key_in_the_environment_on
         assert secret not in shown(result)
         for path in [*dist.iterdir(), *machine.checkout.rglob('*')]:
             assert not path.is_file() or secret.encode() not in path.read_bytes()
+
+
+@pytest.mark.parametrize('failure', ['image', 'run'])
+def test_signing_verification_tool_failure(tmp_path, failure):
+    machine = Machine(tmp_path)
+    dist = machine.release()
+    result = machine.script('release-sign.sh', dist, 'key', **machine.secrets,
+                            STUB_REMOVE_IMAGE='1' if failure == 'image' else '',
+                            STUB_RUN_FAILURE='1' if failure == 'run' else '')
+    assert result.returncode != 0
+    assert 'halves differ' not in result.stderr
+    assert ('no image' if failure == 'image' else 'verification failed') in result.stderr
+    assert not (dist / 'SHA256SUMS.key.bundle').exists()
 
 
 def test_a_shell_trace_of_the_signing_shows_no_value(tmp_path):

@@ -79,6 +79,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "archive"
+path = "fuzz_targets/archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "raspi_stage"
 path = "fuzz_targets/raspi_stage.rs"
 test = false
