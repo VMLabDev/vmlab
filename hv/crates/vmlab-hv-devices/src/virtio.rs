@@ -35,7 +35,9 @@ fn restore_queues(
         .enumerate()
         .map(|(i, (state, &size))| {
             if state.max_size != size {
-                return Err(crate::DeviceError::State(format!("queue {i}: wrong maximum")));
+                return Err(crate::DeviceError::State(format!(
+                    "queue {i}: wrong maximum"
+                )));
             }
             virtio_queue::Queue::try_from(state)
                 .map_err(|e| crate::DeviceError::State(format!("queue {i}: {e}")))

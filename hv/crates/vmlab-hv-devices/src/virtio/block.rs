@@ -2199,7 +2199,9 @@ mod tests {
             .with_num_queues(2)
             .unwrap();
         let f = Fixture::new(Box::new(MemDisk::new(512)));
-        let queues = (0..2).map(|_| Queue::new(QUEUE_MAX_SIZE).unwrap()).collect();
+        let queues = (0..2)
+            .map(|_| Queue::new(QUEUE_MAX_SIZE).unwrap())
+            .collect();
         block.activate(f.mem, f.interrupt, queues).unwrap();
         let saved = block.save_state().unwrap();
         let mut damaged = saved.clone();
