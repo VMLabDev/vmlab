@@ -370,7 +370,7 @@ async fn follow_op(
                 match ev.event.as_str() {
                     "template.op.log" => {
                         if let Some(line) = ev.data["line"].as_str() {
-                            println!("{line}");
+                            println!("{}", crate::cli::text::report(line));
                         }
                     }
                     "template.op.console" if ev.data["gui"] == true => {

@@ -69,8 +69,10 @@ page cmd_clipboard {
   }
 
   p <<DOC
-    The guest's clipboard text is written to stdout byte for byte. No newline
-    is appended, so what you pipe on is exactly what the guest held. With
+    Piping or redirecting stdout preserves the guest's clipboard text byte
+    for byte. On a terminal, vmlab displays CRLF and LF as line breaks,
+    keeps tabs and escapes other controls. Neither form adds a trailing
+    newline. With
     `--json` the text is printed as one JSON string literal instead. The
     agent is given 10 seconds to answer.
   DOC

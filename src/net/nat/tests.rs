@@ -1115,6 +1115,65 @@ async fn udp_port_forward_end_to_end() {
     assert_eq!(&buf[..n], b"answer");
 }
 
+#[tokio::test]
+async fn udp_port_forward_skips_a_full_peer_queue() {
+    use crate::sync::LockRecover;
+
+    // Hold guest output full so the engine and peer queues both back up.
+    let (tx, _rx) = mpsc::channel(1);
+    let engine = NatEngine::new(NatConfig::new(GW_IP, GW_MAC), tx);
+    let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let addr = sock.local_addr().unwrap();
+    tokio::spawn(PortForwarder::serve_udp(sock, engine.clone(), GUEST_IP, 53));
+    let a = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let b = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    for _ in 0..150 {
+        a.send_to(b"a", addr).await.unwrap();
+        tokio::task::yield_now().await;
+    }
+    b.send_to(b"b", addr).await.unwrap();
+    timeout(WAIT, async {
+        while engine.guest_udp.lock_recover().len() != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the listener must admit B while A is blocked");
+}
+
+#[tokio::test]
+async fn udp_port_forward_bounds_peers_by_source_and_listener() {
+    use super::forward::{MAX_UDP_PER_FORWARD, MAX_UDP_PER_SOURCE};
+    use crate::sync::LockRecover;
+
+    let (engine, mut rx) = engine();
+    let sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let addr = sock.local_addr().unwrap();
+    tokio::spawn(PortForwarder::serve_udp(sock, engine.clone(), GUEST_IP, 53));
+    let mut peers = Vec::new();
+    for i in 0..MAX_UDP_PER_FORWARD {
+        let host = 1 + (i / MAX_UDP_PER_SOURCE) as u8;
+        let ip = Ipv4Addr::new(127, 0, 0, host);
+        let peer = UdpSocket::bind((ip, 0)).await.unwrap();
+        peer.send_to(b"new", addr).await.unwrap();
+        assert_eq!(recv_udp(&mut rx).await.payload, b"new");
+        peers.push(peer);
+        if i + 1 == MAX_UDP_PER_SOURCE || i + 1 == MAX_UDP_PER_FORWARD {
+            // First exceed one IP's share, then try a fresh IP at capacity.
+            let extra_ip = if i + 1 == MAX_UDP_PER_SOURCE {
+                ip
+            } else {
+                Ipv4Addr::new(127, 0, 0, 99)
+            };
+            let extra = UdpSocket::bind((extra_ip, 0)).await.unwrap();
+            extra.send_to(b"over", addr).await.unwrap();
+            peers[0].send_to(b"existing", addr).await.unwrap();
+            assert_eq!(recv_udp(&mut rx).await.payload, b"existing");
+            assert_eq!(engine.guest_udp.lock_recover().len(), peers.len());
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Engine-originated UDP
 // ---------------------------------------------------------------------------

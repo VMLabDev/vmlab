@@ -193,7 +193,7 @@ fn render_repair(report: &Value) -> String {
     out
 }
 
-/// `vmlab clipboard get <machine>` — the guest clipboard, verbatim on stdout.
+/// `vmlab clipboard get <machine>` — the guest clipboard, verbatim when piped.
 ///
 /// No trailing newline is added, so `vmlab clipboard get a | vmlab clipboard
 /// set b` moves exactly what the guest held.
@@ -209,7 +209,8 @@ pub fn cmd_clipboard_get(machine_ref: &str, json: bool) -> Result<()> {
             return print_json(&text);
         }
         use std::io::Write as _;
-        print!("{}", text.as_str().unwrap_or_default());
+        let text = text.as_str().unwrap_or_default();
+        print!("{}", super::text::data(text, std::io::stdout()));
         std::io::stdout().flush()?;
         Ok(())
     })

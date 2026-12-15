@@ -13,6 +13,7 @@ mod lab_move;
 pub mod machine;
 pub mod port;
 pub mod record;
+pub(crate) mod text;
 pub mod tty_attach;
 pub mod usb;
 pub mod validate;
@@ -26,7 +27,7 @@ use std::process::ExitCode;
 /// Print a daemon payload the way `--json` asks for: pretty, so a human
 /// reading a piped file can still follow it.
 pub(crate) fn print_json(payload: &Value) -> Result<()> {
-    println!("{}", serde_json::to_string_pretty(payload)?);
+    println!("{}", text::json(&serde_json::to_string_pretty(payload)?));
     Ok(())
 }
 
@@ -44,7 +45,7 @@ pub(crate) fn emit(
     if json {
         return print_json(payload);
     }
-    print!("{}", render(payload));
+    print!("{}", text::report(&render(payload)));
     Ok(())
 }
 
@@ -983,7 +984,7 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
             // Everything else renders as a plain error chain.
             match err.downcast_ref::<crate::config::block::IssueError>() {
                 Some(issues) => eprintln!("{:?}", miette::Report::new(issues.diagnostic())),
-                None => eprintln!("{err:?}"),
+                None => eprintln!("{}", text::report(&format!("{err:?}"))),
             }
             exit_code_for(&err)
         }
