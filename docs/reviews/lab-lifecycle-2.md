@@ -413,10 +413,10 @@ small, or I did not follow them to the end.
   `handler-run` after that (`src/labd/mod.rs:221-231`), for the `vm.stopped`
   events the teardown itself emits. Such a run is cut by `exit(0)` with no
   grace.
-- N15. `Registry::save` discards every error
-  (`src/supervisor/registry.rs:107-118`). On a full disk the registry in
-  memory and `labs.json` differ, nothing says so, and the next supervisor
-  adopts the older file. N1 of the first pass (no `sync_all`) is unchanged.
+- N15. **Fixed in #2413.** `Registry::save` returns persistence errors.
+  `Supervisor::start_daemon` reaps the child and reports failed registration.
+  For lifecycle changes that already happened, `Registry::save_or_warn`
+  warns that a restart may read stale state. See also first-pass N1.
 - N16. `start_machine_with_output` calls `ensure_workspace` after the start
   lock is released (`src/labd/lab.rs:1573-1576`, `:3457-3476`). A `down`
   that waited for that start stops the machine next, and the syncer is then

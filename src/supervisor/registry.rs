@@ -104,16 +104,15 @@ impl Registry {
         Ok(registry)
     }
 
-    pub fn save(&self) {
-        let path = Self::path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(s) = serde_json::to_string_pretty(self) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, s).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
+    pub fn save(&self) -> anyhow::Result<()> {
+        crate::durable_json::save(&Self::path(), self)
+    }
+
+    /// Observed daemon transitions cannot be rolled back. Keep tracking
+    /// them in memory and retry the full registry on the next change.
+    pub fn save_or_warn(&self) {
+        if let Err(error) = self.save() {
+            tracing::warn!("lab registry may be stale on restart: {error:#}");
         }
     }
 
@@ -266,7 +265,7 @@ mod tests {
                 state: LabState::Stopping,
             }],
         };
-        written.save();
+        written.save().unwrap();
         let read = Registry::load().unwrap();
         let entry = read.get("mylab").expect("the entry is read back");
         assert_eq!(entry.root, root);

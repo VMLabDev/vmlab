@@ -231,11 +231,7 @@ impl LabState {
     }
 
     pub fn save(&self, lab_local: &Path) -> anyhow::Result<()> {
-        std::fs::create_dir_all(lab_local)?;
-        let tmp = Self::path(lab_local).with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self)?)?;
-        std::fs::rename(&tmp, Self::path(lab_local))?;
-        Ok(())
+        crate::durable_json::save(&Self::path(lab_local), self)
     }
 
     pub fn machine_mut(&mut self, name: &str) -> &mut MachineState {
@@ -329,6 +325,23 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn replacing_state_does_not_truncate_the_previous_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = LabState::default();
+        state.save(dir.path()).unwrap();
+        let path = LabState::path(dir.path());
+        let previous = path.with_extension("json.tmp");
+        std::fs::hard_link(&path, &previous).unwrap();
+        let bytes = std::fs::read(&previous).unwrap();
+
+        state.machine_mut("web");
+        state.save(dir.path()).unwrap();
+        assert_eq!(std::fs::read(previous).unwrap(), bytes);
+        let loaded = LabState::load(dir.path()).unwrap();
+        assert!(loaded.machines.contains_key("web"));
     }
 
     #[test]
