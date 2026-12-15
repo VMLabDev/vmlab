@@ -27,13 +27,11 @@ page cmd_destroy {
 
   h2 "What it does"
 
-  p "The verb works in this order:"
+  p "The order depends on whether the lab daemon answers."
 
   list {
-    style = :numbered
-    li "With a lab daemon running, it asks the daemon to destroy the lab. The daemon first asks every dev machine's workspace whether the guest holds work the host has not taken, and refuses if one does. It then stops every workspace syncer, force-stops every machine, waits up to 30 seconds for each to settle, and removes `.vmlab/` and each machine's runtime directory."
-    li "With no daemon running, it reads the same answer off the sync ledgers in `.vmlab/`, and then removes `.vmlab/` itself if the directory exists."
-    li "It asks the supervisor to release the lab, which reaps the lab daemon."
+    li "With a lab daemon running, the daemon checks for guest work the host has not taken and refuses if it finds any. It then stops every workspace syncer, force-stops every machine, waits up to 30 seconds for each to settle, and removes `.vmlab/` and each machine's runtime directory. The CLI then asks the supervisor to release the lab and reap the daemon."
+    li "If the daemon does not answer, the CLI checks the sync ledgers in `.vmlab/` and asks the supervisor to release the lab first. Only after release succeeds does it clean up the VM and container runtime directories and remove `.vmlab/` if present."
   }
 
   p "The last line printed is `lab \"<name>\" destroyed`."
