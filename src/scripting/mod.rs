@@ -14,6 +14,7 @@ mod surface;
 pub mod terminal;
 
 use crate::sync::LockRecover;
+use std::collections::{HashMap, hash_map::Entry};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -333,6 +334,29 @@ fn estr(e: impl std::fmt::Display) -> String {
     format!("{e:#}")
 }
 
+/// One cache per wait. Load in list order so an earlier match still skips
+/// unreadable references later in the list.
+fn find_in_frame<'a>(
+    screen: &image::RgbImage,
+    paths: &'a [PathBuf],
+    templates: &mut HashMap<&'a PathBuf, image::RgbImage>,
+    opts: &vision::MatchOptions,
+) -> Result<Option<ScriptMatch>, String> {
+    for path in paths {
+        let template = match templates.entry(path) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(
+                vision::load_screen(path)
+                    .map_err(|e| format!("reference image {}: {e:#}", path.display()))?,
+            ),
+        };
+        if let Some(m) = vision::find_template(screen, template, opts) {
+            return Ok(Some(m.into()));
+        }
+    }
+    Ok(None)
+}
+
 impl MachineHandle {
     fn block<F, T>(&self, fut: F) -> T
     where
@@ -567,22 +591,15 @@ impl MachineHandle {
         Ok(vision::MatchOptions { threshold, region })
     }
 
-    fn find_once(
+    fn find_once<'a>(
         &self,
-        refs: &[String],
+        paths: &'a [PathBuf],
+        templates: &mut HashMap<&'a PathBuf, image::RgbImage>,
         opts: &vision::MatchOptions,
     ) -> Result<Option<ScriptMatch>, String> {
         let display = self.display()?;
         let screen = self.block(display.grab()).map_err(estr)?;
-        for r in refs {
-            let path = self.resolve_ref(r);
-            let template = vision::load_screen(&path)
-                .map_err(|e| format!("reference image {}: {e:#}", path.display()))?;
-            if let Some(m) = vision::find_template(&screen, &template, opts) {
-                return Ok(Some(m.into()));
-            }
-        }
-        Ok(None)
+        find_in_frame(&screen, paths, templates, opts)
     }
 
     fn wait_for(
@@ -596,8 +613,10 @@ impl MachineHandle {
         let opts = Self::match_opts(threshold, region)?;
         let timeout = script_timeout(timeout_secs, 0)?;
         let deadline = std::time::Instant::now() + timeout;
+        let paths: Vec<_> = refs.iter().map(|r| self.resolve_ref(r)).collect();
+        let mut templates = HashMap::new();
         loop {
-            if let Some(m) = self.find_once(refs, &opts)? {
+            if let Some(m) = self.find_once(&paths, &mut templates, &opts)? {
                 return Ok(m);
             }
             if std::time::Instant::now() >= deadline {
@@ -1186,7 +1205,7 @@ pub fn lab_module() -> Module {
             "find_image",
             |h: &MachineHandle, image: &str| -> Result<Option<ScriptMatch>, String> {
                 let opts = MachineHandle::match_opts(0.9, vec![])?;
-                h.find_once(&[image.to_string()], &opts)
+                h.find_once(&[h.resolve_ref(image)], &mut HashMap::new(), &opts)
             },
         )
         .method("ocr", |h: &MachineHandle| -> Result<String, String> {
@@ -1956,6 +1975,27 @@ fn main(vm: Machine) {{
             let error = check_script_source(&source).expect_err("OCR exposes a click point");
             assert!(error.contains("no field `cx`"), "{error}");
         }
+    }
+
+    #[test]
+    fn image_wait_reuses_references_across_frames_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = [dir.path().join("first.png"), dir.path().join("second.png")];
+        let black = image::RgbImage::new(2, 2);
+        let white = image::RgbImage::from_pixel(2, 2, image::Rgb([255; 3]));
+        let opts = MachineHandle::match_opts(0.9, vec![]).unwrap();
+        let find = |screen, cache: &mut _| find_in_frame(screen, &paths, cache, &opts);
+        vision::save_png(&white, &paths[0]).unwrap();
+        assert!(find(&white, &mut HashMap::new()).unwrap().is_some());
+
+        vision::save_png(&white, &paths[1]).unwrap();
+        let mut templates = HashMap::new();
+        assert!(find(&black, &mut templates).unwrap().is_none());
+        std::fs::remove_file(&paths[0]).unwrap();
+        std::fs::remove_file(&paths[1]).unwrap();
+        assert!(find(&black, &mut templates).unwrap().is_none());
+        assert!(find(&white, &mut templates).unwrap().is_some());
+        assert!(find(&white, &mut HashMap::new()).is_err());
     }
 
     #[test]
