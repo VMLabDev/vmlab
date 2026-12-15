@@ -454,11 +454,9 @@ These have no proving test, or are not faults by the documents.
 - N4. **Fixed in #2382.** The CLI gives each guest 30 seconds to send the
   complete X11 setup in `src/appshare/x11.rs`. A stalled connection closes
   and the daemon releases its agent channel.
-- N5. `--detach` gives the helper null stdio (`src/cli/app.rs:153-157`).
-  The check of the host session runs before the detach. Every later
-  refusal is lost: a wrong login, a guest without waypipe and no fallback,
-  FreeRDP's failure and the path of its log. The command prints "sharing
-  ... in the background" and exits 0.
+- N5. Fixed in #2380. `--detach` reports helper startup and prints a
+  private error log path. The helper saves later refusals there
+  (`detached_refusal_is_saved_in_a_private_log` in `src/cli/app.rs`).
 - N6. After a failed RDP session the private directory with `freerdp.log`
   is kept under `$XDG_RUNTIME_DIR` and never removed
   (`src/appshare/rdp.rs:431-439`). Without `--verbose` FreeRDP's whole
@@ -514,5 +512,6 @@ These have no proving test, or are not faults by the documents.
 - N16. A built image has the mode that the tool and the umask give it,
   0644 as a rule. An unattend ISO holds the passwords of its answer file,
   and the source folder is as readable as the image.
-- N17. An X11 `DISPLAY` of the old form `host/unix:N` is taken for a TCP
-  host of that name (`src/appshare/x11.rs:59-78`).
+- N17. Fixed in #2380. X11 `host/unix:N` uses the local socket, also
+  with a screen suffix (`a_bare_display_number_is_the_local_server`
+  in `src/appshare/x11.rs`).
