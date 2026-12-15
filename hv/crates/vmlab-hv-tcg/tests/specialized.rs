@@ -1,6 +1,32 @@
 use vmlab_hv_tcg::{FlatMemory, Memory, Riscv64};
 
 #[test]
+fn repeated_code_changes_limit_recording_then_retrain() {
+    let pc = 0x8000_0000;
+    let make = || Riscv64::new(FlatMemory::new(pc, vec![0; 4096])).unwrap();
+    let mut reference = make();
+    let mut specialized = make();
+    specialized.specialize = true;
+    for immediate in 1..=32u32 {
+        let addi = (immediate << 20) | 0x00008093; // addi x1,x1,imm
+        for cpu in [&mut reference, &mut specialized] {
+            cpu.set_pc(pc);
+            cpu.interpreter.memory.write(pc, &addi.to_le_bytes()).unwrap();
+            assert_eq!(cpu.run(1).unwrap(), (1, false));
+        }
+        assert_eq!(*specialized.interpreter.globals, *reference.interpreter.globals);
+    }
+    let recordings = specialized.specialization_stats.recordings;
+    assert!(recordings <= 6, "{recordings} recordings in 32 steps");
+    for _ in 0..32 {
+        specialized.set_pc(pc);
+        specialized.step().unwrap();
+    }
+    assert!(specialized.specialization_stats.hits >= 16);
+    assert_eq!(specialized.gpr(1).unwrap(), 528 + 32 * 32);
+}
+
+#[test]
 fn specialized_loop_matches_all_sail_globals_and_revalidates_code() {
     let make = || {
         let mut memory = FlatMemory::new(0x8000_0000, vec![0; 4096]);
