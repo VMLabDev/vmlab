@@ -586,7 +586,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
     let arch = r.string("arch").unspan();
     let profile = r.string("profile").unspan();
     let cpus = r.int_at_least("cpus", 1).unspan();
-    let memory = r.size("memory").unspan();
+    let memory = r.int_at_least("memory", 1).unspan();
     let ksm = r.bool("ksm").unspan().unwrap_or(false);
     let balloon = r.bool("balloon").unspan().unwrap_or(false);
     let memory_min = r.size("memory_min").unspan();
@@ -1032,10 +1032,9 @@ fn extract_template(b: &Block, issues: &mut IssueList) -> Option<TemplateDef> {
     }
     let registry = r.string("registry").unspan();
     let profile = r.string("profile").unspan();
-    // `cpus` only guards its sign: what makes a count valid is §5.1's job.
-    let cpus = r.int_at_least("cpus", 0).unspan();
-    let memory = r.size("memory").unspan();
-    let disk = r.size("disk").unspan();
+    let cpus = r.int_at_least("cpus", 1).unspan();
+    let memory = r.int_at_least("memory", 1).unspan();
+    let disk = r.int_at_least("disk", 1).unspan();
     let display = r.string("display").unspan();
     let cpu_model = r.parsed("cpu_model", parse_cpu_model).unspan();
     let hyperv = r.bool("hyperv").unspan();
@@ -1133,8 +1132,8 @@ fn extract_template_variant(b: &Block, issues: &mut IssueList) -> Option<Templat
     let description = r.string("description").unspan();
     let first_boot = r.path("first_boot").unspan();
     let profile = r.string("profile").unspan();
-    let cpus = r.int_at_least("cpus", 0).unspan();
-    let memory = r.size("memory").unspan();
+    let cpus = r.int_at_least("cpus", 1).unspan();
+    let memory = r.int_at_least("memory", 1).unspan();
     let display = r.string("display").unspan();
     let cpu_model = r.parsed("cpu_model", parse_cpu_model).unspan();
     let hyperv = r.bool("hyperv").unspan();

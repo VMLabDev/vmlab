@@ -369,8 +369,7 @@ No proving test, or not checked far enough to be a finding.
 - N23. Fixed in #2453. Validation rejects segment subnets with host bits
   set. An off-subnet DNS server is valid because DHCP can advertise a
   unicast resolver reachable through routing or NAT.
-- N24. `memory = 0` on a `vm` passes `vmlab validate`, for the reason in
-  N13: `vm_hardware` drops the resolver's error.
+- N24. Fixed in #2482. VM extraction rejects zero memory. Validation reports local hardware resolution errors.
 - N25. Fixed in #2384. User profiles can declare `family`. Login and guest
   path validation read it from the effective profile.
 - N26. Fixed in #2384. Hardware and login checks use the same family,
