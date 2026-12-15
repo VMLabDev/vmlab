@@ -2468,7 +2468,10 @@ Re-convergence is a **host-only, digest-based reconcile**. The guarantee is
 directional — nothing flows guest→host, so old guest state cannot come back. The
 guest tree is walked for the sole purpose of deciding what to overwrite and
 delete: overwrite anything differing from host truth, delete anything the ledger
-does not hold, transfer nothing else. The guest is **inspected, never believed**;
+does not hold, transfer nothing else. The size guard still limits host files
+sent to the guest. A restored guest file above the cap is hashed in place
+for verified removal or replacement, so raising the cap later cannot import
+the discarded copy. The guest is **inspected, never believed**;
 it contributes nothing to the ledger. **It must compare by digest**, stated
 rather than left implicit because the cheap mtime version looks correct and
 silently keeps exactly the state the reconcile exists to destroy — a restored

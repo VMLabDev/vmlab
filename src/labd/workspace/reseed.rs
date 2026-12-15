@@ -59,7 +59,7 @@ use super::ledger::{Agreed, Kind, Ledger};
 use super::plan::{
     Action, Collision, Direction, Inputs, Oversize, Plan, State, Winner, collisions, place,
 };
-use super::scan::{Skip, guest_walk, host_scan};
+use super::scan::{Skip, guest_walk, host_scan, join_guest};
 use super::syncer::Workspace;
 
 /// The plan that carries the guest back to host truth.
@@ -108,29 +108,15 @@ pub fn reseed(inputs: &Inputs<'_>) -> Plan {
         // collide, so a copy left here would be found as guest work on the
         // day the collision ends. That is why a collision does not have to
         // hold the barrier. A directory stays, because its children are
-        // decided at their own paths, and so does a file over the cap, which
-        // cannot be removed without a digest.
+        // decided at their own paths.
         if colliding.contains(path.as_str()) {
-            if let Some(guest) = guest.filter(|guest| guest.kind != Kind::Dir && !guest.oversize) {
+            if let Some(guest) = guest.filter(|guest| guest.kind != Kind::Dir) {
                 removals.push(Action::Remove {
                     direction: Direction::ToGuest,
                     path: path.clone(),
                     kind: guest.kind,
                 });
             }
-            continue;
-        }
-        // Apply requires a verified digest to remove or overwrite a guest
-        // file. An oversize guest file was deliberately left unhashed.
-        if let Some(guest) = guest.filter(|guest| guest.oversize)
-            && !host.is_some_and(|host| host.oversize)
-        {
-            plan.oversize.push(Oversize {
-                path: path.clone(),
-                direction: Direction::ToHost,
-                size: guest.size,
-                cap: inputs.max_file_bytes,
-            });
             continue;
         }
         match (host, guest) {
@@ -306,9 +292,7 @@ pub async fn reconverge(
         .with_context(|| format!("walking {}", workspace.host_root.display()))?;
 
     // The stat-walk's machinery, asked a different question. Against an empty
-    // ledger every file is a suspect, so the guest reports a digest for
-    // everything it holds — which is the whole difference between a reconcile
-    // that undoes a rewind and one that preserves it.
+    // ledger every file under the cap is a suspect.
     let mut probe = guest_walk(guest, &workspace.guest_root, &ignores, &fresh, false, cap)
         .await
         .with_context(|| format!("walking the guest tree at {}", workspace.guest_root))?;
@@ -331,7 +315,7 @@ pub async fn reconverge(
 
     let empty_paths = BTreeSet::new();
     let empty_resolutions = BTreeMap::<String, Winner>::new();
-    let plan = reseed(&Inputs {
+    let mut plan = reseed(&Inputs {
         host: &scan.tree,
         guest: &probe.tree,
         ledger: &fresh,
@@ -350,6 +334,22 @@ pub async fn reconverge(
             .any(|action| action.direction() == Direction::ToHost),
         "a re-seed is host-only: nothing may flow guest→host",
     );
+
+    // The walk skips hashing oversized files. For a removal or replacement
+    // we need the destination digest even above the transfer cap. Hash in
+    // the guest and let apply verify it again before changing the path.
+    for (path, expected) in &mut plan.expected {
+        if let Some(state) = expected
+            && state.oversize
+        {
+            let remote = join_guest(&workspace.guest_root, path);
+            let digest = guest
+                .digest(&remote)
+                .await
+                .with_context(|| format!("hashing restored guest file {path}"))?;
+            state.digest = Some(digest);
+        }
+    }
 
     // Replaced, not edited: every agreement this workspace held was made
     // against a guest tree that no longer exists.
