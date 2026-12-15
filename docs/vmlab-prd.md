@@ -574,6 +574,7 @@ A failed variant build reports which variant failed and stops; the base and ever
 - `vmlab template list / rm` manage the store. `list` shows each version's variants beneath it, the default marked and a stale one flagged; `rm <arch>/<name>@<version>` removes the version with all its variants, and `rm …#<variant>` removes that one variant (§6.6).
 - Surface 6 adds template-declared logins (§19.2), recorded in `template.wcl` even when there is no embedded first-boot script. Older metadata schemas reject the new `login` blocks before they can report a surface-version mismatch. Templates declaring logins therefore require a surface-6 host.
 - `vmlab template export` produces a single portable archive (qcow2 + metadata, and every variant's `variants/<variant>/disk.qcow2` with the full `template.wcl`); `vmlab template import` installs one, refusing any variant whose overlay is not the one its block's `sha256` names or whose `base_sha256` is not the archive's base — the offline/sneakernet sharing path.
+  Import accepts up to 4096 files and directories, 8 MiB of `template.wcl`, 128 GiB per other file, 256 GiB total logical file size (including sparse holes) and 16 MiB of decompressed tar headers, extension records and padding.
 - The online sharing path is OCI registries (§6.4).
 
 ### 6.3 Media building
