@@ -393,13 +393,10 @@ These have no proving test, are small, or are decisions already on record.
   person. A key-signed release published before that deploy is one that
   `curl https://vmlab.io/install.sh | sh -s -- --pre` refuses. The workspace
   copy of `origin/main` can be old, so this was not checked against the site.
-- N12. `scripts/release-publish.sh:71-73` uploads an unsigned release with one
-  line on standard error. With the key on, every unsigned version is one that
-  the installer refuses, and `--pre` picks the newest release whatever its
-  signature. A flag to publish unsigned on purpose would make this a choice.
-- N13. `scripts/release-publish.sh:48-54` uploads the two `.sha256` files
-  without comparing them with the assets. `scripts/release-assets.py verify`
-  does not read them. Nothing of vmlab reads them after F4's fix.
+- N12. Fixed in #2412. Publication requires `--allow-unsigned` when the
+  signature bundle is absent. A present bundle must still verify.
+- N13. Fixed in #2412. `scripts/release-assets.py verify` checks both
+  `.sha256` files against the archive names and digests before publication.
 - N14. `install.sh:544` and `:576` write the marker `.vmlab-guest`, and
   nothing reads it. The comment at `install.sh:529-530` says that unmarked
   directories are adopted "only when ownership and the bundle layout match",
@@ -416,10 +413,8 @@ These have no proving test, are small, or are decisions already on record.
 - N18. `install.sh:365-368` renames `vmlab` before the helper. An exit
   between the two leaves the new `vmlab` beside the old capable helper, which
   is what F5's fix set out to prevent. The window is two renames.
-- N19. `scripts/release-sign.sh:69-74` reports every failure of the
-  verification run as "the private and public halves differ", also when
-  docker or the image failed. `release-publish.sh:65` and
-  `release-verify.sh:41` tell the two apart with `--check` first.
+- N19. Fixed in #2412. Signing checks cosign availability before verification
+  and reports a failed verification without assuming a key mismatch.
 - N20. `scripts/release-version.sh:67` matches every tag that starts with
   `v`. A tag that is not `vX.Y.Z` (`vnext`) gives a version like `next..1`,
   which `release-local.sh:126` refuses and `just release::version` prints. A

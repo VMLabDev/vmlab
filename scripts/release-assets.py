@@ -8,7 +8,8 @@
       rule C2), then write provenance.json and SHA256SUMS into it. Signing comes after
       (scripts/release-sign.sh).
   release-assets.py verify DIR
-      Check that every asset is there and that SHA256SUMS and provenance.json
+      Check that every asset is there and that the archive .sha256 files,
+      SHA256SUMS and provenance.json
       still describe the files. Prints version=, commit=, builder= and
       prerelease= lines.
 """
@@ -139,6 +140,16 @@ def verify(directory):
         manifest[fields[1]] = fields[0]
     if manifest != expected:
         raise ValueError('SHA256SUMS does not match the assets in this directory')
+    # Compare the exact line emitted by each packager. Never follow a
+    # filename supplied by a sidecar or accept additional entries.
+    for name, checksum in expected.items():
+        if name.endswith('.tar.gz'):
+            sidecar = root / f'{name}.sha256'
+            line = f'{checksum}  {name}\n'.encode()
+            if sidecar.is_symlink() or not sidecar.is_file():
+                raise ValueError(f'missing regular checksum file: {sidecar.name}')
+            if sidecar.stat().st_size != len(line) or sidecar.read_bytes() != line:
+                raise ValueError(f'{sidecar.name} does not match {name}')
     return {'version': version, 'commit': commit, 'builder': builder,
             'prerelease': 'true' if '-' in version else 'false'}
 
