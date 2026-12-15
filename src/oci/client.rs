@@ -1865,9 +1865,7 @@ impl HttpTransport {
 
     fn allowed_realm(&self, url: &reqwest::Url) -> bool {
         self.credential_url(url)
-            || (url.scheme() == "https"
-                && url.username().is_empty()
-                && url.password().is_none())
+            || (url.scheme() == "https" && url.username().is_empty() && url.password().is_none())
     }
 
     fn apply_auth_policy(&self, req: &mut reqwest::Request, token_realm: bool, redirected: bool) {
