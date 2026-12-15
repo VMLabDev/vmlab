@@ -2681,7 +2681,9 @@ container's `scratch.qcow2`), the freeze:
 2. applies `<snapshot>` (`qemu-img snapshot -a`);
 3. moves the file to `.vmlab/freeze/<n>/<machine>/` and makes it read-only;
 4. writes the main lab's new disk as an overlay holding the current state:
-   `qemu-img convert -l snapshot.name=<temporary> -B <frozen file> -F qcow2`;
+   `qemu-img convert -l snapshot.name=<temporary> -B <frozen file> -F qcow2`.
+   The default `vmlab-disk` converter publishes the completed overlay by
+   atomic rename, so a failed conversion leaves the destination unchanged.
 5. deletes the temporary snapshot.
 
 The main lab therefore keeps the exact state it had, and the frozen file's

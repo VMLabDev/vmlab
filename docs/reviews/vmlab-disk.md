@@ -400,8 +400,12 @@ Severity words: **data loss**, **crash** (of a host process), **security**
   and `convert_onto_a_backing_file_is_refused` beside it. A hard link or a
   symlink to the source is refused too, although replacing that name alone
   loses no data.
-  - Not fixed here: `convert` still writes the image in place, so an
-    interrupted convert leaves a part of an image at the destination path.
+- F11a fixed in card #2379. `convert` writes a temporary file beside the
+  destination, closes the image cleanly and publishes it by atomic rename.
+  An interrupted process can leave a temporary file. The destination stays
+  unchanged until publication. The S2 test
+  `convert_read_failure_never_publishes_partial_output` truncates the last
+  cluster and checks both existing and absent destinations and cleanup.
 
 ## Notes
 
