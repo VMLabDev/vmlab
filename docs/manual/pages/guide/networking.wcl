@@ -355,6 +355,14 @@ SRC
   DOC
 
   p <<DOC
+    A supervisor accepts up to 32 inbound trunks across all peers. A slot
+    opens when a trunk disconnects. The dialing host supplies the subnet.
+    The receiving host requires a prefix from /1 through /30 and refuses
+    a subnet that would take the last free /24 in its automatic global
+    pool (`10.214.0.0/16`).
+  DOC
+
+  p <<DOC
     Trunk protocol v2 uses fresh random challenges and mutual HMAC-SHA256
     proofs of the PSK, with a five-second handshake timeout. It never sends
     the key. Both hosts must upgrade together: v1 peers are incompatible.

@@ -70,6 +70,9 @@ const PREAUTH_MAX: usize = 32;
 /// address cannot shut the others out.
 const PREAUTH_MAX_PER_ADDR: usize = 8;
 
+/// Each accepted upstream holds a switch, listener and socket until disconnect.
+const MAX_INBOUND_SEGMENTS: usize = 32;
+
 /// The connections the trunk listener holds before authentication, counted
 /// per remote address.
 #[derive(Default)]
@@ -739,17 +742,9 @@ impl GlobalSegments {
                 }
                 subnet
             }
-            None => {
-                let pool: Ipv4Net = GLOBAL_POOL.parse().expect("valid global pool");
-                pool.subnets(24)
-                    .expect("pool splits")
-                    .find(|&candidate| {
-                        !segs
-                            .values()
-                            .any(|seg| subnets_overlap(candidate, seg.subnet))
-                    })
-                    .ok_or_else(|| anyhow::anyhow!("global subnet pool exhausted"))?
-            }
+            None => free_global_subnets(&segs, name)
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("global subnet pool exhausted"))?,
         };
         let mut seg = self.create_segment(name, subnet).await?;
 
@@ -1022,6 +1017,24 @@ impl GlobalSegments {
         let remote = stream.peer_addr().context("peer_addr")?;
         let mut segs = self.segs.lock().await;
         let subnet = subnet.trunc();
+        // Only segments with a live upstream lack local services. The bridge
+        // waiter removes them or restores services under this same lock.
+        if segs.values().filter(|seg| seg.services.is_none()).count() >= MAX_INBOUND_SEGMENTS {
+            tracing::warn!("refusing trunk from {remote} for {name:?}: inbound segment limit");
+            drop(segs);
+            stream.write_all(b"NO\n").await?;
+            return Ok(());
+        }
+        // Apply the lab subnet rules and keep peers from claiming the last
+        // automatic /24, even across several otherwise valid requests.
+        if !(1..=30).contains(&subnet.prefix_len()) || exhausts_pool(&segs, name, subnet) {
+            tracing::warn!(
+                "refusing trunk from {remote} for {name:?}: invalid or pool-exhausting subnet {subnet}"
+            );
+            drop(segs);
+            stream.write_all(b"NO\n").await?;
+            return Ok(());
+        }
         if let Some((other, seg)) = segs.iter().find(|(other, seg)| {
             other.as_str() != name && global_subnets_conflict(name, subnet, other, seg.subnet)
         }) {
@@ -1261,6 +1274,32 @@ fn spawn_tcp_peer_dialer(
     })
 }
 
+/// Candidates available to a new segment or a replacement of the same name.
+fn free_global_subnets<'a>(
+    segs: &'a HashMap<String, GlobalSeg>,
+    name: &'a str,
+) -> impl Iterator<Item = Ipv4Net> + 'a {
+    let pool: Ipv4Net = GLOBAL_POOL.parse().expect("valid global pool");
+    pool.subnets(24)
+        .expect("pool splits")
+        .filter(move |&candidate| {
+            segs.iter()
+                .all(|(other, seg)| other == name || !subnets_overlap(candidate, seg.subnet))
+        })
+}
+
+fn exhausts_pool(segs: &HashMap<String, GlobalSeg>, name: &str, subnet: Ipv4Net) -> bool {
+    let previous = segs.get(name);
+    let mut had_space = false;
+    for candidate in free_global_subnets(segs, name) {
+        if !subnets_overlap(candidate, subnet) {
+            return false;
+        }
+        had_space |= previous.is_none_or(|seg| !subnets_overlap(candidate, seg.subnet));
+    }
+    had_space
+}
+
 fn subnets_overlap(a: Ipv4Net, b: Ipv4Net) -> bool {
     a.contains(&b.network()) || b.contains(&a.network())
 }
@@ -1384,7 +1423,6 @@ pub async fn bind_peer_listener(
                 else {
                     return;
                 };
-                drop(slot);
                 // The peer chose this name, and it names a socket file.
                 if let Err(e) = check_segment_name(&segment).and_then(|()| {
                     anyhow::ensure!(
@@ -1400,6 +1438,8 @@ pub async fn bind_peer_listener(
                 if let Err(e) = globals.accept_peer(&segment, subnet, stream).await {
                     tracing::warn!("accepting peer trunk for {segment}: {e:#}");
                 }
+                // Bound authenticated tasks waiting for the segment lock too.
+                drop(slot);
             });
         }
     });
@@ -1955,6 +1995,48 @@ mod tests {
         let marker = bytes::Bytes::from(eth_build(MAC_BROADCAST, attacker, 0x88b5, b"marker"));
         lab1.tx.send(marker.clone()).await.unwrap();
         assert_eq!(lab2.rx.recv().await.unwrap(), marker);
+    }
+
+    #[tokio::test]
+    async fn inbound_segment_limit_is_released_on_disconnect() {
+        let b = instance("k").await;
+        let mut trunks = Vec::new();
+        for n in 0..MAX_INBOUND_SEGMENTS {
+            let subnet = format!("10.20.{n}.0/24").parse().unwrap();
+            let name = format!("wan{n}");
+            trunks.push(dial_peer(b.addr, &name, subnet, &key("k")).await.unwrap());
+        }
+        let extra = "10.21.0.0/24".parse().unwrap();
+        let err = dial_peer(b.addr, "extra", extra, &key("k")).await.unwrap_err();
+        assert!(err.to_string().contains("rejected"));
+        assert_eq!(b.globals.list().await.len(), MAX_INBOUND_SEGMENTS);
+        assert!(!b.globals.sock_dir.join("extra.sock").exists());
+        b.globals.attach("local", None, None, None).await.unwrap();
+
+        drop(trunks.remove(0));
+        wait_connected(&b.globals, "wan0", false).await;
+        assert!(!b.globals.sock_dir.join("wan0.sock").exists());
+        let _replacement = dial_peer(b.addr, "extra", extra, &key("k")).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn peer_subnets_must_be_valid_and_leave_room_for_local_allocation() {
+        let b = instance("k").await;
+        for cidr in ["0.0.0.0/0", "10.0.0.0/31", "10.0.0.1/32", GLOBAL_POOL] {
+            let err = dial_peer(b.addr, "wan", cidr.parse().unwrap(), &key("k"))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("rejected"), "{cidr}: {err}");
+            assert!(b.globals.list().await.is_empty());
+            assert!(!b.globals.sock_dir.join("wan.sock").exists());
+        }
+        let first = "10.214.0.0/17".parse().unwrap();
+        let _trunk = dial_peer(b.addr, "first", first, &key("k")).await.unwrap();
+        let rest = "10.214.128.0/17".parse().unwrap();
+        let err = dial_peer(b.addr, "rest", rest, &key("k")).await.unwrap_err();
+        assert!(err.to_string().contains("rejected"));
+        let (_, _, local) = b.globals.attach("lan", None, None, None).await.unwrap();
+        assert_eq!(local, "10.214.128.0/24".parse::<Ipv4Net>().unwrap());
     }
 
     #[tokio::test]
