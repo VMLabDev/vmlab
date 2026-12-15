@@ -3506,7 +3506,10 @@ template "t" {{
             r#"media { kind = "floppy" from = "." label = "BAD/LABEL" }
                media { kind = "iso" from = "." label = "123456789012345678901234567890123" }"#,
         );
-        assert!(errors.iter().any(|e| e.contains("floppy label")), "{errors:?}");
+        assert!(
+            errors.iter().any(|e| e.contains("floppy label")),
+            "{errors:?}"
+        );
         assert!(errors.iter().any(|e| e.contains("ISO label")), "{errors:?}");
     }
 
