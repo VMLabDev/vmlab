@@ -13,7 +13,7 @@ python3 "$root/scripts/fuzz-seeds.py" "$out"
 # FUZZ_ARGS adds libFuzzer arguments (`-fork=1 -ignore_crashes=1` keeps a long
 # run going past its first crash).
 for target in ${FUZZ_TARGETS:-qcow2 hv_proto agent_proto agent_records vnet_offload net_frame oci_document archive raspi_stage apple_boot_set apple_agx apple_agx_shaders apple_agx_vdm apple_agx_cdm apple_agx_texture apple_agx_probe_set apple_apfs apple_gpt apple_udif apple_decmpfs}; do
-    case "$target" in qcow2|hv_proto|agent_proto|agent_records|vnet_offload|net_frame|oci_document|archive|raspi_stage|apple_boot_set|apple_agx|apple_agx_shaders|apple_agx_vdm|apple_agx_cdm|apple_agx_texture|apple_agx_probe_set|apple_apfs|apple_gpt|apple_udif|apple_decmpfs) ;; *) printf 'unknown fuzz target: %s\n' "$target" >&2; exit 2;; esac
+    case "$target" in qcow2|hv_proto|agent_proto|agent_records|vnet_offload|net_frame|oci_document|archive|raspi_stage|apple_boot_set|apple_agx|apple_agx_shaders|apple_agx_vdm|apple_agx_cdm|apple_agx_texture|apple_agx_probe_set|apple_apfs|apple_gpt|apple_udif|apple_decmpfs|fuse) ;; *) printf 'unknown fuzz target: %s\n' "$target" >&2; exit 2;; esac
     crate=$root/fuzz
     case "$target" in agent_proto|agent_records) crate=$root/guest/agent-proto/fuzz;; esac
     corpus=$out/$target/corpus
@@ -23,7 +23,23 @@ for target in ${FUZZ_TARGETS:-qcow2 hv_proto agent_proto agent_records vnet_offl
     if [ -d "$crate/corpus/$target" ]; then
         cp -R "$crate/corpus/$target/." "$corpus/"
     fi
-    cargo +"$nightly" fuzz run --fuzz-dir "$crate" --target-dir "$out/build" "$target" "$corpus" -- \
-        -max_total_time="$seconds" -timeout=10 -rss_limit_mb=2048 \
+    set -- -max_total_time="$seconds" -timeout=10 -rss_limit_mb=2048 \
         -max_len=1048576 -artifact_prefix="$artifacts/" ${FUZZ_ARGS:-}
+    if [ "$target" != fuse ]; then
+        cargo +"$nightly" fuzz run --fuzz-dir "$crate" --target-dir "$out/build" "$target" "$corpus" -- "$@"
+        continue
+    fi
+    # `fuse` serves a host directory to the input. It runs in a bwrap
+    # sandbox: the file system read-only, its shares on a private tmpfs, no
+    # network, and the run's own directory (corpus and artifacts) the one
+    # host path it may write. It is not in the default list for that reason.
+    command -v bwrap >/dev/null || { printf '%s\n' 'fuse needs bwrap' >&2; exit 2; }
+    cargo +"$nightly" fuzz build --fuzz-dir "$crate" --target-dir "$out/build" "$target"
+    triple=$(rustc +"$nightly" -vV | awk '/^host: / {print $2}')
+    binary=$out/build/$triple/release/$target
+    run=$out/$target
+    bwrap --ro-bind / / --dev /dev --proc /proc --tmpfs /tmp \
+        --bind "$run" "$run" --unshare-all --die-with-parent --new-session \
+        --setenv TMPDIR /tmp --chdir "$run" \
+        "$binary" "$corpus" "$@"
 done

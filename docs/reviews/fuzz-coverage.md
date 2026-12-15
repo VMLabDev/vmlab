@@ -35,12 +35,18 @@ has a proptest, quickcheck or other randomised test.
 | T18 | `apple_decmpfs` | `fuzz/` | #2237 | a compressed file of an APFS volume, the firmlink list of the user's system volume (`vmlab-hv-firmware/src/apple/apfs/write/content.rs` and `lzfse.rs`, compiled by their paths): `content::decompressed` with the decmpfs header, the kinds 1, 3, 7 and 11 in the attribute, the chunk table and the chunks of the kinds 8 and 12 in the resource fork, stored pieces, and the bare LZVN decoder `lzfse::lzvn` |
 | T19 | `agent_records` | `guest/agent-proto/fuzz/` | #2326 | File RPC responses with raw payloads, watch records and app records through their streaming `RecordDecoder`s, with a round trip for each complete record |
 | T20 | `archive` | `fuzz/` | #2410 | OCI layer survey including whiteouts and hard links, and template unpack into temporary staging |
+| T21 | `fuse` | `fuzz/` | #2467 | a session of up to 64 FUSE requests through `Server::handle_message` into `PassthroughFs` over a fresh temporary directory, after an INIT unless the input skips it, each request split over two readable and two writable buffers; the oracle adds that nothing beside the share changes and no reply carries the contents of a file outside it |
 
 `just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19 and T20. The
 bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16, T17 and T18 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
 `agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one`, `apple::udif::fuzzing::one` and `apple::apfs::write::decmpfs_fuzzing::one`, which the tests
 of `vmlab-hv-firmware` (T8, T9, T11, T17, T18) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
-seeded mutator, so the merge bar fuzzes them. T6 and T7 reach private
+seeded mutator, so the merge bar fuzzes them. T21 is not in the default
+list: it serves a host directory, so `scripts/fuzz.sh` runs it only inside a
+bwrap sandbox (the file system read-only, the shares on a private tmpfs, no
+network, the run's own corpus and artifact directory the one writable host
+path), with `FUZZ_TARGETS=fuse`. Its body is `virtio::fs::fuzzing::one`, which
+the tests of `vmlab-hv-devices` run over a seeded mutator too. T6 and T7 reach private
 modules of the main crate through `vmlab::fuzzing` (`src/fuzzing.rs`), which is
 compiled under `--cfg fuzzing` only.
 
@@ -54,7 +60,7 @@ MMIO instructions are decoded by KVM, and bzImage loading is the external
 
 | Code | Parser | Entry | Input from | Target |
 |---|---|---|---|---|
-| P1 | virtio-fs FUSE server and passthrough backend | `virtio/fs/fuse/server/sync_io.rs:31` `handle_message`, `virtio/fs/passthrough.rs` | guest, every byte, acts on the host file system | no |
+| P1 | virtio-fs FUSE server and passthrough backend | `virtio/fs/fuse/server/sync_io.rs:31` `handle_message`, `virtio/fs/passthrough.rs` | guest, every byte, acts on the host file system | **yes, T21**: not DAX (SETUPMAPPING answers ENOSYS in-process), not the vhost-user worker, not `save_state`/`restore_state` |
 | P2 | virtio-blk descriptor chains, indirect tables, request header, discard ranges | `virtio/block.rs:297`, `:494`, `:556`, `:725` | guest | no |
 | P3 | virtio-net TX, control queue | `virtio/net.rs:1157`, `:1204`, `:1564` | guest | part: T5 reaches the header decode and the offload completion, not the queue code |
 | P4 | virtio-net RX from the switch socket, RX checksum parse | `virtio/net.rs:804`, `:1038`, `virtio/net/checksum.rs:117` | other guests, through the switch | no |
@@ -209,7 +215,7 @@ P58). The reasons:
 
 | Code | Target to add | Why | Cost |
 |---|---|---|---|
-| N1 | FUSE server over a temporary directory, in a bwrap sandbox (P1) | most hostile parser without a target | a `hv/fuzz` crate that links virgl, `Reader::from_slices` behind `cfg(fuzzing)`, a sandboxed runner |
+| N1 | FUSE server over a temporary directory, in a bwrap sandbox (P1) | most hostile parser without a target | **Fixed in #2467** by T21, in `fuzz/` (the server and the file system compiled by their paths), `Reader`/`Writer::from_slices` behind `cfg(fuzzing)`, run R5 |
 | N2 | device models driven by a script of register writes over a guest-memory image: virtio-blk (P2), AHCI and IDE (P11, P12), xHCI and UHCI (P14, P15), virtio-gpu 2D (P6), e1000 RX and TSO (P18) | guest memory walkers, several with `unsafe` | the same `hv/fuzz` crate, one harness shape for all |
 | N3 | agent channel records (P44) | guest input on every file transfer and every sync | **Fixed in #2326** by T19 |
 | N4 | vmstate decode and each device's `restore_state` (P28) | a template can carry a vmstate | small for `snapshot::format`, which takes a byte slice |
@@ -238,6 +244,15 @@ inputs up to 1 MiB.
 | R2 | `net_frame` | 49912227 | 1813 s | 50 439 302 | 1866 | 1248 files, 7.4 MiB | 0, 0, 0 |
 | R3 | `oci_document` | 7c86ddab | 1814 s | 172 928 072 | 5129 | 6627 files, replaced by R4's | 0, 0, 0 |
 | R4 | `oci_document`, seeds corrected | f7544746 | 1818 s | 138 115 476 | 5870 | 6837 files, 27 MiB | 0, 0, 0 |
+| R5 | `fuse`, in the bwrap sandbox | d419dbe0 | 1813 s | 2 217 673 | 2796 | 962 files, 3.8 MiB | 0, 0, 0 |
+
+R5 ran on 2026-12-16 with the same command and `FUZZ_TARGETS=fuse`, so
+inside the bwrap sandbox of `scripts/fuzz.sh`, in a user scope with
+`MemoryMax=24G`. It found no crash, no hang and no change outside the share,
+and no reply carried the file outside it. It is about 600 sessions a second,
+each a fresh directory and up to 64 requests, so far fewer executions than the
+byte-slice targets. Its coverage still grew in its last minutes (2787 edges at
+1566 s), so a longer run can reach more.
 
 R3 does not count for the config blob: the checked-in `template-config` seed
 lacked the required `created` field, so R3 very likely had no input that parsed as a config
@@ -255,6 +270,8 @@ removes:
 /home/vmlab/src/stc/fuzz-corpus/card-382/reproducers/
 /home/vmlab/src/stc/fuzz-corpus/card-382/run.log      (R1 to R3)
 /home/vmlab/src/stc/fuzz-corpus/card-382/run-r4.log
+/home/vmlab/src/stc/fuzz-corpus/card-2467/fuse/
+/home/vmlab/src/stc/fuzz-corpus/card-2467/run-r5.log
 ```
 
 To continue a run from a kept corpus, copy it to

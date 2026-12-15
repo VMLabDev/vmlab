@@ -307,7 +307,12 @@ keep it off.
 
 Each VM block can express:
 
-- `cpus`, `memory`, `template`, `profile`
+- `cpus`, `memory`, `template`, `profile`. Explicit CPU counts and RAM sizes
+  must be positive, including in template and variant definitions. A template's
+  declared `disk` size must also be positive. Validation reports hardware
+  resolution errors when the template and profile are locally available.
+  Stored and imported template metadata, including variants, may specify
+  1 to 255 CPUs and positive RAM up to 1 TiB. Machine-specific limits still apply.
 - Additional disks (size, optionally pre-formatted from a folder — see §6.3)
 - CD-ROM and floppy attachments (paths or `media {}` blocks built from folders)
 - `share {}` blocks — host↔guest shared folders (§7.5): host path, guest mount path, optional `readonly = true`
@@ -2465,7 +2470,10 @@ Re-convergence is a **host-only, digest-based reconcile**. The guarantee is
 directional — nothing flows guest→host, so old guest state cannot come back. The
 guest tree is walked for the sole purpose of deciding what to overwrite and
 delete: overwrite anything differing from host truth, delete anything the ledger
-does not hold, transfer nothing else. The guest is **inspected, never believed**;
+does not hold, transfer nothing else. The size guard still limits host files
+sent to the guest. A restored guest file above the cap is hashed in place
+for verified removal or replacement, so raising the cap later cannot import
+the discarded copy. The guest is **inspected, never believed**;
 it contributes nothing to the ledger. **It must compare by digest**, stated
 rather than left implicit because the cheap mtime version looks correct and
 silently keeps exactly the state the reconcile exists to destroy — a restored
