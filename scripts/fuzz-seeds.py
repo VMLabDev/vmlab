@@ -1,12 +1,37 @@
-"""Generate small binary seeds from the qcow2 and agent framing specs."""
+"""Generate small binary seeds for the fuzz targets."""
 
+import gzip
 import json
 from pathlib import Path
 import struct
 import sys
+import tarfile
 
 
 root = Path(sys.argv[1])
+archives = root / "archive" / "corpus"
+archives.mkdir(parents=True, exist_ok=True)
+
+
+def member(path, kind=tarfile.REGTYPE, link=""):
+    entry = tarfile.TarInfo(path)
+    entry.type = kind
+    entry.linkname = link
+    return entry.tobuf()
+
+
+end = bytes(1024)
+layer = (member("etc/a") + member("alias", tarfile.LNKTYPE, "etc/a")
+         + member("etc/.wh.a") + member("etc/.wh..wh..opq") + end)
+(archives / "layer").write_bytes(layer)
+(archives / "layer-gzip").write_bytes(gzip.compress(layer, mtime=0))
+disk = member("disk.qcow2")
+(archives / "template").write_bytes(disk + member("variants/test/disk.qcow2") + end)
+(archives / "duplicate").write_bytes(disk + disk + end)
+(archives / "parent").write_bytes(member("../outside") + end)
+(archives / "absolute").write_bytes(member("/disk.qcow2") + end)
+(archives / "symlink").write_bytes(member("disk.qcow2", tarfile.SYMTYPE, "../outside") + end)
+
 image = bytearray(4 * 512)
 # v2, no backing, 512-byte clusters, 1 MiB virtual size, no encryption,
 # 32 L1 entries at cluster 1, refcount table at cluster 2, no snapshots.

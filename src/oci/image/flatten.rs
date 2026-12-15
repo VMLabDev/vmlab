@@ -198,6 +198,29 @@ fn survey_layers(
     Ok(winners)
 }
 
+#[cfg(any(test, fuzzing))]
+pub(crate) fn survey_archive(data: &[u8], media: &str) -> Result<()> {
+    let layer = tempfile::NamedTempFile::new()?;
+    std::fs::write(layer.path(), data)?;
+    let limits = Limits {
+        entries: 4096,
+        name_bytes: 1 << 20,
+        unpacked_bytes: 2 << 20,
+    };
+    let cancel = AtomicBool::new(false);
+    // Compressed inputs reach the digest check too, but only raw tar needs
+    // to pass it. Avoid a second decompression just to compute the digest.
+    let digest = format!("sha256:{:x}", Sha256::digest(data));
+    let winners = survey_layers(
+        &[(layer.path().to_owned(), media.to_owned())],
+        &[digest],
+        &limits,
+        &cancel,
+    )?;
+    winners.surviving_links(&cancel)?;
+    Ok(())
+}
+
 /// The paths that survive the layer stack, as a tree of path components.
 ///
 /// A whiteout, an opaque marker and a file over a directory each erase a
