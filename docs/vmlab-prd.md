@@ -3387,6 +3387,9 @@ MEM-40). It replaces the warnings of §22.2. QEMU stays for aarch64 and riscv64
 guests, under KVM where the host is that architecture and TCG elsewhere, and
 `qemu-img` stays the image tool for every machine.
 
+- **Firmware shadowing.** On pc and q35, a write-only PAM bank serves ROM
+  to CPUs and emulated devices. Their writes update shadow RAM, visible
+  once the guest enables reads. VFIO maps such banks as read-only ROM.
 - **Selection.** Automatic selection puts every x86 VM and every container on
   an x86_64 host on vmlab-hv. It does not fall back to QEMU: a
   `vmlab_refusals` reason is an error from validation (§5.1) and from the lab

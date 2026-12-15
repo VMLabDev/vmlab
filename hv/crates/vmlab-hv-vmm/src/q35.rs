@@ -1,11 +1,12 @@
 //! Q35 host bridge, ROM aliases and programmable memory attributes.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU16, Ordering};
 
 use kvm_bindings::{KVM_MEM_READONLY, kvm_userspace_memory_region};
 use kvm_ioctls::VmFd;
 use parking_lot::Mutex;
-use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend};
+use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, VolatileMemory};
 use vmlab_hv_devices::GuestMemory;
 use vmlab_hv_devices::{BarInfo, BusDevice, DeviceError, PciDevice, Snapshot};
 
@@ -55,15 +56,11 @@ pub fn pam_bank(index: usize) -> (u64, usize, usize, u8) {
 /// to write-only shadow RAM exit through the read-only ROM memslot.
 ///
 /// Device models reach 0xc0000-0xfffff through a second mapping, the device
-/// view, which follows the same attributes: a device write must not land in
-/// a bank the guest write-protected. A bank with its write enable set maps the
-/// shadow shared, so reads and writes are the shadow's (a write-only bank
-/// therefore reads the shadow and not the ROM). Any other bank maps what the
-/// CPU reads there, shadow or ROM, privately: a device write goes to a
-/// copy-on-write page that only the device view sees, and the view's
-/// `WriteDiscard` hands that page back as soon as the write is made. The
-/// chipset stores such a write nowhere, so the next device read returns what
-/// the CPU reads.
+/// view. Intel 440FX table 2 excludes PCI reads of write-only shadow RAM.
+/// Q35 requires read/write access for DMI and PEG (3 Series §5.1.18).
+/// Both models serve the CPU read backing. Only read/write banks share
+/// shadow RAM directly. Other banks use private pages, and WriteDiscard
+/// forwards write-only bytes to shadow RAM before dropping the pages.
 pub struct Pam {
     // Unmap IOMMU banks before releasing their host mappings.
     dma: Option<crate::vfio::PamDma>,
@@ -76,6 +73,7 @@ pub struct Pam {
     vm: Option<Arc<VmFd>>,
     first_slot: u32,
     attributes: [u8; 13],
+    write_only: Arc<AtomicU16>,
     smram: GuestMemory,
     smram_open: bool,
     isolated_smram: bool,
@@ -157,14 +155,44 @@ impl Pam {
             .map_err(|e| VmmError::Memory(e.to_string()))?;
         let smram = GuestMemory::from_ranges(&[(GuestAddress(0xa0000), 0x20000)])
             .map_err(|e| VmmError::Memory(e.to_string()))?;
-        // Whatever a device writes to a bank it may not write is dropped
-        // after the write: see `map_device_bank`.
         let view = device.iter().next().unwrap();
+        // The bitmap lives in the mapping. A strong reference back to it
+        // would keep both the device view and the shadow alive forever.
+        let source = Arc::downgrade(&view.get_mmap());
+        let target = shadow.clone();
+        let write_only = Arc::new(AtomicU16::new(0));
+        let banks = write_only.clone();
+        let forward = move |offset: usize, len: usize| {
+            let mask = banks.load(Ordering::Acquire);
+            if mask == 0 {
+                return;
+            }
+            let mapping = source.upgrade().unwrap();
+            for index in 0..13 {
+                if mask & (1 << index) == 0 {
+                    continue;
+                }
+                let (base, size, _, _) = pam_bank(index);
+                let bank = (base - ALIAS) as usize;
+                let start = offset.max(bank);
+                let end = (offset + len).min(bank + size);
+                if start < end {
+                    let src = mapping.get_slice(start, end - start).unwrap();
+                    let addr = GuestAddress(ALIAS + start as u64);
+                    let dst = target.get_slice(addr, end - start).unwrap();
+                    src.copy_to_volatile_slice(dst);
+                }
+            }
+        };
         // SAFETY: the mapping is `device`'s own, page aligned and
         // `ALIAS_SIZE` long. `refresh_device_view` below maps every bank of
         // it from the memfd before the view leaves this function, and
         // `map_device_bank` is the only thing that maps there afterwards.
-        unsafe { view.get_mmap().bitmap().arm(view.as_ptr(), ALIAS_SIZE) };
+        unsafe {
+            view.get_mmap()
+                .bitmap()
+                .arm(view.as_ptr(), ALIAS_SIZE, Box::new(forward))
+        };
         crate::memory::dont_dump(&shadow)?;
         crate::memory::dont_dump(&smram)?;
         let pam = Self {
@@ -176,6 +204,7 @@ impl Pam {
             vm,
             first_slot,
             attributes: [0; 13],
+            write_only,
             smram,
             smram_open: false,
             isolated_smram,
@@ -216,7 +245,7 @@ impl Pam {
             .get_host_address(GuestAddress(base))
             .map_err(|e| VmmError::Memory(e.to_string()))?;
         let within = base - ALIAS;
-        let (sharing, offset) = if attr & 2 != 0 {
+        let (sharing, offset) = if attr == 3 {
             (libc::MAP_SHARED, within)
         } else if attr & 1 != 0 {
             (libc::MAP_PRIVATE, within)
@@ -243,6 +272,11 @@ impl Pam {
                 "mapping PAM bank {index} for devices: {}",
                 std::io::Error::last_os_error()
             )));
+        }
+        if attr == 2 {
+            self.write_only.fetch_or(1 << index, Ordering::Release);
+        } else {
+            self.write_only.fetch_and(!(1 << index), Ordering::Release);
         }
         // SAFETY: the range is the mapping made above. A new mapping does
         // not inherit the advice of the one it replaced.
@@ -992,6 +1026,31 @@ mod tests {
         assert_eq!(backing(&device, 0xf0000), [0x33; 512]);
         mch.restore_state(&state).unwrap();
         assert_eq!(backing(&device, 0xf0000), [0x22; 512]);
+    }
+
+    #[test]
+    fn device_reads_rom_while_writes_go_to_shadow() {
+        for pc in [true, false] {
+            let pam = Arc::new(Mutex::new(Pam::new(&vec![0x5a; 0x20000], None, 0).unwrap()));
+            let device = pam.lock().device.clone();
+            let (mut mch, reg, offset) = if pc {
+                (Mch::i440fx(pam, 128 << 20), 0x58 / 4, 1)
+            } else {
+                (Mch::new(pam), 0x90 / 4, 0)
+            };
+            // Cross into write-only PAM0 from the disabled bank below.
+            mch.config_write(reg, offset, &[0x20]);
+            device
+                .write_slice(&[0x22; 512], GuestAddress(0xeff00))
+                .unwrap();
+            assert_eq!(backing(&device, 0xeff00), [0x5a; 512]);
+            mch.config_write(reg, offset, &[0x10]);
+            let shadow = &mch.pam.lock().shadow;
+            assert_eq!(backing(shadow, 0xeff00)[..256], [0; 256]);
+            let mut expected = [0; 512];
+            expected[..256].fill(0x22);
+            assert_eq!(backing(&device, 0xf0000), expected);
+        }
     }
 
     #[test]
