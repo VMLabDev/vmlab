@@ -249,6 +249,9 @@ that the lead should know about.
   A `<real>.<N>` sub-build in the store that was built locally is then
   preferred to the exact version the registry tag names. After the pull the
   exact version is taken (`:1520-1532`), so the two resolutions differ.
+  Fixed in card #2503. Only the offline lookup expands a pin. Once the
+  registry resolves the tag, the cache lookup checks the exact version
+  and rejects entries pulled from other repositories.
 - N20. A challenge's `realm` is fetched whatever its host and scheme
   (`src/oci/client.rs:1896-1946`). The Basic credential is kept from a
   foreign realm, but the request is sent, so a hostile registry makes the

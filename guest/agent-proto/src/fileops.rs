@@ -160,7 +160,13 @@ pub enum Op {
     /// strongest property when it retires: a push and a pull still verify
     /// what actually landed, and the workspace syncer leans on the same
     /// answer for change detection (§19.6).
-    Digest { path: String },
+    Digest {
+        path: String,
+        /// Refuse a final symlink for workspace scans. Transfers follow
+        /// the link just as their open does.
+        #[serde(default)]
+        no_follow: bool,
+    },
 }
 
 /// How an [`Op::Open`] opens. All-false is a read-only open, which is what a
@@ -405,6 +411,19 @@ impl RecordDecoder {
 mod tests {
     use super::*;
 
+    #[test]
+    fn digest_without_a_link_policy_follows_links() {
+        let json = r#"{"id":1,"op":"digest","path":"link"}"#;
+        let request: Request = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            request.op,
+            Op::Digest {
+                path: "link".into(),
+                no_follow: false,
+            }
+        );
+    }
+
     fn attrs() -> Attrs {
         Attrs {
             kind: EntryKind::File,
@@ -476,6 +495,7 @@ mod tests {
                 id: 7,
                 op: Op::Digest {
                     path: "/srv/app.conf".into(),
+                    no_follow: true,
                 },
             },
         ];

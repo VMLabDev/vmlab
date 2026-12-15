@@ -1484,7 +1484,7 @@ pub fn cached_registry_template(
     store: &TemplateStore,
 ) -> Result<Option<crate::template::store::TemplateVersion>> {
     let reference = Reference::parse(reference)?;
-    Ok(held_for(&reference, arch, store, &reference.tag))
+    Ok(held_for_pin(&reference, arch, store))
 }
 
 /// The store version the registry `reference` stands for at version `pin`,
@@ -1496,12 +1496,12 @@ pub fn cached_registry_template(
 /// version it sits under. Where such a version is the newest match of the
 /// pin, the newest one this reference can stand for is taken instead, so the
 /// other repository cannot hide it either.
-fn held_for(
+fn held_for_pin(
     reference: &Reference,
     arch: &str,
     store: &TemplateStore,
-    pin: &str,
 ) -> Option<crate::template::store::TemplateVersion> {
+    let pin = &reference.tag;
     let name = reference.repository.rsplit('/').next().unwrap_or_default();
     let source = reference.source();
     let newest = store.resolve_version(arch, name, Some(pin)).ok()?;
@@ -1519,6 +1519,21 @@ fn held_for(
     let versions: Vec<String> = held.iter().map(|v| v.meta.version.clone()).collect();
     let version = crate::template::store::resolve_version_pin(&versions, pin)?;
     held.into_iter().find(|v| v.meta.version == version)
+}
+
+/// Once the registry has resolved the tag, only that exact version can
+/// satisfy the pull. A local `<version>.<N>` is a different build.
+fn held_for(
+    reference: &Reference,
+    arch: &str,
+    store: &TemplateStore,
+    version: &str,
+) -> Option<crate::template::store::TemplateVersion> {
+    let name = reference.repository.rsplit('/').next()?;
+    store
+        .installed(arch, name, version)
+        .ok()?
+        .filter(|v| v.meta.pulled_from_other(&reference.source()).is_none())
 }
 
 /// Resolve a `registry` template reference to a cached store entry, pulling it
@@ -3552,6 +3567,8 @@ mod tests {
         assert_eq!(pulled.pulled_from.as_deref(), Some("localhost:5000/evil/x"));
 
         let served = cached_registry_template(good, "x86_64", &store).unwrap();
+        let reference = Reference::parse(good).unwrap();
+        assert!(held_for(&reference, "x86_64", &store, "24.04.9").is_none());
         assert!(
             served.is_none(),
             "{good} resolved to the entry pulled from {:?}",
@@ -4146,6 +4163,31 @@ mod tests {
         std::fs::write(&img, b"abc").unwrap();
         let set = chunking::chunk_and_compress(&img, 1024 * 1024, &dir.path().join("c")).unwrap();
         assert_eq!(set.chunk_count, 1);
+    }
+
+    #[test]
+    fn registry_resolved_version_does_not_expand_to_a_local_sub_build() {
+        let work = tempfile::tempdir().unwrap();
+        let store = store_in(work.path(), "store");
+        let reference = Reference::parse("ghcr.io/acme/alpine:latest").unwrap();
+        let exact = meta("x86_64");
+        let mut local = exact.clone();
+        local.version = "3.20.1".into();
+        let install = |m: &TemplateMeta| {
+            let staging = tempfile::tempdir_in(store.root()).unwrap();
+            make_template(staging.path(), m, b"qcow2");
+            store.install(&staging.keep(), m, false).unwrap();
+        };
+        install(&local);
+        let resolved = || held_for(&reference, &exact.arch, &store, &exact.version);
+        assert!(resolved().is_none());
+        install(&exact);
+        assert_eq!(resolved().unwrap().meta.version, exact.version);
+
+        let offline = cached_registry_template("ghcr.io/acme/alpine:3.20", &exact.arch, &store)
+            .unwrap()
+            .unwrap();
+        assert_eq!(offline.meta.version, local.version);
     }
 
     #[test]
