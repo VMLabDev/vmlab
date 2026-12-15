@@ -101,8 +101,10 @@ DOC
   p <<'DOC'
 The lab daemon subscribes to its own stream and, for each event, runs every
 matching handler as its own task. Handlers run concurrently with each other
-and with whatever caused the event, and shutdown waits a bounded time for
-in-flight handlers rather than killing them. **Handler failures are logged,
+and with whatever caused the event. When the daemon begins cancelling
+background tasks during shutdown, it stops accepting new handler runs.
+In-flight handlers share a five-second grace period with the other tasks.
+**Handler failures are logged,
 never fatal**: a compile error, a runtime error or an unreadable script is a
 warning in the daemon log and nothing else stops. There is no restart policy
 in the daemon; a handler that wants one calls `machine.start()` itself, which

@@ -123,7 +123,7 @@ the code is the contract.
 | `worktree.freeze` | `snapshot: String` | `cli` | Freeze the stopped lab at the offline snapshot `snapshot` on every machine, as the next generation worktree labs clone from (PRD §21.1). |
 | `worktree.thaw` | `drop_online_snapshots: bool` | `cli` | Fold the freeze back into the stopped main lab's disks and unlock its earlier snapshots (PRD §21.3). Refused while any worktree lab backs onto it. `drop_online_snapshots` gives up the online snapshots taken since a freeze, whose machine state no commit can carry, rather than refusing. |
 | `workspace.flush` | `machine: String` | `cli` | Run a workspace sync pass now and answer with what it decided (PRD §19.6). What `vmlab dev sync flush` and `status --wait` are. |
-| `workspace.resolve` | `machine: String`, `paths: Vec<String>`, `all: bool`, `winner: String` | `cli` | Say which side wins at halted paths, and carry it out (§19.6). `paths` empty with `all` set takes the whole batch — the 30 000-file case is one `.vmlabignore` edit away and nobody is going to type it. |
+| `workspace.resolve` | `machine: String`, `paths: Vec<String>`, `all: bool`, `halt_digest: Option<String>`, `winner: String` | `cli` | Say which side wins at halted paths, and carry it out (§19.6). With `all` set, send the status `halt_digest` and no paths to confirm the full halt. |
 | `workspace.diff` | `machine: String`, `paths: Vec<String>` | `cli` | Bring the guest's copy of one workspace path to the host (§19.6). The host copy is a plain directory on the developer's own workstation, so only the *guest* side is behind the seam — which is the whole reason this verb exists rather than "attach and look". |
 | `shutdown` | — | `cli`, `daemon` | Tear the lab daemon down; the reply is sent before it exits. |
 
