@@ -531,19 +531,12 @@ No proving test, or not checked far enough to be a finding.
   `-cpu` value (`src/qemu/cmdline.rs:512`). It can add CPU properties and
   nothing else. `cpus` and `memory` from a pulled template have no cap
   (templates-registry N12).
-- N9. A lab-level `sinkhole` with an empty pattern is accepted. The
-  segment-level one is refused (`src/config/validate.rs:179-183`). An empty
-  pattern matches no name, so the effect is none.
-- N10. `record` names, `route` gateways, `redirect` targets and `connect`
-  hosts have no semantic check: a `via` outside the segment's subnet, a
-  record name that is not a DNS name. I did not trace what each does at run
-  time.
-- N11. A forward's target must be a declared machine
-  (`src/config/validate.rs:171-178`). Nothing checks that the machine has a
-  NIC on the segment that declares the forward. I did not read
-  `src/labd/forward_plan.rs` far enough to say what happens.
-- N12. A segment named `nat` beside a `nic { nat = true }` passes
-  `vmlab validate` and fails at `up` (`src/labd/network.rs:241-247`).
+- N9. Fixed in #2453. Lab and segment sinkhole patterns must be nonblank.
+- N10. Fixed in #2453. Validation checks DNS record names, route gateways,
+  unicast redirect targets and peer address syntax.
+- N11. Fixed in #2453. Forward targets need a NIC on the declaring segment.
+- N12. Fixed in #2453. Validation rejects a declared `nat` segment when
+  any machine uses the implicit NAT segment.
 - N13. `firmware_width` and `firmware_height` have a floor in the extractor
   and their ceiling only in the resolver (`src/qemu/resolve.rs:548-557`).
   `vm_hardware` drops the resolver's error
