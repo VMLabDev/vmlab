@@ -408,11 +408,10 @@ small, or I did not follow them to the end.
   first wave (`src/labd/lab.rs:2527-2547`). A full `down` that ran to its
   end during the downloads stopped smbd, the `up` starts it again, and its
   first start is then refused as stale. smbd runs until the daemon goes.
-- N14. `TaskGroup::shutdown` joins the tasks registered when it is called
-  (`src/lifecycle.rs:64-75`). The handler dispatch loop can register a
-  `handler-run` after that (`src/labd/mod.rs:221-231`), for the `vm.stopped`
-  events the teardown itself emits. Such a run is cut by `exit(0)` with no
-  grace.
+- N14. **Fixed in #2455.** `TaskGroup::shutdown` closes registration as it
+  takes the handles, before signalling cancellation. The dispatcher cannot
+  start a handler outside the grace period. The group aborts tasks offered
+  for adoption after closure.
 - N15. **Fixed in #2413.** `Registry::save` returns persistence errors.
   `Supervisor::start_daemon` reaps the child and reports failed registration.
   For lifecycle changes that already happened, `Registry::save_or_warn`
