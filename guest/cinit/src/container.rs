@@ -133,11 +133,11 @@ fn cstring(s: &str) -> Result<CString> {
 /// Who a workload process runs as and where, computed before fork: the
 /// workdir to chdir to inside the chroot and the identity to drop to. The
 /// container and its healthcheck (F58) both go through it, so a check runs
-/// exactly as the workload does — v1: primary gid only, no supplementary
-/// group list beyond it.
+/// exactly as the workload does, including its image group memberships.
 pub struct ExecIdentity {
     pub workdir: CString,
     pub ids: Option<(Uid, Gid)>,
+    groups: Vec<Gid>,
 }
 
 impl ExecIdentity {
@@ -150,8 +150,14 @@ impl ExecIdentity {
                 "workdir {workdir:?} must be an absolute path inside the container"
             ));
         }
+        let mut groups = Vec::new();
+        if let Some(u) = user {
+            groups.push(Gid::from_raw(u.gid));
+            groups.extend(u.supplementary.iter().copied().map(Gid::from_raw));
+        }
         Ok(Self {
             workdir: cstring(workdir)?,
+            groups,
             ids: user.map(|u| (Uid::from_raw(u.uid), Gid::from_raw(u.gid))),
         })
     }
@@ -164,7 +170,7 @@ impl ExecIdentity {
             return Err("chdir to workdir");
         }
         if let Some((uid, gid)) = self.ids {
-            if nix::unistd::setgroups(&[gid]).is_err() {
+            if nix::unistd::setgroups(&self.groups).is_err() {
                 return Err("setgroups");
             }
             if setgid(gid).is_err() {
@@ -323,6 +329,7 @@ mod tests {
         let user = ResolvedUser {
             uid: 1,
             gid: 1,
+            supplementary: vec![],
             home: Some("/home/x".into()),
         };
         let env = build_env(&spec, Some(&user));
@@ -370,11 +377,13 @@ mod tests {
         let user = ResolvedUser {
             uid: 101,
             gid: 102,
+            supplementary: vec![33],
             home: None,
         };
         let id = ExecIdentity::new(Some("/srv/app"), Some(&user)).unwrap();
         assert_eq!(id.workdir.as_c_str().to_str().unwrap(), "/srv/app");
         assert_eq!(id.ids, Some((Uid::from_raw(101), Gid::from_raw(102))));
+        assert_eq!(id.groups, [Gid::from_raw(102), Gid::from_raw(33)]);
 
         // No user and no workdir: root in `/`, as the image asks.
         let id = ExecIdentity::new(None, None).unwrap();

@@ -1537,6 +1537,11 @@ resolves: the declared `user`, else the image's `USER`, else root — which is
 devcontainers' `remoteUser`/`containerUser`, and costs nothing because Linux
 needs no credential to become that user.
 
+For a container workload and its healthcheck, cinit resolves a user name or
+UID through the image's `/etc/passwd` and includes memberships listed for that
+account in the image's `/etc/group`. An explicit group name or GID selects
+that group alone. A UID absent from passwd has no additional memberships.
+
 **The cached logon** is keyed on **(account, secret, machine)** — not on the
 label, so two labels naming one account share a session, and a changed password
 mints a fresh logon rather than failing against a stale token. It lives while

@@ -464,6 +464,53 @@ fn preferred_size_requires_input_and_valid_dimensions() {
 }
 
 #[test]
+fn pointer_motion_and_visibility_send_only_cursor_state() {
+    let (server, ..) = server();
+    let mut cursor = Cursor {
+        width: 1,
+        height: 1,
+        argb: vec![1, 2, 3, 255],
+        visible: true,
+        ..Cursor::default()
+    };
+    server.set_cursor(cursor.clone()).unwrap();
+    let (c, worker) = client(&server, C::CURSOR);
+    assert!(matches!(
+        c.receive().unwrap().message,
+        M::CursorShape { .. }
+    ));
+    assert!(matches!(
+        c.receive().unwrap().message,
+        M::CursorState { .. }
+    ));
+    for visible in [true, false] {
+        cursor.x = 2;
+        cursor.visible = visible;
+        server.set_cursor(cursor.clone()).unwrap();
+        assert_eq!(
+            c.receive().unwrap().message,
+            M::CursorState {
+                x: 2,
+                y: 0,
+                visible
+            }
+        );
+    }
+    cursor.argb[0] = 7;
+    server.set_cursor(cursor).unwrap();
+    assert!(matches!(
+        c.receive().unwrap().message,
+        M::CursorShape { argb, .. } if argb[0] == 7
+    ));
+    assert!(matches!(
+        c.receive().unwrap().message,
+        M::CursorState { .. }
+    ));
+    drop(c);
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
 fn cursor_leds_and_all_input_messages() {
     let (server, _, sink) = server();
     server
@@ -1145,6 +1192,43 @@ fn reset_during_obsolete_gpu_readback_keeps_the_native_client() {
     let next = ready(&client);
     assert_eq!(pixels(&fds[next.1 as usize], 48), vec![9; 48]);
     client.release(next.0, next.1, next.2).unwrap();
+    drop(client);
+    worker.join().unwrap().unwrap();
+}
+
+#[test]
+fn transient_readback_retries_are_paced_and_reuse_the_slot() {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    use vmlab_hv_display::BufferLease;
+
+    let (server, source, _) = server();
+    let attempts = Arc::new(Mutex::new(Vec::new()));
+    let times = attempts.clone();
+    source.0.lock().unwrap().pixels = Pixels::Leased {
+        buffers: Arc::new(vec![Arc::new(File::open("/dev/zero").unwrap().into())]),
+        buffer: 0,
+        acquire: None,
+        lease: BufferLease::new(),
+        cpu: None,
+        readback: Arc::new(move || {
+            let mut times = times.lock().unwrap();
+            times.push(Instant::now());
+            if times.len() <= 4 {
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
+            Ok(vec![9; 48])
+        }),
+    };
+    let (client, worker) = client(&server, C::FRAMES);
+    let (_, fds) = configure(&client);
+    let (surface, index, seq, _) = ready(&client);
+    assert_eq!(index, 0);
+    assert_eq!(pixels(&fds[0], 48), vec![9; 48]);
+    let times = attempts.lock().unwrap();
+    assert_eq!(times.len(), 5);
+    assert!(times[4] - times[0] >= Duration::from_millis(3));
+    client.release(surface, index, seq).unwrap();
     drop(client);
     worker.join().unwrap().unwrap();
 }

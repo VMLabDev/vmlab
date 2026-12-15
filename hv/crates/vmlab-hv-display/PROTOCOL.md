@@ -205,7 +205,9 @@ require a hotspot within the shape. CursorState controls visibility.
 
 Payload: `x: i32 @0`, `y: i32 @4`, `visible: bool @8`.
 Total length 20. No fds. Server to client. Coordinates locate the hotspot in
-framebuffer pixels and may be negative.
+framebuffer pixels and may be negative. A position or visibility change alone
+sends only CursorState. Clients keep the last CursorShape until it changes
+or the connection switches between console and window cursors.
 
 ### CpuCopy, kind 7
 
@@ -423,8 +425,9 @@ support either byte order. Indexed color and older protocol versions are errors.
 
 The initial format is 32-bit little-endian B G R x, depth 24. Raw converts
 source pixels into the requested format, with unused bits zero. Requests are
-clipped to the framebuffer. Incremental requests wait for a frame, cursor, or
-LED change. Each response contains current full pixels for the requested region.
+clipped to the framebuffer. Incremental requests wait for a frame, cursor shape,
+cursor visibility, or LED change. Pointer movement alone leaves a request pending.
+Each response contains current full pixels for the requested region.
 A resize sends DesktopSize. A client without DesktopSize disconnects on resize.
 Clients request the new framebuffer after DesktopSize.
 
