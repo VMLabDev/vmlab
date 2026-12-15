@@ -81,8 +81,8 @@ struct Shared {
     /// Completions queued for the next URBs `run_irq` services; missing
     /// entries mean an empty `Data`.
     completions: VecDeque<Completion>,
-    /// Tags ready to reap.
-    completed: VecDeque<usize>,
+    /// Tags ready to reap and injected ioctl errors, in order.
+    completed: VecDeque<io::Result<usize>>,
     lost: bool,
     claim_fails: Vec<u8>,
     /// The descriptor blob served instead of [`FAKE_DESCRIPTORS`].
@@ -197,6 +197,11 @@ impl FakeUsbFs {
         self.shared().lock().completions.push_back(completion);
     }
 
+    pub fn queue_reap_error(&self, errno: i32) {
+        let error = Self::errno(errno);
+        self.shared().lock().completed.push_back(Err(error));
+    }
+
     /// Complete every in-flight URB, consuming queued completions (empty
     /// `Data` when none is queued). This is the fake device's IRQ.
     pub fn run_irq(&self) {
@@ -252,7 +257,7 @@ impl FakeUsbFs {
                 }
             }
         }
-        self.shared().lock().completed.push_back(urb.tag);
+        self.shared().lock().completed.push_back(Ok(urb.tag));
         self.inner.done.lock().push(Submitted {
             tag: urb.tag,
             endpoint: urb.endpoint,
@@ -378,6 +383,7 @@ impl UsbFs for FakeUsbFs {
         let Some(tag) = shared.completed.pop_front() else {
             return Err(Self::errno(libc::EAGAIN));
         };
+        let tag = tag?;
         let mut done = self.inner.done.lock();
         match done.iter().position(|u| u.tag == tag) {
             Some(index) => Ok(done.remove(index).urb),

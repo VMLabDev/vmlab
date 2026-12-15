@@ -249,41 +249,34 @@ impl Device {
         })
     }
 
-    /// Reap completed URBs until the kernel reports none pending. Returns
-    /// the completed transfers; sets the lost flag when the device is gone.
-    pub fn poll_transfers(&mut self) -> Result<Vec<Transfer>> {
-        let mut completed = Vec::new();
-        loop {
-            match self.fs.reap_urb() {
-                Ok(urb_ptr) => {
-                    // SAFETY: every submitted URB stays alive in
-                    // `in_flight` until reaped here, so the pointer the
-                    // kernel hands back points at memory we own.
-                    let tag = unsafe { (*urb_ptr).usercontext as u64 };
-                    let Some(transfer) = self.in_flight.remove(&tag) else {
-                        return Err(Error::Other("reaped an unknown URB".into()));
-                    };
-                    if matches!(transfer.status(), TransferStatus::NoDevice) {
-                        self.lost.store(true, Ordering::SeqCst);
-                    }
-                    completed.push(transfer);
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e)
-                    if e.raw_os_error() == Some(libc::ENODEV)
-                        || e.raw_os_error() == Some(libc::ESHUTDOWN) =>
-                {
-                    self.lost.store(true, Ordering::SeqCst);
-                    break;
-                }
-                Err(e) => return Err(Error::IoctlFailed(sys::USBDEVFS_REAPURBNDELAY, e)),
+    /// Reap one URB so the caller can file it before the next ioctl can fail.
+    pub fn poll_transfer(&mut self) -> Result<Option<Transfer>> {
+        let urb_ptr = match self.fs.reap_urb() {
+            Ok(ptr) => ptr,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(None),
+            Err(e)
+                if e.raw_os_error() == Some(libc::ENODEV)
+                    || e.raw_os_error() == Some(libc::ESHUTDOWN) =>
+            {
+                self.lost.store(true, Ordering::SeqCst);
+                return Ok(None);
             }
+            Err(e) => return Err(Error::IoctlFailed(sys::USBDEVFS_REAPURBNDELAY, e)),
+        };
+        // SAFETY: every submitted URB stays alive in `in_flight` until
+        // reaped here, so the kernel returns a pointer to memory we own.
+        let tag = unsafe { (*urb_ptr).usercontext as u64 };
+        let Some(transfer) = self.in_flight.remove(&tag) else {
+            return Err(Error::Other("reaped an unknown URB".into()));
+        };
+        if matches!(transfer.status(), TransferStatus::NoDevice) {
+            self.lost.store(true, Ordering::SeqCst);
         }
-        Ok(completed)
+        Ok(Some(transfer))
     }
 
     /// Submit a transfer for asynchronous processing; it comes back through
-    /// [`Device::poll_transfers`].
+    /// [`Device::poll_transfer`].
     pub fn submit_transfer(&mut self, mut transfer: Transfer) -> Result<()> {
         if self.is_lost() {
             return Err(Error::NoDevice);

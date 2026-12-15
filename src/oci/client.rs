@@ -305,17 +305,7 @@ impl Registry {
                     .manifests
                     .first()
                     .ok_or_else(|| anyhow!("{repo}:{tag} is an empty index"))?;
-                let fetched = self
-                    .transport
-                    .get_manifest(repo, &first.digest)
-                    .await?
-                    .ok_or_else(|| anyhow!("manifest {} missing from registry", first.digest))?;
-                match parse_manifest_or_index(&fetched.body)? {
-                    ManifestOrIndex::Manifest(m) => (m, arches),
-                    ManifestOrIndex::Index(_) => {
-                        bail!("index entry {} is itself an index", first.digest)
-                    }
-                }
+                (self.fetch_manifest(repo, &first.digest).await?, arches)
             }
         };
         if !manifest.is_vmlab_template() {
@@ -593,10 +583,18 @@ impl Registry {
             config.digest,
             config.size
         );
-        self.transport
+        let bytes = self
+            .transport
             .get_blob_bounded(repo, &config.digest, MAX_CONFIG_BLOB)
             .await
-            .context("downloading config blob")
+            .context("downloading config blob")?;
+        let got = digest_of(&bytes);
+        ensure!(
+            digest_eq(&got, &config.digest),
+            "config blob {} digest mismatch: got {got}",
+            config.digest
+        );
+        Ok(bytes)
     }
 
     /// Upload a config blob unless present, returning its descriptor.
@@ -714,17 +712,7 @@ impl Registry {
             ManifestOrIndex::Manifest(m) => m,
             ManifestOrIndex::Index(index) => {
                 let desc = index.resolve(arch)?;
-                let fetched = self
-                    .transport
-                    .get_manifest(repo, &desc.digest)
-                    .await?
-                    .ok_or_else(|| anyhow!("manifest {} missing from registry", desc.digest))?;
-                match parse_manifest_or_index(&fetched.body)? {
-                    ManifestOrIndex::Manifest(m) => m,
-                    ManifestOrIndex::Index(_) => {
-                        bail!("index entry {} is itself an index", desc.digest)
-                    }
-                }
+                self.fetch_manifest(repo, &desc.digest).await?
             }
         };
 
@@ -1030,6 +1018,13 @@ impl Registry {
             let variant =
                 TemplateConfig::from_json(&config_bytes)?.into_variant(destination_base)?;
             crate::template::trust::component(&variant.name)?;
+            ensure!(
+                digest_eq(&variant.base_sha256, &whole),
+                "variant `{}`'s config blob records base_sha256 {} but the tag's base is \
+                 {whole} — the template was pushed inconsistently",
+                entry.name,
+                variant.base_sha256
+            );
             let checked = destination_base.effective(Some(&variant));
             let trusted = crate::template::trust::repository_trusted(
                 &crate::config::host::HostConfig::load_default()?.trusted_template_repositories,
@@ -2956,6 +2951,47 @@ mod tests {
         }
         let reg = registry_with_fake(&format!("{repo}:26100.1742"), fake);
         assert_eq!(reg.pull_tag().await, "26100.1742.10");
+    }
+
+    #[tokio::test]
+    async fn pull_checks_the_index_entry_and_config_blob_digests() {
+        let fake = std::sync::Arc::new(FakeRegistry::default());
+        let work = tempfile::tempdir().unwrap();
+        push_variants(&fake, work.path()).await;
+        let reg = registry_with_fake("ghcr.io/owner/alpine:3.20", fake.clone());
+
+        let repo = "owner/alpine";
+        let top = fake.get_manifest(repo, "3.20").await.unwrap().unwrap();
+        let ManifestOrIndex::Index(index) = parse_manifest_or_index(&top.body).unwrap() else {
+            panic!("expected an index");
+        };
+        let digest = &index.resolve(None).unwrap().digest;
+        let manifest = arch_manifest(&fake, "3.20").await;
+        // Trailing whitespace changes the digest but leaves the JSON valid.
+        {
+            let mut manifests = fake.manifests.lock().unwrap();
+            let (_, body) = manifests.get_mut(&key(repo, digest)).unwrap();
+            body.push(b' ');
+        }
+        let err = reg.resolve_manifest_meta(None).await.unwrap_err();
+        let expected = format!("manifest {digest} digest mismatch");
+        assert!(err.to_string().contains(&expected), "{err:#}");
+
+        {
+            let mut manifests = fake.manifests.lock().unwrap();
+            let (_, body) = manifests.get_mut(&key(repo, digest)).unwrap();
+            body.pop();
+        }
+        let digest = &manifest.config.digest;
+        fake.blobs
+            .lock()
+            .unwrap()
+            .get_mut(&key(repo, digest))
+            .unwrap()
+            .push(b' ');
+        let err = reg.resolve_manifest_meta(None).await.unwrap_err();
+        let expected = format!("config blob {digest} digest mismatch");
+        assert!(err.to_string().contains(&expected), "{err:#}");
     }
 
     #[tokio::test]
@@ -5695,6 +5731,61 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert_eq!(sha256_file(&held).unwrap(), digest_b);
+    }
+
+    #[tokio::test]
+    async fn a_variant_config_naming_another_base_is_refused() {
+        if !have_qemu_tools() {
+            return;
+        }
+        let fake = std::sync::Arc::new(FakeRegistry::default());
+        let work = tempfile::tempdir().unwrap();
+        let (meta, _) = push_variants(&fake, work.path()).await;
+        let repo = "owner/alpine";
+        let registry = registry_with_fake("ghcr.io/owner/alpine:forged", fake.clone());
+
+        // Recompute every descriptor so only the config's base identity is wrong.
+        let mut base = arch_manifest(&fake, "3.20").await;
+        let (mut entries, default) = base.variants().unwrap();
+        let name = "standard";
+        let mut vm = arch_manifest(&fake, &variant_tag("3.20", name)).await;
+        let mut config = TemplateConfig::from_variant(&meta, meta.variant(name).unwrap());
+        config.variant.as_mut().unwrap().base_sha256 = "00".repeat(32);
+        vm.config = registry.put_config(repo, &config).await.unwrap();
+        let entry = entries.iter_mut().find(|e| e.name == name).unwrap();
+        entry.manifest = fake
+            .put_manifest(
+                repo,
+                "wrong-base",
+                &vm.media_type,
+                serde_json::to_vec(&vm).unwrap(),
+            )
+            .await
+            .unwrap();
+        base.set_variants(&entries, default.as_deref());
+        fake.put_manifest(
+            repo,
+            "forged",
+            &base.media_type,
+            serde_json::to_vec(&base).unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let store = store_in(work.path(), "store");
+        let err = registry
+            .pull_with_progress(
+                Some("x86_64"),
+                &store,
+                &work.path().join("pull"),
+                false,
+                &VariantWant::default(),
+                &mut |_| panic!("unexpected chunk download"),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("base_sha256"), "{err:#}");
+        assert!(store.list().unwrap().is_empty());
     }
 
     /// A corrupt overlay chunk fails the pull on its digest, and nothing of
