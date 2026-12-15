@@ -2530,6 +2530,8 @@ The guest family and the host session pick the protocol:
 The CLI reads the host session from its own environment. `WAYLAND_DISPLAY` set
 means Wayland, otherwise `DISPLAY` set means X11, otherwise `app run` refuses
 with *"no graphical session: neither WAYLAND_DISPLAY nor DISPLAY is set"*.
+For X11, `host/unix:N` selects the same local socket as `:N`, including
+when a screen number follows the display number. `host:N` uses TCP.
 `--via waypipe|x11|console` overrides the choice. A choice the guest family
 cannot serve is refused by name, for example `--via console` on a Linux guest.
 A macOS guest (§5.3) has no protocol, so `app run` refuses it by name before
@@ -2627,6 +2629,9 @@ console session ends when every process of its job has ended. Interrupting
 `app run` closes the session, which kills the guest program and, for a console
 session, every process of its job. `--detach` hands the session to a helper
 process in its own session, like the VNC bridge (§11), and returns at once.
+The command confirms that the helper started and prints a path in the
+private runtime directory. The helper writes its final error there if
+the session fails. It does not record the guest program's output.
 
 A container machine (§18) shares apps like any Linux guest. Its sockets live
 inside the container's root filesystem, where the program can reach them.
