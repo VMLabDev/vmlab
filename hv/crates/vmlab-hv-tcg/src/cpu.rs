@@ -3,6 +3,32 @@ use std::collections::BTreeMap;
 use vmlab_hv_tcg_ir::{Expr, Function, Location, Op, Target, Type};
 
 const TRACE_CACHE_LIMIT: usize = 8_000_000;
+const VARIANTS_PER_PC: u8 = 4;
+const RETRY_INTERVAL: u8 = 16;
+
+// A fixed table bounds the cost even for PCs whose traces never fit.
+// Aliasing restarts training, never suppresses another PC's first recording.
+#[derive(Clone, Copy, Default)]
+struct Training {
+    pc: u64,
+    misses: u8,
+}
+
+impl Training {
+    fn defer(&mut self, pc: u64) -> bool {
+        if self.pc != pc {
+            self.pc = pc;
+            self.misses = 0;
+        }
+        // Allow four variants, then retry once per sixteen misses.
+        if self.misses == VARIANTS_PER_PC + RETRY_INTERVAL - 1 {
+            self.misses = VARIANTS_PER_PC;
+            return false;
+        }
+        self.misses += 1;
+        self.misses > VARIANTS_PER_PC
+    }
+}
 
 /// The most host heap the trace cache of one hart keeps, as the cache counts
 /// it ([`Riscv64::trace_cache_bytes`]). The count of units above does not
@@ -160,6 +186,7 @@ pub struct Riscv64<M> {
     traces: BTreeMap<u64, Vec<crate::trace::Trace>>,
     cache: Cost,
     cache_clock: u64,
+    training: [Training; 256],
 }
 
 impl<M: Memory> Riscv64<M> {
@@ -193,6 +220,7 @@ impl<M: Memory> Riscv64<M> {
             traces: BTreeMap::new(),
             cache: Cost::default(),
             cache_clock: 0,
+            training: [Training::default(); 256],
         })
     }
     pub fn pc(&self) -> Result<u64> {
@@ -268,10 +296,6 @@ impl<M: Memory> Riscv64<M> {
     }
 
     fn step_inner(&mut self) -> Result<bool> {
-        self.interpreter.fetch_address = None;
-        // The budget bounds this instruction, not the guest's lifetime: a hart
-        // that has run for hours gets the same allowance as a fresh one.
-        self.interpreter.arm_step_budget();
         if self.specialize {
             let pc_slot = self.interpreter.globals.slot("zPC");
             self.interpreter.globals.begin_native();
@@ -279,6 +303,12 @@ impl<M: Memory> Riscv64<M> {
             self.interpreter.globals.end_native();
             return result.map(|(_, waiting)| waiting);
         }
+        self.interpret_step()
+    }
+
+    fn interpret_step(&mut self) -> Result<bool> {
+        self.interpreter.fetch_address = None;
+        self.interpreter.arm_step_budget();
         let waiting = self
             .interpreter
             .call(
@@ -352,6 +382,7 @@ impl<M: Memory> Riscv64<M> {
             Some(_) => return Err(crate::Error::Type("native PC is not Bits(64)".into())),
             None => self.pc()?,
         };
+        let slot = (pc >> 1) as u8 as usize;
         self.cache_clock = self
             .cache_clock
             .checked_add(1)
@@ -375,6 +406,7 @@ impl<M: Memory> Riscv64<M> {
                 self.cache_variants(pc, variants);
             }
             if !matches!(outcome, Ok(crate::trace::Outcome::Miss)) {
+                self.training[slot].misses = 0;
                 return self
                     .account_outcome(outcome)
                     .map(|result| result.expect("matched trace"));
@@ -404,8 +436,16 @@ impl<M: Memory> Riscv64<M> {
                 self.cache_variants(pc, std::mem::take(&mut variants));
             }
             if let Some(result) = self.account_outcome(outcome)? {
+                self.training[slot].misses = 0;
                 return Ok(result);
             }
+        }
+        if promotion.is_none() && self.training[slot].defer(pc) {
+            self.cache_variants(pc, variants);
+            self.interpreter.globals.end_native();
+            let result = self.interpret_step();
+            self.interpreter.globals.begin_native();
+            return result.map(|waiting| (1, waiting));
         }
         let training_limit = if let Some(index) = promotion {
             variants[index].promotion_limit(limit)
@@ -439,13 +479,7 @@ impl<M: Memory> Riscv64<M> {
             self.steps += u64::from(self.interpreter.trace_completed);
         }
         let (mut trace, value, steps) = recording?;
-        if std::env::var("VMLAB_TCG_TRACE_PC")
-            .ok()
-            .is_some_and(|value| {
-                value == "all"
-                    || u64::from_str_radix(value.trim_start_matches("0x"), 16).ok() == Some(pc)
-            })
-        {
+        if crate::trace::TRACE_PC.is_some_and(|filter| filter.matches(pc)) {
             trace.dump();
         }
         self.specialization_stats.recordings += 1;
@@ -461,7 +495,7 @@ impl<M: Memory> Riscv64<M> {
         trace.last_used = self.cache_clock;
         if let Some(index) = promotion {
             variants.remove(index);
-        } else if variants.len() == 4 {
+        } else if variants.len() == usize::from(VARIANTS_PER_PC) {
             variants.remove(0);
             self.specialization_stats.evictions += 1;
         }

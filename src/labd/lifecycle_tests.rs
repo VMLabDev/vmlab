@@ -199,6 +199,7 @@ impl LabServices for TestLab {
         &self,
         _machine: &str,
         _os: crate::smb::OsHint,
+        _report: &super::mount_report::MountReport,
     ) -> Vec<crate::smb::MountStep> {
         Vec::new()
     }

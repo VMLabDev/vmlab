@@ -12,6 +12,33 @@ use vmlab_hv_tcg_ir::native::{
 
 type Stage = Vec<vmlab_hv_tcg_ir::native::packed::Packed>;
 
+#[derive(Clone, Copy)]
+pub(crate) enum TracePc {
+    All,
+    Address(u64),
+    Invalid,
+}
+
+impl TracePc {
+    fn parse(value: &str) -> Self {
+        if value == "all" {
+            Self::All
+        } else {
+            u64::from_str_radix(value.trim_start_matches("0x"), 16)
+                .map_or(Self::Invalid, Self::Address)
+        }
+    }
+
+    pub(crate) fn matches(self, pc: u64) -> bool {
+        matches!(self, Self::All) || matches!(self, Self::Address(address) if address == pc)
+    }
+}
+
+// Any set value enables mismatch logging, even an invalid dump address.
+pub(crate) static TRACE_PC: std::sync::LazyLock<Option<TracePc>> = std::sync::LazyLock::new(|| {
+    std::env::var_os("VMLAB_TCG_TRACE_PC").map(|value| TracePc::parse(&value.to_string_lossy()))
+});
+
 fn lower_stage(graph: &Graph, slots: &[usize], stage: Vec<ScalarId>) -> Stage {
     stage
         .into_iter()
@@ -1183,7 +1210,7 @@ impl Trace {
                         .globals
                         .native_matches(&guard.name, &self.recorded.constants[guard.expected])
                     {
-                        if std::env::var_os("VMLAB_TCG_TRACE_PC").is_some() {
+                        if TRACE_PC.is_some() {
                             log::debug!(
                                 "entry context mismatch pc={:?}: {}",
                                 self.options.pc,
@@ -2102,6 +2129,16 @@ impl Trace {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trace_filter_preserves_dump_selection() {
+        use super::TracePc;
+        assert!(TracePc::parse("all").matches(0));
+        assert!(TracePc::parse("0xAb").matches(171));
+        assert!(TracePc::parse("ab").matches(171));
+        assert!(!TracePc::parse("ab").matches(172));
+        assert!(!TracePc::parse("invalid").matches(0));
+    }
+
     use super::*;
     use crate::FlatMemory;
     use std::collections::{BTreeMap, BTreeSet};
