@@ -257,7 +257,9 @@ TXT
     Shares served over SMB are the other lab-wide piece. The lab's SMB server
     exports a fixed set of shares. When a reload changes that set while a
     machine runs, the server keeps serving the old set and the reload says
-    so. With nothing running it is stopped, and the next boot starts it on
+    so. For a newly added VM, `up` names each SMB share the old servers
+    cannot serve. Run `vmlab down`, then `vmlab up` to serve them.
+    With nothing running the server stops, and the next boot starts it on
     the new set. Shares that ride virtiofs follow their machine.
   DOC
   p <<DOC

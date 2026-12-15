@@ -4,8 +4,6 @@ use vmlab_hv_tcg_ir::{Expr, Location, Op, Program, Target};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct CacheKey {
-    pub address: u64,
-    pub generation: u64,
     pub compressed: bool,
     pub instruction: u32,
     pub context: Vec<Option<Value>>,
@@ -94,6 +92,13 @@ impl Dependencies {
             .map(|name| globals.get(name).cloned())
             .collect()
     }
+
+    pub fn unchanged(&self, globals: &BTreeMap<String, Value>, context: &[Option<Value>]) -> bool {
+        self.symbols
+            .iter()
+            .map(|name| globals.get(name))
+            .eq(context.iter().map(Option::as_ref))
+    }
 }
 
 fn root(location: &Location) -> &str {
@@ -128,6 +133,23 @@ fn reads(expr: &Expr, globals: &BTreeSet<String>, symbols: &mut BTreeSet<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{FlatMemory, Memory, Riscv64};
+
+    #[test]
+    fn unrelated_stores_reuse_one_decode() {
+        let pc = 0x8000_0000;
+        let mut memory = FlatMemory::new(pc, vec![0; 4096]);
+        memory.write(pc, &0x0000006fu32.to_le_bytes()).unwrap(); // j .
+        let mut cpu = Riscv64::new(memory).unwrap();
+        cpu.set_pc(pc);
+        for byte in 0..32 {
+            cpu.interpreter.memory.write(pc + 512, &[byte]).unwrap();
+            cpu.step().unwrap();
+        }
+        assert_eq!(cpu.pc().unwrap(), pc);
+        assert_eq!(cpu.interpreter.decode_cache.len(), 1);
+    }
+
     #[test]
     fn pinned_decoder_cache_tracks_architectural_inputs() {
         let dependencies = Dependencies::new(vmlab_hv_tcg_riscv64::model());
