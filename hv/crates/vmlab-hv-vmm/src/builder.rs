@@ -1816,6 +1816,8 @@ pub fn build(
             nographic: desc.display.is_none(),
             ..Default::default()
         };
+        use vmlab_hv_firmware::smbios::{machine_uuid, swap_uuid_fields};
+        options.smbios.uuid = swap_uuid_fields(machine_uuid(&desc.name));
         options.smbios.baseboard = desc.smbios_type2;
         if pc || desc.cpu_model.is_some() {
             options.smbios.processor_id =

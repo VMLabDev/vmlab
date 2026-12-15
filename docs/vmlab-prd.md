@@ -3484,6 +3484,11 @@ This amendment removes QEMU as a hypervisor (card C16 of
 Q3 until riscv64 ran on vmlab-hv, §22.7). vmlab-hv runs every machine.
 `qemu-img` stays an image tool (`VMLAB_IMAGE_TOOL=qemu-img`).
 
+- **SMBIOS identity.** On q35, pc and both `virt` architectures, the
+  SMBIOS Type 1 system UUID and the fw_cfg UUID identify the effective lab
+  and machine name. Restarts and hardware changes preserve the UUID.
+  A clone in a different lab instance or under a different machine name
+  gets a different UUID. Reusing both names reuses the UUID.
 - **Selection.** Every machine that no setting names a hypervisor for runs on
   vmlab-hv, on any host. There is no fallback: a `vmlab_refusals` reason is
   an error from validation and from the lab daemon, and a machine whose

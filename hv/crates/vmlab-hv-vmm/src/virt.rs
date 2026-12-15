@@ -908,7 +908,7 @@ pub fn assemble(
     let platform = vmlab_hv_firmware::virt::Platform {
         vcpus: desc.vcpus as u8,
         ram_size,
-        uuid: [0; 16],
+        uuid: vmlab_hv_firmware::smbios::machine_uuid(&desc.name),
         performance_interrupt: options.performance_interrupt,
         bootorder: match &desc.boot {
             Boot::Firmware { bootorder, .. } => bootorder.clone(),

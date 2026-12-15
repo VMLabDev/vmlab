@@ -437,11 +437,10 @@ These have no proving test, or are not faults.
   changed input is still refused. Version 1 states still restore. Tests
   `snapshot_keeps_read_only_files_as_digests` and
   `snapshot_of_version_1_still_restores`.
-- N10. vmlab-hv gives every VM an all-zero SMBIOS system UUID.
-  `SmbiosConfig::uuid` has no source in the machine description
-  (`hv/vmlab-hv-vmm/src/builder.rs:1626-1630`). The QEMU argv passed no
-  `-uuid` either, so this is not a regression. Clones cannot be told apart
-  by UUID.
+- N10. Fixed in #2395. The x86 and both `virt` builders derive the SMBIOS
+  system UUID and numeric fw_cfg UUID from the machine description's name.
+  The firmware test pins the UUID and byte order and distinguishes clones
+  across machine names and lab instances.
 - N11. `Pflash::restore_state` writes the whole store of an online snapshot
   over the VARS file in place (`pflash/mod.rs:281`). A host crash in that
   write leaves a mixed store. The file is not locked against a second
