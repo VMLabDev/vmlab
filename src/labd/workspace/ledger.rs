@@ -174,8 +174,7 @@ pub struct Ledger {
     version: u32,
     /// The two roots this ledger is *about*. A `@dev(workspace = …)` edit
     /// points the machine at a different tree, whose paths have never been
-    /// agreed with anything — so the ledger is discarded rather than
-    /// reinterpreted against a tree it never saw.
+    /// agreed with anything. Pending work must finish under the old roots.
     host_root: String,
     guest_root: String,
     /// The ignore rules' own digest (§19.6). They live *in* the tree and are
@@ -332,7 +331,7 @@ impl Ledger {
     /// canonical copy — which is the right answer for a workspace nothing has
     /// ever agreed about.
     pub fn mark_rewound(path: &Path, host_root: &Path, guest_root: &str) -> Result<()> {
-        let mut ledger = Ledger::load(path, host_root, guest_root);
+        let mut ledger = Ledger::for_workspace(path, host_root, guest_root)?;
         ledger.reseed_owed = true;
         // The rewind discards the guest work a stop left owed.
         ledger.left_owed = None;
@@ -350,7 +349,7 @@ impl Ledger {
         guest_root: &str,
         left: Option<LeftOwed>,
     ) -> Result<()> {
-        let mut ledger = Ledger::load(path, host_root, guest_root);
+        let mut ledger = Ledger::for_workspace(path, host_root, guest_root)?;
         if ledger.left_owed == left {
             return Ok(());
         }
@@ -365,31 +364,44 @@ impl Ledger {
         lab_local.join("workspace").join(format!("{machine}.json"))
     }
 
-    /// Read the ledger, or start empty.
-    ///
-    /// Absent, unreadable, from another format version, or about another
-    /// workspace all give the same answer — an empty ledger — because that is
-    /// a case the reconciliation already handles safely by inspecting the
-    /// guest. Anything cleverer would be guessing at agreement.
-    pub fn load(path: &Path, host_root: &Path, guest_root: &str) -> Ledger {
-        let fresh = Ledger::new(host_root, guest_root);
-        let Ok(bytes) = std::fs::read(path) else {
-            return fresh;
-        };
+    /// Offline checks need the machine's outstanding work even if the
+    /// declaration now names a different workspace.
+    pub fn recorded(path: &Path) -> Option<Ledger> {
+        let bytes = std::fs::read(path).ok()?;
         match serde_json::from_slice::<Ledger>(&bytes) {
-            Ok(ledger)
-                if ledger.version == VERSION
-                    && ledger.host_root == fresh.host_root
-                    && ledger.guest_root == fresh.guest_root =>
-            {
-                ledger
-            }
-            Ok(_) => fresh,
+            Ok(ledger) => (ledger.version == VERSION).then_some(ledger),
             Err(e) => {
                 tracing::warn!("workspace ledger {} is unreadable: {e}", path.display());
-                fresh
+                None
             }
         }
+    }
+
+    /// Start fresh on ledger loss or a clean root change. Never replay a
+    /// rewind or resolve a halt against paths in a different tree.
+    pub fn for_workspace(path: &Path, host_root: &Path, guest_root: &str) -> Result<Ledger> {
+        let fresh = Ledger::new(host_root, guest_root);
+        let Some(ledger) = Self::recorded(path) else {
+            return Ok(fresh);
+        };
+        if ledger.host_root == fresh.host_root && ledger.guest_root == fresh.guest_root {
+            return Ok(ledger);
+        }
+        if ledger.reseed_owed || !ledger.halted.is_empty() || ledger.left_owed.is_some() {
+            anyhow::bail!(
+                "workspace roots changed with sync work pending in {}. Restore workspace {:?} \
+                 and workspace_guest {:?} and finish syncing before changing roots",
+                path.display(),
+                ledger.host_root,
+                ledger.guest_root,
+            );
+        }
+        Ok(fresh)
+    }
+
+    #[cfg(test)]
+    pub fn load(path: &Path, host_root: &Path, guest_root: &str) -> Ledger {
+        Self::for_workspace(path, host_root, guest_root).unwrap()
     }
 
     /// The host root the ledger at `path` records, where this version can
@@ -397,11 +409,10 @@ impl Ledger {
     ///
     /// For the one caller that cannot name the host root itself: a snapshot
     /// restore while the host workspace directory is away, where the canonical
-    /// path [`load`](Ledger::load) compares against cannot be resolved.
+    /// path [`Self::for_workspace`] compares against cannot be resolved.
     pub fn recorded_host_root(path: &Path, guest_root: &str) -> Option<PathBuf> {
-        let ledger = serde_json::from_slice::<Ledger>(&std::fs::read(path).ok()?).ok()?;
-        (ledger.version == VERSION && ledger.guest_root == guest_root)
-            .then(|| PathBuf::from(ledger.host_root))
+        let ledger = Self::recorded(path)?;
+        (ledger.guest_root == guest_root).then(|| PathBuf::from(ledger.host_root))
     }
 
     /// Carry a ledger to a lab that moved to another root (`vmlab lab move`):
@@ -635,6 +646,28 @@ mod tests {
                 .entries
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn changed_roots_cannot_overwrite_pending_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, clean) = saved(dir.path());
+        let mut halted = clean.clone();
+        halted.halted.push("src/main.rs".into());
+        let mut rewound = clean.clone();
+        rewound.reseed_owed = true;
+        let mut stopped = clean;
+        stopped.left_owed = Some(LeftOwed {
+            why: "forced stop".into(),
+            paths: vec![],
+        });
+        for pending in [halted, rewound, stopped] {
+            pending.save(&path).unwrap();
+            let host = Path::new("/lab/src");
+            assert!(Ledger::mark_rewound(&path, Path::new("/other"), "/src").is_err());
+            assert!(Ledger::note_stop(&path, host, "/other", None).is_err());
+            assert_eq!(Ledger::load(&path, host, "/src"), pending);
+        }
     }
 
     /// A moved lab keeps what its guest agreed to: the ledger follows the
