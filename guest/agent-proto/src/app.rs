@@ -224,7 +224,7 @@ pub fn encode_record(record: &AppRecord) -> Vec<u8> {
 /// [`next_record`](Self::next_record) until it yields `None`.
 #[derive(Debug, Default)]
 pub struct RecordDecoder {
-    buf: Vec<u8>,
+    buf: crate::DecodeBuffer,
 }
 
 impl RecordDecoder {
@@ -233,7 +233,7 @@ impl RecordDecoder {
     }
 
     pub fn push(&mut self, bytes: &[u8]) {
-        self.buf.extend_from_slice(bytes);
+        self.buf.push(bytes);
     }
 
     /// The next complete record, or `None` while more bytes are needed. An
@@ -251,7 +251,7 @@ impl RecordDecoder {
         }
         let record = serde_json::from_slice(&self.buf[4..4 + len])
             .map_err(|e| format!("undecodable app record: {e}"));
-        self.buf.drain(..4 + len);
+        self.buf.advance(4 + len);
         Ok(Some(record?))
     }
 }

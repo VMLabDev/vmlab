@@ -50,7 +50,7 @@ class ReleaseDryRun(unittest.TestCase):
                         VMLAB_INSECURE_SKIP_SIGNATURE='0',
                         VMLAB_GUEST_DIR=str(self.root / 'guest'))
         self.prepare()
-        (self.dist / 'SHA256SUMS.bundle').write_text('offline-signature-stub')
+        (self.dist / 'SHA256SUMS.key.bundle').write_text('offline-signature-stub')
         self.tool('curl', '''#!/bin/sh
 set -eu
 name="${4##*/}"
@@ -63,6 +63,10 @@ cat "$FIXTURES/$name" > "$3"
 ''')
         self.tool('cosign', '''#!/bin/sh
 set -eu
+if [ "$1" = version ]; then
+  echo "  GitVersion:    ${STUB_VERSION-v2.6.1}"
+  exit "${VERSION_STATUS:-0}"
+fi
 [ "$1" = verify-blob ]
 case "$2" in
   --bundle)
@@ -84,7 +88,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
 [ "${BAD_SIGNATURE:-0}" = 0 ]
 ''')
         self.env['COSIGN_LOG'] = str(self.root / 'cosign.log')
-        self.env['EXPECT_KEY'] = KEY
+        self.env['EXPECT_KEY'] = PUBLIC_KEY.read_text().strip()
         # The release scripts run cosign in the build container unless COSIGN
         # names a binary (scripts/release-cosign.sh). install.sh takes PATH.
         self.env['COSIGN'] = str(self.bin / 'cosign')
@@ -92,10 +96,9 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
     def prepare(self):
         ASSETS.prepare(self.dist, '1.2.3', COMMIT, 'helios', image='sha256:' + 'b' * 64)
 
-    def key_signed(self):
-        """Turn the fixture into a release that scripts/release-sign.sh signed with a key."""
-        (self.dist / 'SHA256SUMS.bundle').unlink()
-        (self.dist / 'SHA256SUMS.key.bundle').write_text('offline-key-signature-stub')
+    def keyless(self):
+        (self.dist / 'SHA256SUMS.key.bundle').unlink()
+        (self.dist / 'SHA256SUMS.bundle').write_text('offline-signature-stub')
 
     def verified_with(self):
         log = self.root / 'cosign.log'
@@ -686,7 +689,7 @@ fi
         result, unpacked, marker = self.manual_hv_install()
         self.assertTrue(unpacked.is_dir(), result.stdout + result.stderr)
         self.assertEqual(marker.read_text(), 'genuine')
-        self.assertEqual(self.verified_with(), ['--bundle'])
+        self.assertEqual(self.verified_with(), ['--key'])
         self.assertFalse((self.root / 'installed/vmlab').exists())
 
     def test_manual_hv_install_refuses_a_replaced_bundle_with_its_sidecar(self):
@@ -713,7 +716,7 @@ fi
         result, work = self.fetch(f'{self.HV}.tar.gz')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((work / f'{self.HV}.tar.gz').read_bytes(), b'fixture')
-        self.assertEqual(self.verified_with(), ['--bundle'])
+        self.assertEqual(self.verified_with(), ['--key'])
         self.assertFalse((self.root / 'installed').exists())
         self.assertFalse((self.root / 'guest').exists())
 
@@ -770,6 +773,16 @@ fi
             (self.bin / 'sha256sum').symlink_to(shutil.which('sha256sum'))
         self.env['PATH'] = str(self.bin)
 
+    def test_unsupported_or_unreadable_cosign_version_refuses_before_verification(self):
+        for version, status in [('v2.6.0', '0'), ('v3.0.0', '0'), ('', '0'),
+                                ('v2.6.1-rc1', '0'), ('v2.6.1', '1')]:
+            with self.subTest(version=version, status=status):
+                self.env.update(STUB_VERSION=version, VERSION_STATUS=status)
+                result = self.install('--no-guest')
+                self.refused(result)
+                self.assertIn('cosign v2.6.1', result.stderr)
+                self.assertEqual(self.verified_with(), [])
+
     def test_missing_cosign_refuses_by_default(self):
         self.restricted_path(cosign=False)
         result = self.install('--no-guest')
@@ -778,7 +791,7 @@ fi
 
     def test_insecure_flag_without_cosign(self):
         self.restricted_path(cosign=False)
-        self.env['FAIL_DOWNLOAD'] = 'SHA256SUMS.bundle'
+        self.env['FAIL_DOWNLOAD'] = 'SHA256SUMS.key.bundle'
         result = self.install('--no-guest', '--insecure-skip-signature')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('An attacker can replace', result.stderr)
@@ -812,7 +825,7 @@ fi
         self.refused(self.install('--no-guest'))
 
     def test_missing_signature(self):
-        self.env['FAIL_DOWNLOAD'] = 'SHA256SUMS.bundle'
+        self.env['FAIL_DOWNLOAD'] = 'SHA256SUMS.key.bundle'
         self.refused(self.install('--no-guest'))
 
     def test_missing_manifest(self):
@@ -896,21 +909,19 @@ fi
     # ── The two ways of a locally built release (scripts/release-sign.sh) ────
 
     def test_key_signed_release_is_refused_while_the_switch_is_off(self):
-        self.key_signed()
         result = self.install('--no-guest', script=self.installer_with_key(''))
         self.refused(result)
         self.assertIn('has none to verify it with', result.stderr)
         self.assertEqual(self.verified_with(), [])
 
     def test_key_signed_release_installs_with_the_committed_key(self):
-        self.key_signed()
+        self.env['EXPECT_KEY'] = KEY
         result = self.install('--no-guest', script=self.installer_with_key())
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.verified_with(), ['--key'])
         self.assertTrue((self.root / 'executed').exists())
 
     def test_failed_key_signature_download_reports_the_transfer_error(self):
-        self.key_signed()
         self.env['TIMEOUT_DOWNLOAD'] = 'SHA256SUMS.key.bundle'
         result = self.install('--no-guest', script=self.installer_with_key())
         self.refused(result)
@@ -919,22 +930,21 @@ fi
         self.assertNotIn('--insecure-skip-signature', result.stderr)
 
     def test_bad_key_signature_never_executes(self):
-        self.key_signed()
+        self.env['EXPECT_KEY'] = KEY
         self.env['BAD_SIGNATURE'] = '1'
         self.refused(self.install('--no-guest', script=self.installer_with_key()))
 
     def test_another_key_than_the_committed_one_is_refused(self):
-        self.key_signed()
         self.env['EXPECT_KEY'] = KEY.replace('MFkw', 'XXXX')
         self.refused(self.install('--no-guest', script=self.installer_with_key()))
 
-    def test_keyless_releases_still_install_after_the_switch(self):
-        result = self.install('--no-guest', script=self.installer_with_key())
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.verified_with(), ['--bundle'])
+    def test_keyless_release_is_refused(self):
+        self.keyless()
+        self.refused(self.install('--no-guest'))
+        self.assertEqual(self.verified_with(), [])
 
     def test_release_key_option_verifies_a_test_build(self):
-        self.key_signed()
+        self.env['EXPECT_KEY'] = KEY
         key = self.root / 'test.pub'
         key.write_text(KEY + '\n')
         for args in (['--release-key', str(key)], [f'--release-key={key}']):
@@ -946,6 +956,7 @@ fi
         self.assertEqual(self.verified_with(), ['--key'] * 3)
 
     def test_release_key_option_never_falls_back_to_keyless(self):
+        self.keyless()
         key = self.root / 'test.pub'
         key.write_text(KEY + '\n')
         result = self.install('--no-guest', '--release-key', str(key))
@@ -954,7 +965,7 @@ fi
         self.refused(self.install('--no-guest', '--release-key', str(self.root / 'absent.pub')))
 
     def test_unsigned_release_needs_the_insecure_flag(self):
-        (self.dist / 'SHA256SUMS.bundle').unlink()
+        (self.dist / 'SHA256SUMS.key.bundle').unlink()
         result = self.install('--no-guest')
         self.refused(result)
         self.assertIn('--insecure-skip-signature', result.stderr)
@@ -969,7 +980,7 @@ fi
 
     def test_this_installer_takes_a_release_of_the_committed_key_and_of_no_other(self):
         """install.sh as committed, not a copy with a fixture key."""
-        self.key_signed()
+        self.env['EXPECT_KEY'] = KEY
         # Signed by a throwaway key: cosign is asked to verify with the
         # committed key, and the stub fails as cosign does.
         self.refused(self.install('--no-guest'))
@@ -985,8 +996,10 @@ fi
 
     def signer(self):
         """A cosign that signs and verifies by contract: the arguments release-sign.sh must give."""
+        self.env['EXPECT_KEY'] = KEY
         self.tool('cosign', '''#!/bin/sh
 set -eu
+if [ "$1" = version ]; then echo "GitVersion: v2.6.1"; exit 0; fi
 printf '%s\\n' "$*" >> "$COSIGN_LOG"
 case "$1" in
   sign-blob)
@@ -1010,7 +1023,7 @@ esac
                 'COSIGN_PASSWORD': 'fixture-password'}
 
     def test_sign_none_leaves_the_manifest_alone(self):
-        (self.dist / 'SHA256SUMS.key.bundle').write_text('stale')
+        (self.dist / 'SHA256SUMS.bundle').write_text('stale')
         for args, env in ([['none'], {}], [[], {}], [[], {'VMLAB_RELEASE_SIGNING': 'none'}]):
             result = self.sign(*args, **env)
             self.assertEqual(result.returncode, 0, result.stderr)
