@@ -161,7 +161,9 @@ SRC
   p "Validation enforces these rules:"
   list {
     li "The name is a DNS label and no other segment in the lab has it."
-    li "`subnet` is a well-formed CIDR, and no two declared subnets overlap."
+    li "When a NIC uses `nat = true`, the built-in segment reserves the name `nat`."
+    li "`subnet` is a CIDR with zero host bits, and no two declared subnets overlap."
+    li "DNS servers and route gateways must be unicast hosts. A route gateway must be on the declared subnet. Guests can reach a DNS server on another network through routing or NAT."
     li "`mtu` is between 576 and 65535."
     li "Every name in `routes_to` is a segment declared in this lab, other than the segment itself."
     li "Neither side of `routes_to` is a `global` segment: daemon routing is lab-local."
@@ -216,9 +218,9 @@ SRC
       | "`host`" | "utf8" | "required" | "Remote supervisor as `host[:port]` to bridge this segment with." |
   }
   p <<DOC
-    Validation requires the segment to be `global = true` and `host` to be
-    non-empty. The port defaults to the remote's `trunk_port`, which is 13947
-    unless its host config changes it. Set `psk` in the
+    Validation requires `global = true` and a DNS hostname or IPv4 address
+    with an optional port from 1 to 65535. For IPv6 use `[address]:port`.
+    The default port is 13947. Set `psk` in the
     [host configuration file](ref_host) on both sides.
   DOC
   code wcl {
@@ -265,6 +267,7 @@ SRC
       | "`ip`" | "utf8" | "required" | "IPv4 address the name resolves to." |
   }
   p <<DOC
+    Use a DNS name with an optional leading `*.` and optional final dot.
     `ip` must parse as an IPv4 address. Records are only seen by guests using
     the segment's DNS; a segment whose `dns {}` hands out another server
     bypasses them.
@@ -292,7 +295,7 @@ SRC
   }
   p <<DOC
     Validation requires `to` to have the form `name:port` with a numeric port,
-    the name to be a VM or container in this lab, and a declared `host_port`
+    the name to be a VM or container with a NIC on this segment, and a declared `host_port`
     to be unused by every other `forward` and every container `port {}` in
     the lab, since both compile into the same forward machinery. Omitted host
     ports are never duplicates.
@@ -391,7 +394,8 @@ SRC
   }
   p <<DOC
     Both addresses must parse as an IPv4 address with an optional numeric
-    port. A rule without a port matches every port.
+    port. The target must be a unicast host address and may be outside the
+    segment, including on loopback. A rule without a port matches every port.
   DOC
 
   h2 "sinkhole {}"
@@ -411,7 +415,7 @@ SRC
       | "`mode`" | "utf8" | "`nxdomain`" | "Response: `nxdomain`, or `zero` to resolve to 0.0.0.0." |
   }
   p <<DOC
-    Validation rejects an empty pattern. Like records, a sinkhole is only
+    Validation rejects blank patterns at lab and segment scope. Like records, a sinkhole is only
     effective for guests that use the segment's DNS.
   DOC
 }
