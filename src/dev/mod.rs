@@ -22,7 +22,7 @@
 
 pub mod select;
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use crate::config::model::{DevDecl, Lab, MachineCfg};
 use crate::profiles::Profile;
@@ -32,6 +32,41 @@ use crate::profiles::Profile;
 /// about most likely is — a container micro-VM, or a VM on the `custom`
 /// profile — and a lab author who wants another path writes one.
 pub const WORKSPACE_GUEST_FLOOR: &str = "/src";
+
+/// Resolve the directory the syncer may write to (§19.1). Repeat this at
+/// startup because a link may have changed since validation.
+pub(crate) fn workspace_root(
+    root: &Path,
+    workspace: &Path,
+    state: &Path,
+) -> Result<PathBuf, String> {
+    let host = root
+        .join(workspace)
+        .canonicalize()
+        .ok()
+        .filter(|path| path.is_dir())
+        .ok_or_else(|| format!("{} is not a directory", workspace.display()))?;
+    if let Some(problem) =
+        crate::smb::config::share_state_problem(&host, state, "the lab's state directory")
+    {
+        return Err(problem);
+    }
+    let lab = root
+        .canonicalize()
+        .map_err(|err| format!("cannot resolve lab root {}: {err}", root.display()))?;
+    if workspace.is_absolute()
+        || workspace.starts_with("~")
+        || workspace.components().any(|c| c == Component::ParentDir)
+        || host == lab
+        || !host.starts_with(&lab)
+    {
+        return Err(format!(
+            "{} must be a relative path to a directory below the lab root without ~ or ..",
+            workspace.display()
+        ));
+    }
+    Ok(host)
+}
 
 /// One machine's `@dev` declaration, resolved — the dev counterpart of
 /// [`ResolvedVm`](crate::qemu::resolve::ResolvedVm), and deliberately not the

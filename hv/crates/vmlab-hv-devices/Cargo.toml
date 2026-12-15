@@ -32,12 +32,10 @@ glow = "0.16"
 ash = "0.38"
 vmlab-hv-display = { path = "../vmlab-hv-display" }
 vmlab-hv-agx = { path = "../vmlab-hv-agx" }
+tempfile = "3"
 
 [build-dependencies]
 pkg-config = "0.3"
-
-[dev-dependencies]
-tempfile = "3"
 
 [lints]
 workspace = true

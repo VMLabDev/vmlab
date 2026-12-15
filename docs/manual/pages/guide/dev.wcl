@@ -51,7 +51,7 @@ SRC
     rows:
       | "Argument" | "Meaning" |
       | "`default`" | "Make this the lab's default dev machine. At most one per lab. The only `@dev` machine in a lab is the default implicitly, even if it wrote `default = false`; with several and none marked, there is no default." |
-      | "`workspace`" | "Host directory to sync into the guest, relative to the lab root. It may not hold the lab's state directory (`.vmlab`) or lie inside it, so `workspace = \".\"` in a lab root is a validation error: name a subdirectory. Without it the machine carries `@dev` and has nothing to sync." |
+      | "`workspace`" | "Use a relative path such as `./src` to an existing host directory below the lab root. A leading `~` component and any `..` component are refused. Links must resolve below the lab root. The directory may not hold the lab's state directory (`.vmlab`) or lie inside it. Without it the machine carries `@dev` and has nothing to sync." |
       | "`workspace_guest`" | "Guest path the workspace lands at. Resolved `@dev` argument, then the profile's `workspace_guest`, then the floor `/src`." |
   }
 

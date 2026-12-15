@@ -25,6 +25,9 @@ enum Screendump {
 /// The machine's frames and input capabilities, in memory, counting the
 /// screendumps it was asked for.
 struct FakeCaps {
+    keys: Mutex<Vec<Vec<String>>>,
+    pressed: tokio::sync::Notify,
+    released: tokio::sync::Notify,
     answer: Screendump,
     dumps: Arc<AtomicUsize>,
 }
@@ -47,13 +50,22 @@ impl Frames for FakeCaps {
 
 #[async_trait::async_trait]
 impl Input for FakeCaps {
-    async fn send_keys(&self, _keys: &[&str]) -> Result<()> {
+    async fn send_keys(&self, keys: &[&str]) -> Result<()> {
+        self.keys
+            .lock()
+            .unwrap()
+            .push(keys.iter().map(|k| k.to_string()).collect());
         Ok(())
     }
     async fn pointer_to(&self, _x: u32, _y: u32, _width: u32, _height: u32) -> Result<()> {
         Ok(())
     }
-    async fn button(&self, _button: &str, _down: bool) -> Result<()> {
+    async fn button(&self, _button: &str, down: bool) -> Result<()> {
+        if down {
+            self.pressed.notify_one();
+        } else {
+            self.released.notify_one();
+        }
         Ok(())
     }
 }
@@ -135,6 +147,9 @@ fn display(
     let host = Arc::new(FakeHost {
         dir,
         caps: Some(Arc::new(FakeCaps {
+            keys: Mutex::default(),
+            pressed: tokio::sync::Notify::new(),
+            released: tokio::sync::Notify::new(),
             answer,
             dumps: dumps.clone(),
         })),
@@ -311,6 +326,27 @@ async fn inputs_are_published_to_the_tap() {
 }
 
 #[tokio::test]
+async fn cancelled_click_and_drag_still_release_the_button() {
+    let (d, host, _, _) = display(false, Screendump::Writes(frames_image()), &frames_image());
+    let caps = host.caps().unwrap();
+    for drag in [false, true] {
+        tokio::select! {
+            result = async {
+                if drag {
+                    d.mouse_drag(1, 1, 2, 2).await
+                } else {
+                    d.mouse_click("left", None).await
+                }
+            } => panic!("gesture ended before cancellation: {result:?}"),
+            _ = caps.pressed.notified() => {}
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(2), caps.released.notified())
+            .await
+            .expect("button release after cancellation");
+    }
+}
+
+#[tokio::test]
 async fn a_native_display_routes_a_vnc_profile_through_its_input_capability() {
     let (mut d, mut host, rfb, _) =
         display(false, Screendump::Writes(frames_image()), &frames_image());
@@ -320,7 +356,9 @@ async fn a_native_display_routes_a_vnc_profile_through_its_input_capability() {
     h.transport = InputTransport::Vnc;
     d = Display::new(host.clone());
     d.send_keys("ctrl-c").await.unwrap();
-    d.type_text("hi", 0).await.unwrap();
+    d.type_text("Hi", 0).await.unwrap();
+    let caps = host.caps().unwrap();
+    assert_eq!(caps.keys.lock().unwrap()[1], ["shift", "h"]);
     d.mouse_move(1, 2).await.unwrap();
     d.mouse_click("left", None).await.unwrap();
     d.mouse_drag(1, 1, 2, 2).await.unwrap();

@@ -429,7 +429,12 @@ are choices and not faults.
   (`src/hvdisplay.rs:182-185`). OCR and image matching then read the
   placeholder. It also has first-pass N4: a resize during the capture ends
   it with an error. GPU path, not followed further.
-- N21. `HvDisplay::button` changes the held-button mask before it sends
+- N21. Fixed by #2408. The native connection commits the button mask on
+  successful write and starts empty on reconnect. Chords, clicks and drags
+  finish releasing after caller cancellation. A failed drag step also
+  triggers release. On write failure the server releases disconnected
+  clients' input (#1072).
+  Original finding: `HvDisplay::button` changes the held-button mask before it sends
   (`src/labd/hypervisor/vmlab_hv/display.rs:100-112`). A press that fails to
   send leaves its bit set, and a later press of another button sends both.
   `send_keys` sends the presses, waits 100 ms and sends the releases
@@ -437,7 +442,9 @@ are choices and not faults.
   caller that is dropped in that wait, or a release that fails, leaves the
   key or the button down in the guest. Whether a caller is ever dropped
   there was not checked.
-- N22. The RFB reader sends a `Buttons` message after every `PointerAbs`,
+- N22. Fixed by #2408. The RFB reader sends only changes to the three
+  button bits and handles wheel edges separately, allowing pending moves
+  to merge. Originally it sent a `Buttons` message after every `PointerAbs`,
   also when the mask did not change (`display/rfb.rs:158-170`). So two
   pending RFB moves never merge in the input queue
   (`display/input.rs:30-35`), and each move offers two reports to the
@@ -477,7 +484,12 @@ are choices and not faults.
   dma-buf again, because it does not remember the failure
   (`viewer/connection.rs:219-228`). On a host whose import always fails this
   can repeat. GPU path, not confirmed.
-- N30. Over the VNC input transport, `type_text` sends a capital letter as
+- N30. Resolved by #2408 as obsolete. Every VM uses `StreamSource::Native`
+  (`src/labd/vm.rs`, `VmInstance::stream_source`). `Display::input_vnc`
+  requires a VNC stream even for a VNC profile. The native routing test
+  verifies that a capital H reaches the input capability as Shift and h
+  without contacting RFB. No guest uses QEMU's VNC server (§22.8).
+  Original concern: over the VNC input transport, `type_text` sends a capital letter as
   Shift and the keysym of the small letter
   (`src/labd/display/keymap.rs:52-55`, `98-103`). QEMU's VNC server has a
   CapsLock correction that looks at the case of a letter keysym and the

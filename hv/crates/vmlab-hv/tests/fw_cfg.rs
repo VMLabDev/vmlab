@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io::Write;
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -200,6 +200,8 @@ fn boot(label: &str, firmware: &Path, ovmf: bool, files: serde_json::Value) {
                             .unwrap(),
                         Outcome::Ok { .. }
                     ));
+                    let vars = path.join("vars.fd");
+                    let old = ovmf.then(|| File::open(&vars).unwrap());
                     assert!(matches!(
                         control
                             .call(Ctrl::SnapshotLoad {
@@ -208,6 +210,12 @@ fn boot(label: &str, firmware: &Path, ovmf: bool, files: serde_json::Value) {
                             .unwrap(),
                         Outcome::Ok { .. }
                     ));
+                    if let Some(old) = old {
+                        let current = File::open(vars).unwrap();
+                        let before = old.metadata().unwrap().ino();
+                        assert_ne!(current.metadata().unwrap().ino(), before);
+                        assert!(current.try_lock().is_err());
+                    }
                     // A new connection cannot consume a pre-restore queued frame.
                     display = DisplayClient::connect(
                         path.join("display.sock"),

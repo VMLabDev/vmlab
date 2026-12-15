@@ -309,7 +309,9 @@ pub fn button_bit(button: &str) -> Result<u32> {
 /// it was sent; vmlab-hv's LED reports on it are not read.
 pub struct InputConn {
     path: PathBuf,
-    client: Option<Client>,
+    /// The last delivered button mask belongs to this connection alone.
+    /// The server releases held input on disconnect.
+    client: Option<(Client, u32)>,
     /// How long one handshake, and one write, may wait on the server.
     patience: Duration,
 }
@@ -335,18 +337,39 @@ impl InputConn {
     /// write to a server that has stopped reading. A connection that failed
     /// is never kept, a timed-out write having left half a message on it.
     pub fn send(&mut self, messages: &[Message]) -> Result<()> {
+        self.send_with(|client, held| {
+            for message in messages {
+                client.send(message)?;
+                if let Message::Buttons { mask } = message {
+                    *held = *mask;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub(crate) fn button(&mut self, bit: u32, down: bool) -> Result<()> {
+        self.send_with(|client, held| {
+            let mask = if down { *held | bit } else { *held & !bit };
+            client.send(&Message::Buttons { mask })?;
+            *held = mask;
+            Ok(())
+        })
+    }
+
+    fn send_with(&mut self, send: impl Fn(&Client, &mut u32) -> io::Result<()>) -> Result<()> {
         for attempt in 0..2 {
-            let client = match self.client.take() {
+            let (client, mut held) = match self.client.take() {
                 Some(client) => client,
                 None => {
                     let client = connect(&self.path, Capabilities::INPUT, self.patience)?;
                     client.stream().set_write_timeout(Some(self.patience))?;
-                    client
+                    (client, 0)
                 }
             };
-            match messages.iter().try_for_each(|m| client.send(m)) {
+            match send(&client, &mut held) {
                 Ok(()) => {
-                    self.client = Some(client);
+                    self.client = Some((client, held));
                     return Ok(());
                 }
                 Err(e) if attempt == 0 => {
