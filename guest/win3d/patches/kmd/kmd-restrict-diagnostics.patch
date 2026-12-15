@@ -1,0 +1,67 @@
+Subject: [PATCH] viogpu3d: restrict diagnostics to administrators
+
+Keep ntifs.h in a separate translation unit from the display headers.
+
+diff --git a/viogpu/viogpu3d/diagnostic.cpp b/viogpu/viogpu3d/diagnostic.cpp
+new file mode 100644
+--- /dev/null
++++ b/viogpu/viogpu3d/diagnostic.cpp
+@@ -0,0 +1,15 @@
++#include <ntifs.h>
++
++// DxgkDdiEscape runs at PASSIVE_LEVEL. Check the effective caller, including
++// impersonation, before reading adapter-wide state or changing trace knobs.
++bool VioGpuDiagnosticCaller()
++{
++    SECURITY_SUBJECT_CONTEXT subject;
++    SeCaptureSubjectContext(&subject);
++    SeLockSubjectContext(&subject);
++    const bool allowed = (!subject.ClientToken || subject.ImpersonationLevel >= SecurityImpersonation) &&
++                         SeTokenIsAdmin(SeQuerySubjectContextToken(&subject));
++    SeUnlockSubjectContext(&subject);
++    SeReleaseSubjectContext(&subject);
++    return allowed;
++}
+diff --git a/viogpu/viogpu3d/viogpu_adapter.cpp b/viogpu/viogpu3d/viogpu_adapter.cpp
+--- a/viogpu/viogpu3d/viogpu_adapter.cpp
++++ b/viogpu/viogpu3d/viogpu_adapter.cpp
+@@ -1421,9 +1421,12 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
+
+     VIOGPU_ASSERT(pEscape != NULL);
+
++    extern bool VioGpuDiagnosticCaller();
+     if (pEscape->pPrivateDriverData && pEscape->PrivateDriverDataSize >= sizeof(UINT32) &&
+         *(UINT32 *)pEscape->pPrivateDriverData == 0x56475458)
+     {
++        if (!VioGpuDiagnosticCaller())
++            return STATUS_ACCESS_DENIED;
+         VIOGPU_TRACE *trace = static_cast<VIOGPU_TRACE *>(pEscape->pPrivateDriverData);
+         if (pEscape->PrivateDriverDataSize != sizeof(*trace) || trace->Version != 1 || trace->Size != sizeof(*trace))
+             return STATUS_INVALID_BUFFER_SIZE;
+@@ -1437,6 +1440,8 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
+     if (pEscape->pPrivateDriverData && pEscape->PrivateDriverDataSize >= sizeof(UINT32) &&
+         *(UINT32 *)pEscape->pPrivateDriverData == 0x56475446)
+     {
++        if (!VioGpuDiagnosticCaller())
++            return STATUS_ACCESS_DENIED;
+         VIOGPU_FLIP_TRACE_READ *read = static_cast<VIOGPU_FLIP_TRACE_READ *>(pEscape->pPrivateDriverData);
+         if (pEscape->PrivateDriverDataSize != sizeof(*read) || read->Version != 1 || read->Size != sizeof(*read))
+             return STATUS_INVALID_BUFFER_SIZE;
+@@ -1446,6 +1451,8 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
+     if (pEscape->pPrivateDriverData && pEscape->PrivateDriverDataSize == 3 * sizeof(UINT32) &&
+         *(UINT32 *)pEscape->pPrivateDriverData == 0x56475453)
+     {
++        if (!VioGpuDiagnosticCaller())
++            return STATUS_ACCESS_DENIED;
+         // A knob of the trace build: magic, knob, value.
+         const UINT32 *knob = static_cast<const UINT32 *>(pEscape->pPrivateDriverData);
+         switch (knob[1])
+@@ -1463,6 +1470,8 @@ NTSTATUS VioGpuAdapter::Escape(_In_ CONST DXGKARG_ESCAPE *pEscape)
+     if (pEscape->pPrivateDriverData && pEscape->PrivateDriverDataSize >= sizeof(UINT32) &&
+         *(UINT32 *)pEscape->pPrivateDriverData == 0x56475444)
+     {
++        if (!VioGpuDiagnosticCaller())
++            return STATUS_ACCESS_DENIED;
+         if (pEscape->PrivateDriverDataSize != sizeof(m_tdr))
+             return STATUS_INVALID_BUFFER_SIZE;
+         VIOGPU_TDR_DIAGNOSTICS *out = static_cast<VIOGPU_TDR_DIAGNOSTICS *>(pEscape->pPrivateDriverData);
