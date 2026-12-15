@@ -168,7 +168,8 @@ mod tests {
     use super::*;
 
     async fn start_fake_client(bin: &Path, verbose: bool) -> Client {
-        let display = bin.with_extension("display");
+        let runtime = tempfile::tempdir().unwrap();
+        let display = runtime.path().join("display");
         let _listener = std::os::unix::net::UnixListener::bind(&display).unwrap();
         // A parallel test's fork can inherit fs::write's handle until exec
         // or exit, even though our writer is already closed. Retry only
