@@ -100,7 +100,7 @@ RUN apt-get update \
       mesa-vulkan-drivers libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 \
       libx11-6 libxcursor1 libxrandr2 libxi6 libxfixes3 libxtst6 \
       xdotool xclip \
-      sway waypipe \
+      sway waypipe bubblewrap \
  && rm -rf /var/lib/apt/lists/*
 # Ubuntu 24.04's virtiofsd 1.10.0, which predates --migration-mode and
 # --readonly, for the old-virtiofsd snapshot check. Pinned by digest.
