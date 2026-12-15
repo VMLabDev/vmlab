@@ -176,10 +176,19 @@ impl TerminalHandle {
     /// garbage-collected, but explicit close is deterministic.
     pub fn close(&self) {
         let mut st = self.state.lock().expect("term state");
-        if let Some(session) = st.session.take() {
-            self.rt.block_on(session.close());
-        }
         st.ended.get_or_insert_with(|| "closed".to_string());
+        let session = st.session.take();
+        drop(st);
+        if let Some(session) = session {
+            self.close_session(session);
+        }
+    }
+
+    fn close_session(&self, session: AgentSession) {
+        // AgentSession marks itself closed before sending Close. Let the
+        // send finish even if cancellation detaches the script's waiter.
+        let close = self.rt.spawn(session.close());
+        super::cancel::block_on(&self.rt, close).expect("terminal close task failed");
     }
 
     /// Drain pending session events for up to `wait`, appending data to the
@@ -213,7 +222,7 @@ impl TerminalHandle {
                             TERM_BUFFER_LIMIT / (1024 * 1024)
                         ));
                         if let Some(session) = st.session.take() {
-                            self.rt.block_on(session.close());
+                            self.close_session(session);
                         }
                         return;
                     }
@@ -437,10 +446,11 @@ mod tests {
         let term = TerminalHandle::new("box".into(), rt.handle().clone(), session);
         let token = CancellationToken::new();
         let _entered = cancel::enter(token.clone(), None);
-        // This runtime only runs the queued cancellation once close blocks.
-        rt.spawn(async move { token.cancel() });
-        let error = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| term.close()))
-            .unwrap_err();
+        // Cancel at the close boundary. The runtime won't drive the close
+        // task until we resume it below, after the script has unwound.
+        token.cancel();
+        let close = std::panic::AssertUnwindSafe(|| term.close());
+        let error = std::panic::catch_unwind(close).unwrap_err();
         assert!(error.is::<cancel::Cancelled>());
         assert!(term.state.lock().unwrap().session.is_none());
         let end = rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), peer).await });

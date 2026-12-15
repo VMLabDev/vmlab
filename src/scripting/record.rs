@@ -32,11 +32,8 @@ impl RecordingHandle {
     /// Finalise the recording and return the file's path. Stopping twice, or
     /// after the daemon ended it, is an error naming the machine.
     pub fn stop(&self) -> Result<String, String> {
-        let runtime = self.runtime.clone();
-        let machine = self.machine.clone();
-        let stopped = self
-            .rt
-            .block_on(async move { runtime.record_stop(&machine).await })
+        // The daemon owns finalisation even if we drop the result receiver.
+        let stopped = super::cancel::block_on(&self.rt, self.runtime.record_stop(&self.machine))
             .map_err(|e| format!("{e:#}"))?;
         Ok(stopped.path.display().to_string())
     }
