@@ -154,6 +154,13 @@ permitted to inspect QEMU's process arguments can still read it.
 
 A lab file declares, at minimum, a lab name and one or more VMs. Everything else has defaults.
 
+Lab and template definition files require a top-level `import <vmlab.wcl>`.
+Host and profile files require `import <vmlab-host.wcl>` and
+`import <vmlab-profile.wcl>` respectively. Only declarations in the entry
+file count. Quoted disk imports resolve relative to the importing file.
+Every target must resolve to a regular file within the entry file's directory
+tree, including absolute paths, symbolic links and imports from other files.
+
 Illustrative sketch:
 
 ```

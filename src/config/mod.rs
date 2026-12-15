@@ -5,6 +5,7 @@ pub(crate) mod block;
 mod extract;
 pub mod host;
 pub mod hypervisor;
+mod imports;
 pub mod model;
 pub mod projection;
 pub mod rate;
@@ -15,9 +16,10 @@ use std::path::Path;
 
 use miette::{Diagnostic, NamedSource};
 use thiserror::Error;
-use wcl_lang::{Document, Environment, Registry, disk_loader};
+use wcl_lang::Document;
 
 pub(crate) use extract::extract_login;
+pub(crate) use imports::open_schema;
 pub use model::{LabFile, TemplateFile};
 pub use validate::{ValidationContext, validate};
 
@@ -79,34 +81,11 @@ pub struct ConfigErrors {
     pub issues: Vec<Issue>,
 }
 
-fn registry() -> Registry {
-    let mut r = Registry::new();
-    r.register("vmlab.wcl", SCHEMA_WCL);
-    r
-}
-
 fn open(source: &str, name: &str, base_dir: Option<&Path>) -> Result<Document, ConfigErrors> {
-    if !source.contains("import <vmlab.wcl>") {
-        return Err(ConfigErrors {
-            name: name.to_string(),
-            src: NamedSource::new(name, blank_source(source)),
-            issues: vec![Issue::new(
-                "missing schema import — add `import <vmlab.wcl>` at the top of the file",
-            )],
-        });
-    }
-    let loader = registry().loader(disk_loader());
-    Document::open_at_with_loader(
-        source,
-        name,
-        base_dir.map(Path::to_path_buf),
-        &Environment::new(),
-        loader,
-    )
-    .map_err(|e| ConfigErrors {
+    open_schema(source, name, base_dir, "vmlab.wcl", SCHEMA_WCL).map_err(|e| ConfigErrors {
         name: name.to_string(),
         src: NamedSource::new(name, blank_source(source)),
-        issues: vec![Issue::new(format!("parse error: {e}"))],
+        issues: vec![Issue::new(e.to_string())],
     })
 }
 
@@ -1111,6 +1090,49 @@ lab "x" {
     fn requires_schema_import() {
         let err = load_lab_source("lab \"x\" {}\n", "<t>", Path::new("/tmp")).unwrap_err();
         assert!(err.issues[0].message.contains("import <vmlab.wcl>"));
+    }
+
+    #[test]
+    fn schema_import_must_be_a_top_level_system_declaration() {
+        for source in [
+            "// import <vmlab.wcl>\nlab \"x\" {}",
+            "lab \"import <vmlab.wcl>\" {}",
+            "lab \"x\" { import <vmlab.wcl> }",
+            "import \"vmlab.wcl\"\nlab \"x\" {}",
+        ] {
+            let err = open(source, "<test>", None).unwrap_err();
+            assert!(err.issues[0].message.contains("missing schema import"));
+        }
+        open("import   <vmlab.wcl>\nlab \"x\" {}", "<test>", None).unwrap();
+    }
+
+    #[test]
+    fn disk_imports_stay_under_the_entry_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lab");
+        let sub = root.join("parts");
+        std::fs::create_dir_all(&sub).unwrap();
+        let outside = dir.path().join("outside.wcl");
+        std::fs::write(&outside, "// outside").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link.wcl")).unwrap();
+        let read = |path: &str| {
+            let source = format!("import <vmlab.wcl>\nimport \"{path}\"\nlab \"x\" {{}}");
+            open(&source, "main.wcl", Some(&root))
+        };
+        let part = sub.join("part.wcl");
+        std::fs::write(&part, "import \"../common.wcl\"\n").unwrap();
+        std::fs::write(root.join("common.wcl"), "// inside").unwrap();
+        read("parts/part.wcl").unwrap();
+        std::fs::write(&part, "import \"../../outside.wcl\"\n").unwrap();
+        for path in [
+            "../outside.wcl",
+            outside.to_str().unwrap(),
+            "link.wcl",
+            "parts/part.wcl",
+        ] {
+            let err = read(path).unwrap_err();
+            assert!(err.issues[0].message.contains("outside WCL import root"));
+        }
     }
 
     #[test]
