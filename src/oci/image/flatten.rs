@@ -210,7 +210,7 @@ pub(crate) fn survey_archive(data: &[u8], media: &str) -> Result<()> {
     let cancel = AtomicBool::new(false);
     // Compressed inputs reach the digest check too, but only raw tar needs
     // to pass it. Avoid a second decompression just to compute the digest.
-    let digest = format!("sha256:{:x}", Sha256::digest(data));
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(data)));
     let winners = survey_layers(
         &[(layer.path().to_owned(), media.to_owned())],
         &[digest],
