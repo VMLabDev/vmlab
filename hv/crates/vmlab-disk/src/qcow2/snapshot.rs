@@ -46,11 +46,6 @@ impl SnapshotEntry {
         if self.disk_size.is_some() { 24 } else { 8 }
     }
 
-    /// Serialized size, padded to a multiple of 8 as the format requires.
-    fn padded_size(&self) -> usize {
-        (40 + self.extra_len() + self.id.len() + self.name.len()).div_ceil(8) * 8
-    }
-
     fn serialize(&self, out: &mut Vec<u8>) {
         let start = out.len();
         out.extend_from_slice(&self.l1_table_offset.to_be_bytes());
@@ -84,10 +79,16 @@ impl Qcow2Image {
         result
     }
 
-    /// Positioned reads retain the opened inode without sharing a seek cursor.
     fn parse_table(&self) -> Result<Vec<SnapshotEntry>> {
+        Ok(self.parse_table_with_len()?.0)
+    }
+
+    /// Return the padded byte length on disk. Re-encoding an entry can change
+    /// the size of its extra fields or lossy UTF-8 strings.
+    /// Positioned reads retain the opened inode without sharing a seek cursor.
+    fn parse_table_with_len(&self) -> Result<(Vec<SnapshotEntry>, u64)> {
         if self.nb_snapshots == 0 {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), 0));
         }
         use std::os::unix::fs::FileExt;
         let file = &self.file;
@@ -145,7 +146,7 @@ impl Qcow2Image {
                 .checked_add(entry_len.div_ceil(8) * 8)
                 .ok_or_else(|| Error::Unsupported("snapshot table offset overflow".into()))?;
         }
-        Ok(entries)
+        Ok((entries, off - self.snapshots_offset))
     }
 
     pub(crate) fn list_snapshots(&self) -> Result<Vec<SnapshotInfo>> {
@@ -192,7 +193,7 @@ impl Qcow2Image {
                 "snapshot name must be 1..=1023 bytes".into(),
             ));
         }
-        let entries = self.parse_table()?;
+        let (entries, old_len) = self.parse_table_with_len()?;
         if entries.iter().any(|e| e.name == name) {
             return Err(Error::Unsupported(format!(
                 "snapshot {name:?} already exists"
@@ -277,7 +278,7 @@ impl Qcow2Image {
             vm_state_size_large: Some(vm_state_size),
             disk_size: Some(self.size),
         });
-        self.rewrite_snapshot_table(&new_entries)?;
+        self.rewrite_snapshot_table(&new_entries, old_len)?;
         self.flush_metadata()?;
         self.sync_file()?;
         Ok(())
@@ -478,7 +479,7 @@ impl Qcow2Image {
 
     pub(crate) fn snapshot_delete_impl(&mut self, name: &str) -> Result<()> {
         self.check_writable()?;
-        let entries = self.parse_table()?;
+        let (entries, old_len) = self.parse_table_with_len()?;
         let pos = entries
             .iter()
             .position(|e| e.name == name)
@@ -502,7 +503,7 @@ impl Qcow2Image {
 
         let mut remaining = entries;
         remaining.remove(pos);
-        self.rewrite_snapshot_table(&remaining)?;
+        self.rewrite_snapshot_table(&remaining, old_len)?;
         // Clusters that were shared with this snapshot may now be
         // exclusively owned by the active layer again.
         self.rewrite_copied_bits(Some(&changed))?;
@@ -512,39 +513,26 @@ impl Qcow2Image {
     }
 
     /// Write the full snapshot table to a fresh region and free the old one.
-    fn rewrite_snapshot_table(&mut self, entries: &[SnapshotEntry]) -> Result<()> {
+    fn rewrite_snapshot_table(&mut self, entries: &[SnapshotEntry], old_len: u64) -> Result<()> {
         let old_offset = self.snapshots_offset;
-        // Cluster count of the table currently on disk (header still points
-        // at it).
-        let old_clusters = if old_offset != 0 {
-            Some(self.old_snapshot_table_clusters()?)
-        } else {
-            None
-        };
         let mut bytes = Vec::new();
         for e in entries {
             e.serialize(&mut bytes);
         }
-        if bytes.is_empty() {
-            self.nb_snapshots = 0;
-            self.snapshots_offset = 0;
-            self.header_dirty = true;
-            if let Some(clusters) = old_clusters {
-                for idx in 0..clusters {
-                    self.dec_refcount(old_offset / self.cluster_size + idx)?;
-                }
-            }
-            return Ok(());
-        }
-        let clusters = bytes.len().div_ceil(self.cluster_size as usize) as u64;
-        let new_offset = self.alloc_clusters_contiguous(clusters)?;
-        bytes.resize(clusters as usize * self.cluster_size as usize, 0);
-        self.write_file(new_offset, &bytes)?;
-        for idx in 0..clusters {
-            self.set_cluster_refcount(new_offset / self.cluster_size + idx, 1)?;
-        }
-        if let Some(clusters) = old_clusters {
+        let new_offset = if bytes.is_empty() {
+            0
+        } else {
+            let clusters = bytes.len().div_ceil(self.cluster_size as usize) as u64;
+            let offset = self.alloc_clusters_contiguous(clusters)?;
+            bytes.resize(clusters as usize * self.cluster_size as usize, 0);
+            self.write_file(offset, &bytes)?;
             for idx in 0..clusters {
+                self.set_cluster_refcount(offset / self.cluster_size + idx, 1)?;
+            }
+            offset
+        };
+        if old_offset != 0 {
+            for idx in 0..old_len.div_ceil(self.cluster_size) {
                 self.dec_refcount(old_offset / self.cluster_size + idx)?;
             }
         }
@@ -552,13 +540,6 @@ impl Qcow2Image {
         self.snapshots_offset = new_offset;
         self.header_dirty = true;
         Ok(())
-    }
-
-    /// Clusters occupied by the snapshot table currently on disk.
-    fn old_snapshot_table_clusters(&mut self) -> Result<u64> {
-        let entries = self.parse_table()?;
-        let len: usize = entries.iter().map(|e| e.padded_size()).sum();
-        Ok((len as u64).div_ceil(self.cluster_size).max(1))
     }
 }
 
