@@ -573,11 +573,10 @@ Two facts are used by several findings:
 These have no proving test that runs without fault injection or a clock, or
 they are consequences of a finding above.
 
-- N1. `Registry::save` and `LabState::save` write a temporary file and
-  rename it without `sync_all` (`src/supervisor/registry.rs:95-98`,
-  `src/labd/state.rs:233-238`). After a power loss the file can be empty.
-  For `state.json` that is a lab that refuses to start until the file is
-  removed, and removing it regenerates every MAC.
+- N1. **Fixed in #2413.** `Registry::save` and `LabState::save` now use
+  `src/durable_json.rs` to sync a fresh temporary file before replacing the
+  snapshot and sync the containing directory afterwards. Previously a power
+  loss could leave an empty registry or unreadable lab state.
 - N2. A SIGTERM to the whole scope or session (a `systemctl --user stop` of
   the supervisor's scope, a host shutdown) reaches the hypervisors at the
   same time as the daemons. QEMU quits on SIGTERM at once, so the graceful
