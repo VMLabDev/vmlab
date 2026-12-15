@@ -33,6 +33,9 @@ use vmlab_agent_proto::app::{AppRecord, RecordDecoder};
 use crate::proto::client::LabClient;
 use crate::proto::{CommandError, ErrorCode, LabRequest};
 
+/// Match the guest's parked queue, counting both opening and live connections.
+pub(crate) const MAX_APP_CONNECTIONS: usize = 64;
+
 /// Why a macOS guest shares no app (PRD §20.1): vmlab carries waypipe and
 /// X11 from a Linux guest and captures a Windows guest's windows in its
 /// console session, and has neither for macOS yet.
@@ -49,26 +52,12 @@ fn unshared(machine: &str) -> String {
 pub const NO_GRAPHICAL_SESSION: &str =
     "no graphical session: neither WAYLAND_DISPLAY nor DISPLAY is set";
 
-/// Which guest family a machine belongs to, as far as sharing an app goes:
-/// Windows when its effective profile name starts with `windows`, macOS when
-/// it starts with `macos`, else Linux (the same rule as `labd::guest_os`). A
-/// container is Linux.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GuestFamily {
-    Linux,
-    Windows,
-    /// No window protocol vmlab carries runs on macOS, so it shares none.
-    Macos,
-}
+pub use crate::profiles::GuestOs as GuestFamily;
 
 impl GuestFamily {
-    /// The family of a machine whose effective profile is `profile`.
+    /// Compatibility fallback for callers with only a profile name.
     pub fn of_profile(profile: Option<&str>) -> Self {
-        match profile {
-            Some(p) if p.starts_with("windows") => Self::Windows,
-            Some(p) if p.starts_with("macos") => Self::Macos,
-            _ => Self::Linux,
-        }
+        profile.and_then(Self::from_name).unwrap_or(Self::Linux)
     }
 
     fn noun(self) -> &'static str {
@@ -566,8 +555,10 @@ async fn drive(
         HostEnd::Waypipe(client) => client.adopter(),
         HostEnd::X11 { adopt, .. } => adopt.clone(),
     };
+    let mut splices = tokio::task::JoinSet::new();
     loop {
         tokio::select! {
+            Some(_) = splices.join_next() => {}
             read = control.read(&mut buf) => {
                 let n = read.context("reading the session's control socket")?;
                 if n == 0 {
@@ -577,7 +568,15 @@ async fn drive(
                 while let Some(record) = decoder.next_record().map_err(|e| anyhow!(e))? {
                     match record {
                         AppRecord::Ready { .. } => {}
-                        AppRecord::Pending => splice_pending(machine, conns, adopt.clone()),
+                        AppRecord::Pending => {
+                            // Announcements have no IDs. Skipping one would leave
+                            // its socket at the head of the guest's FIFO.
+                            while splices.try_join_next().is_some() {}
+                            if splices.len() >= MAX_APP_CONNECTIONS {
+                                bail!("shared app on `{machine}` exceeded {MAX_APP_CONNECTIONS} connections");
+                            }
+                            splices.spawn(splice_pending(machine.to_owned(), conns.to_owned(), adopt.clone()));
+                        }
                         record @ (AppRecord::Log { .. } | AppRecord::Diagnostic { .. }) => {
                             if let Some(text) = log_text(&record, verbose) {
                                 eprintln!("[{machine}] {text}");
@@ -640,18 +639,15 @@ pub(crate) fn printable(text: &str) -> Cow<'_, str> {
 
 /// A `pending` record: open the connection on `conns` that adopts the parked
 /// guest connection, and hand it to the host end.
-fn splice_pending(machine: &str, conns: &Path, adopt: Adopt) {
-    let (machine, conns) = (machine.to_string(), conns.to_path_buf());
-    tokio::spawn(async move {
-        let result = async {
-            let guest = UnixStream::connect(&conns).await?;
-            adopt(guest).await
-        }
-        .await;
-        if let Err(e) = result {
-            eprintln!("[{machine}] a connection failed: {e:#}");
-        }
-    });
+async fn splice_pending(machine: String, conns: PathBuf, adopt: Adopt) {
+    let result = async {
+        let guest = UnixStream::connect(&conns).await?;
+        adopt(guest).await
+    }
+    .await;
+    if let Err(e) = result {
+        eprintln!("[{machine}] a connection failed: {e:#}");
+    }
 }
 
 /// A private directory for one session's host-side sockets: mode 0700 under
@@ -1106,6 +1102,21 @@ mod tests {
             }
         });
         (dir, control, conns)
+    }
+
+    #[tokio::test]
+    async fn too_many_pending_connections_end_the_session() {
+        let mut records = vec![AppRecord::Pending; MAX_APP_CONNECTIONS + 1];
+        records.push(AppRecord::Exited { code: 0 });
+        let (_dir, control, conns) = fake_daemon(records).await;
+        let mut end = HostEnd::X11 {
+            cookie: String::new(),
+            adopt: Arc::new(|_| Box::pin(std::future::pending())),
+        };
+        let err = drive("web", &control, &conns, &mut end, false)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("exceeded 64 connections"));
     }
 
     /// The session driver adopts each `pending` connection through `conns`,

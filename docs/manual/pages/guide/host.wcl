@@ -741,7 +741,7 @@ SRC
   p <<'DOC'
 `report_ignored_msrs=0` keeps the kernel log free of a line per ignored read.
 `vmlab up` checks the parameter for every macOS VM it starts under KVM, which
-is any VM whose profile name starts with `macos` or whose `apple_smc` resolves
+is any VM whose profile resolves to the macOS family or whose `apple_smc` resolves
 on, and prints a warning with both commands when it is not `Y`. The warning
 does not stop the VM from starting.
 DOC

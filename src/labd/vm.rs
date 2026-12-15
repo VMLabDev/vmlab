@@ -2463,7 +2463,7 @@ impl super::machine::Machine for VmInstance {
     }
 
     fn guest_os(&self) -> super::guest_os::GuestOs {
-        super::guest_os::guest_os_of(self.template().resolved.profile.as_deref())
+        self.template().resolved.guest_os
     }
 
     /// Resolved rather than declared: a VM naming no `profile` of its own
@@ -3023,7 +3023,10 @@ impl super::machine::Machine for VmInstance {
             &[],
             crate::smb::steps::RetryPolicy::MOUNT.deadline,
         );
-        let os_hint = crate::smb::guest_os_hint(self.template().resolved.profile.as_deref());
+        let os_hint = {
+            let hw = &self.template().resolved;
+            crate::smb::guest_os_hint(hw.guest_os, hw.profile.as_deref())
+        };
         let smb_steps = lab.smb_mount_plan(vm_name, os_hint).await;
         if os_hint == crate::smb::OsHint::Windows {
             for share in smb_steps.iter().filter_map(|step| step.share.as_deref()) {

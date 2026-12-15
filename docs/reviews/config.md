@@ -497,10 +497,14 @@ No proving test, or not checked far enough to be a finding.
   text only in a comment passes. If WCL then loads the file with no schema,
   unknown fields are not reported. I could not run WCL here to see what it
   does.
+  Fixed in card #2383. All three loaders check the entry file's parsed
+  top-level system imports in `src/config/imports.rs`.
 - N2. All three loaders pass `disk_loader()`, so `import "<path>"` in a lab
   file reads any file on the host, and a parse error may quote it. I did not
   read `wcl_lang` to see what an error shows. The earlier review has the same
   point for an imported archive's `template.wcl` (templates-registry N5).
+  Fixed in card #2383. The shared loader confines disk reads to regular
+  files under the entry directory, including nested imports (PRD §5).
 - N3. `redact_args` and `osk_secrets` (`src/qemu/process.rs:19-34`) match
   the text `osk=` anywhere in an argument. A `qemu_args` element such as
   `kiosk=1` is cut in the log header, and its value becomes a "secret" that

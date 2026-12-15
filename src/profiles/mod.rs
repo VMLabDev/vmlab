@@ -6,8 +6,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{Context as _, Result, anyhow};
-use wcl_lang::{Block, Document, Environment, Registry, disk_loader};
+use anyhow::{Context as _, Result};
+use wcl_lang::Block;
 
 use crate::config::IssueList;
 use crate::config::block::{Reader, Unspan, finish, place};
@@ -124,11 +124,39 @@ pub enum FirmwareKind {
     Seabios,
 }
 
+/// Guest family used by validation, hardware selection and guest commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuestOs {
+    Linux,
+    Windows,
+    Macos,
+}
+
+impl GuestOs {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            p if p.starts_with("windows") => Some(Self::Windows),
+            p if p.starts_with("linux") => Some(Self::Linux),
+            p if p.starts_with("macos") => Some(Self::Macos),
+            _ => None,
+        }
+    }
+}
+
+impl Profile {
+    /// Older profiles signal their family through their name. Leave an
+    /// unclassified profile unknown until a runtime command needs a default.
+    pub fn guest_os(&self) -> Option<GuestOs> {
+        self.family.or_else(|| GuestOs::from_name(&self.name))
+    }
+}
+
 /// One guest OS profile. Every field is optional: `custom` assumes nothing
 /// (PRD §5.3) and the QEMU defaults apply for whatever stays unset.
 #[derive(Debug, Clone, Default)]
 pub struct Profile {
     pub name: String,
+    pub family: Option<GuestOs>,
     /// Human-readable summary from the profile's WCL `description`. Nothing
     /// surfaces it yet (there is no `profile list` verb); parsed for schema
     /// parity.
@@ -269,26 +297,14 @@ impl ProfileSet {
     }
 }
 
-fn registry() -> Registry {
-    let mut r = Registry::new();
-    r.register("vmlab-profile.wcl", PROFILE_SCHEMA_WCL);
-    r
-}
-
 fn parse_profiles(source: &str, name: &str) -> Result<Vec<Profile>> {
-    if !source.contains("import <vmlab-profile.wcl>") {
-        return Err(anyhow!(
-            "profile file {name} is missing `import <vmlab-profile.wcl>` at the top"
-        ));
-    }
-    let doc = Document::open_at_with_loader(
+    let doc = crate::config::open_schema(
         source,
         name,
-        None,
-        &Environment::new(),
-        registry().loader(disk_loader()),
-    )
-    .map_err(|e| anyhow!("parse error in {name}: {e}"))?;
+        Path::new(name).parent(),
+        "vmlab-profile.wcl",
+        PROFILE_SCHEMA_WCL,
+    )?;
     let mut issues = crate::config::schema_issues(&doc);
     let mut out = Vec::new();
     for block in doc.blocks() {
@@ -311,6 +327,16 @@ fn extract_profile(b: &Block, issues: &mut IssueList) -> Option<Profile> {
     let name = r.label();
     let profile = Profile {
         name: String::new(),
+        family: r
+            .keyword(
+                "family",
+                &[
+                    ("windows", GuestOs::Windows),
+                    ("linux", GuestOs::Linux),
+                    ("macos", GuestOs::Macos),
+                ],
+            )
+            .unspan(),
         description: r.string("description").unspan(),
         machine: r
             .keyword("machine", &[("q35", Machine::Q35), ("pc", Machine::I440fx)])
@@ -810,6 +836,21 @@ profile "freebsd" { machine = "q35" firmware = "seabios" }
     }
 
     #[test]
+    fn family_overrides_the_name_and_unknown_profiles_stay_unclassified() {
+        let source = r#"import <vmlab-profile.wcl>
+profile "windows-test" { family = "linux" }
+profile "desktop" { family = "macos" }
+profile "custom" {}
+"#;
+        let profiles = parse_profiles(source, "p.wcl").unwrap();
+        assert_eq!(profiles[0].guest_os(), Some(GuestOs::Linux));
+        assert_eq!(profiles[1].guest_os(), Some(GuestOs::Macos));
+        assert_eq!(profiles[2].guest_os(), None);
+        let err = profile_err(r#"profile "x" { family = "other" }"#);
+        assert!(err.contains("`family` must be one of windows, linux, macos"));
+    }
+
+    #[test]
     fn bad_profile_rejected_with_the_shared_wording() {
         assert_eq!(
             profile_err("profile \"x\" { machine = \"vax\" }\n"),
@@ -935,11 +976,11 @@ profile "freebsd" { machine = "q35" firmware = "seabios" }
         )
         .unwrap();
         let top = format!(
-            "import <vmlab-profile.wcl>\n// {}\nimport \"{}\"\nprofile \"q\" {{ }}\n",
-            "\u{e9}".repeat(40),
-            inc.display()
+            "import <vmlab-profile.wcl>\n// {}\nimport \"inc.wcl\"\nprofile \"q\" {{ }}\n",
+            "\u{e9}".repeat(40)
         );
-        let err = parse_profiles(&top, "main.wcl").unwrap_err();
+        let path = dir.path().join("main.wcl");
+        let err = parse_profiles(&top, path.to_str().unwrap()).unwrap_err();
         let text = format!("{err:#}");
         assert!(text.contains("`machine` must be one of"), "{text}");
         // In the imported file, at the line and column it is on there.
