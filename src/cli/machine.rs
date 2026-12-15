@@ -209,7 +209,8 @@ pub fn cmd_clipboard_get(machine_ref: &str, json: bool) -> Result<()> {
             return print_json(&text);
         }
         use std::io::Write as _;
-        print!("{}", text.as_str().unwrap_or_default());
+        let text = text.as_str().unwrap_or_default();
+        print!("{}", super::text::data(text, std::io::stdout()));
         std::io::stdout().flush()?;
         Ok(())
     })

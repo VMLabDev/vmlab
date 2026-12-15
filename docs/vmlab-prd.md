@@ -1057,6 +1057,13 @@ The lab daemon records a VM's console to a video file. It holds one long-lived, 
 
 ## 12. CLI
 
+Human reports, diagnostics and script streams escape terminal controls and
+Unicode direction controls, preserving line feeds and tabs. Guest data
+streams (exec stdout and stderr, clipboard, OCR, machine logs, tail and
+eventlog) apply this rule independently to each terminal destination.
+Redirected data keeps its original text. JSON uses JSON escapes so decoded
+values stay unchanged. Interactive shell and console sessions remain raw.
+
 | Verb | Action |
 |---|---|
 | `vmlab up [vm...] [--wait] [--record vm=path]` | Create/start lab (or subset), run provision scripts; always from the lab file as it is on disk now (§7.1); `--wait` returns only once every machine it brought up is ready (§7.2); `--record` records a VM from its first frame (§11.1) |

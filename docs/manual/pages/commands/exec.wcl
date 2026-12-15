@@ -34,7 +34,10 @@ page cmd_exec {
     invoke a shell explicitly. The command is refused locally when nothing
     follows `--`. Standard output goes to the terminal's standard output and
     standard error to its standard error, so the two can be redirected
-    separately.
+    separately. On a terminal, vmlab displays control characters as escapes
+    except for line feeds and tabs. Redirect either stream to a file or pipe
+    to keep its original text. Use [vmlab shell](cmd_shell) for interactive
+    terminal programs.
   DOC
 
   p <<DOC
