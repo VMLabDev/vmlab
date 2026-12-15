@@ -2080,7 +2080,10 @@ first sync, ledger loss, overflow, post-restore re-converge.
 Registration is a different act from filtering, and it *is* pruned. The host
 computes a coarse **prune list** — ignored directory prefixes with no negation
 reaching below them — and hands it to the agent at `OpenWatch`, which never
-registers a watcher under them. What forces this is not volume but a resource
+registers a watcher under them. A prefix such as `build` from the rule
+`build/` still permits reports for a file named `build`. If the entry has
+vanished, the agent reports the tombstone so the host can reconcile it.
+What forces this is not volume but a resource
 fact: `inotify` costs **one watch descriptor per directory** where
 `ReadDirectoryChangesW` is a single recursive handle, `max_user_watches` defaults
 to 8192, and a `node_modules` tree is routinely tens of thousands of directories
