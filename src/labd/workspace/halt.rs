@@ -168,7 +168,8 @@ impl Halt {
     /// obstruction §19.6 is careful not to be.
     pub fn routes(&self) -> String {
         "`vmlab dev sync diff <path>` shows the guest copy host-side; `vmlab dev sync resolve \
-         <path> --host` or `--guest` picks a side, and `--all` takes the batch. Making both sides \
+         <path> --host` or `--guest` picks a side. `--all` asks for confirmation and requires a \
+         complete status list. Making both sides \
          identical by hand needs no verb at all — the next pass adopts them as agreed. Both copies \
          are still where they were: a halt writes neither and deletes neither."
             .to_string()
@@ -197,9 +198,10 @@ pub fn marker(halt: &Halt) -> String {
     if reasons.len() > LISTED {
         let _ = writeln!(
             out,
-            "  … and {} more, not listed here — `vmlab dev sync status` on the host has them all, \
-             and resolving the batch needs no list at all",
+            "  … and {} more, not listed here. On the host, `vmlab dev sync status` lists up to {} \
+             paths. Resolve named paths and check status again for the rest.",
             reasons.len() - LISTED,
+            super::syncer::REPORTED,
         );
     }
     let _ = writeln!(out);
@@ -349,6 +351,8 @@ mod tests {
         let said = marker(&halt);
         assert!(said.len() < 32_768, "the marker is {} bytes", said.len());
         assert!(said.contains("and 29800 more"), "{said}");
+        assert!(said.contains("lists up to 500 paths"), "{said}");
+        assert!(!said.contains("has them all"));
         assert!(said.contains("node_modules/p0/index.js"), "{said}");
     }
 

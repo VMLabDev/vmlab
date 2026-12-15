@@ -388,7 +388,7 @@ DOC
       | "`vmlab dev sync status`" | "What the syncer last decided: halted paths, volume warnings, rescan symptoms, and what it skipped by name. Capped at 500 entries, saying what was dropped." |
       | "`vmlab dev sync flush`" | "Run a sync pass now and wait for it, rather than for the next edit." |
       | "`vmlab dev sync diff [paths]`" | "Bring the guest's copy of a path host-side beside the host's. With no path it takes every halted one. Neither copy is changed; a copy over 4 MiB or not text is described by size and digest instead." |
-      | "`vmlab dev sync resolve --host | --guest [paths] | --all`" | "Pick which side wins at a halted path and carry it out. The losing copy is overwritten and not recoverable from vmlab. `--all` takes every halted path as the halt stands." |
+      | "`vmlab dev sync resolve --host | --guest [paths] | --all`" | "Use exact paths from the halt. The losing copy is overwritten and cannot be recovered from vmlab. `--all` previews the batch and asks for confirmation. If status omits paths, resolve named paths and check status again." |
   }
 
   p <<'DOC'

@@ -139,6 +139,25 @@ pub fn cmd_dev_sync_resolve(
     let (lab, machine) = sync_target(machine)?;
     let sync: WorkspaceSyncStatus = rt()?.block_on(async {
         let client = running_lab(&lab).await?;
+        let paths = if all {
+            let status = sync_status(&client, &machine).await?;
+            let batch = resolution_batch(&status)?;
+            eprintln!("{}", sync_report(&machine, &status));
+            eprintln!(
+                "Keep the {} copy at all {} paths on {}? Type yes to overwrite the other side.",
+                winner.as_str(),
+                batch.len(),
+                one_line(&machine)
+            );
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            if answer.trim() != "yes" {
+                bail!("resolution cancelled");
+            }
+            batch
+        } else {
+            paths
+        };
         let payload = client
             .send(LabRequest::WorkspaceResolve {
                 machine: machine.clone(),
@@ -153,6 +172,21 @@ pub fn cmd_dev_sync_resolve(
     })?;
     print!("{}", sync_report(&machine, &sync));
     Ok(())
+}
+
+fn resolution_batch(sync: &WorkspaceSyncStatus) -> Result<Vec<String>> {
+    if sync.halt.is_none() || sync.conflicts_total == 0 {
+        bail!("there is nothing to resolve");
+    }
+    if sync.conflicts_total != sync.conflicts.len() {
+        bail!(
+            "status lists only {} of {} halted paths. Resolve named paths and check status again \
+             before using `--all`",
+            sync.conflicts.len(),
+            sync.conflicts_total
+        );
+    }
+    Ok(sync.conflicts.iter().map(|c| c.path.clone()).collect())
 }
 
 /// One machine's syncer, off the projection every surface reads.
@@ -208,7 +242,7 @@ pub(crate) fn sync_report(machine: &str, sync: &WorkspaceSyncStatus) -> String {
             if sync.conflicts_total > sync.conflicts.len() {
                 let _ = writeln!(
                     out,
-                    "  … and {} more (not listed; `--all` needs no list)",
+                    "  … and {} more. Resolve named paths and check status again. `--all` requires a complete list.",
                     sync.conflicts_total - sync.conflicts.len(),
                 );
             }
@@ -519,8 +553,7 @@ mod tests {
     }
 
     /// The cap is *said*, because a truncation nobody is told about reads as
-    /// a complete list — and the way out of the 30 000-file case needs no
-    /// list at all.
+    /// a complete list.
     #[test]
     fn a_capped_halt_says_what_it_did_not_list() {
         let said = sync_report(
@@ -531,7 +564,15 @@ mod tests {
             },
         );
         assert!(said.contains("29998 more"), "{said}");
-        assert!(said.contains("`--all` needs no list"), "{said}");
+        assert!(said.contains("`--all` requires a complete list"), "{said}");
+    }
+
+    #[test]
+    fn resolve_all_requires_a_complete_preview() {
+        let mut sync = halted_sync();
+        assert_eq!(resolution_batch(&sync).unwrap(), ["src/main.rs", ".env"]);
+        sync.conflicts_total += 1;
+        assert!(resolution_batch(&sync).is_err());
     }
 
     /// Everything the syncer declined to do, by name — a `.sock` in the tree,
