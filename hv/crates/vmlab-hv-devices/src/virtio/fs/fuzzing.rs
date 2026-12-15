@@ -71,7 +71,12 @@ struct Outside {
 fn names(dir: &Path) -> Vec<String> {
     let mut out: Vec<String> = fs::read_dir(dir)
         .expect("the sandbox's directory reads")
-        .map(|e| e.expect("an entry").file_name().to_string_lossy().into_owned())
+        .map(|e| {
+            e.expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
     out.sort();
     out
@@ -210,7 +215,11 @@ pub fn one(data: &[u8]) {
     drop(server);
     drop(fs);
 
-    assert_eq!(outside(root), before, "the session changed what lies outside the share");
+    assert_eq!(
+        outside(root),
+        before,
+        "the session changed what lies outside the share"
+    );
     unlock(root);
 }
 
@@ -230,25 +239,53 @@ pub fn seed() -> Vec<u8> {
         request(Opcode::Lookup, 1, 1, &name("hello")),
         request(Opcode::Open, 2, 2, &[0; 8]),
         // fh 1, offset 0, size 4096, then the rest of ReadIn.
-        request(Opcode::Read, 3, 2, &[le(&[1, 0]), 4096u32.to_le_bytes().to_vec(), vec![0; 20]].concat()),
+        request(
+            Opcode::Read,
+            3,
+            2,
+            &[le(&[1, 0]), 4096u32.to_le_bytes().to_vec(), vec![0; 20]].concat(),
+        ),
         request(Opcode::Lookup, 4, 1, &name("escape")),
         request(Opcode::Readlink, 5, 3, &[]),
         request(Opcode::Opendir, 6, 1, &[0; 8]),
-        request(Opcode::Readdirplus, 7, 1, &[le(&[2, 0]), 8192u32.to_le_bytes().to_vec(), vec![0; 20]].concat()),
+        request(
+            Opcode::Readdirplus,
+            7,
+            1,
+            &[le(&[2, 0]), 8192u32.to_le_bytes().to_vec(), vec![0; 20]].concat(),
+        ),
         // flags O_RDWR|O_CREAT, mode 0644, umask 0, fuse_flags 0.
         request(
             Opcode::Create,
             8,
             1,
-            &[[0o102u32, 0o100644, 0, 0].iter().flat_map(|w| w.to_le_bytes()).collect(), name("new")].concat(),
+            &[
+                [0o102u32, 0o100644, 0, 0]
+                    .iter()
+                    .flat_map(|w| w.to_le_bytes())
+                    .collect(),
+                name("new"),
+            ]
+            .concat(),
         ),
         request(
             Opcode::Write,
             9,
             4,
-            &[le(&[3, 0]), 5u32.to_le_bytes().to_vec(), vec![0; 20], b"guest".to_vec()].concat(),
+            &[
+                le(&[3, 0]),
+                5u32.to_le_bytes().to_vec(),
+                vec![0; 20],
+                b"guest".to_vec(),
+            ]
+            .concat(),
         ),
-        request(Opcode::Rename, 10, 1, &[le(&[1]), name("new"), name("renamed")].concat()),
+        request(
+            Opcode::Rename,
+            10,
+            1,
+            &[le(&[1]), name("new"), name("renamed")].concat(),
+        ),
         request(Opcode::Lookup, 11, 1, &name("absolute")),
         request(Opcode::Getattr, 12, 5, &[0; 16]),
     ];
