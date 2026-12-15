@@ -451,7 +451,7 @@ pub struct Block {
     queues: Vec<Queue>,
     queue_sizes: Vec<u16>,
     /// Queue states restored before activation, applied by `activate`.
-    pending_queues: Option<Vec<virtio_queue::QueueState>>,
+    pending_queues: Option<Vec<Queue>>,
     /// What `VIRTIO_BLK_T_GET_ID` answers, NUL-padded to the 20 bytes the
     /// request carries. Set by the machine at build time and never
     /// snapshotted: it is a property of where the disk sits, not of its
@@ -1089,12 +1089,8 @@ impl VirtioDevice for Block {
         interrupt: Arc<dyn VirtioInterrupt>,
         mut queues: Vec<Queue>,
     ) -> Result<(), DeviceError> {
-        if let Some(states) = self.pending_queues.take() {
-            for (queue, state) in queues.iter_mut().zip(states) {
-                if let Ok(q) = Queue::try_from(state) {
-                    *queue = q;
-                }
-            }
+        if let Some(restored) = self.pending_queues.take() {
+            queues = restored;
         }
         self.mem = Some(Arc::new(mem));
         self.interrupt = Some(interrupt);
@@ -1205,15 +1201,19 @@ impl Snapshot for Block {
                 used_ring: u64at(26)?,
             });
         }
+        // An inactive block device saves no queues.
+        let queues = if states.is_empty() && self.mem.is_none() {
+            Vec::new()
+        } else {
+            crate::virtio::restore_queues(states, &self.queue_sizes)?
+        };
         self.acked_features = acked & self.features;
         self.flushing = None;
         self.held.clear();
         if self.mem.is_some() {
-            for (q, s) in self.queues.iter_mut().zip(states) {
-                *q = Queue::try_from(s).map_err(|_| bad())?;
-            }
+            self.queues = queues;
         } else {
-            self.pending_queues = Some(states);
+            self.pending_queues = (!queues.is_empty()).then_some(queues);
         }
         Ok(())
     }
@@ -2191,6 +2191,25 @@ mod tests {
         // Used idx goes 1 -> 2 and lands in slot 1 with head 0, not slot 0.
         assert_eq!(f2.used_slot(1), (2, 0, 513));
         assert_eq!(f2.status(), S_OK);
+    }
+
+    #[test]
+    fn damaged_second_queue_leaves_block_state_intact() {
+        let mut block = Block::new("b", Box::new(MemDisk::new(512)))
+            .with_num_queues(2)
+            .unwrap();
+        let f = Fixture::new(Box::new(MemDisk::new(512)));
+        let queues = (0..2).map(|_| Queue::new(QUEUE_MAX_SIZE).unwrap()).collect();
+        block.activate(f.mem, f.interrupt, queues).unwrap();
+        let saved = block.save_state().unwrap();
+        let mut damaged = saved.clone();
+        damaged[17] = 1; // first next_avail
+        let size = 15 + QUEUE_STATE_BYTES + 7;
+        damaged[size..size + 2].fill(0);
+        assert!(block.restore_state(&damaged).is_err());
+        assert_eq!(block.save_state().unwrap(), saved);
+        block.reset();
+        assert!(block.restore_state(&damaged).is_err());
     }
 
     #[test]

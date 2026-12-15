@@ -20,6 +20,29 @@ pub mod pci;
 pub mod sound;
 pub mod worker;
 
+/// Convert the whole snapshot before replacing live queues or staging them
+/// for activation. A failed conversion must never restart a ring at zero.
+fn restore_queues(
+    states: Vec<virtio_queue::QueueState>,
+    sizes: &[u16],
+) -> Result<Vec<virtio_queue::Queue>, crate::DeviceError> {
+    if states.len() != sizes.len() {
+        return Err(crate::DeviceError::State("wrong queue count".into()));
+    }
+    states
+        .into_iter()
+        .zip(sizes)
+        .enumerate()
+        .map(|(i, (state, &size))| {
+            if state.max_size != size {
+                return Err(crate::DeviceError::State(format!("queue {i}: wrong maximum")));
+            }
+            virtio_queue::Queue::try_from(state)
+                .map_err(|e| crate::DeviceError::State(format!("queue {i}: {e}")))
+        })
+        .collect()
+}
+
 /// Whether the driver's `avail.idx` is one the queue can hold: at most the
 /// queue size ahead of the next chain the device takes. A driver that writes
 /// an index further ahead has broken the ring. No chain can be taken from it,
