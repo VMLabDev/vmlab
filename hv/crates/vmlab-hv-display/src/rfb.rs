@@ -181,9 +181,11 @@ impl DisplayServer {
                         height: frame.height,
                     })?;
                     // Native buttons: left, middle, right. Wheel bits are edge pulses.
-                    input.send(Message::Buttons {
-                        mask: (b[0] & 7) as u32,
-                    })?;
+                    if (b[0] ^ buttons) & 7 != 0 {
+                        input.send(Message::Buttons {
+                            mask: (b[0] & 7) as u32,
+                        })?;
+                    }
                     let pressed = b[0] & !buttons;
                     let dx = i32::from(pressed & 64 != 0) - i32::from(pressed & 32 != 0);
                     let dy = i32::from(pressed & 16 != 0) - i32::from(pressed & 8 != 0);
