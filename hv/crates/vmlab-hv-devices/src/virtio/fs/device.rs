@@ -458,7 +458,12 @@ mod tests {
         /// The same fixture over a directory the caller keeps alive.
         fn over(dir: tempfile::TempDir, read_only: bool) -> Self {
             std::fs::write(dir.path().join("hello.txt"), b"hello fuse\n").unwrap();
-            let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 4 << 20)]).unwrap();
+            let mem = GuestMemory::from_ranges(&[
+                (GuestAddress(0), 0x10000),
+                (GuestAddress(0x10000), 0x10000),
+                (GuestAddress(0x20000), (4 << 20) - 0x20000),
+            ])
+            .unwrap();
             let interrupt = Arc::new(RecInterrupt::default());
             let mut fs = InProcessFs::new(
                 "fs@test",
@@ -674,6 +679,18 @@ mod tests {
         );
         f.submit();
         assert_eq!(f.out_header().error, 0, "INIT must succeed");
+    }
+
+    #[test]
+    fn init_request_and_reply_descriptors_cross_region_boundaries() {
+        let mut f = Fixture::new(false);
+        f.request = 0x10000 - std::mem::size_of::<InHeader>() as u64;
+        f.reply = 0x20000 - std::mem::size_of::<OutHeader>() as u64;
+        submit_init(&mut f);
+        let len = f.used_slot(0).2;
+        assert!(len > 16);
+        assert_eq!(f.out_header().len, len);
+        assert_eq!(f.mem.read_obj::<u32>(GuestAddress(0x20000)).unwrap(), 7);
     }
 
     #[test]
