@@ -406,6 +406,8 @@ A running VM can be handed a USB device plugged into the host, and given it back
 
 **The host listing.** vmlab reads `/sys/bus/usb/devices`: per device its vendor and product ids, manufacturer and product strings, serial, negotiated speed, bus and device number, port path (`<bus>-<port>[.<port>...]`) and interface classes. Root hubs and hubs (class 09) are hidden. Holders are not tracked by the supervisor: its `usb.list` asks every running lab daemon what its machines hold (`machine.usb_attached`, all machines when none is named) and lists each device with the `lab/vm` holding it. A lab that does not answer within a few seconds is left out, and its devices list as free.
 
+The supervisor queries labs concurrently with a three-second timeout per lab. An attach waits up to five seconds for the supervisor before entering the lab's USB operation lock. Under that lock it scans the host and checks current local attachments. Detach, release before restore and unplug detection use the same lock.
+
 **Selectors.** A device is named by `<vid>:<pid>`, `<vid>:<pid>@<serial>` or `port:<bus>-<port>[.<port>...]`. A selector matching nothing is refused; one matching several is refused with every candidate listed by its `port:` selector.
 
 Embedded template first-boot scripts cannot call `usb_attach` or `usb_attach_force` successfully on any machine, even with `usb = true`. Both return an error naming the target before selector resolution. Use a lab provision or the CLI to attach host devices.

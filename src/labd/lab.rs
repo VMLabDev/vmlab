@@ -9312,6 +9312,13 @@ lab "t" {
     /// for both flash drives this process can open and a receiver node it
     /// cannot.
     fn usb_lab(dir: &std::path::Path) -> (Arc<LabRuntime>, tempfile::TempDir, Arc<FakeMachine>) {
+        usb_lab_with_supervisor(dir, None)
+    }
+
+    fn usb_lab_with_supervisor(
+        dir: &std::path::Path,
+        supervisor: Option<std::path::PathBuf>,
+    ) -> (Arc<LabRuntime>, tempfile::TempDir, Arc<FakeMachine>) {
         use std::os::unix::fs::PermissionsExt;
         let sh = shared(dir);
         let sys = crate::usb::tests::fake_sysfs();
@@ -9332,12 +9339,10 @@ lab "t" {
             dir,
         )
         .expect("lab source");
-        let lab = LabRuntime::with_machines_on(
-            config,
-            vec![a.clone(), b, web],
-            super::super::usb::UsbHost::fake(sys.path().to_path_buf(), dev),
-        )
-        .expect("runtime");
+        let mut usb = super::super::usb::UsbHost::fake(sys.path().to_path_buf(), dev);
+        usb.supervisor = supervisor;
+        let lab =
+            LabRuntime::with_machines_on(config, vec![a.clone(), b, web], usb).expect("runtime");
         (lab, sys, a)
     }
 
@@ -9488,6 +9493,70 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
             "the machine was stopped for a restore that was then refused"
         );
         assert_eq!(machine.state().await, PowerState::Running);
+    }
+
+    #[tokio::test]
+    async fn usb_mutations_wait_for_an_in_progress_attach() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lab, _sys, a) = usb_lab(dir.path());
+        // Stop the fake just before it returns from device_add. The other
+        // VM has no devices, so only the lab lock can delay its detach.
+        let log = a.log.lock().await;
+        let mut attach = std::pin::pin!(lab.usb_attach("a", "port:1-9", false));
+        assert!(futures::poll!(&mut attach).is_pending());
+        assert_eq!(a.usb_attached().await.len(), 1);
+        let mut detach = std::pin::pin!(lab.usb_detach("b", None));
+        let mut release = std::pin::pin!(lab.usb_release_for("b", "restore"));
+        let mut sweep = std::pin::pin!(lab.usb_sweep());
+        assert!(futures::poll!(&mut detach).is_pending());
+        assert!(futures::poll!(&mut release).is_pending());
+        assert!(futures::poll!(&mut sweep).is_pending());
+        drop(log);
+        attach.await.unwrap();
+        assert!(detach.await.unwrap().is_empty());
+        release.await;
+        assert!(sweep.await);
+    }
+
+    #[tokio::test]
+    async fn usb_attach_allows_detach_during_lookup_and_ignores_stale_local_holder() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("supervisor.sock");
+        let (lab, _sys, _) = usb_lab_with_supervisor(dir.path(), Some(socket.clone()));
+        let old = lab.usb_attach("a", "port:1-9", false).await.unwrap();
+        let listener = tokio::net::UnixListener::bind(socket).unwrap();
+        let mut attach = std::pin::pin!(lab.usb_attach("b", "port:1-9", false));
+        let mut peer = tokio::select! {
+            conn = listener.accept() => BufReader::new(conn.unwrap().0),
+            result = &mut attach => panic!("attach skipped lookup: {result:?}"),
+        };
+        let mut line = String::new();
+        tokio::select! {
+            read = peer.read_line(&mut line) => assert!(read.unwrap() > 0),
+            result = &mut attach => panic!("attach skipped reply: {result:?}"),
+        }
+        let mut detach = std::pin::pin!(lab.usb_detach("a", None));
+        assert!(matches!(
+            futures::poll!(&mut detach),
+            std::task::Poll::Ready(Ok(_))
+        ));
+
+        let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let reply = crate::proto::Message::Resp {
+            id: request["id"].as_u64().unwrap(),
+            ok: Some(serde_json::json!([crate::usb::Listed {
+                device: old.device,
+                attached_to: Some("t/a".into()),
+            }])),
+            err: None,
+            code: None,
+        };
+        let mut bytes = serde_json::to_vec(&reply).unwrap();
+        bytes.push(b'\n');
+        peer.get_mut().write_all(&bytes).await.unwrap();
+        assert_eq!(attach.await.unwrap().machine, "b");
     }
 
     #[tokio::test]
