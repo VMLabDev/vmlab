@@ -505,21 +505,23 @@ async fn onto_host(
                 Err(e) => Err(anyhow::Error::new(e).context(format!("creating {path}"))),
             }
         }
-        Action::PutFile { side, digest, .. } => place_on_host(&host_path, expected, Kind::File, digest, |temp| {
-            let temp = temp.to_path_buf();
-            let remote = join_guest(&target.guest_root, path);
-            async move {
-                guest.pull(&remote, &temp).await?;
-                verify_host_contents(&temp, Kind::File, digest)?;
-                verify_copy(guest, target, path, Direction::ToHost, expected).await
-            }
-        })
-        .await
-        .map(|()| Landed::Placed {
-            kind: Kind::File,
-            digest: digest.clone(),
-            side: *side,
-        }),
+        Action::PutFile { side, digest, .. } => {
+            place_on_host(&host_path, expected, Kind::File, digest, |temp| {
+                let temp = temp.to_path_buf();
+                let remote = join_guest(&target.guest_root, path);
+                async move {
+                    guest.pull(&remote, &temp).await?;
+                    verify_host_contents(&temp, Kind::File, digest)?;
+                    verify_copy(guest, target, path, Direction::ToHost, expected).await
+                }
+            })
+            .await
+            .map(|()| Landed::Placed {
+                kind: Kind::File,
+                digest: digest.clone(),
+                side: *side,
+            })
+        }
         Action::PutSymlink {
             target: link_target,
             side,
@@ -918,9 +920,8 @@ where
         renameat_with(CWD, &*temp, CWD, host_path, RenameFlags::NOREPLACE)?;
         return Ok(());
     };
-    let exchange = |path: &std::path::Path| {
-        renameat_with(CWD, path, CWD, host_path, RenameFlags::EXCHANGE)
-    };
+    let exchange =
+        |path: &std::path::Path| renameat_with(CWD, path, CWD, host_path, RenameFlags::EXCHANGE);
     exchange(&temp)?;
     temp.disable_cleanup(true);
     let checked = (|| {

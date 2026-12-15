@@ -938,7 +938,9 @@ pub mod fake {
             let from = resolve(&guest, from);
             let to = resolve(&guest, to);
             if let Some(body) = guest.edit_before_rename.take() {
-                guest.nodes.insert(to.clone(), (Node::File(body.into_bytes()), 29));
+                guest
+                    .nodes
+                    .insert(to.clone(), (Node::File(body.into_bytes()), 29));
             }
             if guest.nodes.contains_key(&to) != exchange {
                 bail!("destination changed: {to}");
