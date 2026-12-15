@@ -57,6 +57,24 @@ fn tap_worker_receive(peer: &std::os::unix::net::UnixDatagram) -> Vec<u8> {
 }
 
 #[test]
+fn tap_worker_transmit_crosses_adjacent_memory_regions() {
+    let (mut f, peers) = tap_worker_fixture(1, false, false);
+    let (header, frame) = gso_packet(true, 2200);
+    let mut body = header.encode().to_vec();
+    body.extend_from_slice(&frame);
+    // Split the header first, then the payload, within a single descriptor.
+    for (slot, split) in [(0, 5), (1, 37)] {
+        let address = DATA_BASE - split;
+        f.mem.write_slice(&body, GuestAddress(address)).unwrap();
+        let head = f.vqs[1].add_chain(&f.mem, &[(address, body.len() as u32, false)]);
+        f.dev.queue_notify(1);
+        wait_for("TAP TX completion", || f.vqs[1].used_idx(&f.mem) == slot + 1);
+        assert_eq!(f.vqs[1].used_entry(&f.mem, slot), (u32::from(head), 0));
+        assert_eq!(tap_worker_receive(&peers[0]), body);
+    }
+}
+
+#[test]
 fn tap_worker_transmit_preserves_gso_and_queue_identity() {
     let (mut f, peers) = tap_worker_fixture(2, false, false);
     assert_eq!(tap_worker_set_pairs(&mut f, 2), 0);

@@ -734,12 +734,10 @@ These have no practical test, or were not confirmed.
   starts at index 0. A damaged snapshot then replays or skips requests. The
   console returns an error for the same case, but after it replaced part of
   its state (`console.rs:1080-1090`).
-- N3. A descriptor that crosses two guest-memory regions is refused by
-  `get_slice` in virtio-net (`net.rs:1628`, `net/buffer.rs:34`) and
-  virtio-fs (`fs/fuse/transport.rs:446-457`). The packet or request is
-  dropped with used length 0. The block device handles the case. It
-  needs a buffer that lies across the boundary of two regions that touch.
-  Whether the machine has such regions was not checked.
+- N3. Fixed in #2476. virtio-net uses `get_slices` for switch and userspace
+  TAP transmit and for direct and buffered receive. virtio-fs does the same
+  for request and reply descriptors. Tests cover adjacent guest-memory
+  regions on each path and rejection of a descriptor that crosses a gap.
 - N4. `apply_common_write` (`pci.rs:773-778`) accepts `queue_enable = 1`
   after `DRIVER_OK`. The register then reads 1, but the device never gets
   the queue. Linux enables all queues before `DRIVER_OK`.
@@ -777,10 +775,10 @@ These have no practical test, or were not confirmed.
   output and appending it to `tx_stage` (`console.rs:633-643`). A reset in
   that gap lets bytes from before the reset reach the client. It has no
   deterministic test.
-- N12. virtio-net: in `receive_merged_header` (`net.rs:983-998`) a write
-  error after chains were popped returns without publishing them. The guest
-  loses those buffers until it resets the device. The trigger is a buffer
-  that becomes invalid between two reads of the same descriptor.
+- N12. Fixed in #2476. virtio-net retains validated receive slices, so
+  copying does not reread descriptors. On a merged receive write error,
+  `finish_merged` returns every popped chain with length zero and retries
+  the packet. Tests force both a short header and a short payload.
 - N13. virtio-gpu, not confirmed or without a host GPU to test on:
   `RESOURCE_UNMAP_BLOB` calls `mapper.unmap` before `gpu.unmap`, and a
   failure of the second leaves `mapped` set, so a later reset never settles
