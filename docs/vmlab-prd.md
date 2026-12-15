@@ -29,6 +29,9 @@ vmlab runs machines on QEMU/KVM, driven directly over QMP — no libvirt — and
 - **Multi-tenancy.** vmlab is a lab tool for a single trusted host user, not a multi-tenant service. Guest input and pulled templates are untrusted.
 
   Guest-to-host channels must validate messages and bound resource use. Shares must confine guest access to the declared host directory and enforce read-only declarations. Pulled templates, including their metadata and disk contents, must be treated as untrusted input rather than authority to access host resources. This does not isolate X11 shared apps from the host desktop: opting into the X11 app-share transport grants the desktop access described in ADR-0016, and a guest cannot opt in for the user (§20.1).
+  Declaring a synced workspace authorizes the guest to edit host content
+  under the declared root (§19.6). Guest messages and paths still require
+  validation.
 - **libvirt compatibility.** No domain XML, no virsh interop.
 - **Hypervisors other than QEMU/KVM and vmlab-hv.** vmlab runs machines on QEMU and, machine by machine, on its own hypervisor vmlab-hv (§22, ADR-0021); it does not drive Xen, Hyper-V, VirtualBox, cloud-hypervisor or any other.
 
@@ -1927,6 +1930,20 @@ are drained, so a consumer that wants only the output need not wait for
 **The workspace is a guest-local working copy on the machine's own disk; the
 host directory is canonical; a vmlab-integrated syncer keeps them in step**
 (ADR-0014).
+
+**Workspace content requires a trusted writer.** Set `@dev(workspace = …)`
+only when you trust the guest and everything that can write its copy as much
+as you trust someone editing the host checkout directly. A bare `@dev`
+grants no sync access. The syncer must confine its own host operations to
+the workspace and validate guest input even when sync is enabled. It does
+not sanitize content for later use by host tools.
+
+In particular, `.git/config` and `.git/hooks/` follow the ordinary two-way
+sync rules. A later host Git command can run guest-supplied code as the
+developer. The syncer copies symlink targets verbatim, including absolute
+paths and relative paths containing `..`. It installs the link itself without
+following it. A host tool following that link can read or change files
+outside the workspace with the host user's permissions.
 
 Neither obvious option survives. A host directory **shared in** cannot carry a
 watched source tree at all: host-side edits do not reach `ReadDirectoryChangesW`

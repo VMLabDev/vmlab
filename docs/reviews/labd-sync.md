@@ -448,14 +448,12 @@ host's `a.rs` is removed, and the guest's `crate` directory is back.
 These have no test proposed, so they are not in the list. Some are design
 consequences that the lead may want stated.
 
-- **N1. `.git` syncs both ways, so the guest can run code on the host.** A
-  guest can write `.git/config` (`core.fsmonitor`, `core.sshCommand`) or
-  `.git/hooks/*`. The next host-side git command runs it as the developer. This
-  follows from the design in `locks.rs`. For a guest that is not trusted it is
-  the largest exposure in the subsystem, larger than F2.
-- **N2. Symlinks from the guest land on the host with any target**
-  (`apply.rs:517-540`). The syncer never follows one. F2 is the one place it
-  did. Host tools will follow them.
+- **N1. Fixed in #2420.** PRD §19.6 and the dev guide require trusted
+  workspace writers. Git configuration and hooks still sync both ways by
+  design. Host Git commands can therefore run guest code as the developer.
+- **N2. Fixed in #2420.** The same policy covers verbatim guest symlinks.
+  The dev guide warns that host tools can follow them outside the workspace
+  even though the syncer installs the link without following it.
 - **N3. Fixed in #2399.** Workspace creates refuse to overwrite. Replacements
   retain the displaced entry and verify it against the plan before cleanup.
   Tests cover late saves on both sides, including a same-size host edit
