@@ -446,20 +446,24 @@ impl Supervisor {
     async fn usb_list(&self) -> Result<Vec<crate::usb::Listed>, CommandError> {
         let host = crate::usb::scan(std::path::Path::new(crate::usb::SYSFS_ROOT))
             .map_err(|e| CommandError::failed(format!("reading USB devices: {e}")))?;
-        let labs: Vec<String> = {
+        let labs = {
             let reg = self.registry.lock().await;
             reg.labs()
                 .iter()
                 .filter(|l| l.state == LabState::Running)
-                .map(|l| l.name.clone())
+                .map(|l| (l.name.clone(), crate::paths::lab_socket(&l.name)))
                 .collect()
         };
-        let mut held = Vec::new();
-        for lab in labs {
+        let held = Self::usb_holders(labs).await;
+        Ok(crate::usb::listing(host, &held))
+    }
+
+    /// Run the three-second waits concurrently so two silent labs cannot
+    /// exhaust the attaching daemon's five-second deadline.
+    async fn usb_holders(labs: Vec<(String, PathBuf)>) -> Vec<(String, String)> {
+        let queries = labs.into_iter().map(|(lab, socket)| async move {
             let ask = async {
-                let client = LabClient::connect(&crate::paths::lab_socket(&lab))
-                    .await
-                    .ok()?;
+                let client = LabClient::connect(&socket).await.ok()?;
                 let v = client
                     .send(LabRequest::MachineHeldUsb { machine: None })
                     .await
@@ -471,13 +475,15 @@ impl Supervisor {
                 .ok()
                 .flatten()
                 .unwrap_or_default();
-            held.extend(
-                attached
-                    .into_iter()
-                    .map(|a| (a.device.port, format!("{lab}/{}", a.machine))),
-            );
-        }
-        Ok(crate::usb::listing(host, &held))
+            attached
+                .into_iter()
+                .map(move |a| (a.device.port, format!("{lab}/{}", a.machine)))
+        });
+        futures::future::join_all(queries)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     fn emit(&self, event: Event) {
@@ -1430,6 +1436,18 @@ pub(crate) async fn serve_for_test(
 #[cfg(test)]
 mod tests {
     use super::{daemon_running, process_running, process_start_time};
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_usb_labs_share_one_timeout_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("silent.sock");
+        let _listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let labs = vec![("a".into(), socket.clone()), ("b".into(), socket)];
+        let deadline = std::time::Duration::from_secs(5);
+        tokio::time::timeout(deadline, super::Supervisor::usb_holders(labs))
+            .await
+            .expect("serial lab queries exceeded the caller's deadline");
+    }
 
     #[test]
     fn a_release_reaps_a_lab_that_has_no_entry() {

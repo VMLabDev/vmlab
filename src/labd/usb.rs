@@ -41,14 +41,14 @@ pub struct UsbHost {
     /// The host's mount table — `/proc/self/mountinfo`. An attach reads it
     /// to refuse a device whose filesystem the host has mounted.
     pub(super) mounts: PathBuf,
-    /// Serialises attaches across the lab's machines, so two cannot both
-    /// pass the "already attached" check for one device.
+    /// Serialises attach, detach, restore release and unplug sweeps from
+    /// target selection through event publication. Never wait for RPCs to
+    /// the supervisor here, since it queries this lab too.
     op: tokio::sync::Mutex<()>,
     /// The unplug watch is running.
     watching: AtomicBool,
-    /// Whether the supervisor is asked who holds what in other labs. Off
-    /// under test, where there is no supervisor to ask.
-    ask_supervisor: bool,
+    /// Socket for other labs' holders. Absent in isolated tests.
+    pub(super) supervisor: Option<PathBuf>,
 }
 
 impl Default for UsbHost {
@@ -59,7 +59,7 @@ impl Default for UsbHost {
             mounts: usb::MOUNT_TABLE.into(),
             op: tokio::sync::Mutex::new(()),
             watching: AtomicBool::new(false),
-            ask_supervisor: true,
+            supervisor: Some(crate::paths::supervisor_socket()),
         }
     }
 }
@@ -73,7 +73,7 @@ impl UsbHost {
             // No test attaches a mounted disk through the daemon: the
             // refusal is proven in `usb/tests.rs`.
             mounts: "/dev/null".into(),
-            ask_supervisor: false,
+            supervisor: None,
             ..UsbHost::default()
         }
     }
@@ -98,54 +98,48 @@ fn attachment_event(a: &Attachment, reason: Option<&str>) -> serde_json::Value {
 }
 
 impl LabRuntime {
-    /// Every device this lab's machines hold, as `(port, lab/vm)`.
-    async fn usb_held_here(&self) -> Vec<(String, String)> {
+    /// Read local holders last. The supervisor may have seen a device
+    /// this lab has since released, or missed a new attachment.
+    async fn usb_held(&self, others: Vec<Listed>) -> Vec<(String, String)> {
         let mut held = Vec::new();
         for m in self.machines() {
             for a in m.usb_attached().await {
                 held.push((a.device.port, format!("{}/{}", self.name, a.machine)));
             }
         }
+        for row in others {
+            if let Some(holder) = row.attached_to
+                && let Some((lab, _)) = holder.split_once('/')
+                && lab != self.name
+            {
+                held.push((row.device.port, holder));
+            }
+        }
         held
     }
 
-    /// Every device any machine on this host holds, as `(port, lab/vm)`:
-    /// the supervisor's view, which asks every running lab, merged with
-    /// this lab's own — the supervisor may be unreachable, and this lab's
-    /// answer is never stale.
-    async fn usb_held(&self) -> Vec<(String, String)> {
-        let mut held = self.usb_held_here().await;
-        if !self.usb.ask_supervisor {
-            return held;
-        }
+    async fn usb_supervisor_listing(&self) -> Vec<Listed> {
+        let Some(socket) = &self.usb.supervisor else {
+            return Vec::new();
+        };
         let others = tokio::time::timeout(HOLDERS_WAIT, async {
-            let client =
-                crate::proto::client::SupClient::connect(&crate::paths::supervisor_socket())
-                    .await
-                    .ok()?;
+            let client = crate::proto::client::SupClient::connect(socket).await.ok()?;
             client.send(crate::proto::SupRequest::UsbList {}).await.ok()
         })
         .await
         .ok()
         .flatten();
-        let listed: Vec<Listed> = others
+        others
             .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
-        for l in listed {
-            if let Some(holder) = l.attached_to
-                && !held.iter().any(|(port, _)| *port == l.device.port)
-            {
-                held.push((l.device.port, holder));
-            }
-        }
-        held
+            .unwrap_or_default()
     }
 
     /// The host's devices, each with the machine holding it — what
     /// `lab.usb_devices()` returns to a script.
     pub async fn usb_devices(&self) -> Result<Vec<Listed>> {
         let host = self.usb.scan()?;
-        Ok(usb::listing(host, &self.usb_held().await))
+        let others = self.usb_supervisor_listing().await;
+        Ok(usb::listing(host, &self.usb_held(others).await))
     }
 
     /// Attach the host device `selector` names to `machine` (§5.2.1).
@@ -164,9 +158,10 @@ impl LabRuntime {
         let m = self.machine(machine)?;
         m.usb_ready().await?;
         let sel = Selector::parse(selector).map_err(|e| anyhow!(e))?;
+        let others = self.usb_supervisor_listing().await;
         let _op = self.usb.op.lock().await;
         let host = self.usb.scan()?;
-        let held = self.usb_held().await;
+        let held = self.usb_held(others).await;
         // An unreadable mount table refuses nothing: the lookup is a guard
         // for the host, and a host without /proc has no mounts to lose here.
         let mount_table = std::fs::read_to_string(&self.usb.mounts).unwrap_or_default();
@@ -195,6 +190,7 @@ impl LabRuntime {
         selector: Option<&str>,
     ) -> Result<Vec<Attachment>> {
         let m = self.machine(machine)?;
+        let _op = self.usb.op.lock().await;
         let attached = m.usb_attached().await;
         let targets: Vec<Attachment> = match selector {
             None => attached,
@@ -241,6 +237,7 @@ impl LabRuntime {
         let Ok(m) = self.machine(machine) else {
             return;
         };
+        let _op = self.usb.op.lock().await;
         for a in m.usb_attached().await {
             match m.usb_detach(&a.qdev_id).await {
                 Ok(gone) => self
@@ -255,6 +252,7 @@ impl LabRuntime {
     /// left the host (or come back as a new plug-in). Answers whether
     /// anything is still attached.
     pub(super) async fn usb_sweep(&self) -> bool {
+        let _op = self.usb.op.lock().await;
         let host = match self.usb.scan() {
             Ok(host) => host,
             Err(e) => {
