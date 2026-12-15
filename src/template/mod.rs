@@ -24,3 +24,25 @@ pub(crate) mod trust;
 
 pub use meta::{META_FILE, TemplateMeta};
 pub use store::TemplateStore;
+
+/// Join the worker before build cleanup. If the build task itself is dropped,
+/// the child token still stops the worker at the next chunk.
+async fn blocking_build_io<T: Send + 'static>(
+    cancel: &tokio_util::sync::CancellationToken,
+    work: impl FnOnce(&mut dyn FnMut() -> std::io::Result<()>) -> anyhow::Result<T> + Send + 'static,
+) -> anyhow::Result<T> {
+    anyhow::ensure!(!cancel.is_cancelled(), "build cancelled");
+    let stop = cancel.child_token();
+    let _guard = stop.clone().drop_guard();
+    let result = tokio::task::spawn_blocking(move || {
+        work(&mut || {
+            if stop.is_cancelled() {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        })
+    })
+    .await?;
+    anyhow::ensure!(!cancel.is_cancelled(), "build cancelled");
+    result
+}
