@@ -344,6 +344,8 @@ Each VM block can express:
 
   An omitted `vram` preserves QEMU's existing virgl device without blob resources; an explicit value enables its host-visible window. The current guest/win3d KMD describes that window as a WDDM aperture segment. Its size does not directly set DXGI dedicated video memory or Windows's shared-system-memory budget. Reporting dedicated video memory requires a driver memory-segment implementation, including its backing and paging operations, rather than a larger BAR alone.
 
+  The win3d KMD requires administrator access for timeout diagnostics, flip trace reads and trace controls. The installer package accepts only a non-trace KMD whose SHA-256 matches its build record.
+
   **Host GPUs.** Which GPU is a fact about one machine, and a lab file travels between machines, so a lab never carries a PCI address. The user's host config declares each host GPU by name, beside `host {}`:
 
   ```wcl
@@ -819,6 +821,8 @@ The daemon emits structured events, minimally:
 ### 8.2 Handlers
 
 `on "<event>" run "<script.ws>"` in the lab file binds events to wscript handler scripts, which receive the event payload and a lab handle. Handler failures are logged, never fatal to the daemon. Typical uses: collect artefacts on crash, alert on disk pressure, restart policies implemented in script rather than baked into the daemon.
+
+Handler delivery is best effort. Each lab runs up to eight handlers concurrently. The daemon skips excess runs and repeated matches for the same script, event name and machine while a run is active or in the backlog at its completion. It warns on skipped runs and reports the number of events lost to receiver lag. Handler logs and provisioning output join partial writes per run, split lines longer than 16 KiB at UTF-8 boundaries and flush the last fragment on completion.
 
 When the lab daemon begins cancelling background tasks during shutdown, it stops accepting new handler runs. Handlers already admitted share the daemon's bounded shutdown grace period.
 
@@ -3398,6 +3402,9 @@ MEM-40). It replaces the warnings of §22.2. QEMU stays for aarch64 and riscv64
 guests, under KVM where the host is that architecture and TCG elsewhere, and
 `qemu-img` stays the image tool for every machine.
 
+- **Firmware shadowing.** On pc and q35, a write-only PAM bank serves ROM
+  to CPUs and emulated devices. Their writes update shadow RAM, visible
+  once the guest enables reads. VFIO maps such banks as read-only ROM.
 - **Selection.** Automatic selection puts every x86 VM and every container on
   an x86_64 host on vmlab-hv. It does not fall back to QEMU: a
   `vmlab_refusals` reason is an error from validation (§5.1) and from the lab

@@ -16,6 +16,7 @@ pub mod events;
 pub mod forward_plan;
 pub mod freeze_clone;
 pub mod guest_os;
+mod handlers;
 pub mod host_cpu;
 pub mod hypervisor;
 pub mod identity;
@@ -204,39 +205,11 @@ async fn run_async(lab: String, root: PathBuf) -> Result<()> {
         smb_lab.watch_smb(smb_cancel).await;
     });
 
-    // Event → wscript handler bindings (PRD §8.2). Failures are logged, never
-    // fatal. Running even for a lab that declares none, since a reload can
-    // add them (§7.1): each event is matched against the handlers declared
-    // now.
-    {
-        let mut rx = events_tx.subscribe();
-        let runtime = runtime.clone();
-        let group = tasks.clone();
-        let cancel = tasks.cancel_token();
-        tasks.spawn("handler-dispatch", async move {
-            loop {
-                let ev = tokio::select! {
-                    _ = cancel.cancelled() => break,
-                    ev = rx.recv() => match ev {
-                        Ok(ev) => ev,
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    },
-                };
-                for (script, event) in matching_handler_runs(&runtime, &ev) {
-                    let runtime = runtime.clone();
-                    let output: crate::scripting::OutputSink =
-                        Arc::new(|line| tracing::info!(target: "handler", "{}", line.trim_end()));
-                    // Registered so shutdown waits (bounded) for
-                    // in-flight handler scripts instead of killing them
-                    // mid-run at process exit.
-                    group.spawn("handler-run", async move {
-                        crate::scripting::run_event_handler(runtime, &script, event, output).await;
-                    });
-                }
-            }
-        });
-    }
+    // A reload can add bindings even when the lab starts without any.
+    tasks.spawn(
+        "handler-dispatch",
+        handlers::dispatch(runtime.clone(), events_tx.subscribe(), tasks.cancel_token()),
+    );
 
     tracing::info!("lab daemon for {lab} listening on {}", sock.display());
     // A termination signal runs the same teardown as the `shutdown` command:

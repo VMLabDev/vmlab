@@ -20,6 +20,22 @@ B=$OUT/$NAME
 
 need() { for f in "$@"; do [ -f "$REPO/$f" ] || { echo "missing $f; run scripts/build.sh" >&2; exit 1; }; done; }
 need out/kmd/viogpu3d_x64_wow64.inf.template out/kmd/x64/viogpu3d.sys out/kmd/x64/vgpusrv.exe out/kmd/x64/viogpuap.exe
+need out/kmd/BUILDINFO
+# Require an explicit release build even for scripts/build.sh --package-only.
+KMD_HASH=$(awk '
+    $1 == "trace_build" { modes++; if (NF != 2 || $2 != "0") bad = 1 }
+    $1 == "sha256" && $3 == "./x64/viogpu3d.sys" { images++; hash = $2 }
+    END { if (bad || modes != 1 || images != 1) exit 1; print hash }
+' "$REPO/out/kmd/BUILDINFO") || {
+    echo "trace build or invalid KMD BUILDINFO; rebuild with KMD_TRACE=0" >&2
+    exit 1
+}
+check_kmd() {
+    local digest
+    digest=$(sha256sum <"$1")
+    [ "${digest%% *}" = "$KMD_HASH" ] || { echo "KMD image differs from BUILDINFO" >&2; exit 1; }
+}
+check_kmd "$REPO/out/kmd/x64/viogpu3d.sys"
 [ -f "$SIGNING_DIR/test-signing.cer" ] || { echo "missing test-signing certificate" >&2; exit 1; }
 for a in x64 x86; do
     need out/mesa/$a/viogpu_d3d10.dll out/mesa/$a/viogpu_wgl.dll out/mesa/$a/libvulkan_virtio.dll out/mesa/$a/virtio_icd.json \
@@ -35,6 +51,7 @@ echo "== driver package"
 [ -n "$B" ] && [ "$B" != / ] || { echo "VML-88: B is empty or /" >&2; exit 1; }
 [ -n "$REPO" ] && [ "$REPO" != / ] || { echo "VML-88: REPO is empty or /" >&2; exit 1; }
 cp "$REPO"/out/kmd/x64/{viogpu3d.sys,vgpusrv.exe,viogpuap.exe} "$B/driver/"
+check_kmd "$B/driver/viogpu3d.sys"
 python3 "$HERE/make-inf.py" "$REPO/out/kmd/viogpu3d_x64_wow64.inf.template" "$B/driver/viogpu3d.inf"
 for a in x64 x86; do
     for f in viogpu_d3d10 viogpu_wgl libvulkan_virtio; do

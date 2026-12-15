@@ -456,14 +456,15 @@ These have no proving test, or are decisions that are written down already.
   submit fails (`viogpu_command.cpp:1085-1097`) and when a control request
   cannot be queued. Under memory pressure a user's render is then a crash
   where an error would do.
-- N6. The two diagnostic escapes of patch 0004 (magic `0x56475458` and
-  `0x56475444`, `viogpu_adapter.cpp:1425-1484`) answer any process. They
+- N6. **Fixed #2490.** `kmd-restrict-diagnostics.patch` checks the effective
+  caller for administrator access before either read. Previously the two
+  diagnostic escapes of patch 0004 (magic `0x56475458` and
+  `0x56475444`, `viogpu_adapter.cpp:1425-1484`) answered any process. They
   return fence numbers, context ids and reset counts, and no pointer.
-- N7. The trace build accepts a knob that stalls every present copy at
-  DISPATCH_LEVEL for up to 20 ms, from any process
-  (`viogpu_adapter.cpp:1447-1464`). `build/kmd/README.md` says a trace build
-  is not for release. Nothing in the package step was read to see whether a
-  trace build is refused there.
+- N7. **Fixed #2490.** The trace build's present stall control
+  (`viogpu_adapter.cpp:1447-1464`, up to 20 ms at DISPATCH_LEVEL) and trace
+  reads now require administrator access. `build/package/build.sh` requires
+  an explicit non-trace build record and checks the driver hash before signing.
 - N8. `UploadCursor` (`kmd-hardware-pointer.patch`) waits on one event for
   the no-op that follows the pointer upload, with a limit of 250 ms. The
   completion of an earlier no-op that passed its limit sets the same event,
