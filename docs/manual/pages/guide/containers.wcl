@@ -115,7 +115,10 @@ page guide_containers {
     `env` blocks pass variables to the container process. `entrypoint`,
     `command`, `workdir` and `user` override the image's own, in the exec
     form you would write in a compose file. `user` takes `uid[:gid]` or a
-    name the image's `/etc/passwd` knows.
+    name the image's `/etc/passwd` knows. For a name or UID found there, the
+    workload and its healthcheck also get the groups that list the account
+    in the image's `/etc/group`. Specify a group by name or GID (for example
+    `app:staff`) to run with only that group.
   DOC
 
   p <<DOC
