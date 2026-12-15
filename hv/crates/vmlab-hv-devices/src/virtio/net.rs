@@ -1077,10 +1077,7 @@ fn receive_offload_supported(header: Header, frame: &[u8], features: u64) -> boo
 }
 
 /// Decode metadata before DMA, and leave a blocked flow independent of other RX queues.
-fn place_vnet_rx_frames(
-    shared: &Arc<Mutex<Shared>>,
-    #[cfg(test)] mut after_wait: impl FnMut(u16),
-) {
+fn place_vnet_rx_frames(shared: &Arc<Mutex<Shared>>, #[cfg(test)] mut after_wait: impl FnMut(u16)) {
     let mut guard = lock(shared);
     let sh = &mut *guard;
     if sh.snapshot_paused || sh.rx_pending.is_empty() {
@@ -2481,7 +2478,8 @@ mod tests {
             header[6..8].copy_from_slice(&start.to_le_bytes());
             header[8..10].copy_from_slice(&offset.to_le_bytes());
             f.mem.write_slice(&header, GuestAddress(f.data(0))).unwrap();
-            f.dev.ack_features(F_VERSION_1 | if csum { F_CSUM } else { 0 });
+            f.dev
+                .ack_features(F_VERSION_1 | if csum { F_CSUM } else { 0 });
             process_tx(&f.dev.shared, &mut stream);
             assert_eq!(f.vqs[1].used_idx(&f.mem), index + 1);
             assert!(lock(&f.dev.shared).tx_out.is_empty());
@@ -2576,9 +2574,7 @@ mod tests {
                 if !guest_csum {
                     f.dev.ack_features(F_VERSION_1 | F_MRG_RXBUF);
                 }
-                assert_eq!(
-                    read_guest_frame(&f.dev.shared, &mut receiver),
-                    Some(Ok(()))
+                assert_eq!(read_guest_frame(&f.dev.shared, &mut receiver), Some(Ok(())));
                 );
                 assert_eq!(f.vqs[0].used_idx(&f.mem), 1);
                 assert_eq!(
@@ -2630,9 +2626,7 @@ mod tests {
             .write_all(&(frame.len() as u32).to_be_bytes())
             .unwrap();
         producer.write_all(&frame).unwrap();
-        assert_eq!(
-            read_guest_frame(&f.dev.shared, &mut receiver),
-            Some(Ok(()))
+        assert_eq!(read_guest_frame(&f.dev.shared, &mut receiver), Some(Ok(())));
         );
         assert_eq!(f.vqs[0].used_idx(&f.mem), 2);
         assert_eq!(f.vqs[0].used_entry(&f.mem, 0).1, 25);
@@ -2668,9 +2662,7 @@ mod tests {
             .write_all(&(frame.len() as u32).to_be_bytes())
             .unwrap();
         producer.write_all(&frame[..37]).unwrap();
-        assert_eq!(
-            read_guest_frame(&f.dev.shared, &mut receiver),
-            Some(Ok(()))
+        assert_eq!(read_guest_frame(&f.dev.shared, &mut receiver), Some(Ok(())));
         );
         assert_eq!(f.vqs[0].used_idx(&f.mem), 0);
         assert!(matches!(
@@ -3159,7 +3151,7 @@ mod tests {
         let mut f = Fixture::new_mode(Some(2));
         let _socket = f.take_switch_side();
         f.dev.quiesce();
-        f.dev.ack_features(f.dev.features() & !F_MRG_RXBUF & !F_GUEST_CSUM);
+        f.disable_merge_and_rx_checksum();
         lock(&f.dev.shared).snapshot_paused = false;
         assert_eq!(f.control_pairs(2, 4), 0);
         let (_, first) = gso_packet(true, 64);
@@ -3218,7 +3210,7 @@ mod tests {
         let mut f = Fixture::new_mode(Some(2));
         let _socket = f.take_switch_side();
         f.dev.quiesce();
-        f.dev.ack_features(f.dev.features() & !F_MRG_RXBUF & !F_GUEST_CSUM);
+        f.disable_merge_and_rx_checksum();
         lock(&f.dev.shared).snapshot_paused = false;
         assert_eq!(f.control_pairs(2, 4), 0);
         let (_, mut frame) = gso_packet(true, 128);
@@ -3327,6 +3319,11 @@ mod tests {
             f
         }
 
+        fn disable_merge_and_rx_checksum(&mut self) {
+            self.dev
+                .ack_features(self.dev.features() & !F_MRG_RXBUF & !F_GUEST_CSUM);
+        }
+
         fn activate(&mut self) {
             let queues: Vec<Queue> = self.vqs.iter().map(|v| v.queue()).collect();
             self.dev
@@ -3428,7 +3425,7 @@ mod tests {
         let mut f = Fixture::new();
         let _switch = f.take_switch_side();
         f.irq.queues.lock().clear();
-        f.dev.ack_features(f.dev.features() & !F_MRG_RXBUF & !F_GUEST_CSUM);
+        f.disable_merge_and_rx_checksum();
         lock(&f.dev.shared)
             .rx_pending
             .push_back(b"waiting for a receive buffer".to_vec());
@@ -3984,7 +3981,7 @@ mod tests {
         let mut f = Fixture::new();
         let _switch = f.take_switch_side();
         f.dev.quiesce();
-        f.dev.ack_features(f.dev.features() & !F_MRG_RXBUF & !F_GUEST_CSUM);
+        f.disable_merge_and_rx_checksum();
         let shared = f.dev.shared.clone();
         {
             let mut state = lock(&shared);
@@ -4019,7 +4016,7 @@ mod tests {
         let mut f = Fixture::new();
         let _switch = f.take_switch_side();
         f.dev.quiesce();
-        f.dev.ack_features(f.dev.features() & !F_MRG_RXBUF & !F_GUEST_CSUM);
+        f.disable_merge_and_rx_checksum();
         lock(&f.dev.shared).snapshot_paused = false;
         let frame = b"retry the pending receive frame";
         let short = f.data(1);
@@ -4048,7 +4045,7 @@ mod tests {
         let mut f = Fixture::new_mode(pairs);
         let _switch = f.take_switch_side();
         f.dev.quiesce();
-        f.dev.ack_features(f.dev.features() & !F_MRG_RXBUF & !F_GUEST_CSUM);
+        f.disable_merge_and_rx_checksum();
         let oversized = [0x11; 1000];
         let frame = [0x22; 60];
         {
@@ -4085,7 +4082,7 @@ mod tests {
         let mut f = Fixture::new();
         let _switch = f.take_switch_side();
         f.dev.quiesce();
-        f.dev.ack_features(f.dev.features() & !F_MRG_RXBUF & !F_GUEST_CSUM);
+        f.disable_merge_and_rx_checksum();
         {
             let mut state = lock(&f.dev.shared);
             state.snapshot_paused = false;
