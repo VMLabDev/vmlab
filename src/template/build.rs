@@ -96,9 +96,8 @@ pub type InUse = Arc<
         + Sync,
 >;
 
-/// Called as each variant's build starts, with the variant's name, so a
-/// build UI can say which one is running.
-pub type VariantStarted = Arc<dyn Fn(&str) + Send + Sync>;
+/// Called before boot with the variant name and its synthetic lab name.
+pub type VariantStarted = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// Which build of a definition [`build_template`] runs.
 #[derive(Debug, Clone, Copy, Default)]
@@ -440,6 +439,7 @@ async fn build_variants(
         .context("a template with variants has a default (checked by the plan)")?
         .name
         .clone();
+    let _reservation = store.reserve_variant_base(&def.arch, &def.name, version)?;
     let total = order.len();
     for (i, v) in order.iter().enumerate() {
         if control.cancel.is_cancelled() {
@@ -453,8 +453,9 @@ async fn build_variants(
             "building variant {reference} ({}/{total})\n",
             i + 1
         ));
+        let lab = variant_lab_name(&reference);
         if let Some(started) = &control.on_variant {
-            started(&v.name);
+            started(&v.name, &lab);
         }
         // A rebuild replaces the overlay, and a clone of it is a delta
         // against the bytes being replaced: refuse before booting anything.
@@ -462,11 +463,8 @@ async fn build_variants(
         if installed.is_file() {
             refuse_in_use(control, &installed, &base.reference(), &v.name).await?;
         }
-        let work = builds_dir().join(format!(
-            "{}-{}-{}-variant-{}",
-            def.arch, def.name, def.version, v.name
-        ));
-        let guard = claim_build_workdir(def, &work, &crate::paths::runtime_dir())?;
+        let work = builds_dir().join(&lab);
+        let guard = claim_lab_workdir(&lab, &work, &crate::paths::runtime_dir())?;
         let built = build_variant(
             def,
             v,
@@ -476,6 +474,7 @@ async fn build_variants(
             profiles,
             log,
             VariantRun {
+                lab: &lab,
                 base: &base,
                 default: &default,
                 control,
@@ -496,6 +495,7 @@ async fn build_variants(
 }
 
 struct VariantRun<'a> {
+    lab: &'a str,
     /// The installed version the variant is built on.
     base: &'a super::store::TemplateVersion,
     /// The variant the definition marks as default.
@@ -545,14 +545,14 @@ async fn build_variant(
         None
     };
 
-    let lab_name = build_lab_name(&def.arch, &def.name);
+    let lab_name = run.lab;
     // No bootstrap ISO: the base already carries the agent it was sealed
     // with, and the staged copy is only what its handshake is checked
     // against.
     let lab_wcl = synth_spec_lab(
         &spec,
         &hw,
-        &lab_name,
+        lab_name,
         build_vm,
         root,
         BuildBoot::Install {
@@ -563,7 +563,7 @@ async fn build_variant(
     let labfile = prepare_build_lab(work, &lab_wcl, "<variant build>")?;
     let (events_tx, _) = tokio::sync::broadcast::channel::<crate::proto::Event>(256);
     bridge_playbook_events(&events_tx, control.on_event.clone());
-    let event_log = Arc::new(EventLog::for_build(&lab_name, events_tx));
+    let event_log = Arc::new(EventLog::for_build(lab_name, events_tx));
     let runtime = cancelable(
         &control.cancel,
         crate::labd::lab::LabRuntime::build(labfile, event_log, profiles),
@@ -1090,13 +1090,29 @@ fn build_workdir(def: &TemplateDef) -> PathBuf {
     builds_dir().join(format!("{}-{}-{}", def.arch, def.name, def.version))
 }
 
+/// Hash the resolved arch/name@version#variant as one bounded lab and
+/// work directory name, including versions with punctuation.
+fn variant_lab_name(reference: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(reference.as_bytes());
+    format!("build-variant-{}", hex::encode(&digest[..16]))
+}
+
 fn claim_build_workdir(
     def: &TemplateDef,
     work: &Path,
     runtime: &Path,
 ) -> Result<(WorkdirGuard, nix::fcntl::Flock<std::fs::File>)> {
     let lab = build_lab_name(&def.arch, &def.name);
-    let lab_dir = crate::paths::lab_runtime_dir_in(runtime, &lab);
+    claim_lab_workdir(&lab, work, runtime)
+}
+
+fn claim_lab_workdir(
+    lab: &str,
+    work: &Path,
+    runtime: &Path,
+) -> Result<(WorkdirGuard, nix::fcntl::Flock<std::fs::File>)> {
+    let lab_dir = crate::paths::lab_runtime_dir_in(runtime, lab);
     // Keep the lock outside the lab directory, which build boots can recreate.
     // Use its fitted name so the lock follows the actual socket directory.
     crate::paths::ensure_private_dir(runtime)?;
@@ -2952,6 +2968,19 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
             build_lab_name(&x64.arch, &x64.name),
             build_lab_name(&x86.arch, &x86.name)
         );
+    }
+
+    #[test]
+    fn variant_claims_follow_the_installed_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = dir.path().join("runtime");
+        let claim = |reference| {
+            let lab = super::variant_lab_name(reference);
+            super::claim_lab_workdir(&lab, &dir.path().join(&lab), &runtime)
+        };
+        let _first = claim("x86_64/t@1.1#desktop").unwrap();
+        let _second = claim("x86_64/t@1.2#desktop").unwrap();
+        assert!(claim("x86_64/t@1.1#desktop").is_err());
     }
 
     #[test]

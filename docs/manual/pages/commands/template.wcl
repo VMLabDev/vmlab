@@ -147,7 +147,8 @@ SRC
   p <<DOC
     While the build VM runs, its lab answers the screen and input verbs.
     The build VM is the machine `build` in a lab named
-    `build-<arch>-<name>`. Once its display is up, the log prints that
+    `build-<arch>-<name>` for the base and `build-variant-<hash>` for each
+    variant. Once its display is up, the log prints that
     reference and the verbs that reach it:
   DOC
 

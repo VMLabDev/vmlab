@@ -108,7 +108,9 @@ impl GuestFs for FileOps {
     }
 
     async fn digest(&self, path: &str) -> Result<String> {
-        FileOps::digest(self, path).await.map(|(sha256, _)| sha256)
+        FileOps::digest_nofollow(self, path)
+            .await
+            .map(|(sha256, _)| sha256)
     }
 
     async fn pull(&self, remote: &str, local: &Path) -> Result<()> {

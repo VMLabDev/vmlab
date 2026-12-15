@@ -47,7 +47,7 @@ page cmd_vm {
 
   p <<DOC
     A running template build's VM is the reference
-    `build-<arch>-<name>/build`. `screenshot`, `sendkeys`, `mouse-move`,
+    `build-<arch>-<name>/build` or `build-variant-<hash>/build`. `screenshot`, `sendkeys`, `mouse-move`,
     `click`, `drag`, `ocr` and `find-image` work on it while the build runs.
     `start`, `stop`, `restart` and `destroy` fail with `unsupported` (6),
     because the build owns the VM's power (see

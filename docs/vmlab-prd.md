@@ -543,7 +543,7 @@ Each selected agent binary requires a readable `VERSION` beside it. A missing,
 blank, unreadable or `unknown` stamp fails the build with the path and rebuild
 command, including when another agent on the bootstrap ISO has a valid stamp.
 
-**Inspecting a running build.** The build VM runs in a one-machine lab named `build-<arch>-<name>`, as a VM called `build`, under the supervisor rather than a lab daemon. While it boots, the supervisor serves that lab's control socket for inspection and input only, so `build-<arch>-<name>/build` is a machine reference the existing verbs take: `vmlab vm screenshot`, `ocr` and `find-image`, `vmlab console`, `vmlab vm sendkeys`, `mouse-move`, `click` and `drag`, and `vmlab machine capabilities`. Everything else — power, snapshots, exec, file copies, playbooks — is refused with `unsupported`: the build owns its VM, and the image it seals is what it built. The build log prints the reference once the VM's display is up, and `vmlab template status` lists every running build and push with it. A lab of that name already running under its own daemon keeps its socket; the build then says it cannot be inspected by name.
+**Inspecting a running build.** The base build VM runs in a one-machine lab named `build-<arch>-<name>`, as a VM called `build`, under the supervisor rather than a lab daemon. While it boots, the supervisor serves that lab's control socket for inspection and input only, so `build-<arch>-<name>/build` is a machine reference the existing verbs take: `vmlab vm screenshot`, `ocr` and `find-image`, `vmlab console`, `vmlab vm sendkeys`, `mouse-move`, `click` and `drag`, and `vmlab machine capabilities`. Everything else — power, snapshots, exec, file copies, playbooks — is refused with `unsupported`: the build owns its VM, and the image it seals is what it built. The build log prints the reference once the VM's display is up, and `vmlab template status` lists every running build and push with it. A lab of that name already running under its own daemon keeps its socket; the build then says it cannot be inspected by name.
 
 **Variants (§6.6).** A template block may declare `variant "<name>" { … }` children. Each takes `default`, `description` and `first_boot`; overrides of the base hardware (`profile`, `cpus`, `memory`, `firmware`, `tpm`, `secure_boot`, `display`, `cpu_model`, `accel`, `qemu_args`, and `nic`/`media` children); a build-only `gpu {}` replacing the template's, as `nic` does; and `provision`/`playbook` children, run in declaration order. §5.1 checks the names (the variant grammar, `base` reserved, no duplicates) and the default rule (exactly one `default = true`, or a lone variant); the build checks them again, because it reads its file without the lab validator.
 
@@ -555,6 +555,8 @@ On a definition with variants, `vmlab template build` builds and seals the base 
 4. shuts down gracefully, as the base seal does;
 5. rewrites the overlay's backing file to `../../disk.qcow2` (`qemu-img rebase -u`);
 6. hashes the overlay and, under the store lock, installs it as `variants/<name>/disk.qcow2` with its block in `template.wcl` — `created`, `sha256`, `base_sha256`, the embedded `first_boot_script` with its `wscript_surface`, `agent_version`, and only the hardware the variant declares. Each block's `default` is rewritten to match the definition's.
+
+Each variant uses a separate working directory and a lab named `build-variant-<hash>`, derived from the full installed reference including version and variant. Use the machine reference printed by the build or listed by `vmlab template status`. From the first variant through the last, the store refuses to remove or replace the base version, including removal with `--force` or by prune.
 
 A failed variant build reports which variant failed and stops; the base and every variant installed before it stay installed, and no partial overlay or block is left behind. Progress names each variant as it starts (`building variant <ref>#<name> (n/m)`), and the running build's `template.list` entry carries it.
 
@@ -1957,6 +1959,9 @@ silent regression: **`fileops` carries a `digest` request**, preserving the
 guest-computed verification that today's transfer offers (and which the syncer
 then leans on heavily), and **`mode` moves to `open`/`setstat`**, keeping "Unix
 permission bits, ignored on Windows".
+Transfer verification follows the final symlink just as `open` does. The
+workspace syncer sets `no_follow` on `digest` to refuse a final symlink
+and uses `readlink` to hash the link target string (§19.6).
 
 **A file channel that goes silent fails, and says so.** Every request on a
 `fileops` channel runs under a **progress watchdog**: once nothing at all has

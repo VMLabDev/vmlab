@@ -400,8 +400,8 @@ impl Session {
                 }
                 let times = attrs.mtime_ns.is_some() || attrs.atime_ns.is_some();
                 if let Some(size) = attrs.size {
-                    let file =
-                        open_bounded(OpenOptions::new().write(true), &path).context(&path)?;
+                    let file = open_bounded(OpenOptions::new().write(true), &path, Last::Follow)
+                        .context(&path)?;
                     file.set_len(size).context(&path)?;
                     if times {
                         set_times(&file, &attrs).context(&path)?;
@@ -502,9 +502,10 @@ impl Session {
             }
             // The guest's own digest of what is on its disk: the strongest
             // thing the whole-file transfer offered, kept when it retired.
-            Op::Digest { path } => {
-                let path = self.path(&path, Last::Follow)?;
-                let (sha256, len) = digest_file(&path).context(&path)?;
+            Op::Digest { path, no_follow } => {
+                let last = if no_follow { Last::Keep } else { Last::Follow };
+                let path = self.path(&path, last)?;
+                let (sha256, len) = digest_file(&path, last).context(&path)?;
                 ok(Reply::Digest { sha256, len })
             }
         }
@@ -563,16 +564,34 @@ impl<T> Context<T> for std::io::Result<T> {
 /// for every access; `O_NONBLOCK` then makes the open itself return if a
 /// FIFO was put there in between, and the handle is checked again. A block
 /// device is finite and stays allowed. Windows has no such check.
-fn open_bounded(opts: &mut OpenOptions, path: &str) -> std::io::Result<File> {
+fn open_bounded(opts: &mut OpenOptions, path: &str, last: Last) -> std::io::Result<File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        if let Ok(meta) = std::fs::metadata(path) {
+        let (meta, flags) = match last {
+            Last::Follow => (std::fs::metadata(path), 0),
+            Last::Keep => (std::fs::symlink_metadata(path), libc::O_NOFOLLOW),
+        };
+        if let Ok(meta) = meta {
             refuse_endless(&meta)?;
         }
-        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | flags);
+    }
+    #[cfg(windows)]
+    if last == Last::Keep {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = opts.open(path)?;
+    #[cfg(windows)]
+    if last == Last::Keep {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(std::io::Error::other("cannot digest a reparse point"));
+        }
+    }
     #[cfg(unix)]
     refuse_endless(&file.metadata()?)?;
     Ok(file)
@@ -606,7 +625,7 @@ fn open_file(path: &str, flags: OpenFlags, mode: Option<u32>) -> std::io::Result
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(mode);
     }
-    let file = open_bounded(&mut opts, path)?;
+    let file = open_bounded(&mut opts, path, Last::Follow)?;
     // `OpenOptionsExt::mode` only takes when the open actually created the
     // file, and a push over one that already exists still means the mode it
     // asked for. Windows has no Unix bits and ignores this entirely — the
@@ -974,8 +993,8 @@ fn install(from: &str, to: &str, exchange: bool) -> std::io::Result<()> {
         .map_err(|e| std::io::Error::other(format!("displaced entry at {parked}: {e}")))
 }
 
-fn digest_file(path: &str) -> std::io::Result<(String, u64)> {
-    let mut file = open_bounded(OpenOptions::new().read(true), path)?;
+fn digest_file(path: &str, last: Last) -> std::io::Result<(String, u64)> {
+    let mut file = open_bounded(OpenOptions::new().read(true), path, last)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     let mut len = 0u64;
