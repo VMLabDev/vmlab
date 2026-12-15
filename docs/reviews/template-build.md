@@ -368,8 +368,9 @@ No proving test, or not a fault by itself.
   (an answer file with a password, a shell history, a DHCP lease) are sealed
   unless the definition's own steps remove them. The PRD says so for Windows
   (§6.6). I found no place that says it for a Linux template.
-- N4. Login passwords of a definition go into `template.wcl` in the clear
-  and into the config blob of a push. The PRD states this (§19.2).
+- N4. Fixed by #2437. PRD §19.2 requires plaintext template logins.
+  The manual now warns that anyone who can read the pushed template
+  can read its login passwords in the OCI config blob.
 - N5. The synthetic lab file of a build holds every playbook variable in the
   clear, the `secret = true` ones too (`src/template/build.rs:2396-2404`,
   written at `:1097` and `:496` with the default file mode). It is removed

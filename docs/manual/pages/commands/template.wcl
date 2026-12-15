@@ -493,6 +493,12 @@ SRC
   DOC
 
   p <<DOC
+    **Pushing publishes template login passwords in plain text.** Anyone
+    who can read the template can read them in the OCI config blob.
+    Check the stored login blocks before sharing a template.
+  DOC
+
+  p <<DOC
     The registry needs credentials from `template login` first. A template
     with no `registry` field and no `TARGET` is refused with
     `no push target`. A push already running for the template is refused
