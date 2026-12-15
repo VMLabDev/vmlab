@@ -491,10 +491,13 @@ themselves.
 - N12. A tap is up before its filter is attached
   (`src/net/fastpath/helper/server.rs:224-235`). No queue descriptor has
   left the helper by then, so only N11 applies in that window.
-- N13. An authenticated peer can make the supervisor hold segments without
+- N13. **Fixed in #2423.** The supervisor limits live inbound segments to
+  32 and rejects invalid prefixes and claims that exhaust the automatic
+  subnet pool before allocating a switch or changing service ownership.
+  An authenticated peer could make the supervisor hold segments without
   limit: each accepted name is a switch, a listener, a socket file and
   tasks (`src/supervisor/global.rs:859-862`). A subnet of `0.0.0.0/0` on
-  the first of them makes every later global segment of the host fail the
+  the first of them made every later global segment of the host fail the
   overlap check (`:1048-1050`, `:681-703`).
 - N14. The source address of a routed packet is not checked against the
   segment it comes from (`src/net/router.rs:198-261`). A guest on one
