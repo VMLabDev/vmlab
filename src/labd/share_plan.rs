@@ -26,7 +26,6 @@ use crate::labd::plan::Skip;
 /// port, per sharing machine (PRD §7.5). Another lab's servers — or an orphan
 /// from an unclean daemon death — may hold the earlier ones.
 pub const SMB_PORT_BASE: u16 = 14450;
-pub const SMB_PORT_TRIES: u16 = 100;
 
 /// Whether a localhost port can be taken. The gateway DNAT hides the number
 /// from guests, so any free one will do — but "free" is host state, and the
@@ -116,7 +115,7 @@ pub struct SmbPlan {
     /// Never fewer than the exports — a range with too few free is a
     /// [`SharePlanError`].
     ///
-    /// Every free one, because a port free when the plan was computed can be
+    /// Include retries because a port free when the plan was computed can be
     /// taken by the time `smbd` binds it. The executor works down the list,
     /// one server after the other.
     pub host_ports: Vec<u16>,
@@ -187,7 +186,7 @@ pub enum SharePlanError {
     },
     /// The range has fewer free ports than the lab has machines sharing
     /// over SMB.
-    NoFreePort { base: u16, tries: u16 },
+    NoFreePort { needed: usize, available: usize },
 }
 
 impl std::fmt::Display for SharePlanError {
@@ -199,12 +198,10 @@ impl std::fmt::Display for SharePlanError {
                  rename one",
                 claimants.join(" and ")
             ),
-            SharePlanError::NoFreePort { base, tries } => write!(
+            SharePlanError::NoFreePort { needed, available } => write!(
                 f,
-                "not enough free localhost ports for the share servers in {base}..{} (one for \
-                 each machine sharing over SMB) — another lab's smbd (or an orphan from an \
-                 unclean daemon exit) is holding them",
-                base + tries
+                "not enough free localhost ports for smbd (one per sharing machine): \
+                 need {needed}, found {available}"
             ),
         }
     }
@@ -550,24 +547,25 @@ fn check_collisions(
     Ok(())
 }
 
-/// Every free port in the range, in order, or a diagnosable failure when
-/// they are fewer than the `servers` to start. Walking upward rather than
-/// taking an ephemeral port keeps the number predictable for anyone reading
-/// the smb.conf.
+/// Initial startup needs at least one port per server.
 fn free_ports(ports: &dyn PortProbe, servers: usize) -> Result<Vec<u16>, SharePlanError> {
-    let free = available_smb_ports(ports);
-    if free.len() < servers.max(1) {
+    let free = available_smb_ports(ports, servers);
+    if free.len() < servers {
         return Err(SharePlanError::NoFreePort {
-            base: SMB_PORT_BASE,
-            tries: SMB_PORT_TRIES,
+            needed: servers,
+            available: free.len(),
         });
     }
     Ok(free)
 }
 
-pub(super) fn available_smb_ports(ports: &dyn PortProbe) -> Vec<u16> {
-    (SMB_PORT_BASE..SMB_PORT_BASE + SMB_PORT_TRIES)
+/// Prefer the historical base, then wrap through the remaining high ports.
+/// Stop once even a retry on every attempt has a distinct candidate.
+pub(super) fn available_smb_ports(ports: &dyn PortProbe, servers: usize) -> Vec<u16> {
+    (SMB_PORT_BASE..=u16::MAX)
+        .chain(1025..SMB_PORT_BASE)
         .filter(|p| ports.is_free(*p))
+        .take(servers * crate::smb::PORT_TRIES)
         .collect()
 }
 
@@ -996,7 +994,7 @@ lab "l" {
         let host = Host::bare();
         let all = plan_on(&lab, &host, &AllFree).unwrap().smb.unwrap();
         assert_eq!(all.host_ports[0], SMB_PORT_BASE);
-        assert_eq!(all.host_ports.len(), SMB_PORT_TRIES as usize);
+        assert_eq!(all.host_ports.len(), crate::smb::PORT_TRIES);
 
         let held = plan_on(&lab, &host, &Held(3)).unwrap().smb.unwrap();
         assert_eq!(
@@ -1006,19 +1004,20 @@ lab "l" {
         );
     }
 
-    /// A port free at plan time can be taken by the time smbd binds it, and
-    /// smbd can fail for reasons that are nothing to do with the port — so
-    /// the plan offers the executor every free port, not just the best one.
     #[test]
-    fn the_plan_carries_a_fallback_for_every_free_port() {
-        let plan = plan_on(&mixed(), &Host::bare(), &Held(SMB_PORT_TRIES - 2)).unwrap();
-        assert_eq!(
-            plan.smb.unwrap().host_ports,
-            [
-                SMB_PORT_BASE + SMB_PORT_TRIES - 2,
-                SMB_PORT_BASE + SMB_PORT_TRIES - 1
-            ]
-        );
+    fn a_full_legacy_pool_still_leaves_room_for_servers_and_retries() {
+        let plan = plan_on(&mixed(), &Host::bare(), &Held(100)).unwrap();
+        let ports = plan.smb.unwrap().host_ports;
+        assert_eq!(&ports[..2], &[14550, 14551]);
+        let many = free_ports(&AllFree, 101).unwrap();
+        assert_eq!(many.len(), 101 * crate::smb::PORT_TRIES);
+        assert_eq!(many[100], 14550);
+    }
+
+    #[test]
+    fn the_plan_keeps_the_last_two_ports_even_without_a_full_retry_budget() {
+        let held = Held(u16::MAX - SMB_PORT_BASE - 1);
+        assert_eq!(free_ports(&held, 2).unwrap(), [u16::MAX - 1, u16::MAX]);
     }
 
     /// And a full range fails with something an operator can act on, rather
@@ -1029,12 +1028,12 @@ lab "l" {
         assert_eq!(
             err,
             SharePlanError::NoFreePort {
-                base: SMB_PORT_BASE,
-                tries: SMB_PORT_TRIES,
+                needed: 1,
+                available: 0,
             }
         );
         let msg = err.to_string();
-        assert!(msg.contains("14450..14550"), "{msg}");
+        assert!(msg.contains("need 1, found 0"), "{msg}");
         assert!(msg.contains("smbd"), "{msg}");
     }
 

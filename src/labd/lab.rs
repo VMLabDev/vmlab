@@ -1305,7 +1305,8 @@ impl LabRuntime {
             return;
         };
         self.reap_smb(smb);
-        if !smb.servers.has_missing_servers() {
+        let missing = smb.servers.missing_server_count();
+        if missing == 0 {
             return;
         }
         let lab = self.clone();
@@ -1314,7 +1315,7 @@ impl LabRuntime {
         // the caller stops waiting for the blocking task.
         let result = tokio::task::spawn_blocking(move || {
             let smb = current.as_mut().expect("SMB state is locked");
-            let ports = share_plan::available_smb_ports(&lab.smb_port_probe());
+            let ports = share_plan::available_smb_ports(&lab.smb_port_probe(), missing);
             for (machine, result) in smb.servers.restart_missing(&ports) {
                 match result {
                     Ok(port) => {
