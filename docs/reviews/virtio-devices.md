@@ -734,10 +734,10 @@ These have no practical test, or were not confirmed.
   starts at index 0. A damaged snapshot then replays or skips requests. The
   console returns an error for the same case, but after it replaced part of
   its state (`console.rs:1080-1090`).
-- N3. Fixed in #2476. virtio-net transmit, direct and buffered receive,
-  and virtio-fs request and reply descriptors use `get_slices` to span
-  adjacent guest-memory regions. Tests cover these paths and rejection
-  of a descriptor that crosses a gap.
+- N3. Fixed in #2476. virtio-net uses `get_slices` for switch and userspace
+  TAP transmit and for direct and buffered receive. virtio-fs does the same
+  for request and reply descriptors. Tests cover adjacent guest-memory
+  regions on each path and rejection of a descriptor that crosses a gap.
 - N4. `apply_common_write` (`pci.rs:773-778`) accepts `queue_enable = 1`
   after `DRIVER_OK`. The register then reads 1, but the device never gets
   the queue. Linux enables all queues before `DRIVER_OK`.
