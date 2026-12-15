@@ -497,15 +497,11 @@ These have no proving test, or they are choices of design.
   this is about 1.6 GB at the peak in the lab daemon. A template below 8
   pixels on one side is searched without the pyramid, at
   `W * H * w * h` steps.
-- N5. `record_launch` holds the lock of the live recordings while
-  `Recorder::start` connects (`src/labd/record.rs:173-195`). A display
-  server that accepts and does not answer holds every record verb and
-  `record_finalise_all` for that time. I did not read the timeouts of
-  `VncClient::connect`.
-- N6. A recording that ended by itself (the maximum duration, or ffmpeg
-  died) emits `record.stopped` only when somebody asks for the status or
-  stops it (`src/labd/record.rs:310-322`). Nobody is told that ffmpeg died
-  in the middle of a run.
+- N5. Fixed in #2469. Launch reserves the machine before connecting
+  outside the registry lock. Shutdown can cancel a stalled handshake.
+- N6. Fixed in #2469. A task awaits each recorder and emits
+  `record.stopped` on completion, including duration limits and encoder
+  failures, without waiting for a status request.
 - N7. Fixed in #2424. `EncoderPlan::new` passes the original output path
   as an `OsString`, preserving non-UTF-8 bytes in the ffmpeg argument.
 - N8. Fixed in #2344. Both formats use ffmpeg's `-fs` to finalise each

@@ -245,7 +245,8 @@ elapsed time and path, whenever any recording is live, and `-v` adds
 status` lists the same with the options in force. Every start emits
 `record.started` and every finish `record.stopped`, with the length of the
 video and why it ended (see [Events](ref_events)), so a handler can pick up
-a finished file.
+a finished file. The daemon reports a duration limit or encoder failure
+as soon as the recording ends, even if nobody requests status.
 DOC
 
   h2 "Limits"
