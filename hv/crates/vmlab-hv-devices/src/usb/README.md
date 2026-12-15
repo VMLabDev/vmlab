@@ -125,7 +125,10 @@ lift source and its pruning are listed in THIRD_PARTY_NOTICES.
 Transfers are asynchronous usbdevfs URBs behind the polled seam: a guest
 TD is submitted as a bulk, interrupt, isochronous or control URB and
 `Nak`ed; the machine's 1 ms poll reaps completions and the retry returns
-the result. Standard requests that belong to the host side —
+the result. Each completion is recorded before the next reap, so a later
+ioctl error leaves earlier results available. An isochronous IN TD uses
+one usbdevfs packet descriptor for its entire service interval.
+Standard requests that belong to the host side —
 SET_ADDRESS, SET_CONFIGURATION, SET_INTERFACE, CLEAR_FEATURE(ENDPOINT_HALT)
 and GET_DESCRIPTOR(Configuration) — are intercepted: configuration and
 interface requests reconfigure and re-claim the device, and the
