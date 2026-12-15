@@ -199,6 +199,9 @@ SRC
     the running operation is a push, and the command sends the push stop
     instead. On success it prints `stopping <arch>/<name>`; the terminal that
     started the operation sees it end as cancelled.
+    If the build is converting or hashing a disk, it stops that work before
+    removing the working files. A disk read or write in progress may need
+    to finish first.
   DOC
 
   code sh { source = "vmlab template stop win2022" }
