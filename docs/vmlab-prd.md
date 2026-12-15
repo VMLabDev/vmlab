@@ -853,6 +853,8 @@ Two distinct mechanisms, both in v1:
    - **Bidirectional.** A pair is unordered: `routes_to = ["b"]` on `a` connects `a` and `b` both ways, and declaring it on either side or both is the same thing.
    - **Guests learn it by DHCP.** Each segment of a pair pushes the other's subnet via its own gateway in option 121, beside the default route. A runtime change reaches leases granted after it; renewals are not forced. Guests with addresses configured inside the guest (not DHCP reservations) add the route themselves.
    - **No NAT.** Routed traffic keeps its source addresses; NAT (§9.7) is for internet egress only.
+   - **Source addresses.** Before forwarding or answering traffic for a connected segment, the daemon silently drops packets whose source is outside the incoming subnet or is its network, broadcast or daemon gateway address.
+   - **ARP resolution.** Each outgoing gateway queues up to 16 packets per unresolved next hop for up to 256 next hops. At capacity, a new destination replaces the oldest unresolved entry and gets an ARP request immediately.
    - **L3 rules apply** (§9.9): `block`/`redirect` rules are enforced on routed traffic at the switch ingress of the segment it is leaving; the segment it enters un-DNATs replies to its own redirects.
    - **Lab-local only.** `routes_to` naming a `global` segment, or declared on one, is refused at validate by name, as is a segment naming itself.
    - Routing runs in the daemon's userspace fabric: a packet for a connected peer arrives at the gateway MAC (which every fast-path tier punts to userspace), leaves the peer's gateway toward the ARP-resolved destination with its TTL decremented, and is never fragmented — an oversized packet with DF set is answered with ICMP fragmentation-needed.
@@ -1111,7 +1113,7 @@ values stay unchanged. Interactive shell and console sessions remain raw.
 |---|---|
 | `vmlab up [vm...] [--wait] [--record vm=path]` | Create/start lab (or subset), run provision scripts; always from the lab file as it is on disk now (§7.1); `--wait` returns only once every machine it brought up is ready (§7.2); `--record` records a VM from its first frame (§11.1) |
 | `vmlab down [vm...]` | Graceful stop; clones retained; a full `down` also reaps the lab daemon and releases the lab name |
-| `vmlab destroy [--discard-guest-changes]` | Stop + delete clones, lab-local state, dynamic net config; refuses while a dev machine's workspace holds guest work the host has not taken, unless the flag says to lose it (§19.6) |
+| `vmlab destroy [--discard-guest-changes]` | Stop and delete clones, lab-local state and dynamic net config. If the daemon does not answer, both this verb and `lab destroy` wait for supervisor release before cleaning up machine runtime directories and deleting local state. Both refuse while a dev machine's workspace holds guest work the host has not taken, unless the flag says to lose it (§19.6) |
 | `vmlab lab move <lab> [--from <dir>]` | Run in the lab root that should own a stopped lab (its `vmlab.wcl` declaring the same lab; `<lab>` is the declared name or an instance of it, §3.2): refuses while any of the lab's machines or processes run, or when this root already holds machine data; warns naming each machine the two lab files declare differently; releases the name; moves the working data (`.vmlab/`, or the `VMLAB_WORK_DIR` directory keyed by the root), renaming on one filesystem and otherwise copying, verifying and only then deleting the source; drops `smb/smb.conf` and rebases each `@dev` sync ledger onto the new root; lists each share, volume or workspace folder missing under the new root; and registers the lab from there under the name that root runs it as. `--from` names the old root once the name is released |
 | `vmlab status [-v] [--json]` | Machine status, IPs and segments, installed port forwards with their bound host ports (§9.8), plus `dev` (§19.1); `-v` adds raw state and per-kind detail; `--json` prints the status projection |
 | `vmlab validate` | Full §5.1 validation, no side effects; reports the effective lab name (§3.2) |
@@ -2138,7 +2140,10 @@ and flushes the containing directory before reporting success. Four properties:
   *behind* the host, so every file it holds would look older — which
   **disqualifies `newest-wins` outright**, before taste enters.
 - **Digest is the truth; `(size, mtime)` is a pre-filter.** A same-size in-place
-  write is exactly the case the share transports were caught missing.
+  write can land in the same timestamp tick. A dirty event forces a digest
+  check even when both fields match. A watch gap invalidates cached digests
+  on the affected side, both sides at startup. A named host directory change
+  invalidates its subtree, so the walk can reuse hashes elsewhere.
 - **A missing ledger is not a decision.** On first run, or with a wiped `.vmlab/`
   and a live guest, paths whose digests match are adopted as agreed for free and
   paths that differ take the ordinary conflict path. "No ledger means blind

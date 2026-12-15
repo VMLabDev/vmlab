@@ -325,8 +325,13 @@ impl Neighbours {
     fn hold(&mut self, ip: Ipv4Addr, packet: Vec<u8>, now: Instant) -> bool {
         self.pending
             .retain(|_, p| now.duration_since(p.since) < ARP_PENDING);
-        if !self.pending.contains_key(&ip) && self.pending.len() >= ARP_PENDING_HOSTS {
-            return false;
+        // Unanswered requests must not prevent a new destination from
+        // getting its first probe. Retries never refresh the entry's age.
+        if self.pending.len() >= ARP_PENDING_HOSTS
+            && !self.pending.contains_key(&ip)
+            && let Some((&oldest, _)) = self.pending.iter().min_by_key(|(_, p)| p.since)
+        {
+            self.pending.remove(&oldest);
         }
         let p = self.pending.entry(ip).or_insert(Pending {
             since: now,
@@ -1305,6 +1310,27 @@ pub(crate) mod tests {
 
     /// Review F6: ARP from 100 000 sender addresses leaves no more than
     /// [`MAX_NEIGHBOURS`] entries, and the newest sender is one of them.
+    #[test]
+    fn a_full_arp_queue_still_probes_and_releases_a_new_destination() {
+        let mut neighbours = Neighbours::default();
+        let start = Instant::now();
+        let first = Ipv4Addr::new(10, 213, 2, 1);
+        for i in 0..ARP_PENDING_HOSTS {
+            let ip = Ipv4Addr::from(u32::from(first) + i as u32);
+            let now = start + Duration::from_micros(i as u64);
+            assert!(neighbours.hold(ip, vec![1], now));
+        }
+        let now = start + ARP_RETRY;
+        assert!(neighbours.hold(first, vec![2], now));
+        assert_eq!(neighbours.pending.len(), ARP_PENDING_HOSTS);
+        assert_eq!(neighbours.pending[&first].packets.len(), 2);
+
+        assert!(neighbours.hold(GUEST_IP, vec![3], now));
+        assert_eq!(neighbours.pending.len(), ARP_PENDING_HOSTS);
+        assert!(!neighbours.pending.contains_key(&first));
+        assert_eq!(neighbours.learn(GUEST_IP, GUEST_MAC, now), vec![vec![3]]);
+    }
+
     #[test]
     fn the_neighbour_table_is_bounded() {
         let mut n = Neighbours::default();
