@@ -22,6 +22,7 @@ page gs_install {
     li "For x86 guests and lab containers, vmlab-hv and `/dev/kvm` present and writable by your user. On WSL 2 this needs the nested-virtualisation setting described at the end of this chapter."
     li "A package manager for the tools your guests need. The package names below are Debian and Ubuntu names. Other distributions ship the same tools under different names."
     li "`curl` or `wget` for the installer, and a Rust toolchain only if you build from source."
+    li "For release downloads, cosign v2.6.1 (exact version) to verify the release key signature and `sha256sum` to check the assets."
   }
 
   h2 "Install the CLI"

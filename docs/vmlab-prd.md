@@ -117,6 +117,10 @@ An instance renames the lab, not its file: a fixed `host_port` (§9.8, §18) —
 | `~/.local/state/vmlab/` | Daemon state, per-lab and per-VM logs (JSON lines), event history. |
 | `$XDG_RUNTIME_DIR/vmlab/` | `vmlabd.sock` (supervisor) and `labs/<lab>/` directories holding each lab daemon's control socket and per-VM QMP/agent/NIC/VNC sockets. |
 
+`install.sh` requires cosign v2.6.1 and a release key signature over
+`SHA256SUMS` by default. Legacy CI signatures are ignored. The explicit
+`--insecure-skip-signature` opt-out retains asset checksum checks.
+
 All XDG paths respect the corresponding environment variables.
 
 `install.sh --fetch ASSET` saves the verified asset under its own name in the

@@ -400,15 +400,11 @@ These have no proving test, or are decisions already on record.
   verifies a key-signed release. Every release published before the first
   key-signed one is still unsigned and installs only with
   `--insecure-skip-signature`, which `release-publish.sh` tells the publisher.
-- N2. `install.sh:253-256` and `scripts/release-display-from.sh:73-77` still
-  trust any keyless signature by `ci.yml` on `main`. Today `ci.yml` has
-  `contents: read` only and no `id-token: write`. A later job given
-  `id-token: write` in that file could sign any blob that the installer
-  accepts as a release.
-- N3. `install.sh:205` asks for "cosign v2.6.1 or newer" and checks no
-  version. `scripts/install-cosign.sh:7-8` pins v2.6.1 because v3 differs on
-  the tlog flags. Whether v3's `verify-blob --insecure-ignore-tlog=true
-  --key` still verifies the key bundle was not checked.
+- N2. **Fixed (#2397).** `install.sh` and `scripts/release-display-from.sh`
+  require the release key signature for authentication. Neither accepts
+  the legacy `ci.yml` identity.
+- N3. **Fixed (#2397).** `install.sh` checks that `cosign version` succeeds
+  and reports the build image's pinned v2.6.1 before verifying a release.
 - N4. `install.sh:243-249` prefers `SHA256SUMS.key.bundle` when it exists. A
   host that serves a junk key bundle beside a valid keyless bundle makes the
   install fail. That host can refuse service anyway, so this is no gain.
