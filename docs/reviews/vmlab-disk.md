@@ -438,14 +438,12 @@ These have no proving test yet. Each one is from reading.
   exclusive file lock before metadata access, including qcow2 creation
   and recovery and raw resize. S2 tests cover hard links, a competing
   CLI snapshot, read-only access and release on close.
-- N6. The virtual size is never checked. `Qcow2Image::create` casts the L1
-  entry count to `u32` (`qcow2/mod.rs:1053`). `vmstate_base` multiplies without
-  a check (`:516-519`), so for a size within one L2 span of `u64::MAX` it
-  wraps to 0 in a build without overflow checks, and `write_vmstate` would
-  write the vmstate over the start of the disk. Such a size is not usable as a
-  disk, so this needs a crafted header and an online snapshot.
-- N7. `ensure_l1_covers(0)` subtracts 1 from 0 (`qcow2/mod.rs:1292`). It is
-  reached by `write_vmstate(0, &[])` on an image of size 0.
+- N6. Fixed in #2506. Creation already checked the L1 entry count before
+  narrowing it. VM state reads, writes, discards and snapshot creation now
+  reject overflow in alignment, offset or range end before accessing guest data.
+- N7. Fixed in #2506. L1 coverage uses ceiling division of the exclusive
+  end by the L2 span. An empty VM state write at zero on a zero-size disk
+  succeeds without changing the image.
 - N8. `probe_format` decides by the first four bytes (`qcow2/mod.rs:1503-1512`),
   and `info`, `info_header`, `resize`, `convert` and `commit` use it. A raw
   disk that a guest can write could be given a qcow2 header by that guest.
