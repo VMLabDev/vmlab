@@ -19,16 +19,19 @@ use tokio_util::sync::CancellationToken;
 
 use crate::sync::LockRecover;
 
+type Tasks = Vec<(&'static str, JoinHandle<()>)>;
+
 pub struct TaskGroup {
     cancel: CancellationToken,
-    tasks: Mutex<Vec<(&'static str, JoinHandle<()>)>>,
+    // Taking the handles permanently closes registration.
+    tasks: Mutex<Option<Tasks>>,
 }
 
 impl TaskGroup {
     pub fn new() -> Self {
         Self {
             cancel: CancellationToken::new(),
-            tasks: Mutex::new(Vec::new()),
+            tasks: Mutex::new(Some(Vec::new())),
         }
     }
 
@@ -39,29 +42,41 @@ impl TaskGroup {
     }
 
     /// Spawn a task and register it for joined shutdown. The future should
-    /// watch [`Self::cancel_token`] if it loops.
+    /// watch [`Self::cancel_token`] if it loops. After shutdown begins the
+    /// future is dropped without polling it.
     pub fn spawn<F>(&self, name: &'static str, fut: F)
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
-        self.adopt(name, tokio::spawn(fut));
+        // Hold the lock across spawn so a late handler cannot start running
+        // on another worker before we decide whether to admit it.
+        if let Some(tasks) = self.tasks.lock_recover().as_mut() {
+            Self::register(tasks, name, tokio::spawn(fut));
+        }
     }
 
-    /// Register an already-spawned task for joined shutdown.
+    /// Register an already-spawned task or abort it if shutdown has begun.
     pub fn adopt(&self, name: &'static str, handle: JoinHandle<()>) {
-        let mut tasks = self.tasks.lock_recover();
+        if let Some(tasks) = self.tasks.lock_recover().as_mut() {
+            Self::register(tasks, name, handle);
+        } else {
+            handle.abort();
+        }
+    }
+
+    fn register(tasks: &mut Tasks, name: &'static str, handle: JoinHandle<()>) {
         // Registrations accumulate over the daemon's lifetime (one per
         // handler run); shed finished entries as we go.
         tasks.retain(|(_, h)| !h.is_finished());
         tasks.push((name, handle));
     }
 
-    /// Cancel the group and join every registered task within `grace`.
+    /// Close registration, cancel the group and join every task within `grace`.
     /// Tasks still running at the deadline are aborted (and logged), so the
     /// caller can exit knowing nothing useful was left mid-flight silently.
     pub async fn shutdown(&self, grace: Duration) {
+        let tasks = self.tasks.lock_recover().take().unwrap_or_default();
         self.cancel.cancel();
-        let tasks: Vec<_> = std::mem::take(&mut *self.tasks.lock_recover());
         let deadline = tokio::time::Instant::now() + grace;
         for (name, handle) in tasks {
             let abort = handle.abort_handle();
@@ -138,6 +153,34 @@ mod tests {
         });
         group.shutdown(Duration::from_secs(5)).await;
         rx.await.expect("task observed cancellation before exit");
+    }
+
+    #[tokio::test]
+    async fn shutdown_rejects_handlers_spawned_by_the_exiting_dispatcher() {
+        let group = std::sync::Arc::new(TaskGroup::new());
+        let dispatcher = group.clone();
+        let token = group.cancel_token();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        group.spawn("handler-dispatch", async move {
+            token.cancelled().await;
+            dispatcher.spawn("handler-run", async move {
+                let _ = tx.send(());
+            });
+        });
+        group.shutdown(Duration::from_secs(5)).await;
+        assert!(rx.await.is_err(), "late handler ran");
+    }
+
+    #[tokio::test]
+    async fn shutdown_aborts_late_adoptions() {
+        let group = TaskGroup::new();
+        group.shutdown(Duration::ZERO).await;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let handle = tokio::spawn(async move {
+            let _ = tx.send(());
+        });
+        group.adopt("late", handle);
+        assert!(rx.await.is_err(), "late task was detached");
     }
 
     #[tokio::test]

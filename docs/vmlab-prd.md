@@ -783,6 +783,8 @@ The daemon emits structured events, minimally:
 
 `on "<event>" run "<script.ws>"` in the lab file binds events to wscript handler scripts, which receive the event payload and a lab handle. Handler failures are logged, never fatal to the daemon. Typical uses: collect artefacts on crash, alert on disk pressure, restart policies implemented in script rather than baked into the daemon.
 
+When the lab daemon begins cancelling background tasks during shutdown, it stops accepting new handler runs. Handlers already admitted share the daemon's bounded shutdown grace period.
+
 Lab daemons emit their own events and forward them to the supervisor, which maintains the host-wide aggregate stream; subscribers can attach at either level.
 
 ### 8.3 Logging
