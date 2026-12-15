@@ -28,8 +28,6 @@
 //! with.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -446,50 +444,8 @@ impl Ledger {
 
     /// Flush the contents before replacement and the new name afterwards.
     pub fn save(&self, path: &Path) -> Result<()> {
-        self.save_with_sync(path, File::sync_all)
+        crate::durable_json::save(path, self)
     }
-
-    fn save_with_sync(
-        &self,
-        path: &Path,
-        sync: impl Fn(&File) -> std::io::Result<()>,
-    ) -> Result<()> {
-        let dir = path
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("{} has no parent directory", path.display()))?;
-        let dir = if dir.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            dir
-        };
-        ensure_directory(dir)?;
-        let mut temp = tempfile::NamedTempFile::new_in(dir)
-            .with_context(|| format!("creating temporary ledger in {}", dir.display()))?;
-        temp.write_all(&serde_json::to_vec_pretty(self)?)
-            .with_context(|| format!("writing {}", path.display()))?;
-        sync(temp.as_file()).with_context(|| format!("flushing {}", path.display()))?;
-        temp.persist(path)
-            .with_context(|| format!("replacing {}", path.display()))?;
-        File::open(dir)
-            .and_then(|file| sync(&file))
-            .with_context(|| format!("flushing {}", dir.display()))
-    }
-}
-
-/// A first save must also persist the workspace directory's own name.
-fn ensure_directory(dir: &Path) -> Result<()> {
-    if dir.is_dir() {
-        return Ok(());
-    }
-    let parent = dir
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    ensure_directory(parent)?;
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    File::open(parent)
-        .and_then(|file| file.sync_all())
-        .with_context(|| format!("flushing {}", parent.display()))
 }
 
 #[cfg(test)]
@@ -508,14 +464,14 @@ mod tests {
         ledger.reseed_owed = true;
 
         let fail = || Err(std::io::Error::other("sync failed"));
-        let result = ledger.save_with_sync(&path, |file| {
+        let result = crate::durable_json::save_with_sync(&path, &ledger, |file| {
             assert!(file.metadata()?.is_file());
             fail()
         });
         assert!(result.is_err());
         assert_eq!(Ledger::load(&path, host, "/src").halted, ["a.rs"]);
 
-        let result = ledger.save_with_sync(&path, |file| {
+        let result = crate::durable_json::save_with_sync(&path, &ledger, |file| {
             if file.metadata()?.is_dir() {
                 assert!(Ledger::load(&path, host, "/src").reseed_owed);
                 return fail();

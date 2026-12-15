@@ -88,6 +88,13 @@ vmlab is a two-tier daemon system: one **supervisor** per user, one **lab daemon
 - **wscript runtime.** Executes **inside the lab daemon** — it must react to events and co-locating it with the lab's state and event stream keeps everything in one place. The script-facing contract is unchanged: scripts get the lab/VM API (§10) and remain daemon-unaware.
 - **QEMU.** One process per VM, launched by its lab daemon with `-qmp`, the `vmlab.agent.0` virtio-serial channel, VNC display, and one stream-socket netdev per NIC into the lab daemon's switch.
 
+The supervisor and lab daemon save `labs.json` and `.vmlab/state.json` by
+syncing a temporary file, atomically replacing the previous file, then
+syncing its directory. If the supervisor cannot persist a new registration,
+it reaps the child and reports a startup error. For later registry write
+failures it logs the error, keeps tracking daemons in memory and writes the
+full registry on the next change. A restart before then may read stale state.
+
 ### 3.1 Sockets and protocols
 
 All control sockets are unix domain sockets under `$XDG_RUNTIME_DIR/vmlab/`: `vmlabd.sock` for the supervisor, `labs/<lab>/control.sock` per lab daemon (plus per-VM QMP/agent/NIC/VNC sockets in the same lab directory). A lab or machine path component whose longest socket would not fit in `sun_path` is replaced by `_` and 12 hex characters of the name's SHA-256; `_` cannot begin a DNS label, so a hashed component never collides with a name. The CLI↔daemon wire protocol (framing, request/response/event shapes) is an implementation detail but must support request/response commands, a subscribable event stream, and streamed output for long operations (template builds, provision runs). Supervisor↔lab-daemon control uses the same protocol.
