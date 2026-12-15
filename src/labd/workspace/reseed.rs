@@ -441,6 +441,9 @@ mod tests {
         async fn rename(&self, from: &str, to: &str) -> Result<()> {
             self.guest.rename(from, to).await
         }
+        async fn install(&self, from: &str, to: &str, exchange: bool) -> Result<()> {
+            self.guest.install(from, to, exchange).await
+        }
         async fn remove(&self, path: &str) -> Result<()> {
             if path == "/src/old.rs" && self.fail.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 anyhow::bail!("injected sharing violation");

@@ -66,6 +66,7 @@ pub trait GuestFs: Send + Sync {
     async fn symlink(&self, target: &str, link: &str, kind: LinkKind) -> Result<()>;
     /// Rename, overwriting the destination. The atomic half of every apply.
     async fn rename(&self, from: &str, to: &str) -> Result<()>;
+    async fn install(&self, from: &str, to: &str, exchange: bool) -> Result<()>;
     /// Remove a file or symlink; already-absent is success.
     async fn remove(&self, path: &str) -> Result<()>;
     /// Remove an empty directory; already-absent is success.
@@ -147,6 +148,10 @@ impl GuestFs for FileOps {
         FileOps::rename(self, from, to).await
     }
 
+    async fn install(&self, from: &str, to: &str, exchange: bool) -> Result<()> {
+        FileOps::install(self, from, to, exchange).await
+    }
+
     async fn remove(&self, path: &str) -> Result<()> {
         FileOps::remove(self, path).await
     }
@@ -225,6 +230,9 @@ impl<T: GuestFs + ?Sized> GuestFs for std::sync::Arc<T> {
     async fn rename(&self, from: &str, to: &str) -> Result<()> {
         (**self).rename(from, to).await
     }
+    async fn install(&self, from: &str, to: &str, exchange: bool) -> Result<()> {
+        (**self).install(from, to, exchange).await
+    }
     async fn remove(&self, path: &str) -> Result<()> {
         (**self).remove(path).await
     }
@@ -290,6 +298,7 @@ pub mod fake {
         delivered: u64,
         edit_guest_on_push: Option<(String, String)>,
         edit_after_rename: Option<(String, String)>,
+        edit_before_rename: Option<String>,
         /// Paths the guest refuses to be read at all.
         unreadable: Vec<String>,
         disconnect_on_readdir: Option<String>,
@@ -458,6 +467,10 @@ pub mod fake {
         pub fn edit_guest_on_push(&self, path: &str, body: &str) {
             self.inner.lock().expect("fake guest").edit_guest_on_push =
                 Some((path.into(), body.into()));
+        }
+
+        pub fn edit_before_rename(&self, body: &str) {
+            self.inner.lock().expect("fake guest").edit_before_rename = Some(body.into());
         }
 
         pub fn edit_after_rename(&self, path: &str, body: &str) {
@@ -912,11 +925,32 @@ pub mod fake {
         async fn rename(&self, from: &str, to: &str) -> Result<()> {
             let mut guest = self.inner.lock().expect("fake guest");
             let from = resolve(&guest, from);
+            let to = resolve(&guest, to);
             let Some(node) = guest.nodes.remove(&from) else {
                 bail!("no such file: {from}");
             };
-            let to = resolve(&guest, to);
             guest.nodes.insert(to, node);
+            Ok(())
+        }
+
+        async fn install(&self, from: &str, to: &str, exchange: bool) -> Result<()> {
+            let mut guest = self.inner.lock().expect("fake guest");
+            let from = resolve(&guest, from);
+            let to = resolve(&guest, to);
+            if let Some(body) = guest.edit_before_rename.take() {
+                guest
+                    .nodes
+                    .insert(to.clone(), (Node::File(body.into_bytes()), 29));
+            }
+            if guest.nodes.contains_key(&to) != exchange {
+                bail!("destination changed: {to}");
+            }
+            let Some(node) = guest.nodes.remove(&from) else {
+                bail!("no such file: {from}");
+            };
+            if let Some(old) = guest.nodes.insert(to, node) {
+                guest.nodes.insert(from, old);
+            }
             if let Some((path, body)) = guest.edit_after_rename.take() {
                 guest
                     .nodes

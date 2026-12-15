@@ -171,16 +171,23 @@ impl Watch {
         &self.root
     }
 
-    /// Whether `rel` is at or below a pruned prefix. Registration, marking
-    /// and the backends' own bookkeeping all ask this, so a pruned subtree is
-    /// inert: never watched, never reported, and never a reason to rescan.
+    /// Whether to skip registration and directory bookkeeping at `rel`.
     pub(crate) fn is_pruned(&self, rel: &str) -> bool {
         self.prune.iter().any(|p| is_at_or_below(rel, p))
     }
 
-    /// Record a path as dirty.
+    /// Descendants are pruned, but a directory rule like `build/` can
+    /// name a tracked file. Skip an exact match only for a known directory.
+    /// A vanished entry could be a file, so keep its tombstone.
     pub(crate) fn mark(&self, rel: String) {
-        if self.is_pruned(&rel) {
+        if self.prune.iter().any(|prefix| {
+            if &rel == prefix {
+                let path = self.root.join(&rel);
+                path.symlink_metadata().is_ok_and(|m| m.is_dir())
+            } else {
+                is_at_or_below(&rel, prefix)
+            }
+        }) {
             return;
         }
         self.set.mark(rel);
