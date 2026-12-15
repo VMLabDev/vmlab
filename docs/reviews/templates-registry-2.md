@@ -258,9 +258,9 @@ that the lead should know about.
   supervisor or a lab daemon send a GET to any URL, a loopback or
   link-local address included. Docker does the same. A host that runs other
   services on loopback may want a limit.
-  Fixed in card #2517. Login and transfers require a same-origin realm
-  without URL credentials, except for Docker Hub's HTTPS auth service.
-  Token requests refuse redirects.
+  Fixed in card #2517. Separate realms require HTTPS and connections
+  pinned to checked public addresses. Token requests refuse URL
+  credentials and redirects. Only Docker Hub can delegate Basic credentials.
 - N21. A token fetched after a 401 from a URL that is not the registry (an
   absolute upload `Location`, a redirect, a `Link` page) is cached under the
   registry's scope (`src/oci/client.rs:1879-1881`). The next request to the

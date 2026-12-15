@@ -17,6 +17,7 @@
 //! union of the arches pushed to a tag, with `pull --arch` selecting one.
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
 
@@ -1739,6 +1740,29 @@ fn loopback_registry(url: &reqwest::Url) -> bool {
     }
 }
 
+/// A separate token service must not point into the local network.
+/// Treat IPv4-mapped IPv6 addresses just like their IPv4 counterparts.
+fn public_realm_ip(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            !v4.is_private()
+                && !v4.is_loopback()
+                && !v4.is_link_local()
+                && !v4.is_documentation()
+                && a != 0
+                && a < 224
+                && !(a == 100 && (64..128).contains(&b))
+                && !(a == 198 && matches!(b, 18 | 19))
+        }
+        // Only global unicast, excluding the 6to4 transition prefix.
+        IpAddr::V6(v6) => {
+            let prefix = v6.segments()[0];
+            (0x2000..=0x3fff).contains(&prefix) && prefix != 0x2002
+        }
+    }
+}
+
 const ACCEPT_MANIFEST: &str = "application/vnd.oci.image.manifest.v1+json, \
      application/vnd.oci.image.index.v1+json, \
      application/vnd.docker.distribution.manifest.v2+json, \
@@ -1753,6 +1777,13 @@ struct TokenResponse {
 }
 
 impl HttpTransport {
+    fn client_builder(limits: Limits) -> reqwest::ClientBuilder {
+        reqwest::Client::builder()
+            .user_agent("vmlab-oci/1")
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(limits.connect)
+    }
+
     pub fn new(host: String, credential: Credential) -> Result<Self> {
         Self::with_limits(host, credential, Limits::DEFAULT)
     }
@@ -1765,10 +1796,7 @@ impl HttpTransport {
             "https"
         };
         let base = format!("{scheme}://{host}");
-        let client = reqwest::Client::builder()
-            .user_agent("vmlab-oci/1")
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(limits.connect)
+        let client = Self::client_builder(limits)
             .build()
             .context("cannot build HTTP client")?;
         Ok(Self {
@@ -1817,10 +1845,13 @@ impl HttpTransport {
         !redirected && self.credential_url(url)
     }
 
-    fn allowed_realm(&self, url: &reqwest::Url) -> bool {
+    fn realm_credentials(&self, url: &reqwest::Url) -> bool {
         let docker_hub = matches!(
             self.base.as_str(),
-            "https://registry-1.docker.io" | "https://registry-1.docker.io:443"
+            "https://registry-1.docker.io"
+                | "https://registry-1.docker.io:443"
+                | "https://docker.io"
+                | "https://docker.io:443"
         );
         self.credential_url(url)
             || (docker_hub
@@ -1833,9 +1864,12 @@ impl HttpTransport {
 
     fn apply_auth_policy(&self, req: &mut reqwest::Request, token_realm: bool, redirected: bool) {
         let url = req.url();
-        let allowed =
-            !redirected && (self.credential_url(url) || (token_realm && self.allowed_realm(url)));
-        if !allowed {
+        let allowed = if token_realm {
+            self.realm_credentials(url)
+        } else {
+            self.credential_url(url)
+        };
+        if redirected || !allowed {
             req.headers_mut().remove(reqwest::header::AUTHORIZATION);
         }
     }
@@ -1902,9 +1936,16 @@ impl HttpTransport {
             } else {
                 self.limits.answer
             };
-            let resp = tokio::time::timeout(waited, self.client.execute(req))
-                .await
-                .map_err(|_| NoAnswer { waited, upload })??;
+            let resp = tokio::time::timeout(waited, async {
+                let client = if token_realm && !self.credential_url(req.url()) {
+                    self.realm_client(req.url()).await?
+                } else {
+                    self.client.clone()
+                };
+                Ok::<_, anyhow::Error>(client.execute(req).await?)
+            })
+            .await
+            .map_err(|_| NoAnswer { waited, upload })??;
             if !resp.status().is_redirection() {
                 return Ok((resp, hop != 0));
             }
@@ -1978,13 +2019,34 @@ impl HttpTransport {
         }
     }
 
+    /// Pin the checked addresses for the connection, keeping the original
+    /// hostname for TLS. A proxy or a second lookup could bypass the check.
+    async fn realm_client(&self, realm: &reqwest::Url) -> Result<reqwest::Client> {
+        let host = realm.host_str().context("missing token realm host")?;
+        let name = host.trim_start_matches('[').trim_end_matches(']');
+        let port = realm.port_or_known_default().context("missing realm port")?;
+        let addresses: Vec<_> = tokio::net::lookup_host((name, port)).await?.collect();
+        ensure!(
+            !addresses.is_empty() && addresses.iter().all(|a| public_realm_ip(a.ip())),
+            "separate token realm requires a public address"
+        );
+        Ok(Self::client_builder(self.limits)
+            .no_proxy()
+            .resolve_to_addrs(host, &addresses)
+            .build()?)
+    }
+
     fn token_request(&self, challenge: &BearerChallenge) -> Result<reqwest::Request> {
         // Check before reqwest extracts URL credentials, even for anonymous pulls.
         let realm = reqwest::Url::parse(&challenge.realm)?;
         anyhow::ensure!(
-            self.allowed_realm(&realm),
-            "token realm must match the registry origin and omit URL credentials"
+            self.credential_url(&realm)
+                || (realm.scheme() == "https"
+                    && realm.username().is_empty()
+                    && realm.password().is_none()),
+            "token realm must use HTTPS without URL credentials"
         );
+        let delegate = self.realm_credentials(&realm);
         let mut req = self.client.get(realm);
         let mut query = Vec::new();
         if let Some(service) = &challenge.service {
@@ -1996,7 +2058,7 @@ impl HttpTransport {
         if !query.is_empty() {
             req = req.query(&query);
         }
-        if let Some(basic) = self.credential.basic_header() {
+        if delegate && let Some(basic) = self.credential.basic_header() {
             req = req.header(reqwest::header::AUTHORIZATION, basic);
         }
         Ok(req.build()?)
@@ -2472,6 +2534,7 @@ mod tests {
             transport.credential.basic_header().unwrap().as_str()
         );
         assert_eq!(request.url().host_str(), Some("auth.docker.io"));
+        assert!(private_transport("docker.io").realm_credentials(request.url()));
         assert!(request.url().query().unwrap().contains("scope=repository"));
 
         // Link and upload Location requests do not get realm delegation.
@@ -2594,7 +2657,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string()
-                .contains("token realm must match")
+                .contains("token realm must use HTTPS")
         );
     }
 
@@ -2636,15 +2699,35 @@ mod tests {
     }
 
     #[test]
-    fn anonymous_token_requests_require_an_allowed_origin() {
+    fn separate_https_realms_accept_anonymous_requests_without_registry_credentials() {
+        for (host, realm) in [
+            ("registry.gitlab.com", "https://gitlab.com/jwt/auth"),
+            ("registry.example", "https://auth.example:8443/token"),
+            ("registry.example", "https://registry.example:444/token"),
+            ("registry.example", "https://auth.docker.io/token"),
+        ] {
+            let challenge = BearerChallenge {
+                realm: realm.into(),
+                ..Default::default()
+            };
+            for transport in [
+                HttpTransport::new(host.into(), Credential::Anonymous).unwrap(),
+                private_transport(host),
+            ] {
+                let request = transport.token_request(&challenge).unwrap();
+                assert_eq!(request.url().as_str(), realm);
+                assert!(!request.headers().contains_key(reqwest::header::AUTHORIZATION));
+            }
+        }
+    }
+
+    #[test]
+    fn anonymous_token_requests_require_https_or_same_origin_loopback() {
         let transport =
             HttpTransport::new("registry.example".into(), Credential::Anonymous).unwrap();
         for realm in [
             "http://registry.example/token",
-            "https://registry.example:444/token",
             "https://user@registry.example/token",
-            "https://auth.docker.io/token",
-            "https://127.0.0.1/token",
             "http://169.254.169.254/token",
         ] {
             let challenge = BearerChallenge {
@@ -2653,10 +2736,35 @@ mod tests {
             };
             assert!(transport.token_request(&challenge).is_err(), "{realm}");
         }
-        assert!(transport.allowed_realm(&"https://registry.example/token".parse().unwrap()));
-        let local = private_transport("localhost:5000");
-        assert!(local.allowed_realm(&"http://localhost:5000/token".parse().unwrap()));
-        assert!(!local.allowed_realm(&"https://localhost:5000/token".parse().unwrap()));
+    }
+
+    #[tokio::test]
+    async fn separate_token_realms_reject_local_addresses_before_connecting() {
+        let transport =
+            HttpTransport::new("registry.example".into(), Credential::Anonymous).unwrap();
+        for host in [
+            "localhost",
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "[::1]",
+            "[::ffff:127.0.0.1]",
+            "[fe80::1]",
+            "[fd00::1]",
+        ] {
+            let challenge = BearerChallenge {
+                realm: format!("https://{host}/token"),
+                ..Default::default()
+            };
+            let err = transport.fetch_token(&challenge).await.unwrap_err();
+            assert!(err.root_cause().to_string().contains("public address"));
+        }
+        for host in ["1.1.1.1", "[2606:4700:4700::1111]"] {
+            let url = format!("https://{host}/token").parse().unwrap();
+            transport.realm_client(&url).await.unwrap();
+        }
     }
 
     #[tokio::test]
