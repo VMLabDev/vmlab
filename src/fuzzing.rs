@@ -266,7 +266,10 @@ impl tokio::io::AsyncWrite for ServerBytes<'_> {
 
 /// The recorder settings both display targets use: a small output, so a
 /// frame costs little, at the fps the input picks.
-fn record_settings(fps: u32, compress_idle: Option<std::time::Duration>) -> crate::record::Settings {
+fn record_settings(
+    fps: u32,
+    compress_idle: Option<std::time::Duration>,
+) -> crate::record::Settings {
     crate::record::Settings {
         format: crate::record::Format::Mp4,
         fps: fps.clamp(1, 120),
@@ -287,8 +290,6 @@ fn record_settings(fps: u32, compress_idle: Option<std::time::Duration>) -> crat
 /// Every rectangle the client hands on must lie inside the screen it
 /// admitted and carry exactly its pixels, and a capture is the screen's size.
 pub fn rfb_client(data: &[u8]) {
-    use crate::vnc::{StreamEvent, VncClient};
-
     let Some((&mode, server)) = data.split_first() else {
         return;
     };
@@ -298,80 +299,91 @@ pub fn rfb_client(data: &[u8]) {
             .build()
             .expect("a current-thread runtime builds");
     }
-    RUNTIME.with(|runtime| runtime.block_on(async {
-        let Ok(mut client) = VncClient::handshake(ServerBytes(server)).await else {
-            return;
-        };
-        let (mut w, mut h) = (client.width, client.height);
-        assert!(w <= 16384 && h <= 16384, "a screen within the limit");
-        if mode & 1 == 1 {
-            if let Ok(image) = client.capture().await {
-                assert_eq!(
-                    image.dimensions(),
-                    (u32::from(client.width), u32::from(client.height)),
-                    "a capture is the whole screen"
-                );
-            }
-            return;
-        }
-        let mut core = crate::record::core::Core::new(record_settings(
-            u32::from(mode >> 1) + 1,
-            (mode & 2 == 2).then_some(std::time::Duration::from_millis(100)),
-        ));
-        core.connected(std::time::Duration::ZERO, w, h);
-        if client.start_stream().await.is_err() {
-            return;
-        }
-        let mut at = std::time::Duration::ZERO;
-        while let Ok(events) = client.next_update().await {
-            at += std::time::Duration::from_millis(40);
-            for event in events {
-                match event {
-                    StreamEvent::Rect { x, y, w: rw, h: rh, bgrx } => {
-                        assert!(
-                            u32::from(x) + u32::from(rw) <= u32::from(w)
-                                && u32::from(y) + u32::from(rh) <= u32::from(h),
-                            "a rectangle inside the screen"
-                        );
-                        assert_eq!(bgrx.len(), usize::from(rw) * usize::from(rh) * 4);
-                        core.rect(at, x, y, rw, rh, &bgrx);
-                    }
-                    StreamEvent::DesktopSize { w: nw, h: nh } => {
-                        (w, h) = (nw, nh);
-                        core.desktop_size(at, nw, nh);
-                    }
-                    StreamEvent::Cursor {
-                        hotspot,
-                        w: cw,
-                        h: ch,
-                        rgba,
-                    } => {
-                        assert!(cw <= 512 && ch <= 512, "a cursor within the limit");
-                        assert_eq!(rgba.len(), usize::from(cw) * usize::from(ch) * 4);
-                        let shape = crate::record::core::CursorShape {
-                            hotspot,
-                            width: cw,
-                            height: ch,
-                            rgba,
-                        };
-                        core.rfb_cursor(at, shape);
-                    }
-                    StreamEvent::Pointer { .. } => unreachable!("RFB never reports the pointer"),
-                }
-            }
-            // The executor's pointer is where vmlab last sent it: put it on
-            // the screen, so a cursor shape is drawn.
-            core.input(
-                at,
-                crate::record::InputEvent::Move {
-                    x: i64::from(w / 2),
-                    y: i64::from(h / 2),
-                },
+    RUNTIME.with(|runtime| runtime.block_on(rfb_session(mode, server)));
+}
+
+/// The body of [`rfb_client`]: one connection to the server `server` plays.
+async fn rfb_session(mode: u8, server: &[u8]) {
+    use crate::vnc::{StreamEvent, VncClient};
+
+    let Ok(mut client) = VncClient::handshake(ServerBytes(server)).await else {
+        return;
+    };
+    let (mut w, mut h) = (client.width, client.height);
+    assert!(w <= 16384 && h <= 16384, "a screen within the limit");
+    if mode & 1 == 1 {
+        if let Ok(image) = client.capture().await {
+            assert_eq!(
+                image.dimensions(),
+                (u32::from(client.width), u32::from(client.height)),
+                "a capture is the whole screen"
             );
-            let _ = core.tick(at);
         }
-        let _ = core.finish(at + std::time::Duration::from_millis(40));
-    }));
+        return;
+    }
+    let mut core = crate::record::core::Core::new(record_settings(
+        u32::from(mode >> 1) + 1,
+        (mode & 2 == 2).then_some(std::time::Duration::from_millis(100)),
+    ));
+    core.connected(std::time::Duration::ZERO, w, h);
+    if client.start_stream().await.is_err() {
+        return;
+    }
+    let mut at = std::time::Duration::ZERO;
+    while let Ok(events) = client.next_update().await {
+        at += std::time::Duration::from_millis(40);
+        for event in events {
+            match event {
+                StreamEvent::Rect {
+                    x,
+                    y,
+                    w: rw,
+                    h: rh,
+                    bgrx,
+                } => {
+                    assert!(
+                        u32::from(x) + u32::from(rw) <= u32::from(w)
+                            && u32::from(y) + u32::from(rh) <= u32::from(h),
+                        "a rectangle inside the screen"
+                    );
+                    assert_eq!(bgrx.len(), usize::from(rw) * usize::from(rh) * 4);
+                    core.rect(at, x, y, rw, rh, &bgrx);
+                }
+                StreamEvent::DesktopSize { w: nw, h: nh } => {
+                    (w, h) = (nw, nh);
+                    core.desktop_size(at, nw, nh);
+                }
+                StreamEvent::Cursor {
+                    hotspot,
+                    w: cw,
+                    h: ch,
+                    rgba,
+                } => {
+                    assert!(cw <= 512 && ch <= 512, "a cursor within the limit");
+                    assert_eq!(rgba.len(), usize::from(cw) * usize::from(ch) * 4);
+                    let shape = crate::record::core::CursorShape {
+                        hotspot,
+                        width: cw,
+                        height: ch,
+                        rgba,
+                    };
+                    core.rfb_cursor(at, shape);
+                }
+                StreamEvent::Pointer { .. } => unreachable!("RFB never reports the pointer"),
+            }
+        }
+        // The executor's pointer is where vmlab last sent it: put it on
+        // the screen, so a cursor shape is drawn.
+        core.input(
+            at,
+            crate::record::InputEvent::Move {
+                x: i64::from(w / 2),
+                y: i64::from(h / 2),
+            },
+        );
+        let _ = core.tick(at);
+    }
+    let _ = core.finish(at + std::time::Duration::from_millis(40));
 }
 
 /// The recorder core (P51) driven by a script of the events its two sources
@@ -482,13 +494,20 @@ pub fn record_core(data: &[u8]) {
                 assert!(frames.held() <= core.queue_limit());
             }
             _ => {
-                let _ = (core.timeline().len(), core.cuts().len(), core.draws_pointer());
+                let _ = (
+                    core.timeline().len(),
+                    core.cuts().len(),
+                    core.draws_pointer(),
+                );
                 let _ = (core.video_duration(), core.dropped_frames());
             }
         }
     }
     let frames = core.finish(at);
-    assert!(!core.video_duration().is_zero(), "a finished recording has a frame");
+    assert!(
+        !core.video_duration().is_zero(),
+        "a finished recording has a frame"
+    );
     let _ = frames.len();
 }
 
