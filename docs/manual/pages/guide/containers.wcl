@@ -40,7 +40,9 @@ page guide_containers {
     container's specification: the resolved command, environment, user,
     working directory, mounts and NICs. It then mounts volumes, brings the
     network up, spawns `vmlab-agent`, and executes the workload in its own
-    namespaces.
+    namespaces. When DHCP supplies DNS servers at startup, cinit writes
+    them to `/etc/resolv.conf`. It adds the segment domains to the DNS
+    search list in NIC order so you can omit the suffix on local names.
   DOC
 
   p <<DOC
