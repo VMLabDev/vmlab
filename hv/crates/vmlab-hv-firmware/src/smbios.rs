@@ -2,6 +2,30 @@
 
 use crate::acpi::Platform;
 
+/// Stable UUIDv8 in network order. The launch name includes the effective
+/// lab and machine names. Keep the namespace and digest stable across releases.
+pub fn machine_uuid(name: &str) -> [u8; 16] {
+    use sha2::{Digest, Sha256};
+
+    let hash = Sha256::new()
+        .chain_update(b"vmlab:smbios\0")
+        .chain_update(name.as_bytes())
+        .finalize();
+    let mut uuid = [0; 16];
+    uuid.copy_from_slice(&hash[..16]);
+    uuid[6] = (uuid[6] & 0x0f) | 0x80;
+    uuid[8] = (uuid[8] & 0x3f) | 0x80;
+    uuid
+}
+
+/// Convert between network and SMBIOS byte order in either direction.
+pub fn swap_uuid_fields(mut uuid: [u8; 16]) -> [u8; 16] {
+    uuid[..4].reverse();
+    uuid[4..6].reverse();
+    uuid[6..8].reverse();
+    uuid
+}
+
 #[derive(Clone, Debug)]
 pub struct SmbiosConfig {
     pub baseboard: bool,
