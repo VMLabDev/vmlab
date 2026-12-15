@@ -386,6 +386,8 @@ No proving test, or not checked far enough to be a finding.
   `x86_64/t@../../x`. The lab file is trusted and the install path checks
   its components (`src/template/trust.rs:6-18`), so the effect is a store
   lookup outside the template's directory. I did not trace the lookup.
+  Fixed by card #2405. Local reference parsing and store lookups use the
+  install component checks before path construction or swap recovery.
 - N30. A `url` source that is not `https` is quoted whole in the issue
   (`src/config/extract.rs:1153-1158`). A URL with credentials in it would be
   printed. `diagnostic_source` does not cover a `url`.

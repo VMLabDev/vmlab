@@ -508,6 +508,7 @@ A failed variant build reports which variant failed and stops; the base and ever
 
 - Store key is **arch + name + version**. References take the form **`<arch>/<name>[@<version>][#<variant>]`** — arch is mandatory, always explicit, never inferred from the host; version omitted means highest in the store; the `#<variant>` suffix selects one disk of a version that has variants (§6.6). `vmlab validate` rejects archless references.
 - Each store entry's `template.wcl` records its hardware and provenance, baked agent version, and the wscript-surface version used by embedded scripts. A missing surface version identifies a legacy pre-versioning template and is accepted. A host compiles a band of surfaces, a floor up to its own: a template recording a surface below the floor is refused with one message to rebuild it, and one recording a surface newer than the host's is refused by name with one message to upgrade vmlab — before any embedded script compiles, whether at a clone's first boot or as a layered build's source. Surface 2 adds `boot_id`, `wait_rebooted`, `eject_cdrom`, `logins`, `as_login` and `as_account` on the machine handle. Surface 3 adds host USB passthrough (§5.2.1): `lab.usb_devices()`, and `usb_attach`, `usb_attach_force`, `usb_detach`, `usb_detach_all` and `usb_attached` on the machine handle. Surface 4 adds console recording (§11.1): `record` on the machine handle, and the `Recording` handle it returns with `stop` and `path`. Surface 5 adds OCR options (§10.3): `ocr_opts` and `wait_for_text_opts` on the machine handle.
+- Store key components must each match `[a-z0-9][a-z0-9._-]*`, contain at most 128 bytes and exclude `..`. This applies to installation, lookup and removal, including `rm --force`.
 - `vmlab template list / rm` manage the store. `list` shows each version's variants beneath it, the default marked and a stale one flagged; `rm <arch>/<name>@<version>` removes the version with all its variants, and `rm …#<variant>` removes that one variant (§6.6).
 - Surface 6 adds template-declared logins (§19.2), recorded in `template.wcl` even when there is no embedded first-boot script. Older metadata schemas reject the new `login` blocks before they can report a surface-version mismatch. Templates declaring logins therefore require a surface-6 host.
 - `vmlab template export` produces a single portable archive (qcow2 + metadata, and every variant's `variants/<variant>/disk.qcow2` with the full `template.wcl`); `vmlab template import` installs one, refusing any variant whose overlay is not the one its block's `sha256` names or whose `base_sha256` is not the archive's base — the offline/sneakernet sharing path.
@@ -1811,7 +1812,7 @@ properties §19 fixes:
    decision. Serialised against the measured 59–111 ms round trip, a transfer
    would deliver under 1 MB/s where the raw channel does 80.
 3. **A full filesystem vocabulary, in vmlab's spelling** —
-   `open/close/read/write/stat/lstat/fstat/setstat/opendir/readdir/mkdir/rmdir/remove/rename/realpath`.
+   `open/close/read/write/stat/lstat/fstat/setstat/opendir/readdir/mkdir/rmdir/remove/rename/install/realpath`.
    If directory iteration or an entry's metadata lookup fails, `readdir`
    reports the error on this and subsequent reads of the handle. The caller
    must reopen the directory to start a fresh listing.
@@ -2271,9 +2272,17 @@ whether children are reported, the ledger knows exactly what was agreed to be
 there, and anything else in that directory was guest-created and unsynced anyway.
 
 **Every apply is temp-name-then-rename**, both directions, with the temp in the
-**same directory** as its target — so the rename is atomic rather than a
-cross-volume copy, and on Windows it inherits the case-sensitivity flag set at
-`mkdir` — and in the ignore floor so it never becomes a sync object itself.
+**same directory** as its target to avoid cross-volume copies. On Windows
+the temp inherits the case-sensitivity flag set at
+`mkdir`. The ignore floor excludes these names from sync.
+The `install` operation refuses to replace an unexpected arrival. For a
+replacement it exchanges the names and the syncer verifies the displaced
+entry against the plan. Linux exchanges atomically. Windows parks the old
+entry and uses non-overwriting moves, so the name can briefly be absent.
+On mismatch the syncer restores the edit and reports failure. If another
+save prevents recovery, it retains the displaced entry under a unique
+ignored name and reports the path. An interrupted exchange can also leave
+such an entry. Agents without `install` must be updated for workspace sync.
 **The ledger records agreement only after the rename**, never after the last
 write: otherwise a crash between the two leaves the ledger claiming agreement on
 a file that was never placed, the next pass concludes "unchanged", and the
