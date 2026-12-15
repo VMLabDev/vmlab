@@ -2591,7 +2591,10 @@ lab daemon stays headless (§11). It opens the agent session and exposes unix
 sockets to the CLI (`machine.app_open`, `docs/protocol.md`): for waypipe and
 X11, a control socket carrying the session's records and a connection socket
 where each accepted connection becomes one transport connection of the
-protocol.
+protocol. The CLI ends a waypipe or X11 session if a new announcement would
+take it over 64 concurrent connections, including those still opening.
+The daemon independently limits each session to 64 concurrent connections
+and drops excess refusal notices when 64 are queued.
 
 On the agent, `open_app` sets up the guest end and `open_app_conn` carries one
 connection (`guest/agent-proto/src/app.rs`):
@@ -2606,8 +2609,9 @@ connection (`guest/agent-proto/src/app.rs`):
   with `DISPLAY` and `XAUTHORITY` set. Each X client connection is parked,
   announced and adopted like waypipe's. On the host, the CLI checks the
   connection's cookie and swaps in the real cookie of the host's display before
-  splicing it to the host X server. A connection with the wrong cookie is
-  dropped.
+  splicing it to the host X server. The CLI drops a connection immediately
+  on a wrong cookie. The guest has 30 seconds to send the full setup,
+  including authorization.
 - **console.** The agent starts the program in the console session inside a
   job. Its capture helper in that session copies each top-level window of the
   job into a slot of the window device. vmlab-hv serves each slot as a surface
