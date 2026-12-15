@@ -541,6 +541,7 @@ fn fileops_writes_at_offsets_applies_the_mode_and_digests_what_landed() {
         3,
         Op::Digest {
             path: path.to_str().unwrap().into(),
+            no_follow: false,
         },
     );
     let (reply, _) = cap.fileops(6);
@@ -1091,6 +1092,7 @@ fn fileops_digest_refuses_a_final_symlink() {
         1,
         Op::Digest {
             path: link.to_str().unwrap().into(),
+            no_follow: true,
         },
     );
     assert!(matches!(cap.fileops(9).0.reply, Reply::Error { .. }));
@@ -1126,7 +1128,10 @@ fn a_digest_of_a_fifo_is_refused() {
         ..OpenFlags::default()
     };
     let requests = [
-        Op::Digest { path: fifo.clone() },
+        Op::Digest {
+            path: fifo.clone(),
+            no_follow: false,
+        },
         Op::Open {
             path: fifo.clone(),
             flags: OpenFlags::read(),
@@ -1147,6 +1152,7 @@ fn a_digest_of_a_fifo_is_refused() {
         },
         Op::Digest {
             path: "/dev/zero".into(),
+            no_follow: false,
         },
         Op::Open {
             path: "/dev/zero".into(),
@@ -1182,6 +1188,7 @@ fn a_digest_of_a_fifo_is_refused() {
         99,
         Op::Digest {
             path: file.to_str().unwrap().into(),
+            no_follow: false,
         },
     );
     match cap.fileops(12).0.reply {

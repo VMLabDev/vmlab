@@ -502,9 +502,10 @@ impl Session {
             }
             // The guest's own digest of what is on its disk: the strongest
             // thing the whole-file transfer offered, kept when it retired.
-            Op::Digest { path } => {
-                let path = self.path(&path, Last::Keep)?;
-                let (sha256, len) = digest_file(&path).context(&path)?;
+            Op::Digest { path, no_follow } => {
+                let last = if no_follow { Last::Keep } else { Last::Follow };
+                let path = self.path(&path, last)?;
+                let (sha256, len) = digest_file(&path, last).context(&path)?;
                 ok(Reply::Digest { sha256, len })
             }
         }
@@ -992,8 +993,8 @@ fn install(from: &str, to: &str, exchange: bool) -> std::io::Result<()> {
         .map_err(|e| std::io::Error::other(format!("displaced entry at {parked}: {e}")))
 }
 
-fn digest_file(path: &str) -> std::io::Result<(String, u64)> {
-    let mut file = open_bounded(OpenOptions::new().read(true), path, Last::Keep)?;
+fn digest_file(path: &str, last: Last) -> std::io::Result<(String, u64)> {
+    let mut file = open_bounded(OpenOptions::new().read(true), path, last)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 256 * 1024];
     let mut len = 0u64;
