@@ -1003,12 +1003,7 @@ async fn snapshot_preflight(syncer: &Syncer) -> Report {
 /// with the machine — and read here rather than by the caller so the two
 /// brackets cannot disagree about where the answer lives.
 fn recorded(declared: Option<&Workspace>) -> Option<Ledger> {
-    let workspace = declared?;
-    Some(Ledger::load(
-        &workspace.ledger_path,
-        &workspace.host_root,
-        &workspace.guest_root,
-    ))
+    Ledger::recorded(&declared?.ledger_path)
 }
 
 /// What a syncer whose loop ended by itself has to say for its workspace.
@@ -1034,11 +1029,27 @@ async fn run(
     mut start_host_watch: impl FnMut(&Path) -> Result<HostWatch>,
 ) {
     let workspace = syncer.workspace.clone();
-    let mut ledger = Ledger::load(
+    let mut ledger = match Ledger::for_workspace(
         &workspace.ledger_path,
         &workspace.host_root,
         &workspace.guest_root,
-    );
+    ) {
+        Ok(ledger) => ledger,
+        Err(error) => {
+            let reason = error.to_string();
+            events.emit(
+                "workspace.stopped",
+                json!({"machine": workspace.machine, "reason": reason}),
+            );
+            syncer.publish(Report {
+                trouble: Some(reason),
+                ..Report::default()
+            });
+            // Every flush until restart gets this same terminal report.
+            syncer.served.send_replace(u64::MAX);
+            return;
+        }
+    };
     // Before anything else, and before any of it can fail at a random path:
     // the two ways a non-elevated Windows login degrades the workspace.
     for degradation in workspace.preconditions.degradations() {
@@ -3918,6 +3929,25 @@ mod tests {
         .await
         .expect("the failed pull must retry without another event or flush");
         syncers.stop("dev01").await;
+    }
+
+    #[tokio::test]
+    async fn changed_guest_root_stops_before_the_watch_and_preserves_the_rewind() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let ws = workspace(dir.path(), state.path());
+        Ledger::mark_rewound(&ws.ledger_path, dir.path(), "/old").unwrap();
+        let syncer = Arc::new(Syncer::new(ws.clone(), SETTLE));
+        let sessions = OneFake::new(Arc::new(FakeGuest::new()));
+        let (events, _rx) = EventLog::recording("lab", state.path().join("events.jsonl"));
+        let (_stop, halted) = watch::channel(false);
+        run(syncer.clone(), sessions, events, halted, |_| {
+            panic!("must not watch the new tree")
+        })
+        .await;
+        let report = syncer.pass_now().await.unwrap();
+        assert!(report.trouble.unwrap().contains("/old"));
+        assert!(Ledger::load(&ws.ledger_path, dir.path(), "/old").reseed_owed);
     }
 
     #[tokio::test]
