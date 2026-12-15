@@ -2104,7 +2104,7 @@ impl FileOps {
 
         let local_sha = hex::encode(hasher.finalize());
         let (sha256, len) = self
-            .digest_of_len(remote, offset)
+            .digest_of_len(remote, offset, false)
             .await
             .with_context(|| format!("push {remote}"))?;
         if sha256 != local_sha {
@@ -2158,7 +2158,7 @@ impl FileOps {
         written.with_context(|| format!("push {remote}"))?;
         closed.with_context(|| format!("push {remote}"))?;
         let (sha256, len) = self
-            .digest_of_len(remote, bytes.len() as u64)
+            .digest_of_len(remote, bytes.len() as u64, false)
             .await
             .with_context(|| format!("push {remote}"))?;
         if sha256 != hex::encode(Sha256::digest(bytes)) {
@@ -2286,7 +2286,7 @@ impl FileOps {
         sink.finish().await?;
 
         let (sha256, len) = self
-            .digest_of_len(remote, got)
+            .digest_of_len(remote, got, false)
             .await
             .with_context(|| format!("pull {remote}"))?;
         if hex::encode(hasher.finalize()) != sha256 || len != got {
@@ -2407,26 +2407,27 @@ impl FileOps {
         self.inner.call(op, payload).await
     }
 
-    /// The guest's own SHA-256 and length of what is at `path`.
+    /// Workspace SHA-256 and length, refusing a final symlink.
     ///
-    /// Costs a `stat` first: a digest is one request the guest answers only
+    /// Costs an `lstat` first: a digest is one request the guest answers only
     /// when it has read the whole file, so the watchdog that guards it has
     /// to know how big the file is before it can tell slow from stalled.
-    pub async fn digest(&self, path: &str) -> Result<(String, u64)> {
-        let attrs = self.stat(path).await?;
-        self.digest_of_len(path, attrs.size).await
+    pub async fn digest_nofollow(&self, path: &str) -> Result<(String, u64)> {
+        let attrs = self.lstat(path).await?.context("missing guest file")?;
+        self.digest_of_len(path, attrs.size, true).await
     }
 
-    /// [`digest`](Self::digest) for a caller that already knows the length,
+    /// Digest for a caller that already knows the length,
     /// which is what sizes the watchdog's budget (see
     /// [`DIGEST_FLOOR_BYTES_PER_SEC`]).
-    async fn digest_of_len(&self, path: &str, len: u64) -> Result<(String, u64)> {
+    async fn digest_of_len(&self, path: &str, len: u64, no_follow: bool) -> Result<(String, u64)> {
         let budget = digest_budget(self.inner.stall(), len);
         match self
             .inner
             .call_within(
                 Op::Digest {
                     path: path.to_string(),
+                    no_follow,
                 },
                 &[],
                 budget,
@@ -2930,7 +2931,7 @@ fn op_label(op: &Op) -> String {
         Op::Realpath { path } => format!("the realpath of {path}"),
         Op::Symlink { link, .. } => format!("the symlink at {link}"),
         Op::Readlink { path } => format!("the readlink of {path}"),
-        Op::Digest { path } => format!("the digest of {path}"),
+        Op::Digest { path, .. } => format!("the digest of {path}"),
     }
 }
 
@@ -4777,7 +4778,7 @@ mod tests {
                     }
                     (Reply::Ok, Vec::new())
                 }
-                Op::Digest { path } => match self.fs.store.lock().unwrap().get(&path) {
+                Op::Digest { path, .. } => match self.fs.store.lock().unwrap().get(&path) {
                     Some(file) => {
                         use sha2::{Digest, Sha256};
                         (
