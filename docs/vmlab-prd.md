@@ -497,6 +497,12 @@ the redacted description: it is never on an argv or in a file.
 
 ### 6.1 Template definition and build
 
+The synthetic build lab keeps its playbook variables in memory on the host.
+Its recovery file records only the lab name. Build lab events stream live
+without an event history. Serial and hypervisor logs stay in the private
+build work directory (mode `0700`). The supervisor removes it when the
+build ends or reaps an abandoned build at startup.
+
 During agent verification, x86 and x86_64 `linux-modern` templates must
 pass `modprobe virtio_balloon` in the installed guest. Container guests
 load the driver from the initramfs (§18). The Windows Server 2025 example
@@ -1113,7 +1119,7 @@ The recorder passes the output path to ffmpeg unchanged. MP4 uses fragments with
 
 **Native placeholders.** On vmlab-hv, recording, screenshots and vision negotiate `FRAME_FLAGS` and exclude frames marked `PLACEHOLDER`. A recording attaches while the VM is paused but emits no video until the first guest framebuffer rectangle arrives. This initial wait contributes no video duration or idle cut. After guest output begins, a placeholder holds the last guest picture, as a disconnected display does, and contributes no framebuffer activity to idle detection. Real input still counts as activity. A black guest scanout is guest output, regardless of its pixels. Screenshots and vision wait for a non-placeholder frame within one fixed capture timeout. A recording stopped before any guest output retains the recorder's one-black-frame fallback so the file is playable. QEMU recording is unchanged.
 
-**Timeline.** `--timeline` (`timeline: true`) writes `<output>.events.json` beside the video: every input vmlab sent while recording, each stamped in output-video time (through the cuts) and in wall time, plus the cuts themselves.
+**Timeline.** `--timeline` (`timeline: true`) writes an owner-only `<output>.events.json` beside the video. It lists every input vmlab sent while recording, each stamped in output-video time (through the cuts) and in wall time, plus the cuts themselves. Text events mark the start of typing and omit the typed characters. Key chords remain visible. Without a timeline the recorder keeps no event or cut history.
 
 **ffmpeg.** Found through the host config key `ffmpeg` (a path), else `ffmpeg` on `PATH`, and checked when a recording starts — never at `up` unless `--record` is given — including that the encoder the format needs is built in (`libx264` for MP4, `libvpx-vp9` for WebM). The refusal names both discovery routes and the missing encoder. Everything else in vmlab works without ffmpeg.
 
