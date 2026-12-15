@@ -452,11 +452,9 @@ review.
 - N2. Fixed in #2439. `copy_from` uses the same pull path as `vmlab cp`.
   The host pins parent directories without following symlinks and refuses
   a symlink at the destination. In-place opens also use `O_NOFOLLOW`.
-- N3. Handler dispatch (`src/labd/mod.rs:205-226`): each matching event
-  starts a run with no limit on the runs in flight, a `Lagged` receiver
-  drops events without a log line, and a handler that causes its own event
-  (a restart inside a `vm.started` handler) loops for ever. Each run builds
-  the context and compiles the script again (`runner.rs:190-193`).
+- N3. Fixed in #2491. `src/labd/handlers.rs` bounds concurrent runs, warns
+  on lag and suppresses reentry through the queued events at completion.
+  Each admitted run still compiles the current script in a fresh context.
 - N4. Fixed in #2411. The CLI escapes control characters in streamed
   script and provision output, including `lab.log(r.stdout)`, and when
   displaying saved logs. Script values retain the original guest text.

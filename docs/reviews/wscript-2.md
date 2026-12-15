@@ -430,15 +430,11 @@ or they belong to another review.
   `restore` and `snapshot` tasks of their own (`:4013`, `:4203`). `restart`,
   `usb_attach` and `copy_from` are as they were. The start itself runs to
   its end (`finish_start`, `:1620`).
-- N18. First-pass N3 is unchanged (`src/labd/mod.rs:205-233`): no limit on
-  the handler runs in flight, a `Lagged` receiver drops events without a log
-  line (`:218`), and a handler that causes its own event loops. Each run
-  holds one thread of tokio's blocking pool.
-- N19. A handler's `print` without a newline is one log record for each call
-  (`src/labd/mod.rs:225-226`: the sink logs each chunk with `trim_end`). The
-  sink of `up` joins chunks into lines (`LinePrefix`,
-  `src/labd/provisioning.rs:89-103`), and its buffer for a line that never
-  ends has no limit of its own.
+- N18. Fixed in #2491. `src/labd/handlers.rs` caps concurrent runs at eight,
+  guards against self-triggering and logs the count of lost events on lag.
+- N19. Fixed in #2491. Handlers and provisioning share `OutputLines` in
+  `src/labd/provisioning.rs`. It joins partial prints, splits long lines
+  at UTF-8 boundaries and flushes a final fragment.
 - N20. Fixed in #2378. `SegmentHandle::rule_block` rejects a port unless
   the protocol is TCP or UDP, matching lab file validation. The script
   test `script_block_port_accepts_tcp_and_udp_but_rejects_icmp` covers all three.

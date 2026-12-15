@@ -99,9 +99,17 @@ along with every other script.
 DOC
 
   p <<'DOC'
-The lab daemon subscribes to its own stream and, for each event, runs every
-matching handler as its own task. Handlers run concurrently with each other
-and with whatever caused the event. When the daemon begins cancelling
+The lab daemon runs up to eight handlers concurrently. It skips additional
+runs while all eight slots are busy. To prevent a restart from triggering
+its own handler again, the daemon also skips matches for the same script,
+event name and machine while the handler runs and through the events already
+queued when it finishes. This can skip independent repeats too. The daemon
+warns about skipped runs and logs how many events it missed if it falls
+behind the stream.
+
+Partial prints from one run form a single log record up to the newline.
+The daemon splits lines longer than 16 KiB at a character boundary and logs
+any remaining text when the run ends. When the daemon begins cancelling
 background tasks during shutdown, it stops accepting new handler runs.
 In-flight handlers share a five-second grace period with the other tasks.
 **Handler failures are logged,
