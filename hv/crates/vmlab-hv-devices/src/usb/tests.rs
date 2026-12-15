@@ -774,7 +774,10 @@ fn stall_reset_endpoint_set_dequeue_stop_and_deconfigure() {
     // The unknown request stalls EP0 and reports the offending Setup TRB.
     let state = d.mem.read_obj::<u32>(GuestAddress(0x5020)).unwrap();
     assert_eq!(u32::from_le(state) & 7, 2);
-    assert_eq!(d.command(15, 0, (d.slot << 24) | (1 << 16)).status >> 24, 19);
+    assert_eq!(
+        d.command(15, 0, (d.slot << 24) | (1 << 16)).status >> 24,
+        19
+    );
     assert_eq!(d.command(14, 0, (d.slot << 24) | (1 << 16)).status >> 24, 1);
     assert_eq!(
         d.command(16, d.control | 1, (d.slot << 24) | (1 << 16))
