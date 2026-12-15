@@ -338,11 +338,11 @@ No proving test, or not a fault by itself.
   `windows-xp` machine becomes `net use C: ...`, which fails. Validation does
   not ask for a drive letter on those profiles. This is moot while F13
   stands.
-- N15. After a reload that keeps the old servers because a machine runs, a
-  machine the reload added is started with an empty SMB plan
-  (`LabSmb::mount_plan` knows no such machine), and its shares are reported
-  as "no mount step applies to this guest". The reload message says that
-  `down` and `up` serve the new shares, but the share's own reason misleads.
+- N15. Fixed in card #2470. The mount report now names each deferred
+  SMB share and gives the commands to serve it. Previously, after a reload
+  that kept the old servers because a machine was running, a
+  newly added VM got an empty SMB plan and its shares could disappear
+  from the report when the guest became ready.
 - N16. F8 stays as the first pass left it (partially fixed): the readiness
   probe accepts any listener on the port. Not repeated here.
 - N17. F5's open point is still open: the SMB1 `SamOEMChangePassword` path,
