@@ -19,6 +19,11 @@ how a `dev` verb picks its machine, and the workspace syncer. The verbs are in
 [vmlab dev](cmd_dev).
 DOC
 
+  callout "Sync only with a trusted guest" {
+    kind = :warning
+    body = "Setting `workspace` lets the guest edit your host checkout. Changes to `.git/config` and `.git/hooks/` sync both ways, so a later Git command on the host can run guest code as you. The syncer copies symlinks without following them, but host tools can follow absolute or relative links outside the checkout. If you would not give the guest and its workloads that access, omit `workspace`. A bare `@dev` syncs nothing."
+  }
+
   h2 "The @dev declaration"
 
   p <<'DOC'

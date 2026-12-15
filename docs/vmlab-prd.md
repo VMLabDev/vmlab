@@ -29,6 +29,9 @@ vmlab runs machines on QEMU/KVM, driven directly over QMP — no libvirt — and
 - **Multi-tenancy.** vmlab is a lab tool for a single trusted host user, not a multi-tenant service. Guest input and pulled templates are untrusted.
 
   Guest-to-host channels must validate messages and bound resource use. Shares must confine guest access to the declared host directory and enforce read-only declarations. Pulled templates, including their metadata and disk contents, must be treated as untrusted input rather than authority to access host resources. This does not isolate X11 shared apps from the host desktop: opting into the X11 app-share transport grants the desktop access described in ADR-0016, and a guest cannot opt in for the user (§20.1).
+  Declaring a synced workspace authorizes the guest to edit host content
+  under the declared root (§19.6). Guest messages and paths still require
+  validation.
 - **libvirt compatibility.** No domain XML, no virsh interop.
 - **Hypervisors other than QEMU/KVM and vmlab-hv.** vmlab runs machines on QEMU and, machine by machine, on its own hypervisor vmlab-hv (§22, ADR-0021); it does not drive Xen, Hyper-V, VirtualBox, cloud-hypervisor or any other.
 
@@ -526,7 +529,9 @@ A failed variant build reports which variant failed and stops; the base and ever
 
 ### 6.3 Media building
 
-`vmlab` can build **ISO and floppy images from folders on disk**, declared inline in template/VM blocks (`media { type = "iso" from = "./unattend/" }`). Built images land in `.vmlab/` and are content-addressed so unchanged folders don't rebuild. Primary use: unattend/answer files, driver bundles, agent installers, payload delivery to guests with no network. A built image is shared by every machine that names the folder, so a guest never writes to it: an ISO is attached read-only, and a floppy, which is writable, is attached as the machine's own copy, kept with its disks.
+`vmlab` can build **ISO and floppy images from folders on disk**, declared inline in template/VM blocks (`media { type = "iso" from = "./unattend/" }`). Built images land in `.vmlab/` and are content-addressed so unchanged folders reuse cached images. Primary use: unattend/answer files, driver bundles, agent installers, payload delivery to guests with no network. A built image is shared by every machine that names the folder, so a guest never writes to it: an ISO is attached read-only, and a floppy, which is writable, is attached as the machine's own copy, kept with its disks.
+
+The media cache directory has mode 0700. Images and machine floppy copies have mode 0600, including on reuse. Source permissions stay unchanged. Each successful media lookup or build collects interrupted builds and images last accessed at least 30 days ago, together with their seals.
 
 ### 6.4 OCI registry distribution
 
@@ -650,6 +655,11 @@ Snapshots use **qcow2-internal snapshots wherever the mechanism supports the cas
 Anything else is a validation error. An offline restore is unaffected: the machine boots later with its RTC set as above. A lab-wide restore applies this per machine. `snapshot.restored` (§8.1) carries the outcome for an online restore as `clock`: `set`, `kept` (`"snapshot"`), `fixed` (a date-time) or `not_set` (it should have been set and could not, the reason going to the daemon log and the CLI warning).
 
 ### 7.4 Guest agent
+
+`vmlab-hv` creates the host Unix sockets for UART and virtio-serial ports
+with owner-only permissions. On every connection, including reconnects, it
+checks that the peer has the hypervisor's effective host UID before passing
+any bytes or reporting the port open to the guest.
 
 The lab daemon hands each interactive terminal to its client through an
 owner-only Unix socket. Only a client with the daemon's effective host UID
@@ -1069,6 +1079,14 @@ The lab daemon records a VM's console to a video file. It holds one long-lived, 
 ---
 
 ## 12. CLI
+
+Human reports, diagnostics and script streams escape terminal controls and
+Unicode direction controls. They display CRLF and LF as line breaks, preserve
+tabs and escape lone carriage returns. Guest data
+streams (exec stdout and stderr, clipboard, OCR, machine logs, tail and
+eventlog) apply this rule independently to each terminal destination.
+Redirected data keeps its original text. JSON uses JSON escapes so decoded
+values stay unchanged. Interactive shell and console sessions remain raw.
 
 | Verb | Action |
 |---|---|
@@ -1936,6 +1954,20 @@ are drained, so a consumer that wants only the output need not wait for
 **The workspace is a guest-local working copy on the machine's own disk; the
 host directory is canonical; a vmlab-integrated syncer keeps them in step**
 (ADR-0014).
+
+**Workspace content requires a trusted writer.** Set `@dev(workspace = …)`
+only when you trust the guest and everything that can write its copy as much
+as you trust someone editing the host checkout directly. A bare `@dev`
+grants no sync access. The syncer must confine its own host operations to
+the workspace and validate guest input even when sync is enabled. It does
+not sanitize content for later use by host tools.
+
+In particular, `.git/config` and `.git/hooks/` follow the ordinary two-way
+sync rules. A later host Git command can run guest-supplied code as the
+developer. The syncer copies symlink targets verbatim, including absolute
+paths and relative paths containing `..`. It installs the link itself without
+following it. A host tool following that link can read or change files
+outside the workspace with the host user's permissions.
 
 Neither obvious option survives. A host directory **shared in** cannot carry a
 watched source tree at all: host-side edits do not reach `ReadDirectoryChangesW`
