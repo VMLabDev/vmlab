@@ -212,3 +212,52 @@ agx = root / "apple_agx" / "corpus"
 agx.mkdir(parents=True, exist_ok=True)
 (agx / "scene").write_bytes(b"")
 (agx / "ring-bound").write_bytes((0x2_0000 + 0xd_0600 + 0x50).to_bytes(4, "little") + (0xffff).to_bytes(4, "little"))
+
+# fuse: a session of FUSE requests in the form of `virtio/fs/fuzzing.rs`
+# (flags, then `split: u8`, `reply: u16`, `len: u16` and the request); the
+# harness sends INIT first. Node ids count up from 2 in lookup order.
+fuse = root / "fuse" / "corpus"
+fuse.mkdir(parents=True, exist_ok=True)
+
+
+def fuse_request(opcode, unique, nodeid, body=b""):
+    header = struct.pack("<IIQQIIII", 40 + len(body), opcode, unique, nodeid, 0, 0, 0, 0)
+    return header + body
+
+
+def fuse_frame(request, reply=8192, split=16):
+    return struct.pack("<BHH", split, reply, len(request)) + request
+
+
+def fuse_session(*requests, flags=0):
+    return bytes([flags]) + b"".join(fuse_frame(r) for r in requests)
+
+
+LOOKUP, GETATTR, SETATTR, READLINK, SYMLINK, MKNOD, MKDIR = 1, 3, 4, 5, 6, 8, 9
+UNLINK, RENAME, LINK, OPEN, READ, WRITE, OPENDIR = 10, 12, 13, 14, 15, 16, 27
+CREATE, READDIRPLUS, RENAME2, LSEEK = 35, 44, 45, 46
+io = struct.pack("<QQII", 1, 0, 4096, 0) + bytes(16)
+(fuse / "read-hello").write_bytes(fuse_session(
+    fuse_request(LOOKUP, 1, 1, b"hello\0"), fuse_request(OPEN, 2, 2, bytes(8)),
+    fuse_request(READ, 3, 2, io), fuse_request(LSEEK, 4, 2, struct.pack("<QQII", 1, 0, 3, 0))))
+(fuse / "escape").write_bytes(fuse_session(
+    fuse_request(LOOKUP, 1, 1, b"escape\0"), fuse_request(READLINK, 2, 2),
+    fuse_request(LOOKUP, 3, 2, b"marker\0"), fuse_request(LOOKUP, 4, 1, b"..\0"),
+    fuse_request(LOOKUP, 5, 1, b"absolute\0"), fuse_request(OPEN, 6, 3, bytes(8))))
+(fuse / "listing").write_bytes(fuse_session(
+    fuse_request(OPENDIR, 1, 1, bytes(8)),
+    fuse_request(READDIRPLUS, 2, 1, struct.pack("<QQII", 1, 0, 8192, 0) + bytes(16)),
+    fuse_request(LOOKUP, 3, 1, b"sub\0"), fuse_request(GETATTR, 4, 2, bytes(16))))
+(fuse / "mutate").write_bytes(fuse_session(
+    fuse_request(CREATE, 1, 1, struct.pack("<IIII", 0o102, 0o100644, 0, 0) + b"new\0"),
+    fuse_request(WRITE, 2, 2, struct.pack("<QQII", 1, 0, 5, 0) + bytes(16) + b"guest"),
+    fuse_request(MKDIR, 3, 1, struct.pack("<II", 0o755, 0) + b"dir\0"),
+    fuse_request(RENAME, 4, 1, struct.pack("<Q", 1) + b"new\0renamed\0"),
+    fuse_request(RENAME2, 5, 1, struct.pack("<QII", 3, 0, 0) + b"renamed\0moved\0"),
+    fuse_request(SYMLINK, 6, 1, b"made\0../outside/marker\0"),
+    fuse_request(LINK, 7, 1, struct.pack("<Q", 2) + b"hard\0"),
+    fuse_request(MKNOD, 8, 1, struct.pack("<IIII", 0o10644, 0, 0, 0) + b"fifo\0"),
+    fuse_request(SETATTR, 9, 2, struct.pack("<IIQQ", 1 | 8, 0, 0, 0) + bytes(44) + struct.pack("<I", 0o777) + bytes(16)),
+    fuse_request(UNLINK, 10, 1, b"hard\0")))
+(fuse / "read-only").write_bytes(fuse_session(
+    fuse_request(CREATE, 1, 1, struct.pack("<IIII", 0o102, 0o100644, 0, 0) + b"new\0"), flags=1))

@@ -783,9 +783,7 @@ that the lead should know about.
   joined to the template root with no check (`src/template/build.rs:1387-1392`,
   `:1413-1416`), so a definition can embed any readable file in metadata
   that a push then publishes.
-- N12. A template's metadata sets the default `cpus` and `memory` of its
-  clones. A pulled template can state any value. I did not check what
-  validation caps them.
+- N12. Fixed in #2482. OCI base and variant defaults must fall within 1 to 255 CPUs and positive memory up to 1 TiB.
 - N13. Fixed in #2376. Registry additions and removals hold an exclusive
   lock on `registries.json.lock` from the initial read through atomic
   replacement of `registries.json` using a unique temporary file.

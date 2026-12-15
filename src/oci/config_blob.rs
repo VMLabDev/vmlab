@@ -290,6 +290,7 @@ impl TemplateConfig {
             variants: Vec::new(),
         };
         meta.ensure_logins()?;
+        meta.ensure_resource_limits()?;
         meta.ensure_known_display()?;
         Ok(meta)
     }
@@ -345,6 +346,26 @@ impl TemplateConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pulled_resource_defaults_must_fit_the_hypervisor() {
+        let mut blob = TemplateConfig::from_meta(&meta());
+        blob.cpus = Some(255);
+        blob.memory = Some(1 << 40);
+        blob.clone().into_meta(None).unwrap();
+        for n in [0, 256] {
+            let mut bad = blob.clone();
+            bad.cpus = Some(n);
+            let err = bad.into_meta(None).unwrap_err();
+            assert!(err.to_string().contains("cpus"), "{err}");
+        }
+        for n in [0, (1 << 40) + 1] {
+            let mut bad = blob.clone();
+            bad.memory = Some(n);
+            let err = bad.into_meta(None).unwrap_err();
+            assert!(err.to_string().contains("memory"), "{err}");
+        }
+    }
 
     /// A pull copies `display` out of a registry's config blob, and the
     /// string ends up as a QEMU `-device` value: a blob naming anything but
