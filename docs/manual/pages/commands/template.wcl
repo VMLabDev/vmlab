@@ -455,6 +455,8 @@ SRC
     `import` reads a template back out of an archive into the store and
     prints `imported <arch>/<name>@<version>`, followed by `with variants
     <names>` when it has any. The version comes from the archive's metadata.
+    The archive's `template.wcl` must import the embedded schema with
+    `import <vmlab-meta.wcl>`. Any other import causes the command to fail.
     Every variant is checked before anything is installed: its overlay must
     hash to its block's `sha256`, its `base_sha256` must be the archive's
     base, and its backing file must be `../../disk.qcow2`. A variant that
@@ -557,6 +559,8 @@ SRC
     `pull` downloads a published template into the store and prints
     `pulled <arch>/<name>@<version> into the store`. The base and each pulled
     variant may specify 1 to 255 CPUs and positive memory up to 1 TiB.
+    Before installing a version or replacing any variant, the store checks
+    that it can read back the metadata with every field unchanged.
     The machine can have lower limits. A reference without a
     tag pulls `latest`. A multi-architecture index with no `--arch` is
     refused, because the store keys templates by architecture. A version the
