@@ -20,3 +20,4 @@ kmd-map-present-source-in-present.patch
 kmd-read-helper-pipe-message-inside-buffer.patch
 kmd-check-create-allocation-memory.patch
 kmd-scanout-only-for-its-owner.patch
+kmd-restrict-diagnostics.patch

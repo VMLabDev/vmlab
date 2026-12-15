@@ -344,6 +344,8 @@ Each VM block can express:
 
   An omitted `vram` preserves QEMU's existing virgl device without blob resources; an explicit value enables its host-visible window. The current guest/win3d KMD describes that window as a WDDM aperture segment. Its size does not directly set DXGI dedicated video memory or Windows's shared-system-memory budget. Reporting dedicated video memory requires a driver memory-segment implementation, including its backing and paging operations, rather than a larger BAR alone.
 
+  The win3d KMD requires administrator access for timeout diagnostics, flip trace reads and trace controls. The installer package accepts only a non-trace KMD whose SHA-256 matches its build record.
+
   **Host GPUs.** Which GPU is a fact about one machine, and a lab file travels between machines, so a lab never carries a PCI address. The user's host config declares each host GPU by name, beside `host {}`:
 
   ```wcl
