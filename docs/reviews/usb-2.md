@@ -418,7 +418,9 @@ established, or are not faults against the specification.
   to settle it: in `vmm/control.rs`, build a machine with `usb`, attach a fake
   backend whose `Drop` sets a flag, send `quit`, run `Vm::wait`, drop the
   handle and the control server, and assert the flag.
-- N13. `transfers` checks that the slot is enabled and the endpoint is
+- N13. **Fixed by #2486.** Detach clears each affected slot's port binding.
+  Transfer dispatch checks that the root port is still enabled.
+  Previously, `transfers` checked that the slot was enabled and the endpoint was
   running or stopped (`usb/xhci.rs:929`), and takes whatever device is on the
   slot's root port (`usb/xhci.rs:1045-1051`). It does not check that the port
   is enabled or that the device is the one the slot was addressed for. After
@@ -470,11 +472,13 @@ established, or are not faults against the specification.
   with an interval of 125 microseconds gets an eighth of its packets. Isochronous OUT
   answers `Stall` (`usb/host/mod.rs:887-890`) and halts an endpoint type that
   cannot halt. `usb/README.md:134` states the missing OUT support.
-- N21. Stop Endpoint on a halted endpoint makes it stopped
+- N21. **Fixed by #2486.** Both invalid commands now return Context State
+  Error and preserve the context. Previously, Stop Endpoint on a halted endpoint made it stopped
   (`usb/xhci.rs:735`), where the specification asks for a Context State
   Error. Address Device is accepted for a slot that is already addressed or
   configured (`usb/xhci.rs:820-863`). Both hurt only the guest that does it.
-- N22. HCRST drops the endpoints and does not call `reset` of the devices
+- N22. **Fixed by #2486.** HCRST and machine reset now share endpoint
+  teardown and device reset. Previously, HCRST dropped the endpoints without calling `reset` of the devices
   (`usb/xhci.rs:1256-1269`), where the machine reset does
   (`usb/xhci.rs:1662-1664`). The tablet and the keyboard keep their
   configuration and their queued reports across an HCRST.

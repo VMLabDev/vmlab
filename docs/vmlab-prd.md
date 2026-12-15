@@ -3218,6 +3218,9 @@ controller, `usbx`, which QEMU adds in the same slot and hangs the tablet on
 too. `vmlab usb attach` and `detach` (§5.2.1) are vmlab-hv's `device_add` and
 `device_del` with QEMU's `usb-host` arguments, and a detach completes when
 vmlab-hv reports `device_deleted` for the device, as QEMU's `DEVICE_DELETED`.
+Queued transfers cannot reach a disabled root port or a replacement device
+on a reused port. An xHCI controller reset clears the USB input devices'
+configuration and queued reports.
 
 **Media.** `eject_cdrom()` is vmlab-hv's `eject_media` on the install CD-ROM,
 `cd0`, offered where vmlab-hv advertises `media`: it takes the medium out
