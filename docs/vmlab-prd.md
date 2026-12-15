@@ -346,6 +346,8 @@ Each VM block can express:
 
   The win3d KMD requires administrator access for timeout diagnostics, flip trace reads and trace controls. The installer package accepts only a non-trace KMD whose SHA-256 matches its build record.
 
+  The Linux KMD build runs Clang static analysis on each patched driver and VirtioLib source before compilation. It logs findings as warnings and stops if the analyzer exits unsuccessfully.
+
   **Host GPUs.** Which GPU is a fact about one machine, and a lab file travels between machines, so a lab never carries a PCI address. The user's host config declares each host GPU by name, beside `host {}`:
 
   ```wcl
