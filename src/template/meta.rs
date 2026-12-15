@@ -1195,7 +1195,10 @@ login "dev" { user = "dev" }
         }
         let commented = format!("// {text}");
         let err = TemplateMeta::from_wcl(&commented, "<test>").unwrap_err();
-        assert!(err.to_string().contains("missing `import <vmlab-meta.wcl>`"));
+        assert!(
+            err.to_string()
+                .contains("missing `import <vmlab-meta.wcl>`")
+        );
     }
 
     #[test]
