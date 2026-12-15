@@ -4,6 +4,7 @@ only ever in the environment, and the recipes keygen, trust and doctor.
 docker and cosign are stubs, so this proves the contract of the scripts (what
 reaches an argument list, a file and a message) and no cryptography. The proof
 with a real cosign and a throwaway key is on the card."""
+import hashlib
 import json
 import os
 from pathlib import Path
