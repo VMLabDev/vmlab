@@ -431,7 +431,7 @@ impl Qcow2Image {
         Some(first)
     }
 
-    /// Resize the active L1 table and its on-disk region to `needed` entries.
+    /// Grow the active L1 table and its on-disk region to `needed` entries.
     pub(crate) fn ensure_l1_size(&mut self, needed: u32) -> Result<()> {
         if needed > super::MAX_L1_ENTRIES {
             return Err(Error::Unsupported(format!(
@@ -439,27 +439,11 @@ impl Qcow2Image {
                 super::MAX_L1_ENTRIES
             )));
         }
-        if needed == self.l1_size {
+        if needed <= self.l1_size {
             return Ok(());
         }
         let old_clusters = l1_size_as_clusters(self.l1_size, self.cluster_size);
         let new_clusters = l1_size_as_clusters(needed, self.cluster_size);
-        if needed < self.l1_size {
-            // Zero stale entries in the retained region and retire whole trailing clusters.
-            let start = needed as u64 * 8;
-            let end = (self.l1_size as u64 * 8).min(new_clusters * self.cluster_size);
-            let zeros = vec![0u8; (end - start) as usize];
-            self.write_file(self.l1_table_offset + start, &zeros)?;
-            let first_cluster = self.l1_table_offset / self.cluster_size;
-            for idx in new_clusters..old_clusters {
-                self.dec_refcount(first_cluster + idx)?;
-            }
-            self.l1.truncate(needed as usize);
-            self.l1_size = needed;
-            self.l1_dirty = true;
-            self.header_dirty = true;
-            return Ok(());
-        }
         self.l1.resize(needed as usize, 0);
         if new_clusters > old_clusters {
             let new_offset = self.alloc_clusters_contiguous(new_clusters)?;
