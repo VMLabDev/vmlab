@@ -3668,7 +3668,7 @@ impl LabRuntime {
                 .await?
                 .map_err(|_| anyhow::Error::new(super::provisioning::ProvisionCancelled))?;
         }
-        let lines = super::provisioning::LinePrefix::new(m, output.clone());
+        let lines = super::provisioning::OutputLines::prefixed(m, output.clone());
         let out = lines.sink();
         for step in &work.steps {
             let ran = self.run_step(step, &out, cancel).await;

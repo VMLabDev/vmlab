@@ -3,7 +3,7 @@
 //! step stopped by someone else's failure carries.
 //!
 //! Machines provision in parallel, so their lines interleave on the one
-//! stream `up` prints. [`LinePrefix`] buffers a step's output to whole lines
+//! stream `up` prints. [`OutputLines`] buffers a step's output to whole lines
 //! and leads each with `<machine>: `, leaving alone a line that already does
 //! (the runtime's own `"vm01": waiting for …` and a script's `vm01: …`).
 
@@ -64,50 +64,58 @@ pub fn lead(machine: &str, line: &str) -> String {
     }
 }
 
-/// One machine's output during `up`, a line at a time, each led by its name.
-pub struct LinePrefix {
-    machine: String,
+/// Split very long lines too, so a script cannot grow the buffer indefinitely.
+const MAX_LINE: usize = 16 * 1024;
+
+pub struct OutputLines {
     sink: OutputSink,
     partial: Mutex<String>,
 }
 
-impl LinePrefix {
-    pub fn new(machine: &str, sink: OutputSink) -> Arc<Self> {
+impl OutputLines {
+    pub fn new(sink: OutputSink) -> Arc<Self> {
         Arc::new(Self {
-            machine: machine.to_string(),
             sink,
             partial: Mutex::new(String::new()),
         })
     }
 
-    /// This prefixer as the sink a step writes to.
+    pub fn prefixed(machine: &str, sink: OutputSink) -> Arc<Self> {
+        let machine = machine.to_string();
+        Self::new(Arc::new(move |line| sink(lead(&machine, &line))))
+    }
+
     pub fn sink(self: &Arc<Self>) -> OutputSink {
         let me = Arc::clone(self);
         Arc::new(move |chunk: String| me.write(&chunk))
     }
 
     fn write(&self, chunk: &str) {
-        let lines: Vec<String> = {
+        for part in chunk.split_inclusive('\n') {
+            let mut text = part.strip_suffix('\n').unwrap_or(part);
             let mut partial = self.partial.lock_recover();
-            partial.push_str(chunk);
-            let mut lines = Vec::new();
-            while let Some(end) = partial.find('\n') {
-                let line: String = partial.drain(..=end).collect();
-                lines.push(lead(&self.machine, &line));
+            while partial.len() + text.len() > MAX_LINE {
+                let end = text.floor_char_boundary(MAX_LINE - partial.len());
+                partial.push_str(&text[..end]);
+                text = &text[end..];
+                self.emit(&mut partial);
             }
-            lines
-        };
-        for line in lines {
-            (self.sink)(line);
+            partial.push_str(text);
+            if part.ends_with('\n') {
+                self.emit(&mut partial);
+            }
         }
     }
 
-    /// Emit what is left of an unterminated line, ended, so the next writer
-    /// starts on a line of its own.
+    fn emit(&self, partial: &mut String) {
+        partial.push('\n');
+        (self.sink)(std::mem::take(partial));
+    }
+
     pub fn flush(&self) {
-        let rest = std::mem::take(&mut *self.partial.lock_recover());
+        let mut rest = self.partial.lock_recover();
         if !rest.is_empty() {
-            (self.sink)(lead(&self.machine, &format!("{rest}\n")));
+            self.emit(&mut rest);
         }
     }
 }
@@ -125,7 +133,7 @@ mod tests {
     #[test]
     fn every_line_is_led_by_the_machine() {
         let (sink, got) = capture();
-        let p = LinePrefix::new("vm01", sink);
+        let p = OutputLines::prefixed("vm01", sink);
         let out = p.sink();
         out("one\ntw".into());
         out("o\n".into());
@@ -135,6 +143,31 @@ mod tests {
             *got.lock().unwrap(),
             vec!["vm01: one\n", "vm01: two\n", "vm01: three\n"]
         );
+    }
+
+    #[test]
+    fn handler_prints_join_per_run_and_flush_the_last_fragment_once() {
+        let (sink, got) = capture();
+        let lines = OutputLines::new(sink);
+        let out = lines.sink();
+        out("part".into());
+        assert!(got.lock().unwrap().is_empty());
+        out("ial\nnext\ntail".into());
+        lines.flush();
+        lines.flush();
+        assert_eq!(*got.lock().unwrap(), ["partial\n", "next\n", "tail\n"]);
+    }
+
+    #[test]
+    fn long_unterminated_output_splits_at_a_character_boundary() {
+        let (sink, got) = capture();
+        let lines = OutputLines::prefixed("db", sink);
+        let prefix = "x".repeat(MAX_LINE - 1);
+        lines.write(&prefix);
+        lines.write("é");
+        assert_eq!(*got.lock().unwrap(), [format!("db: {prefix}\n")]);
+        lines.flush();
+        assert_eq!(got.lock().unwrap()[1], "db: é\n");
     }
 
     #[test]

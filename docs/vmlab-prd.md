@@ -822,6 +822,8 @@ The daemon emits structured events, minimally:
 
 `on "<event>" run "<script.ws>"` in the lab file binds events to wscript handler scripts, which receive the event payload and a lab handle. Handler failures are logged, never fatal to the daemon. Typical uses: collect artefacts on crash, alert on disk pressure, restart policies implemented in script rather than baked into the daemon.
 
+Handler delivery is best effort. Each lab runs up to eight handlers concurrently. The daemon skips excess runs and repeated matches for the same script, event name and machine while a run is active or in the backlog at its completion. It warns on skipped runs and reports the number of events lost to receiver lag. Handler logs and provisioning output join partial writes per run, split lines longer than 16 KiB at UTF-8 boundaries and flush the last fragment on completion.
+
 When the lab daemon begins cancelling background tasks during shutdown, it stops accepting new handler runs. Handlers already admitted share the daemon's bounded shutdown grace period.
 
 Lab daemons emit their own events and forward them to the supervisor, which maintains the host-wide aggregate stream; subscribers can attach at either level.
