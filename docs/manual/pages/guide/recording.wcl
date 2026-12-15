@@ -123,7 +123,7 @@ DOC
   h2 "The timeline"
 
   p <<'DOC'
-`--timeline` writes a JSON sidecar beside the video, `<output>.events.json`,
+`--timeline` writes an owner-only JSON file beside the video, `<output>.events.json`,
 listing every input vmlab sent during the recording. Each entry carries `at`,
 the second of the output video it falls on after any idle cuts, `wall`, the
 seconds since the recording started on the wall clock, a `kind`, and the
@@ -134,13 +134,16 @@ DOC
     rows:
       | "Kind" | "Fields" | "Sent by" |
       | "`keys`" | "`chord`" | "`send_keys`, `vmlab vm sendkeys`" |
-      | "`text`" | "`text`" | "`type_text`, `type_text_paced`" |
+      | "`text`" | "Timing only. Typed characters are omitted." | "`type_text`, `type_text_paced`" |
       | "`move`" | "`x`, `y`" | "`mouse_move`, `vmlab vm mouse-move`" |
       | "`click`" | "`button`, `x`, `y` (position only when the click moved first)" | "`mouse_click`, `vmlab vm click`" |
       | "`drag`" | "`x1`, `y1`, `x2`, `y2`" | "`mouse_drag`, `vmlab vm drag`" |
   }
 
   p <<'DOC'
+A `text` event marks the start of typing. Key chords are recorded, and
+the video may show typed characters on screen.
+
 The file as a whole carries `video`, the file name of the recording, `fps`, `size`
 and `duration`, the `events` list, and `cuts`: one `{wall_start, wall_end,
 kept}` per idle stretch that was shortened, each in wall-clock seconds with

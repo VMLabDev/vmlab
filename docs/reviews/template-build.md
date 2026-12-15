@@ -371,16 +371,11 @@ No proving test, or not a fault by itself.
 - N4. Fixed by #2437. PRD §19.2 requires plaintext template logins.
   The manual now warns that anyone who can read the pushed template
   can read its login passwords in the OCI config blob.
-- N5. The synthetic lab file of a build holds every playbook variable in the
-  clear, the `secret = true` ones too (`src/template/build.rs:2396-2404`,
-  written at `:1097` and `:496` with the default file mode). It is removed
-  with the working directory, and after a kill only at the next start of a
-  supervisor. I did not check the mode of the data directory.
-- N6. The serial log, the hypervisor log and the event history of a build
-  are under the state directory of the lab `build-<arch>-<name>`
-  (`src/labd/vm.rs:163-175`, `:990`). The build removes its working
-  directory and not these. An unattended installer can print secrets on the
-  serial console.
+- N5. Fixed by #2459. `prepare_build_lab` keeps the synthetic VM and
+  playbook variables in memory. Crash recovery reads a lab with just a name.
+- N6. Fixed by #2459. Build events go only to live subscribers. Serial and
+  hypervisor logs share the private build work directory's cleanup and
+  startup sweep, including variant builds and verification boots.
 - N7. A cancelled build does not stop a convert that is running.
   `cancelable` (`src/template/build.rs:1512-1523`) drops the future, and the
   convert runs on the blocking pool (`src/template/qimg.rs:196-212`) until

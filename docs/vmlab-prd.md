@@ -406,6 +406,8 @@ A running VM can be handed a USB device plugged into the host, and given it back
 
 **The host listing.** vmlab reads `/sys/bus/usb/devices`: per device its vendor and product ids, manufacturer and product strings, serial, negotiated speed, bus and device number, port path (`<bus>-<port>[.<port>...]`) and interface classes. Root hubs and hubs (class 09) are hidden. Holders are not tracked by the supervisor: its `usb.list` asks every running lab daemon what its machines hold (`machine.usb_attached`, all machines when none is named) and lists each device with the `lab/vm` holding it. A lab that does not answer within a few seconds is left out, and its devices list as free.
 
+The supervisor queries labs concurrently with a three-second timeout per lab. An attach waits up to five seconds for the supervisor before entering the lab's USB operation lock. Under that lock it scans the host and checks current local attachments. Detach, release before restore and unplug detection use the same lock.
+
 **Selectors.** A device is named by `<vid>:<pid>`, `<vid>:<pid>@<serial>` or `port:<bus>-<port>[.<port>...]`. A selector matching nothing is refused; one matching several is refused with every candidate listed by its `port:` selector.
 
 Embedded template first-boot scripts cannot call `usb_attach` or `usb_attach_force` successfully on any machine, even with `usb = true`. Both return an error naming the target before selector resolution. Use a lab provision or the CLI to attach host devices.
@@ -494,6 +496,12 @@ the redacted description: it is never on an argv or in a file.
 ## 6. Templates
 
 ### 6.1 Template definition and build
+
+The synthetic build lab keeps its playbook variables in memory on the host.
+Its recovery file records only the lab name. Build lab events stream live
+without an event history. Serial and hypervisor logs stay in the private
+build work directory (mode `0700`). The supervisor removes it when the
+build ends or reaps an abandoned build at startup.
 
 During agent verification, x86 and x86_64 `linux-modern` templates must
 pass `modprobe virtio_balloon` in the installed guest. Container guests
@@ -893,11 +901,15 @@ Combined with the no-NIC default (§5.2), the connectivity ladder is: nothing �
 
 **The host's loopback is not part of egress.** A flow leaves the NAT as a connection from the host itself, so the NAT refuses every new flow to `127.0.0.0/8` and `0.0.0.0/8`: a TCP connect gets a RST, UDP and ICMP are dropped. A service bound to loopback stays reachable from the host only. Two things on loopback remain reachable, both put there by the lab: its own host services (the `smbd` behind the gateway:445 redirect) and the target of a `redirect {}` (§9.9) the lab declares onto a loopback address, in the protocol and at the port the rule names. The host's interface addresses stay reachable, which is how a guest reaches a host-side service. Worktree isolation (§21.4) refuses those too.
 
+The userspace TCP engine treats a zero maximum segment size (MSS) in a guest SYN or SYN-ACK as an omitted option. It uses the segment's MTU to size outgoing data in that case.
+
 ### 9.8 Port forwarding
 
 Declared in WCL (`forward { host_port = 13389 to = "dc01:3389" }`) or created at runtime via CLI/script. The daemon listens on the host address and proxies TCP and UDP into the segment. This is the host→guest access path (RDP, SSH, web UIs) and works identically under WSL2 (where Windows-side access then rides WSL's own localhost forwarding). A forward listens on every host interface (`0.0.0.0`) unless it declares `bind`, an IPv4 address the host owns (`forward { bind = "127.0.0.1" host_port = 8443 to = "web:443" }`, and the same field on a container `port {}`); validation refuses anything that is not an IPv4 address literal, and installing the forward fails, naming the address, when the host has no such address. `127.0.0.1` keeps a forward to a service that trusts its caller off the LAN, and Windows on WSL2 still reaches it through localhost forwarding. Under worktree isolation (§21.4) every forward binds `127.0.0.1` whatever it declares, and `up` warns about a `bind` that isolation overrides. A frozen family's port slots (§21.7) test whether a port is free on the address the forward binds.
 
 A TCP forward holds at most 128 connections at once, and the TCP forwards of one segment together at most 256: each is a descriptor and a task of the lab daemon, opened by whoever reaches the listener. A connection past the limit is accepted and closed at once, and the lab daemon's log says so once per run of refusals.
+
+The daemon waits up to ten seconds for a guest to answer a TCP forward's handshake. It retries the SYN five times at one-second intervals and accepts a reply until the deadline.
 
 A UDP forward tracks up to 128 peers, with at most 32 per source IP. Each source IP and port pair holds one gateway port until 60 seconds pass without traffic in either direction. The listener drops datagrams from new peers beyond either limit. If a peer's queue fills, the listener drops further datagrams from that peer until space opens and continues serving other peers.
 
@@ -1112,7 +1124,7 @@ The recorder passes the output path to ffmpeg unchanged. MP4 uses fragments with
 
 **Native placeholders.** On vmlab-hv, recording, screenshots and vision negotiate `FRAME_FLAGS` and exclude frames marked `PLACEHOLDER`. A recording attaches while the VM is paused but emits no video until the first guest framebuffer rectangle arrives. This initial wait contributes no video duration or idle cut. After guest output begins, a placeholder holds the last guest picture, as a disconnected display does, and contributes no framebuffer activity to idle detection. Real input still counts as activity. A black guest scanout is guest output, regardless of its pixels. Screenshots and vision wait for a non-placeholder frame within one fixed capture timeout. A recording stopped before any guest output retains the recorder's one-black-frame fallback so the file is playable. QEMU recording is unchanged.
 
-**Timeline.** `--timeline` (`timeline: true`) writes `<output>.events.json` beside the video: every input vmlab sent while recording, each stamped in output-video time (through the cuts) and in wall time, plus the cuts themselves.
+**Timeline.** `--timeline` (`timeline: true`) writes an owner-only `<output>.events.json` beside the video. It lists every input vmlab sent while recording, each stamped in output-video time (through the cuts) and in wall time, plus the cuts themselves. Text events mark the start of typing and omit the typed characters. Key chords remain visible. Without a timeline the recorder keeps no event or cut history.
 
 **ffmpeg.** Found through the host config key `ffmpeg` (a path), else `ffmpeg` on `PATH`, and checked when a recording starts — never at `up` unless `--record` is given — including that the encoder the format needs is built in (`libx264` for MP4, `libvpx-vp9` for WebM). The refusal names both discovery routes and the missing encoder. Everything else in vmlab works without ffmpeg.
 

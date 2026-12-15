@@ -518,16 +518,13 @@ These have no proving test, or are not faults against the specification.
   lock `UsbHost::op` (`src/labd/usb.rs:43`) is per lab. With F1 fixed the
   kernel refuses the second claim, so this is only a second, less clear error
   message.
-- N3. `usb_detach` and `usb_release_for` do not take `UsbHost::op`
-  (`src/labd/usb.rs:180-207`, `228-240`), so a detach can run beside an attach
-  and beside the sweep. The per-machine list has its own lock, and no wrong
-  state was found.
-- N4. The lab daemon holds `UsbHost::op` while it waits up to 5 s for the
-  supervisor (`src/labd/usb.rs:159-161`). The supervisor asks the labs one
-  after another with 3 s each (`src/supervisor/mod.rs:288-303`). Two labs
-  that do not answer make the supervisor slower than the caller's 5 s, and
-  the caller then drops the whole answer and sees every other lab's devices
-  as free. That is one more way into F1.
+- N3. Fixed in #2460. Attach, detach, restore release and the unplug sweep
+  take `UsbHost::op` before selecting devices and hold it through event
+  publication (`src/labd/usb.rs`).
+- N4. Fixed in #2460. Attach asks the supervisor before taking the lock,
+  then scans the host and reads current local holders under the lock.
+  The supervisor queries labs concurrently so their 3 s timeouts no longer
+  add up past the caller's 5 s deadline (`src/supervisor/mod.rs`).
 - N5. `claim_interfaces` claims the numbers 0 to `bNumInterfaces - 1`
   (`usb/host/mod.rs:195`), and the parser refuses a configuration whose
   interface numbers are not exactly those (`usb/host/descriptor.rs:233-240`).

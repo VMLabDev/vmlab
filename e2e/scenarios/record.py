@@ -431,7 +431,7 @@ def run(h):
             kinds = [e["kind"] for e in events["events"]]
             assert kinds == ["text", "move", "click"], kinds
             text, move, click = events["events"]
-            assert text["text"] == "VMLAB RECORD PROBE", text
+            assert "text" not in text
             assert (move["x"], move["y"]) == (300, 200), move
             assert click["button"] == "left" and (click["x"], click["y"]) == (300, 200), click
             ats = [e["at"] for e in events["events"]]

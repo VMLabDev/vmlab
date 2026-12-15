@@ -40,6 +40,37 @@ const GREEN: [u8; 3] = [0, 255, 0];
 const BLACK: [u8; 3] = [0, 0, 0];
 
 #[test]
+fn disabled_timeline_keeps_input_activity_without_event_or_cut_history() {
+    let mut opts = settings(10, Size::new(8, 8), Some(1.0));
+    opts.timeline = false;
+    let mut core = Core::new(opts);
+    core.connected(Duration::ZERO, 8, 8);
+    core.input(secs(2.05), InputEvent::Move { x: 3, y: 4 });
+    core.finish(secs(4.1));
+    assert_eq!(core.pointer, Some((3, 4)));
+    // Two compressed idle runs separated by one active interval.
+    assert_eq!(core.video_duration(), secs(1.1));
+    assert!(core.timeline().is_empty());
+    assert!(core.cuts().is_empty());
+}
+
+#[test]
+fn clipped_rows_keep_source_stride_and_count_only_changed_pixels() {
+    let mut core = Core::new(settings(10, Size::new(4, 2), None));
+    core.connected(Duration::ZERO, 4, 2);
+    let mut data = solid(3, 1, RED);
+    data.extend(solid(1, 1, GREEN));
+    data.extend([1, 2, 3]);
+    for _ in 0..2 {
+        core.rect(Duration::ZERO, 2, 0, 3, 2, &data);
+    }
+    assert_eq!(core.dirty_area, 3);
+    let fb = core.fb.as_ref().unwrap();
+    assert_eq!(fb.get_pixel(2, 1).0, GREEN);
+    assert_eq!(fb.get_pixel(3, 1).0, BLACK);
+}
+
+#[test]
 fn truncated_rectangle_does_not_repeat_pixels_at_four_gib() {
     let mut core = Core::new(settings(10, Size::new(8, 4), None));
     // Clip to one column. Row 32768 starts at byte 2^32 in the source.
@@ -56,12 +87,7 @@ fn native_wait_excludes_initial_time_but_accepts_guest_black() {
     core.wait_for_frame();
     core.connected(secs(0.0), 8, 4);
     assert!(core.tick(secs(2.0)).is_empty());
-    core.input(
-        secs(2.01),
-        InputEvent::Text {
-            text: "boot".into(),
-        },
-    );
+    core.input(secs(2.01), InputEvent::Text);
     assert_eq!(core.timeline()[0].at, 0.0);
     assert_eq!(core.timeline()[0].wall, 2.01);
     core.rect(secs(2.02), 0, 0, 8, 4, &solid(8, 4, BLACK));
@@ -335,7 +361,7 @@ fn the_timeline_maps_wall_time_through_cuts() {
     core.connected(secs(0.0), 8, 8);
     core.rect(secs(0.0), 0, 0, 8, 8, &solid(8, 8, RED));
     core.tick(secs(0.1));
-    core.input(secs(0.15), InputEvent::Text { text: "a".into() });
+    core.input(secs(0.15), InputEvent::Text);
     // Idle from 0.2 to 5.2, then a click at 5.25.
     core.tick(secs(5.2));
     core.input(
@@ -349,6 +375,9 @@ fn the_timeline_maps_wall_time_through_cuts() {
     core.finish(secs(5.3));
     let tl = core.timeline();
     assert_eq!(tl.len(), 2);
+    let event = serde_json::to_value(&tl[0]).unwrap();
+    assert_eq!(event["kind"], "text");
+    assert!(event.get("text").is_none());
     assert!((tl[0].at - 0.15).abs() < 1e-6, "{:?}", tl[0]);
     assert!((tl[0].wall - 0.15).abs() < 1e-6);
     // Video: 0.2 s active, 5 s idle kept as 0.5 s, then 0.05 into the next.

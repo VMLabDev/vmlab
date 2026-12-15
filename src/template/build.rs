@@ -22,6 +22,7 @@ use crate::config::model::{
     ArtefactSource, Firmware, TemplateDef, TemplateRef, TemplateSource, TemplateVariantDef,
 };
 use crate::config::wcl_str;
+use crate::labd::events::EventLog;
 use crate::labd::machine::Machine;
 use crate::labd::stop_plan::Rung;
 use crate::labd::vm::VmInstance;
@@ -559,12 +560,10 @@ async fn build_variant(
             guest_iso: None,
         },
     )?;
-    write_build_lab(work, &lab_wcl)?;
-    let labfile = crate::config::load_lab_source(&lab_wcl, "<variant build>", work)
-        .map_err(|e| anyhow::anyhow!("internal variant build lab invalid: {e:?}"))?;
+    let labfile = prepare_build_lab(work, &lab_wcl, "<variant build>")?;
     let (events_tx, _) = tokio::sync::broadcast::channel::<crate::proto::Event>(256);
     bridge_playbook_events(&events_tx, control.on_event.clone());
-    let event_log = Arc::new(crate::labd::events::EventLog::new(&lab_name, events_tx)?);
+    let event_log = Arc::new(EventLog::for_build(&lab_name, events_tx));
     let runtime = cancelable(
         &control.cancel,
         crate::labd::lab::LabRuntime::build(labfile, event_log, profiles),
@@ -1048,8 +1047,16 @@ pub fn claim_workdir(work: &Path) -> Result<WorkdirGuard> {
             work.display()
         );
     }
-    let _ = std::fs::remove_dir_all(work);
-    std::fs::create_dir_all(work).with_context(|| format!("creating {}", work.display()))?;
+    // Installer output can contain credentials. Never reuse a directory
+    // whose permissions or contents came from an earlier build.
+    use std::os::unix::fs::DirBuilderExt as _;
+    if work.try_exists()? {
+        std::fs::remove_dir_all(work)?;
+    }
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(work)
+        .with_context(|| format!("creating {}", work.display()))?;
     Ok(WorkdirGuard {
         path: work.to_path_buf(),
         _lock: lock,
@@ -1063,14 +1070,21 @@ pub fn builds_dir() -> PathBuf {
 
 pub(crate) const BUILD_RUNTIME_FILE: &str = "runtime-dir";
 
-fn write_build_lab(work: &Path, source: &str) -> Result<()> {
+fn prepare_build_lab(work: &Path, source: &str, label: &str) -> Result<crate::config::LabFile> {
+    let lab = crate::config::load_lab_source(source, label, work)
+        .map_err(|e| anyhow::anyhow!("internal {label} lab invalid: {e:?}"))?;
     let runtime = crate::paths::runtime_dir();
     std::fs::write(
         work.join(BUILD_RUNTIME_FILE),
         runtime.as_os_str().as_encoded_bytes(),
     )?;
-    std::fs::write(work.join(crate::paths::LAB_FILE), source)?;
-    Ok(())
+    // Crash recovery needs only the name. Keep the VM and all playbook
+    // inputs in memory, including variables not marked secret.
+    std::fs::write(
+        work.join(crate::paths::LAB_FILE),
+        format!("import <vmlab.wcl>\nlab {} {{}}\n", wcl_str(&lab.lab.name)),
+    )?;
+    Ok(lab)
 }
 
 fn build_workdir(def: &TemplateDef) -> PathBuf {
@@ -1297,10 +1311,7 @@ async fn run_build(
                 .map(|s| s.dir.as_path()),
         },
     )?;
-    write_build_lab(work, &lab_wcl)?;
-
-    let labfile = crate::config::load_lab_source(&lab_wcl, "<build>", work)
-        .map_err(|e| anyhow::anyhow!("internal build lab invalid: {e:?}"))?;
+    let labfile = prepare_build_lab(work, &lab_wcl, "<build>")?;
 
     // Build the runtime; then pre-seed the working disk before `up` creates
     // the (otherwise blank) scratch disk.
@@ -1310,7 +1321,7 @@ async fn run_build(
     // raw config-weave ndjson on `playbook.op.step`), which would otherwise
     // be discarded with this receiver.
     bridge_playbook_events(&events_tx, run.control.on_event.clone());
-    let event_log = Arc::new(crate::labd::events::EventLog::new(&lab_name, events_tx)?);
+    let event_log = Arc::new(EventLog::for_build(&lab_name, events_tx));
     let runtime = cancelable(
         &run.control.cancel,
         crate::labd::lab::LabRuntime::build(labfile, event_log, profiles),
@@ -1539,7 +1550,7 @@ async fn run_build(
         let labfile = crate::config::load_lab_source(&verify_wcl, "<verify>", work)
             .map_err(|e| anyhow::anyhow!("internal verification lab invalid: {e:?}"))?;
         let (events_tx, _) = tokio::sync::broadcast::channel::<crate::proto::Event>(256);
-        let event_log = Arc::new(crate::labd::events::EventLog::new(&lab_name, events_tx)?);
+        let event_log = Arc::new(EventLog::for_build(&lab_name, events_tx));
         let runtime2 = cancelable(
             &run.control.cancel,
             crate::labd::lab::LabRuntime::build(labfile, event_log, profiles),
@@ -3342,16 +3353,23 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
             "  source \"scratch\" { }\n",
             "  playbook \"pb\" { play = \"b\"\n",
             "    var \"tz\" { value = \"UTC\" }\n",
-            "    var \"pw\" { value = \"s3cr3t\" secret = true }\n",
+            "    var \"zone\" { value = \"Europe/London\" secret = true }\n",
             "  }\n",
             "}\n"
         ));
         let wcl = render(&d);
-        let lf = crate::config::load_lab_source(&wcl, "<build>", Path::new("/root"))
-            .unwrap_or_else(|e| panic!("synthetic build lab must parse: {e:?}\n{wcl}"));
+        let tmp = tempfile::tempdir().unwrap();
+        let lf = super::prepare_build_lab(tmp.path(), &wcl, "<build>").unwrap();
         let vars = &lf.lab.vms[0].playbooks[0].vars;
-        assert!(!vars[0].secret, "{wcl}");
-        assert!(vars[1].secret, "{wcl}");
+        assert!(!vars[0].secret);
+        assert!(vars[1].secret);
+        assert_eq!(vars[1].value, "Europe/London");
+
+        let recovery = crate::config::load_lab_root(tmp.path()).unwrap();
+        assert_eq!(recovery.lab.name, lf.lab.name);
+        assert!(recovery.lab.vms.is_empty());
+        let saved = std::fs::read_to_string(tmp.path().join(crate::paths::LAB_FILE)).unwrap();
+        assert!(!saved.contains("UTC") && !saved.contains("Europe/London"));
     }
 
     /// A template playbook's `guest_dir` and `guest_bin` (#169) reach the
