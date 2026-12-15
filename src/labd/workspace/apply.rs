@@ -242,6 +242,17 @@ pub async fn apply(
             });
             continue;
         };
+        // Only a successful directory removal clears the precondition.
+        // Exchanging a directory left standing would hide its ignored children.
+        if matches!(action, Action::PutFile { .. } | Action::PutSymlink { .. })
+            && before.as_ref().is_some_and(|old| old.kind == Kind::Dir)
+        {
+            done.failures.push(Failure {
+                path: path.into(),
+                why: "cannot replace a directory that is still present".into(),
+            });
+            continue;
+        }
         if let Err(e) = verify_copy(guest, target, path, direction, before.as_ref()).await {
             done.failures.push(Failure {
                 path: path.into(),
@@ -1719,6 +1730,52 @@ mod tests {
         let named = pass_with(dir.path(), &guest, &mut ledger, &["pkg"]).await;
         assert_eq!(named, Applied::default());
         assert!(!dir.path().join("pkg").exists());
+    }
+
+    #[tokio::test]
+    async fn a_replacement_never_exchanges_a_directory_with_ignored_children() {
+        for to_host in [false, true] {
+            for link in [false, true] {
+                let dir = workspace(&[(".gitignore", "target/\n"), ("pkg/app.js", "x")]);
+                let guest = FakeGuest::new();
+                let mut ledger = ledger_for(dir.path());
+                pass(dir.path(), &guest, &mut ledger).await;
+                let pkg = dir.path().join("pkg");
+                if to_host {
+                    std::fs::create_dir(pkg.join("target")).unwrap();
+                    std::fs::write(pkg.join("target/out"), "built").unwrap();
+                    guest.unlink("/src/pkg/app.js");
+                    if link {
+                        guest.put("/src/pkg", Node::Symlink("other".into()), 20);
+                    } else {
+                        guest.file("/src/pkg", "replacement", 20);
+                    }
+                } else {
+                    guest.dir("/src/pkg/target");
+                    guest.file("/src/pkg/target/out", "built", 1);
+                    std::fs::remove_dir_all(&pkg).unwrap();
+                    if link {
+                        std::os::unix::fs::symlink("other", &pkg).unwrap();
+                    } else {
+                        std::fs::write(&pkg, "replacement").unwrap();
+                    }
+                }
+
+                let writes = guest.writes();
+                let done = pass(dir.path(), &guest, &mut ledger).await;
+                assert_eq!(done.left_standing, ["pkg"], "{done:?}");
+                assert_eq!(done.failures.len(), 1, "{done:?}");
+                assert_eq!(done.failures[0].path, "pkg");
+                assert!(!ledger.entries.contains_key("pkg"));
+                assert_eq!(guest.writes(), writes);
+                if to_host {
+                    assert_eq!(std::fs::read(pkg.join("target/out")).unwrap(), b"built");
+                } else {
+                    assert_eq!(guest.get("/src/pkg"), Some(Node::Dir));
+                    assert_eq!(guest.text("/src/pkg/target/out").as_deref(), Some("built"));
+                }
+            }
+        }
     }
 
     /// The size guard refuses the one file, before transfer, and the rest of
