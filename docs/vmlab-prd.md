@@ -29,6 +29,9 @@ vmlab runs machines on QEMU/KVM, driven directly over QMP — no libvirt — and
 - **Multi-tenancy.** vmlab is a lab tool for a single trusted host user, not a multi-tenant service. Guest input and pulled templates are untrusted.
 
   Guest-to-host channels must validate messages and bound resource use. Shares must confine guest access to the declared host directory and enforce read-only declarations. Pulled templates, including their metadata and disk contents, must be treated as untrusted input rather than authority to access host resources. This does not isolate X11 shared apps from the host desktop: opting into the X11 app-share transport grants the desktop access described in ADR-0016, and a guest cannot opt in for the user (§20.1).
+  Declaring a synced workspace authorizes the guest to edit host content
+  under the declared root (§19.6). Guest messages and paths still require
+  validation.
 - **libvirt compatibility.** No domain XML, no virsh interop.
 - **Hypervisors other than QEMU/KVM and vmlab-hv.** vmlab runs machines on QEMU and, machine by machine, on its own hypervisor vmlab-hv (§22, ADR-0021); it does not drive Xen, Hyper-V, VirtualBox, cloud-hypervisor or any other.
 
@@ -653,6 +656,11 @@ Anything else is a validation error. An offline restore is unaffected: the machi
 
 ### 7.4 Guest agent
 
+`vmlab-hv` creates the host Unix sockets for UART and virtio-serial ports
+with owner-only permissions. On every connection, including reconnects, it
+checks that the peer has the hypervisor's effective host UID before passing
+any bytes or reporting the port open to the guest.
+
 The lab daemon hands each interactive terminal to its client through an
 owner-only Unix socket. Only a client with the daemon's effective host UID
 can claim the session, within one minute of opening it.
@@ -849,6 +857,8 @@ Combined with the no-NIC default (§5.2), the connectivity ladder is: nothing �
 Declared in WCL (`forward { host_port = 13389 to = "dc01:3389" }`) or created at runtime via CLI/script. The daemon listens on the host address and proxies TCP and UDP into the segment. This is the host→guest access path (RDP, SSH, web UIs) and works identically under WSL2 (where Windows-side access then rides WSL's own localhost forwarding). A forward listens on every host interface (`0.0.0.0`) unless it declares `bind`, an IPv4 address the host owns (`forward { bind = "127.0.0.1" host_port = 8443 to = "web:443" }`, and the same field on a container `port {}`); validation refuses anything that is not an IPv4 address literal, and installing the forward fails, naming the address, when the host has no such address. `127.0.0.1` keeps a forward to a service that trusts its caller off the LAN, and Windows on WSL2 still reaches it through localhost forwarding. Under worktree isolation (§21.4) every forward binds `127.0.0.1` whatever it declares, and `up` warns about a `bind` that isolation overrides. A frozen family's port slots (§21.7) test whether a port is free on the address the forward binds.
 
 A TCP forward holds at most 128 connections at once, and the TCP forwards of one segment together at most 256: each is a descriptor and a task of the lab daemon, opened by whoever reaches the listener. A connection past the limit is accepted and closed at once, and the lab daemon's log says so once per run of refusals.
+
+A UDP forward tracks up to 128 peers, with at most 32 per source IP. Each source IP and port pair holds one gateway port until 60 seconds pass without traffic in either direction. The listener drops datagrams from new peers beyond either limit. If a peer's queue fills, the listener drops further datagrams from that peer until space opens and continues serving other peers.
 
 `host_port` may be omitted (`forward { to = "web:80" }`): the host port is then **automatic**. WCL has no int-or-string type, so leaving the field out is the only spelling. The lab daemon binds a free port (port 0) when it installs the forward and reports the port it got: `vmlab status` lists every installed forward in a `FORWARD HOST GUEST PROTO` table, marking an automatic port `(auto)`, `status --json` carries the same as the lab's `forwards` list (`machine`, `segment`, `host_port`, `guest`, `proto`, `auto`), and the `forward.installed` event names the bound port. A machine restart re-installs its forwards against the new lease, and an automatic one asks for the port it held first, falling back to a fresh one only when that port has been taken meanwhile; so the port is stable while that lab daemon runs, and may change after a full `vmlab down` (which ends the daemon) and `up`, or any other daemon restart. Duplicate detection (validation and the forward plan) applies to declared ports only. Two lab instances of one file (§3) use automatic ports; fixed ones collide.
 
@@ -1945,6 +1955,20 @@ are drained, so a consumer that wants only the output need not wait for
 **The workspace is a guest-local working copy on the machine's own disk; the
 host directory is canonical; a vmlab-integrated syncer keeps them in step**
 (ADR-0014).
+
+**Workspace content requires a trusted writer.** Set `@dev(workspace = …)`
+only when you trust the guest and everything that can write its copy as much
+as you trust someone editing the host checkout directly. A bare `@dev`
+grants no sync access. The syncer must confine its own host operations to
+the workspace and validate guest input even when sync is enabled. It does
+not sanitize content for later use by host tools.
+
+In particular, `.git/config` and `.git/hooks/` follow the ordinary two-way
+sync rules. A later host Git command can run guest-supplied code as the
+developer. The syncer copies symlink targets verbatim, including absolute
+paths and relative paths containing `..`. It installs the link itself without
+following it. A host tool following that link can read or change files
+outside the workspace with the host user's permissions.
 
 Neither obvious option survives. A host directory **shared in** cannot carry a
 watched source tree at all: host-side edits do not reach `ReadDirectoryChangesW`

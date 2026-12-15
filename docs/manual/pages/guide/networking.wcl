@@ -162,6 +162,14 @@ page guide_networking {
   DOC
 
   p <<DOC
+    A UDP forward tracks up to 128 peers, including up to 32 from any one
+    source IP. Each source port on that IP counts separately. After 60 seconds
+    without traffic in either direction, the peer's slot becomes available.
+    The forward drops datagrams from new peers beyond either limit. When a
+    peer's queue fills, only that peer loses datagrams to the full queue.
+  DOC
+
+  p <<DOC
     Every forward a lab needs is worked out as one **forward plan** before
     any is installed, with lease resolution as the only runtime input. A
     forward whose machine has no lease yet is skipped with a reason rather
