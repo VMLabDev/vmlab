@@ -578,9 +578,17 @@ pub fn digest_of_target(target: &str) -> String {
 /// runs against the plan, and a scan must not hold a large file in memory to
 /// find out it is large.
 fn digest_file(path: &Path) -> Result<String> {
+    use nix::fcntl::OFlag;
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // The entry may have changed since symlink_metadata.
+    let mut file = std::fs::File::options()
+        .read(true)
+        .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
+        .open(path)?;
+    anyhow::ensure!(file.metadata()?.is_file(), "not a regular file");
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -750,6 +758,16 @@ mod tests {
         assert_eq!(scan.tree["everything"].size, 1);
         assert_eq!(scan.tree["src/self"].target.as_deref(), Some("../src"));
         assert!(!scan.tree.keys().any(|p| p.starts_with("everything/")));
+    }
+
+    #[test]
+    fn host_digest_refuses_a_file_replaced_by_a_symlink() {
+        let dir = workspace(&[("file", "original"), ("target", "other")]);
+        let path = dir.path().join("file");
+        assert!(path.symlink_metadata().unwrap().is_file());
+        std::fs::remove_file(&path).unwrap();
+        symlink("target", &path).unwrap();
+        assert!(digest_file(&path).is_err());
     }
 
     /// A link's target is content, digested the same way on both sides so the

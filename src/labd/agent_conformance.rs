@@ -1263,7 +1263,7 @@ async fn fileops_case(handle: &AgentHandle, root: &str) -> Result<()> {
     expected.extend(b"append");
     let (_, bytes) = handle.pull_bytes(&path, (LARGE + 8) as u64).await?;
     ensure(bytes == expected, "offset transfer differs")?;
-    let digest = files.digest(&path).await?;
+    let digest = files.digest_nofollow(&path).await?;
     use sha2::{Digest, Sha256};
     ensure(
         digest.0 == hex::encode(Sha256::digest(&expected)),
@@ -1306,6 +1306,14 @@ async fn fileops_case(handle: &AgentHandle, root: &str) -> Result<()> {
         files.stat(&link).await?.kind == EntryKind::File,
         "stat did not follow link",
     )?;
+    ensure(
+        files.digest_nofollow(&link).await.is_err(),
+        "workspace digest followed link",
+    )?;
+    files.push_bytes(b"through link", &link, None).await?;
+    ensure(files.readlink(&link).await? == "data", "push replaced link")?;
+    let (_, bytes) = handle.pull_bytes(&link, 64).await?;
+    ensure(bytes == b"through link", "transfer through link differs")?;
     ensure(
         files.readdir(&directory).await?.len() == 2,
         "readdir count differs",
