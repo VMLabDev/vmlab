@@ -342,7 +342,7 @@ mod tests {
                     _ => m.step() as u8,
                 };
             }
-            if m.step() % 8 == 0 {
+            if m.step().is_multiple_of(8) {
                 input[0] = (m.step() % 4) as u8;
             }
             one(&input);
