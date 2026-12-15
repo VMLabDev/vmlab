@@ -32,6 +32,24 @@ use crate::profiles::InputTransport;
 use crate::record::{InputEvent, InputTap, StreamSource};
 use crate::vision::{self, Match, MatchOptions};
 
+/// Keep the release alive if the caller disappears, even during the press.
+/// A failed drag step must also release the button.
+async fn with_button(
+    input: Arc<dyn Input>,
+    button: &str,
+    held: impl Future<Output = Result<()>> + Send + 'static,
+) -> Result<()> {
+    let button = button.to_owned();
+    tokio::spawn(async move {
+        input.button(&button, true).await?;
+        let result = held.await;
+        let release = input.button(&button, false).await;
+        result.and(release)
+    })
+    .await
+    .context("mouse gesture task")?
+}
+
 /// What a [`Display`] needs from the machine behind it.
 ///
 /// Implemented by [`crate::labd::vm::VmInstance`]. A machine kind that grows a
@@ -255,10 +273,11 @@ impl Display {
             self.move_pointer(x, y).await?;
         }
         let input = self.host.input().await?;
-        input.button(button, true).await?;
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        input.button(button, false).await?;
-        Ok(())
+        with_button(input, button, async {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            Ok(())
+        })
+        .await
     }
 
     /// Press the left button at `(x1,y1)`, drag to `(x2,y2)` in a few steps,
@@ -284,17 +303,18 @@ impl Display {
         input
             .pointer_to(x1.max(0) as u32, y1.max(0) as u32, w, h)
             .await?;
-        input.button("left", true).await?;
-        for step in 1..=8 {
-            let x = x1 + (x2 - x1) * step / 8;
-            let y = y1 + (y2 - y1) * step / 8;
-            input
-                .pointer_to(x.max(0) as u32, y.max(0) as u32, w, h)
-                .await?;
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-        input.button("left", false).await?;
-        Ok(())
+        with_button(input.clone(), "left", async move {
+            for step in 1..=8 {
+                let x = x1 + (x2 - x1) * step / 8;
+                let y = y1 + (y2 - y1) * step / 8;
+                input
+                    .pointer_to(x.max(0) as u32, y.max(0) as u32, w, h)
+                    .await?;
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// OCR the screen, optionally restricted to a `(x, y, w, h)` region.
