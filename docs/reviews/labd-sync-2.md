@@ -475,16 +475,11 @@ These have no test proposed, so they are not in the list.
   `stat`.
 - **N16. Fixed in #2454.** An unmatched path such as `./a.rs` when the
   halt lists `a.rs` now fails the whole request and names the unmatched path.
-- **N17. The limit F6's fix left is easy to reach.** A walk carries changed
-  guest files with no quiet period. The syncer's own `mkdir` on the host is a
-  directory event, and every directory event is a walk
-  (`watcher.rs:268-270`). So a guest that makes a directory and then writes a
-  file slowly gets that file carried in the middle of the write. Not run.
-- **N18. `create_dir_all` in `place_on_host` does nothing**
-  (`apply.rs:837-840`). The path is `/proc/self/fd/<n>/<name>`, so the parent
-  always exists, and a missing parent fails earlier in `host_path`. A file
-  whose directory is still in its quiet period fails the pass once and is
-  retried 5 s later.
+- **N17. Fixed in #2468.** Guest file transfers discovered by a walk wait
+  for the per-path quiet period, including walks triggered by a host mkdir.
+- **N18. Fixed in #2468.** The syncer probes parents of guest changes and
+  holds children until missing host parents can be placed first. Removed
+  the ineffective `create_dir_all` on the already opened parent.
 - **N19. A lock that is never released costs a pass every second**
   (fixed, card #2342). Lock retries now back off from one to 30 seconds.
   (`syncer.rs:1326-1328`). Each pass scans the host tree and asks the guest
