@@ -91,6 +91,44 @@ fn scratch_directories_are_isolated_across_processes() {
 }
 
 #[test]
+fn s2_snapshot_rewrite_frees_exactly_the_stored_table() {
+    if !qemu_img_available() {
+        eprintln!("skipping S2: qemu-img is unavailable");
+        return;
+    }
+    let dir = tmpdir("snapshot-length");
+    // Keep the allocated length fixed by trading eight bytes between the
+    // name and extra data. With a one-byte ID, the entries occupy 512 and
+    // 520 bytes respectively. Serializing with 24 extra bytes reverses that.
+    for (stored_len, extra) in [(512usize, 16usize), (520, 32)] {
+        let path = dir.path().join(format!("disk-{extra}.qcow2"));
+        qemu_img(&[
+            "create",
+            "-f",
+            "qcow2",
+            "-o",
+            "cluster_size=512",
+            path.to_str().unwrap(),
+            "8M",
+        ]);
+        ops::snapshot_create(&path, &"a".repeat(stored_len - 65)).unwrap();
+        let mut disk = std::fs::read(&path).unwrap();
+        let offset = u64::from_be_bytes(disk[64..72].try_into().unwrap()) as usize;
+        let entry = &mut disk[offset..offset + stored_len];
+        let name = "b".repeat(stored_len - 41 - extra);
+        entry[14..16].copy_from_slice(&(name.len() as u16).to_be_bytes());
+        entry[36..40].copy_from_slice(&(extra as u32).to_be_bytes());
+        entry[56..40 + extra].fill(0);
+        entry[40 + extra] = b'1';
+        entry[41 + extra..].copy_from_slice(name.as_bytes());
+        std::fs::write(&path, disk).unwrap();
+
+        ops::snapshot_delete(&path, &name).unwrap();
+        qemu_check(&path);
+    }
+}
+
+#[test]
 fn s2_vmstate_grows_refcount_coverage_without_recursive_table_growth() {
     if !qemu_img_available() {
         eprintln!("skipping S2: qemu-img is unavailable");
