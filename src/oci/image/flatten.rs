@@ -12,7 +12,8 @@
 //!    each layer's decompressed bytes to verify its manifest `diff_id`.
 //! 2. **Emit** — re-stream the layers lowest→highest, appending only the
 //!    surviving entries to a merged tar piped straight into `sqfstar`,
-//!    which builds the squashfs without the tree ever touching disk.
+//!    which builds the squashfs without the tree ever touching disk. Verify
+//!    each diff_id again because the layer files can change between passes.
 //!
 //! A layer comes from a registry, so its content is hostile input: the survey
 //! costs time and memory in proportion to the layer's bytes and no more, the
@@ -117,7 +118,7 @@ pub fn flatten_to_squashfs(
         bail!("`{SQFSTAR}` not found on PATH — install squashfs-tools to run container images");
     }
     let winners = survey_layers(layers, diff_ids, &Limits::IMAGE, cancel)?;
-    write_squashfs(layers, &winners, dest, cancel)
+    write_squashfs(layers, diff_ids, &winners, dest, cancel)
 }
 
 /// Pass 1: stream every layer recording, per surviving path, the layer that
@@ -179,21 +180,7 @@ fn survey_layers(
                 }
             }
         }
-        // The tar reader stops at the end-of-archive marker; drain to EOF so
-        // the hash covers the whole decompressed stream (what diff_ids are
-        // digests of).
-        io::copy(&mut reader, &mut io::sink())
-            .with_context(|| format!("cannot decompress layer {i} ({})", path.display()))?;
-        unpacked_left = reader.left;
-        let got = format!("sha256:{}", reader.finish());
-        if !got.eq_ignore_ascii_case(&diff_ids[i]) {
-            bail!(
-                "layer {i} ({}) diff_id mismatch: manifest says {}, got {got} — \
-                 the layer is corrupt",
-                path.display(),
-                diff_ids[i]
-            );
-        }
+        unpacked_left = reader.verify(i, path, &diff_ids[i])?;
     }
     Ok(winners)
 }
@@ -376,6 +363,7 @@ impl Survivors {
 /// as one merged tar, then wait and surface its stderr on failure.
 fn write_squashfs(
     layers: &[(PathBuf, String)],
+    diff_ids: &[String],
     winners: &Survivors,
     dest: &Path,
     cancel: &AtomicBool,
@@ -407,7 +395,7 @@ fn write_squashfs(
 
     // Stream survivors; stdin closes when this returns (even on error), so
     // the child always sees EOF and exits before we wait on it.
-    let streamed = stream_survivors(layers, winners, stdin, cancel);
+    let streamed = stream_survivors(layers, diff_ids, winners, stdin, cancel);
     if streamed.is_err() {
         // Nothing will read what sqfstar has built so far: do not wait for it
         // to finish an image of a part of the stream.
@@ -429,15 +417,17 @@ fn write_squashfs(
 /// its original name or a surviving alias, followed by its other hard links.
 fn stream_survivors(
     layers: &[(PathBuf, String)],
+    diff_ids: &[String],
     winners: &Survivors,
-    stdin: std::process::ChildStdin,
+    stdin: impl io::Write,
     cancel: &AtomicBool,
 ) -> Result<()> {
     let mut builder = tar::Builder::new(stdin);
     let links = winners.surviving_links(cancel)?;
     let mut ordinal = 0;
+    let mut unpacked_left = Limits::IMAGE.unpacked_bytes;
     for (i, (path, media_type)) in layers.iter().enumerate() {
-        let reader = LayerStream::verified(layer_reader(path, media_type)?, cancel);
+        let reader = LayerStream::hashed(layer_reader(path, media_type)?, cancel, unpacked_left);
         let mut archive = tar::Archive::new(reader);
         for entry in archive
             .entries()
@@ -527,6 +517,7 @@ fn stream_survivors(
                     .with_context(|| format!("cannot append hard link `{alias}`"))?;
             }
         }
+        unpacked_left = archive.into_inner().verify(i, path, &diff_ids[i])?;
     }
     // `into_inner` finishes the archive (termination blocks) and hands back
     // the child's stdin, dropped here so sqfstar sees EOF.
@@ -573,42 +564,39 @@ fn normalise(path: &Path) -> Option<String> {
 }
 
 /// A layer's decompressed stream as both passes read it: a read past `left`
-/// bytes is refused, and so is any read once `cancel` is set. The survey's
-/// stream also feeds every byte through SHA-256 on its way out, so the stream is
-/// hashed exactly once while tar walks it.
+/// bytes is refused, and so is any read once `cancel` is set. Both passes
+/// hash the bytes as tar reads them.
 struct LayerStream<'a, R> {
     inner: R,
-    hasher: Option<Sha256>,
+    hasher: Sha256,
     cancel: &'a AtomicBool,
     /// Decompressed bytes the image may still yield.
     left: u64,
 }
 
 impl<'a, R: Read> LayerStream<'a, R> {
-    /// The survey's stream: hashed, and held to `left` bytes.
     fn hashed(inner: R, cancel: &'a AtomicBool, left: u64) -> Self {
         Self {
             inner,
-            hasher: Some(Sha256::new()),
+            hasher: Sha256::new(),
             cancel,
             left,
         }
     }
 
-    /// The emit pass's stream, over bytes the survey has hashed and held to
-    /// the limit already.
-    fn verified(inner: R, cancel: &'a AtomicBool) -> Self {
-        Self {
-            inner,
-            hasher: None,
-            cancel,
-            left: u64::MAX,
-        }
-    }
-
-    /// The hex digest of everything read from a hashed stream.
-    fn finish(self) -> String {
-        hex::encode(self.hasher.unwrap_or_default().finalize())
+    /// A diff_id covers even the bytes after tar's end marker. Return the
+    /// remaining byte budget for the next layer.
+    fn verify(mut self, i: usize, path: &Path, expected: &str) -> Result<u64> {
+        io::copy(&mut self, &mut io::sink())
+            .with_context(|| format!("cannot decompress layer {i} ({})", path.display()))?;
+        let got = format!("sha256:{}", hex::encode(self.hasher.finalize()));
+        ensure!(
+            got.eq_ignore_ascii_case(expected),
+            "layer {i} ({}) diff_id mismatch: manifest says {expected}, got {got} — \
+             the layer is corrupt",
+            path.display()
+        );
+        Ok(self.left)
     }
 }
 
@@ -624,9 +612,7 @@ impl<R: Read> Read for LayerStream<'_, R> {
             ));
         }
         self.left -= n as u64;
-        if let Some(hasher) = &mut self.hasher {
-            hasher.update(&buf[..n]);
-        }
+        self.hasher.update(&buf[..n]);
         Ok(n)
     }
 }
@@ -940,6 +926,31 @@ mod tests {
     }
 
     #[test]
+    fn emit_rejects_a_layer_changed_after_survey() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (path, media, diff_id) =
+            Layer::new()
+                .file("x", 0o644, 0, b"original")
+                .build(tmp.path(), "layer.tar", false);
+        let layers = [(path, media)];
+        let diff_ids = [diff_id];
+        let cancel = AtomicBool::new(false);
+        let winners = survey_layers(&layers, &diff_ids, &ROOMY, &cancel).unwrap();
+
+        // Keep the entry and its ordinal intact. Also check a change that
+        // tar itself cannot see, past the end marker.
+        let original = std::fs::read(&layers[0].0).unwrap();
+        for offset in [512, original.len() - 1] {
+            let mut changed = original.clone();
+            changed[offset] ^= 1;
+            std::fs::write(&layers[0].0, changed).unwrap();
+            let err =
+                stream_survivors(&layers, &diff_ids, &winners, io::sink(), &cancel).unwrap_err();
+            assert!(err.to_string().contains("diff_id mismatch"), "{err}");
+        }
+    }
+
+    #[test]
     fn diff_id_mismatch_is_fatal() {
         if !have(SQFSTAR) {
             return;
@@ -1138,7 +1149,7 @@ mod tests {
             return;
         }
         let dest = tmp.path().join("out.sqfs");
-        let err = write_squashfs(&layers, &winners, &dest, &cancel).unwrap_err();
+        let err = write_squashfs(&layers, &diff_ids, &winners, &dest, &cancel).unwrap_err();
         assert!(format!("{err:#}").contains(CANCELLED), "{err:#}");
         let err = flatten_to_squashfs(&layers, &diff_ids, &dest, &cancel).unwrap_err();
         assert!(format!("{err:#}").contains(CANCELLED), "{err:#}");

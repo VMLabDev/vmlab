@@ -383,11 +383,7 @@ impl HostUsbDevice {
         if self.job.is_some() {
             return;
         }
-        let completed = match self.device.poll_transfers() {
-            Ok(completed) => completed,
-            Err(_) => return,
-        };
-        for transfer in completed {
+        while let Ok(Some(transfer)) = self.device.poll_transfer() {
             let endpoint = transfer.endpoint();
             match transfer.status() {
                 _ if self.discarded.remove(&endpoint) => {}
@@ -1516,6 +1512,26 @@ mod tests {
             host.transfer(0x81, &[], 64),
             UsbTransfer::Ack(b"hello".to_vec())
         );
+    }
+
+    #[test]
+    fn later_reap_error_preserves_completed_transfer() {
+        let (mut host, fake) = device();
+        assert_eq!(host.transfer(0x81, &[], 64), UsbTransfer::Nak);
+        fake.complete_with(Completion::Data(vec![42]));
+        fake.run_irq();
+        fake.queue_reap_error(libc::EIO);
+        assert_eq!(host.transfer(0x81, &[], 64), UsbTransfer::Ack(vec![42]));
+        assert_eq!(host.transfer(0x81, &[], 64), UsbTransfer::Nak);
+        fake.run_irq();
+        assert_eq!(host.transfer(0x81, &[], 64), UsbTransfer::Ack(vec![]));
+    }
+
+    #[test]
+    fn tiny_guest_packet_size_does_not_multiply_iso_descriptors() {
+        let (mut host, fake) = device();
+        assert_eq!(host.transfer_iso(0x83, &[], 1 << 20, 1), UsbTransfer::Nak);
+        assert_eq!(fake.submitted_iso_packets(), [(0x83, vec![1 << 20])]);
     }
 
     #[test]
