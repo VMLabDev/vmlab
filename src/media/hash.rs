@@ -6,33 +6,26 @@
 //! are excluded (PRD §6.3).
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
-/// One entry in the folder walk: relative path (always `/`-separated) and
-/// whether it is a directory.
-struct Entry {
-    rel: String,
-    is_dir: bool,
+pub(super) struct Entry {
+    rel: PathBuf,
+    /// Directories have no file length.
+    pub(super) file_len: Option<u64>,
 }
 
 /// Computes the sha256 content digest of `src_folder`.
 ///
 /// Pass `include_modes` for images that preserve Unix permissions.
 pub fn folder_digest(src_folder: &Path, include_modes: bool) -> Result<[u8; 32]> {
-    ensure!(
-        src_folder.is_dir(),
-        "media source {} is not a directory",
-        src_folder.display()
-    );
-
-    let mut entries = Vec::new();
-    collect(src_folder, "", &mut entries)
-        .with_context(|| format!("walking media source {}", src_folder.display()))?;
-    entries.sort_by(|a, b| a.rel.cmp(&b.rel));
+    let mut entries = source_entries(src_folder)?;
+    // Keep the original bytewise ordering, including '/' between components.
+    entries.sort_by(|a, b| a.rel.as_os_str().cmp(b.rel.as_os_str()));
 
     let mut hasher = Sha256::new();
     if include_modes {
@@ -40,21 +33,26 @@ pub fn folder_digest(src_folder: &Path, include_modes: bool) -> Result<[u8; 32]>
     }
     for entry in &entries {
         let abs = src_folder.join(&entry.rel);
-        if entry.is_dir {
+        if entry.file_len.is_none() {
             hasher.update(b"D");
-            hasher.update(entry.rel.as_bytes());
+            hasher.update(entry.rel.as_os_str().as_bytes());
             hasher.update([0u8]);
             if include_modes {
                 hasher.update(mode_bytes(&abs)?);
             }
         } else {
-            let mut file = fs::File::open(&abs)
+            // A FIFO could replace a regular file after collection.
+            let mut file = fs::File::options()
+                .read(true)
+                .custom_flags(nix::libc::O_NONBLOCK)
+                .open(&abs)
                 .with_context(|| format!("opening {} for hashing", abs.display()))?;
             let metadata = file
                 .metadata()
                 .with_context(|| format!("reading metadata of {}", abs.display()))?;
+            ensure!(metadata.is_file(), "{} is not a regular file", abs.display());
             hasher.update(b"F");
-            hasher.update(entry.rel.as_bytes());
+            hasher.update(entry.rel.as_os_str().as_bytes());
             hasher.update([0u8]);
             if include_modes {
                 hasher.update(metadata.permissions().mode().to_le_bytes());
@@ -73,27 +71,52 @@ fn mode_bytes(path: &Path) -> Result<[u8; 4]> {
     Ok(metadata.permissions().mode().to_le_bytes())
 }
 
-/// Recursively collects entries under `root`, recording paths relative to
-/// the original source folder with `/` separators.
-fn collect(root: &Path, prefix: &str, out: &mut Vec<Entry>) -> Result<()> {
+pub(super) fn source_entries(root: &Path) -> Result<Vec<Entry>> {
+    let metadata = fs::metadata(root).with_context(|| format!("reading {}", root.display()))?;
+    ensure!(
+        metadata.is_dir(),
+        "media source {} is not a directory",
+        root.display()
+    );
+    let mut ancestors = vec![(metadata.dev(), metadata.ino())];
+    let mut entries = Vec::new();
+    collect(root, Path::new(""), &mut ancestors, &mut entries)
+        .with_context(|| format!("walking media source {}", root.display()))?;
+    Ok(entries)
+}
+
+fn collect(
+    root: &Path,
+    prefix: &Path,
+    ancestors: &mut Vec<(u64, u64)>,
+    out: &mut Vec<Entry>,
+) -> Result<()> {
     let dir = root.join(prefix);
     for item in
         fs::read_dir(&dir).with_context(|| format!("reading directory {}", dir.display()))?
     {
         let item = item.with_context(|| format!("reading directory {}", dir.display()))?;
-        let name = item.file_name();
-        let name = name.to_string_lossy();
-        let rel = if prefix.is_empty() {
-            name.into_owned()
+        let rel = prefix.join(item.file_name());
+        let path = item.path();
+        let metadata = fs::metadata(&path)
+            .with_context(|| format!("reading metadata of {}", path.display()))?;
+        let file_len = if metadata.is_dir() {
+            // Follow links like the image tools, allowing sibling aliases.
+            let id = (metadata.dev(), metadata.ino());
+            ensure!(
+                !ancestors.contains(&id),
+                "directory cycle at {}",
+                path.display()
+            );
+            ancestors.push(id);
+            collect(root, &rel, ancestors, out)?;
+            ancestors.pop();
+            None
         } else {
-            format!("{prefix}/{name}")
+            ensure!(metadata.is_file(), "{} is not a regular file", path.display());
+            Some(metadata.len())
         };
-        // Follows symlinks: a link to a file hashes as that file's contents.
-        let is_dir = item.path().is_dir();
-        if is_dir {
-            collect(root, &rel, out)?;
-        }
-        out.push(Entry { rel, is_dir });
+        out.push(Entry { rel, file_len });
     }
     Ok(())
 }
@@ -101,12 +124,59 @@ fn collect(root: &Path, prefix: &str, out: &mut Vec<Entry>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::symlink;
     use std::time::{Duration, SystemTime};
 
     use super::*;
 
     fn digest(dir: &Path) -> [u8; 32] {
         folder_digest(dir, false).expect("digest should succeed")
+    }
+
+    #[test]
+    fn follows_sibling_aliases_but_rejects_ancestor_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("data")).unwrap();
+        symlink("data", root.join("alias")).unwrap();
+        digest(root);
+        symlink("..", root.join("data/back")).unwrap();
+        let err = folder_digest(root, false).unwrap_err();
+        assert!(format!("{err:#}").contains("directory cycle"));
+    }
+
+    #[test]
+    fn rejects_special_files_without_waiting_for_a_writer() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(folder_digest(dir.path(), false)).unwrap());
+        let err = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_err();
+        assert!(format!("{err:#}").contains("not a regular file"));
+    }
+
+    #[test]
+    fn rejects_links_to_devices() {
+        let dir = tempfile::tempdir().unwrap();
+        symlink("/dev/null", dir.path().join("device")).unwrap();
+        let err = folder_digest(dir.path(), true).unwrap_err();
+        assert!(format!("{err:#}").contains("not a regular file"));
+    }
+
+    #[test]
+    fn hashes_original_name_and_contents_even_with_a_lossy_twin() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join(std::ffi::OsStr::from_bytes(b"file\xff"));
+        fs::write(dir.path().join("file\u{fffd}"), b"other").unwrap();
+        fs::write(&raw, b"first").unwrap();
+        let before = digest(dir.path());
+        fs::write(&raw, b"later").unwrap();
+        let changed = digest(dir.path());
+        assert_ne!(before, changed);
+        let renamed = dir.path().join(std::ffi::OsStr::from_bytes(b"file\xfe"));
+        fs::rename(raw, renamed).unwrap();
+        assert_ne!(changed, digest(dir.path()));
     }
 
     #[test]
