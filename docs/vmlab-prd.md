@@ -2324,7 +2324,8 @@ noise is a feature: it is the developer noticing.
 **Per-path debounce, both directions** — not a performance tweak: without it the
 syncer reads files mid-write (editors write-temp-then-rename, compilers write in
 chunks) and a partial read guest→host writes a torn version over the canonical
-copy.
+copy. A guest file discovered by a walk waits for the same quiet period.
+If a missing host directory is still settling, its children wait with it.
 
 **Volume warns and continues; it never halts.** The distinction: **the size guard
 refuses because a 4 GB `.vhdx` is unwanted work; a build burst is wanted work
