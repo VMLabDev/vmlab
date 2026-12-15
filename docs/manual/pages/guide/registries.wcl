@@ -223,15 +223,15 @@ page guide_registries {
   DOC
 
   p <<DOC
-    Basic credentials and Bearer tokens are sent only over HTTPS to the
-    configured registry host and port. Only a direct 401 from that registry
-    can trigger a token request, even for anonymous pulls. A separate
-    token server, such as `https://gitlab.com/jwt/auth`, must use HTTPS
-    and resolve to public addresses. vmlab connects directly to those
-    addresses without a proxy. Token requests reject URL credentials
-    and redirects. Separate servers receive no Basic credentials except
-    for Docker Hub's `https://auth.docker.io` when the registry is
-    `https://registry-1.docker.io` or `https://docker.io`.
+    Bearer tokens go only to the configured registry over HTTPS.
+    Only a direct 401 from that registry can trigger a token request,
+    even for anonymous pulls. The registry can name a separate HTTPS
+    token server, such as `https://gitlab.com/jwt/auth`. If you have
+    Basic credentials for the registry, vmlab sends them to that server
+    to obtain the token. Token requests reject URL credentials and redirects.
+    Direct connections to separate token servers require public addresses.
+    When an HTTPS proxy applies, the proxy resolves the server name and
+    controls which addresses it can reach.
     A pagination link or upload location on another origin gets no credentials,
     and no credentials survive a download redirect.
     A registry whose host is written as a loopback literal (`localhost`, an
