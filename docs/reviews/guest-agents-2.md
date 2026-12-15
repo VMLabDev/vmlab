@@ -429,19 +429,12 @@ Not read:
 These have no test that proves a fault, or they are limits that the code
 states. They are listed so that the lead can decide.
 
-- N1. The free-space bound of the F7 fix (`pull_room`,
-  `src/labd/vm_agent.rs:404-413`) keeps a twentieth of the file system free,
-  at most 1 GiB. On a small file system that is nearly full (a tmpfs, a
-  small home partition) the room is 0 and every pull fails, even one of a
-  few bytes that would fit. The bound also does not count the space that
-  replacing an existing destination frees. And when a later measurement
-  returns `None` (`fstatvfs` fails), `FileSink::write` drops the bound for
-  the rest of the pull. A test needs a file system of a chosen size.
-- N2. When the destination of a pull is a dangling symlink,
-  `tokio::fs::metadata` fails, the target is the link itself, and the rename
-  replaces the link with a file (`src/labd/vm_agent.rs:1265-1275`). Before
-  the F1 fix `File::create` created the link's target. Which is wanted is a
-  decision.
+- N1. Fixed in #2439. The reserve takes at most half the available
+  space. A regular file needs an initial measurement. Failed later samples
+  retain the unspent budget. Staging and the old file coexist until the
+  digest matches, so the host cannot count the old blocks as free.
+- N2. Fixed in #2439. Pulls refuse dangling and live destination symlinks
+  alike, leaving both the link and its target alone.
 - N3. On the `setuid` route the working directory is entered as root:
   `std::process::Command` runs `chdir` in the child before the `pre_exec`
   hook that drops the ids (`guest/agent/src/unix/mod.rs:670-690`,

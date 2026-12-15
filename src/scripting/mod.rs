@@ -1284,9 +1284,6 @@ pub fn lab_module() -> Module {
             |h: &MachineHandle, guest_path: String, local: String| -> Result<(), String> {
                 let machine = h.machine()?;
                 let out = h.resolve_ref(&local);
-                if let Some(parent) = out.parent() {
-                    std::fs::create_dir_all(parent).map_err(estr)?;
-                }
                 h.block(async {
                     let agent = machine.agent().await.map_err(estr)?;
                     agent
