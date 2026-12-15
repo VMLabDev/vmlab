@@ -631,9 +631,9 @@ not a fault.
   `pit_updates_wait_for_guest_programming` holds a simulated in-flight
   KVM run for each write path and checks that the concurrent count update
   survives.
-- N-FLOPPY-N. The floppy always moves 512-byte sectors and ignores the size
-  code N and DTL. QEMU sizes the transfer from `128 << min(N, 7)`. The DMA
-  count bounds it, no crash.
+- N-FLOPPY-N. Fixed in #2488. DMA and PIO use DTL for N = 0 and
+  `128 << min(N, 7)` bytes per requested unit otherwise. Image sectors
+  remain 512 bytes. Short writes leave the rest of the sector intact.
 - N-HPET. Fixed in #2369. HPET now checks the advertised route mask for
   both edge pulses and level assertions. Unsupported selectors remain
   readable but drive no output. Legacy replacement still routes timers
