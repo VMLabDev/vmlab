@@ -539,16 +539,14 @@ These have no proving test, or are not faults against the specification.
   guest left it: halted endpoints, alternate settings, and whatever the guest
   wrote to it. A device with writable firmware can come back changed. That is
   a property of USB passthrough, and the manual should say it.
-- N8. `reap` drops the completions it already collected when
-  `poll_transfers` returns an error for a later one
-  (`usb/host/mod.rs:135-139`, `usb/host/device.rs:252-254`). Those endpoints
-  then stay `InFlight` for ever. The error needs a URB the kernel returns and
-  the backend does not know, which should not happen.
-- N9. An isochronous TD lets the guest choose the packet size
-  (`usb/xhci.rs:979-980`). A 1 MiB TD with packet size 1 makes
-  `Transfer::new_isochronous` allocate about 12 MiB of packet descriptors
-  (`usb/host/device.rs:134-143`) before the kernel refuses the URB. The
-  allocation is freed at once.
+- N8. Fixed in #2475. `HostUsbDevice::reap` records each completion before
+  calling `Device::poll_transfer` again. A later ioctl error used to discard
+  the whole batch and leave those endpoints in flight indefinitely.
+  `later_reap_error_preserves_completed_transfer` covers a trailing EIO.
+- N9. Fixed in #1080 (`841eb4f94`), verified in #2475. The host backend
+  uses the TD length as the service interval size regardless of the guest's
+  packet size. `tiny_guest_packet_size_does_not_multiply_iso_descriptors`
+  checks that a 1 MiB TD with packet size 1 uses one usbdevfs descriptor.
 - N10. Fixed in #2355. An admitted template first-boot script could attach
   host devices to any USB-enabled VM. Both `usb_attach` and `usb_attach_force`
   now report a first-boot refusal before device lookup on every machine
