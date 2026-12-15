@@ -194,22 +194,64 @@ pub struct Cursor {
     pub y: i32,
     pub visible: bool,
 }
+
+#[derive(Clone)]
+struct PublishedCursor {
+    current: Arc<Cursor>,
+    seq: u64,
+    shape_seq: u64,
+    // RFB encodes visibility as a change in shape dimensions.
+    rfb_seq: u64,
+}
+
+impl PublishedCursor {
+    fn new() -> Self {
+        Self {
+            current: Arc::default(),
+            seq: 1,
+            shape_seq: 1,
+            rfb_seq: 1,
+        }
+    }
+
+    fn update(&mut self, cursor: Cursor) -> io::Result<bool> {
+        let old = &self.current;
+        let shape_changed = old.width != cursor.width
+            || old.height != cursor.height
+            || old.hot_x != cursor.hot_x
+            || old.hot_y != cursor.hot_y
+            || old.argb != cursor.argb;
+        let visibility_changed = old.visible != cursor.visible;
+        if !shape_changed && !visibility_changed && old.x == cursor.x && old.y == cursor.y {
+            return Ok(false);
+        }
+        if shape_changed {
+            validate_cursor(&cursor)?;
+            self.shape_seq += 1;
+        }
+        if shape_changed || visibility_changed {
+            self.rfb_seq += 1;
+        }
+        self.current = Arc::new(cursor);
+        self.seq += 1;
+        Ok(true)
+    }
+}
+
 pub(crate) struct State {
     pub frame: Arc<Frame>,
     /// Sequence at the last frame replacement. A leased CpuCopy advances
     /// delivery (seq) without superseding a capture that has consumed damage.
     frame_seq: u64,
     pub seq: u64,
-    pub cursor: Cursor,
-    pub cursor_seq: u64,
+    cursor: PublishedCursor,
     pub leds: u32,
     pub led_seq: u64,
     /// The latest frame of each live window, by window id.
     windows: BTreeMap<u64, WindowEntry>,
     /// The cursor of the window device (W5): what a connection with a window
     /// subscription gets in place of the console's cursor.
-    window_cursor: Cursor,
-    window_cursor_seq: u64,
+    window_cursor: PublishedCursor,
     /// The guest desktop of the window device (U10), `None` until the helper
     /// writes one; window pointers then fall back to the console's frame.
     window_desktop: Option<Desktop>,
@@ -368,13 +410,11 @@ impl DisplayServer {
                     frame: Arc::new(frame),
                     frame_seq: 1,
                     seq: 1,
-                    cursor: Cursor::default(),
-                    cursor_seq: 1,
+                    cursor: PublishedCursor::new(),
                     leds: 0,
                     led_seq: 1,
                     windows: BTreeMap::new(),
-                    window_cursor: Cursor::default(),
-                    window_cursor_seq: 1,
+                    window_cursor: PublishedCursor::new(),
                     window_desktop: None,
                     revision: 0,
                 }),
@@ -612,13 +652,10 @@ impl DisplayServer {
             y: 0,
             ..cursor
         };
-        validate_cursor(&cursor)?;
         let mut state = self.shared.state.lock().unwrap();
-        if state.window_cursor == cursor {
+        if !state.window_cursor.update(cursor)? {
             return Ok(());
         }
-        state.window_cursor = cursor;
-        state.window_cursor_seq += 1;
         state.revision += 1;
         self.shared.changed.notify_all();
         Ok(())
@@ -686,13 +723,10 @@ impl DisplayServer {
             .collect()
     }
     pub fn set_cursor(&self, cursor: Cursor) -> io::Result<()> {
-        validate_cursor(&cursor)?;
         let mut state = self.shared.state.lock().unwrap();
-        if state.cursor == cursor {
+        if !state.cursor.update(cursor)? {
             return Ok(());
         }
-        state.cursor = cursor;
-        state.cursor_seq += 1;
         state.revision += 1;
         self.shared.changed.notify_all();
         Ok(())
@@ -707,13 +741,13 @@ impl DisplayServer {
         state.revision += 1;
         self.shared.changed.notify_all();
     }
-    pub(crate) fn snapshot(&self) -> (Arc<Frame>, u64, Cursor, u64, u32, u64) {
+    pub(crate) fn snapshot(&self) -> (Arc<Frame>, u64, Arc<Cursor>, u64, u32, u64) {
         let s = self.shared.state.lock().unwrap();
         (
             s.frame.clone(),
             s.seq,
-            s.cursor.clone(),
-            s.cursor_seq,
+            s.cursor.current.clone(),
+            s.cursor.rfb_seq,
             s.leds,
             s.led_seq,
         )
@@ -1010,6 +1044,7 @@ impl DisplayServer {
         let mut client_windows: BTreeMap<u64, ClientWindow> = BTreeMap::new();
         let mut last = 0;
         let mut cursor_seen = (false, 0);
+        let mut shape_seen = (false, 0);
         let mut led_seen = 0;
         let mut cpu_mode = !caps.has(Capabilities::DMABUF_OK);
         let mut cpu_client = None;
@@ -1036,10 +1071,10 @@ impl DisplayServer {
                 // A connection with a window subscription shows app windows:
                 // its cursor is the window device's (W5).
                 let window_cursor = caps.has(Capabilities::WINDOWS) && !l.subscriptions.is_empty();
-                let (cursor, cursor_seq) = if window_cursor {
-                    (s.window_cursor.clone(), (true, s.window_cursor_seq))
+                let cursor = if window_cursor {
+                    &s.window_cursor
                 } else {
-                    (s.cursor.clone(), (false, s.cursor_seq))
+                    &s.cursor
                 };
                 let windows: Vec<SubscribedWindow> =
                     if caps.has(Capabilities::FRAMES) && caps.has(Capabilities::WINDOWS) {
@@ -1056,8 +1091,8 @@ impl DisplayServer {
                     l.revision,
                     can_send_frame.then(|| s.frame.clone()),
                     s.seq,
-                    cursor,
-                    cursor_seq,
+                    cursor.clone(),
+                    (window_cursor, cursor.seq),
                     s.leds,
                     s.led_seq,
                     s.revision,
@@ -1068,17 +1103,22 @@ impl DisplayServer {
                 return Ok(());
             }
             if caps.has(Capabilities::CURSOR) && cs != cursor_seen {
-                send(
-                    stream,
-                    &Message::CursorShape {
-                        width: cursor.width,
-                        height: cursor.height,
-                        hot_x: cursor.hot_x,
-                        hot_y: cursor.hot_y,
-                        argb: cursor.argb,
-                    },
-                    &[],
-                )?;
+                let shape = (cs.0, cursor.shape_seq);
+                let cursor = &cursor.current;
+                if shape != shape_seen {
+                    send(
+                        stream,
+                        &Message::CursorShape {
+                            width: cursor.width,
+                            height: cursor.height,
+                            hot_x: cursor.hot_x,
+                            hot_y: cursor.hot_y,
+                            argb: cursor.argb.clone(),
+                        },
+                        &[],
+                    )?;
+                    shape_seen = shape;
+                }
                 send(
                     stream,
                     &Message::CursorState {
@@ -1272,6 +1312,10 @@ impl DisplayServer {
                                             != frame.generation =>
                                 {
                                     local.lock().unwrap().held.remove(&(surface, index, seq));
+                                    drop(cpu_pin);
+                                    if error.kind() == io::ErrorKind::WouldBlock {
+                                        std::thread::park_timeout(Duration::from_millis(1));
+                                    }
                                     continue;
                                 }
                                 Err(error) => return Err(error),
