@@ -397,9 +397,9 @@ and to vmlab-hv's own RFB server for a capture of a machine with a `gpu {}`
 These have no test that I can name with confidence, were not confirmed, or
 are choices and not faults.
 
-- N16. First-pass N8, N9, N10 and N12 still hold as written. N9's sentence
-  about `capture_blocking` is corrected by F11.
-  N8, N9 and N10 are fixed by card #2285. N12 remains (W040).
+- N16. Fixed by #2285 (N8, N9 and N10) and #2438 (N12). Input
+  connections now drain LED reports even when idle. F11 corrects N9's
+  sentence about `capture_blocking`.
 - N17. Fixed by #2311. Capture now checks the sequence of the last frame
   replacement, so delivering a leased CPU copy preserves pending damage.
   F5's fix left one path: a `CpuCopy` while the current frame is

@@ -304,16 +304,50 @@ pub fn button_bit(button: &str) -> Result<u32> {
     }
 }
 
-/// An input connection: keys to the guest's PS/2 keyboard, the pointer to
-/// its USB tablet. One per machine, kept open so input arrives in the order
-/// it was sent; vmlab-hv's LED reports on it are not read.
+/// One connection per machine, kept open so input arrives in order.
 pub struct InputConn {
     path: PathBuf,
-    /// The last delivered button mask belongs to this connection alone.
-    /// The server releases held input on disconnect.
-    client: Option<(Client, u32)>,
+    client: Option<InputSession>,
     /// How long one handshake, and one write, may wait on the server.
     patience: Duration,
+}
+
+struct InputSession {
+    client: Client,
+    reader: Option<std::thread::JoinHandle<()>>,
+    // The server releases held input on disconnect.
+    held: u32,
+}
+
+impl InputSession {
+    fn open(path: &Path, patience: Duration) -> Result<Self> {
+        let client = connect(path, Capabilities::INPUT, patience)?;
+        client.stream().set_write_timeout(Some(patience))?;
+        let socket = client.stream().try_clone()?;
+        // LED changes can fill the server's send buffer even while we are
+        // idle. Discard each notification and any attached descriptors.
+        let reader = std::thread::Builder::new()
+            .name("vmlab-hv-input".into())
+            .spawn(move || {
+                while vmlab_hv_display::receive(&socket).is_ok() {}
+                let _ = socket.shutdown(std::net::Shutdown::Both);
+            })
+            .context("starting the display input reader")?;
+        Ok(Self {
+            client,
+            reader: Some(reader),
+            held: 0,
+        })
+    }
+}
+
+impl Drop for InputSession {
+    fn drop(&mut self) {
+        let _ = self.client.stream().shutdown(std::net::Shutdown::Both);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
 }
 
 impl InputConn {
@@ -329,8 +363,8 @@ impl InputConn {
         }
     }
 
-    /// Send `messages` in order, reconnecting once if the connection went
-    /// away under us — a restart or a restore replaced the hypervisor.
+    /// Reconnect once if the first message fails. After a complete message
+    /// the guest may have acted on it, so never replay the batch.
     ///
     /// No wait in here is unbounded, because the caller holds the machine's
     /// input lock: the handshake is given up after `patience`, and so is a
@@ -338,8 +372,8 @@ impl InputConn {
     /// is never kept, a timed-out write having left half a message on it.
     pub fn send(&mut self, messages: &[Message]) -> Result<()> {
         self.send_with(|client, held| {
-            for message in messages {
-                client.send(message)?;
+            for (sent, message) in messages.iter().enumerate() {
+                client.send(message).map_err(|e| (sent, e))?;
                 if let Message::Buttons { mask } = message {
                     *held = *mask;
                 }
@@ -351,33 +385,36 @@ impl InputConn {
     pub(crate) fn button(&mut self, bit: u32, down: bool) -> Result<()> {
         self.send_with(|client, held| {
             let mask = if down { *held | bit } else { *held & !bit };
-            client.send(&Message::Buttons { mask })?;
+            client.send(&Message::Buttons { mask }).map_err(|e| (0, e))?;
             *held = mask;
             Ok(())
         })
     }
 
-    fn send_with(&mut self, send: impl Fn(&Client, &mut u32) -> io::Result<()>) -> Result<()> {
+    fn send_with(
+        &mut self,
+        send: impl Fn(&Client, &mut u32) -> Result<(), (usize, io::Error)>,
+    ) -> Result<()> {
         for attempt in 0..2 {
-            let (client, mut held) = match self.client.take() {
+            let mut session = match self.client.take() {
                 Some(client) => client,
-                None => {
-                    let client = connect(&self.path, Capabilities::INPUT, self.patience)?;
-                    client.stream().set_write_timeout(Some(self.patience))?;
-                    (client, 0)
-                }
+                None => InputSession::open(&self.path, self.patience)?,
             };
-            match send(&client, &mut held) {
+            match send(&session.client, &mut session.held) {
                 Ok(()) => {
-                    self.client = Some((client, held));
+                    self.client = Some(session);
                     return Ok(());
                 }
-                Err(e) if attempt == 0 => {
+                Err((0, e)) if attempt == 0 => {
                     tracing::debug!("vmlab-hv input connection dropped ({e}); reconnecting");
                 }
-                Err(e) => {
-                    return Err(e)
-                        .with_context(|| format!("sending input on {}", self.path.display()));
+                Err((sent, e)) => {
+                    return Err(e).with_context(|| {
+                        format!(
+                            "sending input on {} after {sent} messages",
+                            self.path.display()
+                        )
+                    });
                 }
             }
         }
