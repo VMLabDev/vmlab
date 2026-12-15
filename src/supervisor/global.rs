@@ -2007,7 +2007,9 @@ mod tests {
             trunks.push(dial_peer(b.addr, &name, subnet, &key("k")).await.unwrap());
         }
         let extra = "10.21.0.0/24".parse().unwrap();
-        let err = dial_peer(b.addr, "extra", extra, &key("k")).await.unwrap_err();
+        let err = dial_peer(b.addr, "extra", extra, &key("k"))
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("rejected"));
         assert_eq!(b.globals.list().await.len(), MAX_INBOUND_SEGMENTS);
         assert!(!b.globals.sock_dir.join("extra.sock").exists());
@@ -2033,7 +2035,9 @@ mod tests {
         let first = "10.214.0.0/17".parse().unwrap();
         let _trunk = dial_peer(b.addr, "first", first, &key("k")).await.unwrap();
         let rest = "10.214.128.0/17".parse().unwrap();
-        let err = dial_peer(b.addr, "rest", rest, &key("k")).await.unwrap_err();
+        let err = dial_peer(b.addr, "rest", rest, &key("k"))
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("rejected"));
         let (_, _, local) = b.globals.attach("lan", None, None, None).await.unwrap();
         assert_eq!(local, "10.214.128.0/24".parse::<Ipv4Net>().unwrap());
