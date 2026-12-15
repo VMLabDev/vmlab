@@ -450,28 +450,40 @@ impl Qcow2Image {
             .map(|c| u64::from_be_bytes(*c))
             .collect();
 
-        // Raise the snapshot's references first so clusters referenced by
-        // both the old and the new view never drop to zero.
+        // Finish pending guest writes before staging a separate active view.
         self.snapshot_mutating = true;
-        let mut changed = self.walk_refcounts(&snap_l1, 1)?;
-        let old_active = self.l1.clone();
-        changed.extend(self.walk_refcounts(&old_active, -1)?);
-
-        // Install the snapshot's L1 as the active table.
-        self.ensure_l1_size(snap_l1_size)?;
-        self.l1 = snap_l1;
-        self.l1_size = snap_l1_size;
-        if let Some(disk_size) = snap_disk_size
-            && disk_size != self.size
-        {
-            self.size = disk_size;
+        if self.metadata_dirty() || self.writes != self.synced_writes {
+            self.flush_metadata()?;
         }
-        self.header_dirty = true;
-        self.l1_dirty = true;
-
+        let changed = self.walk_refcounts(&snap_l1, 1)?;
+        let old_offset = self.l1_table_offset;
+        let old_clusters = self.l1_bytes_clusters(self.l1_size);
+        let old_active = std::mem::replace(&mut self.l1, snap_l1);
+        self.l1_size = snap_l1_size;
+        self.size = snap_disk_size.unwrap_or(self.size);
         self.rewrite_copied_bits(Some(&changed))?;
+
+        // Every new mapping remains shared with the snapshot even after
+        // retirement. Write the final L1 (including its copied bits) now so
+        // the refcount sync in flush_metadata covers it before header I/O.
+        let clusters = self.l1_bytes_clusters(snap_l1_size);
+        let offset = self.alloc_clusters_contiguous(clusters)?;
+        let mut table = vec![0; (clusters * self.cluster_size) as usize];
+        for (slot, entry) in table.chunks_exact_mut(8).zip(&self.l1) {
+            slot.copy_from_slice(&entry.to_be_bytes());
+        }
+        self.write_file(offset, &table)?;
+        self.l1_table_offset = offset;
+        self.l1_dirty = false;
+        self.header_dirty = true;
         self.flush_metadata()?;
-        self.sync_file()?;
+
+        // Only the durable header switch makes the old view unreachable.
+        self.walk_refcounts(&old_active, -1)?;
+        for idx in 0..old_clusters {
+            self.dec_refcount(old_offset / self.cluster_size + idx)?;
+        }
+        self.flush_metadata()?;
         Ok(info)
     }
 

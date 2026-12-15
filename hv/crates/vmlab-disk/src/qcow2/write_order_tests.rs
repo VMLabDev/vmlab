@@ -17,6 +17,68 @@ const CLUSTER: u64 = 1 << CLUSTER_BITS;
 const L2_SPAN: u64 = (CLUSTER / 8) * CLUSTER;
 const TABLES: u64 = 8;
 
+#[test]
+fn apply_publishes_a_complete_multi_cluster_l1() {
+    check_apply_order(CLUSTER / 8 + 1, false);
+}
+
+#[test]
+fn apply_keeps_the_old_l1_tail_until_the_header_switch() {
+    check_apply_order(1, true);
+}
+
+fn check_apply_order(entries: u64, grow: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("apply.qcow2");
+    let size = entries * L2_SPAN;
+    let mut img = Qcow2Image::create(&path, size, CLUSTER_BITS, None).unwrap();
+    img.write_at(0, &[1; 512]).unwrap();
+    img.write_at(size - 512, &[2; 512]).unwrap();
+    img.snapshot_create("saved", 0, 0).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    let expected = bytes_at(&saved, be64(&saved, 40), entries as usize * 8);
+    if grow {
+        img.resize_grow(size + L2_SPAN).unwrap();
+    }
+    img.write_at(0, &[3; 512]).unwrap();
+    let last = img.size - 512;
+    img.write_at(last, &[4; 512]).unwrap();
+    img.flush().unwrap();
+    let mut current = std::fs::read(&path).unwrap();
+    let old = be64(&current, 40);
+    let old_len = be32(&current, 36) as usize * 8;
+    let original = bytes_at(&current, old, old_len);
+    let mut durable = current.clone();
+    img.journal = Some(Vec::new());
+    img.snapshot_apply("saved").unwrap();
+    for event in img.journal.take().unwrap() {
+        match event {
+            IoEvent::Sync => durable.clone_from(&current),
+            IoEvent::Write(off, bytes) => {
+                apply(&mut current, off, &bytes);
+                if be64(&durable, 40) == old {
+                    assert_eq!(bytes_at(&current, old, old_len), original);
+                    assert_eq!(refcount(&current, old / CLUSTER), 1);
+                    check_clean(&current).unwrap();
+                }
+                let active = be64(&current, 40);
+                if active != old {
+                    assert_eq!(be64(&current, 24), size);
+                    assert_eq!(u64::from(be32(&current, 36)), entries);
+                    assert_eq!(bytes_at(&durable, active, expected.len()), expected);
+                    for i in 0..entries.div_ceil(CLUSTER / 8) {
+                        assert_eq!(refcount(&durable, active / CLUSTER + i), 1);
+                    }
+                }
+            }
+        }
+    }
+    assert_ne!(be64(&durable, 40), old);
+    for i in 0..old_len.div_ceil(CLUSTER as usize) {
+        assert_eq!(refcount(&durable, old / CLUSTER + i as u64), 0);
+    }
+}
+
 fn be32(img: &[u8], off: u64) -> u32 {
     u32::from_be_bytes(bytes_at(img, off, 4).try_into().unwrap())
 }
