@@ -41,8 +41,8 @@ pub(crate) fn save_with_sync(
 }
 
 /// A first save must also persist the directory's own name.
-fn ensure_directory(dir: &Path) -> Result<()> {
-    if dir.is_dir() {
+pub(crate) fn ensure_directory(dir: &Path) -> Result<()> {
+    if dir.as_os_str().is_empty() || dir.is_dir() {
         return Ok(());
     }
     let parent = dir
