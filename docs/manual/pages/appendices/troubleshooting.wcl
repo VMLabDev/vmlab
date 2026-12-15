@@ -336,11 +336,12 @@ MSG
   p <<DOC
     Resolution is host-side, from the lab directory, because vmlab opens
     every channel from the host and the guest only answers. `vmlab dev sync
-    status` prints the halt with every path and the reason for each. Then,
+    status` lists up to 500 halted paths with reasons and counts the rest. Then,
     per path or for the batch: `vmlab dev sync diff <path>` shows the guest
     copy next to the host copy; `vmlab dev sync resolve <path> --host` keeps
     the canonical host copy and overwrites the guest's; `--guest` does the
-    reverse; and `--all` takes every halted path with the flag you give.
+    reverse. `--all` asks you to confirm the total number of halted paths,
+    including any that status omits.
     Making both sides identical by hand is a third route that needs no verb:
     the next pass adopts them as agreed. `resolve` with neither side flag
     refuses with `say which side wins`, and with no path and no `--all` it
