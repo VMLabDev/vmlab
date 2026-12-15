@@ -7,6 +7,7 @@ mod archive_fuzz;
 pub mod cli;
 pub mod config;
 pub mod dev;
+mod durable_json;
 #[allow(dead_code)] // Consumers land with #174-#177; drop once every item has a caller.
 mod freeze;
 /// The bodies of the cargo-fuzz targets under `fuzz/`; absent from every

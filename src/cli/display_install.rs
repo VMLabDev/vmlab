@@ -95,7 +95,8 @@ pub(super) fn install(machine: &str, package: Option<&Path>) -> Result<()> {
             user: Some("SYSTEM".into()),
             password: None,
         }).await.map_err(remote)?;
-        print!("{}", result["stdout"].as_str().unwrap_or(""));
+        let stdout = result["stdout"].as_str().unwrap_or("");
+        print!("{}", super::text::report(stdout));
         let code = result["exit_code"].as_i64().context("agent omitted installer exit code")?;
         if code != 0 {
             bail!("display installation exited {code}: {}", result["stderr"].as_str().unwrap_or(""));
@@ -228,7 +229,8 @@ pub(super) async fn install_driver(
         })
         .await
         .map_err(remote)?;
-    print!("{}", result["stdout"].as_str().unwrap_or(""));
+    let stdout = result["stdout"].as_str().unwrap_or("");
+    print!("{}", super::text::report(stdout));
     let code = result["exit_code"]
         .as_i64()
         .context("agent omitted installer exit code")?;

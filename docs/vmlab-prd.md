@@ -85,6 +85,13 @@ vmlab is a two-tier daemon system: one **supervisor** per user, one **lab daemon
 - **wscript runtime.** Executes **inside the lab daemon** — it must react to events and co-locating it with the lab's state and event stream keeps everything in one place. The script-facing contract is unchanged: scripts get the lab/VM API (§10) and remain daemon-unaware.
 - **QEMU.** One process per VM, launched by its lab daemon with `-qmp`, the `vmlab.agent.0` virtio-serial channel, VNC display, and one stream-socket netdev per NIC into the lab daemon's switch.
 
+The supervisor and lab daemon save `labs.json` and `.vmlab/state.json` by
+syncing a temporary file, atomically replacing the previous file, then
+syncing its directory. If the supervisor cannot persist a new registration,
+it reaps the child and reports a startup error. For later registry write
+failures it logs the error, keeps tracking daemons in memory and writes the
+full registry on the next change. A restart before then may read stale state.
+
 ### 3.1 Sockets and protocols
 
 All control sockets are unix domain sockets under `$XDG_RUNTIME_DIR/vmlab/`: `vmlabd.sock` for the supervisor, `labs/<lab>/control.sock` per lab daemon (plus per-VM QMP/agent/NIC/VNC sockets in the same lab directory). A lab or machine path component whose longest socket would not fit in `sun_path` is replaced by `_` and 12 hex characters of the name's SHA-256; `_` cannot begin a DNS label, so a hashed component never collides with a name. The CLI↔daemon wire protocol (framing, request/response/event shapes) is an implementation detail but must support request/response commands, a subscribable event stream, and streamed output for long operations (template builds, provision runs). Supervisor↔lab-daemon control uses the same protocol.
@@ -519,7 +526,9 @@ A failed variant build reports which variant failed and stops; the base and ever
 
 ### 6.3 Media building
 
-`vmlab` can build **ISO and floppy images from folders on disk**, declared inline in template/VM blocks (`media { type = "iso" from = "./unattend/" }`). Built images land in `.vmlab/` and are content-addressed so unchanged folders don't rebuild. Primary use: unattend/answer files, driver bundles, agent installers, payload delivery to guests with no network. A built image is shared by every machine that names the folder, so a guest never writes to it: an ISO is attached read-only, and a floppy, which is writable, is attached as the machine's own copy, kept with its disks.
+`vmlab` can build **ISO and floppy images from folders on disk**, declared inline in template/VM blocks (`media { type = "iso" from = "./unattend/" }`). Built images land in `.vmlab/` and are content-addressed so unchanged folders reuse cached images. Primary use: unattend/answer files, driver bundles, agent installers, payload delivery to guests with no network. A built image is shared by every machine that names the folder, so a guest never writes to it: an ISO is attached read-only, and a floppy, which is writable, is attached as the machine's own copy, kept with its disks.
+
+The media cache directory has mode 0700. Images and machine floppy copies have mode 0600, including on reuse. Source permissions stay unchanged. Each successful media lookup or build collects interrupted builds and images last accessed at least 30 days ago, together with their seals.
 
 ### 6.4 OCI registry distribution
 
@@ -1060,6 +1069,14 @@ The lab daemon records a VM's console to a video file. It holds one long-lived, 
 ---
 
 ## 12. CLI
+
+Human reports, diagnostics and script streams escape terminal controls and
+Unicode direction controls. They display CRLF and LF as line breaks, preserve
+tabs and escape lone carriage returns. Guest data
+streams (exec stdout and stderr, clipboard, OCR, machine logs, tail and
+eventlog) apply this rule independently to each terminal destination.
+Redirected data keeps its original text. JSON uses JSON escapes so decoded
+values stay unchanged. Interactive shell and console sessions remain raw.
 
 | Verb | Action |
 |---|---|

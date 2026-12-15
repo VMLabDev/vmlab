@@ -634,7 +634,7 @@ code states. They are listed so that the lead can decide.
   agent's version, features and instance for a live connection
   (`vm_agent.rs:2418-2423`). A hostile guest can lie in the first hello as
   well, so nothing new is gained.
-- N13. Guest strings reach the user's terminal as they are: `os_info`
-  fields, error messages of the agent, file names in errors. A hostile guest
-  can put terminal control sequences into them. `vmlab shell` does that by
-  design. The other verbs were not checked for it.
+- N13. Fixed in #2411. The CLI escapes terminal controls in reports,
+  errors (including guest file names) and guest data displayed on a TTY.
+  JSON already escaped ASCII controls. It now quotes C1 and directional
+  controls too. Interactive shells still pass terminal sequences through.

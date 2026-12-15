@@ -7,6 +7,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 
 use super::daemon::{self, abs_path, remote};
+use super::text::{data, json, report};
 use super::{As, yes_no};
 use crate::proto::client::{LabClient, SupClient};
 use crate::proto::{LabRequest, Region, SupRequest};
@@ -369,7 +370,7 @@ pub fn cmd_up(
                     record: record.clone(),
                     wait,
                 },
-                |chunk| print!("{chunk}"),
+                |chunk| print!("{}", report(&chunk)),
             )
             .await
             .map_err(remote)?;
@@ -425,7 +426,7 @@ pub fn cmd_pull(vms: Vec<String>) -> Result<()> {
             LabRequest::Pull {
                 machines: vms.clone(),
             },
-            |chunk| print!("{chunk}"),
+            |chunk| print!("{}", report(&chunk)),
         );
         tokio::pin!(pull);
         tokio::select! {
@@ -656,7 +657,7 @@ pub fn cmd_status(verbose: bool, json: bool) -> Result<()> {
             // the same error either way rather than JSON of unknown shape.
             return super::print_json(&payload);
         }
-        print!("{}", render_status(&status, verbose));
+        print!("{}", report(&render_status(&status, verbose)));
         Ok(())
     })
 }
@@ -1266,7 +1267,8 @@ fn cmd_lab_info(name: &str, verbose: bool) -> Result<()> {
                 if let Some(root) = entry.and_then(|l| l["root"].as_str()) {
                     println!("directory: {root}");
                 }
-                print!("{}", render_status(&lab_status(&client).await?, verbose));
+                let status = lab_status(&client).await?;
+                print!("{}", report(&render_status(&status, verbose)));
                 Ok(())
             }
             // Registered but unreachable (e.g. crashed/Failed): show what the
@@ -1509,7 +1511,7 @@ pub fn cmd_machine_power(
         // first boot it runs for a clone that still owes one (§6.1).
         client
             .send_streaming(op.request(machine.clone(), force, record), |chunk| {
-                print!("{chunk}")
+                print!("{}", report(&chunk))
             })
             .await
             .map_err(remote)?;
@@ -1584,7 +1586,7 @@ pub fn cmd_container_logs(container_ref: &str, follow: bool, lines: usize) -> Re
                 .map_err(remote)?;
             let text = logs.as_str().unwrap_or_default();
             if !text.is_empty() {
-                println!("{text}");
+                println!("{}", data(text, std::io::stdout()));
             }
             return Ok(());
         }
@@ -1601,10 +1603,10 @@ pub fn cmd_container_logs(container_ref: &str, follow: bool, lines: usize) -> Re
                 |chunk| {
                     if std::mem::take(&mut first) {
                         if !chunk.is_empty() {
-                            println!("{chunk}");
+                            println!("{}", data(&chunk, std::io::stdout()));
                         }
                     } else {
-                        print!("{chunk}");
+                        print!("{}", data(&chunk, std::io::stdout()));
                     }
                 },
             )
@@ -1624,7 +1626,7 @@ pub fn cmd_machine_ip(machine_ref: &str, nic: Option<usize>) -> Result<()> {
             .send(LabRequest::MachineIp { machine, nic })
             .await
             .map_err(remote)?;
-        println!("{}", ip.as_str().unwrap_or_default());
+        println!("{}", report(ip.as_str().unwrap_or_default()));
         Ok(())
     })
 }
@@ -1748,7 +1750,7 @@ pub fn cmd_tail(vm_ref: &str, path: &str) -> Result<()> {
                     path: path.to_string(),
                 },
                 |chunk| {
-                    print!("{chunk}");
+                    print!("{}", data(&chunk, std::io::stdout()));
                     use std::io::Write;
                     let _ = std::io::stdout().flush();
                 },
@@ -1772,7 +1774,7 @@ pub fn cmd_eventlog(vm_ref: &str, filter: Option<&str>) -> Result<()> {
                     filter: filter.map(str::to_string),
                 },
                 |chunk| {
-                    print!("{chunk}");
+                    print!("{}", data(&chunk, std::io::stdout()));
                     use std::io::Write;
                     let _ = std::io::stdout().flush();
                 },
@@ -1922,7 +1924,8 @@ pub fn cmd_vm_ocr(
             })
             .await
             .map_err(remote)?;
-        println!("{}", text.as_str().unwrap_or_default());
+        let text = text.as_str().unwrap_or_default();
+        println!("{}", data(text, std::io::stdout()));
         Ok(())
     })
 }
@@ -2014,8 +2017,10 @@ fn exec_on_machine(
             })
             .await
             .map_err(remote)?;
-        print!("{}", result["stdout"].as_str().unwrap_or(""));
-        eprint!("{}", result["stderr"].as_str().unwrap_or(""));
+        let stdout = result["stdout"].as_str().unwrap_or("");
+        print!("{}", data(stdout, std::io::stdout()));
+        let stderr = result["stderr"].as_str().unwrap_or("");
+        eprint!("{}", data(stderr, std::io::stderr()));
         let code = result["exit_code"].as_i64().unwrap_or(0);
         if code != 0 {
             std::process::exit(code as i32);
@@ -2039,7 +2044,7 @@ pub fn cmd_osinfo(vm_ref: &str) -> Result<()> {
             })
             .await
             .map_err(remote)?;
-        println!("{info}");
+        println!("{}", json(&info.to_string()));
         Ok(())
     })
 }
@@ -2126,7 +2131,7 @@ pub fn cmd_playbook_run(
             }
         };
         let result = client
-            .send_streaming(req, |chunk| print!("{chunk}"))
+            .send_streaming(req, |chunk| print!("{}", report(&chunk)))
             .await
             .map_err(remote)?;
 
@@ -2141,7 +2146,7 @@ pub fn cmd_playbook_run(
             }
             let summary: Vec<String> = counts
                 .iter()
-                .map(|(status, n)| format!("{n} {status}"))
+                .map(|(status, n)| format!("{n} {}", super::text::shown(status, &[])))
                 .collect();
             println!(
                 "{}: {}",
@@ -2283,7 +2288,7 @@ pub fn cmd_run(script: &str, record: Vec<crate::record::RecordRequest>) -> Resul
                     script: script.to_string(),
                     record: record.clone(),
                 },
-                |chunk| print!("{chunk}"),
+                |chunk| print!("{}", report(&chunk)),
             )
             .await
             .map_err(remote)?;
@@ -2367,7 +2372,7 @@ pub fn cmd_restore(vm_ref: Option<String>, name: String, discard: bool) -> Resul
         // clock it could not set (§7.3). An older daemon answers `true`.
         for warning in reply["warnings"].as_array().into_iter().flatten() {
             if let Some(warning) = warning.as_str() {
-                eprintln!("WARNING: {warning}");
+                eprintln!("WARNING: {}", report(warning));
             }
         }
         say_backup_notice(&client, vm.as_deref()).await;
@@ -2444,7 +2449,7 @@ pub fn cmd_snapshot_delete(vm_ref: &str, name: String) -> Result<()> {
 
 /// Render one raw log line according to `format`. `is_events` marks lines
 /// from a structured `events.jsonl` (worth pretty-printing); plain-text VM
-/// logs pass through unchanged. `color` enables ANSI styling (TTY only).
+/// logs have no event fields. Add trusted styling only after escaping.
 fn format_log_line(
     line: &str,
     is_events: bool,
@@ -2452,16 +2457,20 @@ fn format_log_line(
     color: bool,
 ) -> String {
     use crate::cli::LogFormat;
-    if format == LogFormat::Jsonl || !is_events {
-        return line.to_string();
+    if format == LogFormat::Jsonl {
+        return json(line).into_owned();
+    }
+    if !is_events {
+        return report(line).into_owned();
     }
     let Ok(ev) = serde_json::from_str::<crate::proto::Event>(line) else {
-        return line.to_string();
+        return report(line).into_owned();
     };
     let ts = ev.ts.with_timezone(&chrono::Local).format("%H:%M:%S");
     // Flatten the event the same way the web log stream does.
     let summary = crate::logs::format_event(&ev);
-    let (event, data) = summary.split_once(' ').unwrap_or((summary.as_str(), ""));
+    let summary = report(&summary);
+    let (event, data) = summary.split_once(' ').unwrap_or((&summary, ""));
     if color {
         format!("\x1b[2m{ts}\x1b[0m  \x1b[36m{event:<16}\x1b[0m {data}")
     } else {
@@ -3443,6 +3452,24 @@ mod tests {
         );
         assert!(region_value(Some(vec![1, 2, 3])).is_err());
         assert!(region_value(Some(vec![1, 2, 3, 4, 5])).is_err());
+    }
+
+    #[test]
+    fn guest_controls_are_escaped_before_log_styling() {
+        let text = "guest\x1b[2J\u{9b}31m";
+        let line = json!({
+            "event": "script.log",
+            "ts": "2026-06-21T14:32:01Z",
+            "data": {"message": text}
+        })
+        .to_string();
+        let styled = format_log_line(&line, true, LogFormat::Pretty, true);
+        assert!(styled.contains("\x1b[36mscript.log"));
+        assert!(styled.contains("guest\\u{1b}[2J\\u{9b}31m"));
+        for events in [true, false] {
+            let plain = format_log_line(text, events, LogFormat::Pretty, false);
+            assert_eq!(plain, "guest\\u{1b}[2J\\u{9b}31m");
+        }
     }
 
     #[test]
