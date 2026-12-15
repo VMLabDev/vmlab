@@ -190,6 +190,8 @@ pub struct QueueWorker {
     wake: Arc<Wake>,
     sender: mpsc::Sender<Command>,
     worker: Option<JoinHandle<()>>,
+    // Reset and snapshot barriers cannot return errors to the transport.
+    failure: Option<String>,
 }
 
 impl QueueWorker {
@@ -226,35 +228,65 @@ impl QueueWorker {
             wake,
             sender,
             worker: Some(worker),
+            failure: None,
         })
     }
 
-    fn send(&self, command: Command) {
-        self.sender
-            .send(command)
-            .expect("virtio queue worker is alive");
-        self.wake
-            .command
-            .write(1)
-            .expect("virtio queue worker command event is writable");
+    fn check_worker(&self) -> Result<(), DeviceError> {
+        if let Some(error) = &self.failure {
+            return Err(DeviceError::Other(error.clone()));
+        }
+        if self.worker.as_ref().is_none_or(JoinHandle::is_finished) {
+            return Err(DeviceError::Other("virtio queue worker stopped".into()));
+        }
+        Ok(())
     }
 
-    fn barrier(&self, quiesce: bool) {
+    fn send(&self, command: Command) -> Result<(), DeviceError> {
+        self.sender
+            .send(command)
+            .map_err(|_| DeviceError::Other("virtio queue worker stopped".into()))?;
+        // Only this thread writes the command counter. If it filled up,
+        // drain it and generate a fresh edge for the queued command.
+        if let Err(error) = self.wake.command.write(1) {
+            if error.kind() != std::io::ErrorKind::WouldBlock {
+                return Err(error.into());
+            }
+            self.wake.command.read()?;
+            self.wake.command.write(1)?;
+        }
+        Ok(())
+    }
+
+    fn record_failure(&mut self, result: Result<(), DeviceError>) {
+        if let Err(error) = result
+            && self.failure.is_none()
+        {
+            let message = format!("virtio queue worker command failed: {error}");
+            log::error!("{message}");
+            self.failure = Some(message);
+        }
+    }
+
+    fn barrier(&mut self, quiesce: bool) {
         let (done, wait) = mpsc::sync_channel(0);
-        self.send(if quiesce {
+        let command = if quiesce {
             Command::Quiesce(done)
         } else {
             Command::Barrier(done)
+        };
+        let result = self.send(command).and_then(|()| {
+            wait.recv().map_err(|_| {
+                DeviceError::Other("virtio queue worker stopped during barrier".into())
+            })
         });
-        wait.recv()
-            .expect("virtio queue worker completed its barrier");
+        self.record_failure(result);
     }
 }
 
 impl Drop for QueueWorker {
     fn drop(&mut self) {
-        let _ = self.sender.send(Command::Stop);
-        let _ = self.wake.command.write(1);
+        let _ = self.send(Command::Stop);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -289,6 +321,7 @@ impl VirtioDevice for QueueWorker {
         interrupt: Arc<dyn VirtioInterrupt>,
         queues: Vec<Queue>,
     ) -> Result<(), DeviceError> {
+        self.check_worker()?;
         self.device.lock().activate(mem, interrupt, queues)
     }
     fn queue_notify(&mut self, index: u16) {
@@ -314,15 +347,17 @@ impl Snapshot for QueueWorker {
         self.barrier(true);
     }
     fn resume_snapshot(&mut self) {
-        self.send(Command::Resume);
+        self.record_failure(self.send(Command::Resume));
     }
     fn state_id(&self) -> String {
         self.device.lock().state_id()
     }
     fn save_state(&self) -> Result<Vec<u8>, DeviceError> {
+        self.check_worker()?;
         self.device.lock().save_state()
     }
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
+        self.check_worker()?;
         self.device.lock().restore_state(state)
     }
 }
@@ -333,6 +368,58 @@ mod tests {
     use crate::virtio::{block::Block, testing::MemDisk};
     use std::sync::atomic::Ordering;
     use std::time::Duration;
+
+    fn block_worker() -> QueueWorker {
+        let block = Block::new("test", Box::new(MemDisk::new(4096)));
+        QueueWorker::new(Box::new(block)).unwrap()
+    }
+
+    #[test]
+    fn stopped_worker_refuses_snapshots_and_reactivation_without_panicking() {
+        struct Interrupt;
+        impl VirtioInterrupt for Interrupt {
+            fn notify_queue(&self, _: u16) {}
+            fn notify_config(&self) {}
+        }
+
+        let mut device = block_worker();
+        let state = device.save_state().unwrap();
+        device.sender.send(Command::Stop).unwrap();
+        device.wake.command.write(1).unwrap();
+        device.worker.take().unwrap().join().unwrap();
+
+        device.reset();
+        device.quiesce();
+        let error = device.save_state().unwrap_err().to_string();
+        assert!(error.contains("queue worker stopped"), "{error}");
+        device.resume_snapshot();
+        assert_eq!(device.restore_state(&state).unwrap_err().to_string(), error);
+        let mem = GuestMemory::from_ranges(&[(vm_memory::GuestAddress(0), 4096)]).unwrap();
+        let result = device.activate(mem, Arc::new(Interrupt), Vec::new());
+        assert_eq!(result.unwrap_err().to_string(), error);
+    }
+
+    #[test]
+    fn lost_barrier_reply_invalidates_the_snapshot() {
+        let mut device = block_worker();
+        // Accept the command but drop its reply, as on a worker panic.
+        let (sender, receiver) = mpsc::channel();
+        let original = std::mem::replace(&mut device.sender, sender);
+        let handle = std::thread::spawn(move || drop(receiver.recv().unwrap()));
+        device.quiesce();
+        device.sender = original;
+        handle.join().unwrap();
+        let error = device.save_state().unwrap_err().to_string();
+        assert!(error.contains("during barrier"), "{error}");
+    }
+
+    #[test]
+    fn full_command_counter_still_wakes_the_worker() {
+        let mut device = block_worker();
+        device.wake.command.write(u64::MAX - 1).unwrap();
+        device.quiesce();
+        device.save_state().unwrap();
+    }
 
     struct Slow {
         inner: Block,
