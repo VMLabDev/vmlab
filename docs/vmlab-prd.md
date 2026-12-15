@@ -259,6 +259,16 @@ A playbook run pushes config-weave and the playbook folder into one **guest dire
 
 `vmlab validate` (and implicitly every other verb) evaluates the lab file against the vmlab WCL schema and fails before any side effect on errors including: unknown attributes, missing templates, undeclared segment references, static IPs outside their segment's subnet, duplicate static IPs/MACs, a `depends_on` or `depends_on_provision` entry naming an undeclared machine or the machine itself, cycles within either key (the two are separate graphs: a loop that crosses them cannot deadlock, because starting a machine never waits for provisioning, and is allowed), missing script files, archless or malformed template references, `scratch` VMs missing `arch`/`profile`/`disk`, `secure_boot = true` on a VM whose firmware resolves to SeaBIOS (§5.2 — either value may have been inherited, so the message names the layer each came from), a `secure_boot_keys`/`secure_boot_vars` key store where secure boot is off (named the same way), both of those set on one block, or a `secure_boot_vars` file that does not exist, playbook variable names that are not WCL identifiers or are set twice on one block, a playbook `guest_dir` or `guest_bin` that is not absolute for the machine's guest family (a drive-letter path on Windows, `/…` on Linux and macOS, either where the family is unknown), a Windows `guest_bin` not ending in `.exe`, a playbook on a macOS guest naming no `guest_bin` (§5.3), and wscript compilation errors in all referenced scripts. The goal mirrors Config Weave: validation catches everything that can be caught without touching QEMU.
 
+Network validation (§9) requires a segment CIDR with zero host bits when
+`subnet` is set. Route gateways must be unicast hosts on the declared subnet.
+Validation skips gateway placement for automatically allocated subnets.
+DNS servers must be unicast hosts and can be reached through routing or NAT.
+Redirect targets must be unicast hosts and can be off-segment. A peer needs
+a valid host and optional port (1–65535). Lab and segment DNS records need
+valid names with an optional leading `*.`, and sinkhole patterns must be
+nonblank. A forward targets a machine with a NIC on its segment. The name
+`nat` is reserved whenever a NIC uses `nat = true`.
+
 Dev machines (§19) add four rules, all cross-block — the ones WCL's own
 decorator and schema validation structurally cannot see:
 
