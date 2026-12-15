@@ -1805,8 +1805,8 @@ impl HttpTransport {
         let Ok(registry) = reqwest::Url::parse(&self.base) else {
             return false;
         };
-        let secure = url.scheme() == "https"
-            || (url.scheme() == "http" && loopback_registry(&registry));
+        let secure =
+            url.scheme() == "https" || (url.scheme() == "http" && loopback_registry(&registry));
         secure
             && url.origin() == registry.origin()
             && url.username().is_empty()
@@ -1833,8 +1833,8 @@ impl HttpTransport {
 
     fn apply_auth_policy(&self, req: &mut reqwest::Request, token_realm: bool, redirected: bool) {
         let url = req.url();
-        let allowed = !redirected
-            && (self.credential_url(url) || (token_realm && self.allowed_realm(url)));
+        let allowed =
+            !redirected && (self.credential_url(url) || (token_realm && self.allowed_realm(url)));
         if !allowed {
             req.headers_mut().remove(reqwest::header::AUTHORIZATION);
         }
