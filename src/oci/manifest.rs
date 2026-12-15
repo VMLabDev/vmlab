@@ -12,7 +12,7 @@
 //! arch, mapping the store's `arch` dimension onto OCI's native
 //! multi-platform mechanism.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -418,7 +418,11 @@ impl Manifest {
             return Ok((Vec::new(), None));
         };
         let mut entries = Vec::new();
+        let mut seen = HashSet::new();
         for name in list.split(',').filter(|n| !n.is_empty()) {
+            if !seen.insert(name) {
+                bail!("duplicate variant `{name}` in the manifest");
+            }
             let key = format!("{}{name}", annotations::VARIANT_MANIFEST_PREFIX);
             let manifest = self.annotation(&key).ok_or_else(|| {
                 anyhow!("the manifest names variant `{name}` but not its manifest")
@@ -1047,6 +1051,14 @@ mod tests {
         // The base's own reassembly annotations are untouched.
         assert_eq!(m.whole_digest(), Some("sha256:ff"));
         assert_eq!(m.layers.len(), 2);
+
+        let mut duplicate = m.clone();
+        duplicate.annotations.as_mut().unwrap().insert(
+            annotations::VARIANTS.into(),
+            "standard,win3d,standard".into(),
+        );
+        let err = duplicate.variants().unwrap_err();
+        assert!(err.to_string().contains("duplicate variant `standard`"));
 
         let ann = m.annotations.as_mut().unwrap();
         ann.remove(&format!("{}win3d", annotations::VARIANT_MANIFEST_PREFIX));

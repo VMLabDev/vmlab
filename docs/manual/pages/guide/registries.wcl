@@ -36,7 +36,10 @@ page guide_registries {
     The qcow2 is split into fixed-size chunks, 512 MiB by default, each
     compressed with zstd and pushed as one ordered layer blob. The manifest's
     annotations record the chunk count, the chunk size, the total size and
-    the digest of the assembled, uncompressed image. A pull downloads the
+    the digest of the assembled, uncompressed image. Before downloading
+    chunks, vmlab checks manifest digests from the index, variant manifest
+    digests from the base and config blob digests from each manifest.
+    It rejects repeated variant names in the base manifest. A pull downloads the
     chunks, reassembles them in order and verifies the whole-image digest
     before installing to the store. Everything streams through bounded
     buffers, so a 64 GiB image never lands in memory.

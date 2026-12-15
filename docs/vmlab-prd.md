@@ -526,6 +526,10 @@ Templates are defined in `template {}` blocks — in a dedicated WCL file or alo
 
 Build flow: create working qcow2 → boot per template hardware → run build provision scripts → graceful shutdown → move qcow2 + metadata into the store under `<arch>/<name>/<version>/`. Metadata records both the baked `agent_version` and the host wscript-surface version used by embedded first-boot scripts. A failed build leaves nothing in the store.
 
+During working disk creation and sealing, `vmlab template stop` interrupts
+image conversion and hashing. The build waits for that I/O to stop before
+removing its working files. This also applies to hashing variant overlays.
+
 Each selected agent binary requires a readable `VERSION` beside it. A missing,
 blank, unreadable or `unknown` stamp fails the build with the path and rebuild
 command, including when another agent on the bootstrap ISO has a valid stamp.
@@ -576,6 +580,7 @@ Templates are distributable through standard OCI registries (GHCR, Docker Hub, H
 - **Registry limits.** Template and container pulls refuse a compressed layer total above `u64::MAX` bytes. Automatic versioning refuses a build when the next counter would exceed `u64::MAX`.
 - **Layout.** Config blob = template metadata (the recorded hardware, profile, agent version and wscript-surface version from `template.wcl`). Layers = the qcow2, **chunked**.
 - **Chunking.** The qcow2 is split into fixed-size chunks — **default 512 MiB, configurable** — each pushed as one ordered layer blob with a chunk media type, compressed (zstd). Manifest annotations record chunk count, chunk size, total size, and the digest of the assembled image; pull reassembles in order and verifies the whole-image digest before installing to the store. Sizing rationale: GHCR (the expected primary home for templates) enforces a 10 GB per-layer limit *and* a 10-minute per-upload timeout — the timeout, not the size cap, is the binding constraint on realistic upstream bandwidth, and 512 MiB clears it with wide margin while keeping parallel transfer and chunk-granularity retry/resume cheap.
+- **Manifest integrity.** Template pulls verify the digest of each manifest fetched by digest and each config blob before parsing it. A base manifest must list each variant name at most once.
 - **Multi-arch.** A registry tag may resolve through an **OCI image index** keyed by platform arch — mapping the store's `arch` dimension onto OCI's native multi-platform mechanism. Consistent with §6.2, arch is always explicit: `pull` requires `--arch` (or an unambiguous single-arch manifest) and never silently assumes the host arch.
 - **Addressing.** `vmlab template push/pull ghcr.io/<owner>/<name>:<version>` — registry tag = template version. Pulled templates land in the local store under their arch+name+version like any other; the originating reference is recorded in metadata, and with it the repository (`pulled_from`). The name and version are the publisher's statement, so a registry reference resolves only to a version pulled from its own repository or one built or imported locally, and a pull refuses a slot that holds a version pulled from another repository.
   The explicit registry is a DNS host, IPv4 address or bracketed IPv6 address with an optional port from 1 to 65535. A single-label host other than `localhost` requires a port. Repository segments start and end with ASCII letters or digits and allow interior `.`, `_` and `-`. Tags match `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}` and default to `latest`. Search skips malformed repository names and tags.

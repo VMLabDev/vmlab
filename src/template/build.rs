@@ -661,8 +661,7 @@ async fn build_variant(
     // store keeps it beside the base and must survive being moved, so the
     // reference becomes relative. `-u`: the bytes behind it are the same.
     super::qimg::rebase_unsafe(&disk0, super::store::VARIANT_BACKING).await?;
-    anyhow::ensure!(!control.cancel.is_cancelled(), "build cancelled");
-    let sha = super::store::sha256_file(&disk0).context("hashing the variant overlay")?;
+    let sha = hash_build_disk(&disk0, &control.cancel, "hashing the variant overlay").await?;
     let first_boot = v.first_boot.as_ref().or(def.first_boot.as_ref());
     let first_boot_script = match first_boot {
         Some(path) => {
@@ -1455,11 +1454,7 @@ async fn run_build(
             let standalone = matches!(seed_disk, SeedDisk::Image(_));
             // Flatten/copy into a standalone working qcow2 (resized up to the
             // requested disk size if larger).
-            cancelable(
-                &run.control.cancel,
-                seed_working_disk(src, standalone, &disk0),
-            )
-            .await?;
+            seed_working_disk(src, standalone, &disk0, &run.control.cancel).await?;
             if def.disk.is_some() {
                 let info = super::qimg::image_info(&disk0).await?;
                 if disk_size > info.virtual_size {
@@ -1648,13 +1643,10 @@ async fn seal_base(
     std::fs::create_dir_all(&staging)?;
     let sealed = staging.join("disk.qcow2");
     log("flattening sealed image\n".to_string());
-    super::qimg::convert_to_qcow2(disk0, &sealed).await?;
-    // The image operation runs on a blocking worker. Wait for it to release
-    // the working files before returning control to build cleanup.
-    anyhow::ensure!(!cancel.is_cancelled(), "build cancelled");
+    super::qimg::convert_build_disk(disk0, &sealed, cancel).await?;
 
     let info = super::qimg::image_info(&sealed).await?;
-    let sha = super::store::sha256_file(&sealed).context("hashing sealed image")?;
+    let sha = hash_build_disk(&sealed, cancel, "hashing sealed image").await?;
     // Embed the first-boot provision script (run on first instantiation, before
     // ready). It rides in the metadata, so the file is read relative to the
     // template root and baked in here (PRD §6.1).
@@ -1734,12 +1726,29 @@ enum SeedDisk {
 /// Copy a source image into the working disk, flattening its chain. A
 /// `standalone` source is the image a template definition names itself, and
 /// it is refused when it has a backing file.
-async fn seed_working_disk(src: &Path, standalone: bool, dest: &Path) -> Result<()> {
+async fn seed_working_disk(
+    src: &Path,
+    standalone: bool,
+    dest: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> Result<()> {
+    anyhow::ensure!(!cancel.is_cancelled(), "build cancelled");
     if standalone {
         refuse_backed_source(src)?;
     }
-    super::qimg::convert_to_qcow2(src, dest).await?;
-    Ok(())
+    super::qimg::convert_build_disk(src, dest, cancel).await
+}
+
+async fn hash_build_disk(
+    path: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+    context: &'static str,
+) -> Result<String> {
+    let path = path.to_owned();
+    super::blocking_build_io(cancel, move |check| {
+        super::store::sha256_file_checked(&path, check).context(context)
+    })
+    .await
 }
 
 /// Refuse a `qcow2` build source that names a backing file. Both image tools
@@ -2765,6 +2774,28 @@ mod tests {
     use crate::template::store::{DISK_FILE, TemplateStore};
     use std::path::Path;
 
+    #[test]
+    fn disk_hash_yields_to_stop_on_a_single_runtime_thread() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        runtime.block_on(async {
+            // Hold the only blocking worker so the first poll is deterministic.
+            let (release, wait) = std::sync::mpsc::channel();
+            let busy = tokio::task::spawn_blocking(move || wait.recv());
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let hash = super::hash_build_disk(tmp.path(), &cancel, "hashing");
+            tokio::pin!(hash);
+            assert!(futures::poll!(&mut hash).is_pending());
+            cancel.cancel();
+            release.send(()).unwrap();
+            busy.await.unwrap().unwrap();
+            assert_eq!(hash.await.unwrap_err().to_string(), "build cancelled");
+        });
+    }
+
     #[tokio::test]
     async fn a_stop_during_the_seal_installs_nothing() {
         use crate::template::qimg;
@@ -2803,6 +2834,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
             stop
         );
         assert!(!store.exists(&def.arch, &def.name, Some("1")));
+        assert!(!work.join("staging/disk.qcow2").exists());
         assert_eq!(result.unwrap_err().to_string(), "build cancelled");
     }
 
@@ -5012,7 +5044,8 @@ gpu "Nvidia1" { address = "0000:01:00.0"  default = true }
             .unwrap();
         let working = tmp.path().join("disk0.qcow2");
 
-        let err = super::seed_working_disk(&source, true, &working)
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let err = super::seed_working_disk(&source, true, &working, &cancel)
             .await
             .expect_err("a source with a backing file must not seed a working disk");
         assert!(
@@ -5022,7 +5055,7 @@ gpu "Nvidia1" { address = "0000:01:00.0"  default = true }
         assert!(!working.exists(), "no working disk may be written");
 
         // A store disk's chain is vmlab's own, and still flattens.
-        super::seed_working_disk(&source, false, &working)
+        super::seed_working_disk(&source, false, &working, &cancel)
             .await
             .unwrap();
         let info = qimg::image_info(&working).await.unwrap();
