@@ -1159,9 +1159,10 @@ configuration: `env {}` variables, `volume {}` binds and named volumes,
 `healthcheck {}`, and `nic {}` blocks identical to VM NICs.
 VM and container names share one namespace: DNS, `depends_on` waves,
 `forward { to = "name:port" }` targets, and configuration steps all resolve
-across both kinds. A container with no NICs is valid — air-gapped, still
-reachable via `exec`/`cp` over the agent channel — unless it declares
-volumes, which are network-mounted (validation error, mirroring §7.5).
+across both kinds. A container with no NICs is air-gapped and still
+reachable via `exec`/`cp` over the agent channel. Validation requires a NIC
+for port forwards and for volumes that fall back to SMB. If the host's
+`virtiofsd` can serve every volume, the volumes need no NIC.
 Within each container, `env` names and `volume` targets must each be unique.
 Both comparisons are case-sensitive. Validation compares absolute targets
 after collapsing repeated slashes and resolving `.` and `..` lexically,
@@ -1969,7 +1970,10 @@ traded away. **Snapshots are not a workspace backup**, and §19 says so plainly.
 @dev(workspace = "./src", workspace_guest = "C:\\src")
 ```
 
-The **host path is required** — the one fact only the lab author knows. The
+The **host path is required**. Use a relative path to an existing subdirectory
+of the lab root. Absolute paths, a leading `~` component and any `..` component
+are refused. Validation and the lab daemon both resolve symbolic links and
+require the result to be strictly below the lab root. The
 **guest path is optional**, defaulting from the profile (`C:\src` on Windows,
 `/src` on Linux, `/Users/Shared/src` on macOS, whose `/` is the sealed system
 volume). It need not exist: the syncer makes it before the watch
@@ -2561,7 +2565,7 @@ The guest family and the host session pick the protocol:
 
 | Guest | Host session | Protocol | Guest needs | Host needs |
 |---|---|---|---|---|
-| Linux | Wayland | waypipe | `waypipe` on the login's `PATH` | `waypipe` |
+| Linux | Wayland | waypipe | `waypipe` on the login's `PATH` | `waypipe` and Bubblewrap (`bwrap`) |
 | Linux | Wayland, host without waypipe | X11, through Xwayland | nothing | Xwayland (`DISPLAY` set) |
 | Linux | Wayland, guest without waypipe, `app_x11_fallback = true` | X11, through Xwayland | nothing | Xwayland (`DISPLAY` set) |
 | Linux | X11 | X11 | nothing | the X server |
@@ -2633,6 +2637,11 @@ connection (`guest/agent-proto/src/app.rs`):
   `waypipe --socket <it> server -- <argv>` as the login. Each connection waypipe
   makes is parked and announced to the host, which adopts it with
   `open_app_conn` and splices it to `waypipe client` on the host.
+  The CLI runs the client with `--no-gpu` under Bubblewrap in separate
+  namespaces with a clean environment, read-only system files and executable,
+  the selected compositor socket and a writable private session directory.
+  Sandbox startup failure ends the session without retrying outside the
+  sandbox or switching to X11.
 - **X11.** The agent claims the first free display from `:10` up, listening on
   both its abstract and its path socket, and writes an Xauthority file holding
   a cookie the CLI minted for this session. It starts the program as the login
@@ -3104,7 +3113,11 @@ shape and position, resizes, keys by QEMU qcode and an absolute pointer. Screens
 OCR, image matching, `send_keys`, `type_text` and the mouse use it, and so
 does the console recorder (§11.1), which reconnects across a restart or a
 restore like it does to RFB and draws the guest's own pointer where the guest
-puts it. vmlab-hv serves RFB on `vnc.sock` beside it for human viewers, so
+puts it. Scripted input uses the native socket even for a VNC input profile.
+Once a chord, click or drag starts, the daemon finishes the release even if
+the caller cancels. A disconnect releases that connection's held input.
+RFB pointer motion reports button changes only, with wheel steps handled
+separately. vmlab-hv serves RFB on `vnc.sock` beside it for human viewers, so
 `vmlab console` and `gui = true` work unchanged. An RFB connection requests
 CPU copies of frames only after the viewer sends ClientInit. The RFB server
 ignores keysyms outside its US keyboard map and logs a warning on the first

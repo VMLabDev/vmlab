@@ -5,8 +5,9 @@
 //! The waypipe client listens and the server connects, once per Wayland
 //! client connection (`research.md` §A1), so the guest's connections arrive
 //! as `pending` records and each is spliced to a fresh connection here. The
-//! client reaches the compositor through the `WAYLAND_DISPLAY` it inherits.
+//! client sees only the selected compositor socket from the desktop session.
 
+use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -25,6 +26,7 @@ const SOCKET_TIMEOUT: Duration = Duration::from_secs(10);
 /// §A2).
 pub fn client_args(socket: &Path) -> Vec<String> {
     vec![
+        "--no-gpu".into(),
         "--compress".into(),
         "lz4".into(),
         "--socket".into(),
@@ -44,10 +46,69 @@ pub struct Client {
 impl Client {
     /// Start the client and wait for its socket to appear.
     pub async fn start(bin: &Path, verbose: bool) -> Result<Self> {
+        let mut display = PathBuf::from(
+            std::env::var_os("WAYLAND_DISPLAY").context("WAYLAND_DISPLAY is not set")?,
+        );
+        if display.is_relative() {
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+                .context("a relative WAYLAND_DISPLAY needs XDG_RUNTIME_DIR")?;
+            display = Path::new(&runtime).join(display);
+        }
+        Self::start_on(bin, verbose, &display).await
+    }
+
+    async fn start_on(bin: &Path, verbose: bool, display: &Path) -> Result<Self> {
+        if !display.metadata()?.file_type().is_socket() {
+            bail!("{} is not a Wayland socket", display.display());
+        }
         let dir = super::private_dir()?;
         let socket = dir.path().join("wp.sock");
-        let mut child = tokio::process::Command::new(bin)
-            .args(client_args(&socket))
+        // The guest controls the input to this parser. Give it system runtime
+        // files, the executable, and two endpoints, never the whole runtime
+        // directory (which also holds the session bus and other agents).
+        let mut child = tokio::process::Command::new("bwrap")
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("XDG_RUNTIME_DIR", "/session")
+            .env("WAYLAND_DISPLAY", "/display")
+            .args([
+                "--unshare-all",
+                "--new-session",
+                "--die-with-parent",
+                "--cap-drop",
+                "ALL",
+                "--chdir",
+                "/",
+                "--dev",
+                "/dev",
+                "--proc",
+                "/proc",
+                "--tmpfs",
+                "/tmp",
+                "--ro-bind",
+                "/usr",
+                "/usr",
+                "--ro-bind-try",
+                "/bin",
+                "/bin",
+                "--ro-bind-try",
+                "/lib",
+                "/lib",
+                "--ro-bind-try",
+                "/lib64",
+                "/lib64",
+                "--ro-bind-try",
+                "/etc/ld.so.cache",
+                "/etc/ld.so.cache",
+                "--ro-bind",
+            ])
+            .arg(bin.canonicalize().context("locating host waypipe")?)
+            .args(["/waypipe", "--ro-bind"])
+            .arg(display)
+            .args(["/display", "--bind"])
+            .arg(dir.path())
+            .args(["/session", "--", "/waypipe"])
+            .args(client_args(Path::new("/session/wp.sock")))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(if verbose {
@@ -57,11 +118,11 @@ impl Client {
             })
             .kill_on_drop(true)
             .spawn()
-            .with_context(|| format!("starting `{}`", bin.display()))?;
+            .context("starting the waypipe sandbox (bubblewrap required)")?;
         let deadline = tokio::time::Instant::now() + SOCKET_TIMEOUT;
         while !socket.exists() {
             if let Some(status) = child.try_wait()? {
-                bail!("the host's waypipe client exited before it listened ({status})");
+                bail!("waypipe sandbox exited before listening ({status}), try --verbose");
             }
             if tokio::time::Instant::now() >= deadline {
                 bail!(
@@ -107,11 +168,14 @@ mod tests {
     use super::*;
 
     async fn start_fake_client(bin: &Path, verbose: bool) -> Client {
+        let runtime = tempfile::tempdir().unwrap();
+        let display = runtime.path().join("display");
+        let _listener = std::os::unix::net::UnixListener::bind(&display).unwrap();
         // A parallel test's fork can inherit fs::write's handle until exec
         // or exit, even though our writer is already closed. Retry only
         // ETXTBSY, and keep both the attempts and their delay bounded.
         for attempt in 0..50 {
-            match Client::start(bin, verbose).await {
+            match Client::start_on(bin, verbose, &display).await {
                 Ok(client) => return client,
                 Err(error)
                     if attempt < 49
@@ -179,6 +243,7 @@ mod tests {
         assert_eq!(
             client_args(Path::new("/run/user/1000/vmlab-app-x/wp.sock")),
             [
+                "--no-gpu",
                 "--compress",
                 "lz4",
                 "--socket",
@@ -195,14 +260,22 @@ mod tests {
     async fn adopted_connections_reach_the_clients_socket() {
         let scratch = tempfile::tempdir().unwrap();
         let fake = scratch.path().join("waypipe");
-        // Listens on the `--socket` argument and echoes one line back.
+        // Connect to the compositor, then check whether the original host
+        // path of the executable is visible outside its read-only mount.
         std::fs::write(
             &fake,
             "#!/usr/bin/env python3\n\
-             import socket, sys\n\
+             import os, socket, sys\n\
+             assert '--no-gpu' in sys.argv\n\
+             assert 'HOME' not in os.environ and 'DISPLAY' not in os.environ\n\
+             assert not os.path.exists('/dev/dri')\n\
+             compositor = socket.socket(socket.AF_UNIX)\n\
+             compositor.connect(os.environ['WAYLAND_DISPLAY'])\n\
              path = sys.argv[sys.argv.index('--socket') + 1]\n\
              s = socket.socket(socket.AF_UNIX); s.bind(path); s.listen(1)\n\
-             c, _ = s.accept(); c.sendall(c.recv(64)); c.close()\n",
+             c, _ = s.accept()\n\
+             probe = c.recv(4096)\n\
+             c.sendall(b'leak!' if os.path.exists(probe) else b'hello'); c.close()\n",
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -216,7 +289,8 @@ mod tests {
         let (mut ours, theirs) = UnixStream::pair().unwrap();
         let splice = tokio::spawn(client.adopter()(theirs));
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        ours.write_all(b"hello").await.unwrap();
+        let probe = fake.as_os_str().as_encoded_bytes();
+        ours.write_all(probe).await.unwrap();
         let mut back = [0u8; 5];
         ours.read_exact(&mut back).await.unwrap();
         assert_eq!(&back, b"hello");

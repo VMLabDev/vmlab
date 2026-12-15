@@ -10,6 +10,7 @@ use super::hypervisor::{
 };
 use super::model::*;
 use super::{Issue, IssueList};
+use crate::labd::share_plan::{HostVirtiofsd, Transport, container_volume_transport};
 use crate::profiles::{GuestOs, Profile};
 use crate::qemu::resolve::{
     Layer, default_profile, effective_profile_name, key_store_conflict, nested_cpu_model_conflict,
@@ -28,6 +29,11 @@ use crate::template::meta::Purpose;
 /// about hardware have to resolve it first — a VM's firmware or secure boot
 /// may have been inherited from either layer (§5.2).
 pub trait ValidationContext {
+    /// Container volumes use the host daemon even when VMs serve virtiofs in process.
+    fn container_virtiofsd(&self) -> HostVirtiofsd {
+        HostVirtiofsd::Absent
+    }
+
     fn check_apple_smc_osk(&self) -> Result<(), String> {
         Err(super::host::APPLE_SMC_OSK_REQUIRED.into())
     }
@@ -511,12 +517,19 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             ));
         }
 
-        if !c.volumes.is_empty() && c.nics.is_empty() {
+        if c.nics.is_empty()
+            && !c.volumes.is_empty()
+            && container_volume_transport(
+                ctx.container_virtiofsd(),
+                c.volumes.iter().any(|v| v.read_only),
+            ) == Transport::Smb
+        {
             issues.push(Issue::at(
                 c.span,
                 format!(
-                    "container \"{}\" declares volumes but has no NICs — volumes mount over \
-                     the network from the segment gateway (PRD §18)",
+                    "container \"{}\" declares volumes but has no NICs — SMB volumes need a \
+                     segment gateway. Add a NIC or install virtiofsd with support for all \
+                     declared volumes (PRD §18)",
                     c.name
                 ),
             ));
@@ -2575,13 +2588,8 @@ fn check_dev_arguments(
     issues: &mut IssueList,
 ) {
     if let Some(workspace) = &dev.workspace {
-        let host = root.join(workspace);
-        if !host.is_dir() {
-            issues.push(Issue::at(
-                dev.span,
-                format!("@dev workspace {} is not a directory", workspace.display()),
-            ));
-        } else if let Some(problem) = share_over_lab_state(root, &host) {
+        let state = crate::paths::lab_local_dir(root);
+        if let Err(problem) = crate::dev::workspace_root(root, workspace, &state) {
             issues.push(Issue::at(dev.span, format!("@dev workspace: {problem}")));
         }
     }
@@ -2746,6 +2754,7 @@ pub(crate) mod tests {
     /// template's recorded hardware supplied by the test — what the
     /// resolved-hardware checks need to resolve against (§5.2).
     struct Hardware {
+        virtiofsd: HostVirtiofsd,
         profiles: crate::profiles::ProfileSet,
         meta: Option<TemplateMeta>,
         host: crate::config::host::HostConfig,
@@ -2760,6 +2769,7 @@ pub(crate) mod tests {
             Self {
                 profiles: crate::profiles::ProfileSet::shipped().expect("shipped profiles"),
                 meta: Some(meta),
+                virtiofsd: HostVirtiofsd::Absent,
                 host: Default::default(),
             }
         }
@@ -2768,12 +2778,16 @@ pub(crate) mod tests {
             Self {
                 profiles: crate::profiles::ProfileSet::shipped().expect("shipped profiles"),
                 meta: None,
+                virtiofsd: HostVirtiofsd::Absent,
                 host: Default::default(),
             }
         }
     }
 
     impl ValidationContext for Hardware {
+        fn container_virtiofsd(&self) -> HostVirtiofsd {
+            self.virtiofsd
+        }
         fn check_apple_smc_osk(&self) -> Result<(), String> {
             self.host
                 .apple_smc_osk
@@ -4034,8 +4048,26 @@ lab "l" {{
                 "{workspace} → {es:#?}"
             );
         }
-        // A directory beside the state directory is what a workspace is.
-        for workspace in ["src", "./src"] {
+        // N10: these paths reach directories that do not overlap state.
+        let outside = root.path().join("lab-other");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::create_dir(lab_root.join("~")).unwrap();
+        std::os::unix::fs::symlink(&outside, lab_root.join("escape")).unwrap();
+        std::os::unix::fs::symlink("src", lab_root.join("alias")).unwrap();
+        for workspace in [
+            outside.to_str().unwrap(),
+            "../lab-other",
+            "escape",
+            "~",
+            "src/../src",
+        ] {
+            let es = dev_errs(workspace);
+            assert!(
+                es.iter().any(|m| m.contains("below the lab root")),
+                "{workspace} → {es:#?}"
+            );
+        }
+        for workspace in ["src", "./src", "alias"] {
             let es = dev_errs(workspace);
             assert!(es.is_empty(), "{workspace} → {es:#?}");
         }
@@ -5333,6 +5365,39 @@ lab "l" {
 }"#,
         );
         assert!(es.is_empty(), "{es:#?}");
+    }
+
+    #[test]
+    fn container_volumes_need_a_nic_only_for_smb() {
+        use HostVirtiofsd::{Absent, Full, WritableOnly};
+
+        let mut host = Hardware::blank();
+        for (daemon, read_only, needs_nic) in [
+            (Absent, false, true),
+            (WritableOnly, false, false),
+            (WritableOnly, true, true),
+            (Full, true, false),
+        ] {
+            host.virtiofsd = daemon;
+            let file = lab(&format!(
+                r#"import <vmlab.wcl>
+lab "l" {{
+  container "c" {{ image = "alpine" cpus = 1 memory = 512MiB
+    volume {{ name = "data" target = "/data" }}
+    volume {{ name = "assets" target = "/assets" read_only = {read_only} }}
+  }}
+}}"#
+            ));
+            let issues = validate(&file, &host);
+            assert_eq!(
+                issues.len(),
+                usize::from(needs_nic),
+                "{daemon:?}: {issues:?}"
+            );
+            if needs_nic {
+                assert!(issues[0].message.contains("SMB volumes"), "{issues:?}");
+            }
+        }
     }
 
     #[test]
