@@ -92,7 +92,7 @@ SRC
     li "`profile`, if set, names a known profile. `cpus` and `memory` both resolve through the container block, then the profile; a container that neither declares a size nor names a profile supplying one is an error rather than a guess."
     li "An `:idle` container cannot declare `entrypoint`, `command` or a `healthcheck`."
     li "A container with `port {}` blocks needs at least one NIC; forwards need a segment to reach it over."
-    li "A container with `volume {}` blocks needs at least one NIC; volumes mount over the network from the segment gateway."
+    li "Volumes need no NIC when the host's `virtiofsd` can serve them all. If it is missing or lacks `--readonly` for a read-only volume, all volumes use SMB and the container needs at least one NIC."
     li "Every name in `depends_on` and `depends_on_provision` exists and is not the container itself, and neither key forms a cycle across VMs and containers. A loop that crosses from one key to the other is allowed."
     li "`clock` is `host`, `snapshot`, or an RFC 3339 date-time such as `2020-01-01T00:00:00Z`."
     li "`login {}` blocks are judged against the Linux family regardless of the profile named: `elevated` is rejected and `password` is optional."
