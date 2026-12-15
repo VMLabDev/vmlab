@@ -137,11 +137,7 @@ impl Shared {
         {
             self.pending.remove(index);
         }
-        if let Some(old) = self
-            .pending
-            .iter_mut()
-            .rev()
-            .find(|old| old.id == msg.id)
+        if let Some(old) = self.pending.iter_mut().rev().find(|old| old.id == msg.id)
             && old.event == msg.event
             && (msg.event != EV_PORT_OPEN || old.value == msg.value)
         {
