@@ -143,11 +143,20 @@ pub enum Privilege {
 
 /// One hart owns its architectural state and reservation. RAM sharing belongs
 /// to the Memory implementation; no CPU state is stored in process globals.
+///
+/// An execution error from [`Self::step`], [`Self::run`] or [`Self::run_until_store`]
+/// stops the hart. Guest traps handled by the model are successful steps.
+/// Completed instructions still count in `steps`. The failing instruction may
+/// have changed registers, memory or devices. There is no rollback and the
+/// PC and clock may reflect partial execution. Inspect the state for diagnosis,
+/// then discard the hart unless you can restore a consistent state.
+/// Execution returns [`crate::Error::HartFailed`] until [`Self::set_pc`].
 pub struct Riscv64<M> {
     pub interpreter: Interpreter<'static, M>,
     pub steps: u64,
     pub specialize: bool,
     pub specialization_stats: SpecializationStats,
+    failed: bool,
     traces: BTreeMap<u64, Vec<crate::trace::Trace>>,
     cache: Cost,
     cache_clock: u64,
@@ -180,6 +189,7 @@ impl<M: Memory> Riscv64<M> {
             steps: 0,
             specialize: false,
             specialization_stats: SpecializationStats::default(),
+            failed: false,
             traces: BTreeMap::new(),
             cache: Cost::default(),
             cache_clock: 0,
@@ -188,7 +198,10 @@ impl<M: Memory> Riscv64<M> {
     pub fn pc(&self) -> Result<u64> {
         self.interpreter.globals["zPC"].u64()
     }
+    /// Set both PCs and allow execution again. After an error the caller
+    /// must first repair all other state, including any external effects.
     pub fn set_pc(&mut self, pc: u64) {
+        self.failed = false;
         self.interpreter
             .globals
             .insert("zPC".into(), Value::bits(64, pc));
@@ -246,7 +259,15 @@ impl<M: Memory> Riscv64<M> {
     }
     /// Executes fetch, translation, decode, semantics and trap entry from Sail.
     /// Returns true if the hart is waiting rather than advancing its PC.
+    /// On error the hart stops as described on [`Riscv64`].
     pub fn step(&mut self) -> Result<bool> {
+        if self.failed {
+            return Err(crate::Error::HartFailed);
+        }
+        self.step_inner().inspect_err(|_| self.failed = true)
+    }
+
+    fn step_inner(&mut self) -> Result<bool> {
         self.interpreter.fetch_address = None;
         // The budget bounds this instruction, not the guest's lifetime: a hart
         // that has run for hours gets the same allowance as a fresh one.
@@ -271,7 +292,11 @@ impl<M: Memory> Riscv64<M> {
     }
 
     /// Run up to `limit` guest instructions, stopping if the hart waits.
+    /// On error the hart stops as described on [`Riscv64`].
     pub fn run(&mut self, limit: u64) -> Result<(u64, bool)> {
+        if self.failed {
+            return Err(crate::Error::HartFailed);
+        }
         if self.specialize {
             self.interpreter.globals.begin_native();
         }
@@ -279,7 +304,7 @@ impl<M: Memory> Riscv64<M> {
         if self.specialize {
             self.interpreter.globals.end_native();
         }
-        result
+        result.inspect_err(|_| self.failed = true)
     }
 
     fn run_inner(&mut self, limit: u64) -> Result<(u64, bool)> {
@@ -293,7 +318,7 @@ impl<M: Memory> Riscv64<M> {
                 self.specialized_run((limit - (self.steps - start)).min(256) as u32, pc_slot)?
                     .1
             } else {
-                self.step()?
+                self.step_inner()?
             };
             if waiting || self.interpreter.watch_hit {
                 return Ok((self.steps - start, waiting));
@@ -304,6 +329,7 @@ impl<M: Memory> Riscv64<M> {
 
     /// Stop after the guest instruction that stores across `address`. The
     /// watched byte is not read, so this also preserves MMIO access ordering.
+    /// On error the hart stops as described on [`Riscv64`].
     pub fn run_until_store(&mut self, limit: u64, address: u64) -> Result<(u64, bool)> {
         self.interpreter.watch_store = Some(address);
         self.interpreter.watch_hit = false;
