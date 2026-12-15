@@ -505,7 +505,7 @@ async fn onto_host(
                 Err(e) => Err(anyhow::Error::new(e).context(format!("creating {path}"))),
             }
         }
-        Action::PutFile { side, digest, .. } => place_on_host(&host_path, |temp| {
+        Action::PutFile { side, digest, .. } => place_on_host(&host_path, expected, Kind::File, digest, |temp| {
             let temp = temp.to_path_buf();
             let remote = join_guest(&target.guest_root, path);
             async move {
@@ -525,7 +525,7 @@ async fn onto_host(
             side,
             digest,
             ..
-        } => place_on_host(&host_path, |temp| {
+        } => place_on_host(&host_path, expected, Kind::Symlink, digest, |temp| {
             let temp = temp.to_path_buf();
             async move {
                 // Verbatim, and never followed. A guest-side link to
@@ -598,8 +598,8 @@ async fn receiving_side(
     }
 }
 
-/// Revalidation narrows the external-writer race; it is not a filesystem
-/// compare-and-swap. The syncer serializes its own scan/apply passes separately.
+/// Check the planned state both before publication and on the entry
+/// actually displaced by an exchange.
 async fn verify_copy(
     guest: &dyn GuestFs,
     target: &Target,
@@ -718,9 +718,10 @@ fn verify_host_contents(path: &std::path::Path, kind: Kind, digest: &str) -> any
         use rustix::fs::{Mode, OFlags, open};
         let file = std::fs::File::from(open(
             path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
             Mode::empty(),
         )?);
+        anyhow::ensure!(file.metadata()?.is_file(), "expected a regular file");
         crate::hashing::feed(file, &mut hash)?;
         hex::encode(hash.finalize())
     };
@@ -791,11 +792,18 @@ async fn place_in_guest(
     expected: Option<&State>,
 ) -> anyhow::Result<()> {
     let rel = action.path();
-    let temp = temp_beside(guest_path, guest.windows_names());
-    // A temp left by an earlier attempt is not an obstacle: the name is
-    // derived from the path, so the previous pass's leftovers are this pass's
-    // to clear.
-    let _ = guest.remove(&temp).await;
+    let mut scratch = temp_beside(rel, guest.windows_names());
+    if expected.is_some() {
+        // After an interrupted exchange this name may hold a user's edit.
+        scratch.push_str(&format!(".{:032x}", rand::random::<u128>()));
+    }
+    let temp = if expected.is_some() {
+        join_guest(&target.guest_root, &scratch)
+    } else {
+        let temp = temp_beside(guest_path, guest.windows_names());
+        let _ = guest.remove(&temp).await;
+        temp
+    };
     let written = match what {
         Placing::File => {
             let source = host_path(&target.host_root, rel)?;
@@ -841,11 +849,36 @@ async fn place_in_guest(
         let _ = guest.remove(&temp).await;
         return Err(e);
     }
-    if let Err(e) = guest.rename(&temp, guest_path).await {
+    let Some(old) = expected else {
+        if let Err(e) = guest.install(&temp, guest_path, false).await {
+            let _ = guest.remove(&temp).await;
+            return Err(e);
+        }
+        return Ok(());
+    };
+    // An RPC error can mean a lost reply. Never blindly unlink the temp
+    // once an exchange has been issued.
+    guest.install(&temp, guest_path, true).await?;
+    if let Err(e) = verify_copy(guest, target, &scratch, Direction::ToGuest, Some(old)).await {
+        let (kind, digest) = match action {
+            Action::PutFile { digest, .. } => (Kind::File, digest),
+            Action::PutSymlink { digest, .. } => (Kind::Symlink, digest),
+            _ => unreachable!(),
+        };
+        // Check both sides of rollback too. A second save must survive
+        // even if it lands while we are restoring the first one.
+        let restore = async {
+            verified_receiving_side(guest, target, rel, Direction::ToGuest, kind, digest).await?;
+            guest.install(&temp, guest_path, true).await?;
+            verified_receiving_side(guest, target, &scratch, Direction::ToGuest, kind, digest).await
+        };
+        if let Err(restore) = restore.await {
+            anyhow::bail!("{e:#}, recovery entry at {temp}: {restore:#}");
+        }
         let _ = guest.remove(&temp).await;
         return Err(e);
     }
-    Ok(())
+    guest.remove(&temp).await
 }
 
 /// The same discipline against the canonical copy: `write` fills a temp beside
@@ -855,7 +888,13 @@ async fn place_in_guest(
 /// that survives `destroy`, so a reader catching it half-written — a host-side
 /// `cargo build`, a `git status`, the developer's own editor — is reading the
 /// one copy nothing re-derives.
-async fn place_on_host<F, Fut>(host_path: &std::path::Path, write: F) -> anyhow::Result<()>
+async fn place_on_host<F, Fut>(
+    host_path: &std::path::Path,
+    expected: Option<&State>,
+    kind: Kind,
+    digest: &str,
+    write: F,
+) -> anyhow::Result<()>
 where
     F: FnOnce(&std::path::Path) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<()>>,
@@ -870,17 +909,41 @@ where
     let reservation = tempfile::Builder::new()
         .prefix(TEMP_PREFIX)
         .tempfile_in(dir)?;
-    let temp = reservation.into_temp_path();
+    let mut temp = reservation.into_temp_path();
     // Reserve a unique name before handing it to file or symlink creation.
     std::fs::remove_file(&temp)?;
-    if let Err(e) = write(&temp).await {
-        let _ = std::fs::remove_file(&temp);
+    write(&temp).await?;
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    let Some(old) = expected else {
+        renameat_with(CWD, &*temp, CWD, host_path, RenameFlags::NOREPLACE)?;
+        return Ok(());
+    };
+    let exchange = |path: &std::path::Path| {
+        renameat_with(CWD, path, CWD, host_path, RenameFlags::EXCHANGE)
+    };
+    exchange(&temp)?;
+    temp.disable_cleanup(true);
+    let checked = (|| {
+        let meta = std::fs::symlink_metadata(&temp)?;
+        anyhow::ensure!(
+            Side::new(host_size(&meta, &temp, old.kind), mtime_ns(&meta)) == old.side(),
+            "destination changed during rename"
+        );
+        verify_host_contents(&temp, old.kind, old.digest.as_deref().unwrap_or_default())
+    })();
+    if let Err(e) = checked {
+        let restore = (|| {
+            verify_host_contents(host_path, kind, digest)?;
+            exchange(&temp)?;
+            verify_host_contents(&temp, kind, digest)
+        })();
+        if let Err(restore) = restore {
+            anyhow::bail!("{e:#}, recovery entry at {}: {restore:#}", temp.display());
+        }
+        temp.disable_cleanup(false);
         return Err(e);
     }
-    if let Err(e) = std::fs::rename(&temp, host_path) {
-        let _ = std::fs::remove_file(&temp);
-        return Err(anyhow::Error::new(e).context(format!("writing {}", host_path.display())));
-    }
+    std::fs::remove_file(&temp)?;
     Ok(())
 }
 
@@ -1096,6 +1159,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn guest_save_at_install_survives_creation_and_replacement() {
+        for replace in [false, true] {
+            let dir = workspace(&[("a.txt", "original")]);
+            let guest = FakeGuest::new();
+            let mut ledger = ledger_for(dir.path());
+            if replace {
+                pass(dir.path(), &guest, &mut ledger).await;
+            }
+            let before = ledger.entries.clone();
+            std::fs::write(dir.path().join("a.txt"), "host edit").unwrap();
+            guest.edit_before_rename("late guest edit");
+            let done = pass(dir.path(), &guest, &mut ledger).await;
+            assert_eq!(done.failures.len(), 1, "{done:?}");
+            assert_eq!(ledger.entries, before);
+            assert_eq!(guest.text("/src/a.txt").as_deref(), Some("late guest edit"));
+            assert!(!guest.paths().iter().any(|p| p.contains(TEMP_PREFIX)));
+        }
+    }
+
+    #[tokio::test]
+    async fn host_save_at_exchange_survives_even_with_matching_stat() {
+        let dir = workspace(&[("a.txt", "original")]);
+        let path = dir.path().join("a.txt");
+        let meta = std::fs::metadata(&path).unwrap();
+        let old = State {
+            kind: Kind::File,
+            size: meta.len(),
+            mtime_ns: mtime_ns(&meta),
+            digest: Some(super::super::scan::digest_of_target("original")),
+            target: None,
+            oversize: false,
+        };
+        let digest = super::super::scan::digest_of_target("incoming");
+        let result = place_on_host(&path, Some(&old), Kind::File, &digest, |temp| {
+            let temp = temp.to_owned();
+            let dest = path.clone();
+            async move {
+                std::fs::write(temp, "incoming")?;
+                std::fs::write(&dest, "new edit")?;
+                std::fs::File::open(dest)?.set_modified(meta.modified()?)?;
+                Ok(())
+            }
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "new edit");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
     async fn post_rename_edits_are_not_recorded_under_the_transferred_digest() {
         let dir = workspace(&[("a.txt", "host contents")]);
         let guest = FakeGuest::new();
@@ -1165,7 +1278,7 @@ mod tests {
         let (second_ready, second_wait) = tokio::sync::oneshot::channel();
         let (first_done, done_wait) = tokio::sync::oneshot::channel();
         let first = async {
-            let result = place_on_host(&path, |temp| {
+            let result = place_on_host(&path, None, Kind::File, "", |temp| {
                 let temp = temp.to_path_buf();
                 async move {
                     std::fs::write(temp, "first complete")?;
@@ -1181,7 +1294,7 @@ mod tests {
         };
         let second = async {
             first_wait.await.unwrap();
-            place_on_host(&path, |temp| {
+            place_on_host(&path, None, Kind::File, "", |temp| {
                 let temp = temp.to_path_buf();
                 async move {
                     let mut file = std::fs::File::create(temp)?;
@@ -1197,8 +1310,8 @@ mod tests {
         let ((first, observed), second) = tokio::join!(first, second);
         assert!(first.is_ok(), "{first:?}");
         assert_eq!(observed, "first complete");
-        assert!(second.is_ok(), "{second:?}");
-        assert_eq!(std::fs::read_to_string(path).unwrap(), "second complete");
+        assert!(second.is_err(), "{second:?}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "first complete");
     }
 
     /// The acceptance case: a declared workspace appears in the guest, whole.

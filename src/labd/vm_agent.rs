@@ -2518,8 +2518,21 @@ impl FileOps {
         }
     }
 
-    /// Rename, overwriting `to` where the guest OS allows it. The atomic half
-    /// of every workspace apply (§19.6).
+    pub async fn install(&self, from: &str, to: &str, exchange: bool) -> Result<()> {
+        self.inner
+            .expect_ok(
+                Op::Install {
+                    from: from.to_string(),
+                    to: to.to_string(),
+                    exchange,
+                },
+                &[],
+            )
+            .await
+            .with_context(|| format!("installing {from} → {to}"))
+    }
+
+    /// Rename, overwriting `to` where the guest OS allows it.
     pub async fn rename(&self, from: &str, to: &str) -> Result<()> {
         self.inner
             .expect_ok(
@@ -2868,6 +2881,7 @@ fn op_label(op: &Op) -> String {
         Op::Rmdir { path } => format!("the rmdir of {path}"),
         Op::Remove { path } => format!("the removal of {path}"),
         Op::Rename { from, to } => format!("the rename of {from} to {to}"),
+        Op::Install { from, to, .. } => format!("the installation of {from} at {to}"),
         Op::Realpath { path } => format!("the realpath of {path}"),
         Op::Symlink { link, .. } => format!("the symlink at {link}"),
         Op::Readlink { path } => format!("the readlink of {path}"),

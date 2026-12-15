@@ -133,6 +133,14 @@ pub enum Op {
     /// Rename, answering [`Reply::Ok`]. Overwrites an existing `to` where the
     /// guest OS allows it.
     Rename { from: String, to: String },
+    /// Publish only to a vacant name, or exchange two existing names so
+    /// the caller can verify the displaced entry. A separate opcode keeps
+    /// old agents from silently falling back to overwriting Rename.
+    Install {
+        from: String,
+        to: String,
+        exchange: bool,
+    },
     /// Canonicalise `path`, answering [`Reply::Name`]. The one a host
     /// could not have invented for itself: it has to work on a Windows drive
     /// letter.
