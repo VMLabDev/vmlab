@@ -2024,7 +2024,9 @@ impl HttpTransport {
     async fn realm_client(&self, realm: &reqwest::Url) -> Result<reqwest::Client> {
         let host = realm.host_str().context("missing token realm host")?;
         let name = host.trim_start_matches('[').trim_end_matches(']');
-        let port = realm.port_or_known_default().context("missing realm port")?;
+        let port = realm
+            .port_or_known_default()
+            .context("missing realm port")?;
         let addresses: Vec<_> = tokio::net::lookup_host((name, port)).await?.collect();
         ensure!(
             !addresses.is_empty() && addresses.iter().all(|a| public_realm_ip(a.ip())),
@@ -2716,7 +2718,11 @@ mod tests {
             ] {
                 let request = transport.token_request(&challenge).unwrap();
                 assert_eq!(request.url().as_str(), realm);
-                assert!(!request.headers().contains_key(reqwest::header::AUTHORIZATION));
+                assert!(
+                    !request
+                        .headers()
+                        .contains_key(reqwest::header::AUTHORIZATION)
+                );
             }
         }
     }
