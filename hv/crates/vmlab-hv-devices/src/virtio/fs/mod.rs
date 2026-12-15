@@ -4,6 +4,8 @@
 
 pub mod device;
 pub mod fuse;
+#[cfg(test)]
+pub mod fuzzing;
 pub mod passthrough;
 pub mod vhost_user;
 
