@@ -216,6 +216,8 @@ pub struct Core {
     /// The source framebuffer as last painted; `None` before the first
     /// `DesktopSize` or connection told us a size.
     fb: Option<RgbImage>,
+    /// Keep the current picture and its overlay mapping until new pixels arrive.
+    pending_size: Option<Size>,
     /// Whether `fb` changed since `scaled` was computed.
     fb_dirty: bool,
     /// The letterboxed, scaled source — the frame without overlays.
@@ -261,6 +263,7 @@ impl Core {
             settings,
             dt,
             fb: None,
+            pending_size: None,
             fb_dirty: false,
             scaled: None,
             dirty_area: 0,
@@ -360,14 +363,11 @@ impl Core {
     }
 
     fn resize(&mut self, w: u16, h: u16) {
-        let same = self
-            .fb
-            .as_ref()
-            .is_some_and(|fb| fb.width() == u32::from(w) && fb.height() == u32::from(h));
-        if !same {
-            self.fb = Some(RgbImage::new(u32::from(w.max(1)), u32::from(h.max(1))));
-            // Keep `scaled` as it is: the old picture holds until new pixels
-            // arrive (D6's gap rule for a restart or a mode switch).
+        let size = Size::new(u32::from(w.max(1)), u32::from(h.max(1)));
+        if let Some(fb) = &self.fb {
+            self.pending_size = (fb.dimensions() != (size.width, size.height)).then_some(size);
+        } else {
+            self.fb = Some(RgbImage::new(size.width, size.height));
         }
     }
 
@@ -377,12 +377,24 @@ impl Core {
     pub fn rect(&mut self, at: Duration, x: u16, y: u16, w: u16, h: u16, bgrx: &[u8]) {
         self.advance(at);
         self.waiting_for_frame = false;
+        if w == 0 || h == 0 || bgrx.len() < 4 {
+            return;
+        }
+        if let Some(size) = self.pending_size {
+            if u32::from(x) >= size.width || u32::from(y) >= size.height {
+                return;
+            }
+            self.pending_size = None;
+            self.fb = Some(RgbImage::new(size.width, size.height));
+            // Even black pixels matching the empty buffer replace the held picture.
+            self.fb_dirty = true;
+        }
         let Some(fb) = self.fb.as_mut() else {
             return;
         };
         let stride = fb.width() as usize;
         let x = usize::from(x);
-        if w == 0 || x >= stride {
+        if x >= stride {
             return;
         }
         // Keep the full source stride when clipping the destination. Chunk
@@ -761,8 +773,8 @@ fn draw_cursor(rgb: &mut [u8], size: Size, p: &Placement, cursor: &CursorShape, 
                 blend_premultiplied(
                     rgb,
                     size,
-                    x0 + dx,
-                    y0 + dy,
+                    x0.saturating_add(dx),
+                    y0.saturating_add(dy),
                     [cursor.rgba[i], cursor.rgba[i + 1], cursor.rgba[i + 2]],
                     a,
                 );
@@ -777,6 +789,7 @@ fn draw_ripple(rgb: &mut [u8], size: Size, cx: f64, cy: f64, progress: f64) {
     let radius = RIPPLE_RADIUS_START + (RIPPLE_RADIUS_END - RIPPLE_RADIUS_START) * progress;
     let fade = 1.0 - progress;
     let r = radius.ceil() as i64 + 1;
+    let (x0, y0) = (cx.round() as i64, cy.round() as i64);
     for dy in -r..=r {
         for dx in -r..=r {
             let d = ((dx * dx + dy * dy) as f64).sqrt();
@@ -787,8 +800,8 @@ fn draw_ripple(rgb: &mut [u8], size: Size, cx: f64, cy: f64, progress: f64) {
             blend(
                 rgb,
                 size,
-                cx.round() as i64 + dx,
-                cy.round() as i64 + dy,
+                x0.saturating_add(dx),
+                y0.saturating_add(dy),
                 RIPPLE_RGB,
                 (0.95 * fade * rim).clamp(0.0, 1.0),
             );
