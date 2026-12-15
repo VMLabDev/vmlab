@@ -23,6 +23,7 @@ struct OpState {
     started: chrono::DateTime<chrono::Utc>,
     /// The variant a build is on, once it is past the base (§6.6).
     variant: Option<String>,
+    build_lab: Option<String>,
     log: VecDeque<String>,
     /// Structured playbook progress (`playbook.op.*` from the synthetic build
     /// lab, forwarded live as `template.op.step`), kept for resync.
@@ -77,6 +78,8 @@ impl TemplateOps {
                 kind,
                 started: chrono::Utc::now(),
                 variant: None,
+                build_lab: (kind == "build")
+                    .then(|| crate::template::build::build_lab_name(arch, template)),
                 log: VecDeque::new(),
                 steps: VecDeque::new(),
                 machine: None,
@@ -96,10 +99,8 @@ impl TemplateOps {
     pub(super) fn owns_build_lab(&self, name: &str) -> bool {
         self.inner
             .lock_recover()
-            .iter()
-            .any(|((_, arch, template), op)| {
-                op.kind == "build" && crate::template::build::build_lab_name(arch, template) == name
-            })
+            .values()
+            .any(|op| op.build_lab.as_deref() == Some(name))
     }
 
     fn append_log(&self, lab: &str, arch: &str, template: &str, line: &str) {
@@ -122,10 +123,11 @@ impl TemplateOps {
         }
     }
 
-    fn set_variant(&self, lab: &str, arch: &str, template: &str, variant: &str) {
+    fn set_variant(&self, lab: &str, arch: &str, template: &str, variant: &str, build_lab: &str) {
         let mut ops = self.inner.lock_recover();
         if let Some(op) = ops.get_mut(&(lab.to_string(), arch.to_string(), template.to_string())) {
             op.variant = Some(variant.to_string());
+            op.build_lab = Some(build_lab.to_string());
         }
     }
 
@@ -212,9 +214,8 @@ impl TemplateOps {
     fn build_labs(&self) -> Vec<String> {
         self.inner
             .lock_recover()
-            .iter()
-            .filter(|(_, op)| op.kind == "build")
-            .map(|((_, arch, template), _)| crate::template::build::build_lab_name(arch, template))
+            .values()
+            .filter_map(|op| op.build_lab.clone())
             .collect()
     }
 
@@ -499,24 +500,26 @@ pub async fn start_build(
         let variant_sup = sup.clone();
         let (variant_lab, variant_arch, variant_template) =
             (lab.clone(), arch.clone(), template.clone());
-        let on_variant: crate::template::build::VariantStarted = Arc::new(move |variant| {
-            variant_sup.template_ops.set_variant(
-                &variant_lab,
-                &variant_arch,
-                &variant_template,
-                variant,
-            );
-            variant_sup.emit(Event::new(
-                "template.op.variant",
-                &*variant_lab,
-                json!({
-                    "template": variant_template,
-                    "arch": variant_arch,
-                    "kind": "build",
-                    "variant": variant,
-                }),
-            ));
-        });
+        let on_variant: crate::template::build::VariantStarted =
+            Arc::new(move |variant, build_lab| {
+                variant_sup.template_ops.set_variant(
+                    &variant_lab,
+                    &variant_arch,
+                    &variant_template,
+                    variant,
+                    build_lab,
+                );
+                variant_sup.emit(Event::new(
+                    "template.op.variant",
+                    &*variant_lab,
+                    json!({
+                        "template": variant_template,
+                        "arch": variant_arch,
+                        "kind": "build",
+                        "variant": variant,
+                    }),
+                ));
+            });
         // A variant rebuild must not replace an overlay a clone is backed by;
         // the registered labs are asked at the time, not when the build began.
         let in_use = super::store::in_use_check();
@@ -649,12 +652,13 @@ mod tests {
         assert!(ops.owns_build_lab("build-x86-base"));
         ops.set_machine("source", "x86", "base", None);
         assert!(ops.owns_build_lab("build-x86-base"));
-        ops.set_variant("source", "x86", "base", "desktop");
-        assert!(ops.owns_build_lab("build-x86-base"));
-        assert!(!ops.owns_build_lab("build-x86-base-desktop"));
+        ops.set_variant("source", "x86", "base", "desktop", "build-variant-abc");
+        assert!(!ops.owns_build_lab("build-x86-base"));
+        assert!(ops.owns_build_lab("build-variant-abc"));
+        assert_eq!(ops.build_labs(), ["build-variant-abc"]);
 
         drop(guard);
-        assert!(!ops.owns_build_lab("build-x86-base"));
+        assert!(!ops.owns_build_lab("build-variant-abc"));
     }
 
     #[test]

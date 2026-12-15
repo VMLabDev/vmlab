@@ -615,6 +615,7 @@ impl TemplateStore {
             }));
         }
         if dest.exists() {
+            Self::check_variant_builds(&dest)?;
             self.check_replace(&meta.arch, &meta.name, &meta.version)?;
         }
         // What the version needs, and held at the first check: the staging
@@ -775,6 +776,7 @@ impl TemplateStore {
         if !dir.is_dir() {
             bail!("template {arch}/{name}@{version} not found in the store");
         }
+        Self::check_variant_builds(&dir)?;
         match read_meta(&dir) {
             Ok(meta) => {
                 let found = TemplateVersion {
@@ -1101,6 +1103,35 @@ impl TemplateStore {
         }
         write_meta_atomic(&found.dir, &on_disk)?;
         read_meta(&found.dir)
+    }
+
+    /// Pin this version across all variant boots and installs. Take the
+    /// directory lock under the store lock so removal cannot race the open.
+    pub(super) fn reserve_variant_base(
+        &self,
+        arch: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<Flock<File>> {
+        super::trust::store_key(arch, name, Some(version))?;
+        let _lock = self.lock()?;
+        let dir = self.version_dir(arch, name, version);
+        recover_swap(&dir)?;
+        let file = File::open(&dir).with_context(|| format!("opening {}", dir.display()))?;
+        Flock::lock(file, FlockArg::LockSharedNonblock)
+            .map_err(|(_, errno)| anyhow!("cannot reserve {}: {errno}", dir.display()))
+    }
+
+    /// The caller holds the store lock through deletion or replacement,
+    /// so no new reservation can start after this probe.
+    fn check_variant_builds(dir: &Path) -> Result<()> {
+        match Flock::lock(File::open(dir)?, FlockArg::LockExclusiveNonblock) {
+            Ok(_) => Ok(()),
+            Err((_, nix::errno::Errno::EWOULDBLOCK)) => {
+                bail!("{} is in use by a variant build", dir.display())
+            }
+            Err((_, errno)) => bail!("cannot lock {}: {errno}", dir.display()),
+        }
     }
 
     /// Exclusive advisory lock on the store. Held for the lifetime of
@@ -2872,6 +2903,28 @@ mod tests {
         assert!(!store.exists("x86_64", "t", None));
         // empty parents pruned
         assert!(!store.root().join("x86_64").exists());
+    }
+
+    #[test]
+    fn variant_builds_pin_only_their_base_until_the_last_guard_drops() {
+        let (_tmp, store) = new_store();
+        let base = meta("x86_64", "t", "1");
+        install(&store, &base, b"x").unwrap();
+        install(&store, &meta("x86_64", "t", "2"), b"y").unwrap();
+        let other = TemplateStore::new(store.root().to_path_buf());
+        let first = store.reserve_variant_base("x86_64", "t", "1").unwrap();
+        let second = other.reserve_variant_base("x86_64", "t", "1").unwrap();
+        let remove = |version, force| other.remove("x86_64", "t", version, None, force, &|_| None);
+        remove("2", false).unwrap();
+        let err = remove("1", false).unwrap_err();
+        assert!(err.to_string().contains("variant build"), "{err}");
+        drop(first);
+        assert!(remove("1", true).is_err());
+        let staging = tempfile::tempdir().unwrap();
+        std::fs::write(staging.path().join(DISK_FILE), b"replacement").unwrap();
+        assert!(other.install(staging.path(), &base, true).is_err());
+        drop(second);
+        remove("1", false).unwrap();
     }
 
     #[test]
