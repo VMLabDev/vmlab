@@ -9,18 +9,17 @@
 //! hypervisor under it, D6). The *input* task drains
 //! the display's feed into the core. The *clock* — the recorder task itself
 //! — ticks at the frame rate, takes the frames due and writes them to
-//! ffmpeg. Reading is never blocked by encoding: the reader only ever takes
-//! a short lock on the core, so QEMU, which drops a client about five frames
-//! behind (research 05), always finds this one keeping up.
+//! ffmpeg. Any event can advance the clock and resize a frame, so core
+//! operations run on the blocking pool. Encoding never holds the core.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Mutex, mpsc, watch};
 
-use super::core::{Core, CursorShape, Frames};
+use super::core::{Core, CursorShape, Cut, Frames, TimelineEntry};
 use super::encoder::{Encoder, EncoderPlan, MAX_VIDEO_BYTES};
 use super::input::TimedInput;
 use super::{Settings, timeline_path};
@@ -135,11 +134,9 @@ impl Recorder {
         if matches!(spec.source, StreamSource::Native(_)) {
             initial.wait_for_frame();
         }
-        let core = Arc::new(Mutex::new(initial));
         let (w, h) = client.size();
-        core.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .connected(Duration::ZERO, w, h);
+        let core = SharedCore(Arc::new(Mutex::new(initial)));
+        core.apply(move |c| c.connected(Duration::ZERO, w, h)).await;
         let (stop, stopped) = watch::channel(false);
         let task = tokio::spawn(run(spec, client, encoder, core, started, stopped));
         Ok(Self {
@@ -163,11 +160,26 @@ impl Recorder {
     }
 }
 
+#[derive(Clone)]
+struct SharedCore(Arc<Mutex<Core>>);
+
+impl SharedCore {
+    // Acquire before dispatch so only one job per recorder occupies the
+    // blocking pool. Even if its caller is aborted, an in-flight job keeps
+    // the guard until completion, so finalisation waits for it.
+    async fn apply<T: Send + 'static>(&self, f: impl FnOnce(&mut Core) -> T + Send + 'static) -> T {
+        let mut core = self.0.clone().lock_owned().await;
+        tokio::task::spawn_blocking(move || f(&mut core))
+            .await
+            .expect("recorder core task failed")
+    }
+}
+
 async fn run(
     spec: RecorderSpec,
     client: Stream,
     mut encoder: Encoder,
-    core: Arc<Mutex<Core>>,
+    core: SharedCore,
     started: Instant,
     mut stopped: watch::Receiver<bool>,
 ) -> Result<Finished> {
@@ -205,18 +217,12 @@ async fn run(
             }
             _ = ticks.tick() => {}
         }
-        let frames = core
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .tick(started.elapsed());
+        let frames = core.apply(move |c| c.tick(started.elapsed())).await;
         if let Err(e) = write_frames(&mut encoder, &frames).await {
             break Err(e);
         }
         if let Some(max) = settings.max_duration {
-            let video = core
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .video_duration();
+            let video = core.0.lock().await.video_duration();
             if video >= max {
                 ended_by = Some(format!(
                     "reached the maximum duration of {:.1} s",
@@ -232,28 +238,29 @@ async fn run(
     // Flush what the clock owes (an open idle run, the last interval), then
     // the trailer. A write error means ffmpeg is gone; finish still reports
     // what it left behind.
-    let (frames, duration, timeline) = {
-        let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-        let frames = if write.is_ok() && !encoder_exited {
-            c.finish(started.elapsed())
-        } else {
-            Frames::default()
-        };
-        if c.dropped_frames() > 0 {
-            tracing::warn!(
-                "recorder: {}: the encoder fell behind; {} frames repeat the picture before them",
-                output.display(),
-                c.dropped_frames()
-            );
-        }
-        (
-            frames,
-            c.video_duration(),
-            settings
-                .timeline
-                .then(|| (c.timeline().to_vec(), c.cuts().to_vec())),
-        )
-    };
+    let flush = write.is_ok() && !encoder_exited;
+    let (frames, duration, timeline, dropped) = core
+        .apply(move |c| {
+            let frames = if flush {
+                c.finish(started.elapsed())
+            } else {
+                Frames::default()
+            };
+            (
+                frames,
+                c.video_duration(),
+                c.take_timeline(),
+                c.dropped_frames(),
+            )
+        })
+        .await;
+    if dropped > 0 {
+        tracing::warn!(
+            "recorder: {}: the encoder fell behind; {} frames repeat the picture before them",
+            output.display(),
+            dropped
+        );
+    }
     let write = match write {
         Ok(()) => write_frames(&mut encoder, &frames).await,
         Err(e) => Err(e),
@@ -281,15 +288,17 @@ async fn run(
     let timeline = match timeline {
         Some((events, cuts)) => {
             let side = timeline_path(&output);
-            let doc = serde_json::json!({
-                "video": path.file_name().map(|n| n.to_string_lossy().into_owned()),
-                "fps": settings.fps,
-                "size": settings.size,
-                "duration": duration.as_secs_f64(),
-                "events": events,
-                "cuts": cuts,
-            });
-            std::fs::write(&side, serde_json::to_vec_pretty(&doc)?)
+            let doc = Timeline {
+                video: path.file_name().map(|n| n.to_string_lossy().into_owned()),
+                fps: settings.fps,
+                size: settings.size,
+                duration: duration.as_secs_f64(),
+                events,
+                cuts,
+            };
+            let dest = side.clone();
+            tokio::task::spawn_blocking(move || doc.write(&dest))
+                .await?
                 .with_context(|| format!("writing {}", side.display()))?;
             Some(side)
         }
@@ -301,6 +310,33 @@ async fn run(
         timeline,
         ended_by,
     })
+}
+
+#[derive(serde::Serialize)]
+struct Timeline {
+    video: Option<String>,
+    fps: u32,
+    size: super::Size,
+    duration: f64,
+    events: Vec<TimelineEntry>,
+    cuts: Vec<Cut>,
+}
+
+impl Timeline {
+    fn write(self, path: &std::path::Path) -> Result<()> {
+        use std::io::{BufWriter, Write};
+
+        // Replace even a previously public file with a fresh private inode.
+        let parent = path.parent().context("missing timeline directory")?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        {
+            let mut writer = BufWriter::new(&mut file);
+            serde_json::to_writer_pretty(&mut writer, &self)?;
+            writer.flush()?;
+        }
+        file.persist(path)?;
+        Ok(())
+    }
 }
 
 fn at_video_limit(path: &std::path::Path) -> bool {
@@ -320,7 +356,7 @@ async fn write_frames(encoder: &mut Encoder, frames: &Frames) -> std::io::Result
 async fn read_loop(
     source: StreamSource,
     mut client: Stream,
-    core: Arc<Mutex<Core>>,
+    core: SharedCore,
     started: Instant,
     mut stopped: watch::Receiver<bool>,
 ) {
@@ -334,33 +370,9 @@ async fn read_loop(
             match next {
                 Ok(events) => {
                     let at = started.elapsed();
-                    let mut c = core.lock().unwrap_or_else(|e| e.into_inner());
-                    for ev in events {
-                        match ev {
-                            StreamEvent::Rect { x, y, w, h, bgrx } => c.rect(at, x, y, w, h, &bgrx),
-                            StreamEvent::DesktopSize { w, h } => c.desktop_size(at, w, h),
-                            StreamEvent::Cursor {
-                                hotspot,
-                                w,
-                                h,
-                                rgba,
-                            } => {
-                                let shape = CursorShape {
-                                    hotspot,
-                                    width: w,
-                                    height: h,
-                                    rgba,
-                                };
-                                match &client {
-                                    Stream::Vnc(_) => c.rfb_cursor(at, shape),
-                                    Stream::Native(_) => c.cursor(at, shape),
-                                }
-                            }
-                            StreamEvent::Pointer { x, y, visible } => {
-                                c.pointer_state(at, i64::from(x), i64::from(y), visible)
-                            }
-                        }
-                    }
+                    let native = matches!(client, Stream::Native(_));
+                    core.apply(move |c| apply_update(c, at, events, native))
+                        .await;
                 }
                 Err(e) => {
                     tracing::debug!("recorder: display stream ended: {e:#}");
@@ -368,9 +380,7 @@ async fn read_loop(
                 }
             }
         }
-        core.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .disconnected(started.elapsed());
+        core.apply(move |c| c.disconnected(started.elapsed())).await;
         // Retry until the socket is back (a restart's new hypervisor) or we
         // stop.
         loop {
@@ -380,9 +390,8 @@ async fn read_loop(
             }
             if let Ok(c) = Stream::connect(&source).await {
                 let (w, h) = c.size();
-                core.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .connected(started.elapsed(), w, h);
+                core.apply(move |c| c.connected(started.elapsed(), w, h))
+                    .await;
                 client = c;
                 break;
             }
@@ -390,16 +399,44 @@ async fn read_loop(
     }
 }
 
+fn apply_update(c: &mut Core, at: Duration, events: Vec<StreamEvent>, native: bool) {
+    for ev in events {
+        match ev {
+            StreamEvent::Rect { x, y, w, h, bgrx } => c.rect(at, x, y, w, h, &bgrx),
+            StreamEvent::DesktopSize { w, h } => c.desktop_size(at, w, h),
+            StreamEvent::Cursor {
+                hotspot,
+                w,
+                h,
+                rgba,
+            } => {
+                let shape = CursorShape {
+                    hotspot,
+                    width: w,
+                    height: h,
+                    rgba,
+                };
+                if native {
+                    c.cursor(at, shape);
+                } else {
+                    c.rfb_cursor(at, shape);
+                }
+            }
+            StreamEvent::Pointer { x, y, visible } => {
+                c.pointer_state(at, i64::from(x), i64::from(y), visible)
+            }
+        }
+    }
+}
+
 async fn input_loop(
     mut inputs: mpsc::UnboundedReceiver<TimedInput>,
-    core: Arc<Mutex<Core>>,
+    core: SharedCore,
     started: Instant,
 ) {
     while let Some(input) = inputs.recv().await {
         let at = input.at.saturating_duration_since(started);
-        core.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .input(at, input.event);
+        core.apply(move |c| c.input(at, input.event)).await;
     }
 }
 
@@ -410,6 +447,47 @@ mod tests {
     use crate::record::input::InputEvent;
     use crate::record::{Format, RecordOptions, Size};
     use crate::vnc::fake::{self, pattern, raw_rect, update};
+
+    #[tokio::test]
+    async fn frame_work_runs_off_the_async_worker() {
+        let opts = RecordOptions {
+            size: Some(Size::new(64, 32)),
+            ..Default::default()
+        };
+        let settings = Settings::resolve(&PathBuf::from("x.mp4"), &opts).unwrap();
+        let core = SharedCore(Arc::new(Mutex::new(Core::new(settings))));
+        let worker = std::thread::current().id();
+        let thread = core
+            .apply(|c| {
+                c.connected(Duration::ZERO, 1, 1);
+                c.rect(Duration::ZERO, 0, 0, 1, 1, &[1, 2, 3, 0]);
+                assert!(!c.finish(Duration::ZERO).is_empty());
+                std::thread::current().id()
+            })
+            .await;
+        assert_ne!(thread, worker);
+    }
+
+    #[test]
+    fn replacing_a_public_timeline_makes_it_private() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("demo.mp4.events.json");
+        std::fs::write(&path, b"{}").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        Timeline {
+            video: Some("demo.mp4".into()),
+            fps: 30,
+            size: Size::new(64, 32),
+            duration: 1.0,
+            events: vec![],
+            cuts: vec![],
+        }
+        .write(&path)
+        .unwrap();
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
 
     async fn start_with_encoder_script(
         dir: &std::path::Path,

@@ -303,7 +303,7 @@ async fn inputs_are_published_to_the_tap() {
             InputEvent::Keys {
                 chord: "ctrl-c".into()
             },
-            InputEvent::Text { text: "hi".into() },
+            InputEvent::Text,
             InputEvent::Move { x: 3, y: 4 },
             InputEvent::Click {
                 button: "left".into(),
