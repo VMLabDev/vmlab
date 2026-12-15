@@ -3168,6 +3168,9 @@ OCR, image matching, `send_keys`, `type_text` and the mouse use it, and so
 does the console recorder (§11.1), which reconnects across a restart or a
 restore like it does to RFB and draws the guest's own pointer where the guest
 puts it. Scripted input uses the native socket even for a VNC input profile.
+The daemon drains keyboard LED reports even when input is idle. It retries
+an input batch once on a fresh connection if the first message fails to
+write. If a later write fails, it reports the error without replaying the batch.
 Once a chord, click or drag starts, the daemon finishes the release even if
 the caller cancels. A disconnect releases that connection's held input.
 RFB pointer motion reports button changes only, with wheel steps handled
