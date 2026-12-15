@@ -101,6 +101,32 @@ fn tap_worker_transmit_preserves_gso_and_queue_identity() {
 }
 
 #[test]
+fn malformed_tap_packets_do_not_disable_receive_or_snapshots() {
+    let (mut f, peers) = tap_worker_fixture(1, false, false);
+    let addr = f.data(0);
+    f.vqs[0].add_chain(&f.mem, &[(addr, 256, true)]);
+    let frame = checksum_frame(false);
+    let mut packet = Header::default().encode().to_vec();
+    packet.extend_from_slice(&frame);
+    peers[0].send(&packet[..5]).unwrap();
+    peers[0].send(&packet[..13]).unwrap();
+    packet[0] = 0xff;
+    peers[0].send(&packet).unwrap();
+    packet[0] = 0;
+    peers[0].send(&packet).unwrap();
+    wait_for("valid packet after TAP drops", || {
+        f.vqs[0].used_idx(&f.mem) == 1 || lock(&f.dev.shared).tap_error.is_some()
+    });
+    f.dev.quiesce();
+    assert!(lock(&f.dev.shared).tap_error.is_none());
+    assert_eq!(f.vqs[0].used_entry(&f.mem, 0).1, packet.len() as u32);
+    let mut got = vec![0; frame.len()];
+    f.mem.read_slice(&mut got, GuestAddress(addr + 12)).unwrap();
+    assert_eq!(got, frame);
+    f.dev.save_state().unwrap();
+}
+
+#[test]
 fn tap_worker_receive_handles_nonmerge_and_merge_buffers() {
     for mergeable in [false, true] {
         let (mut f, peers) = tap_worker_fixture(1, mergeable, false);

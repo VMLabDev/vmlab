@@ -409,13 +409,9 @@ Not read:
 
 These have no practical test, or were not confirmed.
 
-- N1. virtio-net on a userspace TAP: a packet read from the TAP that fails
-  `Header::validate` is treated as a failed backend. `tap.receive` returns
-  the error (`net/tap.rs:654-668`) and `process_tap` latches `tap_error`
-  (`net/worker.rs:73-76`), which takes the link down and refuses a snapshot
-  until the next reset. The first review's F14 named the write side. A
-  packet the parser does not accept should be dropped. No packet that the
-  kernel hands over and the parser refuses was found, so there is no test.
+- N1. Fixed in #2487. The userspace TAP worker counts malformed packets
+  against its read budget and continues receiving. A datagram test checks
+  that the next valid packet reaches the guest and snapshots still work.
 - N2. virtio-console: each kick is one message on an unbounded channel
   (`console.rs:945-949`). The net device and `QueueWorker` coalesce kicks.
   A guest that kicks from many vCPUs faster than the worker serves makes the
@@ -426,10 +422,9 @@ These have no practical test, or were not confirmed.
   retains nonempty spans up to the remaining packet size, allowing for the
   12-byte minimum per merged buffer. `State::vblank_wait` retains at most
   48 spans for its 48-byte response. Both paths have regression tests.
-- N4. virtio-net reads the negotiated features from an atomic before it
-  takes the lock (`net.rs:429`, `460`). A worker that is descheduled between
-  the two, across `ack_features` and the activation, places one frame with
-  the header length of the old set. It has no deterministic test.
+- N4. Fixed in #2487. Workers read negotiated features under the queue
+  lock on each receive and transmit pass. A frame split across reset
+  verifies the newly negotiated legacy header, including its checksum offset.
 - N5. A virtio reset leaves the pending bits of the MSI-X PBA
   (`pci.rs:539-548`). A vector that was pending and masked before the reset
   fires once when the new driver unmasks it.
@@ -461,8 +456,8 @@ These have no practical test, or were not confirmed.
   file the host process does not own. `READDIR` reports the host's inode
   number for an entry the session does not know (`passthrough.rs:950-954`),
   and the lookup then reports another.
-- N12. virtio-net delivers a frame of length 0 from the switch to the guest
-  as a packet that holds only the header (`net.rs:659-661`, `841-843`).
+- N12. Fixed in #2487. Direct and buffered switch reads skip empty frames.
+  Tests check that the next frame survives and uses the first guest buffer.
 - N13. 2D `TRANSFER_TO_HOST` walks the backing list from its start for each
   row (`gpu/mod.rs:1025-1033`, `1209-1233`). With 16384 entries and 2160
   rows that is some ten million steps for one command, under the device

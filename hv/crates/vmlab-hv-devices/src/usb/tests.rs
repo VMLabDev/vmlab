@@ -688,6 +688,84 @@ fn scatter_gather_link_and_event_data_deliver_one_report() {
 }
 
 #[test]
+fn disabled_root_port_blocks_a_pending_transfer() {
+    let mut d = Driver::new();
+    d.enumerate();
+    d.configure();
+    d.queue_report();
+    d.write(0x480, 2);
+    d.hc.inject_pointer(PointerEvent {
+        x: 42,
+        y: 0,
+        buttons: 1,
+        wheel: 0,
+    })
+    .unwrap();
+    assert_eq!(d.event(32).status >> 24, 6);
+}
+
+#[test]
+fn pending_transfer_cannot_follow_a_reused_root_port() {
+    let mut d = Driver::new();
+    d.enumerate();
+    d.configure();
+    d.queue_report();
+    // Replace the tablet between polls while its interrupt TD is NAKed.
+    d.hc.detach(5).unwrap();
+    let transfers = Arc::new(Mutex::new(Vec::new()));
+    d.hc.attach(
+        5,
+        Box::new(Recorder {
+            transfers: transfers.clone(),
+            dropped: Arc::default(),
+        }),
+    )
+    .unwrap();
+    d.write(0x480, 0x210);
+    for _ in 0..3 {
+        assert_eq!(d.event(34).parameter, 5 << 24);
+    }
+    assert_ne!(d.read(0x480) & 2, 0);
+    assert_eq!(d.event(32).status >> 24, 6);
+    assert!(transfers.lock().unwrap().is_empty());
+    assert_eq!(address_behind(&mut d, 5, 0, 0xb000, 0xc000), 1);
+}
+
+#[test]
+fn controller_reset_clears_tablet_configuration_and_reports() {
+    use super::{SetupPacket, UsbTransfer};
+
+    let mut d = Driver::new();
+    d.enumerate();
+    d.configure();
+    d.hc.inject_pointer(PointerEvent {
+        x: 42,
+        y: 0,
+        buttons: 1,
+        wheel: 0,
+    })
+    .unwrap();
+    d.write(0x40, 2);
+    // Inspect the device before a port reset can clear its state.
+    let mut tablet = d.hc.detach(5).unwrap();
+    let get = SetupPacket::from_bytes([0x80, 8, 0, 0, 0, 0, 1, 0]);
+    assert_eq!(tablet.control(get, &[]), UsbTransfer::Ack(vec![0]));
+    let set = SetupPacket::from_bytes([0, 9, 1, 0, 0, 0, 0, 0]);
+    assert_eq!(tablet.control(set, &[]), UsbTransfer::Ack(vec![]));
+    assert_eq!(tablet.transfer(0x81, &[], 8), UsbTransfer::Nak);
+}
+
+#[test]
+fn address_device_rejects_addressed_and_configured_slots() {
+    let mut d = Driver::new();
+    d.enumerate();
+    assert_eq!(d.command(11, 0x6000, d.slot << 24).status >> 24, 19);
+    d.configure();
+    d.mem32(0x6004, 3);
+    assert_eq!(d.command(11, 0x6000, d.slot << 24).status >> 24, 19);
+}
+
+#[test]
 fn stall_reset_endpoint_set_dequeue_stop_and_deconfigure() {
     let mut d = Driver::new();
     d.enumerate();
@@ -696,6 +774,10 @@ fn stall_reset_endpoint_set_dequeue_stop_and_deconfigure() {
     // The unknown request stalls EP0 and reports the offending Setup TRB.
     let state = d.mem.read_obj::<u32>(GuestAddress(0x5020)).unwrap();
     assert_eq!(u32::from_le(state) & 7, 2);
+    assert_eq!(
+        d.command(15, 0, (d.slot << 24) | (1 << 16)).status >> 24,
+        19
+    );
     assert_eq!(d.command(14, 0, (d.slot << 24) | (1 << 16)).status >> 24, 1);
     assert_eq!(
         d.command(16, d.control | 1, (d.slot << 24) | (1 << 16))
