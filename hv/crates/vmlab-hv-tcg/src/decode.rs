@@ -4,8 +4,6 @@ use vmlab_hv_tcg_ir::{Expr, Location, Op, Program, Target};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct CacheKey {
-    pub address: u64,
-    pub generation: u64,
     pub compressed: bool,
     pub instruction: u32,
     pub context: Vec<Option<Value>>,
@@ -93,6 +91,13 @@ impl Dependencies {
             .iter()
             .map(|name| globals.get(name).cloned())
             .collect()
+    }
+
+    pub fn unchanged(&self, globals: &BTreeMap<String, Value>, context: &[Option<Value>]) -> bool {
+        self.symbols
+            .iter()
+            .map(|name| globals.get(name))
+            .eq(context.iter().map(Option::as_ref))
     }
 }
 
