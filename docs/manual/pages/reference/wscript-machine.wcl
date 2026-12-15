@@ -1049,7 +1049,9 @@ SRC
   }
   p <<DOC
     The mirror of `Machine.copy_to`. Missing parent directories on the host
-    are created. It fails when the agent is not reachable, when the guest
+    are created. The host path must contain no symlinks, even dangling ones.
+    Regular files need the same staging space and reserve as `vmlab cp`.
+    It fails when the agent is not reachable, when the guest
     file cannot be read under the handle's identity, or when the host write
     fails.
   DOC
