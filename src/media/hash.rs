@@ -50,7 +50,11 @@ pub fn folder_digest(src_folder: &Path, include_modes: bool) -> Result<[u8; 32]>
             let metadata = file
                 .metadata()
                 .with_context(|| format!("reading metadata of {}", abs.display()))?;
-            ensure!(metadata.is_file(), "{} is not a regular file", abs.display());
+            ensure!(
+                metadata.is_file(),
+                "{} is not a regular file",
+                abs.display()
+            );
             hasher.update(b"F");
             hasher.update(entry.rel.as_os_str().as_bytes());
             hasher.update([0u8]);
@@ -113,7 +117,11 @@ fn collect(
             ancestors.pop();
             None
         } else {
-            ensure!(metadata.is_file(), "{} is not a regular file", path.display());
+            ensure!(
+                metadata.is_file(),
+                "{} is not a regular file",
+                path.display()
+            );
             Some(metadata.len())
         };
         out.push(Entry { rel, file_len });
@@ -152,7 +160,10 @@ mod tests {
         nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(folder_digest(dir.path(), false)).unwrap());
-        let err = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap_err();
+        let err = rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap_err();
         assert!(format!("{err:#}").contains("not a regular file"));
     }
 
