@@ -928,9 +928,10 @@ mod tests {
     #[test]
     fn emit_rejects_a_layer_changed_after_survey() {
         let tmp = tempfile::tempdir().unwrap();
-        let (path, media, diff_id) = Layer::new()
-            .file("x", 0o644, 0, b"original")
-            .build(tmp.path(), "layer.tar", false);
+        let (path, media, diff_id) =
+            Layer::new()
+                .file("x", 0o644, 0, b"original")
+                .build(tmp.path(), "layer.tar", false);
         let layers = [(path, media)];
         let diff_ids = [diff_id];
         let cancel = AtomicBool::new(false);
