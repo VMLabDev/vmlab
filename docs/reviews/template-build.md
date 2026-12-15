@@ -376,15 +376,11 @@ No proving test, or not a fault by itself.
 - N6. Fixed by #2459. Build events go only to live subscribers. Serial and
   hypervisor logs share the private build work directory's cleanup and
   startup sweep, including variant builds and verification boots.
-- N7. A cancelled build does not stop a convert that is running.
-  `cancelable` (`src/template/build.rs:1512-1523`) drops the future, and the
-  convert runs on the blocking pool (`src/template/qimg.rs:196-212`) until
-  it is done, into a file that the guard has already unlinked. It uses disk
-  space and I/O for that time. With `VMLAB_IMAGE_TOOL=qemu-img` the
-  `qemu-img` process does the same.
-- N8. `sha256_file` is called on an async worker (`:1400`, `:601`), so one
-  worker of the supervisor's runtime is blocked for as long as the hash of
-  the whole image takes. The convert before it uses the blocking pool.
+- N7. Fixed by #2472. Seeding and sealing wait for the converter to stop
+  before cleanup. The native copy checks for cancellation every MiB and
+  before publication. The fallback kills and reaps `qemu-img`.
+- N8. Fixed by #2472. Base and variant hashes run on the blocking pool
+  and check for cancellation before each 64 KiB read.
 - N9. A variant build boots an overlay on the base disk in the store
   (`:552-558`). I did not check whether `template rm` of that version sees
   the build as a user of the disk. The build's working directory is not a

@@ -356,8 +356,22 @@ pub fn convert(
     backing: Option<&Path>,
     backing_format: Option<&str>,
 ) -> Result<()> {
+    convert_checked(src, dest, snapshot, backing, backing_format, || Ok(()))
+}
+
+/// Like [`convert`], but check for cancellation before each copy step and
+/// before publishing. A failed check discards the temporary image.
+pub fn convert_checked(
+    src: &Path,
+    dest: &Path,
+    snapshot: Option<&str>,
+    backing: Option<&Path>,
+    backing_format: Option<&str>,
+    mut check: impl FnMut() -> std::io::Result<()>,
+) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
+    check()?;
     if dest.exists() {
         // The destination is replaced, so it must not be an image this
         // convert reads: the source, the `backing` argument, or a file of
@@ -401,13 +415,16 @@ pub fn convert(
         .into_parts();
     let mut dest_img = Qcow2Image::create_in(file, &temp, size, DEFAULT_CLUSTER_BITS, backing_ref)?;
     match &mut source {
-        Source::Raw(reader) => copy_full(reader, &mut dest_img)?,
-        Source::Qcow2(reader) if backing.is_some() => copy_own_layer(reader, &mut dest_img)?,
-        Source::Qcow2(reader) => copy_full(reader.as_mut(), &mut dest_img)?,
+        Source::Raw(reader) => copy_full(reader, &mut dest_img, &mut check)?,
+        Source::Qcow2(reader) if backing.is_some() => {
+            copy_own_layer(reader, &mut dest_img, &mut check)?
+        }
+        Source::Qcow2(reader) => copy_full(reader.as_mut(), &mut dest_img, &mut check)?,
     }
     // Propagate failures clearing and syncing the dirty bit before publication.
     dest_img.close_clean()?;
     drop(dest_img);
+    check()?;
     temp.persist(dest).map_err(|err| err.error)?;
     Ok(())
 }
@@ -448,11 +465,16 @@ fn chain_file_same_as(image: &Path, target: &Path) -> Option<PathBuf> {
 
 /// Copy the whole virtual disk, skipping all-zero chunks (sparse output,
 /// like `qemu-img convert`).
-fn copy_full(src: &mut dyn DiskImage, dest: &mut Qcow2Image) -> Result<()> {
+fn copy_full(
+    src: &mut dyn DiskImage,
+    dest: &mut Qcow2Image,
+    check: &mut dyn FnMut() -> std::io::Result<()>,
+) -> Result<()> {
     let size = src.size();
     let chunk = 1024 * 1024u64;
     let mut offset = 0u64;
     while offset < size {
+        check()?;
         let n = chunk.min(size - offset) as usize;
         let mut buf = vec![0u8; n];
         src.read_at(offset, &mut buf)?;
@@ -465,10 +487,15 @@ fn copy_full(src: &mut dyn DiskImage, dest: &mut Qcow2Image) -> Result<()> {
 }
 
 /// Copy only the clusters allocated in `src`'s own layer.
-fn copy_own_layer(src: &mut Qcow2Image, dest: &mut dyn DiskImage) -> Result<()> {
+fn copy_own_layer(
+    src: &mut Qcow2Image,
+    dest: &mut dyn DiskImage,
+    check: &mut dyn FnMut() -> std::io::Result<()>,
+) -> Result<()> {
     let cluster = src.cluster_size_bytes();
     let size = src.size();
     src.for_each_own_cluster(&mut |src, guest_cluster| {
+        check()?;
         let offset = guest_cluster * cluster;
         if offset >= size {
             return Ok(()); // vmstate area never belongs in the copy
@@ -526,13 +553,33 @@ pub fn commit(top: &Path) -> Result<()> {
         resize_with_format(&backing_path, backing_format, top_size)?;
         backing = crate::open(&backing_path, backing_format, false)?;
     }
-    copy_own_layer(&mut img, backing.as_mut())?;
+    copy_own_layer(&mut img, backing.as_mut(), &mut || Ok(()))?;
     backing.flush()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_conversion_discards_partial_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("source.raw");
+        let dest = dir.path().join("out.qcow2");
+        std::fs::write(&src, vec![1; 4 << 20]).unwrap();
+        let mut checks = 0;
+        let err = convert_checked(&src, &dest, None, None, None, || {
+            checks += 1;
+            if checks == 3 {
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(matches!(err, Error::Io(e) if e.kind() == std::io::ErrorKind::Interrupted));
+        assert!(!dest.exists());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
 
     /// A header-only inspection answers for an image whose backing file is
     /// gone, which the full chain walk cannot.

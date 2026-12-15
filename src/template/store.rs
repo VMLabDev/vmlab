@@ -1196,9 +1196,16 @@ fn write_meta_atomic(dir: &Path, meta: &TemplateMeta) -> Result<()> {
 
 /// Streaming hex SHA-256 of a file.
 pub fn sha256_file(path: &Path) -> Result<String> {
+    sha256_file_checked(path, || Ok(()))
+}
+
+pub(super) fn sha256_file_checked(
+    path: &Path,
+    check: impl FnMut() -> std::io::Result<()>,
+) -> Result<String> {
     let mut file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let mut hasher = Sha256::new();
-    crate::hashing::feed(&mut file, &mut hasher)
+    crate::hashing::feed_checked(&mut file, &mut hasher, check)
         .with_context(|| format!("cannot hash {}", path.display()))?;
     Ok(hex::encode(hasher.finalize()))
 }

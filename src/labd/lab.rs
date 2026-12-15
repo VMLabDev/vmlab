@@ -53,6 +53,8 @@ struct RunningSmb {
     volume_gateways: Vec<(String, std::net::Ipv4Addr)>,
     // Compare against the plan originally served, even after a child exits.
     exports: String,
+    // SMB shares for machines missing from the servers retained on reload.
+    deferred: BTreeMap<String, Vec<String>>,
 }
 
 struct SmbRoute {
@@ -1222,6 +1224,7 @@ impl LabRuntime {
             routes,
             servers: labsmb,
             exports: reload::smb_exports(&smb),
+            deferred: BTreeMap::new(),
             volume_gateways: smb.volume_gateways,
         };
         self.refresh_smb_routes(&mut running);
@@ -5321,11 +5324,22 @@ impl crate::labd::machine::LabServices for LabRuntime {
         &self,
         machine: &str,
         os: crate::smb::OsHint,
+        report: &MountReport,
     ) -> Vec<crate::smb::MountStep> {
-        match self.smb.lock().await.as_ref() {
-            Some(smb) => smb.servers.mount_plan(machine, os),
-            None => Vec::new(),
+        let current = self.smb.lock().await;
+        let Some(smb) = current.as_ref() else {
+            return Vec::new();
+        };
+        if let Some(shares) = smb.deferred.get(machine) {
+            for share in shares {
+                report.gave_up(
+                    Some(share),
+                    "reload kept the previous SMB exports while a machine was running. \
+                     Run `vmlab down`, then `vmlab up` to serve this share",
+                );
+            }
         }
+        smb.servers.mount_plan(machine, os)
     }
 }
 
@@ -10711,6 +10725,44 @@ lab "t" {
         assert!(new.smb_gateway.lock().await.is_none());
         crate::labd::machine::LabServices::ensure_shares(lab.as_ref()).await;
         assert_eq!(*new.smb_gateway.lock().await, Some(gateway));
+    }
+
+    #[tokio::test]
+    async fn smb_lifecycle_reload_names_shares_missing_from_retained_servers() {
+        use crate::labd::machine::LabServices;
+        let _ports = SMB_TEST_PORTS.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let Some((lab, web, _)) = smb_test_lab(dir.path(), SMB_LAB).await else {
+            return;
+        };
+        lab.ensure_shares().await;
+        *web.state.write().await = PowerState::Running;
+        let added = SMB_LAB.replace(
+            "  vm \"web\"",
+            r#"  vm "new" {
+    template = "x86_64/t"
+    nic { segment = "corp" }
+    share { name = "files" host = "data" guest = "/mnt/files" transport = "smb" }
+  }
+  vm "web""#,
+        );
+        lab.reload_with(edited(dir.path(), &added)).await.unwrap();
+        lab.ensure_shares().await;
+        let report = MountReport::default();
+        let window = crate::smb::steps::RetryPolicy::MOUNT.deadline;
+        report.planned(["files"], &[], window);
+        let steps = lab
+            .smb_mount_plan("new", crate::smb::OsHint::Linux, &report)
+            .await;
+        assert!(steps.is_empty());
+        report.ready();
+        report.planned([], &[], window);
+        report.abandoned("no mount step applies to this guest");
+        let lines = report.lines("new", true);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        for expected in ["files", "reload", "SMB", "vmlab down", "vmlab up"] {
+            assert!(lines[0].contains(expected), "{lines:?}");
+        }
     }
 
     #[tokio::test]
