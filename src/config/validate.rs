@@ -5376,7 +5376,11 @@ lab "l" {{
 }}"#
             ));
             let issues = validate(&file, &host);
-            assert_eq!(issues.len(), usize::from(needs_nic), "{daemon:?}: {issues:?}");
+            assert_eq!(
+                issues.len(),
+                usize::from(needs_nic),
+                "{daemon:?}: {issues:?}"
+            );
             if needs_nic {
                 assert!(issues[0].message.contains("SMB volumes"), "{issues:?}");
             }
