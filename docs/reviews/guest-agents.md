@@ -591,15 +591,11 @@ Not read:
 These have no test that proves a fault, or they are design limits that the
 code states. They are listed so that the lead can decide.
 
-- N1. The decoders remove each record from the front of a `Vec` with `drain`
-  (`guest/agent-proto/src/lib.rs:329`, `fileops.rs:391`, `watch.rs:166`,
-  `app.rs:143`). A 64 KiB read that holds 5000 empty frames costs 5000 moves
-  of up to 64 KiB. A hostile guest gets about 100 times its own CPU cost on
-  one host thread. It is bounded per read, so it is a slowdown and not a
-  stall. A read cursor removes it.
-- N2. A watch record may be 32 MiB (`watch.rs:54`), and the host parses it
-  into one `Vec` of records (`vm_agent.rs:2297-2328`). That is a bound, but
-  a large one per watch channel. The syncer review may already cover it.
+- N1. Fixed in #2396. Frame, fileops, watch and app decoders share a read
+  cursor in `guest/agent-proto/src/lib.rs` and compact only on new input.
+- N2. Fixed in #2396. `guest/agent-proto/src/watch.rs` limits JSON to 4 MiB
+  and checks the guest's dirty set limits while decoding each entry.
+  `WatchSession::recv` in `src/labd/vm_agent.rs` decodes one record per call.
 - N3. `su_argv` (`guest/agent/src/unix/login.rs:474`) puts the account name
   after `-l` without `--`. The account is looked up first, so a name that
   starts with `-` must exist in the guest to reach `su`. Not followed
