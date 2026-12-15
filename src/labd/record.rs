@@ -58,6 +58,53 @@ struct Stop {
 
 type Registry = Arc<Mutex<HashMap<String, Live>>>;
 
+#[cfg(test)]
+#[tokio::test]
+async fn cancellation_interrupts_recording_stop_before_the_trailer() {
+    use crate::scripting::{Cancelled, enter, record::RecordingHandle};
+    use tokio_util::sync::CancellationToken;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = crate::config::load_lab_source(
+        "import <vmlab.wcl>\nlab \"t\" { vm \"a\" { template = \"x86_64/t\" } }",
+        "<test>",
+        dir.path(),
+    )
+    .unwrap();
+    let runtime = LabRuntime::with_machines(config, vec![]).unwrap();
+    let (reason, requested) = oneshot::channel();
+    let (trailer, result) = oneshot::channel();
+    runtime.recordings.live.lock().unwrap().insert(
+        "a".into(),
+        Live {
+            path: "a.mp4".into(),
+            owner: None,
+            status: None,
+            stop: Some(Stop { reason, result }),
+        },
+    );
+    let recording = RecordingHandle {
+        machine: "a".into(),
+        path: "a.mp4".into(),
+        runtime,
+        rt: tokio::runtime::Handle::current(),
+    };
+    let token = CancellationToken::new();
+    let request = token.clone();
+    let script = tokio::task::spawn_blocking(move || {
+        let _entered = enter(CancellationToken::new(), Some(request));
+        recording.stop()
+    });
+    assert_eq!(requested.await.unwrap(), "stopped");
+    token.cancel();
+    let error = tokio::time::timeout(std::time::Duration::from_secs(5), script)
+        .await
+        .expect("script still waiting for trailer")
+        .unwrap_err();
+    assert!(error.into_panic().is::<Cancelled>());
+    drop(trailer);
+}
+
 /// Own the slot through startup and recording. Even cancellation during
 /// the handshake detaches the tap before another recording can attach.
 struct Reservation {

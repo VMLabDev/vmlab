@@ -478,6 +478,8 @@ These have no proving test, or are decisions that are written down already.
   copy of the layout, and checks the one index it reads again later
   (`protocol.h:87-108` and `:143-147`). The reviewer found no host value that it trusts
   after validation.
-- N11. `build/kmd/README.md` says the build runs no static analysis and
-  turns several clang warnings off. F1, F3 and F4 are of the kind that
-  analysis finds.
+- N11. Fixed in #2507. `build/kmd/compile-kmd.sh` runs Clang static analysis
+  with array bounds checking on each patched kernel source. The MSVC
+  compatibility warning suppressions apply to object compilation only.
+  `scripts/test_kmd_analysis.py` checks a bounds report and analyzer failure.
+  Keep the targeted escape checks for F1, F3 and F4.

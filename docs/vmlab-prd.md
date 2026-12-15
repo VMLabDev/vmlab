@@ -346,6 +346,8 @@ Each VM block can express:
 
   The win3d KMD requires administrator access for timeout diagnostics, flip trace reads and trace controls. The installer package accepts only a non-trace KMD whose SHA-256 matches its build record.
 
+  The Linux KMD build runs Clang static analysis on each patched driver and VirtioLib source before compilation. It logs findings as warnings and stops if the analyzer exits unsuccessfully.
+
   **Host GPUs.** Which GPU is a fact about one machine, and a lab file travels between machines, so a lab never carries a PCI address. The user's host config declares each host GPU by name, beside `host {}`:
 
   ```wcl
@@ -1107,6 +1109,7 @@ All blocking calls take timeouts and return wscript `Result`s; an error propagat
 
 ### 10.4 Execution model
 
+- Cancellation interrupts a script waiting for a terminal to close or a recording to stop. The daemon finishes closing the session or finalising the recording independently.
 - Provision scripts are declared inside the `vm {}`/`container {}` they belong to and run during `up` in declaration order, once that machine is ready, after the provisioning of every machine it names in `depends_on_provision` (§7.2), and in parallel with other machines' provisioning. A script orchestrating multiple machines (stand up DC → wait → join member) is the expected normal case — it reaches the others through the lab handle, and `lab.this_vm()` gives it the machine that declared it, VM or container alike.
 - Any script is also invocable ad hoc: `vmlab script scripts/whatever.ws` (no owning machine, so `this_vm()` is unavailable).
 - Event handlers receive `(event: Value, lab)` — the one dynamic escape hatch, consistent with Config Weave's boundary model.

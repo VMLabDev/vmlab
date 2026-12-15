@@ -7,6 +7,8 @@
 //! bytecode budget is exhausted).
 
 mod cancel;
+#[cfg(test)]
+pub(crate) use cancel::{Cancelled, enter};
 mod ocr;
 pub mod record;
 mod runner;
