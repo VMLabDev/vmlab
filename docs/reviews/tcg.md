@@ -367,8 +367,7 @@ beyond the single random words of the first differential run, and
   before the fix and passes after it. A second test,
   `a_store_that_changes_its_own_loop_ends_the_trace`, has the loop store
   over its own instructions, first the same bytes and then other ones, and
-  compares every round with the plain interpreter. N1 is open: nothing yet
-  stops recording for an entry PC that keeps missing for another reason.
+  compares every round with the plain interpreter. See N1 for repeated misses.
 
 ### F8. `read_csr` and `write_csr` take an index past 12 bits and use another CSR (fixed, card #771)
 
@@ -446,11 +445,16 @@ These are the places the card asked about first. No fault was found in them.
 
 These have no proving test, or are not faults.
 
-- N1. A guest that makes the specialiser record at every step is slower
+- N1 (fixed, card #2471). A guest that makes the specialiser record at every step is slower
   than the plain interpreter. F1 and F7 are two ways to do it, and the timer
   interrupt runs showed a third, smaller one: 40 to 360 recordings for about
-  2500 steps, about five for each interrupt taken. Nothing stops recording
-  for an entry PC that keeps missing.
+  2500 steps, about five for each interrupt taken. Each hart now tracks
+  misses in 256 slots indexed by entry PC. After four misses it interprets
+  one instruction per miss and retries recording every sixteenth miss.
+  Hits and slot collisions reset training. In
+  `repeated_code_changes_limit_recording_then_retrain`, changing one
+  instruction at a fixed PC produced 32 recordings in 32 steps before
+  the fix and five after. Stable code then ran from the cache again.
 - N2 (fixed, card #2426). After `step` returns `Err`, the hart's state is whatever the model had
   written up to the failing operation, and `steps` and the clock are not
   advanced on the paths observed in F2 and F3. Those guest faults have since
@@ -463,17 +467,16 @@ These have no proving test, or are not faults.
   (`tcg/trace.rs:672-673`, `1036-1037`, `tcg/continuation.rs:33-34`), up to
   256 guest instructions. Other harts wait for that time. It is correct. It
   was not measured with more than one hart.
-- N4. `specialized_run` reads the environment variable
-  `VMLAB_TCG_TRACE_PC` at every recording (`tcg/cpu.rs:356`), and
-  `entry_valid` at every context mismatch (`tcg/trace.rs:1109`). With F7
-  that is once per guest instruction.
-- N5. The decode cache key holds the fetch address, the memory generation,
-  the instruction bits and a copy of every global the decoder depends on
-  (`tcg/lib.rs:442-448`, `tcg/decode.rs:91-96`). The instruction bits and
-  the context already decide the result. The generation changes on every
-  store anywhere in RAM, so each store makes all entries unreachable until
-  the cache fills and is cleared, and the copy is taken twice for each
-  miss. This costs time and no correctness.
+- N4 (fixed, card #2471). Recording and context mismatch logging now
+  share one process-wide read of `VMLAB_TCG_TRACE_PC` on first use.
+  Any set value enables mismatch logging. Only `all` or a matching
+  hexadecimal PC selects a dump (`trace_filter_preserves_dump_selection`).
+- N5 (fixed, card #2471). Cacheable decoders depend on the fetched
+  instruction bits, compressed mode and decoder globals. The cache omits
+  the fetch address and RAM generation. After a miss it compares globals
+  by reference with the saved context before inserting the result.
+  In `unrelated_stores_reuse_one_decode`, 32 stores between executions
+  of the same jump left one entry instead of 32.
 - N6. `SpecializationStats::stop_reasons` (`tcg/cpu.rs:368-374`) keeps one
   string for each distinct IR operation that ended a recording. The model
   bounds the count (about 338,000 operations), and no guest was found that

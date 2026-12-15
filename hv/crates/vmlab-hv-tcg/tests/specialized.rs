@@ -11,13 +11,19 @@ fn repeated_code_changes_limit_recording_then_retrain() {
         let addi = (immediate << 20) | 0x00008093; // addi x1,x1,imm
         for cpu in [&mut reference, &mut specialized] {
             cpu.set_pc(pc);
-            cpu.interpreter.memory.write(pc, &addi.to_le_bytes()).unwrap();
+            cpu.interpreter
+                .memory
+                .write(pc, &addi.to_le_bytes())
+                .unwrap();
             assert_eq!(cpu.run(1).unwrap(), (1, false));
         }
-        assert_eq!(*specialized.interpreter.globals, *reference.interpreter.globals);
+        assert_eq!(
+            *specialized.interpreter.globals,
+            *reference.interpreter.globals
+        );
     }
     let recordings = specialized.specialization_stats.recordings;
-    assert!(recordings <= 6, "{recordings} recordings in 32 steps");
+    assert_eq!(recordings, 5); // Initial four variants and one retry.
     for _ in 0..32 {
         specialized.set_pc(pc);
         specialized.step().unwrap();

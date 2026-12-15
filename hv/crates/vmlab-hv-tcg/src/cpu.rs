@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use vmlab_hv_tcg_ir::{Expr, Function, Location, Op, Target, Type};
 
 const TRACE_CACHE_LIMIT: usize = 8_000_000;
+const VARIANTS_PER_PC: u8 = 4;
+const RETRY_INTERVAL: u8 = 16;
 
 // A fixed table bounds the cost even for PCs whose traces never fit.
 // Aliasing restarts training, never suppresses another PC's first recording.
@@ -19,12 +21,12 @@ impl Training {
             self.misses = 0;
         }
         // Allow four variants, then retry once per sixteen misses.
-        if self.misses == 19 {
-            self.misses = 4;
+        if self.misses == VARIANTS_PER_PC + RETRY_INTERVAL - 1 {
+            self.misses = VARIANTS_PER_PC;
             return false;
         }
         self.misses += 1;
-        self.misses > 4
+        self.misses > VARIANTS_PER_PC
     }
 }
 
@@ -493,7 +495,7 @@ impl<M: Memory> Riscv64<M> {
         trace.last_used = self.cache_clock;
         if let Some(index) = promotion {
             variants.remove(index);
-        } else if variants.len() == 4 {
+        } else if variants.len() == usize::from(VARIANTS_PER_PC) {
             variants.remove(0);
             self.specialization_stats.evictions += 1;
         }
