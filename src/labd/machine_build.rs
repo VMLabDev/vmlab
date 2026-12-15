@@ -34,6 +34,7 @@ pub(super) struct BuildContext<'a> {
     pub lab: &'a str,
     pub root: &'a Path,
     pub lab_local: &'a Path,
+    pub template_build: bool,
     pub profiles: &'a ProfileSet,
     pub store: &'a TemplateStore,
     pub home: Option<&'a Path>,
@@ -178,7 +179,10 @@ pub(super) async fn build_vm(
     let resolved = crate::qemu::resolve_vm(vm_cfg, meta.as_ref(), cx.profiles)?;
     // A VM on vmlab-hv is refused anything its delivered phases cannot run;
     // a pending pull's placeholder hardware is checked again once it binds.
-    let dirs = VmDirs::new(cx.lab, &vm_cfg.name, cx.lab_local);
+    let mut dirs = VmDirs::new(cx.lab, &vm_cfg.name, cx.lab_local);
+    if cx.template_build {
+        dirs.logs = dirs.local.join("logs");
+    }
     let frozen = cx.freeze.and_then(|f| f.record(&vm_cfg.name));
     let existing = frozen
         .or_else(|| state.machines.get(&vm_cfg.name))
