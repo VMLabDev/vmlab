@@ -100,7 +100,8 @@ pub struct MachineDescription {
     /// PCI address of the AHCI controller, whose ports carry AHCI disks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ahci_pci: Option<PciAddress>,
-    /// Human-readable label used in logs and the process title.
+    /// Stable name used for the SMBIOS system UUID, logs and process title.
+    /// vmlab supplies `vmlab:<effective lab>/<machine>`.
     pub name: String,
     pub arch: Arch,
     pub accel: Accel,

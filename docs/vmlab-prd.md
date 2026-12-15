@@ -1541,6 +1541,11 @@ resolves: the declared `user`, else the image's `USER`, else root — which is
 devcontainers' `remoteUser`/`containerUser`, and costs nothing because Linux
 needs no credential to become that user.
 
+For a container workload and its healthcheck, cinit resolves a user name or
+UID through the image's `/etc/passwd` and includes memberships listed for that
+account in the image's `/etc/group`. An explicit group name or GID selects
+that group alone. A UID absent from passwd has no additional memberships.
+
 **The cached logon** is keyed on **(account, secret, machine)** — not on the
 label, so two labels naming one account share a session, and a changed password
 mints a fresh logon rather than failing against a stale token. It lives while
@@ -3475,6 +3480,11 @@ This amendment removes QEMU as a hypervisor (card C16 of
 Q3 until riscv64 ran on vmlab-hv, §22.7). vmlab-hv runs every machine.
 `qemu-img` stays an image tool (`VMLAB_IMAGE_TOOL=qemu-img`).
 
+- **SMBIOS identity.** On q35, pc and both `virt` architectures, the
+  SMBIOS Type 1 system UUID and the fw_cfg UUID identify the effective lab
+  and machine name. Restarts and hardware changes preserve the UUID.
+  A clone in a different lab instance or under a different machine name
+  gets a different UUID. Reusing both names reuses the UUID.
 - **Selection.** Every machine that no setting names a hypervisor for runs on
   vmlab-hv, on any host. There is no fallback: a `vmlab_refusals` reason is
   an error from validation and from the lab daemon, and a machine whose
