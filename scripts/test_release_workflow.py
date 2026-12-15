@@ -1,4 +1,5 @@
 """ci.yml builds and publishes no version; the release is local (card 423)."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -51,7 +52,8 @@ def release_dir(tmp_path, version):
                  f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz']:
         (dist / name).write_bytes(b'fixture ' + name.encode())
     for name in [f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz']:
-        (dist / (name + '.sha256')).write_text('checksum fixture\n')
+        digest = hashlib.sha256((dist / name).read_bytes()).hexdigest()
+        (dist / (name + '.sha256')).write_text(f'{digest}  {name}\n')
     subprocess.run(['python3', str(ROOT / 'scripts/release-assets.py'), 'prepare', str(dist),
                     version, '--commit', COMMIT, '--builder', 'helios'], check=True)
     return dist
@@ -185,11 +187,31 @@ def test_publish_refuses_a_signature_it_cannot_check(tmp_path):
     # An empty bundle is not an unsigned release.
     (dist / 'SHA256SUMS.key.bundle').write_text('')
     signing.refused(dist, 'is empty')
+    result = signing.publish(dist, '--allow-unsigned')
+    assert result.returncode != 0 and 'is empty' in result.stderr
+    assert not signing.gh_log.exists()
     with_key = tmp_path / 'with-key'
     with_key.mkdir()
     signing = Signing(with_key)
     signing.sign(dist, 'release-key')
     signing.refused(dist, 'need cosign', COSIGN=str(tmp_path / 'no-cosign'))
+
+
+def test_publish_requires_explicit_unsigned_choice(tmp_path):
+    signing = Signing(tmp_path)
+    signing.refused(release_dir(tmp_path, '1.2.3-alpha'), '--allow-unsigned')
+
+
+@pytest.mark.parametrize('archive', ['vmlab-guest-1.2.3.tar.gz', 'vmlab-hv-1.2.3-linux-x86_64.tar.gz'])
+def test_publish_checks_archive_sidecars(tmp_path, archive):
+    signing = Signing(tmp_path)
+    dist = release_dir(tmp_path, '1.2.3')
+    signing.sign(dist, 'release-key')
+    sidecar = dist / (archive + '.sha256')
+    original = sidecar.read_text()
+    for bad in ['0' * 64 + f'  {archive}\n', original.replace(archive, 'other'), original * 2]:
+        sidecar.write_text(bad)
+        signing.refused(dist, sidecar.name)
 
 
 def test_publish_only_uploads(tmp_path):
@@ -200,7 +222,7 @@ def test_publish_only_uploads(tmp_path):
     (tools / 'gh').write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$GH_LOG"\n')
     (tools / 'gh').chmod(0o755)
     env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", GH_LOG=str(tmp_path / 'gh.log'))
-    result = publish(dist, env=env)
+    result = publish(dist, '--allow-unsigned', env=env)
     assert result.returncode == 0, result.stderr
     assert 'UNSIGNED' in result.stderr
     arguments = (tmp_path / 'gh.log').read_text().splitlines()

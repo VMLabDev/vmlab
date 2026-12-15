@@ -7,8 +7,9 @@
 pub mod cfi;
 
 use std::fs::{File, OpenOptions};
-use std::os::unix::fs::FileExt;
-use std::path::Path;
+use std::io;
+use std::os::unix::fs::{FileExt, MetadataExt};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::{BusDevice, DeviceError, Snapshot};
@@ -39,6 +40,7 @@ enum Mode {
 pub struct Pflash {
     bytes: Vec<u8>,
     vars: File,
+    vars_path: PathBuf,
     secure: bool,
     mode: Mode,
     status: u8,
@@ -51,7 +53,11 @@ impl Pflash {
     /// Open existing firmware files without truncating or initializing VARS.
     pub fn open(code: &Path, vars: &Path, secure: bool) -> Result<Self, DeviceError> {
         let code = std::fs::read(code)?;
-        let vars = OpenOptions::new().read(true).write(true).open(vars)?;
+        let vars_path = vars.canonicalize()?;
+        let vars = OpenOptions::new().read(true).write(true).open(&vars_path)?;
+        vars.try_lock().map_err(io::Error::from)?;
+        // A restore may have replaced the file between open and lock.
+        Self::check_current(&vars, &vars_path)?;
         if code.len() != CODE_SIZE || vars.metadata()?.len() != VARS_SIZE as u64 {
             return Err(DeviceError::Other(
                 "OVMF requires 0x37c000-byte CODE and 0x84000-byte VARS".into(),
@@ -63,6 +69,7 @@ impl Pflash {
         Ok(Self {
             bytes,
             vars,
+            vars_path,
             secure,
             mode: Mode::Array,
             status: READY,
@@ -70,6 +77,33 @@ impl Pflash {
             dirty: false,
             last_sync: Instant::now(),
         })
+    }
+
+    fn check_current(file: &File, path: &Path) -> io::Result<()> {
+        let opened = file.metadata()?;
+        let current = path.symlink_metadata()?;
+        if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
+            return Err(io::Error::other("OVMF VARS file was replaced"));
+        }
+        Ok(())
+    }
+
+    fn replace_vars(&mut self, data: &[u8]) -> io::Result<File> {
+        let parent = self.vars_path.parent().unwrap();
+        let directory = File::open(parent)?;
+        let staged = tempfile::NamedTempFile::new_in(parent)?;
+        let file = staged.as_file();
+        // Hold both locks across rename so no opener can claim the new store.
+        file.try_lock().map_err(io::Error::from)?;
+        file.write_all_at(data, 0)?;
+        file.set_permissions(self.vars.metadata()?.permissions())?;
+        file.sync_all()?;
+        Self::check_current(&self.vars, &self.vars_path)?;
+        self.vars = staged.persist(&self.vars_path).map_err(|e| e.error)?;
+        self.bytes[..VARS_SIZE].copy_from_slice(data);
+        self.dirty = false;
+        self.last_sync = Instant::now();
+        Ok(directory)
     }
 
     /// Intel commands use the low byte of a byte/word/dword bus transaction.
@@ -280,10 +314,16 @@ impl Snapshot for Pflash {
         if block >= SIZE as u64 || !block.is_multiple_of(BLOCK_SIZE as u64) {
             return Err(DeviceError::State("invalid pflash erase block".into()));
         }
-        self.persist(0, state[16..].to_vec(), PROGRAM_ERROR)?;
+        let directory = self.replace_vars(&state[16..]).inspect_err(|_| {
+            self.status |= PROGRAM_ERROR;
+        })?;
+        // Rename committed the new image even if the directory sync fails.
         self.mode = mode;
         self.status = state[6];
         self.erase_block = block as usize;
+        directory.sync_all().inspect_err(|_| {
+            self.status |= PROGRAM_ERROR;
+        })?;
         Ok(())
     }
 }

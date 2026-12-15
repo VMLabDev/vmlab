@@ -150,7 +150,11 @@ gh release create v<version> --repo VMLabDev/vmlab --target <commit> \
 
 `<commit>` is the commit in `provenance.json`. A version with a suffix gets
 `--prerelease`. GitHub makes the tag at that commit. The command refuses the
-version `0.0.0-dry-run`.
+version `0.0.0-dry-run`. Both publication and `--print` require a signature
+by default. To publish a deliberately unsigned build, use
+`just release::publish <dir> --allow-unsigned`. This permits a missing
+bundle only. The installer still requires `--insecure-skip-signature`
+for that release.
 
 ## Windows display driver
 
@@ -245,6 +249,8 @@ Where the key is, and where it is not:
   running container. The password protects the key at rest in the secret
   store, not against the machine that signs.
 
+`just release::verify <dir>` and publication both check that each archive's
+`.sha256` file contains exactly its digest and filename on one line.
 `just release::verify <dir>` checks the assets, `SHA256SUMS`,
 `provenance.json`, and a `SHA256SUMS.key.bundle` with the committed public
 half. `just release::publish` verifies the bundle again before the upload,

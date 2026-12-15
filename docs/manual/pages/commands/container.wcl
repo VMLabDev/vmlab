@@ -53,8 +53,8 @@ page cmd_container {
   p <<DOC
     Starts one container without running the lab's `up` plan. The image is
     pulled first if it is still pending, with progress on the terminal, then
-    the host binaries are checked and the micro-VM boots. When the container
-    declares volumes the bundled SMB server is started so they can mount. A
+    the host binaries are checked and the micro-VM boots. If the volumes
+    fall back to SMB, vmlab starts the bundled SMB server for them. A
     container that is already running is left alone. Nothing is printed on
     success.
   DOC

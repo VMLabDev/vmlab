@@ -1343,7 +1343,7 @@ pub(crate) fn verify_base(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn unpack_template(reader: impl std::io::Read, dest: &Path) -> Result<()> {
+pub(crate) fn unpack_template(reader: impl std::io::Read, dest: &Path) -> Result<()> {
     let mut archive = tar::Archive::new(reader);
     let mut seen = std::collections::HashSet::new();
     for entry in archive.entries()? {

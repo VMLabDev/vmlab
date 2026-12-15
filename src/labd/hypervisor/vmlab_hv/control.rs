@@ -1029,6 +1029,40 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn failed_press_does_not_join_the_next_button_mask() {
+        let display = crate::hvdisplay::fake::spawn(8, 4);
+        let input = HvDisplay::new(display.path.clone());
+        display.vanish();
+        assert!(input.button("left", true).await.is_err());
+        display.reappear();
+        input.button("right", true).await.unwrap();
+        eventually("right press", || !display.inputs.lock().unwrap().is_empty()).await;
+        assert_eq!(
+            *display.inputs.lock().unwrap(),
+            [vmlab_hv_display::Message::Buttons { mask: 4 }]
+        );
+    }
+
+    #[tokio::test]
+    async fn dropping_a_chord_still_releases_the_key() {
+        let display = crate::hvdisplay::fake::spawn(8, 4);
+        let input = HvDisplay::new(display.path.clone());
+        tokio::select! {
+            biased;
+            _ = input.send_keys(&["shift"]) => panic!("chord completed before cancellation"),
+            _ = std::future::ready(()) => {}
+        }
+        eventually("key release", || display.inputs.lock().unwrap().len() >= 2).await;
+        assert_eq!(
+            *display.inputs.lock().unwrap(),
+            [true, false].map(|down| vmlab_hv_display::Message::Key {
+                qcode: "shift".into(),
+                down,
+            })
+        );
+    }
+
     /// Frames and input ride the display socket, where the handshake
     /// advertises them and the machine has one.
     #[tokio::test]
