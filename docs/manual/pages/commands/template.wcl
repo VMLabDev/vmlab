@@ -169,6 +169,14 @@ SRC
     inspected by name.
   DOC
 
+  p <<DOC
+    The build lab streams events live and keeps no event history. Its
+    recovery file contains only the lab name. Installer output can include
+    sensitive data, so serial and hypervisor logs stay in the private work
+    directory until the build ends. After a crash, the supervisor removes
+    that directory when it reaps the abandoned build at startup.
+  DOC
+
   p "Exit status is 0 on success, `conflict` (5), `not_found` (4), `invalid_argument` (2), or 1."
 
   h2 "vmlab template stop"

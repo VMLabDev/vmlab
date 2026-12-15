@@ -495,6 +495,12 @@ the redacted description: it is never on an argv or in a file.
 
 ### 6.1 Template definition and build
 
+The synthetic build lab keeps its playbook variables in memory on the host.
+Its recovery file records only the lab name. Build lab events stream live
+without an event history. Serial and hypervisor logs stay in the private
+build work directory (mode `0700`). The supervisor removes it when the
+build ends or reaps an abandoned build at startup.
+
 During agent verification, x86 and x86_64 `linux-modern` templates must
 pass `modprobe virtio_balloon` in the installed guest. Container guests
 load the driver from the initramfs (§18). The Windows Server 2025 example

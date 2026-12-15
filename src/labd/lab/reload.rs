@@ -223,6 +223,7 @@ impl LabRuntime {
             lab: &self.name,
             root: &self.root,
             lab_local: &self.lab_local,
+            template_build: self.events.is_build(),
             profiles: &self.profiles,
             store: &store,
             home: home.as_deref(),
