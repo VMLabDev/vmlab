@@ -36,8 +36,10 @@ has a proptest, quickcheck or other randomised test.
 | T19 | `agent_records` | `guest/agent-proto/fuzz/` | #2326 | File RPC responses with raw payloads, watch records and app records through their streaming `RecordDecoder`s, with a round trip for each complete record |
 | T20 | `archive` | `fuzz/` | #2410 | OCI layer survey including whiteouts and hard links, and template unpack into temporary staging |
 | T21 | `fuse` | `fuzz/` | #2467 | a session of up to 64 FUSE requests through `Server::handle_message` into `PassthroughFs` over a fresh temporary directory, after an INIT unless the input skips it, each request split over two readable and two writable buffers; the oracle adds that nothing beside the share changes and no reply carries the contents of a file outside it |
+| T22 | `rfb_client` | `fuzz/` | #2499 | what a VNC server sends, through `VncClient` over a byte slice (its stream a type parameter, `UnixStream` by default): the handshake, then by the first byte a one-shot `capture` or the stream of `start_stream` and `next_update` with each update fed on into the recorder core as the executor feeds it; the oracle adds that every rectangle lies inside the screen and carries exactly its pixels, every cursor is within 512 a side with its pixels, and a capture is the screen's size |
+| T23 | `record_core` | `fuzz/` | #2499 | `record::core::Core` driven by a script of events: connects, disconnects, screen sizes within the sources' limits, rectangles of any size with any number of pixels, native and RFB cursor shapes up to 512 a side with whole or short pixel buffers, pointer states, vmlab's inputs, ticks, with a clock that also steps back; the oracle adds that every frame is the output size, the queue holds at most its limit and a finished recording has a frame |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19 and T20. The
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22 and T23. The
 bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16, T17 and T18 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
 `agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one`, `apple::udif::fuzzing::one` and `apple::apfs::write::decmpfs_fuzzing::one`, which the tests
 of `vmlab-hv-firmware` (T8, T9, T11, T17, T18) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
@@ -47,7 +49,8 @@ bwrap sandbox (the file system read-only, the shares on a private tmpfs, no
 network, the run's own corpus and artifact directory the one writable host
 path), with `FUZZ_TARGETS=fuse`. Its body is `virtio::fs::fuzzing::one`, which
 the tests of `vmlab-hv-devices` run over a seeded mutator too. T6 and T7 reach private
-modules of the main crate through `vmlab::fuzzing` (`src/fuzzing.rs`), which is
+modules of the main crate through `vmlab::fuzzing` (`src/fuzzing.rs`), as do T22
+and T23, which is
 compiled under `--cfg fuzzing` only.
 
 ## 2. The list
@@ -132,8 +135,8 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P47 | container init events | `src/labd/container_ctl.rs:82`, `:177`, `guest/cinit-proto` | no |
 | P48 | X11 connection setup of a shared app | `src/appshare/x11.rs:322`, `:476` | no |
 | P49 | RDP credentials reply | `src/appshare/rdp.rs:40` | no |
-| P50 | RFB server messages (QEMU relays guest pixels, cursor, clipboard) | `src/vnc.rs:89`, `:224`, `:267`, `:425` | no |
-| P51 | recorder core: rectangles and cursor shapes | `src/record/core.rs:251`, `:288`, `:295` | no |
+| P50 | RFB server messages (QEMU relays guest pixels, cursor, clipboard) | `src/vnc.rs:89`, `:224`, `:267`, `:425` | **yes, T22** |
+| P51 | recorder core: rectangles and cursor shapes | `src/record/core.rs:251`, `:288`, `:295` | **yes, T22 and T23** |
 | P52 | native frames as vmlab consumes them | `src/hvdisplay.rs:77`, `:326` | no (the message decode is P30) |
 | P53 | QMP replies and events | none: the QMP client is removed (phase 3d C16) | no |
 
@@ -220,7 +223,7 @@ P58). The reasons:
 | N3 | agent channel records (P44) | guest input on every file transfer and every sync | **Fixed in #2326** by T19 |
 | N4 | vmstate decode and each device's `restore_state` (P28) | a template can carry a vmstate | small for `snapshot::format`, which takes a byte slice |
 | N5 | layer flatten and template unpack (P61, P63) | registry tar with hostile paths | **Fixed in #2410** by T20 |
-| N6 | recorder core and RFB client (P50, P51) | guest-influenced through QEMU | recorder small, RFB client needs a reader that is not a `UnixStream` |
+| N6 | recorder core and RFB client (P50, P51) | guest-influenced through QEMU | **Fixed in #2499** by T22 and T23, in `fuzz/`, `VncClient` generic over its stream, runs R6 and R7 |
 | N7 | X11 setup (P48), NAT TCP state machine (P39), legacy C agent (P70) | see the list | medium each |
 
 ## 4. The runs
@@ -348,6 +351,9 @@ line.
 
 ### D3 (draft card, not reproduced): the recorder draws a cursor of size zero, or with a short pixel buffer
 
+Fixed before #2499 by 29e9c1054 (`draw_cursor` skips such a shape). T22 and
+T23 send both shapes, and R6 and R7 found no fault there.
+
 - Kind: bug. Priority suggestion: P3.
 - Where: `draw_cursor`, `src/record/core.rs:606`. It computes
   `u32::from(cursor.height) - 1` and `u32::from(cursor.width) - 1`, and indexes
@@ -368,6 +374,10 @@ line.
 
 ### D4 (draft card, not reproduced): the RFB client allocates what the server's length fields say
 
+Fixed before #2499 by 54d8c671d (every size is checked before an
+allocation, the reason is capped and the name and cut text are skipped
+through a fixed buffer). T22 reaches each of these, and R6 found no fault.
+
 - Kind: hardening. Priority suggestion: P4.
 - Where: `src/vnc.rs:102` (refusal reason), `:127` (desktop name), `:257` with
   `skip` at `:447` (server cut text). Each reads a `u32` and allocates a
@@ -381,6 +391,26 @@ line.
   the reader made generic first (N6).
 - Fix to consider: cap the name and the reason, and discard cut text through
   a fixed buffer.
+
+### D5 (fixed in #2499): the recorder walks the whole of a scaled-up cursor
+
+- Kind: bug. Found by reading while T23 was written, and reproduced with it.
+- Where: `draw_cursor`, `src/record/core.rs`. The cursor is scaled like the
+  picture, and the loop walked every output pixel of the scaled cursor, also
+  those outside the frame.
+- Who controls it: the display. A screen of 1x1 (`check_screen` admits any
+  size up to the limit) letterboxed into the default 1920x1080 output has a
+  scale of 1080, so a 64x64 cursor is 69 120 pixels a side: about 4.8 billion
+  steps for each frame, at 30 frames a second. The recording falls behind and
+  its clock task stays busy.
+- Reproducer: `/home/vmlab/src/stc/fuzz-corpus/card-2499/reproducers/record_core-cursor-scale`
+  on helios: a 1x1 screen, a 64x64 cursor and frames at 120 a second into
+  T23's 64x48 output. `record_core -timeout=10` on it ends in
+  `libFuzzer: timeout`, in `draw_cursor`.
+- Fix: the loop walks only the rows and columns that land in the frame. The
+  test `a_cursor_scaled_far_past_the_frame_draws_only_what_lands_in_it`
+  (`src/record/core/tests.rs`) draws a 64x64 cursor on a 1x1 screen into
+  1920x1080 and checks its pixels. Without the fix it does not end.
 
 ### Other notes for the lead
 

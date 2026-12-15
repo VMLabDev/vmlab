@@ -313,6 +313,35 @@ fn extreme_pointer_and_click_coordinates_draw_nothing() {
     assert!(all(&core.compose(Duration::ZERO), BLACK));
 }
 
+/// A cursor on a 1x1 screen scales with the picture to about a thousand
+/// times its size, nearly all of it outside the frame. Only what lands in the
+/// frame is walked: walking the rest took seconds a frame (fuzz-coverage D5,
+/// `record_core`), so this test would hang without the clip.
+#[test]
+fn a_cursor_scaled_far_past_the_frame_draws_only_what_lands_in_it() {
+    let size = Size::new(1920, 1080);
+    let mut core = Core::new(settings(30, size, None));
+    core.connected(Duration::ZERO, 1, 1);
+    core.rect(Duration::ZERO, 0, 0, 1, 1, &solid(1, 1, BLACK));
+    core.cursor(
+        Duration::ZERO,
+        CursorShape {
+            hotspot: (0, 0),
+            width: 64,
+            height: 64,
+            rgba: vec![255; 64 * 64 * 4],
+        },
+    );
+    core.pointer_state(Duration::ZERO, 0, 0, true);
+    let frames = core.tick(secs(0.21));
+    let frame = frames.last().expect("frames are due");
+    // The 1x1 screen fills a 1080x1080 square at x 420; the cursor's top
+    // left is its top left, and the cursor covers the rest of the frame.
+    assert_eq!(pixel(frame, size, 419, 0), BLACK, "left bar");
+    assert_eq!(pixel(frame, size, 420, 0), [255, 255, 255]);
+    assert_eq!(pixel(frame, size, 1919, 1079), [255, 255, 255]);
+}
+
 /// A click paints ripple pixels around the click point in the frame that
 /// follows it, and they are gone half a second later.
 #[test]
