@@ -912,10 +912,6 @@ where
     F: FnOnce(&std::path::Path) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<()>>,
 {
-    if let Some(parent) = host_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| anyhow::Error::new(e).context(format!("creating {}", parent.display())))?;
-    }
     let dir = host_path
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."));

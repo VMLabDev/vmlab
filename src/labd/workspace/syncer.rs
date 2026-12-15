@@ -2391,7 +2391,7 @@ async fn pass(
         // A directory left standing has no agreement, and the guest may be
         // the side that kept it: it is asked about by name, or its record
         // would read as a directory gone from both sides.
-        let paths: BTreeSet<String> = scan
+        let mut paths: BTreeSet<String> = scan
             .tree
             .keys()
             .chain(ledger.entries.keys())
@@ -2406,6 +2406,16 @@ async fn pass(
                     .cloned(),
             )
             .collect();
+        // A child's event can arrive before its new directory's. Discover
+        // the parents too so they can settle and be planned first.
+        for path in pending.guest_dirty {
+            for (end, _) in path.match_indices('/') {
+                let parent = &path[..end];
+                if !ignores.verdict(parent, true).is_guest_owned() {
+                    paths.insert(parent.to_owned());
+                }
+            }
+        }
         probe_guest(
             guest.as_ref(),
             &workspace.guest_root,
@@ -2480,9 +2490,8 @@ async fn pass(
     let mut undecided = pending.in_flight.clone();
 
     // A path that moved with no settled event behind it is still being
-    // written for all this pass can tell ([`Sighted`]). The walk is left out:
-    // it runs where the events were lost, so there is no report to wait for,
-    // and a flush over one already holds every changed guest path back.
+    // written for all this pass can tell ([`Sighted`]). Walks check guest
+    // file transfers below, after deciding conflicts and absences.
     let mut sighted = pending.sighted.clone();
     let (mut found_host, mut found_guest) = (BTreeSet::new(), BTreeSet::new());
     if !pending.rescan.any() {
@@ -2651,6 +2660,18 @@ async fn pass(
         undecided.extend(deferred.iter().cloned());
     }
 
+    // A settled child cannot be placed through a missing host directory.
+    // Keep it owed until the parent's debounce wakes the loop. Reconciliation
+    // can then order the directory and its children in the same pass.
+    for path in probe.tree.keys() {
+        if path.match_indices('/').any(|(end, _)| {
+            let parent = &path[..end];
+            undecided.contains(parent) && !scan.tree.contains_key(parent)
+        }) {
+            undecided.insert(path.clone());
+        }
+    }
+
     // The walk after a break is the one look at the guest that can bear an
     // agreement out: a path still there once the watch, or the machine, has
     // been away and come back was durably there. What it finds missing keeps
@@ -2804,6 +2825,25 @@ async fn pass(
         Some(_) => plan.while_halted(pending.resolved),
         None => plan.clone(),
     };
+    // A walk can find a guest writer before its first notification. Start
+    // the usual timer even if the walk was caused by our own host mkdir.
+    // Keep rule files visible to the ordering check below, and hold any
+    // removal paired with a deferred replacement at the same path.
+    if pending.rescan.any() {
+        for action in &plan.actions {
+            if let Action::PutFile {
+                direction: Direction::ToHost,
+                path,
+                ..
+            } = action
+                && !pending.guest_dirty.contains(path)
+                && !pending.resolved.contains_key(path)
+            {
+                found_guest.insert(path.clone());
+                undecided.insert(path.clone());
+            }
+        }
+    }
     // Commit guest rule files before copying guest output in their scope.
     // The next host scan reads the committed rules, including their normal
     // precedence and pruning. An unsettled rule can arrive in the same batch
@@ -2838,9 +2878,9 @@ async fn pass(
         })
         .map(str::to_owned)
         .collect();
-    carried
-        .actions
-        .retain(|action| !rule_deferred.contains(action.path()));
+    carried.actions.retain(|action| {
+        !rule_deferred.contains(action.path()) && !found_guest.contains(action.path())
+    });
     undecided.extend(rule_deferred.iter().cloned());
     let applied = apply(
         guest.as_ref(),
@@ -3486,6 +3526,16 @@ mod tests {
         sessions: Arc<dyn GuestSessions>,
         events: Arc<EventLog>,
     ) -> Passed {
+        isolated_walk(ws, sessions, events, &[], &[]).await
+    }
+
+    async fn isolated_walk(
+        ws: Workspace,
+        sessions: Arc<dyn GuestSessions>,
+        events: Arc<EventLog>,
+        settled: &[&str],
+        waiting: &[&str],
+    ) -> Passed {
         let watch = HostWatch::start(&ws.host_root).unwrap();
         let mut ledger = Ledger::load(&ws.ledger_path, &ws.host_root, &ws.guest_root);
         let mut learned = Learned::from(ws.preconditions);
@@ -3495,9 +3545,9 @@ mod tests {
             &events,
             &watch,
             &Pending {
-                guest_dirty: &BTreeSet::new(),
+                guest_dirty: &settled.iter().map(|p| p.to_string()).collect(),
                 host_dirty: &BTreeSet::new(),
-                in_flight: BTreeSet::new(),
+                in_flight: waiting.iter().map(|p| p.to_string()).collect(),
                 rescan: &Rescan::both(),
                 listing: false,
                 unwitnessed: false,
@@ -3597,7 +3647,7 @@ mod tests {
         let entered_a = Arc::new(Notify::new());
         let entered_b = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        let task_a = tokio::spawn(isolated_pass(
+        let task_a = tokio::spawn(isolated_walk(
             a,
             Arc::new(PausedSession {
                 sessions: sessions_a,
@@ -3605,6 +3655,8 @@ mod tests {
                 release: Some(release.clone()),
             }),
             events.clone(),
+            &["main.rs"],
+            &[],
         ));
         entered_a.notified().await;
         let task_b = tokio::spawn(isolated_pass(
@@ -3908,6 +3960,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_walk_defers_a_guest_edit_until_the_file_settles() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let ws = workspace(dir.path(), state.path());
+        let path = dir.path().join("main.rs");
+        std::fs::write(&path, "baseline").unwrap();
+        let guest = Arc::new(FakeGuest::new());
+        let sessions = OneFake::new(guest.clone());
+        let (events, _rx) = EventLog::recording("lab", state.path().join("events.jsonl"));
+        isolated_pass(ws.clone(), sessions.clone(), events.clone()).await;
+        guest.file("/src/main.rs", "partial", 42);
+        let walk = isolated_pass(ws.clone(), sessions.clone(), events.clone()).await;
+        assert!(walk.found_guest.contains("main.rs"));
+        assert!(walk.deferred.contains("main.rs"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "baseline");
+        guest.file("/src/main.rs", "complete", 43);
+        isolated_walk(ws, sessions, events, &["main.rs"], &[]).await;
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "complete");
+    }
+
+    #[tokio::test]
+    async fn a_settled_guest_file_waits_for_its_missing_host_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let ws = workspace(dir.path(), state.path());
+        let guest = Arc::new(FakeGuest::new());
+        guest.dir("/src/pkg");
+        guest.file("/src/pkg/new.rs", "guest work", 42);
+        let sessions = OneFake::new(guest);
+        let (events, _rx) = EventLog::recording("lab", state.path().join("events.jsonl"));
+        let first = isolated_walk(
+            ws.clone(),
+            sessions.clone(),
+            events.clone(),
+            &["pkg/new.rs"],
+            &["pkg"],
+        )
+        .await;
+        assert!(first.report.trouble.is_none());
+        assert!(first.deferred.contains("pkg/new.rs"));
+        assert!(!dir.path().join("pkg").exists());
+        let next = isolated_walk(ws, sessions, events, &["pkg", "pkg/new.rs"], &[]).await;
+        assert!(next.report.trouble.is_none());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("pkg/new.rs")).unwrap(),
+            "guest work"
+        );
+    }
+
+    #[tokio::test]
     async fn failed_new_guest_pulls_remain_pending_after_dirty_and_full_walk_passes() {
         for rescan in [false, true] {
             let dir = tempfile::tempdir().unwrap();
@@ -3922,11 +4024,7 @@ mod tests {
             let watch = HostWatch::start(&ws.host_root).unwrap();
             let mut ledger = Ledger::load(&ws.ledger_path, &ws.host_root, &ws.guest_root);
             let mut learned = Learned::from(ws.preconditions);
-            let dirty = if rescan {
-                BTreeSet::new()
-            } else {
-                BTreeSet::from(["new.rs".into()])
-            };
+            let dirty = BTreeSet::from(["new.rs".into()]);
             let coverage = if rescan {
                 Rescan::both()
             } else {
@@ -4411,13 +4509,18 @@ mod tests {
         guest.file("/src/main.rs", "source", 62);
         let sessions = OneFake::new(guest);
         let (events, _rx) = EventLog::recording("lab", state.path().join("events.jsonl"));
-        isolated_pass(ws.clone(), sessions.clone(), events.clone()).await;
+        let first = isolated_pass(ws.clone(), sessions.clone(), events.clone()).await;
+        assert!(first.found_guest.contains(".gitignore"));
+        assert!(!dir.path().join("target").exists());
+        assert!(!dir.path().join(".gitignore").exists());
+        let settled = &[".gitignore", "target/out.bin", "main.rs"];
+        isolated_walk(ws.clone(), sessions.clone(), events.clone(), settled, &[]).await;
         assert_eq!(
             std::fs::read_to_string(dir.path().join(".gitignore")).unwrap(),
             "target/\n"
         );
         assert!(!dir.path().join("target").exists());
-        isolated_pass(ws, sessions, events).await;
+        isolated_walk(ws, sessions, events, settled, &[]).await;
         assert!(!dir.path().join("target").exists());
         assert_eq!(
             std::fs::read_to_string(dir.path().join("main.rs")).unwrap(),
@@ -4820,6 +4923,7 @@ mod tests {
         })
         .await;
         assert!(reported, "the walk must report the unreadable directory");
+        assert!(eventually(|| dir.path().join("lib-extra.rs").exists()).await);
         syncers.stop("dev01").await;
         assert_eq!(
             std::fs::read_to_string(&source)
