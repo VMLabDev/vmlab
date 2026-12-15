@@ -285,6 +285,11 @@ DOC
   p <<'DOC'
 Every apply is temp-name-then-rename in the target's own directory, and the
 ledger records agreement only after the rename, never after the last write.
+If you save during the rename, sync preserves the edit and reports a failed
+apply. If a second save prevents restoration, check the reported
+`.vmlab-sync.` file beside the target for the displaced copy. Windows may
+briefly leave the target name vacant during replacement. Update older guest
+agents to support the workspace `install` operation.
 Renames are delete plus create at the ledger level; a directory delete
 expands via the ledger, not the event stream. Symlinks sync verbatim and are
 never followed; their target string is content, untranslated across the seam.

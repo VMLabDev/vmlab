@@ -383,6 +383,26 @@ fn a_directory_moved_away_collapses_to_a_rescan() {
 }
 
 #[test]
+fn a_file_named_by_a_directory_prune_prefix_still_reports_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("build");
+    std::fs::write(&file, b"old").unwrap();
+    let (mux, mut watcher) = open_watch(dir.path(), vec!["build".into()]);
+
+    std::fs::write(&file, b"new").unwrap();
+    assert_eq!(watcher.record().unwrap(), WatchRecord::Dirty);
+    let entries = watcher.batch(&mux);
+    assert_eq!(
+        find(&entries, "build").stat.as_ref().unwrap().kind,
+        EntryKind::File
+    );
+
+    std::fs::remove_file(file).unwrap();
+    let entries = wait_for(&mux, &mut watcher, "build");
+    assert_eq!(find(&entries, "build").stat, None);
+}
+
+#[test]
 fn a_pruned_subtree_gets_no_watcher() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("node_modules/pkg")).unwrap();
