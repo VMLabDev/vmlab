@@ -305,8 +305,7 @@ pub fn store_login_at(
     password: &str,
 ) -> Result<()> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
+        crate::durable_json::ensure_directory(parent)?;
     }
     // A config that is a symlink (a dotfile manager's) is written through:
     // the rename below replaces the file the link names, and the link stays.
@@ -315,8 +314,7 @@ pub fn store_login_at(
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => std::path::Path::new("."),
     };
-    std::fs::create_dir_all(parent)
-        .with_context(|| format!("cannot create {}", parent.display()))?;
+    crate::durable_json::ensure_directory(parent)?;
     // Keep the resolved directory locked through persist. The config itself
     // may be absent, and every successful rename replaces its inode.
     let dir =
@@ -370,7 +368,9 @@ pub fn store_login_at(
         let written = temp.write_all(format!("{text}\n").as_bytes());
         written.with_context(|| format!("cannot write {}", temp.path().display()))?;
     }
-    persist_config(temp, &target, original.as_deref())
+    persist_config(temp, &target, original.as_deref())?;
+    dir.sync_all()
+        .with_context(|| format!("cannot sync {}", parent.display()))
 }
 
 fn read_config(path: &std::path::Path) -> Result<Option<String>> {
@@ -386,6 +386,9 @@ fn persist_config(
     target: &std::path::Path,
     original: Option<&str>,
 ) -> Result<()> {
+    temp.as_file()
+        .sync_all()
+        .with_context(|| format!("cannot sync {}", temp.path().display()))?;
     // External writers can ignore the lock. Catch changes visible before
     // rename, though the comparison and rename cannot be atomic together.
     if read_config(target)?.as_deref() != original {

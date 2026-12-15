@@ -24,6 +24,14 @@ pub fn build_iso(src_folder: &Path, out: &Path, label: Option<&str>) -> Result<(
     if let Some(label) = label {
         validate_iso_label(label)?;
     }
+    for entry in super::hash::source_entries(src_folder)? {
+        let name = entry.rel.file_name().unwrap().to_string_lossy();
+        ensure!(
+            name.encode_utf16().count() <= 64,
+            "ISO path {} has a name exceeding the Joliet limit of 64 UTF-16 code units",
+            entry.rel.display()
+        );
+    }
     // A symlinked source folder, and links inside it, are taken as what they
     // point at, as the media hash takes them: with Rock Ridge a link would go
     // into the image as a link, which a guest reading plain ISO 9660 (DOS,
@@ -71,7 +79,7 @@ pub fn build_iso(src_folder: &Path, out: &Path, label: Option<&str>) -> Result<(
 
 /// Validates an ISO volume label: non-empty, at most 32 printable ASCII
 /// characters.
-fn validate_iso_label(label: &str) -> Result<()> {
+pub(super) fn validate_iso_label(label: &str) -> Result<()> {
     ensure!(!label.is_empty(), "ISO label must not be empty");
     ensure!(
         label.len() <= ISO_LABEL_MAX,
@@ -102,6 +110,31 @@ mod tests {
             .expect("xorriso should be runnable");
         assert!(output.status.success(), "xorriso -find failed: {output:?}");
         String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[test]
+    fn joliet_preserves_64_units_and_refuses_longer_names() {
+        let src = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let name = "x".repeat(64);
+        fs::write(src.path().join(&name), []).unwrap();
+        let iso = out.path().join("media.iso");
+        build_iso(src.path(), &iso, None).unwrap();
+        // Ignore Rock Ridge, which can mask a truncated Joliet name.
+        let listing = Command::new("xorriso")
+            .args(["-read_fs", "norock", "-indev"])
+            .arg(&iso)
+            .arg("-find")
+            .output()
+            .unwrap();
+        assert!(listing.status.success());
+        assert!(String::from_utf8_lossy(&listing.stdout).contains(&name));
+
+        fs::create_dir(src.path().join(format!("{name}x"))).unwrap();
+        let other = out.path().join("other.iso");
+        let err = build_iso(src.path(), &other, None).unwrap_err();
+        assert!(err.to_string().contains("Joliet limit"), "{err}");
+        assert!(!other.exists());
     }
 
     #[test]
