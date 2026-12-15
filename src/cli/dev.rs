@@ -139,14 +139,14 @@ pub fn cmd_dev_sync_resolve(
     let (lab, machine) = sync_target(machine)?;
     let sync: WorkspaceSyncStatus = rt()?.block_on(async {
         let client = running_lab(&lab).await?;
-        let paths = if all {
+        let halt_digest = if all {
             let status = sync_status(&client, &machine).await?;
-            let batch = resolution_batch(&status)?;
+            let digest = resolution_digest(&status)?;
             eprintln!("{}", sync_report(&machine, &status));
             eprintln!(
                 "Keep the {} copy at all {} paths on {}? Type yes to overwrite the other side.",
                 winner.as_str(),
-                batch.len(),
+                status.conflicts_total,
                 one_line(&machine)
             );
             let mut answer = String::new();
@@ -154,15 +154,16 @@ pub fn cmd_dev_sync_resolve(
             if answer.trim() != "yes" {
                 bail!("resolution cancelled");
             }
-            batch
+            Some(digest.to_owned())
         } else {
-            paths
+            None
         };
         let payload = client
             .send(LabRequest::WorkspaceResolve {
                 machine: machine.clone(),
                 paths,
                 all,
+                halt_digest,
                 winner: winner.as_str().to_string(),
             })
             .await
@@ -174,19 +175,13 @@ pub fn cmd_dev_sync_resolve(
     Ok(())
 }
 
-fn resolution_batch(sync: &WorkspaceSyncStatus) -> Result<Vec<String>> {
+fn resolution_digest(sync: &WorkspaceSyncStatus) -> Result<&str> {
     if sync.halt.is_none() || sync.conflicts_total == 0 {
         bail!("there is nothing to resolve");
     }
-    if sync.conflicts_total != sync.conflicts.len() {
-        bail!(
-            "status lists only {} of {} halted paths. Resolve named paths and check status again \
-             before using `--all`",
-            sync.conflicts.len(),
-            sync.conflicts_total
-        );
-    }
-    Ok(sync.conflicts.iter().map(|c| c.path.clone()).collect())
+    sync.halt_digest
+        .as_deref()
+        .context("the daemon did not provide a halt digest. Update the daemon or name paths")
 }
 
 /// One machine's syncer, off the projection every surface reads.
@@ -242,7 +237,7 @@ pub(crate) fn sync_report(machine: &str, sync: &WorkspaceSyncStatus) -> String {
             if sync.conflicts_total > sync.conflicts.len() {
                 let _ = writeln!(
                     out,
-                    "  … and {} more. Resolve named paths and check status again. `--all` requires a complete list.",
+                    "  … and {} more. `--all` includes these unlisted paths.",
                     sync.conflicts_total - sync.conflicts.len(),
                 );
             }
@@ -525,6 +520,7 @@ mod tests {
                 },
             ],
             conflicts_total: 2,
+            halt_digest: Some("batch".into()),
             resolve: Some("`vmlab dev sync resolve <path> --host` or `--guest`".into()),
             volume: None,
             rescan: None,
@@ -564,15 +560,16 @@ mod tests {
             },
         );
         assert!(said.contains("29998 more"), "{said}");
-        assert!(said.contains("`--all` requires a complete list"), "{said}");
+        assert!(said.contains("`--all` includes these unlisted paths"), "{said}");
     }
 
     #[test]
-    fn resolve_all_requires_a_complete_preview() {
+    fn resolve_all_requires_a_digest_even_when_status_is_capped() {
         let mut sync = halted_sync();
-        assert_eq!(resolution_batch(&sync).unwrap(), ["src/main.rs", ".env"]);
-        sync.conflicts_total += 1;
-        assert!(resolution_batch(&sync).is_err());
+        sync.conflicts_total = 30_000;
+        assert_eq!(resolution_digest(&sync).unwrap(), "batch");
+        sync.halt_digest = None;
+        assert!(resolution_digest(&sync).is_err());
     }
 
     /// Everything the syncer declined to do, by name — a `.sock` in the tree,
@@ -586,6 +583,7 @@ mod tests {
                 halt: None,
                 conflicts: Vec::new(),
                 conflicts_total: 0,
+                halt_digest: None,
                 resolve: None,
                 volume: Some("this pass is carrying 4000 paths under target".into()),
                 rescan: Some("the guest's watch lost coverage".into()),
@@ -623,6 +621,7 @@ mod tests {
                 halt: None,
                 conflicts: Vec::new(),
                 conflicts_total: 0,
+                halt_digest: None,
                 resolve: None,
                 ..halted_sync()
             },
@@ -642,6 +641,7 @@ mod tests {
                 halt: None,
                 conflicts: Vec::new(),
                 conflicts_total: 0,
+                halt_digest: None,
                 resolve: None,
                 unsynced: vec!["src/main.rs".into(), "src/lib.rs".into()],
                 ..halted_sync()
@@ -664,6 +664,7 @@ mod tests {
                 halt: None,
                 conflicts: Vec::new(),
                 conflicts_total: 0,
+                halt_digest: None,
                 resolve: None,
                 reseed: Some("a snapshot restore rewound this machine".into()),
                 ..halted_sync()

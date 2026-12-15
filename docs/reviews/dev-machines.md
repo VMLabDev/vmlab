@@ -543,8 +543,9 @@ the developer to start the machine with `vmlab up` before using the sync verbs.
 
 These have no test proposed, so they are not in the list.
 
-- **N1. Fixed in #2454.** `resolve --all` previews the complete list and
-  requires confirmation. The daemon refuses a truncated or changed list.
+- **N1. Fixed in #2454.** `resolve --all` previews up to 500 paths and
+  asks for confirmation of the full count, including omitted paths. The
+  daemon rejects changes to any path or reason using the full halt digest.
 - **N2. Fixed in #2454.** The syncer checks every named path against the
   halt before queuing any choice, including for guest deletions.
 - **N3. The pre-flight flush and the suspend are two steps**
@@ -573,7 +574,7 @@ These have no test proposed, so they are not in the list.
   gets there. The new guest root then takes the first-sync path, which halts
   where the sides differ, so nothing is overwritten.
 - **N8. Fixed in #2454.** The marker gives the host status limit of 500
-  paths and explains how to work through a larger halt.
+  paths and explains that confirmation covers the entire halt.
 - **N9. `diff` on a host FIFO blocks** (`diff.rs:179`). The size check passes
   for a FIFO and `std::fs::read` waits for a writer. Only a path the developer
   names can be one, because a special file never enters a halt.

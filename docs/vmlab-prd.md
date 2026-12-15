@@ -2264,8 +2264,9 @@ are per-path `--host` / `--guest`, `--all` for a confirmed batch, and making
 both sides identical by hand so the next pass adopts them as agreed.
 Every named path must exactly match a halted path or the whole request fails.
 Status lists up to 500 paths and reports the omitted count. `--all` previews
-the complete list and requires a `yes` reply. The daemon refuses a truncated
-list or one that no longer matches the halt.
+that status and requires a `yes` reply on standard input to confirm the
+entire batch, including unlisted paths. The daemon checks a digest of the
+full ordered list of paths and reasons and refuses a changed batch.
 
 **The guest-side signal is a marker file at the workspace root**, listing up to
 200 halted paths and the omitted count. The built-in ignore floor keeps the
@@ -2478,8 +2479,8 @@ every file in it named. That is correct for the case that actually matters — t
 files most likely to be un-ignored are `.env`, local certs and
 `appsettings.Development.json`, where the two sides differing is the *normal*
 situation and picking a winner silently overwrites a working local config with a
-stale one. For larger halts resolve named paths and check status again until
-the remaining batch fits. **The ignore rules' own digest is part of the ledger**, so the halt can say
+stale one. Even a 30 000-file halt takes one confirmed `--all`.
+**The ignore rules' own digest is part of the ledger**, so the halt can say
 *these conflict because you just changed the rules*. This is also what keeps the
 prune list correct across a rules change, for free: entering scope is already a
 halt, which forces a rescan, so re-registration rides an event that exists.

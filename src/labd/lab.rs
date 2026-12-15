@@ -4228,6 +4228,7 @@ impl LabRuntime {
         machine: &str,
         paths: Vec<String>,
         all: bool,
+        halt_digest: Option<&str>,
         winner: &str,
     ) -> Result<crate::status::WorkspaceSyncStatus> {
         let winner = crate::labd::workspace::plan::Winner::parse(winner).ok_or_else(|| {
@@ -4236,7 +4237,10 @@ impl LabRuntime {
             )
         })?;
         let syncer = self.workspaces.expect(machine).await?;
-        Ok(syncer.resolve(paths, all, winner).await?.project())
+        if all != halt_digest.is_some() || (all && !paths.is_empty()) {
+            anyhow::bail!("`--all` requires the preview digest and no named paths");
+        }
+        Ok(syncer.resolve(paths, halt_digest, winner).await?.project())
     }
 
     /// Bring the guest's copy of workspace paths to the host (§19.6).

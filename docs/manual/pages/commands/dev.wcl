@@ -117,7 +117,7 @@ the workspace on "dev01" has stopped, both directions, on 2 conflicting paths
   README.md
       both sides changed it since they last agreed
 
-`vmlab dev sync diff <path>` shows the guest copy host-side; `vmlab dev sync resolve <path> --host` or `--guest` picks a side. `--all` asks for confirmation and requires a complete status list. Making both sides identical by hand needs no verb at all — the next pass adopts them as agreed. Both copies are still where they were: a halt writes neither and deletes neither.
+`vmlab dev sync diff <path>` shows the guest copy host-side; `vmlab dev sync resolve <path> --host` or `--guest` picks a side. `--all` asks for confirmation and includes unlisted paths. Making both sides identical by hand needs no verb at all — the next pass adopts them as agreed. Both copies are still where they were: a halt writes neither and deletes neither.
 SRC
   }
 
@@ -200,7 +200,7 @@ SRC
       | "`[PATHS]...`" | "Workspace-relative paths. Omit with `--all`." |
       | "`--host`" | "The canonical host copy wins: carry it into the guest." |
       | "`--guest`" | "The guest's working copy wins: carry it onto the canonical copy." |
-      | "`--all`" | "Preview and confirm every halted path. Requires a complete status list." |
+      | "`--all`" | "Confirm the entire halt, including paths omitted from the preview." |
       | "`--machine <MACHINE>`" | "Which dev machine, through the same ladder as `status`." |
       | "`-h`, `--help`" | "Print help." |
   }
@@ -211,10 +211,13 @@ SRC
     exactly one of `--host` and `--guest` is required, and the two conflict.
     Give exact paths from the halt or use `--all` alone with the side flag.
     A single unmatched path rejects the entire request. With `--all`, check
-    the preview and type `yes` to confirm. If the list changes before the
-    daemon checks it, review the new list and try again. When status omits
-    paths, resolve named paths and repeat `status` until all remaining
-    paths fit. An empty halt gives `there is nothing to resolve`.
+    the total and the preview of up to 500 paths. Confirmation includes
+    every unlisted path. If any path or reason changes before the daemon
+    checks the request, review the new preview and try again.
+    Type `yes` on standard input to confirm. Scripts must also supply
+    `yes` on standard input. There is no `--yes` flag. Any other answer
+    or end of input cancels the request. An empty halt gives
+    `there is nothing to resolve`.
   DOC
 
   callout "The losing copy is overwritten" {

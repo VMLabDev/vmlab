@@ -340,8 +340,8 @@ MSG
     per path or for the batch: `vmlab dev sync diff <path>` shows the guest
     copy next to the host copy; `vmlab dev sync resolve <path> --host` keeps
     the canonical host copy and overwrites the guest's; `--guest` does the
-    reverse. `--all` requires a complete status list and confirmation.
-    If status omits paths, resolve named paths and check status again.
+    reverse. `--all` asks you to confirm the total number of halted paths,
+    including any that status omits.
     Making both sides identical by hand is a third route that needs no verb:
     the next pass adopts them as agreed. `resolve` with neither side flag
     refuses with `say which side wins`, and with no path and no `--all` it

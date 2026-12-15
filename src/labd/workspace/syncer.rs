@@ -223,7 +223,7 @@ const DELETE_HOLD: Duration = Duration::from_secs(2);
 /// A cap rather than the whole list because the 30 000-file case is real —
 /// un-ignoring a populated `node_modules` is one `.vmlabignore` edit away — and
 /// a status projection is polled. What is dropped is always *said* to have been
-/// dropped. Only a complete list can be confirmed with `--all`.
+/// dropped. The digest covers the entire batch regardless of this cap.
 pub const REPORTED: usize = 500;
 
 /// One machine's workspace, resolved.
@@ -349,6 +349,19 @@ pub struct Report {
     pub passes: u64,
 }
 
+/// Frame each path and reason by length so no path can change the boundaries.
+fn halt_digest(reasons: &[(String, String)]) -> String {
+    let mut hash = Sha256::new();
+    hash.update((reasons.len() as u64).to_be_bytes());
+    for (path, reason) in reasons {
+        for value in [path, reason] {
+            hash.update((value.len() as u64).to_be_bytes());
+            hash.update(value.as_bytes());
+        }
+    }
+    hex::encode(hash.finalize())
+}
+
 impl Report {
     /// The report as every surface reads it (ADR-0004).
     ///
@@ -359,16 +372,16 @@ impl Report {
     /// what the cap dropped — a truncation nobody is told about is exactly the
     /// silent-incompleteness class §19.6 keeps refusing.
     pub fn project(&self) -> crate::status::WorkspaceSyncStatus {
+        let reasons = self.halt.as_ref().map(Halt::reasons).unwrap_or_default();
         crate::status::WorkspaceSyncStatus {
             halt: self.halt.as_ref().map(Halt::headline),
-            conflicts: self
-                .halt
-                .iter()
-                .flat_map(Halt::reasons)
+            conflicts_total: reasons.len(),
+            halt_digest: self.halt.as_ref().map(|_| halt_digest(&reasons)),
+            conflicts: reasons
+                .into_iter()
                 .take(REPORTED)
                 .map(|(path, reason)| crate::status::WorkspaceConflictStatus { path, reason })
                 .collect(),
-            conflicts_total: self.halt.as_ref().map_or(0, |halt| halt.paths().len()),
             resolve: self.halt.as_ref().map(Halt::routes),
             volume: self.volume.as_ref().map(Volume::to_string),
             rescan: self.rescan.clone(),
@@ -484,36 +497,39 @@ impl Syncer {
     /// Record who wins at these paths and wait for the pass that carries it
     /// out. Waiting is the point: a resolution the developer cannot see the
     /// effect of is indistinguishable from one that was dropped.
-    pub async fn resolve(&self, paths: Vec<String>, all: bool, winner: Winner) -> Result<Report> {
+    pub async fn resolve(
+        &self,
+        paths: Vec<String>,
+        preview: Option<&str>,
+        winner: Winner,
+    ) -> Result<Report> {
         {
             let _pass = tokio::time::timeout(VERB_TIMEOUT, self.pass_lock.lock())
                 .await
                 .context("timed out waiting to check the workspace halt")?;
-            let halted = self.halted_paths();
-            if halted.is_empty() {
+            let Some(halt) = self.report().halt else {
                 anyhow::bail!(
                     "there is nothing to resolve on {:?}",
                     self.workspace.machine
                 );
-            }
-            if all {
-                if halted.len() > REPORTED {
-                    anyhow::bail!("status is truncated. Resolve named paths first");
-                }
-                if paths != halted {
+            };
+            let paths = if let Some(digest) = preview {
+                if digest != halt_digest(&halt.reasons()) {
                     anyhow::bail!("halt differs from preview. Check `dev sync status` again");
                 }
+                halt.paths()
             } else {
                 if paths.is_empty() {
                     anyhow::bail!("name at least one halted path");
                 }
-                let halted: BTreeSet<_> = halted.into_iter().collect();
+                let halted: BTreeSet<_> = halt.paths().into_iter().collect();
                 for path in &paths {
                     if !halted.contains(path) {
                         anyhow::bail!("{path:?} is not a halted path. Check `dev sync status`");
                     }
                 }
-            }
+                paths
+            };
             let mut held = self.resolved.lock().expect("workspace resolutions");
             for path in paths {
                 held.insert(path, winner);
@@ -5483,7 +5499,7 @@ mod tests {
         let syncer = syncers.get("dev01").await.unwrap();
         assert!(
             syncer
-                .resolve(vec!["main.rs".into()], false, Winner::Host)
+                .resolve(vec!["main.rs".into()], None, Winner::Host)
                 .await
                 .is_err()
         );
@@ -5494,7 +5510,7 @@ mod tests {
         syncer.pass_now().await.unwrap();
         for path in ["guest.rs", "./main.rs", "typo.rs"] {
             let error = syncer
-                .resolve(vec!["main.rs".into(), path.into()], false, Winner::Host)
+                .resolve(vec!["main.rs".into(), path.into()], None, Winner::Host)
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains(path), "{error}");
@@ -5506,12 +5522,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_all_refuses_a_stale_or_oversized_preview() {
+    async fn resolve_all_refuses_a_change_beyond_the_preview_limit() {
         let dir = tempfile::tempdir().unwrap();
         let state = tempfile::tempdir().unwrap();
         let syncer = Syncer::new(workspace(dir.path(), state.path()), SETTLE);
         for count in [2, REPORTED + 1] {
-            let halt = Halt {
+            let mut halt = Halt {
                 machine: "dev01".into(),
                 conflicts: (0..count)
                     .map(|i| Conflict {
@@ -5522,19 +5538,21 @@ mod tests {
                 bulk_delete: None,
                 rules_changed: false,
             };
-            let mut paths = halt.paths();
-            if count == 2 {
-                paths.pop();
+            let preview = Report {
+                halt: Some(halt.clone()),
+                ..Report::default()
             }
+            .project();
+            halt.conflicts.last_mut().unwrap().path = "replacement".into();
             syncer.publish(Report {
                 halt: Some(halt),
                 ..Report::default()
             });
             let error = syncer
-                .resolve(paths, true, Winner::Guest)
+                .resolve(Vec::new(), preview.halt_digest.as_deref(), Winner::Guest)
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains("status"), "{error}");
+            assert!(error.to_string().contains("differs from preview"), "{error}");
             assert!(syncer.take_resolutions().is_empty());
         }
     }
@@ -5567,7 +5585,7 @@ mod tests {
         // side to pick it from.
         let syncer = syncers.get("dev01").await.expect("no syncer");
         let report = syncer
-            .resolve(vec!["main.rs".into()], false, Winner::Guest)
+            .resolve(vec!["main.rs".into()], None, Winner::Guest)
             .await
             .expect("the resolution never completed");
         assert!(report.halt.is_none(), "{:?}", report.halt);
@@ -5595,7 +5613,7 @@ mod tests {
 
         let syncer = syncers.get("dev01").await.expect("no syncer");
         let report = syncer
-            .resolve(vec!["main.rs".into()], false, Winner::Host)
+            .resolve(vec!["main.rs".into()], None, Winner::Host)
             .await
             .expect("the resolution never completed");
         assert!(report.halt.is_none(), "{:?}", report.halt);
@@ -5758,13 +5776,47 @@ mod tests {
         // a perfectly ordinary thing to want.
         let syncer = syncers.get("dev01").await.expect("no syncer");
         syncer
-            .resolve(halt.paths(), true, Winner::Guest)
+            .resolve(
+                Vec::new(),
+                Some(&halt_digest(&halt.reasons())),
+                Winner::Guest,
+            )
             .await
             .expect("the resolution never completed");
         assert!(
             !dir.path().join("f00.rs").exists(),
             "the deletion never went"
         );
+        syncers.stop("dev01").await;
+    }
+
+    #[tokio::test]
+    async fn confirmed_all_restores_even_unlisted_bulk_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        for i in 0..=REPORTED {
+            std::fs::write(dir.path().join(format!("f{i:04}")), "content").unwrap();
+        }
+        let last = format!("/src/f{REPORTED:04}");
+        let (syncers, guest, sessions) = seeded_lab(dir.path(), state.path(), &last).await;
+        let syncer = syncers.get("dev01").await.unwrap();
+        syncer.pass_now().await.unwrap();
+        for i in 0..=REPORTED {
+            guest.unlink(&format!("/src/f{i:04}"));
+            sessions.watcher.mark(&format!("f{i:04}"));
+        }
+        let preview = syncer.pass_now().await.unwrap().project();
+        assert_eq!(preview.conflicts.len(), REPORTED);
+        assert_eq!(preview.conflicts_total, REPORTED + 1);
+        let report = syncer
+            .resolve(Vec::new(), preview.halt_digest.as_deref(), Winner::Host)
+            .await
+            .unwrap();
+        assert!(report.halt.is_none(), "{report:?}");
+        for i in 0..=REPORTED {
+            let copy = guest.text(&format!("/src/f{i:04}"));
+            assert_eq!(copy.as_deref(), Some("content"), "file {i}");
+        }
         syncers.stop("dev01").await;
     }
 
@@ -5886,7 +5938,7 @@ mod tests {
 
         // `--host` puts the guest's copy back; nothing was ever lost.
         syncer
-            .resolve(vec!["main.rs".into()], false, Winner::Host)
+            .resolve(vec!["main.rs".into()], None, Winner::Host)
             .await
             .expect("the resolution never completed");
         assert_eq!(guest.text("/src/main.rs").as_deref(), Some("agreed"));
@@ -6192,7 +6244,7 @@ mod tests {
 
         let syncer = syncers.get("dev01").await.expect("no syncer");
         let report = syncer
-            .resolve(vec!["pkg/a.rs".into()], false, Winner::Host)
+            .resolve(vec!["pkg/a.rs".into()], None, Winner::Host)
             .await
             .expect("the resolution never completed");
         assert_eq!(

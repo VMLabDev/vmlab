@@ -168,8 +168,8 @@ impl Halt {
     /// obstruction §19.6 is careful not to be.
     pub fn routes(&self) -> String {
         "`vmlab dev sync diff <path>` shows the guest copy host-side; `vmlab dev sync resolve \
-         <path> --host` or `--guest` picks a side. `--all` asks for confirmation and requires a \
-         complete status list. Making both sides \
+         <path> --host` or `--guest` picks a side. `--all` asks for confirmation and includes \
+         unlisted paths. Making both sides \
          identical by hand needs no verb at all — the next pass adopts them as agreed. Both copies \
          are still where they were: a halt writes neither and deletes neither."
             .to_string()
@@ -199,7 +199,7 @@ pub fn marker(halt: &Halt) -> String {
         let _ = writeln!(
             out,
             "  … and {} more, not listed here. On the host, `vmlab dev sync status` lists up to {} \
-             paths. Resolve named paths and check status again for the rest.",
+             paths. `--all` includes every halted path after confirmation.",
             reasons.len() - LISTED,
             super::syncer::REPORTED,
         );

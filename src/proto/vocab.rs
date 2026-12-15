@@ -1001,7 +1001,7 @@ vocabulary! {
         },
         /// Say which side wins at halted paths, and carry it out (§19.6).
         ///
-        /// With `all` set, `paths` must match the complete status list in order.
+        /// With `all` set, send the status `halt_digest` and no paths to confirm the full halt.
         #[one_way(
             "cli",
             "§19.6 states it outright: the console reads the halt and does not \
@@ -1014,6 +1014,7 @@ vocabulary! {
             #[serde(alias = "vm", alias = "container")] machine: String,
             #[serde(default)] paths: Vec<String>,
             #[serde(default)] all: bool,
+            #[serde(default)] halt_digest: Option<String>,
             /// `host` or `guest`.
             winner: String,
         },
