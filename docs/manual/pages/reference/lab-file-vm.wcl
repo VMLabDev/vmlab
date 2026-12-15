@@ -358,6 +358,10 @@ SRC
     An ISO or floppy image built from a folder and attached to the machine.
     Built images are content-addressed under the lab's `.vmlab/` directory,
     so an unchanged folder is not rebuilt.
+    vmlab follows symbolic links to regular files and folders. A link back
+    to an ancestor or a special file such as a named pipe or device stops
+    the build. The cache uses the original filename bytes even for names
+    outside UTF-8.
   DOC
   code wcl { source = <<'SRC'
 media { kind = "iso" from = "./unattend/" label = "UNATTEND" }
