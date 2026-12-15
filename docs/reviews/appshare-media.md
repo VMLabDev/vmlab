@@ -480,17 +480,12 @@ These have no proving test, or are not faults by the documents.
   (`src/media/cache.rs:52-58`). Two builds of one entry in one process
   would write one file. Today the daemon builds media one after the other
   under the state lock, so this needs a new caller to matter.
-- N11. The hash follows links (`src/media/hash.rs:79`). A link to a
-  directory above itself is walked until the kernel's link limit and then
-  fails as "opening ... for hashing". Two such links in one folder make the
-  walk grow as a power of two. A FIFO in the folder blocks `File::open`
-  (`:46`) until a writer comes, and a link to `/dev/zero` never ends. All
-  three hang the daemon's start. Only the lab's author can make them, and a
-  test that proves a hang needs a time limit.
-- N12. File names that are not UTF-8 are hashed through
-  `to_string_lossy` and then opened by the lossy name
-  (`src/media/hash.rs:71-73`, `:40`), so such a folder fails with "No such
-  file".
+- N11. Fixed in #2436. Hashing and floppy sizing share a walk that rejects
+  directory cycles and special files while following valid links
+  (`src/media/hash.rs`). A timed test covers FIFOs.
+- N12. Fixed in #2436. The walk keeps native paths for opening entries and
+  hashes their original bytes, so a non-UTF-8 name and its lossy equivalent
+  remain distinct (`src/media/hash.rs`).
 - N13. `check_capacity` (`src/media/floppy.rs:82-113`) counts clusters only.
   It does not count the 224 entries of the root directory, the extra
   entries of long names, or a directory with more entries than one cluster
