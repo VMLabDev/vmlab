@@ -752,7 +752,7 @@ mod tests {
         })
         .await
         .unwrap();
-        assert_eq!(status.unwrap().signal(), Some(libc::SIGKILL));
+        assert_eq!(status.unwrap().signal(), Some(nix::libc::SIGKILL));
         assert!(child.id().is_none());
     }
 
