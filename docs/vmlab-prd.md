@@ -141,6 +141,17 @@ current directory and refuses any existing entry. During installation, a
 separate process cleans up the binary and fast-path staging directories if
 the worker copying or granting the files dies.
 
+Unless `--no-guest` is set, an existing guest directory must be owned by
+the installer account and have the expected bundle layout. The installer
+stages the replacement before changing either binary. A download failure
+leaves the previous installation intact. With no guest directory, a failed
+guest download allows a binary-only install with a warning.
+
+The installer moves the old guest directory aside and removes the old
+fast-path helper before publishing the CLI. An interruption can leave the
+new CLI without either component. Recovery restores the old guest bundle
+only if the CLI has not changed. Otherwise it reports the backup path.
+
 ### Host configuration
 
 `~/.config/vmlab/config.wcl` imports `<vmlab-host.wcl>` and holds host-specific
@@ -1099,7 +1110,7 @@ values stay unchanged. Interactive shell and console sessions remain raw.
 |---|---|
 | `vmlab up [vm...] [--wait] [--record vm=path]` | Create/start lab (or subset), run provision scripts; always from the lab file as it is on disk now (§7.1); `--wait` returns only once every machine it brought up is ready (§7.2); `--record` records a VM from its first frame (§11.1) |
 | `vmlab down [vm...]` | Graceful stop; clones retained; a full `down` also reaps the lab daemon and releases the lab name |
-| `vmlab destroy [--discard-guest-changes]` | Stop + delete clones, lab-local state, dynamic net config; refuses while a dev machine's workspace holds guest work the host has not taken, unless the flag says to lose it (§19.6) |
+| `vmlab destroy [--discard-guest-changes]` | Stop and delete clones, lab-local state and dynamic net config. If the daemon does not answer, both this verb and `lab destroy` wait for supervisor release before cleaning up machine runtime directories and deleting local state. Both refuse while a dev machine's workspace holds guest work the host has not taken, unless the flag says to lose it (§19.6) |
 | `vmlab lab move <lab> [--from <dir>]` | Run in the lab root that should own a stopped lab (its `vmlab.wcl` declaring the same lab; `<lab>` is the declared name or an instance of it, §3.2): refuses while any of the lab's machines or processes run, or when this root already holds machine data; warns naming each machine the two lab files declare differently; releases the name; moves the working data (`.vmlab/`, or the `VMLAB_WORK_DIR` directory keyed by the root), renaming on one filesystem and otherwise copying, verifying and only then deleting the source; drops `smb/smb.conf` and rebases each `@dev` sync ledger onto the new root; lists each share, volume or workspace folder missing under the new root; and registers the lab from there under the name that root runs it as. `--from` names the old root once the name is released |
 | `vmlab status [-v] [--json]` | Machine status, IPs and segments, installed port forwards with their bound host ports (§9.8), plus `dev` (§19.1); `-v` adds raw state and per-kind detail; `--json` prints the status projection |
 | `vmlab validate` | Full §5.1 validation, no side effects; reports the effective lab name (§3.2) |

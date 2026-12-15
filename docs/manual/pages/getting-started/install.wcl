@@ -314,9 +314,18 @@ SRC
   DOC
 
   p <<DOC
-    A failed download, a checksum mismatch, or a release published before the
-    bundle existed costs only the guest assets. The installer keeps the binary,
-    prints a warning, and names the source build below as the fallback.
+    If the guest download fails and the guest directory exists, the installer
+    stops before replacing either binary. With no guest directory it warns
+    and continues without the bundle. A checksum mismatch always stops the
+    install. An existing directory must belong to you and have the guest
+    bundle layout. Use `--no-guest` to manage guest assets separately.
+  DOC
+
+  p <<DOC
+    An interrupted upgrade can leave the CLI without guest assets or the
+    fast-path helper. Run the installer again to finish. If the CLI changed,
+    the installer keeps the previous guest directory out of the search path
+    and prints its backup location when it can perform cleanup.
   DOC
 
   h3 "Build the guest assets from source"
