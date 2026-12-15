@@ -526,6 +526,10 @@ Templates are defined in `template {}` blocks — in a dedicated WCL file or alo
 
 Build flow: create working qcow2 → boot per template hardware → run build provision scripts → graceful shutdown → move qcow2 + metadata into the store under `<arch>/<name>/<version>/`. Metadata records both the baked `agent_version` and the host wscript-surface version used by embedded first-boot scripts. A failed build leaves nothing in the store.
 
+During working disk creation and sealing, `vmlab template stop` interrupts
+image conversion and hashing. The build waits for that I/O to stop before
+removing its working files. This also applies to hashing variant overlays.
+
 Each selected agent binary requires a readable `VERSION` beside it. A missing,
 blank, unreadable or `unknown` stamp fails the build with the path and rebuild
 command, including when another agent on the bootstrap ISO has a valid stamp.
