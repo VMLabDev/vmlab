@@ -478,9 +478,10 @@ consequences that the lead may want stated.
 - **N8. A filesystem unmounted inside the guest workspace** makes the agent
   forget the watch with no mark and no overflow (`inotify.rs:110-121`). The
   next pass reads the files as deletes that were seen.
-- **N9. A resolution `--guest` cannot land** where the host copy is oversize
-  (no digest, `apply.rs:652-655`) or changed kind since the agreement
-  (`plan.rs:761-765` removes by the agreed kind). It fails on every pass.
+- **N9. Fixed in #2456.** A `--guest` resolution hashes an oversize host
+  destination for verification. A winning deletion removes the current kind.
+  Covered by `guest_resolution_replaces_an_oversize_host_file` and
+  `guest_deletion_removes_the_current_host_kind`.
 - **N10. `dev sync diff` joins the caller's path onto both roots with no
   check** (`diff.rs:145-146`). The caller is the host user, so this is not a
   boundary.

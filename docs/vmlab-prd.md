@@ -406,6 +406,8 @@ A running VM can be handed a USB device plugged into the host, and given it back
 
 **The host listing.** vmlab reads `/sys/bus/usb/devices`: per device its vendor and product ids, manufacturer and product strings, serial, negotiated speed, bus and device number, port path (`<bus>-<port>[.<port>...]`) and interface classes. Root hubs and hubs (class 09) are hidden. Holders are not tracked by the supervisor: its `usb.list` asks every running lab daemon what its machines hold (`machine.usb_attached`, all machines when none is named) and lists each device with the `lab/vm` holding it. A lab that does not answer within a few seconds is left out, and its devices list as free.
 
+The supervisor queries labs concurrently with a three-second timeout per lab. An attach waits up to five seconds for the supervisor before entering the lab's USB operation lock. Under that lock it scans the host and checks current local attachments. Detach, release before restore and unplug detection use the same lock.
+
 **Selectors.** A device is named by `<vid>:<pid>`, `<vid>:<pid>@<serial>` or `port:<bus>-<port>[.<port>...]`. A selector matching nothing is refused; one matching several is refused with every candidate listed by its `port:` selector.
 
 Embedded template first-boot scripts cannot call `usb_attach` or `usb_attach_force` successfully on any machine, even with `usb = true`. Both return an error naming the target before selector resolution. Use a lab provision or the CLI to attach host devices.
@@ -494,6 +496,12 @@ the redacted description: it is never on an argv or in a file.
 ## 6. Templates
 
 ### 6.1 Template definition and build
+
+The synthetic build lab keeps its playbook variables in memory on the host.
+Its recovery file records only the lab name. Build lab events stream live
+without an event history. Serial and hypervisor logs stay in the private
+build work directory (mode `0700`). The supervisor removes it when the
+build ends or reaps an abandoned build at startup.
 
 During agent verification, x86 and x86_64 `linux-modern` templates must
 pass `modprobe virtio_balloon` in the installed guest. Container guests
@@ -2290,6 +2298,11 @@ Status lists up to 500 paths and reports the omitted count. `--all` previews
 that status and requires a `yes` reply on standard input to confirm the
 entire batch, including unlisted paths. The daemon checks a digest of the
 full ordered list of paths and reasons and refuses a changed batch.
+
+With `--guest`, the syncer hashes an oversize host copy to verify it before
+replacement or deletion. The transfer limit still applies to the guest file.
+When resolving a conflict by deletion, the syncer uses the current kind of
+the entry it removes, even if that kind changed since the last agreement.
 
 **The guest-side signal is a marker file at the workspace root**, listing up to
 200 halted paths and the omitted count. The built-in ignore floor keeps the
