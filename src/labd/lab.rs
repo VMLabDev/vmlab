@@ -9828,7 +9828,10 @@ lab "t" {
             let status = lab.record_status(None).await;
             assert_eq!(status.len(), 1);
             assert_eq!(status[0].machine, "b");
-            let err = lab.record_start("a", None, &small(), None).await.unwrap_err();
+            let err = lab
+                .record_start("a", None, &small(), None)
+                .await
+                .unwrap_err();
             assert_eq!(code_of(&err), Some(crate::proto::ErrorCode::Conflict));
             lab.record_finalise_all("lab destroyed").await;
             assert!(start.await.unwrap().is_err());

@@ -12,14 +12,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow};
 use serde_json::json;
 use tokio::sync::oneshot;
-
-use crate::sync::LockRecover;
 
 use super::lab::LabRuntime;
 use crate::proto::CommandError;
@@ -27,6 +25,7 @@ use crate::record::{
     InputTap, RecordOptions, RecordRequest, RecordStopped, Recorder, RecorderSpec, RecordingStatus,
     Settings, default_output, encoder,
 };
+use crate::sync::LockRecover;
 
 /// A script run, so the recordings it started can be finalised when it ends
 /// (D7). Allocated per run by [`Recordings::new_run`].
@@ -90,7 +89,10 @@ impl Recordings {
     }
 
     fn is_live(&self, machine: &str) -> Option<PathBuf> {
-        self.live.lock_recover().get(machine).map(|l| l.path.clone())
+        self.live
+            .lock_recover()
+            .get(machine)
+            .map(|l| l.path.clone())
     }
 
     #[cfg(test)]
@@ -350,7 +352,8 @@ impl LabRuntime {
     }
 
     pub async fn record_finalise_machine(&self, machine: &str, why: &str) {
-        self.record_finalise_matching(why, |m, _| m == machine).await;
+        self.record_finalise_matching(why, |m, _| m == machine)
+            .await;
     }
 
     pub async fn record_finalise_all(&self, why: &str) {
