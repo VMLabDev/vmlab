@@ -34,7 +34,11 @@ page cmd_exec {
     invoke a shell explicitly. The command is refused locally when nothing
     follows `--`. Standard output goes to the terminal's standard output and
     standard error to its standard error, so the two can be redirected
-    separately.
+    separately. On a terminal, vmlab displays CRLF and LF as line breaks,
+    keeps tabs and escapes other controls, including lone carriage returns.
+    Redirect either stream to a file or pipe
+    to keep its original text. Use [vmlab shell](cmd_shell) for interactive
+    terminal programs.
   DOC
 
   p <<DOC
