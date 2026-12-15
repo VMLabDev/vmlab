@@ -2288,7 +2288,20 @@ fn check_hypervisors(lab: &Lab, ctx: &dyn ValidationContext, issues: &mut IssueL
         }
         let host = host.get_or_insert_with(|| ctx.host_facts());
         let hardware = match m {
-            MachineCfg::Vm(vm) => vm_hardware(vm, ctx),
+            MachineCfg::Vm(vm) => match vm_hardware(vm, ctx).transpose() {
+                Ok(hw) => hw,
+                Err(err) => {
+                    // Some conflicts are also checked before all layers are known.
+                    let issue = Issue::at(vm.span, err.to_string());
+                    if !issues
+                        .iter()
+                        .any(|i| i.span == issue.span && i.message == issue.message)
+                    {
+                        issues.push(issue);
+                    }
+                    None
+                }
+            },
             MachineCfg::Container(_) => None,
         };
         let selection = ctx.hypervisor_defaults().select(
@@ -2550,7 +2563,7 @@ fn template_m1n1_refusal(t: &TemplateDef) -> Option<String> {
 
 fn selected_hypervisor(machine: MachineCfg<'_>, ctx: &dyn ValidationContext) -> HypervisorKind {
     let hardware = match machine {
-        MachineCfg::Vm(vm) => vm_hardware(vm, ctx),
+        MachineCfg::Vm(vm) => vm_hardware(vm, ctx).and_then(Result::ok),
         MachineCfg::Container(_) => None,
     };
     ctx.hypervisor_defaults()
@@ -2582,7 +2595,10 @@ pub fn vm_hypervisors(lab: &Lab, ctx: &dyn ValidationContext) -> Vec<(String, Hy
 /// registry template not pulled yet, an unknown profile (reported
 /// elsewhere) — and the daemon's own check, which always resolves, finishes
 /// the refusal.
-fn vm_hardware(vm: &Vm, ctx: &dyn ValidationContext) -> Option<crate::qemu::ResolvedVm> {
+fn vm_hardware(
+    vm: &Vm,
+    ctx: &dyn ValidationContext,
+) -> Option<anyhow::Result<crate::qemu::ResolvedVm>> {
     let layer = TemplateLayer::of(vm, ctx);
     if !layer.is_known() {
         return None;
@@ -2592,7 +2608,7 @@ fn vm_hardware(vm: &Vm, ctx: &dyn ValidationContext) -> Option<crate::qemu::Reso
         Some(name) => crate::profiles::ProfileSet::of([ctx.profile(&name)?]),
         None => crate::profiles::ProfileSet::of([]),
     };
-    crate::qemu::resolve_vm(vm, meta, &profiles).ok()
+    Some(crate::qemu::resolve_vm(vm, meta, &profiles))
 }
 
 /// Why the directory `served` cannot be handed to a guest of the lab at
@@ -2943,6 +2959,16 @@ pub(crate) mod tests {
             .into_iter()
             .map(|i| i.message)
             .collect()
+    }
+
+    #[test]
+    fn local_template_resolver_errors_reach_validation() {
+        let mut ctx = Hardware::blank();
+        ctx.meta.as_mut().unwrap().cpus = Some(256);
+        let src = r#"import <vmlab.wcl>
+lab "l" { vm "v" { template = "x86_64/t" } }"#;
+        let errors = hw_errs(&ctx, src);
+        assert!(errors.iter().any(|e| e.contains("cpus must")), "{errors:?}");
     }
 
     #[test]
@@ -4859,7 +4885,7 @@ lab "l" {
                 "{errors:#?}"
             );
         }
-        let hw = vm_hardware(&file.lab.vms[0], &ctx).unwrap();
+        let hw = vm_hardware(&file.lab.vms[0], &ctx).unwrap().unwrap();
         assert_eq!(hw.guest_os, GuestOs::Windows);
     }
 

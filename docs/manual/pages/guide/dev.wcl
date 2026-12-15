@@ -466,7 +466,9 @@ the one escape: it throws the guest copy of every halted path away, by name.
 Restore then takes the syncer off the workspace, rewinds, and puts it back
 owing a **re-seed**: a host-only, digest-based reconcile that overwrites
 anything differing from host truth, deletes anything the ledger does not hold,
-transfers nothing else, and emits no guest-to-host action at all. It compares
+transfers nothing else, and emits no guest-to-host action at all. The size
+guard still limits transfers. The guest hashes even oversized files in place
+when the re-seed needs to remove or replace them. It compares
 by digest because a restored guest's clock runs behind the host. It completes
 before the watch reopens, and it replaces the stat-walk rather than following
 one. Both the owed re-seed and the halt a restore refuses on ride the ledger,

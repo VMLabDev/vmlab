@@ -931,6 +931,31 @@ lab "x" {
         assert_eq!(gpu.host_gpu.as_deref(), Some("AMD1"));
     }
 
+    #[test]
+    fn zero_resources_are_rejected_before_template_resolution() {
+        let src = r#"import <vmlab.wcl>
+lab "l" { vm "v" { template = "x86_64/t" memory = 0 } }"#;
+        let err = load_lab_source(src, "<test>", Path::new("/tmp")).unwrap_err();
+        assert!(
+            err.issues
+                .iter()
+                .any(|i| i.message.contains("`memory` must"))
+        );
+
+        let src = r#"import <vmlab.wcl>
+template "t" {
+  arch = "x86_64" version = "1" source "scratch" {}
+  cpus = 0 memory = 0 disk = 0
+  variant "small" { cpus = 0 memory = 0 }
+}"#;
+        let err = load_template_source(src, "<test>", Path::new("/tmp")).unwrap_err();
+        for (field, count) in [("cpus", 2), ("memory", 2), ("disk", 1)] {
+            let message = format!("`{field}` must be at least 1, got 0");
+            let found = err.issues.iter().filter(|i| i.message == message).count();
+            assert_eq!(found, count, "{:?}", err.issues);
+        }
+    }
+
     /// A template's build VM takes a `gpu {}` as a lab VM does (PRD §6.1),
     /// and a variant's replaces the template's for its own build boot, the
     /// way `nic` does; a variant declaring none inherits the template's at

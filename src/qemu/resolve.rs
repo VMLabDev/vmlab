@@ -580,6 +580,7 @@ pub fn resolve_vm(
     // Refused whether or not this VM restates `display`: the string would be
     // the device of the next VM that does not.
     if let Some(t) = template {
+        t.ensure_resource_limits()?;
         t.ensure_known_display()?;
     }
     let profile_name = effective_profile_name(lab_vm, template);
@@ -740,6 +741,18 @@ pub fn resolve_vm(
             .unwrap_or_else(vmlab_hv_proto::machine::WindowDisplay::default_memory_bytes)
     });
 
+    // A board only takes a profile default that matches one of its RAM sizes.
+    let memory = lab_vm
+        .memory
+        .or(template.and_then(|t| t.memory))
+        .or(profile
+            .memory
+            .filter(|m| board.is_none_or(|b| b.ram_sizes().contains(m))))
+        .unwrap_or(board.map_or(2 << 30, Board::default_ram));
+    if memory == 0 {
+        anyhow::bail!("vm \"{}\": memory must be positive", lab_vm.name);
+    }
+
     Ok(ResolvedVm {
         name: lab_vm.name.clone(),
         profile: profile_name,
@@ -753,15 +766,7 @@ pub fn resolve_vm(
             .or(template.and_then(|t| t.cpus))
             .or(profile.cpus)
             .unwrap_or(board.map_or(2, |_| Board::DEFAULT_CPUS)),
-        // A board's RAM is one of its sizes (design Q6): the profile's
-        // floor applies only when it is one, else the board's default.
-        memory: lab_vm
-            .memory
-            .or(template.and_then(|t| t.memory))
-            .or(profile
-                .memory
-                .filter(|m| board.is_none_or(|b| b.ram_sizes().contains(m))))
-            .unwrap_or(board.map_or(2 << 30, Board::default_ram)),
+        memory,
         machine,
         board,
         firmware: firmware_choice.firmware,

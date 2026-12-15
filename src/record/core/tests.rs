@@ -155,6 +155,38 @@ fn the_source_is_scaled_and_letterboxed_into_one_output_size() {
     assert!(all(&frame, GREEN), "a square source fills a square output");
 }
 
+#[test]
+fn overlays_follow_the_held_picture_until_the_first_new_pixel() {
+    let size = Size::new(128, 128);
+    let mut core = Core::new(settings(10, size, None));
+    core.connected(secs(0.0), 128, 32);
+    core.rect(secs(0.0), 0, 0, 128, 32, &solid(128, 32, RED));
+    core.tick(secs(0.1));
+    core.desktop_size(secs(0.11), 128, 128);
+    core.rect(secs(0.12), 128, 0, 1, 1, &solid(1, 1, BLACK));
+    core.cursor(secs(0.13), dot([0, 255, 0, 255], (0, 0)));
+    core.input(
+        secs(0.15),
+        InputEvent::Click {
+            button: "left".into(),
+            x: Some(64),
+            y: Some(16),
+        },
+    );
+    // The wide picture has 48 rows of padding above it.
+    let held = core.tick(secs(0.2)).pop().unwrap();
+    assert_eq!(pixel(&held, size, 0, 64), RED);
+    assert_eq!(pixel(&held, size, 64, 64), GREEN);
+    assert_ne!(pixel(&held, size, 65, 64), RED);
+    assert_eq!(pixel(&held, size, 64, 16), BLACK);
+
+    core.rect(secs(0.21), 0, 0, 128, 128, &solid(128, 128, BLACK));
+    let new = core.tick(secs(0.3)).pop().unwrap();
+    assert_eq!(pixel(&new, size, 64, 64), BLACK);
+    assert_eq!(pixel(&new, size, 64, 16), GREEN);
+    assert_ne!(pixel(&new, size, 65, 16), BLACK);
+}
+
 /// An explicit output size letterboxes the same way.
 #[test]
 fn an_explicit_size_is_honoured() {
@@ -258,6 +290,27 @@ fn the_pointer_is_drawn_only_with_a_known_shape_at_the_sent_position() {
     assert!(!core.draws_pointer(), "so does losing the connection");
     core.connected(secs(0.34), 8, 8);
     assert!(!core.draws_pointer());
+}
+
+#[test]
+fn extreme_pointer_and_click_coordinates_draw_nothing() {
+    let mut core = Core::new(settings(10, Size::new(32, 32), None));
+    core.connected(Duration::ZERO, 32, 32);
+    core.cursor(Duration::ZERO, arrow());
+    for (x, y) in [(i64::MAX, 8), (8, i64::MAX), (i64::MIN, 8), (8, i64::MIN)] {
+        core.input(Duration::ZERO, InputEvent::Move { x, y });
+        assert!(all(&core.compose(Duration::ZERO), BLACK));
+    }
+    core.input(
+        Duration::ZERO,
+        InputEvent::Drag {
+            x1: i64::MIN,
+            y1: i64::MAX,
+            x2: i64::MAX,
+            y2: i64::MIN,
+        },
+    );
+    assert!(all(&core.compose(Duration::ZERO), BLACK));
 }
 
 /// A click paints ripple pixels around the click point in the frame that

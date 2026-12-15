@@ -95,7 +95,9 @@ Every click vmlab sends, and both ends of a drag, gets an amber ripple at the
 click point that grows and fades over half a second. The ripple is drawn
 whether or not a cursor shape is known, so a click on a std VGA guest is
 still visible in the video, and it is drawn beneath the pointer, so the
-pointer keeps its colours while the ripple plays.
+pointer keeps its colours while the ripple plays. When the guest changes
+resolution, the pointer and ripples follow the old picture until the new
+one starts to appear. The recorder clips both at the video frame edges.
 DOC
 
   h2 "Idle compression"
