@@ -586,13 +586,12 @@ they are consequences of a finding above.
 - N3. After the first termination signal the daemons keep the handlers
   installed and read no second signal (`src/lifecycle.rs:92-118`). A
   teardown that hangs can be ended only with SIGKILL.
-- N4. `ensure_lab_locked` returns "did not come up" after 120 s and leaves
-  the child running and its entry `running` (`src/supervisor/mod.rs:547-551`).
-- N5. `ensure_locks` gains one entry per lab name and never loses one
-  (`src/supervisor/mod.rs:394-400`). Cosmetic.
-- N6. A lab daemon that fails to start (an invalid lab file, a corrupt
-  `state.json`) leaves a `failed` entry and emits `lab.daemon_crashed`
-  (`src/supervisor/mod.rs:364-391`), although nothing crashed. Cosmetic.
+- N4. Fixed by card #2398. At the 120 s deadline the supervisor kills and
+  reaps the starting child and removes its registry entry.
+- N5. Fixed by card #2398. Each name lock lookup prunes unused locks,
+  retaining locks with holders or waiters.
+- N6. Fixed by card #2398. An exit before the first successful ping
+  releases the name without a failed entry or a crash event.
 - N7. Fixed by card #2329. A silent supervisor times out after 10 seconds
   and the CLI names the supervisor log. See also lab-lifecycle-2 N9.
 - N8. The daemon-less branch of `cmd_destroy` and `cmd_lab_destroy` removes

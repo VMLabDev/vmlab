@@ -10,10 +10,7 @@
 # Then the build lab must sign again (`--display rebuild`).
 #
 #   1. Download SHA256SUMS, its signature and the guest bundle of the release.
-#   2. Verify the signature the way install.sh does: keyless against the
-#      identity of ci.yml (SHA256SUMS.bundle, a release that GitHub built), or
-#      with the committed release key (SHA256SUMS.key.bundle, a release built
-#      on the build host). An unsigned release is refused.
+#   2. Verify SHA256SUMS.key.bundle with the committed release key.
 #   3. Check the bundle against SHA256SUMS, and unpack vdisplay-windows/x86_64.
 #   4. package.py of the target checkout verifies the package against that
 #      checkout's sources and stages it in
@@ -60,21 +57,12 @@ fetch() {
 
 bundle="vmlab-guest-$version.tar.gz"
 fetch SHA256SUMS || die "the release $tag has no SHA256SUMS"
-if fetch SHA256SUMS.key.bundle 2>/dev/null; then
-  key="$checkout/build/release-signing.pub"
-  [ -s "$key" ] || die "the release $tag is signed with a release key, and $key is missing"
-  cosign --ro "$work" --ro "$key" -- verify-blob --key "$key" --bundle "$work/SHA256SUMS.key.bundle" \
-    --insecure-ignore-tlog=true "$work/SHA256SUMS" >/dev/null 2>&1 \
-    || die "the signature of the release $tag does not verify with $key"
-elif fetch SHA256SUMS.bundle 2>/dev/null; then
-  cosign --ro "$work" --network -- verify-blob --bundle "$work/SHA256SUMS.bundle" \
-    --certificate-identity 'https://github.com/VMLabDev/vmlab/.github/workflows/ci.yml@refs/heads/main' \
-    --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
-    "$work/SHA256SUMS" >/dev/null 2>&1 \
-    || die "the keyless signature of the release $tag does not verify"
-else
-  die "the release $tag has no signature: its display package is not taken"
-fi
+fetch SHA256SUMS.key.bundle || die "the release $tag has no signature from the release key"
+key="$checkout/build/release-signing.pub"
+[ -s "$key" ] || die "the release $tag is signed with a release key, and $key is missing"
+cosign --ro "$work" --ro "$key" -- verify-blob --key "$key" --bundle "$work/SHA256SUMS.key.bundle" \
+  --insecure-ignore-tlog=true "$work/SHA256SUMS" >/dev/null 2>&1 \
+  || die "the signature of the release $tag does not verify with $key"
 fetch "$bundle" || die "the release $tag has no $bundle"
 expected="$(awk -v name="$bundle" '$2 == name || $2 == "*" name { print $1 }' "$work/SHA256SUMS")"
 [ -n "$expected" ] || die "SHA256SUMS of $tag does not name $bundle"

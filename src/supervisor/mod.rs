@@ -415,17 +415,17 @@ async fn teardown(sup: &Arc<Supervisor>, tasks: &crate::lifecycle::TaskGroup) {
     // Builds run in this process, and their VMs are its children: an exit
     // with a build in flight leaves vmlab-hv/QEMU and swtpm running unowned.
     templates::stop_all(&sup.template_ops, templates::STOP_DEADLINE).await;
-    // The registered labs, then every name a `lab.ensure` has locked. One
-    // that passed the closed check holds its name's lock and registers its
-    // daemon only later; it took that lock before the flag was set, so the
-    // name is here, and the release waits on the lock for the daemon.
+    // Snapshot locks first. An ensure that passed the shutdown check either
+    // still holds its lock or has registered its daemon by the time we read
+    // the registry. A later lock lookup can prune a finished ensure's lock.
+    let locked: Vec<_> = sup.ensure_locks.lock().await.keys().cloned().collect();
     let mut names: Vec<String> = {
         let reg = sup.registry.lock().await;
         reg.labs().iter().map(|l| l.name.clone()).collect()
     };
-    for name in sup.ensure_locks.lock().await.keys() {
-        if !names.contains(name) {
-            names.push(name.clone());
+    for name in locked {
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
     for name in names {
@@ -721,6 +721,9 @@ impl Supervisor {
     /// The per-lab `ensure` lock, created on first use.
     async fn ensure_lock(&self, lab: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self.ensure_locks.lock().await;
+        // Every holder and waiter owns a clone. Only the map can hand
+        // out a new one, so an entry with no clones is safe to discard.
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
         locks
             .entry(lab.to_string())
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
@@ -877,13 +880,25 @@ impl Supervisor {
             .stderr(log_err)
             .spawn()
             .map_err(|e| format!("cannot spawn lab daemon: {e}"))?;
-        let pid = child.id().unwrap_or_default();
+        self.start_daemon(name, root, child).await
+    }
+
+    /// Keep ownership through the first ping. Only a daemon that answered
+    /// can subsequently crash (PRD §3).
+    async fn start_daemon(
+        self: &Arc<Self>,
+        name: &str,
+        root: PathBuf,
+        mut child: tokio::process::Child,
+    ) -> Result<PathBuf, CommandError> {
+        let sock = crate::paths::lab_socket(name);
+        let pid = child.id().expect("just spawned");
 
         {
             let mut reg = self.registry.lock().await;
             reg.upsert(LabEntry {
                 name: name.to_string(),
-                root: root.clone(),
+                root,
                 pid,
                 started: process_start_time(pid),
                 state: LabState::Running,
@@ -891,12 +906,45 @@ impl Supervisor {
             reg.save();
         }
 
-        // Reap on exit: an exit we didn't ask for is a crash (PRD §3 — no
-        // silent restart; mark failed + event).
+        let ready = async {
+            while ping_daemon(&sock).await != Pinged::Answered {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        };
+        let failure = tokio::select! {
+            biased;
+            status = child.wait() => {
+                let why = match status {
+                    Ok(status) => status.to_string(),
+                    Err(error) => error.to_string(),
+                };
+                Some(format!("failed during startup: {why}"))
+            }
+            () = tokio::time::sleep(std::time::Duration::from_secs(120)) => {
+                // Even if the child exited just as the timer fired, wait
+                // for it before releasing the name to another start.
+                if let Err(error) = child.start_kill() {
+                    tracing::warn!("cannot kill stalled lab daemon {name}: {error}");
+                }
+                child.wait().await.map_err(|e| {
+                    CommandError::failed(format!("cannot reap stalled lab daemon {name}: {e}"))
+                })?;
+                Some("did not come up".to_string())
+            }
+            () = ready => None,
+        };
+        if let Some(reason) = failure {
+            let mut reg = self.registry.lock().await;
+            reg.remove_daemon(name, pid);
+            reg.save();
+            return Err(CommandError::failed(format!(
+                "lab daemon for {name} {reason}"
+            )));
+        }
+
         let sup = self.clone();
         let lab_name = name.to_string();
         tokio::spawn(async move {
-            let mut child = child;
             let status = child.wait().await;
             // Clean exit code = the daemon completed its own teardown, whether
             // we asked for it (`Stopping`) or a signal did. Only a non-zero or
@@ -906,40 +954,8 @@ impl Supervisor {
                 .await;
         });
 
-        // Wait for the control socket to come up. Build is fully offline now
-        // (missing templates defer to pull-on-up), so startup is quick; the
-        // deadline only covers slow hosts. Bail immediately if the reaper
-        // marks the daemon Failed (or it vanishes), so a genuine startup
-        // crash still reports fast.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
-        loop {
-            if ping_daemon(&sock).await == Pinged::Answered {
-                self.watch_lab_events(name.to_string()).await;
-                return Ok(sock);
-            }
-            {
-                let reg = self.registry.lock().await;
-                match reg.get(name) {
-                    Some(entry) if entry.state == LabState::Failed => {
-                        return Err(CommandError::failed(format!(
-                            "lab daemon for {name} failed during startup"
-                        )));
-                    }
-                    None => {
-                        return Err(CommandError::failed(format!(
-                            "lab daemon for {name} exited during startup"
-                        )));
-                    }
-                    _ => {}
-                }
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return Err(CommandError::failed(format!(
-                    "lab daemon for {name} did not come up"
-                )));
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
+        self.watch_lab_events(name.to_string()).await;
+        Ok(sock)
     }
 
     /// Forward a lab daemon's events into the host-wide aggregate stream
@@ -3165,6 +3181,77 @@ mod tests {
             .start_paused(true)
             .build()
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn ensure_locks_keep_active_names_and_forget_idle_ones() {
+        let (supervisor, _) = bare_supervisor();
+        let active = supervisor.ensure_lock("active").await;
+        let _guard = active.lock().await;
+        for i in 0..100 {
+            supervisor.ensure_lock(&format!("temporary-{i}")).await;
+        }
+        let same = supervisor.ensure_lock("active").await;
+        assert!(same.try_lock().is_err());
+        assert_eq!(supervisor.ensure_locks.lock().await.len(), 1);
+    }
+
+    const STARTUP_HELPER: &str = "VMLAB_TEST_STARTUP_ROOT";
+
+    #[test]
+    fn startup_timeout_reaps_the_child_and_releases_the_name() {
+        run_isolated_helper("startup_timeout_helper", STARTUP_HELPER);
+    }
+
+    #[test]
+    #[ignore = "subprocess helper with isolated registry and paused clock"]
+    fn startup_timeout_helper() {
+        let Some(root) = std::env::var_os(STARTUP_HELPER) else {
+            return;
+        };
+        paused_runtime().block_on(async {
+            let (supervisor, events) = bare_supervisor();
+            let mut rx = events.subscribe();
+            let child = tokio::process::Command::new("sleep")
+                .arg("1000")
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let pid = child.id().unwrap();
+            let name = "startup-timeout";
+            let error = supervisor
+                .start_daemon(name, root.into(), child)
+                .await
+                .unwrap_err();
+            assert!(error.message.contains("did not come up"), "{error}");
+            assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+            assert!(supervisor.registry.lock().await.get(name).is_none());
+            assert!(super::Registry::load().unwrap().get(name).is_none());
+            assert!(rx.try_recv().is_err());
+        });
+    }
+
+    #[test]
+    fn startup_exit_is_not_a_crash() {
+        run_isolated_helper("startup_exit_helper", STARTUP_HELPER);
+    }
+
+    #[tokio::test]
+    #[ignore = "subprocess helper with isolated registry"]
+    async fn startup_exit_helper() {
+        let Some(root) = std::env::var_os(STARTUP_HELPER) else {
+            return;
+        };
+        let (supervisor, events) = bare_supervisor();
+        let mut rx = events.subscribe();
+        crate::paths::ensure_dir(&crate::paths::state_dir()).unwrap();
+        // The test executable rejects __labd and exits nonzero.
+        let name = "startup-exit";
+        let error = supervisor.ensure_lab(name, root.into()).await.unwrap_err();
+        assert!(error.message.contains("failed during startup"), "{error}");
+        assert!(supervisor.registry.lock().await.get(name).is_none());
+        assert!(super::Registry::load().unwrap().get(name).is_none());
+        assert!(rx.try_recv().is_err());
     }
 
     const SILENT_RELEASE_HELPER: &str = "VMLAB_TEST_SILENT_RELEASE_ROOT";

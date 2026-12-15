@@ -1124,7 +1124,6 @@ impl AgentHandle {
         Ok(WatchSession {
             session,
             decoder: RecordDecoder::new(),
-            pending: std::collections::VecDeque::new(),
         })
     }
 
@@ -2926,7 +2925,6 @@ pub enum WatchReport {
 pub struct WatchSession {
     session: AgentSession,
     decoder: RecordDecoder,
-    pending: std::collections::VecDeque<WatchRecord>,
 }
 
 impl WatchSession {
@@ -2945,7 +2943,11 @@ impl WatchSession {
     /// Next record. `None` once the channel (or connection) is gone.
     pub async fn recv(&mut self) -> Option<WatchReport> {
         loop {
-            if let Some(record) = self.pending.pop_front() {
+            let record = match self.decoder.next_record() {
+                Ok(record) => record,
+                Err(e) => return Some(WatchReport::Error(e)),
+            };
+            if let Some(record) = record {
                 return Some(match record {
                     WatchRecord::Dirty => WatchReport::Dirty,
                     WatchRecord::Batch { entries } => WatchReport::Batch(entries),
@@ -2957,16 +2959,7 @@ impl WatchSession {
                 });
             }
             match self.session.recv().await? {
-                SessionEvent::Data(bytes) => {
-                    self.decoder.push(&bytes);
-                    loop {
-                        match self.decoder.next_record() {
-                            Ok(Some(record)) => self.pending.push_back(record),
-                            Ok(None) => break,
-                            Err(e) => return Some(WatchReport::Error(e)),
-                        }
-                    }
-                }
+                SessionEvent::Data(bytes) => self.decoder.push(&bytes),
                 SessionEvent::Error(msg) => return Some(WatchReport::Error(msg)),
                 other => {
                     return Some(WatchReport::Error(format!(

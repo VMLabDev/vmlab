@@ -275,6 +275,41 @@ pub fn encode_ctrl<T: Serialize>(msg: &T) -> std::io::Result<Vec<u8>> {
     Ok(encode_frame(FrameKind::Ctrl, 0, &payload))
 }
 
+/// Advance through a read in place. Compact the remaining partial record
+/// only when more input arrives, never once per decoded record.
+#[derive(Debug, Default)]
+struct DecodeBuffer {
+    bytes: Vec<u8>,
+    start: usize,
+}
+
+impl std::ops::Deref for DecodeBuffer {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.bytes[self.start..]
+    }
+}
+
+impl DecodeBuffer {
+    fn advance(&mut self, count: usize) {
+        self.start += count;
+    }
+
+    fn clear(&mut self) {
+        self.bytes.clear();
+        self.start = 0;
+    }
+
+    fn push(&mut self, data: &[u8]) {
+        if self.start != 0 {
+            self.bytes.drain(..self.start);
+            self.start = 0;
+        }
+        self.bytes.extend_from_slice(data);
+    }
+}
+
 /// Incremental frame decoder with desync recovery: feed raw bytes with
 /// [`push`](Self::push), drain complete frames with [`next_frame`]
 /// (Self::next_frame). Garbage between frames (snapshot-restore replay,
@@ -284,7 +319,7 @@ pub fn encode_ctrl<T: Serialize>(msg: &T) -> std::io::Result<Vec<u8>> {
 /// decoder.
 #[derive(Debug, Default)]
 pub struct FrameDecoder {
-    buf: Vec<u8>,
+    buf: DecodeBuffer,
 }
 
 impl FrameDecoder {
@@ -298,7 +333,7 @@ impl FrameDecoder {
     }
 
     pub fn push(&mut self, data: &[u8]) {
-        self.buf.extend_from_slice(data);
+        self.buf.push(data);
     }
 
     pub fn next_frame(&mut self) -> Option<Frame> {
@@ -314,12 +349,12 @@ impl FrameDecoder {
                     // No magic: keep at most the last 3 bytes (a magic could
                     // straddle the boundary), drop the rest.
                     let keep = (self.buf.len() - offset).min(MAGIC.len() - 1);
-                    self.buf.drain(..self.buf.len() - keep);
+                    self.buf.advance(self.buf.len() - keep);
                     return None;
                 }
             }
             if self.buf.len() - offset < HEADER_LEN {
-                self.buf.drain(..offset);
+                self.buf.advance(offset);
                 return None;
             }
             let len =
@@ -332,12 +367,12 @@ impl FrameDecoder {
                 continue;
             };
             if self.buf.len() - offset < HEADER_LEN + len {
-                self.buf.drain(..offset);
+                self.buf.advance(offset);
                 return None;
             }
             let channel = u32::from_le_bytes(self.buf[offset + 9..offset + 13].try_into().unwrap());
             let payload = self.buf[offset + HEADER_LEN..offset + HEADER_LEN + len].to_vec();
-            self.buf.drain(..offset + HEADER_LEN + len);
+            self.buf.advance(offset + HEADER_LEN + len);
             return Some(Frame {
                 kind,
                 channel,
@@ -787,6 +822,22 @@ pub struct OsInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decoding_a_burst_leaves_the_unread_tail_in_place() {
+        let frame = encode_frame(FrameKind::Data, 7, b"");
+        let mut decoder = FrameDecoder::new();
+        decoder.push(&frame.repeat(5000));
+        let start = decoder.buf.as_ptr();
+        for i in 1..5000 {
+            assert_eq!(decoder.next_frame().unwrap().channel, 7);
+            assert_eq!(decoder.buf.as_ptr(), start.wrapping_add(i * frame.len()));
+        }
+        decoder.push(&frame);
+        assert!(decoder.next_frame().is_some());
+        assert!(decoder.next_frame().is_some());
+        assert!(decoder.next_frame().is_none());
+    }
 
     #[test]
     fn hostile_headers_resync_to_valid_frame() {

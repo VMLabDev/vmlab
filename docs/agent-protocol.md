@@ -290,7 +290,7 @@ It runs as the agent identity and carries no logon. Unix and legacy refuse it.
 ### Watch
 
 `open_watch` registers a recursive watcher before `opened`. Its channel carries
-`uint32 LE length | UTF-8 JSON` records, each at most 33554432 bytes. Prune entries
+`uint32 LE length | UTF-8 JSON` records with at most 4194304 JSON bytes. Prune entries
 are root-relative directory prefixes with `/` separators. The host computes
 ignores. The agent normalizes separators and `.` components, and refuses a prune
 that covers the root. It does not follow directory symlinks.
@@ -302,8 +302,11 @@ current kind, size, and nanosecond mtime. Absent `stat` is a tombstone. There ar
 no event types, request IDs, or batch acknowledgements. Later changes accumulate
 for the next drain.
 
-A kernel overflow, more than 20000 dirty paths, or lost subtree coverage replaces
-the batch with `rescan`. The host must stat-walk before resuming synchronization.
+Both ends limit batches to 20000 paths and a 4 MiB budget, charging six bytes
+per UTF-8 path byte plus 256 bytes per entry. The host rejects oversized batches
+during decoding. A kernel overflow, either limit exceeded on the guest, or lost
+subtree coverage replaces the batch with `rescan`. The host must stat-walk
+before resuming synchronization.
 A lost channel likewise requires a stat-walk. Root disappearance fails the
 channel. Wrong-direction or malformed records fail the channel.
 Source: `guest/agent/src/watch/mod.rs:45`.
@@ -611,7 +614,7 @@ not binary encodings. Arrays of pairs encode environment entries.
 | Maximum fileops raw data bytes | `131072` |
 | Directory entries per reply | `512` |
 | Watch dirty-set capacity | `20000` |
-| Maximum watch record bytes | `33554432` |
+| Maximum watch record bytes | `4194304` |
 | Maximum app record bytes | `1048576` |
 | Parked app connection grace seconds | `30` |
 
