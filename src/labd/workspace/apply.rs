@@ -939,7 +939,8 @@ where
             verify_host_contents(&temp, kind, digest)
         })();
         if let Err(restore) = restore {
-            anyhow::bail!("{e:#}, recovery entry at {}: {restore:#}", temp.display());
+            let name = temp.file_name().unwrap_or_default().to_string_lossy();
+            anyhow::bail!("{e:#}, recovery entry beside target at {name}: {restore:#}");
         }
         temp.disable_cleanup(false);
         return Err(e);
@@ -948,9 +949,8 @@ where
     Ok(())
 }
 
-/// The temp name for one target, in the target's own directory so the rename
-/// is atomic. Derived from the target rather than random, so a crashed pass
-/// leaves at most one leftover per path and the next pass reclaims it.
+/// A stable temp name for creates. Exchanges append a unique suffix so
+/// a retry cannot reclaim an unverified displaced entry.
 fn temp_beside(guest_path: &str, windows: bool) -> String {
     use sha2::{Digest, Sha256};
     let tag = hex::encode(&Sha256::digest(guest_path.as_bytes())[..8]);

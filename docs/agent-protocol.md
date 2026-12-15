@@ -264,6 +264,7 @@ Unknown, closed, and wrong-kind handles return `bad_handle`.
 | `rmdir` | `ok` for an empty directory only. |
 | `remove` | `ok` for a file or symlink. No recursive removal. |
 | `rename` | `ok`. Overwrite behavior follows the guest OS. |
+| `install` | `ok`. With `exchange=false`, move only to a vacant name. With `exchange=true`, swap two existing names so the caller can verify the displaced entry. Windows uses non-overwriting moves through a temporary name. |
 | `realpath` | `name` containing a guest-native canonical path. |
 | `symlink` | `ok`. Target text is preserved. `kind` selects file or directory creation on Windows, including dangling links. |
 | `readlink` | `name` containing the target text. |
@@ -1102,6 +1103,14 @@ No additional fields.
 |---|---|---|---|
 | `from` | `string` | required |  |
 | `to` | `string` | required |  |
+
+#### `op: install`
+
+| Field | JSON type | When absent | Meaning |
+|---|---|---|---|
+| `from` | `string` | required |  |
+| `to` | `string` | required |  |
+| `exchange` | `boolean` | required |  |
 
 #### `op: realpath`
 
