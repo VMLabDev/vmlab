@@ -1,7 +1,7 @@
 //! Content-addressed cache for built media images (PRD §6.3).
 //!
 //! Images are keyed by a digest over the source folder's contents plus the
-//! media kind and label, so unchanged folders never rebuild. The lab daemon
+//! media kind and label, so unchanged folders can reuse an image. The lab daemon
 //! points this at `<lab>/.vmlab/media`.
 //!
 //! An entry is shared: every machine of every instance of the lab with that
@@ -11,13 +11,14 @@
 //! the image as built, that a hit is checked against. An entry that fails the
 //! check, or has no seal, is built again.
 
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
+use nix::libc;
 use sha2::{Digest, Sha256};
 
 use crate::config::model::MediaKind;
@@ -54,10 +55,21 @@ impl MediaCache {
         src_folder: &Path,
         label: Option<&str>,
     ) -> Result<PathBuf> {
-        self.ensure_with(kind, src_folder, label, |src, out, label| match kind {
+        anyhow::ensure!(!self.cache_dir.is_symlink(), "media cache is a symlink");
+        crate::paths::ensure_private_dir(&self.cache_dir)?;
+        // Instances share the directory. Hold its lock through publication
+        // so every temporary file seen by collection is abandoned.
+        let dir = fs::File::open(&self.cache_dir)?;
+        dir.lock().context("locking the media cache")?;
+        let image = self.ensure_with(kind, src_folder, label, |src, out, label| match kind {
             MediaKind::Iso => build_iso(src, out, label),
             MediaKind::Floppy => build_floppy(src, out, label),
-        })
+        })?;
+        // Record reuse explicitly even on a noatime mount. Leave the build
+        // timestamp alone so a hit is distinguishable from a rebuild.
+        private_image(&image)?.set_times(fs::FileTimes::new().set_accessed(SystemTime::now()))?;
+        self.gc()?;
+        Ok(image)
     }
 
     /// [`ensure`](Self::ensure) with the image tool as an argument: `build`
@@ -78,12 +90,8 @@ impl MediaCache {
                 return Ok(dest);
             }
 
-            fs::create_dir_all(&self.cache_dir)
-                .with_context(|| format!("creating media cache {}", self.cache_dir.display()))?;
-            // Starts of different VMs can build the same entry concurrently.
             let tmp = tempfile::Builder::new()
                 .prefix(".tmp-")
-                .permissions(fs::Permissions::from_mode(0o666))
                 .tempfile_in(&self.cache_dir)
                 .with_context(|| {
                     format!("creating a build file in {}", self.cache_dir.display())
@@ -123,39 +131,59 @@ impl MediaCache {
         )
     }
 
-    /// Deletes cache entries whose paths are not in `keep`. Stale temporary
-    /// files from interrupted builds are removed as well. (No caller prunes
-    /// the cache yet — entries are tiny relative to disks — but the tested
-    /// GC is kept for when one does.)
-    #[allow(dead_code)]
-    pub fn gc(&self, keep: &[PathBuf]) -> Result<()> {
-        if !self.cache_dir.is_dir() {
-            return Ok(());
-        }
-        let keep_names: HashSet<OsString> = keep
-            .iter()
-            .filter_map(|path| path.file_name().map(OsString::from))
-            .collect();
-
+    /// Under the directory lock, expire idle images and their seals together.
+    fn gc(&self) -> Result<()> {
+        let now = SystemTime::now();
         for item in fs::read_dir(&self.cache_dir)
             .with_context(|| format!("reading media cache {}", self.cache_dir.display()))?
         {
             let item =
                 item.with_context(|| format!("reading media cache {}", self.cache_dir.display()))?;
-            let path = item.path();
-            // A kept entry keeps its seal.
-            let name = item.file_name();
-            let entry = match name.to_str().and_then(|n| n.strip_suffix(SEAL_SUFFIX)) {
-                Some(entry) => OsString::from(entry),
-                None => name,
-            };
-            if path.is_file() && !keep_names.contains(&entry) {
-                fs::remove_file(&path)
-                    .with_context(|| format!("removing stale cache entry {}", path.display()))?;
+            if !item.file_type()?.is_file() {
+                continue;
             }
+            let name = item.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let path = item.path();
+            if !name.starts_with(".tmp") {
+                let image = name.strip_suffix(SEAL_SUFFIX).unwrap_or(name);
+                let Some((key, "iso" | "img")) = image.split_once('.') else {
+                    continue;
+                };
+                if key.len() != 16 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    continue;
+                }
+                let entry = self.cache_dir.join(image);
+                match entry.symlink_metadata() {
+                    Ok(meta) => {
+                        let idle = now.duration_since(meta.accessed()?).unwrap_or_default();
+                        if idle < RETENTION {
+                            continue;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            fs::remove_file(&path)
+                .with_context(|| format!("removing stale cache entry {}", path.display()))?;
         }
         Ok(())
     }
+}
+
+const RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Also restrict images left by earlier releases, without following links.
+fn private_image(path: &Path) -> Result<fs::File> {
+    let file = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    Ok(file)
 }
 
 /// How many times one `ensure` builds a folder that changes under the build
@@ -245,6 +273,7 @@ pub fn private_floppy(entry: &Path, dir: &Path) -> Result<PathBuf> {
         tmp.persist(&dest)
             .with_context(|| format!("copying floppy image to {}", dest.display()))?;
     }
+    private_image(&dest)?;
     for item in fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
         let item = item.with_context(|| format!("reading {}", dir.display()))?;
         let stale = item.file_name() != own
@@ -281,7 +310,6 @@ fn entry_name(kind: MediaKind, label: Option<&str>, folder: &[u8; 32]) -> String
 mod tests {
     use std::fs;
     use std::thread;
-    use std::time::Duration;
 
     use super::*;
 
@@ -451,6 +479,7 @@ mod tests {
         fs::write(&file, RESTORED).unwrap();
         let cache_root = tempfile::tempdir().unwrap();
         let cache = MediaCache::new(cache_root.path().join("media"));
+        fs::create_dir(&cache.cache_dir).unwrap();
 
         let edited = AtomicBool::new(false);
         let build = |src: &Path, out: &Path, label: Option<&str>| {
@@ -540,34 +569,63 @@ mod tests {
         assert!(machine.path().join("disk0.qcow2").exists());
     }
 
-    #[test]
-    fn gc_keeps_the_seal_of_a_kept_entry() {
-        let src = unattend_folder();
-        let cache_root = tempfile::tempdir().unwrap();
-        let cache = MediaCache::new(cache_root.path().join("media"));
-
-        let kept = cache.ensure(MediaKind::Floppy, src.path(), None).unwrap();
-        fs::write(src.path().join("extra.txt"), b"more").unwrap();
-        let dropped = cache.ensure(MediaKind::Floppy, src.path(), None).unwrap();
-
-        cache.gc(std::slice::from_ref(&kept)).unwrap();
-        assert!(seal_holds(&kept));
-        assert!(!dropped.exists());
-        assert!(!seal_path(&dropped).exists());
+    fn expire(path: &Path) {
+        fs::File::open(path)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_accessed(SystemTime::UNIX_EPOCH))
+            .unwrap();
     }
 
     #[test]
-    fn gc_removes_unkept_entries() {
+    fn resolving_media_collects_idle_images_seals_and_interrupted_builds() {
         let src = unattend_folder();
-        let cache_root = tempfile::tempdir().unwrap();
-        let cache = MediaCache::new(cache_root.path().join("media"));
+        let root = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(root.path().join("media"));
+        let kept = cache.ensure(MediaKind::Floppy, src.path(), None).unwrap();
+        let dropped = cache
+            .ensure(MediaKind::Floppy, src.path(), Some("OLD"))
+            .unwrap();
+        let iso = cache.ensure(MediaKind::Iso, src.path(), None).unwrap();
+        let tmp = cache.cache_dir.join(".tmp-abandoned");
+        fs::write(&tmp, []).unwrap();
+        expire(&dropped);
+        expire(&iso);
+        expire(&seal_path(&kept));
 
-        let kept = cache.ensure(MediaKind::Iso, src.path(), None).unwrap();
-        fs::write(src.path().join("extra.txt"), b"more").unwrap();
-        let dropped = cache.ensure(MediaKind::Iso, src.path(), None).unwrap();
-
-        cache.gc(std::slice::from_ref(&kept)).unwrap();
-        assert!(kept.is_file());
+        cache
+            .ensure(MediaKind::Iso, src.path(), Some("NEW"))
+            .unwrap();
+        assert!(seal_holds(&kept));
         assert!(!dropped.exists());
+        assert!(!seal_path(&dropped).exists());
+        assert!(!iso.exists());
+        assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn images_and_machine_copies_are_private_even_on_legacy_hits() {
+        let src = unattend_folder();
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("media");
+        let cache = MediaCache::new(dir.clone());
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        for kind in [MediaKind::Iso, MediaKind::Floppy] {
+            let image = cache.ensure(kind, src.path(), None).unwrap();
+            assert_eq!(mode(&dir), 0o700);
+            assert_eq!(mode(&image), 0o600);
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&image, fs::Permissions::from_mode(0o644)).unwrap();
+            expire(&image);
+            assert_eq!(cache.ensure(kind, src.path(), None).unwrap(), image);
+            assert_eq!(mode(&dir), 0o700);
+            assert_eq!(mode(&image), 0o600);
+            if matches!(kind, MediaKind::Floppy) {
+                let copy = private_floppy(&image, root.path()).unwrap();
+                assert_eq!(mode(&copy), 0o600);
+                fs::set_permissions(&copy, fs::Permissions::from_mode(0o644)).unwrap();
+                private_floppy(&image, root.path()).unwrap();
+                assert_eq!(mode(&copy), 0o600);
+            }
+        }
     }
 }

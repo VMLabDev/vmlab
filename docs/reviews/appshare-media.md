@@ -473,10 +473,9 @@ These have no proving test, or are not faults by the documents.
   The run directory sits below the runtime directory, which the supervisor
   keeps 0700 (`paths::ensure_private_dir`), so another user could not
   reach the socket in that moment either.)
-- N9. The media cache is never pruned. `MediaCache::gc` is dead code
-  (`src/media/cache.rs:75-101`), so each edit of a media folder leaves one
-  more image in `.vmlab/media`, and a build that the daemon did not finish
-  leaves its `.tmp-<pid>-...` file.
+- N9. Fixed in #2419. `MediaCache::ensure` collects abandoned temporary
+  files and images idle for 30 days with their seals under a directory
+  lock shared by all lab instances (`src/media/cache.rs`).
 - N10. The temporary name holds the process id and the entry name only
   (`src/media/cache.rs:52-58`). Two builds of one entry in one process
   would write one file. Today the daemon builds media one after the other
@@ -507,9 +506,9 @@ These have no proving test, or are not faults by the documents.
 - N15. Joliet names longer than 64 characters are shortened by the ISO
   tool without an error (from memory), so a Windows guest can see another
   name than the folder has.
-- N16. A built image has the mode that the tool and the umask give it,
-  0644 as a rule. An unattend ISO holds the passwords of its answer file,
-  and the source folder is as readable as the image.
+- N16. Fixed in #2419. `src/media/cache.rs` uses a 0700 cache and 0600
+  images and machine floppy copies, repairing permissions on reuse.
+  Source folder permissions remain the author's responsibility.
 - N17. Fixed in #2380. X11 `host/unix:N` uses the local socket, also
   with a screen suffix (`a_bare_display_number_is_the_local_server`
   in `src/appshare/x11.rs`).
