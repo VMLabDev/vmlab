@@ -491,7 +491,9 @@ These have no test proposed, so they are not in the list.
 - **N21. After a re-seed, a rolled-back guest file over the size cap stays in
   the guest** (`reseed.rs:101-111`). When the cap is raised later and the host
   does not hold that path, the file is carried to the host as a new guest
-  file. That is content of the rolled-back tree on the canonical copy. Not run.
+  file. **Fixed in #2483.** Re-seeding hashes oversized destinations in the
+  guest for verified removal or replacement. The syncer regression restarts
+  with a higher cap and checks that the restored file never reaches the host.
 - **N22. The host scan hashes with a plain `File::open`** (`scan.rs:575`),
   where the apply side uses `O_NOFOLLOW`. The passes of every machine on one
   root are serialised, so the guest cannot change the entry between the `lstat`
