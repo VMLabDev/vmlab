@@ -58,6 +58,8 @@ pub enum Completion {
     Data(Vec<u8>),
     /// Complete with -EPIPE.
     Stall,
+    /// Complete with a negative usbdevfs status.
+    Error(i32),
     /// Stay in flight until discarded, released or unplugged.
     Hang,
 }
@@ -218,13 +220,20 @@ impl FakeUsbFs {
             match completion {
                 Completion::Hang => self.inner.in_flight.lock().push(urb),
                 Completion::Stall => self.finish(&urb, -libc::EPIPE, &[]),
+                Completion::Error(status) => self.finish(&urb, status, &[]),
                 Completion::Data(data) => {
-                    let actual = data.len().min(urb.buffer_len);
+                    // The setup prefix is outside the control data phase.
+                    let offset = if urb.endpoint == 0 { 8 } else { 0 };
+                    let actual = data.len().min(urb.buffer_len.saturating_sub(offset));
                     // SAFETY: the buffer belongs to the Transfer that
                     // submitted this URB and stays alive until reaped.
                     unsafe {
                         if actual > 0 {
-                            std::ptr::copy_nonoverlapping(data.as_ptr(), urb.buffer, actual);
+                            std::ptr::copy_nonoverlapping(
+                                data.as_ptr(),
+                                urb.buffer.add(offset),
+                                actual,
+                            );
                         }
                     }
                     self.finish(&urb, 0, &data[..actual]);

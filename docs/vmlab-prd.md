@@ -3234,7 +3234,9 @@ too. `vmlab usb attach` and `detach` (§5.2.1) are vmlab-hv's `device_add` and
 vmlab-hv reports `device_deleted` for the device, as QEMU's `DEVICE_DELETED`.
 Queued transfers cannot reach a disabled root port or a replacement device
 on a reused port. An xHCI controller reset clears the USB input devices'
-configuration and queued reports.
+configuration and queued reports. Host USB completions distinguish endpoint
+stalls, babble and transaction errors (including timeouts). The xHCI reports
+short OUT transfers using the byte count returned by the host.
 
 **Media.** `eject_cdrom()` is vmlab-hv's `eject_media` on the install CD-ROM,
 `cd0`, offered where vmlab-hv advertises `media`: it takes the medium out
