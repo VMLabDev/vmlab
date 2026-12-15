@@ -79,7 +79,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
 
 {
     echo "driver_version $DRIVER_VERSION"
-    [ "${KMD_TRACE:-0}" != 1 ] || echo "trace_build 1"
+    if [ "${KMD_TRACE:-0}" = 1 ]; then echo "trace_build 1"; else echo "trace_build 0"; fi
     grep -v '^#' "$HERE/PINS" | grep -v '^\s*$' | awk '{print "pin", $1, $4, $5}'
     while IFS= read -r p; do
         echo "patch $p $(sha256sum <"$PATCHES/$p" | cut -d' ' -f1)"
