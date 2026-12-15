@@ -1359,9 +1359,10 @@ impl Handler<LabRequest> for LabdHandler {
                 machine,
                 paths,
                 all,
+                halt_digest,
                 winner,
             } => Ok(serde_json::to_value(
-                lab.workspace_resolve(&machine, paths, all, &winner)
+                lab.workspace_resolve(&machine, paths, all, halt_digest.as_deref(), &winner)
                     .await
                     .map_err(|e| CommandError::failed(format!("{e:#}")))?,
             )

@@ -801,6 +801,8 @@ The daemon emits structured events, minimally:
 
 `on "<event>" run "<script.ws>"` in the lab file binds events to wscript handler scripts, which receive the event payload and a lab handle. Handler failures are logged, never fatal to the daemon. Typical uses: collect artefacts on crash, alert on disk pressure, restart policies implemented in script rather than baked into the daemon.
 
+When the lab daemon begins cancelling background tasks during shutdown, it stops accepting new handler runs. Handlers already admitted share the daemon's bounded shutdown grace period.
+
 Lab daemons emit their own events and forward them to the supervisor, which maintains the host-wide aggregate stream; subscribers can attach at either level.
 
 ### 8.3 Logging
@@ -2283,12 +2285,17 @@ not a remote operation. Only the *guest* copy is behind the seam, which is why a
 `diff` that pulls the guest version host-side earns its place. For an explicitly
 named path, `diff` reports special files such as FIFOs as unreadable and still
 shows the other side. Resolution routes
-are per-path `--host` / `--guest`, `--all` for the batch, and a free third route
-needing no verb at all: make both sides identical by hand and the next pass
-adopts them as agreed.
+are per-path `--host` / `--guest`, `--all` for a confirmed batch, and making
+both sides identical by hand so the next pass adopts them as agreed.
+Every named path must exactly match a halted path or the whole request fails.
+Status lists up to 500 paths and reports the omitted count. `--all` previews
+that status and requires a `yes` reply on standard input to confirm the
+entire batch, including unlisted paths. The daemon checks a digest of the
+full ordered list of paths and reasons and refuses a changed batch.
 
-**The guest-side signal is a marker file at the workspace root**, listing the
-halted paths, in the built-in ignore floor so it never syncs. From inside the
+**The guest-side signal is a marker file at the workspace root**, listing up to
+200 halted paths and the omitted count. The built-in ignore floor keeps the
+marker out of sync transfers. From inside the
 guest a halt is otherwise *nothing happening* — the file simply stops updating —
 which is the silent-divergence failure this section keeps ruling out, on the one
 side no control path can reach. A banner at session start was rejected as the
@@ -2497,8 +2504,8 @@ every file in it named. That is correct for the case that actually matters — t
 files most likely to be un-ignored are `.env`, local certs and
 `appsettings.Development.json`, where the two sides differing is the *normal*
 situation and picking a winner silently overwrites a working local config with a
-stale one. The 30 000-file version is rarer, self-inflicted, and one `--all`
-away. **The ignore rules' own digest is part of the ledger**, so the halt can say
+stale one. Even a 30 000-file halt takes one confirmed `--all`.
+**The ignore rules' own digest is part of the ledger**, so the halt can say
 *these conflict because you just changed the rules*. This is also what keeps the
 prune list correct across a rules change, for free: entering scope is already a
 halt, which forces a rescan, so re-registration rides an event that exists.
