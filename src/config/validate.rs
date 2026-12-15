@@ -1544,13 +1544,9 @@ fn profile_family(ctx: &dyn ValidationContext, name: Option<&str>) -> Option<Gue
     ctx.profile(name?)?.guest_os()
 }
 
-/// §19.2's rules for a machine's identities — the ones WCL's own schema
-/// validation cannot see, because each reads a second declaration: the
-/// machine's resolved profile, or another `login` block beside it. The two
-/// family rules and the one-default rule are §5.1's; the label-uniqueness
-/// rule is the same "unique per machine" guard every other labelled child
-/// block carries, and here it is what keeps every login addressable.
-fn check_logins(
+/// §19.2's identity rules. Imported metadata has no resolved guest family,
+/// but must still have usable account names, distinct labels and one default at most.
+pub(crate) fn check_logins(
     kind: &str,
     machine: &str,
     logins: &[Login],
@@ -1560,6 +1556,19 @@ fn check_logins(
     let mut labels: HashSet<&str> = HashSet::new();
     let mut default: Option<&Login> = None;
     for login in logins {
+        // Linux passes the account as an argument to su -l. Allow spaces
+        // inside Windows account names and domain-qualified spellings.
+        let user = login.user.trim();
+        if user.is_empty() || user.starts_with('-') || login.user.chars().any(char::is_control) {
+            issues.push(Issue::at(
+                login.span,
+                format!(
+                    "{kind} \"{machine}\": login \"{}\" needs a nonblank `user` without control \
+                     characters or a leading hyphen (PRD §19.2)",
+                    login.label
+                ),
+            ));
+        }
         // A Windows agent runs as LocalSystem and mints the logon with
         // `LogonUser`, so there is no credential-free route to the account —
         // every one of them is an S4U logon, which carries no network credentials.
@@ -4896,6 +4905,23 @@ template "t" { arch = "x86_64" version = "1" profile = "windows-11" source "scra
 }"#,
             "a template login is never one",
         );
+    }
+
+    #[test]
+    fn login_user_must_name_an_account() {
+        for user in ["", "   ", "-l", " -admin", r"dev\nname"] {
+            assert_err(
+                &format!(
+                    r#"import <vmlab.wcl>
+lab "l" {{
+  vm "test" {{ template = "x86_64/t" profile = "linux-modern"
+    login "dev" {{ user = "{user}" }}
+  }}
+}}"#
+                ),
+                "needs a nonblank `user`",
+            );
+        }
     }
 
     #[test]

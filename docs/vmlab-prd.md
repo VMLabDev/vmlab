@@ -263,6 +263,7 @@ Dev machines (§19) add four rules, all cross-block — the ones WCL's own
 decorator and schema validation structurally cannot see:
 
 - More than one `@dev(default = true)` in a lab, naming both machines (§19.1).
+- A blank `login.user`, a control character in it, or a hyphen as its first non-whitespace character (§19.2).
 - `login { user = … }` with no `password` on a **Windows-family** profile (§19.2).
 - `elevated` on a **Linux-family** or **macOS-family** profile (§19.2, §5.3).
 - More than one `login` with `default = true` on a machine, naming both (§19.2).
@@ -1482,7 +1483,10 @@ security boundary.
 
 **A template may declare the same login blocks.** Its build records them in
 the store entry's `template.wcl`, with plaintext secrets: the template's own
-build already contains them, for example in an unattend file. A clone whose
+build already contains them, for example in an unattend file. A push publishes
+those passwords in the OCI config blob to anyone who can read the template.
+Store and registry imports enforce the same account spelling rules as local
+declarations, unique login labels and at most one explicit default. A clone whose
 machine declares no logins inherits all of its template's logins in declaration
 order. A machine declaring any logins inherits none. There is no merging.
 Inherited logins are marked as coming from the template in machine information.
@@ -3175,6 +3179,9 @@ OCR, image matching, `send_keys`, `type_text` and the mouse use it, and so
 does the console recorder (§11.1), which reconnects across a restart or a
 restore like it does to RFB and draws the guest's own pointer where the guest
 puts it. Scripted input uses the native socket even for a VNC input profile.
+The daemon drains keyboard LED reports even when input is idle. It retries
+an input batch once on a fresh connection if the first message fails to
+write. If a later write fails, it reports the error without replaying the batch.
 Once a chord, click or drag starts, the daemon finishes the release even if
 the caller cancels. A disconnect releases that connection's held input.
 RFB pointer motion reports button changes only, with wheel steps handled

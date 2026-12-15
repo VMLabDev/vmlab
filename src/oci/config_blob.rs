@@ -289,7 +289,7 @@ impl TemplateConfig {
             // base's config blob.
             variants: Vec::new(),
         };
-        meta.ensure_login_surface()?;
+        meta.ensure_logins()?;
         meta.ensure_known_display()?;
         Ok(meta)
     }
@@ -410,6 +410,44 @@ mod tests {
         assert_eq!(cfg, back);
         let m2 = back.into_meta(None).unwrap();
         assert_eq!(m, m2);
+    }
+
+    #[test]
+    fn imported_logins_obey_declaration_rules_in_both_formats() {
+        let mut m = meta();
+        m.first_boot_script = None;
+        let first = crate::config::model::Login {
+            label: "dev".into(),
+            user: "dev".into(),
+            password: None,
+            elevated: None,
+            default: Some(true),
+            autologon: false,
+            origin: Default::default(),
+            span: (0, 0),
+        };
+        for (label, user, default, expected) in [
+            ("dev", "other", false, "duplicate login"),
+            ("other", "other", true, "both set `default = true`"),
+            ("other", "-l", false, "needs a nonblank `user`"),
+        ] {
+            let second = crate::config::model::Login {
+                label: label.into(),
+                user: user.into(),
+                default: Some(default),
+                ..first.clone()
+            };
+            m.logins = vec![first.clone(), second];
+            let json = TemplateConfig::from_meta(&m).to_json().unwrap();
+            let config = TemplateConfig::from_json(&json).unwrap();
+            for result in [
+                TemplateMeta::from_wcl(&m.to_wcl(), "<test>"),
+                config.into_meta(None),
+            ] {
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains(expected), "{error:#}");
+            }
+        }
     }
 
     #[test]
