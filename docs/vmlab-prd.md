@@ -669,6 +669,11 @@ Without `depends_on_provision`, machines provision in parallel, each running its
 
 ### 7.3 Snapshots
 
+For raw and qcow2 images, `vmlab-disk` holds an exclusive advisory file lock
+while writing. A second writable open by the hypervisor or the disk CLI
+fails immediately. Read-only inspection remains available and may see
+changes in progress. External tools must honor the same lock to participate.
+
 Snapshot deletion runs exclusively against capture and restore on the same
 machine, including across vmlab-hv control connections. Other machines can
 still access lab state while deletion waits on the hypervisor or disks.

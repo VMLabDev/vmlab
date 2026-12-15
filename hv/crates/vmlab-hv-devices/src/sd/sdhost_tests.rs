@@ -399,6 +399,9 @@ fn a_snapshot_in_the_middle_of_a_pio_read_continues_on_a_new_controller() {
         bytes.extend(rig.r(SDDATA).to_le_bytes());
     }
     let state = rig.host.lock().save_state().unwrap();
+    // DMA also owns the old controller. Release both before reopening the card.
+    drop(rig.dma);
+    drop(rig.host);
     let disk = vmlab_disk::open(rig.file.path(), vmlab_disk::Format::Raw, false).unwrap();
     let line = Arc::new(Line::default());
     let mut restored = Sdhost::new("sdhost", line.clone(), Some(SdCard::new(disk).unwrap()));
