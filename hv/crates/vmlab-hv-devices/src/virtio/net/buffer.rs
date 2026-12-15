@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 
 use virtio_queue::DescriptorChain;
-use vm_memory::GuestMemoryBackend;
+use vm_memory::Permissions;
 use vm_memory::bitmap::Bitmap;
 
 use crate::GuestMemory;
@@ -28,12 +28,19 @@ impl<'a> ReceiveWriter<'a> {
         for descriptor in chain.writable() {
             // Validate the whole chain, but retain at most one span per
             // byte needed, even across many indirect tables in one packet.
-            let slice = mem
-                .get_slice(descriptor.addr(), descriptor.len() as usize)
-                .map_err(io::Error::other)?;
-            if !slice.is_empty() && remaining < limit {
-                remaining += slice.len().min(limit - remaining);
-                slices.push(slice);
+            let spans = vm_memory::GuestMemory::get_slices(
+                mem,
+                descriptor.addr(),
+                descriptor.len() as usize,
+                Permissions::Write,
+            )
+            .map_err(io::Error::other)?;
+            for span in spans {
+                let slice = span.map_err(io::Error::other)?;
+                if !slice.is_empty() && remaining < limit {
+                    remaining += slice.len().min(limit - remaining);
+                    slices.push(slice);
+                }
             }
         }
         Ok(Self {
