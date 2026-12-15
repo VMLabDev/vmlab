@@ -7,13 +7,15 @@
 //! default, and [`QemuImg`], the `qemu-img` binary, kept as a fallback the
 //! operator selects with `VMLAB_IMAGE_TOOL=qemu-img`. Nothing outside
 //! [`QemuImg`] spawns `qemu-img`. The async functions below run the selected
-//! tool on the blocking pool; synchronous callers use [`tool`] directly.
+//! tool on the blocking pool except for cancellable child processes.
+//! Synchronous callers use [`tool`] directly.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
 use serde::Deserialize;
+use tokio_util::sync::CancellationToken;
 
 /// The environment variable that selects the image tool: `vmlab-disk` (the
 /// default) or `qemu-img`.
@@ -254,6 +256,36 @@ pub async fn convert_to_qcow2(src: &Path, dest: &Path) -> Result<()> {
     blocking("convert", move |t| t.convert_to_qcow2(&src, &dest)).await
 }
 
+/// Wait for the writer to stop before the build removes its working files.
+pub(super) async fn convert_build_disk(
+    src: &Path,
+    dest: &Path,
+    cancel: &CancellationToken,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(!cancel.is_cancelled(), "build cancelled");
+    #[cfg(test)]
+    if let Some((entered, resume)) = testing::pause_for("convert") {
+        let _ = entered.send(());
+        let _ = resume.await;
+    }
+    match backend() {
+        Backend::VmlabDisk => {
+            let (src, dest) = (src.to_owned(), dest.to_owned());
+            super::blocking_build_io(cancel, move |check| {
+                let r = vmlab_disk::ops::convert_checked(&src, &dest, None, None, None, check);
+                Ok(disk("convert", &src, r)?)
+            })
+            .await
+        }
+        Backend::QemuImg => {
+            anyhow::ensure!(!cancel.is_cancelled(), "build cancelled");
+            let result = QemuImg::convert_build_disk(src, dest, cancel).await;
+            anyhow::ensure!(!cancel.is_cancelled(), "build cancelled");
+            Ok(result?)
+        }
+    }
+}
+
 /// See [`ImageTool::snapshot_create`].
 pub async fn snapshot_create(path: &Path, name: &str) -> Result<()> {
     let (path, name) = (path.to_path_buf(), name.to_string());
@@ -305,6 +337,58 @@ fn path_str(path: &Path) -> String {
 pub struct QemuImg;
 
 impl QemuImg {
+    async fn convert_build_disk(src: &Path, dest: &Path, cancel: &CancellationToken) -> Result<()> {
+        use std::process::Stdio;
+        use tokio::io::AsyncReadExt;
+
+        let mut child = tokio::process::Command::new("qemu-img")
+            .args(["convert", "-O", "qcow2"])
+            .arg(src)
+            .arg(dest)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(ImageError::Spawn)?;
+        let mut stderr = child.stderr.take().expect("piped stderr");
+        let mut message = Vec::new();
+        // Keep a bounded diagnostic and drain the rest so a full pipe
+        // cannot stall the converter.
+        let drain = async {
+            (&mut stderr).take(64 * 1024).read_to_end(&mut message).await?;
+            tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await
+        };
+        let (status, read) = tokio::join!(Self::wait_for_convert(&mut child, cancel), drain);
+        let status = status.map_err(ImageError::Spawn)?;
+        read.map_err(ImageError::Spawn)?;
+        if !status.success() {
+            return Err(ImageError::Failed {
+                command: format!(
+                    "qemu-img convert -O qcow2 {} {}",
+                    src.display(),
+                    dest.display()
+                ),
+                status: status.to_string(),
+                stderr: String::from_utf8_lossy(&message).trim().to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn wait_for_convert(
+        child: &mut tokio::process::Child,
+        cancel: &CancellationToken,
+    ) -> std::io::Result<std::process::ExitStatus> {
+        tokio::select! {
+            status = child.wait() => status,
+            () = cancel.cancelled() => {
+                child.start_kill()?;
+                child.wait().await
+            }
+        }
+    }
+
     fn run(args: &[&str]) -> Result<Vec<u8>> {
         let output = Command::new("qemu-img")
             .args(args)
@@ -643,6 +727,31 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::{on_both_tools, select};
     use super::*;
+
+    #[tokio::test]
+    async fn cancelled_convert_kills_and_reaps_child() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let mut child = tokio::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let _keep_open = child.stdin.take().unwrap();
+        let cancel = CancellationToken::new();
+        let stop = async {
+            tokio::task::yield_now().await;
+            cancel.cancel();
+        };
+        let wait = QemuImg::wait_for_convert(&mut child, &cancel);
+        let (status, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::join!(wait, stop)
+        })
+        .await
+        .unwrap();
+        assert_eq!(status.unwrap().signal(), Some(libc::SIGKILL));
+        assert!(child.id().is_none());
+    }
 
     async fn blank_create_and_info() {
         let dir = tempfile::tempdir().unwrap();

@@ -13,9 +13,19 @@ use sha2::Digest;
 const BUF: usize = 64 * 1024;
 
 /// Feeds every byte of `reader` into `hasher`, stopping at EOF.
-pub fn feed<R: Read, D: Digest>(mut reader: R, hasher: &mut D) -> io::Result<()> {
+pub fn feed<R: Read, D: Digest>(reader: R, hasher: &mut D) -> io::Result<()> {
+    feed_checked(reader, hasher, || Ok(()))
+}
+
+/// Check for cancellation between bounded reads of a large image.
+pub fn feed_checked<R: Read, D: Digest>(
+    mut reader: R,
+    hasher: &mut D,
+    mut check: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
     let mut buf = vec![0u8; BUF];
     loop {
+        check()?;
         let n = reader.read(&mut buf)?;
         if n == 0 {
             return Ok(());
@@ -28,6 +38,22 @@ pub fn feed<R: Read, D: Digest>(mut reader: R, hasher: &mut D) -> io::Result<()>
 mod tests {
     use super::*;
     use sha2::Sha256;
+
+    #[test]
+    fn cancellation_stops_hash_after_one_chunk() {
+        let mut input = std::io::Cursor::new(vec![1; BUF * 3]);
+        let mut checks = 0;
+        let err = feed_checked(&mut input, &mut Sha256::new(), || {
+            checks += 1;
+            if checks > 1 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(input.position(), BUF as u64);
+    }
 
     /// The content-addressed caches (media, artefacts, OCI blobs) key off
     /// these digests, so pin one against an independently computed value —
