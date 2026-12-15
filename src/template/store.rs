@@ -510,8 +510,8 @@ impl TemplateStore {
 
     /// Atomically install a staged directory containing `disk.qcow2`.
     /// Writes `template.wcl` from `meta` into the staging dir, then
-    /// renames it to `<arch>/<name>/<version>/` in one step — a failure
-    /// anywhere leaves the store untouched (PRD §6.1). A staging dir on
+    /// syncs it before renaming it to `<arch>/<name>/<version>/`. A parent
+    /// sync failure can leave the new version visible. A staging dir on
     /// another filesystem is first copied into one inside the store, so the
     /// final step is still a rename. Refuses to replace an existing version
     /// unless `overwrite` is set; a replaced version stays in place until
@@ -647,16 +647,16 @@ impl TemplateStore {
         }
         still_staged(staging, &needed)?;
         let parent = dest.parent().expect("version dir always has a parent");
-        fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
+        crate::durable_json::ensure_directory(parent)?;
         if dest.exists() {
             self.swap_in(staging, &dest, &needed, ops)
         } else {
-            self.move_in(staging, &dest, ops.rename)?;
+            self.move_in(staging, &dest, ops)?;
             // Once more where the remover's path no longer reaches.
             still_staged(&dest, &needed).inspect_err(|_| {
                 let _ = fs::remove_dir_all(&dest);
-            })
+            })?;
+            (ops.sync)(parent)
         }
     }
 
@@ -684,7 +684,7 @@ impl TemplateStore {
         let (next, old) = swap_paths(dest);
         remove_if_present(&next)?;
         let moved = self
-            .move_in(staging, &next, ops.rename)
+            .move_in(staging, &next, ops)
             .and_then(|()| still_staged(&next, needed));
         if let Err(e) = moved {
             let _ = fs::remove_dir_all(&next);
@@ -710,6 +710,8 @@ impl TemplateStore {
                 }),
             };
         }
+        // Keep the fallback until the replacement's name is durable.
+        (ops.sync)(dest.parent().expect("version directory has a parent"))?;
         let _ = fs::remove_dir_all(&old);
         Ok(())
     }
@@ -718,15 +720,10 @@ impl TemplateStore {
     /// — a data dir whose cache and store are separate mounts — it is copied
     /// into a staging dir inside the store and renamed from there, so the
     /// version still appears in one step; the original is removed after.
-    /// `rename` is [`fs::rename`] outside tests.
-    fn move_in(
-        &self,
-        staging: &Path,
-        dest: &Path,
-        rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
-    ) -> Result<()> {
+    fn move_in(&self, staging: &Path, dest: &Path, ops: &InstallOps<'_>) -> Result<()> {
         let moving = || format!("cannot move staged template into {}", dest.display());
-        match rename(staging, dest) {
+        sync_tree(staging, ops.sync)?;
+        match (ops.rename)(staging, dest) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
                 let local = StagingDir::create(&self.root, STAGING_PREFIX, 0o777)?;
@@ -736,7 +733,8 @@ impl TemplateStore {
                         staging.display()
                     )
                 })?;
-                rename(local.path(), dest).with_context(moving)?;
+                sync_tree(local.path(), ops.sync)?;
+                (ops.rename)(local.path(), dest).with_context(moving)?;
                 let _ = fs::remove_dir_all(staging);
                 Ok(())
             }
@@ -1067,6 +1065,9 @@ impl TemplateStore {
         }
 
         let mut on_disk = TemplateMeta::read_from(&found.dir.join(META_FILE))?;
+        for v in variants {
+            sync_tree(&staging_dir.join(VARIANTS_DIR).join(&v.name), &sync_path)?;
+        }
         before_publish(&found.meta)?;
         for v in variants {
             let vdir = found.dir.join(VARIANTS_DIR).join(&v.name);
@@ -1074,7 +1075,7 @@ impl TemplateStore {
                 fs::remove_dir_all(&vdir)
                     .with_context(|| format!("cannot replace {}", vdir.display()))?;
             }
-            fs::create_dir_all(found.dir.join(VARIANTS_DIR))?;
+            crate::durable_json::ensure_directory(&found.dir.join(VARIANTS_DIR))?;
             fs::rename(staging_dir.join(VARIANTS_DIR).join(&v.name), &vdir)
                 .with_context(|| format!("cannot move variant `{}` into the store", v.name))?;
             if v.default {
@@ -1087,6 +1088,9 @@ impl TemplateStore {
                 None => on_disk.variants.push(v.clone()),
             }
         }
+        if !variants.is_empty() {
+            sync_path(&found.dir.join(VARIANTS_DIR))?;
+        }
         // A base that carries variants is unsealed (§6.6): mark it, so losing
         // the overlays later never lets a lab clone it.
         on_disk.variants_expected = true;
@@ -1097,7 +1101,7 @@ impl TemplateStore {
     /// Exclusive advisory lock on the store. Held for the lifetime of
     /// the returned guard; concurrent mutators block here.
     fn lock(&self) -> Result<Flock<File>> {
-        fs::create_dir_all(&self.root)
+        crate::durable_json::ensure_directory(&self.root)
             .with_context(|| format!("cannot create store root {}", self.root.display()))?;
         let path = self.root.join(LOCK_FILE);
         let file = File::options()
@@ -1178,11 +1182,16 @@ pub(crate) fn read_meta(dir: &Path) -> Result<TemplateMeta> {
 /// so a reader never sees half a file.
 fn write_meta_atomic(dir: &Path, meta: &TemplateMeta) -> Result<()> {
     let tmp = dir.join(format!(".{META_FILE}.{:08x}", rand::random::<u32>()));
-    meta.write_to(&tmp)?;
+    meta.write_to(&tmp)
+        .and_then(|()| sync_path(&tmp))
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })?;
     fs::rename(&tmp, dir.join(META_FILE)).with_context(|| {
         let _ = fs::remove_file(&tmp);
         format!("cannot replace {}", dir.join(META_FILE).display())
-    })
+    })?;
+    sync_path(dir)
 }
 
 /// Streaming hex SHA-256 of a file.
@@ -1667,14 +1676,38 @@ fn still_staged(dir: &Path, needed: &[PathBuf]) -> Result<()> {
     }
 }
 
+fn sync_path(path: &Path) -> Result<()> {
+    File::open(path)
+        .and_then(|file| file.sync_all())
+        .with_context(|| format!("cannot sync {}", path.display()))
+}
+
+/// Flush each file before its directory, including nested overlays and boot files.
+fn sync_tree(dir: &Path, sync: &dyn Fn(&Path) -> Result<()>) -> Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let path = entry.path();
+        if kind.is_dir() {
+            sync_tree(&path, sync)?;
+        } else {
+            ensure!(kind.is_file(), "unexpected staged file {}", path.display());
+            sync(&path)?;
+        }
+    }
+    sync(dir)
+}
+
 /// The filesystem steps of an install. [`InstallOps::REAL`] outside tests.
 struct InstallOps<'a> {
+    sync: &'a dyn Fn(&Path) -> Result<()>,
     write_meta: fn(&TemplateMeta, &Path) -> Result<()>,
     rename: &'a dyn Fn(&Path, &Path) -> std::io::Result<()>,
 }
 
 impl InstallOps<'_> {
     const REAL: Self = Self {
+        sync: &sync_path,
         write_meta,
         rename: &rename,
     };
@@ -2232,14 +2265,29 @@ mod tests {
         fs::create_dir_all(dest.parent().unwrap()).unwrap();
 
         let root = store.root().to_path_buf();
+        let synced = std::cell::RefCell::new(Vec::new());
         let cross_device = |from: &Path, to: &Path| {
             if from.starts_with(&root) {
+                let paths = synced.borrow();
+                assert_eq!(paths.last().unwrap(), from);
+                assert!(paths.contains(&from.join(DISK_FILE)));
+                assert!(paths.contains(&from.join(META_FILE)));
+                assert!(paths.contains(&from.join("extra/note")));
+                assert!(paths.contains(&from.join("extra")));
                 fs::rename(from, to)
             } else {
                 Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices))
             }
         };
-        store.move_in(&staging, &dest, &cross_device).unwrap();
+        let ops = InstallOps {
+            rename: &cross_device,
+            sync: &|path| {
+                synced.borrow_mut().push(path.to_path_buf());
+                sync_path(path)
+            },
+            ..InstallOps::REAL
+        };
+        store.move_in(&staging, &dest, &ops).unwrap();
 
         let r = store.resolve_version("x86_64", "t", Some("1")).unwrap();
         assert_eq!(fs::read(&r.disk_path).unwrap(), b"disk");
@@ -2347,6 +2395,42 @@ mod tests {
         let r = store.resolve_version("x86_64", "t", Some("1")).unwrap();
         assert_eq!(r.meta.cpus, Some(2));
         err
+    }
+
+    #[test]
+    fn failed_staging_sync_keeps_the_old_version() {
+        for file in [DISK_FILE, META_FILE] {
+            let err = overwrite_fails_and_keeps_old(&InstallOps {
+                sync: &|path| {
+                    ensure!(!path.ends_with(file), "injected sync failure");
+                    Ok(())
+                },
+                ..InstallOps::REAL
+            });
+            assert!(format!("{err:#}").contains("injected sync failure"));
+        }
+    }
+
+    #[test]
+    fn failed_parent_sync_reports_visible_swap_and_keeps_backup() {
+        let (_tmp, store, staging) = store_with_old_version();
+        let dest = store.version_dir("x86_64", "t", "1");
+        let (_, old) = swap_paths(&dest);
+        let ops = InstallOps {
+            sync: &|path| {
+                if path == dest.parent().unwrap() {
+                    assert_eq!(fs::read(dest.join(DISK_FILE))?, b"two");
+                    bail!("injected parent sync failure");
+                }
+                sync_path(path)
+            },
+            ..InstallOps::REAL
+        };
+        let err = store
+            .install_with(&staging, &new_meta(), true, &ops)
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("injected parent sync failure"));
+        assert_eq!(fs::read(old.join(DISK_FILE)).unwrap(), b"one");
     }
 
     #[test]
