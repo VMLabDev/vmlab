@@ -252,6 +252,7 @@ Dev machines (§19) add four rules, all cross-block — the ones WCL's own
 decorator and schema validation structurally cannot see:
 
 - More than one `@dev(default = true)` in a lab, naming both machines (§19.1).
+- A blank `login.user`, a control character in it, or a hyphen as its first non-whitespace character (§19.2).
 - `login { user = … }` with no `password` on a **Windows-family** profile (§19.2).
 - `elevated` on a **Linux-family** or **macOS-family** profile (§19.2, §5.3).
 - More than one `login` with `default = true` on a machine, naming both (§19.2).
@@ -1469,7 +1470,10 @@ security boundary.
 
 **A template may declare the same login blocks.** Its build records them in
 the store entry's `template.wcl`, with plaintext secrets: the template's own
-build already contains them, for example in an unattend file. A clone whose
+build already contains them, for example in an unattend file. A push publishes
+those passwords in the OCI config blob to anyone who can read the template.
+Store and registry imports enforce the same account spelling rules as local
+declarations, unique login labels and at most one explicit default. A clone whose
 machine declares no logins inherits all of its template's logins in declaration
 order. A machine declaring any logins inherits none. There is no merging.
 Inherited logins are marked as coming from the template in machine information.
