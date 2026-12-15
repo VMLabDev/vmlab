@@ -441,10 +441,9 @@ These have no proving test, or are not faults.
   system UUID and numeric fw_cfg UUID from the machine description's name.
   The firmware test pins the UUID and byte order and distinguishes clones
   across machine names and lab instances.
-- N11. `Pflash::restore_state` writes the whole store of an online snapshot
-  over the VARS file in place (`pflash/mod.rs:281`). A host crash in that
-  write leaves a mixed store. The file is not locked against a second
-  opener.
+- N11. Fixed in #2409. Pflash locks VARS exclusively and restores an online
+  snapshot by syncing a locked sibling file, atomically renaming it over
+  VARS and syncing the directory. Guest writes continue on the new file.
 - N12. A worktree freeze copies the guest-written store, and every clone in
   another worktree starts from it (`src/freeze/plan.rs:183`). This is the
   design, as for the disks.
