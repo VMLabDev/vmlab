@@ -428,16 +428,10 @@ These have no practical test, or were not confirmed.
 - N5. A virtio reset leaves the pending bits of the MSI-X PBA
   (`pci.rs:539-548`). A vector that was pending and masked before the reset
   fires once when the new driver unmasks it.
-- N6. `status_write` builds the status from the written value
-  (`pci.rs:589-631`). A write that clears `DRIVER_OK` without a reset leaves
-  the device active. A snapshot taken then restores a device that is not
-  activated, because restore derives the activation from `DRIVER_OK`
-  (`pci.rs:1387`). This is next to the first review's N5.
-- N7. `restore_transport` takes the saved `negotiated` set without checking
-  it against the offered features (`pci.rs:1276-1278`, `1382-1384`). Block
-  and sound apply restored queue states one by one and return on the first
-  that fails, with the earlier ones applied (`block.rs:910-912`,
-  `sound/mod.rs:1143-1146`). Both need a damaged snapshot.
+- N6. Fixed in #2505. DRIVER_OK stays set across nonzero status writes,
+  so a snapshot still records that the device needs activation.
+- N7. Fixed in #2505. PCI restore rejects unoffered negotiated features
+  before reset. Block and sound convert every queue before applying any.
 - N8. The command register keeps the INTx-disable bit (`pci.rs:936`), but
   `deliver` raises the line whatever it says (`pci.rs:192-194`). A guest
   that polls with INTx disabled and without MSI-X keeps the shared line
