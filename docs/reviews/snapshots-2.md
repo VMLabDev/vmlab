@@ -355,14 +355,18 @@ matches, and vmlab checks that the name exists before each apply and delete
 These have no test that I can name with confidence, or they are choices and
 not faults.
 
-- N11. `LabRuntime::delete_snapshot` holds the lab's state lock from its
+- N11. **Fixed in #2444.** Delete reserves the machine and excludes freeze
+  and thaw while the backend runs without the lab state lock. Previously
+  `LabRuntime::delete_snapshot` held the lab's state lock from its
   first line to its last (`src/labd/lab.rs:4319-4383`), over the call into
   the machine. On a running vmlab-hv machine that call waits for the one
   command connection (`src/labd/hypervisor/vmlab_hv/control.rs:207-220`),
   which an online save or load of that machine holds for as long as it runs.
   Every request that needs the state waits with it. I did not list which
   requests those are.
-- N12. vmlab-hv's `delete` does not take the snapshot-operation lock that
+- N12. **Fixed in #2444.** The control socket test checks that delete holds
+  the operation lock during disk I/O. Previously vmlab-hv's `delete` did
+  not take the snapshot-operation lock that
   `save` and `load` take (`hv/crates/vmlab-hv-vmm/src/snapshot.rs:1010`
   against `:343` and `:677`). vmlab's single command connection serialises
   the three today. A second client of the control socket could delete a

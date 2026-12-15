@@ -81,6 +81,8 @@ impl MediaCache {
         label: Option<&str>,
         build: impl Fn(&Path, &Path, Option<&str>) -> Result<()>,
     ) -> Result<PathBuf> {
+        let label = label.map(|s| super::validated_label(kind, s)).transpose()?;
+        let label = label.as_deref();
         let modes = matches!(kind, MediaKind::Iso);
         let mut digest = folder_digest(src_folder, modes)?;
         for _ in 0..BUILD_ATTEMPTS {
@@ -293,7 +295,8 @@ pub fn private_floppy(entry: &Path, dir: &Path) -> Result<PathBuf> {
 /// and folder contents, plus the kind's extension.
 fn entry_name(kind: MediaKind, label: Option<&str>, folder: &[u8; 32]) -> String {
     let (tag, ext) = match kind {
-        MediaKind::Iso => ("iso", "iso"),
+        // Older images may contain silently shortened Joliet names.
+        MediaKind::Iso => ("iso-joliet64", "iso"),
         MediaKind::Floppy => ("floppy", "img"),
     };
     let mut hasher = Sha256::new();
@@ -386,6 +389,19 @@ mod tests {
             0
         );
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn floppy_label_case_reuses_the_same_image() {
+        let src = unattend_folder();
+        let root = tempfile::tempdir().unwrap();
+        let cache = MediaCache::new(root.path().join("media"));
+        let image = |label| {
+            cache
+                .ensure(MediaKind::Floppy, src.path(), Some(label))
+                .unwrap()
+        };
+        assert_eq!(image("boot"), image("BOOT"));
     }
 
     #[test]

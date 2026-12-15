@@ -729,6 +729,61 @@ fn delete_removes_and_missing_snapshots_error() {
     assert!(err.is_not_found(), "{err}");
 }
 
+#[test]
+fn control_delete_holds_the_snapshot_operation_lock_during_disk_io() {
+    use crate::bus::{IoBus, MmioBus};
+    use vmlab_hv_proto::client::Client;
+    use vmlab_hv_proto::control::{Command, Outcome};
+
+    let dir = tempfile::tempdir().unwrap();
+    let vm = VmHandle::from_shared(VmShared::emulated(
+        IoBus::new(),
+        MmioBus::new(),
+        Arc::new(PlMutex::new(PciRoot::new(1 << 32))),
+        ((0, 0), (0, 0)),
+    ));
+    let path = dir.path().join("disk.qcow2");
+    vmlab_disk::ops::create_qcow2(&path, 1024 * 1024, None, None).unwrap();
+    let image: crate::factory::SharedImage = Arc::new(PlMutex::new(
+        vmlab_disk::open(&path, vmlab_disk::Format::Qcow2, false).unwrap(),
+    ));
+    let registry = Arc::new(SnapshotRegistry {
+        digest: [0; 32],
+        nodes: vec![],
+        disks: vec![DiskNode {
+            id: "disk".into(),
+            writable: true,
+            vmstate: true,
+            image,
+        }],
+    });
+    vm.shared().set_snapshot_registry(registry.clone());
+    let path = dir.path().join("control.sock");
+    let server = crate::control::serve(&path, &vm).unwrap();
+    let mut client = Client::connect(path).unwrap();
+    let mut disk = registry.disks[0].image.lock();
+    disk.snapshot_create("s", 0, 0).unwrap();
+    let owners = Arc::strong_count(&registry);
+    let delete = std::thread::spawn(move || {
+        client
+            .call(Command::SnapshotDelete { name: "s".into() })
+            .unwrap()
+    });
+    // The handler borrows the disks from its registry clone. Holding the
+    // disk keeps it there until we have checked the operation lock.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while Arc::strong_count(&registry) == owners {
+        assert!(std::time::Instant::now() < deadline, "delete did not start");
+        std::thread::yield_now();
+    }
+    assert!(vm.shared().snapshot_busy());
+    drop(disk);
+    assert!(matches!(delete.join().unwrap(), Outcome::Ok { .. }));
+    assert!(!vm.shared().snapshot_busy());
+    drop(vm);
+    server.join().unwrap();
+}
+
 /// A disk attached after the capture never held the snapshot. The delete
 /// removes it where it is and says so, as the offline delete does. Needs no
 /// KVM: the delete is a walk over the disks.

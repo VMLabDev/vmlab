@@ -729,7 +729,12 @@ much as a Makefile is.
 These have no test that proves them on the gate host, or are design choices
 that the lead should know about.
 
-- N1. No `fsync` anywhere on the install path. `chunking::assemble`
+- N1. **Fixed by #2445.** The store syncs staged files and directories,
+  including cross-device copies and incremental overlays, before publication.
+  Metadata and Docker config replacements sync the temporary file first.
+  Each path syncs the destination directory after rename. Regression tests
+  inject sync failures and check the order of cross-device publication.
+  Original finding: No `fsync` anywhere on the install path. `chunking::assemble`
   (`src/oci/chunking.rs:167-188`), the tar unpack, the sealed image and
   `template.wcl` are written, and the directory is renamed
   (`src/template/store.rs:460-483`), with no `sync_all` on a file or on the
