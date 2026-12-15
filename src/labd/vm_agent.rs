@@ -1417,7 +1417,9 @@ impl AgentHandle {
             .await
             .with_context(|| format!("pull {remote}"))?;
         let creating = || format!("creating {}", local.display());
-        let name = local.file_name().context("pull destination must name a file")?;
+        let name = local
+            .file_name()
+            .context("pull destination must name a file")?;
         let raw = local.as_os_str().as_encoded_bytes();
         if raw.ends_with(b"/") || raw.ends_with(b"/.") {
             bail!("pull destination must name a file");
@@ -6092,7 +6094,10 @@ mod tests {
             if live {
                 std::fs::write(&victim, b"old").unwrap();
             }
-            let err = agent.pull_file("/guest/some-file", &link).await.unwrap_err();
+            let err = agent
+                .pull_file("/guest/some-file", &link)
+                .await
+                .unwrap_err();
             assert!(err.to_string().contains("symlink"));
             assert_eq!(std::fs::read_link(&link).unwrap(), victim);
             assert_eq!(victim.exists(), live);
