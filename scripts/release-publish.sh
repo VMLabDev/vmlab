@@ -13,8 +13,9 @@
 # A version with a suffix (0.49.0-alpha) is a pre-release. The tag is made by
 # GitHub at <commit>, so that commit must be on GitHub already.
 #
-# Usage: release-publish.sh <release-dir> [--print]
+# Usage: release-publish.sh <release-dir> [--print] [--allow-unsigned]
 #   --print  print the command and upload nothing
+#   --allow-unsigned  permit a missing signature bundle
 # Env: VMLAB_RELEASE_REPO (default VMLabDev/vmlab), and the GitHub login of gh.
 #      COSIGN, VMLAB_BUILD_IMAGE  cosign runs in the vmlab-build container:
 #      scripts/release-cosign.sh
@@ -28,15 +29,16 @@ die() {
   exit 1
 }
 
-dir="" print=0
+dir="" print=0 allow_unsigned=0
 for arg in "$@"; do
   case "$arg" in
     --print) print=1 ;;
+    --allow-unsigned) allow_unsigned=1 ;;
     -*) die "unknown option: $arg" ;;
     *) [ -z "$dir" ] || die "give one release directory"; dir="$arg" ;;
   esac
 done
-[ -n "$dir" ] && [ -d "$dir" ] || die "usage: release-publish.sh <release-dir> [--print]"
+[ -n "$dir" ] && [ -d "$dir" ] || die "usage: release-publish.sh <release-dir> [--print] [--allow-unsigned]"
 dir="$(cd "$dir" && pwd)"
 
 info="$(python3 "$ROOT/scripts/release-assets.py" verify "$dir")" || die "the release directory failed its check"
@@ -53,7 +55,7 @@ for file in "${files[@]}"; do
   [ -s "$file" ] || die "missing release file: $file"
 done
 bundle="$dir/SHA256SUMS.key.bundle"
-if [ -e "$bundle" ]; then
+if [ -e "$bundle" ] || [ -L "$bundle" ]; then
   # Check the signature the way install.sh does, and only with the committed
   # public half: release-sign.sh also takes a test key, and a later `prepare`
   # leaves the signature of an earlier SHA256SUMS (review install-release F8).
@@ -69,6 +71,7 @@ if [ -e "$bundle" ]; then
     || die "$bundle does not verify with $public and this SHA256SUMS: sign again with the release key (just release::sign <dir> key)"
   files+=("$bundle")
 else
+  [ "$allow_unsigned" -eq 1 ] || die "missing $bundle: sign the release or explicitly pass --allow-unsigned"
   echo "release-publish: UNSIGNED release: install.sh will need --insecure-skip-signature" >&2
 fi
 

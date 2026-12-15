@@ -144,8 +144,7 @@ directory into the sync in either direction. That also covers a second lab
 nested in the workspace. Both tests named above are in the tree. Before the fix
 both failed on helios: `workspace = "."` gave no issue, and the seed carried
 `/src/.vmlab/smb/creds` into the guest. The test that held `workspace = "."` to
-be valid no longer does. N10 stays open for a workspace outside the lab root
-that does not hold the state directory.
+be valid no longer does. Card #2407 covers the remaining case in N10.
 
 ### F2. A restore while the host workspace directory is away skips the bracket
 
@@ -586,9 +585,10 @@ These have no test proposed, so they are not in the list.
 - **N9. `diff` on a host FIFO blocks** (`diff.rs:179`). The size check passes
   for a FIFO and `std::fs::read` waits for a writer. Only a path the developer
   names can be one, because a special file never enters a halt.
-- **N10. The host `workspace` path is not held under the lab root.** An
-  absolute path or `..` is accepted (`validate.rs:2175-2176`). F1 is the case
-  where that matters. A workspace of `~` is the same class.
+- **N10. Fixed in #2407.** Validation and daemon startup use
+  `dev::workspace_root` to reject absolute paths, a leading `~` component,
+  `..` components and links that resolve outside the lab. The resolved
+  directory must be strictly below the lab root and clear of lab state.
 - **N11. The CLI resolves a dev machine's profile from the shipped set only**
   (`cli/dev.rs:429-435`). A user-overridden profile's `workspace_guest` is not
   seen. The CLI uses only the machine's name today, so there is no effect yet.

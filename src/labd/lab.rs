@@ -4126,39 +4126,21 @@ impl LabRuntime {
             .dev_machines()
             .into_iter()
             .find(|d| d.name == machine)?;
-        let declared = self.root.join(dev.workspace.as_ref()?);
-        let host_root = match declared.canonicalize() {
-            Ok(root) if root.is_dir() => root,
-            _ => {
+        let workspace = dev.workspace.as_ref()?;
+        let host_root = match crate::dev::workspace_root(&self.root, workspace, &self.lab_local) {
+            Ok(root) => root,
+            Err(problem) => {
                 self.events.emit(
                     "workspace.unavailable",
                     json!({
                         "machine": machine,
-                        "workspace": declared.display().to_string(),
-                        "reason": "the host workspace directory is not there",
+                        "workspace": self.root.join(workspace).display().to_string(),
+                        "reason": problem,
                     }),
                 );
                 return None;
             }
         };
-        // Validation refuses a workspace over the lab's state directory
-        // (docs/reviews/dev-machines.md F1). This holds a lab that got here
-        // some other way to the same rule: no syncer starts over the state.
-        if let Some(problem) = crate::smb::config::share_state_problem(
-            &host_root,
-            &self.lab_local,
-            "the lab's state directory",
-        ) {
-            self.events.emit(
-                "workspace.unavailable",
-                json!({
-                    "machine": machine,
-                    "workspace": declared.display().to_string(),
-                    "reason": problem,
-                }),
-            );
-            return None;
-        }
         self.workspace_at(machine, host_root, &dev.workspace_guest)
     }
 
@@ -7420,6 +7402,24 @@ lab "t" {
         lab.destroy_machine("dev01", false).await.unwrap();
         assert!(!ws.ledger_path.exists());
         assert!(!disk.exists());
+    }
+
+    #[tokio::test]
+    async fn a_workspace_redirected_outside_the_lab_cannot_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        let sh = shared(dir.path());
+        let lab = lab_of(
+            dir.path(),
+            DEV_WORKSPACE_LAB,
+            vec![FakeMachine::new("dev01", MachineKind::Vm, &sh)],
+        );
+        assert!(lab.workspace_of("dev01").is_some());
+        std::fs::remove_dir(&src).unwrap();
+        std::os::unix::fs::symlink(outside.path(), src).unwrap();
+        assert!(lab.workspace_of("dev01").is_none());
     }
 
     /// A restore brackets the workspace from the **ledger**, which does not
