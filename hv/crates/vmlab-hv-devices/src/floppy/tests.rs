@@ -303,7 +303,9 @@ impl Machine {
 fn dma_write_respects_dtl_and_terminal_count_without_padding() {
     for (dtl, count, len) in [(37, 511, 37), (90, 15, 16), (0, 511, 0)] {
         let mut m = Machine::new("floppy");
-        m.memory.write_slice(&[0xab; SECTOR], GuestAddress(0)).unwrap();
+        m.memory
+            .write_slice(&[0xab; SECTOR], GuestAddress(0))
+            .unwrap();
         let [lo, hi] = u16::to_le_bytes(count);
         for (port, value) in [(0x0b, 0x4a), (5, lo), (5, hi), (0x0a, 2)] {
             m.out(port, value);
@@ -317,6 +319,21 @@ fn dma_write_respects_dtl_and_terminal_count_without_padding() {
         expected[SECTOR..SECTOR + len].fill(0xab);
         assert!(std::fs::read(&m.image).unwrap() == expected);
     }
+}
+
+#[test]
+fn transfer_length_caps_n_and_counts_the_second_head() {
+    let mut command = [0xc6, 0, 0, 0, 18, 255, 18, 0x1b, 0];
+    let mut at = Position {
+        track: 0,
+        head: 0,
+        sect: 18,
+    };
+    assert_eq!(transfer_remaining(&command, at), 19 * 16384);
+    command[5] = 1;
+    at.head = 1;
+    at.sect = 1;
+    assert_eq!(transfer_remaining(&command, at), 19 * 256 - SECTOR);
 }
 
 #[test]
