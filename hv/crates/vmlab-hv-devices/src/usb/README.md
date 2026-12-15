@@ -94,8 +94,10 @@ not xHCI endpoint-context indices. OUT payloads are supplied in `data`; IN
 capacity is supplied in `max_length`.
 
 `UsbTransfer::Ack(Vec<u8>)` returns IN bytes or an empty OUT acknowledgement.
-`Nak` keeps the TD queued at its original dequeue pointer. `Stall` halts the
-endpoint and produces a transfer error event. Backend calls must not block.
+`Out(usize)` reports the actual OUT byte count for short packet handling.
+`Nak` keeps the TD queued at its original dequeue pointer. `Stall`, `Babble`
+and `TransactionError` halt the endpoint with xHCI completion codes 6, 3
+and 4 respectively. Backend calls must not block.
 An asynchronous backend retains its in-flight work across NAKs and completes
 it when `poll` retries. Physical device backends can refuse online snapshots
 through their `Snapshot` implementation.

@@ -570,7 +570,8 @@ fn execute(
                 if setup.request_type & 0x80 != 0 || setup.length == 0 {
                     control.response = match device.control(setup, &[]) {
                         UsbTransfer::Ack(data) => Some(data),
-                        UsbTransfer::Nak | UsbTransfer::Stall => None,
+                        UsbTransfer::Out(_) => Some(Vec::new()),
+                        _ => None,
                     };
                     if setup.request_type == 0 && setup.request == 5 && control.response.is_some() {
                         port.pending_address = Some(setup.value as u8 & 0x7f);
@@ -598,7 +599,8 @@ fn execute(
                     control.response = match device.control(setup, &control.out) {
                         UsbTransfer::Ack(data) => Some(data),
                         UsbTransfer::Nak => return Status::Nak,
-                        UsbTransfer::Stall => None,
+                        UsbTransfer::Out(_) => Some(Vec::new()),
+                        _ => None,
                     };
                 }
                 if control.response.is_none() {
@@ -639,12 +641,13 @@ fn execute(
                 Status::Ack(length)
             }
             UsbTransfer::Nak => Status::Nak,
-            UsbTransfer::Stall => Status::Stall,
+            _ => Status::Stall,
         },
         0xe1 => match device.transfer(endpoint, &read(max_length), 0) {
             UsbTransfer::Ack(_) => Status::Ack(max_length),
+            UsbTransfer::Out(actual) => Status::Ack(actual.min(max_length)),
             UsbTransfer::Nak => Status::Nak,
-            UsbTransfer::Stall => Status::Stall,
+            _ => Status::Stall,
         },
         _ => Status::Stall,
     }

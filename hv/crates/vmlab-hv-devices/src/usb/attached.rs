@@ -86,7 +86,10 @@ impl Attached {
                 Reply::Data(bytes)
             }
             UsbTransfer::Nak => Reply::Pending,
-            UsbTransfer::Stall => Reply::Stalled,
+            UsbTransfer::Out(_) => Reply::Data(Vec::new()),
+            UsbTransfer::Stall | UsbTransfer::Babble | UsbTransfer::TransactionError => {
+                Reply::Stalled
+            }
         }
     }
 
