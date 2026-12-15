@@ -65,12 +65,16 @@ sign_release() {
         sign-blob --yes --key env://VMLAB_RELEASE_COSIGN_KEY --tlog-upload=false \
         --bundle "$dir/$BUNDLE" "$dir/SHA256SUMS" >/dev/null \
         || die "cosign could not sign SHA256SUMS"
-      # Also proves that the secret and the committed public half are one pair.
+      # The image or the runner may have disappeared since signing.
+      if ! bash "$COSIGN_RUN" --check; then
+        rm -f "$dir/$BUNDLE"
+        die "cosign is needed to verify the new signature"
+      fi
       if ! bash "$COSIGN_RUN" --ro "$dir" --ro "$public" -- \
         verify-blob --key "$public" --bundle "$dir/$BUNDLE" \
         --insecure-ignore-tlog=true "$dir/SHA256SUMS" >/dev/null 2>&1; then
         rm -f "$dir/$BUNDLE"
-        die "the signature does not verify with $public: the private and public halves differ"
+        die "signature verification failed: check the cosign runner and the signing key pair for $public"
       fi
       echo "release-sign: signed SHA256SUMS with the release key: $dir/$BUNDLE" >&2
       ;;

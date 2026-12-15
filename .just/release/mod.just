@@ -46,7 +46,7 @@ trust pub:
 doctor way='':
 	@./scripts/release-doctor.sh {{way}}
 
-# Upload a release directory with `gh release create` (--print shows the command and uploads nothing)
+# Upload a release directory (--print previews it, --allow-unsigned permits a missing signature)
 [group('release')]
 publish dir *args:
 	./scripts/release-publish.sh {{quote(dir)}} {{args}}

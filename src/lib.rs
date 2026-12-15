@@ -2,6 +2,8 @@
 
 pub mod agent_asset;
 pub mod appshare;
+#[cfg(any(test, fuzzing))]
+mod archive_fuzz;
 pub mod cli;
 pub mod config;
 pub mod dev;
