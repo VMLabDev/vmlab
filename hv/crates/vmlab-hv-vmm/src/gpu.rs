@@ -25,15 +25,17 @@ pub(crate) struct Aperture {
     state: Mutex<State>,
     slots: u32,
     size: u64,
+    ram_top: u64,
 }
 
 impl Aperture {
-    pub(crate) fn new(vm: Arc<VmFd>, slots: u32, size: u64) -> Self {
+    pub(crate) fn new(vm: Arc<VmFd>, slots: u32, size: u64, ram_top: u64) -> Self {
         Self {
             vm,
             state: Mutex::new(State::default()),
             slots,
             size,
+            ram_top,
         }
     }
 
@@ -55,6 +57,12 @@ impl Aperture {
     }
 }
 
+// High RAM is contiguous from 4 GiB. Treat a BAR over it like disabled
+// decode so relocation also removes any old blob slots.
+fn blob_base(base: Option<u64>, ram_top: u64) -> Option<u64> {
+    base.filter(|&b| b >= ram_top)
+}
+
 impl BlobMapper for Aperture {
     fn size(&self) -> u64 {
         self.size
@@ -66,6 +74,7 @@ impl BlobMapper for Aperture {
         }) {
             return Err(DeviceError::Other("invalid GPU blob BAR address".into()));
         }
+        let base = blob_base(base, self.ram_top);
         let mut state = self.state.lock();
         if state.base == base {
             return Ok(());
@@ -137,6 +146,15 @@ mod tests {
     use vm_memory::{GuestAddress, GuestMemoryBackend};
 
     #[test]
+    fn blob_bar_must_clear_high_ram() {
+        let layout = crate::layout::MemLayout::q35(6144).unwrap();
+        let top = layout.ram_top();
+        assert_eq!(top, 8 << 30);
+        assert_eq!(blob_base(Some(1 << 32), top), None);
+        assert_eq!(blob_base(Some(top), top), Some(top));
+    }
+
+    #[test]
     #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
     fn blob_slots_map_relocate_reject_overlap_and_unmap() {
         if !std::path::Path::new("/dev/kvm").exists() {
@@ -148,21 +166,27 @@ mod tests {
             vmlab_hv_devices::GuestMemory::from_ranges(&[(GuestAddress(0), 8192)]).unwrap();
         let host = memory.get_host_address(GuestAddress(0)).unwrap() as u64;
         const APERTURE_SIZE: u64 = 16 << 30;
+        let ram_top = APERTURE_SIZE + 4096;
         let aperture = Aperture::new(
             kvm.vm.clone(),
             kvm.kvm.get_nr_memslots() as u32,
             APERTURE_SIZE,
+            ram_top,
         );
         assert!(aperture.map(1, 0, host, 4096).is_err());
         assert!(aperture.set_base(Some(4096)).is_err());
-        aperture.set_base(Some(APERTURE_SIZE)).unwrap();
+        aperture.set_base(Some(2 * APERTURE_SIZE)).unwrap();
         aperture.map(1, 0, host, 4096).unwrap();
         assert!(aperture.map(2, 0, host + 4096, 4096).is_err());
         assert!(aperture.map(2, APERTURE_SIZE, host + 4096, 4096).is_err());
         aperture
             .map(2, APERTURE_SIZE - 4096, host + 4096, 4096)
             .unwrap();
+        aperture.set_base(Some(APERTURE_SIZE)).unwrap();
+        assert_eq!(aperture.state.lock().base, None);
+        assert!(aperture.map(3, 4096, host, 4096).is_err());
         aperture.set_base(Some(2 * APERTURE_SIZE)).unwrap();
+        aperture.set_base(Some(4 * APERTURE_SIZE)).unwrap();
         aperture.set_base(None).unwrap();
         aperture.set_base(Some(3 * APERTURE_SIZE)).unwrap();
         aperture.unmap(1).unwrap();
