@@ -596,16 +596,18 @@ mod tests {
         ));
         // Handling one packet lets exactly one more through, in order.
         held.remove(0);
+        let next = events.recv_timeout(Duration::from_secs(3)).unwrap();
         assert!(matches!(
-            events.recv_timeout(Duration::from_secs(3)).unwrap(),
+            &next,
             Event::Packet(0, Packet { message: Message::LedState { mask }, .. }, _)
-                if mask == IN_FLIGHT as u32
+                if *mask == IN_FLIGHT as u32
         ));
         assert!(matches!(
             events.recv_timeout(Duration::from_millis(200)),
             Err(mpsc::RecvTimeoutError::Timeout)
         ));
         held.clear();
+        drop(next);
         for _ in 0..7 {
             assert!(matches!(
                 events.recv_timeout(Duration::from_secs(3)).unwrap(),
