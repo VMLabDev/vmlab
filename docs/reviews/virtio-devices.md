@@ -787,6 +787,8 @@ These have no practical test, or were not confirmed.
   fences that name the context still signal and stay. `present_copy`
   refuses a destination mapping that the renderer gave without write
   access (`copy_memory`), and it checks the boxes before any wait.
+  rutabaga 0.1.80's virgl `map_info` always reports read and write, so
+  this refuses nothing today.
   The trace probe reads only a checked request (`copy::source_rows`).
   The renderer retires a published frame within 5 s (`RETIRE_LIMIT`,
   `BufferLease::retire_bounded`). A reader that does not end by then keeps
