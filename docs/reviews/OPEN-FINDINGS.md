@@ -1,6 +1,6 @@
 # Review findings on main
 
-The review covered `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. Of those findings, 64 remain open in 40 [proposed assignments](#open-work). 812 are fixed and 60 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
+The review covered `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. Of those findings, 55 remain open in 36 [proposed assignments](#open-work). 821 are fixed and 60 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
 
 Codes are local to the linked review. Lowercase suffixes separate six residual cases from the original fixes. The fuzz inventory uses P for parsers, T for targets and R for runs. Only its proposed coverage work (N), findings (D) and observations (O) are triaged.
 
@@ -322,16 +322,16 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N1 | FUSE sandbox coverage | fixed | #2467 |
 | N2 | Device model fuzz coverage remains incomplete | open | #2562 covered storage. xHCI and UHCI (P14, P15), virtio-gpu 2D (P6) and e1000 RX and TSO (P18) still need coverage, `fuzz/Cargo.toml:1` · W056 |
 | N3 | Channel record coverage pending | fixed | #2326 |
-| N4 | Snapshot section and device restore coverage pending | open | `fuzz/Cargo.toml:1` · W058 |
+| N4 | Snapshot stream and x86 device restore coverage | fixed | #2594 (T27 and T28) |
 | N5 | Layer flatten and archive unpack coverage pending | fixed | #2410 |
 | N6 | Recorder and RFB coverage pending | fixed | #2499 |
-| N7 | X11, virtual TCP and legacy agent coverage pending | open | `fuzz/Cargo.toml:1` · W061 |
+| N7 | X11, virtual TCP and legacy agent coverage | fixed | #2612 |
 | D1 | Packed VARS lacked a decompression cap | fixed | #481 |
 | D2 | Snapshot reader could allocate without a machine bound | fixed | #612 |
 | D3 | Empty or short cursor buffers reached drawing | fixed | #717 |
 | D4 | RFB lengths controlled allocations | fixed | #637 |
 | O1 | Control lines are unbounded | fixed | #2340 |
-| O2 | Frame harness omits socket-backed NAT | open | `src/fuzzing.rs:1` · W061 |
+| O2 | NAT TCP lacked a socket-free harness | fixed | #2612 |
 | O3 | Workflow timeout change was a run note | not a fault | `.github/workflows/parser-fuzz.yml:18` |
 | O4 | Separate lockfile is intentional | not a fault | `fuzz/Cargo.lock:1` |
 
@@ -596,19 +596,19 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N1 | Announcement timing counts sleeps | fixed | #2550 |
 | N2 | DOS parser stack budget remains unverified | fixed | #2572 |
 | N3 | DOS fallback reports shell status | fixed | #2586 |
-| N4 | Port reclamation can mistake contention for serial mouse | open | `guest/agent-legacy/src/plat_win32.c:979` · W103 |
-| N5 | Port registry values lack type checks | open | `guest/agent-legacy/src/plat_win32.c:1034` · W103 |
+| N4 | Port reclamation can mistake contention for serial mouse | fixed | #2606 |
+| N5 | Port registry values lack type checks | fixed | #2606 |
 | N6 | Unknown shutdown mode selects power-off | fixed | #2598 |
 | N7 | Installer relies on FIND status across DOS versions | fixed | #2586 |
-| N8 | Windows 9x reinstall starts another agent | open | `guest/agent-legacy/src/plat_win32.c:1221` · W103 |
-| N9 | Service stop closes a port from another thread | open | `guest/agent-legacy/src/plat_win32.c:1099` · W103 |
+| N8 | Windows 9x reinstall starts another agent | fixed | #2606 |
+| N9 | Service stop closes a port from another thread | fixed | #2606 |
 | N10 | Any serial byte advances handshake | fixed | #2550 |
-| N11 | TempleOS string escapes differ from JSON | open | `guest/agent-templeos/VmlabAgt.HC:246` · W105 |
+| N11 | TempleOS string escapes differ from JSON | fixed | #2605 |
 | N12 | TempleOS power comment names old chipset | fixed | #2365 |
 | N13 | Agent socket accepts the first client under umask permissions | fixed | #2421 |
 | N14 | Reset on hello terminates old commands by design | not a fault | `guest/agent-legacy/src/agent.c:512` |
 | N15 | DOS power actions omit cache flush | fixed | #2598 |
-| N16 | TempleOS accepts trailing JSON bytes | open | `guest/agent-templeos/VmlabAgt.HC:201` · W105 |
+| N16 | TempleOS accepts trailing JSON bytes | fixed | #2605 |
 | N17 | Win32 cleanup stalls the event loop | open | `guest/agent-legacy/src/plat_win32.c:809` · W108 |
 | N18 | DOS spawn failures share exit 127 | fixed | #2586 |
 | N19 | README feature count omits clock service | fixed | #2365 |
@@ -1229,10 +1229,6 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | ID | Work | Review and codes | Size | Helios |
 | --- | --- | --- | --- | --- |
 | W056 | Fuzz xHCI, UHCI, virtio-gpu 2D and e1000 RX and TSO | `fuzz-coverage` N2 | L | neither |
-| W058 | Snapshot decoding coverage | `fuzz-coverage` N4 | L | neither |
-| W061 | Cover X11, virtual TCP and legacy protocol parsing | `fuzz-coverage` N7, O2 | L | neither |
-| W103 | Win32 agent service and port lifecycle | `legacy-agents` N4, N5, N8, N9 | L | VM |
-| W105 | TempleOS JSON compatibility | `legacy-agents` N11, N16 | M | VM |
 | W108 | Win32 process cleanup | `legacy-agents` N17 | M | VM |
 | W109 | Worktree destination filtering | `networking` N2, N3 | M | lab |
 | W110 | Fast-path map lifetime | `networking` N5 | M | lab |
