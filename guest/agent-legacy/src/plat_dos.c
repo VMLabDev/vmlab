@@ -105,6 +105,15 @@ void port_close(void)
 {
 }
 
+unsigned long plat_now_ms(void)
+{
+    /* Midnight or a clock correction can trigger one early announcement. */
+    struct dostime_t t;
+    _dos_gettime(&t);
+    return ((t.hour * 60UL + t.minute) * 60UL + t.second) * 1000UL
+        + t.hsecond * 10UL;
+}
+
 void plat_sleep_ms(int ms)
 {
     union REGS r;

@@ -16,10 +16,15 @@ use super::vm_agent::{AgentHandle, SessionEvent};
 const BUDGET: Duration = Duration::from_secs(12);
 
 fn build(dir: &Path) -> Result<PathBuf> {
+    build_with(dir, &[])
+}
+
+fn build_with(dir: &Path, flags: &[&str]) -> Result<PathBuf> {
     let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("guest/agent-legacy/src");
     let bin = dir.join("agent");
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let status = Command::new(&cc)
+        .args(flags)
         .args(["-std=c99", "-Wall", "-Wextra", "-Werror", "-O1"])
         .arg("-DAGENT_VERSION=\"agent-legacy=test\"")
         .arg("-o")
@@ -33,6 +38,37 @@ fn build(dir: &Path) -> Result<PathBuf> {
         .context("C compiler required for legacy agent conformance")?;
     ensure!(status.success(), "legacy agent did not compile cleanly");
     Ok(bin)
+}
+
+#[tokio::test]
+async fn legacy_announces_after_one_second_on_a_coarse_clock() -> Result<()> {
+    use tokio::io::AsyncReadExt;
+
+    let dir = tempfile::tempdir()?;
+    let bin = build_with(
+        dir.path(),
+        &[
+            "-Wl,--wrap=plat_now_ms,--wrap=plat_sleep_ms",
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/guest/agent-legacy/tests/coarse_clock.c"
+            ),
+        ],
+    )?;
+    let fixture = Fixture::process(&bin, "listen", vec![]).await?;
+    let mut stream = tokio::net::UnixStream::connect(fixture.socket()).await?;
+    tokio::time::timeout(BUDGET, async {
+        // The fixture prefixes the stream with line noise.
+        while stream.read_u8().await? != 0 {}
+        // The first tick past one second is tick 63 (1008 ms), across clock wrap.
+        let mut bytes = [0; 64];
+        stream.read_exact(&mut bytes).await?;
+        assert_eq!(bytes[..63], [b'.'; 63]);
+        assert_eq!(bytes[63], 0);
+        Ok::<_, std::io::Error>(())
+    })
+    .await??;
+    Ok(())
 }
 
 #[tokio::test]
