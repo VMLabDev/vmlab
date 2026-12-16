@@ -30,6 +30,8 @@ vm-memory = { version = "0.18", features = ["backend-mmap", "backend-bitmap"] }
 # and the seam names an eventfd.
 serde_json = "1"
 vmm-sys-util = "0.15"
+# The UART (`device_state`) binds its socket listener through nix.
+nix = { version = "0.31", features = ["fs", "socket", "user"] }
 vmlab-disk = { path = "../hv/crates/vmlab-disk" }
 vmlab-hv-proto = { path = "../hv/crates/vmlab-hv-proto" }
 # The FUSE server and the passthrough file system of virtio-fs (`fuse`) are
@@ -221,6 +223,20 @@ bench = false
 [[bin]]
 name = "virtio_blk"
 path = "fuzz_targets/virtio_blk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapshot_format"
+path = "fuzz_targets/snapshot_format.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "device_state"
+path = "fuzz_targets/device_state.rs"
 test = false
 doc = false
 bench = false

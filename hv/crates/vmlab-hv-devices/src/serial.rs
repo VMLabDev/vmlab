@@ -6,6 +6,9 @@
 //! A writable backend transmits immediately, as the socket qtest capture shows.
 //! The divisor controls the receive timeout, not an artificial transmit delay.
 
+// The path is given because the fuzz target `device_state` compiles this
+// file by its path, where a module's children are looked up beside the file.
+#[path = "serial/socket.rs"]
 mod socket;
 #[cfg(test)]
 mod tests;

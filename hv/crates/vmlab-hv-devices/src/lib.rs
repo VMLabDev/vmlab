@@ -48,6 +48,8 @@ mod qtest_oracle;
 #[cfg(test)]
 mod riscv_virt_oracle;
 #[cfg(test)]
+pub mod state_fuzzing;
+#[cfg(test)]
 pub mod storage_fuzzing;
 #[cfg(test)]
 mod virt_oracle;
