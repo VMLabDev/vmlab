@@ -853,11 +853,10 @@ These have no test that proves them, or they are not faults by themselves.
   (`src/net/fastpath/helper/proto.rs`), and nothing limits the number of
   helper processes a user starts. This is the design of F21 as PRD §9.1.1
   describes it. F2 is the part that breaks a stated invariant.
-- N5. `XdpRelease` leaves the devmap slot. `XdpEngine::remove_port`
-  (`src/net/fastpath/engine.rs:80-82`) removes `PORT_CONF[ifindex]` and not
-  `PORTS[tag]`. While the hypervisor still holds the tap, a frame the daemon
-  injects with that tag still reaches the old tap. The tag is reused by the
-  next NIC, which overwrites the slot.
+- N5. Fixed in #2629. `XdpRelease` clears every `PORTS` slot still owned by
+  the tap before removing `PORT_CONF[ifindex]` and dropping the helper's
+  queue. This stops redirects even when the hypervisor keeps the tap open.
+  The helper regression test covers multiple tags and reassignment.
 - N6. Fixed in #2316. A single `EMFILE` used to stop the Unix NIC listener
   while leaving its socket file in place. `Switch::accept_stream` now uses
   `AcceptErrors` to wait 100 ms after each failure and warn once until the
