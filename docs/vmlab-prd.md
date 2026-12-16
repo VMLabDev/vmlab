@@ -594,6 +594,7 @@ A failed variant build reports which variant failed and stops; the base and ever
 - Store key components must each match `[a-z0-9][a-z0-9._-]*`, contain at most 128 bytes and exclude `..`. This applies to installation, lookup and removal, including `rm --force`.
 - `vmlab template list / rm` manage the store. `list` shows each version's variants beneath it, the default marked and a stale one flagged; `rm <arch>/<name>@<version>` removes the version with all its variants, and `rm …#<variant>` removes that one variant (§6.6).
 - Surface 6 adds template-declared logins (§19.2), recorded in `template.wcl` even when there is no embedded first-boot script. Older metadata schemas reject the new `login` blocks before they can report a surface-version mismatch. Templates declaring logins therefore require a surface-6 host.
+- Surface 7 adds the matched screen dimensions and `mouse_click_match` (§10.3).
 - `vmlab template export` produces a single portable archive (qcow2 + metadata, and every variant's `variants/<variant>/disk.qcow2` with the full `template.wcl`); `vmlab template import` installs one, refusing any variant whose overlay is not the one its block's `sha256` names or whose `base_sha256` is not the archive's base — the offline/sneakernet sharing path.
   Import accepts up to 4096 files and directories, 8 MiB of `template.wcl`, 128 GiB per other file, 256 GiB total logical file size (including sparse holes) and 16 MiB of decompressed tar headers, extension records and padding.
 - The online sharing path is OCI registries (§6.4).
@@ -1128,6 +1129,7 @@ m.delete_snapshot(name)
 m.send_keys("ctrl-alt-del")         # chords, QMP sendkey naming
 m.type_text(text)  m.type_text_paced(text, delay_ms)
 m.mouse_move(x, y)  m.mouse_click(button)  m.mouse_drag(...)
+m.mouse_click_match(match_result, button)
 ```
 
 Paced typing treats negative delays as zero and rejects delays above 365 days before sending input.
@@ -1158,7 +1160,7 @@ Both text waits include capture and OCR in one timeout. Even the first OCR resul
 
 Reference images are paths relative to the lab (convention: `images/` beside `vmlab.wcl`). Each image wait loads a reference on first use and reuses its decoded pixels until the call ends. Matching is normalised template matching with a finite similarity threshold from 0 to 1 inclusive (default 0.9). `Match` carries location + score, so a found image can anchor a relative mouse click. `TextMatch` carries only the matched text.
 
-Screenshots, OCR, image matching and their waits use the native frame protocol for every vmlab-hv display, including virgl and Vulkan. They wait for guest output as described in §11.1. Scripted pointer input uses the current display dimensions without waiting for guest pixels.
+Screenshots, OCR, image matching and their waits use the native frame protocol for every vmlab-hv display, including virgl and Vulkan. They wait for guest output as described in §11.1. Ordinary pointer input uses current display dimensions without waiting for guest pixels. An image `Match` carries the full capture's `screen_width` and `screen_height`. `mouse_click_match` scales its centre against those dimensions even after a resize. Subsequent clicks reuse that position until another move or drag. The guest may have rearranged its controls.
 
 **Guest agent**
 

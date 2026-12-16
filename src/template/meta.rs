@@ -1078,7 +1078,7 @@ template_meta "win" {
         assert_eq!(login.password.as_deref(), Some("test-secret"));
         assert_eq!(login.elevated, Some(false));
         assert_eq!(login.default, Some(true));
-        for stamp in ["", "wscript_surface = 5", "wscript_surface = 7"] {
+        for stamp in ["", "wscript_surface = 5", "wscript_surface = 8"] {
             let old = source.replace("wscript_surface = 6", stamp);
             let error = TemplateMeta::from_wcl(&old, "<bad-surface>").unwrap_err();
             assert!(error.to_string().contains("surface"), "{error:#}");
