@@ -1,0 +1,52 @@
+Subject: [PATCH] Run the resolution helper as the console user
+
+Use the primary token already owned by CSession. Do not request its
+linked administrator token or inherit the service environment.
+
+--- a/viogpu/viogpusc/Session.cpp
++++ b/viogpu/viogpusc/Session.cpp
+@@ -126,42 +126,27 @@
+         if (!WTSQueryUserToken(m_SessionInfo.SessionId, &m_hToken))
+         {
+             dwError = GetLastError();
+             PrintMessage(L"WTSQueryUserToken failed with error 0x%x\n", dwError);
+             break;
+         }
+ 
+-        TOKEN_LINKED_TOKEN admin = {};
+-        HANDLE hAdmToken = 0;
+-        DWORD dw = 0;
+-        if (GetTokenInformation(m_hToken,
+-                                (TOKEN_INFORMATION_CLASS)TokenLinkedToken,
+-                                &admin,
+-                                sizeof(TOKEN_LINKED_TOKEN),
+-                                &dw))
+-        {
+-            hAdmToken = admin.LinkedToken;
+-        }
+-        else
+-        {
+-            DuplicateTokenEx(m_hToken, MAXIMUM_ALLOWED, NULL, SecurityIdentification, TokenPrimary, &hAdmToken);
+-        }
+-
+-        if (!CreateEnvironmentBlock(&m_lpvEnv, m_hToken, TRUE))
++        if (!CreateEnvironmentBlock(&m_lpvEnv, m_hToken, FALSE))
+         {
+             dwError = GetLastError();
+             PrintMessage(L"CreateEnvironmentBlock failed with error 0x%x\n", dwError);
+             break;
+         }
+ 
+         if (!GetUserProfileDirectory(m_hToken, szUserProfileDir, &cchUserProfileDir))
+         {
+             dwError = GetLastError();
+             PrintMessage(L"GetUserProfileDirectory failed with error 0x%x\n", dwError);
+             break;
+         }
+ 
+         si.lpDesktop = TEXT("winsta0\\default");
+ 
+-        if (!CreateProcessAsUser(hAdmToken,
++        if (!CreateProcessAsUser(m_hToken,
+                                  NULL,
+                                  const_cast<wchar_t *>(commandLine.c_str()),
