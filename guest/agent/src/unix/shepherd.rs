@@ -192,6 +192,12 @@ fn release_stdio() {
 /// process's `kill` ends the command; its `wait` returns the command's exit
 /// code without waiting for the rest of the tree.
 pub(super) fn spawn(mut plan: ExecPlan, tree: &str) -> std::io::Result<Spawned> {
+    // The status hook runs before the script is mapped in the child.
+    if let Some(file) = &plan.script
+        && file.as_raw_fd() == STATUS_FD
+    {
+        plan.script = Some(file.try_clone()?);
+    }
     let (status_r, status_w) = pipe2(OFlag::O_CLOEXEC)?;
     let command = std::mem::take(&mut plan.spec.argv);
     plan.spec.argv = shepherd_argv(command, &mut plan.spec.env);

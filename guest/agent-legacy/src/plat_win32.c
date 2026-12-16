@@ -249,6 +249,11 @@ void port_close(void)
     port = INVALID_HANDLE_VALUE;
 }
 
+unsigned long plat_now_ms(void)
+{
+    return GetTickCount();
+}
+
 void plat_sleep_ms(int ms)
 {
     Sleep((DWORD)ms);
