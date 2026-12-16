@@ -355,7 +355,7 @@ Each VM block can express:
 
   An omitted `vram` preserves QEMU's existing virgl device without blob resources; an explicit value enables its host-visible window. The current guest/win3d KMD describes that window as a WDDM aperture segment. Its size does not directly set DXGI dedicated video memory or Windows's shared-system-memory budget. Reporting dedicated video memory requires a driver memory-segment implementation, including its backing and paging operations, rather than a larger BAR alone.
 
-  The win3d KMD requires administrator access for timeout diagnostics, flip trace reads and trace controls. The installer package accepts only a non-trace KMD whose SHA-256 matches its build record.
+  The win3d KMD requires administrator access for timeout diagnostics, flip trace reads and trace controls. The installer package accepts only a non-trace KMD whose SHA-256 matches its build record. A thread waiting in the KMD for the host can end: the busy-resource escape waits alertable, and a control request gives up after 60 seconds. A DMA buffer that cannot be allocated or queued fails through the timeout and reset, without a bugcheck.
 
   The Linux KMD build runs Clang static analysis on each patched driver and VirtioLib source before compilation. It logs findings as warnings and stops if the analyzer exits unsuccessfully.
 
@@ -628,6 +628,7 @@ Templates are distributable through standard OCI registries (GHCR, Docker Hub, H
   - *Older clients.* A client that predates variants pulling the version tag gets the base manifest — the base's chunks alone, its whole-image digest, a config blob it reads as before — and installs a valid base-only template; the variant annotations are annotations it ignores. Pointed at a `<version>--<variant>` tag, it refuses the manifest for its missing whole-image digest rather than assembling base and overlay into one image.
 - **Lab references.** A lab's `template =` may be a registry reference with an accompanying explicit `arch`; `vmlab up` pulls it if absent from the store (and never re-pulls implicitly when present — updates are explicit via `pull`).
 - **Auth.** Standard registry authentication, reusing existing Docker-style credential configuration/helpers where present so `ghcr.io` logins already on the machine just work. `vmlab template login` provided for standalone setups. Concurrent vmlab logins serialize Docker config updates and refuse to overwrite external edits detected before replacement. Login syncs the new config before replacement and its directory afterward.
+  A transfer request can retry once with a fresh Bearer token independently of its two transient retries. A failed push suggests login only for a terminal 401 from the registry or its token service.
   Only a direct registry 401 can trigger a Bearer token request or update the token cache. Login and transfers send available Basic credentials to the token realm on the registry origin or a separate HTTPS service named in that challenge. Token requests reject URL credentials and redirects. Direct connections to separate realms require public addresses. When a proxy applies, it resolves the destination and enforces address policy.
 
 

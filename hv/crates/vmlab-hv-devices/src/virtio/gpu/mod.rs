@@ -1225,21 +1225,19 @@ impl State {
                 }
                 let stride = r.width as usize * 4;
                 // Read the entire rectangle before changing the resource on a failed DMA.
-                let mut pixels = vec![0; rect.w as usize * rect.h as usize * 4];
-                for row in 0..rect.h as usize {
-                    let source = offset.checked_add((row * stride) as u64).ok_or(INVALID)?;
-                    read_backing(
-                        mem,
-                        &r.backing,
-                        source,
-                        &mut pixels[row * rect.w as usize * 4..(row + 1) * rect.w as usize * 4],
-                    )?;
-                }
-                for row in 0..rect.h as usize {
+                let row_bytes = rect.w as usize * 4;
+                let mut pixels = vec![0; row_bytes * rect.h as usize];
+                read_backing(
+                    mem,
+                    r.backing.iter().copied(),
+                    offset,
+                    stride,
+                    row_bytes,
+                    &mut pixels,
+                )?;
+                for (row, src) in pixels.chunks_exact(row_bytes).enumerate() {
                     let dest = (rect.y as usize + row) * stride + rect.x as usize * 4;
-                    let src = row * rect.w as usize * 4;
-                    r.pixels[dest..dest + rect.w as usize * 4]
-                        .copy_from_slice(&pixels[src..src + rect.w as usize * 4]);
+                    r.pixels[dest..dest + row_bytes].copy_from_slice(src);
                 }
                 NODATA
             }
@@ -1412,28 +1410,35 @@ impl State {
 
 fn read_backing(
     mem: &GuestMemory,
-    backing: &[(u64, u32)],
+    backing: impl Iterator<Item = (u64, u32)>,
     mut offset: u64,
-    mut dst: &mut [u8],
+    stride: usize,
+    row_bytes: usize,
+    pixels: &mut [u8],
 ) -> Result<(), u32> {
-    for &(addr, len) in backing {
-        if offset >= u64::from(len) {
-            offset -= u64::from(len);
-            continue;
+    // Keep offset relative to the current entry, including gaps between rows.
+    let mut entries = backing.peekable();
+    for mut dst in pixels.chunks_exact_mut(row_bytes) {
+        while !dst.is_empty() {
+            let &(addr, len) = entries.peek().ok_or(INVALID)?;
+            let len = u64::from(len);
+            if offset >= len {
+                offset -= len;
+                entries.next();
+                continue;
+            }
+            let n = dst.len().min((len - offset) as usize);
+            mem.read_slice(
+                &mut dst[..n],
+                GuestAddress(addr.checked_add(offset).ok_or(INVALID)?),
+            )
+            .map_err(|_| INVALID)?;
+            dst = &mut dst[n..];
+            offset += n as u64;
         }
-        let n = dst.len().min((u64::from(len) - offset) as usize);
-        mem.read_slice(
-            &mut dst[..n],
-            GuestAddress(addr.checked_add(offset).ok_or(INVALID)?),
-        )
-        .map_err(|_| INVALID)?;
-        dst = &mut dst[n..];
-        if dst.is_empty() {
-            return Ok(());
-        }
-        offset = 0;
+        offset += (stride - row_bytes) as u64;
     }
-    Err(INVALID)
+    Ok(())
 }
 
 impl Gpu {

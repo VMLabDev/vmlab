@@ -1,0 +1,206 @@
+Subject: [PATCH] viogpu3d: let a thread leave the driver's waits for the host
+
+The VIOGPU_RES_BUSY escape with Wait set waited in kernel mode, not
+alertable, while the resource was busy, and every synchronous control
+request waited for the host without a limit. A host that never answered
+left the calling thread, and its process, unkillable.
+
+The escape now waits in user mode and alertable, in the program's own
+thread, and returns STATUS_USER_APC or STATUS_ALERTED when the thread is
+to end. DxgkDdiDestroyAllocation, which frees the allocation next, keeps
+a kernel wait through VioGpuAllocation::WaitIdle. A control request
+without a limit of its own gives up after twelve log intervals of five
+seconds with STATUS_IO_TIMEOUT, through the handoff that bounded restore
+waits already use: the queue keeps the buffer, and its later completion
+or the reset frees it.
+
+Card #2561, finding N4 of the win3d driver review.
+---
+diff --git a/viogpu/common/viogpu_queue.cpp b/viogpu/common/viogpu_queue.cpp
+index 6392955b..03ac1f36 100644
+--- a/viogpu/common/viogpu_queue.cpp
++++ b/viogpu/common/viogpu_queue.cpp
+@@ -32,6 +32,7 @@
+ #include "virgl_hw.h"
+ #include "viogpu_format.h"
+ #include "viogpu_capset_bounds.h"
++#include "viogpu_wait.h"
+ #if !DBG
+ #include "viogpu_queue.tmh"
+ #endif
+@@ -183,16 +184,24 @@ static NTSTATUS CtrlQueueWaitForCompletion(PCTRL_QUEUE_WAIT_CTX ctx, BOOLEAN *co
+                                                 &timeout);
+         if (status == STATUS_TIMEOUT)
+         {
+-            if (ctx->timeout_ms && InterlockedCompareExchange(&ctx->completion_state, 2, 0) == 0)
++            timeoutCount++;
++            if (VioGpuCtrlWaitExpired(ctx->timeout_ms, timeoutCount) &&
++                InterlockedCompareExchange(&ctx->completion_state, 2, 0) == 0)
+             {
+                 // Keep the descriptor, callback context and payload alive. Its
+                 // later completion or reset cancellation reclaims the buffer.
+                 if (completed)
+                     *completed = FALSE;
++                DbgPrint(TRACE_LEVEL_ERROR,
++                         ("%s ctrlq request gave up after %lu waits vbuf=%p command_type=0x%x ctx_id=%u\n",
++                          __FUNCTION__,
++                          timeoutCount,
++                          ctx->vbuf,
++                          ctx->command_type,
++                          ctx->context_id));
+                 CtrlQueueReleaseWaitCtx(ctx);
+                 return STATUS_IO_TIMEOUT;
+             }
+-            timeoutCount++;
+             DbgPrint(TRACE_LEVEL_WARNING,
+                      ("%s ctrlq request still pending after %lu x %u ms vbuf=%p command_type=0x%x ctx_id=%u\n",
+                       __FUNCTION__,
+@@ -228,9 +237,11 @@ static NTSTATUS CtrlQueueWaitForCompletion(PCTRL_QUEUE_WAIT_CTX ctx, BOOLEAN *co
+ // Submit a control-queue buffer and wait for the host's response using a
+ // heap-allocated, reference-counted wait context.
+ //
+-// By default the five-second interval is diagnostic only. Bounded restore
+-// waits retain descriptor ownership until completion or reset cancellation;
+-// returning a timeout never releases memory still visible to the device.
++// By default the wait logs every five seconds and gives up after
++// VIOGPU_CTRL_WAIT_LIMIT_INTERVALS of them (viogpu_wait.h). A timeout, by
++// default or by the caller's limit, retains descriptor ownership until
++// completion or reset cancellation; returning a timeout never releases memory
++// still visible to the device.
+ //
+ //   STATUS_SUCCESS - host replied OK; the caller owns vbuf and must
+ //                    ReleaseBuffer() it after reading the response.
+diff --git a/viogpu/common/viogpu_queue.h b/viogpu/common/viogpu_queue.h
+index 13b55300..b1fa9d59 100644
+--- a/viogpu/common/viogpu_queue.h
++++ b/viogpu/common/viogpu_queue.h
+@@ -401,8 +401,9 @@ class CtrlQueue : public VioGpuQueue
+                              BOOLEAN kickOnSuccess);
+     UINT SubmitBuffer(PGPU_VBUFFER buf);
+     UINT QueueBuffer(PGPU_VBUFFER buf);
+-    // timeoutMs == 0 repeats diagnostic waits. A bounded timeout transfers
+-    // cleanup to the eventual completion or reset cancellation callback.
++    // timeoutMs == 0 waits in diagnostic intervals up to the default limit
++    // of viogpu_wait.h. A timeout transfers cleanup to the eventual
++    // completion or reset cancellation callback.
+     // STATUS_SUCCESS => caller owns vbuf; failure => caller must not use it.
+     NTSTATUS QueueSyncBuffer(PGPU_VBUFFER vbuf, ULONG timeoutMs = 0, UINT expectedResponse = 0);
+     NTSTATUS QueueRestoreBuffer(PGPU_VBUFFER vbuf);
+diff --git a/viogpu/common/viogpu_wait.h b/viogpu/common/viogpu_wait.h
+new file mode 100644
+index 00000000..470ebde5
+--- /dev/null
++++ b/viogpu/common/viogpu_wait.h
+@@ -0,0 +1,41 @@
++#pragma once
++
++// The limits of the driver's waits for the host (vmlab, finding N4 of
++// docs/reviews/win3d-driver.md). A host that never answers must not keep a
++// thread, and its process, in the kernel for ever.
++
++// A synchronous control request that has no limit of its own gives up after
++// this many log intervals of 5 seconds: 60 seconds. The request stays with
++// the queue, and its later completion or the reset frees it.
++#define VIOGPU_CTRL_WAIT_LIMIT_INTERVALS 12
++
++// TRUE when a control wait whose wait for the event has timed out
++// `intervals` times must give up. A wait with a limit of its own
++// (`timeoutMs`) waits that limit once.
++static inline BOOLEAN VioGpuCtrlWaitExpired(ULONG timeoutMs, ULONG intervals)
++{
++    return timeoutMs != 0 || intervals >= VIOGPU_CTRL_WAIT_LIMIT_INTERVALS;
++}
++
++// Waits until *busy is 0; `idle` is set when it becomes 0. A wait for a
++// program (UserMode, the RES_BUSY escape in the program's own thread) is
++// alertable: it ends with STATUS_USER_APC or STATUS_ALERTED when the thread
++// is to end or to run an APC. A KernelMode wait is for memory that is about
++// to be freed and ends only at 0.
++static inline NTSTATUS VioGpuWaitUntilIdle(volatile LONG *busy, PKEVENT idle, KPROCESSOR_MODE mode)
++{
++    const BOOLEAN alertable = mode == UserMode;
++    while (*busy != 0)
++    {
++        NTSTATUS status = KeWaitForSingleObject(idle, UserRequest, mode, alertable, NULL);
++        if (status != STATUS_SUCCESS)
++            return status;
++
++        LARGE_INTEGER pause;
++        pause.QuadPart = -10LL;
++        status = KeDelayExecutionThread(mode, alertable, &pause);
++        if (status != STATUS_SUCCESS)
++            return status;
++    }
++    return STATUS_SUCCESS;
++}
+diff --git a/viogpu/viogpu3d/driver.cpp b/viogpu/viogpu3d/driver.cpp
+index e4a9db22..d3a1909e 100644
+--- a/viogpu/viogpu3d/driver.cpp
++++ b/viogpu/viogpu3d/driver.cpp
+@@ -769,9 +769,7 @@ VioGpu3DDestroyAllocation(_In_ CONST HANDLE hAdapter, _In_ CONST DXGKARG_DESTROY
+         VioGpuAllocation *allocation = reinterpret_cast<VioGpuAllocation *>(pDestroyAllocation->pAllocationList[i]);
+         if (allocation != NULL)
+         {
+-            VIOGPU_RES_BUSY_REQ resBusy;
+-            resBusy.Wait = 1;
+-            allocation->EscapeResourceBusy(&resBusy);
++            allocation->WaitIdle();
+             delete allocation;
+         }
+     }
+diff --git a/viogpu/viogpu3d/viogpu_allocation.cpp b/viogpu/viogpu3d/viogpu_allocation.cpp
+index b12dccb8..c9353c3d 100644
+--- a/viogpu/viogpu3d/viogpu_allocation.cpp
++++ b/viogpu/viogpu3d/viogpu_allocation.cpp
+@@ -8,6 +8,7 @@
+ #include "baseobj.h"
+ #include "bitops.h"
+ #include "viogpum.h"
++#include "viogpu_wait.h"
+ #include "viogpu_allocation.h"
+ #include "viogpu_adapter.h"
+ #include "viogpu_device.h"
+@@ -1099,18 +1100,22 @@ NTSTATUS VioGpuAllocation::EscapeResourceBusy(VIOGPU_RES_BUSY_REQ *resBusy)
+     PAGED_CODE();
+     DbgPrint(TRACE_LEVEL_VERBOSE, ("<---> %s res_id=%d\n", __FUNCTION__, m_Id));
+ 
+-    while (resBusy->Wait && m_busy != 0)
+-    {
+-        KeWaitForSingleObject(&m_busyNotification, UserRequest, KernelMode, FALSE, NULL);
+-
+-        LARGE_INTEGER wait;
+-        wait.QuadPart = -10LL;
+-        KeDelayExecutionThread(KernelMode, FALSE, &wait);
+-    }
++    // The program's own thread waits, alertable, so that it can still end
++    // while the host never finishes the work.
++    NTSTATUS status = STATUS_SUCCESS;
++    if (resBusy->Wait)
++        status = VioGpuWaitUntilIdle(&m_busy, &m_busyNotification, UserMode);
+ 
+     resBusy->IsBusy = m_busy != 0;
+ 
+-    return STATUS_SUCCESS;
++    return status;
++}
++
++void VioGpuAllocation::WaitIdle()
++{
++    PAGED_CODE();
++    // The allocation is freed next: wait until no command uses it.
++    VioGpuWaitUntilIdle(&m_busy, &m_busyNotification, KernelMode);
+ }
+ 
+ NTSTATUS VioGpuAllocation::EscapeResourceSetScanoutBlob(VIOGPU_RES_SET_SCANOUT_BLOB_REQ *resScanout)
+diff --git a/viogpu/viogpu3d/viogpu_allocation.h b/viogpu/viogpu3d/viogpu_allocation.h
+index 8b8a3ba4..48686fb3 100644
+--- a/viogpu/viogpu3d/viogpu_allocation.h
++++ b/viogpu/viogpu3d/viogpu_allocation.h
+@@ -137,6 +137,7 @@ class VioGpuAllocation
+ 
+     NTSTATUS EscapeResourceInfo(VIOGPU_RES_INFO_REQ *resInfo);
+     NTSTATUS EscapeResourceBusy(VIOGPU_RES_BUSY_REQ *resBusy);
++    void WaitIdle();
+     NTSTATUS EscapeResourceMapBlob(VIOGPU_RES_MAP_BLOB_REQ *resMap, VioGpuDevice *device);
+     NTSTATUS EscapeResourceUnmapBlob(VIOGPU_RES_UNMAP_BLOB_REQ *resUnmap, VioGpuDevice *device);
+     NTSTATUS EscapeResourceSetScanoutBlob(VIOGPU_RES_SET_SCANOUT_BLOB_REQ *resScanout);

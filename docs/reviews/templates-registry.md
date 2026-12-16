@@ -782,12 +782,10 @@ that the lead should know about.
   replacement of `registries.json` using a unique temporary file.
 - N14. Fixed in card #2473. `Manifest::variants` rejects repeated names
   before the pull fetches any variant.
-- N15. `send_with_auth` gives up after three attempts of any kind
-  (`src/oci/client.rs:1440-1482`). Two 5xx answers followed by a 401 fetch a
-  token and return the 401 without using it.
-- N16. A push that fails with an error text that contains `401` anywhere,
-  for example inside a digest, gets the "run template login" hint
-  (`src/supervisor/store.rs:568-571`).
+- N15. Fixed in card #2567. `send_with_auth` retries once with a fresh
+  Bearer token even after both transient retries have been used.
+- N16. Fixed in card #2567. The push login hint requires a typed 401
+  error from the registry or its token service.
 
 ## What I read and what I did not
 
