@@ -2399,7 +2399,9 @@ fn source_origin(source: &TemplateSource) -> Option<String> {
     match source {
         TemplateSource::Iso(ArtefactSource::Url { url, .. })
         | TemplateSource::Qcow2(ArtefactSource::Url { url, .. })
-        | TemplateSource::Image(ArtefactSource::Url { url, .. }) => Some(url.clone()),
+        | TemplateSource::Image(ArtefactSource::Url { url, .. }) => {
+            Some(super::meta::public_origin(url))
+        }
         TemplateSource::Template { from, .. } => Some(from.to_string()),
         _ => None,
     }
@@ -2791,7 +2793,7 @@ fn synth_spec_lab(
 mod tests {
     use super::{
         BuildBoot, EffectiveHardware, SealedImage, build_lab_name, claim_workdir, seal_meta,
-        sweep_workdirs_with, synth_lab, wcl_str,
+        source_origin, sweep_workdirs_with, synth_lab, wcl_str,
     };
     use crate::config::model::SecureBootKeys;
     use crate::qemu::resolve::KeyStore;
@@ -3398,6 +3400,35 @@ template "t" {{ arch = "x86_64" version = "1" disk = 1GiB source "scratch" {{}} 
              \x20 source \"template\" {{ from = \"x86_64/win11@26100.1\" }}\n\
              }}\n"
         ))
+    }
+
+    /// template-build N2: a download link that carries a token in its query
+    /// or its user information is recorded without it, so `template.wcl` and
+    /// what a push publishes hold no credential.
+    #[test]
+    fn a_url_source_is_recorded_without_its_credentials() {
+        let d = def(concat!(
+            "import <vmlab.wcl>\n",
+            "template \"t\" { arch = \"x86_64\" version = \"1\" profile = \"linux-generic\" disk = 1GiB\n",
+            "  source \"iso\" { url = \"https://user:hunter2@example.com/os/x.iso?sig=t0ken&e=1#frag\"\n",
+            "    sha256 = \"00000000000000000000000000000000000000000000000000000000000000ab\" }\n",
+            "}\n",
+        ));
+        assert_eq!(
+            source_origin(&d.source).as_deref(),
+            Some("https://example.com/os/x.iso")
+        );
+        let plain = def(concat!(
+            "import <vmlab.wcl>\n",
+            "template \"t\" { arch = \"x86_64\" version = \"1\" profile = \"linux-generic\" disk = 1GiB\n",
+            "  source \"iso\" { url = \"https://example.com/os/x.iso\"\n",
+            "    sha256 = \"00000000000000000000000000000000000000000000000000000000000000ab\" }\n",
+            "}\n",
+        ));
+        assert_eq!(
+            source_origin(&plain.source).as_deref(),
+            Some("https://example.com/os/x.iso")
+        );
     }
 
     #[test]

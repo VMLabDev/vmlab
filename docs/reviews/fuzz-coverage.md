@@ -38,8 +38,11 @@ has a proptest, quickcheck or other randomised test.
 | T21 | `fuse` | `fuzz/` | #2467 | a session of up to 64 FUSE requests through `Server::handle_message` into `PassthroughFs` over a fresh temporary directory, after an INIT unless the input skips it, each request split over two readable and two writable buffers; the oracle adds that nothing beside the share changes and no reply carries the contents of a file outside it |
 | T22 | `rfb_client` | `fuzz/` | #2499 | what a VNC server sends, through `VncClient` over a byte slice (its stream a type parameter, `UnixStream` by default): the handshake, then by the first byte a one-shot `capture` or the stream of `start_stream` and `next_update` with each update fed on into the recorder core as the executor feeds it; the oracle adds that every rectangle lies inside the screen and carries exactly its pixels, every cursor is within 512 a side with its pixels, and a capture is the screen's size |
 | T23 | `record_core` | `fuzz/` | #2499 | `record::core::Core` driven by a script of events: connects, disconnects, screen sizes within the sources' limits, rectangles of any size with any number of pixels, native and RFB cursor shapes up to 512 a side with whole or short pixel buffers, pointer states, vmlab's inputs, ticks, with a clock that also steps back; the oracle adds that every frame is the output size, the queue holds at most its limit and a finished recording has a frame |
+| T24 | `ahci` | `fuzz/` | #2562 | the AHCI controller (`vmlab-hv-devices/src/ahci/`, compiled by its path with the ATA layer and the device seam `seam.rs`) driven by a script of BAR5 and BAR4 reads and writes, config-space writes, guest-memory writes, resets, snapshot round trips, CD-ROM media changes and late attaches, over a guest-memory image of two touching regions and one past a hole, with a disk, a CD-ROM and a read-only disk in memfds (sizes up to LBA48 and 2^32 CD sectors); commands run on the worker, waited for or racing the script; the oracle adds that no disk request lies outside the disk and that a saved state restores and saves the same again |
+| T25 | `ide` | `fuzz/` | #2562 | the PIIX3 IDE function (`vmlab-hv-devices/src/ide/`, with the ATA and ATAPI layer) driven by the same kind of script: task-file and control writes and reads, data-port bursts of words and dwords, bus-master registers and PRD tables, config writes, resets, snapshot round trips and media changes, a disk, a CD-ROM, a read-only disk and an empty CD-ROM; the same oracle |
+| T26 | `virtio_blk` | `fuzz/` | #2562 | the virtio-blk device (`vmlab-hv-devices/src/virtio/block.rs`, with the shared ring helpers `virtio/ring.rs`) driven by what its transport hands it: features, configuration reads and writes, queue setup and activation checked as `virtio/pci.rs` checks them, kicks, resets, snapshot round trips and, with the worker's queue wake, its own kicks; descriptor chains, indirect tables, request headers and discard ranges are the guest memory the script writes; the disk hands reads over buffered, as a file (`read_file`, the `preadv` path) or sparse; the same oracle |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22 and T23. The
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25 and T26. The
 bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16, T17 and T18 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
 `agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one`, `apple::udif::fuzzing::one` and `apple::apfs::write::decmpfs_fuzzing::one`, which the tests
 of `vmlab-hv-firmware` (T8, T9, T11, T17, T18) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
@@ -53,6 +56,15 @@ modules of the main crate through `vmlab::fuzzing` (`src/fuzzing.rs`), as do T22
 and T23, which is
 compiled under `--cfg fuzzing` only.
 
+T24, T25 and T26 share one harness, `storage_fuzzing.rs` of
+`vmlab-hv-devices` (the input read as a script, the guest-memory image, the
+memfd disk). Their bodies are `ahci::fuzzing::one`, `ide::fuzzing::one` and
+`virtio::block_fuzzing::one`, which the tests of `vmlab-hv-devices` run over
+a seeded mutator from a seed command each, so the merge bar fuzzes them too.
+The device seam of that crate moved out of `lib.rs` into `seam.rs`, and the
+ring helpers of `virtio.rs` into `virtio/ring.rs`, so that a target compiles
+a model by its path without the modules that link virglrenderer.
+
 ## 2. The list
 
 ### 2.1 vmlab-hv: input from the guest through a device
@@ -64,7 +76,7 @@ MMIO instructions are decoded by KVM, and bzImage loading is the external
 | Code | Parser | Entry | Input from | Target |
 |---|---|---|---|---|
 | P1 | virtio-fs FUSE server and passthrough backend | `virtio/fs/fuse/server/sync_io.rs:31` `handle_message`, `virtio/fs/passthrough.rs` | guest, every byte, acts on the host file system | **yes, T21**: not DAX (SETUPMAPPING answers ENOSYS in-process), not the vhost-user worker, not `save_state`/`restore_state` |
-| P2 | virtio-blk descriptor chains, indirect tables, request header, discard ranges | `virtio/block.rs:297`, `:494`, `:556`, `:725` | guest | no |
+| P2 | virtio-blk descriptor chains, indirect tables, request header, discard ranges | `virtio/block.rs:297`, `:494`, `:556`, `:725` | guest | **yes, T26** |
 | P3 | virtio-net TX, control queue | `virtio/net.rs:1157`, `:1204`, `:1564` | guest | part: T5 reaches the header decode and the offload completion, not the queue code |
 | P4 | virtio-net RX from the switch socket, RX checksum parse | `virtio/net.rs:804`, `:1038`, `virtio/net/checksum.rs:117` | other guests, through the switch | no |
 | P5 | vnet stream record: virtio-net header, GSO and checksum completion | `vmlab-hv-proto/src/net.rs:43`, `:86`, `:124`, `:136`, `:343` | guest (TX header), other guests (RX) | **yes, T5** |
@@ -73,8 +85,8 @@ MMIO instructions are decoded by KVM, and bzImage loading is the external
 | P8 | virtio-snd control and PCM messages | `virtio/sound/mod.rs:254`, `:472`, `:611`, `:751` | guest | no |
 | P9 | virtio-console TX and control | `virtio/console.rs:562`, `:680`, `:746` | guest | no |
 | P10 | virtio-pci transport, legacy transitional I/O | `virtio/pci.rs:711`, `:1029`, `virtio/transitional.rs` | guest MMIO and PIO | no |
-| P11 | AHCI command headers, FIS, PRDT | `ahci/mod.rs:350`, `:562`, `:628` | guest | no |
-| P12 | IDE task file, BMDMA PRD walk; ATA and ATAPI packets | `ide/mod.rs:328`, `:499`, `:897`, `ata/mod.rs:61`, `ata/atapi.rs:128` | guest | no |
+| P11 | AHCI command headers, FIS, PRDT | `ahci/mod.rs:350`, `:562`, `:628` | guest | **yes, T24** |
+| P12 | IDE task file, BMDMA PRD walk; ATA and ATAPI packets | `ide/mod.rs:328`, `:499`, `:897`, `ata/mod.rs:61`, `ata/atapi.rs:128` | guest | **yes, T25** |
 | P13 | floppy controller commands | `floppy/mod.rs:312`, `:415`, `:796` | guest PIO | no |
 | P14 | xHCI TRBs, input contexts, event ring segments | `usb/xhci.rs:388`, `:616`, `:716`, `:847`, `usb/ring.rs:71` | guest memory | no |
 | P15 | UHCI frame list, QH and TD chains | `usb/uhci.rs:376`, `:396`, `:428` | guest memory | no |
@@ -219,7 +231,7 @@ P58). The reasons:
 | Code | Target to add | Why | Cost |
 |---|---|---|---|
 | N1 | FUSE server over a temporary directory, in a bwrap sandbox (P1) | most hostile parser without a target | **Fixed in #2467** by T21, in `fuzz/` (the server and the file system compiled by their paths), `Reader`/`Writer::from_slices` behind `cfg(fuzzing)`, run R5 |
-| N2 | device models driven by a script of register writes over a guest-memory image: virtio-blk (P2), AHCI and IDE (P11, P12), xHCI and UHCI (P14, P15), virtio-gpu 2D (P6), e1000 RX and TSO (P18) | guest memory walkers, several with `unsafe` | the same `hv/fuzz` crate, one harness shape for all |
+| N2 | device models driven by a script of register writes over a guest-memory image: virtio-blk (P2), AHCI and IDE (P11, P12), xHCI and UHCI (P14, P15), virtio-gpu 2D (P6), e1000 RX and TSO (P18) | guest memory walkers, several with `unsafe` | **Storage part fixed in #2562** by T24 (AHCI), T25 (IDE) and T26 (virtio-blk), in `fuzz/` with one harness shape (`storage_fuzzing.rs`), runs R9 to R11, faults D6 and D7. Left: xHCI and UHCI (P14, P15), virtio-gpu 2D (P6), e1000 RX and TSO (P18) |
 | N3 | agent channel records (P44) | guest input on every file transfer and every sync | **Fixed in #2326** by T19 |
 | N4 | vmstate decode and each device's `restore_state` (P28) | a template can carry a vmstate | small for `snapshot::format`, which takes a byte slice |
 | N5 | layer flatten and template unpack (P61, P63) | registry tar with hostile paths | **Fixed in #2410** by T20 |
@@ -251,6 +263,9 @@ inputs up to 1 MiB.
 | R6 | `rfb_client` | c0534be2 | 1838 s | 1 043 388 | 1556 | 407 files, 1.6 MiB | 0, 0, 0 |
 | R7 | `record_core`, before the fix of D5 | c0534be2 | 1844 s | 115 074 | 905 | 618 files, 2.5 MiB | 0, 0, 0 |
 | R8 | `record_core`, D5 fixed, on R7's corpus | 75fcd8bc | 1827 s | 125 870 | 899 | 675 files, 2.7 MiB | 0, 0, 0 |
+| R9 | `ahci` | 0f072c4b | 1811 s | 16 445 121 | 1646 | 1133 files, 4.5 MiB | 0, 0, 0 |
+| R10 | `ide` | 0f072c4b | 1815 s | 4 055 702 | 2274 | 1382 files, 5.4 MiB | 0, 0, 0 |
+| R11 | `virtio_blk` | 0f072c4b | 1813 s | 38 921 141 | 1196 | 1172 files, 4.6 MiB | 0, 0, 0 |
 
 R5 ran on 2026-12-16 with the same command and `FUZZ_TARGETS=fuse`, so
 inside the bwrap sandbox of `scripts/fuzz.sh`, in a user scope with
@@ -271,6 +286,18 @@ fault in 30 minutes, D5 included, which the target reaches with an input of
 found by reading and reproduced with T23. R8 ran the same target on the fix,
 on top of R7's corpus, and found no fault. Its coverage was 899 edges from
 836 s on.
+
+R9 to R11 ran on 2026-12-16 with the same command, one target at a time, in
+a user unit with `MemoryMax=24G`, on the commit that has the fixes of D6 and
+D7. They found no crash, no hang, no out-of-memory and no breach of the
+oracle (a disk request outside the disk, a saved state that does not restore
+or saves differently). Two faults were found before them and fixed first: D6
+by the seeded tests of the IDE body in the merge bar, D7 by a smoke run of
+`virtio_blk` (30 s, no fork) that timed out after 11 s. The coverage of R9
+and R10 still grew in their last minutes (R9 1620 to 1646 edges after
+1727 s, R10 2268 to 2274 after 1375 s), so longer runs can reach more of
+AHCI and IDE. R11 was flat at 1196 edges from 1127 s. `ide` is the slowest
+of the three: its data-port bursts move a sector a word at a time.
 
 R3 does not count for the config blob: the checked-in `template-config` seed
 lacked the required `created` field, so R3 very likely had no input that parsed as a config
@@ -295,6 +322,12 @@ removes:
 /home/vmlab/src/stc/fuzz-corpus/card-2499/reproducers/
 /home/vmlab/src/stc/fuzz-corpus/card-2499/run-r6-r7.log
 /home/vmlab/src/stc/fuzz-corpus/card-2499/run-r8.log
+/home/vmlab/src/stc/fuzz-corpus/card-2562/ahci/
+/home/vmlab/src/stc/fuzz-corpus/card-2562/ide/
+/home/vmlab/src/stc/fuzz-corpus/card-2562/virtio_blk/
+/home/vmlab/src/stc/fuzz-corpus/card-2562/reproducers/
+/home/vmlab/src/stc/fuzz-corpus/card-2562/smoke.log     (the run that found D7)
+/home/vmlab/src/stc/fuzz-corpus/card-2562/run-r9-r11.log
 ```
 
 To continue a run from a kept corpus, copy it to
@@ -317,7 +350,8 @@ What a clean run says, and what it does not:
 
 ## 5. Findings
 
-No run produced a crash artifact. One defect was found by reading the code
+No run of the table produced a crash artifact (D7 came from a smoke run
+before R11). For card #382: one defect was found by reading the code
 while writing the list and then reproduced with the new target (D1). Three
 more were seen by reading and are not reproduced (D2 to D4): each needs a
 target that does not exist yet. Nothing is fixed in this card: no fix is one
@@ -433,6 +467,43 @@ through a fixed buffer). T22 reaches each of these, and R6 found no fault.
   test `a_cursor_scaled_far_past_the_frame_draws_only_what_lands_in_it`
   (`src/record/core/tests.rs`) draws a 64x64 cursor on a 1x1 screen into
   1920x1080 and checks its pixels. Without the fix it does not end.
+
+### D6 (fixed in #2562): an IDE software reset in a PIO transfer saves a state that does not restore
+
+- Kind: bug. Found by the seeded tests of T25's body (`ide::fuzzing`) in the
+  merge bar, with the oracle that a saved state restores.
+- Where: `write_control`, `ide/mod.rs`. A software reset (SRST) emptied the
+  channel's buffer and left its `position` and `phase_bytes`, so a reset
+  part way through a PIO read left, for example, a position of 260 behind an
+  empty buffer. `restore_state` refuses a position or phase length past the
+  buffer, so a snapshot taken after such a reset could not be restored.
+- Who controls it: the guest, by the order of its register writes.
+- Fix: the reset, and the start of each command, clear both. The test
+  `a_software_reset_mid_transfer_saves_a_state_that_restores`
+  (`ide/tests.rs`) reads 260 bytes of a sector, resets and restores what it
+  saved.
+
+### D7 (fixed in #2562): virtio-blk spins on an available ring at address 0
+
+- Kind: bug, denial of service of the machine's own disk. Found by T26 in a
+  smoke run: a timeout after 11 s, in `Block::process_queue`.
+- Where: `process_queue`, `virtio/block.rs`. virtio-queue refuses an
+  unaligned ring address and leaves the ring at its default of 0, so a driver
+  that writes one gets a queue that passes `is_valid`. Its `iter` then
+  answers `QueueNotReady` for an available ring at 0, so no chain is taken,
+  while `enable_notification` still reports buffers: the drain loop went
+  round forever on the thread that serves the queue. A driver that puts the
+  ring at 0 itself gets the same.
+- Reproducer: `/home/vmlab/src/stc/fuzz-corpus/card-2562/reproducers/virtio_blk-timeout-c742da23b2e819327bfc0e839e684834c28623bd`
+  on helios (sha256
+  `3c9c86994c7eb51273d37650adb92c4748fac7b222c30f655d20665bfbf4fb40`).
+  Built from the fix, `virtio_blk -timeout=10` runs it in 0 ms.
+- Fix: the loop drains again only after a pass that took a chain, as it
+  already stopped for an available index out of range. The test
+  `an_avail_ring_at_address_zero_does_not_spin` (`virtio/block.rs`) kicks
+  such a queue and expects the call to return.
+- Not fixed here: the in-process virtio-fs device has the same loop
+  (`virtio/fs/device.rs`, `Some(true) => continue`), by reading.
 
 ### Other notes for the lead
 

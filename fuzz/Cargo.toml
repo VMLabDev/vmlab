@@ -24,7 +24,12 @@ serde = { version = "1", features = ["derive"] }
 # Its shader readers (`apple_agx_shaders`, and `apple_agx`, which compiles the
 # same `fuzzing.rs`) translate through the translator crate.
 vmlab-hv-agx = { path = "../hv/crates/vmlab-hv-agx" }
-vm-memory = { version = "0.18", features = ["backend-mmap"] }
+vm-memory = { version = "0.18", features = ["backend-mmap", "backend-bitmap"] }
+# The storage models (`ahci`, `ide`, `virtio_blk`) are compiled by their
+# paths with the seam of `vmlab-hv-devices`; the IDE saves its state as JSON
+# and the seam names an eventfd.
+serde_json = "1"
+vmm-sys-util = "0.15"
 vmlab-disk = { path = "../hv/crates/vmlab-disk" }
 vmlab-hv-proto = { path = "../hv/crates/vmlab-hv-proto" }
 # The FUSE server and the passthrough file system of virtio-fs (`fuse`) are
@@ -195,6 +200,27 @@ bench = false
 [[bin]]
 name = "record_core"
 path = "fuzz_targets/record_core.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ahci"
+path = "fuzz_targets/ahci.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ide"
+path = "fuzz_targets/ide.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "virtio_blk"
+path = "fuzz_targets/virtio_blk.rs"
 test = false
 doc = false
 bench = false
