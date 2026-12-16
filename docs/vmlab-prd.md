@@ -1437,7 +1437,11 @@ are bindable with `on {}`. After the micro-VM exits, the daemon waits up to
 five seconds for that run's exit code or ctl channel closure. Unless a stop
 was requested, zero means a clean exit and a missing or nonzero code means
 a crash. The stop ladder mirrors VMs: in-guest stop signal +
-grace, then guest shutdown, then kill. Container stdout/stderr is the serial
+grace, then guest shutdown, then kill. During setup cinit acts on a stop
+even while mounts or DHCP are pending and powers off without launching.
+In idle mode cinit sends SIGTERM to the agent and session processes, waits
+up to the requested grace period and sends SIGKILL to any survivors before
+power-off. Container stdout/stderr is the serial
 console log (`vmlab container logs [-f]`). The guest decides how much it
 writes there, so the host bounds both ends: vmlab-hv keeps a serial log under
 64 MiB by dropping its older half, and a read takes the end of the file, never

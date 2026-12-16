@@ -19,6 +19,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -55,9 +56,27 @@ struct Replay {
     health: Option<CtlEvent>,
 }
 
+/// Exactly one of the reader (early stop) and main (launch) ends setup.
+/// The reader must be able to power off even while main blocks in mount(2).
+#[derive(Default)]
+struct Setup {
+    finished: AtomicBool,
+}
+
+impl Setup {
+    fn finish(&self) -> bool {
+        !self.finished.swap(true, Ordering::SeqCst)
+    }
+
+    fn abort_for(&self, cmd: &CtlCommand) -> bool {
+        matches!(cmd, CtlCommand::Stop { .. }) && self.finish()
+    }
+}
+
 /// Event writer for the ctl port. Degrades to console-only when the port is
 /// absent (a hand-launched debug VM), so boot still proceeds.
 pub struct Ctl {
+    setup: Arc<Setup>,
     tx: Option<Sender<String>>,
     pending: Arc<Pending>,
     /// Parsed host commands, fed by the reader thread; drained directly
@@ -70,6 +89,7 @@ pub struct Ctl {
 impl Ctl {
     pub fn open() -> Ctl {
         let disabled = Ctl {
+            setup: Arc::default(),
             tx: None,
             pending: Arc::default(),
             commands: Mutex::new(None),
@@ -94,7 +114,7 @@ impl Ctl {
         let commands = match file.try_clone() {
             Ok(reader) => {
                 let (cmd_tx, cmd_rx) = channel::<CtlCommand>();
-                spawn_command_reader(reader, cmd_tx);
+                spawn_command_reader(reader, cmd_tx, disabled.setup.clone());
                 Some(cmd_rx)
             }
             Err(_) => {
@@ -121,11 +141,17 @@ impl Ctl {
             }
         });
         Ctl {
+            setup: disabled.setup,
             tx: Some(tx),
             pending,
             commands: Mutex::new(commands),
             replay: Mutex::new(Replay::default()),
         }
+    }
+
+    /// Once launch begins, all stops go to the runtime command queue.
+    pub fn begin_launch(&self) -> bool {
+        self.setup.finish()
     }
 
     /// Whether the ctl port exists — without it there is no way to receive
@@ -246,7 +272,7 @@ fn read_command_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Resul
 
 /// Read host command lines off the ctl port on a dedicated thread, parsing
 /// each into the channel. Runs for the life of the machine.
-fn spawn_command_reader(file: fs::File, tx: Sender<CtlCommand>) {
+fn spawn_command_reader(file: fs::File, tx: Sender<CtlCommand>, setup: Arc<Setup>) {
     thread::spawn(move || {
         let mut reader = BufReader::new(file);
         let mut line = Vec::new();
@@ -265,6 +291,10 @@ fn spawn_command_reader(file: fs::File, tx: Sender<CtlCommand>) {
                     }
                     match serde_json::from_str::<CtlCommand>(trimmed) {
                         Ok(cmd) => {
+                            if setup.abort_for(&cmd) {
+                                println!("vmlab-cinit: stop requested during setup");
+                                crate::util::power_off();
+                            }
                             if tx.send(cmd).is_err() {
                                 return; // both consumers gone — machine is dying
                             }
@@ -288,6 +318,21 @@ fn spawn_command_reader(file: fs::File, tx: Sender<CtlCommand>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_during_setup_bypasses_queue_and_prevents_launch() {
+        let setup = Setup::default();
+        assert!(!setup.abort_for(&CtlCommand::Resync));
+        assert!(setup.abort_for(&CtlCommand::Stop { grace_secs: 10 }));
+        assert!(!setup.finish());
+    }
+
+    #[test]
+    fn stop_after_launch_goes_to_runtime() {
+        let setup = Setup::default();
+        assert!(setup.finish());
+        assert!(!setup.abort_for(&CtlCommand::Stop { grace_secs: 10 }));
+    }
 
     #[test]
     fn command_limit_includes_newline_and_preserves_next_command() {
