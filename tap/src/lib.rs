@@ -2,7 +2,7 @@
 //!
 //! Everything vmlab's afxdp fast path needs and nothing more: create a
 //! non-persistent `IFF_TAP | IFF_NO_PI` device with a kernel-assigned name,
-//! set its MTU, bring it up, and hand back the (nonblocking, cloexec) queue
+//! set its MTU, leave it down for filtering, and return the nonblocking queue
 //! fd. The device disappears when the last fd — including dups held by a
 //! QEMU child — closes, which is exactly the crash-safe lifetime the daemon
 //! wants. Needs CAP_NET_ADMIN; callers treat failure as "fall back".
@@ -29,7 +29,7 @@ pub struct VnetTap {
     pub queues: Vec<OwnedFd>,
 }
 
-/// Create raw AF_XDP queues with 12-byte virtio headers and offloads disabled.
+/// Create raw AF_XDP queues with the link down, 12-byte headers and no offloads.
 pub fn create_vnet(pattern: &str, mtu: u32, queue_pairs: u16) -> io::Result<VnetTap> {
     create_vnet_with(pattern, queue_pairs, |name| {
         let tap = create_queue(name, mtu, libc::IFF_MULTI_QUEUE | libc::IFF_VNET_HDR)?;
@@ -100,7 +100,7 @@ fn configure_vnet_with(
 }
 
 /// Create a TAP device from `pattern` (e.g. `"vmfp%d"` — the kernel picks
-/// the number), set `mtu`, and bring it up.
+/// the number), set `mtu`, and leave the link down.
 pub fn create(pattern: &str, mtu: u32) -> io::Result<Tap> {
     create_queue(pattern, mtu, 0)
 }
@@ -133,19 +133,12 @@ fn create_queue(pattern: &str, mtu: u32, extra_flags: libc::c_int) -> io::Result
     }
     let name = ifr_name(&ifr);
 
-    // MTU + IFF_UP via a scratch dgram socket.
+    // The helper raises the link only after all queues and filters are ready.
     let sock = ScratchSocket::new()?;
     #[allow(unsafe_code)]
     unsafe {
         ifr.ifr_ifru.ifru_mtu = mtu as libc::c_int;
         if libc::ioctl(sock.0, libc::SIOCSIFMTU, &ifr) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if libc::ioctl(sock.0, libc::SIOCGIFFLAGS, &mut ifr) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        ifr.ifr_ifru.ifru_flags |= (libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short;
-        if libc::ioctl(sock.0, libc::SIOCSIFFLAGS, &ifr) < 0 {
             return Err(io::Error::last_os_error());
         }
     }
