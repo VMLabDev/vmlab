@@ -95,8 +95,7 @@ checked against a kernel tree or a live device:
 
 All thirteen findings carry a fix mark. This pass found three fixes
 incomplete: F2 (see F14), F5 (see F17 and N12) and F9 (see F21). N1 of the
-first pass still holds: `vmm/vm.rs:504-510` stores `hostport` and nothing
-compares it.
+first pass was fixed in #2623. The opener checks the full port path.
 
 ## Findings, worst first
 

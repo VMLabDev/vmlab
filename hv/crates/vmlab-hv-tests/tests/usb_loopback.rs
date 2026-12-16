@@ -23,7 +23,7 @@ use vmlab_hv_devices::usb::{HostUsbDevice, UsbDevice};
 
 /// Skip unless a dummy_hcd-backed gadget device exists that this process
 /// can name. Never touches a real host device (host-hardware safety).
-fn virtual_gadget() -> Option<(u32, u32)> {
+fn virtual_gadget() -> Option<(u32, u32, String)> {
     let probed = Command::new("modprobe")
         .arg("dummy_hcd")
         .stdout(std::process::Stdio::null())
@@ -62,7 +62,8 @@ fn virtual_gadget() -> Option<(u32, u32)> {
                 .parse()
                 .ok()
         };
-        return Some((number("busnum")?, number("devnum")?));
+        let port = name.split_once('-')?.1.to_owned();
+        return Some((number("busnum")?, number("devnum")?, port));
     }
     eprintln!(
         "skipping: dummy_hcd is present but no gadget device is configured; create one \
@@ -79,10 +80,10 @@ fn virtual_gadget() -> Option<(u32, u32)> {
     ignore = "requires a configured dummy_hcd USB gadget"
 )]
 fn usb_loopback_over_virtual_hardware() {
-    let Some((bus, devnum)) = virtual_gadget() else {
+    let Some((bus, devnum, port)) = virtual_gadget() else {
         return;
     };
-    let mut host = match HostUsbDevice::open("usbhost-loopback", bus as u16, devnum as u16) {
+    let mut host = match HostUsbDevice::open("usbhost-loopback", bus as u16, devnum as u16, &port) {
         Ok(host) => host,
         Err(e) => {
             eprintln!("skipping: opening the virtual device failed: {e}");
@@ -163,7 +164,7 @@ fn usbfs_disconnect_interface_zero(file: &std::fs::File) {
     ignore = "requires a configured dummy_hcd USB gadget"
 )]
 fn open_refuses_a_device_another_usbfs_user_holds() {
-    let Some((bus, devnum)) = virtual_gadget() else {
+    let Some((bus, devnum, port)) = virtual_gadget() else {
         return;
     };
     let node = format!("/dev/bus/usb/{bus:03}/{devnum:03}");
@@ -182,7 +183,7 @@ fn open_refuses_a_device_another_usbfs_user_holds() {
     usbfs_interface_zero(&holder, USBDEVFS_CLAIMINTERFACE)
         .expect("the first claim of interface 0 through usbfs");
 
-    let error = match HostUsbDevice::open("usbhost-second", bus as u16, devnum as u16) {
+    let error = match HostUsbDevice::open("usbhost-second", bus as u16, devnum as u16, &port) {
         Ok(_) => panic!("the open took a device another usbfs user holds"),
         Err(error) => error.to_string(),
     };

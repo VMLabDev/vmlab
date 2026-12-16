@@ -791,8 +791,12 @@ pub trait Machine: Send + Sync + 'static {
     }
 
     /// Hot-plug the device `plan` decided on, and track it.
-    async fn usb_attach(&self, plan: &crate::usb::AttachPlan) -> Result<crate::usb::Attachment> {
-        let _ = plan;
+    async fn usb_attach(
+        &self,
+        plan: &crate::usb::AttachPlan,
+        reservation: std::fs::File,
+    ) -> Result<crate::usb::Attachment> {
+        let _ = (plan, reservation);
         bail!(crate::usb::container_refusal(self.name()))
     }
 

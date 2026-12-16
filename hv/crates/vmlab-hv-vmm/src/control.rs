@@ -94,16 +94,20 @@ pub struct ControlHandler {
     usb_opener: UsbOpener,
 }
 
-/// What an attach opens: (hostbus, hostaddr) to a USB backend.
+/// What an attach opens: (hostbus, hostaddr, hostport) to a USB backend.
 pub type UsbOpener = Arc<
-    dyn Fn(u16, u16) -> Result<Box<dyn vmlab_hv_devices::usb::UsbDevice>, String> + Send + Sync,
+    dyn Fn(u16, u16, &str) -> Result<Box<dyn vmlab_hv_devices::usb::UsbDevice>, String> + Send + Sync,
 >;
 
-/// The production opener: open `/dev/bus/usb/<bus>/<dev>` and take over its
-/// interfaces (detaching the host driver; a claim failure returns it).
-fn open_usb_host(bus: u16, dev: u16) -> Result<Box<dyn vmlab_hv_devices::usb::UsbDevice>, String> {
-    let host = vmlab_hv_devices::usb::HostUsbDevice::open(format!("{bus:03}-{dev:03}"), bus, dev)
-        .map_err(|e| e.to_string())?;
+/// Verify the opened USB node before taking over its interfaces.
+fn open_usb_host(
+    bus: u16,
+    dev: u16,
+    port: &str,
+) -> Result<Box<dyn vmlab_hv_devices::usb::UsbDevice>, String> {
+    let host =
+        vmlab_hv_devices::usb::HostUsbDevice::open(format!("{bus:03}-{dev:03}"), bus, dev, port)
+            .map_err(|e| e.to_string())?;
     Ok(Box::new(host))
 }
 
@@ -291,7 +295,7 @@ impl ControlHandler {
                 };
                 let opener = self.usb_opener.clone();
                 match self.vm.attach_usb(&id, hostbus, hostaddr, &hostport, &|| {
-                    (opener)(hostbus, hostaddr)
+                    (opener)(hostbus, hostaddr, &hostport)
                 }) {
                     Ok(_port) => Outcome::Ok { status: None },
                     Err((code, message)) => Outcome::Error { code, message },
@@ -708,7 +712,8 @@ mod usb_tests {
         let opener_lost = lost.clone();
         let handler = ControlHandler::with_usb_opener(
             vm.handle(),
-            Arc::new(move |_bus, _dev| {
+            Arc::new(move |bus, dev, port| {
+                assert_eq!((bus, dev, port), (1, 5, "2"));
                 Ok(Box::new(FakeHostDevice {
                     lost: opener_lost.clone(),
                 }) as Box<dyn UsbDevice>)
@@ -996,7 +1001,7 @@ mod usb_tests {
         let lost = f.lost.clone();
         let handler = ControlHandler::with_usb_opener(
             f.handle.clone(),
-            Arc::new(move |_bus, _dev| {
+            Arc::new(move |_bus, _dev, _port| {
                 // The open is in progress until the test releases it.
                 entered_tx.send(()).unwrap();
                 release_rx.lock().unwrap().recv().unwrap();

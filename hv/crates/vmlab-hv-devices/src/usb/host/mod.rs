@@ -225,14 +225,41 @@ impl HostUsbDevice {
     /// blocks: the claim waits for the host driver to let go, and a device
     /// with several configurations is asked which one is active. Call it
     /// before the device is on a controller, with no controller lock held.
-    pub fn open(id: impl Into<String>, bus: u16, dev: u16) -> Result<Self> {
+    pub fn open(id: impl Into<String>, bus: u16, dev: u16, port: &str) -> Result<Self> {
         let path = device_node(bus, dev);
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(&path)
             .map_err(|e| Error::Other(format!("opening {}: {e}", path.display())))?;
-        Self::new(id, Box::new(Usbdevfs::new(file)))
+        Self::open_pinned(id, Box::new(Usbdevfs::new(file)), bus, dev, port)
+    }
+
+    // Check the fd we will claim. A second lookup by node or sysfs path
+    // could describe a different device after a replug.
+    fn open_pinned(
+        id: impl Into<String>,
+        fs: Box<dyn UsbFs>,
+        bus: u16,
+        dev: u16,
+        port: &str,
+    ) -> Result<Self> {
+        let info = fs
+            .connection_info()
+            .map_err(|e| Error::Other(format!("checking USB port {bus}-{port}: {e}")))?;
+        let ports = info
+            .ports
+            .get(..usize::from(info.num_ports))
+            .filter(|path| !path.is_empty() && !path.contains(&0))
+            .ok_or_else(|| Error::Other("incomplete USB port path".into()))?;
+        let actual = ports.iter().map(u8::to_string).collect::<Vec<_>>().join(".");
+        if info.busnum != u32::from(bus) || info.devnum != u32::from(dev) || actual != port {
+            return Err(Error::Other(format!(
+                "expected USB port {bus}-{port} address {dev}, found {}-{actual} address {}",
+                info.busnum, info.devnum
+            )));
+        }
+        Self::new(id, fs)
     }
 
     /// Build the backend over an open usbdevfs (or a fake of one).
@@ -1084,6 +1111,21 @@ mod tests {
     fn device_node_paths() {
         assert_eq!(device_node(1, 5), Path::new("/dev/bus/usb/001/005"));
         assert_eq!(device_node(12, 321), Path::new("/dev/bus/usb/012/321"));
+    }
+
+    #[test]
+    fn reused_address_on_another_port_is_refused_before_claim() {
+        let fake = FakeUsbFs::new();
+        let open = |bus, dev, port| {
+            HostUsbDevice::open_pinned("test", Box::new(fake.clone()), bus, dev, port)
+        };
+        assert!(open(1, 5, "2.3").is_err());
+        assert!(open(1, 5, "2").is_err());
+        assert!(open(2, 5, "2.4").is_err());
+        assert!(open(1, 6, "2.4").is_err());
+        assert!(fake.calls().claims.is_empty());
+        let _host = open(1, 5, "2.4").unwrap();
+        assert_eq!(fake.calls().claims, vec![0, 1]);
     }
 
     #[test]

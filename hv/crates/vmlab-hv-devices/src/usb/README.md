@@ -125,7 +125,8 @@ section).
 ## Host passthrough
 
 `usb/host` passes a device on the host's usbdevfs through the controller.
-`HostUsbDevice::open(id, bus, dev)` opens `/dev/bus/usb/<bus>/<dev>`,
+`HostUsbDevice::open(id, bus, dev, port)` opens `/dev/bus/usb/<bus>/<dev>`,
+verifies the bus, address and full port path with USBDEVFS_CONNINFO_EX,
 claims every interface of the active configuration (detaching the host
 kernel driver), and serves the guest from the device's descriptors. The
 lift source and its pruning are listed in THIRD_PARTY_NOTICES.
