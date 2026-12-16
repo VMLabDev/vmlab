@@ -2304,6 +2304,14 @@ mod tests {
         fn read_vmstate(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
             self.inner.read_vmstate(offset, buf)
         }
+        fn read_snapshot_vmstate(
+            &mut self,
+            name: &str,
+            offset: u64,
+            buf: &mut [u8],
+        ) -> vmlab_disk::Result<()> {
+            self.inner.read_snapshot_vmstate(name, offset, buf)
+        }
     }
 
     /// Four requests in one ring, each with its own header, data and status
