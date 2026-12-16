@@ -1246,12 +1246,18 @@ fn renderer_commands_need_their_negotiated_feature() {
     };
     // 3D commands need VIRTIO_GPU_F_VIRGL, blob commands RESOURCE_BLOB.
     for kind in 0x200..=0x207 {
-        assert!(!negotiated(&request(kind, 0, &[]), F_RESOURCE_BLOB), "{kind:#x}");
+        assert!(
+            !negotiated(&request(kind, 0, &[]), F_RESOURCE_BLOB),
+            "{kind:#x}"
+        );
         assert!(negotiated(&request(kind, 0, &[]), F_VIRGL), "{kind:#x}");
     }
     for kind in [0x10c, 0x10d, 0x208, 0x209] {
         assert!(!negotiated(&request(kind, 0, &[]), F_VIRGL), "{kind:#x}");
-        assert!(negotiated(&request(kind, 0, &[]), F_RESOURCE_BLOB), "{kind:#x}");
+        assert!(
+            negotiated(&request(kind, 0, &[]), F_RESOURCE_BLOB),
+            "{kind:#x}"
+        );
     }
     // The 2D commands need none.
     for kind in 0x101..=0x109 {
