@@ -201,7 +201,8 @@ SRC
     A probe run inside the container. Readiness is two-stage: the process
     starts, then the first probe passes. Only then does the container count as
     ready, and machines that name it in `depends_on` may start. Consecutive failures past `retries` fire
-    `container.unhealthy`.
+    `container.unhealthy`. When a probe exits or times out, cinit kills
+    any remaining child processes, even those that started a new session.
   DOC
   code wcl { source = <<'SRC'
 healthcheck {

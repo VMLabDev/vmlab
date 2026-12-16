@@ -394,14 +394,19 @@ Not read:
 These have no proving test, were not confirmed, or are decisions that are
 written down.
 
-- N1. Clipboard: when the viewer window gets the focus, the host's text
+- N1. Fixed by #2538. The native viewer requires explicit `--clipboard`
+  consent and accepts one-way modes. The console withholds the lab socket
+  by default, including on automatic launch. Original finding follows.
+  Clipboard: when the viewer window gets the focus, the host's text
   clipboard is sent to the guest without a paste (`viewer/clipboard.rs:109-115`,
   `164-168`), and the guest's clipboard replaces the host's once a second
   while the window has the focus (`177-187`). `viewer/README.md:81` documents
   it, and `src/viewer.rs:36-46` always passes `--lab-socket`, so it is always
   on. A hostile guest reads whatever the user copied last, a password for
   example. There is no switch to turn it off and no one-way mode.
-- N2. Clipboard: `synchronize` sets the guest's text and reads it back in the
+- N2. Fixed by #2538. A host write ends the pass. The next guest sample
+  establishes a baseline without changing the host. Original finding follows.
+  Clipboard: `synchronize` sets the guest's text and reads it back in the
   same pass (`viewer/clipboard.rs:164-187`). If the agent returns a text that
   differs from what was set (line endings, a slow set), the host clipboard is
   overwritten with the guest's version. The Linux agent uses
