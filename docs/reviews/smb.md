@@ -419,14 +419,9 @@ be dropped.
 
 No proving test, or not a fault by itself.
 
-- N1. Oplocks against host edits. The server grants oplocks (Samba's
-  default; only `smb2 leases = no` is set, `src/smb/config.rs:263`) and
-  `kernel oplocks` is off by default. A host program that writes a shared
-  file does not break a guest's oplock, so a guest that holds the file open
-  can keep reading its cached content. Shares exist so that the host edits
-  and the guest reads, so this may matter. I did not prove it. To try: in a
-  Linux guest hold a file of the share open and read it, change the file on
-  the host in place, read again through the same descriptor.
+- N1. Fixed by card #2620. Every export disables oplocks including level II,
+  alongside the existing server-wide lease restriction. The configuration
+  test covers writable and read-only shares on modern, NT1 and mixed servers.
 - N2. Fixed by card #2425. The pool had grown to 100 ports. Startup and
   recovery now search beyond it for one loopback port per server plus
   retries. See `a_full_legacy_pool_still_leaves_room_for_servers_and_retries`
@@ -456,9 +451,11 @@ No proving test, or not a fault by itself.
   child is reaped, cleanup clears a dead PID before removing the directory.
   Card #2425 puts that check inside `remove_run_dir` in `src/smb/server.rs`
   and tests both directory removal and preservation for a live PID.
-- N9. Not checked: what a guest can change on host files beyond their
-  content. Samba's defaults store DOS attributes in `user.*` extended
-  attributes and map ACL changes to `chmod`.
+- N9. Fixed by card #2620. The generated configuration disables NT ACL
+  mapping, extended attribute access, DOS attribute storage and the four
+  DOS mode-bit mappings. The real server upload test checks for absence
+  of `user.DOSATTRIB` and host execute bits. Writable shares still permit
+  timestamp changes and file replacement.
 - N10. Not checked: host file names that Windows cannot show (a `:`, a
   trailing dot) and two host names that differ only in case. Samba mangles
   the first and shows one of the second to a Windows client.

@@ -157,8 +157,10 @@ of a backend do block: call both with no controller lock held.
 
 Detach paths differ from crosvm deliberately: releasing an interface
 claim leaves the host driverless, because only USBDEVFS_CONNECT rebinds,
-so `device_del`, host unplug and claim failure all release and reconnect
-every claimed interface. A device whose host side disappears is
+so `device_del`, VM exit, host unplug and claim failure all release and reconnect
+every claimed interface. At exit the VMM detaches tracked devices after
+joining the workers and drops the backends outside the controller lock.
+A device whose host side disappears is
 reaped as lost; the controller reports the port and the machine detaches
 it with a `device_deleted` event. Online snapshots are refused while a
 host device is attached (D9).

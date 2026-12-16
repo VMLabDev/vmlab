@@ -454,6 +454,8 @@ The attach is then QMP `device_add` of `usb-host` on `usbx.0`, pinned by `hostbu
 
 **Tracking is runtime only.** The lab daemon tracks attachments per VM in memory; nothing is persisted. A VM stop releases everything it held, with no per-device event — `vm.stopped` says it. Each attach and detach emits `usb.attached` / `usb.detached` carrying `vm`, `port`, `id` (`vid:pid`), `product` and `qdev_id`; a detach vmlab made on its own adds `reason`: `unplugged` or `restore`.
 
+**Return on exit.** On `quit`, guest power-off or a handled termination signal, vmlab-hv detaches the remaining host devices and attempts to reconnect their host drivers before exit, even if a control connection still holds the VM open.
+
 **Unplugged from the host.** QEMU keeps a `usb-host` device whose host device left: it detaches from the guest's bus, waits for a match to reappear, and emits no QMP event either way. So while any device is attached the lab daemon reads sysfs every 2 seconds, and an attachment whose port is empty, or holds a device with a different device number (a replug), is removed with `device_del` and reported as `usb.detached` with `reason = "unplugged"`. The watch stops once nothing is attached.
 
 **Snapshots.** An online snapshot of a VM holding host devices is refused, naming them and saying to detach first (`vmlab usb detach <vm> --all`): a restore of one could only succeed with the same devices attached at the same ports. QEMU 11.1 itself saves one (`usb-host` migrates its state) and loads it while the device is still attached, but a load once it is detached fails — *"Unknown section or instance '…/usb-host' … Make sure that your current VM setup matches your saved VM setup, including any hotplugged devices"* — and vmlab cannot promise the device will be plugged in, at the same port, whenever the snapshot is restored, so it refuses at capture rather than produce a snapshot that may never restore. An offline snapshot is unaffected — a stopped VM holds nothing. An online restore detaches every device the VM holds first (`reason = "restore"`), since the guest it rewinds to never saw them; an offline restore stops the VM, which releases them anyway.
@@ -835,6 +837,8 @@ vm "dev01" {
 - **Zero device state in the snapshot** — pure network traffic; a restored VM's SMB sessions are stale TCP that the guest's SMB client transparently re-establishes; mounts persist.
 
 Share contents are outside snapshot scope on both transports (§7.3).
+
+**Host edits and SMB metadata.** On both writable and read-only exports, `smbd` grants no oplocks or SMB2 leases because host writes bypass the server. It disables Windows ACL mapping, extended attribute access and storage of DOS attributes in host extended attributes or mode bits. Writable shares still allow file replacement and timestamp changes. Replacing a file can change its permissions.
 
 **Access model.** vmlab generates one SMB credential per machine automatically; a share is mappable only with its owning VM's credential, scoping shares to their declaring VM even on a shared segment. Under strategy 2 an unprivileged passdb holds one account, the host account for the daemon's effective UID, so each sharing machine gets an `smbd` of its own: its own password (`.vmlab/smb/machines/<machine>/creds`), its own host port and its shares alone, with the gateway sending port 445 from that machine's NIC to it. If that UID cannot be resolved to a Unix account, SMB startup fails. The servers answer no RPC pipe (`rpc start on demand helpers = no`), because an unprivileged `smbd` grants every session administrator rights there and a guest could set the account's password; the share list (`net view`) goes with it. Authenticated NTLMv2 + SMB signing is the baseline — required anyway because current Windows hardening (guest-auth blocking, signing requirements on recent Windows 11) rejects unauthenticated shares. None of this is user-visible: credentials are plumbed by vmlab.
 
@@ -1459,6 +1463,9 @@ started, then the first passing healthcheck (when declared) — and gates
 `depends_on` waves. When a healthcheck exits or times out, cinit kills
 any remaining probe processes, including children in separate sessions.
 An online restore clears the cached health verdict when the snapshot loads.
+After the container resumes, the daemon asks cinit to replay lifecycle events.
+If the request fails, the daemon logs a warning and completes the restore,
+including the clock policy and `snapshot.restored` event (§7.3).
 For a container with a healthcheck, health is unknown and `is_healthy()`
 returns false until cinit replays a verdict or reports a new one.
 Events `container.starting/ready/stopped/crashed/unhealthy`
