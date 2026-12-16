@@ -443,11 +443,10 @@ These have no practical test, or were not confirmed.
   `vmlab-hv/src/devices.rs:209-220`). Block runs behind `QueueWorker`. A
   slow host operation, such as `fsync` on a slow disk, stops that vCPU and
   every other access to the device for its time.
-- N11. virtio-fs passes `O_NOATIME` and `O_DIRECT` of the guest to the host
-  open (`passthrough.rs:1513-1520`). `O_NOATIME` fails with `EPERM` for a
-  file the host process does not own. `READDIR` reports the host's inode
-  number for an entry the session does not know (`passthrough.rs:950-954`),
-  and the lookup then reports another.
+- N11. Fixed in #2534. virtio-fs strips `O_NOATIME` and `O_DIRECT` from
+  host opens. Plain `READDIR` reserves guest inode numbers in a bounded
+  cache for subsequent lookups. Tests check host descriptor flags, inode
+  agreement, lookup counts and the cache bound across directory handles.
 - N12. Fixed in #2487. Direct and buffered switch reads skip empty frames.
   Tests check that the next frame survives and uses the first guest buffer.
 - N13. 2D `TRANSFER_TO_HOST` walks the backing list from its start for each
