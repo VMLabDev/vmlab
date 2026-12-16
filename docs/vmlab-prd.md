@@ -1085,8 +1085,10 @@ agent. A script that asks its guest to reboot reads `boot_id` first and calls
 `wait_rebooted` after. `boot_id` is read over the agent's `exec`, on every agent
 tier: Linux's `/proc/sys/kernel/random/boot_id` (container micro-VMs included),
 Windows' kernel boot counter (`BootId` under the prefetcher's registry key),
-falling back to WMI's last boot time in UTC where that counter is missing, and
-macOS's `kern.bootsessionuuid` (`sysctl -n`).
+and macOS's `kern.bootsessionuuid` (`sysctl -n`).
+If Windows' counter is missing or unreadable, `boot_id` fails and
+`wait_rebooted` retries within its timeout. WMI's last boot time can change
+when the clock is corrected, so it cannot establish a reboot.
 Windows 9x/ME, DOS and TempleOS have no boot identity and say so.
 
 **Snapshots**
@@ -3428,7 +3430,11 @@ snapshot holds RAM and device state in that hypervisor's own format, so
 restoring it on a machine selected for the other one is refused, naming the
 hypervisor that took it. See §22.3 for QEMU online snapshots after migration.
 An offline snapshot is a plain qcow2 internal snapshot and
-restores under either. A snapshot recorded before vmlab kept the field was
+restores under either. Creating or deleting an internal snapshot preserves
+the other qcow2 records, including fields written by other tools. If a disk
+has multiple snapshots with the requested name, listing shows them all
+and restore, deletion and conversion by that name refuse the ambiguity.
+A snapshot recorded before vmlab kept the field was
 QEMU's. A VM on vmlab-hv with a `gpu {}` of any mode takes no online snapshot
 and loads none, because neither an accelerated renderer's state nor a
 passed-through device's is vmlab-hv's to save; offline snapshots are

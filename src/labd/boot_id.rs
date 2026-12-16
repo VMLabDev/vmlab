@@ -14,9 +14,8 @@
 //! - **Windows**: the kernel's boot counter, `BootId` under the prefetcher's
 //!   registry key (Vista onward), read with `reg.exe` — no PowerShell start-up
 //!   on the hot path, and unmoved by a clock step, which a restore's
-//!   `set_time` makes. Where that value is missing (NT4 through XP/2003) the
-//!   last boot time from WMI, `wmic` first and PowerShell where Windows has
-//!   dropped `wmic`, normalised to UTC at full precision.
+//!   `set_time` makes. If the counter is unavailable, fail the probe.
+//!   WMI's LastBootUpTime can change when the clock is corrected.
 //! - **macOS**: `kern.bootsessionuuid`, a UUID the kernel draws once per
 //!   boot, read with `sysctl`.
 //! - **Windows 9x/ME, DOS and TempleOS** have nothing a command can read that
@@ -49,26 +48,10 @@ const MACOS: &[Probe] = &[Probe {
 const PREFETCH_KEY: &str =
     r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters";
 
-const WINDOWS: &[Probe] = &[
-    Probe {
-        argv: &["reg", "query", PREFETCH_KEY, "/v", "BootId"],
-        parse: parse_reg_boot_id,
-    },
-    Probe {
-        argv: &["wmic", "os", "get", "LastBootUpTime", "/value"],
-        parse: parse_wmi_boot_time,
-    },
-    Probe {
-        argv: &[
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "(Get-WmiObject Win32_OperatingSystem).LastBootUpTime",
-        ],
-        parse: parse_wmi_boot_time,
-    },
-];
+const WINDOWS: &[Probe] = &[Probe {
+    argv: &["reg", "query", PREFETCH_KEY, "/v", "BootId"],
+    parse: parse_reg_boot_id,
+}];
 
 /// The probes for a guest, tried in order, from the agent handshake's `os`
 /// tag and the machine's profile — the tag alone cannot tell 9x from NT, the
@@ -120,41 +103,7 @@ pub fn parse_reg_boot_id(out: &str) -> Option<String> {
     Some(format!("win-bootid:{n}"))
 }
 
-/// A WMI datetime — `yyyymmddHHMMSS.ffffff±UUU`, local time and its offset
-/// from UTC in minutes — wherever it appears in the output (`wmic … /value`
-/// prefixes `LastBootUpTime=`), as UTC at full precision: the same instant
-/// reads the same whichever time zone the guest is in today.
-pub fn parse_wmi_boot_time(out: &str) -> Option<String> {
-    out.split(|c: char| c.is_whitespace() || c == '=')
-        .find_map(normalise_wmi_datetime)
-        .map(|t| format!("win-boot:{t}"))
-}
-
-fn normalise_wmi_datetime(s: &str) -> Option<String> {
-    use chrono::{Duration as Delta, NaiveDateTime};
-    if s.len() != 25 || !s.is_char_boundary(14) || !s.is_char_boundary(21) {
-        return None;
-    }
-    let (stamp, rest) = s.split_at(14);
-    let (frac, offset) = rest.split_at(7);
-    let frac = frac.strip_prefix('.')?;
-    if !frac.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let sign = match offset.as_bytes()[0] {
-        b'+' => 1,
-        b'-' => -1,
-        _ => return None,
-    };
-    let minutes: i64 = offset[1..].parse().ok()?;
-    let local = NaiveDateTime::parse_from_str(stamp, "%Y%m%d%H%M%S").ok()?;
-    let utc = local - Delta::minutes(sign * minutes);
-    Some(format!("{}.{frac}Z", utc.format("%Y-%m-%dT%H:%M:%S")))
-}
-
-/// How long one probe may take. Long enough for a cold PowerShell on a busy
-/// Windows guest, short enough that a probe caught by a shutdown does not eat
-/// a reboot's whole budget.
+/// Bound a probe caught by shutdown so it cannot use the whole reboot budget.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Read the machine's boot identity over its agent.
@@ -244,8 +193,6 @@ mod tests {
         let win = probes("windows", Some("windows-11")).unwrap();
         assert_eq!(win[0].argv[0], "reg");
         assert_eq!(win[0].argv[4], "BootId");
-        assert_eq!(win[1].argv[0], "wmic");
-        assert_eq!(win[2].argv[0], "powershell.exe");
         assert_eq!(
             probes("macos", Some("macos")).unwrap()[0].argv,
             ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"]
@@ -255,8 +202,8 @@ mod tests {
             Some("9f1d3c2a-6b1e-4c7d-8e2f-0123456789ab")
         );
         // The legacy agent says `windows` on NT and 9x alike; NT gets the
-        // probes and falls through to WMI, 9x is refused by its profile.
-        assert_eq!(probes("windows", Some("windows-xp")).unwrap().len(), 3);
+        // registry probe, 9x is refused by its profile.
+        assert_eq!(probes("windows", Some("windows-xp")).unwrap().len(), 1);
         for (os, profile, family) in [
             ("windows", Some("windows-9x"), "Windows 9x/ME"),
             ("dos", Some("windows-9x"), "Windows 9x/ME"),
@@ -296,25 +243,19 @@ mod tests {
     }
 
     #[test]
-    fn wmi_boot_time_is_normalised_to_utc_at_full_precision() {
-        // wmic's `/value` form, a guest east of UTC.
-        assert_eq!(
-            parse_wmi_boot_time("\r\r\nLastBootUpTime=20261018093012.500000+600\r\r\n").as_deref(),
-            Some("win-boot:2026-10-17T23:30:12.500000Z")
-        );
-        // PowerShell's bare string, west of UTC across a month boundary.
-        assert_eq!(
-            parse_wmi_boot_time("20261031223000.123456-300\r\n").as_deref(),
-            Some("win-boot:2026-11-01T03:30:00.123456Z")
-        );
-        // The same instant from two time zones is one identity.
-        assert_eq!(
-            parse_wmi_boot_time("20261018000000.000001+000"),
-            parse_wmi_boot_time("20261018053000.000001+330")
-        );
-        assert_eq!(parse_wmi_boot_time("LastBootUpTime="), None);
-        assert_eq!(parse_wmi_boot_time("20261018093012.5+600"), None);
-        assert_eq!(parse_wmi_boot_time("20261318093012.500000+600"), None);
+    fn missing_boot_id_cannot_turn_a_clock_step_into_a_reboot() {
+        // The registry query fails on both reads. Simulate what wmic and
+        // PowerShell would return before and after a clock correction.
+        let win = probes("windows", Some("windows-11")).unwrap();
+        for stamp in ["20261018093012.500000+600", "20261018093022.500000+600"] {
+            let id = win.iter().find_map(|probe| match probe.argv[0] {
+                "reg" => None,
+                "wmic" => (probe.parse)(&format!("LastBootUpTime={stamp}")),
+                "powershell.exe" => (probe.parse)(stamp),
+                other => panic!("unexpected probe {other}"),
+            });
+            assert_eq!(id, None);
+        }
     }
 
     /// A machine's boot-id answers in order; the last one repeats.
