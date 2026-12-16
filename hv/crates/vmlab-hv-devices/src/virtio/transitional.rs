@@ -163,14 +163,9 @@ impl VirtioPciDevice {
         let legacy = self.transitional.as_ref().unwrap();
         match reg * 4 {
             4 => {
-                self.command as u32 | 0x10_0000 | {
-                    let int = self.int.lock();
-                    if !int.msix_enabled && int.isr != 0 {
-                        0x8_0000
-                    } else {
-                        0
-                    }
-                }
+                let int = self.int.lock();
+                let pending = !int.msix_enabled && int.isr != 0;
+                int.command as u32 | 0x10_0000 | if pending { 0x8_0000 } else { 0 }
             }
             0x10 => bar_value(legacy.bar0 as u64, legacy.io_size, 1, 0xffff_fffc),
             0x14 => bar_value(legacy.bar1 as u64, 0x1000, 0, 0xffff_fff0),
@@ -215,10 +210,7 @@ impl VirtioPciDevice {
         for (i, byte) in data.iter().copied().enumerate() {
             let pos = addr + i;
             match pos {
-                4..=5 => {
-                    set_byte16(&mut self.command, pos - 4, byte);
-                    self.command &= 0x0507;
-                }
+                4..=5 => self.int.lock().write_command_byte(pos - 4, byte),
                 0x10..=0x13 => set_byte32(&mut legacy.bar0, pos - 0x10, byte),
                 0x14..=0x17 => set_byte32(&mut legacy.bar1, pos - 0x14, byte),
                 0x20..=0x27 => {
@@ -418,9 +410,4 @@ fn bar_value(value: u64, size: u64, flags: u32, mask: u32) -> u32 {
 fn set_byte32(value: &mut u32, index: usize, byte: u8) {
     let shift = index * 8;
     *value = (*value & !(0xff << shift)) | ((byte as u32) << shift);
-}
-
-fn set_byte16(value: &mut u16, index: usize, byte: u8) {
-    let shift = index * 8;
-    *value = (*value & !(0xff << shift)) | ((byte as u16) << shift);
 }

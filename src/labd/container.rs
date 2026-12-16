@@ -980,12 +980,12 @@ impl ContainerInstance {
 
         let watcher = self.spawn_ctl_watcher(&ctl, events, &cbs);
         let [readiness, agent_poller] = self.spawn_readiness(&cbs);
-        self.spawn_exit_monitor(proc, cbs, [watcher, readiness, agent_poller]);
+        self.spawn_exit_monitor(proc, ctl, cbs, [watcher, readiness, agent_poller]);
         Ok(())
     }
 
     /// Track ctl events for the run: `started`/`idle`, health transitions
-    /// (with the `on_health` callback), and the exit code for classification.
+    /// (with the `on_health` callback).
     fn spawn_ctl_watcher(
         self: &Arc<Self>,
         ctl: &CtlHandle,
@@ -1016,7 +1016,6 @@ impl ContainerInstance {
                             (cbs.on_health)(healthy);
                         }
                     }
-                    Ok(CtlEvent::Exited { code }) => *me.last_exit.write().await = Some(code),
                     Ok(_) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(_) => return, // channel gone: QEMU exited
@@ -1096,10 +1095,11 @@ impl ContainerInstance {
         [readiness, agent_poller]
     }
 
-    /// Classify why QEMU ended and report it after teardown completes.
+    /// Classify why the micro-VM ended and report it after teardown completes.
     fn spawn_exit_monitor(
         self: &Arc<Self>,
         proc: Arc<dyn Process>,
+        ctl: CtlHandle,
         cbs: Arc<Callbacks>,
         run_tasks: [tokio::task::JoinHandle<()>; 3],
     ) {
@@ -1109,9 +1109,11 @@ impl ContainerInstance {
                 .wait_exit(Duration::from_secs(60 * 60 * 24 * 365))
                 .await;
             let requested = *me.stop_requested.read().await;
-            let exit_code = *me.last_exit.read().await;
-            // cinit powers off right after `exited`; no ctl exit at all
-            // means the VM died out from under it.
+            // Process exit can beat the final ctl read. Wait for this run's
+            // reader to see `exited` or EOF, independent of broadcast lag.
+            // Bound a stuck socket within the stop ladder's 10s settle time.
+            let exit_code = ctl.wait_exited(Duration::from_secs(5)).await.ok();
+            *me.last_exit.write().await = exit_code;
             let reason = if requested {
                 StopReason::Requested
             } else if exit_code == Some(0) {

@@ -519,6 +519,13 @@ the redacted description: it is never on an argv or in a file.
 
 ### 6.1 Template definition and build
 
+Local assets declared by a template or selected variant must use relative
+paths without `..` and resolve within the template root. This covers source
+images, `secure_boot_vars`, `m1n1`, `first_boot`, provision scripts, playbooks,
+and disk and media folders. The build checks symbolic links inside those
+folders too. Store files inherited from another template remain in the store.
+Provision scripts still run as trusted host code.
+
 The synthetic build lab keeps its playbook variables in memory on the host.
 Its recovery file records only the lab name. Build lab events stream live
 without an event history. Serial and hypervisor logs stay in the private
@@ -1406,7 +1413,10 @@ started, then the first passing healthcheck (when declared) — and gates
 `depends_on` waves. When a healthcheck exits or times out, cinit kills
 any remaining probe processes, including children in separate sessions.
 Events `container.starting/ready/stopped/crashed/unhealthy`
-are bindable with `on {}`. The stop ladder mirrors VMs: in-guest stop signal +
+are bindable with `on {}`. After the micro-VM exits, the daemon waits up to
+five seconds for that run's exit code or ctl channel closure. Unless a stop
+was requested, zero means a clean exit and a missing or nonzero code means
+a crash. The stop ladder mirrors VMs: in-guest stop signal +
 grace, then guest shutdown, then kill. Container stdout/stderr is the serial
 console log (`vmlab container logs [-f]`). The guest decides how much it
 writes there, so the host bounds both ends: vmlab-hv keeps a serial log under
@@ -3369,9 +3379,20 @@ memory (a memfd) at least as large as the surface it holds, and it gives up
 on a handshake on `display.sock` or `vnc.sock` that has not finished within
 10 s, and on a recording stream with no surface by then.
 
+**Virtio PCI interrupts.** When a guest disables MSI-X, pending vectors
+and unread interrupt status cause INTx to assert unless the guest has
+disabled INTx in the PCI command register. The guest can still poll and
+clear interrupt status while INTx is disabled. A virtio reset clears
+pending interrupts, including masked MSI-X vectors.
+
 **Disk durability.** If a host sync fails on a writable qcow2 image,
 vmlab-hv rejects further writes and flushes on that open image. Reopening
 the image cannot guarantee recovery of writes lost during the failed sync.
+
+Writable opens rebuild refcounts for qcow2 version 2 and dirty version 3
+images. Recovery reuses a free contiguous range when one fits the replacement
+table and blocks. It keeps the current metadata intact until the replacement
+is synced and the header points to it.
 
 **Snapshots.** Every snapshot records the hypervisor that took it. An online
 snapshot holds RAM and device state in that hypervisor's own format, so
