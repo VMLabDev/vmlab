@@ -328,8 +328,12 @@ SRC
     `template registry list` shows, and prints `TEMPLATE`, `ARCH`, and
     `VERSION` per match. For a template, `VERSION` is the version the
     repository's `latest` tag names and `ARCH` every arch published at it;
-    a repository with no `latest` shows its highest version tag. A
-    namespace that fails while others answer is
+    a repository with no `latest` shows its highest version tag.
+    Each namespace allows up to 128 distinct repositories matching the
+    name query and 1,024 requests to resolve their tags and architectures.
+    The architecture filter applies after resolution. If a namespace
+    exceeds either limit, it fails. Try a more specific name query.
+    A namespace that fails while others answer is
     reported as a warning on stderr beside the results. When every namespace
     fails the search itself fails. No match prints how many namespaces were
     searched.
