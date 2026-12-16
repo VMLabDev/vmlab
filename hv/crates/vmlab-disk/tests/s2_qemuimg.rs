@@ -1183,7 +1183,10 @@ fn s2_overlay_and_commit_preserve_sparse_zero_clusters() {
         assert_eq!(zero["data"], false);
     }
     ops::snapshot_apply(&base, "before").unwrap();
-    assert_eq!(&read_all(&base, Format::Qcow2)[65536..131072], &[0x42; 65536]);
+    assert_eq!(
+        &read_all(&base, Format::Qcow2)[65536..131072],
+        &[0x42; 65536]
+    );
 }
 
 /// `commit`: the top's active layer lands in its backing and the top is
