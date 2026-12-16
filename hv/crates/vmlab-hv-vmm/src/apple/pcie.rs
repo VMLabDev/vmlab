@@ -605,7 +605,7 @@ impl BusDevice for Region {
                 match target {
                     Target::RootPort(port) => self.host.lock().ports[port].config_read(reg),
                     Target::Function(root, function) => {
-                        root.lock().config_read(0, 0, function, reg / 4)
+                        PciRoot::read_config(&root, 0, 0, function, reg / 4)
                     }
                     Target::None => u32::MAX,
                 }
@@ -650,7 +650,7 @@ impl BusDevice for Region {
                         self.host.lock().ports[port].config_write(reg, value, mask)
                     }
                     Target::Function(root, function) => {
-                        root.lock().config_write(0, 0, function, reg + within, data)
+                        PciRoot::write_config(&root, 0, 0, function, reg + within, data)
                     }
                     Target::None => {}
                 }
