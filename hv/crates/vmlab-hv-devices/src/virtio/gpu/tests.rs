@@ -63,6 +63,29 @@ fn partial_compose_reuses_released_pixels_and_preserves_held_frames() {
 }
 
 #[test]
+fn strided_transfer_visits_each_backing_entry_once() {
+    let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 65536)]).unwrap();
+    let visits = std::cell::Cell::new(0);
+    let entries = (0..MAX_ENTRIES)
+        .map(|i| ((i * 3) as u64, 3))
+        .inspect(|_| visits.set(visits.get() + 1));
+    // Start late in the list. Each pixel crosses an entry boundary and the
+    // four-byte gap can skip a whole entry. End exactly at the backing limit.
+    let rows = 2160;
+    let offset = MAX_ENTRIES * 3 - (rows - 1) * 8 - 4;
+    for row in 0..rows {
+        let addr = GuestAddress((offset + row * 8) as u64);
+        mem.write_slice(&(row as u32).to_le_bytes(), addr).unwrap();
+    }
+    let mut pixels = vec![0; rows * 4];
+    read_backing(&mem, entries, offset as u64, 8, 4, &mut pixels).unwrap();
+    assert_eq!(visits.get(), MAX_ENTRIES);
+    for (row, pixel) in pixels.chunks_exact(4).enumerate() {
+        assert_eq!(pixel, (row as u32).to_le_bytes());
+    }
+}
+
+#[test]
 fn backing_entries_are_bounded_across_resources() {
     let gpu = Gpu::new("gpu");
     let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 4096)]).unwrap();
