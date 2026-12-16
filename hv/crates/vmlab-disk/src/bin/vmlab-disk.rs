@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use vmlab_disk::Format;
 use vmlab_disk::ops;
-use vmlab_disk::qcow2::QCOW_MAGIC;
+use vmlab_disk::qcow2::probe_format;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -23,16 +23,16 @@ usage: vmlab-disk <command> [args]
 
 commands:
   create <path> --size <bytes> [--backing <path>] [--backing-format <fmt>]
-  clone <backing> <dest>
+  clone <backing> <dest> [--format raw|qcow2]
   rebase <path> --backing <path> [--format <fmt>] [--unsafe]
-  info <path>
-  resize <path> <new-size>
-  convert <src> <dest> [--snapshot <name>] [--backing <path>] [--backing-format <fmt>]
+  info <path> [--format raw|qcow2]
+  resize <path> <new-size> [--format raw|qcow2]
+  convert <src> <dest> [--snapshot <name>] [--backing <path>] [--backing-format <fmt>] [--format raw|qcow2]
   snapshot <path> --list | --create <name> | --apply <name> | --delete <name>
   commit <path>
-  read <path> <offset> <len>
-  write <path> <offset> <hex-bytes>
-  bench <path> <write|read> <total-bytes> [--chunk <bytes>] [--seed <n>]";
+  read <path> <offset> <len> [--format raw|qcow2]
+  write <path> <offset> <hex-bytes> [--format raw|qcow2]
+  bench <path> <write|read> <total-bytes> [--chunk <bytes>] [--seed <n>] [--format raw|qcow2]";
 
 fn run(args: &[String]) -> Result<(), String> {
     let cmd = args.first().ok_or_else(|| USAGE.to_string())?;
@@ -68,6 +68,13 @@ fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let path = positional.first().map(PathBuf::from);
+    let input_format = |path: &Path| match flag("--format").as_deref() {
+        Some("raw") => Ok(Format::Raw),
+        Some("qcow2") => Ok(Format::Qcow2),
+        Some(name) => Err(format!("unsupported input format {name}")),
+        None if rest.iter().any(|arg| arg == "--format") => Err("missing format".into()),
+        None => probe_format(path).map_err(str_err),
+    };
 
     match cmd.as_str() {
         "create" => {
@@ -80,7 +87,9 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "clone" => {
             let (backing, dest) = two_positional(&positional, "clone <backing> <dest>")?;
-            ops::create_linked_clone(Path::new(&backing), Path::new(&dest)).map_err(str_err)
+            let backing = Path::new(&backing);
+            ops::create_linked_clone_with_format(backing, input_format(backing)?, Path::new(&dest))
+                .map_err(str_err)
         }
         "rebase" => {
             let path = path.ok_or("rebase needs a path")?;
@@ -94,7 +103,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
         "info" => {
             let path = path.ok_or("info needs a path")?;
-            let info = ops::info(&path).map_err(str_err)?;
+            let info = ops::info_with_format(&path, input_format(&path)?).map_err(str_err)?;
             println!(
                 "{}",
                 serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?
@@ -104,19 +113,21 @@ fn run(args: &[String]) -> Result<(), String> {
         "resize" => {
             let path = path.ok_or("resize needs a path")?;
             let size = positional.get(1).ok_or("resize needs a new size")?;
-            ops::resize(&path, parse_u64(size)?).map_err(str_err)
+            ops::resize_with_format(&path, input_format(&path)?, parse_u64(size)?).map_err(str_err)
         }
         "convert" => {
             let (src, dest) = two_positional(&positional, "convert <src> <dest>")?;
             let snapshot = flag("--snapshot");
             let backing = flag("--backing").map(PathBuf::from);
             let backing_format = flag("--backing-format");
-            ops::convert(
+            ops::convert_with_format(
                 Path::new(&src),
+                input_format(Path::new(&src))?,
                 Path::new(&dest),
                 snapshot.as_deref(),
                 backing.as_deref(),
                 backing_format.as_deref(),
+                || Ok(()),
             )
             .map_err(str_err)
         }
@@ -151,13 +162,13 @@ fn run(args: &[String]) -> Result<(), String> {
             let path = path.ok_or("read needs a path")?;
             let offset = parse_u64(positional.get(1).ok_or("read needs an offset")?)?;
             let len = parse_u64(positional.get(2).ok_or("read needs a length")?)?;
-            read_cmd(&path, offset, len)
+            read_cmd(&path, input_format(&path)?, offset, len)
         }
         "write" => {
             let path = path.ok_or("write needs a path")?;
             let offset = parse_u64(positional.get(1).ok_or("write needs an offset")?)?;
             let hex = positional.get(2).ok_or("write needs hex bytes")?;
-            write_cmd(&path, offset, hex)
+            write_cmd(&path, input_format(&path)?, offset, hex)
         }
         "bench" => {
             let path = path.ok_or("bench needs a path")?;
@@ -171,7 +182,7 @@ fn run(args: &[String]) -> Result<(), String> {
                 Some(s) => parse_u64(&s)?,
                 None => 1,
             } as u8;
-            bench_cmd(&path, mode, total, chunk, seed)
+            bench_cmd(&path, input_format(&path)?, mode, total, chunk, seed)
         }
         _ => Err(USAGE.to_string()),
     }
@@ -192,21 +203,8 @@ fn two_positional(pos: &[String], usage: &str) -> Result<(String, String), Strin
     Ok((pos[0].clone(), pos[1].clone()))
 }
 
-fn open_any(path: &Path, read_only: bool) -> Result<Box<dyn vmlab_disk::DiskImage>, String> {
-    let mut magic = [0u8; 4];
-    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    use std::io::Read;
-    f.read_exact(&mut magic).map_err(|e| e.to_string())?;
-    let format = if u32::from_be_bytes(magic) == QCOW_MAGIC {
-        Format::Qcow2
-    } else {
-        Format::Raw
-    };
-    vmlab_disk::open(path, format, read_only).map_err(str_err)
-}
-
-fn read_cmd(path: &Path, offset: u64, len: u64) -> Result<(), String> {
-    let mut img = open_any(path, true)?;
+fn read_cmd(path: &Path, format: Format, offset: u64, len: u64) -> Result<(), String> {
+    let mut img = vmlab_disk::open(path, format, true).map_err(str_err)?;
     let mut buf = vec![0u8; len as usize];
     img.read_at(offset, &mut buf).map_err(str_err)?;
     for (i, chunk) in buf.chunks(16).enumerate() {
@@ -235,7 +233,14 @@ fn read_cmd(path: &Path, offset: u64, len: u64) -> Result<(), String> {
 /// printing throughput. `read` verifies the pattern `write` laid down.
 /// The pattern is deterministic so tests can check the bytes (see the
 /// `bench_fill` copy in tests/s2_qemuimg.rs).
-fn bench_cmd(path: &Path, mode: &str, total: u64, chunk: u64, seed: u8) -> Result<(), String> {
+fn bench_cmd(
+    path: &Path,
+    format: Format,
+    mode: &str,
+    total: u64,
+    chunk: u64,
+    seed: u8,
+) -> Result<(), String> {
     let write = match mode {
         "write" => true,
         "read" => false,
@@ -245,7 +250,7 @@ fn bench_cmd(path: &Path, mode: &str, total: u64, chunk: u64, seed: u8) -> Resul
     let mut buf = vec![0u8; chunk];
     let mut expect = vec![0u8; chunk];
     let t0 = std::time::Instant::now();
-    let mut img = open_any(path, !write)?;
+    let mut img = vmlab_disk::open(path, format, !write).map_err(str_err)?;
     let mut done = 0u64;
     while done < total {
         let n = chunk.min((total - done) as usize);
@@ -280,9 +285,9 @@ fn bench_fill(buf: &mut [u8], chunk_index: u64, seed: u8) {
     }
 }
 
-fn write_cmd(path: &Path, offset: u64, hex: &str) -> Result<(), String> {
+fn write_cmd(path: &Path, format: Format, offset: u64, hex: &str) -> Result<(), String> {
     let bytes = decode_hex(hex)?;
-    let mut img = open_any(path, false)?;
+    let mut img = vmlab_disk::open(path, format, false).map_err(str_err)?;
     img.write_at(offset, &bytes).map_err(str_err)?;
     img.flush().map_err(str_err)
 }
