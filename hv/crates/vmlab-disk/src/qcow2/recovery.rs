@@ -81,7 +81,7 @@ impl Qcow2Image {
         // Extending the file can itself require more refcount coverage.
         let mut blocks = eof.div_ceil(rbe);
         let (first, table_clusters) = loop {
-            let table_clusters = (blocks * 8).div_ceil(self.cluster_size).max(1);
+            let table_clusters = self.refcount_table_size_clusters(blocks)?;
             let span = table_clusters + blocks;
             let mut first = 0;
             for &cluster in counts.keys() {
