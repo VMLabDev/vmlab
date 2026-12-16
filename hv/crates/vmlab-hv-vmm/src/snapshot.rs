@@ -21,6 +21,7 @@
 //! state the snapshot recorded.
 
 mod audit;
+pub(crate) mod cpu;
 pub mod format;
 
 use std::sync::Arc;
@@ -29,7 +30,7 @@ use std::time::Duration;
 use kvm_bindings::{
     KVM_IRQCHIP_IOAPIC, KVM_IRQCHIP_PIC_MASTER, KVM_IRQCHIP_PIC_SLAVE, Msrs, kvm_clock_data,
     kvm_fpu, kvm_irqchip, kvm_lapic_state, kvm_mp_state, kvm_msr_entry, kvm_pit_state2, kvm_regs,
-    kvm_sregs, kvm_vcpu_events, kvm_xsave,
+    kvm_sregs, kvm_vcpu_events,
 };
 use kvm_ioctls::VcpuFd;
 use parking_lot::Mutex;
@@ -731,7 +732,17 @@ pub(crate) fn save_kernel_state(
         sections.push((p("regs"), to_json(&fd.get_regs().map_err(io)?)?));
         sections.push((p("sregs"), to_json(&fd.get_sregs().map_err(io)?)?));
         sections.push((p("fpu"), encode_fpu(&fd.get_fpu().map_err(io)?)));
-        sections.push((p("xsave"), encode_xsave(&fd.get_xsave().map_err(io)?)));
+        if let Some(pdptrs) = cpu::save_pdptrs(&shared.kvm.kvm, &fd)? {
+            sections.push((p("pdptrs"), to_json(&pdptrs)?));
+        }
+        let (xsave, xsave_extended) = cpu::save_xsave(vm, &fd)?;
+        sections.push((p("xsave"), xsave));
+        if !xsave_extended.is_empty() {
+            sections.push((p("xsave-extended"), xsave_extended));
+        }
+        if let Some(nested) = cpu::save_nested(&shared.kvm.kvm, &fd)? {
+            sections.push((p("nested"), nested));
+        }
         sections.push((p("xcrs"), to_json(&fd.get_xcrs().map_err(io)?)?));
         sections.push((p("debugregs"), to_json(&fd.get_debug_regs().map_err(io)?)?));
         let hyperv = crate::hyperv::snapshot_msr_indices(&shared.kvm.kvm, &fd)
@@ -1363,25 +1374,6 @@ fn decode_fpu(bytes: &[u8]) -> Result<kvm_fpu, SnapshotError> {
     Ok(fpu)
 }
 
-fn encode_xsave(xsave: &kvm_xsave) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4096);
-    for word in &xsave.region {
-        out.extend_from_slice(&word.to_le_bytes());
-    }
-    out
-}
-
-fn decode_xsave(bytes: &[u8]) -> Result<kvm_xsave, SnapshotError> {
-    let mut xsave = kvm_xsave::default();
-    if bytes.len() != 4096 {
-        return Err(SnapshotError::Internal("bad xsave state".into()));
-    }
-    for (i, word) in xsave.region.iter_mut().enumerate() {
-        *word = u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
-    }
-    Ok(xsave)
-}
-
 fn encode_msrs(fd: &VcpuFd, indices: &[u32], required: &[u32]) -> Result<Vec<u8>, SnapshotError> {
     let mut entries = Vec::new();
     for &index in indices {
@@ -1532,10 +1524,36 @@ pub(crate) fn restore_kernel_state(
                 .map_err(|e| SnapshotError::Incompatible(format!("invalid snapshot CPUID: {e}")))?;
             fd.set_cpuid2(&cpuid).map_err(io)?;
         }
+        // Out of any live nested state before anything else goes in: KVM
+        // refuses a waiting-for-SIPI state in VMX root, and leaving a
+        // nested guest later would overwrite the restored registers.
+        let nested_format = cpu::leave_nested(&shared.kvm.kvm, &fd)?;
+        let nested = cpu::nested_to_restore(sections.get(&p("nested")), nested_format)?;
+        let mut entries = decode_msrs(get("msrs")?)?;
         let mp_state: kvm_mp_state = from_json(get("mp_state")?, "mp_state")?;
         fd.set_mp_state(mp_state).map_err(io)?;
+        if nested.is_some()
+            && let Some(control) = entries.iter().find(|entry| entry.index == 0x3a)
+        {
+            // IA32_FEATURE_CONTROL before the VMX state that relies on it.
+            let msrs = Msrs::from_entries(&[*control])
+                .map_err(|e| SnapshotError::Internal(format!("building the MSR list: {e}")))?;
+            if fd.set_msrs(&msrs).map_err(io)? != 1 {
+                return Err(SnapshotError::Internal(format!(
+                    "vcpu {id}: restoring IA32_FEATURE_CONTROL"
+                )));
+            }
+        }
         let sregs: kvm_sregs = from_json(get("sregs")?, "sregs")?;
-        fd.set_sregs(&sregs).map_err(io)?;
+        let pdptrs = sections
+            .get(&p("pdptrs"))
+            .map(|bytes| from_json(bytes, "pdptrs"))
+            .transpose()?;
+        // EFER.SVME and CR4 first: the nested state is checked against them.
+        cpu::restore_sregs(&shared.kvm.kvm, &fd, &sregs, pdptrs)?;
+        if let Some(nested) = &nested {
+            cpu::restore_nested(&fd, nested)?;
+        }
         let regs: kvm_regs = from_json(get("regs")?, "regs")?;
         fd.set_regs(&regs).map_err(io)?;
         if let Some(bytes) = sections.get(&p("xcrs")) {
@@ -1547,14 +1565,12 @@ pub(crate) fn restore_kernel_state(
         }
         let fpu = decode_fpu(get("fpu")?)?;
         fd.set_fpu(&fpu).map_err(io)?;
-        let xsave = decode_xsave(get("xsave")?)?;
-        // SAFETY: the value is a zero-initialised kvm_xsave with only the
-        // fixed 4096-byte region filled; the ioctl's size argument is that
-        // same 4096-byte struct, so the kernel never reads the tail.
-        unsafe {
-            fd.set_xsave(&xsave).map_err(io)?;
-        }
-        let mut entries = decode_msrs(get("msrs")?)?;
+        cpu::restore_xsave(
+            vm,
+            &fd,
+            get("xsave")?,
+            sections.get(&p("xsave-extended")).unwrap_or_default(),
+        )?;
         let deadline = entries.iter().find(|entry| entry.index == 0x6e0).copied();
         entries.retain(|entry| entry.index != 0x6e0);
         if let Some(tsc) = &tsc {

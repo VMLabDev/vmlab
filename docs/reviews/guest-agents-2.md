@@ -446,12 +446,10 @@ states. They are listed so that the lead can decide.
   and skips conflicting replays without changing the negotiated version or
   closing the stream. Matching replays still reach the watcher. The event
   cap now allows exactly `MAX_CTL_LINE` bytes before the newline.
-- N7. The Windows boot identity falls back to `LastBootUpTime` when the
-  `BootId` registry value is missing (`src/labd/boot_id.rs`, the `WINDOWS`
-  probes). That value is the clock less the uptime, so a `set_time` (which
-  `boot_clock.rs` sends on a fresh handshake past 2 s of drift) changes it
-  and `wait_rebooted` can see a reboot that did not happen. Which Windows
-  releases lack `BootId` was not checked.
+- N7. Fixed in #2585. Windows boot identity now uses only the registry
+  `BootId`. If the counter is unavailable, the probe fails and
+  `wait_rebooted` retries. A clock correction could change the former WMI
+  `LastBootUpTime` fallback and falsely signal a reboot.
 - N8. Fixed in #2314 along with first-pass N7. `ReadDir` previously
   skipped iterator and metadata errors, making entries appear absent to
   the syncer. The cursor now reports either failure until closed.

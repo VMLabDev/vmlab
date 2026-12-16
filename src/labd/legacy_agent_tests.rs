@@ -15,6 +15,25 @@ use super::vm_agent::{AgentHandle, SessionEvent};
 
 const BUDGET: Duration = Duration::from_secs(12);
 
+#[test]
+fn dos_exec_and_startup_registration() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let bin = dir.path().join("dos_support");
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let status = Command::new(cc)
+        .args(["-std=c89", "-Wall", "-Wextra", "-Werror", "-o"])
+        .arg(&bin)
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/guest/agent-legacy/tests/dos_support.c"
+        ))
+        .status()?;
+    ensure!(status.success(), "DOS support test did not compile");
+    let status = Command::new(bin).current_dir(dir.path()).status()?;
+    ensure!(status.success(), "DOS support test failed");
+    Ok(())
+}
+
 fn build(dir: &Path) -> Result<PathBuf> {
     build_with(dir, &[])
 }
