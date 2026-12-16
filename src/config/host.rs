@@ -24,7 +24,7 @@ pub const APPLE_SMC_OSK_REQUIRED: &str = "apple_smc = true requires host.apple_s
     See docs/manual/pages/reference/host-config.wcl (Apple SMC OSK)";
 
 /// A host-supplied key. Debug output must never expose its contents.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AppleSmcOsk(String);
 
 impl std::fmt::Debug for AppleSmcOsk {
@@ -49,7 +49,7 @@ impl AppleSmcOsk {
 
 /// The pre-shared key that authenticates cross-host trunks (§9.2). Debug
 /// output must never expose its contents.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TrunkPsk(String);
 
 impl std::fmt::Debug for TrunkPsk {
@@ -90,7 +90,7 @@ impl TrunkPsk {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     /// Repository names or slash-terminated namespaces trusted for host scripts.
     pub trusted_template_repositories: Vec<String>,
@@ -282,6 +282,15 @@ fn valid_trust_entry(entry: &str) -> bool {
 }
 
 impl HostConfig {
+    /// Recheck sensitive settings at use without mixing revisions in a lab.
+    pub(crate) fn current(&self) -> Result<Self> {
+        let current = Self::load_default()?;
+        if self != &current {
+            anyhow::bail!("host configuration changed. Run `vmlab down`, then `vmlab up`");
+        }
+        Ok(current)
+    }
+
     /// Load from the XDG config dir; absent file = all defaults.
     pub fn load_default() -> Result<Self> {
         Self::load(&crate::paths::config_dir().join("config.wcl"))

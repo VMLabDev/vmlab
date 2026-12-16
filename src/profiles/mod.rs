@@ -153,7 +153,7 @@ impl Profile {
 
 /// One guest OS profile. Every field is optional: `custom` assumes nothing
 /// (PRD §5.3) and the QEMU defaults apply for whatever stays unset.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Profile {
     pub name: String,
     pub family: Option<GuestOs>,
@@ -226,7 +226,7 @@ pub struct Profile {
 }
 
 /// The full profile set: shipped profiles plus user overrides/extensions.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileSet {
     profiles: BTreeMap<String, Profile>,
 }

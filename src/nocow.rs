@@ -175,6 +175,10 @@ pub fn decide_on_host(machine: &str, dir: &Path) -> Result<Plan, String> {
         machine,
         dir,
     )?;
+    decide(machine, dir, enabled)
+}
+
+fn decide(machine: &str, dir: &Path, enabled: bool) -> Result<Plan, String> {
     plan(&HostFs, dir, enabled).map_err(|e| {
         format!(
             "warning: {machine}: cannot tell whether {} needs NOCOW: {e}",
@@ -202,8 +206,8 @@ fn enabled_by(
 /// Decide and apply NOCOW for a machine's disk directory, returning what to
 /// say about it: the [`Plan::describe`] line once the flag is set, or a
 /// `warning:` line when it could not be.
-pub fn prepare(machine: &str, dir: &Path) -> Option<String> {
-    let plan = match decide_on_host(machine, dir) {
+pub fn prepare(machine: &str, dir: &Path, enabled: bool) -> Option<String> {
+    let plan = match decide(machine, dir, enabled) {
         Ok(plan) => plan,
         Err(warning) => return Some(warning),
     };

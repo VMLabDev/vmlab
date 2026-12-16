@@ -55,6 +55,23 @@ pub(crate) struct TermState {
     pub ended: Option<String>,
 }
 
+impl TermState {
+    /// A partial UTF-8 scalar can occupy at most the last three bytes.
+    /// Only hide it while the shell can still complete it.
+    fn decodable(&self) -> &[u8] {
+        if self.ended.is_none() {
+            let start = self.buf.len().saturating_sub(3);
+            let suffix = &self.buf[start..];
+            if let Some(i) = suffix.iter().rposition(|b| b & 0xc0 != 0x80)
+                && std::str::from_utf8(&suffix[i..]).is_err_and(|e| e.error_len().is_none())
+            {
+                return &self.buf[..start + i];
+            }
+        }
+        &self.buf
+    }
+}
+
 impl TerminalHandle {
     pub(crate) fn new(machine: String, rt: tokio::runtime::Handle, session: AgentSession) -> Self {
         TerminalHandle {
@@ -70,12 +87,39 @@ impl TerminalHandle {
 
     /// Send raw bytes to the shell.
     pub fn send(&self, text: &str) -> Result<(), String> {
-        let st = self.state.lock().expect("term state");
+        self.send_with_timeout(text, Duration::from_secs(30))
+    }
+
+    fn send_with_timeout(&self, text: &str, timeout: Duration) -> Result<(), String> {
+        let mut st = self.state.lock().expect("term state");
         let Some(session) = st.session.as_ref() else {
             return Err(format!("{}: terminal session is closed", self.machine));
         };
-        super::cancel::block_on(&self.rt, session.send(text.as_bytes()))
-            .map_err(|e| format!("{e:#}"))
+        let sender = session.sender();
+        let result = super::cancel::block_on(&self.rt, async {
+            tokio::time::timeout(timeout, async {
+                // Never cancel a partial frame on the shared agent socket.
+                // Keep at most one chunk alive past the deadline.
+                for chunk in text.as_bytes().chunks(vmlab_agent_proto::MAX_PAYLOAD) {
+                    let sender = sender.clone();
+                    let bytes = chunk.to_vec();
+                    tokio::spawn(async move { sender.send(&bytes).await }).await??;
+                }
+                anyhow::Ok(())
+            })
+            .await
+        });
+        match result {
+            Ok(sent) => sent.map_err(|e| format!("{e:#}")),
+            Err(_) => {
+                // Drop wakes a credit waiter and schedules Close without
+                // waiting on a possibly stalled socket. Input may be partial.
+                st.session = None;
+                let why = format!("terminal send timed out after {}s", timeout.as_secs());
+                st.ended = Some(why.clone());
+                Err(format!("{}: {why}", self.machine))
+            }
+        }
     }
 
     /// Send a line: `text` + carriage return (what a PTY expects from Enter;
@@ -90,24 +134,9 @@ impl TerminalHandle {
     pub fn read(&self) -> String {
         let mut st = self.state.lock().expect("term state");
         self.pump(&mut st, Duration::from_millis(50));
-        let mut text = String::new();
-        let mut consumed = 0;
-        for chunk in st.buf.utf8_chunks() {
-            text.push_str(chunk.valid());
-            consumed += chunk.valid().len();
-            let invalid = chunk.invalid();
-            if invalid.is_empty() {
-                continue;
-            }
-            if st.ended.is_none()
-                && consumed + invalid.len() == st.buf.len()
-                && std::str::from_utf8(invalid).is_err_and(|error| error.error_len().is_none())
-            {
-                break;
-            }
-            text.push(char::REPLACEMENT_CHARACTER);
-            consumed += invalid.len();
-        }
+        let bytes = st.decodable();
+        let consumed = bytes.len();
+        let text = String::from_utf8_lossy(bytes).into_owned();
         st.buf.drain(..consumed);
         text
     }
@@ -117,15 +146,19 @@ impl TerminalHandle {
     /// the error carries the unmatched buffer tail for debugging.
     pub fn expect(&self, pattern: &str, timeout_secs: i64) -> Result<String, String> {
         let re = regex::Regex::new(pattern).map_err(|e| format!("bad pattern: {e}"))?;
-        let deadline = std::time::Instant::now() + super::script_timeout(timeout_secs, 0)?;
+        let timeout = super::script_timeout(timeout_secs, 0)?;
+        let deadline = std::time::Instant::now() + timeout;
         let mut st = self.state.lock().expect("term state");
+        if timeout.is_zero() {
+            self.pump(&mut st, Duration::ZERO);
+        }
         // How much of the buffer the last scan covered with no match: the
         // same bytes are not scanned a second time.
         let mut scanned = None;
         loop {
             if scanned != Some(st.buf.len()) {
                 // Borrowed, not copied, while the output is valid UTF-8.
-                let text = String::from_utf8_lossy(&st.buf);
+                let text = String::from_utf8_lossy(st.decodable());
                 if let Some(found) = re.find(&text) {
                     let end = found.end();
                     let raw_end = match text {
@@ -145,13 +178,14 @@ impl TerminalHandle {
                     tail(&st.buf)
                 ));
             }
-            let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
                 return Err(format!(
                     "{}: timed out after {timeout_secs}s waiting for /{pattern}/; tail: {:?}",
                     self.machine,
                     tail(&st.buf)
                 ));
-            };
+            }
             self.pump(&mut st, remaining.min(Duration::from_millis(500)));
         }
     }
@@ -198,7 +232,12 @@ impl TerminalHandle {
             return;
         };
         let mut remaining = wait;
-        loop {
+        let limit = if wait.is_zero() {
+            session.pending_events()
+        } else {
+            usize::MAX
+        };
+        for _ in 0..limit {
             let started = std::time::Instant::now();
             let ev = super::cancel::block_on(&self.rt, async {
                 tokio::time::timeout(remaining, session.recv()).await
@@ -227,11 +266,6 @@ impl TerminalHandle {
                         return;
                     }
                     st.buf.extend(b);
-                    // Keep draining, but only within the original window.
-                    remaining = remaining.saturating_sub(started.elapsed());
-                    if remaining.is_zero() {
-                        return;
-                    }
                 }
                 Ok(Some(SessionEvent::Exited(code))) => {
                     st.ended = Some(format!("shell exited with code {code}"));
@@ -245,6 +279,12 @@ impl TerminalHandle {
                 }
                 // A terminal ends by exiting, not by an output EOF.
                 Ok(Some(SessionEvent::Eof)) => {}
+            }
+            if !wait.is_zero() {
+                remaining = remaining.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    return;
+                }
             }
         }
     }
@@ -310,6 +350,25 @@ mod tests {
         term.close();
         assert_eq!(term.read(), "�");
         assert_eq!(term.read(), "");
+    }
+
+    #[tokio::test]
+    async fn expect_dot_waits_for_the_end_of_a_split_character() {
+        let term = TerminalHandle {
+            machine: "vm".into(),
+            rt: tokio::runtime::Handle::current(),
+            state: Arc::new(Mutex::new(TermState {
+                session: None,
+                buf: b"\xffok\xe2\x82".to_vec(),
+                ended: None,
+            })),
+        };
+        assert!(term.expect("ok.", 0).unwrap_err().contains("timed out"));
+        term.state.lock().unwrap().buf.extend(b"\xac\xf0\x9f\x92");
+        assert_eq!(term.expect("ok.", 0).unwrap(), "�ok€");
+        assert!(term.expect("�", 0).is_err());
+        term.close();
+        assert_eq!(term.expect("�", 0).unwrap(), "�");
     }
 
     #[tokio::test]
@@ -421,17 +480,45 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_interrupts_terminal_close_but_the_guest_gets_close() {
-        use crate::scripting::cancel;
-        use tokio_util::sync::CancellationToken;
-
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
+    fn zero_timeout_checks_all_queued_frames() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (_agent, session, _peer) = open_flood(&rt);
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while session.pending_events() < 2 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
             .unwrap();
+        });
+        let term = TerminalHandle::new("box".into(), rt.handle().clone(), session);
+        let text = term.expect("x+", 0).unwrap();
+        assert!(text.len() >= 2 * MAX_PAYLOAD);
+    }
+
+    #[test]
+    fn send_ends_the_session_when_the_guest_withholds_credit() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (_agent, session, peer) = open_flood(&rt);
+        let term = TerminalHandle::new("box".into(), rt.handle().clone(), session);
+        // This peer accepts data but never returns any input credit.
+        term.send(&"a".repeat(INITIAL_WINDOW as usize)).unwrap();
+        let err = term
+            .send_with_timeout("b", Duration::from_millis(50))
+            .unwrap_err();
+        assert!(err.contains("send timed out"), "{err}");
+        assert!(term.send_line("c").unwrap_err().contains("closed"));
+        let end = rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), peer).await });
+        assert_eq!(end.unwrap().unwrap(), FloodEnd::ClosedByHost);
+    }
+
+    fn open_flood(
+        rt: &tokio::runtime::Runtime,
+    ) -> (AgentHandle, AgentSession, tokio::task::JoinHandle<FloodEnd>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agent.sock");
-        let (_agent, session, peer) = rt.block_on(async {
+        rt.block_on(async {
             let listener = tokio::net::UnixListener::bind(&path).unwrap();
             let peer = tokio::spawn(flooding_agent(listener, u64::MAX));
             let agent = AgentHandle::connect(&path, Duration::from_secs(5))
@@ -442,7 +529,19 @@ mod tests {
                 .await
                 .unwrap();
             (agent, session, peer)
-        });
+        })
+    }
+
+    #[test]
+    fn cancellation_interrupts_terminal_close_but_the_guest_gets_close() {
+        use crate::scripting::cancel;
+        use tokio_util::sync::CancellationToken;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (_agent, session, peer) = open_flood(&rt);
         let term = TerminalHandle::new("box".into(), rt.handle().clone(), session);
         let token = CancellationToken::new();
         let _entered = cancel::enter(token.clone(), None);
