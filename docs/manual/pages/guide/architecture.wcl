@@ -29,6 +29,13 @@ page guide_architecture {
     li "**The CLI.** It connects to the supervisor for discovery and host-scoped verbs, then talks directly to the lab daemon's socket for anything lab-scoped. Nothing proxies the hot path."
   }
 
+  p <<DOC
+    SIGTERM, SIGINT or SIGHUP asks either daemon to shut down cleanly.
+    When the whole scope receives the signal, managed hypervisors wait for
+    their daemon to stop the guests. If shutdown hangs, sending a second
+    signal forces the daemon to exit and can interrupt pending writes.
+  DOC
+
   diagram {
     width = 560  height = 330
     layout = :layered  layer_gap = 34.0  node_gap = 46.0
