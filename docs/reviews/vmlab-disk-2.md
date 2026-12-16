@@ -460,7 +460,9 @@ says what was measured. The numbering continues the first review's notes.
   this needs a clean version 3 image and a snapshot operation. No vmlab path
   opens an image for writing that it did not make, so I found no way to
   reach it.
-- N19. A snapshot without a recorded disk size keeps the current size when
+- N19. Fixed in #2603. Growth checks every snapshot before changing the
+  image and refuses if any snapshot lacks its disk size.
+  Original finding follows. A snapshot without a recorded disk size keeps the current size when
   it is applied (the fix of F4). After `resize_grow` that size is the new
   one, and the L1 table of the snapshot is from the old one. The vmstate of
   the snapshot is then inside the disk (the cause of F5), and a backing file
@@ -468,7 +470,9 @@ says what was measured. The numbering continues the first review's notes.
   resize a version 2 image that has snapshots for this reason, and
   `resize_grow` (`qcow2/mod.rs:1345-1380`) has no such check. It needs a
   snapshot entry of an old QEMU, a resize and an apply.
-- N20. `resize_grow` zeroes the tail of the last old cluster only when the
+- N20. Fixed in #2603. Growth clears newly visible bytes of a mapped
+  cluster regardless of the current backing file's length.
+  Original finding follows. `resize_grow` zeroes the tail of the last old cluster only when the
   backing file is longer than the old size now (`qcow2/mod.rs:1366-1372`).
   A cluster that was copied from a longer backing file before a rebase onto
   a shorter one keeps those bytes past the old size, and a grow then shows

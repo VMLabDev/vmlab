@@ -719,6 +719,11 @@ the chain. Use the disk CLI's `--format raw` for guest-controlled raw input
 to clone, inspect, resize, convert, read, write or benchmark an image.
 Automatic detection is for trusted unlabelled images only.
 
+New space on a grown qcow2 disk reads as zeros, including after a rebase.
+`vmlab-disk` refuses growth if any internal snapshot lacks a recorded disk
+size. Restoring such a snapshot would keep the larger size and could expose
+saved VM state or backing data to the guest.
+
 For raw and qcow2 images, `vmlab-disk` holds an exclusive advisory file lock
 while writing. A second writable open by the hypervisor or the disk CLI
 fails immediately. Read-only inspection remains available and may see
