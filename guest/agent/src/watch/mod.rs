@@ -13,8 +13,8 @@
 //! set would otherwise be an unbounded allocation. Every way coverage can be
 //! lost — the cap, a platform event queue overflowing, a subtree that vanished
 //! without per-child events — collapses to the same [`WatchRecord::Rescan`],
-//! and the host stat-walks. The one thing that does *not* degrade to a rescan
-//! is the watch root itself vanishing: that fails the channel by name, so the
+//! and the host stat-walks. A Linux unmount breaks the channel so the host
+//! reopens watches on the exposed tree. A vanished root fails by name so the
 //! resulting halt can say *the workspace directory is gone* rather than *the
 //! guest deleted 4 000 files*.
 
