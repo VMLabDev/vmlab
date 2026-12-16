@@ -1476,8 +1476,17 @@ impl ContainerInstance {
         self.agent.drop().await;
         control.resume().await?;
         self.reconnect_agent_after_load().await;
-        if let Ok(ctl) = self.ctl().await {
-            ctl.send(&CtlCommand::Resync).await?;
+        // The guest is running. A failed replay request must not trigger
+        // the failed-load cleanup in restore_online.
+        let resync = match self.ctl().await {
+            Ok(ctl) => ctl.send(&CtlCommand::Resync).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = resync {
+            tracing::warn!(
+                "{}: snapshot restored, but could not request cinit resync: {error:#}",
+                self.cfg.name
+            );
         }
         Ok(())
     }
