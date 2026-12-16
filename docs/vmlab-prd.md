@@ -1419,6 +1419,9 @@ events before spawning the lab daemon. Readiness is two-stage — process
 started, then the first passing healthcheck (when declared) — and gates
 `depends_on` waves. When a healthcheck exits or times out, cinit kills
 any remaining probe processes, including children in separate sessions.
+An online restore clears the cached health verdict when the snapshot loads.
+For a container with a healthcheck, health is unknown and `is_healthy()`
+returns false until cinit replays a verdict or reports a new one.
 Events `container.starting/ready/stopped/crashed/unhealthy`
 are bindable with `on {}`. After the micro-VM exits, the daemon waits up to
 five seconds for that run's exit code or ctl channel closure. Unless a stop

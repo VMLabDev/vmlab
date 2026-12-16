@@ -466,10 +466,10 @@ rather than faults.
   then fires the old run's `on_ready` when the new run is ready, so
   `container.ready` is emitted twice. The agent poller has the same shape
   with one second. vmlab-hv boots a micro-VM in less than a second.
-- M3. `restore_online` asks cinit for a replay (`:1266-1268`) and does not
-  clear `healthy` first. A snapshot taken before the first health report
-  replays no `health` event, so the host keeps the verdict of the time
-  after the snapshot.
+- M3. Fixed in card #2570. After a successful load, `restore_online`
+  clears the cached verdict before resuming the guest. If cinit has no
+  health report to replay, a checked container stays of unknown health
+  until its next report.
 - M4. The record of the image a scratch layer was made over is written with
   `std::fs::write` (`:872`, `:876`), not by a rename. A crash between the
   create and the write leaves an empty file, and every later start refuses
