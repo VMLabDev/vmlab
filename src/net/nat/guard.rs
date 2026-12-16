@@ -13,7 +13,9 @@
 //!
 //! Labs of one worktree family run clones of the same guests, so no NAT flow
 //! may land on the host itself: loopback, the unspecified address, and every
-//! address on a host interface. Otherwise a worktree guest reaches the main
+//! address on a host interface. Multicast can also reach host listeners.
+//! Without a current interface list only the exposed services are allowed.
+//! Otherwise a worktree guest reaches the main
 //! lab's port forwards through the host's LAN address, and its own clone
 //! answers.
 //!
@@ -62,14 +64,13 @@ pub fn is_host_address(dst: Ipv4Addr, host_addrs: &HashSet<Ipv4Addr>) -> bool {
     is_loopback(dst) || host_addrs.contains(&dst)
 }
 
-/// Whether a new flow to `dst` is refused, given the host's addresses the
-/// guard covers: all of them under worktree isolation, none (loopback
-/// alone) outside it.
+/// Whether worktree isolation refuses a new flow. A failed address read
+/// leaves no destination known safe except an exposed service.
 /// `exposed` are the lab's own host services, TCP ports on `127.0.0.1`.
 pub fn refuses(
     dst: Ipv4Addr,
     kind: FlowKind,
-    host_addrs: &HashSet<Ipv4Addr>,
+    host_addrs: Option<&HashSet<Ipv4Addr>>,
     exposed: &[u16],
 ) -> bool {
     if let FlowKind::Tcp { port } = kind
@@ -78,25 +79,29 @@ pub fn refuses(
     {
         return false;
     }
-    is_host_address(dst, host_addrs)
+    dst.is_multicast() || host_addrs.is_none_or(|addrs| is_host_address(dst, addrs))
 }
 
 /// Every IPv4 address, and broadcast address, on the host's interfaces.
-pub fn host_addresses() -> HashSet<Ipv4Addr> {
-    let Ok(addrs) = nix::ifaddrs::getifaddrs() else {
-        tracing::warn!("worktree isolation: cannot list the host's interface addresses");
-        return HashSet::new();
-    };
-    addrs
+pub fn host_addresses() -> Option<HashSet<Ipv4Addr>> {
+    let addrs = nix::ifaddrs::getifaddrs()
+        .inspect_err(|error| {
+            tracing::warn!(%error, "worktree isolation: cannot list host addresses, refusing new NAT flows");
+        })
+        .ok()?;
+    let addresses = addrs
         .flat_map(|ifa| [ifa.address, ifa.broadcast])
         .flatten()
         .filter_map(|a| a.as_sockaddr_in().map(|sin| sin.ip()))
-        .collect()
+        .collect();
+    Some(addresses)
 }
 
 /// Where the guard reads the host's addresses from: [`host_addresses`],
 /// replaced only by tests.
-pub type AddressSource = Box<dyn Fn() -> HashSet<Ipv4Addr> + Send + Sync>;
+pub type AddressSource = Box<dyn Fn() -> Option<HashSet<Ipv4Addr>> + Send + Sync>;
+
+type Snapshot = Option<Arc<HashSet<Ipv4Addr>>>;
 
 /// What the lab itself pointed at the host: asked for a new flow before it
 /// is refused, and a `true` admits it. Outside isolation this is the target
@@ -108,7 +113,7 @@ pub struct HostGuard {
     read: AddressSource,
     /// `None` under worktree isolation, which grants nothing.
     grant: Option<Grant>,
-    cache: Mutex<Option<(Instant, Arc<HashSet<Ipv4Addr>>)>>,
+    cache: Mutex<Option<(Instant, Snapshot)>>,
     /// The lab's own host services on this segment, shared with the
     /// segment's services so a port exposed later is admitted from then on.
     exposed: Arc<Mutex<Vec<u16>>>,
@@ -127,7 +132,7 @@ impl HostGuard {
     pub fn loopback(exposed: Arc<Mutex<Vec<u16>>>, grant: Grant) -> Self {
         Self {
             grant: Some(grant),
-            ..Self::with_source(exposed, Box::new(HashSet::new))
+            ..Self::with_source(exposed, Box::new(|| Some(HashSet::new())))
         }
     }
 
@@ -149,12 +154,12 @@ impl HostGuard {
 
     /// The host's addresses, re-read when the last read is older than
     /// [`REFRESH`].
-    fn addresses(&self) -> Arc<HashSet<Ipv4Addr>> {
+    fn addresses(&self) -> Snapshot {
         let mut cache = self.cache.lock_recover();
         match &*cache {
             Some((at, addrs)) if at.elapsed() < REFRESH => addrs.clone(),
             _ => {
-                let addrs = Arc::new((self.read)());
+                let addrs = (self.read)().map(Arc::new);
                 *cache = Some((Instant::now(), addrs.clone()));
                 addrs
             }
@@ -163,10 +168,18 @@ impl HostGuard {
 
     /// Whether the engine must refuse a new flow to `dst`.
     pub fn refuses(&self, dst: Ipv4Addr, kind: FlowKind) -> bool {
-        let refused = refuses(dst, kind, &self.addresses(), &self.exposed.lock_recover())
-            && !self.grant.as_ref().is_some_and(|grant| grant(dst, kind));
+        if self.grant.is_some() && !is_loopback(dst) {
+            return false;
+        }
+        let addresses = self.addresses();
+        let refused = refuses(
+            dst,
+            kind,
+            addresses.as_deref(),
+            &self.exposed.lock_recover(),
+        ) && !self.grant.as_ref().is_some_and(|grant| grant(dst, kind));
         if refused {
-            tracing::debug!(%dst, ?kind, "nat: refusing a flow to a host address");
+            tracing::debug!(%dst, ?kind, "nat: host guard refused a flow");
         }
         refused
     }
@@ -217,10 +230,13 @@ mod tests {
             FlowKind::Udp { port: 53 },
             FlowKind::Icmp,
         ] {
-            assert!(refuses(LAN, kind, &host(), &[]), "{kind:?}");
-            assert!(refuses(Ipv4Addr::LOCALHOST, kind, &host(), &[]), "{kind:?}");
+            assert!(refuses(LAN, kind, Some(&host()), &[]), "{kind:?}");
             assert!(
-                !refuses(Ipv4Addr::new(93, 184, 216, 34), kind, &host(), &[]),
+                refuses(Ipv4Addr::LOCALHOST, kind, Some(&host()), &[]),
+                "{kind:?}"
+            );
+            assert!(
+                !refuses(Ipv4Addr::new(93, 184, 216, 34), kind, Some(&host()), &[]),
                 "{kind:?}"
             );
         }
@@ -233,19 +249,24 @@ mod tests {
     fn an_exposed_host_service_is_reachable_on_loopback_by_tcp_only() {
         let exposed = [44445];
         let tcp = FlowKind::Tcp { port: 44445 };
-        assert!(!refuses(Ipv4Addr::LOCALHOST, tcp, &host(), &exposed));
-        assert!(refuses(LAN, tcp, &host(), &exposed));
-        assert!(refuses(Ipv4Addr::new(127, 0, 0, 2), tcp, &host(), &exposed));
+        assert!(!refuses(Ipv4Addr::LOCALHOST, tcp, Some(&host()), &exposed));
+        assert!(refuses(LAN, tcp, Some(&host()), &exposed));
+        assert!(refuses(
+            Ipv4Addr::new(127, 0, 0, 2),
+            tcp,
+            Some(&host()),
+            &exposed
+        ));
         assert!(refuses(
             Ipv4Addr::LOCALHOST,
             FlowKind::Udp { port: 44445 },
-            &host(),
+            Some(&host()),
             &exposed
         ));
         assert!(refuses(
             Ipv4Addr::LOCALHOST,
             FlowKind::Tcp { port: 44446 },
-            &host(),
+            Some(&host()),
             &exposed
         ));
     }
@@ -261,7 +282,7 @@ mod tests {
             let reads = reads.clone();
             Box::new(move || {
                 reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                current.lock_recover().clone()
+                Some(current.lock_recover().clone())
             })
         };
         let guard = HostGuard::with_source(Arc::default(), source);
@@ -271,10 +292,52 @@ mod tests {
         assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1, "cached");
 
         current.lock_recover().insert(vpn);
-        *guard.cache.lock_recover() =
-            Some((Instant::now() - REFRESH, Arc::new(HashSet::from([LAN]))));
+        guard.cache.lock_recover().as_mut().unwrap().0 -= REFRESH;
         assert!(guard.refuses(vpn, FlowKind::Tcp { port: 22 }));
         assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn failed_address_reads_close_new_flows_until_refresh_succeeds() {
+        let current = Arc::new(Mutex::new(None));
+        let source = current.clone();
+        let guard = HostGuard::with_source(
+            Arc::new(Mutex::new(vec![44445])),
+            Box::new(move || source.lock_recover().clone()),
+        );
+        let tcp = FlowKind::Tcp { port: 44445 };
+        let remote = Ipv4Addr::new(192, 0, 2, 1);
+        assert!(guard.refuses(LAN, tcp));
+        assert!(guard.refuses(remote, FlowKind::Icmp));
+        assert!(guard.refuses(Ipv4Addr::LOCALHOST, FlowKind::Udp { port: 44445 }));
+        assert!(!guard.refuses(Ipv4Addr::LOCALHOST, tcp));
+
+        let expire = || guard.cache.lock_recover().as_mut().unwrap().0 -= REFRESH;
+        *current.lock_recover() = Some(host());
+        expire();
+        assert!(!guard.refuses(remote, tcp));
+        assert!(guard.refuses(LAN, tcp));
+
+        *current.lock_recover() = None;
+        expire();
+        assert!(guard.refuses(remote, tcp), "must not use stale addresses");
+    }
+
+    #[test]
+    fn only_worktree_isolation_blocks_multicast() {
+        let isolated = HostGuard::with_source(Arc::default(), Box::new(|| Some(host())));
+        let ordinary = HostGuard::loopback(Arc::default(), Box::new(|_, _| false));
+        let udp = FlowKind::Udp { port: 5353 };
+        for dst in [
+            Ipv4Addr::new(224, 0, 0, 0),
+            Ipv4Addr::new(224, 0, 0, 251),
+            Ipv4Addr::new(239, 255, 255, 255),
+        ] {
+            assert!(isolated.refuses(dst, udp), "{dst}");
+            assert!(!ordinary.refuses(dst, udp), "{dst}");
+        }
+        assert!(!isolated.refuses(Ipv4Addr::new(223, 255, 255, 255), udp));
+        assert!(!isolated.refuses(Ipv4Addr::new(240, 0, 0, 0), udp));
     }
 
     /// Outside isolation the guard covers loopback and `0.0.0.0/8` alone: a
@@ -308,6 +371,6 @@ mod tests {
     /// The real interface list holds at least loopback's own address.
     #[test]
     fn the_host_lists_its_loopback_address() {
-        assert!(host_addresses().contains(&Ipv4Addr::LOCALHOST));
+        assert!(host_addresses().unwrap().contains(&Ipv4Addr::LOCALHOST));
     }
 }

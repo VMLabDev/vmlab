@@ -3090,7 +3090,10 @@ and Windows SIDs, so labs in the family must never share a wire or a route:
 
 - **NAT** (§9.7) refuses every new flow to a host address: `127.0.0.0/8`,
   `0.0.0.0/8`, and every address and broadcast address on a host interface,
-  re-read at most once a second so a new interface is covered. A refused TCP
+  re-read at most once a second so a new interface is covered. It also refuses
+  IPv4 multicast (`224.0.0.0/4`) because host listeners can receive it.
+  If the interface read fails, NAT refuses all new flows until a read succeeds,
+  subject to the same host service exception below. A refused TCP
   connect gets a RST; UDP and ICMP are dropped. The one exception is TCP to
   `127.0.0.1` on a port the segment exposes as a host service, which today is
   only the lab's own `smbd` behind the gateway:445 redirect. The gateway's DNS
