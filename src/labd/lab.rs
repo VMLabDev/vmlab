@@ -4666,8 +4666,7 @@ impl LabRuntime {
     pub async fn restore_all(self: &Arc<Self>, snap: &str, discard: bool) -> Result<Vec<String>> {
         let lab = Arc::clone(self);
         let snap = snap.to_string();
-        let restore =
-            tokio::spawn(async move { lab.restore_all_to_its_end(&snap, discard).await });
+        let restore = tokio::spawn(async move { lab.restore_all_to_its_end(&snap, discard).await });
         match restore.await {
             Ok(restored) => restored,
             Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
@@ -6819,7 +6818,11 @@ lab "t" {
             3,
             "{log:?}"
         );
-        assert_eq!(log.iter().filter(|l| l.ends_with(":run")).count(), 3, "{log:?}");
+        assert_eq!(
+            log.iter().filter(|l| l.ends_with(":run")).count(),
+            3,
+            "{log:?}"
+        );
         assert!(
             last_load < first_run,
             "a guest ran before the last machine was loaded: {log:?}"
@@ -6851,7 +6854,10 @@ lab "t" {
         sh.log.lock().await.clear();
 
         let error = lab.restore_all("s", false).await.unwrap_err();
-        assert!(format!("{error:#}").contains("b: the load was refused"), "{error:#}");
+        assert!(
+            format!("{error:#}").contains("b: the load was refused"),
+            "{error:#}"
+        );
         let log = sh.log.lock().await;
         assert!(log.iter().any(|l| l.ends_with(":a:run")), "{log:?}");
         assert!(!log.iter().any(|l| l.ends_with(":b:run")), "{log:?}");

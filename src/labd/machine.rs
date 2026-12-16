@@ -476,7 +476,11 @@ pub trait Machine: Send + Sync + 'static {
     /// Answers whether the guest was left paused. A machine that cannot hold
     /// its guest restores as [`restore`](Machine::restore) does, running, and
     /// answers `false`.
-    async fn restore_paused(self: Arc<Self>, lab: Arc<dyn LabServices>, snap: &str) -> Result<bool> {
+    async fn restore_paused(
+        self: Arc<Self>,
+        lab: Arc<dyn LabServices>,
+        snap: &str,
+    ) -> Result<bool> {
         self.restore(lab, snap, true).await.map(|()| false)
     }
 

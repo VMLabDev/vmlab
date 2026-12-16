@@ -2832,7 +2832,10 @@ impl super::machine::Machine for VmInstance {
     /// dropped again under its lock first, as [`load_snapshot`](Self::load_snapshot)
     /// does: one made while the guest was paused talks to the guest of
     /// before the load.
-    async fn resume_restored(self: Arc<Self>, lab: Arc<dyn super::machine::LabServices>) -> Result<()> {
+    async fn resume_restored(
+        self: Arc<Self>,
+        lab: Arc<dyn super::machine::LabServices>,
+    ) -> Result<()> {
         let control = self.running_control().await?;
         self.agent
             .rewind(std::future::ready(Ok(())), control.resume())

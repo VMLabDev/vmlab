@@ -1754,7 +1754,10 @@ impl super::machine::Machine for ContainerInstance {
         Ok(true)
     }
 
-    async fn resume_restored(self: Arc<Self>, lab: Arc<dyn super::machine::LabServices>) -> Result<()> {
+    async fn resume_restored(
+        self: Arc<Self>,
+        lab: Arc<dyn super::machine::LabServices>,
+    ) -> Result<()> {
         self.resume_after_load().await?;
         lab.machine_ready(&self.cfg.name).await;
         Ok(())
