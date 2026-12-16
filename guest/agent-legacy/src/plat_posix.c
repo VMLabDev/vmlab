@@ -155,6 +155,13 @@ void port_close(void)
     port_fd = -1;
 }
 
+unsigned long plat_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long)ts.tv_sec * 1000UL + ts.tv_nsec / 1000000L;
+}
+
 void plat_sleep_ms(int ms)
 {
     struct timespec ts;

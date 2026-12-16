@@ -8,6 +8,11 @@ profile setting — and the lab daemon drives it through the same socket and
 the same client, so readiness, `vmlab exec`, the graceful stop ladder and
 `os_info` work unchanged.
 
+The agent sends a NUL on its first idle pass and about once a second while
+idle. It measures elapsed time so coarse Windows timer ticks do not stretch
+the interval beyond the host's two-second probe. The host waits for this
+marker before sending its hello, with a timed fallback for older agents.
+
 It advertises two features, `exec` and `set_time` (§7.3).
 Every other open (terminal, fileops, tail, watch, eventlog) is refused by
 name on the channel that asked, which is

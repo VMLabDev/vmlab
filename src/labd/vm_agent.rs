@@ -357,7 +357,7 @@ struct Inner {
     /// that misses a ping had been silent says whether the guest stalled or
     /// the pong was only late.
     last_rx: std::sync::Mutex<std::time::Instant>,
-    received: watch::Sender<bool>,
+    announced: watch::Sender<bool>,
     /// Whether this connection's hello went out to a guest that had not
     /// spoken ([`Greeting::GuestFirst`]'s fallback).
     fallback_hello: AtomicBool,
@@ -660,7 +660,7 @@ pub struct AgentHandle {
 pub(super) enum Greeting {
     /// At once: every transport but ISA serial.
     HostFirst,
-    /// ISA serial: not before the guest has sent a byte, so no hello waits
+    /// ISA serial: wait for the guest's NUL announcement so no hello waits
     /// in COM1 for Windows serial mouse detection to read as a mouse ID
     /// ("VMLB" holds the `M` a Microsoft mouse answers with). With
     /// `fallback`, a guest still silent when the handshake budget runs out
@@ -697,7 +697,7 @@ impl AgentHandle {
             sock,
             closed: watch::Sender::new(false),
             last_rx: std::sync::Mutex::new(std::time::Instant::now()),
-            received: watch::Sender::new(false),
+            announced: watch::Sender::new(false),
             fallback_hello: AtomicBool::new(false),
             sessions: Mutex::new(HashMap::new()),
             open_waiters: std::sync::Mutex::new(HashMap::new()),
@@ -734,8 +734,8 @@ impl AgentHandle {
         *inner.reader.lock_recover() = Some(task);
 
         if let Greeting::GuestFirst { fallback } = greeting {
-            let mut received = inner.received.subscribe();
-            let spoke = received.wait_for(|received| *received);
+            let mut announced = inner.announced.subscribe();
+            let spoke = announced.wait_for(|announced| *announced);
             match tokio::time::timeout_at(deadline, spoke).await {
                 Ok(spoke) => {
                     spoke.context("agent channel closed before guest spoke")?;
@@ -3066,6 +3066,7 @@ impl Drop for Inner {
 }
 
 async fn reader_task(weak: Weak<Inner>, mut read_half: tokio::net::unix::OwnedReadHalf) {
+    let mut announced = false;
     let mut decoder = FrameDecoder::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -3075,7 +3076,11 @@ async fn reader_task(weak: Weak<Inner>, mut read_half: tokio::net::unix::OwnedRe
         };
         let Some(inner) = weak.upgrade() else { break };
         *inner.last_rx.lock_recover() = std::time::Instant::now();
-        inner.received.send_replace(true);
+        // Boot messages on COM1 can precede the agent's marker in this read.
+        if !announced && buf[..n].contains(&0) {
+            inner.announced.send_replace(true);
+            announced = true;
+        }
         decoder.push(&buf[..n]);
         while let Some(frame) = decoder.next_frame() {
             match frame.kind {
@@ -5163,7 +5168,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_serial_sends_nothing_until_guest_speaks() {
+    async fn legacy_serial_sends_nothing_until_guest_announces() {
         let (_mock_dir, mock_path) = mock_agent(true).await;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("serial.sock");
@@ -5177,13 +5182,14 @@ mod tests {
                 assert!(bytes.is_empty(), "host queued bytes before guest spoke");
             }
             let (mut port, _) = listener.accept().await.unwrap();
+            port.write_all(b"Booting from disk\r\n").await.unwrap();
             let mut byte = [0];
             assert!(
                 tokio::time::timeout(Duration::from_millis(100), port.read(&mut byte))
                     .await
                     .is_err()
             );
-            port.write_all(&[0]).await.unwrap();
+            port.write_all(b"Starting agent\r\n\0").await.unwrap();
             let mut agent = UnixStream::connect(mock_path).await.unwrap();
             tokio::io::copy_bidirectional(&mut port, &mut agent)
                 .await
