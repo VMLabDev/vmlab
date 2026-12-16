@@ -381,7 +381,7 @@ impl App {
                     None => self.core = Some(AppCore::new(client)?),
                 }
             }
-            Event::Packet(generation, packet) if generation == self.generation => {
+            Event::Packet(generation, packet, _ticket) if generation == self.generation => {
                 let Some(core) = &mut self.core else {
                     return Ok(());
                 };

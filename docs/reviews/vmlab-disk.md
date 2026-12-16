@@ -462,7 +462,11 @@ These have no proving test yet. Each one is from reading.
   replaced by the apply.
 - N11. **Fixed in #2546.** A linked clone records the raw or qcow2
   format used to open its base and read its virtual size.
-- N12. Every writable open of a version 2 image, and of a dirty version 3
+- N12. **Fixed in #2557.** Recovery still walks active and snapshot
+  mappings. It reuses free space for replacement refcounts and keeps the
+  old metadata intact until publication. The dirty v3 regression is
+  `dirty_v3_reopens_reuse_refcount_space`. Original finding follows.
+  Every writable open of a version 2 image, and of a dirty version 3
   image, builds a new refcount table at the end of the file
   (`qcow2/recovery.rs:49-64`). vmlab-hv sets the dirty bit at the first write
   and clears it only on a clean close (`qcow2/mod.rs:952-977`), so every

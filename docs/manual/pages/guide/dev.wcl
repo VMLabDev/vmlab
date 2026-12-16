@@ -328,6 +328,8 @@ guest work silently through the ledger with no conflict raised. It is a
 deferral, needing no developer action, and it clears itself.
 DOC
 
+  p "When Linux reports an unmount inside the guest workspace, the agent drops the watch channel. The syncer reopens it and walks the newly visible tree. Files missing across that gap do not trigger host deletions."
+
   h3 "Windows preconditions"
 
   p "The syncer reports and skips host names containing a backslash or colon, including everything under a directory with such a name. Windows would treat those characters as a path separator or an alternate data stream delimiter. Rename the file or directory on the host to sync it."

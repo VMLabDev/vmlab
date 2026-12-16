@@ -474,9 +474,9 @@ consequences that the lead may want stated.
   backslash or colon before transfer. Probes and applies check remembered
   paths too. Covered by `windows_checks_old_paths_before_probe_and_apply`
   and `windows_reseed_skips_streams_and_separator_names_before_transfer`.
-- **N8. A filesystem unmounted inside the guest workspace** makes the agent
-  forget the watch with no mark and no overflow (`inotify.rs:110-121`). The
-  next pass reads the files as deletes that were seen.
+- **N8. Fixed in #2558.** A nested guest unmount fails the watch channel.
+  Reopening restores coverage and treats missing paths as unwitnessed.
+  Covered by `nested_unmount_breaks_watch_continuity`.
 - **N9. Fixed in #2456.** A `--guest` resolution hashes an oversize host
   destination for verification. A winning deletion removes the current kind.
   Covered by `guest_resolution_replaces_an_oversize_host_file` and
