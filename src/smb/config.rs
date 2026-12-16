@@ -943,7 +943,8 @@ mod tests {
             assert!(share_host_problem(Path::new(path), false).is_none());
         }
         config.shares[0].host_path = PathBuf::from("/src tree/");
-        assert!(config.render_conf().unwrap().contains("path = /src tree/\n"));
+        let conf = config.render_conf().unwrap();
+        assert!(conf.contains("path = /src tree/\n"));
     }
 
     #[test]
