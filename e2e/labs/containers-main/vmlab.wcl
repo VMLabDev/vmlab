@@ -22,7 +22,8 @@ lab "e2e-containers" {
     volume { name = "e2e-named" target = "/named" }
     port { host = 18480 container = 8080 }
     healthcheck {
-      command      = ["/bin/sh", "-c", "test ! -e /tmp/unhealthy"]
+      // The first failing probe waits on a child outside its process group.
+      command      = ["/bin/sh", "-c", "test -e /tmp/unhealthy || exit 0; test ! -e /tmp/probe.pid || exit 1; setsid sh -c 'echo $$ > /tmp/probe.pid; exec sleep 120' & wait"]
       interval     = 2s
       timeout      = 2s
       retries      = 2
