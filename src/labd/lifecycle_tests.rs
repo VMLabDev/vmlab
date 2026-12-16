@@ -3251,7 +3251,11 @@ async fn snapshot_list_names_an_online_snapshot_of_another_description() {
     std::fs::write(&digest_file, &taken).unwrap();
     let lab = lab_of_the_vm(&dirs, &machine);
 
-    assert!(lab.snapshot(machine.name(), "s").await.expect("online capture"));
+    assert!(
+        lab.snapshot(machine.name(), "s")
+            .await
+            .expect("online capture")
+    );
     let local = crate::paths::lab_local_dir(&dirs.root);
     let state = super::state::LabState::load(&local).unwrap();
     let record = &state.machines[machine.name()].snapshots["s"];
@@ -3261,7 +3265,9 @@ async fn snapshot_list_names_an_online_snapshot_of_another_description() {
 
     std::fs::write(digest_file, other).unwrap();
     let listed = listed_snapshots(&lab, machine.name()).await;
-    let why = listed[0]["unrestorable"].as_str().expect("named unrestorable");
+    let why = listed[0]["unrestorable"]
+        .as_str()
+        .expect("named unrestorable");
     assert!(
         why.contains("\"s\"") && why.contains("another machine description"),
         "{why}"

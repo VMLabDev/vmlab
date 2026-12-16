@@ -341,15 +341,28 @@ mod tests {
             record(true, Some(a)).description_refusal("m", "s", Some(a.to_uppercase().as_str())),
             None
         );
-        assert_eq!(record(true, None).description_refusal("m", "s", Some(b)), None);
-        assert_eq!(record(true, Some(a)).description_refusal("m", "s", None), None);
-        assert_eq!(record(false, Some(a)).description_refusal("m", "s", Some(b)), None);
+        assert_eq!(
+            record(true, None).description_refusal("m", "s", Some(b)),
+            None
+        );
+        assert_eq!(
+            record(true, Some(a)).description_refusal("m", "s", None),
+            None
+        );
+        assert_eq!(
+            record(false, Some(a)).description_refusal("m", "s", Some(b)),
+            None
+        );
         // Records from before the field read without it and write without it.
         let old: SnapshotRecord =
             serde_json::from_str(r#"{"online": true, "taken_at": "2026-01-01T00:00:00Z"}"#)
                 .unwrap();
         assert_eq!(old.machine_digest, None);
-        assert!(!serde_json::to_string(&old).unwrap().contains("machine_digest"));
+        assert!(
+            !serde_json::to_string(&old)
+                .unwrap()
+                .contains("machine_digest")
+        );
     }
 
     /// D31: an online snapshot is bound to the hypervisor that took it; an

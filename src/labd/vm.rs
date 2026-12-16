@@ -2716,9 +2716,8 @@ impl super::machine::Machine for VmInstance {
 
     fn description_digest(&self) -> Option<String> {
         let hv = HypervisorKind::Vmlab;
-        (self.hypervisor() == hv).then(|| {
-            super::hypervisor::vmlab_hv::launched_digest(&self.dirs.control_sock(hv))
-        })?
+        (self.hypervisor() == hv)
+            .then(|| super::hypervisor::vmlab_hv::launched_digest(&self.dirs.control_sock(hv)))?
     }
 
     fn window_device(&self) -> bool {

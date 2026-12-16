@@ -1739,9 +1739,8 @@ impl super::machine::Machine for ContainerInstance {
 
     fn description_digest(&self) -> Option<String> {
         let hv = HypervisorKind::Vmlab;
-        (self.hypervisor() == hv).then(|| {
-            super::hypervisor::vmlab_hv::launched_digest(&self.dirs.control_sock(hv))
-        })?
+        (self.hypervisor() == hv)
+            .then(|| super::hypervisor::vmlab_hv::launched_digest(&self.dirs.control_sock(hv)))?
     }
 
     async fn state(&self) -> PowerState {
