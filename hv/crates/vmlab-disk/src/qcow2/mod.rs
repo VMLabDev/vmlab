@@ -1616,6 +1616,10 @@ impl Qcow2Image {
         }
     }
 
+    pub(crate) fn is_zero_mapping(&mut self, offset: u64) -> Result<bool> {
+        Ok(matches!(self.read_extent(offset, 1)?.0, ReadSource::Zero))
+    }
+
     /// Guest clusters allocated in this image's own layer (any non-zero L2
     /// entry: data, zero-flag or compressed).
     pub fn for_each_own_cluster(
@@ -1719,7 +1723,7 @@ impl Qcow2Image {
         Ok(())
     }
 
-    /// Make the unmapped cluster at `cluster_off` read as zeros and not
+    /// Make the cluster at `cluster_off` read as zeros and not
     /// through the backing file: the zero flag on version 3, written zeros
     /// up to `end` on version 2, which has no zero flag.
     fn zero_cluster(&mut self, cluster_off: u64, end: u64) -> Result<()> {
@@ -1737,7 +1741,14 @@ impl Qcow2Image {
             self.l1_dirty = true;
             l2_host = l2;
         }
-        self.set_l2_entry(l2_host, self.l2_index_of(cluster_off), ZERO_BIT)
+        let index = self.l2_index_of(cluster_off);
+        let entry = self.l2_entry(l2_host, index)?;
+        if entry & COMPRESSED_BIT != 0 {
+            self.adjust_compressed_refcounts(entry, -1)?;
+        } else if entry & OFFSET_MASK != 0 {
+            self.dec_refcount((entry & OFFSET_MASK) / self.cluster_size)?;
+        }
+        self.set_l2_entry(l2_host, index, ZERO_BIT)
     }
 
     /// Ensure the active L1 covers all bytes before the exclusive end.
@@ -1805,6 +1816,25 @@ impl DiskImage for Qcow2Image {
             )));
         }
         self.write_bytes(offset, buf)
+    }
+
+    fn write_zeroes_at(&mut self, mut offset: u64, len: u64) -> Result<()> {
+        self.check_writable()?;
+        if offset > self.size || len > self.size - offset {
+            return Err(Error::Unsupported("zero write beyond end of image".into()));
+        }
+        let end = offset + len;
+        while offset < end {
+            let in_cluster = offset % self.cluster_size;
+            let n = (self.cluster_size - in_cluster).min(end - offset);
+            if in_cluster == 0 && (n == self.cluster_size || offset + n == self.size) {
+                self.zero_cluster(offset, end)?;
+            } else {
+                self.write_bytes(offset, &vec![0; n as usize])?;
+            }
+            offset += n;
+        }
+        Ok(())
     }
 
     fn flush(&mut self) -> Result<()> {
