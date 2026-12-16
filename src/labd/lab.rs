@@ -9627,8 +9627,11 @@ lab "t" {
         std::fs::create_dir_all(dev.join("001")).unwrap();
         for (n, mode) in [("006", 0o666), ("007", 0o666), ("015", 0o444)] {
             let node = dev.join("001").join(n);
-            std::fs::write(&node, b"").unwrap();
-            std::fs::set_permissions(&node, std::fs::Permissions::from_mode(mode)).unwrap();
+            // A second lab can share this tree, including the read-only receiver.
+            if !node.exists() {
+                std::fs::write(&node, b"").unwrap();
+                std::fs::set_permissions(&node, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
         }
         let a = FakeMachine::usb_vm("a", &sh);
         let b = FakeMachine::usb_vm("b", &sh);
@@ -9805,7 +9808,10 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
         let log = a.log.lock().await;
         let mut attach = std::pin::pin!(first.usb_attach("a", "port:1-9", false));
         assert!(futures::poll!(&mut attach).is_pending());
-        let err = second.usb_attach("b", "port:1-9", true).await.unwrap_err();
+        let err = second
+            .usb_attach("b", "0781:5581@BB22", true)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("already attached"), "{err}");
         assert!(second.usb_attached(None).await.unwrap().is_empty());
         drop(log);
