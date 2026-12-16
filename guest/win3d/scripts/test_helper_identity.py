@@ -17,15 +17,15 @@ class HelperIdentity(unittest.TestCase):
         name = 'kmd-session-user.patch'
         self.assertIn(name, (root / 'series').read_text().splitlines())
         patch = (root / name).read_bytes()
-        # Reconstruct the original CRLF lines 126-167 of the pinned Session.cpp.
+        # Reconstruct the original CRLF lines 126-172 of the pinned Session.cpp.
         lines = patch.split(b'@@\n', 1)[1].splitlines(keepends=True)
         old = b''.join(line[1:] for line in lines if line.startswith((b' ', b'-')))
         self.assertEqual(hashlib.sha256(old).hexdigest(),
-                         '1791ce3857561ad3c49c625a5d3569ede363752280f442da748f4c04a78e681e')
+                         'aee8ab24805440b83a4e45f072a93230f99f5cb4d00cee101e60c31a741418bc')
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / 'viogpu/viogpusc/Session.cpp'
             source.parent.mkdir(parents=True)
-            source.write_bytes(b'\r\n' * 125 + old)
+            source.write_bytes(b'\r\n' * 125 + old + b'\r\n' * 20)
             subprocess.run(['patch', '-p1', '--batch', '--fuzz=0'], cwd=tmp,
                            input=patch, check=True)
             body = source.read_text()

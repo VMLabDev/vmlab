@@ -5,7 +5,7 @@ linked administrator token or inherit the service environment.
 
 --- a/viogpu/viogpusc/Session.cpp
 +++ b/viogpu/viogpusc/Session.cpp
-@@ -126,42 +126,26 @@
+@@ -126,47 +126,31 @@
          if (!WTSQueryUserToken(m_SessionInfo.SessionId, &m_hToken))
          {
              dwError = GetLastError();
@@ -50,3 +50,8 @@ linked administrator token or inherit the service environment.
 +        if (!CreateProcessAsUser(m_hToken,
                                   NULL,
                                   const_cast<wchar_t *>(commandLine.c_str()),
+                                  NULL,
+                                  NULL,
+                                  FALSE,
+                                  CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                                  m_lpvEnv,
