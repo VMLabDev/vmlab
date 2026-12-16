@@ -2237,13 +2237,56 @@ impl VmInstance {
         }
     }
 
+    /// The rewind of [`Machine::restore`](super::machine::Machine::restore)
+    /// up to the load, with `hold` leaving an online load paused.
+    async fn restore_with(
+        self: Arc<Self>,
+        lab: Arc<dyn super::machine::LabServices>,
+        snap: &str,
+        online: bool,
+        hold: bool,
+    ) -> Result<()> {
+        // Refused before anything moves: a load the virtiofs devices cannot
+        // take fails after the disks have been rewound.
+        if online && let Some(why) = self.online_snapshot_refusal().await {
+            bail!("{why}");
+        }
+        // Restoring into a running VM needs NIC listeners only if QEMU must be
+        // booted; go through `start` for that so the wiring stays in one place.
+        if online && self.power_state().await == PowerState::Stopped {
+            Arc::clone(&self).start(Arc::clone(&lab), None).await?;
+        }
+        let events_exit = lab.events().clone();
+        let events_ready = lab.events().clone();
+        let n1 = self.cfg.name.clone();
+        let n2 = self.cfg.name.clone();
+        self.load_snapshot(
+            snap,
+            online,
+            hold,
+            move |reason, status| {
+                events_exit.emit(
+                    "vm.stopped",
+                    serde_json::json!({"vm": n1, "reason": reason, "status": status}),
+                );
+            },
+            move || events_ready.emit("vm.ready", serde_json::json!({"vm": n2})),
+            sleep_events(lab.events().clone(), self.cfg.name.clone()),
+        )
+        .await
+    }
+
     /// Restore must do the right thing (PRD §7.3): online snapshots resume
     /// running exactly where they were; offline snapshots leave the VM off.
-    /// `was_online` comes from the recorded power state at capture.
+    /// `was_online` comes from the recorded power state at capture. `hold`
+    /// leaves an online load paused, for a lab-wide restore that lets every
+    /// machine run only once the last one is loaded
+    /// ([`Machine::resume_restored`](super::machine::Machine::resume_restored)).
     async fn load_snapshot(
         self: &Arc<Self>,
         name: &str,
         was_online: bool,
+        hold: bool,
         on_exit: impl Fn(StopReason, String) + Send + Sync + 'static,
         on_ready: impl Fn() + Send + Sync + 'static,
         on_sleep: impl Fn(SleepChange) + Send + Sync + 'static,
@@ -2277,6 +2320,9 @@ impl VmInstance {
                         return Err(
                             error.context(format!("snapshot load failed, resume: {resume:?}"))
                         );
+                    }
+                    if hold {
+                        return Ok(());
                     }
                     control.resume().await
                 })
@@ -2761,33 +2807,9 @@ impl super::machine::Machine for VmInstance {
         snap: &str,
         online: bool,
     ) -> Result<()> {
-        // Refused before anything moves: a load the virtiofs devices cannot
-        // take fails after the disks have been rewound.
-        if online && let Some(why) = self.online_snapshot_refusal().await {
-            bail!("{why}");
-        }
-        // Restoring into a running VM needs NIC listeners only if QEMU must be
-        // booted; go through `start` for that so the wiring stays in one place.
-        if online && self.power_state().await == PowerState::Stopped {
-            Arc::clone(&self).start(Arc::clone(&lab), None).await?;
-        }
-        let events_exit = lab.events().clone();
-        let events_ready = lab.events().clone();
-        let n1 = self.cfg.name.clone();
-        let n2 = self.cfg.name.clone();
-        self.load_snapshot(
-            snap,
-            online,
-            move |reason, status| {
-                events_exit.emit(
-                    "vm.stopped",
-                    serde_json::json!({"vm": n1, "reason": reason, "status": status}),
-                );
-            },
-            move || events_ready.emit("vm.ready", serde_json::json!({"vm": n2})),
-            sleep_events(lab.events().clone(), self.cfg.name.clone()),
-        )
-        .await?;
+        Arc::clone(&self)
+            .restore_with(Arc::clone(&lab), snap, online, false)
+            .await?;
         if online {
             // Re-point forwards / re-prime the NAT MAC at the restored lease.
             lab.machine_ready(&self.cfg.name).await;
@@ -2795,6 +2817,32 @@ impl super::machine::Machine for VmInstance {
         Ok(())
     }
 
+    /// The online load of [`restore`](Self::restore), with the guest left
+    /// paused for the lab-wide restore (snapshots-2 N15).
+    async fn restore_paused(
+        self: Arc<Self>,
+        lab: Arc<dyn super::machine::LabServices>,
+        snap: &str,
+    ) -> Result<bool> {
+        self.restore_with(lab, snap, true, true).await?;
+        Ok(true)
+    }
+
+    /// Let the guest a held load left paused run. The agent connection is
+    /// dropped again under its lock first, as [`load_snapshot`](Self::load_snapshot)
+    /// does: one made while the guest was paused talks to the guest of
+    /// before the load.
+    async fn resume_restored(
+        self: Arc<Self>,
+        lab: Arc<dyn super::machine::LabServices>,
+    ) -> Result<()> {
+        let control = self.running_control().await?;
+        self.agent
+            .rewind(std::future::ready(Ok(())), control.resume())
+            .await?;
+        lab.machine_ready(&self.cfg.name).await;
+        Ok(())
+    }
     /// A VM may be running a template first-boot provision through a Windows
     /// specialize/OOBE pass and a settle reboot.
     fn ready_timeout(&self) -> Duration {

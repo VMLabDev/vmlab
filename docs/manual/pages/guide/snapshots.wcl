@@ -79,6 +79,11 @@ page guide_snapshots {
     machine is captured in turn, not at one coordinated instant, so two
     machines mid-conversation may land a few moments apart. A test that
     depends on cross-machine consistency should quiesce the guests first.
+    The restore is coordinated: each online guest stays paused after its
+    load, and all of them run again together once the last machine is
+    restored, so no restored guest talks to one still at the present. If
+    one machine fails, the restore stops there, and the guests restored
+    before it run again.
   DOC
 
   h2 "The guest clock after a restore"
