@@ -98,6 +98,15 @@ pub fn apple_derived_refusal(dir: &Path, meta: &TemplateMeta, verb: &str) -> Res
 }
 const LOCK_FILE: &str = ".lock";
 
+/// The store's lock, held until dropped: exclusive for a removal that
+/// decides under it, shared for a clone that makes its overlay under it
+/// (review templates-registry N7).
+pub struct StoreLock {
+    _flock: Flock<File>,
+    exclusive: bool,
+    root: PathBuf,
+}
+
 /// One installed template version, as stored: its directory, its base disk,
 /// and its metadata as the file records it — base fields and the variant
 /// blocks whose overlays are present (a variant counts only when both its
@@ -768,8 +777,34 @@ impl TemplateStore {
         if let Some(variant) = variant {
             super::trust::component(variant)?;
         }
-        let _lock = self.lock()?;
+        let held = self.lock_exclusive()?;
+        self.remove_held(&held, arch, name, version, variant, force, in_use)
+    }
+
+    /// [`Self::remove`] under a store lock the caller already holds
+    /// exclusively, so it can look at what is backed by the store, and
+    /// decide, under the same lock it removes under: a clone takes the
+    /// shared lock ([`Self::lock_for_clone`]) while it makes its overlay, so
+    /// none can appear between the decision and the deletion (review
+    /// templates-registry N7).
+    #[allow(clippy::too_many_arguments)]
+    pub fn remove_held(
+        &self,
+        held: &StoreLock,
+        arch: &str,
+        name: &str,
+        version: &str,
+        variant: Option<&str>,
+        force: bool,
+        in_use: &dyn Fn(&[PathBuf]) -> Option<String>,
+    ) -> Result<()> {
+        ensure!(
+            held.exclusive && held.root == self.root,
+            "removing from the template store needs its exclusive lock"
+        );
+        super::trust::store_key(arch, name, Some(version))?;
         if let Some(variant) = variant {
+            super::trust::component(variant)?;
             return self.remove_variant_locked(arch, name, version, variant, force, in_use);
         }
         let dir = self.version_dir(arch, name, version);
@@ -1137,9 +1172,36 @@ impl TemplateStore {
         }
     }
 
+    /// The store's exclusive lock, for a caller that decides and then
+    /// removes under it ([`Self::remove_held`]). Blocks while a mutation
+    /// or a clone ([`Self::lock_for_clone`]) holds the lock.
+    pub fn lock_exclusive(&self) -> Result<StoreLock> {
+        Ok(StoreLock {
+            _flock: self.lock()?,
+            exclusive: true,
+            root: self.root.clone(),
+        })
+    }
+
+    /// The store's shared lock, held while a lab makes a linked clone of a
+    /// store disk: from before it reads the backing until the overlay is on
+    /// disk where the clone scan finds it. Clones run side by side, and a
+    /// removal waits for them, then sees them (review templates-registry N7).
+    pub fn lock_for_clone(&self) -> Result<StoreLock> {
+        Ok(StoreLock {
+            _flock: self.lock_as(FlockArg::LockShared)?,
+            exclusive: false,
+            root: self.root.clone(),
+        })
+    }
+
     /// Exclusive advisory lock on the store. Held for the lifetime of
     /// the returned guard; concurrent mutators block here.
     fn lock(&self) -> Result<Flock<File>> {
+        self.lock_as(FlockArg::LockExclusive)
+    }
+
+    fn lock_as(&self, kind: FlockArg) -> Result<Flock<File>> {
         crate::durable_json::ensure_directory(&self.root)
             .with_context(|| format!("cannot create store root {}", self.root.display()))?;
         let path = self.root.join(LOCK_FILE);
@@ -1149,8 +1211,7 @@ impl TemplateStore {
             .write(true)
             .open(&path)
             .with_context(|| format!("cannot open lock file {}", path.display()))?;
-        Flock::lock(file, FlockArg::LockExclusive)
-            .map_err(|(_, errno)| anyhow!("cannot lock template store: {errno}"))
+        Flock::lock(file, kind).map_err(|(_, errno)| anyhow!("cannot lock template store: {errno}"))
     }
 
     pub(crate) fn sweep_abandoned_metadata(&self) -> Result<usize> {
