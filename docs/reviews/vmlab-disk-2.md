@@ -392,7 +392,11 @@ in a way that is not common.
 These have no proving test yet. Each one is from reading, except where it
 says what was measured. The numbering continues the first review's notes.
 
-- N13. A version 2 image grows at every writable open. This adds a
+- N13. **Fixed in #2557.** Recovery searches for a free contiguous run
+  before extending the image. `v2_writable_reopens_reuse_refcount_space`
+  checks that the length stays fixed after the first rebuild across six
+  one-byte writes on a 64 GiB image. Original finding follows.
+  A version 2 image grows at every writable open. This adds a
   measurement to N12. Recovery puts the new refcount table and blocks at the
   end of the file (`qcow2/recovery.rs:64-79`) and does not look for free
   clusters first. Measured on an empty `compat=0.10` image of 64 GiB: six

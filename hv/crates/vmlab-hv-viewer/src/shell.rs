@@ -5,7 +5,7 @@ use crate::{
     clipboard::Worker,
     connection::{Connection, Event},
     grab::KeyboardGrab,
-    render::Renderer,
+    render::{Renderer, TooLarge},
 };
 use anyhow::{Context, Result};
 use std::net::Shutdown;
@@ -36,6 +36,29 @@ struct App {
     shown_frame: bool,
     generation: u64,
     pending_releases: Vec<Message>,
+    /// The surface last refused as too large, so the refusal is said once.
+    too_large: Option<TooLarge>,
+}
+
+/// What the shell does when a guest frame fails to render.
+#[derive(Debug, PartialEq, Eq)]
+enum FrameFailure {
+    /// The device cannot hold the surface: say so and keep the window open.
+    Unshowable(TooLarge),
+    /// The dma-buf could not be imported: ask the server for shared memory.
+    CpuCopy,
+    /// Anything else ends the viewer.
+    Fatal,
+}
+
+fn frame_failure(kind: SurfaceKind, error: &anyhow::Error) -> FrameFailure {
+    if let Some(too_large) = error.downcast_ref::<TooLarge>() {
+        FrameFailure::Unshowable(*too_large)
+    } else if kind == SurfaceKind::Dmabuf {
+        FrameFailure::CpuCopy
+    } else {
+        FrameFailure::Fatal
+    }
 }
 
 impl App {
@@ -169,14 +192,26 @@ impl App {
                 // present waits for GPU completion before returning. Failed imports never submit.
                 core.release(&frame)?;
                 match result {
-                    Ok(()) => self.shown_frame = true,
-                    Err(error) if surface.kind == SurfaceKind::Dmabuf => {
-                        eprintln!(
-                            "dma-buf import/presentation failed; requesting shared memory: {error:#}"
-                        );
-                        core.client.cpu_copy(frame.surface)?;
+                    Ok(()) => {
+                        self.shown_frame = true;
+                        self.too_large = None;
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => match frame_failure(surface.kind, &error) {
+                        FrameFailure::Unshowable(too_large) => {
+                            if self.too_large != Some(too_large) {
+                                eprintln!("{too_large}");
+                                self.too_large = Some(too_large);
+                            }
+                            window.request_redraw();
+                        }
+                        FrameFailure::CpuCopy => {
+                            eprintln!(
+                                "dma-buf import/presentation failed; requesting shared memory: {error:#}"
+                            );
+                            core.client.cpu_copy(frame.surface)?;
+                        }
+                        FrameFailure::Fatal => return Err(error),
+                    },
                 }
             } else {
                 window.request_redraw();
@@ -402,7 +437,7 @@ impl ApplicationHandler<Event> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
         let result = match event {
-            Event::Packet(generation, packet)
+            Event::Packet(generation, packet, _ticket)
                 if generation == self.generation && self.core.is_some() =>
             {
                 self.display(packet)
@@ -494,6 +529,7 @@ pub fn run(options: Options) -> Result<()> {
         shown_frame: false,
         generation: 0,
         pending_releases: Vec::new(),
+        too_large: None,
     };
     let result = event_loop.run_app(&mut app);
     let _ = app.ungrab();
@@ -502,4 +538,30 @@ pub fn run(options: Options) -> Result<()> {
         return Err(error);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_surface_too_large_for_the_gpu_keeps_the_viewer_open() {
+        let too_large = TooLarge {
+            width: 16384,
+            height: 2160,
+            limit: 8192,
+        };
+        for kind in [SurfaceKind::Shm, SurfaceKind::Dmabuf] {
+            assert_eq!(
+                frame_failure(kind, &anyhow::Error::from(too_large)),
+                FrameFailure::Unshowable(too_large)
+            );
+        }
+        let other = anyhow::anyhow!("device lost");
+        assert_eq!(
+            frame_failure(SurfaceKind::Dmabuf, &other),
+            FrameFailure::CpuCopy
+        );
+        assert_eq!(frame_failure(SurfaceKind::Shm, &other), FrameFailure::Fatal);
+    }
 }

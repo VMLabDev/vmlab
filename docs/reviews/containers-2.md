@@ -455,15 +455,10 @@ Not read:
 These have no proving test without a wall-clock limit, or are design points
 rather than faults.
 
-- M1. The exit monitor reads `last_exit` as soon as the emulator process is
-  gone (`src/labd/container.rs:1069-1070`). The value gets there through two
-  tasks: the ctl reader, then the ctl watcher (`:978`). Nothing makes the
-  monitor wait for them. What keeps the order today is cinit's 200 ms sleep
-  in `power_off` (`guest/cinit/src/util.rs:33`) after `exited` is written. On
-  a loaded host a clean exit with code 0 can be classified `Crashed` with no
-  exit code, and `container.crashed` is emitted. A fix would let the monitor
-  wait for the reader's EOF before it reads the code. A test for it is a race
-  against the scheduler, so it is a note.
+- M1. Fixed in card #2537. The exit monitor waits on the run's ctl reader
+  for `exited` or EOF before recording and classifying the exit. The test
+  `container_exit_classification_includes_the_final_ctl_line` covers zero
+  and nonzero exits with immediate poweroff across two runs.
 - M2. The readiness task of a run ends when it sees a state other than
   `Running`, and it looks every 250 ms (`src/labd/container.rs:999-1037`). A
   run that never got ready, followed by a stop and a start that reaches
