@@ -375,6 +375,10 @@ impl SmbConfig {
         for s in &self.shares {
             out.push_str(&format!("[{}]\n", s.name));
             out.push_str(&format!("    path = {}\n", s.host_path.display()));
+            // Give Windows short aliases for illegal names. Keep native
+            // case lookup for clients that request it (smb.md N10).
+            out.push_str("    mangled names = illegal\n");
+            out.push_str("    case sensitive = auto\n");
             out.push_str(&format!(
                 "    read only = {}\n",
                 if s.readonly { "yes" } else { "no" }
@@ -481,11 +485,20 @@ pub fn share_name_problem(name: &str) -> Option<String> {
 }
 
 /// Why `host` cannot be a share's host path in `smb.conf`, or `None`. A line
-/// break would end the `path =` line. Samba expands percent variables.
+/// break would end the `path =` line. Samba expands percent variables,
+/// strips surrounding whitespace and continues a line ending in `\`.
 pub fn share_host_problem(host: &Path, may_use_smb: bool) -> Option<String> {
     let text = host.to_string_lossy();
     if text.contains(['\n', '\r']) {
         Some(format!("the host path {text:?} holds a line break"))
+    } else if may_use_smb && text.trim() != text {
+        Some(format!(
+            "the host path {text:?} has leading or trailing whitespace that Samba can strip"
+        ))
+    } else if may_use_smb && text.ends_with('\\') {
+        Some(format!(
+            "the host path {text:?} ends in a backslash, which continues the line in smb.conf"
+        ))
     } else if may_use_smb && text.contains('%') {
         Some(format!(
             "the host path {text:?} contains %, which Samba uses for variable expansion"
@@ -496,21 +509,9 @@ pub fn share_host_problem(host: &Path, may_use_smb: bool) -> Option<String> {
 }
 
 /// Why `dir`, one of the server's own directories (`what` names it), cannot
-/// be written into `smb.conf`'s `[global]`, or `None`. The same two faults as
-/// [`share_host_problem`]: a line break ends the line, and Samba expands a
-/// `%` in `include`, `log file` and the state paths.
+/// be written into `smb.conf`'s `[global]`, or `None`.
 fn server_dir_problem(dir: &Path, what: &str) -> Option<String> {
-    let text = dir.to_string_lossy();
-    if text.contains(['\n', '\r']) {
-        Some(format!("{what} {text:?} holds a line break"))
-    } else if text.contains('%') {
-        Some(format!(
-            "{what} {text:?} contains %, which Samba uses for variable expansion; \
-             move the lab to a path without one"
-        ))
-    } else {
-        None
-    }
+    share_host_problem(dir, true).map(|reason| format!("{what}: {reason}"))
 }
 
 /// Why the directory `host` cannot be shared given that `state` is one of
@@ -918,6 +919,31 @@ mod tests {
                 "{conf}"
             );
         }
+    }
+
+    #[test]
+    fn windows_name_handling_is_explicit_on_each_share() {
+        let config = mixed();
+        let conf = config.render_conf().unwrap();
+        for share in &config.shares {
+            let body = section(&conf, &share.name);
+            assert!(body.contains("mangled names = illegal"));
+            assert!(body.contains("case sensitive = auto"));
+        }
+    }
+
+    #[test]
+    fn samba_cannot_trim_or_continue_a_host_path() {
+        let mut config = cfg(false);
+        for path in [" /src", "/src ", "/src\t", "/src\\"] {
+            config.shares[0].host_path = PathBuf::from(path);
+            let refusal = config.render_conf().unwrap_err();
+            assert_eq!(refusal.name, "src");
+            assert!(refusal.reason.contains(&format!("{path:?}")));
+            assert!(share_host_problem(Path::new(path), false).is_none());
+        }
+        config.shares[0].host_path = PathBuf::from("/src tree/");
+        assert!(config.render_conf().unwrap().contains("path = /src tree/\n"));
     }
 
     #[test]
