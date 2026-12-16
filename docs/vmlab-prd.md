@@ -1450,6 +1450,9 @@ started, then the first passing healthcheck (when declared) — and gates
 `depends_on` waves. When a healthcheck exits or times out, cinit kills
 any remaining probe processes, including children in separate sessions.
 An online restore clears the cached health verdict when the snapshot loads.
+After the container resumes, the daemon asks cinit to replay lifecycle events.
+If the request fails, the daemon logs a warning and completes the restore,
+including the clock policy and `snapshot.restored` event (§7.3).
 For a container with a healthcheck, health is unknown and `is_healthy()`
 returns false until cinit replays a verdict or reports a new one.
 Events `container.starting/ready/stopped/crashed/unhealthy`
