@@ -396,6 +396,10 @@ These have no proving test, or are not faults.
   say.
 - N3. The aarch64 secure-boot template is Debian's as fetched. Only the
   x86_64 one gets the current Microsoft dbx (`guest/fetch-firmware.sh:160-162`).
+  Fixed in card #2539. `guest/fetch-firmware.sh` rebuilds the enrolled AAVMF
+  template with Microsoft's pinned AArch64 dbx and retains the Debian original.
+  `guest/tests/test_secureboot.py` checks the exact union of revocations and
+  reproduces the bundled store and build report.
 - N4. `EDK2_COMMIT` in `build-ovmf.sh:11` and `COMMIT` in
   `build-seabios.sh:8` are labels. The archive hash is what is verified.
 - N5. `build-ovmf.sh:24-33` and `build-seabios.sh:14-18` move a download into
