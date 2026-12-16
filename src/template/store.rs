@@ -892,6 +892,7 @@ impl TemplateStore {
         if exported.sha256.is_none() {
             exported.sha256 = Some(sha256_file(&resolved.disk_path)?);
         }
+        exported.origin = exported.origin.as_deref().map(super::meta::public_origin);
         let wcl = exported.to_wcl();
         let mut header = tar::Header::new_gnu();
         header.set_size(wcl.len() as u64);
@@ -3112,6 +3113,28 @@ mod tests {
         let err = other.import(&archive, false).unwrap_err();
         assert!(err.to_string().contains("already exists"), "{err}");
         other.import(&archive, true).unwrap();
+    }
+
+    /// template-build N2: an export is shared like a push, so its
+    /// `template.wcl` holds no credential of the source URL either.
+    #[test]
+    fn export_drops_url_credentials_from_the_origin() {
+        let (_tmp, store) = new_store();
+        let disk_bytes = b"pretend qcow2 bytes".as_slice();
+        let mut m = meta("x86_64", "alpine", "3.20");
+        m.sha256 = Some(hex::encode(Sha256::digest(disk_bytes)));
+        m.origin = Some("https://example.com/a.img?X-Amz-Signature=t0ken".into());
+        install(&store, &m, disk_bytes).unwrap();
+
+        let out_dir = tempfile::tempdir().unwrap();
+        let archive = out_dir.path().join("alpine.tar.zst");
+        store.export("x86_64", "alpine", None, &archive).unwrap();
+        let (_tmp2, other) = new_store();
+        let imported = other.import(&archive, false).unwrap();
+        assert_eq!(
+            imported.origin.as_deref(),
+            Some("https://example.com/a.img")
+        );
     }
 
     #[test]
