@@ -453,11 +453,19 @@ mod tests {
                 .unwrap()
                 .get(&key(repo, reference))
                 .map(|(mt, b)| Fetched {
+                    etag: None,
                     media_type: mt.clone(),
                     body: b.clone(),
                 }))
         }
-        async fn put_manifest(&self, _: &str, _: &str, _: &str, _: Vec<u8>) -> Result<String> {
+        async fn try_put_manifest(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Vec<u8>,
+            _: crate::oci::client::WriteCondition<'_>,
+        ) -> Result<Option<String>> {
             bail!("not used")
         }
         async fn list_tags(&self, _: &str) -> Result<Vec<String>> {
