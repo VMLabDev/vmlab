@@ -1674,7 +1674,9 @@ fn s2_new_snapshots_release_applied_vmstate_beyond_their_stream() {
     let large = vec![0x77; 40 * 1024];
     let mut image = Qcow2Image::create(&path, 1 << 20, 9, None).unwrap();
     image.write_vmstate(0, &large).unwrap();
-    image.snapshot_create("large", large.len() as u64, 0).unwrap();
+    image
+        .snapshot_create("large", large.len() as u64, 0)
+        .unwrap();
     drop(image);
 
     for (name, len) in [("short", 513usize), ("offline", 0)] {
