@@ -305,13 +305,13 @@ fn find_group(content: &str, name: &str) -> Option<u32> {
 /// both ordinary. A bare uid is accepted the way the OCI runtimes accept one,
 /// because a container's `USER` is often numeric and absent from passwd; a
 /// *name* that is absent is an error, since there is nothing left to guess.
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 pub fn resolve_account(selector: &str, passwd: &str, group: &str) -> Result<Account, String> {
-    resolve_in(selector, &Files { passwd, group })
+    resolve_in(selector, &Files { passwd, group }, false)
 }
 
 /// [`resolve_account`] against any account database.
-pub fn resolve_in(selector: &str, db: &dyn AccountDb) -> Result<Account, String> {
+pub fn resolve_in(selector: &str, db: &dyn AccountDb, pam: bool) -> Result<Account, String> {
     let (user, wanted_group) = match selector.split_once(':') {
         Some((_, "")) => return Err(format!("bad account `{selector}`: empty group")),
         Some((user, g)) => (user, Some(g)),
@@ -321,7 +321,12 @@ pub fn resolve_in(selector: &str, db: &dyn AccountDb) -> Result<Account, String>
         return Err("empty account name".to_string());
     }
     let entry = match user.parse::<u32>() {
-        Ok(uid) => db.by_uid(uid),
+        Ok(uid) => match db.by_uid(uid) {
+            None if pam => {
+                return Err(format!("no account for uid {uid} in {}", db.accounts_where()));
+            }
+            entry => entry,
+        },
         Err(_) => Some(db.by_name(user).ok_or_else(|| {
             // §19.2: loud, and naming the account. The host adds the machine.
             format!("no account `{user}` in {}", db.accounts_where())
@@ -445,7 +450,7 @@ pub fn shell_quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', r"'\''"))
 }
 
-/// The script `su -l <user> -c` runs: the caller's environment, its working
+/// The script `su -l -- <user> -c` runs: the caller's environment, its working
 /// directory, and then its argv *exec'd*, so the shell su started is replaced
 /// rather than left waiting — one process, and the exit code is the command's
 /// own.
@@ -487,9 +492,40 @@ pub fn is_shell_name(key: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// `su -l <account>`, optionally running one script rather than a shell.
+/// Keep the script in an anonymous file when it holds environment overrides.
+/// A pipe could block before the child starts. The file is close-on-exec in
+/// the agent and only the intended child maps it to descriptor 9.
+pub fn pam_script(
+    env: &[(String, String)],
+    cwd: Option<&str>,
+    argv: &[String],
+) -> std::io::Result<(String, Option<std::fs::File>)> {
+    use std::io::{Seek, Write};
+
+    let script = login_script(env, cwd, argv);
+    if env.is_empty() {
+        return Ok((script, None));
+    }
+    if script.contains('\0') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "NUL in login script",
+        ));
+    }
+    let mut file = tempfile::tempfile()?;
+    file.write_all(script.as_bytes())?;
+    file.rewind()?;
+    // Read through the inherited descriptor even after su changes uid.
+    // Only evaluate our shell-quoted script, with the descriptor closed.
+    Ok((
+        r#"vmlab_script=$(/bin/cat <&9) || exit 1; exec 9<&-; eval "$vmlab_script""#.into(),
+        Some(file),
+    ))
+}
+
+/// `su -l -- <account>`, optionally running one script rather than a shell.
 pub fn su_argv(su: &str, account: &str, script: Option<String>) -> Vec<String> {
-    let mut argv = vec![su.to_string(), "-l".to_string(), account.to_string()];
+    let mut argv = vec![su.to_string(), "-l".into(), "--".into(), account.to_string()];
     if let Some(script) = script {
         argv.push("-c".to_string());
         argv.push(script);
@@ -588,13 +624,13 @@ impl Logins {
     /// image often has none, and a numeric selector resolves against it
     /// perfectly well, which is the case cinit already tolerates.
     fn log_in(&self, selector: &str, declared: bool) -> Result<Session, String> {
-        let mut account = self.lookup(selector)?;
-        account.shell = usable_shell(&self.root, &account.shell);
         let mechanism = if self.pam {
             choose_mechanism(&self.root)
         } else {
             Mechanism::Setuid
         };
+        let mut account = self.lookup(selector, matches!(mechanism, Mechanism::Pam { .. }))?;
+        account.shell = usable_shell(&self.root, &account.shell);
         let runtime_dir = os::runtime_dir(&self.root, &account);
         Ok(Session {
             account,
@@ -606,19 +642,23 @@ impl Logins {
 
     /// The account `selector` names, from the files under this guest's root.
     #[cfg(target_os = "linux")]
-    fn lookup(&self, selector: &str) -> Result<Account, String> {
+    fn lookup(&self, selector: &str, pam: bool) -> Result<Account, String> {
         let read = |file: &str| {
             in_guest(&self.root, file)
                 .and_then(|path| std::fs::read_to_string(path).ok())
                 .unwrap_or_default()
         };
-        resolve_account(selector, &read("/etc/passwd"), &read("/etc/group"))
+        let files = Files {
+            passwd: &read("/etc/passwd"),
+            group: &read("/etc/group"),
+        };
+        resolve_in(selector, &files, pam)
     }
 
     /// The account `selector` names, from the directory service.
     #[cfg(target_os = "macos")]
-    fn lookup(&self, selector: &str) -> Result<Account, String> {
-        resolve_in(selector, &os::DirectoryService)
+    fn lookup(&self, selector: &str, pam: bool) -> Result<Account, String> {
+        resolve_in(selector, &os::DirectoryService, pam)
     }
 
     /// Drop resolutions nothing holds and nothing has taken lately.
@@ -785,15 +825,17 @@ mod tests {
                 "the directory's groups"
             }
         }
-        let a = resolve_in("admin1", &Directory).unwrap();
+        let a = resolve_in("admin1", &Directory, true).unwrap();
         assert_eq!((a.uid, a.gid), (501, 20));
         assert_eq!(a.groups, vec![20, 80, 12], "the primary gid once, first");
         assert_eq!(a.home, "/Users/admin1");
-        assert_eq!(resolve_in("501", &Directory).unwrap().name, "admin1");
-        assert_eq!(resolve_in("admin1:admin", &Directory).unwrap().gid, 80);
-        let err = resolve_in("nobody-here", &Directory).unwrap_err();
+        assert_eq!(resolve_in("501", &Directory, true).unwrap().name, "admin1");
+        assert_eq!(resolve_in("admin1:admin", &Directory, true).unwrap().gid, 80);
+        let err = resolve_in("4242:20", &Directory, true).unwrap_err();
+        assert!(err.contains("4242"));
+        let err = resolve_in("nobody-here", &Directory, true).unwrap_err();
         assert_eq!(err, "no account `nobody-here` in the directory");
-        let err = resolve_in("admin1:wheel", &Directory).unwrap_err();
+        let err = resolve_in("admin1:wheel", &Directory, true).unwrap_err();
         assert_eq!(err, "no group `wheel` in the directory's groups");
     }
 
@@ -995,12 +1037,12 @@ mod tests {
         assert_eq!(login_script(&[], None, &["whoami".into()]), "exec 'whoami'");
         assert_eq!(
             su_argv("/bin/su", "dev", None),
-            vec!["/bin/su", "-l", "dev"],
+            vec!["/bin/su", "-l", "--", "dev"],
             "no script means the account's own login shell"
         );
         assert_eq!(
-            su_argv("/bin/su", "dev", Some("exec 'id'".into())),
-            vec!["/bin/su", "-l", "dev", "-c", "exec 'id'"]
+            su_argv("/bin/su", "-dev", Some("exec 'id'".into())),
+            vec!["/bin/su", "-l", "--", "-dev", "-c", "exec 'id'"]
         );
     }
 

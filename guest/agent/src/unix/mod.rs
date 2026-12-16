@@ -498,6 +498,7 @@ impl UnixSpawner {
                 let mut env = container::container_env(ctx, *session);
                 env.extend(spec.env);
                 ExecPlan {
+                    script: None,
                     spec: ProcessSpec {
                         argv: container::nsexec_argv(
                             ctx,
@@ -515,6 +516,7 @@ impl UnixSpawner {
                 }
             }
             Route::Agent => ExecPlan {
+                script: None,
                 spec,
                 credentials: None,
                 fresh_env: false,
@@ -522,28 +524,26 @@ impl UnixSpawner {
             // Everything the caller asked for becomes the script `su -l`
             // runs, because `su` resets the environment and the working
             // directory as part of being a login.
-            Route::Pam(s, su) => ExecPlan {
-                spec: ProcessSpec {
-                    argv: login::su_argv(
-                        su,
-                        &s.account.name,
-                        Some(login::login_script(
-                            &spec.env,
-                            spec.cwd.as_deref(),
-                            &spec.argv,
-                        )),
-                    ),
-                    env: vec![],
-                    cwd: None,
-                    tree: spec.tree,
-                },
-                credentials: None,
-                fresh_env: false,
-            },
+            Route::Pam(s, su) => {
+                let (command, script) =
+                    login::pam_script(&spec.env, spec.cwd.as_deref(), &spec.argv)?;
+                ExecPlan {
+                    script,
+                    spec: ProcessSpec {
+                        argv: login::su_argv(su, &s.account.name, Some(command)),
+                        env: vec![],
+                        cwd: None,
+                        tree: spec.tree,
+                    },
+                    credentials: None,
+                    fresh_env: false,
+                }
+            }
             Route::Setuid(s) => {
                 let mut env = s.env();
                 env.extend(spec.env);
                 ExecPlan {
+                    script: None,
                     spec: ProcessSpec {
                         argv: spec.argv,
                         env,
@@ -577,6 +577,7 @@ impl UnixSpawner {
                 let mut env = container::container_env(ctx, *session);
                 env.extend(overrides);
                 ShellPlan {
+                    script: None,
                     argv: command.or_else(|| container::container_shell(&ctx.rootfs)),
                     env,
                     credentials: session.and_then(login::credentials_for),
@@ -589,6 +590,7 @@ impl UnixSpawner {
                 let mut env = root_env();
                 env.extend(overrides);
                 ShellPlan {
+                    script: None,
                     argv: command.or_else(default_shell),
                     env,
                     credentials: None,
@@ -607,18 +609,22 @@ impl UnixSpawner {
                     (None, false) => Some(s.account.login_shell()),
                     (None, true) => None,
                 };
+                let (command, script) = match inner {
+                    Some(argv) => {
+                        let (cmd, file) = login::pam_script(&overrides, None, &argv)?;
+                        (Some(cmd), file)
+                    }
+                    None => (None, None),
+                };
                 ShellPlan {
-                    argv: Some(login::su_argv(
-                        su,
-                        &s.account.name,
-                        inner.map(|argv| login::login_script(&overrides, None, &argv)),
-                    )),
+                    script,
+                    argv: Some(login::su_argv(su, &s.account.name, command)),
                     env: vec![
                         ("TERM".to_string(), "xterm-256color".to_string()),
                         ("PATH".to_string(), os::SUPATH.to_string()),
                     ],
                     credentials: None,
-                    cwd: s.account.home.clone(),
+                    cwd: "/".into(),
                     motd,
                 }
             }
@@ -627,6 +633,7 @@ impl UnixSpawner {
                 env.push(("TERM".to_string(), "xterm-256color".to_string()));
                 env.extend(overrides);
                 ShellPlan {
+                    script: None,
                     argv: Some(command.unwrap_or_else(|| s.account.login_shell())),
                     env,
                     credentials: login::credentials_for(s),
@@ -660,8 +667,9 @@ fn owner<'a>(route: &'a Route) -> Option<&'a Account> {
 }
 
 /// The piped spawn, resolved: what to run, as whom, and where.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 struct ExecPlan {
+    script: Option<File>,
     spec: ProcessSpec,
     /// Ids the child drops to, in a `pre_exec`. `None` where nothing is
     /// dropped: the agent's own identity, or the PAM route, where `su` does
@@ -672,6 +680,24 @@ struct ExecPlan {
     /// gets the login's variables and nothing the agent service happens to be
     /// holding. The agent's own exec inherits, as it always has.
     fresh_env: bool,
+}
+
+/// Map only this child's PAM script, preserving stdin and shepherd fd 3.
+fn inherit_script(file: &File) -> std::io::Result<()> {
+    let fd = file.as_raw_fd();
+    // SAFETY: async-signal-safe calls in the child. dup2 onto itself
+    // would leave the descriptor close-on-exec.
+    let rc = unsafe {
+        if fd == 9 {
+            libc::fcntl(fd, libc::F_SETFD, 0)
+        } else {
+            libc::dup2(fd, 9)
+        }
+    };
+    if rc < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Carry out an [`ExecPlan`].
@@ -686,10 +712,17 @@ fn spawn_piped_with(
     extra: impl FnOnce(&mut Command),
 ) -> std::io::Result<Spawned> {
     let ExecPlan {
-        spec,
+        mut spec,
+        script,
         credentials,
         fresh_env,
     } = plan;
+    // Command::current_dir runs before pre_exec, while we are still root.
+    let cwd = if credentials.is_some() {
+        spec.cwd.take().map(CString::new).transpose()?
+    } else {
+        None
+    };
     piped_command(
         spec,
         |cmd| {
@@ -701,13 +734,22 @@ fn spawn_piped_with(
                 // `apply`'s contract; its group list was allocated here, before
                 // the fork.
                 unsafe {
-                    cmd.pre_exec(move || match credentials.apply() {
-                        true => Ok(()),
-                        false => Err(std::io::Error::last_os_error()),
+                    cmd.pre_exec(move || {
+                        if !credentials.apply() {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        if let Some(dir) = &cwd {
+                            chdir(dir.as_c_str())?;
+                        }
+                        Ok(())
                     })
                 };
             }
             extra(cmd);
+            if let Some(file) = script {
+                // SAFETY: inherit_script uses only fcntl and dup2.
+                unsafe { cmd.pre_exec(move || inherit_script(&file)) };
+            }
         },
         pam_wrapper,
     )
@@ -717,6 +759,7 @@ fn spawn_piped_with(
 /// `Option` only while it is being resolved; [`UnixSpawner::shell_plan`] is
 /// the only constructor and never hands one back empty.
 struct ShellPlan {
+    script: Option<File>,
     argv: Option<Vec<String>>,
     env: Vec<(String, String)>,
     /// Ids the child drops to. `None` where nothing is dropped — the agent's
@@ -1004,6 +1047,11 @@ fn spawn_shell(
                 }
             }
             let _ = write_all_raw(libc::STDOUT_FILENO, motd.as_bytes());
+            if let Some(file) = &plan.script
+                && inherit_script(file).is_err()
+            {
+                die("login script");
+            }
             // SAFETY: post-fork, as `chroot` requires.
             if let Some(jail) = &jail
                 && !unsafe { jail.chroot() }
@@ -1830,6 +1878,53 @@ mod tests {
         );
     }
 
+    #[test]
+    fn credentials_are_applied_before_looking_up_the_workdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = nix::unistd::Uid::effective().is_root();
+        // As root the target cannot enter our private directory. Otherwise
+        // the id change itself must fail before looking up a missing path.
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let cwd = if root {
+            dir.path().to_owned()
+        } else {
+            dir.path().join("missing")
+        };
+        let session = test_session("dev", if root { 65534 } else { 0 }, Mechanism::Setuid, true);
+        let spawner = vm_spawner();
+        let spec = ProcessSpec {
+            argv: vec!["/bin/true".into()],
+            env: vec![],
+            cwd: Some(cwd.to_str().unwrap().into()),
+            tree: None,
+        };
+        let plan = spawner.exec_plan(&Route::Setuid(&session), spec).unwrap();
+        let err = spawn_piped(plan, false).err().expect("must fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn pam_overrides_survive_the_shell_without_appearing_in_argv() {
+        let value = "two words\n'$HOME";
+        let spec = ProcessSpec {
+            argv: vec!["/bin/sh".into(), "-c".into(), "printf %s \"$EXTRA\"".into()],
+            env: vec![("EXTRA".into(), value.into())],
+            cwd: Some("/".into()),
+            tree: None,
+        };
+        let session = test_session("dev", 1000, Mechanism::Pam { su: "su".into() }, true);
+        let spawner = vm_spawner();
+        let mut plan = spawner.exec_plan(&spawner.route_for(Some(&session)), spec).unwrap();
+        assert!(!plan.spec.argv.join(" ").contains("two words"));
+        // Run the command that su would give the login shell without PAM.
+        plan.spec.argv = vec!["/bin/sh".into(), "-c".into(), plan.spec.argv.pop().unwrap()];
+        let mut child = spawn_piped(plan, false).unwrap();
+        let mut out = String::new();
+        child.output.read_to_string(&mut out).unwrap();
+        assert_eq!((child.wait)(), 0);
+        assert_eq!(out, value);
+    }
+
     /// Exec takes the same two routes the terminal does: `su -l … -c` runs
     /// the caller's argv as the login's own script, and the fallback
     /// assembles the login by hand.
@@ -1854,17 +1949,11 @@ mod tests {
         let plan = spawner
             .exec_plan(&spawner.route_for(Some(&pam)), asked_for())
             .unwrap();
+        assert_eq!(&plan.spec.argv[..5], ["/bin/su", "-l", "--", "dev", "-c"]);
+        assert!(!plan.spec.argv.join(" ").contains("debuginfo"));
         assert_eq!(
-            plan.spec.argv,
-            vec![
-                "/bin/su".to_string(),
-                "-l".to_string(),
-                "dev".to_string(),
-                "-c".to_string(),
-                "export RUSTFLAGS='-C debuginfo=2'; cd '/src' || exit 1; exec 'cargo' 'build'"
-                    .to_string(),
-            ],
-            "`su -l` resets the environment and the cwd, so both go in the script"
+            std::io::read_to_string(plan.script.unwrap()).unwrap(),
+            "export RUSTFLAGS='-C debuginfo=2'; cd '/src' || exit 1; exec 'cargo' 'build'"
         );
         assert_eq!(plan.credentials, None, "su drops privileges, not the agent");
 
@@ -2017,13 +2106,14 @@ mod tests {
             Some(vec![
                 "/bin/su".to_string(),
                 "-l".to_string(),
+                "--".to_string(),
                 "dev".to_string(),
                 "-c".to_string(),
                 "exec 'htop'".to_string(),
             ])
         );
         assert_eq!(plan.credentials, None);
-        assert_eq!(plan.cwd, "/home/dev");
+        assert_eq!(plan.cwd, "/");
 
         // With no command, `su -l` picks the account's own login shell.
         let plan = spawner
@@ -2031,7 +2121,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             plan.argv,
-            Some(vec!["/bin/su".into(), "-l".into(), "dev".into()])
+            Some(vec!["/bin/su".into(), "-l".into(), "--".into(), "dev".into()])
         );
     }
 
@@ -2098,15 +2188,10 @@ mod tests {
                 vec![("LANG".into(), "en_GB.UTF-8".into())],
             )
             .unwrap();
+        assert!(!plan.argv.unwrap().join(" ").contains("en_GB.UTF-8"));
         assert_eq!(
-            plan.argv,
-            Some(vec![
-                "/bin/su".to_string(),
-                "-l".to_string(),
-                "dev".to_string(),
-                "-c".to_string(),
-                "export LANG='en_GB.UTF-8'; exec '/bin/bash' '-l'".to_string(),
-            ])
+            std::io::read_to_string(plan.script.unwrap()).unwrap(),
+            "export LANG='en_GB.UTF-8'; exec '/bin/bash' '-l'"
         );
     }
 
