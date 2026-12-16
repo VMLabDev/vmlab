@@ -24,7 +24,12 @@ impl AcceptErrors {
         self.failed_operation(listener, "accept", error).await;
     }
 
-    pub async fn failed_operation(&mut self, listener: &str, operation: &str, error: &std::io::Error) {
+    pub async fn failed_operation(
+        &mut self,
+        listener: &str,
+        operation: &str,
+        error: &std::io::Error,
+    ) {
         if !self.failing {
             self.failing = true;
             tracing::warn!("{listener}: {operation} failed: {error}; trying again until it works");

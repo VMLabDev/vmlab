@@ -167,7 +167,9 @@ impl SegmentServices {
                         FlowKind::Udp { port } => (L4Proto::Udp, Some(port)),
                         FlowKind::Icmp => (L4Proto::Icmp, None),
                     };
-                    rules.lock_recover().declared_redirects_onto(dst, proto, port)
+                    rules
+                        .lock_recover()
+                        .declared_redirects_onto(dst, proto, port)
                 }),
             )
         };
@@ -309,7 +311,9 @@ impl SegmentServices {
     }
 
     pub fn withdraw_host_service(&self, port: u16) {
-        self.host_services.lock_recover().retain(|&(_, p)| p != port);
+        self.host_services
+            .lock_recover()
+            .retain(|&(_, p)| p != port);
     }
 
     #[cfg(test)]

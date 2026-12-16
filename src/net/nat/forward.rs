@@ -210,7 +210,8 @@ impl PortForwarder {
         let mut buf = vec![0u8; 65535];
         let mut errors = AcceptErrors::default();
         loop {
-            let Some((n, from)) = udp_receive(&mut errors, sock.recv_from(&mut buf).await).await else {
+            let Some((n, from)) = udp_receive(&mut errors, sock.recv_from(&mut buf).await).await
+            else {
                 continue;
             };
             let tx = match remotes.get(&from) {
