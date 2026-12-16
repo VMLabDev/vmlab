@@ -2289,6 +2289,10 @@ umask applies at creation, including when replacing an existing file.
 
 #### Windows costs vmlab three actions
 
+Before transfer to Windows, the syncer reports and skips host names containing
+a backslash or colon, including the subtree under such a directory. Windows
+would interpret them as a path separator or an alternate data stream delimiter.
+
 Each is a precondition of the *mechanism* — a different category from "the
 toolchain is the author's `provision {}`" — so vmlab does them rather than
 documenting them.
