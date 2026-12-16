@@ -852,7 +852,10 @@ mod tests {
                     "map system",
                     "map readonly",
                 ] {
-                    assert!(body.contains(&format!("{setting} = no")), "{setting}: {body}");
+                    assert!(
+                        body.contains(&format!("{setting} = no")),
+                        "{setting}: {body}"
+                    );
                 }
             }
         }
