@@ -49,6 +49,16 @@
     "member_sha256": "7fbf186e4d045556ed92f449234606943006a105d11d078b9271a794225fd338",
     "entries": 445
   },
+  "aarch64": {
+    "template_sha256": "e0374868df38e5ab5a4f83c7ae812527e607837f1f61dc5d641ccc39bce97612",
+    "dbx": {
+      "url": "https://github.com/microsoft/secureboot_objects/releases/download/v1.7.1/edk2-aarch64-secureboot-binaries.tar.gz",
+      "sha256": "e5d67636065d6310861aa0541e9a3dd7f0f7c8eac96ae175baa4e1d2e31ce6a7",
+      "member": "./LegacyFirmwareDefaults/Firmware/DefaultDbx.bin",
+      "member_sha256": "329f9ec34a8ae3c9e7eddaeba82a84f598c44853790394314dd88b563c667e1a",
+      "entries": 26
+    }
+  },
   "license": {
     "url": "https://raw.githubusercontent.com/microsoft/secureboot_objects/daa32713651f2ffe97b18df5aaf93ffe238aa464/License.txt",
     "sha256": "840a8918b28ff140fa720bd3d1b4845a74047914d16883ea74df6977234845fb"

@@ -74,8 +74,8 @@ inputs, output hash, complete inventory and Microsoft license. See
 `build-ovmf.sh`: Debian's `edk2` `2026.08+ds-2` archives, upstream
 `edk2-stable202608` at commit `2970e5699ba6267f3384ffab20f96647578aebc8`,
 with Debian's patch series. `build-firmware.sh aarch64` runs it after
-`fetch-firmware.sh aarch64`, which now fetches only Debian's two AAVMF VARS
-stores and the `COPYRIGHT` file. To build only AAVMF in the release toolchain
+`fetch-firmware.sh aarch64`, which fetches Debian's stores and copyright
+and runs `build-secureboot.sh aarch64`. To build only AAVMF in the release toolchain
 container, run:
 
 ```sh
@@ -110,8 +110,9 @@ choice, and a distro `aarch64-linux-gnu-gcc` on `PATH` is the last fallback.
 Each CODE image is padded to 64 MiB, as Debian ships it, and copied sparse. The
 build pads its generated blank VARS to the same size, compares it byte for byte
 with Debian's `AAVMF_VARS.fd` and refuses a mismatch. It ships Debian's
-`AAVMF_VARS.fd` and `AAVMF_VARS.ms.fd` unchanged, so existing per-VM stores keep
-their layout and keys. `BUILDINFO` in `guest/dist/firmware/aarch64/` records
+`AAVMF_VARS.fd` and `AAVMF_VARS.ms.debian.fd` unchanged. The default
+`AAVMF_VARS.ms.fd` adds Microsoft's pinned AArch64 dbx. Existing per-VM stores
+keep their layout and keys. `BUILDINFO` in `guest/dist/firmware/aarch64/` records
 the source pins, the full build command of each image, the compiler versions,
 the input digests and the SHA256 of all four images. Two builds in a fresh
 `ubuntu:24.04` container with these pins gave the same images:

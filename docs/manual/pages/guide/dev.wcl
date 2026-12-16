@@ -330,6 +330,8 @@ DOC
 
   h3 "Windows preconditions"
 
+  p "The syncer reports and skips host names containing a backslash or colon, including everything under a directory with such a name. Windows would treat those characters as a path separator or an alternate data stream delimiter. Rename the file or directory on the host to sync it."
+
   p "A Windows guest costs the syncer three actions, each a precondition of the mechanism, so vmlab does them rather than documenting them:"
 
   list { style = :numbered
