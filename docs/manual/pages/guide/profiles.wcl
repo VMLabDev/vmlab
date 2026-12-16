@@ -127,7 +127,13 @@ protocol and serves `exec` and `set_time` only. `vmlab exec`, readiness, the
 stop ladder and setting the clock after a snapshot restore work on such a
 guest; a terminal and `vmlab cp` refuse by
 name. On DOS the agent is the foreground program, and a command's output
-arrives after it exits. The bootstrap ISO carries the legacy builds with an
+arrives after it exits. DOS looks for `.COM` then `.EXE` if you omit the
+extension. For built-ins, batch files or redirection, invoke the shell
+explicitly, for example `vmlab exec dos -- 'C:\COMMAND.COM' /C VER`.
+The shell reports its own status and may return zero for an unknown command.
+Direct execution returns 127 for a missing program and 126 for other
+launch failures. The DOS command tail is limited to 126 bytes.
+The bootstrap ISO carries the legacy builds with an
 install script each, so a template's own install hook, or a provision typing
 `D:\INSTALL.BAT`, puts it in place. See [Templates and the
 store](guide_templates).

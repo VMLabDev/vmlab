@@ -66,8 +66,10 @@ project's `ow-snapshot.tar.xz` there).
   on either family. Child stdin is written from a helper thread, the one
   thing Win32 anonymous pipes cannot do without blocking.
 - `src/plat_dos.c` — the UART polled directly; an exec runs synchronously
-  through `COMMAND.COM` with stdout and stderr captured to files and
-  streamed back afterwards; APM power-off through a DPMI real-mode call.
+  with stdout and stderr captured to files and streamed back afterwards.
+  `src/dos_support.h` handles startup registration and direct program
+  execution. Use `COMMAND.COM /C` for built-ins, redirection or batch files.
+  APM power-off uses a DPMI real-mode call.
 - `src/plat_posix.c` — `--listen <socket>` for the conformance tests
   (`src/labd/legacy_agent_tests.rs` compiles and drives it with the daemon's
   own client), and `--port /dev/ttyS0` for a Linux guest.
@@ -100,7 +102,7 @@ goes on. An install by hand needs the same step before `--install`.
 
 ```
 vmlab-agent-legacy.exe --console [--port COM1] [--log file]   (Windows)
-VMLABAGT [--port COM1]                                         (DOS)
+VMLABAGT [--port COM1] [--install startup.bat]                 (DOS)
 vmlab-agent-legacy --port /dev/ttyS0                           (Linux)
 vmlab-agent-legacy --listen /path/agent.sock                   (host tests)
 ```
