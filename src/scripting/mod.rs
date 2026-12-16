@@ -1177,7 +1177,8 @@ pub fn lab_module() -> Module {
                         u32::try_from(m.screen_height).map_err(estr)?,
                     )),
                 };
-                h.block(h.display()?.click_at(&button, Some(target.at), target.frame))
+                let display = h.display()?;
+                h.block(display.click_at(&button, Some(target.at), target.frame))
                     .map_err(estr)?;
                 *h.last_pointer.lock_recover() = target;
                 Ok(())
