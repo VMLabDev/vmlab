@@ -80,8 +80,8 @@ fn strided_transfer_visits_each_backing_entry_once() {
     let mut pixels = vec![0; rows * 4];
     read_backing(&mem, entries, offset as u64, 8, 4, &mut pixels).unwrap();
     assert_eq!(visits.get(), MAX_ENTRIES);
-    for (row, pixel) in pixels.chunks_exact(4).enumerate() {
-        assert_eq!(pixel, (row as u32).to_le_bytes());
+    for (row, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        assert_eq!(*pixel, (row as u32).to_le_bytes());
     }
 }
 
