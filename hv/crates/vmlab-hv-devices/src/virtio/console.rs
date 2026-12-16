@@ -1806,6 +1806,37 @@ mod tests {
     }
 
     #[test]
+    fn reset_on_tx_completion_discards_output_before_flush() {
+        struct ResetOnCompletion(std::sync::Weak<Mutex<Console>>);
+
+        impl VirtioInterrupt for ResetOnCompletion {
+            fn notify_queue(&self, queue: u16) {
+                assert_eq!(queue, 5);
+                self.0.upgrade().unwrap().lock().reset();
+            }
+
+            fn notify_config(&self) {}
+        }
+
+        let mut f = Fixture::new();
+        let addr = f.data(1);
+        f.mem.write_slice(b"old", GuestAddress(addr)).unwrap();
+        f.vqs[5].add_chain(&f.mem, &[(addr, 3, false)]);
+        let shared = f.dev.shared.clone();
+        let dev = Arc::new(Mutex::new(f.dev));
+        lock(&shared).interrupt = Some(Arc::new(ResetOnCompletion(Arc::downgrade(&dev))));
+
+        // Run synchronously so the completion resets the device before flush_tx.
+        let (producer, mut client) = UnixStream::pair().unwrap();
+        process_tx(&shared, &mut [Some(producer)], 1);
+        assert_eq!(f.vqs[5].used_idx(&f.mem), 1);
+        assert!(lock(&shared).mem.is_none());
+        let mut received = Vec::new();
+        client.read_to_end(&mut received).unwrap();
+        assert!(received.is_empty(), "stale output: {received:?}");
+    }
+
+    #[test]
     fn transmit_staging_is_bounded_when_client_stops_reading() {
         let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 4 << 20)]).unwrap();
         let shared = Arc::new(Mutex::new(Shared {
