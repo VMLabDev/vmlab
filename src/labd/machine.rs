@@ -838,6 +838,7 @@ pub trait Machine: Send + Sync + 'static {
     async fn is_healthy(&self) -> bool {
         match self.health().await {
             Some(healthy) => healthy,
+            None if self.has_healthcheck() => false,
             None => self.is_ready().await,
         }
     }

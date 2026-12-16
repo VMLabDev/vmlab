@@ -1305,6 +1305,9 @@ impl ContainerInstance {
             let resume = control.resume().await;
             return Err(error.context(format!("snapshot load failed, resume: {resume:?}")));
         }
+        // A snapshot taken before the first probe has no verdict to replay.
+        // Clear the old one before the resumed guest can report a new one.
+        *self.healthy.write().await = None;
         // Drop the agent connection BEFORE resuming: the rewound guest
         // replays virtio-serial response bytes the host already consumed.
         // With no client attached, QEMU discards the replayed bytes; the

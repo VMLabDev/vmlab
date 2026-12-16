@@ -270,6 +270,8 @@ SRC
   p "The latest verdict of the machine's healthcheck."
   code wscript { source = "fn is_healthy(self) -> bool" }
   p <<DOC
+    After an online restore, a container with a healthcheck returns false
+    until the guest replays a saved verdict or reports a new one.
     A machine that declares no healthcheck counts as healthy once it is
     ready, so a script can gate on this for every machine. `vmlab machine
     capabilities` says whether the machine has a healthcheck at all. It never

@@ -3757,6 +3757,48 @@ async fn a_failed_container_load_resumes_the_container() {
     ctr.stop(true).await.expect("stop");
 }
 
+#[tokio::test]
+async fn online_restore_discards_health_when_cinit_has_no_verdict_to_replay() {
+    use vmlab_cinit_proto::CtlEvent;
+    let dirs = Dirs::new();
+    let (ctr, _hv) = container(
+        &dirs,
+        r#"container "web" { image = "nginx:1" profile = "container"
+             healthcheck { command = ["/check"] interval = 1s timeout = 1s retries = 3 } }"#,
+        Script {
+            capabilities: Capabilities::all(),
+            runs: vec![Run {
+                ctl: vec![
+                    (Duration::ZERO, CtlEvent::Started { pid: 7 }),
+                    (
+                        Duration::from_millis(300),
+                        CtlEvent::Health { healthy: true },
+                    ),
+                ],
+                ..Run::forever()
+            }],
+            ..Script::healthy()
+        },
+    );
+    let (cbs, _observed) = callbacks();
+    start_container(&ctr, cbs).await.unwrap();
+    assert!(ctr.snapshot("early").await.unwrap());
+    ctr.wait_ready(SETTLE).await.unwrap();
+    assert_eq!(ctr.health().await, Some(true));
+
+    let (events, _rx) = EventLog::recording("t", dirs.root.join("events.jsonl"));
+    let lab = Arc::new(TestLab::new(events));
+    let failed = ctr.clone().restore(lab.clone(), "missing", true).await;
+    assert!(failed.is_err());
+    assert_eq!(ctr.health().await, Some(true));
+
+    // The fake ctl sends no health event on Resync, as for a pre-probe snapshot.
+    ctr.clone().restore(lab, "early", true).await.unwrap();
+    assert_eq!(ctr.health().await, None);
+    assert!(!ctr.is_healthy().await);
+    ctr.stop(true).await.unwrap();
+}
+
 /// A container's online snapshot rides the same capability: absent, the
 /// refusal it always gave; present, an online capture it can restore.
 #[tokio::test]
