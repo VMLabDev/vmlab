@@ -747,8 +747,10 @@ These have no practical test, or were not confirmed.
 - N8. The guest can place a BAR on any address. A notify region placed on
   another device's registers takes the writes to those addresses in KVM.
   Only the guest's own devices are affected.
-- N9. virtio-fs, from the read of `passthrough.rs` and `vhost_user.rs`: `linkat` with `AT_EMPTY_PATH` needs `CAP_DAC_READ_SEARCH`
-  on host kernels before about 6.10 (`passthrough.rs:1411-1419`).
+- N9. Fixed hard-link compatibility in #2533. The virtio-fs server uses
+  `linkat` with `AT_SYMLINK_FOLLOW` on the held descriptor's procfs link.
+  This avoids the `CAP_DAC_READ_SEARCH` requirement for `AT_EMPTY_PATH`
+  on older host kernels. Other observations from the original review follow.
   `Fs::reset` in `vhost_user.rs:602-610` disables the vrings and never
   stops them with `GET_VRING_BASE`. A failed `GET_VRING_BASE` in
   `save_state` (`636-651`) leaves the live device stopped. A snapshot with

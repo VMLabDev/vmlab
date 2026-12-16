@@ -274,6 +274,9 @@ that the lead should know about.
   `src/template/catalog.rs:52-60`). Each costs a tag list, manifests and a
   config blob, so a hostile catalog makes one `template search` issue
   hundreds of thousands of requests. Each is bounded, the count is not.
+  Fixed in card #2532. Each namespace admits up to 128 distinct matches
+  and shares 1,024 HTTP requests across all repository lookups, including
+  pagination, retries, redirects and token requests.
 - N23. Each chunk of a template pull is read whole into memory under the
   1 GiB blob limit (`src/oci/client.rs:1172-1176`, `MAX_BLOB_BODY` at
   `:1556`), and its stated compressed size is compared only after the last
