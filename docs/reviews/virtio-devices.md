@@ -766,10 +766,10 @@ These have no practical test, or were not confirmed.
   `reset` clears `paused` (`971`). Sound has no `quiesce`, so whether
   `advance` can run between the save of guest memory and the save of the
   device state depends on the VMM code that was not read.
-- N11. virtio-console: `process_tx` drops the lock between collecting the
-  output and appending it to `tx_stage` (`console.rs:633-643`). A reset in
-  that gap lets bytes from before the reset reach the client. It has no
-  deterministic test.
+- N11. Fixed in #2545. virtio-console now stages output under the same
+  lock that protects descriptor consumption. The regression test resets
+  the device on transmit completion and checks that the client receives
+  no pre-reset bytes.
 - N12. Fixed in #2476. virtio-net retains validated receive slices, so
   copying does not reread descriptors. On a merged receive write error,
   `finish_merged` returns every popped chain with length zero and retries

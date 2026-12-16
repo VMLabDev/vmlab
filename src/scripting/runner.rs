@@ -164,6 +164,7 @@ async fn run_main(
         move || {
             let print = output.clone();
             let lab = LabHandle {
+                pointers: Default::default(),
                 runtime,
                 rt,
                 output,
@@ -208,6 +209,7 @@ pub async fn run_event_handler(
     let result = run_blocking(finalise_on.script_shutdown.child_token(), None, move || {
         let print = output.clone();
         let lab = LabHandle {
+            pointers: Default::default(),
             runtime,
             rt,
             output,

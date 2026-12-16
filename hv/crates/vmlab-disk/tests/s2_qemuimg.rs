@@ -50,6 +50,68 @@ fn tmpdir(tag: &str) -> tempfile::TempDir {
 }
 
 #[test]
+fn linked_clone_records_a_raw_base() {
+    let dir = tmpdir("raw-clone");
+    let base = dir.path().join("disk.qcow2");
+    let clone = dir.path().join("clone");
+    let bytes = vec![0x31; 65536];
+    std::fs::write(&base, &bytes).unwrap();
+    ops::create_linked_clone(&base, &clone).unwrap();
+    let header = ops::info_header(&clone).unwrap();
+    assert_eq!(header.backing_file_format.as_deref(), Some("raw"));
+    assert_eq!(read_all(&clone, Format::Qcow2), bytes);
+    if qemu_img_available() {
+        qemu_check(&clone);
+        qemu_img(&["compare", &clone.to_string_lossy(), &base.to_string_lossy()]);
+    }
+}
+
+#[test]
+fn explicit_raw_input_preserves_an_entire_qcow2_header() {
+    let dir = tmpdir("explicit-raw");
+    let src = dir.path().join("src");
+    let dest = dir.path().join("dest");
+    ops::create_qcow2(&src, 1 << 20, None, None).unwrap();
+    let bytes = std::fs::read(&src).unwrap();
+    run(
+        env!("CARGO_BIN_EXE_vmlab-disk"),
+        &[
+            "convert",
+            &src.to_string_lossy(),
+            &dest.to_string_lossy(),
+            "--format",
+            "raw",
+        ],
+    );
+    assert_eq!(read_all(&dest, Format::Qcow2), bytes);
+    let info = ops::info_header_with_format(&src, Format::Raw).unwrap();
+    assert_eq!(info.virtual_size, bytes.len() as u64);
+    ops::resize_with_format(&src, Format::Raw, 2 << 20).unwrap();
+    assert_eq!(std::fs::metadata(&src).unwrap().len(), 2 << 20);
+}
+
+#[test]
+fn chain_walks_stop_at_recorded_raw_even_with_a_valid_backing_name() {
+    let dir = tmpdir("raw-chain");
+    let unrelated = dir.path().join("unrelated");
+    let raw = dir.path().join("raw");
+    let middle = dir.path().join("middle");
+    let top = dir.path().join("top");
+    std::fs::write(&unrelated, [0; 512]).unwrap();
+    ops::create_qcow2(&raw, 1 << 20, Some(&unrelated), Some("raw")).unwrap();
+    let bytes = std::fs::read(&raw).unwrap();
+    ops::create_qcow2(&middle, bytes.len() as u64, Some(&raw), Some("raw")).unwrap();
+    ops::create_linked_clone(&middle, &top).unwrap();
+    let chain = ops::info(&top).unwrap().chain;
+    assert_eq!(chain.len(), 3);
+    assert_eq!(chain[2].format, "raw");
+    assert_eq!(chain[2].virtual_size, bytes.len() as u64);
+    // The name embedded in guest data is not a conversion input.
+    ops::convert(&top, &unrelated, None, None, None).unwrap();
+    assert_eq!(read_all(&unrelated, Format::Qcow2), bytes);
+}
+
+#[test]
 fn vmstate_alignment_cannot_wrap_into_guest_data() {
     let dir = tmpdir("vmstate-alignment");
     let path = dir.path().join("disk.qcow2");

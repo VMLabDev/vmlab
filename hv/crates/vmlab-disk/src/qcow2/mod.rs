@@ -624,7 +624,22 @@ impl Qcow2Image {
         Ok(img)
     }
 
-    fn backing_spec(&self) -> Result<Option<(PathBuf, Format)>> {
+    /// Report exactly the layers opened for reads, including a terminal raw file.
+    pub(crate) fn backing_layers(&self) -> impl Iterator<Item = (&Path, Format, u64)> {
+        let chain = &self.backing_chain;
+        chain
+            .qcow2
+            .iter()
+            .map(|img| (img.path.as_path(), Format::Qcow2, img.size()))
+            .chain(
+                chain
+                    .raw
+                    .iter()
+                    .map(|img| (img.path.as_path(), Format::Raw, img.size())),
+            )
+    }
+
+    pub(crate) fn backing_spec(&self) -> Result<Option<(PathBuf, Format)>> {
         let Some(backing) = &self.backing else {
             return Ok(None);
         };
@@ -2004,11 +2019,24 @@ pub(crate) fn resolve_backing(image_path: &Path, name: &str) -> PathBuf {
     }
 }
 
-pub(crate) fn probe_format(path: &Path) -> Result<Format> {
+/// Guess the format of a trusted, unlabelled image. A raw disk can contain
+/// an entire qcow2 header, so always prefer an explicit or recorded format.
+pub fn probe_format(path: &Path) -> Result<Format> {
     let mut f = File::open(path)?;
     let mut magic = [0u8; 4];
     match f.read_exact(&mut magic) {
-        Ok(()) if u32::from_be_bytes(magic) == QCOW_MAGIC => Ok(Format::Qcow2),
+        Ok(()) if u32::from_be_bytes(magic) == QCOW_MAGIC => {
+            // Never downgrade an unsupported or damaged image to writable raw.
+            let mut version = [0; 4];
+            f.read_exact(&mut version)?;
+            match u32::from_be_bytes(version) {
+                2 | 3 => Ok(Format::Qcow2),
+                version => Err(Error::Format {
+                    format: "qcow2",
+                    reason: format!("unsupported version {version}"),
+                }),
+            }
+        }
         Ok(()) => Ok(Format::Raw),
         Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(Format::Raw),
         Err(e) => Err(e.into()),
