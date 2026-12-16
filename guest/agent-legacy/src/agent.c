@@ -459,15 +459,6 @@ static void handle_open_exec(const char *js, int ntok, unsigned long id)
 
 /* ---- dispatch ------------------------------------------------------- */
 
-static unsigned long field_ulong(const char *js, int ntok, const char *key, unsigned long dflt)
-{
-    unsigned long v;
-    int t = json_get(js, toks, ntok, 0, key);
-    if (t < 0 || json_ulong(js, toks, t, &v) < 0)
-        return dflt;
-    return v;
-}
-
 /* The decoder's restart test: a hello starts every connection, so one
  * found inside a frame that is still open means the host was cut off in
  * that frame and has connected again. */
@@ -501,7 +492,14 @@ static int handle_ctrl(const unsigned char *payload, unsigned long len)
         send_error(0, "control message without a cmd");
         return 0;
     }
-    id = field_ulong(js, ntok, "id", 0);
+    id = 0;
+    {
+        int t = json_get(js, toks, ntok, 0, "id");
+        if (t >= 0 && json_ulong(js, toks, t, &id) < 0) {
+            send_error(0, "invalid channel id");
+            return 0;
+        }
+    }
 
     if (strcmp(cmd, "hello") == 0) {
         static char token[256];
@@ -523,8 +521,15 @@ static int handle_ctrl(const unsigned char *payload, unsigned long len)
             drop_session(s);
     } else if (strcmp(cmd, "window_adjust") == 0) {
         struct session *s = find_session(id);
-        if (s)
-            s->credit += field_ulong(js, ntok, "bytes", 0);
+        if (s) {
+            unsigned long bytes;
+            int t = json_get(js, toks, ntok, 0, "bytes");
+            if (t < 0 || json_ulong(js, toks, t, &bytes) < 0 ||
+                bytes > JSON_U32_MAX - s->credit)
+                send_error(id, "invalid window adjustment");
+            else
+                s->credit += bytes;
+        }
     } else if (strcmp(cmd, "ping") == 0) {
         send_simple("pong", 0);
     } else if (strcmp(cmd, "os_info") == 0) {

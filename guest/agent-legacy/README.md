@@ -20,6 +20,12 @@ what the host's feature ladder (§19.4) needs to degrade truthfully:
 `vmlab shell` and `vmlab cp` say what is missing rather than hang. A `logon` on an exec is refused too — nothing here mints one; every
 command runs as the agent's own identity (§19.2's floor).
 
+Control JSON is limited to 256 tokens and eight nested containers including
+the root. The DOS build reserves a 64 KiB stack. Channel IDs and output
+credit are unsigned 32-bit values. A window adjustment that exceeds that
+range fails without changing credit. Windows rejects overlong UTF-8 before
+converting exec strings to the guest code page.
+
 ## Why C
 
 Rust has no supported target for XP, 9x or DOS. The agent is C89 in one
