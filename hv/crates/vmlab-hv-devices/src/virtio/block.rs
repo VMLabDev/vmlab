@@ -572,11 +572,17 @@ impl Block {
             if !super::avail_idx_in_range(&self.queues[index], &*mem) {
                 break;
             }
+            // A ring that shows buffers and yields no chain is broken (the
+            // queue library takes none from an available ring at address 0,
+            // where an unaligned address the driver writes leaves it): stop,
+            // as for an index out of range, or this loop never ends.
+            let mut popped = false;
             while let Some(chain) = self
                 .queues
                 .get_mut(index)
                 .and_then(|q| q.pop_descriptor_chain(mem.clone()))
             {
+                popped = true;
                 let (head, written) = if self.wake.is_some() {
                     match self.take_request(&mem, index, chain) {
                         Some(done) => done,
@@ -606,7 +612,7 @@ impl Block {
                 .and_then(|q| q.enable_notification(&*mem).ok())
             {
                 // Buffers arrived while publishing the event: drain them.
-                Some(true) => continue,
+                Some(true) if popped => continue,
                 _ => break,
             }
         }
@@ -1411,6 +1417,36 @@ mod tests {
         assert!(returned.is_some(), "queue_notify spins on a broken ring");
         assert_eq!(f.mem.read_obj::<u16>(GuestAddress(f.used + 2)).unwrap(), 0);
         assert!(f.interrupt.notifies.lock().is_empty());
+    }
+
+    /// An available ring at guest address 0, where the transport leaves it
+    /// when the driver writes an unaligned address: the queue library takes
+    /// no chain from it while its index shows one, and a kick returns
+    /// (found by the `virtio_blk` fuzz target, card #2562).
+    #[test]
+    fn an_avail_ring_at_address_zero_does_not_spin() {
+        let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 1 << 20)]).unwrap();
+        let mut block = Block::new("virtio-blk@test", Box::new(MemDisk::new(4096)));
+        block.ack_features(block.features());
+        let mut q = Queue::new(QUEUE_MAX_SIZE).unwrap();
+        q.set_size(16);
+        q.set_desc_table_address(Some(0x1000), Some(0));
+        // Unaligned: refused, so the ring stays at its default of 0.
+        q.set_avail_ring_address(Some(0x2001), Some(0));
+        q.set_used_ring_address(Some(0x3000), Some(0));
+        q.set_ready(true);
+        assert_eq!(q.avail_ring(), 0);
+        assert!(q.is_valid(&mem));
+        // One buffer waiting, by the index at address 2.
+        mem.write_obj(Le16::from(1u16), GuestAddress(2)).unwrap();
+        let interrupt = Arc::new(RecInterrupt::default());
+        block
+            .activate(mem.clone(), interrupt.clone() as Arc<dyn VirtioInterrupt>, vec![q])
+            .unwrap();
+        let returned = crate::virtio::testing::returns_in_time(move || block.queue_notify(0));
+        assert!(returned.is_some(), "queue_notify spins on a ring at address 0");
+        assert_eq!(mem.read_obj::<u16>(GuestAddress(0x3002)).unwrap(), 0);
+        assert!(interrupt.notifies.lock().is_empty());
     }
 
     #[test]
