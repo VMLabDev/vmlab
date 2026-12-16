@@ -105,6 +105,8 @@ All control sockets are unix domain sockets under `$XDG_RUNTIME_DIR/vmlab/`: `vm
 
 The CLI auto-starts the supervisor in a dedicated transient systemd user scope when it can. Lab daemons and their machines inherit that scope, so stopping the unit that ran `vmlab up` leaves them running. If the scope cannot be started, the CLI starts the supervisor directly. The supervisor still detaches from the terminal session, but the daemons remain in the starter's cgroup and can be stopped with it. A systemd scope lasts only as long as its user manager is running.
 
+SIGTERM, SIGINT or SIGHUP starts orderly shutdown in either daemon. A second such signal during teardown forces daemon exit with status 128 plus the signal number. A managed `vmlab-hv` defers the first of these signals while its launching daemon remains its parent, so a scope stop leaves time for guest shutdown. Another termination signal or loss of that parent ends the deferral.
+
 ### 3.2 Lab identity and instances
 
 **The name a lab runs under is its host-global runtime identity** (ADR-0011): the registry, runtime and state directories, sockets, process markers, generated MACs, guest DNS names (`<vm>.<lab>`), `[lab/]vm` references and events all key on it. It is the declared name unless the directory runs the lab as an **instance**, whose effective name is `<declared>-<instance>`. The CLI resolves the instance, first match wins:
@@ -2532,6 +2534,10 @@ refuses with no escape. That includes a guest too slow to answer the flush:
 when the guest's watch has not reported within the flush's bound, its latest
 writes are unknown, so the capture refuses and says so rather than freezing a
 tree without them. The discard flag does not apply to capture.
+Unless discard was requested, restore checks the guest watch again at
+suspension and refuses a late save or lost watch coverage. Reload waits
+until restore has put the syncer back. The final drain is the cutoff for
+guest edits. It does not freeze guest processes.
 
 **A stop takes a last pass, and `destroy` asks first.** `down` stops a machine's
 syncer ahead of the machine, so the syncer takes a last pass while the guest
