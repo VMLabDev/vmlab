@@ -388,7 +388,11 @@ impl NatEngine {
         // over TCP is a flow the engine opened itself, found above, or a
         // `redirect` rewritten to another address before it gets here.
         let opens = seg.is_syn() && !seg.is_ack() && key.dst_ip != self.cfg.gw_ip;
-        if opens && !self.refused(key.dst_ip, guard::FlowKind::Tcp { port: key.dst_port }) {
+        let kind = guard::FlowKind::Tcp {
+            source: src_mac,
+            port: key.dst_port,
+        };
+        if opens && !self.refused(key.dst_ip, kind) {
             let Some(slot) = self.claim_passive_tcp(key.guest_ip) else {
                 // Dropped, not reset: the guest's SYN retransmission finds
                 // the slot a finished flow gave back.

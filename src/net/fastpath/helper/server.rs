@@ -38,6 +38,7 @@ pub(crate) trait Kernel {
         ifindex: u32,
         flags: u32,
     ) -> Result<(), String>;
+    fn xdp_clear_tag(&mut self, xdp: &mut Self::Xdp, tag: u32) -> Result<(), String>;
     fn xdp_unport(&mut self, xdp: &mut Self::Xdp, ifindex: u32);
     fn xdp_mac(
         &mut self,
@@ -87,6 +88,8 @@ struct OwnedTap {
 struct XdpSlot<X> {
     engine: X,
     taps: HashMap<u32, OwnedTap>,
+    // Mirror PORTS. One tap can hold several tags, and tags can change hands.
+    tag_owner: HashMap<u32, u32>,
 }
 
 enum Slot<K: Kernel> {
@@ -202,6 +205,7 @@ impl<K: Kernel> Server<K> {
                 Ok(engine) => self.insert(Slot::Xdp(XdpSlot {
                     engine,
                     taps: HashMap::new(),
+                    tag_owner: HashMap::new(),
                 })),
                 Err(e) => failed(e),
             },
@@ -262,18 +266,32 @@ impl<K: Kernel> Server<K> {
                     return refused("only the host tap takes slot 0, and it takes only slot 0");
                 }
                 match kernel.xdp_port(&mut slot.engine, tag, ifindex, flags) {
-                    Ok(()) => reply(Reply::Done),
+                    Ok(()) => {
+                        slot.tag_owner.insert(tag, ifindex);
+                        reply(Reply::Done)
+                    }
                     Err(e) => failed(e),
                 }
             }
             Request::XdpRelease { engine, ifindex } => {
                 let (kernel, slot) = get!(self.xdp(engine));
-                if slot.taps.remove(&ifindex).is_none() {
+                if !slot.taps.contains_key(&ifindex) {
                     return refused(format!(
                         "ifindex {ifindex} is not a tap engine {engine} created"
                     ));
                 }
+                // Keep the queue open until every redirect is gone. Clearing
+                // an empty slot is safe if a failed release is retried.
+                for (&tag, &owner) in &slot.tag_owner {
+                    if owner == ifindex
+                        && let Err(e) = kernel.xdp_clear_tag(&mut slot.engine, tag)
+                    {
+                        return failed(e);
+                    }
+                }
+                slot.tag_owner.retain(|_, owner| *owner != ifindex);
                 kernel.xdp_unport(&mut slot.engine, ifindex);
+                slot.taps.remove(&ifindex);
                 reply(Reply::Done)
             }
             Request::XdpMac { engine, mac, tag } => {
@@ -419,6 +437,10 @@ impl Kernel for Aya {
             .map_err(|e| format!("{e:#}"))
     }
 
+    fn xdp_clear_tag(&mut self, xdp: &mut Self::Xdp, tag: u32) -> Result<(), String> {
+        xdp.clear_tag(tag).map_err(|e| format!("{e:#}"))
+    }
+
     fn xdp_unport(&mut self, xdp: &mut Self::Xdp, ifindex: u32) {
         xdp.remove_port(ifindex);
     }
@@ -514,6 +536,7 @@ mod tests {
         calls: Vec<String>,
         next_ifindex: u32,
         fail_activation: bool,
+        fail_clear: bool,
     }
 
     impl Kernel for Fake {
@@ -555,6 +578,13 @@ mod tests {
             flags: u32,
         ) -> Result<(), String> {
             self.calls.push(format!("port {tag} {ifindex} {flags}"));
+            Ok(())
+        }
+        fn xdp_clear_tag(&mut self, _: &mut (), tag: u32) -> Result<(), String> {
+            self.calls.push(format!("clear {tag}"));
+            if self.fail_clear {
+                return Err("devmap clear failed".into());
+            }
             Ok(())
         }
         fn xdp_unport(&mut self, _: &mut (), ifindex: u32) {
@@ -727,6 +757,56 @@ mod tests {
             vec![],
         );
         assert!(is_refused(&reply));
+    }
+
+    #[test]
+    fn release_clears_only_tags_still_owned_by_the_tap() {
+        let mut server = Server::new(Fake::default());
+        let engine = load_xdp(&mut server);
+        let old = tap(&mut server, engine);
+        let new = tap(&mut server, engine);
+        for (ifindex, tag) in [(old, 7), (old, 8), (old, 9), (new, 8)] {
+            let port = Request::XdpPort {
+                engine,
+                ifindex,
+                tag,
+                flags: 0,
+            };
+            assert_eq!(ask(&mut server, &port, vec![]).0, Reply::Done);
+        }
+        server.kernel.calls.clear();
+        let release = Request::XdpRelease {
+            engine,
+            ifindex: old,
+        };
+        assert_eq!(ask(&mut server, &release, vec![]).0, Reply::Done);
+        assert_eq!(server.kernel.calls.pop(), Some(format!("unport {old}")));
+        server.kernel.calls.sort();
+        assert_eq!(server.kernel.calls, ["clear 7", "clear 9"]);
+    }
+
+    #[test]
+    fn failed_devmap_clear_keeps_the_tap_for_retry() {
+        let mut server = Server::new(Fake::default());
+        let engine = load_xdp(&mut server);
+        let ifindex = tap(&mut server, engine);
+        let port = Request::XdpPort {
+            engine,
+            ifindex,
+            tag: 7,
+            flags: 0,
+        };
+        assert_eq!(ask(&mut server, &port, vec![]).0, Reply::Done);
+        let release = Request::XdpRelease { engine, ifindex };
+        server.kernel.calls.clear();
+        server.kernel.fail_clear = true;
+        let reply = ask(&mut server, &release, vec![]).0;
+        assert!(matches!(reply, Reply::Failed { .. }));
+        assert_eq!(server.kernel.calls, ["clear 7"]);
+        server.kernel.fail_clear = false;
+        assert_eq!(ask(&mut server, &release, vec![]).0, Reply::Done);
+        assert_eq!(server.kernel.calls.pop(), Some(format!("unport {ifindex}")));
+        assert_eq!(server.kernel.calls, ["clear 7", "clear 7"]);
     }
 
     #[test]
