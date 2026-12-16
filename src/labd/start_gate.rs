@@ -109,6 +109,13 @@ impl StartGate {
         }
     }
 
+    /// Lab-wide setup survives a partial stop. Check under the resource's
+    /// lock so a full down either prevents setup or cleans it up afterwards.
+    pub(super) fn allows_lab_setup(&self, ticket: Ticket) -> bool {
+        let inner = self.inner.lock_recover();
+        inner.closed.is_none() && ticket.0 >= inner.lab_stopped
+    }
+
     /// Make every start of these machines that was asked for before now
     /// stale.
     pub(super) fn stop_requested<'a>(&self, names: impl IntoIterator<Item = &'a str>) {
