@@ -344,11 +344,18 @@ not faults.
   and does not replace it (`hv/crates/vmlab-hv-vmm/src/snapshot.rs:1038-1041`).
   After a load the set is the union of both moments. I did not read how the
   set changes what the guest sees.
-- N2. A load reads the whole vmstate into one buffer
+- N2. **Fixed in #2560.** A load streams the vmstate in pieces of one
+  data record (`format::StreamReader`) and holds no copy of the stream.
+  Previously, a load read the whole vmstate into one buffer
   (`snapshot.rs:749-753`), after it has written a full checkpoint. For a
   guest with much non-zero RAM the process needs about that much extra host
   memory for the time of the load.
-- N3. The machine digest is checked after the disks were switched
+- N3. **Fixed in #2560** for the order of the check: a load reads the
+  snapshot's vmstate in place (`DiskImage::read_snapshot_vmstate`) and checks
+  the header, the digest, the sections and the whole RAM framing before it
+  writes the checkpoint or switches a disk. The note on `vmlab snapshot list`
+  stays open: it still names only a change of hypervisor. Previously, the
+  machine digest was checked after the disks were switched
   (`snapshot.rs:732-762`). The rollback checkpoint covers it, but a load that
   must refuse costs one full save and one full load. Any change of the
   machine description makes every online snapshot of the VM unrestorable, and

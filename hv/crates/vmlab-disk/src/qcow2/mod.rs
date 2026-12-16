@@ -1932,6 +1932,23 @@ impl DiskImage for Qcow2Image {
         self.punch_vmstate(len)?;
         self.flush()
     }
+
+    fn read_snapshot_vmstate(&mut self, name: &str, offset: u64, buf: &mut [u8]) -> Result<()> {
+        // The snapshot's L1 and size stand in for the active ones for this
+        // one read, in memory only. The L2 tables and data clusters a
+        // snapshot shares are never written in place (the active layer
+        // copies them first), so the cached tables read the same as the file.
+        let (_, l1, disk_size) = self.load_snapshot_l1(name)?;
+        let active_l1 = std::mem::replace(&mut self.l1, l1);
+        let active_size = self.size;
+        self.size = disk_size.unwrap_or(active_size);
+        let result = self
+            .vmstate_range(offset, buf.len() as u64)
+            .and_then(|range| self.read_bytes(range.start, buf));
+        self.l1 = active_l1;
+        self.size = active_size;
+        result
+    }
 }
 
 /// Closing an image writes its cached metadata. Data clusters are written at
@@ -2522,6 +2539,55 @@ mod tests {
         hc[off..off + 4].copy_from_slice(&EXT_END.to_be_bytes());
         assert_eq!(parse_backing_format(&hc, 112).as_deref(), Some("qcow2"));
         assert_eq!(parse_backing_format(&vec![0u8; 512], 112), None);
+    }
+
+    /// Snapshots N3 (card #2560): a load checks a snapshot's vmstate
+    /// before it switches the disk, so the state of any snapshot reads in
+    /// place, at the snapshot's own size, with the active view, the other
+    /// snapshots and the file unchanged.
+    #[test]
+    fn a_snapshot_vmstate_reads_in_place_without_switching() {
+        let (_dir, mut img) = testsupport::blank(1024 * 1024);
+        let span = img.l2_span();
+        img.write_at(0, &[0xaa; 512]).unwrap();
+        img.write_vmstate(0, &[0x11; 5000]).unwrap();
+        img.snapshot_create("a", 5000, 0).unwrap();
+        // "b" is of a larger disk, so its vmstate starts elsewhere.
+        img.resize_grow(2 * span).unwrap();
+        img.write_at(0, &[0xbb; 512]).unwrap();
+        img.write_vmstate(0, &[0x22; 5000]).unwrap();
+        img.snapshot_create("b", 5000, 0).unwrap();
+        img.write_vmstate(0, &[0x33; 5000]).unwrap();
+        img.flush().unwrap();
+        let file = std::fs::read(&img.path).unwrap();
+        let snapshots = img.snapshots().unwrap();
+
+        for (name, byte) in [("a", 0x11), ("b", 0x22), ("a", 0x11)] {
+            let mut buf = vec![0; 5000];
+            img.read_snapshot_vmstate(name, 0, &mut buf).unwrap();
+            assert!(buf.iter().all(|&b| b == byte), "{name}: {:?}", &buf[..8]);
+            let mut tail = [0; 8];
+            img.read_snapshot_vmstate(name, 4992, &mut tail).unwrap();
+            assert_eq!(tail, [byte; 8], "{name}");
+        }
+        assert!(matches!(
+            img.read_snapshot_vmstate("missing", 0, &mut [0]),
+            Err(Error::SnapshotNotFound(_))
+        ));
+
+        let mut active = vec![0; 5000];
+        img.read_vmstate(0, &mut active).unwrap();
+        assert!(active.iter().all(|&b| b == 0x33));
+        let mut guest = [0; 512];
+        img.read_at(0, &mut guest).unwrap();
+        assert_eq!(guest, [0xbb; 512]);
+        assert_eq!(img.size(), 2 * span);
+        assert_eq!(img.snapshots().unwrap(), snapshots);
+        img.flush().unwrap();
+        assert!(
+            std::fs::read(&img.path).unwrap() == file,
+            "the reads wrote the file"
+        );
     }
 
     #[test]
