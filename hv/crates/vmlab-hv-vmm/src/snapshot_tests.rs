@@ -2267,3 +2267,122 @@ fn snapshot_restores_tsc_deadline_after_lapic() {
         "restore disarmed the guest timer"
     );
 }
+
+/// Save and load through the control socket of a paused machine (S1).
+fn control_save_load(m: &Machine, between: impl FnOnce()) {
+    use vmlab_hv_proto::{client::Client, control::Command};
+
+    let socket = m._dir.path().join("control.sock");
+    crate::control::serve(&socket, &m.handle).unwrap();
+    let mut client = Client::connect(socket).unwrap();
+    let mut call = |command| {
+        let outcome = client.call(command).unwrap();
+        assert!(
+            matches!(outcome, vmlab_hv_proto::control::Outcome::Ok { .. }),
+            "{outcome:?}"
+        );
+    };
+    call(Command::SnapshotSave { name: "cpu".into() });
+    between();
+    call(Command::SnapshotLoad { name: "cpu".into() });
+}
+
+fn pause_quiesced(m: &Machine) {
+    m.handle.pause().unwrap();
+    m.handle
+        .shared()
+        .wait_quiesced(Duration::from_secs(5))
+        .unwrap();
+}
+
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn control_snapshot_restores_nested_virtualization_state() {
+    // Snapshots N7. SVM's global interrupt flag lives only in the nested
+    // state: a guest hypervisor that ran CLGI has it clear.
+    let amd = {
+        let leaf = std::arch::x86_64::__cpuid(0);
+        (leaf.ebx, leaf.edx, leaf.ecx) == (0x6874_7541, 0x6974_6e65, 0x444d_4163)
+    };
+    let Ok(kvm) = kvm_ioctls::Kvm::new() else {
+        return;
+    };
+    if !amd || !kvm.check_extension(kvm_ioctls::Cap::NestedState) {
+        eprintln!("skipping: needs AMD with nested virtualization on");
+        return;
+    }
+    const SVME: u64 = 1 << 12;
+    const GIF_SET: u16 = kvm_bindings::KVM_STATE_NESTED_GIF_SET as u16;
+    let Some(m) = machine_with_setup(&[0xeb, 0xfe], 8, false, |_, vcpu| {
+        let mut cpuid = vcpu
+            .get_cpuid2(kvm_bindings::KVM_MAX_CPUID_ENTRIES)
+            .unwrap();
+        for entry in cpuid.as_mut_slice() {
+            if entry.function == 0x8000_0001 {
+                entry.ecx |= 1 << 2;
+            }
+        }
+        vcpu.set_cpuid2(&cpuid).unwrap();
+        let mut sregs = vcpu.get_sregs().unwrap();
+        sregs.efer |= SVME;
+        vcpu.set_sregs(&sregs).unwrap();
+    }) else {
+        return;
+    };
+    pause_quiesced(&m);
+    let cpus = m.handle.shared().vcpus.lock().clone();
+    let cpu = &cpus[0].1;
+    let set_flags = |flags: u16| {
+        let fd = cpu.lock();
+        let mut state = kvm_ioctls::KvmNestedStateBuffer::empty();
+        fd.nested_state(&mut state).unwrap();
+        state.flags = flags;
+        fd.set_nested_state(&state).unwrap();
+    };
+    let flags = || {
+        let mut state = kvm_ioctls::KvmNestedStateBuffer::empty();
+        cpu.lock().nested_state(&mut state).unwrap();
+        state.flags
+    };
+    set_flags(0);
+    assert_eq!(flags(), 0, "GIF clear before the save");
+    control_save_load(&m, || set_flags(GIF_SET));
+    assert_eq!(flags(), 0, "the load must restore GIF clear");
+}
+
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn control_snapshot_restores_pae_pdptrs() {
+    // Snapshots N7. A PAE guest's PDPTRs are loaded at a CR3 write; one that
+    // changed its PDPT since keeps the old ones, which KVM_SET_SREGS would
+    // read again from memory.
+    const PDPT: u64 = 0x1_0000;
+    let Some(m) = machine(&[0xeb, 0xfe], 8) else {
+        return;
+    };
+    pause_quiesced(&m);
+    let cpus = m.handle.shared().vcpus.lock().clone();
+    let cpu = &cpus[0].1;
+    let ram = m.handle.shared().ram().unwrap();
+    ram.mem.write_obj(0x2_0001u64, GuestAddress(PDPT)).unwrap();
+    {
+        let fd = cpu.lock();
+        let mut sregs = fd.get_sregs().unwrap();
+        sregs.cr0 |= 0x8000_0001;
+        sregs.cr4 |= 0x20;
+        sregs.cr3 = PDPT;
+        fd.set_sregs(&sregs).unwrap();
+    }
+    ram.mem.write_obj(0x3_0001u64, GuestAddress(PDPT)).unwrap();
+    let pdptr0 = || {
+        crate::snapshot::cpu::get_sregs2(&cpu.lock())
+            .unwrap()
+            .pdptrs[0]
+    };
+    if pdptr0() != 0x2_0001 {
+        eprintln!("skipping: this KVM reports no cached PDPTRs");
+        return;
+    }
+    control_save_load(&m, || {});
+    assert_eq!(pdptr0(), 0x2_0001, "the load must keep the saved PDPTRs");
+}
