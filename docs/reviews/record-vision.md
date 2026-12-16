@@ -514,9 +514,9 @@ These have no proving test, or they are choices of design.
   it matches any area within 25 grey levels, and the first such place in
   scan order wins. Two exact occurrences of any template give the first in
   scan order, and nothing says that there were two.
-- N11. A match is found on one capture and the click is scaled by a later
-  capture (`size()`). A guest that changes its mode between the two moves
-  the click. Each pointer action costs one full capture for the size alone.
+- N11. Fixed in #2631. `mouse_click_match` scales the centre using the
+  dimensions of the matched frame even after a resize. #2548 removed
+  the extra capture for ordinary pointer actions.
 - N12. In a debug build, a ripple or a pointer at a coordinate near
   `i64::MAX` overflows in `draw_ripple` and `draw_cursor`
   (`src/record/core.rs:613`, `650`). A release build wraps and the pixel is

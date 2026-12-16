@@ -37,7 +37,8 @@ pub(crate) struct EmbeddedWscript {
 /// `path()`. Five adds OCR options (§10.3): `ocr_opts()` and
 /// `wait_for_text_opts()` on the machine handle. Six adds template-declared
 /// logins and the login origin reported by `Machine.logins()`.
-pub(crate) const WSCRIPT_SURFACE_VERSION: WscriptSurfaceVersion = WscriptSurfaceVersion(6);
+/// Seven adds frame dimensions to Match and Machine.mouse_click_match().
+pub(crate) const WSCRIPT_SURFACE_VERSION: WscriptSurfaceVersion = WscriptSurfaceVersion(7);
 /// Oldest stamped surface this host promises to compile. Unstamped templates
 /// are legacy and remain accepted through compatibility aliases.
 const MIN_WSCRIPT_SURFACE_VERSION: WscriptSurfaceVersion = WscriptSurfaceVersion(1);

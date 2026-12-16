@@ -291,7 +291,7 @@ DOC
 
   callout "Templates record the surface they were built against" {
     kind = :note
-    body = "A template stores the wscript surface version its scripts compiled against. This host compiles surfaces from its supported floor through surface 6. Surface 2 added login selection and boot helpers; surface 3 added host USB passthrough; surface 4 added console recording; surface 5 added OCR options. Surface 6 adds template logins and Login.origin. A template below the supported floor requires a rebuild; a newer surface requires a vmlab upgrade. These checks run before embedded scripts compile. Older vmlab metadata schemas reject template login blocks before they can report the surface mismatch."
+    body = "A template stores the wscript surface version its scripts compiled against. This host compiles surfaces from its supported floor through surface 7. Surface 2 added login selection and boot helpers. Surface 3 added host USB passthrough. Surface 4 added console recording. Surface 5 added OCR options. Surface 6 added template logins and Login.origin. Surface 7 adds mouse_click_match and the screen dimensions on Match. A template below the supported floor requires a rebuild; a newer surface requires a vmlab upgrade. These checks run before embedded scripts compile. Older vmlab metadata schemas reject template login blocks before they can report the surface mismatch."
   }
 
   h2 "Error handling"
