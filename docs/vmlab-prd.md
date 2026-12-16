@@ -678,7 +678,7 @@ A variant's overlay holds only its delta from the base. The backing path is rela
 
 ### 7.1 Clones
 
-`vmlab up` creates each VM's disk as a qcow2 **linked clone** backed by the template image in the store (for a template with variants, the selected variant's overlay, itself backed by the base, §6.6; `scratch` VMs get a blank qcow2 instead, §6.5). Clones live in `.vmlab/` and are disposable: `destroy` deletes them; `down` powers off but keeps them. Templates are never written to by labs; deleting a template that backs existing clones must be refused (or require `--force` with a clear warning).
+`vmlab up` creates each VM's disk as a qcow2 **linked clone** backed by the template image in the store (for a template with variants, the selected variant's overlay, itself backed by the base, §6.6; `scratch` VMs get a blank qcow2 instead, §6.5). Clones live in `.vmlab/` and are disposable: `destroy` deletes them; `down` powers off but keeps them. Templates are never written to by labs; deleting a template that backs existing clones must be refused (or require `--force` with a clear warning). A clone is made under the store's shared lock, and a removal or a prune checks for clones under its exclusive lock and deletes under the same hold, so a clone made while a removal runs is either seen by it or fails on the missing disk.
 
 **Disk directories on btrfs are NOCOW.** A qcow2 on a copy-on-write btrfs gains an extent with every guest write and every online snapshot, which writes the guest's RAM into the same file (§7.3); tens of thousands of extents slow a snapshot of a large guest to minutes. So when a machine's disk directory (`.vmlab/vms/<vm>/`, `.vmlab/containers/<name>/`) is on btrfs, the lab daemon sets NOCOW (`chattr +C`) on that directory before its first disk is created — at `up`, `vm start` and a worktree's freeze clone (§21.2) — and says so in one line. The decision is a value over a filesystem probe (ADR-0003). btrfs applies the flag only to files created after it is set, and vmlab never changes an existing file's attributes: disks already in the directory keep copy-on-write, and the line names them. NOCOW files lose btrfs's data checksums and compression, and a btrfs snapshot of the subvolume still shares their extents until the next write; the host config's `btrfs_nocow = false` opts out. `vmlab validate` says what `up` will do. Off btrfs nothing changes.
 
@@ -3428,7 +3428,8 @@ the image cannot guarantee recovery of writes lost during the failed sync.
 Writable opens rebuild refcounts for qcow2 version 2 and dirty version 3
 images. Recovery reuses a free contiguous range when one fits the replacement
 table and blocks. It keeps the current metadata intact until the replacement
-is synced and the header points to it.
+is synced and the header points to it. Growth and recovery refuse a qcow2
+refcount table larger than the 8 MiB limit enforced at open.
 
 **Snapshots.** Every snapshot records the hypervisor that took it. An online
 snapshot holds RAM and device state in that hypervisor's own format, so
