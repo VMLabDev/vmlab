@@ -2005,15 +2005,18 @@ fn renameat2(
 fn linkat(path_fd: &OwnedFd, dir: &OwnedFd, name: &[u8]) -> io::Result<()> {
     let cname =
         CString::new(name.to_vec()).map_err(|_| io::Error::from_raw_os_error(libc::EINVAL))?;
-    // SAFETY: `cname` is NUL-terminated; both fds are owned; AT_EMPTY_PATH
-    // names the file the descriptor points at.
+    // Older kernels require CAP_DAC_READ_SEARCH for AT_EMPTY_PATH. Follow
+    // the procfs magic link to the held inode, even if its name changed.
+    // If that inode is a symlink, its target stays unresolved.
+    let source = CString::new(format!("/proc/self/fd/{}", path_fd.as_raw_fd())).unwrap();
+    // SAFETY: both strings are NUL-terminated and both fds stay live.
     if unsafe {
         libc::linkat(
-            path_fd.as_raw_fd(),
-            c"".as_ptr(),
+            libc::AT_FDCWD,
+            source.as_ptr(),
             dir.as_raw_fd(),
             cname.as_ptr(),
-            libc::AT_EMPTY_PATH,
+            libc::AT_SYMLINK_FOLLOW,
         )
     } != 0
     {
@@ -3704,6 +3707,24 @@ mod tests {
         FileSystem::release(&fs, &ctx(), held, 0, handle.unwrap(), false, false, None).unwrap();
         FileSystem::forget(&fs, &ctx(), held, 1);
         assert_eq!(lookup(&fs, b"hello.txt").unwrap().inode, created.inode);
+    }
+
+    #[test]
+    fn hard_link_keeps_the_held_symlink_after_host_replacement() {
+        use std::os::unix::fs::MetadataExt;
+
+        let (dir, fs) = scratch();
+        let held = lookup(&fs, b"link").unwrap().inode;
+        let original = dir.path().join("link");
+        let moved = dir.path().join("moved");
+        std::fs::rename(&original, &moved).unwrap();
+        std::fs::write(&original, b"replacement").unwrap();
+
+        FileSystem::link(&fs, &ctx(), held, ROOT_ID, &name(b"twin")).unwrap();
+        assert_eq!(
+            dir.path().join("twin").symlink_metadata().unwrap().ino(),
+            moved.symlink_metadata().unwrap().ino()
+        );
     }
 
     #[test]
