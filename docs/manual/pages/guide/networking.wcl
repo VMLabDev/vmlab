@@ -416,6 +416,14 @@ SRC
   DOC
 
   p <<DOC
+    Before bringing a TAP up, the helper attaches XDP, disables IPv6
+    link-local address generation and installs the Linux `blackhole` queueing
+    discipline to discard traffic from the host network stack. XDP redirects
+    bypass that queue. If the kernel lacks this support, the AF_XDP probe
+    fails and `auto` uses the userspace switch.
+  DOC
+
+  p <<DOC
     The AF_XDP tier supports QEMU and vmlab-hv VMs. For vmlab-hv, the daemon
     creates a multiqueue TAP with one queue per virtio RX/TX pair and passes
     its descriptors over the control socket while the VM is paused. When

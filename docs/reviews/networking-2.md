@@ -478,7 +478,11 @@ Who the attacker is, per finding:
 These have no test that proves them here, or they are not faults by
 themselves.
 
-- N11. The host's own frames reach a guest behind an afxdp tap. The tap is
+- N11. **Fixed in #2618.** The helper suppresses IPv6 link-local address
+  generation and installs a blackhole root qdisc before raising each tap.
+  The privileged lifetime tests check the qdisc, XDP and `/proc/net/if_inet6`
+  on raw and multiqueue taps. Previously the host's own frames could
+  reach a guest behind an afxdp tap. The tap is
   an interface of the host that is up (`tap/src/lib.rs:136-150`), and
   nothing turns IPv6 off on it. XDP filters what the guest sends, not what
   the host's stack sends: router solicitations and multicast listener
@@ -488,7 +492,9 @@ themselves.
   the capabilities of `src/net/fastpath/priv_tests.rs`: create a tap
   through the helper and assert `/proc/net/if_inet6` has no line for it. I
   did not run it.
-- N12. A tap is up before its filter is attached
+- N12. **Fixed in #2618.** Raw and multiqueue taps stay down until XDP
+  and the host policy are installed. A failure closes every queue.
+  Previously a tap was up before its filter was attached
   (`src/net/fastpath/helper/server.rs:224-235`). No queue descriptor has
   left the helper by then, so only N11 applies in that window.
 - N13. **Fixed in #2423.** The supervisor limits live inbound segments to

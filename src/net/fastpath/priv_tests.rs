@@ -506,96 +506,47 @@ fn helper_ask(
     (serde_json::from_slice(&bytes).unwrap(), fds)
 }
 
-/// The interface's IPv6 link-local address, once duplicate address
-/// detection has finished and the host answers for it.
-async fn link_local(ifname: &str) -> std::net::Ipv6Addr {
-    const TENTATIVE: u8 = 0x40;
-    const LINK_SCOPE: u8 = 0x20;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        // `<address> <ifindex> <prefix> <scope> <flags> <name>`, all hex.
-        let table = std::fs::read_to_string("/proc/net/if_inet6").unwrap_or_default();
-        for line in table.lines() {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let [address, _, _, scope, flags, name] = fields[..] else {
-                continue;
-            };
-            let scope = u8::from_str_radix(scope, 16).unwrap_or(0);
-            let flags = u8::from_str_radix(flags, 16).unwrap_or(TENTATIVE);
-            if name != ifname || scope != LINK_SCOPE || flags & TENTATIVE != 0 {
-                continue;
-            }
-            if let Ok(bits) = u128::from_str_radix(address, 16) {
-                return std::net::Ipv6Addr::from(bits);
-            }
-        }
-        assert!(
-            Instant::now() < deadline,
-            "{ifname} got no IPv6 link-local address: this test needs IPv6 enabled \
-             (net.ipv6.conf.default.disable_ipv6 = 0) to see the host stack answer"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
+/// The old test solicited a link-local address. With host traffic blocked
+/// independently, check the actual XDP attachment across helper shutdown.
+fn tap_policy(name: &str) -> serde_json::Value {
+    let output = std::process::Command::new("ip")
+        .args(["-j", "-d", "link", "show", "dev", name])
+        .output()
+        .expect("iproute2 is required for the TAP lifetime tests");
+    assert!(output.status.success());
+    let links: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let link = &links[0];
+    assert_eq!(link["qdisc"], "blackhole");
+    let xdp = &link["xdp"];
+    assert!(xdp.is_object(), "missing XDP attachment on {name}");
+    match std::fs::read_to_string("/proc/net/if_inet6") {
+        Ok(table) => assert!(
+            !table
+                .lines()
+                .any(|line| line.split_whitespace().last() == Some(name)),
+            "{name} has a host IPv6 address"
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => panic!("reading IPv6 addresses: {e}"),
+    }
+    xdp.clone()
+}
+
+#[test]
+#[ignore = "needs CAP_NET_ADMIN — run via `just fastpath-test`"]
+fn fastpath_afxdp_queues_start_down() {
+    if !tier_is(FastpathTier::AfXdp) {
+        return;
+    }
+    for pairs in [None, Some(2)] {
+        let (name, _queues) = super::engine::create_tap(pairs).unwrap();
+        let flags = std::fs::read_to_string(format!("/sys/class/net/{name}/flags")).unwrap();
+        let bits = u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16).unwrap();
+        assert_eq!(bits & nix::libc::IFF_UP as u32, 0);
     }
 }
 
-/// An ICMPv6 neighbour solicitation for `target`, as a guest would send it.
-fn neighbour_solicitation(target: std::net::Ipv6Addr) -> Vec<u8> {
-    use crate::net::frame::internet_checksum;
-    let t = target.octets();
-    let src = std::net::Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0x0a).octets();
-    let mut dst = std::net::Ipv6Addr::new(0xff02, 0, 0, 0, 0, 1, 0xff00, 0).octets();
-    dst[13..].copy_from_slice(&t[13..]);
-    // Type 135, code 0, checksum, reserved, target, source link-layer option.
-    let mut icmp = vec![135, 0, 0, 0, 0, 0, 0, 0];
-    icmp.extend_from_slice(&t);
-    icmp.extend_from_slice(&[1, 1]);
-    icmp.extend_from_slice(&MAC_A.0);
-    let mut pseudo = Vec::new();
-    pseudo.extend_from_slice(&src);
-    pseudo.extend_from_slice(&dst);
-    pseudo.extend_from_slice(&(icmp.len() as u32).to_be_bytes());
-    pseudo.extend_from_slice(&[0, 0, 0, 58]);
-    pseudo.extend_from_slice(&icmp);
-    icmp[2..4].copy_from_slice(&internet_checksum(&pseudo).to_be_bytes());
-    let mut ip = vec![0x60, 0, 0, 0];
-    ip.extend_from_slice(&(icmp.len() as u16).to_be_bytes());
-    ip.extend_from_slice(&[58, 255]);
-    ip.extend_from_slice(&src);
-    ip.extend_from_slice(&dst);
-    ip.extend_from_slice(&icmp);
-    let multicast = MacAddr([0x33, 0x33, 0xff, t[13], t[14], t[15]]);
-    eth_build(multicast, MAC_A, 0x86dd, &ip)
-}
-
-/// Write a solicitation for `target` into the tap, the way a guest's frame
-/// arrives, and say whether the host's network stack advertises back
-/// within a second.
-async fn host_stack_answers(io: &super::afxdp::TapIo, target: std::net::Ipv6Addr) -> bool {
-    io.send(&neighbour_solicitation(target)).await.unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-    let mut buf = vec![0u8; 16 * 1024];
-    loop {
-        match tokio::time::timeout_at(deadline, io.recv(&mut buf)).await {
-            // Ethernet, IPv6 with ICMPv6 next, type 136, then the target.
-            Ok(Ok(n))
-                if n >= 78
-                    && buf[12..14] == [0x86, 0xdd]
-                    && buf[20] == 58
-                    && buf[54] == 136
-                    && buf[62..78] == target.octets() =>
-            {
-                return true;
-            }
-            Ok(Ok(_)) => continue,
-            Ok(Err(e)) => panic!("tap read failed: {e}"),
-            Err(_) => return false,
-        }
-    }
-}
-
-/// Take a tap from a helper process, end the helper's engine, and say
-/// whether a frame the tap's holder writes then reaches the host stack.
-async fn tap_reaches_host_stack_after(end: FilterEnd) -> bool {
+fn check_tap_policy_after(end: FilterEnd, queue_pairs: Option<u16>) {
     use super::helper::proto::{self, Reply, Request};
     use std::process::{Command, Stdio};
 
@@ -623,11 +574,12 @@ async fn tap_reaches_host_stack_after(end: FilterEnd) -> bool {
     };
     let request = Request::XdpTap {
         engine,
-        queue_pairs: None,
+        queue_pairs,
     };
-    let (name, ifindex, queue) = match helper_ask(&sock, &request) {
-        (Reply::Tap { name, ifindex }, mut queues) if queues.len() == 1 => {
-            (name, ifindex, queues.remove(0))
+    let (name, ifindex, queues) = match helper_ask(&sock, &request) {
+        (Reply::Tap { name, ifindex }, queues) => {
+            assert_eq!(queues.len(), usize::from(queue_pairs.unwrap_or(1)));
+            (name, ifindex, queues)
         }
         (other, _) => panic!("xdp_tap: {other:?}"),
     };
@@ -638,12 +590,7 @@ async fn tap_reaches_host_stack_after(end: FilterEnd) -> bool {
         flags: 0,
     };
     assert_eq!(helper_ask(&sock, &request).0, Reply::Done);
-    let io = super::afxdp::TapIo::new(queue).unwrap();
-    let address = link_local(&name).await;
-    assert!(
-        !host_stack_answers(&io, address).await,
-        "{name} reaches the host stack with its filter attached"
-    );
+    let policy = tap_policy(&name);
 
     match end {
         FilterEnd::Unload => {
@@ -657,10 +604,10 @@ async fn tap_reaches_host_stack_after(end: FilterEnd) -> bool {
             helper.wait().unwrap();
         }
     }
-    let answered = host_stack_answers(&io, address).await;
+    assert_eq!(tap_policy(&name), policy);
+    drop(queues);
     drop(sock);
     let _ = helper.wait();
-    answered
 }
 
 #[tokio::test]
@@ -669,10 +616,7 @@ async fn fastpath_afxdp_tap_is_closed_to_the_host_stack_after_unload() {
     if !tier_is(FastpathTier::AfXdp) {
         return;
     }
-    assert!(
-        !tap_reaches_host_stack_after(FilterEnd::Unload).await,
-        "after `unload` the host answered a frame written into the tap"
-    );
+    check_tap_policy_after(FilterEnd::Unload, None);
 }
 
 #[tokio::test]
@@ -681,8 +625,5 @@ async fn fastpath_afxdp_tap_is_closed_to_the_host_stack_after_the_helper_is_kill
     if !tier_is(FastpathTier::AfXdp) {
         return;
     }
-    assert!(
-        !tap_reaches_host_stack_after(FilterEnd::Killed).await,
-        "with its helper killed the host answered a frame written into the tap"
-    );
+    check_tap_policy_after(FilterEnd::Killed, Some(2));
 }

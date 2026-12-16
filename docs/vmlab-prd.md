@@ -926,6 +926,7 @@ Each segment is a virtual L2 switch inside its owning daemon (lab daemon for lab
 The substitution seam above is exercised by two opt-in eBPF fast-path tiers, selected empirically at daemon startup and surfaced by `vmlab fastpath` (and a badge in the web UI):
 
 - **afxdp** — VM NICs attach as TAP devices, inherited by QEMU or passed to vmlab-hv over its control socket, with a per-segment XDP program forwarding known non-isolated guest unicast tap-to-tap in-kernel. Broadcast, gateway-addressed, unknown, and isolated traffic punts to the daemon over a tagged host tap and traverses the userspace switch as before.
+  The helper keeps each TAP down until it attaches XDP, installs a blackhole root qdisc to discard host stack transmissions and suppresses IPv6 link-local address generation. Failure at any step closes the queues without handing them to the daemon.
 - **sockmap** — the stream-socket attachment is kept, but sk_skb programs splice known guest-to-guest unicast between the QEMU sockets in-kernel; everything else passes to the daemon's readers unchanged. Functionally validated but *measured slower* than the userspace fabric (af_unix redirects ride the kernel's psock backlog workqueue), so `auto` never selects it — it exists for explicit evaluation via `fastpath = "sockmap"`.
 - **userspace** — the fabric exactly as specified above; always the fallback.
 
