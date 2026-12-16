@@ -21,7 +21,7 @@ use vmlab_cinit_proto::{
 
 use super::container_ctl::CtlHandle;
 use super::hypervisor::{Control, Hypervisor, Process};
-use super::vm::{PowerState, StopReason};
+use super::vm::{PowerState, Startup, StopReason};
 use crate::config::hypervisor::{HypervisorKind, SelectionSource};
 use crate::config::model::{self, MacAddr, VolumeSource};
 use crate::oci::image::model::{ImageConfig, ImageHealthcheck};
@@ -835,6 +835,19 @@ impl ContainerInstance {
         on_ready: impl Fn() + Send + Sync + 'static,
         on_health: impl Fn(bool) + Send + Sync + 'static,
     ) -> Result<()> {
+        self.boot_with(on_exit, on_ready, on_health, Startup::Run)
+            .await
+    }
+
+    /// [`boot`](Self::boot), with the CPUs released or left paused for an
+    /// online restore to load into.
+    async fn boot_with(
+        self: &Arc<Self>,
+        on_exit: impl Fn(StopReason, Option<i32>) + Send + Sync + 'static,
+        on_ready: impl Fn() + Send + Sync + 'static,
+        on_health: impl Fn(bool) + Send + Sync + 'static,
+        startup: Startup,
+    ) -> Result<()> {
         {
             let _snapshot = super::machine::snapshot_guard(&self.snapshot_gate, &self.cfg.name)?;
             let mut st = self.state.write().await;
@@ -856,7 +869,7 @@ impl ContainerInstance {
         // nothing owns. An abandoned start runs to its end and is stopped.
         let me = self.clone();
         super::machine::finish_start(move |abandoned| async move {
-            me.clone().start_attempt(cbs).await?;
+            me.clone().start_attempt(cbs, startup).await?;
             if abandoned.get() {
                 tracing::info!("{}: its start was abandoned, stopping it", me.cfg.name);
                 me.stop_ladder(true).await?;
@@ -869,7 +882,13 @@ impl ContainerInstance {
 
     /// One run of the start sequence. The state must already be `Starting`;
     /// on failure the state reverts to `Stopped` and handles are torn down.
-    async fn start_attempt(self: Arc<Self>, cbs: Arc<Callbacks>) -> Result<()> {
+    ///
+    /// A quiescent start leaves the CPUs paused and cinit unspoken to: no
+    /// boot to wait for and no spec, so the image's entrypoint does not run
+    /// against the host volumes before the load (snapshots-2 N17). The load
+    /// puts the snapshot's cinit in its place, and the restore's `Resync`
+    /// makes that one report its state.
+    async fn start_attempt(self: Arc<Self>, cbs: Arc<Callbacks>, startup: Startup) -> Result<()> {
         *self.last_exit.write().await = None;
         *self.healthy.write().await = None;
 
@@ -942,7 +961,9 @@ impl ContainerInstance {
                 })
                 .await?;
             *self.qemu.lock().await = Some(proc.clone());
-            control.resume().await?;
+            if startup == Startup::Run {
+                control.resume().await?;
+            }
             *self.control.lock().await = Some(control);
 
             // QEMU creates the ctl socket at startup; retry briefly in
@@ -956,6 +977,10 @@ impl ContainerInstance {
             )
             .await?;
             *self.ctl.lock().await = Some(ctl.clone());
+            if startup == Startup::Quiescent {
+                let events = ctl.subscribe();
+                return Ok((proc, ctl, events));
+            }
             // cinit blocks its boot on the spec. Check its protocol before
             // sending one. The ctl watcher re-answers later announcements.
             ctl.wait_boot(super::machine::DEFAULT_READY_TIMEOUT).await?;
@@ -1293,6 +1318,104 @@ impl ContainerInstance {
         }
     }
 
+    /// [`Machine::start`](super::machine::Machine::start), and the start an
+    /// online restore of a stopped container makes with `startup` quiescent:
+    /// the same NIC wiring and lifecycle events, the CPUs left paused.
+    async fn launch(
+        self: Arc<Self>,
+        lab: Arc<dyn super::machine::LabServices>,
+        output: Option<&crate::scripting::OutputSink>,
+        startup: Startup,
+    ) -> Result<()> {
+        if self.power_state().await != PowerState::Stopped {
+            return Ok(());
+        }
+        // Safety net (see the VM's start): no-op unless the image is pending.
+        lab.ensure_pulled(&self.cfg.name).await?;
+        if self.selection_source == Some(SelectionSource::QemuMigration) {
+            self.check_host_config()?;
+            lab.record_hypervisor(&self.cfg.name, self.hypervisor(), true, output)
+                .await?;
+        }
+        // Volumes mount from the lab's SMB server; make sure it is serving
+        // (idempotent — a no-op when `up` already started it).
+        if !self.volumes.is_empty() {
+            lab.ensure_shares().await;
+        }
+        let events = lab.events().clone();
+        events.emit(
+            "container.starting",
+            serde_json::json!({"container": self.cfg.name}),
+        );
+        self.agent.set_handshake_hook(super::boot_clock::lab_hook(
+            &self.cfg.name,
+            self.cfg.clock,
+            events.clone(),
+        ));
+
+        std::fs::create_dir_all(&self.dirs.run)?;
+        // The micro-VM connects to the sockets itself, so the attachments are
+        // the lab's to hold, not this machine's.
+        lab.attach_nics(&*self).await?;
+
+        let events_exit = events.clone();
+        let events_health = events.clone();
+        let n_exit = self.cfg.name.clone();
+        let n_ready = self.cfg.name.clone();
+        let n_health = self.cfg.name.clone();
+        let n_fwd = self.cfg.name.clone();
+        let ready_lab = Arc::clone(&lab);
+        self.boot_with(
+            move |reason, exit_code| {
+                let payload = serde_json::json!({
+                    "container": n_exit,
+                    "reason": reason,
+                    "exit_code": exit_code,
+                });
+                if reason == StopReason::Crashed {
+                    events_exit.emit("container.crashed", payload.clone());
+                }
+                events_exit.emit("container.stopped", payload);
+            },
+            move || {
+                events.emit("container.ready", serde_json::json!({"container": n_ready}));
+                // Forwards target the container's lease; install them once it
+                // is ready.
+                let lab = Arc::clone(&ready_lab);
+                let n = n_fwd.clone();
+                tokio::spawn(async move { lab.machine_ready(&n).await });
+            },
+            move |healthy| {
+                if !healthy {
+                    events_health.emit(
+                        "container.unhealthy",
+                        serde_json::json!({"container": n_health}),
+                    );
+                }
+            },
+            startup,
+        )
+        .await
+    }
+
+    /// Ensure a micro-VM to load an online snapshot into. A stopped one is
+    /// started through the normal start, which wires the NIC listeners and
+    /// the event callbacks, but quiescent: its CPUs stay paused and cinit
+    /// gets no spec, so the image's entrypoint never runs against the host
+    /// volumes, which the load does not roll back (snapshots N4,
+    /// snapshots-2 N17). Whether it started one.
+    async fn start_for_load(
+        self: Arc<Self>,
+        lab: &Arc<dyn super::machine::LabServices>,
+    ) -> Result<bool> {
+        if self.power_state().await != PowerState::Stopped {
+            return Ok(false);
+        }
+        self.launch(Arc::clone(lab), None, Startup::Quiescent)
+            .await?;
+        Ok(true)
+    }
+
     /// Load an online snapshot into the (already running) micro-VM and
     /// resume it exactly where it was, then ask cinit to replay lifecycle
     /// events — the resumed guest never re-emits `net_up`/`started`/`health`
@@ -1301,11 +1424,30 @@ impl ContainerInstance {
     /// `hold` stops after the load with the guest paused, for a lab-wide
     /// restore that lets every machine run only once the last one is
     /// loaded; [`Self::resume_after_load`] is the rest.
-    async fn restore_online(&self, name: &str, hold: bool) -> Result<()> {
+    ///
+    /// `fresh` says [`Self::start_for_load`] started the micro-VM paused for
+    /// this load: a failed load then stops it rather than let it boot.
+    async fn restore_online(&self, name: &str, hold: bool, fresh: bool) -> Result<()> {
+        let loaded = self.load_online(name, hold, fresh).await;
+        if fresh && let Err(error) = loaded {
+            let stopped = self.stop_ladder(true).await;
+            return Err(error.context(format!(
+                "{}: started paused for the load and stopped again: {stopped:?}",
+                self.cfg.name
+            )));
+        }
+        loaded
+    }
+
+    /// The load of [`Self::restore_online`].
+    async fn load_online(&self, name: &str, hold: bool, fresh: bool) -> Result<()> {
         let snapshots = self.capability(|c| c.snapshots()).await?;
         let control = self.running_control().await?;
         control.pause().await?;
         if let Err(error) = snapshots.load(name, "scratch", &["scratch"]).await {
+            if fresh {
+                return Err(error);
+            }
             let resume = control.resume().await;
             return Err(error.context(format!("snapshot load failed, resume: {resume:?}")));
         }
@@ -1611,74 +1753,7 @@ impl super::machine::Machine for ContainerInstance {
         lab: Arc<dyn super::machine::LabServices>,
         output: Option<&crate::scripting::OutputSink>,
     ) -> Result<()> {
-        if self.power_state().await != PowerState::Stopped {
-            return Ok(());
-        }
-        // Safety net (see the VM's start): no-op unless the image is pending.
-        lab.ensure_pulled(&self.cfg.name).await?;
-        if self.selection_source == Some(SelectionSource::QemuMigration) {
-            self.check_host_config()?;
-            lab.record_hypervisor(&self.cfg.name, self.hypervisor(), true, output)
-                .await?;
-        }
-        // Volumes mount from the lab's SMB server; make sure it is serving
-        // (idempotent — a no-op when `up` already started it).
-        if !self.volumes.is_empty() {
-            lab.ensure_shares().await;
-        }
-        let events = lab.events().clone();
-        events.emit(
-            "container.starting",
-            serde_json::json!({"container": self.cfg.name}),
-        );
-        self.agent.set_handshake_hook(super::boot_clock::lab_hook(
-            &self.cfg.name,
-            self.cfg.clock,
-            events.clone(),
-        ));
-
-        std::fs::create_dir_all(&self.dirs.run)?;
-        // The micro-VM connects to the sockets itself, so the attachments are
-        // the lab's to hold, not this machine's.
-        lab.attach_nics(&*self).await?;
-
-        let events_exit = events.clone();
-        let events_health = events.clone();
-        let n_exit = self.cfg.name.clone();
-        let n_ready = self.cfg.name.clone();
-        let n_health = self.cfg.name.clone();
-        let n_fwd = self.cfg.name.clone();
-        let ready_lab = Arc::clone(&lab);
-        self.boot(
-            move |reason, exit_code| {
-                let payload = serde_json::json!({
-                    "container": n_exit,
-                    "reason": reason,
-                    "exit_code": exit_code,
-                });
-                if reason == StopReason::Crashed {
-                    events_exit.emit("container.crashed", payload.clone());
-                }
-                events_exit.emit("container.stopped", payload);
-            },
-            move || {
-                events.emit("container.ready", serde_json::json!({"container": n_ready}));
-                // Forwards target the container's lease; install them once it
-                // is ready.
-                let lab = Arc::clone(&ready_lab);
-                let n = n_fwd.clone();
-                tokio::spawn(async move { lab.machine_ready(&n).await });
-            },
-            move |healthy| {
-                if !healthy {
-                    events_health.emit(
-                        "container.unhealthy",
-                        serde_json::json!({"container": n_health}),
-                    );
-                }
-            },
-        )
-        .await
+        self.launch(lab, output, Startup::Run).await
     }
 
     /// The refusals [`restore`](Self::restore) makes that need nothing to
@@ -1721,13 +1796,8 @@ impl super::machine::Machine for ContainerInstance {
             bail!("{why}");
         }
         if online {
-            // Ensure a running micro-VM to load into — the normal start path
-            // wires NIC listeners and the event callbacks. Whatever the fresh
-            // boot writes is rewound by the load.
-            if self.power_state().await == PowerState::Stopped {
-                Arc::clone(&self).start(Arc::clone(&lab), None).await?;
-            }
-            self.restore_online(snap, false).await?;
+            let fresh = Arc::clone(&self).start_for_load(&lab).await?;
+            self.restore_online(snap, false, fresh).await?;
             // Re-point forwards / re-prime the NAT MAC at the restored lease.
             lab.machine_ready(&self.cfg.name).await;
             Ok(())
@@ -1747,10 +1817,8 @@ impl super::machine::Machine for ContainerInstance {
         if let Some(why) = self.online_snapshot_refusal().await {
             bail!("{why}");
         }
-        if self.power_state().await == PowerState::Stopped {
-            Arc::clone(&self).start(Arc::clone(&lab), None).await?;
-        }
-        self.restore_online(snap, true).await?;
+        let fresh = Arc::clone(&self).start_for_load(&lab).await?;
+        self.restore_online(snap, true, fresh).await?;
         Ok(true)
     }
 
