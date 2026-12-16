@@ -474,10 +474,10 @@ code states. They are listed so that the lead can decide.
   that boot text cannot trigger a hello. The older-agent fallback still
   applies on timeout where enabled. Unrelated NULs remain indistinguishable
   from the one-byte announcement.
-- N11. `VaStr` in the TempleOS agent (`VmlabAgt.HC:267-274`) turns `\b`,
-  `\f` into the letters `b`, `f`, and every `\u` escape into `?`, also one
-  for an ASCII character. serde_json writes `\b`, `\f` and `\u00XX` for
-  control characters only.
+- N11. Fixed by card #2605. TempleOS `VaStr` decodes `\b`, `\f` and
+  nonzero ASCII `\u` escapes. The parser rejects malformed hex and
+  escaped NUL. The host test in `guest/agent-templeos/tests/json.c`
+  also checks the non-ASCII fallback and output capacity.
 - N12. Fixed by card #2365. The TempleOS power-off comment now describes
   vmlab-hv's PM1a write (`VmlabAgt.HC:684`). The profile correctly names
   i440fx. It selects `pc` (`src/profiles/shipped.wcl:134`), which uses
@@ -492,8 +492,9 @@ code states. They are listed so that the lead can decide.
   listed because it is what makes F4 and F8 costly.
 - N15. Fixed by card #2598. DOS issues INT 21h AH=0Dh to flush disk
   buffers and SMARTDrive before reset or APM power-off.
-- N16. `VaJsonParse` (`VmlabAgt.HC:222-227`) accepts bytes after the JSON
-  value. `json_parse` refuses them (`json.c:163`).
+- N16. Fixed by card #2605. `VaJsonParse` permits only JSON whitespace
+  after the value. The TempleOS host test covers trailing text, a second
+  object and a trailing NUL.
 - N17. `proc_free` on Win32 waits up to 2 s for the stdin writer
   (`plat_win32.c:685`). The loop serves nothing in that time. It happens
   only where a grandchild holds the stdin pipe and does not read.

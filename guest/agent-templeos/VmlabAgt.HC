@@ -108,6 +108,22 @@ I64 VaAlloc(I64 type,I64 start)
 
 Bool VaWs(U8 c) { return c==' '||c=='\t'||c=='\n'||c=='\r'; }
 
+I64 VaHex4(I64 p)
+{
+  I64 i,v=0;
+  U8 c;
+  if (p+4>va_jslen) return -1;
+  for (i=0;i<4;i++) {
+    c=va_js[p+i];
+    v*=16;
+    if (c>='0' && c<='9') v+=c-'0';
+    else if (c>='a' && c<='f') v+=c-'a'+10;
+    else if (c>='A' && c<='F') v+=c-'A'+10;
+    else return -1;
+  }
+  return v;
+}
+
 I64 VaParseStr()
 {
   I64 start=va_pos,i;
@@ -125,7 +141,11 @@ I64 VaParseStr()
     if (c=='\\') {
       va_pos++;
       if (va_pos>=va_jslen) return -1;
-      if (va_js[va_pos]=='u') va_pos+=4;
+      if (va_js[va_pos]=='u') {
+        // A NUL would truncate a command or argument in the OS string APIs.
+        if (VaHex4(va_pos+1)<=0) return -1;
+        va_pos+=4;
+      }
     }
     va_pos++;
   }
@@ -202,6 +222,8 @@ I64 VaJsonParse(U8 *js,I64 len)
 {
   va_js=js; va_jslen=len; va_pos=0; va_ntok=0; va_parent=-1;
   if (VaParseVal<0) return -1;
+  while (va_pos<va_jslen && VaWs(va_js[va_pos])) va_pos++;
+  if (va_pos!=va_jslen) return -1;
   return va_ntok;
 }
 
@@ -238,7 +260,7 @@ I64 VaGet(I64 obj,U8 *key)
 // TempleOS has no Unicode. Returns the length, -1 when it does not fit.
 I64 VaStr(I64 i,U8 *out,I64 cap)
 {
-  I64 p,n=0;
+  I64 p,n=0,v;
   U8 c;
   if (va_tok[i].type!=JT_STR) { out[0]=0; return -1; }
   for (p=va_tok[i].start;p<va_tok[i].end;p++) {
@@ -249,7 +271,14 @@ I64 VaStr(I64 i,U8 *out,I64 cap)
       if (c=='n') c='\n';
       else if (c=='t') c='\t';
       else if (c=='r') c='\r';
-      else if (c=='u') { p+=4; c='?'; }
+      else if (c=='b') c=8;
+      else if (c=='f') c=12;
+      else if (c=='u') {
+        v=VaHex4(p+1);
+        if (v<128) c=v;
+        else c='?';
+        p+=4;
+      }
     }
     if (n+1>=cap) { out[cap-1]=0; return -1; }
     out[n++]=c;
