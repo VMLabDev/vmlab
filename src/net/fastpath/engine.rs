@@ -203,7 +203,8 @@ fn no_link_local_request(ifindex: u32) -> Vec<u8> {
 pub(super) fn activate_tap(ifindex: u32) -> Result<()> {
     route_ack(&host_drop_request(ifindex)).context("installing TAP blackhole qdisc")?;
     if std::path::Path::new("/proc/sys/net/ipv6").try_exists()? {
-        route_ack(&no_link_local_request(ifindex)).context("disabling TAP IPv6 autoconfiguration")?;
+        route_ack(&no_link_local_request(ifindex))
+            .context("disabling TAP IPv6 autoconfiguration")?;
     }
     let mut up = route_request(RTM_SETLINK, 0, ifindex, 32);
     let flag = nix::libc::IFF_UP.to_ne_bytes();

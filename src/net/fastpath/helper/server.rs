@@ -639,7 +639,12 @@ mod tests {
         tap(&mut server, engine);
         assert_eq!(
             server.kernel.calls,
-            ["xdp_load", "tap_create None", "attach vmfp1", "activate 101"]
+            [
+                "xdp_load",
+                "tap_create None",
+                "attach vmfp1",
+                "activate 101"
+            ]
         );
         server.kernel.fail_activation = true;
         let request = Request::XdpTap {
