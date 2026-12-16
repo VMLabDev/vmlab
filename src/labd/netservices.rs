@@ -12,6 +12,7 @@
 //!   RST/ICMP reply back to the guest, `redirect` DNATs in place.
 
 use crate::sync::LockRecover;
+use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -411,7 +412,6 @@ fn listen_error(addr: std::net::SocketAddr, e: &std::io::Error) -> String {
 
 #[cfg(test)]
 pub(in crate::labd) mod tests {
-    use std::net::Ipv4Addr;
     use std::time::Duration;
 
     use super::*;
