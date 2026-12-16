@@ -34,6 +34,29 @@ fn dos_exec_startup_and_shutdown() -> Result<()> {
     Ok(())
 }
 
+/// The Win32 adapter's port and service lifecycle (`win32_support.h`) on
+/// stub Win32 calls: typed registry reads, one agent per port, the serial
+/// mouse reclaim on the agent's port only, and a service stop the loop's
+/// own thread carries out.
+#[test]
+fn win32_port_and_service_lifecycle() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let bin = dir.path().join("win32_support");
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let status = Command::new(cc)
+        .args(["-std=c89", "-Wall", "-Wextra", "-Werror", "-o"])
+        .arg(&bin)
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/guest/agent-legacy/tests/win32_support.c"
+        ))
+        .status()?;
+    ensure!(status.success(), "Win32 support test did not compile");
+    let status = Command::new(bin).current_dir(dir.path()).status()?;
+    ensure!(status.success(), "Win32 support test failed");
+    Ok(())
+}
+
 fn build(dir: &Path) -> Result<PathBuf> {
     build_with(dir, &[])
 }
