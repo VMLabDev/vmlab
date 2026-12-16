@@ -400,14 +400,10 @@ small, or I did not follow them to the end.
   and lock retries on the blocking pool, as does the supervisor's startup
   build sweep. The nonblocking socket probe treats a full listen queue as
   evidence of a live listener.
-- N12. `start_with_deferred_refresh_at` notes the refresh owed to the
-  handshake before the start is admitted (`src/labd/lab.rs:1922-1929`). A
-  start that the gate refuses leaves the note, and the machine's next start
-  by any path runs a refresh that nobody asked for at its handshake.
-- N13. `up_with` starts the SMB server after its downloads and before its
-  first wave (`src/labd/lab.rs:2527-2547`). A full `down` that ran to its
-  end during the downloads stopped smbd, the `up` starts it again, and its
-  first start is then refused as stale. smbd runs until the daemon goes.
+- N12. **Fixed in #2535.** The admitted boot registers its refresh before
+  starting the machine and clears unclaimed work on failure or abandonment.
+- N13. **Fixed in #2535.** `up` checks its ticket under the SMB lock so a
+  full `down` during downloads prevents the stale request restarting smbd.
 - N14. **Fixed in #2455.** `TaskGroup::shutdown` closes registration as it
   takes the handles, before signalling cancellation. The dispatcher cannot
   start a handler outside the grace period. The group aborts tasks offered
@@ -416,12 +412,9 @@ small, or I did not follow them to the end.
   `Supervisor::start_daemon` reaps the child and reports failed registration.
   For lifecycle changes that already happened, `Registry::save_or_warn`
   warns that a restart may read stale state. See also first-pass N1.
-- N16. `start_machine_with_output` calls `ensure_workspace` after the start
-  lock is released (`src/labd/lab.rs:1573-1576`, `:3457-3476`). A `down`
-  that waited for that start stops the machine next, and the syncer is then
-  started for a machine that is stopping. `down` stopped the syncers before
-  it took the lock (`:3301-3305`), so this one gets no last pass and no stop
-  record on its ledger. I did not follow what the brackets then read.
+- N16. **Fixed in #2535.** Startup installs the workspace syncer under the
+  machine's start lock. After provisioning, `up` takes that lock again with
+  its original ticket. `down` waits for installation before the last pass.
 
 ## What I read
 

@@ -1143,8 +1143,17 @@ impl LabRuntime {
     /// only carries it out. Best-effort: a failure is logged and the rest of
     /// the lab still works. Called from `up` and individual machine starts
     /// that may need SMB.
-    async fn ensure_smb(self: &Arc<Self>, output: &crate::scripting::OutputSink) {
+    async fn ensure_smb(
+        self: &Arc<Self>,
+        output: &crate::scripting::OutputSink,
+        ticket: Option<super::start_gate::Ticket>,
+    ) {
         let mut current = self.smb.clone().lock_owned().await;
+        // Individual boots already hold their machine's admission. An up
+        // may have spent its entire download waiting across a full down.
+        if ticket.is_some_and(|ticket| !self.starts.allows_lab_setup(ticket)) {
+            return;
+        }
         if let Some(smb) = current.as_mut() {
             self.refresh_smb_routes(smb);
             self.publish_smb_coordinates(smb).await;
@@ -1669,8 +1678,8 @@ impl LabRuntime {
         output: Option<&crate::scripting::OutputSink>,
     ) -> Result<()> {
         let ticket = self.starts.ticket()?;
-        self.start_machine_at(name, output, ticket).await?;
-        self.ensure_workspace(name, output).await;
+        self.start_machine_at(name, output, ticket, StartRefresh::None)
+            .await?;
         Ok(())
     }
 
@@ -1684,7 +1693,8 @@ impl LabRuntime {
         name: &str,
         output: Option<&crate::scripting::OutputSink>,
         ticket: super::start_gate::Ticket,
-    ) -> Result<()> {
+        refresh: StartRefresh,
+    ) -> Result<Option<tokio::sync::oneshot::Sender<()>>> {
         // A start makes the machine's disks before the machine leaves
         // `stopped`: a clone from a template, or from the freeze (§21.2).
         let _working = self.working(format!("the start of {name}"));
@@ -1725,15 +1735,44 @@ impl LabRuntime {
             if was_stopped {
                 me.stopped_forwards.lock_recover().remove(&name);
             }
+            // Only the admitted boot can owe a refresh. Register it before
+            // start, since the handshake can race the return from start.
+            let mut hold = None;
+            let deferred = matches!(refresh, StartRefresh::Deferred)
+                && me.refresh_could_be_owed(m.as_ref());
+            if deferred {
+                me.deferred_refresh
+                    .lock_recover()
+                    .insert(name.clone(), OwedRefresh::AtHandshake);
+            } else if matches!(refresh, StartRefresh::Inline) {
+                hold = me.hold_for_inline_refresh(m.as_ref());
+            }
             let started = Arc::clone(&m).start(me.services(), output.as_ref()).await;
-            if started.is_ok() && was_stopped && abandoned.get() {
+            let abandoned = was_stopped && abandoned.get();
+            if (started.is_err() || abandoned) && (deferred || hold.is_some()) {
+                me.deferred_refresh.lock_recover().remove(&name);
+            }
+            started?;
+            if abandoned {
                 tracing::info!("{name}: its start was abandoned, stopping it");
                 if let Err(e) = me.stop_with_forwards(m.as_ref(), true).await {
                     tracing::warn!("{name}: stopping it after an abandoned start: {e:#}");
                 }
                 wait_settled(&*m).await;
+            } else {
+                // An already ready machine has no handshake coming.
+                if deferred
+                    && m.is_ready().await
+                    && me.deferred_refresh.lock_recover().remove(&name).is_some()
+                {
+                    let lab = me.clone();
+                    let machine = m.clone();
+                    let log = daemon_log(&name);
+                    tokio::spawn(async move { lab.refresh_agent(&machine, &log).await });
+                }
+                me.ensure_workspace(&name, output.as_ref()).await;
             }
-            started
+            Ok(hold)
         })
         .await
     }
@@ -1893,6 +1932,13 @@ impl LabRuntime {
         self.machine(name)?;
         self.starts.stop_requested([name]);
         self.stop_behind_starts(name, force).await
+    }
+
+    // An admitted start may still be installing its syncer. Wait for it
+    // before deciding whether there is a last pass to take.
+    async fn stop_workspace_after_start(&self, name: &str, force: bool) {
+        let _hold = self.starts.hold(name).await;
+        self.workspaces.stop_before_machine(name, !force).await;
     }
 
     /// The stop of a machine whose earlier starts are already stale: wait
@@ -2092,38 +2138,8 @@ impl LabRuntime {
         output: Option<&crate::scripting::OutputSink>,
     ) -> Result<()> {
         let ticket = self.starts.ticket()?;
-        self.start_with_deferred_refresh_at(name, output, ticket)
+        self.start_machine_at(name, output, ticket, StartRefresh::Deferred)
             .await?;
-        self.ensure_workspace(name, output).await;
-        Ok(())
-    }
-
-    /// [`start_with_deferred_refresh`](Self::start_with_deferred_refresh)
-    /// for a start asked for at `ticket`
-    /// ([`start_machine_at`](Self::start_machine_at)).
-    async fn start_with_deferred_refresh_at(
-        self: &Arc<Self>,
-        name: &str,
-        output: Option<&crate::scripting::OutputSink>,
-        ticket: super::start_gate::Ticket,
-    ) -> Result<()> {
-        self.settle_pending(name).await?;
-        let name = name.to_string();
-        if self.refresh_could_be_owed(self.machine(&name)?.as_ref()) {
-            self.deferred_refresh
-                .lock_recover()
-                .insert(name.clone(), OwedRefresh::AtHandshake);
-        }
-        self.start_machine_at(&name, output, ticket).await?;
-        let m = &self.machine(&name)?;
-        // Already running and ready, so no handshake is coming: a machine
-        // other callers are already using is refreshed beside them, in the
-        // background, as `vm start` on a running machine always was.
-        if m.is_ready().await && self.deferred_refresh.lock_recover().remove(&name).is_some() {
-            let me = self.arc();
-            let m = Arc::clone(m);
-            tokio::spawn(async move { me.refresh_agent(&m, &daemon_log(&name)).await });
-        }
         Ok(())
     }
 
@@ -2371,8 +2387,8 @@ impl LabRuntime {
             .wait_state(PowerState::Stopped, Duration::from_secs(60))
             .await
             .map_err(|_| anyhow!("{name} did not stop for restart"))?;
-        self.start_machine_at(name, Some(output), ticket).await?;
-        self.ensure_workspace(name, Some(output)).await;
+        self.start_machine_at(name, Some(output), ticket, StartRefresh::None)
+            .await?;
         self.run_owed_first_boot(name, output).await
     }
 
@@ -3016,7 +3032,7 @@ impl LabRuntime {
 
         // Start the SMB server before guests boot so shares are reachable
         // during provisioning (PRD §7.5).
-        self.ensure_smb(&output).await;
+        self.ensure_smb(&output, Some(ticket)).await;
 
         // Every machine's mount task and what it has done so far, reported
         // before the lab is called up (§7.5).
@@ -3070,21 +3086,15 @@ impl LabRuntime {
                     || plan.provision_awaited(&n)
                     || me.has_dependents(&n);
                 wave_tasks.spawn(async move {
-                    let m = me.machine(&n)?;
-                    // A first-boot machine's readiness is `run_first_boot`'s
-                    // to give, after the refresh; any other's is its
-                    // handshake's, held here until the refresh below is done
-                    // so nobody reaches the agent it is about to restart.
-                    let mut hold = None;
-                    if waited {
-                        if !first_boot {
-                            hold = me.hold_for_inline_refresh(m.as_ref());
-                        }
-                        me.start_machine_at(&n, Some(&out), ticket).await?;
+                    // First boot handles its own refresh before readiness.
+                    let refresh = if !waited {
+                        StartRefresh::Deferred
+                    } else if first_boot {
+                        StartRefresh::None
                     } else {
-                        me.start_with_deferred_refresh_at(&n, Some(&out), ticket)
-                            .await?;
-                    }
+                        StartRefresh::Inline
+                    };
+                    let hold = me.start_machine_at(&n, Some(&out), ticket, refresh).await?;
                     // The instance that booted: a reload may have rebuilt the
                     // one looked up above while it was still stopped (§7.1).
                     let m = me.machine(&n)?;
@@ -3210,7 +3220,12 @@ impl LabRuntime {
         // machine's default login, which the provisioning is what creates
         // (§19.6). The task belongs to this daemon, so the `vmlab` process
         // that asked for the `up` may exit without stopping it.
-        self.start_workspaces(&targets, &output).await;
+        for dev in self.dev_machines() {
+            if dev.workspace.is_some() && targets.contains(&dev.name) {
+                let _admitted = self.starts.admit(&dev.name, ticket).await?;
+                self.start_workspace(&dev.name, &output).await;
+            }
+        }
 
         let mounts = std::mem::take(&mut *mounts.lock_recover());
         report_share_mounts(mounts, MOUNT_REPORT_HOLD, &output).await;
@@ -3890,7 +3905,7 @@ impl LabRuntime {
         }
         for name in &dropped {
             self.stop_mounting(name);
-            self.workspaces.stop_before_machine(name, !force).await;
+            self.stop_workspace_after_start(name, force).await;
             self.record_finalise_machine(name, "machine stopped").await;
             // A start under way finishes first, so there is something to stop.
             self.stop_behind_starts(name, force).await?;
@@ -3904,7 +3919,7 @@ impl LabRuntime {
         // not wait on the guest, and its record says so.
         for name in plan.machines() {
             self.stop_mounting(name);
-            self.workspaces.stop_before_machine(name, !force).await;
+            self.stop_workspace_after_start(name, force).await;
             self.record_finalise_machine(name, "machine stopped").await;
         }
 
@@ -4071,69 +4086,46 @@ impl LabRuntime {
         }
         let logged: crate::scripting::OutputSink =
             Arc::new(|line: String| tracing::warn!("{}", line.trim_end()));
-        self.start_workspaces(&[name.to_string()], output.unwrap_or(&logged))
-            .await;
+        self.start_workspace(name, output.unwrap_or(&logged)).await;
     }
 
-    /// Start the workspace syncer for every `@dev` machine in `scope` that
-    /// declares one (§19.6). An empty `scope` means the whole lab.
-    ///
-    /// **Called after provisioning, not at machine-ready**: the syncer writes
-    /// as the machine's default login, and that account does not exist until
-    /// provisioning has created it.
-    ///
-    /// A workspace whose host directory is not there does not start, loudly.
-    /// Creating it would be worse than refusing: an empty canonical tree is a
-    /// tree the syncer would then propagate *as* empty.
-    async fn start_workspaces(
-        self: &Arc<Self>,
-        scope: &[String],
-        output: &crate::scripting::OutputSink,
-    ) {
-        for dev in self.dev_machines() {
-            if dev.workspace.is_none() {
-                continue;
-            }
-            if !scope.is_empty() && !scope.contains(&dev.name) {
-                continue;
-            }
-            let (Some(workspace), Ok(machine)) =
-                (self.workspace_of(&dev.name), self.machine(&dev.name))
-            else {
-                continue;
-            };
-            // The syncer is the one piece of vmlab's machinery that runs as
-            // the machine's default login (§19.6). With none declared it can
-            // only run as the agent identity, and the whole tree lands owned
-            // by `root` or `SYSTEM` — which surfaces hours later as
-            // permission errors nobody can place, unless it is said here.
-            if crate::config::model::default_login(&machine.logins()).is_none() {
-                self.events.emit(
-                    "workspace.identity",
-                    json!({
-                        "machine": dev.name,
-                        "reason": "no login {} is declared, so the workspace is written as the \
-                                   agent identity and the tree will not be owned by a developer \
-                                   account",
-                    }),
-                );
-            }
-            // **Up front, on the terminal that asked for the `up`.** The
-            // event log alone would only reach someone already watching it,
-            // and the whole point is that both degradations otherwise fail at
-            // a random path hours in, looking like a vmlab bug. The syncer
-            // emits them too, for whoever attaches later.
-            for degradation in workspace.preconditions.degradations() {
-                output(format!("warning: {}: {degradation}\n", dev.name));
-            }
-            self.workspaces
-                .start(
-                    workspace,
-                    Arc::new(WorkspaceSessions { machine }),
-                    self.events.clone(),
-                )
-                .await;
+    /// Called under the machine's start lock. During `up` this waits until
+    /// provisioning has created the default login (§19.6).
+    async fn start_workspace(self: &Arc<Self>, name: &str, output: &crate::scripting::OutputSink) {
+        let (Some(workspace), Ok(machine)) = (self.workspace_of(name), self.machine(name)) else {
+            return;
+        };
+        // The syncer is the one piece of vmlab's machinery that runs as
+        // the machine's default login (§19.6). With none declared it can
+        // only run as the agent identity, and the whole tree lands owned
+        // by `root` or `SYSTEM` — which surfaces hours later as
+        // permission errors nobody can place, unless it is said here.
+        if crate::config::model::default_login(&machine.logins()).is_none() {
+            self.events.emit(
+                "workspace.identity",
+                json!({
+                    "machine": name,
+                    "reason": "no login {} is declared, so the workspace is written as the \
+                               agent identity and the tree will not be owned by a developer \
+                               account",
+                }),
+            );
         }
+        // **Up front, on the terminal that asked for the `up`.** The
+        // event log alone would only reach someone already watching it,
+        // and the whole point is that both degradations otherwise fail at
+        // a random path hours in, looking like a vmlab bug. The syncer
+        // emits them too, for whoever attaches later.
+        for degradation in workspace.preconditions.degradations() {
+            output(format!("warning: {name}: {degradation}\n"));
+        }
+        self.workspaces
+            .start(
+                workspace,
+                Arc::new(WorkspaceSessions { machine }),
+                self.events.clone(),
+            )
+            .await;
     }
 
     /// One machine's workspace as declared, resolved against this host — or
@@ -4141,7 +4133,7 @@ impl LabRuntime {
     /// canonical directory is not there.
     ///
     /// Resolved in one place because two callers need the same answer for
-    /// opposite reasons: [`start_workspaces`](Self::start_workspaces) starts a
+    /// opposite reasons: [`start_workspace`](Self::start_workspace) starts a
     /// syncer with it, and the snapshot bracket (§19.6) needs the ledger's
     /// location for a machine that is **down** — where there is no syncer to
     /// ask and the restore still has to leave its note.
@@ -5144,6 +5136,12 @@ impl Drop for FirstBootClaim {
     }
 }
 
+enum StartRefresh {
+    None,
+    Deferred,
+    Inline,
+}
+
 /// Who runs the agent refresh a machine's readiness waits on (§19.4).
 enum OwedRefresh {
     /// The machine's `before_ready`, because nothing in the `up` or
@@ -5229,7 +5227,7 @@ impl crate::labd::machine::LabServices for LabRuntime {
 
     async fn ensure_shares(&self) {
         let quiet: crate::scripting::OutputSink = Arc::new(|_| {});
-        self.arc().ensure_smb(&quiet).await;
+        self.arc().ensure_smb(&quiet, None).await;
     }
 
     async fn attach_nics(
@@ -7354,6 +7352,51 @@ lab "t" {
 lab "t" {
   @dev(default = true, workspace = "./src") vm "dev01" { template = "x86_64/t" }
 }"#;
+
+    #[tokio::test]
+    async fn down_records_the_workspace_of_a_start_already_under_way() {
+        use crate::labd::workspace::ledger::Ledger;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        let sh = shared(dir.path());
+        let hold = Hold::new();
+        let mut vm = Arc::into_inner(FakeMachine::new("dev01", MachineKind::Vm, &sh)).unwrap();
+        vm.hold_start = Some(hold.clone());
+        let lab = lab_of(dir.path(), DEV_WORKSPACE_LAB, vec![Arc::new(vm)]);
+        let start = tokio::spawn({
+            let lab = lab.clone();
+            async move { lab.start_machine("dev01").await }
+        });
+        hold.reached().await;
+        let down = lab.down(&[], true);
+        tokio::pin!(down);
+        assert!(futures::poll!(&mut down).is_pending());
+        hold.release();
+        start.await.unwrap().unwrap();
+        down.await.unwrap();
+
+        assert!(!lab.workspaces.is_running("dev01").await);
+        let ws = lab.workspace_of("dev01").unwrap();
+        let ledger = Ledger::load(&ws.ledger_path, &ws.host_root, &ws.guest_root);
+        assert!(ledger.left_owed.is_some(), "forced stop went unrecorded");
+    }
+
+    #[tokio::test]
+    async fn a_refused_start_leaves_no_refresh_for_the_next_handshake() {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = dev_lab(dir.path());
+        lab.agent_updates.store(true, Ordering::Relaxed);
+        assert!(lab.refresh_could_be_owed(lab.machine("dev01").unwrap().as_ref()));
+        let lock = lab.starts.hold("dev01").await;
+        let start = lab.start_with_deferred_refresh("dev01", None);
+        tokio::pin!(start);
+        assert!(futures::poll!(&mut start).is_pending());
+        lab.starts.stop_requested(["dev01"]);
+        drop(lock);
+        assert!(start.await.is_err());
+        assert!(!lab.deferred_refresh.lock_recover().contains_key("dev01"));
+    }
 
     /// Only `up` used to start a workspace syncer, so a dev machine booted
     /// any other way ran with a workspace that did not sync and nothing that
@@ -10850,6 +10893,24 @@ lab "t" {
             rules.eval_from(Some(original.macs[0]), &packet),
             Verdict::Pass
         );
+    }
+
+    #[tokio::test]
+    async fn a_stale_up_cannot_restart_smb_after_down() {
+        let _ports = SMB_TEST_PORTS.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let Some(lab) = smb_lab_unstarted(dir.path()).await else {
+            return;
+        };
+        // Model a full down holding the SMB lock when up finishes pulling.
+        let lock = lab.smb.lock().await;
+        let up = lab.up(&[], quiet());
+        tokio::pin!(up);
+        assert!(futures::poll!(&mut up).is_pending());
+        lab.starts.lab_stop_requested();
+        drop(lock);
+        assert!(up.await.is_err());
+        assert!(lab.smb.lock().await.is_none());
     }
 
     #[tokio::test(flavor = "current_thread")]
