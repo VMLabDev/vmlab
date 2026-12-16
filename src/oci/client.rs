@@ -19,6 +19,8 @@
 use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -271,13 +273,7 @@ impl Registry {
         let reference = Reference::parse(reference)?;
         let credential = auth::resolve(&reference.host)?;
         let transport = HttpTransport::new(reference.host.clone(), credential)?.limited(limit);
-        Ok(Self {
-            reference,
-            transport: Box::new(transport),
-            lab_host: None,
-            in_use: None,
-            work: None,
-        })
+        Ok(Self::with_transport(reference, Box::new(transport)))
     }
 
     /// Give a pull the in-use check it asks before it replaces a variant
@@ -300,8 +296,15 @@ impl Registry {
         self
     }
 
-    /// Build a client over an explicit transport (used by tests).
-    #[allow(dead_code)]
+    pub(crate) fn for_search(reference: &str, budget: SearchBudget) -> Result<Self> {
+        let reference = Reference::parse(reference)?;
+        let credential = auth::resolve(&reference.host)?;
+        let mut transport = HttpTransport::new(reference.host.clone(), credential)?;
+        transport.search_budget = Some(budget);
+        Ok(Self::with_transport(reference, Box::new(transport)))
+    }
+
+    /// Build a client over an explicit transport.
     pub fn with_transport(reference: Reference, transport: Box<dyn Transport>) -> Self {
         Self {
             reference,
@@ -1730,6 +1733,33 @@ pub(crate) fn digest_of(bytes: &[u8]) -> String {
 
 // ---- HTTP transport --------------------------------------------------------
 
+/// All concurrent repository lookups in a namespace share this counter.
+/// Count refused attempts too, so a failed optional manifest lookup cannot
+/// silently turn budget exhaustion into a missing search result.
+#[derive(Clone, Default)]
+pub(crate) struct SearchBudget(Arc<AtomicUsize>);
+
+impl SearchBudget {
+    const LIMIT: usize = 1024;
+
+    fn charge(&self) -> Result<()> {
+        ensure!(
+            self.0.fetch_add(1, Ordering::Relaxed) < Self::LIMIT,
+            "catalog request budget exceeded"
+        );
+        Ok(())
+    }
+
+    pub(crate) fn check(&self) -> Result<()> {
+        ensure!(
+            self.0.load(Ordering::Relaxed) <= Self::LIMIT,
+            "catalog search exceeded {} resolution requests, narrow the query",
+            Self::LIMIT
+        );
+        Ok(())
+    }
+}
+
 /// reqwest-backed [`Transport`] with the Bearer token flow and per-call
 /// retry/backoff.
 pub struct HttpTransport {
@@ -1737,6 +1767,7 @@ pub struct HttpTransport {
     base: String,
     credential: Credential,
     client: reqwest::Client,
+    search_budget: Option<SearchBudget>,
     limits: Limits,
     /// The speed limit blob uploads run under; `None` sends at line rate.
     upload_limit: Option<super::ratelimit::UploadLimit>,
@@ -1933,6 +1964,7 @@ impl HttpTransport {
             base,
             credential,
             client,
+            search_budget: None,
             limits,
             upload_limit: None,
             tokens: tokio::sync::Mutex::new(BTreeMap::new()),
@@ -2058,6 +2090,9 @@ impl HttpTransport {
             } else {
                 self.client.clone()
             };
+            if let Some(budget) = &self.search_budget {
+                budget.charge()?;
+            }
             let resp = tokio::time::timeout(waited, client.execute(req))
                 .await
                 .map_err(|_| NoAnswer { waited, upload })??;
@@ -2629,6 +2664,46 @@ mod tests {
             String::from_utf8(head).unwrap()
         });
         (url, task)
+    }
+
+    #[tokio::test]
+    async fn catalog_search_rejects_too_many_matching_repositories() {
+        let repositories: Vec<_> = (0..129).map(|i| format!("acme/image{i}")).collect();
+        let body = serde_json::json!({"repositories": repositories}).to_string();
+        let (url, request) = http_once(format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ))
+        .await;
+        let namespace = format!("{}/acme", url.trim_start_matches("http://"));
+        let error = crate::template::catalog::search_catalog(None, namespace, None, false)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("128 matching repositories"));
+        assert!(request.await.unwrap().starts_with("GET /v2/_catalog"));
+    }
+
+    #[tokio::test]
+    async fn catalog_resolution_charges_each_redirect_against_the_shared_budget() {
+        let budget = SearchBudget::default();
+        for _ in 1..SearchBudget::LIMIT {
+            budget.charge().unwrap();
+        }
+        budget.check().unwrap();
+        let (url, request) =
+            http_once("HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n".into())
+                .await;
+        let repo = format!("{}/acme/image", url.trim_start_matches("http://"));
+        let registry = Registry::for_search(&repo, budget.clone()).unwrap();
+        let error = registry.list_tags().await.unwrap_err();
+        assert!(format!("{error:#}").contains("catalog request budget exceeded"));
+        assert!(budget.check().is_err());
+        assert!(
+            request
+                .await
+                .unwrap()
+                .starts_with("GET /v2/acme/image/tags/")
+        );
     }
 
     fn private_transport(host: &str) -> HttpTransport {
