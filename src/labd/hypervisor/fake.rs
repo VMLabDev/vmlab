@@ -832,7 +832,7 @@ impl Input for FakeCapabilities {
         Ok(())
     }
 
-    async fn pointer_to(&self, _x: u32, _y: u32, _width: u32, _height: u32) -> Result<()> {
+    async fn pointer_to(&self, _x: u32, _y: u32) -> Result<()> {
         Ok(())
     }
 
@@ -843,12 +843,8 @@ impl Input for FakeCapabilities {
 
 #[async_trait::async_trait]
 impl Frames for FakeCapabilities {
-    /// A blank 4×3 screen, as the PPM QEMU's `screendump` writes.
-    async fn screendump(&self, to: &Path) -> Result<()> {
-        let mut ppm = b"P6\n4 3\n255\n".to_vec();
-        ppm.extend_from_slice(&[0u8; 4 * 3 * 3]);
-        std::fs::write(to, ppm)?;
-        Ok(())
+    async fn capture(&self) -> Result<image::RgbImage> {
+        Ok(image::RgbImage::new(4, 3))
     }
 }
 
