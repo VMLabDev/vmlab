@@ -559,7 +559,9 @@ fn walk_ram_regions<I: Input>(
     // The count comes from the file. Every entry is 16 bytes of the stream,
     // so a count the stream cannot hold is refused before it sizes anything.
     if count > reader.remaining() / RAM_REGION_ENTRY {
-        return Err(FormatError::Corrupt(format!("RAM region count {count} exceeds the stream")).into());
+        return Err(
+            FormatError::Corrupt(format!("RAM region count {count} exceeds the stream")).into(),
+        );
     }
     let mut regions = Vec::with_capacity(count as usize);
     for _ in 0..count {
@@ -612,7 +614,9 @@ fn walk_ram_regions<I: Input>(
                     covered += bytes;
                 }
                 tag => {
-                    return Err(FormatError::Corrupt(format!("unknown RAM record tag {tag}")).into());
+                    return Err(
+                        FormatError::Corrupt(format!("unknown RAM record tag {tag}")).into(),
+                    );
                 }
             }
         }
@@ -923,7 +927,10 @@ mod tests {
         let largest = reads.iter().map(|&(_, len)| len).max().unwrap();
         assert!(largest <= STREAM_PIECE, "a read of {largest} bytes");
         let read: usize = reads.iter().map(|&(_, len)| len).sum();
-        assert!(read < stream.len() + 64 * STREAM_READ_AHEAD, "{read} bytes read");
+        assert!(
+            read < stream.len() + 64 * STREAM_READ_AHEAD,
+            "{read} bytes read"
+        );
     }
 
     /// The check a load runs before it switches a disk reads the record
@@ -957,11 +964,8 @@ mod tests {
         for _ in 0..header.section_count {
             read_section(&mut reader).unwrap();
         }
-        let mut validation = StreamReader::new(
-            disk_reads(&stream, &reads),
-            reader.position(),
-            short,
-        );
+        let mut validation =
+            StreamReader::new(disk_reads(&stream, &reads), reader.position(), short);
         assert!(matches!(
             validate_ram_regions(&mut validation),
             Err(FormatError::Corrupt(_))

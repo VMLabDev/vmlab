@@ -2584,7 +2584,10 @@ mod tests {
         assert_eq!(img.size(), 2 * span);
         assert_eq!(img.snapshots().unwrap(), snapshots);
         img.flush().unwrap();
-        assert!(std::fs::read(&img.path).unwrap() == file, "the reads wrote the file");
+        assert!(
+            std::fs::read(&img.path).unwrap() == file,
+            "the reads wrote the file"
+        );
     }
 
     #[test]
