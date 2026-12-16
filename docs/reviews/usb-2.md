@@ -403,20 +403,16 @@ shows.
 These have no proving test that was thought through to the end, are not
 established, or are not faults against the specification.
 
-- N12. Not established: whether a clean exit of vmlab-hv gives the devices
-  back. The fix of F5 covers the Kill rung only. On `quit`, on a guest
-  power-off and on a signal, nothing detaches: `Vm::wait`
-  (`vmm/vm.rs:1651-1681`) flushes disks, resets VFIO devices and shuts the TPM
-  down by name, and does nothing for USB. The device returns to its host
-  driver only if the `Drop` of `HostUsbDevice` runs
-  (`usb/host/mod.rs:929-939`), which needs every strong reference to the VM
-  and to the xHCI to be gone before `main` returns. The code uses weak
-  references where it was checked, and no test covers it. If one strong
-  reference outlives `run`, every normal `vmlab down` with a device attached
-  leaves that device without a driver, which is F5 on the common path. Test
-  to settle it: in `vmm/control.rs`, build a machine with `usb`, attach a fake
-  backend whose `Drop` sets a flag, send `quit`, run `Vm::wait`, drop the
-  handle and the control server, and assert the flag.
+- N12. **Fixed by #2624.** Previously a surviving xHCI reference delayed
+  host driver return until the controller was dropped. `Vm::wait` now
+  detaches every tracked host device after joining the workers and drops
+  the backends outside the controller lock. An open that races with exit
+  cannot install a new backend after cleanup.
+  `control::usb_tests::exit_returns_host_devices_while_control_handles_survive`
+  checks that two fake backends drop on socket `quit`, guest power-off and
+  host signal while the VM handle and controller are still live.
+  `usb::host::tests::opening_claims_the_active_configuration` checks release
+  and reconnect on drop against fake usbdevfs.
 - N13. **Fixed by #2486.** Detach clears each affected slot's port binding.
   Transfer dispatch checks that the root port is still enabled.
   Previously, `transfers` checked that the slot was enabled and the endpoint was

@@ -743,6 +743,87 @@ mod usb_tests {
     }
 
     #[test]
+    fn exit_returns_host_devices_while_control_handles_survive() {
+        use crate::vm::{ExitReason, Vm};
+        use vmlab_hv_proto::client::Client;
+        use vmlab_hv_proto::control::ShutdownReason;
+
+        for reason in [
+            ExitReason::Shutdown(ShutdownReason::HostRequest),
+            ExitReason::Shutdown(ShutdownReason::GuestShutdown),
+            ExitReason::HostSignal(libc::SIGTERM),
+        ] {
+            let layout = crate::layout::MemLayout::new(16).unwrap();
+            let ram = GuestRam::anonymous(layout.clone()).unwrap();
+            let shared = VmShared::emulated(
+                IoBus::new(),
+                MmioBus::new(),
+                Arc::new(parking_lot::Mutex::new(PciRoot::new(layout.mmio64_base))),
+                ((0, 0), (0, 0)),
+            );
+            let controller = Arc::new(parking_lot::Mutex::new(XhciController::new(
+                "xhci",
+                ram.device_mem.clone(),
+                Arc::new(Sinks::default()),
+                None,
+            )));
+            *shared.xhci.lock() = Some(controller.clone());
+            shared
+                .usb_hotplug
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let vm = Vm::from_emulated::<crate::vcpu::emulated::EmulatedVcpu>(
+                shared.clone(),
+                Vec::new(),
+                ram,
+            )
+            .unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("control.sock");
+            let server = serve(&path, &vm.handle()).unwrap();
+            let mut client = Client::connect(path).unwrap();
+            assert!(client.has_capability(Capability::Hotplug));
+
+            // Only the backends own strong references to this flag after attach.
+            let lost = Arc::new(StdMutex::new(false));
+            let live = Arc::downgrade(&lost);
+            let handler = ControlHandler::with_usb_opener(
+                vm.handle(),
+                Arc::new(move |_, _| Ok(Box::new(FakeHostDevice { lost: lost.clone() }))),
+            );
+            for id in ["one", "two"] {
+                assert_eq!(
+                    handler.handle(device_add(id, "usb-host", None)),
+                    Outcome::Ok { status: None }
+                );
+            }
+            drop(handler);
+            assert_eq!(live.strong_count(), 2);
+            let handle = vm.handle();
+            match reason {
+                ExitReason::Shutdown(ShutdownReason::HostRequest) => {
+                    assert_eq!(
+                        client.call(Command::Quit).unwrap(),
+                        Outcome::Ok {
+                            status: Some(RunState::ShuttingDown)
+                        }
+                    );
+                }
+                ExitReason::HostSignal(signal) => handle.host_signal(signal),
+                _ => shared.request_exit(reason.clone()),
+            }
+            assert_eq!(vm.wait(), reason);
+            server.join().unwrap();
+            assert_eq!(live.strong_count(), 0, "{reason:?}");
+            assert!(shared.usb_attachments.lock().is_empty());
+            assert!(controller.lock().port_free(6));
+            assert_eq!(
+                handle.attach_usb("late", 1, 5, "2", &|| panic!("opened after exit")),
+                Err((ErrorCode::InvalidState, "machine has exited".into()))
+            );
+        }
+    }
+
+    #[test]
     #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
     fn attach_and_detach_round_trip_with_events() {
         let Some(f) = fixture() else { return };

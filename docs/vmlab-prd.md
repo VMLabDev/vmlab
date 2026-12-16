@@ -452,6 +452,8 @@ The attach sends `device_add` of `usb-host` on `usbx.0` with the id `usbhost-<po
 
 **Tracking is runtime only.** The lab daemon tracks attachments per VM in memory; nothing is persisted. A VM stop releases everything it held, with no per-device event — `vm.stopped` says it. Each attach and detach emits `usb.attached` / `usb.detached` carrying `vm`, `port`, `id` (`vid:pid`), `product` and `qdev_id`; a detach vmlab made on its own adds `reason`: `unplugged` or `restore`.
 
+**Return on exit.** On `quit`, guest power-off or a handled termination signal, vmlab-hv detaches the remaining host devices and attempts to reconnect their host drivers before exit, even if a control connection still holds the VM open.
+
 **Unplugged from the host.** QEMU keeps a `usb-host` device whose host device left: it detaches from the guest's bus, waits for a match to reappear, and emits no QMP event either way. So while any device is attached the lab daemon reads sysfs every 2 seconds, and an attachment whose port is empty, or holds a device with a different device number (a replug), is removed with `device_del` and reported as `usb.detached` with `reason = "unplugged"`. The watch stops once nothing is attached.
 
 **Snapshots.** An online snapshot of a VM holding host devices is refused, naming them and saying to detach first (`vmlab usb detach <vm> --all`): a restore of one could only succeed with the same devices attached at the same ports. QEMU 11.1 itself saves one (`usb-host` migrates its state) and loads it while the device is still attached, but a load once it is detached fails — *"Unknown section or instance '…/usb-host' … Make sure that your current VM setup matches your saved VM setup, including any hotplugged devices"* — and vmlab cannot promise the device will be plugged in, at the same port, whenever the snapshot is restored, so it refuses at capture rather than produce a snapshot that may never restore. An offline snapshot is unaffected — a stopped VM holds nothing. An online restore detaches every device the VM holds first (`reason = "restore"`), since the guest it rewinds to never saw them; an offline restore stops the VM, which releases them anyway.
@@ -1459,6 +1461,9 @@ started, then the first passing healthcheck (when declared) — and gates
 `depends_on` waves. When a healthcheck exits or times out, cinit kills
 any remaining probe processes, including children in separate sessions.
 An online restore clears the cached health verdict when the snapshot loads.
+After the container resumes, the daemon asks cinit to replay lifecycle events.
+If the request fails, the daemon logs a warning and completes the restore,
+including the clock policy and `snapshot.restored` event (§7.3).
 For a container with a healthcheck, health is unknown and `is_healthy()`
 returns false until cinit replays a verdict or reports a new one.
 Events `container.starting/ready/stopped/crashed/unhealthy`

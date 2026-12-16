@@ -3878,6 +3878,30 @@ async fn an_online_restore_of_a_stopped_container_runs_no_entrypoint_before_the_
 }
 
 #[tokio::test]
+async fn a_failed_cinit_resync_does_not_fail_an_online_restore() {
+    let dirs = Dirs::new();
+    let (ctr, _hv) = container(
+        &dirs,
+        WORKLOAD,
+        Script {
+            capabilities: Capabilities::all(),
+            ..Script::healthy()
+        },
+    );
+    let (cbs, _observed) = callbacks();
+    start_container(&ctr, cbs).await.unwrap();
+    assert!(ctr.snapshot("s1").await.unwrap());
+    ctr.ctl().await.unwrap().close_writer().await;
+
+    let (events, _rx) = EventLog::recording("t", dirs.root.join("events.jsonl"));
+    let lab = Arc::new(TestLab::new(events));
+    ctr.clone().restore(lab.clone(), "s1", true).await.unwrap();
+    assert_eq!(ctr.state().await, PowerState::Running);
+    assert_eq!(lab.readied(), ["web"]);
+    ctr.stop(true).await.unwrap();
+}
+
+#[tokio::test]
 async fn online_restore_discards_health_when_cinit_has_no_verdict_to_replay() {
     use vmlab_cinit_proto::CtlEvent;
     let dirs = Dirs::new();
