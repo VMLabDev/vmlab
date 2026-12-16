@@ -1905,6 +1905,16 @@ mod tests {
 
     #[test]
     fn pam_overrides_survive_the_shell_without_appearing_in_argv() {
+        check_pam_overrides(|plan| spawn_piped(plan, false).unwrap());
+    }
+
+    #[test]
+    fn pam_overrides_survive_the_tree_shepherd() {
+        let tree = format!("pam-{}", std::process::id());
+        check_pam_overrides(|plan| shepherd::spawn(plan, &tree).unwrap());
+    }
+
+    fn check_pam_overrides(spawn: impl FnOnce(ExecPlan) -> Spawned) {
         let value = "two words\n'$HOME";
         let spec = ProcessSpec {
             argv: vec!["/bin/sh".into(), "-c".into(), "printf %s \"$EXTRA\"".into()],
@@ -1920,7 +1930,7 @@ mod tests {
         assert!(!plan.spec.argv.join(" ").contains("two words"));
         // Run the command that su would give the login shell without PAM.
         plan.spec.argv = vec!["/bin/sh".into(), "-c".into(), plan.spec.argv.pop().unwrap()];
-        let mut child = spawn_piped(plan, false).unwrap();
+        let mut child = spawn(plan);
         let mut out = String::new();
         child.output.read_to_string(&mut out).unwrap();
         assert_eq!((child.wait)(), 0);
