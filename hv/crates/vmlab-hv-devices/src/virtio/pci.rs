@@ -967,7 +967,10 @@ impl PciDevice for VirtioPciDevice {
         for (i, byte) in data.iter().enumerate() {
             let addr = reg as u64 * 4 + offset + i as u64;
             match addr {
-                0x04 | 0x05 => self.int.lock().write_command_byte((addr - 4) as usize, *byte),
+                0x04 | 0x05 => self
+                    .int
+                    .lock()
+                    .write_command_byte((addr - 4) as usize, *byte),
                 0x20..=0x27 => {
                     let shift = (addr - 0x20) * 8;
                     self.bar4 = (self.bar4 & !(0xFF << shift)) | (*byte as u64) << shift;
