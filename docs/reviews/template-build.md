@@ -9,7 +9,7 @@ from the repository root, and all line numbers are from that commit.
 The store, the registry client and the variant install were reviewed by card
 #440 (`docs/reviews/templates-registry.md`). This review does not repeat those
 findings. Its note N11 (paths of a definition that leave the template root)
-is still open and is extended in N1 below.
+is extended in N1 below. Card #2555 fixed both notes.
 
 Severity words: **data loss**, **crash** (of a host process), **security**
 (against a hostile guest or a peer), **wrong result**, **cosmetic**.
@@ -346,7 +346,9 @@ shared path is used only for raw downloads that pass digest verification.
 
 No proving test, or not a fault by itself.
 
-- N1. Paths of a definition are joined to the template root with no check,
+- N1. Fixed in #2555. Build preflight checks local files and folder trees
+  for the base and selected variants, including symbolic link targets.
+  Previously paths of a definition were joined to the template root with no check,
   and an absolute path replaces the root: `first_boot` and
   `secure_boot_vars` (`src/template/build.rs:1404-1411`, `:1432-1435`,
   `:602-609`, note N11 of card #440), and also a `path` source (`:1531-1534`),

@@ -417,6 +417,11 @@ written down.
   check the device's `maxImageDimension2D`. A guest mode wider than the host
   GPU's limit may close the viewer. Not confirmed: it needs a GPU with a
   limit below 16384.
+  Fixed by card #2559. The renderer keeps the device's `maxImageDimension2D`
+  and refuses a larger surface with `TooLarge` before it makes an image. The
+  shell prints the size and limit once and keeps the window open and black.
+  Tests `a_surface_past_the_image_limit_is_refused_by_size` (`render.rs`) and
+  `a_surface_too_large_for_the_gpu_keeps_the_viewer_open` (`shell.rs`).
 - N4. RFB server: a size change disconnects a client that did not ask for
   `DesktopSize` (`display/rfb.rs:235-238`). `VncClient::capture` asks for Raw
   only (`src/vnc.rs:373-376`), so it would be dropped. vmlab uses the native
@@ -482,6 +487,10 @@ written down.
   (`viewer/shell.rs:480-482`). Frames are limited by the three held buffers.
   Cursor shapes are not, so a guest that changes its cursor faster than the
   viewer draws makes the queue grow. Not measured.
+  Fixed by card #2559. Each packet event carries a ticket. The reader waits
+  when 32 are held and reads again when the event loop drops one, so a fast
+  cursor waits in the server's writer, which sends the latest state. Test
+  `the_reader_stops_while_the_event_loop_holds_its_packets` (`connection.rs`).
 
 ## Other work seen
 

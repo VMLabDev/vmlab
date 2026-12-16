@@ -19,6 +19,13 @@ page ref_template {
 
   h2 "template {}"
   p <<DOC
+    Keep local source images, `first_boot`, `secure_boot_vars`, `m1n1`, provision
+    scripts, playbooks and disk and media folders under the template root.
+    Use relative paths without `..`. The build rejects symbolic links that
+    resolve outside that root, including links inside folders. These rules
+    also apply to variants. Only build templates whose scripts you trust.
+  DOC
+  p <<DOC
     One buildable template. The build creates a working disk from the
     `source`, boots it with the hardware declared here, runs the provisions
     and playbooks, shuts the VM down and seals the disk into the store under

@@ -335,7 +335,10 @@ impl Driver {
 fn transitional_block_legacy_request_intx_and_isr() {
     let mut g = Driver::new();
     g.legacy();
+    g.pci.config_write(1, 1, &[4]);
     g.request(true, 1);
+    assert!(!*g.irq.level.lock());
+    g.pci.config_write(1, 1, &[0]);
     assert!(*g.irq.level.lock());
     assert_ne!(g.pci.config_read(1) & 0x8_0000, 0);
     assert_eq!(read::<1>(&mut g.pci, 0, 19), [1]);
