@@ -467,6 +467,26 @@ pub trait Machine: Send + Sync + 'static {
         online: bool,
     ) -> Result<()>;
 
+    /// The restore of an online snapshot, with the guest left paused after
+    /// its load (PRD §7.3). A lab-wide restore loads every machine this way
+    /// and lets them run together through
+    /// [`resume_restored`](Machine::resume_restored), so no restored guest
+    /// talks on the lab network to one that is still at the present.
+    ///
+    /// Answers whether the guest was left paused. A machine that cannot hold
+    /// its guest restores as [`restore`](Machine::restore) does, running, and
+    /// answers `false`.
+    async fn restore_paused(self: Arc<Self>, lab: Arc<dyn LabServices>, snap: &str) -> Result<bool> {
+        self.restore(lab, snap, true).await.map(|()| false)
+    }
+
+    /// Let a guest that [`restore_paused`](Machine::restore_paused) left
+    /// paused run, and do what [`restore`](Machine::restore) does after its
+    /// guest runs again.
+    async fn resume_restored(self: Arc<Self>, _lab: Arc<dyn LabServices>) -> Result<()> {
+        Ok(())
+    }
+
     /// Whether a restore of `snap` can run on this machine as it is now,
     /// asked before anything moves (PRD §7.3). `online` is the record's, as
     /// for [`restore`](Machine::restore). It reads and changes nothing: no

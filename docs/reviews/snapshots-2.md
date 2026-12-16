@@ -380,8 +380,11 @@ not faults.
   whole restore with `?` (`src/labd/container.rs:1253-1255`), though the
   guest was restored and resumed. The lab then says the restore failed, emits
   no `snapshot.restored`, and does not set the clock.
-- N15. The lab-wide restore resumes each online machine as soon as it is
-  loaded (`src/labd/lab.rs:4039-4043`). The first machines run at the
+- N15. **Fixed in #2574.** The lab-wide restore loads each online snapshot
+  with its guest paused (`Machine::restore_paused`) and lets every loaded
+  guest run once the last machine is rewound (`LabRuntime::finish_restore`),
+  also when a later machine fails. Previously it resumed each online machine
+  as soon as it was loaded (`src/labd/lab.rs:4039-4043`). The first machines run at the
   snapshot's time and talk on the lab network to machines that are still at
   the present. The PRD says capture times are uncoordinated (§7.3). It does
   not say that of the restore.
