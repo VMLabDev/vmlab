@@ -447,15 +447,27 @@ These have no proving test, or are decisions that are written down already.
   token in the console session, on `winsta0\default`
   (`guest/vdisplay-windows/install.cpp:108-123`). The child was not read for
   windows or message loops.
-- N4. Waits that a user cannot leave. `VIOGPU_RES_BUSY` with `Wait` set
-  waits in kernel mode, not alertable, while the resource is busy
-  (`viogpu_allocation.cpp:1079-1086`). Every synchronous control request
-  waits without limit for the host (`viogpu_queue.cpp:167-222`). A host that
-  never answers leaves the calling thread, and its process, unkillable.
-- N5. The driver bugchecks on purpose (0xE2) when a pool allocation for a
-  submit fails (`viogpu_command.cpp:1085-1097`) and when a control request
-  cannot be queued. Under memory pressure a user's render is then a crash
-  where an error would do.
+- N4. **Fixed #2561.** `kmd-leave-waits-for-the-host.patch`: the
+  `VIOGPU_RES_BUSY` escape waits in user mode and alertable and returns when
+  the program's thread is to end, `DxgkDdiDestroyAllocation` keeps its kernel
+  wait, and a control request without its own limit gives up after 60 s
+  with `STATUS_IO_TIMEOUT`, leaving the buffer to the queue.
+  `scripts/test_kmd_waits.py` runs the old loop (still waiting) and the new
+  one. Previously `VIOGPU_RES_BUSY` with `Wait` set
+  waited in kernel mode, not alertable, while the resource was busy
+  (`viogpu_allocation.cpp:1079-1086`), and every synchronous control request
+  waited without limit for the host (`viogpu_queue.cpp:167-222`). A host that
+  never answered left the calling thread, and its process, unkillable.
+- N5. **Fixed #2561.** `kmd-fail-dma-without-bugcheck.patch`: a DMA packet
+  that cannot be allocated or queued is replaced by a fenced NOP and the DMA
+  buffer is marked failed, so the scheduler's timeout and reset end it and
+  the program gets a lost device. A rejected scanout request is released.
+  `scripts/test_kmd_dma_failure.py` checks it. Previously the driver
+  bugchecked on purpose (0xE2) when a pool allocation for a submit failed
+  (`viogpu_command.cpp:1085-1097`) and when a control request could not be
+  queued. The two invariant checks of the queue (an unsupported accepted
+  scanout format, a staged buffer whose scatter list cannot be built) still
+  bugcheck.
 - N6. **Fixed #2490.** `kmd-restrict-diagnostics.patch` checks the effective
   caller for administrator access before either read. Previously the two
   diagnostic escapes of patch 0004 (magic `0x56475458` and
