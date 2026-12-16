@@ -577,14 +577,11 @@ they are consequences of a finding above.
   `src/durable_json.rs` to sync a fresh temporary file before replacing the
   snapshot and sync the containing directory afterwards. Previously a power
   loss could leave an empty registry or unreadable lab state.
-- N2. A SIGTERM to the whole scope or session (a `systemctl --user stop` of
-  the supervisor's scope, a host shutdown) reaches the hypervisors at the
-  same time as the daemons. QEMU quits on SIGTERM at once, so the graceful
-  stop the daemons then try has nothing left to stop. The daemons catch the
-  signal (`src/lifecycle.rs:92-118`). The hypervisors are not shielded.
-- N3. After the first termination signal the daemons keep the handlers
-  installed and read no second signal (`src/lifecycle.rs:92-118`). A
-  teardown that hangs can be ended only with SIGKILL.
+- N2. **Fixed in #2525.** A managed `vmlab-hv` defers the first scope-wide
+  termination signal so the daemon can shut the guest down. It stops on
+  escalation or if its parent exits during teardown.
+- N3. **Fixed in #2525.** Both daemons keep listening during teardown in
+  `src/lifecycle.rs`. A second termination signal forces immediate exit.
 - N4. Fixed by card #2398. At the 120 s deadline the supervisor kills and
   reaps the starting child and removes its registry entry.
 - N5. Fixed by card #2398. Each name lock lookup prunes unused locks,

@@ -329,7 +329,7 @@ impl Hypervisor for VmlabHv {
         super::host::start_host_virtiofsd(machine, socket, shared_dir, readonly, log).await
     }
 
-    async fn start_emulator(&self, spec: LaunchSpec) -> Result<Running> {
+    async fn start_emulator(&self, mut spec: LaunchSpec) -> Result<Running> {
         let mut description = match &spec.machine {
             Launch::Container {
                 lab,
@@ -420,6 +420,10 @@ impl Hypervisor for VmlabHv {
         };
         let attachments = net_attachments(nics, spec.fds)?;
         let args = args(&machine, control_sock);
+        spec.env.set.push((
+            "VMLAB_HV_MANAGER_PID".into(),
+            std::process::id().to_string(),
+        ));
         crate::qemu::process::write_launch_header(&spec.log, &binary, &args, &spec.env)?;
         let log_from = crate::qemu::process::log_offset(&spec.log);
         let proc = Proc::spawn(&spec.label, &binary, &args, &spec.env, &spec.log).await?;

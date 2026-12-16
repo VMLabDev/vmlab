@@ -96,11 +96,9 @@ impl Default for TaskGroup {
 
 /// Resolve on the first SIGTERM, SIGINT or SIGHUP.
 ///
-/// Both daemons used to run until the `shutdown` command called
-/// `process::exit`, so a `systemctl stop`, a host shutdown, a `pkill vmlab` or
-/// a closed terminal skipped every bit of teardown and left QEMU, swtpm,
-/// virtiofsd and smbd running with nothing managing them. Awaiting this instead
-/// of `future::pending()` routes those signals through the same teardown.
+/// The first signal requests orderly daemon teardown. Keep the same receivers
+/// alive outside the daemon's task group so a second signal can force an exit
+/// even while shutdown is waiting for that group.
 ///
 /// If a handler cannot be installed at all, this never resolves — the daemon
 /// then behaves exactly as it did before, exiting only via `shutdown`.
@@ -116,7 +114,7 @@ pub async fn termination_signal() {
             SignalKind::hangup(),
         ] {
             match signal(kind) {
-                Ok(s) => streams.push(s),
+                Ok(s) => streams.push((kind, s)),
                 Err(e) => tracing::warn!("cannot install {kind:?} handler: {e}"),
             }
         }
@@ -124,13 +122,21 @@ pub async fn termination_signal() {
             std::future::pending::<()>().await;
             return;
         }
-        let waits: Vec<_> = streams
-            .iter_mut()
-            .map(|s| {
-                Box::pin(s.recv()) as std::pin::Pin<Box<dyn Future<Output = Option<()>> + Send>>
+        async fn next(streams: &mut [(SignalKind, tokio::signal::unix::Signal)]) -> i32 {
+            std::future::poll_fn(|cx| {
+                for (kind, stream) in &mut *streams {
+                    if stream.poll_recv(cx).is_ready() {
+                        return std::task::Poll::Ready(kind.as_raw_value());
+                    }
+                }
+                std::task::Poll::Pending
             })
-            .collect();
-        futures::future::select_all(waits).await;
+            .await
+        }
+        next(&mut streams).await;
+        tokio::spawn(async move {
+            std::process::exit(128 + next(&mut streams).await);
+        });
     }
     #[cfg(not(unix))]
     {
@@ -141,6 +147,39 @@ pub async fn termination_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn second_signal_ends_stuck_teardown() {
+        use nix::sys::signal::{Signal, kill};
+        use nix::unistd::getpid;
+
+        const CHILD: &str = "VMLAB_TEST_SECOND_SIGNAL";
+        if std::env::var_os(CHILD).is_some() {
+            // Poll the listener before signalling this isolated test process.
+            tokio::select! {
+                biased;
+                _ = termination_signal() => {}
+                _ = async {
+                    kill(getpid(), Signal::SIGTERM).unwrap();
+                    std::future::pending::<()>().await;
+                } => unreachable!(),
+            }
+            kill(getpid(), Signal::SIGINT).unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            panic!("second signal ignored during teardown");
+        }
+        let status = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "lifecycle::tests::second_signal_ends_stuck_teardown",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .await
+            .unwrap();
+        assert_eq!(status.code(), Some(128 + Signal::SIGINT as i32));
+    }
 
     #[tokio::test]
     async fn shutdown_joins_cooperative_tasks() {
