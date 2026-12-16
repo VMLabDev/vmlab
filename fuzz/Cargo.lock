@@ -2756,6 +2756,7 @@ dependencies = [
  "libc",
  "libfuzzer-sys",
  "log",
+ "nix",
  "parking_lot",
  "serde",
  "serde_json",

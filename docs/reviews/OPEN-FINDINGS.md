@@ -1,6 +1,6 @@
 # Review findings on main
 
-The review covered `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. Of those findings, 79 remain open in 50 [proposed assignments](#open-work). 797 are fixed and 60 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
+The review covered `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. Of those findings, 64 remain open in 40 [proposed assignments](#open-work). 812 are fixed and 60 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
 
 Codes are local to the linked review. Lowercase suffixes separate six residual cases from the original fixes. The fuzz inventory uses P for parsers, T for targets and R for runs. Only its proposed coverage work (N), findings (D) and observations (O) are triaged.
 
@@ -389,7 +389,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | N4 | Numeric PAM identity may lack a passwd entry | fixed | #2549 |
 | N5 | Time updates open files for writing | fixed | #2327 |
 | N6 | Protocol mismatch stops control reader even after boot | fixed | #2573 |
-| N7 | Windows time adjustment can mimic a reboot | open | `src/labd/boot_id.rs:58` · W072 |
+| N7 | Windows time adjustment can mimic a reboot | fixed | #2585 |
 | N8 | Directory iterator errors still disappear | fixed | #2314 · W066 |
 | N9 | Session sockets change mode only after bind | fixed | #2281 |
 
@@ -595,11 +595,11 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | F13 | On old Linux a `cwd` that does not exist, or a missing program, gives `opened` and exit 127 with no text | fixed | #866 (`56897f9b`) |
 | N1 | Announcement timing counts sleeps | fixed | #2550 |
 | N2 | DOS parser stack budget remains unverified | fixed | #2572 |
-| N3 | DOS fallback reports shell status | open | `guest/agent-legacy/src/plat_dos.c:147` · W102 |
+| N3 | DOS fallback reports shell status | fixed | #2586 |
 | N4 | Port reclamation can mistake contention for serial mouse | open | `guest/agent-legacy/src/plat_win32.c:979` · W103 |
 | N5 | Port registry values lack type checks | open | `guest/agent-legacy/src/plat_win32.c:1034` · W103 |
-| N6 | Unknown shutdown mode selects power-off | open | `guest/agent-legacy/src/plat_dos.c:476` · W104 |
-| N7 | Installer relies on FIND status across DOS versions | open | `src/template/bootstrap/INSTALL.BAT:22` · W102 |
+| N6 | Unknown shutdown mode selects power-off | fixed | #2598 |
+| N7 | Installer relies on FIND status across DOS versions | fixed | #2586 |
 | N8 | Windows 9x reinstall starts another agent | open | `guest/agent-legacy/src/plat_win32.c:1221` · W103 |
 | N9 | Service stop closes a port from another thread | open | `guest/agent-legacy/src/plat_win32.c:1099` · W103 |
 | N10 | Any serial byte advances handshake | fixed | #2550 |
@@ -607,10 +607,10 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N12 | TempleOS power comment names old chipset | fixed | #2365 |
 | N13 | Agent socket accepts the first client under umask permissions | fixed | #2421 |
 | N14 | Reset on hello terminates old commands by design | not a fault | `guest/agent-legacy/src/agent.c:512` |
-| N15 | DOS power actions omit cache flush | open | `guest/agent-legacy/src/plat_dos.c:450` · W104 |
+| N15 | DOS power actions omit cache flush | fixed | #2598 |
 | N16 | TempleOS accepts trailing JSON bytes | open | `guest/agent-templeos/VmlabAgt.HC:201` · W105 |
 | N17 | Win32 cleanup stalls the event loop | open | `guest/agent-legacy/src/plat_win32.c:809` · W108 |
-| N18 | DOS spawn failures share exit 127 | open | `guest/agent-legacy/src/plat_dos.c:311` · W102 |
+| N18 | DOS spawn failures share exit 127 | fixed | #2586 |
 | N19 | README feature count omits clock service | fixed | #2365 |
 | N20 | FIFO backpressure preserves host bytes | not a fault | `hv/crates/vmlab-hv-devices/src/serial.rs:235` |
 
@@ -772,10 +772,10 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N1 | Restored ignored MSRs merge with live history | open | `hv/crates/vmlab-hv-vmm/src/snapshot.rs:1362` · W140 |
 | N2 | Whole state is buffered alongside rollback checkpoint | fixed | #2560 |
 | N3 | `vmlab snapshot list` reports only hypervisor changes that prevent restore | open | #2560 moved the machine digest check before disk switching. Listing still omits machine description mismatches, `src/labd/lab.rs:5041` · W141 |
-| N4 | Stopped VM boots current disks before online load | open | `src/labd/vm.rs:2759` · W142 |
+| N4 | Stopped VM boots current disks before online load | fixed | #2599 |
 | N5 | QEMU resumed after failed snapshot load | fixed | `c014ff80d` |
 | N6 | Incompatible optical media cause an explicit refusal | not a fault | `hv/crates/vmlab-hv-devices/src/ahci/mod.rs:1368` |
-| N7 | Fixed XSAVE area and missing nested state limit fidelity | open | `hv/crates/vmlab-hv-vmm/src/snapshot.rs:722` · W143 |
+| N7 | Fixed XSAVE area and missing nested state limit fidelity | fixed | #2587 |
 | N8 | Version 2 recovery runs unconditionally on writable open | fixed | `30d3ba7aa` |
 | N9 | Active L1 replacement is in place | fixed | #2485 |
 | N10 | Container deletion treats transitional states as stopped | fixed | `0b153aa61` |
@@ -800,7 +800,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N14 | Failed control resync reports failure after load | open | `src/labd/container.rs:1289` · W146 |
 | N15 | Online machines resume individually during lab restore | fixed | #2574 |
 | N16 | Missing preboot VARS intentionally restores absence | not a fault | `src/labd/snapshot_state.rs:176` |
-| N17 | Both online restore paths start stopped guests normally | open | `src/labd/vm.rs:2759` · W142 |
+| N17 | Both online restore paths start stopped guests normally | fixed | #2599 |
 
 ## [tcg.md](tcg.md)
 
@@ -880,7 +880,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N4 | Metadata quoting may change free text on reload | fixed | #2502 |
 | N5 | Import uses disk-backed WCL evaluation | fixed | #2502 |
 | N6 | Archive extraction has no total size budget | fixed | #2516 |
-| N7 | Clone scan precedes removal lock | open | `src/supervisor/store.rs:213` · W163 |
+| N7 | Clone scan precedes removal lock | fixed | #2588 |
 | N8 | Multi-architecture push can lose concurrent index edits | fixed | #2531 |
 | N9 | Push buffers whole chunks across retries | fixed | #2544 |
 | N10 | Reference parsing accepts malformed components | fixed | #2367 |
@@ -1004,7 +1004,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N10 | Sound pacing, status placement and snapshot timing need checks | fixed | #2576 |
 | N11 | Console staging can race reset | fixed | #2545 |
 | N12 | Receive errors can strand popped chains | fixed | #2476 |
-| N13 | Blob unmap and destroyed context fence cleanup need GPU checks | open | `hv/crates/vmlab-hv-devices/src/virtio/gpu/renderer.rs:1827` · W195 |
+| N13 | Blob unmap and destroyed context fence cleanup need GPU checks | fixed | #2593 |
 
 ## [virtio-devices-2.md](virtio-devices-2.md)
 
@@ -1029,7 +1029,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N7 | Restore trusts negotiated features and partially applies queues | fixed | #2505 |
 | N8 | INTx disable is stored but ignored on delivery | fixed | #2556 |
 | N9 | Control coalescing can hide a disconnect | fixed | #2519 |
-| N10 | Filesystem work holds transport lock on kick thread | open | `hv/crates/vmlab-hv-devices/src/virtio/fs/device.rs:283` · W199 |
+| N10 | Filesystem work holds transport lock on kick thread | fixed | #2589 |
 | N11 | Host open flags and inode numbers leak through translation | fixed | #2534 |
 | N12 | Empty frames reach guest as header-only packets | fixed | #2487 |
 | N13 | Row transfers repeatedly traverse backing lists | fixed | #2568 |
@@ -1083,9 +1083,9 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N15 | Zero clusters expand into allocated data | fixed | #2569 |
 | N16 | Snapshot rewrite normalizes untouched entries | fixed | #2582 |
 | N17 | Duplicate snapshot names are ambiguous | fixed | #2582 |
-| N18 | Refcount table extension lacks a growth limit | open | `hv/crates/vmlab-disk/src/qcow2/refcount.rs:165` · W212 |
-| N19 | Old snapshots without sizes can expose stale state after grow | open | `hv/crates/vmlab-disk/src/qcow2/mod.rs:1602` · W213 |
-| N20 | Grow after rebase can reveal a stale cluster tail | open | `hv/crates/vmlab-disk/src/qcow2/mod.rs:1625` · W213 |
+| N18 | Refcount table extension lacks a growth limit | fixed | #2592 |
+| N19 | Old snapshots without sizes can expose stale state after grow | fixed | #2603 |
+| N20 | Grow after rebase can reveal a stale cluster tail | fixed | #2603 |
 | N21 | Poisoning after partial mutation preserves recoverability | not a fault | `hv/crates/vmlab-disk/src/qcow2/snapshot.rs:79` |
 | N22 | Info probes backing bytes despite recorded format | fixed | #2546 |
 
@@ -1231,10 +1231,7 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W056 | Fuzz xHCI, UHCI, virtio-gpu 2D and e1000 RX and TSO | `fuzz-coverage` N2 | L | neither |
 | W058 | Snapshot decoding coverage | `fuzz-coverage` N4 | L | neither |
 | W061 | Cover X11, virtual TCP and legacy protocol parsing | `fuzz-coverage` N7, O2 | L | neither |
-| W072 | Windows reboot identity | `guest-agents-2` N7 | M | VM |
-| W102 | DOS installation and exit diagnostics | `legacy-agents` N3, N7, N18 | M | VM |
 | W103 | Win32 agent service and port lifecycle | `legacy-agents` N4, N5, N8, N9 | L | VM |
-| W104 | Legacy shutdown semantics | `legacy-agents` N6, N15 | M | VM |
 | W105 | TempleOS JSON compatibility | `legacy-agents` N11, N16 | M | VM |
 | W108 | Win32 process cleanup | `legacy-agents` N17 | M | VM |
 | W109 | Worktree destination filtering | `networking` N2, N3 | M | lab |
@@ -1255,20 +1252,13 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W138 | SMB1 account policy | `smb-2` N17 | M | VM |
 | W140 | Restore MSR history exactly | `snapshots` N1 · `vmm-core-2` N-MSR-MERGE | M | VM |
 | W141 | Report machine description mismatches in `vmlab snapshot list` | `snapshots` N3 | L | neither |
-| W142 | Quiescent startup for online restore | `snapshots` N4 · `snapshots-2` N17 | L | VM |
-| W143 | Extended CPU state coverage | `snapshots` N7 | L | VM |
 | W146 | Distinguish resync from load failure | `snapshots-2` N14 | M | VM |
-| W163 | Serialize clone checks with removal | `templates-registry` N7 | L | neither |
 | W174 | Reserve physical device identity | `usb` N1, N2 | M | lab |
 | W176 | Claim and restore interface state | `usb` N5, N6, N7 | M | VM |
 | W180 | Physical USB return on exit | `usb-2` N12 | M | VM |
 | W182 | Control event delivery and command latency | `usb-2` N14, N19 | M | VM |
 | W184 | USB polling cost and throughput | `usb-2` N16, N20 | M | VM |
 | W185 | Configuration claim rollback | `usb-2` N17, N18 | M | VM |
-| W195 | GPU cleanup and fences | `virtio-devices` N13 | L | VM |
-| W199 | Separate filesystem work from transport lock | `virtio-devices-2` N10 | L | neither |
-| W212 | Cap refcount allocation | `vmlab-disk-2` N18 | M | neither |
-| W213 | Clear newly visible disk areas | `vmlab-disk-2` N19, N20 | M | neither |
 | W214 | Check direct mapping collisions | `vmm-core` N-SLOTS | M | VM |
 | W215 | SMRAM geometry and restore consistency | `vmm-core` N-TSEG, N-SMRAM-RESTORE | M | VM |
 | W216 | Reset across host kernels | `vmm-core` N-CPUID | M | VM |

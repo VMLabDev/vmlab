@@ -105,7 +105,6 @@ impl AppleSmc {
             }
         } else if s.argument == 4 {
             s.argument += 1;
-            s.length = value;
             let valid = if s.command == 0x12 {
                 (u32::from_be_bytes(s.key) as usize) < KEYS.len() && value == 4
             } else {
@@ -117,10 +116,13 @@ impl AppleSmc {
                     }
                 })
             };
+            // The length is kept only when it is the key's: a refused one
+            // ends the command, and a saved state holds no length past 32.
             if !valid {
                 s.error = 0x84;
                 s.status = 0;
             } else {
+                s.length = value;
                 s.status = if s.command == 0x11 { 4 } else { 5 };
             }
         } else if s.command == 0x11 {
@@ -201,9 +203,15 @@ impl Snapshot for AppleSmc {
     fn restore_state(&mut self, bytes: &[u8]) -> Result<(), DeviceError> {
         let state: State = serde_json::from_slice(bytes)
             .map_err(|_| DeviceError::State("invalid SMC state".into()))?;
+        // A transfer in progress (a reply being read, or the value of a
+        // write) has bytes left: the cursor ends it at its length, so a
+        // cursor at or past the length would run on with every access.
+        let transferring = state.status == 5 || (state.status == 4 && state.argument == 5);
         if state.argument > 5
             || state.position > 32
             || state.length > 32
+            || state.position > usize::from(state.length)
+            || (transferring && state.position == usize::from(state.length))
             || !matches!(state.status, 0 | 4 | 5 | 0x0c)
         {
             return Err(DeviceError::State("invalid SMC state".into()));
@@ -383,5 +391,55 @@ mod tests {
         smc.reset().unwrap();
         request(&mut smc, 0x10, b"MSSD", 1);
         assert_eq!(read(&mut smc, 0), 3);
+    }
+
+    /// Found by the fuzz target `device_state` (card #2594): a guest that
+    /// sent a length byte past 32 for a key it may not read left that
+    /// length in the state, and the snapshot it took did not restore.
+    #[test]
+    fn a_refused_length_leaves_a_state_that_restores() {
+        let mut smc = AppleSmc::new(&"FAKE".repeat(16)).unwrap();
+        for (command, key) in [(0x10, *b"ABCD"), (0x11, *b"#KEY"), (0x10, *b"OSK0")] {
+            request(&mut smc, command, &key, 0x40);
+            assert_eq!(read(&mut smc, 4), 0);
+            assert_eq!(read(&mut smc, 0x1e), 0x84);
+            let saved = smc.save_state().unwrap();
+            smc.restore_state(&saved).unwrap();
+            assert_eq!(smc.save_state().unwrap(), saved);
+        }
+    }
+
+    /// Found by the fuzz target `device_state` (card #2594): a state whose
+    /// reply had no bytes left restored, and each read then moved the cursor
+    /// on, so the next snapshot of the machine saved a state that its
+    /// restore refused.
+    #[test]
+    fn a_transfer_with_no_bytes_left_does_not_restore() {
+        let mut smc = AppleSmc::new(&"FAKE".repeat(16)).unwrap();
+        for (status, argument, length, position) in
+            [(5, 5, 0, 0), (5, 4, 6, 6), (4, 5, 1, 1), (0, 5, 4, 5)]
+        {
+            let state = format!(
+                r#"{{"command":17,"key":[77,83,83,68],"argument":{argument},"length":{length},"position":{position},"status":{status},"error":0,"values":[3,0]}}"#
+            );
+            assert!(
+                smc.restore_state(state.as_bytes()).is_err(),
+                "status {status}, length {length}, position {position}"
+            );
+        }
+        // Every state a transfer passes through restores, and so does what
+        // it saves at its end.
+        request(&mut smc, 0x10, b"OSK0", 32);
+        for _ in 0..32 {
+            let saved = smc.save_state().unwrap();
+            smc.restore_state(&saved).unwrap();
+            read(&mut smc, 0);
+        }
+        let saved = smc.save_state().unwrap();
+        smc.restore_state(&saved).unwrap();
+        for _ in 0..40 {
+            read(&mut smc, 0);
+        }
+        assert_eq!(smc.save_state().unwrap(), saved);
     }
 }

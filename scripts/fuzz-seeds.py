@@ -381,3 +381,20 @@ script += storage_fill(7, 0x2000, bytes([0, 0, 3, 0, 0, 0, 4, 0, 5, 0]))
 script += bytes([5, 0, 9, 8])
 (blk / "requests").write_bytes(script)
 (blk / "requests-woken").write_bytes(bytes([8]) + script[1:])
+
+# The vmstate stream (`snapshot_format`, `snapshot/format/fuzzing.rs` in
+# `vmlab-hv-vmm`): byte 0 picks the mode, byte 1 a read failure (none). Mode
+# 1 with no patches is the body's made-up stream as it is.
+vmstate = root / "snapshot_format" / "corpus"
+vmstate.mkdir(parents=True, exist_ok=True)
+(vmstate / "made-up").write_bytes(bytes([1, 0]))
+(vmstate / "made-up-read-fails").write_bytes(bytes([1, 9]))
+
+# The device models' restore (`device_state`, `state_fuzzing.rs` in
+# `vmlab-hv-devices`): one input a model, its own state restored with no
+# patch, then a round trip (op 5) and a register read (op 1).
+states = root / "device_state" / "corpus"
+states.mkdir(parents=True, exist_ok=True)
+for pick in range(14):
+    (states / f"model-{pick}").write_bytes(
+        bytes([pick, 0, 0, 0, 5, 1, 0, 0, 0, 0]) + bytes(8))

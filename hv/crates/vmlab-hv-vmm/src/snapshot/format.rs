@@ -16,6 +16,12 @@
 //! stream: pages are examined one at a time and all-zero pages collapse
 //! into run markers, so a fresh machine costs kilobytes, not its RAM size.
 
+// The path is given because the fuzz target compiles this file by its path,
+// where a module's children are looked up beside the file.
+#[doc(hidden)]
+#[path = "format/fuzzing.rs"]
+pub mod fuzzing;
+
 /// Stream magic: `"VLHV"`.
 pub const MAGIC: u32 = 0x564C_4856;
 
