@@ -113,7 +113,8 @@ pub(crate) enum Event {
 }
 
 struct Peer {
-    fd: OwnedFd,
+    // A connected peer may be invisible in the viewer's PID namespace.
+    fd: Option<OwnedFd>,
 }
 
 fn peer_pid(stream: &UnixStream) -> io::Result<libc::pid_t> {
@@ -136,22 +137,62 @@ fn peer_pid(stream: &UnixStream) -> io::Result<libc::pid_t> {
 }
 
 impl Peer {
-    fn new(stream: &UnixStream) -> io::Result<Self> {
-        let pid = peer_pid(stream)?;
+    fn new(stream: &UnixStream) -> Self {
+        Self::for_pid(peer_pid(stream).unwrap_or(0))
+    }
+
+    fn for_pid(pid: libc::pid_t) -> Self {
+        if pid <= 0 {
+            return Self { fd: None };
+        }
         // SAFETY: pidfd_open takes a PID and flags, and returns an owned descriptor.
         let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
+        Self {
+            // SAFETY: only a successful syscall returns a new descriptor.
+            fd: (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd as i32) }),
         }
-        Ok(Self {
-            // SAFETY: the successful syscall returned a new descriptor.
-            fd: unsafe { OwnedFd::from_raw_fd(fd as i32) },
-        })
+    }
+
+    fn wait(&self, stream: &UnixStream) -> io::Result<()> {
+        let mut descriptors = [
+            libc::pollfd {
+                fd: stream.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                // poll ignores negative descriptors.
+                fd: self.fd.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        loop {
+            // SAFETY: both entries remain valid for the entire poll.
+            if unsafe { libc::poll(descriptors.as_mut_ptr(), 2, -1) } < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(error);
+            }
+            if descriptors[1].revents != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::ConnectionReset,
+                    "display process exited",
+                ));
+            }
+            return Ok(());
+        }
     }
 
     fn alive(&self) -> bool {
+        // After socket loss, only a known live process warrants unlimited retries.
+        let Some(fd) = &self.fd else {
+            return false;
+        };
         let mut poll = libc::pollfd {
-            fd: self.fd.as_raw_fd(),
+            fd: fd.as_raw_fd(),
             events: libc::POLLIN,
             revents: 0,
         };
@@ -207,10 +248,7 @@ impl Connection {
         startup_timeout: Duration,
         mut notify: impl FnMut(Event) -> bool + Send + 'static,
     ) -> io::Result<Self> {
-        let mut peer = initial
-            .as_ref()
-            .map(|client| Peer::new(client.stream()))
-            .transpose()?;
+        let mut peer = initial.as_ref().map(|client| Peer::new(client.stream()));
         let initial_stream = initial
             .as_ref()
             .map(|client| {
@@ -271,7 +309,7 @@ impl Connection {
                         }
                         let attempt = (|| -> io::Result<(Arc<Client>, Peer)> {
                             let stream = connect(&path)?;
-                            let replacement = Peer::new(&stream)?;
+                            let replacement = Peer::new(&stream);
                             stream.set_read_timeout(Some(remaining))?;
                             stream.set_write_timeout(Some(remaining))?;
                             *current.lock().unwrap() = Some(stream.try_clone()?);
@@ -316,32 +354,8 @@ impl Connection {
                         if cancelled.try_recv().is_ok() {
                             return;
                         }
-                        let mut descriptors = [
-                            libc::pollfd {
-                                fd: active.stream().as_raw_fd(),
-                                events: libc::POLLIN,
-                                revents: 0,
-                            },
-                            libc::pollfd {
-                                fd: peer.as_ref().unwrap().fd.as_raw_fd(),
-                                events: libc::POLLIN,
-                                revents: 0,
-                            },
-                        ];
-                        // SAFETY: both descriptors remain owned for the entire poll.
-                        let ready = unsafe { libc::poll(descriptors.as_mut_ptr(), 2, -1) };
-                        if ready < 0 {
-                            let error = io::Error::last_os_error();
-                            if error.kind() == io::ErrorKind::Interrupted {
-                                continue;
-                            }
+                        if let Err(error) = peer.as_ref().unwrap().wait(active.stream()) {
                             break error;
-                        }
-                        if descriptors[1].revents != 0 {
-                            break io::Error::new(
-                                io::ErrorKind::ConnectionReset,
-                                "display process exited",
-                            );
                         }
                         let packet = active.receive().and_then(|packet| {
                             if matches!(packet.message, Message::FrameReady { .. }) {
@@ -411,6 +425,23 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::time::Instant;
     use vmlab_hv_display::{Capabilities, receive, send};
+
+    #[test]
+    fn invisible_peer_pid_allows_socket_data_and_disconnect() {
+        // SO_PEERCRED reports zero for a peer outside our PID namespace.
+        let peer = Peer::for_pid(0);
+        let (client, server) = initial();
+        send(&server, &Message::LedState { mask: 4 }, &[]).unwrap();
+        peer.wait(client.stream()).unwrap();
+        assert_eq!(
+            client.receive().unwrap().message,
+            Message::LedState { mask: 4 }
+        );
+        drop(server);
+        peer.wait(client.stream()).unwrap();
+        assert!(client.receive().is_err());
+        assert!(!peer.alive());
+    }
 
     fn handshake(stream: &UnixStream) {
         let packet = receive(stream).unwrap();
