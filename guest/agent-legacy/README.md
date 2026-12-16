@@ -8,6 +8,11 @@ profile setting — and the lab daemon drives it through the same socket and
 the same client, so readiness, `vmlab exec`, the graceful stop ladder and
 `os_info` work unchanged.
 
+Shutdown requires `powerdown`, `reboot` or `halt`. The agent rejects an
+invalid or missing mode before acknowledging shutdown. DOS issues a disk
+reset (INT 21h AH=0Dh) to flush buffers before reboot or power-off.
+On DOS, `halt` also powers off.
+
 The agent sends a NUL on its first idle pass and about once a second while
 idle. It measures elapsed time so coarse Windows timer ticks do not stretch
 the interval beyond the host's two-second probe. The host waits for this

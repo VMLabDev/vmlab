@@ -3757,6 +3757,119 @@ async fn a_failed_container_load_resumes_the_container() {
     ctr.stop(true).await.expect("stop");
 }
 
+/// Review snapshots N4 and snapshots-2 N17, the VM: an online restore of a
+/// stopped VM starts it with the CPUs paused and releases them only once the
+/// snapshot is loaded, so no guest runs from the present disks first.
+#[tokio::test]
+async fn an_online_restore_of_a_stopped_vm_runs_no_guest_before_the_load() {
+    let dirs = Dirs::new();
+    let (vm, hv) = vm(
+        &dirs,
+        r#"vm "dc01" { template = "scratch" arch = "x86_64" profile = "linux-generic" disk = 10GiB }"#,
+        Script {
+            capabilities: Capabilities::all(),
+            ..Script::healthy()
+        },
+    );
+    let (cbs, _observed) = callbacks();
+    start_vm(&vm, cbs).await.expect("start");
+    let m: Arc<dyn Machine> = vm.clone();
+    assert!(m.snapshot("s1").await.expect("snapshot"), "an online one");
+    vm.stop(true).await.expect("stop");
+    assert_eq!(vm.state().await, PowerState::Stopped);
+
+    let before = hv.cpu_log().len();
+    let (events, _rx) = EventLog::recording("t", dirs.root.join("events.jsonl"));
+    let lab = Arc::new(TestLab::new(events)) as Arc<dyn LabServices>;
+    m.clone()
+        .restore(lab, "s1", true)
+        .await
+        .expect("online restore");
+    assert_eq!(
+        hv.cpu_log()[before..],
+        ["pause", "load s1", "resume"],
+        "the guest ran before the load"
+    );
+    assert_eq!(vm.state().await, PowerState::Running);
+    vm.stop(true).await.expect("stop");
+}
+
+/// The same, when the load fails: the VM was stopped, its CPUs never ran,
+/// and it is stopped again rather than left to boot the present disks.
+#[tokio::test]
+async fn a_failed_online_restore_of_a_stopped_vm_leaves_it_stopped() {
+    let dirs = Dirs::new();
+    let (vm, hv) = vm(
+        &dirs,
+        r#"vm "dc01" { template = "scratch" arch = "x86_64" profile = "linux-generic" disk = 10GiB }"#,
+        Script {
+            capabilities: Capabilities::all(),
+            ..Script::healthy()
+        },
+    );
+    let (events, _rx) = EventLog::recording("t", dirs.root.join("events.jsonl"));
+    let lab = Arc::new(TestLab::new(events)) as Arc<dyn LabServices>;
+    let m: Arc<dyn Machine> = vm.clone();
+    let error = m
+        .clone()
+        .restore(lab, "missing", true)
+        .await
+        .expect_err("no such snapshot");
+    assert!(format!("{error:#}").contains("does not exist"), "{error:#}");
+    assert!(
+        !hv.cpu_log().iter().any(|entry| entry == "resume"),
+        "{:?}",
+        hv.cpu_log()
+    );
+    assert_eq!(vm.state().await, PowerState::Stopped);
+}
+
+/// Review snapshots-2 N17, the container: an online restore of a stopped
+/// container sends cinit no spec before the load, so the image's entrypoint
+/// does not run against the host volumes, which the load does not roll back.
+#[tokio::test]
+async fn an_online_restore_of_a_stopped_container_runs_no_entrypoint_before_the_load() {
+    let dirs = Dirs::new();
+    let (ctr, hv) = container(
+        &dirs,
+        WORKLOAD,
+        Script {
+            capabilities: Capabilities {
+                snapshots: true,
+                ..Capabilities::default()
+            },
+            ..Script::healthy()
+        },
+    );
+    let (cbs, _observed) = callbacks();
+    start_container(&ctr, cbs).await.expect("start");
+    assert!(ctr.snapshot("s1").await.expect("snapshot"), "an online one");
+    ctr.stop(true).await.expect("stop");
+    assert_eq!(ctr.state().await, PowerState::Stopped);
+
+    let before = hv.cpu_log().len();
+    let (events, _rx) = EventLog::recording("t", dirs.root.join("events.jsonl"));
+    let lab = Arc::new(TestLab::new(events));
+    ctr.clone()
+        .restore(lab, "s1", true)
+        .await
+        .expect("online restore");
+    let log = hv.cpu_log()[before..].to_vec();
+    assert_eq!(log[..3], ["pause", "load s1", "resume"], "{log:?}");
+    assert_eq!(ctr.state().await, PowerState::Running);
+
+    let (events, _rx) = EventLog::recording("t", dirs.root.join("events.jsonl"));
+    let lab = Arc::new(TestLab::new(events));
+    ctr.stop(true).await.expect("stop");
+    let error = ctr
+        .clone()
+        .restore(lab, "missing", true)
+        .await
+        .expect_err("no such snapshot");
+    assert!(format!("{error:#}").contains("does not exist"), "{error:#}");
+    assert_eq!(ctr.state().await, PowerState::Stopped);
+}
+
 #[tokio::test]
 async fn online_restore_discards_health_when_cinit_has_no_verdict_to_replay() {
     use vmlab_cinit_proto::CtlEvent;

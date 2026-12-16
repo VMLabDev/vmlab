@@ -393,12 +393,16 @@ not faults.
   the VM's store (`src/labd/snapshot_state.rs:176-184`). This is the stated
   rule. With F20's first case fixed it can be reached. Today such a capture
   fails.
-- N17. First-pass N4 still holds, and I can add to it: both online restores
-  boot a stopped machine through the normal `start`
-  (`src/labd/vm.rs:2604-2606`, `src/labd/container.rs:1611-1613`). For a
-  container this runs the image's entrypoint against the host volumes before
-  the load. Volume contents are host state and do not roll back (§18), so
-  what that short run writes there stays.
+- N17. **Fixed in #2599**, with first-pass N4. Both online restores start a
+  stopped machine quiescent: the CPUs stay paused until the load, and a
+  container's cinit gets no spec before it, so the image's entrypoint does
+  not run against the host volumes; the restore's `Resync` makes the loaded
+  cinit report its state. Previously, both online restores booted a stopped
+  machine through the normal `start` (`src/labd/vm.rs:2604-2606`,
+  `src/labd/container.rs:1611-1613`). For a container this ran the image's
+  entrypoint against the host volumes before the load. Volume contents are
+  host state and do not roll back (§18), so what that short run wrote there
+  stayed.
 
 ## What I read
 

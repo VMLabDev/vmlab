@@ -21,6 +21,34 @@ static int spawnvp(int mode, const char *name, const char *const *argv)
     return -1;
 }
 
+union REGS {
+    struct { unsigned char ah; } h;
+};
+
+static int flushed, resets, poweroffs;
+
+static void int386(int interrupt, union REGS *in, union REGS *out)
+{
+    (void)out;
+    assert(interrupt == 0x21 && in->h.ah == 0x0D && !flushed);
+    flushed = 1;
+}
+
+static void outp(int port, int value)
+{
+    assert(flushed && port == 0x64 && value == 0xFE);
+    flushed = 0;
+    resets++;
+}
+
+static int apm_power_off(void)
+{
+    assert(flushed);
+    flushed = 0;
+    poweroffs++;
+    return -1;
+}
+
 #include "../src/dos_support.h"
 
 static void check_exec(void)
@@ -75,6 +103,9 @@ static void check_install(const char *path, const char *before, const char *afte
 
 int main(void)
 {
+    assert(plat_shutdown("reboot") == 0 && resets == 1);
+    assert(plat_shutdown("powerdown") == -1 && poweroffs == 1);
+    assert(plat_shutdown("halt") == -1 && poweroffs == 2);
     check_exec();
     check_install("AUTOEXEC.BAT", NULL, "\r\nC:\\VMLAB\\VMLABAGT.EXE\r\n");
     check_install("FDAUTO.BAT", "REM VMLABAGT\r\n:END\032",

@@ -1652,7 +1652,7 @@ impl Qcow2Image {
     }
 
     /// Grow the image to `new_size`, extending the L1 table as needed.
-    /// Shrinking is refused (vmlab never shrinks).
+    /// Refuse shrinking and growth with snapshots missing their disk size.
     pub fn resize_grow(&mut self, new_size: u64) -> Result<()> {
         self.check_writable()?;
         if new_size < self.size {
@@ -1664,6 +1664,7 @@ impl Qcow2Image {
         if new_size == self.size {
             return Ok(());
         }
+        self.check_snapshot_sizes_for_growth()?;
         let old_size = self.size;
         self.ensure_l1_covers(new_size)?;
         // The new area must read as zeros, as `qemu-img resize` makes it.
@@ -1671,22 +1672,27 @@ impl Qcow2Image {
         // address moves with the size, so the old vmstate is dropped.
         let cluster_end = old_size.next_multiple_of(self.cluster_size);
         self.drop_mappings_from(cluster_end)?;
-        self.size = new_size;
-        self.header_dirty = true;
-        // A longer backing file would show through the new area.
-        let backing_size = self.backing_chain.size();
-        let shadow_end = backing_size.min(new_size);
-        if shadow_end > old_size {
-            let head_end = cluster_end.min(shadow_end);
-            if head_end > old_size {
-                self.write_bytes(old_size, &vec![0u8; (head_end - old_size) as usize])?;
-            }
-            let mut cluster_off = cluster_end;
-            while cluster_off < shadow_end {
-                self.zero_cluster(cluster_off, shadow_end)?;
-                cluster_off += self.cluster_size;
+        let shadow_end = self.backing_chain.size().min(new_size);
+        // A copied cluster can retain bytes from a longer, former backing
+        // file. Leave holes sparse when the current backing ends here.
+        if cluster_end > old_size {
+            let clear = match self.read_extent(old_size, 1)?.0 {
+                ReadSource::File(_) | ReadSource::Compressed(_) => true,
+                ReadSource::Backing => shadow_end > old_size,
+                ReadSource::Zero => false,
+            };
+            if clear {
+                let len = cluster_end.min(new_size) - old_size;
+                self.write_bytes(old_size, &vec![0u8; len as usize])?;
             }
         }
+        let mut cluster_off = cluster_end;
+        while cluster_off < shadow_end {
+            self.zero_cluster(cluster_off, shadow_end)?;
+            cluster_off += self.cluster_size;
+        }
+        self.size = new_size;
+        self.header_dirty = true;
         Ok(())
     }
 

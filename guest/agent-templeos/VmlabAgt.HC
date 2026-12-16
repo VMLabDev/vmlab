@@ -674,7 +674,11 @@ U0 VaHandleCtrl()
     VaEnd;
   } else if (!StrCmp(name,"shutdown")) {
     t=VaGet(0,"mode");
-    if (t<0 || VaStr(t,mode,32)<0) StrCpy(mode,"powerdown");
+    if (t<0 || !(VaStrEq(t,"powerdown") || VaStrEq(t,"reboot") || VaStrEq(t,"halt"))) {
+      VaSendError(-1,"shutdown: invalid mode");
+      return;
+    }
+    VaStr(t,mode,32);
     VaBegin("shutting_down");
     VaOutRaw(",\"mode\":");
     VaOutStr(mode);
