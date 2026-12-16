@@ -151,15 +151,22 @@ pub trait Transport: Send + Sync {
     /// cumulative bytes to `progress`. Returns the byte count. The default
     /// implementation buffers through [`get_blob`](Self::get_blob);
     /// [`HttpTransport`] overrides it to stream, so multi-hundred-MiB
-    /// container layers never land in memory.
+    /// layers never land in memory. A template supplies its compressed
+    /// size as a tighter limit than the container layer ceiling.
     async fn get_blob_to_file(
         &self,
         repository: &str,
         digest: &str,
         dest: &Path,
+        limit: Option<u64>,
         progress: &mut (dyn FnMut(u64) + Send),
     ) -> Result<u64> {
         let bytes = self.get_blob(repository, digest).await?;
+        let limit = limit.unwrap_or(MAX_STREAMED_BLOB);
+        ensure!(
+            bytes.len() as u64 <= limit,
+            "registry blob exceeds {limit} bytes"
+        );
         let got = digest_of(&bytes);
         if !got.eq_ignore_ascii_case(digest) {
             bail!("blob {digest} digest mismatch: got {got} — download corrupt");
@@ -1340,27 +1347,25 @@ impl Registry {
         let mut paths = Vec::with_capacity(chunks.layers.len());
         for (i, (layer, size)) in chunks.layers.iter().zip(&chunks.sizes).enumerate() {
             let chunk = download.chunk;
-            let bytes = self
-                .transport
-                .get_blob(repo, &layer.digest)
-                .await
-                .with_context(|| format!("downloading chunk {chunk}"))?;
-            let got = digest_of(&bytes);
-            if !got.eq_ignore_ascii_case(&layer.digest) {
-                bail!(
-                    "chunk {chunk} digest mismatch: expected {}, got {got}",
-                    layer.digest
-                );
-            }
-            // The room check counted the size the manifest states.
             ensure!(
-                bytes.len() as u64 == layer.size,
-                "chunk {chunk} is {} bytes, its manifest states {}",
-                bytes.len(),
-                layer.size
+                layer.size <= MAX_BLOB_BODY as u64,
+                "chunk {chunk} exceeds {MAX_BLOB_BODY} bytes"
             );
             let path = dir.join(format!("chunk-{i:04}.zst"));
-            std::fs::write(&path, &bytes)
+            let partial = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
+            let received = self
+                .transport
+                .get_blob_to_file(repo, &layer.digest, &partial, Some(layer.size), &mut |_| {})
+                .await
+                .with_context(|| format!("downloading chunk {chunk}"))?;
+            // The room check counted the size the manifest states.
+            ensure!(
+                received == layer.size,
+                "chunk {chunk} is {received} bytes, its manifest states {}",
+                layer.size
+            );
+            partial
+                .persist(&path)
                 .with_context(|| format!("cannot write {}", path.display()))?;
             paths.push((path, *size));
             download.done(layer.size)?;
@@ -2075,7 +2080,7 @@ impl HttpTransport {
     ) -> Result<(reqwest::Response, bool)> {
         for hop in 0..10 {
             self.apply_auth_policy(&mut req, token_realm, hop != 0);
-            // A limited upload's body is a stream and cannot be cloned; it
+            // A streamed upload's body cannot be cloned. It
             // is a PUT, which is never followed below anyway.
             let saved = req.try_clone();
             let method = req.method().clone();
@@ -2277,6 +2282,7 @@ impl Transport for HttpTransport {
         repository: &str,
         digest: &str,
         dest: &Path,
+        limit: Option<u64>,
         progress: &mut (dyn FnMut(u64) + Send),
     ) -> Result<u64> {
         use futures::StreamExt as _;
@@ -2289,6 +2295,10 @@ impl Transport for HttpTransport {
             .await?;
         if !resp.status().is_success() {
             bail!("GET blob {digest} returned {}", resp.status());
+        }
+        let limit = limit.unwrap_or(MAX_STREAMED_BLOB);
+        if resp.content_length().is_some_and(|len| len > limit) {
+            bail!("registry blob exceeds {limit} bytes");
         }
         let mut file = tokio::fs::File::create(dest)
             .await
@@ -2305,8 +2315,8 @@ impl Transport for HttpTransport {
             })?
         {
             let chunk = chunk.with_context(|| format!("reading blob {digest} stream"))?;
-            if chunk.len() as u64 > MAX_STREAMED_BLOB.saturating_sub(done) {
-                bail!("registry blob exceeds {MAX_STREAMED_BLOB} bytes");
+            if chunk.len() as u64 > limit.saturating_sub(done) {
+                bail!("registry blob exceeds {limit} bytes");
             }
             hasher.update(&chunk);
             file.write_all(&chunk)
@@ -2329,53 +2339,36 @@ impl Transport for HttpTransport {
 
     async fn put_blob(&self, repository: &str, digest: &str, data: Vec<u8>) -> Result<()> {
         let data = bytes::Bytes::from(data);
-        // An upload session outlives its usefulness: a chunk blob is up to
-        // `oci_chunk_size` (512 MiB by default), and GHCR drops the session
-        // under a PUT that takes minutes, answering 404 to a location it
-        // handed out itself. Every large template failed that way on
-        // 2026-09-05 while the small ones went straight up. A dropped session
-        // is not a refusal, so start a new one and send the blob again.
-        let mut last = String::new();
-        for attempt in 1..=BLOB_PUT_ATTEMPTS {
-            let location = self.start_upload(repository).await?;
-            let scope = self.scope(repository, true);
-            let sep = if location.contains('?') { '&' } else { '?' };
-            let url = format!("{location}{sep}digest={digest}");
-            let resp = self
-                .send_with_auth(&scope, || {
-                    let put = self
-                        .client
-                        .put(&url)
-                        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream");
-                    match &self.upload_limit {
-                        // The length is given: a registry takes a monolithic
-                        // PUT with a Content-Length, not a chunked one.
-                        Some(limit) => put
-                            .header(reqwest::header::CONTENT_LENGTH, data.len())
-                            .body(reqwest::Body::wrap_stream(limit.stream(data.clone()))),
-                        None => put.body(data.clone()),
-                    }
-                })
-                .await?;
-            let status = resp.status();
-            if status.is_success() {
-                return Ok(());
+        self.upload_blob(repository, digest, data.len() as u64, || {
+            match &self.upload_limit {
+                Some(limit) => reqwest::Body::wrap_stream(limit.stream(data.clone())),
+                None => data.clone().into(),
             }
-            last = status.to_string();
-            if !session_lost(status) {
-                break;
-            }
-            tracing::debug!(%digest, %status, attempt, "upload session lost; restarting it");
-            backoff(attempt).await;
-        }
-        bail!("PUT blob {digest} returned {last}");
+        })
+        .await
     }
 
     async fn put_blob_file(&self, repository: &str, digest: &str, path: &Path) -> Result<()> {
-        let data = tokio::fs::read(path)
+        use futures::TryStreamExt as _;
+        use tokio_util::io::ReaderStream;
+
+        let length = tokio::fs::metadata(path)
             .await
-            .with_context(|| format!("cannot read {}", path.display()))?;
-        self.put_blob(repository, digest, data).await
+            .with_context(|| format!("cannot stat {}", path.display()))?
+            .len();
+        self.upload_blob(repository, digest, length, || {
+            // Open at offset zero for each auth, network or session retry.
+            let pieces = futures::stream::once(tokio::fs::File::open(path.to_owned()))
+                .map_ok(|file| ReaderStream::with_capacity(file, super::ratelimit::PIECE))
+                .try_flatten();
+            match self.upload_limit.clone() {
+                Some(limit) => reqwest::Body::wrap_stream(
+                    pieces.map_ok(move |piece| limit.stream(piece)).try_flatten(),
+                ),
+                None => reqwest::Body::wrap_stream(pieces),
+            }
+        })
+        .await
     }
 
     async fn get_manifest(&self, repository: &str, reference: &str) -> Result<Option<Fetched>> {
@@ -2590,6 +2583,49 @@ fn next_link(header: &str) -> Option<String> {
 }
 
 impl HttpTransport {
+    /// Each monolithic PUT needs a fresh body and an explicit Content-Length.
+    async fn upload_blob(
+        &self,
+        repository: &str,
+        digest: &str,
+        length: u64,
+        body: impl Fn() -> reqwest::Body + Sync,
+    ) -> Result<()> {
+        // An upload session outlives its usefulness: a chunk blob is up to
+        // `oci_chunk_size` (512 MiB by default), and GHCR drops the session
+        // under a PUT that takes minutes, answering 404 to a location it
+        // handed out itself. Every large template failed that way on
+        // 2026-09-05 while the small ones went straight up. A dropped session
+        // is not a refusal, so start a new one and send the blob again.
+        let mut last = String::new();
+        for attempt in 1..=BLOB_PUT_ATTEMPTS {
+            let location = self.start_upload(repository).await?;
+            let scope = self.scope(repository, true);
+            let sep = if location.contains('?') { '&' } else { '?' };
+            let url = format!("{location}{sep}digest={digest}");
+            let resp = self
+                .send_with_auth(&scope, || {
+                    self.client
+                        .put(&url)
+                        .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                        .header(reqwest::header::CONTENT_LENGTH, length)
+                        .body(body())
+                })
+                .await?;
+            let status = resp.status();
+            if status.is_success() {
+                return Ok(());
+            }
+            last = status.to_string();
+            if !session_lost(status) {
+                break;
+            }
+            tracing::debug!(%digest, %status, attempt, "upload session lost; restarting it");
+            backoff(attempt).await;
+        }
+        bail!("PUT blob {digest} returned {last}");
+    }
+
     /// POST `/v2/<repo>/blobs/uploads/` and return the upload location URL.
     async fn start_upload(&self, repository: &str) -> Result<String> {
         let url = self.url(&format!("/v2/{repository}/blobs/uploads/"));
@@ -3088,6 +3124,43 @@ mod tests {
             let (url, task) = http_once(response.into()).await;
             let resp = reqwest::get(url).await.unwrap();
             assert!(bounded_body(resp, 3).await.is_err());
+            task.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn template_chunks_stop_at_the_declared_size() {
+        // The oversized replies never finish. Waiting for EOF would yield
+        // a transport error instead of the size refusal.
+        for (reply, expected) in [
+            ("Content-Length: 4\r\n\r\n", "exceeds 3 bytes"),
+            (
+                "Transfer-Encoding: chunked\r\n\r\n4\r\n1234\r\n",
+                "exceeds 3 bytes",
+            ),
+            ("Content-Length: 2\r\n\r\n12", "manifest states 3"),
+        ] {
+            let (url, task) = http_once(format!("HTTP/1.1 200 OK\r\n{reply}")).await;
+            let host = url.trim_start_matches("http://");
+            let transport = HttpTransport::new(host.into(), Credential::Anonymous).unwrap();
+            let registry = Registry::with_transport(
+                Reference::parse(&format!("{host}/acme/base:1")).unwrap(),
+                Box::new(transport),
+            );
+            let chunks = Chunks {
+                layers: vec![Descriptor::new("chunk", digest_of(b"12"), 3)],
+                sizes: vec![10],
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let mut progress = |_| {};
+            let mut download = Download::new(1, 3, &mut progress);
+            let err = registry
+                .download_layers("acme/base", &chunks, dir.path(), &mut download)
+                .await
+                .unwrap_err();
+            assert!(format!("{err:#}").contains(expected), "{err:#}");
+            assert_eq!(download.chunk, 0);
+            assert_eq!(dir.path().read_dir().unwrap().count(), 0);
             task.await.unwrap();
         }
     }
@@ -4547,7 +4620,7 @@ mod tests {
                 .max_by_key(|(_, v)| v.len())
                 .map(|(k, _)| k.clone())
                 .unwrap();
-            blobs.get_mut(&target).unwrap().push(0xFF);
+            blobs.get_mut(&target).unwrap()[0] ^= 0xFF;
         }
 
         let store = TemplateStore::new(work.path().join("store"));
@@ -4555,7 +4628,7 @@ mod tests {
             .pull(Some("x86_64"), &store, &work.path().join("pull"), false)
             .await
             .unwrap_err();
-        assert!(err.to_string().contains("mismatch"), "{err}");
+        assert!(format!("{err:#}").contains("digest mismatch"), "{err:#}");
     }
 
     /// F5 of `docs/reviews/templates-registry.md`: a registry cannot make a
@@ -4980,6 +5053,52 @@ mod tests {
         (addr, received)
     }
 
+    #[tokio::test]
+    async fn file_upload_reopens_the_source_on_retry() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chunk");
+        let len = 2 * crate::oci::ratelimit::PIECE + 1;
+        std::fs::write(&path, vec![1; len]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = async {
+            for attempt in 0..=2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") {
+                    header.push(socket.read_u8().await.unwrap());
+                }
+                let status = if attempt == 0 {
+                    "202 Accepted\r\nLocation: /upload"
+                } else {
+                    let head = String::from_utf8(header).unwrap().to_ascii_lowercase();
+                    assert!(head.contains(&format!("content-length: {len}\r\n")));
+                    let mut body = vec![0; len];
+                    socket.read_exact(&mut body).await.unwrap();
+                    assert!(body.iter().all(|&byte| byte == attempt));
+                    if attempt == 1 {
+                        // Distinguish a fresh stream from a replay of cached bytes.
+                        std::fs::write(&path, vec![2; len]).unwrap();
+                        "503 Unavailable"
+                    } else {
+                        "201 Created"
+                    }
+                };
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let transport = HttpTransport::new(addr.to_string(), Credential::Anonymous).unwrap();
+        let digest = digest_of(&vec![2; len]);
+        let upload = transport.put_blob_file("acme/base", &digest, &path);
+        tokio::try_join!(server, upload).unwrap();
+    }
+
     /// `oci_upload_limit`: two uploads at once on one daemon's timeline keep
     /// the limit between them, within 10 percent over three seconds.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4999,9 +5118,12 @@ mod tests {
         };
         let (a, b) = (transport(&limit), transport(&limit));
         let half = (3 * rate / 2) as usize;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chunk");
+        std::fs::write(&path, vec![1u8; half]).unwrap();
         let started = std::time::Instant::now();
         let (ra, rb) = tokio::join!(
-            a.put_blob("acme/base", "sha256:aa", vec![1u8; half]),
+            a.put_blob_file("acme/base", "sha256:aa", &path),
             b.put_blob("acme/base", "sha256:bb", vec![2u8; half]),
         );
         ra.unwrap();
@@ -5124,6 +5246,7 @@ mod tests {
                 "acme/ubuntu",
                 &digest_of(b"never sent"),
                 &tmp.path().join("blob"),
+                None,
                 &mut |_| {},
             ),
         )
@@ -6364,12 +6487,7 @@ mod tests {
             .variant_layout()
             .unwrap();
         let target = key("owner/alpine", &extra.overlay[0].digest);
-        fake.blobs
-            .lock()
-            .unwrap()
-            .get_mut(&target)
-            .unwrap()
-            .push(0xFF);
+        fake.blobs.lock().unwrap().get_mut(&target).unwrap()[0] ^= 0xFF;
 
         let store = store_in(work.path(), "store");
         let err = pull_want(
@@ -6379,9 +6497,8 @@ mod tests {
             &VariantWant::of(Some(&VariantRefNamed("extra"))),
         )
         .await
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("mismatch"), "{err}");
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("digest mismatch"), "{err:#}");
         assert!(store.list().unwrap().is_empty(), "nothing installed");
     }
 
