@@ -575,10 +575,28 @@ fn missing_snapshot(machine: &str, snap: &str) -> crate::proto::CommandError {
 }
 
 impl LabRuntime {
+    pub(super) fn check_host_inputs(&self) -> Result<()> {
+        self.host_cfg.current()?;
+        if self.profiles != ProfileSet::load_default()? {
+            anyhow::bail!("guest profiles changed. Run `vmlab down`, then `vmlab up`");
+        }
+        Ok(())
+    }
+
     pub async fn build(
         config: LabFile,
         events: Arc<EventLog>,
         profiles: &ProfileSet,
+    ) -> Result<Arc<LabRuntime>> {
+        let host = crate::config::host::HostConfig::load_default()?;
+        Self::build_with_host(config, events, profiles, host).await
+    }
+
+    pub(super) async fn build_with_host(
+        config: LabFile,
+        events: Arc<EventLog>,
+        profiles: &ProfileSet,
+        host_cfg: crate::config::host::HostConfig,
     ) -> Result<Arc<LabRuntime>> {
         let name = config.lab.name.clone();
         let root = config.root.clone();
@@ -594,7 +612,6 @@ impl LabRuntime {
             &freeze_clone::observe(&root, &lab_local, &freeze_declared)?,
         );
         let store = TemplateStore::new(crate::paths::template_store_dir());
-        let host_cfg = crate::config::host::HostConfig::load_default()?;
         let mut network = LabNetwork::build(&config.lab, host_cfg.subnet_pool)?;
         // Before any gateway is wired: isolation changes what each NAT
         // engine admits and which global segments the lab joins (§21.4).
@@ -950,6 +967,7 @@ impl LabRuntime {
                 &arch_s,
                 &store,
                 &want,
+                &me.host_cfg,
                 crate::supervisor::store::in_use_check(),
                 &mut progress,
             )
@@ -1730,7 +1748,7 @@ impl LabRuntime {
         output: Option<&crate::scripting::OutputSink>,
     ) -> Result<()> {
         let m = self.machine(name)?;
-        if let Some(line) = crate::nocow::prepare(name, m.local_dir()) {
+        if let Some(line) = crate::nocow::prepare(name, m.local_dir(), self.host_cfg.btrfs_nocow) {
             match output {
                 Some(output) => output(format!("{line}\n")),
                 None => tracing::info!("{line}"),
@@ -4403,6 +4421,7 @@ impl LabRuntime {
             provisioned: self.provisioned(),
             pulls: self.pulls.lock_recover().snapshot(),
             config_digest: crate::config::digest(&self.config()),
+            host_stale: self.check_host_inputs().is_err(),
             pending,
             forwards,
             isolation: self.isolation.as_ref().map(|p| p.status()),
@@ -10608,6 +10627,29 @@ lab "t" {
             FakeMachine::new(cfg.name(), MachineKind::Container, &doubles) as Arc<dyn Machine>
         }));
         (lab, sh)
+    }
+
+    #[tokio::test]
+    async fn status_detects_host_and_profile_changes_without_changing_the_lab_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lab, _) = reload_lab(dir.path());
+        let mut lab = Arc::into_inner(lab).expect("sole owner");
+        // Vary the retained copy so the test never writes the user's files.
+        lab.host_cfg = crate::config::host::HostConfig::load_default().unwrap();
+        lab.profiles = ProfileSet::load_default().unwrap();
+        let before = lab.status().await;
+        assert!(!before.host_stale);
+
+        lab.host_cfg.btrfs_nocow = !lab.host_cfg.btrfs_nocow;
+        let host_edit = lab.status().await;
+        assert!(host_edit.host_stale);
+        assert_eq!(before.config_digest, host_edit.config_digest);
+
+        lab.host_cfg.btrfs_nocow = !lab.host_cfg.btrfs_nocow;
+        lab.profiles = ProfileSet::of([]);
+        let profile_edit = lab.status().await;
+        assert!(profile_edit.host_stale);
+        assert_eq!(before.config_digest, profile_edit.config_digest);
     }
 
     fn edited(dir: &std::path::Path, src: &str) -> LabFile {
