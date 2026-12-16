@@ -2734,7 +2734,11 @@ mod tests {
             );
             reply_once(&listener, &challenge).await;
             let token = "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n{\"token\":\"ok\"}";
-            assert!(reply_once(&listener, token).await.starts_with("GET /token "));
+            assert!(
+                reply_once(&listener, token)
+                    .await
+                    .starts_with("GET /token ")
+            );
             let success = "HTTP/1.1 202 Accepted\r\nLocation: /upload\r\nContent-Length: 0\r\n\r\n";
             let head = reply_once(&listener, success).await.to_ascii_lowercase();
             assert!(head.contains("\r\nauthorization: bearer ok\r\n"));
