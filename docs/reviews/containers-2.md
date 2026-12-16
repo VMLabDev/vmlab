@@ -490,15 +490,11 @@ rather than faults.
 - M8. Fixed in card #2381. The DHCP hook in `guest/build-asset.sh` now
   records `$domain` per NIC. At startup `guest/cinit/src/net.rs` writes the
   distinct suffixes to one `search` line in `/etc/resolv.conf`.
-- M9. In idle mode a `stop` powers the micro-VM off at once
-  (`guest/cinit/src/main.rs:183-186`). The processes that exec sessions
-  started get no signal first. `sync` runs before the power-off, so the
-  scratch layer is consistent.
+- M9. Fixed in card #2583. Idle cinit sends SIGTERM to the agent and
+  sessions, reaps children during the requested grace period and sends
+  SIGKILL to any survivors before power-off.
 - M10. Fixed in card #2406. Validation uses the share plan's transport
   selection and requires a NIC for volumes only when they fall back to SMB.
-- M11. A `stop` command that arrives while cinit is between the spec and the
-  dispatcher (the mounts and up to 18 seconds of DHCP per NIC without a
-  server) waits in the channel (`guest/cinit/src/ctl.rs:181-205`) and is
-  acted on only after the workload has started. The host's rung 1 can run
-  out of its `grace + 15` seconds in that window and go on to the agent and
-  the kill. The result is the same stop, by a harder rung.
+- M11. Fixed in card #2583. The control reader can power off during
+  mounts and DHCP. A stop that wins the race with launch prevents both
+  workload and idle startup.
