@@ -312,11 +312,18 @@ async fn open_reply(
     stream: &mut tokio::net::UnixStream,
     request: serde_json::Value,
 ) -> Result<serde_json::Value> {
+    let payload = serde_json::to_vec(&request)?;
+    raw_reply(stream, &payload).await
+}
+
+async fn raw_reply(
+    stream: &mut tokio::net::UnixStream,
+    payload: &[u8],
+) -> Result<serde_json::Value> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let payload = serde_json::to_vec(&request)?;
     stream
-        .write_all(&encode_frame(FrameKind::Ctrl, 0, &payload))
+        .write_all(&encode_frame(FrameKind::Ctrl, 0, payload))
         .await?;
     let mut decoder = FrameDecoder::new();
     let mut buf = [0u8; 4096];
@@ -336,6 +343,43 @@ async fn open_reply(
 }
 
 #[tokio::test]
+async fn legacy_control_limits() -> Result<()> {
+    use serde_json::json;
+    use tokio::io::AsyncWriteExt;
+
+    let dir = tempfile::tempdir()?;
+    let bin = build(dir.path())?;
+    let fixture = Fixture::process(&bin, "listen", vec![]).await?;
+    let mut stream = tokio::net::UnixStream::connect(fixture.socket()).await?;
+    let mut extra = json!(0);
+    for _ in 0..7 {
+        extra = json!([extra]);
+    }
+    let mut request = json!({"cmd":"open_exec", "id":u32::MAX, "argv":["cat"], "extra":extra});
+    let reply = open_reply(&mut stream, request.clone()).await?;
+    assert_eq!(reply, json!({"event":"opened", "id":u32::MAX}));
+    request["extra"] = json!({"nested":extra});
+    let reply = open_reply(&mut stream, request).await?;
+    assert_eq!(reply["msg"], "unparseable control message");
+
+    // A valid grant has no reply. Fill the window exactly, then exceed it.
+    let grant = |bytes: u64| json!({"cmd":"window_adjust", "id":u32::MAX, "bytes":bytes});
+    let fill = serde_json::to_vec(&grant(u64::from(u32::MAX) - 256 * 1024))?;
+    stream
+        .write_all(&encode_frame(FrameKind::Ctrl, 0, &fill))
+        .await?;
+    let probe = json!({"cmd":"open_exec", "id":0, "argv":[]});
+    let reply = open_reply(&mut stream, probe).await?;
+    assert!(reply.get("id").is_none(), "{reply}");
+    for bytes in [1, u64::from(u32::MAX) + 1] {
+        let reply = tokio::time::timeout(BUDGET, open_reply(&mut stream, grant(bytes))).await??;
+        assert_eq!(reply["msg"], "invalid window adjustment");
+        assert_eq!(reply["id"], u32::MAX);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn legacy_open_exec_refuses_control_channel() -> Result<()> {
     use serde_json::json;
 
@@ -345,6 +389,7 @@ async fn legacy_open_exec_refuses_control_channel() -> Result<()> {
     let mut stream = tokio::net::UnixStream::connect(fixture.socket()).await?;
     for request in [
         json!({"cmd": "open_exec", "id": 0, "argv": ["true"]}),
+        json!({"cmd": "open_exec", "id": 4294967297_u64, "argv": ["true"]}),
         json!({"cmd": "open_exec", "argv": ["true"]}),
     ] {
         let reply = open_reply(&mut stream, request.clone()).await?;
@@ -625,6 +670,15 @@ async fn legacy_win32_replies_keep_large_channel_ids() -> Result<()> {
     // Opening COM1 purges its buffers. Wait for the agent's idle byte before
     // sending requests so the purge cannot discard them.
     assert_eq!(stream.read_u8().await?, 0);
+    // serde_json only emits valid UTF-8. Send overlong NULs as raw bytes.
+    for nul in [&b"\xc0\x80"[..], b"\xe0\x80\x80", b"\xf0\x80\x80\x80"] {
+        let mut payload = br#"{"cmd":"open_exec","id":1,"argv":["cmd","/c","exit"#.to_vec();
+        payload.extend_from_slice(nul);
+        payload.extend_from_slice(br#"suffix"]}"#);
+        let reply = raw_reply(&mut stream, &payload).await?;
+        assert_eq!(reply["event"], "error", "{reply}");
+        assert!(reply["msg"].as_str().unwrap().contains("not valid UTF-8"));
+    }
     let reply = open_reply(
         &mut stream,
         json!({"cmd": "open_exec", "id": u32::MAX, "argv": []}),

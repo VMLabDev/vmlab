@@ -423,17 +423,14 @@ These have no practical test, or were not confirmed.
 - N4. Fixed in #2487. Workers read negotiated features under the queue
   lock on each receive and transmit pass. A frame split across reset
   verifies the newly negotiated legacy header, including its checksum offset.
-- N5. A virtio reset leaves the pending bits of the MSI-X PBA
-  (`pci.rs:539-548`). A vector that was pending and masked before the reset
-  fires once when the new driver unmasks it.
+- N5. Fixed in #2556. A virtio reset clears the MSI-X pending bits so
+  unmasking a vector cannot deliver an interrupt from the previous driver.
 - N6. Fixed in #2505. DRIVER_OK stays set across nonzero status writes,
   so a snapshot still records that the device needs activation.
 - N7. Fixed in #2505. PCI restore rejects unoffered negotiated features
   before reset. Block and sound convert every queue before applying any.
-- N8. The command register keeps the INTx-disable bit (`pci.rs:936`), but
-  `deliver` raises the line whatever it says (`pci.rs:192-194`). A guest
-  that polls with INTx disabled and without MSI-X keeps the shared line
-  asserted until it reads the ISR.
+- N8. Fixed in #2556. Both PCI layouts honor INTx Disable on delivery,
+  command writes and restore. Polling the ISR still acknowledges the cause.
 - N9. Fixed in #2519. virtio-console reserves room for a close followed by
   a reopen per port. `reconnect_preserves_close_until_control_buffers_arrive`
   checks delivery order and `a_host_connection_change_is_kept_when_pending_is_full`
@@ -449,10 +446,9 @@ These have no practical test, or were not confirmed.
   agreement, lookup counts and the cache bound across directory handles.
 - N12. Fixed in #2487. Direct and buffered switch reads skip empty frames.
   Tests check that the next frame survives and uses the first guest buffer.
-- N13. 2D `TRANSFER_TO_HOST` walks the backing list from its start for each
-  row (`gpu/mod.rs:1025-1033`, `1209-1233`). With 16384 entries and 2160
-  rows that is some ten million steps for one command, under the device
-  lock.
+- N13. Fixed in #2568. 2D `TRANSFER_TO_HOST` walks the backing list once
+  across all rows. A 2160-row test checks pixel values and counts visits
+  to all 16384 entries, including gaps between rows.
 - N14. `InterruptState::new` asserts fewer than 64 queues (`pci.rs:150-153`),
   and a transitional block device gets one queue for each vector but one
   (`vmlab-hv/src/devices.rs:108-110`). `Block::with_num_queues` accepts up to

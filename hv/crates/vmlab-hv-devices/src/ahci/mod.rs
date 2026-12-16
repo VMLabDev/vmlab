@@ -138,6 +138,14 @@ impl DiskImage for SharedImage {
     fn read_vmstate(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
         self.image.lock().read_vmstate(offset, buf)
     }
+    fn read_snapshot_vmstate(
+        &mut self,
+        name: &str,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> vmlab_disk::Result<()> {
+        self.image.lock().read_snapshot_vmstate(name, offset, buf)
+    }
 }
 
 /// What the worker does to the backing image for one command.

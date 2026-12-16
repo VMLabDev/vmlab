@@ -130,6 +130,16 @@ Shared-memory uploads pack only damaged rectangles into staging buffers. The
 first frame after configure initializes the whole image. Cursor pixels are
 premultiplied ARGB and are composited at the protocol position and hotspot.
 
+A guest surface wider or taller than the GPU's `maxImageDimension2D` is not
+shown: the window stays black and open, and the viewer prints the size and the
+limit once, until the guest sets a mode that fits.
+
+At most 32 packets from the display socket wait for the event loop at once.
+At that count the reader stops reading until the event loop handles one, so a
+guest that changes its cursor faster than the viewer draws holds the server's
+writer, and its next message carries the latest state, instead of a queue
+that grows.
+
 The swapchain uses MAILBOX when available, otherwise FIFO with two images where
 the surface permits it. `VMLAB_VIEWER_PRESENT_MODE=fifo` forces FIFO for testing.
 Only one GPU submission is in flight. Physical display latency still needs the manual check

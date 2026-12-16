@@ -773,22 +773,19 @@ that the lead should know about.
 - N10. Fixed in #2367. `Reference::parse` checks the registry host, port,
   repository segments and tag before constructing request paths. Search
   skips malformed catalog names and tags before requesting manifests.
-- N11. `first_boot` and `secure_boot_vars` of a template definition are
-  joined to the template root with no check (`src/template/build.rs:1387-1392`,
-  `:1413-1416`), so a definition can embed any readable file in metadata
-  that a push then publishes.
+- N11. Fixed in #2555. The build checks declared `first_boot` and
+  `secure_boot_vars` paths against the template root before building and
+  again when sealing, including variant first-boot scripts.
 - N12. Fixed in #2482. OCI base and variant defaults must fall within 1 to 255 CPUs and positive memory up to 1 TiB.
 - N13. Fixed in #2376. Registry additions and removals hold an exclusive
   lock on `registries.json.lock` from the initial read through atomic
   replacement of `registries.json` using a unique temporary file.
 - N14. Fixed in card #2473. `Manifest::variants` rejects repeated names
   before the pull fetches any variant.
-- N15. `send_with_auth` gives up after three attempts of any kind
-  (`src/oci/client.rs:1440-1482`). Two 5xx answers followed by a 401 fetch a
-  token and return the 401 without using it.
-- N16. A push that fails with an error text that contains `401` anywhere,
-  for example inside a digest, gets the "run template login" hint
-  (`src/supervisor/store.rs:568-571`).
+- N15. Fixed in card #2567. `send_with_auth` retries once with a fresh
+  Bearer token even after both transient retries have been used.
+- N16. Fixed in card #2567. The push login hint requires a typed 401
+  error from the registry or its token service.
 
 ## What I read and what I did not
 

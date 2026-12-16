@@ -1781,6 +1781,12 @@ pub struct HttpTransport {
 }
 
 const MAX_RETRIES: u32 = 3;
+
+/// A terminal 401 from the registry or its token service.
+#[derive(Debug, thiserror::Error)]
+#[error("401 Unauthorized")]
+pub(crate) struct Unauthorized;
+
 pub(super) const MAX_JSON_BODY: usize = 8 * 1024 * 1024;
 const MAX_BLOB_BODY: usize = 1024 * 1024 * 1024;
 /// A template's config blob: a JSON document, read whole on every resolve of
@@ -2132,9 +2138,10 @@ impl HttpTransport {
     where
         F: Fn() -> reqwest::RequestBuilder,
     {
-        let mut attempt = 0;
+        // A Bearer challenge gets one replay independent of transient failures.
+        let mut refreshed = false;
+        let mut attempt = 1;
         loop {
-            attempt += 1;
             let mut req = make();
             if let Some(token) = self.tokens.lock().await.get(scope).cloned() {
                 req = req.bearer_auth(token);
@@ -2145,6 +2152,7 @@ impl HttpTransport {
                 Ok(r) => r,
                 Err(e) if attempt < MAX_RETRIES && worth_another_try(&e) => {
                     backoff(attempt).await;
+                    attempt += 1;
                     continue;
                 }
                 Err(e) => return Err(e).context("HTTP request failed"),
@@ -2152,22 +2160,25 @@ impl HttpTransport {
 
             if resp.status() == reqwest::StatusCode::UNAUTHORIZED
                 && self.challenge_source(resp.url(), redirected)
-                && let Some(challenge) = resp
-                    .headers()
-                    .get(reqwest::header::WWW_AUTHENTICATE)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(auth::parse_bearer_challenge)
             {
-                let token = self.fetch_token(&challenge).await?;
-                self.tokens.lock().await.insert(scope.to_string(), token);
-                // Retry now that we have a token.
-                if attempt < MAX_RETRIES {
+                if !refreshed
+                    && let Some(challenge) = resp
+                        .headers()
+                        .get(reqwest::header::WWW_AUTHENTICATE)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(auth::parse_bearer_challenge)
+                {
+                    let token = self.fetch_token(&challenge).await?;
+                    self.tokens.lock().await.insert(scope.to_string(), token);
+                    refreshed = true;
                     continue;
                 }
+                return Err(Unauthorized).context("registry authentication failed");
             }
 
             if resp.status().is_server_error() && attempt < MAX_RETRIES {
                 backoff(attempt).await;
+                attempt += 1;
                 continue;
             }
             return Ok(resp);
@@ -2217,6 +2228,9 @@ impl HttpTransport {
             .send_request(self.token_request(challenge)?, true)
             .await
             .context("token request failed")?;
+        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(Unauthorized).context("token request failed");
+        }
         if !resp.status().is_success() {
             bail!(
                 "token endpoint {} returned {}",
@@ -2688,20 +2702,70 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
 
-    async fn http_once(reply: String) -> (String, tokio::task::JoinHandle<String>) {
+    async fn reply_once(listener: &tokio::net::TcpListener, reply: &str) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            head.push(socket.read_u8().await.unwrap());
+        }
+        socket.write_all(reply.as_bytes()).await.unwrap();
+        String::from_utf8(head).unwrap()
+    }
+
+    async fn http_once(reply: String) -> (String, tokio::task::JoinHandle<String>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut head = Vec::new();
-            while !head.ends_with(b"\r\n\r\n") {
-                head.push(socket.read_u8().await.unwrap());
-            }
-            socket.write_all(reply.as_bytes()).await.unwrap();
-            String::from_utf8(head).unwrap()
-        });
+        let task = tokio::spawn(async move { reply_once(&listener, &reply).await });
         (url, task)
+    }
+
+    #[tokio::test]
+    async fn bearer_retry_survives_two_transient_failures() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let transient = "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n";
+            for _ in 0..2 {
+                reply_once(&listener, transient).await;
+            }
+            let challenge = format!(
+                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"http://{addr}/token\"\r\nContent-Length: 0\r\n\r\n"
+            );
+            reply_once(&listener, &challenge).await;
+            let token = "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n{\"token\":\"ok\"}";
+            assert!(
+                reply_once(&listener, token)
+                    .await
+                    .starts_with("GET /token ")
+            );
+            let success = "HTTP/1.1 202 Accepted\r\nLocation: /upload\r\nContent-Length: 0\r\n\r\n";
+            let head = reply_once(&listener, success).await.to_ascii_lowercase();
+            assert!(head.contains("\r\nauthorization: bearer ok\r\n"));
+        });
+        let transport = HttpTransport::new(addr.to_string(), Credential::Anonymous).unwrap();
+        transport.start_upload("acme/base").await.unwrap();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn registry_and_token_service_refusals_are_typed() {
+        let reply = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n";
+        for token_service in [false, true] {
+            let (url, _) = http_once(reply.into()).await;
+            let host = url.trim_start_matches("http://");
+            let transport = HttpTransport::new(host.into(), Credential::Anonymous).unwrap();
+            let error = if token_service {
+                let challenge = BearerChallenge {
+                    realm: url,
+                    ..Default::default()
+                };
+                transport.fetch_token(&challenge).await.unwrap_err()
+            } else {
+                transport.start_upload("acme/base").await.unwrap_err()
+            };
+            assert!(error.is::<Unauthorized>());
+        }
     }
 
     #[tokio::test]

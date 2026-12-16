@@ -355,7 +355,7 @@ Each VM block can express:
 
   An omitted `vram` preserves QEMU's existing virgl device without blob resources; an explicit value enables its host-visible window. The current guest/win3d KMD describes that window as a WDDM aperture segment. Its size does not directly set DXGI dedicated video memory or Windows's shared-system-memory budget. Reporting dedicated video memory requires a driver memory-segment implementation, including its backing and paging operations, rather than a larger BAR alone.
 
-  The win3d KMD requires administrator access for timeout diagnostics, flip trace reads and trace controls. The installer package accepts only a non-trace KMD whose SHA-256 matches its build record.
+  The win3d KMD requires administrator access for timeout diagnostics, flip trace reads and trace controls. The installer package accepts only a non-trace KMD whose SHA-256 matches its build record. A thread waiting in the KMD for the host can end: the busy-resource escape waits alertable, and a control request gives up after 60 seconds. A DMA buffer that cannot be allocated or queued fails through the timeout and reset, without a bugcheck.
 
   The Linux KMD build runs Clang static analysis on each patched driver and VirtioLib source before compilation. It logs findings as warnings and stops if the analyzer exits unsuccessfully.
 
@@ -519,6 +519,13 @@ the redacted description: it is never on an argv or in a file.
 
 ### 6.1 Template definition and build
 
+Local assets declared by a template or selected variant must use relative
+paths without `..` and resolve within the template root. This covers source
+images, `secure_boot_vars`, `m1n1`, `first_boot`, provision scripts, playbooks,
+and disk and media folders. The build checks symbolic links inside those
+folders too. Store files inherited from another template remain in the store.
+Provision scripts still run as trusted host code.
+
 The synthetic build lab keeps its playbook variables in memory on the host.
 Its recovery file records only the lab name. Build lab events stream live
 without an event history. Serial and hypervisor logs stay in the private
@@ -621,6 +628,7 @@ Templates are distributable through standard OCI registries (GHCR, Docker Hub, H
   - *Older clients.* A client that predates variants pulling the version tag gets the base manifest — the base's chunks alone, its whole-image digest, a config blob it reads as before — and installs a valid base-only template; the variant annotations are annotations it ignores. Pointed at a `<version>--<variant>` tag, it refuses the manifest for its missing whole-image digest rather than assembling base and overlay into one image.
 - **Lab references.** A lab's `template =` may be a registry reference with an accompanying explicit `arch`; `vmlab up` pulls it if absent from the store (and never re-pulls implicitly when present — updates are explicit via `pull`).
 - **Auth.** Standard registry authentication, reusing existing Docker-style credential configuration/helpers where present so `ghcr.io` logins already on the machine just work. `vmlab template login` provided for standalone setups. Concurrent vmlab logins serialize Docker config updates and refuse to overwrite external edits detected before replacement. Login syncs the new config before replacement and its directory afterward.
+  A transfer request can retry once with a fresh Bearer token independently of its two transient retries. A failed push suggests login only for a terminal 401 from the registry or its token service.
   Only a direct registry 401 can trigger a Bearer token request or update the token cache. Login and transfers send available Basic credentials to the token realm on the registry origin or a separate HTTPS service named in that challenge. Token requests reject URL credentials and redirects. Direct connections to separate realms require public addresses. When a proxy applies, it resolves the destination and enforces address policy.
 
 
@@ -759,6 +767,12 @@ can claim the session, within one minute of opening it.
 The vmlab guest agent (`vmlab-agent`, one multiplexed virtio-serial channel — `vmlab.agent.0`) is the channel for: readiness detection, interactive terminals, streaming command execution with captured stdout/stderr/exit code, digest-verified file transfer in both directions, log tailing, metrics, clipboard, reading and setting the guest clock (`get_time`, `set_time`, §7.3), structured OS info, per-NIC IP address reporting, and graceful shutdown/reboot. Template builds stage the agent binaries plus an install script on an auto-attached **VMLAB bootstrap ISO**; the template's unattended-install hook (cloud-init runcmd, installer late-commands, autounattend first-logon) runs the script, and the build verifies the agent's handshake before sealing. A VM without an agent still works for screen-driven automation but never reports **ready** — provision scripts targeting it must rely on screen/time waits.
 
 **The legacy tier.** A profile names the agent channel's device with `agent_transport`: `"virtio-serial"` (the default, above), `"isa-serial"`, or `"none"` (no agent is possible; the guest is screen-driven and never reports ready). With `isa-serial` the same host socket is wired to a 16550 UART on COM1, the serial console log moves to COM2, and the guest runs **`vmlab-agent-legacy`** (`guest/agent-legacy`): the same wire protocol, in C89 because Rust has no supported target for NT4 through XP/2003, Windows 9x/ME or DOS. It advertises two features, `exec` and `set_time` (§7.3), and refuses every other open by name on the channel that asked, so every surface degrades truthfully — readiness, `vmlab exec`, `os_info` and the stop ladder work; a terminal, `vmlab cp` and `repair-agent` say what is missing. A `logon` on an exec is refused: nothing in that tier mints one. Two limits are deliberate: QEMU times UART transmit to the baud rate (about 11 KB/s at 115200), which is why no file transfer is offered; and DOS runs one program at a time, so on DOS the agent is the foreground program, output arrives after the command exits, stdin is acknowledged and discarded, and the agent answers nothing else while a command runs. The bootstrap ISO carries the three legacy builds (`legacy/nt`, `legacy/9x`, `legacy/dos`, 8.3-safe because DOS reads no Joliet) with an install script each; `install.cmd` defers to the NT one on a 4.x/5.x kernel. A Linux guest too old for virtio-serial needs no C agent: `vmlab-agent` takes COM1 itself when the VM has no virtio-serial controller, with its full feature set at serial speed. **TempleOS** joins the tier in its own language (`guest/agent-templeos`): HolyC, compiled by the guest, one task polling the same UART and advertising `exec` alone. A command there *is* HolyC source, which `ExePrint` compiles and runs. It cannot ride the bootstrap ISO, because TempleOS reads no ISO 9660 and has no network, so the one way in is the screen: `vmlab::templeos_agent_script()` returns the source as statements to type, and the provision that types them registers the agent in `~/MakeHome.HC.Z`, which `StartOS.HC` includes at every later boot. A command's output is captured by a hook the agent adds to the kernel's StdOut key-device chain, ahead of the DolDoc one: while a command runs it claims whatever the agent's task prints, which needs no window or document, and the DolDoc markup is reduced to the text the screen would show. A compile error or an uncaught exception is exit code 1 with the OS's own report as the output.
+
+The legacy C agent accepts up to eight nested JSON objects or arrays,
+counting the root. Channel IDs and available output credit fit in 32 unsigned
+bits. An overflowing window adjustment reports an error and leaves credit
+unchanged. Windows rejects invalid UTF-8, including overlong sequences,
+before converting exec arguments, environment entries and paths.
 
 On ISA serial the host waits for the agent's NUL announcement before sending
 its hello, so console text on COM1 does not trigger a reply during serial
@@ -1167,6 +1181,12 @@ For VNC, an explicit `viewer` in host config connects directly to the VNC unix s
 
 **Native viewer for vmlab-hv.** Machine status reports `hypervisor` as `qemu` or `vmlab`. For a vmlab-hv VM, `vmlab console` and `gui = true` on `up` and template builds prefer `vmlab-hv-viewer`, passing `--display <display.sock>` and `--machine <name>`. The binary comes from `host.vmlab_hv_viewer`, else beside the configured `host.vmlab_hv`, then on `PATH`. A missing binary prints an installation notice and falls back to the VNC selection above. `host.viewer_release_chord` optionally supplies `--release-chord`; otherwise the viewer keeps its default left Ctrl+Alt. The viewer waits for the display socket, reconnects across guest reboots, and selects shared memory under WSLg itself. QEMU viewers are unchanged, and `--tcp` explicitly selects the VNC bridge on either hypervisor. Screenshots and recording keep their existing shared-memory consumers.
 
+Clicking the native viewer enables keyboard input until the release chord
+or focus loss. If the desktop refuses capture, host shortcuts remain active
+and the guest receives keys delivered to the focused window. When the viewer
+cannot open a pidfd for the display server, it watches the socket alone and
+allows five seconds after disconnect for a replacement server to connect.
+
 Native clipboard sharing is off by default, including for `gui = true`.
 Only `vmlab console --clipboard` passes the lab socket and enables two-way
 text sharing for that window. Use `--clipboard=host-to-guest` or
@@ -1405,8 +1425,14 @@ events before spawning the lab daemon. Readiness is two-stage — process
 started, then the first passing healthcheck (when declared) — and gates
 `depends_on` waves. When a healthcheck exits or times out, cinit kills
 any remaining probe processes, including children in separate sessions.
+An online restore clears the cached health verdict when the snapshot loads.
+For a container with a healthcheck, health is unknown and `is_healthy()`
+returns false until cinit replays a verdict or reports a new one.
 Events `container.starting/ready/stopped/crashed/unhealthy`
-are bindable with `on {}`. The stop ladder mirrors VMs: in-guest stop signal +
+are bindable with `on {}`. After the micro-VM exits, the daemon waits up to
+five seconds for that run's exit code or ctl channel closure. Unless a stop
+was requested, zero means a clean exit and a missing or nonzero code means
+a crash. The stop ladder mirrors VMs: in-guest stop signal +
 grace, then guest shutdown, then kill. Container stdout/stderr is the serial
 console log (`vmlab container logs [-f]`). The guest decides how much it
 writes there, so the host bounds both ends: vmlab-hv keeps a serial log under
@@ -2071,6 +2097,9 @@ implies a stat-walk, so the loss self-heals through a path that has to exist
 anyway. The watch root vanishing fails the channel **by name** rather than
 degrading to `Rescan`, so the resulting halt can say *the workspace directory is
 gone* instead of *the guest deleted 4 000 files*.
+When Linux reports an unmount inside the guest workspace, the agent fails
+the channel so the host reopens watches on the exposed tree and treats
+missing paths as unwitnessed during the stat-walk (§19.6).
 
 **Identity rides per-open and self-contained.** Every channel-opening message
 that touches a user's resources carries an optional `logon { user, secret,
@@ -3366,9 +3395,20 @@ memory (a memfd) at least as large as the surface it holds, and it gives up
 on a handshake on `display.sock` or `vnc.sock` that has not finished within
 10 s, and on a recording stream with no surface by then.
 
+**Virtio PCI interrupts.** When a guest disables MSI-X, pending vectors
+and unread interrupt status cause INTx to assert unless the guest has
+disabled INTx in the PCI command register. The guest can still poll and
+clear interrupt status while INTx is disabled. A virtio reset clears
+pending interrupts, including masked MSI-X vectors.
+
 **Disk durability.** If a host sync fails on a writable qcow2 image,
 vmlab-hv rejects further writes and flushes on that open image. Reopening
 the image cannot guarantee recovery of writes lost during the failed sync.
+
+Writable opens rebuild refcounts for qcow2 version 2 and dirty version 3
+images. Recovery reuses a free contiguous range when one fits the replacement
+table and blocks. It keeps the current metadata intact until the replacement
+is synced and the header points to it.
 
 **Snapshots.** Every snapshot records the hypervisor that took it. An online
 snapshot holds RAM and device state in that hypervisor's own format, so

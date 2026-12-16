@@ -455,15 +455,10 @@ Not read:
 These have no proving test without a wall-clock limit, or are design points
 rather than faults.
 
-- M1. The exit monitor reads `last_exit` as soon as the emulator process is
-  gone (`src/labd/container.rs:1069-1070`). The value gets there through two
-  tasks: the ctl reader, then the ctl watcher (`:978`). Nothing makes the
-  monitor wait for them. What keeps the order today is cinit's 200 ms sleep
-  in `power_off` (`guest/cinit/src/util.rs:33`) after `exited` is written. On
-  a loaded host a clean exit with code 0 can be classified `Crashed` with no
-  exit code, and `container.crashed` is emitted. A fix would let the monitor
-  wait for the reader's EOF before it reads the code. A test for it is a race
-  against the scheduler, so it is a note.
+- M1. Fixed in card #2537. The exit monitor waits on the run's ctl reader
+  for `exited` or EOF before recording and classifying the exit. The test
+  `container_exit_classification_includes_the_final_ctl_line` covers zero
+  and nonzero exits with immediate poweroff across two runs.
 - M2. The readiness task of a run ends when it sees a state other than
   `Running`, and it looks every 250 ms (`src/labd/container.rs:999-1037`). A
   run that never got ready, followed by a stop and a start that reaches
@@ -471,10 +466,10 @@ rather than faults.
   then fires the old run's `on_ready` when the new run is ready, so
   `container.ready` is emitted twice. The agent poller has the same shape
   with one second. vmlab-hv boots a micro-VM in less than a second.
-- M3. `restore_online` asks cinit for a replay (`:1266-1268`) and does not
-  clear `healthy` first. A snapshot taken before the first health report
-  replays no `health` event, so the host keeps the verdict of the time
-  after the snapshot.
+- M3. Fixed in card #2570. After a successful load, `restore_online`
+  clears the cached verdict before resuming the guest. If cinit has no
+  health report to replay, a checked container stays of unknown health
+  until its next report.
 - M4. The record of the image a scratch layer was made over is written with
   `std::fs::write` (`:872`, `:876`), not by a rename. A crash between the
   create and the write leaves an empty file, and every later start refuses

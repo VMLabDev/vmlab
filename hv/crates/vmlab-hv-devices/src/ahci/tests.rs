@@ -1309,6 +1309,14 @@ impl DiskImage for GatedDisk {
     fn read_vmstate(&mut self, offset: u64, buf: &mut [u8]) -> vmlab_disk::Result<()> {
         self.disk.read_vmstate(offset, buf)
     }
+    fn read_snapshot_vmstate(
+        &mut self,
+        name: &str,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> vmlab_disk::Result<()> {
+        self.disk.read_snapshot_vmstate(name, offset, buf)
+    }
 }
 
 /// A started controller with a gated disk on port 0 and a CD-ROM on port 1.
