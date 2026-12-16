@@ -1738,8 +1738,8 @@ impl LabRuntime {
             // Only the admitted boot can owe a refresh. Register it before
             // start, since the handshake can race the return from start.
             let mut hold = None;
-            let deferred = matches!(refresh, StartRefresh::Deferred)
-                && me.refresh_could_be_owed(m.as_ref());
+            let deferred =
+                matches!(refresh, StartRefresh::Deferred) && me.refresh_could_be_owed(m.as_ref());
             if deferred {
                 me.deferred_refresh
                     .lock_recover()
