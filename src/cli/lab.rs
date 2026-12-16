@@ -124,7 +124,7 @@ pub(crate) enum DaemonFreshness {
 /// rather than reloads while anything runs.
 pub(crate) fn daemon_freshness(name: &str, status: &LabStatus, digest: &str) -> DaemonFreshness {
     let edited = status.config_digest != digest;
-    if !edited && !status.freeze_stale {
+    if !edited && !status.freeze_stale && !status.host_stale {
         return DaemonFreshness::Current;
     }
     let running: Vec<&str> = status
@@ -144,7 +144,9 @@ pub(crate) fn daemon_freshness(name: &str, status: &LabStatus, digest: &str) -> 
             "lab \"{name}\": {changed}, but the lab daemon is busy with {work} — replacing the \
              daemon now would cut that off where it stands. Wait for it to finish, then run \
              this command again",
-            changed = if edited {
+            changed = if status.host_stale {
+                "host configuration or guest profiles changed or could not be read"
+            } else if edited {
                 "vmlab.wcl changed"
             } else {
                 "the main checkout's freeze (or a machine's disk) changed"
@@ -152,14 +154,18 @@ pub(crate) fn daemon_freshness(name: &str, status: &LabStatus, digest: &str) -> 
             work = status.working.join(", "),
         ));
     }
-    if !status.freeze_stale {
+    if !status.freeze_stale && !status.host_stale {
         return DaemonFreshness::Reload;
     }
     // A worktree lab's daemon planned which machines clone from the main
     // checkout's freeze when it started (§21.2); the freeze moving since is
     // as much a change to what `up` would build as an edit is.
-    let changed = "the main checkout's freeze (or a machine's disk) has changed since the lab \
-                   daemon planned which machines clone from it";
+    let changed = if status.host_stale {
+        "host configuration or guest profiles changed or could not be read"
+    } else {
+        "the main checkout's freeze (or a machine's disk) has changed since the lab \
+         daemon planned which machines clone from it"
+    };
     if !running.is_empty() {
         return DaemonFreshness::Refuse(format!(
             "lab \"{name}\": {changed}, and {running} — the daemon cannot take the \
@@ -273,7 +279,12 @@ async fn ensure_current_daemon(
                 });
             }
             DaemonFreshness::Restart => {
-                if status.config_digest != digest {
+                if status.host_stale {
+                    println!(
+                        "lab \"{name}\": reloading host configuration and guest profiles \
+                         — restarting the lab daemon"
+                    );
+                } else if status.config_digest != digest {
                     println!(
                         "lab \"{name}\": vmlab.wcl changed — restarting the lab daemon to load it"
                     );
@@ -2611,6 +2622,28 @@ mod tests {
         assert_eq!(backup_notice(&status, Some("web")), None);
         let no_dev = lab(vec![machine("web", PowerState::Running, true, vm())]);
         assert_eq!(backup_notice(&no_dev, None), None);
+    }
+
+    #[test]
+    fn changed_host_inputs_require_a_fresh_daemon_even_with_an_unchanged_lab() {
+        let mut status = lab(vec![]);
+        status.host_stale = true;
+        assert_eq!(
+            daemon_freshness("demo", &status, ""),
+            DaemonFreshness::Restart
+        );
+        status.machines = vec![crate::status::fixtures::machine(
+            "web",
+            PowerState::Running,
+            false,
+            vm(),
+        )];
+        for digest in ["", "edited"] {
+            let DaemonFreshness::Refuse(why) = daemon_freshness("demo", &status, digest) else {
+                panic!("a live reload would retain stale host settings");
+            };
+            assert!(why.contains("guest profiles") && why.contains("vmlab down"));
+        }
     }
 
     /// A daemon that loaded the file on disk is used as it is; one that
