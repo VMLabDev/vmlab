@@ -1083,8 +1083,10 @@ agent. A script that asks its guest to reboot reads `boot_id` first and calls
 `wait_rebooted` after. `boot_id` is read over the agent's `exec`, on every agent
 tier: Linux's `/proc/sys/kernel/random/boot_id` (container micro-VMs included),
 Windows' kernel boot counter (`BootId` under the prefetcher's registry key),
-falling back to WMI's last boot time in UTC where that counter is missing, and
-macOS's `kern.bootsessionuuid` (`sysctl -n`).
+and macOS's `kern.bootsessionuuid` (`sysctl -n`).
+If Windows' counter is missing or unreadable, `boot_id` fails and
+`wait_rebooted` retries within its timeout. WMI's last boot time can change
+when the clock is corrected, so it cannot establish a reboot.
 Windows 9x/ME, DOS and TempleOS have no boot identity and say so.
 
 **Snapshots**
