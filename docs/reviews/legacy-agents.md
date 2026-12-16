@@ -441,24 +441,34 @@ code states. They are listed so that the lead can decide.
   A missing name never becomes shell input. The agent checks the 126-byte
   tail limit before spawning. Callers request shell syntax and the shell's
   exit status explicitly with `COMMAND.COM /C`.
-- N4. `reclaim_port_from_serial_mouse` (`plat_win32.c:855-885`, called at
-  `944`) runs when the port open fails with "access denied" for any reason,
-  also a second agent instance or another program on COM1. It deletes every
-  serial mouse Setup detected, on whatever port, and restarts Windows with
-  `EWX_FORCE`. It does so once per installation.
-- N5. `stop_enumerating_port` (`plat_win32.c:910-922`) reads `PortName` and
-  `Driver` without a check of the type or of the terminating NUL and then
-  uses them as C strings. The data is the guest's own registry.
+- N4. Fixed by card #2606. `reclaim_port_from_serial_mouse`
+  (`win32_support.h`) removes only a legacy serial mouse whose instance or
+  class key names the agent's port (`AttachedTo` or `PortName`), or that
+  names no port, and leaves mice on other ports. A refusal with no such
+  mouse is retried as contention. A second agent on the same port exits
+  before it opens the port (a named mutex per port), so it is never taken
+  for a mouse. `tests/win32_support.c` checks these cases. The value names
+  come from Windows 9x's mouse class keys and were not read on a live
+  Windows 95 guest in this card.
+- N5. Fixed by card #2606. `reg_sz` and `reg_dword` (`win32_support.h`)
+  read a value only when its type is REG_SZ or REG_DWORD and it fits the
+  buffer with its terminator. `stop_enumerating_port` and the reclaim
+  marker use them, and `plat_os_info`'s `reg_string` ends a string after
+  the bytes stored. `tests/win32_support.c` checks a binary,
+  a numeric and an unterminated `PortName`.
 - N6. Fixed by card #2598. The C and HolyC handlers reject missing or
   invalid modes before sending `shutting_down` or taking a power action.
 - N7. Fixed by card #2586. `INSTALL.BAT` passes the selected startup file
   to the agent, which checks and appends its own line without using FIND.
-- N8. `install_9x` (`plat_win32.c:1099-1106`) starts a new agent in every
-  case. Where one runs already, the new one cannot open the port and tries
-  again every 2 s without end (`942-947`).
-- N9. The NT service stop handler (`plat_win32.c:977-985`) closes the port
-  from the SCM's thread while the loop uses it, and exits the process
-  without `drop_all_sessions`. Running commands stay behind (see F8).
+- N8. Fixed by card #2606. `install_9x` registers the binary and starts
+  it only when no agent holds the port's mutex. Where one runs, it says
+  that the new binary starts at the next boot. An agent started anyway
+  exits at once. Checked on the host test and under Wine with the NT build.
+- N9. Fixed by card #2606. The service handler reports STOP_PENDING and
+  sets a stop request. `port_read` and `port_write` then fail, `agent_run`
+  ends every command through `drop_all_sessions`, and `serve` closes the
+  port on the loop's thread. `service_main` reports STOPPED and returns.
+  The handler no longer calls `ExitProcess`.
 - N10. Fixed by card #2550. The ISA serial handshake waits for the NUL
   announcement shared by the C, Rust and HolyC agents. The socket test checks
   that boot text cannot trigger a hello. The older-agent fallback still

@@ -30,6 +30,8 @@ static DWORD port_error; /* why the last port_open failed */
 static int console_mode = 0;
 static int is_win9x = 0;
 static HANDLE log_file = INVALID_HANDLE_VALUE;
+/* A stop the NT service was asked for (win32_support.h): the port fails. */
+static int stop_requested(void);
 
 /* ---- text ----------------------------------------------------------- */
 
@@ -214,6 +216,8 @@ int port_open(const char *spec, char *err, int errcap)
 long port_read(void *buf, long cap)
 {
     DWORD got = 0;
+    if (stop_requested())
+        return -1;
     if (!ReadFile(port, buf, (DWORD)cap, &got, NULL)) {
         DWORD e = GetLastError();
         /* A line error is not a lost port: clear it and carry on. */
@@ -235,6 +239,8 @@ long port_read(void *buf, long cap)
 int port_write(const void *buf, long len)
 {
     const char *p = buf;
+    if (stop_requested())
+        return -1;
     while (len > 0) {
         DWORD wrote = 0;
         if (!WriteFile(port, p, (DWORD)len, &wrote, NULL))
@@ -844,9 +850,12 @@ static void reg_string(HKEY root, const char *key, const char *value, char *dst,
     dst[0] = 0;
     if (RegOpenKeyExA(root, key, 0, KEY_READ, &h) != ERROR_SUCCESS)
         return;
+    /* The value need not end in a NUL: terminate after what was stored. */
     if (RegQueryValueExA(h, value, NULL, &type, (LPBYTE)dst, &size) != ERROR_SUCCESS ||
-        type != REG_SZ)
+        type != REG_SZ || size > cap)
         dst[0] = 0;
+    else if (size < cap)
+        dst[size] = 0;
     dst[cap - 1] = 0;
     RegCloseKey(h);
 }
@@ -977,115 +986,6 @@ void plat_log(const char *msg)
 
 static char port_name[64] = "COM1";
 
-/* 9x: Windows 95 Setup's hardware detection probes the serial ports for a
- * mouse, and the agent channel answering on COM1 can pass for one. Setup then
- * installs a serial mouse there, whose driver holds the port for good, so
- * every open is refused ("access denied") and the agent never serves. Remove
- * that legacy-detected device and restart once: nothing claims the port on
- * the next boot. A marker stops a second restart if that did not help.
- * Returns 1 when a restart is under way. */
-static int reclaim_port_from_serial_mouse(void)
-{
-    static const char mouse[] = "Enum\\Root\\*PNP0F0C";
-    HKEY key;
-    DWORD done = 0, one = 1, type, len = sizeof done;
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\vmlab", 0, KEY_READ, &key) == ERROR_SUCCESS) {
-        if (RegQueryValueExA(key, "PortReclaimed", NULL, &type, (BYTE *)&done, &len) != ERROR_SUCCESS)
-            done = 0;
-        RegCloseKey(key);
-        if (done)
-            return 0;
-    }
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, mouse, 0, KEY_READ, &key) != ERROR_SUCCESS)
-        return 0;
-    RegCloseKey(key);
-    /* On 9x RegDeleteKey removes the whole subtree. */
-    if (RegDeleteKeyA(HKEY_LOCAL_MACHINE, mouse) != ERROR_SUCCESS)
-        return 0;
-    if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, "Software\\vmlab", 0, NULL, 0, KEY_WRITE, NULL, &key,
-                        NULL) == ERROR_SUCCESS) {
-        RegSetValueExA(key, "PortReclaimed", 0, REG_DWORD, (const BYTE *)&one, sizeof one);
-        RegCloseKey(key);
-    }
-    plat_log("the port is held by a serial mouse Setup detected on the agent channel; "
-             "removed it, restarting");
-    /* Windows 95 can hang for good on its way down; the removal must already
-     * be on disk when it does, so a forced reset still finds the port free. */
-    RegFlushKey(HKEY_LOCAL_MACHINE);
-    ExitWindowsEx(EWX_REBOOT | EWX_FORCE, 0);
-    return 1;
-}
-
-/* 9x (OSR2 and later): serenum.vxd probes each COM port at boot for a Plug
- * and Play serial device, and the host's hellos queued on the agent channel
- * can answer that probe. The enumerator then keeps the port, and every open
- * is refused for the whole boot. The agent's port is not a place a device can
- * be plugged in, so its enumerator is removed from the port's driver key.
- * That takes effect on the next boot; the template build boots enough times
- * that a sealed image carries it. */
-static void stop_enumerating_port(void)
-{
-    static const char *const buses[] = {"Enum\\Root", "Enum\\BIOS"};
-    char dev[128], inst[128], path[320], name[64], driver[128];
-    HKEY bus, devkey, key;
-    DWORD i, j, len, type;
-    int b;
-    for (b = 0; b < 2; b++) {
-        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, buses[b], 0, KEY_READ, &bus) != ERROR_SUCCESS)
-            continue;
-        for (i = 0; RegEnumKeyA(bus, i, dev, sizeof dev) == ERROR_SUCCESS; i++) {
-            if (RegOpenKeyExA(bus, dev, 0, KEY_READ, &devkey) != ERROR_SUCCESS)
-                continue;
-            for (j = 0; RegEnumKeyA(devkey, j, inst, sizeof inst) == ERROR_SUCCESS; j++) {
-                if (RegOpenKeyExA(devkey, inst, 0, KEY_READ, &key) != ERROR_SUCCESS)
-                    continue;
-                len = sizeof name;
-                if (RegQueryValueExA(key, "PortName", NULL, &type, (BYTE *)name, &len) != ERROR_SUCCESS ||
-                    _stricmp(name, port_name) != 0) {
-                    RegCloseKey(key);
-                    continue;
-                }
-                len = sizeof driver;
-                if (RegQueryValueExA(key, "Driver", NULL, &type, (BYTE *)driver, &len) != ERROR_SUCCESS) {
-                    RegCloseKey(key);
-                    continue;
-                }
-                RegCloseKey(key);
-                fmt(path, sizeof path, "System\\CurrentControlSet\\Services\\Class\\%s", driver);
-                if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path, 0, KEY_READ | KEY_WRITE, &key) == ERROR_SUCCESS) {
-                    if (RegDeleteValueA(key, "Enumerator") == ERROR_SUCCESS) {
-                        plat_log("stopped serial Plug and Play enumeration of the agent's port");
-                        RegFlushKey(HKEY_LOCAL_MACHINE);
-                    }
-                    RegCloseKey(key);
-                }
-            }
-            RegCloseKey(devkey);
-        }
-        RegCloseKey(bus);
-    }
-}
-
-/* Serve forever: reopen the port when it fails. A shutdown request does not
- * end it; the guest going down does. */
-static void serve(void)
-{
-    char err[256];
-    for (;;) {
-        if (port_open(port_name, err, (int)sizeof err) < 0) {
-            plat_log(err);
-            if (is_win9x && port_error == ERROR_ACCESS_DENIED && reclaim_port_from_serial_mouse())
-                return;
-            Sleep(2000);
-            continue;
-        }
-        plat_log("serving");
-        agent_run();
-        port_close();
-        Sleep(500);
-    }
-}
-
 /* NT service plumbing, resolved at run time (absent on 9x). */
 typedef SERVICE_STATUS_HANDLE(WINAPI *RegisterHandlerFn)(LPCSTR, LPHANDLER_FUNCTION);
 typedef BOOL(WINAPI *SetStatusFn)(SERVICE_STATUS_HANDLE, LPSERVICE_STATUS);
@@ -1094,25 +994,7 @@ typedef BOOL(WINAPI *StartDispatcherFn)(const SERVICE_TABLE_ENTRYA *);
 static SERVICE_STATUS_HANDLE status_handle;
 static SetStatusFn set_status;
 
-static void report(DWORD state)
-{
-    SERVICE_STATUS st;
-    memset(&st, 0, sizeof st);
-    st.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
-    st.dwCurrentState = state;
-    st.dwControlsAccepted = state == SERVICE_RUNNING ? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN : 0;
-    set_status(status_handle, &st);
-}
-
-static void WINAPI handler(DWORD ctl)
-{
-    if (ctl == SERVICE_CONTROL_STOP || ctl == SERVICE_CONTROL_SHUTDOWN) {
-        report(SERVICE_STOP_PENDING);
-        port_close();
-        report(SERVICE_STOPPED);
-        ExitProcess(0);
-    }
-}
+#include "win32_support.h"
 
 static void WINAPI service_main(DWORD argc, LPSTR *argv)
 {
@@ -1209,32 +1091,6 @@ static int install_nt_service(const char *exe)
     close_h(svc);
     close_h(scm);
     printf("vmlab-agent service installed: %s\n", exe);
-    return 0;
-}
-
-static int install_9x(const char *exe)
-{
-    HKEY key;
-    STARTUPINFOA si;
-    PROCESS_INFORMATION pi;
-    static char cmd[1024];
-    if (RegCreateKeyExA(HKEY_LOCAL_MACHINE,
-                        "Software\\Microsoft\\Windows\\CurrentVersion\\RunServices", 0, NULL,
-                        0, KEY_WRITE, NULL, &key, NULL) != ERROR_SUCCESS) {
-        fprintf(stderr, "install: cannot open RunServices\n");
-        return 1;
-    }
-    RegSetValueExA(key, "vmlab-agent", 0, REG_SZ, (const BYTE *)exe, (DWORD)strlen(exe) + 1);
-    RegCloseKey(key);
-    /* Start it now, detached, so the build's handshake needs no reboot. */
-    memset(&si, 0, sizeof si);
-    si.cb = sizeof si;
-    fmt(cmd, sizeof cmd, "\"%s\"", exe);
-    if (CreateProcessA(NULL, cmd, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &si, &pi)) {
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-    }
-    printf("vmlab-agent registered in RunServices: %s\n", exe);
     return 0;
 }
 
@@ -1445,6 +1301,7 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    stop_event = CreateEventA(NULL, TRUE, FALSE, NULL);
     if (!console_mode) {
         if (is_win9x)
             register_9x_service();
