@@ -70,6 +70,11 @@ project's `ow-snapshot.tar.xz` there).
   `RegisterServiceProcess` are resolved at run time so the same code loads
   on either family. Child stdin is written from a helper thread, the one
   thing Win32 anonymous pipes cannot do without blocking.
+- `src/win32_support.h` — the Win32 port and service lifecycle, tested on
+  the host against stub calls (`tests/win32_support.c`): typed registry
+  reads, one agent per port (a named mutex, so a 9x reinstall starts no
+  second agent), the Windows 95 serial mouse reclaim for the agent's port
+  only, and the NT service stop, which the loop's thread carries out.
 - `src/plat_dos.c` — the UART polled directly; an exec runs synchronously
   with stdout and stderr captured to files and streamed back afterwards.
   `src/dos_support.h` handles startup registration and direct program
