@@ -41,8 +41,10 @@ has a proptest, quickcheck or other randomised test.
 | T24 | `ahci` | `fuzz/` | #2562 | the AHCI controller (`vmlab-hv-devices/src/ahci/`, compiled by its path with the ATA layer and the device seam `seam.rs`) driven by a script of BAR5 and BAR4 reads and writes, config-space writes, guest-memory writes, resets, snapshot round trips, CD-ROM media changes and late attaches, over a guest-memory image of two touching regions and one past a hole, with a disk, a CD-ROM and a read-only disk in memfds (sizes up to LBA48 and 2^32 CD sectors); commands run on the worker, waited for or racing the script; the oracle adds that no disk request lies outside the disk and that a saved state restores and saves the same again |
 | T25 | `ide` | `fuzz/` | #2562 | the PIIX3 IDE function (`vmlab-hv-devices/src/ide/`, with the ATA and ATAPI layer) driven by the same kind of script: task-file and control writes and reads, data-port bursts of words and dwords, bus-master registers and PRD tables, config writes, resets, snapshot round trips and media changes, a disk, a CD-ROM, a read-only disk and an empty CD-ROM; the same oracle |
 | T26 | `virtio_blk` | `fuzz/` | #2562 | the virtio-blk device (`vmlab-hv-devices/src/virtio/block.rs`, with the shared ring helpers `virtio/ring.rs`) driven by what its transport hands it: features, configuration reads and writes, queue setup and activation checked as `virtio/pci.rs` checks them, kicks, resets, snapshot round trips and, with the worker's queue wake, its own kicks; descriptor chains, indirect tables, request headers and discard ranges are the guest memory the script writes; the disk hands reads over buffered, as a file (`read_file`, the `preadv` path) or sparse; the same oracle |
+| T27 | `snapshot_format` | `fuzz/` | #2594 | the vmstate stream (`vmlab-hv-vmm/src/snapshot/format.rs`, compiled by its path): `read_header`, `read_section`, `validate_ram_regions` and `decode_ram_regions`, through the slice `Reader` and the `StreamReader` with reads that fail from an offset; the input a whole stream, patches to a made-up one, or the RAM part after its sections; the oracle adds that both readers agree, a stream that validates decodes, every run written lies inside a region the stream names, no more bytes are written than the stream holds, and a decoded state encodes into a stream that decodes to the same header, sections, regions and RAM |
+| T28 | `device_state` | `fuzz/` | #2594 | `restore_state` of the x86 device models (`vmlab-hv-devices`, compiled by their paths): the CPU inventory, HPET, ISA DMA and PIT, LPC, i8042, RTC, SMBus, Apple SMC, 16550 UART, floppy, NVMe, AHCI, IDE and virtio-blk on an active queue; a section as it is or as patches to what the model saves, then a script of register and configuration accesses, guest-memory writes, time, resets, round trips and further sections into the model that has run, over the guest-memory image of `storage_fuzzing.rs`; the oracle adds that a state the model accepts saves, restores and saves the same again |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25 and T26. The
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27 and T28. The
 bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16, T17 and T18 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
 `agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one`, `apple::udif::fuzzing::one` and `apple::apfs::write::decmpfs_fuzzing::one`, which the tests
 of `vmlab-hv-firmware` (T8, T9, T11, T17, T18) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
@@ -64,6 +66,13 @@ a seeded mutator from a seed command each, so the merge bar fuzzes them too.
 The device seam of that crate moved out of `lib.rs` into `seam.rs`, and the
 ring helpers of `virtio.rs` into `virtio/ring.rs`, so that a target compiles
 a model by its path without the modules that link virglrenderer.
+
+T27's body is `snapshot::format::fuzzing::one` (`vmlab-hv-vmm`), and T28's
+`state_fuzzing::one` (`vmlab-hv-devices`), which builds each model as the
+machine builder does and reuses the guest-memory image and the memory disk
+of `storage_fuzzing.rs`. The tests of both crates run them over a seeded
+mutator, so the merge bar fuzzes them too. Neither needs a corpus: their
+patch modes start from a state the decoder or the model accepts.
 
 ## 2. The list
 
@@ -109,7 +118,7 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 |---|---|---|---|---|
 | P26 | qcow2 header, L1/L2, refcounts, snapshot table | `vmlab-disk/src/qcow2/mod.rs:203`, `qcow2/snapshot.rs:136` | template, disk image | part, T1: not the read-write open with `recovery.rs:12`, writes, refcount allocation, snapshot apply and delete, `read_vmstate`, backing chains |
 | P27 | raw and format probe, `info`, `convert`, `commit` | `vmlab-disk/src/raw.rs:17`, `qcow2/mod.rs:1497`, `ops.rs:158` | template, disk image | no |
-| P28 | vmstate: header, sections, RAM regions, FPU, XSAVE, MSRs, LAPIC, each device's `restore_state` | `vmlab-hv-vmm/src/snapshot/format.rs:178`, `:214`, `:318`, `snapshot.rs:920` to `:1017` | the vmstate area of a qcow2, so a template | no |
+| P28 | vmstate: header, sections, RAM regions, FPU, XSAVE, MSRs, LAPIC, each device's `restore_state` | `vmlab-hv-vmm/src/snapshot/format.rs:178`, `:214`, `:318`, `snapshot.rs:920` to `:1017` | the vmstate area of a qcow2, so a template | part, T27 and T28: the stream and the `restore_state` of the x86 models listed for T28; not the FPU, XSAVE, MSR and LAPIC decoders of `snapshot.rs` (fixed-size, checked against their length, and they need KVM), nor the other models |
 | P29 | control protocol, machine description | `vmlab-hv-proto/src/codec.rs:51`, `fd.rs:103`, `machine.rs` | a control socket client | yes, T2 (the fd-passing reader shares the decoder) |
 | P30 | native display protocol | `vmlab-hv-display/src/protocol.rs:287`, `transport.rs:72`, `core.rs:454` | a display socket client | no |
 | P31 | RFB client messages | `vmlab-hv-display/src/rfb.rs:80`, `:121` | a display socket client | no |
@@ -233,7 +242,7 @@ P58). The reasons:
 | N1 | FUSE server over a temporary directory, in a bwrap sandbox (P1) | most hostile parser without a target | **Fixed in #2467** by T21, in `fuzz/` (the server and the file system compiled by their paths), `Reader`/`Writer::from_slices` behind `cfg(fuzzing)`, run R5 |
 | N2 | device models driven by a script of register writes over a guest-memory image: virtio-blk (P2), AHCI and IDE (P11, P12), xHCI and UHCI (P14, P15), virtio-gpu 2D (P6), e1000 RX and TSO (P18) | guest memory walkers, several with `unsafe` | **Storage part fixed in #2562** by T24 (AHCI), T25 (IDE) and T26 (virtio-blk), in `fuzz/` with one harness shape (`storage_fuzzing.rs`), runs R9 to R11, faults D6 and D7. Left: xHCI and UHCI (P14, P15), virtio-gpu 2D (P6), e1000 RX and TSO (P18) |
 | N3 | agent channel records (P44) | guest input on every file transfer and every sync | **Fixed in #2326** by T19 |
-| N4 | vmstate decode and each device's `restore_state` (P28) | a template can carry a vmstate | small for `snapshot::format`, which takes a byte slice |
+| N4 | vmstate decode and each device's `restore_state` (P28) | a template can carry a vmstate | **Fixed in #2594** by T27 (`snapshot_format`) and T28 (`device_state`), runs R12 and R13. Left: the models of the other machines (aarch64, riscv64, Raspberry Pi, Apple), e1000, the virtio-pci transport and the other virtio devices |
 | N5 | layer flatten and template unpack (P61, P63) | registry tar with hostile paths | **Fixed in #2410** by T20 |
 | N6 | recorder core and RFB client (P50, P51) | guest-influenced through QEMU | **Fixed in #2499** by T22 and T23, in `fuzz/`, `VncClient` generic over its stream, runs R6 and R7 |
 | N7 | X11 setup (P48), NAT TCP state machine (P39), legacy C agent (P70) | see the list | medium each |
