@@ -838,6 +838,8 @@ vmlab writes a new credential to a private `.creds.tmp` beside `creds` and renam
 
 **A share stays clear of the lab's state.** A share's host directory, and a container volume's host directory, may not hold the lab's state directory (`.vmlab`) or lie inside it, on either transport: `share { host = "." }` in a lab root is a validation error, and so is a share of a parent of the lab or of `~` when the lab is under it. The state directory holds the SMB server's own configuration, which `smbd` reads again when it changes, and every machine's disks, so a guest that reached it would not be confined to the declared directory (§2). The SMB server refuses to start with such a share however the configuration was built. Named volumes, which vmlab places under the state directory itself, are not affected.
 
+**Unix extensions.** vmlab disables SMB1 and SMB3 Unix extensions on every SMB server, including when a guest opens its own session or a share enables `smb1`.
+
 **Execute.** A guest may execute any file it can read on an SMB share, read-only shares included, whatever the host file's unix mode: Samba derives the NT ACL it reports from the mode bits, so without `acl allow execute always` a host file lacking an execute bit refuses a Windows guest's `CreateProcess` ("Access is denied") while reads and copies succeed. Execute grants nothing a read cannot already reach, and a read-only share stays read-only.
 
 **Correction required by §19.2.** The agent's mounts run as the agent identity
@@ -926,6 +928,7 @@ Each segment is a virtual L2 switch inside its owning daemon (lab daemon for lab
 The substitution seam above is exercised by two opt-in eBPF fast-path tiers, selected empirically at daemon startup and surfaced by `vmlab fastpath` (and a badge in the web UI):
 
 - **afxdp** — VM NICs attach as TAP devices, inherited by QEMU or passed to vmlab-hv over its control socket, with a per-segment XDP program forwarding known non-isolated guest unicast tap-to-tap in-kernel. Broadcast, gateway-addressed, unknown, and isolated traffic punts to the daemon over a tagged host tap and traverses the userspace switch as before.
+  The helper keeps each TAP down until it attaches XDP, installs a blackhole root qdisc to discard host stack transmissions and suppresses IPv6 link-local address generation. Failure at any step closes the queues without handing them to the daemon.
 - **sockmap** — the stream-socket attachment is kept, but sk_skb programs splice known guest-to-guest unicast between the QEMU sockets in-kernel; everything else passes to the daemon's readers unchanged. Functionally validated but *measured slower* than the userspace fabric (af_unix redirects ride the kernel's psock backlog workqueue), so `auto` never selects it — it exists for explicit evaluation via `fastpath = "sockmap"`.
 - **userspace** — the fabric exactly as specified above; always the fallback.
 
@@ -1144,6 +1147,8 @@ m.record(path, opts) -> Recording           # console video (§11.1); opts: fps,
 ```
 
 OCR reads the frame (or the region) in greyscale, enlarged `scale` times (1–4, default 3) with a Lanczos3 filter and capped at 16.4 MP, because tesseract misreads console-sized fonts at their own size; `layout` picks tesseract's page segmentation: `block` (psm 6, the default), `sparse` (11), `line` (7) or `auto` (3).
+
+OCR requires a region with positive width and height and an origin inside the frame. It clips the region to the frame before scaling. If Tesseract fails, the error includes its exit status and any diagnostic text from stderr.
 
 Both text waits include capture and OCR in one timeout. Even the first OCR result must arrive before the deadline. A zero timeout skips capture for text waits and allows one check for `wait_for_image`.
 

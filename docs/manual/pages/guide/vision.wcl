@@ -179,9 +179,10 @@ reads OpenCore's boot menu as "Dperating Systen" and drops a lone `-bash-3.2#`
 prompt. Light text on a dark background needs no extra step, because tesseract
 inverts each line it finds. A frame larger than 1280x800 is enlarged less, so
 a 4K display does not cost more than the default. If the binary is not on
-`PATH` the call fails with a message telling you to install tesseract-ocr. A
-region whose origin lies outside the image is an error; a region that runs
-past the edge is clipped.
+`PATH` the call fails with a message telling you to install tesseract-ocr.
+If Tesseract fails, the error includes its exit status and any diagnostic
+text from stderr. A region must start inside the image and have positive
+width and height. vmlab clips a region that runs past the edge.
 DOC
 
   p <<'DOC'
