@@ -29,6 +29,8 @@ use crate::labd::vm::VmInstance;
 use crate::qemu::resolve::KeyStore;
 use crate::scripting::OutputSink;
 
+mod assets;
+
 /// Stop the build VM and reject disks from guests cut off by the stop ladder.
 pub(crate) async fn shutdown_for_seal(vm: &VmInstance) -> Result<()> {
     match vm.stop_ladder(false).await? {
@@ -145,6 +147,7 @@ pub async fn build_template(
     // variants under helps nobody.
     check_build_names(def, version_override)?;
     let order = plan_variants(def, only_variants)?;
+    assets::check(def, root, only_variants.is_none(), &order).await?;
     if only_variants.is_some() {
         return build_onto_installed(
             def,
@@ -665,7 +668,7 @@ async fn build_variant(
     let first_boot = v.first_boot.as_ref().or(def.first_boot.as_ref());
     let first_boot_script = match first_boot {
         Some(path) => {
-            let full = root.join(path);
+            let full = assets::file(root, "first_boot", path)?;
             Some(
                 std::fs::read_to_string(&full)
                     .with_context(|| format!("reading first-boot script {}", full.display()))?,
@@ -1668,7 +1671,7 @@ async fn seal_base(
     // template root and baked in here (PRD §6.1).
     let first_boot_script = match base_first_boot(def) {
         Some(path) => {
-            let full = root.join(path);
+            let full = assets::file(root, "first_boot", path)?;
             Some(
                 std::fs::read_to_string(&full)
                     .with_context(|| format!("reading first-boot script {}", full.display()))?,
@@ -1695,18 +1698,24 @@ async fn seal_base(
     // variable store starts from it (§5.2) — the file the build booted with,
     // not the build VM's own store, which holds the build's boot entries.
     if let Some(KeyStore::File(path)) = &hw.key_store {
-        let from = root.join(path);
+        let from = match &def.secure_boot_vars {
+            Some(vars) => assets::file(root, "secure_boot_vars", vars)?,
+            None => path.clone(), // Inherited from the store.
+        };
         std::fs::copy(&from, staging.join(super::store::VARS_FILE))
             .with_context(|| format!("copying secure_boot_vars {}", from.display()))?;
     }
     // The m1n1 Mach-O the build booted is sealed beside the disk, so a
     // clone that names none boots the same (card #1676).
     if hw.board.is_some_and(|b| b.is_apple()) && !hw.is_macos() {
-        let from = root.join(
-            hw.m1n1
+        let from = match &def.m1n1 {
+            Some(path) => assets::file(root, "m1n1", path)?,
+            None => hw
+                .m1n1
                 .as_ref()
-                .context("a board = \"j274\" build without an m1n1 Mach-O to seal")?,
-        );
+                .context("a board = \"j274\" build without an m1n1 Mach-O to seal")?
+                .clone(),
+        };
         std::fs::copy(&from, staging.join(super::store::M1N1_FILE))
             .with_context(|| format!("copying the m1n1 Mach-O {}", from.display()))?;
     }
@@ -1820,8 +1829,8 @@ async fn resolve_artefact(src: &ArtefactSource, root: &Path, log: &OutputSink) -
     // provision paths), but the build runs from a separate work dir — rebase
     // relative paths onto `root` so QEMU can find them.
     let rebased = match src {
-        ArtefactSource::Path { path, span } if path.is_relative() => Some(ArtefactSource::Path {
-            path: root.join(path),
+        ArtefactSource::Path { path, span } => Some(ArtefactSource::Path {
+            path: assets::file(root, "source path", path)?,
             span: *span,
         }),
         _ => None,
@@ -3153,12 +3162,20 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
     /// The arguments of a build that is expected to be refused before it
     /// fetches or boots anything: an empty store and no controls.
     async fn refused_build(d: &crate::config::model::TemplateDef, version: Option<&str>) -> String {
+        refused_build_at(d, version, Path::new("/root")).await
+    }
+
+    async fn refused_build_at(
+        d: &crate::config::model::TemplateDef,
+        version: Option<&str>,
+        root: &Path,
+    ) -> String {
         let store_dir = tempfile::tempdir().unwrap();
         let store = TemplateStore::new(store_dir.path().to_path_buf());
         let profiles = crate::profiles::ProfileSet::shipped().unwrap();
         let err = super::build_template(
             d,
-            Path::new("/root"),
+            root,
             &store,
             &profiles,
             std::sync::Arc::new(|_| {}),
@@ -3171,6 +3188,72 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         .await
         .expect_err("the build must be refused");
         format!("{err:#}")
+    }
+
+    #[tokio::test]
+    async fn definition_assets_stay_under_the_template_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("template");
+        std::fs::create_dir(&root).unwrap();
+        for (field, block) in [
+            ("source path", r#"source "iso" { path = "/installer.iso" }"#),
+            ("provision", r#"source "scratch" {} provision "../p.ws" {}"#),
+            (
+                "disk from",
+                r#"source "scratch" {} disk "d" { from = "../d" }"#,
+            ),
+            (
+                "playbook",
+                r#"source "scratch" {} playbook "/p" { play = "p" }"#,
+            ),
+        ] {
+            let d = def(&format!(
+                r#"import <vmlab.wcl>
+template "t" {{ arch = "x86_64" version = "1" disk = 1GiB {block} }}"#
+            ));
+            let err = refused_build_at(&d, Some("1"), &root).await;
+            assert!(
+                err.contains(field) && err.contains("template root"),
+                "{err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn published_assets_and_variant_media_reject_outside_links() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("template");
+        std::fs::create_dir_all(root.join("files/nested")).unwrap();
+        std::fs::write(tmp.path().join("outside"), "fixture").unwrap();
+        symlink("../outside", root.join("link")).unwrap();
+        symlink("files", root.join("media")).unwrap();
+        let d = def(r#"import <vmlab.wcl>
+template "t" { arch = "x86_64" version = "1" disk = 1GiB source "scratch" {}
+  variant "a" { media { kind = "iso" from = "media" } }
+}"#);
+        let v = &d.variants[0];
+        super::assets::check(&d, &root, false, &[v]).await.unwrap();
+        symlink("../../link", root.join("files/nested/item")).unwrap();
+        let err = refused_build_at(&d, Some("1"), &root).await;
+        assert!(
+            err.contains("item") && err.contains("outside the template root"),
+            "{err}"
+        );
+
+        for block in [
+            r#"first_boot = "link""#,
+            r#"secure_boot = true secure_boot_vars = "link""#,
+            r#"variant "a" { first_boot = "link" }"#,
+        ] {
+            let d = def(&format!(
+                r#"import <vmlab.wcl>
+template "t" {{ arch = "x86_64" version = "1" disk = 1GiB source "scratch" {{}} {block} }}"#
+            ));
+            let err = refused_build_at(&d, Some("1"), &root).await;
+            assert!(err.contains("outside the template root"), "{err}");
+        }
     }
 
     /// The working directory is `<arch>-<name>-<version>` under the builds

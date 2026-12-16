@@ -129,6 +129,7 @@ struct InterruptState {
     epoch: u64,
     msi: Option<Arc<dyn MsiSink>>,
     intx: Option<Arc<dyn IrqLine>>,
+    command: u16,
     msix_enabled: bool,
     function_masked: bool,
     entries: Vec<MsixEntry>,
@@ -155,6 +156,7 @@ impl InterruptState {
             epoch: 0,
             msi,
             intx,
+            command: 0,
             msix_enabled: false,
             function_masked: false,
             entries: vec![MsixEntry::default(); num_queues + 1],
@@ -163,6 +165,35 @@ impl InterruptState {
             queue_vectors: vec![NO_VECTOR; num_queues],
             isr: 0,
             config_generation: 0,
+        }
+    }
+
+    fn write_command_byte(&mut self, index: usize, byte: u8) {
+        let mut bytes = self.command.to_le_bytes();
+        bytes[index] = byte;
+        self.command = u16::from_le_bytes(bytes) & 0x0507;
+        self.update_intx();
+    }
+
+    fn update_intx(&self) {
+        const INTX_DISABLE: u16 = 1 << 10;
+        if let Some(irq) = &self.intx {
+            irq.set_level(!self.msix_enabled && self.command & INTX_DISABLE == 0 && self.isr != 0);
+        }
+    }
+
+    /// A guest may have read ISR while the vectors were masked. Transfer
+    /// their causes to INTx once, without replaying them on MSI-X re-enable.
+    fn take_pending_vectors(&mut self) {
+        while self.pba != 0 {
+            let vector = self.pba.trailing_zeros() as u16;
+            self.pba &= self.pba - 1;
+            if vector == self.config_vector {
+                self.isr |= ISR_CONFIG_CHANGE;
+            }
+            if vector != self.config_vector || self.queue_vectors.contains(&vector) {
+                self.isr |= ISR_QUEUE_INTERRUPT;
+            }
         }
     }
 
@@ -189,8 +220,8 @@ impl InterruptState {
                     data: entry.data,
                 });
             }
-        } else if let Some(irq) = self.intx.clone() {
-            irq.set_level(true);
+        } else {
+            self.update_intx();
         }
     }
 
@@ -222,11 +253,7 @@ impl InterruptState {
     fn read_isr(&mut self) -> u8 {
         let value = self.isr;
         self.isr = 0;
-        if !self.msix_enabled
-            && let Some(irq) = &self.intx
-        {
-            irq.set_level(false);
-        }
+        self.update_intx();
         value
     }
 }
@@ -304,7 +331,6 @@ pub struct VirtioPciDevice {
     /// `DEVICE_NEEDS_RESET`, not zero.
     unsettled: bool,
     // PCI state the guest writes.
-    command: u16,
     bar4: u64,
     interrupt_line: u8,
     transitional: Option<LegacyPci>,
@@ -428,7 +454,6 @@ impl VirtioPciDevice {
             queue_cfg,
             activated: false,
             unsettled: false,
-            command: 0,
             bar4: 0,
             interrupt_line: 0,
             transitional: None,
@@ -544,11 +569,10 @@ impl VirtioPciDevice {
         int.epoch = int.epoch.wrapping_add(1);
         int.config_vector = NO_VECTOR;
         int.queue_vectors.fill(NO_VECTOR);
+        int.pba = 0;
         int.isr = 0;
         int.config_generation = 0;
-        if let Some(irq) = &int.intx {
-            irq.set_level(false);
-        }
+        int.update_intx();
         drop(int);
         self.device.reset();
         // Until the device confirms the reset the status is
@@ -842,11 +866,11 @@ impl VirtioPciDevice {
         let was_enabled = int.msix_enabled;
         int.msix_enabled = value & 0x8000 != 0;
         int.function_masked = value & 0x4000 != 0;
-        if int.msix_enabled && !was_enabled {
-            // MSI-X takes over from INTx.
-            if let Some(irq) = &int.intx {
-                irq.set_level(false);
-            }
+        if was_enabled && !int.msix_enabled {
+            int.take_pending_vectors();
+        }
+        if was_enabled != int.msix_enabled {
+            int.update_intx();
         }
         int.deliver_pending();
     }
@@ -883,14 +907,10 @@ impl PciDevice for VirtioPciDevice {
         }
         match reg * 4 {
             0x04 => {
-                let intx = {
-                    let int = self.int.lock();
-                    !int.msix_enabled && int.isr != 0 && int.intx.is_some()
-                };
-                // Status bits live in the upper half of the dword:
-                // capabilities list, and interrupt status while INTx is
-                // asserted.
-                (self.command as u32) | 0x0010_0000 | if intx { 0x0008_0000 } else { 0 }
+                let int = self.int.lock();
+                // PCI interrupt status reports pending INTx even while disabled.
+                let intx = !int.msix_enabled && int.isr != 0 && int.intx.is_some();
+                (int.command as u32) | 0x0010_0000 | if intx { 0x0008_0000 } else { 0 }
             }
             // The MSI-X capability dword (byte 0x40, reg 16).
             0x40 => {
@@ -947,11 +967,10 @@ impl PciDevice for VirtioPciDevice {
         for (i, byte) in data.iter().enumerate() {
             let addr = reg as u64 * 4 + offset + i as u64;
             match addr {
-                0x04 | 0x05 => {
-                    let shift = (addr - 4) * 8;
-                    self.command = (self.command & !(0xFF << shift)) | (*byte as u16) << shift;
-                    self.command &= 0x0507;
-                }
+                0x04 | 0x05 => self
+                    .int
+                    .lock()
+                    .write_command_byte((addr - 4) as usize, *byte),
                 0x20..=0x27 => {
                     let shift = (addr - 0x20) * 8;
                     self.bar4 = (self.bar4 & !(0xFF << shift)) | (*byte as u64) << shift;
@@ -1214,7 +1233,7 @@ impl Snapshot for VirtioPciDevice {
         out.push(self.negotiated.is_some() as u8);
         out.extend_from_slice(&self.negotiated.unwrap_or(0).to_le_bytes());
         out.extend_from_slice(&self.queue_select.to_le_bytes());
-        out.extend_from_slice(&self.command.to_le_bytes());
+        out.extend_from_slice(&int.command.to_le_bytes());
         out.extend_from_slice(&self.bar4.to_le_bytes());
         out.push(self.interrupt_line);
         out.extend_from_slice(&(self.queue_cfg.len() as u16).to_le_bytes());
@@ -1373,7 +1392,6 @@ impl VirtioPciDevice {
         self.negotiated = negotiated;
         self.queue_select = queue_select;
         self.queue_cfg = queue_cfg;
-        self.command = command;
         self.bar4 = bar4;
         self.interrupt_line = interrupt_line;
         if let (Some(legacy), Some((active, bar0, bar1, rom, pci_cfg))) =
@@ -1387,6 +1405,7 @@ impl VirtioPciDevice {
         }
         {
             let mut int = self.int.lock();
+            int.command = command;
             int.msix_enabled = msix_enabled;
             int.function_masked = function_masked;
             int.config_vector = config_vector;
@@ -1397,10 +1416,7 @@ impl VirtioPciDevice {
             int.pba = pba;
             int.isr = isr;
             int.config_generation = config_generation;
-            let intx_pending = !int.msix_enabled && int.isr != 0;
-            if let Some(irq) = &int.intx {
-                irq.set_level(intx_pending);
-            }
+            int.update_intx();
         }
         if let Some(negotiated) = self.negotiated {
             self.device.ack_features(negotiated);
@@ -1417,7 +1433,6 @@ impl VirtioPciDevice {
 impl crate::Resettable for VirtioPciDevice {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.virtio_reset();
-        self.command = 0;
         self.bar4 = 0;
         self.interrupt_line = 0;
         if let Some(legacy) = &mut self.transitional {
@@ -1427,13 +1442,13 @@ impl crate::Resettable for VirtioPciDevice {
             legacy.pci_cfg.fill(0);
         }
         let mut int = self.int.lock();
+        int.command = 0;
         int.msix_enabled = false;
         int.function_masked = false;
         int.entries.fill(MsixEntry {
             masked: self.transitional.is_some(),
             ..MsixEntry::default()
         });
-        int.pba = 0;
         Ok(())
     }
 }
@@ -1962,6 +1977,75 @@ mod tests {
         assert!(!*g.irq.level.lock());
         // The interrupt status bit in the PCI status register follows.
         assert_eq!(g.cfg32(0x04) & 0x0900_0000, 0); // cleared, cap list still set
+    }
+
+    #[test]
+    fn disabling_msix_restores_intx_for_unread_isr() {
+        let mut g = Guest::new();
+        let interrupt = TransportInterrupt::new(g.pci.int.clone());
+        interrupt.notify_config();
+        assert!(*g.irq.level.lock());
+        g.setup_msix();
+        assert!(!*g.irq.level.lock());
+        g.cfg16_write(0x42, 0);
+        assert!(*g.irq.level.lock());
+        assert_eq!(g.bar8_read(ISR_OFF), ISR_CONFIG_CHANGE);
+        assert!(!*g.irq.level.lock());
+    }
+
+    #[test]
+    fn disabling_msix_transfers_masked_vectors_once_after_isr_read() {
+        let mut g = Guest::new();
+        g.setup_msix();
+        g.cfg16_write(0x42, 0xc000);
+        g.bar16_write(common::MSIX_CONFIG, 1);
+        g.negotiate_and_activate(0);
+        let interrupt = TransportInterrupt::new(g.pci.int.clone());
+        interrupt.notify_queue(0);
+        interrupt.notify_config();
+        assert_eq!(g.bar32_read(0x4040), 3);
+        assert_eq!(g.bar8_read(ISR_OFF), 3);
+        g.cfg16_write(0x42, 0);
+        assert!(*g.irq.level.lock());
+        assert_eq!(g.bar8_read(ISR_OFF), 3);
+        assert!(!*g.irq.level.lock());
+        assert_eq!(g.bar32_read(0x4040), 0);
+        g.cfg16_write(0x42, 0x8000);
+        assert!(g.msi.messages.lock().is_empty());
+    }
+
+    #[test]
+    fn virtio_reset_discards_masked_vectors() {
+        let mut g = Guest::new();
+        g.setup_msix();
+        g.bar32_write(MSIX_TABLE_OFF + 12, 1);
+        g.negotiate_and_activate(0);
+        TransportInterrupt::new(g.pci.int.clone()).notify_queue(0);
+        assert_eq!(g.bar32_read(0x4040), 1);
+        g.bar8_write(common::DEVICE_STATUS, 0);
+        assert_eq!(g.bar32_read(0x4040), 0);
+        g.bar32_write(MSIX_TABLE_OFF + 12, 0);
+        assert!(g.msi.messages.lock().is_empty());
+    }
+
+    #[test]
+    fn intx_disable_gates_the_line_and_preserves_pending_status_across_restore() {
+        let mut g = Guest::new();
+        g.cfg_write(5, &[4]);
+        TransportInterrupt::new(g.pci.int.clone()).notify_queue(0);
+        assert!(!*g.irq.level.lock());
+        assert_ne!(g.cfg32(4) & 0x8_0000, 0);
+        let state = g.pci.save_state().unwrap();
+        g.cfg16_write(4, 0);
+        assert!(*g.irq.level.lock());
+        g.cfg16_write(4, 0x400);
+        assert!(!*g.irq.level.lock());
+        g.cfg16_write(4, 0);
+        g.pci.restore_state(&state).unwrap();
+        assert!(!*g.irq.level.lock());
+        assert_eq!(g.bar8_read(ISR_OFF), ISR_QUEUE_INTERRUPT);
+        g.cfg_write(5, &[0]);
+        assert!(!*g.irq.level.lock());
     }
 
     #[test]

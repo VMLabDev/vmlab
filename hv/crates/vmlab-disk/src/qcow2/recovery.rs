@@ -1,6 +1,6 @@
 //! Reconstruct dirty-image refcounts from reachable metadata, never from
-//! the old refcounts. Build replacement tables at EOF so recovery itself is
-//! restartable: only publish their header pointer after syncing the tables.
+//! the old refcounts. Keep the published tables intact until their
+//! replacements are synced so recovery itself is restartable.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::FileExt;
@@ -61,22 +61,47 @@ impl Qcow2Image {
             )?;
         }
 
-        let first = self.file.metadata()?.len().div_ceil(self.cluster_size);
+        // Reserve the published metadata during placement only. A zero
+        // count frees it in the new map without hiding any live reference.
+        let old = self.refcount_table_offset / self.cluster_size;
+        for cluster in old..old + u64::from(self.refcount_table_clusters) {
+            counts.entry(cluster).or_default();
+        }
+        let file_len = self.file.metadata()?.len();
+        for entry in &self.refcount_table {
+            let host = entry & OFFSET_MASK;
+            if host != 0 && host < file_len {
+                counts.entry(host / self.cluster_size).or_default();
+            }
+        }
+
+        let eof = file_len.div_ceil(self.cluster_size);
         let rbe = self.refblock_entries();
-        // Include the replacement table and blocks in their own coverage.
-        let mut blocks = first.div_ceil(rbe);
-        let (blocks, table_clusters) = loop {
+        // Find the first gap large enough for the whole replacement.
+        // Extending the file can itself require more refcount coverage.
+        let mut blocks = eof.div_ceil(rbe);
+        let (first, table_clusters) = loop {
             let table_clusters = (blocks * 8).div_ceil(self.cluster_size).max(1);
-            let needed = (first + table_clusters + blocks).div_ceil(rbe);
+            let span = table_clusters + blocks;
+            let mut first = 0;
+            for &cluster in counts.keys() {
+                if cluster >= first + span {
+                    break;
+                }
+                first = cluster + 1;
+            }
+            let needed = eof.max(first + span).div_ceil(rbe);
             if needed == blocks {
-                break (blocks, table_clusters);
+                break (first, table_clusters);
             }
             blocks = needed;
         };
         let table_offset = first * self.cluster_size;
         let block_start = first + table_clusters;
-        self.file
-            .set_len((block_start + blocks) * self.cluster_size)?;
+        let end = (block_start + blocks) * self.cluster_size;
+        if end > file_len {
+            self.file.set_len(end)?;
+        }
         self.count_range(
             &mut counts,
             table_offset,

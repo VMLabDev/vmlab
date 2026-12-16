@@ -116,7 +116,13 @@ fn handle(
             watch.fail_root_gone();
             return false;
         }
-        // A subdirectory: its parent's own event names it.
+        if mask.contains(AddWatchFlags::IN_UNMOUNT) {
+            // No parent event names the newly exposed tree. Reopen to watch
+            // it and treat missing files as unwitnessed, unlike an overflow.
+            watch.fail(format!("watch {}: {dir} was unmounted", watch.root_name));
+            return false;
+        }
+        // A moved or deleted subdirectory: its parent's own event names it.
         registry.forget_subtree(inotify, &dir);
         return true;
     }
@@ -229,5 +235,41 @@ fn describe(e: Errno) -> String {
             .to_string(),
         Errno::EMFILE => "out of inotify instances (fs.inotify.max_user_instances)".to_string(),
         other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mux::Mux;
+
+    #[test]
+    fn nested_unmount_breaks_watch_continuity() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("mounted")).unwrap();
+        let watch = Arc::new(Watch {
+            mux: Mux::new(std::io::sink()).for_channel(1),
+            id: 1,
+            root: root.path().to_owned(),
+            root_name: root.path().display().to_string(),
+            prune: vec![],
+            set: Default::default(),
+            credit: Default::default(),
+            stopped: Default::default(),
+            cancel: Default::default(),
+        });
+        let inotify = Inotify::init(InitFlags::IN_NONBLOCK).unwrap();
+        let mut registry = Registry::default();
+        registry
+            .add_tree(&inotify, &watch, String::new(), false)
+            .unwrap();
+        let root_wd = registry.by_path[""];
+        // Removing the watch gives us a real nameless event for the lost
+        // descriptor. Simulate the preceding unmount without mount privileges.
+        inotify.rm_watch(registry.by_path["mounted"]).unwrap();
+        let mut event = inotify.read_events().unwrap().pop().unwrap();
+        event.mask = AddWatchFlags::IN_UNMOUNT;
+        assert!(!handle(&watch, &inotify, &mut registry, root_wd, event));
+        assert!(watch.stopped());
     }
 }
