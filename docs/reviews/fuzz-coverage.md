@@ -242,7 +242,7 @@ P58). The reasons:
 | N1 | FUSE server over a temporary directory, in a bwrap sandbox (P1) | most hostile parser without a target | **Fixed in #2467** by T21, in `fuzz/` (the server and the file system compiled by their paths), `Reader`/`Writer::from_slices` behind `cfg(fuzzing)`, run R5 |
 | N2 | device models driven by a script of register writes over a guest-memory image: virtio-blk (P2), AHCI and IDE (P11, P12), xHCI and UHCI (P14, P15), virtio-gpu 2D (P6), e1000 RX and TSO (P18) | guest memory walkers, several with `unsafe` | **Storage part fixed in #2562** by T24 (AHCI), T25 (IDE) and T26 (virtio-blk), in `fuzz/` with one harness shape (`storage_fuzzing.rs`), runs R9 to R11, faults D6 and D7. Left: xHCI and UHCI (P14, P15), virtio-gpu 2D (P6), e1000 RX and TSO (P18) |
 | N3 | agent channel records (P44) | guest input on every file transfer and every sync | **Fixed in #2326** by T19 |
-| N4 | vmstate decode and each device's `restore_state` (P28) | a template can carry a vmstate | **Fixed in #2594** by T27 (`snapshot_format`) and T28 (`device_state`), runs R12 and R13. Left: the models of the other machines (aarch64, riscv64, Raspberry Pi, Apple), e1000, the virtio-pci transport and the other virtio devices |
+| N4 | vmstate decode and each device's `restore_state` (P28) | a template can carry a vmstate | **Fixed in #2594** by T27 (`snapshot_format`) and T28 (`device_state`), runs R12 to R14, fault D8. Left: the models of the other machines (aarch64, riscv64, Raspberry Pi, Apple), e1000, the virtio-pci transport and the other virtio devices |
 | N5 | layer flatten and template unpack (P61, P63) | registry tar with hostile paths | **Fixed in #2410** by T20 |
 | N6 | recorder core and RFB client (P50, P51) | guest-influenced through QEMU | **Fixed in #2499** by T22 and T23, in `fuzz/`, `VncClient` generic over its stream, runs R6 and R7 |
 | N7 | X11 setup (P48), NAT TCP state machine (P39), legacy C agent (P70) | see the list | medium each |
@@ -275,6 +275,9 @@ inputs up to 1 MiB.
 | R9 | `ahci` | 0f072c4b | 1811 s | 16 445 121 | 1646 | 1133 files, 4.5 MiB | 0, 0, 0 |
 | R10 | `ide` | 0f072c4b | 1815 s | 4 055 702 | 2274 | 1382 files, 5.4 MiB | 0, 0, 0 |
 | R11 | `virtio_blk` | 0f072c4b | 1813 s | 38 921 141 | 1196 | 1172 files, 4.6 MiB | 0, 0, 0 |
+| R12 | `snapshot_format`, no fork | 9241502a | 1801 s | 27 923 754 | 1054 | 512 files, 2.0 MiB | 0, 0, 0 |
+| R13 | `device_state`, no fork, stopped by D8 | 9241502a | 520 s | 910 777 | 8914 | replaced by R14's | 1 (D8), 0, 0 |
+| R14 | `device_state`, D8 fixed, on R13's corpus | d0055a60 | 1819 s | 6 225 023 | 9377 | 10 925 files, 43 MiB | 0, 0, 0 |
 
 R5 ran on 2026-12-16 with the same command and `FUZZ_TARGETS=fuse`, so
 inside the bwrap sandbox of `scripts/fuzz.sh`, in a user scope with
@@ -308,6 +311,27 @@ and R10 still grew in their last minutes (R9 1620 to 1646 edges after
 AHCI and IDE. R11 was flat at 1196 edges from 1127 s. `ide` is the slowest
 of the three: its data-port bursts move a sector a word at a time.
 
+R12 to R14 ran on 2026-12-17 one target at a time, in a user unit with
+`MemoryMax=24G`, beside other work on helios (a load of 10 to 44). R12 and
+R13 ran without `-fork=2 -ignore_crashes=1 -ignore_ooms=1
+-ignore_timeouts=1`, by a mistake in the script that started them: one
+process, which stops at the first fault, with the same limits. R12 found no
+fault; its coverage was flat at 1054 edges from about 620 s. R13 stopped
+after 520 s on D8. R14 ran with the command above on the fix, on top of
+R13's corpus and that of a run of 40 s on the first, partial fix
+(07e9a527b), stopped when it found a crash that the whole fix also clears.
+R14 found no crash, no hang, no out-of-memory and no breach of the oracle. Its coverage still grew in its last minutes (9321 edges at
+1344 s, 9377 at 1776 s), so a longer run can reach more of the models.
+`device_state` is slower than the stream: about 1900 inputs a second over
+two workers, each building its model, against 15 500 for `snapshot_format`.
+Before them, a 60 s smoke run of `snapshot_format` stopped on a fault of
+its own oracle, not of vmlab-hv: the re-encoding compared the minor
+version, which a load accepts whatever it is and the encoder writes as this
+build's. The test `a_stream_of_another_minor_version_encodes_again` holds
+that input. D2 was already fixed in `next` (4d010783b) before these runs: both
+counts are bounded by the bytes that remain, and R12 found no large
+allocation.
+
 R3 does not count for the config blob: the checked-in `template-config` seed
 lacked the required `created` field, so R3 very likely had no input that parsed as a config
 blob, and `TemplateConfig::vars` and `into_meta` were not reached in any
@@ -337,11 +361,17 @@ removes:
 /home/vmlab/src/stc/fuzz-corpus/card-2562/reproducers/
 /home/vmlab/src/stc/fuzz-corpus/card-2562/smoke.log     (the run that found D7)
 /home/vmlab/src/stc/fuzz-corpus/card-2562/run-r9-r11.log
+/home/vmlab/src/stc/fuzz-corpus/card-2594/snapshot_format/
+/home/vmlab/src/stc/fuzz-corpus/card-2594/device_state/
+/home/vmlab/src/stc/fuzz-corpus/card-2594/reproducers/
+/home/vmlab/src/stc/fuzz-corpus/card-2594/smoke.log     (the run that found the oracle fault)
+/home/vmlab/src/stc/fuzz-corpus/card-2594/run-r12-r13.log
+/home/vmlab/src/stc/fuzz-corpus/card-2594/run-r14.log
 ```
 
 To continue a run from a kept corpus, copy it to
 `$CARGO_TARGET_DIR/fuzz-runs/<target>/corpus/` before `just fuzz`. They are
-not in the repository: 37 MiB in 8555 files. The checked-in seeds are the
+not in the repository: 84 MiB in about 20 000 files. The checked-in seeds are the
 hand-written ones under `fuzz/corpus/` and those `scripts/fuzz-seeds.py`
 generates.
 
@@ -359,9 +389,9 @@ What a clean run says, and what it does not:
 
 ## 5. Findings
 
-No run of the table produced a crash artifact (D7 came from a smoke run
-before R11). For card #382: one defect was found by reading the code
-while writing the list and then reproduced with the new target (D1). Three
+Up to R11 no run of the table produced a crash artifact (D7 came from a
+smoke run before R11). R13 found D8. For card #382: one defect was found
+by reading the code while writing the list and then reproduced with the new target (D1). Three
 more were seen by reading and are not reproduced (D2 to D4): each needs a
 target that does not exist yet. Nothing is fixed in this card: no fix is one
 line.
@@ -398,7 +428,12 @@ line.
   seeds. A target finds a decompression bomb only with a low RSS limit or
   with an explicit assertion on the unpacked size.
 
-### D2 (draft card, not reproduced): a vmstate can ask for a huge allocation
+### D2 (fixed in 4d010783b): a vmstate can ask for a huge allocation
+
+Fixed in `next` before #2594 by 4d010783b: `walk_ram_regions` refuses a
+region count the stream cannot hold and `decode_msrs` a count that is not
+the section's length. R12 found no large allocation.
+
 
 - Kind: bug, security. Priority suggestion: P3.
 - Where: `decode_ram_regions`, `hv/crates/vmlab-hv-vmm/src/snapshot/format.rs:322`,
@@ -513,6 +548,28 @@ through a fixed buffer). T22 reaches each of these, and R6 found no fault.
   such a queue and expects the call to return.
 - Not fixed here: the in-process virtio-fs device has the same loop
   (`virtio/fs/device.rs`, `Some(true) => continue`), by reading.
+
+### D8 (fixed in #2594): the Apple SMC saves a state that its restore refuses
+
+- Kind: bug. Found by T28 in R13, after 520 s: the oracle that a saved state
+  restores.
+- Where: `data_write`, `vmlab-hv-devices/src/applesmc.rs`. The length byte of
+  a read or write command was stored before the check that it is the key's
+  length. A refused one ends the command, but its value stayed in the state,
+  and `restore_state` refuses a length past 32.
+- Who controls it: the guest, with one length byte past 32 on the SMC's
+  data port (a macOS guest has the SMC). The snapshot taken after it does
+  not restore.
+- Reproducer: `/home/vmlab/src/stc/fuzz-corpus/card-2594/reproducers/device_state-crash-0fe773048adcf4955061b30c3fd5af1dc558e8da`
+  on helios (sha256
+  `4b503b8c90279ca211dd13507862ebee2045c74b2f935c58e73f5514fa4dfcb2`).
+  Built from the fix, `device_state -runs=1` on it exits 0.
+- Fix: the length is kept only when the key takes it. The test
+  `a_refused_length_leaves_a_state_that_restores` (`applesmc.rs`) sends one
+  for three keys and restores what it saves. `restore_state` also refuses a
+  transfer whose cursor is at or past its length, which no guest reaches and
+  which would make every later access move the cursor on: the test
+  `a_transfer_with_no_bytes_left_does_not_restore`.
 
 ### Other notes for the lead
 
