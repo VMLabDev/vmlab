@@ -229,22 +229,17 @@ fn run() -> Result<()> {
     // Interactive terminal/exec sessions (vmlab-agent) join the workload's
     // PID and mount namespaces, then chroot into its rootfs. Respawned via
     // the reaper if it ever dies.
-    if let Some(agent_pid) = spawn_agent(&spec, &env, Some(child.as_raw() as u32)) {
+    let setns_pid = child.as_raw() as u32;
+    if let Some(mut exit) = reaper.spawn(|| spawn_agent(&spec, &env, Some(setns_pid))) {
         let spec = spec.clone();
         let env = env.clone();
         let reaper = reaper.clone();
-        let setns_pid = child.as_raw() as u32;
         thread::spawn(move || {
-            let mut pid = agent_pid;
-            loop {
-                let exit = reaper.subscribe(pid.as_raw());
-                if exit.recv().is_err() {
-                    return;
-                }
+            while exit.recv().is_ok() {
                 eprintln!("vmlab-cinit: vmlab-agent died; respawning");
                 thread::sleep(Duration::from_millis(500));
-                match spawn_agent(&spec, &env, Some(setns_pid)) {
-                    Some(p) => pid = p,
+                match reaper.spawn(|| spawn_agent(&spec, &env, Some(setns_pid))) {
+                    Some(rx) => exit = rx,
                     None => return,
                 }
             }
@@ -301,13 +296,12 @@ fn run() -> Result<()> {
     // Sole waitpid(-1) caller: routes non-container exits (healthcheck runs,
     // a dying vmlab-agent) through the reaper, breaks when the container is done.
     let code = loop {
-        match waitpid(None::<Pid>, None) {
+        match reaper.reap() {
             Ok(status) => {
-                if let Some((pid, code)) = reap::exit_code(&status) {
-                    if pid == child.as_raw() {
-                        break code;
-                    }
-                    reaper.route(pid, code);
+                if let Some((pid, code)) = reap::exit_code(&status)
+                    && pid == child.as_raw()
+                {
+                    break code;
                 }
             }
             Err(Errno::EINTR) => {}
