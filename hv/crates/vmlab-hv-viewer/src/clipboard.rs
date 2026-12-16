@@ -105,8 +105,17 @@ impl LabClipboard {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Both,
+    HostToGuest,
+    GuestToHost,
+}
+
 #[derive(Default)]
 pub struct Bridge {
+    mode: Mode,
     focused: bool,
     last_host: Option<String>,
     last_guest: Option<String>,
@@ -180,13 +189,44 @@ impl Bridge {
     ) -> anyhow::Result<()> {
         // Host changes win if both selections changed between polls. Remember remote
         // writes too, so the next host read does not echo the same text to the guest.
-        let host_has_text = match host.get() {
+        if self.mode != Mode::GuestToHost
+            && (self.send_host(host, lab)? || self.mode == Mode::HostToGuest)
+        {
+            return Ok(());
+        }
+        if self
+            .last_poll
+            .is_none_or(|when| now.saturating_duration_since(when) >= Duration::from_secs(1))
+        {
+            let text = lab.get()?;
+            // The first sample after focus, a host write or loss of host text
+            // is a baseline. A delayed or reformatted echo is not a new copy.
+            if self.last_guest.as_ref().is_some_and(|last| last != &text)
+                && self.last_host.as_ref() != Some(&text)
+            {
+                host.set(text.clone())?;
+                self.last_host = Some(text.clone());
+            }
+            self.last_guest = Some(text);
+            self.last_poll = Some(now);
+        }
+        Ok(())
+    }
+
+    fn send_host(
+        &mut self,
+        host: &mut impl HostClipboard,
+        lab: &mut LabClipboard,
+    ) -> anyhow::Result<bool> {
+        match host.get() {
             Ok(text) => {
                 if self.last_host.as_ref() != Some(&text) {
                     lab.set(&text)?;
                     self.last_host = Some(text);
+                    self.last_guest = None;
+                    self.last_poll = None;
+                    return Ok(true);
                 }
-                true
             }
             Err(error)
                 if matches!(
@@ -197,26 +237,10 @@ impl Bridge {
                 if self.last_host.take().is_some() {
                     self.last_guest = None;
                 }
-                false
             }
             Err(error) => return Err(error),
-        };
-        if self
-            .last_poll
-            .is_none_or(|when| now.saturating_duration_since(when) >= Duration::from_secs(1))
-        {
-            let text = lab.get()?;
-            // With no host text, establish a guest baseline before allowing
-            // a later guest copy to replace the host selection.
-            let guest_changed = self.last_guest.as_ref().is_some_and(|last| last != &text);
-            if (host_has_text || guest_changed) && self.last_host.as_ref() != Some(&text) {
-                host.set(text.clone())?;
-                self.last_host = Some(text.clone());
-            }
-            self.last_guest = Some(text);
-            self.last_poll = Some(now);
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -244,7 +268,13 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn start(mut lab: LabClipboard) -> io::Result<Self> {
+    pub fn start(options: &crate::Options) -> io::Result<Option<Self>> {
+        let (Some(mode), Some(socket), Some(machine)) =
+            (options.clipboard, &options.lab_socket, &options.machine)
+        else {
+            return Ok(None);
+        };
+        let mut lab = LabClipboard::new(socket, machine.clone());
         Self::spawn(move |receiver| {
             let mut host = match arboard::Clipboard::new() {
                 Ok(host) => host,
@@ -253,7 +283,10 @@ impl Worker {
                     return;
                 }
             };
-            let mut bridge = Bridge::default();
+            let mut bridge = Bridge {
+                mode,
+                ..Bridge::default()
+            };
             loop {
                 match receiver.recv_timeout(Duration::from_millis(100)) {
                     Ok(focused) => bridge.focus(focused),
@@ -268,6 +301,7 @@ impl Worker {
                 }
             }
         })
+        .map(Some)
     }
 
     fn spawn(run: impl FnOnce(Receiver<bool>) + Send + 'static) -> io::Result<Self> {
@@ -366,6 +400,58 @@ mod tests {
         fn set(&mut self, text: String) -> anyhow::Result<()> {
             self.text = text;
             Ok(())
+        }
+    }
+
+    #[test]
+    fn one_way_modes_only_use_the_allowed_requests() {
+        for mode in [Mode::HostToGuest, Mode::GuestToHost] {
+            let directory = tempfile::tempdir().unwrap();
+            let path = directory.path().join("lab.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let server = std::thread::spawn(move || {
+                for text in ["old", "new"] {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut line = String::new();
+                    BufReader::new(&stream).read_line(&mut line).unwrap();
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    if mode == Mode::HostToGuest {
+                        assert_eq!(request["cmd"], "machine.clipboard_set");
+                        assert_eq!(request["args"]["text"], "host");
+                    } else {
+                        assert_eq!(request["cmd"], "machine.clipboard_get");
+                    }
+                    let reply = json!({"type":"resp", "id":request["id"], "ok":text});
+                    writeln!(stream, "{reply}").unwrap();
+                    if mode == Mode::HostToGuest {
+                        break;
+                    }
+                }
+            });
+            let mut host = Host {
+                text: "host".into(),
+                blocked: mode == Mode::GuestToHost,
+            };
+            let mut lab = LabClipboard::new(path, "vm".into());
+            let mut bridge = Bridge {
+                mode,
+                ..Bridge::default()
+            };
+            bridge.focus(true);
+            let now = Instant::now();
+            bridge.tick(now, &mut host, &mut lab).unwrap();
+            assert_eq!(host.text, "host");
+            assert_eq!(lab.id, 1);
+            bridge
+                .tick(now + Duration::from_secs(1), &mut host, &mut lab)
+                .unwrap();
+            if mode == Mode::GuestToHost {
+                assert_eq!(host.text, "new");
+            } else {
+                assert_eq!(lab.id, 1);
+                assert_eq!(host.text, "host");
+            }
+            server.join().unwrap();
         }
     }
 
@@ -495,6 +581,8 @@ mod tests {
         assert!(bridge.take_recovery());
         assert!(!bridge.take_recovery());
         assert!(bridge.retry_at.is_none());
+        assert_eq!(lab.id, 3, "a successful set must end the pass");
+        bridge.tick(Instant::now(), &mut host, &mut lab).unwrap();
         server.join().unwrap();
         assert!(temporary(&anyhow::Error::from(arboard::Error::Unknown {
             description: io::Error::from_raw_os_error(libc::EAGAIN).to_string()
