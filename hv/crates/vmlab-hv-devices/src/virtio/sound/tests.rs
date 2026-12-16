@@ -883,10 +883,11 @@ fn tx_message_larger_than_the_buffer_is_not_copied_whole() {
     assert_eq!(host.pcm(), period_pcm(0x33));
 }
 
-/// Review virtio-devices F5: an rx message with more room than a period is
-/// filled with one period, which is all the banked time pays for.
+/// Review virtio-devices F5: an rx message with more room than the buffer
+/// the guest negotiated is not filled. The guest picks the chain's length,
+/// and aliased descriptors make a huge one cost it nothing.
 #[test]
-fn rx_message_larger_than_a_period_pulls_one_period() {
+fn rx_message_larger_than_the_buffer_is_not_filled() {
     let host = PacedHost::with_script(vec![period_pcm(0x61)]);
     let mut g = Guest::new(Arc::new(host.clone()), true);
     g.negotiate();
@@ -902,11 +903,65 @@ fn rx_message_larger_than_a_period_pulls_one_period() {
     g.submit(VQ_RX, &descriptors);
     g.advance(period_time());
     assert_eq!(g.used_idx(VQ_RX), 1);
-    assert_eq!(host.pulls(), [1024]);
-    assert_eq!(g.used_entry(VQ_RX, 0).1, 1024 + 8);
-    assert_eq!(g.read_bytes(0x80000, 1024), period_pcm(0x61));
+    assert!(host.pulls().is_empty(), "pulled {:?}", host.pulls());
+    assert_eq!(g.used_entry(VQ_RX, 0).1, 8);
     let status = g.read_bytes(base + 0x1000, 4);
-    assert_eq!(status, S_OK.to_le_bytes());
+    assert_eq!(status, S_IO_ERR.to_le_bytes());
+
+    // The queue still serves a message of the negotiated size.
+    g.rx(1, 1, 1024);
+    g.advance(period_time());
+    assert_eq!(g.used_idx(VQ_RX), 2);
+    assert_eq!(g.rx_payload(1, 1024), (period_pcm(0x61), (S_OK, 0)));
+}
+
+/// Review virtio-devices N10: an rx message is filled whole, so the status
+/// lands right after the data the used length counts, also for a buffer of
+/// part frames (its tail is silence) or of more than a period.
+#[test]
+fn rx_status_follows_the_counted_data() {
+    let host = PacedHost::with_script(vec![vec![0x71; 2048], vec![0x72; 1024]]);
+    let mut g = Guest::new(Arc::new(host.clone()), true);
+    g.negotiate();
+    g.setup_queues();
+    g.start_streams();
+
+    // 1022 bytes: 255 frames and half of one.
+    g.rx(0, 1, 1022);
+    g.advance(period_time());
+    assert_eq!(g.used_idx(VQ_RX), 1);
+    assert_eq!(g.used_entry(VQ_RX, 0).1, 1022 + 8);
+    let (pcm, status) = g.rx_payload(0, 1022);
+    assert_eq!(status, (S_OK, 0));
+    assert_eq!(pcm[..1020], vec![0x71; 1020][..]);
+    assert_eq!(pcm[1020..], [0, 0], "a part frame is silence");
+}
+
+/// Review virtio-devices N10: an rx message of more than a period is filled
+/// whole and pays for all of its frames, so the next one waits for the
+/// clock to cover them.
+#[test]
+fn rx_message_of_two_periods_pays_for_both() {
+    let host = PacedHost::with_script(vec![vec![0x81; 2048], period_pcm(0x82)]);
+    let mut g = Guest::new(Arc::new(host.clone()), true);
+    g.negotiate();
+    g.setup_queues();
+    g.start_streams();
+
+    g.rx(0, 1, 2048);
+    g.rx(1, 1, 1024);
+    g.advance(period_time());
+    assert_eq!(g.used_idx(VQ_RX), 1);
+    assert_eq!(host.pulls(), [2048]);
+    assert_eq!(g.used_entry(VQ_RX, 0).1, 2048 + 8);
+    assert_eq!(g.rx_payload(0, 2048), (vec![0x81; 2048], (S_OK, 0)));
+
+    // The second period of the first message is still owed.
+    g.advance(period_time());
+    assert_eq!(g.used_idx(VQ_RX), 1, "the clock has not paid the debt");
+    g.advance(period_time());
+    assert_eq!(g.used_idx(VQ_RX), 2);
+    assert_eq!(g.rx_payload(1, 1024), (period_pcm(0x82), (S_OK, 0)));
 }
 
 #[test]
@@ -1155,8 +1210,8 @@ fn snapshot_restores_both_frame_credits_and_fraction() {
     {
         let mut device = g.device.lock();
         for (i, stream) in device.streams.iter_mut().enumerate() {
-            stream.due_frames = 11 + i as u64;
-            stream.tx_credit = 23 + i as u64;
+            stream.due_frames = 11 + i as i64;
+            stream.tx_credit = -23 - i as i64;
             stream.fraction = 345_678_901 + i as u64;
         }
     }
@@ -1170,8 +1225,8 @@ fn snapshot_restores_both_frame_credits_and_fraction() {
         }
         device.restore_state(&state).unwrap();
         for (i, stream) in device.streams.iter().enumerate() {
-            assert_eq!(stream.due_frames, 11 + i as u64);
-            assert_eq!(stream.tx_credit, 23 + i as u64);
+            assert_eq!(stream.due_frames, 11 + i as i64);
+            assert_eq!(stream.tx_credit, -23 - i as i64, "a debt survives");
             assert_eq!(stream.fraction, 345_678_901 + i as u64);
         }
     }
@@ -1392,4 +1447,109 @@ fn shared_handle_is_a_virtio_device_of_type_25() {
     assert_eq!(handle.queue_max_sizes(), &[64, 64, 64, 64]);
     assert_eq!(handle.config_len(), 16);
     assert_eq!(handle.state_id(), "virtio-snd@x");
+}
+
+/// Review virtio-devices N10: a period of one frame does not let long
+/// messages pass the playback pacing. Each message pays for all of its
+/// frames, into debt, and the next one waits for the clock to pay it.
+#[test]
+fn a_one_frame_period_does_not_pass_the_playback_pacing() {
+    let host = PacedHost::default();
+    let mut g = Guest::new(Arc::new(host.clone()), false);
+    g.negotiate();
+    g.setup_queues();
+    // S16 stereo: one frame is 4 bytes.
+    assert_eq!(g.set_params(0, 4096, 4), S_OK);
+    assert_eq!(g.pcm_command(R_PCM_PREPARE, 0), S_OK);
+    assert_eq!(g.pcm_command(R_PCM_START, 0), S_OK);
+    for slot in 0..4 {
+        g.tx(slot, 0, &period_pcm(0x40 + slot as u8));
+    }
+
+    // One frame of machine time at a time, the host always empty.
+    let frame = Duration::from_nanos(20_834);
+    for _ in 0..8 {
+        host.drain(1 << 20);
+        g.advance(frame);
+    }
+    assert_eq!(
+        g.used_idx(VQ_TX),
+        1,
+        "eight frames of time paid for one 256-frame message"
+    );
+
+    // The rest of the first message's 256 frames, then one more frame.
+    host.drain(1 << 20);
+    g.advance(Duration::from_nanos(20_834 * 248));
+    assert_eq!(g.used_idx(VQ_TX), 1);
+    host.drain(1 << 20);
+    g.advance(frame);
+    assert_eq!(g.used_idx(VQ_TX), 2);
+    assert_eq!(host.pcm(), [period_pcm(0x40), period_pcm(0x41)].concat());
+}
+
+/// Review virtio-devices N10: a device reset does not unpause a paused
+/// machine's sound card. A snapshot load resets devices while the machine
+/// is held paused.
+#[test]
+fn reset_keeps_the_machine_pause() {
+    let host = PacedHost::default();
+    let mut g = Guest::new(Arc::new(host.clone()), false);
+    g.negotiate();
+    g.setup_queues();
+    g.device.lock().set_paused(true);
+    g.bar8_write(DEVICE_STATUS, 0);
+    g.negotiate();
+    g.setup_queues();
+    g.start_streams();
+    g.tx(0, 0, &period_pcm(0x21));
+    g.advance(Duration::from_secs(1));
+    assert_eq!(g.used_idx(VQ_TX), 0, "a paused machine completes nothing");
+    assert!(host.pcm().is_empty(), "a paused machine plays nothing");
+
+    g.device.lock().set_paused(false);
+    g.advance(period_time());
+    assert_eq!(g.used_idx(VQ_TX), 1);
+}
+
+/// Review virtio-devices N10: between `quiesce` and `resume_snapshot` the
+/// device touches neither guest memory nor its accumulators, from the
+/// clock or from a queue kick; the held kick is served on resume.
+#[test]
+fn quiesce_holds_the_clock_and_the_kicks_until_resume() {
+    use crate::PciSnapshot;
+
+    let host = PacedHost::with_script(vec![period_pcm(0x55)]);
+    let mut g = Guest::new(Arc::new(host.clone()), true);
+    g.negotiate();
+    g.setup_queues();
+    g.start_streams();
+    g.tx(0, 0, &period_pcm(0x33));
+    g.rx(0, 1, 1024);
+    let control_done = g.used_idx(VQ_CONTROL);
+    let before = g.device.lock().save_state().unwrap();
+
+    PciSnapshot::quiesce(&mut g.pci);
+    g.advance(Duration::from_secs(1));
+    g.tx(1, 0, &period_pcm(0x34));
+    let answer = g.pcm_command(R_PCM_STOP, 1);
+    assert_eq!(answer, 0, "quiesced: the control request is not answered");
+    assert_eq!(g.used_idx(VQ_CONTROL), control_done);
+    assert_eq!(g.used_idx(VQ_TX), 0, "quiesced: no completion");
+    assert_eq!(g.used_idx(VQ_RX), 0);
+    assert!(host.pcm().is_empty());
+    assert!(host.pulls().is_empty());
+    // The saved state is the state at the quiesce, whatever ran since.
+    assert_eq!(g.device.lock().save_state().unwrap(), before);
+
+    // The held kick runs at resume: the control request is answered.
+    PciSnapshot::resume_snapshot(&mut g.pci);
+    assert_eq!(g.used_idx(VQ_CONTROL), control_done + 1);
+    assert_eq!(g.read_bytes(CTRL_RESP, 4), S_OK.to_le_bytes());
+    // The machine time of the quiesce was not banked: playback needs the
+    // clock again.
+    assert_eq!(g.used_idx(VQ_TX), 0);
+    g.advance(period_time());
+    assert_eq!(g.used_idx(VQ_TX), 1);
+    assert_eq!(host.pcm(), period_pcm(0x33));
 }

@@ -12,8 +12,10 @@
 //! is an elapsed-period notification paced by real playback, and the
 //! `latency_bytes` in every status is the host seam's answer at that
 //! moment. A started input stream banks machine time — the machine clock
-//! calls [`VirtioSnd::advance`] — and fills one rx message per
-//! `period_bytes` of it, straight from the host source. Time without rx
+//! calls [`VirtioSnd::advance`] — and, once a period of it is banked,
+//! fills the next rx message whole, straight from the host source. Each
+//! message in either direction pays for all of its frames, into a debt the
+//! clock pays off before the next one moves. Time without rx
 //! buffers is discarded rather than charged to a later refill. After a
 //! clock stall, capture drops missed periods instead of bursting them
 //! into the guest's ring.
@@ -173,12 +175,17 @@ struct Stream {
     params: Option<PcmParams>,
     host: Option<HostStream>,
     /// Capture only: whole frames of machine time owed by the host source.
-    due_frames: u64,
+    /// Below zero after a message longer than the time banked for it: the
+    /// next message waits until the clock has paid that debt.
+    due_frames: i64,
     /// Playback only: whole frames of machine time the stream may deliver.
     /// Without it a fast guest would free-run its own ring: completions are
     /// elapsed-period notifications, so they may only advance at the rate
-    /// the machine clock banks, never faster than real playback.
-    tx_credit: u64,
+    /// the machine clock banks, never faster than real playback. Every
+    /// delivered message pays for all of its frames, so the credit goes
+    /// below zero when a message is longer than a period: a guest cannot
+    /// pass the pacing with a small `period_bytes` and long messages.
+    tx_credit: i64,
     /// Playback only: bytes of the PCM of the message at the head of the tx
     /// queue that the host sink already took. Not zero only while the sink
     /// had no room for the rest of that message.
@@ -206,7 +213,16 @@ pub struct VirtioSnd {
     /// records (VIRTIO_SND_D_INPUT). The capture stream only exists with
     /// the microphone on, which is the audio plan's D1 requirement.
     streams: Vec<Stream>,
+    /// The machine is not running (`AudioClock::set_paused`). The machine's
+    /// run state, not the guest's: a device reset keeps it.
     paused: bool,
+    /// A snapshot holds the device between `quiesce` and `resume_snapshot`:
+    /// neither the clock nor a queue kick touches guest memory or the
+    /// stream accumulators while its state and RAM are captured or loaded.
+    quiesced: bool,
+    /// Queue kicks that arrived while quiesced, one bit per queue, served
+    /// by `resume_snapshot`.
+    held_kicks: u8,
 }
 
 impl VirtioSnd {
@@ -230,6 +246,8 @@ impl VirtioSnd {
                 .map(|_| Stream::default())
                 .collect(),
             paused: false,
+            quiesced: false,
+            held_kicks: 0,
         }
     }
 
@@ -540,7 +558,7 @@ impl VirtioSnd {
                     && self
                         .streams
                         .first()
-                        .is_none_or(|s| s.tx_credit < period_frames)
+                        .is_none_or(|s| s.tx_credit < period_frames as i64)
                 {
                     break;
                 }
@@ -614,10 +632,11 @@ impl VirtioSnd {
                         }
                         if offset == 0 && take != 0 {
                             // The message pays for all of its frames when
-                            // its first part plays. Only delivered audio
-                            // spends the credit; a cancelled message never
-                            // reaches the speaker.
-                            let frames = (total / frame_bytes) as u64;
+                            // its first part plays, into debt if it is longer
+                            // than the credit. Only delivered audio spends
+                            // the credit; a cancelled message never reaches
+                            // the speaker.
+                            let frames = (total / frame_bytes) as i64;
                             stream.tx_credit = stream.tx_credit.saturating_sub(frames);
                         }
                         budget = budget.saturating_sub(take / frame_bytes);
@@ -639,7 +658,7 @@ impl VirtioSnd {
                 break;
             }
             self.streams[0].tx_offset = 0;
-            let written = complete_message(&mem, &chain, code, latency, None);
+            let written = complete_message(&mem, &chain, code, latency);
             let _ = self
                 .queues
                 .get_mut(VQ_TX)
@@ -667,7 +686,9 @@ impl VirtioSnd {
                 .is_ok_and(|idx| idx.0 == queue.next_avail())
             {
                 // Time without queued audio cannot pay for future periods.
-                self.streams[0].tx_credit = 0;
+                // A debt stays: that audio is still playing.
+                let credit = &mut self.streams[0].tx_credit;
+                *credit = (*credit).min(0);
             }
         }
         let want = used_any
@@ -705,8 +726,7 @@ impl VirtioSnd {
                 let Some(params) = stream.params else { break };
                 if stream.state != PcmState::Started
                     || stream.host.is_none()
-                    || (stream.due_frames as usize)
-                        < params.period_bytes as usize / params.format.frame_bytes()
+                    || stream.due_frames < params.period_frames() as i64
                 {
                     break;
                 }
@@ -756,42 +776,56 @@ impl VirtioSnd {
             let started = capture_exists
                 && self.streams[1].state == PcmState::Started
                 && self.streams[1].host.is_some();
-            let fill = if !started || all || !header_ok || u32::from_le_bytes(header) != 1 {
-                0
-            } else if let Some(params) = self.streams[1].params {
+            let params = if capture_exists {
+                self.streams[1].params
+            } else {
+                None
+            };
+            // A message is filled only for the started capture stream, and
+            // never when it is longer than the buffer the guest negotiated
+            // (as on tx): the guest picks the chain's length, and aliased
+            // descriptors make it cost nothing.
+            let fill = !all
+                && started
+                && header_ok
+                && u32::from_le_bytes(header) == 1
+                && params
+                    .is_some_and(|p| capacity <= (p.buffer_bytes as usize).min(PCM_MESSAGE_MAX));
+            // §5.14.6.8.2: the device fills the buffer totally, and the
+            // used length is the data plus the status, so the status lands
+            // right after the data the length counts. The message pays for
+            // all of its frames, into debt when it is longer than the time
+            // banked. Bytes short of a whole frame are silence.
+            let mut recorded = None;
+            if fill
+                && let Some(params) = params
+                && let Some(HostStream::Capture(source)) = self.streams[1].host.as_mut()
+            {
                 let frame_bytes = params.format.frame_bytes();
-                // One message carries one period: that is what the banked
-                // time paid for, however much room the chain claims.
-                let room = capacity
-                    .min(params.period_bytes as usize)
-                    .min(PCM_MESSAGE_MAX);
-                let frames = room / frame_bytes;
-                let mut pcm = vec![0u8; frames * frame_bytes];
-                match self.streams[1].host.as_mut() {
-                    Some(HostStream::Capture(source)) => {
-                        source.read_period(&mut pcm);
-                        let _ = writer.write_all(&pcm);
-                        self.streams[1].due_frames =
-                            self.streams[1].due_frames.saturating_sub(frames as u64);
-                        frames * frame_bytes
+                let frames = capacity / frame_bytes;
+                if frames > 0 {
+                    let mut data = vec![0u8; capacity];
+                    source.read_period(&mut data[..frames * frame_bytes]);
+                    let latency = source.latency_bytes();
+                    if writer.write_all(&data).is_ok() {
+                        let stream = &mut self.streams[1];
+                        stream.due_frames = stream.due_frames.saturating_sub(frames as i64);
+                        recorded = Some(latency);
                     }
-                    _ => 0,
                 }
-            } else {
-                // Unreachable through the pacing gate: a started capture
-                // stream always carries parameters.
-                0
+            }
+            let written = match recorded {
+                Some(latency) => {
+                    let mut payload = [0u8; 8];
+                    payload[0..4].copy_from_slice(&S_OK.to_le_bytes());
+                    payload[4..8].copy_from_slice(&(latency as u32).to_le_bytes());
+                    let _ = writer.write_all(&payload);
+                    writer.bytes_written()
+                }
+                // Nothing recorded: the status alone, in the message's last
+                // buffer.
+                None => complete_message(&mem, &chain, S_IO_ERR, 0),
             };
-            let (code, latency) = if fill > 0 {
-                let latency = match self.streams[1].host.as_ref() {
-                    Some(HostStream::Capture(source)) => source.latency_bytes(),
-                    _ => 0,
-                };
-                (S_OK, latency)
-            } else {
-                (S_IO_ERR, 0)
-            };
-            let written = complete_message(&mem, &chain, code, latency, Some(fill as u32));
             let _ = self
                 .queues
                 .get_mut(VQ_RX)
@@ -816,7 +850,9 @@ impl VirtioSnd {
                 // No RX buffer held these frames. Carrying this time into
                 // a refill would complete fresh buffers immediately, which
                 // can wrap the driver's PCM pointer without visible progress.
-                self.streams[1].due_frames = 0;
+                // A debt stays: the last message took that time already.
+                let due = &mut self.streams[1].due_frames;
+                *due = (*due).min(0);
             }
         }
         if used_any
@@ -892,16 +928,16 @@ fn status(code: u32) -> Vec<u8> {
     code.to_le_bytes().to_vec()
 }
 
-/// Write the `virtio_snd_pcm_status` tail of an I/O message and return
-/// the byte count for the used ring: the status alone (tx), or the
-/// recorded frames plus it (rx). The status part is the message's last
-/// buffer, so it lands at the end of the chain's writable descriptors.
+/// Write the `virtio_snd_pcm_status` tail of an I/O message that carries
+/// no device-written data (every tx message, and an rx message that
+/// recorded nothing) and return the byte count for the used ring: the
+/// status alone. The status part is the message's last buffer, so it lands
+/// at the end of the chain's writable descriptors.
 fn complete_message(
     mem: &GuestMemory,
     chain: &virtio_queue::DescriptorChain<&GuestMemory>,
     code: u32,
     latency_bytes: usize,
-    recorded: Option<u32>,
 ) -> usize {
     let mut writer = match chain.clone().writer(mem) {
         Ok(writer) => writer,
@@ -925,7 +961,7 @@ fn complete_message(
             }
         };
         if written {
-            return 8 + recorded.unwrap_or(0) as usize;
+            return 8;
         }
     }
     writer.bytes_written()
@@ -937,7 +973,7 @@ fn complete_message(
 /// queue depth is its clock.
 impl AudioClock for VirtioSnd {
     fn advance(&mut self, elapsed: Duration) -> Result<(), DeviceError> {
-        if self.paused {
+        if self.paused || self.quiesced {
             return Ok(());
         }
         for stream in &mut self.streams {
@@ -947,7 +983,7 @@ impl AudioClock for VirtioSnd {
             let rate = stream.params.unwrap().format.rate;
             let frames = elapsed.as_nanos() * u128::from(rate) + u128::from(stream.fraction);
             stream.fraction = (frames % 1_000_000_000) as u64;
-            let frames = (frames / 1_000_000_000) as u64;
+            let frames = (frames / 1_000_000_000).min(i64::MAX as u128) as i64;
             // Capture banks what it is owed; playback banks what it may
             // deliver. Both accrue at the stream's frame rate, so guest
             // data never moves faster than real time in either direction.
@@ -960,12 +996,17 @@ impl AudioClock for VirtioSnd {
             } else {
                 &mut stream.tx_credit
             };
-            let period = stream.params.unwrap().period_frames() as u64;
+            let period = stream.params.unwrap().period_frames() as i64;
             let due = credit.saturating_add(frames);
             // Bound catch-up in both directions to one period. A burst can
             // wrap the guest's PCM pointer before it observes progress.
-            // Keep the remainder so regular ticks retain the frame rate.
-            *credit = due.min(period + due % period);
+            // Keep the remainder so regular ticks retain the frame rate. A
+            // debt is paid in full first.
+            *credit = if due > 0 {
+                due.min(period + due % period)
+            } else {
+                due
+            };
         }
         self.drain_tx(false);
         self.drain_rx(false);
@@ -1030,6 +1071,12 @@ impl VirtioDevice for VirtioSnd {
     }
 
     fn queue_notify(&mut self, index: u16) {
+        if self.quiesced {
+            if usize::from(index) < NUM_QUEUES {
+                self.held_kicks |= 1 << index;
+            }
+            return;
+        }
         match index as usize {
             VQ_CONTROL => self.drain_control(),
             VQ_TX => self.drain_tx(false),
@@ -1047,7 +1094,10 @@ impl VirtioDevice for VirtioSnd {
         for stream in &mut self.streams {
             *stream = Stream::default();
         }
-        self.paused = false;
+        // `paused` and `quiesced` stay: they are the machine's and the
+        // snapshot's, and a snapshot load resets devices while it holds a
+        // paused machine. Kicks of the queues just cleared are void.
+        self.held_kicks = 0;
     }
 }
 
@@ -1074,6 +1124,20 @@ const SNAPSHOT_MAGIC: u32 = u32::from_le_bytes(*b"VSND");
 /// here. A message the sink took a part of is still in the queue, and a
 /// restored device plays it from its start into the reopened stream.
 impl Snapshot for VirtioSnd {
+    fn quiesce(&mut self) {
+        self.quiesced = true;
+    }
+
+    fn resume_snapshot(&mut self) {
+        self.quiesced = false;
+        let held = std::mem::take(&mut self.held_kicks);
+        for index in 0..NUM_QUEUES as u16 {
+            if held & (1 << index) != 0 {
+                self.queue_notify(index);
+            }
+        }
+    }
+
     fn state_id(&self) -> String {
         self.id.clone()
     }
@@ -1243,8 +1307,8 @@ impl Snapshot for VirtioSnd {
             };
             stream.params = params;
             stream.host = None;
-            stream.due_frames = u64::from_le_bytes(b[17..25].try_into().unwrap());
-            stream.tx_credit = u64::from_le_bytes(b[25..33].try_into().unwrap());
+            stream.due_frames = i64::from_le_bytes(b[17..25].try_into().unwrap());
+            stream.tx_credit = i64::from_le_bytes(b[25..33].try_into().unwrap());
             stream.fraction = u64::from_le_bytes(b[33..41].try_into().unwrap());
             // A stream that was past PREPARE reopens its host stream. The
             // one discarded capture period is the audio plan's snapshot
@@ -1312,6 +1376,12 @@ impl VirtioDevice for SoundPci {
 }
 
 impl Snapshot for SoundPci {
+    fn quiesce(&mut self) {
+        self.device.lock().quiesce();
+    }
+    fn resume_snapshot(&mut self) {
+        self.device.lock().resume_snapshot();
+    }
     fn state_id(&self) -> String {
         self.device.lock().state_id()
     }

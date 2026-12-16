@@ -85,7 +85,11 @@ page cmd_container {
     Stops one container through its ladder. The first rung asks the
     container's init over the control channel to signal the entrypoint and
     power off once it exits, waiting the image's stop grace (default 10
-    seconds) plus 15 seconds. The second rung is a shutdown through the guest
+    seconds) plus 15 seconds. A stop during setup powers off the guest
+    without starting the workload or idle agent. In idle mode, init sends
+    SIGTERM to the agent and session processes and gives them the grace
+    period to exit before killing any survivors and powering off.
+    The second rung is a shutdown through the guest
     agent, and the last a hard kill. `--force` kills at once. Only the named
     container stops; its dependents keep running. Nothing is printed on
     success.
