@@ -2406,7 +2406,7 @@ pub(super) mod tests {
     #[test]
     fn a_blob_scanout_stride_is_bounded_by_its_width() {
         // Common pitch alignments pass.
-        for width in [1, 64, 1280, 1366, 1920, 2560, 3840] {
+        for width in [1u32, 64, 1280, 1366, 1920, 2560, 3840] {
             for align in [64u32, 256, 4096] {
                 let stride = (width * 4).next_multiple_of(align);
                 assert!(stride <= max_scanout_stride(width), "{width} {align}");
