@@ -434,11 +434,9 @@ code states. They are listed so that the lead can decide.
 - N1. Fixed by card #2550. The C loop measures elapsed milliseconds between
   idle announcements with `GetTickCount` on Windows. The POSIX test simulates
   16 ms ticks across counter wrap and checks for a second NUL at 1008 ms.
-- N2. `guest/build-agent-legacy.sh` links the DOS build with
-  `wlink system dos32a` and no `option stack`. With N8 of card #438 (the
-  JSON parser recurses up to 256 levels) the question there stays open:
-  which stack the DOS build has was not found out. The host sends no deep
-  message.
+- N2. Fixed in #2572. `guest/build-agent-legacy.sh` requests a 64 KiB
+  DOS/32A stack with `option stack=65536`. The depth limit in `json.c`
+  bounds simultaneous `parse_value` calls to nine (guest-agents N8).
 - N3. The `COMMAND.COM` fallback on DOS (`plat_dos.c:147-170`, `232-237`):
   the exit code is that of `system`, which for MS-DOS `COMMAND.COM` is 0
   also for "Bad command or file name". Only spaces are quoted, so `>`, `<`

@@ -768,6 +768,12 @@ The vmlab guest agent (`vmlab-agent`, one multiplexed virtio-serial channel — 
 
 **The legacy tier.** A profile names the agent channel's device with `agent_transport`: `"virtio-serial"` (the default, above), `"isa-serial"`, or `"none"` (no agent is possible; the guest is screen-driven and never reports ready). With `isa-serial` the same host socket is wired to a 16550 UART on COM1, the serial console log moves to COM2, and the guest runs **`vmlab-agent-legacy`** (`guest/agent-legacy`): the same wire protocol, in C89 because Rust has no supported target for NT4 through XP/2003, Windows 9x/ME or DOS. It advertises two features, `exec` and `set_time` (§7.3), and refuses every other open by name on the channel that asked, so every surface degrades truthfully — readiness, `vmlab exec`, `os_info` and the stop ladder work; a terminal, `vmlab cp` and `repair-agent` say what is missing. A `logon` on an exec is refused: nothing in that tier mints one. Two limits are deliberate: QEMU times UART transmit to the baud rate (about 11 KB/s at 115200), which is why no file transfer is offered; and DOS runs one program at a time, so on DOS the agent is the foreground program, output arrives after the command exits, stdin is acknowledged and discarded, and the agent answers nothing else while a command runs. The bootstrap ISO carries the three legacy builds (`legacy/nt`, `legacy/9x`, `legacy/dos`, 8.3-safe because DOS reads no Joliet) with an install script each; `install.cmd` defers to the NT one on a 4.x/5.x kernel. A Linux guest too old for virtio-serial needs no C agent: `vmlab-agent` takes COM1 itself when the VM has no virtio-serial controller, with its full feature set at serial speed. **TempleOS** joins the tier in its own language (`guest/agent-templeos`): HolyC, compiled by the guest, one task polling the same UART and advertising `exec` alone. A command there *is* HolyC source, which `ExePrint` compiles and runs. It cannot ride the bootstrap ISO, because TempleOS reads no ISO 9660 and has no network, so the one way in is the screen: `vmlab::templeos_agent_script()` returns the source as statements to type, and the provision that types them registers the agent in `~/MakeHome.HC.Z`, which `StartOS.HC` includes at every later boot. A command's output is captured by a hook the agent adds to the kernel's StdOut key-device chain, ahead of the DolDoc one: while a command runs it claims whatever the agent's task prints, which needs no window or document, and the DolDoc markup is reduced to the text the screen would show. A compile error or an uncaught exception is exit code 1 with the OS's own report as the output.
 
+The legacy C agent accepts up to eight nested JSON objects or arrays,
+counting the root. Channel IDs and available output credit fit in 32 unsigned
+bits. An overflowing window adjustment reports an error and leaves credit
+unchanged. Windows rejects invalid UTF-8, including overlong sequences,
+before converting exec arguments, environment entries and paths.
+
 On ISA serial the host waits for the agent's NUL announcement before sending
 its hello, so console text on COM1 does not trigger a reply during serial
 mouse detection. The C agent announces on its first idle pass and about once
@@ -1175,6 +1181,12 @@ For VNC, an explicit `viewer` in host config connects directly to the VNC unix s
 
 **Native viewer for vmlab-hv.** Machine status reports `hypervisor` as `qemu` or `vmlab`. For a vmlab-hv VM, `vmlab console` and `gui = true` on `up` and template builds prefer `vmlab-hv-viewer`, passing `--display <display.sock>` and `--machine <name>`. The binary comes from `host.vmlab_hv_viewer`, else beside the configured `host.vmlab_hv`, then on `PATH`. A missing binary prints an installation notice and falls back to the VNC selection above. `host.viewer_release_chord` optionally supplies `--release-chord`; otherwise the viewer keeps its default left Ctrl+Alt. The viewer waits for the display socket, reconnects across guest reboots, and selects shared memory under WSLg itself. QEMU viewers are unchanged, and `--tcp` explicitly selects the VNC bridge on either hypervisor. Screenshots and recording keep their existing shared-memory consumers.
 
+Clicking the native viewer enables keyboard input until the release chord
+or focus loss. If the desktop refuses capture, host shortcuts remain active
+and the guest receives keys delivered to the focused window. When the viewer
+cannot open a pidfd for the display server, it watches the socket alone and
+allows five seconds after disconnect for a replacement server to connect.
+
 Native clipboard sharing is off by default, including for `gui = true`.
 Only `vmlab console --clipboard` passes the lab socket and enables two-way
 text sharing for that window. Use `--clipboard=host-to-guest` or
@@ -1359,7 +1371,11 @@ writable layer. Both the survey and the pass that writes the merged tar
 verify each full decompressed layer against the image config's `diff_id`.
 Config reaches the guest as a
 `ContainerSpec` pushed over the ctl channel (the virtio-serial port that also
-carries lifecycle events and stop/resync commands). Host commands, including
+carries lifecycle events and stop/resync commands). The host rejects an
+incompatible first `boot` announcement. On the same connection it ignores
+later announcements with a different version and answers matching replays
+with the spec. Event lines may contain up to 64 KiB before the newline.
+The host skips longer events and continues reading. Host commands, including
 the spec, are limited to 4 MiB of JSON per line including the newline. The
 host refuses larger commands and cinit skips oversized lines through the
 next newline. Volumes attach as

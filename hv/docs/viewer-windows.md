@@ -251,9 +251,15 @@ old desktop persisting during that gap. Configure and reconnect now clear
 imports, cursor images, and repaint images immediately. Waiting pixels are
 black, with a waiting title and the host cursor restored.
 
+If the desktop refuses keyboard capture, clicking still forwards the keys
+delivered to the focused window. The title indicates that host shortcuts
+remain enabled. The release chord and focus loss both stop forwarding.
+
 The reader also accepts a replacement hypervisor process at the same configured
 socket. A pidfd detects process exit, then allows a five-second restart grace
-period before exiting if no replacement appears. This replaces the old
+period before exiting if no replacement appears. When the server PID is
+invisible or pidfd_open fails, the reader monitors the socket alone and
+starts the same grace period on disconnect. This replaces the old
 original-PID restriction. A real helper process rebinds the socket in the Xvfb
 test, which checks the same native window, cleared pixels, reused surface IDs,
 resumed pixels, and key/button releases. An independent reader test kills one

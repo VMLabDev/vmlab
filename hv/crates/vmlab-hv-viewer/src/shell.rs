@@ -61,6 +61,21 @@ fn frame_failure(kind: SurfaceKind, error: &anyhow::Error) -> FrameFailure {
     }
 }
 
+// A click enables guest input even when the desktop keeps its shortcuts.
+fn enable_keyboard(
+    input: &mut crate::input::Input,
+    grab: Result<KeyboardGrab>,
+) -> Option<KeyboardGrab> {
+    input.grab();
+    match grab {
+        Ok(keyboard) => Some(keyboard),
+        Err(error) => {
+            eprintln!("forwarding focused keys without a host grab: {error:#}");
+            None
+        }
+    }
+}
+
 impl App {
     fn fail(&mut self, event_loop: &ActiveEventLoop, result: Result<()>) {
         if let Err(error) = result {
@@ -110,8 +125,10 @@ impl App {
             self.options.machine.as_deref().unwrap_or("vmlab-hv"),
             if !self.shown_frame {
                 "waiting for display"
-            } else if self.core.as_ref().is_some_and(|core| core.input.grabbed) {
+            } else if self.keyboard.is_some() {
                 "keyboard grabbed"
+            } else if self.core.as_ref().is_some_and(|core| core.input.grabbed) {
+                "keyboard active (host shortcuts enabled)"
             } else {
                 "click to grab keyboard"
             },
@@ -142,17 +159,14 @@ impl App {
     }
 
     fn grab(&mut self) -> Result<()> {
-        if self.core.as_ref().is_none_or(|core| !core.input.can_grab()) {
+        let Some(core) = &mut self.core else {
+            return Ok(());
+        };
+        if !core.input.can_grab() {
             return Ok(());
         }
         let window = self.window.as_ref().context("window not ready")?;
-        let keyboard = KeyboardGrab::new(window)?;
-        self.keyboard = Some(keyboard);
-        self.core
-            .as_mut()
-            .context("display not connected")?
-            .input
-            .grab();
+        self.keyboard = enable_keyboard(&mut core.input, KeyboardGrab::new(window));
         self.update_cursor();
         self.title();
         Ok(())
@@ -543,6 +557,37 @@ pub fn run(options: Options) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_host_grab_still_forwards_until_release_or_focus_loss() {
+        let mut input = crate::input::Input::new("ctrl+alt").unwrap();
+        for lose_focus in [false, true] {
+            assert!(input.key(30, true).is_empty());
+            input.key(30, false);
+            let grab = enable_keyboard(&mut input, Err(anyhow::anyhow!("no inhibitor")));
+            assert!(grab.is_none());
+            assert_eq!(
+                input.key(30, true),
+                [Message::Key {
+                    qcode: "a".into(),
+                    down: true,
+                }]
+            );
+            let released = if lose_focus {
+                input.focus_lost()
+            } else {
+                input.key(29, true);
+                input.key(56, true)
+            };
+            assert!(released.contains(&Message::Key {
+                qcode: "a".into(),
+                down: false,
+            }));
+            assert!(!input.grabbed);
+            input.key(29, false);
+            input.key(56, false);
+        }
+    }
 
     #[test]
     fn a_surface_too_large_for_the_gpu_keeps_the_viewer_open() {
