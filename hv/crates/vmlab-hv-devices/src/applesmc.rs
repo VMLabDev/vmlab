@@ -105,7 +105,6 @@ impl AppleSmc {
             }
         } else if s.argument == 4 {
             s.argument += 1;
-            s.length = value;
             let valid = if s.command == 0x12 {
                 (u32::from_be_bytes(s.key) as usize) < KEYS.len() && value == 4
             } else {
@@ -117,10 +116,13 @@ impl AppleSmc {
                     }
                 })
             };
+            // The length is kept only when it is the key's: a refused one
+            // ends the command, and a saved state holds no length past 32.
             if !valid {
                 s.error = 0x84;
                 s.status = 0;
             } else {
+                s.length = value;
                 s.status = if s.command == 0x11 { 4 } else { 5 };
             }
         } else if s.command == 0x11 {
@@ -389,6 +391,22 @@ mod tests {
         smc.reset().unwrap();
         request(&mut smc, 0x10, b"MSSD", 1);
         assert_eq!(read(&mut smc, 0), 3);
+    }
+
+    /// Found by the fuzz target `device_state` (card #2594): a guest that
+    /// sent a length byte past 32 for a key it may not read left that
+    /// length in the state, and the snapshot it took did not restore.
+    #[test]
+    fn a_refused_length_leaves_a_state_that_restores() {
+        let mut smc = AppleSmc::new(&"FAKE".repeat(16)).unwrap();
+        for (command, key) in [(0x10, *b"ABCD"), (0x11, *b"#KEY"), (0x10, *b"OSK0")] {
+            request(&mut smc, command, &key, 0x40);
+            assert_eq!(read(&mut smc, 4), 0);
+            assert_eq!(read(&mut smc, 0x1e), 0x84);
+            let saved = smc.save_state().unwrap();
+            smc.restore_state(&saved).unwrap();
+            assert_eq!(smc.save_state().unwrap(), saved);
+        }
     }
 
     /// Found by the fuzz target `device_state` (card #2594): a state whose
