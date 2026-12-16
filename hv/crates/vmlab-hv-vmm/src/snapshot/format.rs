@@ -198,11 +198,7 @@ pub trait Input {
     /// The next `len` bytes, handed to `each` in pieces in order, each
     /// with its offset into the `len` bytes. `len` is checked against the
     /// stream before the first piece.
-    fn pieces(
-        &mut self,
-        len: u64,
-        each: &mut Pieces<'_>,
-    ) -> Result<(), Self::Error>;
+    fn pieces(&mut self, len: u64, each: &mut Pieces<'_>) -> Result<(), Self::Error>;
 
     fn u8(&mut self) -> Result<u8, Self::Error> {
         Ok(self.bytes(1)?[0])
@@ -252,11 +248,7 @@ impl Input for Reader<'_> {
         Ok(self.take(len)?.to_vec())
     }
 
-    fn pieces(
-        &mut self,
-        len: u64,
-        each: &mut Pieces<'_>,
-    ) -> Result<(), FormatError> {
+    fn pieces(&mut self, len: u64, each: &mut Pieces<'_>) -> Result<(), FormatError> {
         let len = usize::try_from(len).map_err(|_| ends_early())?;
         each(0, self.take(len)?).map_err(FormatError::Corrupt)
     }
@@ -367,11 +359,7 @@ where
         Ok(out)
     }
 
-    fn pieces(
-        &mut self,
-        len: u64,
-        each: &mut Pieces<'_>,
-    ) -> Result<(), E> {
+    fn pieces(&mut self, len: u64, each: &mut Pieces<'_>) -> Result<(), E> {
         self.check(len)?;
         let mut done = 0;
         while done < len {
