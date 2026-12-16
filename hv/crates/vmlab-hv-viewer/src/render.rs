@@ -22,6 +22,8 @@ struct Gpu {
     surface_api: ash::khr::surface::Instance,
     surface: vk::SurfaceKHR,
     dmabuf: bool,
+    /// `maxImageDimension2D`: the widest and tallest image the device makes.
+    max_image: u32,
 }
 
 impl Gpu {
@@ -93,6 +95,10 @@ impl Gpu {
                     .first()
                     .copied()
                     .context("no Vulkan graphics/present queue")?;
+                let max_image = instance
+                    .get_physical_device_properties(physical)
+                    .limits
+                    .max_image_dimension2_d;
                 let available = instance.enumerate_device_extension_properties(physical)?;
                 let has = |name: &CStr| {
                     available
@@ -125,9 +131,9 @@ impl Gpu {
                     None,
                 )?;
                 let queue = device.get_device_queue(family, 0);
-                Ok((physical, family, dmabuf, device, queue))
+                Ok((physical, family, dmabuf, device, queue, max_image))
             })();
-            let (physical, family, dmabuf, device, queue) = match result {
+            let (physical, family, dmabuf, device, queue, max_image) = match result {
                 Ok(result) => result,
                 Err(error) => {
                     if surface != vk::SurfaceKHR::null() {
@@ -147,6 +153,7 @@ impl Gpu {
                 surface_api,
                 surface,
                 dmabuf,
+                max_image,
             }))
         }
     }
@@ -180,6 +187,40 @@ impl Drop for Gpu {
             self.instance.destroy_instance(None);
         }
     }
+}
+
+/// A guest surface wider or taller than the device's `maxImageDimension2D`.
+/// The viewer cannot show it, and it says so and stays open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TooLarge {
+    pub width: u32,
+    pub height: u32,
+    pub limit: u32,
+}
+
+impl std::fmt::Display for TooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the guest display is {}x{}, larger than this GPU's image limit of {}x{}; \
+             set a smaller guest resolution",
+            self.width, self.height, self.limit, self.limit
+        )
+    }
+}
+
+impl std::error::Error for TooLarge {}
+
+/// Refuse a surface the device cannot hold before any image is made for it.
+fn fits(limit: u32, width: u32, height: u32) -> Result<(), TooLarge> {
+    if width > limit || height > limit {
+        return Err(TooLarge {
+            width,
+            height,
+            limit,
+        });
+    }
+    Ok(())
 }
 
 struct Image {
@@ -1072,6 +1113,15 @@ impl Renderer {
             self.recreate(size.width, size.height)?;
         }
         if let (Some(surface), Some(_)) = (surface, frame)
+            && let Err(error) = fits(self.gpu.max_image, surface.width, surface.height)
+        {
+            // Show nothing rather than the last mode's picture.
+            self.imports.clear();
+            self.repaint = None;
+            self.surface = None;
+            return Err(error.into());
+        }
+        if let (Some(surface), Some(_)) = (surface, frame)
             && self.surface != Some(surface.id)
         {
             self.imports.clear();
@@ -1380,6 +1430,36 @@ impl Drop for Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_surface_past_the_image_limit_is_refused_by_size() {
+        assert_eq!(fits(8192, 8192, 8192), Ok(()));
+        for (width, height) in [(8193, 600), (800, 8193)] {
+            let error = fits(8192, width, height).unwrap_err();
+            assert_eq!(
+                error,
+                TooLarge {
+                    width,
+                    height,
+                    limit: 8192
+                }
+            );
+            assert!(error.to_string().contains("image limit of 8192x8192"));
+        }
+    }
+
+    #[test]
+    fn the_gpu_reports_its_image_limit() {
+        let gpu = match Gpu::new(None, false) {
+            Ok(gpu) => gpu,
+            Err(error) => {
+                eprintln!("SKIP Vulkan limits: {error:#}");
+                return;
+            }
+        };
+        // Vulkan requires at least 4096.
+        assert!(gpu.max_image >= 4096, "{}", gpu.max_image);
+    }
     use std::os::fd::FromRawFd;
 
     #[link(name = "gbm")]

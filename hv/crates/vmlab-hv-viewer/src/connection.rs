@@ -6,7 +6,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use vmlab_hv_display::{Capabilities, Client, Message, Packet};
@@ -61,9 +61,52 @@ fn connect(path: &Path) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
+/// Packets handed to the event loop and not yet dropped by it. At this many
+/// the reader stops reading, so the server's writer waits on the socket and
+/// its next message carries the latest cursor and frame state: a guest that
+/// changes its cursor faster than the viewer draws cannot grow the queue.
+const IN_FLIGHT: usize = 32;
+
+/// The count of packets in flight, shared by the reader and its tickets.
+#[derive(Clone, Default)]
+struct Credit(Arc<(Mutex<usize>, Condvar)>);
+
+impl Credit {
+    /// Wait for room for one more packet. `None` when the connection is
+    /// dropped while it waits.
+    fn take(&self, cancelled: &mpsc::Receiver<()>) -> Option<Ticket> {
+        let (count, freed) = &*self.0;
+        let mut held = count.lock().unwrap();
+        while *held >= IN_FLIGHT {
+            if cancelled.try_recv().is_ok() {
+                return None;
+            }
+            held = freed
+                .wait_timeout(held, Duration::from_millis(50))
+                .unwrap()
+                .0;
+        }
+        *held += 1;
+        Some(Ticket(self.clone()))
+    }
+}
+
+/// One packet's place in flight, given back when the event that carries it
+/// is dropped, handled or not.
+pub(crate) struct Ticket(Credit);
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let (count, freed) = &*(self.0).0;
+        *count.lock().unwrap() -= 1;
+        freed.notify_one();
+    }
+}
+
 pub(crate) enum Event {
     Connected(u64, Arc<Client>),
-    Packet(u64, Packet),
+    /// Keep the ticket until the packet is handled.
+    Packet(u64, Packet, Ticket),
     Disconnected(u64, io::Error),
     Gone,
     Failed(io::Error),
@@ -183,6 +226,7 @@ impl Connection {
         let thread = std::thread::Builder::new()
             .name("viewer-display".into())
             .spawn(move || {
+                let credit = Credit::default();
                 let mut source = initial;
                 let mut generation = 0;
                 let startup_deadline = Instant::now() + startup_timeout;
@@ -266,6 +310,9 @@ impl Connection {
                     }
                     let active = source.take().unwrap();
                     let error = loop {
+                        let Some(ticket) = credit.take(&cancelled) else {
+                            return;
+                        };
                         if cancelled.try_recv().is_ok() {
                             return;
                         }
@@ -306,7 +353,7 @@ impl Connection {
                         });
                         match packet {
                             Ok(packet) => {
-                                if !notify(Event::Packet(generation, packet)) {
+                                if !notify(Event::Packet(generation, packet, ticket)) {
                                     return;
                                 }
                             }
@@ -505,7 +552,8 @@ mod tests {
                 Packet {
                     message: Message::LedState { mask: 4 },
                     ..
-                }
+                },
+                _
             )
         ));
         drop(resumed);
@@ -521,6 +569,51 @@ mod tests {
         let start = Instant::now();
         drop(connection);
         assert!(start.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_reader_stops_while_the_event_loop_holds_its_packets() {
+        let directory = tempfile::tempdir().unwrap();
+        let (client, server) = initial();
+        let (sender, events) = mpsc::channel();
+        let _connection = Connection::from_client(
+            directory.path().join("display.sock"),
+            client,
+            move |event| sender.send(event).is_ok(),
+        )
+        .unwrap();
+        for mask in 0..IN_FLIGHT as u32 + 8 {
+            send(&server, &Message::LedState { mask }, &[]).unwrap();
+        }
+        let mut held = Vec::new();
+        for _ in 0..IN_FLIGHT {
+            held.push(events.recv_timeout(Duration::from_secs(3)).unwrap());
+        }
+        // The rest wait in the socket, not in the queue.
+        assert!(matches!(
+            events.recv_timeout(Duration::from_millis(200)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        // Handling one packet lets exactly one more through, in order.
+        held.remove(0);
+        let next = events.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(matches!(
+            &next,
+            Event::Packet(0, Packet { message: Message::LedState { mask }, .. }, _)
+                if *mask == IN_FLIGHT as u32
+        ));
+        assert!(matches!(
+            events.recv_timeout(Duration::from_millis(200)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        ));
+        held.clear();
+        drop(next);
+        for _ in 0..7 {
+            assert!(matches!(
+                events.recv_timeout(Duration::from_secs(3)).unwrap(),
+                Event::Packet(0, ..)
+            ));
+        }
     }
 
     #[test]
