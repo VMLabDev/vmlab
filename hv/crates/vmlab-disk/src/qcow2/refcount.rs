@@ -187,13 +187,24 @@ impl Qcow2Image {
         }
     }
 
-    /// Grow the in-memory refcount table (entries) so index `len` is
-    /// addressable, growing the file region when the entries no longer fit.
+    /// Enforce the open-time limit before growth or recovery allocates a
+    /// replacement table. Every supported cluster size divides the limit.
+    pub(super) fn refcount_table_size_clusters(&self, entries: u64) -> Result<u64> {
+        if entries > super::MAX_REFCOUNT_TABLE_BYTES / 8 {
+            return Err(Error::Unsupported(format!(
+                "refcount table too large ({entries} entries)"
+            )));
+        }
+        Ok((entries * 8).div_ceil(self.cluster_size).max(1))
+    }
+
+    /// Grow the in-memory refcount table to hold at least `len` entries,
+    /// growing the file region when the entries no longer fit.
     fn ensure_refcount_table_len(&mut self, len: u64) -> Result<()> {
         if len <= self.refcount_table.len() as u64 {
             return Ok(());
         }
-        let region_clusters = (len * 8).div_ceil(self.cluster_size).max(1);
+        let region_clusters = self.refcount_table_size_clusters(len)?;
         if region_clusters > self.refcount_table_clusters as u64 {
             self.grow_refcount_table_region(region_clusters)?;
         }
@@ -525,6 +536,15 @@ impl Qcow2Image {
 mod tests {
     use super::super::{ReadSource, testsupport};
     use crate::DiskImage;
+
+    #[test]
+    fn refcount_table_size_includes_the_limit() {
+        let (_dir, img) = testsupport::blank(8 << 20);
+        let bytes = super::super::MAX_REFCOUNT_TABLE_BYTES;
+        let clusters = img.refcount_table_size_clusters(bytes / 8).unwrap();
+        assert_eq!(clusters * img.cluster_size, bytes);
+        assert!(img.refcount_table_size_clusters(bytes / 8 + 1).is_err());
+    }
 
     #[test]
     fn flush_preserves_free_scan_progress() {
