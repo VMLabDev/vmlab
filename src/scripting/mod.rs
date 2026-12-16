@@ -1129,7 +1129,8 @@ pub fn lab_module() -> Module {
             |h: &MachineHandle, text: String, delay_ms: i64| -> Result<(), String> {
                 let delay_ms = delay_ms.max(0) as u64;
                 script_duration("delay_ms", Duration::from_millis(delay_ms))?;
-                h.block(h.display()?.type_text(&text, delay_ms)).map_err(estr)
+                h.block(h.display()?.type_text(&text, delay_ms))
+                    .map_err(estr)
             },
         )
         .method(
