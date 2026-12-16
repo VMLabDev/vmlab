@@ -248,6 +248,9 @@ inputs up to 1 MiB.
 | R3 | `oci_document` | 7c86ddab | 1814 s | 172 928 072 | 5129 | 6627 files, replaced by R4's | 0, 0, 0 |
 | R4 | `oci_document`, seeds corrected | f7544746 | 1818 s | 138 115 476 | 5870 | 6837 files, 27 MiB | 0, 0, 0 |
 | R5 | `fuse`, in the bwrap sandbox | d419dbe0 | 1813 s | 2 217 673 | 2796 | 962 files, 3.8 MiB | 0, 0, 0 |
+| R6 | `rfb_client` | c0534be2 | 1838 s | 1 043 388 | 1556 | 407 files, 1.6 MiB | 0, 0, 0 |
+| R7 | `record_core`, before the fix of D5 | c0534be2 | 1844 s | 115 074 | 905 | 618 files, 2.5 MiB | 0, 0, 0 |
+| R8 | `record_core`, D5 fixed, on R7's corpus | 75fcd8bc | 1827 s | 125 870 | 899 | 675 files, 2.7 MiB | 0, 0, 0 |
 
 R5 ran on 2026-12-16 with the same command and `FUZZ_TARGETS=fuse`, so
 inside the bwrap sandbox of `scripts/fuzz.sh`, in a user scope with
@@ -256,6 +259,18 @@ and no reply carried the file outside it. It is about 600 sessions a second,
 each a fresh directory and up to 64 requests, so far fewer executions than the
 byte-slice targets. Its coverage still grew in its last minutes (2787 edges at
 1566 s), so a longer run can reach more.
+
+R6 to R8 ran on 2026-12-16 with the same command, one target at a time, in
+a user unit with `MemoryMax=24G`, beside a `just ci::check` for part of R6 and of R7.
+Both targets are slow for byte-slice targets. The likely cause, not
+measured: an input that admits a large screen makes the recorder core
+allocate and scale it, and `record_core` composes a frame for each interval
+of up to 10 s of its clock. R6 gained 9 edges after 1072 s. R7 found no
+fault in 30 minutes, D5 included, which the target reaches with an input of
+16 KiB (a 64x64 cursor and its pixels): the fuzzer did not build one. D5 was
+found by reading and reproduced with T23. R8 ran the same target on the fix,
+on top of R7's corpus, and found no fault. Its coverage was 899 edges from
+836 s on.
 
 R3 does not count for the config blob: the checked-in `template-config` seed
 lacked the required `created` field, so R3 very likely had no input that parsed as a config
@@ -275,6 +290,11 @@ removes:
 /home/vmlab/src/stc/fuzz-corpus/card-382/run-r4.log
 /home/vmlab/src/stc/fuzz-corpus/card-2467/fuse/
 /home/vmlab/src/stc/fuzz-corpus/card-2467/run-r5.log
+/home/vmlab/src/stc/fuzz-corpus/card-2499/rfb_client/
+/home/vmlab/src/stc/fuzz-corpus/card-2499/record_core/
+/home/vmlab/src/stc/fuzz-corpus/card-2499/reproducers/
+/home/vmlab/src/stc/fuzz-corpus/card-2499/run-r6-r7.log
+/home/vmlab/src/stc/fuzz-corpus/card-2499/run-r8.log
 ```
 
 To continue a run from a kept corpus, copy it to
@@ -405,8 +425,10 @@ through a fixed buffer). T22 reaches each of these, and R6 found no fault.
   its clock task stays busy.
 - Reproducer: `/home/vmlab/src/stc/fuzz-corpus/card-2499/reproducers/record_core-cursor-scale`
   on helios: a 1x1 screen, a 64x64 cursor and frames at 120 a second into
-  T23's 64x48 output. `record_core -timeout=10` on it ends in
-  `libFuzzer: timeout`, in `draw_cursor`.
+  T23's 64x48 output (sha256
+  `68e49f3cebf9b44cdecb2986fd67d520fb9493ab86585200efbe3d00706056c6`).
+  `record_core -timeout=10` on it ends in `libFuzzer: timeout`, in
+  `draw_cursor`. Built from the fix, it runs in 60 ms.
 - Fix: the loop walks only the rows and columns that land in the frame. The
   test `a_cursor_scaled_far_past_the_frame_draws_only_what_lands_in_it`
   (`src/record/core/tests.rs`) draws a 64x64 cursor on a 1x1 screen into
