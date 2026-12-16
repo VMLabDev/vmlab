@@ -24,12 +24,13 @@ pub(crate) trait Kernel {
     type Xdp;
     type Sockmap;
     fn xdp_load(&mut self) -> Result<Self::Xdp, String>;
-    /// Create a tap; returns its name, ifindex and queues.
+    /// Create a tap with the link down and return its name, ifindex and queues.
     fn tap_create(
         &mut self,
         queue_pairs: Option<u16>,
     ) -> Result<(String, u32, Vec<OwnedFd>), String>;
     fn xdp_attach(&mut self, xdp: &mut Self::Xdp, ifname: &str) -> Result<(), String>;
+    fn tap_activate(&mut self, ifindex: u32) -> Result<(), String>;
     fn xdp_port(
         &mut self,
         xdp: &mut Self::Xdp,
@@ -233,6 +234,9 @@ impl<K: Kernel> Server<K> {
                 if let Err(e) = kernel.xdp_attach(&mut slot.engine, &name) {
                     return failed(e);
                 }
+                if let Err(e) = kernel.tap_activate(ifindex) {
+                    return failed(e);
+                }
                 slot.taps.insert(ifindex, OwnedTap { _queue: kept });
                 (Reply::Tap { name, ifindex }, queues)
             }
@@ -400,6 +404,10 @@ impl Kernel for Aya {
         xdp.attach(ifname).map_err(|e| format!("{e:#}"))
     }
 
+    fn tap_activate(&mut self, ifindex: u32) -> Result<(), String> {
+        super::super::engine::activate_tap(ifindex).map_err(|e| format!("{e:#}"))
+    }
+
     fn xdp_port(
         &mut self,
         xdp: &mut Self::Xdp,
@@ -505,6 +513,7 @@ mod tests {
     struct Fake {
         calls: Vec<String>,
         next_ifindex: u32,
+        fail_activation: bool,
     }
 
     impl Kernel for Fake {
@@ -529,6 +538,13 @@ mod tests {
         }
         fn xdp_attach(&mut self, _: &mut (), name: &str) -> Result<(), String> {
             self.calls.push(format!("attach {name}"));
+            Ok(())
+        }
+        fn tap_activate(&mut self, ifindex: u32) -> Result<(), String> {
+            self.calls.push(format!("activate {ifindex}"));
+            if self.fail_activation {
+                return Err("host traffic policy failed".into());
+            }
             Ok(())
         }
         fn xdp_port(
@@ -614,6 +630,35 @@ mod tests {
             }
             other => panic!("{:?}", other.0),
         }
+    }
+
+    #[test]
+    fn taps_activate_only_after_attach_and_fail_closed() {
+        let mut server = Server::new(Fake::default());
+        let engine = load_xdp(&mut server);
+        tap(&mut server, engine);
+        assert_eq!(
+            server.kernel.calls,
+            [
+                "xdp_load",
+                "tap_create None",
+                "attach vmfp1",
+                "activate 101"
+            ]
+        );
+        server.kernel.fail_activation = true;
+        let request = Request::XdpTap {
+            engine,
+            queue_pairs: Some(2),
+        };
+        let (reply, queues) = ask(&mut server, &request, vec![]);
+        assert!(matches!(reply, Reply::Failed { .. }));
+        assert!(queues.is_empty());
+        assert_eq!(
+            &server.kernel.calls[4..],
+            ["tap_create Some(2)", "attach vmfp2", "activate 102"]
+        );
+        assert_eq!(server.xdp(engine).ok().unwrap().1.taps.len(), 1);
     }
 
     #[test]
