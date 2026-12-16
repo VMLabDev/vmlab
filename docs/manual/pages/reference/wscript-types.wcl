@@ -38,7 +38,8 @@ page ref_ws_types {
     Use this for control characters and partial input; the example below
     sends Ctrl-C as the byte 0x03. It fails with "<machine>: terminal session is closed" after
     `Term.close` or after the shell has exited, and with the agent's error if
-    the write fails.
+    the write fails. Each send has a 30-second deadline. A timeout closes
+    the terminal because the shell may have received part of the input.
   DOC
   code wscript { source = <<'SRC'
 fn main(lab: Lab) {
@@ -78,7 +79,8 @@ SRC
   code wscript { source = "fn read(self) -> string" }
   p <<DOC
     Drains output already queued, waiting at most about 50 milliseconds for
-    more, and returns it, clearing the buffer. It does not wait for a
+    more, and returns it. An incomplete UTF-8 character stays buffered
+    until more bytes arrive or the session ends. It does not wait for a
     prompt; use `Term.expect` for that. It never fails: a closed session
     returns what was left in the buffer, or an empty string.
   DOC
@@ -107,7 +109,10 @@ SRC
     the match is consumed and returned, and what follows stays for the next
     call, so successive expects walk the stream. The buffer holds the raw PTY
     stream, prompts and escape sequences included, so match on something
-    stable. It fails with "bad pattern: <reason>" for an invalid expression,
+    stable. Zero seconds checks buffered and already queued output without
+    waiting for more. Matching skips an incomplete UTF-8 character at the
+    end until more bytes arrive or the session ends. Invalid sequences
+    appear as U+FFFD. It fails with "bad pattern: <reason>" for an invalid expression,
     with "<machine>: timed out after <n>s waiting for /<pattern>/; tail:
     <text>" at the deadline, and with "<machine>: terminal ended (<why>)
     before /<pattern>/ matched; tail: <text>" when the shell exits or the

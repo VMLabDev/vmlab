@@ -1115,6 +1115,7 @@ All blocking calls take timeouts and return wscript `Result`s; an error propagat
 
 ### 10.4 Execution model
 
+- Each `Term.send` or `Term.send_line` has a 30-second deadline. A timeout closes the session because input may be partial. `Term.expect(pattern, 0)` checks buffered and queued output without waiting. Both `read` and `expect` defer an incomplete UTF-8 character until more bytes arrive or the session ends, replacing invalid sequences with U+FFFD.
 - Cancellation interrupts a script waiting for a terminal to close or a recording to stop. The daemon finishes closing the session or finalising the recording independently.
 - Provision scripts are declared inside the `vm {}`/`container {}` they belong to and run during `up` in declaration order, once that machine is ready, after the provisioning of every machine it names in `depends_on_provision` (§7.2), and in parallel with other machines' provisioning. A script orchestrating multiple machines (stand up DC → wait → join member) is the expected normal case — it reaches the others through the lab handle, and `lab.this_vm()` gives it the machine that declared it, VM or container alike.
 - Any script is also invocable ad hoc: `vmlab script scripts/whatever.ws` (no owning machine, so `this_vm()` is unavailable).

@@ -1777,6 +1777,13 @@ pub struct AgentSession {
 }
 
 impl AgentSession {
+    /// Bound a nonblocking drain to the events ready at its start. A
+    /// closed queue has one final recv for EOF or an overrun error.
+    pub(crate) fn pending_events(&self) -> usize {
+        let state = self.rx.state.lock_recover();
+        state.events.len() + usize::from(state.closed)
+    }
+
     /// Next event; grants receive window back as data is consumed. `None`
     /// once the channel (or connection) is gone.
     ///
