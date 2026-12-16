@@ -1128,6 +1128,62 @@ fn s2_ops_rebase() {
 }
 
 #[test]
+fn grow_refuses_a_snapshot_without_a_disk_size() {
+    let temp = tmpdir("grow-old-snapshot");
+    let path = temp.path().join("disk.qcow2");
+    let size = 8 << 20;
+    {
+        let mut image = Qcow2Image::create(&path, size, 16, None).unwrap();
+        image.write_vmstate(0, &[0x77; 512]).unwrap();
+        image.snapshot_create("a", 512, 0).unwrap();
+        image.flush().unwrap();
+    }
+    // Keep only the vmstate size in the extra data, as in an old snapshot.
+    let mut disk = std::fs::read(&path).unwrap();
+    let table = u64::from_be_bytes(disk[64..72].try_into().unwrap()) as usize;
+    let entry = &mut disk[table..];
+    let extra = u32::from_be_bytes(entry[36..40].try_into().unwrap()) as usize;
+    entry.copy_within(40 + extra..42 + extra, 48); // ID "1" and name "a"
+    entry[36..40].copy_from_slice(&8u32.to_be_bytes());
+    std::fs::write(&path, &disk).unwrap();
+
+    ops::resize(&path, size).unwrap();
+    let err = ops::resize(&path, 1 << 30).unwrap_err();
+    assert!(err.to_string().contains("snapshot"), "{err}");
+    assert!(std::fs::read(&path).unwrap() == disk);
+    assert_eq!(ops::snapshot_apply(&path, "a").unwrap().vm_state_size, 512);
+    // Current qemu-img check rejects the legacy entry itself as incomplete.
+    // Once it is removed, growth is safe and the image must pass check.
+    ops::snapshot_delete(&path, "a").unwrap();
+    ops::resize(&path, 1 << 30).unwrap();
+    if qemu_img_available() {
+        qemu_check(&path);
+    }
+}
+
+#[test]
+fn grow_clears_the_copied_tail_after_rebase() {
+    let temp = tmpdir("grow-rebase");
+    let long = temp.path().join("long.raw");
+    let short = temp.path().join("short.raw");
+    let path = temp.path().join("overlay.qcow2");
+    std::fs::write(&long, [0x55; 4096]).unwrap();
+    std::fs::write(&short, [0; 1024]).unwrap();
+    ops::create_qcow2(&path, 1024, Some(&long), Some("raw")).unwrap();
+    // A partial write copies the whole backing cluster into the overlay.
+    write_pattern(&path, Format::Qcow2, 0, &[0x33; 512]);
+    ops::rebase_safe(&path, &short, Some("raw")).unwrap();
+    ops::resize(&path, 4096).unwrap();
+    let bytes = read_all(&path, Format::Qcow2);
+    assert_eq!(&bytes[..512], &[0x33; 512]);
+    assert_eq!(&bytes[512..1024], &[0x55; 512]);
+    assert!(bytes[1024..].iter().all(|&b| b == 0));
+    if qemu_img_available() {
+        qemu_check(&path);
+    }
+}
+
+#[test]
 fn s2_ops_resize_and_convert() {
     require_qemu_img!();
     let temp = tmpdir("ops-resize-convert");

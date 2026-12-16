@@ -59,6 +59,17 @@ fn unique_index(entries: &[SnapshotEntry], name: &str) -> Result<usize> {
 }
 
 impl Qcow2Image {
+    /// Applying a legacy snapshot keeps the active size. Growing it would
+    /// put the snapshot's vmstate or backing data inside the restored disk.
+    pub(super) fn check_snapshot_sizes_for_growth(&self) -> Result<()> {
+        if self.parse_table()?.iter().any(|s| s.disk_size.is_none()) {
+            return Err(Error::Unsupported(
+                "cannot grow a qcow2 image with a snapshot missing its disk size".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish_snapshot_change<T>(&mut self, result: Result<T>) -> Result<T> {
         if result.is_err() && self.snapshot_mutating {
             self.poisoned = true;
