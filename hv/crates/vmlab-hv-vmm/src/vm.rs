@@ -594,6 +594,9 @@ impl VmShared {
         open: &dyn Fn() -> Result<Box<dyn UsbDevice>, String>,
     ) -> Result<u8, (vmlab_hv_proto::control::ErrorCode, String)> {
         use vmlab_hv_proto::control::ErrorCode;
+        if self.exited() {
+            return Err((ErrorCode::InvalidState, "machine has exited".into()));
+        }
         if !self.usb_hotplug() {
             return Err((
                 ErrorCode::Unsupported,
@@ -621,6 +624,10 @@ impl VmShared {
         let mut device = Some(device);
         let mut controller = controller_arc.lock();
         let attached = (|| {
+            // Exit can drain the controller while the host open blocks.
+            if self.exited() {
+                return Err((ErrorCode::InvalidState, "machine has exited".into()));
+            }
             // Again, under the lock: another attach of the same id can
             // have finished while this one was opening.
             if self.usb_attachments.lock().iter().any(|a| a.id == id) {
@@ -759,6 +766,24 @@ impl VmShared {
         drop(detached);
         self.emit(Event::DeviceDeleted { id: id.to_owned() });
         Ok(port)
+    }
+
+    /// Return only passthrough devices, without per-device events. Control
+    /// handles and PCI bus references may outlive the machine's exit.
+    fn return_usb_on_exit(&self) {
+        let Some(controller) = self.xhci.lock().clone() else {
+            return;
+        };
+        let detached: Vec<_> = {
+            let mut controller = controller.lock();
+            self.usb_attachments
+                .lock()
+                .drain(..)
+                .map(|attachment| controller.detach(attachment.port))
+                .collect()
+        };
+        // HostUsbDevice::drop can block while reconnecting the host driver.
+        drop(detached);
     }
 
     /// Detach attachments whose host device went away, emitting
@@ -2008,6 +2033,7 @@ impl Vm {
     pub fn wait(mut self) -> ExitReason {
         let mut reason = self.shared.wait_exit();
         self.join_workers();
+        self.shared.return_usb_on_exit();
         for (id, error) in self.shared.flush_disks() {
             reason.cleanup_error(&format!("disk {id} flush at VM exit"), &error);
         }
