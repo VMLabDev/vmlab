@@ -12,10 +12,13 @@
 //! device quiesces its daemon in its own save), the in-kernel irqchip, PIT
 //! and clock, the PCI root's BAR state, every vCPU, and then streams RAM
 //! into the vmstate disk's vmstate area — run-length coded, so nothing
-//! large is buffered on the host. Load reverts every writable disk, reads
-//! the vmstate back in one piece (its size is recorded in the snapshot),
-//! restores RAM, then kernel state, then devices, and leaves the machine in
-//! the run state the snapshot recorded.
+//! large is buffered on the host. Load first reads the snapshot's vmstate in
+//! place and checks it whole (header, machine digest, sections, the RAM
+//! layout and the framing of every RAM record), so a load that must refuse
+//! does so before it writes the rollback checkpoint or switches a disk.
+//! Then it reverts every writable disk, streams RAM back in bounded pieces,
+//! restores kernel state, then devices, and leaves the machine in the run
+//! state the snapshot recorded.
 
 mod audit;
 pub mod format;
@@ -36,7 +39,7 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryRegion};
 use vmlab_disk::Error as DiskError;
 use vmlab_hv_devices::{PciSnapshot, Snapshot};
 
-use crate::snapshot::format::FormatError;
+use crate::snapshot::format::{FormatError, Input as _};
 use crate::vm::VmHandle;
 
 /// How long a snapshot waits for every vCPU to leave KVM_RUN.
@@ -105,6 +108,12 @@ impl SnapshotError {
     }
 
     fn from_format(err: FormatError) -> Self {
+        Self::from(err)
+    }
+}
+
+impl From<FormatError> for SnapshotError {
+    fn from(err: FormatError) -> Self {
         match err {
             FormatError::VersionMismatch { .. } | FormatError::DigestMismatch { .. } => {
                 SnapshotError::Incompatible(err.to_string())
@@ -749,10 +758,11 @@ pub(crate) fn save_kernel_state(
 
 // ---- load --------------------------------------------------------------
 
-/// `snapshot_load {name}`: quiesce, revert every writable disk, validate the
-/// vmstate header (major version and machine digest), restore RAM then
-/// kernel then devices, and leave the machine in the run state the snapshot
-/// recorded.
+/// `snapshot_load {name}`: quiesce, validate the snapshot's vmstate in place
+/// (major version, machine digest, sections, RAM layout and framing), write
+/// the rollback checkpoint, revert every writable disk, stream RAM back,
+/// restore kernel then devices, and leave the machine in the run state the
+/// snapshot recorded.
 pub fn load(handle: &VmHandle, name: &str) -> Result<(), SnapshotError> {
     let _op = handle.shared().begin_snapshot();
     load_locked(handle, name)
@@ -793,8 +803,14 @@ pub(crate) fn load_locked(handle: &VmHandle, name: &str) -> Result<(), SnapshotE
         .map_err(SnapshotError::Internal)?;
 
     let devices = QuiescedDevices::new(&reg);
-    let (run_code, restored) =
-        restore_with_rollback(shared, &reg, vmstate_disk, name, &checkpoint, was);
+    let (run_code, restored) = match validate(shared, &reg, vmstate_disk, name) {
+        // Nothing is written or switched yet: the machine goes back to the
+        // run state it had.
+        Err(error) => (run_code(was), Err(error)),
+        Ok(state) => {
+            restore_with_rollback(shared, &reg, vmstate_disk, name, state, &checkpoint, was)
+        }
+    };
     drop(devices);
     // Failed loads either restored the checkpoint or requested exit.
     shared.finish_snapshot(run_code);
@@ -865,15 +881,17 @@ fn restore_with_rollback(
     reg: &SnapshotRegistry,
     vmstate_disk: &DiskNode,
     name: &str,
+    state: ValidState,
     checkpoint: &str,
     was: vmlab_hv_proto::control::RunState,
 ) -> (u8, Result<(), SnapshotError>) {
     if let Err(error) = capture_and_write(shared, reg, vmstate_disk, checkpoint, was) {
         return (run_code(was), Err(error));
     }
-    let restored = restore(shared, reg, vmstate_disk, name);
+    let restored = restore(shared, reg, vmstate_disk, name, state);
     if let Err(error) = &restored
-        && let Err(rollback) = restore(shared, reg, vmstate_disk, checkpoint)
+        && let Err(rollback) = validate(shared, reg, vmstate_disk, checkpoint)
+            .and_then(|state| restore(shared, reg, vmstate_disk, checkpoint, state))
     {
         let message = format!(
             "{error}; rollback failed: {rollback}; stopping VM, checkpoint {checkpoint:?} retained"
@@ -906,10 +924,10 @@ fn vmstate_size_limit(ram_bytes: u64) -> u64 {
         .saturating_add(VMSTATE_SECTION_ALLOWANCE)
 }
 
-/// The zeroed buffer a load reads the vmstate into. `vmstate_size` is the
-/// snapshot table's word. A size over the machine's limit, or one the
-/// allocator refuses, is an error and not an abort.
-fn vmstate_buffer(name: &str, vmstate_size: u64, ram_bytes: u64) -> Result<Vec<u8>, SnapshotError> {
+/// Refuse a vmstate size over what this machine can have saved.
+/// `vmstate_size` is the snapshot table's word, so it bounds every read of
+/// the stream and nothing is sized by it.
+fn check_vmstate_size(name: &str, vmstate_size: u64, ram_bytes: u64) -> Result<(), SnapshotError> {
     let limit = vmstate_size_limit(ram_bytes);
     if vmstate_size > limit {
         return Err(SnapshotError::Incompatible(format!(
@@ -917,82 +935,96 @@ fn vmstate_buffer(name: &str, vmstate_size: u64, ram_bytes: u64) -> Result<Vec<u
              {limit} bytes this machine can have saved"
         )));
     }
-    let size = usize::try_from(vmstate_size)
-        .map_err(|_| SnapshotError::Internal("vmstate size exceeds usize".into()))?;
-    let mut bytes = Vec::new();
-    bytes.try_reserve_exact(size).map_err(|e| {
-        SnapshotError::Internal(format!(
-            "allocating {size} bytes for snapshot {name:?}: {e}"
-        ))
-    })?;
-    bytes.resize(size, 0);
-    Ok(bytes)
+    Ok(())
 }
 
-/// The stopped part of a load: revert the disks, validate the stream,
-/// restore everything. Returns the recorded run state on success.
-fn restore(
+/// A snapshot's vmstate, checked whole before a load writes or switches
+/// anything: what the switched disk is then read for, and the sections.
+struct ValidState {
+    header: format::Header,
+    sections: SavedSections,
+    legacy_reset_control: u8,
+    regions: Vec<(u64, u64)>,
+    /// The recorded size of the stream.
+    size: u64,
+    /// Where the RAM part of the stream starts.
+    ram_offset: u64,
+}
+
+/// The vmstate a load reads, on the vmstate disk. Before the switch it is
+/// the snapshot's, read in place; after it, the switched disk's own.
+fn vmstate_stream<'a>(
+    disk: &'a DiskNode,
+    snapshot: Option<&'a str>,
+    start: u64,
+    len: u64,
+) -> format::StreamReader<impl FnMut(u64, &mut [u8]) -> Result<(), SnapshotError> + 'a> {
+    let read = move |offset: u64, buf: &mut [u8]| {
+        let mut image = disk.image.lock();
+        match snapshot {
+            Some(name) => image
+                .read_snapshot_vmstate(name, offset, buf)
+                .map_err(|e| SnapshotError::from_disk("read_snapshot_vmstate", &disk.id, e)),
+            None => image
+                .read_vmstate(offset, buf)
+                .map_err(|e| SnapshotError::from_disk("read_vmstate", &disk.id, e)),
+        }
+    };
+    format::StreamReader::new(read, start, len)
+}
+
+/// Check snapshot `name`'s vmstate against this machine without applying
+/// the snapshot: its size, the header and the machine digest, every
+/// section, the TSC frequency, the RAM layout and the framing of every RAM
+/// record to the end of the stream. The page data is not read.
+fn validate(
     shared: &crate::vm::VmShared,
     reg: &SnapshotRegistry,
     vmstate_disk: &DiskNode,
     name: &str,
-) -> Result<u8, SnapshotError> {
-    // Revert every writable disk first: switching the vmstate disk to its
-    // snapshot is what makes the vmstate area readable again. The applied
-    // info carries the recorded vmstate size.
-    let mut vmstate_size = None;
-    for disk in writable_disks(reg) {
-        let mut image = disk.image.lock();
-        let info = image
-            .snapshot_apply(name)
-            .map_err(|e| SnapshotError::from_disk("snapshot_apply", &disk.id, e))?;
-        if disk.vmstate {
-            vmstate_size = Some(info.vm_state_size);
-        }
-    }
-    let vmstate_size = vmstate_size.unwrap_or(0);
-    if vmstate_size == 0 {
+) -> Result<ValidState, SnapshotError> {
+    let size = vmstate_disk
+        .image
+        .lock()
+        .snapshots()
+        .map_err(|e| SnapshotError::from_disk("snapshots", &vmstate_disk.id, e))?
+        .into_iter()
+        .find(|snapshot| snapshot.name == name)
+        .ok_or_else(|| {
+            SnapshotError::NotFound(format!(
+                "disk `{}` has no snapshot {name:?}",
+                vmstate_disk.id
+            ))
+        })?
+        .vm_state_size;
+    if size == 0 {
         return Err(SnapshotError::Incompatible(format!(
             "snapshot {name:?} on disk `{}` carries no machine state (an offline snapshot)",
             vmstate_disk.id
         )));
     }
-
-    // The size comes from the disk's snapshot table. Bound it by what this
-    // machine can have saved before it sizes the buffer.
     let ram = shared
         .ram()
         .ok_or_else(|| SnapshotError::Internal("machine has no RAM".into()))?;
     let ram_bytes: u64 = ram_regions(&ram).iter().map(|&(_, len)| len).sum();
-    let mut bytes = vmstate_buffer(name, vmstate_size, ram_bytes)?;
-    let mut image = vmstate_disk.image.lock();
-    image
-        .read_vmstate(0, &mut bytes)
-        .map_err(|e| SnapshotError::from_disk("read_vmstate", &vmstate_disk.id, e))?;
-    drop(image);
+    check_vmstate_size(name, size, ram_bytes)?;
 
-    let (header, mut reader) = format::decode_header(&bytes).map_err(SnapshotError::from_format)?;
-    if header.digest != reg.digest {
-        return Err(SnapshotError::from_format(FormatError::DigestMismatch {
-            saved: format::hex(&header.digest),
-            current: format::hex(&reg.digest),
-        }));
-    }
-
+    let mut reader = vmstate_stream(vmstate_disk, Some(name), 0, size);
+    let header = format::read_header(&mut reader)?;
+    check_digest(&header, reg)?;
     let mut sections = SavedSections::default();
     for _ in 0..header.section_count {
-        let (id, body) = format::read_section(&mut reader).map_err(SnapshotError::from_format)?;
+        let (id, body) = format::read_section(&mut reader)?;
         sections.insert(id, body);
     }
     validate_cpu_frequencies(shared, &sections)?;
     let legacy_reset_control = decode_legacy_reset_control(sections.get(LEGACY_RESET_CONTROL))?;
 
-    // Validate the region list and complete stream before replacing memory.
+    // The region list and the complete stream, before memory is replaced.
     // Legacy snapshots contain only the original boot layout.
-    let mut validation = reader.clone();
-    let regions = format::decode_ram_regions(&mut validation, |_, _| Ok(()))
-        .map_err(SnapshotError::from_format)?;
-    if !validation.done() {
+    let ram_offset = reader.position();
+    let regions = format::validate_ram_regions(&mut reader)?;
+    if reader.remaining() != 0 {
         return Err(SnapshotError::from_format(FormatError::Corrupt(
             "trailing bytes after RAM".into(),
         )));
@@ -1003,6 +1035,64 @@ fn restore(
             "snapshot RAM layout {regions:#x?} does not match this machine's {expected:#x?}"
         )));
     }
+    Ok(ValidState {
+        header,
+        sections,
+        legacy_reset_control,
+        regions,
+        size,
+        ram_offset,
+    })
+}
+
+/// A snapshot of another machine description refuses (D32).
+fn check_digest(header: &format::Header, reg: &SnapshotRegistry) -> Result<(), SnapshotError> {
+    if header.digest != reg.digest {
+        return Err(SnapshotError::from_format(FormatError::DigestMismatch {
+            saved: format::hex(&header.digest),
+            current: format::hex(&reg.digest),
+        }));
+    }
+    Ok(())
+}
+
+/// The stopped part of a load, after [`validate`]: revert the disks, stream
+/// RAM back, restore everything. Returns the recorded run state on success.
+fn restore(
+    shared: &crate::vm::VmShared,
+    reg: &SnapshotRegistry,
+    vmstate_disk: &DiskNode,
+    name: &str,
+    state: ValidState,
+) -> Result<u8, SnapshotError> {
+    let ValidState {
+        header,
+        sections,
+        legacy_reset_control,
+        regions,
+        size,
+        ram_offset,
+    } = state;
+    // Revert every writable disk: switching the vmstate disk to its
+    // snapshot is what makes the vmstate area readable through
+    // `read_vmstate`. The applied info carries the recorded vmstate size,
+    // which must be the one validated.
+    for disk in writable_disks(reg) {
+        let mut image = disk.image.lock();
+        let info = image
+            .snapshot_apply(name)
+            .map_err(|e| SnapshotError::from_disk("snapshot_apply", &disk.id, e))?;
+        if disk.vmstate && info.vm_state_size != size {
+            return Err(SnapshotError::Internal(format!(
+                "snapshot {name:?} on disk `{}` records {} bytes of machine state after the \
+                 switch, {size} before it",
+                disk.id, info.vm_state_size
+            )));
+        }
+    }
+    let ram = shared
+        .ram()
+        .ok_or_else(|| SnapshotError::Internal("machine has no RAM".into()))?;
 
     // Zero records are sparse in the stream. An in-place load drops every
     // page of the saved regions before it applies the data, so a page the
@@ -1012,12 +1102,19 @@ fn restore(
             .map_err(|e| SnapshotError::Internal(format!("clearing restored RAM: {e}")))?;
     }
 
-    format::decode_ram_regions(&mut reader, |base, run| {
+    // RAM streams from the switched disk in pieces of one data record at
+    // most; nothing holds the whole stream.
+    let mut reader = vmstate_stream(vmstate_disk, None, ram_offset, size);
+    let streamed = format::decode_ram_regions(&mut reader, |base, run| {
         ram.mem
             .write_slice(run, GuestAddress(base))
             .map_err(|e| format!("writing guest page {base:#x}: {e}"))
-    })
-    .map_err(SnapshotError::from_format)?;
+    })?;
+    if streamed != regions || reader.remaining() != 0 {
+        return Err(SnapshotError::Internal(format!(
+            "snapshot {name:?} streamed RAM that differs from what was validated"
+        )));
+    }
 
     if let Some(virt) = shared.virt.get() {
         virt.restore_sections(&sections)
@@ -1555,13 +1652,14 @@ mod tests {
 
     #[test]
     fn load_rejects_a_vmstate_size_no_machine_of_this_size_can_have_saved() {
-        // Card #612: the snapshot table's size sized the read buffer.
+        // Card #612: the snapshot table's size sized the read buffer. Since
+        // card #2560 it sizes nothing and only bounds the stream's reads.
         let ram = 64 << 20;
         for size in [u64::MAX, 1 << 40, vmstate_size_limit(ram) + 1] {
-            let error = vmstate_buffer("crafted", size, ram).unwrap_err();
+            let error = check_vmstate_size("crafted", size, ram).unwrap_err();
             assert!(matches!(error, SnapshotError::Incompatible(_)), "{error}");
         }
-        assert_eq!(vmstate_buffer("small", 4096, ram).unwrap(), vec![0u8; 4096]);
+        check_vmstate_size("small", 4096, ram).unwrap();
         // Every page as data behind its own record still fits.
         assert!(vmstate_size_limit(ram) >= ram + (ram / format::PAGE_SIZE) * 9);
     }

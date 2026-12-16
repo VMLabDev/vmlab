@@ -142,7 +142,12 @@ Device state is the hypervisor's own format: a header with magic, the
 device-state major and minor version, the `vmlab-hv` version and the machine
 description digest, followed by one section per device keyed by a stable
 device id, then RAM. Restore refuses a different major version with a message
-naming both versions; before 1.0 compatibility is best effort (D32). Offline
+naming both versions; before 1.0 compatibility is best effort (D32). A load
+reads the snapshot's stream in place and checks it whole (version, machine
+digest, sections, RAM layout and the framing of every RAM record) before it
+writes its rollback checkpoint or switches a disk, so a load that must refuse
+changes nothing; it then streams RAM back in pieces of one data record and
+never holds the whole stream. Offline
 (disk-only) snapshots are plain qcow2 internal snapshots and stay portable to
 QEMU (D31). vmlab records which hypervisor took each snapshot; that is a vmlab
 PR concern.
@@ -150,7 +155,8 @@ PR concern.
 ### Disk crate (`vmlab-disk`, D8, D15)
 
 A `DiskFormat` trait owns open, read, write, flush, discard, size, backing
-chain, and snapshot create/apply/delete/list including a vmstate area. The qcow2
+chain, and snapshot create/apply/delete/list including a vmstate area, which
+a snapshot's vmstate can also be read from in place, without applying it. The qcow2
 implementation must read and write images `qemu-img` produces and produce
 images `qemu-img check` accepts, including backing files with relative and
 absolute paths, compressed clusters (read), and the internal snapshot table.
