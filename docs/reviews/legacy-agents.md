@@ -431,13 +431,9 @@ Not read:
 These have no test that proves a fault, or they are design limits that the
 code states. They are listed so that the lead can decide.
 
-- N1. The idle announcement that #678 relies on is counted in sleeps, not in
-  time (`agent.c:662-673`: 200 sleeps of 5 ms). Where a 5 ms sleep takes one
-  timer tick of 10 to 15.6 ms (NT, 2000, XP), the period is 2 to 3 s. A
-  probe waits 2 s for the guest's first byte (`machine.rs`, `probe`), on a
-  fresh connection each time, and the hypervisor drops guest bytes while no
-  client is connected (`serial/socket.rs:84-87`). So a probe of an idle NT
-  guest can miss. Only a measurement on a guest proves it.
+- N1. Fixed by card #2550. The C loop measures elapsed milliseconds between
+  idle announcements with `GetTickCount` on Windows. The POSIX test simulates
+  16 ms ticks across counter wrap and checks for a second NUL at 1008 ms.
 - N2. `guest/build-agent-legacy.sh` links the DOS build with
   `wlink system dos32a` and no `option stack`. With N8 of card #438 (the
   JSON parser recurses up to 256 levels) the question there stays open:
@@ -470,11 +466,11 @@ code states. They are listed so that the lead can decide.
 - N9. The NT service stop handler (`plat_win32.c:977-985`) closes the port
   from the SCM's thread while the loop uses it, and exits the process
   without `drop_all_sessions`. Running commands stay behind (see F8).
-- N10. On ISA serial any byte from the guest counts as the guest speaking
-  (`vm_agent.rs:2765`, `616-635`), and the host then sends its hello. A
-  guest system that writes to COM1 for its own reasons, with no agent, gets
-  the hello that #678 holds back from serial mouse detection. No guest that
-  does both was found.
+- N10. Fixed by card #2550. The ISA serial handshake waits for the NUL
+  announcement shared by the C, Rust and HolyC agents. The socket test checks
+  that boot text cannot trigger a hello. The older-agent fallback still
+  applies on timeout where enabled. Unrelated NULs remain indistinguishable
+  from the one-byte announcement.
 - N11. `VaStr` in the TempleOS agent (`VmlabAgt.HC:267-274`) turns `\b`,
   `\f` into the letters `b`, `f`, and every `\u` escape into `?`, also one
   for an ASCII character. serde_json writes `\b`, `\f` and `\u00XX` for

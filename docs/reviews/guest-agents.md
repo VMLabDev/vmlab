@@ -596,15 +596,11 @@ code states. They are listed so that the lead can decide.
 - N2. Fixed in #2396. `guest/agent-proto/src/watch.rs` limits JSON to 4 MiB
   and checks the guest's dirty set limits while decoding each entry.
   `WatchSession::recv` in `src/labd/vm_agent.rs` decodes one record per call.
-- N3. `su_argv` (`guest/agent/src/unix/login.rs:474`) puts the account name
-  after `-l` without `--`. The account is looked up first, so a name that
-  starts with `-` must exist in the guest to reach `su`. Not followed
-  further.
-- N4. On the PAM route the script that `su -c` runs holds the environment
-  values of the open (`login_script`, `login.rs:443-460`). The script is an
-  argument of the `su` process, so every guest user can read those values
-  in the process list for the life of the session. No caller passes a secret
-  in `env` today.
+- N3. Fixed in #2549. `su_argv` places `--` before the account for both
+  interactive and scripted logins.
+- N4. Fixed in #2549. For exec and terminal opens with overrides,
+  `pam_script` passes the quoted script through an anonymous file descriptor.
+  The process arguments contain only the command that reads it.
 - N5. On Linux the `secret` of a `Logon` is not checked on the routes that
   were read: the agent is root and `su -l` asks root for no password. So
   `--user dev --password wrong` succeeds. This fits §1.2, but the wire type
