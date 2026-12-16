@@ -1077,7 +1077,12 @@ mod tests {
 
         let mut control = HvControl::connect(&hv.socket).await.unwrap();
         control.set_display(display.path.clone());
-        let img = control.frames().expect("advertised").capture().await.unwrap();
+        let img = control
+            .frames()
+            .expect("advertised")
+            .capture()
+            .await
+            .unwrap();
         assert_eq!((img.width(), img.height()), (8, 4));
         assert_eq!(img.get_pixel(3, 2).0, [3, 2, 3 ^ 2]);
 

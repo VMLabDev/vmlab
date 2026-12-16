@@ -393,8 +393,8 @@ impl InputConn {
                 // Older servers need explicit dimensions. Stop at configure,
                 // even when the screen is still showing the placeholder.
                 let size = || {
-                    let frames = connect(&path, Capabilities::FRAMES, patience)
-                        .map_err(io::Error::other)?;
+                    let frames =
+                        connect(&path, Capabilities::FRAMES, patience).map_err(io::Error::other)?;
                     frames.stream().set_read_timeout(Some(patience))?;
                     match frames.receive()?.message {
                         Message::SurfaceConfigure { width, height, .. } => Ok((width, height)),

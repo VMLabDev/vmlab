@@ -259,8 +259,7 @@ async fn grab_reads_a_gl_display_over_vnc() {
 /// A 2D display is captured by the frames capability and VNC is not touched.
 #[tokio::test]
 async fn grab_uses_the_frames_capability_for_a_2d_display() {
-    let (d, _host, rfb, dumps) =
-        display(false, Capture::Image(frames_image()), &pattern(10, 6));
+    let (d, _host, rfb, dumps) = display(false, Capture::Image(frames_image()), &pattern(10, 6));
 
     assert_eq!(d.grab().await.unwrap(), frames_image());
     assert_eq!(dumps.load(Ordering::SeqCst), 1);
@@ -283,8 +282,7 @@ async fn grab_does_not_fall_back_to_vnc_on_a_capture_error() {
 #[tokio::test]
 async fn inputs_are_published_to_the_tap() {
     use crate::record::InputEvent;
-    let (d, host, _rfb, _dumps) =
-        display(false, Capture::Image(frames_image()), &frames_image());
+    let (d, host, _rfb, _dumps) = display(false, Capture::Image(frames_image()), &frames_image());
     let mut rx = host.tap.attach();
     d.send_keys("ctrl-c").await.unwrap();
     d.type_text("hi", 0).await.unwrap();
