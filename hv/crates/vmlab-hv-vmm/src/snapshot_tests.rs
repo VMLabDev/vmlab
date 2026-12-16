@@ -2343,7 +2343,11 @@ fn control_snapshot_restores_pae_pdptrs() {
         fd.set_sregs(&sregs).unwrap();
     }
     ram.mem.write_obj(0x3_0001u64, GuestAddress(PDPT)).unwrap();
-    let pdptr0 = || crate::snapshot::cpu::get_sregs2(&cpu.lock()).unwrap().pdptrs[0];
+    let pdptr0 = || {
+        crate::snapshot::cpu::get_sregs2(&cpu.lock())
+            .unwrap()
+            .pdptrs[0]
+    };
     if pdptr0() != 0x2_0001 {
         eprintln!("skipping: this KVM reports no cached PDPTRs");
         return;
