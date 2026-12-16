@@ -353,6 +353,10 @@ Each VM block can express:
 
   `gpu.vram: std.ByteSize?` selects the host-visible shared-memory window per VM, default `4GiB`. Both hypervisors accept powers of two from `256MiB` through `256GiB`; validation refuses other sizes and any `vram` under `passthrough`. On QEMU it sets `hostmem=`; an explicit value on `virgl` also enables blob resources. On vmlab-hv it sizes the 64-bit BAR, shared-memory capability, and blob mapping bounds, with a PCI window above RAM large enough for alignment and the other BARs. KVM slots are consumed per mapped blob, not per aperture page. A guest address width too small for RAM and that window is refused. The setting takes effect on the next start, does not reserve physical host VRAM, and does not change the host Vulkan heap sizes Linux Venus reports. The current guest/win3d driver reads the capability length but clamps its blob allocator to 16 GiB. Accelerated-GPU online snapshots on vmlab-hv remain refused; the selected size is part of the machine-description digest checked at restore.
 
+  On vmlab-hv, if the guest places a VFIO BAR or the virtio-vga blob window
+  over guest RAM, RAM stays mapped and the VM keeps running. Direct mappings
+  for that BAR resume when the guest moves it to a valid address.
+
   An omitted `vram` preserves QEMU's existing virgl device without blob resources; an explicit value enables its host-visible window. The current guest/win3d KMD describes that window as a WDDM aperture segment. Its size does not directly set DXGI dedicated video memory or Windows's shared-system-memory budget. Reporting dedicated video memory requires a driver memory-segment implementation, including its backing and paging operations, rather than a larger BAR alone.
 
   The win3d KMD requires administrator access for timeout diagnostics, flip trace reads and trace controls. The installer package accepts only a non-trace KMD whose SHA-256 matches its build record. A thread waiting in the KMD for the host can end: the busy-resource escape waits alertable, and a control request gives up after 60 seconds. A DMA buffer that cannot be allocated or queued fails through the timeout and reset, without a bugcheck.
@@ -449,6 +453,8 @@ The attach is then QMP `device_add` of `usb-host` on `usbx.0`, pinned by `hostbu
 **Detach** (`machine.usb_detach`; `vmlab usb detach`; wscript `usb_detach`/`usb_detach_all`) resolves its selector against what the VM holds, not against the host — the device may already be gone — or takes every one with `--all`. It is QMP `device_del`, waiting for QEMU's `DEVICE_DELETED` naming the device. The tracking is dropped even when QEMU no longer knows the device, so a detach never leaves a phantom attachment.
 
 **Tracking is runtime only.** The lab daemon tracks attachments per VM in memory; nothing is persisted. A VM stop releases everything it held, with no per-device event — `vm.stopped` says it. Each attach and detach emits `usb.attached` / `usb.detached` carrying `vm`, `port`, `id` (`vid:pid`), `product` and `qdev_id`; a detach vmlab made on its own adds `reason`: `unplugged` or `restore`.
+
+**Return on exit.** On `quit`, guest power-off or a handled termination signal, vmlab-hv detaches the remaining host devices and attempts to reconnect their host drivers before exit, even if a control connection still holds the VM open.
 
 **Unplugged from the host.** QEMU keeps a `usb-host` device whose host device left: it detaches from the guest's bus, waits for a match to reappear, and emits no QMP event either way. So while any device is attached the lab daemon reads sysfs every 2 seconds, and an attachment whose port is empty, or holds a device with a different device number (a replug), is removed with `device_del` and reported as `usb.detached` with `reason = "unplugged"`. The watch stops once nothing is attached.
 
@@ -1457,6 +1463,9 @@ started, then the first passing healthcheck (when declared) — and gates
 `depends_on` waves. When a healthcheck exits or times out, cinit kills
 any remaining probe processes, including children in separate sessions.
 An online restore clears the cached health verdict when the snapshot loads.
+After the container resumes, the daemon asks cinit to replay lifecycle events.
+If the request fails, the daemon logs a warning and completes the restore,
+including the clock policy and `snapshot.restored` event (§7.3).
 For a container with a healthcheck, health is unknown and `is_healthy()`
 returns false until cinit replays a verdict or reports a new one.
 Events `container.starting/ready/stopped/crashed/unhealthy`

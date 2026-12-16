@@ -610,10 +610,12 @@ not a fault.
   levels only from devices that report them during restore.
   `shared_irq_state_restores_and_resets_kvm_line` loads a shared level into
   a fresh KVM VM and checks the PIC after each source drops and after reset.
-- N-SLOTS. VFIO direct maps (`vfio.rs:381`) and the virtio-vga blob
-  aperture (`vm.rs:1087-1094`, only `base >= 4 GiB`) take the guest's BAR
-  address without checking it against RAM above 4 GiB. KVM refuses the
-  overlapping slot, so the result is a VM exit as in F8, not corruption.
+- N-SLOTS. Fixed in #2625. VFIO already detected RAM overlap but returned
+  a fatal device error. `vfio.rs` now disables direct mapping for that BAR.
+  In `gpu.rs` the virtio-vga blob aperture also stays unmapped below the
+  top of high RAM. Both paths remove old slots on collision and allow
+  relocation. Tests cover the RAM boundary and slot removal in both
+  KVM address spaces.
 - N-TSEG. The SMRAM slot is sized once, but a guest can select a 1, 2 or
   8 MiB TSEG in ESMRAMC before D_LCK. Not traced to a fault.
 - N-CPUID. `ResetState::reset` restores CPUID through `restore_kernel_state`

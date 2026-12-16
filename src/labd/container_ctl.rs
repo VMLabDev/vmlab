@@ -185,6 +185,18 @@ impl CtlHandle {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(super) async fn close_writer(&self) {
+        self.inner
+            .writer
+            .lock()
+            .await
+            .half
+            .shutdown()
+            .await
+            .unwrap();
+    }
+
     /// Send one command as a JSON line, within [`SEND_TIMEOUT`] for the wait
     /// on the writer and the write together.
     ///
