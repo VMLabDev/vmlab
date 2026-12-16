@@ -224,6 +224,9 @@ pub trait Input: Send + Sync {
 
     async fn pointer_to(&self, x: u32, y: u32) -> Result<()>;
 
+    /// Position relative to the frame where an image was matched.
+    async fn pointer_in_frame(&self, x: u32, y: u32, width: u32, height: u32) -> Result<()>;
+
     /// Press (`down`) or release a mouse button (`left`, `middle`, `right`).
     async fn button(&self, button: &str, down: bool) -> Result<()>;
 }
