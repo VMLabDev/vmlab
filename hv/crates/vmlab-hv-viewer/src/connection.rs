@@ -202,12 +202,19 @@ impl Peer {
 }
 
 pub(crate) struct Connection {
+    capabilities: Arc<Mutex<Capabilities>>,
     stop: mpsc::Sender<()>,
     stream: Arc<Mutex<Option<UnixStream>>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Connection {
+    /// CpuCopy applies only to the current socket. Keep future handshakes
+    /// on shared memory even if the server rejects a stale surface.
+    pub(crate) fn prefer_shm(&self) {
+        self.capabilities.lock().unwrap().0 &= !Capabilities::DMABUF_OK;
+    }
+
     pub(crate) fn start(
         path: PathBuf,
         shm: bool,
@@ -260,6 +267,8 @@ impl Connection {
             .transpose()?;
         let stream = Arc::new(Mutex::new(initial_stream));
         let current = stream.clone();
+        let capabilities = Arc::new(Mutex::new(capabilities));
+        let requested = capabilities.clone();
         let (stop, cancelled) = mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("viewer-display".into())
@@ -313,7 +322,8 @@ impl Connection {
                             stream.set_read_timeout(Some(remaining))?;
                             stream.set_write_timeout(Some(remaining))?;
                             *current.lock().unwrap() = Some(stream.try_clone()?);
-                            let client = Client::from_stream(stream, capabilities)?;
+                            let caps = *requested.lock().unwrap();
+                            let client = Client::from_stream(stream, caps)?;
                             if !client.capabilities.has(Capabilities::FRAMES) {
                                 return Err(crate::invalid("server did not negotiate frames"));
                             }
@@ -384,6 +394,7 @@ impl Connection {
                 }
             })?;
         Ok(Self {
+            capabilities,
             stop,
             stream,
             thread: Some(thread),
@@ -551,6 +562,41 @@ mod tests {
             events.try_recv(),
             Err(mpsc::TryRecvError::Disconnected)
         ));
+    }
+
+    #[test]
+    fn import_failure_survives_disconnect_on_stale_cpu_copy() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("display.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let (sender, events) = mpsc::channel();
+        let connection =
+            Connection::start(path, false, move |event| sender.send(event).is_ok()).unwrap();
+        for generation in 0..3 {
+            let (server, _) = listener.accept().unwrap();
+            handshake(&server);
+            let Event::Connected(id, client) = events.recv_timeout(Duration::from_secs(3)).unwrap()
+            else {
+                panic!("expected a display connection");
+            };
+            assert_eq!(id, generation);
+            let expected = crate::Core::capabilities(generation == 2);
+            assert_eq!(client.capabilities, expected);
+            if generation == 1 {
+                connection.prefer_shm();
+                client.cpu_copy(7).unwrap();
+                assert_eq!(
+                    receive(&server).unwrap().message,
+                    Message::CpuCopy { surface_id: 7 }
+                );
+                // The server has already configured another surface and closes.
+            }
+            drop(server);
+            assert!(matches!(
+                events.recv_timeout(Duration::from_secs(3)).unwrap(),
+                Event::Disconnected(id, _) if id == generation
+            ));
+        }
     }
 
     #[test]
