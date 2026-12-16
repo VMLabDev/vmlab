@@ -90,6 +90,12 @@ code 0 because the project specification defines all three as clean shutdowns.
 | `host_signal` for SIGINT, SIGQUIT, SIGTERM | 130, 131, 143 | With `VMLAB_HV_DIAGNOSTICS` |
 | `fatal_signal` for SIGILL, SIGABRT, SIGBUS, SIGFPE, SIGSEGV | 132, 134, 135, 136, 139 | Yes, checkpoint plus fault record |
 
+When vmlab sets `VMLAB_HV_MANAGER_PID` to its PID, the hypervisor defers
+the first SIGTERM, SIGINT or SIGHUP while that process remains its parent.
+The daemon can then stop the guest through the normal control path.
+If the parent exits first, the deferred signal takes effect (129 for SIGHUP).
+A second signal takes effect immediately. SIGQUIT always stops the machine.
+
 Fatal signals terminate through the signal's default action. A Unix wait
 status therefore reports a signal, rather than `exit(128 + signal)`.
 The numbers in the table are shell conventions and the report's code mapping.
