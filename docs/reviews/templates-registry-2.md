@@ -277,10 +277,9 @@ that the lead should know about.
   Fixed in card #2532. Each namespace admits up to 128 distinct matches
   and shares 1,024 HTTP requests across all repository lookups, including
   pagination, retries, redirects and token requests.
-- N23. Each chunk of a template pull is read whole into memory under the
-  1 GiB blob limit (`src/oci/client.rs:1172-1176`, `MAX_BLOB_BODY` at
-  `:1556`), and its stated compressed size is compared only after the last
-  byte. `get_blob_bounded(.., layer.size)` would stop at the declared size.
+- N23. Fixed in #2544. Template pulls stream each chunk to disk, enforce
+  the declared compressed size and 1 GiB ceiling during transfer, and
+  check the exact length and digest before accepting the file.
 - N24. The variant config blob's `base_sha256` is not compared with the
   base's whole-image digest on pull (`src/oci/client.rs:992-996` compares the
   name and the overlay digest). The layout's `base_digest` is compared, so a
@@ -302,8 +301,8 @@ I read the commit of every first-pass fix against the code at `ab017e1b`.
   text lists, plus F21, where the name it says the list shows is not the one
   shown.
 - F4 (`27ab24d7`), F5 (`e4f4f0df`): bounds hold in `config_blob`,
-  `declared_chunk_sizes` and `assemble`. N23 is a remaining memory cost, not
-  a gap in the bound.
+  `declared_chunk_sizes` and `assemble`. Card #2544 addressed the memory
+  cost in N23.
 - F6 (`e71febef`), F9 (`6ef7e3a7`), F17 (`2b477a8c`): the survey tree, the
   limits, the cancel flag, the hard-link aliasing and the xattr pass-through
   read correctly. I did not find out whether `sqfstar` decodes the base64
