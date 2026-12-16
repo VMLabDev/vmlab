@@ -303,7 +303,8 @@ mod tests {
             } else {
                 input(&mut mutator, 2)
             };
-            let tail = input(&mut mutator, 16 + (mutator.step() % 256) as usize);
+            let len = 16 + (mutator.step() % 256) as usize;
+            let tail = input(&mut mutator, len);
             if round % 3 == 0 {
                 let at = 2 + (mutator.step() as usize % (data.len() - 2));
                 for (i, byte) in tail.iter().take(8).enumerate() {

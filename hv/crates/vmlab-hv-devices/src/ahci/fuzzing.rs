@@ -229,7 +229,8 @@ mod tests {
             } else {
                 input(&mut mutator, 3)
             };
-            let tail = input(&mut mutator, 16 + (mutator.step() % 256) as usize);
+            let len = 16 + (mutator.step() % 256) as usize;
+            let tail = input(&mut mutator, len);
             if round % 3 == 0 {
                 // Overwrite part of the seed: the command words most often.
                 let at = 3 + (mutator.step() as usize % (data.len() - 3));
