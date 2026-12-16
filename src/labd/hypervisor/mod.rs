@@ -216,23 +216,22 @@ pub trait Snapshots: Send + Sync {
 }
 
 /// The **input** capability: keyboard and absolute pointer, in QEMU `qcode`
-/// key names and pixel coordinates against a `width`×`height` screen.
+/// key names and pixel coordinates on the current screen.
 #[async_trait::async_trait]
 pub trait Input: Send + Sync {
     /// Press and release `keys` together, as one chord.
     async fn send_keys(&self, keys: &[&str]) -> Result<()>;
 
-    async fn pointer_to(&self, x: u32, y: u32, width: u32, height: u32) -> Result<()>;
+    async fn pointer_to(&self, x: u32, y: u32) -> Result<()>;
 
     /// Press (`down`) or release a mouse button (`left`, `middle`, `right`).
     async fn button(&self, button: &str, down: bool) -> Result<()>;
 }
 
-/// The **frames** capability: the current framebuffer, written as an image
-/// file at a path the caller chose and reads back.
+/// The **frames** capability: the current framebuffer in memory.
 #[async_trait::async_trait]
 pub trait Frames: Send + Sync {
-    async fn screendump(&self, to: &Path) -> Result<()>;
+    async fn capture(&self) -> Result<image::RgbImage>;
 }
 
 /// The **hot-plug** capability: host devices attached to and detached from
