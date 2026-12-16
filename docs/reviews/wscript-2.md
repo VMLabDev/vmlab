@@ -394,7 +394,9 @@ or they belong to another review.
   state was not checked, so this is not a finding. A cancellation ends the
   wait. A `vmlab script` run or a handler has only the disconnect or the
   shutdown to end it.
-- N12. The pointer position is a property of the handle, not of the machine
+- N12. Fixed by card #2547. Each script run remembers the last successful
+  move or drag per machine across handle lookups. The original finding follows.
+  The pointer position is a property of the handle, not of the machine
   (`src/scripting/mod.rs:97`, `:609`, `:1071-1088`). `lab.vm("dc").mouse_move(x,
   y)` and then `lab.vm("dc").mouse_click("left")` clicks at (0, 0), because
   each `lab.vm` makes a handle with its own position, and `mouse_click`
@@ -402,7 +404,9 @@ or they belong to another review.
   manual says so ("The position is remembered on the handle", "with no move
   yet the position is (0, 0)"), so it is by design. A helper function that
   takes the machine by name loses the position without a word.
-- N13. `m.type_text_paced(text, delay_ms)` has no upper limit on `delay_ms`
+- N13. Fixed by card #2547. Paced typing checks the 365-day limit before
+  sending input. The original finding follows.
+  `m.type_text_paced(text, delay_ms)` has no upper limit on `delay_ms`
   (`src/scripting/mod.rs:1063-1068`). The fix of first-pass F7 bounded the
   waits and `sleep_ms` at 365 days. This delay is not among them: a very
   large value types one character and then sleeps. It does not panic, and a

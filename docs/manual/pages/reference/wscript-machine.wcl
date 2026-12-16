@@ -616,7 +616,7 @@ SRC
     rows:
       | "Parameter" | "Type" | "Meaning" |
       | "`text`" | "string" | "The characters to type." |
-      | "`delay_ms`" | "int" | "The pause between characters, in milliseconds. A negative value is treated as 0." |
+      | "`delay_ms`" | "int" | "The pause between characters, in milliseconds. Negative values count as 0. Values above 31536000000 (365 days) fail before typing starts." |
   }
   p <<DOC
     `Machine.type_text` with the pacing exposed, for a guest that drops
@@ -640,10 +640,9 @@ SRC
       | "`y`" | "int" | "Vertical position in framebuffer pixels, from the top." |
   }
   p <<DOC
-    The position is remembered on the handle, and `Machine.mouse_click`
-    reuses it. The handle returned by `Machine.as_login` shares the same
-    pointer, since it is the same machine. It fails on a machine without a
-    display.
+    All handles for the same machine in one script run share the position,
+    including fresh lookups and handles returned by `Machine.as_login`.
+    The move fails on a machine without a display.
   DOC
   code wscript { source = <<'SRC'
 fn main(lab: Lab) {
@@ -665,8 +664,8 @@ SRC
   }
   p <<DOC
     Presses and releases the button with a short pause between, at the
-    position the preceding `Machine.mouse_move` or `Machine.mouse_drag`
-    left the pointer; with no move yet the position is (0, 0). It fails on a
+    position of the last successful `Machine.mouse_move` or `Machine.mouse_drag`
+    on this machine in this run. The initial position is (0, 0). It fails on a
     machine without a display and on an unknown button name.
   DOC
   code wscript { source = <<'SRC'

@@ -1078,9 +1078,13 @@ m.delete_snapshot(name)
 
 ```
 m.send_keys("ctrl-alt-del")         # chords, QMP sendkey naming
-m.type_text("Password1!\n", opts)   # human-ish pacing options
+m.type_text(text)  m.type_text_paced(text, delay_ms)
 m.mouse_move(x, y)  m.mouse_click(button)  m.mouse_drag(...)
 ```
+
+Paced typing treats negative delays as zero and rejects delays above 365 days before sending input.
+Within a script run, all handles for the same machine share a click target. It starts at (0, 0)
+and follows the last successful move or drag to its endpoint.
 
 **Screen** — the Display capability
 

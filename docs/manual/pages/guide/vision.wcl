@@ -67,7 +67,8 @@ DOC
   p <<'DOC'
 `m.type_text(text)` types literal text one character at a time, pausing 35 ms
 between characters. `m.type_text_paced(text, delay_ms)` sets the pause, for
-installers that drop keys when they arrive too fast. A newline in the text
+installers that drop keys when they arrive too fast. Negative delays count
+as zero. Delays over 365 days fail before typing starts. A newline in the text
 presses Enter and a tab presses Tab. The keyboard map is US layout: letters,
 digits and the shifted punctuation on a US keyboard all work, and any other
 character fails with "cannot type character … (US layout only)". Uppercase
@@ -86,8 +87,8 @@ SRC
   p <<'DOC'
 `m.mouse_move(x, y)` moves the pointer to absolute screen coordinates.
 `m.mouse_click(button)` clicks `"left"`, `"right"` or `"middle"` at the
-position the preceding move set; the handle remembers the last pointer
-position, so a click never needs coordinates of its own. `m.mouse_drag(x1, y1,
+position of the last successful move or drag, initially (0, 0). All handles
+for one machine share that position within a script run. `m.mouse_drag(x1, y1,
 x2, y2)` presses the left button at the first point, moves in a few steps,
 and releases at the second. All
 three go through whichever input transport the profile chose.
