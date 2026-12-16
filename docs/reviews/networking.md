@@ -838,11 +838,16 @@ These have no test that proves them, or they are not faults by themselves.
   (`src/net/nat/guard.rs:64-69`) returns an empty set when `getifaddrs`
   fails, and logs a warning. The guard then refuses only loopback and
   `0.0.0.0/8`, and a worktree guest reaches the host's LAN addresses.
+  Fixed in card #2617. A failed read blocks new NAT flows except exposed
+  loopback services until a refresh succeeds. The guard tests cover initial
+  failure, recovery and failure after a successful read.
 - N3. Multicast under the guard. `refuses` does not cover `224.0.0.0/4`. A
   UDP datagram from a worktree guest to a multicast group is sent by the
   host, and the host's own listeners on that group receive it. Replies come
   from a unicast address and the connected socket drops them, so this is one
   way only.
+  Fixed in card #2617. Worktree isolation refuses all IPv4 multicast.
+  Guard tests cover both ends of the range and ordinary lab behavior.
 - N4. The helper gives any local user kernel objects without a quota. Each
   `vmlab-fastpath` process allows 64 engines of 256 taps
   (`src/net/fastpath/helper/proto.rs`), and nothing limits the number of
