@@ -1984,20 +1984,10 @@ fn disk_index_letter(
     (b'a' + idx.min(25) as u8) as char
 }
 
-/// SHA-256 of the serialised machine description: the snapshot identity a
-/// restore refuses to cross (D32). Field order is fixed by the struct, so
-/// serialisation is deterministic for a given build.
+/// The snapshot identity a restore refuses to cross (D32), shared with
+/// vmlab through the description itself.
 pub(crate) fn machine_digest(desc: &MachineDescription) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let mut desc = desc.redacted();
-    // How late ticks are delivered is no part of the machine a snapshot
-    // holds: KVM keeps it outside the PIT state, and a snapshot taken before
-    // a profile changed it restores under the new policy.
-    desc.pit_ticks = Default::default();
-    // Host page merging changes no guest-visible state.
-    desc.ksm = false;
-    let bytes = serde_json::to_vec(&desc).unwrap_or_default();
-    Sha256::digest(&bytes).into()
+    desc.snapshot_digest()
 }
 
 /// A PCI function and its snapshot view, the same device behind both.

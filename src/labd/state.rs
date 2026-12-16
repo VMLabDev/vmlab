@@ -136,6 +136,14 @@ pub struct SnapshotRecord {
     /// could take one.
     #[serde(default)]
     pub hypervisor: crate::config::hypervisor::HypervisorKind,
+    /// Online vmlab-hv snapshots only: the snapshot digest of the machine
+    /// description the machine ran under at capture, as hex. vmlab-hv loads
+    /// the snapshot into that description only (D32), so `vmlab snapshot
+    /// list` compares it with the description of the machine's last start.
+    /// `None` on an offline snapshot, on QEMU's, and on a record from before
+    /// the field, which list then says nothing about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_digest: Option<String>,
 }
 
 impl SnapshotRecord {
@@ -164,6 +172,30 @@ impl SnapshotRecord {
                  hypervisor that took it (PRD §22). Set `hypervisor = \"{took}\"` on the \
                  machine to restore it, or restore an offline snapshot, which either can",
                 took = self.hypervisor,
+            )
+        })
+    }
+
+    /// Why vmlab-hv will refuse to load this online snapshot into the
+    /// machine as it was last started — `None` when the descriptions agree
+    /// or either side is unknown (`now` is the digest of that start). Any
+    /// change of the machine description binds this way: a device, a disk,
+    /// a share, memory, the CPU count, a firmware file (PRD §7.3, D32).
+    pub fn description_refusal(
+        &self,
+        machine: &str,
+        snap: &str,
+        now: Option<&str>,
+    ) -> Option<String> {
+        let took = self.machine_digest.as_deref()?;
+        let now = now?;
+        (self.online && !took.eq_ignore_ascii_case(now)).then(|| {
+            format!(
+                "\"{machine}\": snapshot \"{snap}\" was taken online under another machine \
+                 description than the one the machine was last started with, and vmlab-hv \
+                 loads an online snapshot only into the machine it was taken on (PRD §7.3). \
+                 Put the machine's configuration back as it was when the snapshot was taken \
+                 to restore it, or restore an offline snapshot"
             )
         })
     }
@@ -283,6 +315,43 @@ mod tests {
         );
     }
 
+    /// Review snapshots N3 (D32): an online snapshot is bound to the
+    /// machine description it was taken under. A digest either side lacks
+    /// (an older record, a machine never started on vmlab-hv) says nothing,
+    /// and an offline snapshot holds no description at all.
+    #[test]
+    fn an_online_snapshot_is_bound_to_its_machine_description() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let (a, b) = (a.as_str(), b.as_str());
+        let record = |online, digest: Option<&str>| SnapshotRecord {
+            online,
+            taken_at: chrono::Utc::now(),
+            image_digest: None,
+            freeze_point: None,
+            frozen_in: None,
+            hypervisor: HypervisorKind::Vmlab,
+            machine_digest: digest.map(str::to_owned),
+        };
+        let why = record(true, Some(a))
+            .description_refusal("m", "s", Some(b))
+            .expect("another description refuses");
+        assert!(why.contains("\"m\"") && why.contains("\"s\""), "{why}");
+        assert!(why.contains("another machine description"), "{why}");
+        assert_eq!(
+            record(true, Some(a)).description_refusal("m", "s", Some(a.to_uppercase().as_str())),
+            None
+        );
+        assert_eq!(record(true, None).description_refusal("m", "s", Some(b)), None);
+        assert_eq!(record(true, Some(a)).description_refusal("m", "s", None), None);
+        assert_eq!(record(false, Some(a)).description_refusal("m", "s", Some(b)), None);
+        // Records from before the field read without it and write without it.
+        let old: SnapshotRecord =
+            serde_json::from_str(r#"{"online": true, "taken_at": "2026-01-01T00:00:00Z"}"#)
+                .unwrap();
+        assert_eq!(old.machine_digest, None);
+        assert!(!serde_json::to_string(&old).unwrap().contains("machine_digest"));
+    }
+
     /// D31: an online snapshot is bound to the hypervisor that took it; an
     /// offline one is plain qcow2 and restores under either.
     #[test]
@@ -294,6 +363,7 @@ mod tests {
             freeze_point: None,
             frozen_in: None,
             hypervisor,
+            machine_digest: None,
         };
         let why = record(true, HypervisorKind::Vmlab)
             .hypervisor_refusal("web", "warm", HypervisorKind::Qemu)
@@ -358,6 +428,7 @@ mod tests {
                 freeze_point: None,
                 frozen_in: None,
                 hypervisor: Default::default(),
+                machine_digest: None,
             },
         );
         s.machine_mut("web").snapshots.insert(
@@ -369,6 +440,7 @@ mod tests {
                 freeze_point: None,
                 frozen_in: None,
                 hypervisor: Default::default(),
+                machine_digest: None,
             },
         );
         s.machine_mut("hv").snapshots.insert(
@@ -380,6 +452,7 @@ mod tests {
                 freeze_point: None,
                 frozen_in: None,
                 hypervisor: HypervisorKind::Vmlab,
+                machine_digest: None,
             },
         );
         s.save(tmp.path()).unwrap();
@@ -515,6 +588,7 @@ mod tests {
             freeze_point: None,
             frozen_in: None,
             hypervisor,
+            machine_digest: None,
         };
         let mut state = MachineState::default();
         for (name, online, hypervisor) in [

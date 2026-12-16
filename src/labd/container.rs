@@ -1737,6 +1737,13 @@ impl super::machine::Machine for ContainerInstance {
         self.hypervisor_fallback.clone()
     }
 
+    fn description_digest(&self) -> Option<String> {
+        let hv = HypervisorKind::Vmlab;
+        (self.hypervisor() == hv).then(|| {
+            super::hypervisor::vmlab_hv::launched_digest(&self.dirs.control_sock(hv))
+        })?
+    }
+
     async fn state(&self) -> PowerState {
         self.power_state().await
     }

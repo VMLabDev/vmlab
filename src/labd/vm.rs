@@ -2714,6 +2714,13 @@ impl super::machine::Machine for VmInstance {
         self.selection().fallback_reason
     }
 
+    fn description_digest(&self) -> Option<String> {
+        let hv = HypervisorKind::Vmlab;
+        (self.hypervisor() == hv).then(|| {
+            super::hypervisor::vmlab_hv::launched_digest(&self.dirs.control_sock(hv))
+        })?
+    }
+
     fn window_device(&self) -> bool {
         self.template().resolved.window_device.is_some()
             && !self

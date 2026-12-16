@@ -60,6 +60,18 @@ page guide_snapshots {
     taken before vmlab recorded the field was QEMU's.
   DOC
 
+  p <<DOC
+    An online snapshot on vmlab-hv is also bound to the machine as it was
+    when the snapshot was taken. A change of a device, a disk, a share, the
+    memory size, the CPU count or a firmware file makes vmlab-hv refuse to
+    load it. `vmlab snapshot list` marks such a snapshot unrestorable and
+    says why. It compares with the machine as it was last started, so a
+    change made while the machine is stopped shows after its next start. To
+    restore the snapshot, put the configuration back as it was, or restore
+    an offline snapshot. Snapshots taken before vmlab recorded this are not
+    checked.
+  DOC
+
   callout "Retake older Windows snapshots on vmlab-hv" {
     kind = :warning
     body = "Retake Windows online snapshots made with vmlab-hv before the pin to `36e90a92010ff37745f4ae053a4e2f802006571d`. Those snapshots lack CET state that the updated hypervisor saves and restores. Offline snapshots and QEMU snapshots are unaffected."
