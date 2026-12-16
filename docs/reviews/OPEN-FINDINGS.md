@@ -1,6 +1,6 @@
 # Review findings on main
 
-The review covered `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. Of those findings, 77 remain open in 48 [proposed assignments](#open-work). 799 are fixed and 60 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
+The review covered `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. Of those findings, 79 remain open in 50 [proposed assignments](#open-work). 797 are fixed and 60 are classified as not a fault. The four probe tables repeat 45 parent rows and do not increase these totals.
 
 Codes are local to the linked review. Lowercase suffixes separate six residual cases from the original fixes. The fuzz inventory uses P for parsers, T for targets and R for runs. Only its proposed coverage work (N), findings (D) and observations (O) are triaged.
 
@@ -320,7 +320,7 @@ The probes reproduce cases from [dev-machines.md](dev-machines.md). Rows use the
 | Code | Finding | State | Evidence |
 | --- | --- | --- | --- |
 | N1 | FUSE sandbox coverage | fixed | #2467 |
-| N2 | Block and storage device model coverage | fixed | #2562 (storage only, USB, GPU and e1000 remain open) |
+| N2 | Device model fuzz coverage remains incomplete | open | #2562 covered storage. xHCI and UHCI (P14, P15), virtio-gpu 2D (P6) and e1000 RX and TSO (P18) still need coverage, `fuzz/Cargo.toml:1` · W056 |
 | N3 | Channel record coverage pending | fixed | #2326 |
 | N4 | Snapshot section and device restore coverage pending | open | `fuzz/Cargo.toml:1` · W058 |
 | N5 | Layer flatten and archive unpack coverage pending | fixed | #2410 |
@@ -771,7 +771,7 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | F11 | The micro-VM's PM1a block is in no section | fixed | #794 (`b5eb0308`) |
 | N1 | Restored ignored MSRs merge with live history | open | `hv/crates/vmlab-hv-vmm/src/snapshot.rs:1362` · W140 |
 | N2 | Whole state is buffered alongside rollback checkpoint | fixed | #2560 |
-| N3 | Machine digest check follows disk switching | fixed | #2560 (check order only, `snapshot list` reporting remains open) |
+| N3 | `vmlab snapshot list` reports only hypervisor changes that prevent restore | open | #2560 moved the machine digest check before disk switching. Listing still omits machine description mismatches, `src/labd/lab.rs:5041` · W141 |
 | N4 | Stopped VM boots current disks before online load | open | `src/labd/vm.rs:2759` · W142 |
 | N5 | QEMU resumed after failed snapshot load | fixed | `c014ff80d` |
 | N6 | Incompatible optical media cause an explicit refusal | not a fault | `hv/crates/vmlab-hv-devices/src/ahci/mod.rs:1368` |
@@ -1228,6 +1228,7 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 
 | ID | Work | Review and codes | Size | Helios |
 | --- | --- | --- | --- | --- |
+| W056 | Fuzz xHCI, UHCI, virtio-gpu 2D and e1000 RX and TSO | `fuzz-coverage` N2 | L | neither |
 | W058 | Snapshot decoding coverage | `fuzz-coverage` N4 | L | neither |
 | W061 | Cover X11, virtual TCP and legacy protocol parsing | `fuzz-coverage` N7, O2 | L | neither |
 | W072 | Windows reboot identity | `guest-agents-2` N7 | M | VM |
@@ -1253,6 +1254,7 @@ Each row is one proposed assignment. S means a local change or check, M spans a 
 | W137 | Verify ready listener ownership | `smb-2` N16 · `smb` F8 | M | lab |
 | W138 | SMB1 account policy | `smb-2` N17 | M | VM |
 | W140 | Restore MSR history exactly | `snapshots` N1 · `vmm-core-2` N-MSR-MERGE | M | VM |
+| W141 | Report machine description mismatches in `vmlab snapshot list` | `snapshots` N3 | L | neither |
 | W142 | Quiescent startup for online restore | `snapshots` N4 · `snapshots-2` N17 | L | VM |
 | W143 | Extended CPU state coverage | `snapshots` N7 | L | VM |
 | W146 | Distinguish resync from load failure | `snapshots-2` N14 | M | VM |
