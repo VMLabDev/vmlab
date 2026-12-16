@@ -1914,7 +1914,9 @@ mod tests {
         };
         let session = test_session("dev", 1000, Mechanism::Pam { su: "su".into() }, true);
         let spawner = vm_spawner();
-        let mut plan = spawner.exec_plan(&spawner.route_for(Some(&session)), spec).unwrap();
+        let mut plan = spawner
+            .exec_plan(&spawner.route_for(Some(&session)), spec)
+            .unwrap();
         assert!(!plan.spec.argv.join(" ").contains("two words"));
         // Run the command that su would give the login shell without PAM.
         plan.spec.argv = vec!["/bin/sh".into(), "-c".into(), plan.spec.argv.pop().unwrap()];
@@ -2121,7 +2123,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             plan.argv,
-            Some(vec!["/bin/su".into(), "-l".into(), "--".into(), "dev".into()])
+            Some(vec![
+                "/bin/su".into(),
+                "-l".into(),
+                "--".into(),
+                "dev".into()
+            ])
         );
     }
 

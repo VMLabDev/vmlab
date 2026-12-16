@@ -323,7 +323,10 @@ pub fn resolve_in(selector: &str, db: &dyn AccountDb, pam: bool) -> Result<Accou
     let entry = match user.parse::<u32>() {
         Ok(uid) => match db.by_uid(uid) {
             None if pam => {
-                return Err(format!("no account for uid {uid} in {}", db.accounts_where()));
+                return Err(format!(
+                    "no account for uid {uid} in {}",
+                    db.accounts_where()
+                ));
             }
             entry => entry,
         },
@@ -525,7 +528,12 @@ pub fn pam_script(
 
 /// `su -l -- <account>`, optionally running one script rather than a shell.
 pub fn su_argv(su: &str, account: &str, script: Option<String>) -> Vec<String> {
-    let mut argv = vec![su.to_string(), "-l".into(), "--".into(), account.to_string()];
+    let mut argv = vec![
+        su.to_string(),
+        "-l".into(),
+        "--".into(),
+        account.to_string(),
+    ];
     if let Some(script) = script {
         argv.push("-c".to_string());
         argv.push(script);
@@ -830,7 +838,10 @@ mod tests {
         assert_eq!(a.groups, vec![20, 80, 12], "the primary gid once, first");
         assert_eq!(a.home, "/Users/admin1");
         assert_eq!(resolve_in("501", &Directory, true).unwrap().name, "admin1");
-        assert_eq!(resolve_in("admin1:admin", &Directory, true).unwrap().gid, 80);
+        assert_eq!(
+            resolve_in("admin1:admin", &Directory, true).unwrap().gid,
+            80
+        );
         let err = resolve_in("4242:20", &Directory, true).unwrap_err();
         assert!(err.contains("4242"));
         let err = resolve_in("nobody-here", &Directory, true).unwrap_err();
