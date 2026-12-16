@@ -9815,18 +9815,9 @@ fn main(lab: Lab) {
         assert!(has("a holds 0"), "{said:?}");
     }
 
-    // ---- console recordings (§11.1) -------------------------------------
-
     /// A lab with a displayed VM `a` (its VNC socket a fake RFB server), a
     /// VM `b` the same way, and a container `web` with no display.
-    async fn record_lab(
-        dir: &std::path::Path,
-    ) -> Option<(Arc<LabRuntime>, Shared, crate::vnc::fake::FakeRfb)> {
-        let avail = crate::record::encoder::probe(None).await;
-        if crate::record::encoder::check(&avail, crate::record::Format::Mp4).is_err() {
-            eprintln!("skipping: no ffmpeg with libx264 on this host");
-            return None;
-        }
+    fn display_lab(dir: &std::path::Path) -> (Arc<LabRuntime>, Shared, crate::vnc::fake::FakeRfb) {
         let img = crate::vnc::fake::pattern(16, 8);
         let rfb = crate::vnc::fake::spawn(
             16,
@@ -9849,7 +9840,88 @@ lab "t" {
 }"#,
             vec![a, b, web],
         );
-        Some((lab, sh, rfb))
+        (lab, sh, rfb)
+    }
+
+    #[tokio::test]
+    async fn script_clicks_reuse_moves_and_drags_by_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lab, _sh, _rfb) = display_lab(dir.path());
+        let tap = lab.machine("a").unwrap().display().unwrap().input_tap();
+        let mut inputs = tap.attach();
+        let script = r#"use vmlab
+fn main(lab: Lab) {
+    lab.vm("a").expect("a").mouse_move(5, 6).expect("move")
+    lab.vm("b").expect("b").mouse_move(1, 2).expect("other move")
+    lab.machine("a").expect("a").mouse_click("left").expect("click")
+    lab.vm("a").expect("a").mouse_drag(5, 6, 9, 3).expect("drag")
+    lab.vm("a").expect("a").mouse_click("right").expect("click")
+}
+"#;
+        crate::scripting::run_script_source(
+            lab,
+            script.into(),
+            "pointer.ws",
+            dir.path().to_path_buf(),
+            None,
+            None,
+            Arc::new(|_| {}),
+        )
+        .await
+        .unwrap();
+        let mut clicks = Vec::new();
+        while let Ok(input) = inputs.try_recv() {
+            if let crate::record::InputEvent::Click { x, y, .. } = input.event {
+                clicks.push((x, y));
+            }
+        }
+        assert_eq!(clicks, [(Some(5), Some(6)), (Some(9), Some(3))]);
+    }
+
+    #[tokio::test]
+    async fn paced_typing_checks_delay_before_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lab, sh, _rfb) = display_lab(dir.path());
+        let tap = lab.machine("a").unwrap().display().unwrap().input_tap();
+        let mut inputs = tap.attach();
+        let (sink, said) = numbered(&sh);
+        // Empty text keeps this fast even if the bound regresses.
+        let script = r#"use vmlab
+fn main(lab: Lab) {
+    let a = lab.vm("a").expect("a")
+    match a.type_text_paced("", 31536000001) {
+        Ok(_) => lab.log("unexpected success"),
+        Err(e) => lab.log(e),
+    }
+}
+"#;
+        crate::scripting::run_script_source(
+            lab,
+            script.into(),
+            "delay.ws",
+            dir.path().to_path_buf(),
+            None,
+            None,
+            sink,
+        )
+        .await
+        .unwrap();
+        assert!(inputs.try_recv().is_err());
+        said_at(&said, "delay_ms");
+        said_at(&said, "365 days");
+    }
+
+    // ---- console recordings (§11.1) -------------------------------------
+
+    async fn record_lab(
+        dir: &std::path::Path,
+    ) -> Option<(Arc<LabRuntime>, Shared, crate::vnc::fake::FakeRfb)> {
+        let avail = crate::record::encoder::probe(None).await;
+        if crate::record::encoder::check(&avail, crate::record::Format::Mp4).is_err() {
+            eprintln!("skipping: no ffmpeg with libx264 on this host");
+            return None;
+        }
+        Some(display_lab(dir))
     }
 
     fn code_of(e: &anyhow::Error) -> Option<crate::proto::ErrorCode> {

@@ -18,7 +18,7 @@ pub mod terminal;
 use crate::sync::LockRecover;
 use std::collections::{HashMap, hash_map::Entry};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use wscript::{Context, Fault, HostError, Module, Script, ScriptType, Type};
@@ -46,11 +46,15 @@ const SCREENSHOT_DIR: &str = "screenshots";
 // Script-visible types
 // ---------------------------------------------------------------------------
 
+type PointerPosition = Arc<Mutex<(i64, i64)>>;
+
 /// The lab handle every script receives (PRD §10.1).
 #[derive(Script)]
 #[script(name = "Lab")]
 #[script(opaque)]
 pub struct LabHandle {
+    /// Keep the click target across lookups, even after all handles are dropped.
+    pointers: Mutex<HashMap<String, PointerPosition>>,
     pub(crate) runtime: Arc<LabRuntime>,
     pub(crate) rt: tokio::runtime::Handle,
     pub(crate) output: OutputSink,
@@ -94,10 +98,8 @@ pub struct MachineHandle {
     name: String,
     pub(crate) runtime: Arc<LabRuntime>,
     pub(crate) rt: tokio::runtime::Handle,
-    /// Last pointer position, for the VNC input transport: RFB PointerEvent
-    /// always carries x,y, but the API splits `mouse_move`/`mouse_click`, so
-    /// a click reuses the position the preceding move set.
-    pub(crate) last_pointer: Arc<std::sync::Mutex<(i64, i64)>>,
+    /// RFB clicks need coordinates. All handles for this machine share them.
+    last_pointer: PointerPosition,
     /// Directory the running script lives in (see [`LabHandle::ref_base`]).
     pub(crate) ref_base: Arc<std::path::PathBuf>,
     /// True when this handle targets the machine whose own first-boot
@@ -643,7 +645,12 @@ impl LabHandle {
             name: machine.name().to_string(),
             runtime: self.runtime.clone(),
             rt: self.rt.clone(),
-            last_pointer: Default::default(),
+            last_pointer: self
+                .pointers
+                .lock_recover()
+                .entry(machine.name().to_owned())
+                .or_default()
+                .clone(),
             ref_base: self.ref_base.clone(),
             first_boot_gated,
             template_first_boot: self.owner.as_ref().is_some_and(|owner| owner.first_boot),
@@ -1120,24 +1127,23 @@ pub fn lab_module() -> Module {
         .method(
             "type_text_paced",
             |h: &MachineHandle, text: String, delay_ms: i64| -> Result<(), String> {
-                h.block(h.display()?.type_text(&text, delay_ms.max(0) as u64))
-                    .map_err(estr)
+                let delay_ms = delay_ms.max(0) as u64;
+                script_duration("delay_ms", Duration::from_millis(delay_ms))?;
+                h.block(h.display()?.type_text(&text, delay_ms)).map_err(estr)
             },
         )
         .method(
             "mouse_move",
             |h: &MachineHandle, x: i64, y: i64| -> Result<(), String> {
                 let display = h.display()?;
+                h.block(display.mouse_move(x, y)).map_err(estr)?;
                 *h.last_pointer.lock_recover() = (x, y);
-                h.block(display.mouse_move(x, y)).map_err(estr)
+                Ok(())
             },
         )
         .method(
             "mouse_click",
             |h: &MachineHandle, button: &str| -> Result<(), String> {
-                // A click reuses the position the preceding move set; for QMP
-                // this is a no-op (QEMU retains the last absolute position),
-                // for VNC it is the click target.
                 let display = h.display()?;
                 let at = *h.last_pointer.lock_recover();
                 h.block(display.mouse_click(button, Some(at))).map_err(estr)
@@ -1147,8 +1153,9 @@ pub fn lab_module() -> Module {
             "mouse_drag",
             |h: &MachineHandle, x1: i64, y1: i64, x2: i64, y2: i64| -> Result<(), String> {
                 let display = h.display()?;
+                h.block(display.mouse_drag(x1, y1, x2, y2)).map_err(estr)?;
                 *h.last_pointer.lock_recover() = (x2, y2);
-                h.block(display.mouse_drag(x1, y1, x2, y2)).map_err(estr)
+                Ok(())
             },
         )
         // Screen (§10.3) — the Display capability.
