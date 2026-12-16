@@ -162,6 +162,35 @@ pub fn variant_disk_rel(name: &str) -> std::path::PathBuf {
 /// The directory holding a version's variant overlays.
 pub const VARIANTS_DIR: &str = "variants";
 
+/// `origin` as it may be recorded and published (§6.2): a URL without its
+/// user information, query and fragment, the parts where a download link
+/// carries a token. Anything that is not such a URL (a template reference)
+/// is kept as it is.
+///
+/// A build records this, and a push and an export apply it again, so an
+/// entry sealed before the rule publishes no token either.
+pub fn public_origin(origin: &str) -> String {
+    let Ok(mut url) = reqwest::Url::parse(origin) else {
+        return origin.to_string();
+    };
+    if url.cannot_be_a_base() || !url.has_host() {
+        return origin.to_string();
+    }
+    if url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+    {
+        return origin.to_string();
+    }
+    // Neither call fails on a URL with a host.
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url.to_string()
+}
+
 impl TemplateMeta {
     /// Whether this version can serve an unqualified clone reference.
     pub(crate) fn has_usable_default(&self) -> bool {
@@ -1004,6 +1033,28 @@ fn quote(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// template-build N2: what `origin` keeps of a URL and of anything else.
+    #[test]
+    fn public_origin_drops_the_parts_that_carry_a_token() {
+        for (given, kept) in [
+            ("https://example.com/x.iso", "https://example.com/x.iso"),
+            (
+                "https://example.com/x.iso?sig=t0ken",
+                "https://example.com/x.iso",
+            ),
+            ("https://u:p@example.com/x.iso", "https://example.com/x.iso"),
+            (
+                "https://u@example.com:8443/a/x.iso#f",
+                "https://example.com:8443/a/x.iso",
+            ),
+            ("http://example.com/x.iso?", "http://example.com/x.iso"),
+            ("x86_64/win11@26100.1", "x86_64/win11@26100.1"),
+            ("ghcr.io/owner/win11:26100.1", "ghcr.io/owner/win11:26100.1"),
+        ] {
+            assert_eq!(public_origin(given), kept, "{given}");
+        }
+    }
 
     #[test]
     fn template_logins_round_trip_and_require_surface_six_without_scripts() {

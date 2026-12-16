@@ -2758,6 +2758,7 @@ dependencies = [
  "log",
  "parking_lot",
  "serde",
+ "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
@@ -2767,6 +2768,7 @@ dependencies = [
  "vmlab-disk",
  "vmlab-hv-agx",
  "vmlab-hv-proto",
+ "vmm-sys-util",
 ]
 
 [[package]]

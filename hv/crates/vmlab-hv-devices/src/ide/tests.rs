@@ -39,6 +39,30 @@ fn restore_rejects_ide_limits_outside_media_and_protocol() {
     }
 }
 
+/// A software reset in the middle of a PIO read leaves no position or
+/// phase length behind its empty buffer, so the state it saves restores
+/// (found by the `ide` fuzz target, card #2562).
+#[test]
+fn a_software_reset_mid_transfer_saves_a_state_that_restores() {
+    let mut d = Driver::new();
+    d.attach(0, 0, &[0x5a; 4096]);
+    d.address(0, 0, 0, 1, false);
+    d.w(0, 7, 0x20);
+    assert_eq!(d.bytes(0, 260), vec![0x5a; 260]);
+    d.ide.write_control(0, &[4]);
+    let saved = d.ide.save_state().unwrap();
+    d.ide.restore_state(&saved).unwrap();
+    assert_eq!(d.ide.save_state().unwrap(), saved);
+    // So does a command that ends with nothing to move after one that had.
+    d.ide.write_control(0, &[0]);
+    d.address(0, 0, 0, 1, false);
+    d.w(0, 7, 0x20);
+    d.bytes(0, 100);
+    d.w(0, 7, 0xe7);
+    let saved = d.ide.save_state().unwrap();
+    d.ide.restore_state(&saved).unwrap();
+}
+
 #[test]
 fn atapi_msf_toc_handles_maximum_lba_without_overflow() {
     let mut d = Driver::new();
