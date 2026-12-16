@@ -194,6 +194,10 @@ pub enum Command {
         /// Forward the VNC display over TCP instead of launching a viewer
         #[arg(long)]
         tcp: bool,
+        /// Share text while focused. The default direction sends current host text on focus.
+        #[arg(long, conflicts_with = "tcp", num_args = 0..=1, require_equals = true,
+              default_missing_value = "both", value_parser = ["both", "host-to-guest", "guest-to-host"])]
+        clipboard: Option<String>,
     },
     /// Run an ad-hoc wscript script against the current lab
     Script {
@@ -912,7 +916,7 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
             } => lab::cmd_playbook_run(&machine, playbook, play, true),
         },
         Command::Template { cmd } => crate::template::cli::cmd_template(cmd),
-        Command::Console { vm, tcp } => console::cmd_console(&vm, tcp),
+        Command::Console { vm, tcp, clipboard } => console::cmd_console(&vm, tcp, clipboard),
         Command::Vncbridge { lab, vm } => console::run_bridge(lab, vm),
         Command::Script { script, record } => {
             record.requests().and_then(|r| lab::cmd_run(&script, r))

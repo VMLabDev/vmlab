@@ -193,11 +193,6 @@ async fn console_and_gui_launch_native_from_status_without_waiting_for_sockets()
                     .join("display.sock")
                     .display()
                     .to_string(),
-                "--lab-socket".into(),
-                vmlab::paths::lab_runtime_dir_in(&fixture.runtime, "console-test")
-                    .join("control.sock")
-                    .display()
-                    .to_string(),
                 "--machine".into(),
                 "vm".into(),
                 "--release-chord".into(),
@@ -207,6 +202,24 @@ async fn console_and_gui_launch_native_from_status_without_waiting_for_sockets()
         let output = fixture.run(&["status", "--json"]).await;
         let status: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(status["machines"][0]["hypervisor"], "vmlab");
+    }
+}
+
+#[tokio::test]
+async fn console_shares_clipboard_only_in_the_requested_direction() {
+    for (flag, mode) in [
+        ("--clipboard", "both"),
+        ("--clipboard=host-to-guest", "host-to-guest"),
+        ("--clipboard=guest-to-host", "guest-to-host"),
+    ] {
+        let fixture = Fixture::new("vmlab", false).await;
+        let native = fixture.viewer("native");
+        fixture.config(&format!("vmlab_hv_viewer = {}", json!(native)));
+        fixture.run(&["console", flag, "console-test/vm"]).await;
+        let args = fixture.recorded(&native).await;
+        assert_eq!(args[2..4], ["--machine", "vm"]);
+        assert_eq!(args[4], "--lab-socket");
+        assert_eq!(args[6], format!("--clipboard={mode}"));
     }
 }
 
