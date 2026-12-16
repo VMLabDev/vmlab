@@ -322,7 +322,7 @@ fn mirror_child_exit(child: Pid) -> ! {
 
 /// `vmlab-agent --nsexec <pid|0> <rootfs> <workdir> <ids|-> -- argv…` — the
 /// exec trampoline for container mode: join the container's namespaces, fork
-/// so the PID namespace applies, chroot, chdir, drop to the session's ids,
+/// so the PID namespace applies, chroot, drop to the session's ids, chdir,
 /// exec. Environment (already the merged container env) passes through
 /// untouched; stdio are the pipes std::process wired up in the parent agent.
 pub fn nsexec_main(args: &[String]) -> ! {
@@ -363,8 +363,8 @@ pub fn nsexec_main(args: &[String]) -> ! {
         eprintln!("vmlab-agent: nsexec: chroot {rootfs} failed");
         std::process::exit(127);
     }
-    if chdir(workdir.as_str()).is_err() {
-        let _ = chdir("/");
+    if chdir("/").is_err() {
+        std::process::exit(127);
     }
     let c_argv: Vec<CString> = argv
         .iter()
@@ -373,8 +373,7 @@ pub fn nsexec_main(args: &[String]) -> ! {
     if c_argv.len() != argv.len() {
         std::process::exit(127);
     }
-    // Last, as in the terminal child: everything above needs root, and the
-    // PATH search below should see what the session itself can reach.
+    // Resolve the workdir and search PATH as the session user.
     if let Some(credentials) = &credentials {
         // SAFETY: single-threaded trampoline about to exec.
         if !unsafe { credentials.apply() } {
@@ -382,6 +381,8 @@ pub fn nsexec_main(args: &[String]) -> ! {
             std::process::exit(127);
         }
     }
+    // Keep the existing fallback to the container root.
+    let _ = chdir(workdir.as_str());
     // This is a fresh start of the agent binary, so SIGPIPE is ignored
     // again: the command must not inherit that.
     // SAFETY: single-threaded trampoline about to exec.

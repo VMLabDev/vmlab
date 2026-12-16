@@ -435,17 +435,10 @@ states. They are listed so that the lead can decide.
   digest matches, so the host cannot count the old blocks as free.
 - N2. Fixed in #2439. Pulls refuse dangling and live destination symlinks
   alike, leaving both the link and its target alone.
-- N3. On the `setuid` route the working directory is entered as root:
-  `std::process::Command` runs `chdir` in the child before the `pre_exec`
-  hook that drops the ids (`guest/agent/src/unix/mod.rs:670-690`,
-  `spawn_piped_with`). A session can start in a directory it could not enter.
-  The kernel still checks every later lookup, so nothing is read that the
-  account could not read.
-- N4. On the PAM route an account that resolves by a uid that has no
-  passwd entry gets the name `"4242"` (`resolve_in`,
-  `guest/agent/src/unix/login.rs:331-345`), and `su -l 4242` then fails
-  because `su` takes names. First-pass N3 (no `--` before the account) is
-  still open (`login.rs:474-481`).
+- N3. Fixed in #2549. `spawn_piped_with` and the container trampoline
+  enter the requested directory after applying the session credentials.
+- N4. Fixed in #2549. `resolve_in` requires a registered account for a
+  numeric PAM login. The setuid route still accepts bare numeric IDs.
 - N5. Fixed in #2327. `Op::Setstat` now requires data write access only
   for resizing. Timestamp updates without a size use `utimensat` on Unix
   and `FILE_WRITE_ATTRIBUTES` on Windows, including for directories.

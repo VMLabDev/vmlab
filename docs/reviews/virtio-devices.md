@@ -739,8 +739,9 @@ These have no practical test, or were not confirmed.
   after DRIVER_OK until reset.
 - N5. Fixed in #2505. Nonzero PCI status writes preserve latched bits,
   including DEVICE_NEEDS_RESET after failed activation.
-- N6. When the guest turns MSI-X off while a vector is pending in the PBA,
-  or while `isr` is set, no INTx is raised for it (`pci.rs:810-822`).
+- N6. Fixed in #2556. Disabling MSI-X transfers masked vectors to the
+  ISR and raises INTx for pending causes when the PCI command permits it.
+  Re-enabling MSI-X cannot replay the transferred vectors.
 - N7. Fixed in #2518. Guest configuration accesses wait for the device
   outside the PCI root lock. Writes serialize per function and publish
   command, BAR and ROM state together with MMIO cache invalidation.
