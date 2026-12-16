@@ -10,8 +10,10 @@ use crate::{Error, Result, SnapshotInfo};
 pub(crate) struct SnapshotEntry {
     l1_table_offset: u64,
     l1_size: u32,
-    id: String,
-    name: String,
+    offset: u64,
+    len: u64,
+    id: Vec<u8>,
+    name: Vec<u8>,
     date_sec: u32,
     date_nsec: u32,
     vm_clock_nsec: u64,
@@ -30,44 +32,30 @@ impl SnapshotEntry {
 
     fn info(&self) -> SnapshotInfo {
         SnapshotInfo {
-            id: self.id.clone(),
-            name: self.name.clone(),
+            id: String::from_utf8_lossy(&self.id).into_owned(),
+            name: String::from_utf8_lossy(&self.name).into_owned(),
             vm_state_size: self.effective_vm_state_size(),
             date_sec: self.date_sec as u64,
             date_nsec: self.date_nsec,
             vm_clock_nsec: self.vm_clock_nsec,
         }
     }
+}
 
-    /// Extra data written for this entry: the large vmstate size, then the
-    /// disk size and icount. An entry that records no disk size (old QEMU)
-    /// keeps it absent, because a recorded 0 would shrink the disk on apply.
-    fn extra_len(&self) -> usize {
-        if self.disk_size.is_some() { 24 } else { 8 }
+fn unique_index(entries: &[SnapshotEntry], name: &str) -> Result<usize> {
+    let mut matches = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.name == name.as_bytes());
+    let (index, _) = matches
+        .next()
+        .ok_or_else(|| Error::SnapshotNotFound(name.to_string()))?;
+    if matches.next().is_some() {
+        return Err(Error::Unsupported(format!(
+            "ambiguous snapshot name {name:?}"
+        )));
     }
-
-    fn serialize(&self, out: &mut Vec<u8>) {
-        let start = out.len();
-        out.extend_from_slice(&self.l1_table_offset.to_be_bytes());
-        out.extend_from_slice(&self.l1_size.to_be_bytes());
-        out.extend_from_slice(&(self.id.len() as u16).to_be_bytes());
-        out.extend_from_slice(&(self.name.len() as u16).to_be_bytes());
-        out.extend_from_slice(&self.date_sec.to_be_bytes());
-        out.extend_from_slice(&self.date_nsec.to_be_bytes());
-        out.extend_from_slice(&self.vm_clock_nsec.to_be_bytes());
-        out.extend_from_slice(&self.vm_state_size.to_be_bytes());
-        out.extend_from_slice(&(self.extra_len() as u32).to_be_bytes());
-        out.extend_from_slice(&self.effective_vm_state_size().to_be_bytes());
-        if let Some(disk_size) = self.disk_size {
-            out.extend_from_slice(&disk_size.to_be_bytes());
-            out.extend_from_slice(&0u64.to_be_bytes()); // icount: disabled
-        }
-        out.extend_from_slice(self.id.as_bytes());
-        out.extend_from_slice(self.name.as_bytes());
-        while !(out.len() - start).is_multiple_of(8) {
-            out.push(0);
-        }
-    }
+    Ok(index)
 }
 
 impl Qcow2Image {
@@ -83,8 +71,7 @@ impl Qcow2Image {
         Ok(self.parse_table_with_len()?.0)
     }
 
-    /// Return the padded byte length on disk. Re-encoding an entry can change
-    /// the size of its extra fields or lossy UTF-8 strings.
+    /// Return the padded byte length on disk for retiring the old table.
     /// Positioned reads retain the opened inode without sharing a seek cursor.
     fn parse_table_with_len(&self) -> Result<(Vec<SnapshotEntry>, u64)> {
         if self.nb_snapshots == 0 {
@@ -128,12 +115,13 @@ impl Qcow2Image {
                 (extra >= 16).then(|| u64::from_be_bytes(extra_buf[8..16].try_into().unwrap()));
             let mut ids = vec![0u8; id_len + name_len];
             file.read_exact_at(&mut ids, off + 40 + extra as u64)?;
-            let id = String::from_utf8_lossy(&ids[..id_len]).into_owned();
-            let name = String::from_utf8_lossy(&ids[id_len..]).into_owned();
+            let name = ids.split_off(id_len);
             entries.push(SnapshotEntry {
                 l1_table_offset,
                 l1_size,
-                id,
+                offset: off,
+                len: entry_len,
+                id: ids,
                 name,
                 date_sec,
                 date_nsec,
@@ -160,10 +148,7 @@ impl Qcow2Image {
         name: &str,
     ) -> Result<(SnapshotInfo, Vec<u64>, Option<u64>)> {
         let entries = self.parse_table()?;
-        let entry = entries
-            .iter()
-            .find(|e| e.name == name)
-            .ok_or_else(|| Error::SnapshotNotFound(name.to_string()))?;
+        let entry = &entries[unique_index(&entries, name)?];
         let info = entry.info();
         let disk_size = entry.disk_size;
         let l1_size = entry.l1_size;
@@ -194,7 +179,7 @@ impl Qcow2Image {
             ));
         }
         let (entries, old_len) = self.parse_table_with_len()?;
-        if entries.iter().any(|e| e.name == name) {
+        if entries.iter().any(|e| e.name == name.as_bytes()) {
             return Err(Error::Unsupported(format!(
                 "snapshot {name:?} already exists"
             )));
@@ -271,20 +256,23 @@ impl Qcow2Image {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        let mut new_entries = entries;
-        new_entries.push(SnapshotEntry {
-            l1_table_offset: snap_offset,
-            l1_size: snap_l1.len() as u32,
-            id,
-            name: name.to_string(),
-            date_sec: now.as_secs() as u32,
-            date_nsec: now.subsec_nanos(),
-            vm_clock_nsec,
-            vm_state_size: vm_state_size.min(u32::MAX as u64) as u32,
-            vm_state_size_large: Some(vm_state_size),
-            disk_size: Some(self.size),
-        });
-        self.rewrite_snapshot_table(&new_entries, old_len)?;
+        // Only a new entry is encoded here. Keep foreign entries opaque.
+        let mut entry = Vec::new();
+        entry.extend_from_slice(&snap_offset.to_be_bytes());
+        entry.extend_from_slice(&(snap_l1.len() as u32).to_be_bytes());
+        entry.extend_from_slice(&(id.len() as u16).to_be_bytes());
+        entry.extend_from_slice(&(name.len() as u16).to_be_bytes());
+        entry.extend_from_slice(&(now.as_secs() as u32).to_be_bytes());
+        entry.extend_from_slice(&now.subsec_nanos().to_be_bytes());
+        entry.extend_from_slice(&vm_clock_nsec.to_be_bytes());
+        entry.extend_from_slice(&(vm_state_size.min(u32::MAX as u64) as u32).to_be_bytes());
+        entry.extend_from_slice(&24u32.to_be_bytes());
+        entry.extend_from_slice(&vm_state_size.to_be_bytes());
+        entry.extend_from_slice(&self.size.to_be_bytes());
+        entry.extend_from_slice(&0u64.to_be_bytes()); // icount: disabled
+        entry.extend_from_slice(id.as_bytes());
+        entry.extend_from_slice(name.as_bytes());
+        self.rewrite_snapshot_table(&entries, old_len, &entry)?;
         self.flush_metadata()?;
         self.sync_file()?;
         Ok(())
@@ -438,10 +426,7 @@ impl Qcow2Image {
     pub(crate) fn snapshot_apply_impl(&mut self, name: &str) -> Result<SnapshotInfo> {
         self.check_writable()?;
         let entries = self.parse_table()?;
-        let entry = entries
-            .iter()
-            .find(|e| e.name == name)
-            .ok_or_else(|| Error::SnapshotNotFound(name.to_string()))?;
+        let entry = &entries[unique_index(&entries, name)?];
         let info = entry.info();
         let snap_l1_size = entry.l1_size;
         let snap_l1_offset = entry.l1_table_offset;
@@ -497,10 +482,7 @@ impl Qcow2Image {
     pub(crate) fn snapshot_delete_impl(&mut self, name: &str) -> Result<()> {
         self.check_writable()?;
         let (entries, old_len) = self.parse_table_with_len()?;
-        let pos = entries
-            .iter()
-            .position(|e| e.name == name)
-            .ok_or_else(|| Error::SnapshotNotFound(name.to_string()))?;
+        let pos = unique_index(&entries, name)?;
         let entry_l1_offset = entries[pos].l1_table_offset;
         let entry_l1_size = entries[pos].l1_size;
 
@@ -520,7 +502,7 @@ impl Qcow2Image {
 
         let mut remaining = entries;
         remaining.remove(pos);
-        self.rewrite_snapshot_table(&remaining, old_len)?;
+        self.rewrite_snapshot_table(&remaining, old_len, &[])?;
         // Clusters that were shared with this snapshot may now be
         // exclusively owned by the active layer again.
         self.rewrite_copied_bits(Some(&changed))?;
@@ -530,21 +512,45 @@ impl Qcow2Image {
     }
 
     /// Write the full snapshot table to a fresh region and free the old one.
-    fn rewrite_snapshot_table(&mut self, entries: &[SnapshotEntry], old_len: u64) -> Result<()> {
+    fn rewrite_snapshot_table(
+        &mut self,
+        entries: &[SnapshotEntry],
+        old_len: u64,
+        append: &[u8],
+    ) -> Result<()> {
         let old_offset = self.snapshots_offset;
-        let mut bytes = Vec::new();
-        for e in entries {
-            e.serialize(&mut bytes);
-        }
-        let new_offset = if bytes.is_empty() {
+        let stored: u64 = entries.iter().map(|e| e.len.next_multiple_of(8)).sum();
+        let clusters = (stored + append.len() as u64).div_ceil(self.cluster_size);
+        let new_offset = if clusters == 0 {
             0
         } else {
-            let clusters = bytes.len().div_ceil(self.cluster_size as usize) as u64;
             let offset = self.alloc_clusters_contiguous(clusters)?;
-            bytes.resize(clusters as usize * self.cluster_size as usize, 0);
-            self.write_file(offset, &bytes)?;
-            for idx in 0..clusters {
-                self.set_cluster_refcount(offset / self.cluster_size + idx, 1)?;
+            // Copy only validated bytes. QEMU can omit the last padding at
+            // EOF, and the extra-data length must never size an allocation.
+            let mut buf = vec![0; 64 * 1024];
+            let mut dest = offset;
+            for entry in entries {
+                let mut copied = 0;
+                while copied < entry.len {
+                    let n = (entry.len - copied).min(buf.len() as u64) as usize;
+                    self.read_file(entry.offset + copied, &mut buf[..n])?;
+                    let padded = n.next_multiple_of(8);
+                    buf[n..padded].fill(0);
+                    self.write_file(dest, &buf[..padded])?;
+                    dest += padded as u64;
+                    copied += n as u64;
+                }
+            }
+            if !append.is_empty() {
+                self.write_file(dest, append)?;
+                dest += append.len() as u64;
+            }
+            buf.fill(0);
+            let end = offset + clusters * self.cluster_size;
+            while dest < end {
+                let n = (end - dest).min(buf.len() as u64) as usize;
+                self.write_file(dest, &buf[..n])?;
+                dest += n as u64;
             }
             offset
         };
@@ -553,7 +559,7 @@ impl Qcow2Image {
                 self.dec_refcount(old_offset / self.cluster_size + idx)?;
             }
         }
-        self.nb_snapshots = entries.len() as u32;
+        self.nb_snapshots = entries.len() as u32 + u32::from(!append.is_empty());
         self.snapshots_offset = new_offset;
         self.header_dirty = true;
         Ok(())
@@ -563,7 +569,7 @@ impl Qcow2Image {
 fn next_snapshot_id(entries: &[SnapshotEntry], name: &str) -> Result<String> {
     let max = entries
         .iter()
-        .filter_map(|e| e.id.parse::<u64>().ok())
+        .filter_map(|e| std::str::from_utf8(&e.id).ok()?.parse::<u64>().ok())
         .max()
         .unwrap_or(0);
     let mut candidate = max;
@@ -572,7 +578,7 @@ fn next_snapshot_id(entries: &[SnapshotEntry], name: &str) -> Result<String> {
             .checked_add(1)
             .ok_or_else(|| Error::Unsupported("snapshot ID space exhausted".into()))?;
         let id = candidate.to_string();
-        if id != name && !entries.iter().any(|e| e.name == id) {
+        if id != name && !entries.iter().any(|e| e.name == id.as_bytes()) {
             return Ok(id);
         }
     }
@@ -605,8 +611,8 @@ mod tests {
         raw.extend_from_slice(&entry.vm_clock_nsec.to_be_bytes());
         raw.extend_from_slice(&entry.vm_state_size.to_be_bytes());
         raw.extend_from_slice(&0u32.to_be_bytes()); // extra data size
-        raw.extend_from_slice(entry.id.as_bytes());
-        raw.extend_from_slice(entry.name.as_bytes());
+        raw.extend_from_slice(&entry.id);
+        raw.extend_from_slice(&entry.name);
         raw.resize(raw.len().div_ceil(8) * 8, 0);
         let table = img.snapshots_offset;
         img.write_file(table, &raw).unwrap();
