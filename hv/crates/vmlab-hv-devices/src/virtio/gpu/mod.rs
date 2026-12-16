@@ -989,6 +989,25 @@ impl State {
     }
 }
 
+/// `VIRTIO_GPU_F_VIRGL`: the 3D commands.
+const F_VIRGL: u64 = 1;
+/// `VIRTIO_GPU_F_RESOURCE_BLOB`: the blob commands.
+const F_RESOURCE_BLOB: u64 = 1 << 3;
+
+/// Whether the driver has negotiated the feature that command `kind`
+/// belongs to (VIRTIO 1.2 section 5.7.6.7). The 2D commands need none. The
+/// fence flag `VIRTIO_GPU_FLAG_INFO_RING_IDX` and a context's
+/// `context_init` would need `VIRTIO_GPU_F_CONTEXT_INIT`, but are not gated:
+/// that the Windows driver acks it was not shown.
+fn negotiated(kind: u32, acked: u64) -> bool {
+    let needs = match kind {
+        0x200..=0x207 => F_VIRGL,
+        0x10c | 0x10d | 0x208 | 0x209 => F_RESOURCE_BLOB,
+        _ => 0,
+    };
+    acked & needs == needs
+}
+
 fn valid_size(w: u32, h: u32) -> bool {
     w > 0 && h > 0 && w <= 3840 && h <= 2160
 }
@@ -1075,6 +1094,9 @@ impl State {
             && !matches!(kind, 0x100 | 0x10a)
             && let Some(renderer) = &self.renderer
         {
+            if !negotiated(kind, self.acked) {
+                return Err(UNSPEC);
+            }
             let result = renderer.command(mem, request)?;
             if kind == 0x200 {
                 // CTX_CREATE: a Venus context has a worker of its own.

@@ -778,21 +778,29 @@ These have no practical test, or were not confirmed.
   copying does not reread descriptors. On a merged receive write error,
   `finish_merged` returns every popped chain with length zero and retries
   the packet. Tests force both a short header and a short payload.
-- N13. virtio-gpu, not confirmed or without a host GPU to test on:
-  `RESOURCE_UNMAP_BLOB` calls `mapper.unmap` before `gpu.unmap`, and a
-  failure of the second leaves `mapped` set, so a later reset never settles
-  and `Backend::drop` aborts the process (`renderer.rs:1802-1813`,
-  `224-229`). Fences of destroyed contexts may never signal
-  (`renderer.rs:941`), and then every `synchronize()` waits its full 5 s
-  under the device lock (`1183-1203`). `present_copy` writes into a blob's
-  `host_map` without a check that the mapping is writable (`1248-1249`).
-  `lease.retire()` waits with no timeout under the device lock
-  (`476-481`, `908-911`). Commands are not gated on the negotiated
-  features, apart from bit 23 and EDID. `SET_SCANOUT_BLOB` accepts a stride
-  up to `size / height`, and `readback` then allocates `stride * height`
-  (`1737-1748`, `1080`). The trace probe in `present_copy` uses unchecked
-  guest values before `copy::run` validates them, with the display trace on
-  only (`1288-1298`).
+- N13. Fixed in #2593, except the gate on `VIRTIO_GPU_F_CONTEXT_INIT`.
+  `unmap_blob` (`renderer.rs`) clears `mapped` and the host mapping once
+  the VMM has unregistered it, so a failed `gpu.unmap` no longer makes a
+  reset fail or `Backend::drop` abort. `CTX_DESTROY` settles the fences on
+  the context's rings (`Timeline::forget_context`): they count as
+  signalled for `synchronize()` and for the guest's held chains. Global
+  fences that name the context still signal and stay. `present_copy`
+  refuses a destination mapping that the renderer gave without write
+  access (`copy_memory`), and it checks the boxes before any wait.
+  The trace probe reads only a checked request (`copy::source_rows`).
+  The renderer retires a published frame within 5 s (`RETIRE_LIMIT`,
+  `BufferLease::retire_bounded`). A reader that does not end by then keeps
+  its dma-buf open, so going on costs at most a frame with later pixels.
+  The 3D commands need `VIRTIO_GPU_F_VIRGL`, and the blob commands
+  `VIRTIO_GPU_F_RESOURCE_BLOB` (`negotiated` in `gpu/mod.rs`).
+  `SET_SCANOUT_BLOB` refuses a stride above `max_scanout_stride`, the
+  next power of two of the row or a page, so a readback costs at most
+  twice the frame. The ring-index fence flag and `context_init` are not
+  gated on `VIRTIO_GPU_F_CONTEXT_INIT`: the patches under
+  `guest/win3d/patches/kmd` do not show that the Windows driver acks it,
+  and a gate would then refuse its Venus contexts. Unit tests cover each
+  part without a host GPU. The GPU-backed tests stay ignored in the merge
+  bar.
 
 ## Other work seen
 

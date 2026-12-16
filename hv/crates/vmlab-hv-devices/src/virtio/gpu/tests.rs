@@ -1231,3 +1231,20 @@ fn a_device_without_a_renderer_defers_nothing() {
     assert_eq!(f.used(), 1);
     assert!(f.gpu.state.lock().deferred.is_none());
 }
+
+#[test]
+fn renderer_commands_need_their_negotiated_feature() {
+    // 3D commands need VIRTIO_GPU_F_VIRGL, blob commands RESOURCE_BLOB.
+    for kind in 0x200..=0x207 {
+        assert!(!negotiated(kind, F_RESOURCE_BLOB), "{kind:#x}");
+        assert!(negotiated(kind, F_VIRGL), "{kind:#x}");
+    }
+    for kind in [0x10c, 0x10d, 0x208, 0x209] {
+        assert!(!negotiated(kind, F_VIRGL), "{kind:#x}");
+        assert!(negotiated(kind, F_RESOURCE_BLOB), "{kind:#x}");
+    }
+    // The 2D commands need none.
+    for kind in 0x101..=0x109 {
+        assert!(negotiated(kind, 0), "{kind:#x}");
+    }
+}

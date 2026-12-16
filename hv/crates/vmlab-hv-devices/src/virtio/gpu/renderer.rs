@@ -166,6 +166,9 @@ struct HostResource {
     /// The renderer's host mapping of a blob, address and length, while
     /// the guest has it mapped.
     host_map: Option<(usize, usize)>,
+    /// Whether the renderer's mapping may be written: a present copy
+    /// writes into it only then.
+    writable: bool,
     /// The host ranges of the guest backing, the iovecs the renderer holds.
     backing: Vec<(usize, usize)>,
 }
@@ -189,6 +192,31 @@ impl Timeline {
         self.next += 1;
         Some(self.next)
     }
+
+    /// Settle the fences on the rings of context `ctx`, which has been
+    /// destroyed: virglrenderer signals none of them any more. Each counts
+    /// as signalled, for [`Backend::synchronize`], which would otherwise
+    /// wait its full time on every later call, and for the guest, whose
+    /// chains held on them are answered. A fence of the global timeline
+    /// that names the context still signals and stays.
+    fn forget_context(&mut self, ctx: u32, completed: &mut BTreeMap<Ring, u64>) {
+        let ids: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, (guest, _))| guest.is_some_and(|g| g.flags & 2 != 0 && g.ctx_id == ctx))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in ids {
+            let (guest, signal) = self.pending.remove(&id).unwrap();
+            signal.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(guest) = guest {
+                let done = completed
+                    .entry(ring(guest.flags, guest.ctx_id, guest.ring_idx))
+                    .or_default();
+                *done = (*done).max(guest.fence_id);
+            }
+        }
+    }
 }
 
 struct Backend {
@@ -203,6 +231,8 @@ struct Backend {
     scanout_copy: Option<super::scanout::Scanout>,
     node: PathBuf,
     timeline: Arc<Mutex<Timeline>>,
+    /// The guest fences that have signalled, by ring: [`Renderer::complete`].
+    completed: Arc<Mutex<BTreeMap<Ring, u64>>>,
     /// The renderer's [`Renderer::lost`]: the waits below end with it.
     lost: super::lost::Flag,
     direct_frames: u64,
@@ -233,6 +263,23 @@ impl Drop for Backend {
         }
         self.scanout_copy.take();
         self.gpu.force_ctx_0();
+    }
+}
+
+/// How long a retirement of a published frame waits in all. The callers
+/// hold the device lock, so a display reader that cannot be revoked and
+/// does not end must not hold the guest's queues for ever.
+const RETIRE_LIMIT: Duration = Duration::from_secs(5);
+
+/// Retire `lease` within [`RETIRE_LIMIT`]. A reader still there after it
+/// reads the dma-buf, which it holds open, so the only cost of going on is
+/// a frame that may show later pixels.
+fn retire(lease: &vmlab_hv_display::BufferLease) {
+    if !lease.retire_bounded(RETIRE_LIMIT) {
+        log::warn!(
+            "a display reader kept a GPU frame past {}s: going on without it",
+            RETIRE_LIMIT.as_secs()
+        );
     }
 }
 
@@ -280,6 +327,7 @@ impl Renderer {
         let (ready, initialized) = mpsc::sync_channel(1);
         let completed = Arc::new(Mutex::new(BTreeMap::<Ring, u64>::new()));
         let done = completed.clone();
+        let worker_completed = completed.clone();
         let timeline = Arc::new(Mutex::new(Timeline::default()));
         let callbacks = timeline.clone();
         let worker_mapper = mapper.clone();
@@ -385,6 +433,7 @@ impl Renderer {
                     scanout_copy: None,
                     node: worker_node,
                     timeline,
+                    completed: worker_completed,
                     lost: worker_lost,
                     direct_frames: 0,
                     fallback_frames: 0,
@@ -477,7 +526,7 @@ impl Renderer {
             for lease in leases.into_iter().filter_map(|lease| lease.upgrade()) {
                 if !lease.try_retire() {
                     log::debug!("scanout_wait_for_release");
-                    lease.retire();
+                    retire(&lease);
                 }
             }
         }
@@ -575,7 +624,7 @@ impl Renderer {
                 .unwrap_or_default()
         };
         for lease in older {
-            lease.retire();
+            retire(&lease);
         }
     }
 
@@ -907,7 +956,7 @@ impl Renderer {
     pub fn reset(&self) -> Result<(), u32> {
         let leases = std::mem::take(&mut *self.direct.lock());
         for lease in leases.into_iter().filter_map(|lease| lease.upgrade()) {
-            lease.retire();
+            retire(&lease);
         }
         // After a loss the host GPU's answers do not count: the reset
         // frees what the guest held and does not wait for the GPU.
@@ -1026,6 +1075,52 @@ fn fence_state(fd: std::os::fd::RawFd, flags: u32) -> &'static str {
     } else {
         "busy"
     }
+}
+
+/// The widest row pitch a blob scanout of `width` pixels may give: its
+/// rows padded to any power-of-two alignment up to a page, or to the next
+/// power of two. A display readback allocates the pitch times the height,
+/// so a pitch bounded only by the blob's size could cost gigabytes a frame.
+fn max_scanout_stride(width: u32) -> u32 {
+    (width * 4).next_power_of_two().max(4096)
+}
+
+/// The memory of resource `id` for a present copy, and its dma-buf: the
+/// renderer's mapping of a blob the guest has mapped, else the guest
+/// backing. A destination (`write`) that is a mapping the renderer gave
+/// without write access is refused: the copy would fault the process.
+fn copy_memory(
+    resources: &BTreeMap<u32, HostResource>,
+    id: u32,
+    write: bool,
+) -> Result<(super::copy::Segments, Option<Arc<std::os::fd::OwnedFd>>), u32> {
+    let r = resources.get(&id).ok_or(RESOURCE)?;
+    let parts = match r.host_map {
+        Some(_) if write && !r.writable => return Err(INVALID),
+        Some(part) => vec![part],
+        None if !r.backing.is_empty() => r.backing.clone(),
+        None => return Err(INVALID),
+    };
+    Ok((super::copy::Segments { parts }, r.exported.clone()))
+}
+
+/// Take blob `id`'s mapping from the guest, and then from the renderer.
+/// Once the VMM has unregistered it the guest no longer reaches it, so the
+/// resource is unmapped whatever the renderer answers: a failure of the
+/// renderer's unmap is returned, but it leaves neither `mapped` set, which
+/// would make every later reset fail and the backend's drop abort, nor a
+/// host mapping that a present copy would still write into.
+fn unmap_blob(
+    id: u32,
+    resource: &mut HostResource,
+    mapper: &dyn BlobMapper,
+    renderer_unmap: impl FnOnce() -> Result<(), u32>,
+) -> Result<(), u32> {
+    mapper.unmap(id).map_err(|_| UNSPEC)?;
+    resource.mapped = false;
+    resource.host_map = None;
+    resource.writable = false;
+    renderer_unmap()
 }
 
 /// The host ranges of renderer iovecs.
@@ -1259,18 +1354,12 @@ impl Backend {
     /// written. The source is a blob the guest has mapped; the destination
     /// is that, or a resource with a guest backing.
     fn present_copy(&mut self, request: &super::copy::Request) -> Result<u64, u32> {
-        let memory =
-            |id: u32| -> Result<(super::copy::Segments, Option<Arc<std::os::fd::OwnedFd>>), u32> {
-                let r = self.resources.get(&id).ok_or(RESOURCE)?;
-                let parts = match r.host_map {
-                    Some(part) => vec![part],
-                    None if !r.backing.is_empty() => r.backing.clone(),
-                    None => return Err(INVALID),
-                };
-                Ok((super::copy::Segments { parts }, r.exported.clone()))
-            };
-        let (src, src_fd) = memory(request.src)?;
-        let (mut dst, dst_fd) = memory(request.dst)?;
+        use super::copy::Memory;
+        let (src, src_fd) = copy_memory(&self.resources, request.src, false)?;
+        let (mut dst, dst_fd) = copy_memory(&self.resources, request.dst, true)?;
+        // Refuse a box that does not fit before any wait, and before the
+        // trace's probe reads the source.
+        super::copy::check(request, src.len(), dst.len())?;
         let start = trace::now_ns();
         let pending = self.timeline.lock().pending.len();
         if let Err(error) = self.synchronize() {
@@ -1302,17 +1391,7 @@ impl Backend {
         }
         // With the trace on, read the source before and after the copy: rows
         // that differ were written by other work while the copy read them.
-        let probe = |src: &super::copy::Segments| -> Option<Vec<u8>> {
-            use super::copy::Memory;
-            let top = request.boxes.iter().map(|b| b.src_y).min()?;
-            let bottom = request.boxes.iter().map(|b| b.src_y + b.height).max()?;
-            let start = request.src_offset + u64::from(top) * u64::from(request.src_stride);
-            let len = (u64::from(bottom - top) * u64::from(request.src_stride))
-                .min(src.len().checked_sub(start)?);
-            let mut out = vec![0; usize::try_from(len).ok()?];
-            src.read(start, &mut out).ok()?;
-            Some(out)
-        };
+        let probe = |src: &super::copy::Segments| super::copy::source_rows(request, src);
         let before = trace::on().then(|| probe(&src)).flatten();
         let copied = super::copy::run(request, &src, &mut dst)?;
         if let Some(before) = before {
@@ -1380,11 +1459,8 @@ impl Backend {
     fn unref(&mut self, id: u32) -> Result<(), u32> {
         let r = self.resources.get_mut(&id).ok_or(RESOURCE)?;
         if r.mapped {
-            self.mapper.unmap(id).map_err(|_| 0x1200u32)?;
-            // The guest no longer reaches the mapping: neither a failure
-            // below nor the drop of the backend unmaps it again.
-            r.mapped = false;
-            host(self.gpu.unmap(id))?;
+            let gpu = &mut self.gpu;
+            unmap_blob(id, r, self.mapper.as_ref(), || host(gpu.unmap(id)))?;
         }
         host(self.gpu.unref_resource(id))?;
         self.resources.remove(&id);
@@ -1445,6 +1521,9 @@ impl Backend {
             0x201 => {
                 host(self.gpu.destroy_context(ctx))?;
                 self.contexts.remove(&ctx);
+                self.timeline
+                    .lock()
+                    .forget_context(ctx, &mut self.completed.lock());
                 NODATA
             }
             0x202 | 0x203 => {
@@ -1528,6 +1607,7 @@ impl Backend {
                         exported: backing.as_ref().map(|(fd, _)| fd.clone()),
                         export_info: backing.map(|(_, info)| info),
                         host_map: None,
+                        writable: false,
                         backing: Vec::new(),
                     },
                 );
@@ -1730,6 +1810,7 @@ impl Backend {
                         exported: None,
                         export_info: None,
                         host_map: None,
+                        writable: false,
                         backing: ranges,
                     },
                 );
@@ -1760,6 +1841,7 @@ impl Backend {
                         || !rect.fits(width, height)
                         || !valid_format(format)
                         || strides[0] < width * 4
+                        || strides[0] > max_scanout_stride(width)
                         || strides[1..] != [0; 3]
                         || offsets[1..] != [0; 3]
                     {
@@ -1820,6 +1902,7 @@ impl Backend {
                 }
                 resource.mapped = true;
                 resource.host_map = Some((mapping.ptr as usize, size as usize));
+                resource.writable = info & RUTABAGA_MAP_ACCESS_WRITE != 0;
                 out.extend_from_slice(&(info & RUTABAGA_MAP_CACHE_MASK).to_le_bytes());
                 out.extend_from_slice(&0u32.to_le_bytes());
                 0x1106
@@ -1831,10 +1914,8 @@ impl Backend {
                 if !resource.mapped {
                     return Err(INVALID);
                 }
-                self.mapper.unmap(id).map_err(|_| 0x1200u32)?;
-                host(self.gpu.unmap(id))?;
-                resource.mapped = false;
-                resource.host_map = None;
+                let gpu = &mut self.gpu;
+                unmap_blob(id, resource, self.mapper.as_ref(), || host(gpu.unmap(id)))?;
                 NODATA
             }
             _ => return Err(INVALID),
@@ -2200,5 +2281,140 @@ pub(super) mod tests {
         timeline.pending.clear();
         assert_eq!(timeline.reserve(), Some(1));
         assert_eq!(timeline.reserve(), Some(2));
+    }
+
+    fn blob(mapped: bool, host_map: Option<(usize, usize)>, writable: bool) -> HostResource {
+        HostResource {
+            width: 0,
+            height: 0,
+            format: 0,
+            size: 4096,
+            mapped,
+            memory: None,
+            scanout_info: None,
+            exported: None,
+            export_info: None,
+            host_map,
+            writable,
+            backing: Vec::new(),
+        }
+    }
+
+    /// A mapper whose unmap succeeds or fails, counting the calls.
+    struct CountingMapper {
+        unmaps: std::sync::atomic::AtomicUsize,
+        fail: bool,
+    }
+    impl BlobMapper for CountingMapper {
+        fn size(&self) -> u64 {
+            APERTURE_SIZE
+        }
+        fn set_base(&self, _: Option<u64>) -> Result<(), DeviceError> {
+            Ok(())
+        }
+        fn map(&self, _: u32, _: u64, _: u64, _: u64) -> Result<(), DeviceError> {
+            Ok(())
+        }
+        fn unmap(&self, _: u32) -> Result<(), DeviceError> {
+            self.unmaps
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail {
+                Err(DeviceError::Other("unmap refused".into()))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_renderer_unmap_leaves_the_blob_unmapped() {
+        let mapper = CountingMapper {
+            unmaps: Default::default(),
+            fail: false,
+        };
+        let mut resource = blob(true, Some((0x1000, 4096)), true);
+        assert_eq!(
+            unmap_blob(7, &mut resource, &mapper, || Err(UNSPEC)),
+            Err(UNSPEC)
+        );
+        // The guest no longer reaches it: a reset or the drop of the
+        // backend does not unmap it again, and a copy does not write it.
+        assert!(!resource.mapped);
+        assert_eq!(resource.host_map, None);
+        assert!(!resource.writable);
+        assert_eq!(mapper.unmaps.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // When the VMM keeps the mapping, so does the resource.
+        let mapper = CountingMapper {
+            unmaps: Default::default(),
+            fail: true,
+        };
+        let mut resource = blob(true, Some((0x1000, 4096)), true);
+        let mut renderer_called = false;
+        assert_eq!(
+            unmap_blob(7, &mut resource, &mapper, || {
+                renderer_called = true;
+                Ok(())
+            }),
+            Err(UNSPEC)
+        );
+        assert!(resource.mapped);
+        assert!(!renderer_called);
+    }
+
+    #[test]
+    fn a_destroyed_context_settles_its_ring_fences_only() {
+        let mut timeline = Timeline::default();
+        let mut signals = Vec::new();
+        for (flags, ctx, guest) in [(3, 5, 10), (3, 6, 11), (1, 5, 12), (3, 5, 13)] {
+            let id = timeline.reserve().unwrap();
+            let signal = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let fence = RutabagaFence {
+                flags,
+                fence_id: guest,
+                ctx_id: ctx,
+                ring_idx: 0,
+            };
+            timeline.pending.insert(id, (Some(fence), signal.clone()));
+            signals.push(signal);
+        }
+        let mut completed = BTreeMap::new();
+        timeline.forget_context(5, &mut completed);
+        let set: Vec<_> = signals
+            .iter()
+            .map(|s| s.load(std::sync::atomic::Ordering::SeqCst))
+            .collect();
+        // The ring fences of context 5 count as signalled. Context 6's and
+        // the global fence that names context 5 still wait for the renderer.
+        assert_eq!(set, [true, false, false, true]);
+        assert_eq!(timeline.pending.len(), 2);
+        assert_eq!(completed, BTreeMap::from([((5, 0), 13)]));
+    }
+
+    #[test]
+    fn a_present_copy_writes_only_into_a_writable_mapping() {
+        let resources = BTreeMap::from([
+            (1, blob(true, Some((0x1000, 4096)), false)),
+            (2, blob(true, Some((0x2000, 4096)), true)),
+        ]);
+        assert!(copy_memory(&resources, 1, false).is_ok());
+        assert_eq!(copy_memory(&resources, 1, true).err(), Some(INVALID));
+        assert!(copy_memory(&resources, 2, true).is_ok());
+        assert_eq!(copy_memory(&resources, 3, false).err(), Some(RESOURCE));
+    }
+
+    #[test]
+    fn a_blob_scanout_stride_is_bounded_by_its_width() {
+        // Common pitch alignments pass.
+        for width in [1, 64, 1280, 1366, 1920, 2560, 3840] {
+            for align in [64u32, 256, 4096] {
+                let stride = (width * 4).next_multiple_of(align);
+                assert!(stride <= max_scanout_stride(width), "{width} {align}");
+            }
+            assert!((width * 4).next_power_of_two() <= max_scanout_stride(width));
+        }
+        // A readback costs at most twice the frame, or a page a row.
+        assert_eq!(max_scanout_stride(3840), 16384);
+        assert_eq!(max_scanout_stride(1), 4096);
     }
 }
