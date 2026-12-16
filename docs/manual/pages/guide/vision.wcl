@@ -3,16 +3,15 @@ page guide_vision {
   chapter_header "Screens, input and vision" {
     kicker       = "The guide · explanation"
     reading_time = "9 min read"
-    updated      = "2026-10-30"
+    updated      = "2026-12-16"
     version      = "vmlab 0.9"
   }
 
   p <<'DOC'
-A VM always has a display, served over VNC on a unix socket, whether or not a
-viewer is attached. That is what lets a [wscript](guide_scripting) drive a
-guest before it has an agent: type into an installer, wait for a dialog to
-appear, click a button found by image. This chapter explains the input path,
-the key chord and typing syntax, screenshots, template matching and OCR. The
+A [wscript](guide_scripting) can use a VM's display before the guest has an
+agent, even when no viewer is attached. It can type into an installer, wait
+for a dialog to appear and click a button found by image. This chapter explains
+the input path, key chords, typing syntax, screenshots, template matching and OCR. The
 methods are all on the `Machine` handle; their signatures are in
 [wscript API: Machine](ref_ws_machine). On a machine with no display, a VM
 built with none or a container, every method here fails at call time with
@@ -68,7 +67,8 @@ DOC
   p <<'DOC'
 `m.type_text(text)` types literal text one character at a time, pausing 35 ms
 between characters. `m.type_text_paced(text, delay_ms)` sets the pause, for
-installers that drop keys when they arrive too fast. A newline in the text
+installers that drop keys when they arrive too fast. Negative delays count
+as zero. Delays over 365 days fail before typing starts. A newline in the text
 presses Enter and a tab presses Tab. The keyboard map is US layout: letters,
 digits and the shifted punctuation on a US keyboard all work, and any other
 character fails with "cannot type character … (US layout only)". Uppercase
@@ -87,8 +87,8 @@ SRC
   p <<'DOC'
 `m.mouse_move(x, y)` moves the pointer to absolute screen coordinates.
 `m.mouse_click(button)` clicks `"left"`, `"right"` or `"middle"` at the
-position the preceding move set; the handle remembers the last pointer
-position, so a click never needs coordinates of its own. `m.mouse_drag(x1, y1,
+position of the last successful move or drag, initially (0, 0). All handles
+for one machine share that position within a script run. `m.mouse_drag(x1, y1,
 x2, y2)` presses the left button at the first point, moves in a few steps,
 and releases at the second. All
 three go through whichever input transport the profile chose.
@@ -100,16 +100,15 @@ DOC
 `m.screenshot(path)` writes the current framebuffer as a PNG and returns the
 path it wrote. With an empty string it chooses a name of the form
 `<machine>-<timestamp>.png` under `screenshots/` in the lab's own
-`.vmlab/` directory; with a relative path it writes beside the running script.
-QEMU's own screendump is a PPM, and the image loader sniffs formats by
-content rather than extension, so a screenshot, a PNG crop and a BMP are all
-accepted anywhere a reference image is expected.
+`.vmlab/` directory. A relative path places the file beside the running script.
+You can use PNG, PPM and BMP files as reference images. The loader identifies
+the format from the file contents.
 
-The framebuffer comes from QEMU's `screendump`, except on a VM whose
-`gpu.mode` is `virgl` or `vulkan`. There the guest's screen is a GL texture on
-the host, which `screendump` cannot read, so every capture is taken over the
-VM's own VNC socket instead. A VM whose `screendump` reports `no surface`
-for any other reason is retried over VNC once.
+Screenshots, OCR, image matching and their wait methods use the native
+vmlab-hv frame protocol in every GPU mode, including `virgl` and `vulkan`.
+If the display shows a placeholder, the capture waits for guest output.
+If none arrives before the capture timeout, the capture fails. A black
+screen drawn by the guest counts as output.
 DOC
 
   h2 "Template matching"
@@ -235,7 +234,6 @@ ready, so a script targeting one relies on screen and time waits alone. Use the
 screen for the part of a template build before the agent is installed and for
 the rare interactive step no command line reaches. Image matching is exact and
 fast but tied to one look; OCR survives theme and resolution changes but is
-slower and approximate. Both are available in every GPU mode: with a GL
-display the capture is read over VNC, which sees the host-rendered framebuffer.
+slower and approximate. Both are available in every GPU mode.
 DOC
 }
