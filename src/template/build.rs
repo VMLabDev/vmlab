@@ -2793,7 +2793,7 @@ fn synth_spec_lab(
 mod tests {
     use super::{
         BuildBoot, EffectiveHardware, SealedImage, build_lab_name, claim_workdir, seal_meta,
-        sweep_workdirs_with, synth_lab, wcl_str,
+        source_origin, sweep_workdirs_with, synth_lab, wcl_str,
     };
     use crate::config::model::SecureBootKeys;
     use crate::qemu::resolve::KeyStore;
