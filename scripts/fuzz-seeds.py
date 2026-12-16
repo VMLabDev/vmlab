@@ -435,3 +435,115 @@ active = (bytes([0, 0, 0x4A, 0x19, 1])
           + bytes([0x45, 0x01, 0x00, 0x41, 0, 0x10]) + struct.pack(">hhHH", 0, 0, 0xFFFF, 100)
           + bytes([0x46, 0x10, 0]))
 (nat / "active").write_bytes(active)
+
+# The device targets of #2638 (`xhci`, `uhci`, `e1000`, `virtio_gpu`): a
+# setup byte, then a script of operations, the same seeds as the `seed()`
+# functions of the bodies' tests in `hv/crates/vmlab-hv-devices/src`
+# (`usb/fuzzing.rs`, `nic/e1000/fuzzing.rs`, `virtio/gpu/fuzzing.rs`).
+
+
+def device_fill(op, at, data):
+    return bytes([op]) + struct.pack("<IH", at, len(data)) + data
+
+
+def xhci_trb(parameter, status, control):
+    return struct.pack("<QII", parameter, status, control | 1)
+
+
+xhci = root / "xhci" / "corpus"
+xhci.mkdir(parents=True, exist_ok=True)
+script = bytes([0]) + bytes([0]) + struct.pack("<HBQ", 0x480, 2, 0x210)
+script += device_fill(4, 0x1000, xhci_trb(0, 0, 9 << 10) + xhci_trb(0x6000, 0, 11 << 10 | 1 << 24))
+script += device_fill(4, 0x4008, struct.pack("<Q", 0x5000))
+context = bytearray(0x60)
+struct.pack_into("<I", context, 4, 3)
+struct.pack_into("<II", context, 0x20, 3 << 20 | 1 << 27, 5 << 16)
+struct.pack_into("<IQ", context, 0x44, 4 << 3 | 64 << 16, 0x7001)
+script += device_fill(4, 0x6000, bytes(context))
+setup = struct.unpack("<Q", bytes([0x80, 6, 0, 1, 0, 0, 18, 0]))[0]
+script += device_fill(4, 0x7000, xhci_trb(setup, 8, 2 << 10 | 64 | 3 << 16)
+                      + xhci_trb(0x9000, 18, 3 << 10 | 4 | 1 << 16)
+                      + xhci_trb(0, 0, 4 << 10 | 32))
+script += bytes([5, 0, 0, 5, 1, 1, 6, 7, 0x10, 0, 0x20, 0, 1, 0, 8, 1, 10, 9])
+(xhci / "enumerate").write_bytes(script)
+(xhci / "enumerate-hub").write_bytes(bytes([2]) + script[1:])
+
+uhci = root / "uhci" / "corpus"
+uhci.mkdir(parents=True, exist_ok=True)
+
+
+def uhci_td(link, pid, length, buffer):
+    token = pid | ((length - 1) & 0x7FF) << 21
+    return struct.pack("<IIII", link, 1 << 23 | 3 << 27, token, buffer)
+
+
+script = bytes([0]) + device_fill(4, 0x1000, struct.pack("<I", 0x2002) * 1024)
+script += device_fill(4, 0x2000, struct.pack("<II", 1, 0x2020) + bytes(24)
+                      + uhci_td(0x2034, 0x2D, 8, 0x3000)
+                      + uhci_td(0x2044, 0x69, 18, 0x3100)
+                      + uhci_td(1, 0xE1, 0, 0))
+script += device_fill(4, 0x3000, bytes([0x80, 6, 0, 1, 0, 0, 18, 0]))
+script += bytes([5]) + struct.pack("<I", 3_000_000) + bytes([6, 0x10, 0, 0x20, 0, 1, 0, 8, 7])
+(uhci / "get-descriptor").write_bytes(script)
+(uhci / "get-descriptor-hub").write_bytes(bytes([2]) + script[1:])
+
+e1000 = root / "e1000" / "corpus"
+e1000.mkdir(parents=True, exist_ok=True)
+
+
+def tcp_frame(payload):
+    frame = bytearray(54 + payload)
+    frame[0:6] = bytes([0x52, 0x54, 0x00, 0x26, 0x38, 0x01])
+    frame[6:12] = bytes([0x52, 0x54, 0, 0, 0, 2])
+    frame[12:14] = bytes([8, 0])
+    frame[14] = 0x45
+    frame[16:18] = struct.pack(">H", 40 + payload)
+    frame[22], frame[23] = 64, 6
+    frame[26:34] = bytes([10, 0, 0, 2, 10, 0, 0, 1])
+    frame[34:38] = bytes([0x30, 0x39, 0, 80])
+    frame[46], frame[47] = 0x50, 0x18
+    for i in range(payload):
+        frame[54 + i] = i & 0xFF
+    return bytes(frame)
+
+
+legacy = struct.pack("<QHBBBBH", 0x8000, 60, 0, 0x0B, 0, 0, 0)
+tso_context = bytes([14, 24, 33, 0, 34, 50, 0, 0, 0, 0, 0, 0x2F, 0, 54]) + struct.pack("<H", 1000)
+tso_data = bytearray(struct.pack("<QI", 0x8000, 3054 | 1 << 20) + bytes([0, 3, 0, 0]))
+tso_data[11] = 0x2D
+script = bytes([0]) + device_fill(4, 0x8000, tcp_frame(3000))
+script += device_fill(4, 0x1000, legacy + tso_context + bytes(tso_data))
+script += bytes([11, 0]) + struct.pack("<H", 3)
+broadcast = (bytes([0xFF] * 6) + bytes([0x52, 0x54, 0, 0, 0, 2, 8, 6])).ljust(60, b"\0")
+for frame in [tcp_frame(100), broadcast]:
+    script += bytes([5]) + struct.pack("<H", len(frame)) + frame
+script += bytes([6, 0xFF, 0xFF, 7, 10, 1]) + struct.pack("<I", 0xC0) + bytes([2]) + bytes(8)
+(e1000 / "segment-and-receive").write_bytes(script)
+
+gpu = root / "virtio_gpu" / "corpus"
+gpu.mkdir(parents=True, exist_ok=True)
+
+
+def gpu_command(head, kind, words):
+    request = struct.pack("<I", kind) + bytes(20) + b"".join(struct.pack("<I", w) for w in words)
+    return bytes([11, head]) + struct.pack("<HH", len(request), 0x800) + request
+
+
+pixels = b"".join(struct.pack("<I", i | 0xFF000000) for i in range(64 * 64))
+script = bytes([0])
+for at in range(0, len(pixels), 4000):
+    script += device_fill(7, 0x3E000 + at, pixels[at:at + 4000])
+script += gpu_command(0, 0x100, [])
+script += gpu_command(1, 0x101, [1, 1, 64, 64])
+script += gpu_command(2, 0x106, [1, 2, 0x3E000, 0, 0x2000, 0, 0x40000, 0, 0x2000, 0])
+script += gpu_command(3, 0x103, [0, 0, 64, 64, 0, 1])
+script += gpu_command(4, 0x105, [0, 0, 64, 64, 0, 0, 1, 0])
+script += gpu_command(5, 0x104, [0, 0, 64, 64, 1, 0])
+script += gpu_command(6, 0x10A, [0, 0])
+cursor = struct.pack("<I", 0x300) + bytes(20) + struct.pack("<8I", 0, 10, 20, 0, 1, 2, 3, 0)
+script += device_fill(7, 0x7000, cursor)
+script += device_fill(7, 0x4000, struct.pack("<QIHH", 0x7000, len(cursor), 0, 0))
+script += device_fill(7, 0x5000, bytes([0, 0, 1, 0, 0, 0]))
+script += bytes([5, 1, 9, 8]) + gpu_command(7, 0x102, [1, 0]) + bytes([9, 6])
+(gpu / "draw-and-cursor").write_bytes(script)
+(gpu / "draw-and-cursor-sink").write_bytes(bytes([2]) + script[1:])
