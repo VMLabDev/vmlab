@@ -761,9 +761,15 @@ that the lead should know about.
   count, metadata and individual and combined file sizes, including
   sparse holes. It takes the store lock at installation after unpacking
   and checking the digests.
-- N7. `remove` and `prune` scan for clones and take the store lock
-  afterwards (`src/supervisor/store.rs:213-236`). A clone made between the
-  two is not seen.
+- N7. Fixed in card #2588. A lab makes a linked clone of a store disk
+  under the store's shared lock (`clone_template_disk` in
+  `src/labd/vm.rs`). `remove` scans the clones under the store's exclusive
+  lock, and an applied `prune` scans and removes under one hold of it
+  (`TemplateStore::remove_held`). Tests hold a clone's lock while a removal
+  or a prune waits, make the clone, and check that the version stays.
+  Original finding: `remove` and `prune` scan for clones and take the store
+  lock afterwards (`src/supervisor/store.rs:213-236`). A clone made between
+  the two is not seen.
 - N8. Fixed in #2531. The supervisor serializes index publication per
   repository. Conditional version, variant and alias writes retry from
   fresh reads on HTTP 409 or 412. A loopback test races both tags.
