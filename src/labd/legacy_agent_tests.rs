@@ -57,12 +57,17 @@ async fn legacy_announces_after_one_second_on_a_coarse_clock() -> Result<()> {
     )?;
     let fixture = Fixture::process(&bin, "listen", vec![]).await?;
     let mut stream = tokio::net::UnixStream::connect(fixture.socket()).await?;
-    // The first tick past one second is tick 63 (1008 ms), across clock wrap.
-    let mut bytes = [0; 65];
-    tokio::time::timeout(BUDGET, stream.read_exact(&mut bytes)).await??;
-    assert_eq!(bytes[0], 0);
-    assert_eq!(bytes[1..64], [b'.'; 63]);
-    assert_eq!(bytes[64], 0);
+    tokio::time::timeout(BUDGET, async {
+        // The fixture prefixes the stream with line noise.
+        while stream.read_u8().await? != 0 {}
+        // The first tick past one second is tick 63 (1008 ms), across clock wrap.
+        let mut bytes = [0; 64];
+        stream.read_exact(&mut bytes).await?;
+        assert_eq!(bytes[..63], [b'.'; 63]);
+        assert_eq!(bytes[63], 0);
+        Ok::<_, std::io::Error>(())
+    })
+    .await??;
     Ok(())
 }
 
