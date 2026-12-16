@@ -838,6 +838,8 @@ vmlab writes a new credential to a private `.creds.tmp` beside `creds` and renam
 
 **A share stays clear of the lab's state.** A share's host directory, and a container volume's host directory, may not hold the lab's state directory (`.vmlab`) or lie inside it, on either transport: `share { host = "." }` in a lab root is a validation error, and so is a share of a parent of the lab or of `~` when the lab is under it. The state directory holds the SMB server's own configuration, which `smbd` reads again when it changes, and every machine's disks, so a guest that reached it would not be confined to the declared directory (§2). The SMB server refuses to start with such a share however the configuration was built. Named volumes, which vmlab places under the state directory itself, are not affected.
 
+**Unix extensions.** vmlab disables SMB1 and SMB3 Unix extensions on every SMB server, including when a guest opens its own session or a share enables `smb1`.
+
 **Execute.** A guest may execute any file it can read on an SMB share, read-only shares included, whatever the host file's unix mode: Samba derives the NT ACL it reports from the mode bits, so without `acl allow execute always` a host file lacking an execute bit refuses a Windows guest's `CreateProcess` ("Access is denied") while reads and copies succeed. Execute grants nothing a read cannot already reach, and a read-only share stays read-only.
 
 **Correction required by §19.2.** The agent's mounts run as the agent identity
