@@ -1457,7 +1457,12 @@ impl VmInstance {
             on_sleep: Arc::new(on_sleep),
         };
         Arc::clone(self)
-            .boot_with(hooks, Box::pin(before_ready), Box::pin(before_resume), startup)
+            .boot_with(
+                hooks,
+                Box::pin(before_ready),
+                Box::pin(before_resume),
+                startup,
+            )
             .await
     }
 
