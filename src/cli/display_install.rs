@@ -74,7 +74,7 @@ pub(super) fn install(machine: &str, package: Option<&Path>) -> Result<()> {
     rt()?.block_on(async {
         let (_, client) = lab_client_for(None).await?;
         let status = lab_status(&client).await?;
-        if status.config_digest != crate::config::digest(&file) {
+        if status.host_stale || status.config_digest != crate::config::digest(&file) {
             bail!("the running lab has different configuration; run vmlab up before installing display drivers");
         }
         let info = client.send(LabRequest::MachineOsInfo { machine: machine.into(), timeout: 30 })

@@ -179,6 +179,9 @@ pub trait Transport: Send + Sync {
 
 /// The vmlab registry client.
 pub struct Registry {
+    /// A lab pull must recheck trust against the same host settings at
+    /// every script check, including variants.
+    lab_host: Option<Box<crate::config::host::HostConfig>>,
     reference: Reference,
     transport: Box<dyn Transport>,
     /// Asked before a pull replaces a variant overlay the store holds
@@ -189,6 +192,18 @@ pub struct Registry {
 }
 
 impl Registry {
+    fn repository_trusted(&self) -> Result<bool> {
+        let host = match &self.lab_host {
+            Some(host) => host.current()?,
+            None => crate::config::host::HostConfig::load_default()?,
+        };
+        Ok(crate::template::trust::repository_trusted(
+            &host.trusted_template_repositories,
+            &self.reference.host,
+            &self.reference.repository,
+        ))
+    }
+
     /// Build a client for `reference` using the real HTTP transport, with
     /// credentials resolved from Docker config (PRD §6.4 auth reuse).
     pub fn new(reference: &str) -> Result<Self> {
@@ -207,6 +222,7 @@ impl Registry {
         Ok(Self {
             reference,
             transport: Box::new(transport),
+            lab_host: None,
             in_use: None,
             work: None,
         })
@@ -238,6 +254,7 @@ impl Registry {
         Self {
             reference,
             transport,
+            lab_host: None,
             in_use: None,
             work: None,
         }
@@ -741,11 +758,7 @@ impl Registry {
         // docs/reviews/templates-registry-2.md).
         meta.registry = Some(self.reference.source());
         crate::template::trust::names(&meta)?;
-        let trusted = crate::template::trust::repository_trusted(
-            &crate::config::host::HostConfig::load_default()?.trusted_template_repositories,
-            &self.reference.host,
-            &self.reference.repository,
-        );
+        let trusted = self.repository_trusted()?;
         crate::template::trust::scripts(&meta, trusted)?;
 
         // A requested arch must match what we resolved (defence in depth
@@ -1027,11 +1040,7 @@ impl Registry {
                 variant.base_sha256
             );
             let checked = destination_base.effective(Some(&variant));
-            let trusted = crate::template::trust::repository_trusted(
-                &crate::config::host::HostConfig::load_default()?.trusted_template_repositories,
-                &self.reference.host,
-                &self.reference.repository,
-            );
+            let trusted = self.repository_trusted()?;
             crate::template::trust::scripts(&checked, trusted)?;
             ensure!(
                 variant.name == entry.name && digest_eq(&variant.sha256, &layout.overlay_digest),
@@ -1553,6 +1562,7 @@ pub async fn ensure_registry_template(
     arch: &str,
     store: &TemplateStore,
     want: &VariantWant,
+    host: &crate::config::host::HostConfig,
     in_use: crate::template::build::InUse,
     progress: &mut (dyn FnMut(PullProgress) + Send),
 ) -> Result<crate::template::store::TemplateVersion> {
@@ -1571,11 +1581,12 @@ pub async fn ensure_registry_template(
     // as-is. Then resolve that to its real version without downloading the
     // disk, and only pull when absent.
     let pull_tag = registry.pull_tag().await;
-    let registry = if pull_tag.as_str() == registry.tag() {
+    let mut registry = if pull_tag.as_str() == registry.tag() {
         registry
     } else {
         Registry::new(&super::reference::with_version_tag(reference, &pull_tag)?)?
     };
+    registry.lab_host = Some(Box::new(host.clone()));
     let real = registry
         .resolve_version(Some(arch))
         .await
