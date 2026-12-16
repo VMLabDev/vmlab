@@ -30,7 +30,9 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use virtio_queue::{Queue, QueueT};
 
-use crate::storage_fuzzing::{Input, Interrupts, MAX_OPS, MemDisk, ReadMode, disk_size, fill, memory};
+use crate::storage_fuzzing::{
+    Input, Interrupts, MAX_OPS, MemDisk, ReadMode, disk_size, fill, memory,
+};
 use crate::virtio::block::Block;
 use crate::{Snapshot, VirtioDevice, VirtioInterrupt};
 
@@ -67,7 +69,8 @@ fn queues(
                 return None;
             }
             queue.set_size(config.size);
-            queue.set_desc_table_address(Some(config.desc as u32), Some((config.desc >> 32) as u32));
+            queue
+                .set_desc_table_address(Some(config.desc as u32), Some((config.desc >> 32) as u32));
             queue.set_avail_ring_address(
                 Some(config.avail as u32),
                 Some((config.avail >> 32) as u32),
@@ -146,7 +149,10 @@ pub fn one(data: &[u8]) {
                 let (Some(pick), Some(value)) = (input.u8(), input.u64()) else {
                     break;
                 };
-                block.write_config(u64::from(pick >> 2), &value.to_le_bytes()[..Input::width(pick)]);
+                block.write_config(
+                    u64::from(pick >> 2),
+                    &value.to_le_bytes()[..Input::width(pick)],
+                );
             }
             3 => {
                 let (Some(index), Some(size), Some(desc), Some(avail), Some(used)) = (

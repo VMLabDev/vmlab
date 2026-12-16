@@ -71,11 +71,13 @@ impl<'a> Input<'a> {
     }
 
     pub fn u32(&mut self) -> Option<u32> {
-        self.bytes(4).map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        self.bytes(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
     }
 
     pub fn u64(&mut self) -> Option<u64> {
-        self.bytes(8).map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+        self.bytes(8)
+            .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
     }
 
     /// An access width: 1, 2, 4 or 8 bytes by the low two bits of `pick`.
@@ -362,7 +364,10 @@ pub mod tests {
         let memory = memory();
         for offset in [0, 0x3_ffff, 0x4_0000, 0x7_ffff, 0x8_0000, u32::MAX] {
             let at = address(offset);
-            assert!(memory.read_obj::<u8>(GuestAddress(at)).is_ok(), "{offset:#x}");
+            assert!(
+                memory.read_obj::<u8>(GuestAddress(at)).is_ok(),
+                "{offset:#x}"
+            );
         }
         // A fill that crosses from the second region into the hole stops there.
         fill(&memory, 0x7_fffe, &[1, 2, 3, 4]);

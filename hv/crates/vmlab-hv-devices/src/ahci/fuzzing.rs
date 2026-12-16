@@ -19,7 +19,9 @@
 use std::sync::Arc;
 
 use crate::ahci::Ahci;
-use crate::storage_fuzzing::{Input, Interrupts, MAX_OPS, MemDisk, ReadMode, disk_size, fill, memory};
+use crate::storage_fuzzing::{
+    Input, Interrupts, MAX_OPS, MemDisk, ReadMode, disk_size, fill, memory,
+};
 use crate::{PciDevice, Resettable, Snapshot};
 
 /// The most sectors an ATA disk on the controller may have (LBA48).
@@ -72,7 +74,8 @@ pub fn one(data: &[u8]) {
         let Some(op) = input.u8() else { break };
         let wrote = match op % 12 {
             0 | 1 => {
-                let (Some(offset), Some(pick), Some(value)) = (input.u16(), input.u8(), input.u64())
+                let (Some(offset), Some(pick), Some(value)) =
+                    (input.u16(), input.u8(), input.u64())
                 else {
                     break;
                 };

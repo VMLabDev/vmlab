@@ -13,14 +13,14 @@
 #[path = "../../hv/crates/vmlab-hv-devices/src/seam.rs"]
 mod seam;
 pub use seam::*;
-#[path = "../../hv/crates/vmlab-hv-devices/src/storage_fuzzing.rs"]
-mod storage_fuzzing;
 #[path = "../../hv/crates/vmlab-hv-devices/src/ata/mod.rs"]
 mod ata;
-#[path = "../../hv/crates/vmlab-hv-devices/src/ide/mod.rs"]
-mod ide;
 #[path = "../../hv/crates/vmlab-hv-devices/src/ide/fuzzing.rs"]
 mod body;
+#[path = "../../hv/crates/vmlab-hv-devices/src/ide/mod.rs"]
+mod ide;
+#[path = "../../hv/crates/vmlab-hv-devices/src/storage_fuzzing.rs"]
+mod storage_fuzzing;
 
 use libfuzzer_sys::fuzz_target;
 

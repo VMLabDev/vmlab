@@ -19,7 +19,9 @@
 use std::sync::Arc;
 
 use crate::ide::Ide;
-use crate::storage_fuzzing::{Input, Interrupts, MAX_OPS, MemDisk, ReadMode, disk_size, fill, memory};
+use crate::storage_fuzzing::{
+    Input, Interrupts, MAX_OPS, MemDisk, ReadMode, disk_size, fill, memory,
+};
 use crate::{IrqLine, PciDevice, Resettable, Snapshot};
 
 /// The most sectors an ATA disk on the controller may have (LBA48).
@@ -57,7 +59,8 @@ pub fn one(data: &[u8]) {
     let read_only = MemDisk::new(disk_size(size.rotate_left(3), 512, MAX_SECTORS), true, mode);
     ide.attach_disk(1, 0, read_only.boxed())
         .expect("attach the read-only disk");
-    ide.attach_cdrom(1, 1, None).expect("attach the empty CD-ROM");
+    ide.attach_cdrom(1, 1, None)
+        .expect("attach the empty CD-ROM");
 
     if flags & 8 == 0 {
         ide.config_write(1, 0, &[5]);

@@ -1441,10 +1441,17 @@ mod tests {
         mem.write_obj(Le16::from(1u16), GuestAddress(2)).unwrap();
         let interrupt = Arc::new(RecInterrupt::default());
         block
-            .activate(mem.clone(), interrupt.clone() as Arc<dyn VirtioInterrupt>, vec![q])
+            .activate(
+                mem.clone(),
+                interrupt.clone() as Arc<dyn VirtioInterrupt>,
+                vec![q],
+            )
             .unwrap();
         let returned = crate::virtio::testing::returns_in_time(move || block.queue_notify(0));
-        assert!(returned.is_some(), "queue_notify spins on a ring at address 0");
+        assert!(
+            returned.is_some(),
+            "queue_notify spins on a ring at address 0"
+        );
         assert_eq!(mem.read_obj::<u16>(GuestAddress(0x3002)).unwrap(), 0);
         assert!(interrupt.notifies.lock().is_empty());
     }
