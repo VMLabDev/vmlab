@@ -168,7 +168,9 @@ impl SegmentServices {
                         FlowKind::Udp { port } => (L4Proto::Udp, Some(port)),
                         FlowKind::Icmp => (L4Proto::Icmp, None),
                     };
-                    rules.lock_recover().redirects_onto(dst, proto, port)
+                    rules
+                        .lock_recover()
+                        .declared_redirects_onto(dst, proto, port)
                 }),
             )
         };
@@ -490,7 +492,7 @@ pub(in crate::labd) mod tests {
                 ip: Ipv4Addr::LOCALHOST,
                 port: Some(port),
             },
-            proto: None,
+            proto: Some(L4Proto::Tcp),
             span: (0, 0),
         }
     }

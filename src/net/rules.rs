@@ -513,8 +513,23 @@ impl RuleSet {
     /// asks before it refuses a flow to the host's loopback, since a
     /// declared `redirect` onto it is the operator's own grant (§9.7).
     /// `port` is `None` for a protocol without ports.
+    /// Source-specific redirects never confer a segment-wide grant.
+    pub fn declared_redirects_onto(&self, ip: Ipv4Addr, proto: L4Proto, port: Option<u16>) -> bool {
+        Self::targets(self.redirects.iter().map(|(_, r)| r), ip, proto, port)
+    }
+
+    #[cfg(test)]
     pub fn redirects_onto(&self, ip: Ipv4Addr, proto: L4Proto, port: Option<u16>) -> bool {
-        self.redirects.iter().any(|(_, r)| {
+        Self::targets(self.all_redirects(), ip, proto, port)
+    }
+
+    fn targets<'a>(
+        mut rules: impl Iterator<Item = &'a RedirectRule>,
+        ip: Ipv4Addr,
+        proto: L4Proto,
+        port: Option<u16>,
+    ) -> bool {
+        rules.any(|r| {
             r.to.ip == ip
                 && r.proto.is_none_or(|p| p == proto)
                 // A port-less rule keeps the port the guest dialled, so it
@@ -882,7 +897,7 @@ mod tests {
 
     /// One address, two guests, two targets: the redirect for a guest's own
     /// NIC wins, a guest with none falls to the rule for everyone, and the
-    /// scoped targets grant no segment-wide access.
+    /// loopback guard only grants the shared rule segment-wide.
     #[test]
     fn a_redirect_for_one_source_holds_for_that_source_only() {
         let web = MacAddr([0x52, 0x54, 0, 0, 0, 1]);
@@ -905,9 +920,9 @@ mod tests {
         assert_eq!(port_for(&rs, Some(xp)), Some(14451));
         assert_eq!(port_for(&rs, Some(other)), None, "no rule for this NIC");
         assert_eq!(port_for(&rs, None), None);
-        assert!(rs.has_sourced_target(lo, 14451));
-        assert!(!rs.redirects_onto(lo, L4Proto::Tcp, Some(14451)));
-        assert!(!rs.redirects_onto(lo, L4Proto::Udp, Some(14451)));
+        assert!(rs.redirects_onto(lo, L4Proto::Tcp, Some(14451)));
+        assert!(!rs.declared_redirects_onto(lo, L4Proto::Tcp, Some(14451)));
+        assert!(!rs.declared_redirects_onto(lo, L4Proto::Udp, Some(14451)));
         assert!(rs.list().is_empty(), "not a declared rule");
 
         rs.add_redirect(redirect(DST_A, Some(445), lo, Some(9000), None));

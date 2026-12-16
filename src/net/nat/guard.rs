@@ -109,7 +109,7 @@ type Snapshot = Option<Arc<HashSet<Ipv4Addr>>>;
 /// of a declared `redirect` (§9.9).
 pub type Grant = Box<dyn Fn(Ipv4Addr, FlowKind) -> bool + Send + Sync>;
 
-/// The NIC and loopback TCP port of each active machine service.
+/// Each loopback TCP port is granted to its owning NIC only.
 pub type HostServices = Arc<Mutex<Vec<(MacAddr, u16)>>>;
 
 /// The guard one NAT engine consults.
@@ -194,13 +194,16 @@ impl HostGuard {
 mod tests {
     use super::*;
 
-    const LAN: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 20);
+    const OWNER: MacAddr = MacAddr([2, 0, 0, 0, 0, 1]);
 
-    const NIC: MacAddr = MacAddr([2, 0, 0, 0, 0, 1]);
-
-    fn tcp_flow(port: u16) -> FlowKind {
-        FlowKind::Tcp { source: NIC, port }
+    fn tcp_from_owner(port: u16) -> FlowKind {
+        FlowKind::Tcp {
+            source: OWNER,
+            port,
+        }
     }
+
+    const LAN: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 20);
 
     fn host() -> HashSet<Ipv4Addr> {
         [
@@ -236,7 +239,11 @@ mod tests {
 
     #[test]
     fn every_protocol_to_the_host_is_refused() {
-        for kind in [tcp_flow(8080), FlowKind::Udp { port: 53 }, FlowKind::Icmp] {
+        for kind in [
+            tcp_from_owner(8080),
+            FlowKind::Udp { port: 53 },
+            FlowKind::Icmp,
+        ] {
             assert!(refuses(LAN, kind, Some(&host()), &[]), "{kind:?}");
             assert!(
                 refuses(Ipv4Addr::LOCALHOST, kind, Some(&host()), &[]),
@@ -254,8 +261,8 @@ mod tests {
     /// another host address, or another loopback port, all stay refused.
     #[test]
     fn an_exposed_host_service_is_reachable_on_loopback_by_tcp_only() {
-        let exposed = [(NIC, 44445)];
-        let tcp = tcp_flow(44445);
+        let exposed = [(OWNER, 44445)];
+        let tcp = tcp_from_owner(44445);
         assert!(!refuses(Ipv4Addr::LOCALHOST, tcp, Some(&host()), &exposed));
         assert!(refuses(LAN, tcp, Some(&host()), &exposed));
         assert!(refuses(
@@ -272,7 +279,7 @@ mod tests {
         ));
         assert!(refuses(
             Ipv4Addr::LOCALHOST,
-            tcp_flow(44446),
+            tcp_from_owner(44446),
             Some(&host()),
             &exposed
         ));
@@ -300,7 +307,7 @@ mod tests {
 
         current.lock_recover().insert(vpn);
         guard.cache.lock_recover().as_mut().unwrap().0 -= REFRESH;
-        assert!(guard.refuses(vpn, tcp_flow(22)));
+        assert!(guard.refuses(vpn, tcp_from_owner(22)));
         assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
@@ -309,10 +316,10 @@ mod tests {
         let current = Arc::new(Mutex::new(None));
         let source = current.clone();
         let guard = HostGuard::with_source(
-            Arc::new(Mutex::new(vec![(NIC, 44445)])),
+            Arc::new(Mutex::new(vec![(OWNER, 44445)])),
             Box::new(move || source.lock_recover().clone()),
         );
-        let tcp = tcp_flow(44445);
+        let tcp = tcp_from_owner(44445);
         let remote = Ipv4Addr::new(192, 0, 2, 1);
         assert!(guard.refuses(LAN, tcp));
         assert!(guard.refuses(remote, FlowKind::Icmp));
@@ -354,10 +361,10 @@ mod tests {
     fn the_loopback_guard_refuses_loopback_and_nothing_else() {
         let granted = (Ipv4Addr::LOCALHOST, FlowKind::Udp { port: 5353 });
         let guard = HostGuard::loopback(
-            Arc::new(Mutex::new(vec![(NIC, 44445)])),
+            Arc::new(Mutex::new(vec![(OWNER, 44445)])),
             Box::new(move |dst, kind| (dst, kind) == granted),
         );
-        let tcp = tcp_flow(5432);
+        let tcp = tcp_from_owner(5432);
         for dst in [
             Ipv4Addr::LOCALHOST,
             Ipv4Addr::new(127, 4, 5, 6),
@@ -370,7 +377,7 @@ mod tests {
         }
         assert!(!guard.refuses(LAN, tcp), "a host interface address");
         assert!(!guard.refuses(Ipv4Addr::new(1, 1, 1, 1), tcp));
-        assert!(!guard.refuses(Ipv4Addr::LOCALHOST, tcp_flow(44445)));
+        assert!(!guard.refuses(Ipv4Addr::LOCALHOST, tcp_from_owner(44445)));
         assert!(!guard.refuses(granted.0, granted.1));
         assert!(guard.refuses(Ipv4Addr::LOCALHOST, FlowKind::Udp { port: 5354 }));
     }

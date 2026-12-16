@@ -1529,7 +1529,8 @@ async fn isolation_resets_tcp_to_a_host_interface_address() {
 async fn isolation_admits_an_exposed_host_service() {
     let addr = tcp_echo_server().await;
     let dst = (Ipv4Addr::LOCALHOST, addr.port());
-    let (engine, mut rx) = guarded(stub_pinger(), Vec::new(), vec![(GUEST_MAC, addr.port())]);
+    let exposed = vec![(GUEST_MAC, addr.port())];
+    let (engine, mut rx) = guarded(stub_pinger(), Vec::new(), exposed);
     guest_tcp(&engine, 40102, dst, 1000, 0, TCP_SYN, b"", &[]).await;
     let t = recv_tcp(&mut rx).await;
     assert_eq!(t.flags & (TCP_SYN | TCP_ACK), TCP_SYN | TCP_ACK, "{t:?}");
