@@ -778,7 +778,7 @@ These have no practical test, or were not confirmed.
   copying does not reread descriptors. On a merged receive write error,
   `finish_merged` returns every popped chain with length zero and retries
   the packet. Tests force both a short header and a short payload.
-- N13. Fixed in #2593, except the gate on `VIRTIO_GPU_F_CONTEXT_INIT`.
+- N13. Fixed in #2593.
   `unmap_blob` (`renderer.rs`) clears `mapped` and the host mapping once
   the VMM has unregistered it, so a failed `gpu.unmap` no longer makes a
   reset fail or `Backend::drop` abort. `CTX_DESTROY` settles the fences on
@@ -793,14 +793,17 @@ These have no practical test, or were not confirmed.
   The renderer retires a published frame within 5 s (`RETIRE_LIMIT`,
   `BufferLease::retire_bounded`). A reader that does not end by then keeps
   its dma-buf open, so going on costs at most a frame with later pixels.
-  The 3D commands need `VIRTIO_GPU_F_VIRGL`, and the blob commands
-  `VIRTIO_GPU_F_RESOURCE_BLOB` (`negotiated` in `gpu/mod.rs`).
+  The 3D commands need `VIRTIO_GPU_F_VIRGL`, the blob commands
+  `VIRTIO_GPU_F_RESOURCE_BLOB`, and a `CTX_CREATE` with a non-zero
+  `context_init` or a fence with `VIRTIO_GPU_FLAG_INFO_RING_IDX`
+  `VIRTIO_GPU_F_CONTEXT_INIT` (`negotiated` in `gpu/mod.rs`). Such a
+  command is refused with `ERR_INVALID_PARAMETER`, makes no fence and is
+  not deferred. The Windows driver at the revision in
+  `guest/win3d/build/kmd/PINS` acks all three bits when they are offered.
   `SET_SCANOUT_BLOB` refuses a stride above `max_scanout_stride`, the
   next power of two of the row or a page, so a readback costs at most
-  twice the frame. The ring-index fence flag and `context_init` are not
-  gated on `VIRTIO_GPU_F_CONTEXT_INIT`: the patches under
-  `guest/win3d/patches/kmd` do not show that the Windows driver acks it,
-  and a gate would then refuse its Venus contexts. Unit tests cover each
+  twice the frame. Settled fences of a destroyed context release the
+  guest's held chains at the device's next fence poll. Unit tests cover each
   part without a host GPU. The GPU-backed tests stay ignored in the merge
   bar.
 

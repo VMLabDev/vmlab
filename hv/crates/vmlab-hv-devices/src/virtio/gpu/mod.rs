@@ -803,6 +803,10 @@ impl State {
         let mut request = vec![0; len];
         request[..4].copy_from_slice(&kind);
         reader.read_exact(&mut request[4..]).ok()?;
+        // Not negotiated: the command is refused at once, not deferred.
+        if !negotiated(&request, self.acked) {
+            return None;
+        }
         let response: Vec<_> = chain
             .clone()
             .filter(|desc| desc.is_write_only())
@@ -866,7 +870,10 @@ impl State {
         let mut response = vec![0; 24];
         if request[4] & 1 != 0 {
             response[4..24].copy_from_slice(&request[4..24]);
+            // A fence the driver has not negotiated is not made: the
+            // command was refused, and its answer goes back at once.
             if self.lost.is_none()
+                && negotiated(&request[..], self.acked)
                 && let Some(renderer) = &self.renderer
             {
                 let flags = u32::from_le_bytes(request[4..8].try_into().unwrap());
@@ -994,17 +1001,29 @@ const F_VIRGL: u64 = 1;
 /// `VIRTIO_GPU_F_RESOURCE_BLOB`: the blob commands.
 const F_RESOURCE_BLOB: u64 = 1 << 3;
 
-/// Whether the driver has negotiated the feature that command `kind`
-/// belongs to (VIRTIO 1.2 section 5.7.6.7). The 2D commands need none. The
-/// fence flag `VIRTIO_GPU_FLAG_INFO_RING_IDX` and a context's
-/// `context_init` would need `VIRTIO_GPU_F_CONTEXT_INIT`, but are not gated:
-/// that the Windows driver acks it was not shown.
-fn negotiated(kind: u32, acked: u64) -> bool {
-    let needs = match kind {
+/// `VIRTIO_GPU_F_CONTEXT_INIT`: a context's `context_init` and the fence
+/// flag `VIRTIO_GPU_FLAG_INFO_RING_IDX`.
+const F_CONTEXT_INIT: u64 = 1 << 4;
+
+/// Whether the driver has negotiated every feature that `request` uses
+/// (VIRTIO 1.2 section 5.7.6.7): the one its command belongs to, where the
+/// 2D commands need none, and `VIRTIO_GPU_F_CONTEXT_INIT` for a ring-index
+/// fence or a `CTX_CREATE` with a non-zero `context_init`.
+fn negotiated(request: &[u8], acked: u64) -> bool {
+    let word = |at: usize| {
+        request
+            .get(at..at + 4)
+            .map_or(0, |bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+    };
+    let kind = word(0);
+    let mut needs = match kind {
         0x200..=0x207 => F_VIRGL,
         0x10c | 0x10d | 0x208 | 0x209 => F_RESOURCE_BLOB,
         _ => 0,
     };
+    if word(4) & 2 != 0 || (kind == CMD_CTX_CREATE && word(28) != 0) {
+        needs |= F_CONTEXT_INIT;
+    }
     acked & needs == needs
 }
 
@@ -1094,8 +1113,8 @@ impl State {
             && !matches!(kind, 0x100 | 0x10a)
             && let Some(renderer) = &self.renderer
         {
-            if !negotiated(kind, self.acked) {
-                return Err(UNSPEC);
+            if !negotiated(request, self.acked) {
+                return Err(INVALID);
             }
             let result = renderer.command(mem, request)?;
             if kind == 0x200 {
@@ -1395,7 +1414,10 @@ impl State {
             response[4..24].copy_from_slice(&request[4..24]);
             // After device loss, complete the request with its fence header
             // and the command's result without asking the failed renderer.
+            // A fence the driver has not negotiated is not made: the
+            // command was refused, and its answer goes back at once.
             if self.lost.is_none()
+                && negotiated(&request[..], self.acked)
                 && let Some(renderer) = &self.renderer
             {
                 let flags = u32::from_le_bytes(request[4..8].try_into().unwrap());

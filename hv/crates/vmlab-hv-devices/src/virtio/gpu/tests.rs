@@ -1234,17 +1234,38 @@ fn a_device_without_a_renderer_defers_nothing() {
 
 #[test]
 fn renderer_commands_need_their_negotiated_feature() {
+    // Header (type, flags, fence id, ctx, ring), then the body's first words.
+    let request = |kind: u32, flags: u32, body: &[u32]| {
+        let mut request = vec![0; 24];
+        request[..4].copy_from_slice(&kind.to_le_bytes());
+        request[4..8].copy_from_slice(&flags.to_le_bytes());
+        for word in body {
+            request.extend_from_slice(&word.to_le_bytes());
+        }
+        request
+    };
     // 3D commands need VIRTIO_GPU_F_VIRGL, blob commands RESOURCE_BLOB.
     for kind in 0x200..=0x207 {
-        assert!(!negotiated(kind, F_RESOURCE_BLOB), "{kind:#x}");
-        assert!(negotiated(kind, F_VIRGL), "{kind:#x}");
+        assert!(!negotiated(&request(kind, 0, &[]), F_RESOURCE_BLOB), "{kind:#x}");
+        assert!(negotiated(&request(kind, 0, &[]), F_VIRGL), "{kind:#x}");
     }
     for kind in [0x10c, 0x10d, 0x208, 0x209] {
-        assert!(!negotiated(kind, F_VIRGL), "{kind:#x}");
-        assert!(negotiated(kind, F_RESOURCE_BLOB), "{kind:#x}");
+        assert!(!negotiated(&request(kind, 0, &[]), F_VIRGL), "{kind:#x}");
+        assert!(negotiated(&request(kind, 0, &[]), F_RESOURCE_BLOB), "{kind:#x}");
     }
     // The 2D commands need none.
     for kind in 0x101..=0x109 {
-        assert!(negotiated(kind, 0), "{kind:#x}");
+        assert!(negotiated(&request(kind, 0, &[]), 0), "{kind:#x}");
     }
+    // A context type and a ring-index fence need CONTEXT_INIT.
+    let venus = request(CMD_CTX_CREATE, 0, &[0, 4]);
+    assert!(!negotiated(&venus, F_VIRGL));
+    assert!(negotiated(&venus, F_VIRGL | F_CONTEXT_INIT));
+    assert!(negotiated(&request(CMD_CTX_CREATE, 0, &[0, 0]), F_VIRGL));
+    let ring = request(0x207, 3, &[]);
+    assert!(!negotiated(&ring, F_VIRGL));
+    assert!(negotiated(&ring, F_VIRGL | F_CONTEXT_INIT));
+    // A plain fence needs nothing more.
+    assert!(negotiated(&request(0x207, 1, &[]), F_VIRGL));
+    assert!(!negotiated(&request(0x104, 2, &[]), 0));
 }
