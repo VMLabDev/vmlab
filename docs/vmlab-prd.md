@@ -727,6 +727,10 @@ Anything else is a validation error. An offline restore is unaffected: the machi
 with owner-only permissions. On every connection, including reconnects, it
 checks that the peer has the hypervisor's effective host UID before passing
 any bytes or reporting the port open to the guest.
+If a virtio-serial client disconnects and another connects while the guest
+has no control receive buffers, the guest receives the close before the
+reopen when it supplies buffers again. Repeated reconnects during that
+interval can share one close and one final open notification per port.
 
 The lab daemon hands each interactive terminal to its client through an
 owner-only Unix socket. Only a client with the daemon's effective host UID

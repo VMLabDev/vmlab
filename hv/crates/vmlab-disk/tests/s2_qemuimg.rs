@@ -1664,6 +1664,48 @@ fn applying_a_snapshot_from_before_a_large_grow_leaks_nothing() {
     qemu_check(&path);
 }
 
+#[test]
+fn s2_new_snapshots_release_applied_vmstate_beyond_their_stream() {
+    require_qemu_img!();
+    let temp = tmpdir("vmstate-tail");
+    let path = temp.path().join("disk.qcow2");
+    // With 512-byte clusters each L2 covers 32 KiB. Leave stale data in
+    // both the last partially used table and the next, shared table.
+    let large = vec![0x77; 40 * 1024];
+    let mut image = Qcow2Image::create(&path, 1 << 20, 9, None).unwrap();
+    image.write_vmstate(0, &large).unwrap();
+    image
+        .snapshot_create("large", large.len() as u64, 0)
+        .unwrap();
+    drop(image);
+
+    for (name, len) in [("short", 513usize), ("offline", 0)] {
+        ops::snapshot_apply(&path, "large").unwrap();
+        let mut image = Qcow2Image::open(&path, false).unwrap();
+        let mut state = vec![0; large.len()];
+        image.read_vmstate(0, &mut state).unwrap();
+        assert_eq!(state, large);
+        let new_state = vec![0x33; len];
+        if len > 0 {
+            image.write_vmstate(0, &new_state).unwrap();
+        }
+        image.snapshot_create(name, len as u64, 0).unwrap();
+        image.read_vmstate(0, &mut state).unwrap();
+        assert!(state.iter().all(|&b| b == 0), "{name} active layer");
+        drop(image);
+        qemu_check(&path);
+
+        let mut image = Qcow2Image::open(&path, false).unwrap();
+        image.snapshot_apply(name).unwrap();
+        image.read_vmstate(0, &mut state).unwrap();
+        assert_eq!(&state[..len], new_state);
+        let tail = &state[len.next_multiple_of(512)..];
+        assert!(tail.iter().all(|&b| b == 0), "{name} snapshot");
+    }
+    ops::snapshot_delete(&path, "large").unwrap();
+    qemu_check(&path);
+}
+
 /// Snapshot lifecycle churn: create/apply/delete interleaved, with vmstate
 /// of varying sizes, leaves a checkable image every time (mirrors what the
 /// VMM does across a machine's life).

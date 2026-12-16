@@ -450,12 +450,10 @@ These have no proving test yet. Each one is from reading.
   vmlab-hv gets every format from the machine description
   (`hv/crates/vmlab-hv-vmm/src/factory.rs:40-43`), and the raw disks it opens
   for a guest are read-only, so I found no path from a guest to a probe.
-- N9. After `snapshot_apply` of a snapshot with vmstate the active layer keeps
-  the references to the vmstate clusters. A later snapshot with a smaller or
-  no vmstate punches only its own range (`qcow2/snapshot.rs:271-326`), so the
-  rest stays allocated in the active layer and in every later snapshot until
-  the image is deleted. QEMU does the same. It is lost space and the cause
-  of F5.
+- N9. **Fixed in #2520.** After `snapshot_apply`, a shorter or disk-only
+  snapshot used to retain the old vmstate tail in both the active layer and
+  the new snapshot. Creation now drops whole clusters beyond the new stream
+  before cloning the active L1. The original snapshot keeps its state.
 - N10. **Fixed in #2485.** Apply keeps the old L1 intact until the replacement
   header is durable. Previously, `snapshot_apply_impl` called `ensure_l1_size` (`qcow2/snapshot.rs:428`),
   which zeroes the tail of the active L1 on disk at once when the snapshot's
