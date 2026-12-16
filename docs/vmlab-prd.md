@@ -776,6 +776,11 @@ The vmlab guest agent (`vmlab-agent`, one multiplexed virtio-serial channel — 
 
 On DOS, `INSTALL.BAT` asks the agent to register itself once in `FDAUTO.BAT` if present or `AUTOEXEC.BAT` otherwise. DOS exec runs a program directly, trying `.COM` then `.EXE` for a name without an extension. The command tail including separators is limited to 126 bytes. A missing program returns 127 and other launch failures return 126 with a diagnostic on stderr. Built-ins, batch files and shell syntax require explicit `COMMAND.COM /C`, whose status is the shell's own.
 
+TempleOS permits only JSON whitespace after the control object. It decodes
+ASCII escapes in command strings, rejects malformed `\u` escapes and
+`\u0000` (which would terminate a string), and substitutes `?` for each
+non-ASCII `\u` escape.
+
 The legacy C and TempleOS agents accept only `powerdown`, `reboot` and
 `halt` for shutdown. A missing or invalid mode returns an error without
 acknowledging shutdown or changing power state. DOS flushes disk buffers

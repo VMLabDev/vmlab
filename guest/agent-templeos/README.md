@@ -38,6 +38,11 @@ vmlab exec temple -- 'Dir("~");'
 Ring 0, polled UART, no interrupts: one task spawned at boot. A command runs
 in that task, so nothing else is answered until it returns.
 
+Only JSON whitespace may follow a control object. The agent decodes
+`\b`, `\f` and ASCII `\u` escapes in arguments. It substitutes `?` for
+each non-ASCII escape and rejects malformed `\u` escapes and `\u0000`
+because a NUL would end the string early.
+
 ## Getting it into the guest
 
 TempleOS reads no ISO 9660 (its install CD is a RedSea image in an ISO
