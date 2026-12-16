@@ -769,6 +769,9 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let uploaded = share_dir.join(format!("from-guest-{round}.txt"));
             assert_eq!(std::fs::read(&uploaded).unwrap(), b"hi");
+            use rustix::io::Errno;
+            let attr = rustix::fs::getxattr(&uploaded, "user.DOSATTRIB", &mut [0_u8; 256][..]);
+            assert!(matches!(attr, Err(Errno::NODATA | Errno::NOTSUP)), "{attr:?}");
             let mode = std::fs::metadata(uploaded).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode & 0o111, 0, "guest upload has host mode {mode:o}");
         }
