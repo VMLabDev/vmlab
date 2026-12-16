@@ -5,7 +5,7 @@ linked administrator token or inherit the service environment.
 
 --- a/viogpu/viogpusc/Session.cpp
 +++ b/viogpu/viogpusc/Session.cpp
-@@ -126,42 +126,27 @@
+@@ -126,42 +126,26 @@
          if (!WTSQueryUserToken(m_SessionInfo.SessionId, &m_hToken))
          {
              dwError = GetLastError();
