@@ -172,8 +172,12 @@ impl HostGuard {
             return false;
         }
         let addresses = self.addresses();
-        let refused = refuses(dst, kind, addresses.as_deref(), &self.exposed.lock_recover())
-            && !self.grant.as_ref().is_some_and(|grant| grant(dst, kind));
+        let refused = refuses(
+            dst,
+            kind,
+            addresses.as_deref(),
+            &self.exposed.lock_recover(),
+        ) && !self.grant.as_ref().is_some_and(|grant| grant(dst, kind));
         if refused {
             tracing::debug!(%dst, ?kind, "nat: host guard refused a flow");
         }
@@ -227,7 +231,10 @@ mod tests {
             FlowKind::Icmp,
         ] {
             assert!(refuses(LAN, kind, Some(&host()), &[]), "{kind:?}");
-            assert!(refuses(Ipv4Addr::LOCALHOST, kind, Some(&host()), &[]), "{kind:?}");
+            assert!(
+                refuses(Ipv4Addr::LOCALHOST, kind, Some(&host()), &[]),
+                "{kind:?}"
+            );
             assert!(
                 !refuses(Ipv4Addr::new(93, 184, 216, 34), kind, Some(&host()), &[]),
                 "{kind:?}"
@@ -244,7 +251,12 @@ mod tests {
         let tcp = FlowKind::Tcp { port: 44445 };
         assert!(!refuses(Ipv4Addr::LOCALHOST, tcp, Some(&host()), &exposed));
         assert!(refuses(LAN, tcp, Some(&host()), &exposed));
-        assert!(refuses(Ipv4Addr::new(127, 0, 0, 2), tcp, Some(&host()), &exposed));
+        assert!(refuses(
+            Ipv4Addr::new(127, 0, 0, 2),
+            tcp,
+            Some(&host()),
+            &exposed
+        ));
         assert!(refuses(
             Ipv4Addr::LOCALHOST,
             FlowKind::Udp { port: 44445 },
@@ -280,8 +292,7 @@ mod tests {
         assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1, "cached");
 
         current.lock_recover().insert(vpn);
-        *guard.cache.lock_recover() =
-            Some((Instant::now() - REFRESH, Some(Arc::new(HashSet::from([LAN])))));
+        guard.cache.lock_recover().as_mut().unwrap().0 -= REFRESH;
         assert!(guard.refuses(vpn, FlowKind::Tcp { port: 22 }));
         assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
