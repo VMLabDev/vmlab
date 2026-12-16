@@ -789,7 +789,8 @@ impl VirtioSnd {
                 && started
                 && header_ok
                 && u32::from_le_bytes(header) == 1
-                && params.is_some_and(|p| capacity <= (p.buffer_bytes as usize).min(PCM_MESSAGE_MAX));
+                && params
+                    .is_some_and(|p| capacity <= (p.buffer_bytes as usize).min(PCM_MESSAGE_MAX));
             // §5.14.6.8.2: the device fills the buffer totally, and the
             // used length is the data plus the status, so the status lands
             // right after the data the length counts. The message pays for
