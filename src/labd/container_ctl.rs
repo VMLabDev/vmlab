@@ -50,7 +50,7 @@ struct CtlInner {
     /// subscriber that holds a handle would wait for ever on the stream it
     /// keeps open itself (review containers-2 G1).
     events: broadcast::WeakSender<CtlEvent>,
-    /// Guest's boot protocol version. A mismatch terminates the reader.
+    /// The first boot announcement sets the protocol for this connection.
     boot: watch::Receiver<Option<u32>>,
     /// Last `net_up` IP reported by the guest.
     last_ip: RwLock<Option<String>>,
@@ -122,10 +122,17 @@ impl CtlHandle {
                 };
                 match &ev {
                     CtlEvent::Boot { proto_version } => {
-                        boot_tx.send_replace(Some(*proto_version));
-                        if *proto_version != PROTO_VERSION {
-                            tracing::error!("ctl: {}", protocol_mismatch(*proto_version));
-                            break;
+                        // A matching replay still prompts the watcher to resend
+                        // the spec. A conflicting replay cannot renegotiate.
+                        if boot_tx.borrow().is_none() {
+                            boot_tx.send_replace(Some(*proto_version));
+                            if *proto_version != PROTO_VERSION {
+                                tracing::error!("ctl: {}", protocol_mismatch(*proto_version));
+                                break;
+                            }
+                        } else if *proto_version != PROTO_VERSION {
+                            tracing::warn!("ctl: ignoring late boot with proto v{proto_version}");
+                            continue;
                         }
                     }
                     CtlEvent::NetUp { ip } => {
@@ -298,7 +305,7 @@ enum CtlLine {
 }
 
 /// Read one line. `Ok(None)` is EOF and `Err` a dead socket. A line that is
-/// longer than [`MAX_CTL_LINE`] or not UTF-8 is not an error: it is dropped
+/// longer than [`MAX_CTL_LINE`] (excluding LF) or not UTF-8 is dropped
 /// through its newline, in bounded memory, so one bad line costs that line
 /// and not the channel (review F11).
 async fn read_ctl_line(
@@ -312,10 +319,8 @@ async fn read_ctl_line(
     if n == 0 {
         return Ok(None);
     }
-    if n > MAX_CTL_LINE {
-        if bytes.last() != Some(&b'\n') {
-            discard_through_newline(reader).await?;
-        }
+    if n > MAX_CTL_LINE && bytes.last() != Some(&b'\n') {
+        discard_through_newline(reader).await?;
         return Ok(Some(CtlLine::Skipped("longer than the line cap")));
     }
     Ok(Some(match String::from_utf8(bytes) {
@@ -390,7 +395,7 @@ mod tests {
         assert_eq!(read_ctl_line(&mut reader).await.unwrap(), None);
     }
 
-    /// The cap is on the line with its newline, and a dropped line takes
+    /// The cap excludes the newline, and a dropped line takes
     /// nothing of the next one with it.
     #[tokio::test]
     async fn a_dropped_line_leaves_the_next_line_whole() {
@@ -401,7 +406,7 @@ mod tests {
             let first = read_ctl_line(&mut reader).await.unwrap().unwrap();
             assert_eq!(
                 matches!(first, CtlLine::Text(_)),
-                len < MAX_CTL_LINE,
+                len <= MAX_CTL_LINE,
                 "a line of {len} bytes and a newline"
             );
             assert_eq!(
@@ -428,6 +433,39 @@ mod tests {
         let ctl = CtlHandle::connect(&path).await.unwrap();
         ctl.wait_started(LONG).await.unwrap();
         assert!(ctl.inner.last_ip.read().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn late_mismatch_is_skipped_and_matching_boot_is_replayed() {
+        let (_dir, path) = spawn_mock(|mut stream| async move {
+            for proto_version in [PROTO_VERSION, PROTO_VERSION - 1, PROTO_VERSION] {
+                write_line(&mut stream, &CtlEvent::Boot { proto_version }).await;
+            }
+            write_line(&mut stream, &CtlEvent::Idle).await;
+            let mut line = String::new();
+            BufReader::new(&mut stream)
+                .read_line(&mut line)
+                .await
+                .unwrap();
+            let cmd: CtlCommand = serde_json::from_str(&line).unwrap();
+            assert_eq!(cmd, CtlCommand::Resync);
+            write_line(&mut stream, &CtlEvent::Exited { code: 7 }).await;
+        })
+        .await;
+
+        let ctl = CtlHandle::connect(&path).await.unwrap();
+        let mut rx = ctl.subscribe();
+        ctl.wait_started(LONG).await.unwrap();
+        ctl.wait_boot(LONG).await.unwrap();
+        ctl.send(&CtlCommand::Resync).await.unwrap();
+        assert_eq!(ctl.wait_exited(LONG).await.unwrap(), 7);
+        let boot = CtlEvent::Boot {
+            proto_version: PROTO_VERSION,
+        };
+        assert_eq!(rx.try_recv(), Ok(boot.clone()));
+        assert_eq!(rx.try_recv(), Ok(boot));
+        assert_eq!(rx.try_recv(), Ok(CtlEvent::Idle));
+        assert_eq!(rx.try_recv(), Ok(CtlEvent::Exited { code: 7 }));
     }
 
     #[tokio::test]

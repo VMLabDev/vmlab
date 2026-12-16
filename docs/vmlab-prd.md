@@ -1359,7 +1359,11 @@ writable layer. Both the survey and the pass that writes the merged tar
 verify each full decompressed layer against the image config's `diff_id`.
 Config reaches the guest as a
 `ContainerSpec` pushed over the ctl channel (the virtio-serial port that also
-carries lifecycle events and stop/resync commands). Host commands, including
+carries lifecycle events and stop/resync commands). The host rejects an
+incompatible first `boot` announcement. On the same connection it ignores
+later announcements with a different version and answers matching replays
+with the spec. Event lines may contain up to 64 KiB before the newline.
+The host skips longer events and continues reading. Host commands, including
 the spec, are limited to 4 MiB of JSON per line including the newline. The
 host refuses larger commands and cinit skips oversized lines through the
 next newline. Volumes attach as
