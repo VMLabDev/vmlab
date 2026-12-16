@@ -582,7 +582,7 @@ mod tests {
             move |event| sender.send(event).is_ok(),
         )
         .unwrap();
-        for mask in 0..IN_FLIGHT as u8 + 8 {
+        for mask in 0..IN_FLIGHT as u32 + 8 {
             send(&server, &Message::LedState { mask }, &[]).unwrap();
         }
         let mut held = Vec::new();
@@ -599,7 +599,7 @@ mod tests {
         assert!(matches!(
             events.recv_timeout(Duration::from_secs(3)).unwrap(),
             Event::Packet(0, Packet { message: Message::LedState { mask }, .. }, _)
-                if mask == IN_FLIGHT as u8
+                if mask == IN_FLIGHT as u32
         ));
         assert!(matches!(
             events.recv_timeout(Duration::from_millis(200)),
