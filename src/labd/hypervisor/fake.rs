@@ -301,7 +301,17 @@ pub struct FakeHypervisor {
     /// What happened to every machine's hot-plugged devices and to the
     /// machine itself, in order: `attach <id>`, `detach <id>`, `kill`.
     journal: Journal,
+    /// What the guest's CPUs were told and what ran on them, in order:
+    /// `resume`, `pause`, `load <snapshot>`, and `spec` when a container's
+    /// cinit got its spec and started the image's entrypoint.
+    cpu_log: Journal,
+    /// Each machine's online snapshots, by its label: they live on its
+    /// disks, so a later process of the same machine finds them.
+    saved: std::sync::Mutex<std::collections::HashMap<String, SavedSnapshots>>,
 }
+
+/// One machine's online snapshot names, shared by its processes.
+type SavedSnapshots = Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>;
 
 /// The ordered record a test reads through [`FakeHypervisor::journal`].
 type Journal = Arc<std::sync::Mutex<Vec<String>>>;
@@ -318,7 +328,14 @@ impl FakeHypervisor {
             launched_cdroms: std::sync::Mutex::new(Vec::new()),
             launched_floppies: std::sync::Mutex::new(Vec::new()),
             journal: Journal::default(),
+            cpu_log: Journal::default(),
+            saved: Default::default(),
         })
+    }
+
+    /// The CPU record of every machine, in order (see `cpu_log`).
+    pub fn cpu_log(&self) -> Vec<String> {
+        self.cpu_log.lock().expect("fake cpu log lock").clone()
     }
 
     /// Every hot-plug call the machines saw and every kill of a machine, in
@@ -461,8 +478,20 @@ impl Hypervisor for FakeHypervisor {
         if let Some(msg) = &run.start_fails {
             bail!("{}: {msg}", spec.label);
         }
+        let snapshots = self
+            .saved
+            .lock()
+            .expect("fake snapshots lock")
+            .entry(spec.label.clone())
+            .or_default()
+            .clone();
         let machine = Arc::new(FakeProc {
             journal: self.journal.clone(),
+            cpu_log: self.cpu_log.clone(),
+            snapshots,
+            // A hypervisor spawns with the CPUs paused. The in-memory control
+            // releases them; the vmlab-hv one is not modelled.
+            cpus: watch::Sender::new(self.script.vmlab_hv),
             ignores_attach: run.ignores_attach,
             ignores_detach: run.ignores_detach,
             detach_fails: run.detach_fails.clone(),
@@ -574,7 +603,11 @@ pub(crate) struct FakeProc {
     agent: std::sync::Mutex<FakeAgent>,
     /// The machine's online snapshots, by name, when it reports the
     /// capability.
-    snapshots: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    snapshots: SavedSnapshots,
+    /// The guest's CPUs have been released and run.
+    cpus: watch::Sender<bool>,
+    /// The hypervisor's `cpu_log`.
+    cpu_log: Journal,
     /// The ids of the host devices hot-plugged into it.
     plugged: std::sync::Mutex<Vec<String>>,
     /// Where its hot-plug calls and its kill are written down. A machine
@@ -614,6 +647,8 @@ impl FakeProc {
                 down: false,
             }),
             snapshots: Default::default(),
+            cpus: watch::Sender::new(true),
+            cpu_log: Journal::default(),
             plugged: Default::default(),
             journal: Journal::default(),
             ignores_attach: false,
@@ -629,6 +664,19 @@ impl FakeProc {
 
     fn note(&self, entry: String) {
         self.journal.lock().expect("fake journal lock").push(entry);
+    }
+
+    fn note_cpu(&self, entry: String) {
+        self.cpu_log.lock().expect("fake cpu log lock").push(entry);
+    }
+
+    /// Resolves once the CPUs have been released, or the machine has ended.
+    async fn cpus_released(&self) {
+        let mut rx = self.cpus.subscribe();
+        tokio::select! {
+            _ = rx.wait_for(|released| *released) => {}
+            () = self.ended() => {}
+        }
     }
 
     /// Whether the agent is mid-restart, with nothing answering.
@@ -722,11 +770,14 @@ impl FakeControl {
 impl Control for FakeControl {
     async fn resume(&self) -> Result<()> {
         self.paused.store(false, Ordering::SeqCst);
+        self.machine.note_cpu("resume".into());
+        self.machine.cpus.send_replace(true);
         Ok(())
     }
 
     async fn pause(&self) -> Result<()> {
         self.paused.store(true, Ordering::SeqCst);
+        self.machine.note_cpu("pause".into());
         Ok(())
     }
 
@@ -813,6 +864,7 @@ impl Snapshots for FakeCapabilities {
         {
             bail!("Snapshot '{name}' does not exist");
         }
+        self.0.note_cpu(format!("load {name}"));
         Ok(())
     }
 
@@ -1116,7 +1168,8 @@ fn serve_ctl(listener: UnixListener, machine: Arc<FakeProc>, timeline: Vec<(Dura
             }
         };
 
-        // cinit announces boot until the spec lands.
+        // cinit announces boot until the spec lands, once it runs.
+        machine.cpus_released().await;
         send(CtlEvent::Boot {
             proto_version: CTL_PROTO,
         })
@@ -1139,6 +1192,7 @@ fn serve_ctl(listener: UnixListener, machine: Arc<FakeProc>, timeline: Vec<(Dura
                 // The first spec unblocks the boot; cinit ignores duplicates.
                 CtlCommand::Spec { .. } if !specced => {
                     specced = true;
+                    machine.note_cpu("spec".into());
                     let machine = machine.clone();
                     let out = out.clone();
                     let timeline = timeline.clone();

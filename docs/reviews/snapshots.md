@@ -360,10 +360,15 @@ not faults.
   must refuse costs one full save and one full load. Any change of the
   machine description makes every online snapshot of the VM unrestorable, and
   `vmlab snapshot list` says so only for a change of hypervisor.
-- N4. An online restore of a stopped machine boots it from the present disks
-  first (`src/labd/vm.rs:2301-2303`, `container.rs:1496-1498`). That guest
-  runs and is on the network until the load. I did not read whether `start`
-  waits for readiness or runs provisions there.
+- N4. **Fixed in #2599.** An online restore of a stopped machine starts it
+  through the normal start, but quiescent (`vm::Startup::Quiescent`): the
+  hypervisor is spawned with its CPUs paused and they run only once the
+  snapshot is loaded, and a load that fails stops the machine again
+  (`Vm::restore_with`, `Container::start_for_load`). `start` runs no
+  provisions and does not wait for readiness. Previously, an online restore
+  of a stopped machine booted it from the present disks first
+  (`src/labd/vm.rs:2301-2303`, `container.rs:1496-1498`). That guest ran and
+  was on the network until the load.
 - N5. On QEMU a failed `snapshot-load` is followed by a resume
   (`src/labd/vm.rs:1867-1871`) of a machine whose state QEMU does not
   promise. vmlab-hv rolls back. QEMU has no such step.
