@@ -380,7 +380,9 @@ was not read.
 These have no proving test without a wall-clock limit, or they are by design,
 or they belong to another review.
 
-- N11. `Term.send` can wait for ever. `SessionSender::send`
+- N11. Fixed by card #2522. A 30-second deadline covers the entire send,
+  including credit waits. Timeout closes the terminal. The original note follows.
+  `Term.send` can wait for ever. `SessionSender::send`
   (`src/labd/vm_agent.rs:1757-1767`) waits in `SendCredit::take` (`:121-137`)
   until the guest grants window, with no timeout. `Term.send`
   (`src/scripting/terminal.rs:72-79`) holds the terminal's state lock while
@@ -414,10 +416,14 @@ or they belong to another review.
   screen, while `wait_for_image(p, 0)` looks one time (`:583-593`). The test
   `wait_for_text_keeps_its_timeout_while_tesseract_runs` shows that the cut
   is wanted. The difference between the two waits is not in the manual.
-- N15. `Term.expect(p, 0)` never takes new output
+- N15. Fixed by card #2522. A zero timeout drains the events queued at
+  entry before matching. The original note follows.
+  `Term.expect(p, 0)` never takes new output
   (`src/scripting/terminal.rs:130-137`): the deadline has passed before the
   first `pump`, so only what an earlier call left in the buffer can match.
-- N16. `Term.expect` with a pattern that matches U+FFFD at the end of the
+- N16. Fixed by card #2522. Both read and expect defer an incomplete
+  UTF-8 suffix while the terminal is open. The original note follows.
+  `Term.expect` with a pattern that matches U+FFFD at the end of the
   buffer consumes the first bytes of a split character (`:110-119`,
   `raw_utf8_offset`). Measured: buffer `ok\xe2\x82`, pattern `ok.`, the match
   is `"ok\u{fffd}"` and the later byte `0xac` reads as `"\u{fffd}"`. A

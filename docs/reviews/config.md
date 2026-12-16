@@ -546,6 +546,10 @@ No proving test, or not checked far enough to be a finding.
   sites read the host config again at each use
   (`src/labd/vm.rs:867`, `src/oci/client.rs:694`) while others keep the copy
   from the daemon's start (`src/labd/lab.rs:3055`).
+  Fixed by card #2523. Lab status compares parsed host settings and profiles
+  with startup values. Boot and pull commands replace an idle stale daemon
+  or refuse while it is busy. VM launch and registry trust checks reject
+  changes since startup.
 - N18. One user profile file that fails to parse fails
   `ProfileSet::load` (`src/profiles/mod.rs:176-193`), and with it every
   command that loads profiles.

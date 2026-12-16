@@ -548,13 +548,12 @@ These have no test proposed, so they are not in the list.
   daemon rejects changes to any path or reason using the full halt digest.
 - **N2. Fixed in #2454.** The syncer checks every named path against the
   halt before queuing any choice, including for guest deletions.
-- **N3. The pre-flight flush and the suspend are two steps**
-  (`lab.rs:3891`, then `lab.rs:3740`). Guest work written between them is
-  discarded without the flag. The window is short.
-- **N4. A reload during a restore.** `rebind_workspace` does nothing while the
-  syncer is off (`reload.rs:293`), and `resume` then starts the syncer on the
-  machine handle and the declaration it held before the reload
-  (`syncer.rs:652-655`).
+- **N3 (fixed, card #2524).** Restore reserves the machine before flushing.
+  The syncer drains its watch again at suspension and refuses late guest
+  work unless discard was requested.
+- **N4 (fixed, card #2524).** Restore checks the reserved machine is still
+  current and holds the rebuild gate through syncer resume. Reload can then
+  rebind the running syncer.
 - **N5. The mode bits of a pulled file come from the guest**
   (`guest.rs:150-166`). A guest file with mode `0777` makes the canonical file
   writable by every host user. A guest file with mode `000` makes it
