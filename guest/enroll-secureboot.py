@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["virt-firmware==26.9"]
 # ///
-"""Build or inspect an offline OVMF trust store from public certificates and pinned inputs."""
+"""Build or inspect an offline OVMF or AAVMF trust store from pinned inputs."""
 
 import argparse
 import hashlib
@@ -92,10 +92,21 @@ def signature_entries(variable):
     }
 
 
+AAVMF_SIZE = 64 * 1024 * 1024
+
+
 def add_microsoft(variables, manifest_path, template, cache):
     manifest = json.loads(Path(manifest_path).read_text())
     if manifest["schema_version"] != 1:
         raise ValueError("unsupported Microsoft manifest schema")
+    # Both architectures share the certificates, release and license. Keep
+    # the selected Debian digest and dbx together in the build report.
+    arm = manifest.pop("aarch64", None)
+    if template.stat().st_size == AAVMF_SIZE:
+        if arm is None:
+            raise ValueError("missing AAVMF pins")
+        manifest["template_sha256"] = arm["template_sha256"]
+        manifest["dbx"] = arm["dbx"]
     if hashlib.sha256(template.read_bytes()).hexdigest() != manifest["template_sha256"]:
         raise ValueError(
             "Microsoft template builds require the pinned pristine Debian VARS"
@@ -154,8 +165,11 @@ def enroll(
         raise ValueError(
             f"output already exists: {output}; existing stores are never overwritten"
         )
-    if template.stat().st_size != 540672:
-        raise ValueError("the input must be a 540672-byte x86_64 OVMF VARS template")
+    size = template.stat().st_size
+    if size != 540672 and not (
+        size == AAVMF_SIZE and microsoft_manifest is not None and not certificates
+    ):
+        raise ValueError("expected x86_64 OVMF VARS or a pinned AAVMF Microsoft build")
     store = Edk2VarStore(str(template))
     variables = store.get_varlist()
     for name in ("PK", "KEK", "db", "dbx"):

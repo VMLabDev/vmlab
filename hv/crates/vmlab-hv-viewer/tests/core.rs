@@ -12,7 +12,7 @@ use vmlab_hv_display::{
 };
 use vmlab_hv_viewer::{
     Core, Options,
-    clipboard::{Bridge, HostClipboard, LabClipboard},
+    clipboard::{Bridge, HostClipboard, LabClipboard, Mode, Worker},
     input::{Input, KEYS, pointer, qcode},
     render::pack_damage,
     shm_only,
@@ -774,10 +774,20 @@ fn cursor_led_and_cli_wslg_negotiation() {
     )
     .unwrap();
     assert!(options.shm);
-    assert!(
-        Options::parse(["--display", "/tmp/display", "--machine", "test"].map(str::to_owned))
-            .is_err()
-    );
+}
+
+#[test]
+fn lab_socket_alone_does_not_enable_clipboard() {
+    let args = ["--display", "/tmp/display", "--machine", "test"];
+    let parse = |extra: &[&str]| {
+        let flags = args.into_iter().chain(extra.iter().copied());
+        Options::parse(flags.map(str::to_owned))
+    };
+    assert!(parse(&["--clipboard"]).is_err());
+    let options = parse(&["--lab-socket", "lab.sock"]).unwrap();
+    assert!(Worker::start(&options).unwrap().is_none());
+    let enabled = parse(&["--lab-socket", "lab.sock", "--clipboard"]).unwrap();
+    assert_eq!(enabled.clipboard, Some(Mode::Both));
 }
 
 #[derive(Default)]
@@ -804,12 +814,11 @@ fn clipboard_focus_host_changes_guest_polling_and_echo_suppression() {
     let thread = std::thread::spawn(move || {
         for (command, text) in [
             ("machine.clipboard_set", "host"),
-            ("machine.clipboard_get", "host"),
+            ("machine.clipboard_get", "host\r\n"),
             ("machine.clipboard_get", "guest"),
             ("machine.clipboard_set", "changed"),
             ("machine.clipboard_get", "changed"),
             ("machine.clipboard_set", "changed"),
-            ("machine.clipboard_get", "changed"),
         ] {
             let (mut stream, _) = listener.accept().unwrap();
             let mut line = String::new();
@@ -842,11 +851,14 @@ fn clipboard_focus_host_changes_guest_polling_and_echo_suppression() {
     bridge.tick(now, &mut host, &mut lab).unwrap();
     bridge.focus(true);
     bridge.tick(now, &mut host, &mut lab).unwrap();
+    assert_eq!(host.writes, 0);
     bridge
-        .tick(now + Duration::from_millis(999), &mut host, &mut lab)
+        .tick(now + Duration::from_millis(50), &mut host, &mut lab)
         .unwrap();
+    assert_eq!(host.text, "host");
+    assert_eq!(host.writes, 0);
     bridge
-        .tick(now + Duration::from_secs(1), &mut host, &mut lab)
+        .tick(now + Duration::from_millis(1050), &mut host, &mut lab)
         .unwrap();
     assert_eq!(host.text, "guest");
     assert_eq!(host.writes, 1);
