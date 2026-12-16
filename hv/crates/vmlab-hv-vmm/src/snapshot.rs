@@ -828,6 +828,23 @@ pub(crate) fn load_locked(handle: &VmHandle, name: &str) -> Result<(), SnapshotE
     restored
 }
 
+fn snapshot_target<'a>(
+    snapshots: &'a [vmlab_disk::SnapshotInfo],
+    disk: &str,
+    name: &str,
+) -> Result<&'a vmlab_disk::SnapshotInfo, SnapshotError> {
+    let mut matches = snapshots.iter().filter(|snapshot| snapshot.name == name);
+    let target = matches.next().ok_or_else(|| {
+        SnapshotError::NotFound(format!("disk `{disk}` has no snapshot {name:?}"))
+    })?;
+    if matches.next().is_some() {
+        return Err(SnapshotError::Incompatible(format!(
+            "ambiguous snapshot name {name:?} on disk `{disk}`"
+        )));
+    }
+    Ok(target)
+}
+
 /// Check every disk before stopping the guest, and reserve a collision-free
 /// name for a checkpoint made with the normal snapshot capture path.
 fn load_checkpoint_name(reg: &SnapshotRegistry, name: &str) -> Result<String, SnapshotError> {
@@ -840,12 +857,7 @@ fn load_checkpoint_name(reg: &SnapshotRegistry, name: &str) -> Result<String, Sn
             .lock()
             .snapshots()
             .map_err(|e| SnapshotError::from_disk("snapshots", &disk.id, e))?;
-        let target = snapshots
-            .iter()
-            .find(|snapshot| snapshot.name == name)
-            .ok_or_else(|| {
-                SnapshotError::NotFound(format!("disk `{}` has no snapshot {name:?}", disk.id))
-            })?;
+        let target = snapshot_target(&snapshots, &disk.id, name)?;
         if disk.vmstate && target.vm_state_size == 0 {
             return Err(SnapshotError::Incompatible(format!(
                 "snapshot {name:?} on disk `{}` carries no machine state (an offline snapshot)",
@@ -994,20 +1006,12 @@ fn validate(
     vmstate_disk: &DiskNode,
     name: &str,
 ) -> Result<ValidState, SnapshotError> {
-    let size = vmstate_disk
+    let snapshots = vmstate_disk
         .image
         .lock()
         .snapshots()
-        .map_err(|e| SnapshotError::from_disk("snapshots", &vmstate_disk.id, e))?
-        .into_iter()
-        .find(|snapshot| snapshot.name == name)
-        .ok_or_else(|| {
-            SnapshotError::NotFound(format!(
-                "disk `{}` has no snapshot {name:?}",
-                vmstate_disk.id
-            ))
-        })?
-        .vm_state_size;
+        .map_err(|e| SnapshotError::from_disk("snapshots", &vmstate_disk.id, e))?;
+    let size = snapshot_target(&snapshots, &vmstate_disk.id, name)?.vm_state_size;
     if size == 0 {
         return Err(SnapshotError::Incompatible(format!(
             "snapshot {name:?} on disk `{}` carries no machine state (an offline snapshot)",
@@ -1268,6 +1272,19 @@ pub(crate) fn delete_from(disks: &[DiskNode], name: &str) -> Result<(), Snapshot
     let mut first_err = None;
     let mut missing = None;
     let mut deleted = false;
+    // Detect duplicates on later disks before deleting anything on earlier ones.
+    for disk in disks.iter().filter(|disk| disk.writable) {
+        let snapshots = disk
+            .image
+            .lock()
+            .snapshots()
+            .map_err(|e| SnapshotError::from_disk("snapshots", &disk.id, e))?;
+        if let Err(err) = snapshot_target(&snapshots, &disk.id, name)
+            && !err.is_not_found()
+        {
+            return Err(err);
+        }
+    }
     for disk in disks.iter().filter(|disk| disk.writable) {
         let mut image = disk.image.lock();
         match image.snapshot_delete(name) {

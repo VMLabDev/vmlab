@@ -465,7 +465,10 @@ are choices and not faults.
   (`viewer/connection.rs:95-107`). Where the peer's pid is not visible
   (another pid namespace) `pidfd_open` fails, the error is not one that the
   start-up retries (`336-349`), and the viewer ends. Not confirmed.
-- N29. When the import of a dma-buf frame fails, the viewer sends `CpuCopy`
+- N29. **Fixed in #2584.** The viewer clears `DMABUF_OK` for future handshakes
+  before releasing the failed frame. A socket test covers reconnecting after
+  the server closes on `CpuCopy`. Original finding follows.
+  When the import of a dma-buf frame fails, the viewer sends `CpuCopy`
   for that frame's surface (`viewer/shell.rs:173-178`). If the server has
   sent a newer configure by then, it closes the connection for a stale
   surface (`display/core.rs:661-663`). The viewer reconnects and asks for

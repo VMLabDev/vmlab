@@ -34,11 +34,11 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
-use nix::sys::wait::waitpid;
+use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
 
 use vmlab_cinit_proto::{ContainerSpec, CtlCommand, CtlEvent, PROTO_VERSION, RuntimeMode};
@@ -122,6 +122,28 @@ fn spawn_agent(
     }
 }
 
+/// Idle has no image entrypoint. Terminate the agent and sessions together,
+/// then reap the agent and any orphans it leaves to PID 1 before power-off.
+fn stop_idle(target: Pid, grace: Duration) -> Result<()> {
+    let start = Instant::now();
+    let _ = kill(target, Signal::SIGTERM);
+    loop {
+        match waitpid(target, Some(WaitPidFlag::WNOHANG)) {
+            Err(Errno::ECHILD) => return Ok(()),
+            Ok(WaitStatus::StillAlive) => {
+                let remaining = grace.saturating_sub(start.elapsed());
+                thread::sleep(remaining.min(Duration::from_millis(20)));
+            }
+            Ok(_) | Err(Errno::EINTR) => {}
+            Err(e) => return Err(format!("waitpid: {e}")),
+        }
+        if start.elapsed() >= grace {
+            let _ = kill(target, Signal::SIGKILL);
+            return Ok(());
+        }
+    }
+}
+
 fn run() -> Result<()> {
     // -- filesystems ---------------------------------------------------------
     mounts::mount_early()?;
@@ -176,26 +198,36 @@ fn run() -> Result<()> {
         // Terminals/exec in idle mode chroot into the prepared rootfs (no
         // workload namespaces exist).
         let idle_env = container::build_env(&spec, None);
+        if !ctl.begin_launch() {
+            return Ok(());
+        }
         let mut agent_pid = spawn_agent(&spec, &idle_env, None);
         ctl.emit(&CtlEvent::Idle);
-        let ctl_replay = ctl.clone();
-        ctl.spawn_dispatcher(move |cmd| match cmd {
-            CtlCommand::Stop { .. } => {
-                println!("vmlab-cinit: idle stop requested");
-                power_off();
-            }
-            CtlCommand::Resync => {
-                println!("vmlab-cinit: resync requested");
-                ctl_replay.resync();
-            }
-            CtlCommand::Spec { .. } => {
-                eprintln!("vmlab-cinit: warning: spec received after boot, ignoring");
-            }
-        });
+        // Keep respawn and stop on the same thread. Once stop wins, never
+        // start a fresh agent while its sessions are shutting down.
+        let poll = Duration::from_millis(100);
+        let mut timeout = poll;
         loop {
-            match waitpid(None::<Pid>, None) {
+            match ctl.recv_command(timeout) {
+                Some(CtlCommand::Stop { grace_secs }) => {
+                    // In this dedicated micro-VM PID 1 owns every session,
+                    // including detached processes in other process groups.
+                    if Pid::this().as_raw() != 1 {
+                        return Err("idle stop requires PID 1".into());
+                    }
+                    return stop_idle(Pid::from_raw(-1), Duration::from_secs(grace_secs));
+                }
+                Some(CtlCommand::Resync) => ctl.resync(),
+                Some(CtlCommand::Spec { .. }) => {
+                    eprintln!("vmlab-cinit: warning: spec received after boot, ignoring");
+                }
+                None => {}
+            }
+            timeout = poll;
+            match waitpid(None::<Pid>, Some(WaitPidFlag::WNOHANG)) {
                 Ok(status) => {
                     if let Some((pid, code)) = reap::exit_code(&status) {
+                        timeout = Duration::ZERO;
                         eprintln!("vmlab-cinit: idle child {pid} exited with code {code}");
                         if Some(Pid::from_raw(pid)) == agent_pid {
                             thread::sleep(Duration::from_millis(500));
@@ -203,8 +235,7 @@ fn run() -> Result<()> {
                         }
                     }
                 }
-                Err(Errno::EINTR) => {}
-                Err(Errno::ECHILD) => thread::sleep(Duration::from_millis(100)),
+                Err(Errno::EINTR | Errno::ECHILD) => {}
                 Err(e) => return Err(format!("waitpid: {e}")),
             }
         }
@@ -224,6 +255,9 @@ fn run() -> Result<()> {
     let reaper = Arc::new(reap::Reaper::default());
     let exited = Arc::new(AtomicBool::new(false));
 
+    if !ctl.begin_launch() {
+        return Ok(());
+    }
     let process = container::spawn(&spec, user.as_ref(), &env)?;
     let child = process.pid;
     // Interactive terminal/exec sessions (vmlab-agent) join the workload's
@@ -318,4 +352,51 @@ fn run() -> Result<()> {
     // main) then syncs and drops the machine.
     ctl.drain(Duration::from_secs(2));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+
+    #[test]
+    fn idle_stop_allows_cleanup_and_reaps_before_poweroff() {
+        let mut child = Command::new("sh")
+            .args([
+                "-euc",
+                "trap 'printf done; exit 0' TERM; printf ready; while :; do :; done",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = child.stdout.take().unwrap();
+        let mut ready = [0; 5];
+        output.read_exact(&mut ready).unwrap();
+        let pid = Pid::from_raw(child.id() as i32);
+        drop(child); // stop_idle owns waitpid.
+        stop_idle(pid, Duration::from_secs(5)).unwrap();
+        assert_eq!(waitpid(pid, Some(WaitPidFlag::WNOHANG)), Err(Errno::ECHILD));
+        let mut cleanup = String::new();
+        output.read_to_string(&mut cleanup).unwrap();
+        assert_eq!(cleanup, "done");
+    }
+
+    #[test]
+    fn idle_stop_kills_a_child_that_ignores_term_after_grace() {
+        let mut child = Command::new("sh")
+            .args(["-euc", "trap '' TERM; printf ready; exec sleep 10"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = child.stdout.take().unwrap();
+        output.read_exact(&mut [0; 5]).unwrap();
+        let pid = Pid::from_raw(child.id() as i32);
+        let grace = Duration::from_millis(50);
+        let start = Instant::now();
+        stop_idle(pid, grace).unwrap();
+        assert!(start.elapsed() >= grace);
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+    }
 }

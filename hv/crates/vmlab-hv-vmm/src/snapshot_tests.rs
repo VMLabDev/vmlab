@@ -784,13 +784,8 @@ fn control_delete_holds_the_snapshot_operation_lock_during_disk_io() {
     server.join().unwrap();
 }
 
-/// A disk attached after the capture never held the snapshot. The delete
-/// removes it where it is and says so, as the offline delete does. Needs no
-/// KVM: the delete is a walk over the disks.
-#[test]
-fn a_delete_skips_a_disk_that_lacks_the_snapshot() {
-    let dir = tempfile::tempdir().unwrap();
-    let disks: Vec<DiskNode> = ["first", "second"]
+fn deletion_disks(dir: &tempfile::TempDir) -> Vec<DiskNode> {
+    ["first", "second"]
         .into_iter()
         .map(|id| {
             let path = dir.path().join(format!("{id}.qcow2"));
@@ -805,7 +800,43 @@ fn a_delete_skips_a_disk_that_lacks_the_snapshot() {
                 image,
             }
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn duplicate_names_on_a_later_disk_prevent_partial_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let disks = deletion_disks(&dir);
+    for disk in &disks {
+        disk.image.lock().snapshot_create("s", 0, 0).unwrap();
+    }
+    disks[1].image.lock().snapshot_create("t", 0, 0).unwrap();
+    // Rename the second entry to match the first. Each name follows the
+    // 40-byte header, 24 extra bytes and one-byte ID, with 8-byte alignment.
+    use std::os::unix::fs::FileExt as _;
+    let path = dir.path().join("second.qcow2");
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let mut offset = [0; 8];
+    file.read_exact_at(&mut offset, 64).unwrap();
+    file.write_all_at(b"s", u64::from_be_bytes(offset) + 72 + 65)
+        .unwrap();
+    let err = snapshot::delete_from(&disks, "s").unwrap_err();
+    assert!(err.to_string().contains("ambiguous"), "{err}");
+    assert_eq!(disks[0].image.lock().snapshots().unwrap().len(), 1);
+    assert_eq!(disks[1].image.lock().snapshots().unwrap().len(), 2);
+}
+
+/// A disk attached after the capture never held the snapshot. The delete
+/// removes it where it is and says so, as the offline delete does. Needs no
+/// KVM: the delete is a walk over the disks.
+#[test]
+fn a_delete_skips_a_disk_that_lacks_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let disks = deletion_disks(&dir);
     disks[0].image.lock().snapshot_create("s", 0, 0).unwrap();
 
     snapshot::delete_from(&disks, "s").expect("the delete was done on the disk that held it");

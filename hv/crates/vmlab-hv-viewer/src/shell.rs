@@ -21,6 +21,7 @@ use winit::{
 
 struct App {
     options: Options,
+    connection: Connection,
     core: Option<Core>,
     // Renderer, keyboard grab, and all borrowed display handles die before the window.
     renderer: Option<Renderer>,
@@ -202,7 +203,13 @@ impl App {
                 } else {
                     &core.cursor
                 };
-                let result = renderer.present(window, Some(surface), Some(&frame), cursor);
+                let result = renderer
+                    .present(window, Some(surface), Some(&frame), cursor)
+                    .map_err(|error| (frame_failure(surface.kind, &error), error));
+                // Remember the failure before even the release can lose the socket.
+                if matches!(result, Err((FrameFailure::CpuCopy, _))) {
+                    self.connection.prefer_shm();
+                }
                 // present waits for GPU completion before returning. Failed imports never submit.
                 core.release(&frame)?;
                 match result {
@@ -210,7 +217,7 @@ impl App {
                         self.shown_frame = true;
                         self.too_large = None;
                     }
-                    Err(error) => match frame_failure(surface.kind, &error) {
+                    Err((failure, error)) => match failure {
                         FrameFailure::Unshowable(too_large) => {
                             if self.too_large != Some(too_large) {
                                 eprintln!("{too_large}");
@@ -521,11 +528,12 @@ pub fn run(options: Options) -> Result<()> {
     let event_loop = EventLoop::<Event>::with_user_event().build()?;
     let clipboard = Worker::start(&options)?;
     let proxy = event_loop.create_proxy();
-    let _connection = Connection::start(options.display.clone(), options.shm, move |event| {
+    let connection = Connection::start(options.display.clone(), options.shm, move |event| {
         proxy.send_event(event).is_ok()
     })?;
     let mut app = App {
         options,
+        connection,
         core: None,
         renderer: None,
         keyboard: None,

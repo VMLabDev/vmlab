@@ -1438,7 +1438,11 @@ are bindable with `on {}`. After the micro-VM exits, the daemon waits up to
 five seconds for that run's exit code or ctl channel closure. Unless a stop
 was requested, zero means a clean exit and a missing or nonzero code means
 a crash. The stop ladder mirrors VMs: in-guest stop signal +
-grace, then guest shutdown, then kill. Container stdout/stderr is the serial
+grace, then guest shutdown, then kill. During setup cinit acts on a stop
+even while mounts or DHCP are pending and powers off without launching.
+In idle mode cinit sends SIGTERM to the agent and session processes, waits
+up to the requested grace period and sends SIGKILL to any survivors before
+power-off. Container stdout/stderr is the serial
 console log (`vmlab container logs [-f]`). The guest decides how much it
 writes there, so the host bounds both ends: vmlab-hv keeps a serial log under
 64 MiB by dropping its older half, and a read takes the end of the file, never
@@ -3313,7 +3317,9 @@ vmlab-hv's bundle. A `vulkan` VM whose vmlab-hv would start another render
 server (one inherited from the environment, or the build-time one of a
 vmlab-hv that is not a bundle launcher) warns at the same three places.
 Scanouts reach the native frame protocol as dma-bufs, so
-screenshots, vision and the recorder see the GL desktop. `passthrough` hands
+screenshots, vision and the recorder see the GL desktop. If the console
+viewer cannot import a dma-buf, it requests shared memory and keeps using
+it across reconnects for the rest of that viewer session. `passthrough` hands
 the declared host GPU to the guest as a vfio device ahead of the VM's own
 display, at the address QEMU's `vfio-pci` takes, and the card's other functions
 bound to `vfio-pci` with it at the same guest slot (§5.2, `passthrough_functions`).
@@ -3420,7 +3426,11 @@ snapshot holds RAM and device state in that hypervisor's own format, so
 restoring it on a machine selected for the other one is refused, naming the
 hypervisor that took it. See §22.3 for QEMU online snapshots after migration.
 An offline snapshot is a plain qcow2 internal snapshot and
-restores under either. A snapshot recorded before vmlab kept the field was
+restores under either. Creating or deleting an internal snapshot preserves
+the other qcow2 records, including fields written by other tools. If a disk
+has multiple snapshots with the requested name, listing shows them all
+and restore, deletion and conversion by that name refuse the ambiguity.
+A snapshot recorded before vmlab kept the field was
 QEMU's. A VM on vmlab-hv with a `gpu {}` of any mode takes no online snapshot
 and loads none, because neither an accelerated renderer's state nor a
 passed-through device's is vmlab-hv's to save; offline snapshots are
