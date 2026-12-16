@@ -96,7 +96,9 @@ fn check_folders(root: &Path, mut folders: Vec<PathBuf>) -> Result<()> {
         if !seen.insert(dir.clone()) {
             continue;
         }
-        for entry in std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
+        for entry in
+            std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?
+        {
             let entry = entry?;
             let kind = entry.file_type()?;
             if kind.is_symlink() {

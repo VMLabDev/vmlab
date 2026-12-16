@@ -3198,15 +3198,24 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         for (field, block) in [
             ("source path", r#"source "iso" { path = "/installer.iso" }"#),
             ("provision", r#"source "scratch" {} provision "../p.ws" {}"#),
-            ("disk from", r#"source "scratch" {} disk "d" { from = "../d" }"#),
-            ("playbook", r#"source "scratch" {} playbook "/p" { play = "p" }"#),
+            (
+                "disk from",
+                r#"source "scratch" {} disk "d" { from = "../d" }"#,
+            ),
+            (
+                "playbook",
+                r#"source "scratch" {} playbook "/p" { play = "p" }"#,
+            ),
         ] {
             let d = def(&format!(
                 r#"import <vmlab.wcl>
 template "t" {{ arch = "x86_64" version = "1" disk = 1GiB {block} }}"#
             ));
             let err = refused_build_at(&d, Some("1"), &root).await;
-            assert!(err.contains(field) && err.contains("template root"), "{err}");
+            assert!(
+                err.contains(field) && err.contains("template root"),
+                "{err}"
+            );
         }
     }
 
@@ -3228,7 +3237,10 @@ template "t" { arch = "x86_64" version = "1" disk = 1GiB source "scratch" {}
         super::assets::check(&d, &root, false, &[v]).await.unwrap();
         symlink("../../link", root.join("files/nested/item")).unwrap();
         let err = refused_build_at(&d, Some("1"), &root).await;
-        assert!(err.contains("item") && err.contains("outside the template root"), "{err}");
+        assert!(
+            err.contains("item") && err.contains("outside the template root"),
+            "{err}"
+        );
 
         for block in [
             r#"first_boot = "link""#,
