@@ -74,9 +74,7 @@ fn host_path(root: &std::path::Path, rel: &str) -> anyhow::Result<HostPath> {
     use rustix::fs::{Mode, OFlags, ResolveFlags, open, openat2};
     use std::os::fd::AsRawFd;
 
-    for component in rel.split('/') {
-        super::ignore::validate_entry_name(component, false)?;
-    }
+    super::ignore::validate_relative_path(rel, false)?;
     let rel = std::path::Path::new(rel);
     let root = open(
         root,
@@ -620,9 +618,7 @@ async fn verify_copy(
     direction: Direction,
     expected: Option<&State>,
 ) -> anyhow::Result<()> {
-    for component in path.split('/') {
-        super::ignore::validate_entry_name(component, false)?;
-    }
+    super::ignore::validate_relative_path(path, guest.windows_names())?;
     let resolved = if direction == Direction::ToHost {
         match host_path(&target.host_root, path) {
             Ok(path) => Some(path),
@@ -1350,6 +1346,26 @@ mod tests {
                 std::fs::read_to_string(dir.path().join(name)).unwrap(),
                 "guest"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn windows_checks_old_paths_before_probe_and_apply() {
+        let dir = workspace(&[]);
+        let target = target(dir.path());
+        let guest = FakeGuest::new();
+        let ledger = ledger_for(dir.path());
+        let paths = BTreeSet::from([r"a\b/file".to_owned(), "dir/file:stream".to_owned()]);
+        for windows in [false, true] {
+            if windows {
+                guest.windows();
+            }
+            let probe = super::super::scan::probe_guest(&guest, "/src", &paths, &ledger, CAP).await;
+            assert_eq!(probe.skipped.len(), if windows { 2 } else { 0 });
+            for path in &paths {
+                let check = verify_copy(&guest, &target, path, Direction::ToGuest, None);
+                assert_eq!(check.await.is_err(), windows);
+            }
         }
     }
 

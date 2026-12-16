@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fetch Debian's UEFI variable stores, then refresh the pristine
-# x86_64 Microsoft template from pinned official inputs (PRD §5.2), into
+# x86_64 and aarch64 Microsoft templates from pinned official inputs (PRD §5.2), into
 # guest/dist/firmware/<arch>/, beside the micro-VM asset, so a host needs no
 # OVMF package and every host boots the same bytes. src/qemu/firmware.rs looks
 # it up under <guest asset dir>/firmware/<arch>/ before the host's own.
@@ -12,7 +12,8 @@
 #            build-ovmf.sh supplies the two branded CODE images.
 #   aarch64  Debian `qemu-efi-aarch64` VARS only:
 #              AAVMF_VARS.fd            plain UEFI / setup mode
-#              AAVMF_VARS.ms.fd         Microsoft + distro keys
+#              AAVMF_VARS.ms.debian.fd  original Microsoft + distro keys
+#            build-secureboot.sh supplies AAVMF_VARS.ms.fd with current dbx.
 #            build-aavmf.sh supplies the two branded CODE images,
 #            AAVMF_CODE.fd and AAVMF_CODE.secboot.fd.
 #   riscv64  Debian `opensbi`, the SBI firmware vmlab-hv's riscv64 `virt`
@@ -75,7 +76,7 @@ files_for() {
       ;;
     aarch64)
       echo "AAVMF_VARS.fd|usr/share/AAVMF/AAVMF_VARS.fd"
-      echo "AAVMF_VARS.ms.fd|usr/share/AAVMF/AAVMF_VARS.ms.fd"
+      echo "AAVMF_VARS.ms.debian.fd|usr/share/AAVMF/AAVMF_VARS.ms.fd"
       echo "COPYRIGHT|usr/share/doc/qemu-efi-aarch64/copyright"
       ;;
     riscv64)
@@ -193,8 +194,8 @@ main() {
   for arch in "${arches[@]}"; do
     files_for "$arch" >/dev/null
     fetch_arch "$arch"
-    if [[ "$arch" == x86_64 ]]; then
-      bash "$SCRIPT_DIR/build-secureboot.sh"
+    if [[ "$arch" == x86_64 || "$arch" == aarch64 ]]; then
+      bash "$SCRIPT_DIR/build-secureboot.sh" "$arch"
     fi
   done
   write_manifest

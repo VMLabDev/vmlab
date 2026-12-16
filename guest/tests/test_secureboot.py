@@ -149,6 +149,38 @@ class EnrollmentTests(unittest.TestCase):
             self.assertIn(entry["sha256"], fingerprints)
         self.assertEqual(sum(len(group) for group in after["dbx"].sigdb), 445)
 
+    def test_aavmf_default_merges_the_arm64_dbx_and_preserves_debian(self):
+        bundle = GUEST / "dist/firmware/aarch64"
+        template = bundle / "AAVMF_VARS.ms.debian.fd"
+        default = bundle / "AAVMF_VARS.ms.fd"
+        manifest = GUEST / "secureboot/microsoft-2023.json"
+        rebuilt = self.root / "arm.fd"
+        report = ENROLL.enroll(template, [], rebuilt, microsoft_manifest=manifest)
+        self.assertEqual(default.stat().st_size, 64 * 1024 * 1024)
+        self.assertEqual(default.read_bytes(), rebuilt.read_bytes())
+        self.assertEqual(
+            json.loads((bundle / "SECUREBOOT-BUILDINFO.json").read_text()), report
+        )
+        pins = json.loads(manifest.read_text())["aarch64"]
+        self.assertEqual(report["template_sha256"], pins["template_sha256"])
+        dbx = pins["dbx"]
+        self.assertEqual(report["microsoft_inputs"]["dbx"], dbx)
+        with tarfile.open(GUEST / ".cache/secureboot" / dbx["sha256"]) as archive:
+            data = archive.extractfile(dbx["member"]).read()
+        additions = {
+            entry["data"] for group in ENROLL.siglist.EfiSigDB(data) for entry in group
+        }
+        self.assertEqual(len(additions), 26)
+        before = ENROLL.Edk2VarStore(str(template)).get_varlist()
+        after = ENROLL.Edk2VarStore(str(default)).get_varlist()
+        self.assertEqual(before.keys(), after.keys())
+        for name in before.keys() - {"dbx"}:
+            self.assertEqual(ENROLL.snapshot(before[name]), ENROLL.snapshot(after[name]))
+        old = {data for _, _, data in ENROLL.signature_entries(before["dbx"])}
+        new = {data for _, _, data in ENROLL.signature_entries(after["dbx"])}
+        self.assertEqual(new, old | additions)
+        self.assertEqual(len(new - old), 26)
+
     def test_microsoft_mode_refuses_a_modified_guest_store(self):
         modified = self.root / "guest.fd"
         ENROLL.enroll(self.template, [self.pem], modified)

@@ -59,7 +59,7 @@ use super::ledger::{Agreed, Kind, Ledger};
 use super::plan::{
     Action, Collision, Direction, Inputs, Oversize, Plan, State, Winner, collisions, place,
 };
-use super::scan::{Skip, guest_walk, host_scan, join_guest};
+use super::scan::{Skip, guest_walk, host_scan_resolving, join_guest};
 use super::syncer::Workspace;
 
 /// The plan that carries the guest back to host truth.
@@ -286,10 +286,13 @@ pub async fn reconverge(
     let root = workspace.host_root.clone();
     let cap = workspace.max_file_bytes;
     let scan_ledger = fresh.clone();
-    let (scan, ignores) = tokio::task::spawn_blocking(move || host_scan(&root, &scan_ledger, cap))
-        .await
-        .map_err(|e| anyhow::anyhow!("the workspace scan panicked: {e}"))?
-        .with_context(|| format!("walking {}", workspace.host_root.display()))?;
+    let windows = guest.windows_names() || workspace.preconditions.windows;
+    let (scan, ignores) = tokio::task::spawn_blocking(move || {
+        host_scan_resolving(&root, &scan_ledger, cap, &BTreeMap::new(), windows)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("the workspace scan panicked: {e}"))?
+    .with_context(|| format!("walking {}", workspace.host_root.display()))?;
 
     // The stat-walk's machinery, asked a different question. Against an empty
     // ledger every file under the cap is a suspect.
@@ -497,6 +500,40 @@ mod tests {
         assert!(!restarted.reseed_owed);
         assert!(guest.guest.get("/src/old.rs").is_none());
         assert!(!host.path().join("old.rs").exists());
+    }
+
+    #[tokio::test]
+    async fn windows_reseed_skips_streams_and_separator_names_before_transfer() {
+        let host = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let guest = FakeGuest::new();
+        guest.windows();
+        guest.dir("/src");
+        std::fs::create_dir(host.path().join(r"a\b")).unwrap();
+        for path in [r"a\b/file", "ok:stream", "ok"] {
+            std::fs::write(host.path().join(path), "data").unwrap();
+        }
+        let workspace = Workspace {
+            machine: "dev01".into(),
+            host_root: host.path().to_path_buf(),
+            guest_root: "/src".into(),
+            ledger_path: state.path().join("ledger.json"),
+            max_file_bytes: NO_CAP,
+            preconditions: Preconditions::default(),
+        };
+        let mut ledger = Ledger::new(host.path(), "/src");
+        let done = reconverge(&guest, &workspace, true, false, &mut ledger)
+            .await
+            .unwrap();
+        assert!(done.complete());
+        assert_eq!(done.placed, 1);
+        assert_eq!(guest.text("/src/ok").as_deref(), Some("data"));
+        assert_eq!(ledger.entries.len(), 1);
+        assert_eq!(done.skipped.len(), 2);
+        for name in [r"a\b", "ok:stream"] {
+            assert!(done.skipped.iter().any(|skip| skip.path == name));
+            assert!(guest.get(&format!("/src/{name}")).is_none());
+        }
     }
 
     /// Review labd-sync-2 F19 (card 957): a case collision is refused by name

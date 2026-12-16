@@ -12,11 +12,13 @@ import tests also link libgbm, already used by the device crate.
 
 ```sh
 vmlab-hv-viewer --display /path/to/display.sock \
-  --lab-socket /path/to/lab.sock --machine desktop
+  --lab-socket /path/to/lab.sock --machine desktop --clipboard
 ```
 
-`--display` is required. Supply `--lab-socket` and `--machine` together to enable
-text clipboard synchronization. The socket must belong to the machine's lab
+`--display` is required. Clipboard sharing is off unless you supply
+`--clipboard` (both ways), `--clipboard=host-to-guest` or
+`--clipboard=guest-to-host` with `--lab-socket` and `--machine`.
+The socket must belong to the machine's lab
 daemon. The machine name is local to that daemon, without a lab prefix.
 
 Left-click to grab the keyboard. Press left Ctrl+Alt to release it. The title
@@ -78,9 +80,13 @@ and sends releases for previously held guest keys and buttons. Closing the
 window cancels retries. Surface reconfiguration also clears the previous image
 before a new frame arrives, so expose events cannot redraw a stale desktop.
 
-Clipboard synchronization runs only while focused. Host text is sent on focus
+With both directions enabled, synchronization runs only while focused.
+Host text is sent without a paste on focus
 gain and when a 100 ms selection check detects a change. Guest text is polled
 once per second. Host changes win when both selections changed between polls.
+Sending ends the pass. The first guest read after focus or a send sets a
+baseline so a delayed or reformatted reply cannot replace the host selection.
+Only later guest changes are copied back.
 Clipboard failures back off from 1 s to 30 s without interrupting display or
 input. An outage produces one error notice and one recovery notice, even if
 the lab alternates its error messages. Temporary busy, EAGAIN, and timeout
@@ -209,9 +215,9 @@ the guest, host GPU, compositor, selected frame path, and any CpuCopy diagnostic
 
 ## vmlab integration contract
 
-Install `vmlab-hv-viewer` on PATH beside `vmlab-hv`. The later vmlab change must
-select it only for vmlab-hv machines and pass `--display`, `--lab-socket`, and
-`--machine`. QEMU machines keep their existing viewer. A host-config override
+Install `vmlab-hv-viewer` on PATH beside `vmlab-hv`. For vmlab-hv machines
+the console passes `--display` and `--machine`, adding `--lab-socket` only
+with `--clipboard`. QEMU machines keep their existing viewer. A host-config override
 can select the binary and optional release chord. No vmlab application crate is
 linked, and this change does not launch or modify the lab daemon.
 

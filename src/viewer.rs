@@ -11,7 +11,7 @@
 //! on `PATH` in that order and connect through a detached TCP bridge.
 //!
 //! vmlab-hv machines prefer the native viewer via [`detect_for`]. It connects
-//! to `display.sock` and uses the lab control socket for clipboard requests.
+//! to `display.sock` and gets the lab control socket only with `--clipboard`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -26,6 +26,7 @@ use crate::config::hypervisor::HypervisorKind;
 pub struct NativeViewer {
     pub binary: PathBuf,
     pub release_chord: Option<String>,
+    pub clipboard: Option<String>,
 }
 
 impl NativeViewer {
@@ -36,10 +37,14 @@ impl NativeViewer {
         command
             .arg("--display")
             .arg(display)
-            .arg("--lab-socket")
-            .arg(crate::paths::lab_socket(lab))
             .arg("--machine")
             .arg(vm);
+        if let Some(mode) = &self.clipboard {
+            command
+                .arg("--lab-socket")
+                .arg(crate::paths::lab_socket(lab))
+                .arg(format!("--clipboard={mode}"));
+        }
         if let Some(chord) = &self.release_chord {
             command.arg("--release-chord").arg(chord);
         }
@@ -97,6 +102,7 @@ fn select_for(
         return ConsoleViewer::Native(NativeViewer {
             binary,
             release_chord: host.viewer_release_chord.clone(),
+            clipboard: None,
         });
     }
     ConsoleViewer::Vnc(detect_vnc(host, on_path))
@@ -591,16 +597,18 @@ mod tests {
         let mut viewer = NativeViewer {
             binary: "/path with spaces/viewer".into(),
             release_chord: None,
+            clipboard: Some("both".into()),
         };
         let expected = [
             "--display".into(),
             crate::paths::machine_runtime_dir("lab", crate::paths::MachineKind::Vm, "vm")
                 .join("display.sock")
                 .into_os_string(),
-            "--lab-socket".into(),
-            crate::paths::lab_socket("lab").into_os_string(),
             "--machine".into(),
             "vm".into(),
+            "--lab-socket".into(),
+            crate::paths::lab_socket("lab").into_os_string(),
+            "--clipboard=both".into(),
         ];
         let command = viewer.command("lab", "vm");
         assert_eq!(
@@ -611,8 +619,8 @@ mod tests {
         viewer.release_chord = Some("ctrl_r+alt_r".into());
         let command = viewer.command("lab", "vm");
         let args = command.get_args().collect::<Vec<_>>();
-        assert_eq!(&args[..6], expected);
-        assert_eq!(&args[6..], ["--release-chord", "ctrl_r+alt_r"]);
+        assert_eq!(&args[..7], expected);
+        assert_eq!(&args[7..], ["--release-chord", "ctrl_r+alt_r"]);
     }
 
     #[test]
@@ -628,6 +636,7 @@ mod tests {
         let viewer = NativeViewer {
             binary: binary.clone(),
             release_chord: Some("ctrl_r+alt_r".into()),
+            clipboard: None,
         };
         // A fork in a parallel test can briefly inherit the write handle
         // `fs::write` held, and exec then fails with ETXTBSY until that child
