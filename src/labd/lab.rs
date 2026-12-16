@@ -4631,8 +4631,11 @@ impl LabRuntime {
         let _working = self.working(format!("the restore of every machine to snapshot `{snap}`"));
         let machines: Vec<_> = self.machines().collect();
         for m in &machines {
+            self.check_restore(m.as_ref(), snap).await?;
             let workspace = self.restore_workspace_of(m.name());
-            self.check_restore(m.as_ref(), snap, discard, workspace.as_ref())
+            let running = m.state().await != PowerState::Stopped;
+            self.workspaces
+                .before_restore(m.name(), discard, workspace.as_ref(), running)
                 .await?;
         }
 
@@ -4700,38 +4703,23 @@ impl LabRuntime {
             .machine(name)
             .map_err(|_| missing_snapshot(name, snap))?;
         let _working = self.working(format!("the restore of {name} to snapshot `{snap}`"));
+        let record = self.check_restore(m.as_ref(), snap).await?;
+
+        // Keep watching while waiting for the machine. Take locks in start
+        // order and exclude reload until the syncer is back on its machine.
+        let reserved = self.reserve_restore(&m, snap, &record).await?;
+        let gate = self.rebuild_gate.read().await;
+        let current = self.machine(name)?;
         let workspace = self.restore_workspace_of(name);
-        let record = self
-            .check_restore(m.as_ref(), snap, discard, workspace.as_ref())
+        if !Arc::ptr_eq(&m, &current) {
+            bail!("{name} was rebuilt during restore preflight, retry the restore");
+        }
+        // Flush before unplugging devices or writing the re-seed note.
+        let running = m.state().await != PowerState::Stopped;
+        let bracket = self
+            .workspaces
+            .suspend_for_restore(name, discard, workspace.as_ref(), running)
             .await?;
-
-        // **Suspend first**, and it is load-bearing twice over. A pass already
-        // scanning would otherwise be free to finish against a guest that gets
-        // rewound underneath it — and that pass is the one that carries five
-        // hundred rolled-back files onto the canonical copy. It would also
-        // *erase the note below*: the loop holds the ledger in memory and
-        // saves it whole, so a pass completing after the note was written
-        // would put back a ledger that never had it, and the resumed syncer
-        // would stat-walk the rewound tree as though nothing had happened.
-        // Suspending is a real stop, waited for, which closes both.
-        let bracket = self.workspaces.suspend(name).await;
-
-        // **Every refusal that needs nothing to have moved comes here**,
-        // ahead of the unplug and the note below (review snapshots-2 F14,
-        // F17). A restore refused at this point rewound nothing, so it owes
-        // no re-seed: one would carry the host's tree over guest work the
-        // developer gave up for a snapshot that was never restored.
-        let reserved = match self.reserve_restore(&m, snap, &record).await {
-            Ok(reserved) => reserved,
-            Err(refusal) => {
-                // Only what was taken off goes back. No syncer is started
-                // for a restore that did not happen.
-                if let Some(bracket) = bracket {
-                    self.workspaces.resume(bracket).await;
-                }
-                return Err(refusal);
-            }
-        };
 
         // An online restore rewinds the guest to a moment it held none of
         // the host USB devices it holds now (capture refuses while any are
@@ -4777,7 +4765,6 @@ impl LabRuntime {
             },
             Err(e) => Err(e),
         };
-        drop(reserved);
         // Put back on **both** paths. A workspace whose syncer quietly never
         // came back looks exactly like a machine with nothing to sync, which
         // is the silent-divergence failure ADR-0014 exists to rule out.
@@ -4789,6 +4776,8 @@ impl LabRuntime {
             // syncer starts here, owing the re-seed noted above.
             None => self.ensure_workspace(name, None).await,
         }
+        drop(gate);
+        drop(reserved);
         if let (Err(e), Some(workspace)) = (&restored, &workspace) {
             // Said rather than silently undone, for the reason above: the
             // re-seed is still owed, and a developer whose restore failed
@@ -4871,8 +4860,6 @@ impl LabRuntime {
         self: &Arc<Self>,
         m: &dyn Machine,
         snap: &str,
-        discard: bool,
-        workspace: Option<&crate::labd::workspace::Workspace>,
     ) -> Result<SnapshotRecord> {
         let name = m.name();
         let record = {
@@ -4930,11 +4917,6 @@ impl LabRuntime {
             }
             None => m.check_restore(snap, record.online).await?,
         }
-        // Flush after any deferred pull, before the caller suspends sync.
-        let running = m.state().await != PowerState::Stopped;
-        self.workspaces
-            .before_restore(name, discard, workspace, running)
-            .await?;
         Ok(record)
     }
 
@@ -12222,6 +12204,33 @@ lab "t" {
         assert!(!ws.ledger_path.exists());
     }
 
+    #[tokio::test]
+    async fn restore_refuses_an_edit_after_the_flush_drain() {
+        let dir = tempfile::tempdir().unwrap();
+        let lab = dev_lab(dir.path());
+        let (ws, guest, watcher) = dev_lab_syncing(&lab).await;
+        lab.snapshot("dev01", "s").await.unwrap();
+        watcher.mute();
+        let drains = watcher.drains();
+        let edit = async {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while watcher.drains() == drains {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("restore did not flush");
+            // Queue the clean answer first, then a save outside that batch.
+            watcher.unmute();
+            guest_work_no_pass_can_carry(&ws, &guest, &watcher);
+        };
+        let (result, ()) = tokio::join!(lab.restore("dev01", "s", false), edit);
+        let err = result.expect_err("restore lost the late save");
+        assert!(format!("{err:#}").contains("new.rs"), "{err:#}");
+        assert!(lab.workspaces.is_running("dev01").await);
+        lab.workspaces.stop_all().await;
+    }
+
     /// Review wscript F3: `up` cancels a provision by dropping the future of
     /// the host call it waits in. A restore dropped there had taken the
     /// syncer off the workspace and never put it back, and nothing said so.
@@ -12259,6 +12268,15 @@ fn main(lab: Lab) { let r = lab.this_vm().expect("vm").restore("s") }
             lab.workspaces.get("dev01").await.is_none(),
             "the restore rewinds under a running syncer"
         );
+        // Dev-machines N4: reload must wait until it can see the syncer
+        // again, even when the restore's caller goes away.
+        let reload = lab.reload_with(edited(dir.path(), DEV_LAB));
+        tokio::pin!(reload);
+        tokio::select! {
+            biased;
+            _ = &mut reload => panic!("reload missed the suspended syncer"),
+            _ = std::future::ready(()) => {}
+        }
         token.cancel();
         let err = run
             .await
@@ -12271,6 +12289,7 @@ fn main(lab: Lab) { let r = lab.this_vm().expect("vm").restore("s") }
             held.returned().await,
             "the restore was dropped at the machine's restore, between suspend and resume"
         );
+        reload.await.expect("reload after resume");
         run_until_stalled().await;
         assert!(
             lab.workspaces.get("dev01").await.is_some(),

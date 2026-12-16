@@ -2521,6 +2521,10 @@ refuses with no escape. That includes a guest too slow to answer the flush:
 when the guest's watch has not reported within the flush's bound, its latest
 writes are unknown, so the capture refuses and says so rather than freezing a
 tree without them. The discard flag does not apply to capture.
+Unless discard was requested, restore checks the guest watch again at
+suspension and refuses a late save or lost watch coverage. Reload waits
+until restore has put the syncer back. The final drain is the cutoff for
+guest edits. It does not freeze guest processes.
 
 **A stop takes a last pass, and `destroy` asks first.** `down` stops a machine's
 syncer ahead of the machine, so the syncer takes a last pass while the guest

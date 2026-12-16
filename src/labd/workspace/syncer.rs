@@ -88,7 +88,7 @@ use async_trait::async_trait;
 use nix::fcntl::{Flock, FlockArg};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tokio::sync::{Mutex, Notify, watch};
+use tokio::sync::{Mutex, Notify, oneshot, watch};
 
 use super::apply::{Failure, Target, apply};
 use super::guest::{GuestFs, GuestWatch};
@@ -438,6 +438,8 @@ pub struct Syncer {
     resolved: std::sync::Mutex<BTreeMap<String, Winner>>,
     /// A verb asking for a pass now.
     wake: Notify,
+    /// Only the holder of the machine reservation can request suspension.
+    suspend: std::sync::Mutex<Option<oneshot::Sender<Result<()>>>>,
     /// The last pass a verb asked for, and the last one the loop finished —
     /// which is how `flush` waits for *its own* pass rather than for whichever
     /// one happened to be running.
@@ -461,6 +463,7 @@ impl Syncer {
             pass_lock: Mutex::new(()),
             resolved: std::sync::Mutex::new(BTreeMap::new()),
             wake: Notify::new(),
+            suspend: std::sync::Mutex::new(None),
             requested: AtomicU64::new(0),
             served: watch::channel(0).0,
         }
@@ -798,6 +801,45 @@ impl WorkspaceSyncers {
         })
     }
 
+    /// The flush can take long enough for another guest save. Ask the loop
+    /// itself to drain the watch and exit in the same turn if still clean.
+    /// A refusal keeps the watch and its pending paths alive.
+    pub async fn suspend_for_restore(
+        &self,
+        machine: &str,
+        discard: bool,
+        declared: Option<&Workspace>,
+        running: bool,
+    ) -> Result<Option<Bracket>> {
+        if discard {
+            return Ok(self.suspend(machine).await);
+        }
+        let expected = self.get(machine).await;
+        self.before_restore(machine, false, declared, running).await?;
+        if let Some(syncer) = &expected {
+            let (reply, mut answer) = oneshot::channel();
+            *syncer.suspend.lock().expect("workspace suspension") = Some(reply);
+            syncer.wake.notify_one();
+            match tokio::time::timeout(VERB_TIMEOUT, &mut answer).await {
+                Ok(result) => result.context(ENDED)??,
+                Err(_) => {
+                    // Accept a racing answer or prevent the loop from exiting.
+                    answer.close();
+                    answer.try_recv().context("workspace suspension timed out")??;
+                }
+            }
+        }
+        let mut active = self.running.lock().await;
+        match (expected, active.get(machine)) {
+            (None, None) => return Ok(None),
+            (Some(syncer), Some(entry)) if Arc::ptr_eq(&syncer, &entry.syncer) => {}
+            _ => anyhow::bail!("{machine}: workspace changed during restore, retry the restore"),
+        }
+        let entry = active.remove(machine).expect("checked above");
+        drop(active);
+        Ok(Some(Self::join_suspended(entry).await))
+    }
+
     /// Take one machine's syncer off the workspace for the duration of a
     /// restore, or `None` for a machine that has none.
     ///
@@ -808,15 +850,19 @@ impl WorkspaceSyncers {
     /// nothing to sync.
     pub async fn suspend(&self, machine: &str) -> Option<Bracket> {
         let running = self.running.lock().await.remove(machine)?;
+        Some(Self::join_suspended(running).await)
+    }
+
+    async fn join_suspended(running: Running) -> Bracket {
         let _ = running.stop.send(true);
         // Waited for, not just signalled: the point of suspending is that no
         // pass is in flight when the guest is rewound.
         let _ = running.task.await;
-        Some(Bracket {
+        Bracket {
             workspace: running.syncer.workspace.clone(),
             sessions: running.sessions,
             events: running.events,
-        })
+        }
     }
 
     /// Note on one machine's ledger that its guest is about to be rewound
@@ -1664,7 +1710,50 @@ async fn run(
             Woke::Stopped => return,
             // A verb wants a pass now: `flush` drains what is pending, and
             // `resolve` has just handed in the input that clears a halt.
-            Woke::Asked => due = true,
+            Woke::Asked => {
+                due = true;
+                let request = syncer.suspend.lock().expect("workspace suspension").take();
+                if let Some(reply) = request {
+                    let mut report = syncer.report();
+                    let settled = match guest_watch.as_deref_mut() {
+                        Some(watch) => settle_guest(
+                            watch,
+                            &mut draining,
+                            &mut guest_debounce,
+                            &mut rescan.guest,
+                            syncer.settle,
+                            workspace.preconditions.windows,
+                        )
+                        .await,
+                        None => Ok(false),
+                    };
+                    if !matches!(settled, Ok(true)) || rescan.guest {
+                        report.unanswered = Some(
+                            "The guest watch could not confirm the final restore drain".into(),
+                        );
+                    }
+                    if let Err(e) = settled {
+                        drop_watch(
+                            &mut guest_watch,
+                            &mut rescan.guest,
+                            &events,
+                            &workspace,
+                            &syncer,
+                            e,
+                        );
+                    }
+                    report.unsynced.extend(guest_debounce.in_flight());
+                    report.unsynced.extend(owed.iter().cloned());
+                    let result = refuse(
+                        super::bracket::Outstanding::unsaved(&workspace.machine, &report)
+                            .map(super::bracket::RestoreOutstanding),
+                    );
+                    let clean = result.is_ok();
+                    if reply.send(result).is_ok() && clean {
+                        return;
+                    }
+                }
+            }
             Woke::Host(Some(HostEvent::Touched(path))) => {
                 host_debounce.touch(path, Instant::now());
             }
