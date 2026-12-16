@@ -437,7 +437,7 @@ static DWORD WINAPI stdin_writer(LPVOID arg)
             LeaveCriticalSection(&p->lock);
         }
     }
-    writer_exit(p);
+    release_proc(p);
     return 0;
 }
 

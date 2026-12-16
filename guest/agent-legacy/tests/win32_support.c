@@ -421,7 +421,6 @@ static int agent_run(void)
 typedef unsigned int UINT;
 typedef int CRITICAL_SECTION;
 #define INVALID_HANDLE_VALUE ((HANDLE)-1)
-#define WAIT_OBJECT_0 0
 #define EnterCriticalSection(lock) assert(++*(lock) == 1)
 #define LeaveCriticalSection(lock) assert(--*(lock) == 0)
 #define DeleteCriticalSection(lock) assert(*(lock) == 0)
@@ -620,7 +619,7 @@ static void check_proc_free(int writer_first)
     p->process = p->out_r = p->err_r = p->job = &mutex_token;
     closed_handles = events_set = waits = 0;
     if (writer_first) {
-        writer_exit(p);
+        release_proc(p);
         assert(closed_handles == 0);
     }
     proc_free(p);
@@ -628,7 +627,7 @@ static void check_proc_free(int writer_first)
     if (!writer_first) {
         /* The wake event and stdin pipe must still be live. */
         assert(closed_handles == 5 && p->quit);
-        writer_exit(p);
+        release_proc(p);
     }
     assert(closed_handles == 7);
 }
