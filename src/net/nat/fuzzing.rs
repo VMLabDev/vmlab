@@ -150,7 +150,11 @@ impl Slot {
     fn new(i: usize) -> Self {
         let passive = i < PASSIVE;
         Self {
-            guest_port: if passive { 40000 + i as u16 } else { 20 + i as u16 },
+            guest_port: if passive {
+                40000 + i as u16
+            } else {
+                20 + i as u16
+            },
             dst_ip: if passive {
                 Ipv4Addr::new(192, 0, 2, 1 + i as u8)
             } else {
@@ -305,7 +309,10 @@ impl Run {
             assert!(ip.checksum_valid(), "emitted IPv4 checksum");
             assert_eq!(ip.proto(), IPPROTO_TCP, "only TCP is fed in");
             let tcp = TcpView::parse(ip.payload()).expect("an emitted frame is TCP");
-            assert!(tcp.checksum_valid(ip.src(), ip.dst()), "emitted TCP checksum");
+            assert!(
+                tcp.checksum_valid(ip.src(), ip.dst()),
+                "emitted TCP checksum"
+            );
             if ip.dst() != GUEST_IP {
                 continue;
             }
@@ -435,7 +442,11 @@ impl Run {
         let payload: Vec<u8> = (0..len as u32)
             .map(|j| guest_byte(data_seq.wrapping_add(j)))
             .collect();
-        let flags = if mode & 8 == 0 { flags } else { flags | TCP_FIN };
+        let flags = if mode & 8 == 0 {
+            flags
+        } else {
+            flags | TCP_FIN
+        };
         self.send(i, seq, ack, flags, window, &options, &payload)
             .await;
     }
@@ -509,7 +520,9 @@ impl Run {
         }
         let got = read.filled();
         if !self.raw {
-            let base = slot.base.expect("a flow with data knows the guest's first byte");
+            let base = slot
+                .base
+                .expect("a flow with data knows the guest's first byte");
             let from = base.wrapping_add(slot.read);
             for (j, b) in got.iter().enumerate() {
                 assert_eq!(

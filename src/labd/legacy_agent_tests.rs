@@ -102,11 +102,19 @@ fn the_fuzz_harness_runs_its_seeds() -> Result<()> {
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
     let status = Command::new(&cc)
         .args(["-std=c99", "-Wall", "-Wextra", "-Werror", "-O1"])
-        .args(["-DFUZZ_STANDALONE", "-DAGENT_VERSION=\"agent-legacy=fuzz\"", "-I"])
+        .args([
+            "-DFUZZ_STANDALONE",
+            "-DAGENT_VERSION=\"agent-legacy=fuzz\"",
+            "-I",
+        ])
         .arg(root.join("src"))
         .arg("-o")
         .arg(&bin)
-        .args(["json.c", "wire.c", "agent.c"].iter().map(|f| root.join("src").join(f)))
+        .args(
+            ["json.c", "wire.c", "agent.c"]
+                .iter()
+                .map(|f| root.join("src").join(f)),
+        )
         .arg(root.join("fuzz/fuzz_agent.c"))
         .status()
         .context("C compiler required for the legacy agent's fuzz harness")?;
