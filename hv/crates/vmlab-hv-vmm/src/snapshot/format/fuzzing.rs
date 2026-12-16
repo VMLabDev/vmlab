@@ -343,7 +343,12 @@ pub fn one(data: &[u8]) {
         |r| len - Input::remaining(r),
     )
     .unwrap_or_else(|error| panic!("a stream encoded from a decoded one is refused: {error:?}"));
-    assert_eq!(redecoded.header, decoded.header);
+    // The encoder writes this build's minor version, and a load accepts any.
+    let header = Header {
+        minor: redecoded.header.minor,
+        ..decoded.header.clone()
+    };
+    assert_eq!(redecoded.header, header);
     assert_eq!(redecoded.sections, decoded.sections);
     assert_eq!(redecoded.regions, decoded.regions);
     assert_eq!(pages(&redecoded), memory, "the encoded stream holds other RAM");
@@ -394,6 +399,14 @@ mod tests {
         let len = bytes.len() as u64;
         let refused = decode(|at| stream_reader(bytes, Some(100), at), len, |r| r.position());
         assert!(matches!(refused, Err(Failure::Validation(Refused::Read))));
+    }
+
+    /// Found by the smoke run of the target: a load accepts any minor
+    /// version, which the encoder does not keep.
+    #[test]
+    fn a_stream_of_another_minor_version_encodes_again() {
+        // The minor version is the two bytes after the magic and the major.
+        one(&[Mode::Bytes.byte(), 0, 0, 6, 2, 9, 0]);
     }
 
     #[test]
