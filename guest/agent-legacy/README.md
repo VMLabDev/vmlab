@@ -70,6 +70,9 @@ project's `ow-snapshot.tar.xz` there).
   `RegisterServiceProcess` are resolved at run time so the same code loads
   on either family. Child stdin is written from a helper thread, the one
   thing Win32 anonymous pipes cannot do without blocking.
+- `src/win32_proc.h` — the polling loop releases an exec without waiting
+  for the stdin thread. If a descendant keeps the pipe open without reading,
+  the thread retains the pipe and shared state until its write returns.
 - `src/win32_support.h` — the Win32 port and service lifecycle, tested on
   the host against stub calls (`tests/win32_support.c`): typed registry
   reads, one agent per port (a named mutex, so a 9x reinstall starts no
