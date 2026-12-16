@@ -8,7 +8,7 @@ use crate::{DiskImage, Error, Result, SnapshotInfo};
 
 pub struct RawImage {
     file: File,
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     size: u64,
     read_only: bool,
 }

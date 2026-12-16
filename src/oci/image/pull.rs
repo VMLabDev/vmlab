@@ -237,7 +237,7 @@ pub(crate) async fn pull_with_transport(
                 });
             };
             transport
-                .get_blob_to_file(repo, &layer.digest, &hold, &mut on_bytes)
+                .get_blob_to_file(repo, &layer.digest, &hold, None, &mut on_bytes)
                 .await
                 .with_context(|| format!("downloading layer {i} of {reference}"))?;
             cache.install_blob(&hold, &layer.digest)?;
