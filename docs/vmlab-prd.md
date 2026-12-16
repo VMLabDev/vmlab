@@ -3369,6 +3369,12 @@ memory (a memfd) at least as large as the surface it holds, and it gives up
 on a handshake on `display.sock` or `vnc.sock` that has not finished within
 10 s, and on a recording stream with no surface by then.
 
+**Virtio PCI interrupts.** When a guest disables MSI-X, pending vectors
+and unread interrupt status cause INTx to assert unless the guest has
+disabled INTx in the PCI command register. The guest can still poll and
+clear interrupt status while INTx is disabled. A virtio reset clears
+pending interrupts, including masked MSI-X vectors.
+
 **Disk durability.** If a host sync fails on a writable qcow2 image,
 vmlab-hv rejects further writes and flushes on that open image. Reopening
 the image cannot guarantee recovery of writes lost during the failed sync.
