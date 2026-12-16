@@ -10,7 +10,9 @@
 //! streams the state into the image's vmstate area with
 //! [`DiskImage::write_vmstate`], then calls [`DiskImage::snapshot_create`] with
 //! the number of bytes written. After [`DiskImage::snapshot_apply`] the caller
-//! reads it back with [`DiskImage::read_vmstate`].
+//! reads it back with [`DiskImage::read_vmstate`]. A caller that must check
+//! the state before it switches the disk reads it in place with
+//! [`DiskImage::read_snapshot_vmstate`].
 
 use std::fs::File;
 use std::os::unix::fs::FileExt;
@@ -210,6 +212,13 @@ pub trait DiskImage: Send {
         Err(Error::Unsupported("vmstate discard is unavailable".into()))
     }
     fn read_vmstate(&mut self, offset: u64, buf: &mut [u8]) -> Result<()>;
+    /// Read the vmstate that snapshot `name` holds, without applying it.
+    /// The active view, the image file and the snapshot are unchanged.
+    fn read_snapshot_vmstate(&mut self, _name: &str, _offset: u64, _buf: &mut [u8]) -> Result<()> {
+        Err(Error::Unsupported(
+            "reading a snapshot's vmstate in place is unavailable".into(),
+        ))
+    }
 }
 
 /// Open an image, following its backing chain.
