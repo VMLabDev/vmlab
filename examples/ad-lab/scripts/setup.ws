@@ -31,8 +31,7 @@ fn main(lab: Lab) {
     // under images/.
     match dc.wait_for_image("images/promote-button.png", 120) {
         Ok(m) => {
-            let mv = dc.mouse_move(m.cx, m.cy)
-            let cl = dc.mouse_click("left")
+            let cl = dc.mouse_click_match(m, "left")
             lab.log("clicked the promote button")
         }
         Err(e) => lab.log("promote button not found (skipping): " + e),

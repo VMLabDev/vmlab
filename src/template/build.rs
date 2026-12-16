@@ -4221,7 +4221,10 @@ template "t" { arch = "x86_64" version = "1" disk = 10GiB source "scratch" {}
         assert_eq!(d.logins.len(), 1);
         let sealed = seal_meta(&d, &hw(&d), "1", sealed_image());
         assert_eq!(sealed.logins[0].label, "dev");
-        assert_eq!(sealed.wscript_surface, Some(6.into()));
+        assert_eq!(
+            sealed.wscript_surface,
+            Some(crate::scripting::WSCRIPT_SURFACE_VERSION)
+        );
         let rendered = render(&d);
         let lab = crate::config::load_lab_source(&rendered, "<build>", Path::new("/root")).unwrap();
         assert!(lab.lab.vms[0].logins.is_empty());
@@ -4417,14 +4420,14 @@ template "t" { arch = "x86_64" version = "1" disk = 10GiB source "scratch" {}
         std::fs::write(staging.path().join(DISK_FILE), b"").unwrap();
         let mut meta = source_meta();
         meta.first_boot_script = Some("use vmlab\nfn main(lab: Lab) {}\n".into());
-        meta.wscript_surface = Some(7.into());
+        meta.wscript_surface = Some(8.into());
         store.install(&staging.keep(), &meta, false).unwrap();
 
         let err = super::resolve_layered_source(&layered(""), &store).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "template `x86_64/win11@26100.1` records wscript surface 7, newer than this host's \
-             6; upgrade vmlab to use it"
+            "template `x86_64/win11@26100.1` records wscript surface 8, newer than this host's \
+             7; upgrade vmlab to use it"
         );
 
         meta.wscript_surface = Some(crate::scripting::WSCRIPT_SURFACE_VERSION);
