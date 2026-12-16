@@ -84,6 +84,11 @@ page guide_snapshots {
     restored, so no restored guest talks to one still at the present. If
     one machine fails, the restore stops there, and the guests restored
     before it run again.
+
+    An online snapshot of a machine that is stopped is loaded into a
+    machine started paused: no guest runs from the present disks before
+    the load, and a container's entrypoint does not run against its
+    volumes. If the load fails, the machine is stopped again.
   DOC
 
   h2 "The guest clock after a restore"

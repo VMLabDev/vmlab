@@ -443,17 +443,6 @@ static int apm_power_off(void)
     return 0;
 }
 
-int plat_shutdown(const char *mode)
-{
-    if (strcmp(mode, "reboot") == 0) {
-        /* Pulse the keyboard controller's reset line. */
-        outp(0x64, 0xFE);
-        return 0;
-    }
-    /* "halt" has no distinct meaning here: power off. */
-    return apm_power_off();
-}
-
 /* INT 21h AH=2Bh sets the date, AH=2Dh the time; both answer AL=0 on
  * success and FFh for a value DOS rejects. DOS keeps local time and has no
  * zone to convert with, so the clock is set to UTC as given. */

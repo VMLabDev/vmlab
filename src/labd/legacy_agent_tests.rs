@@ -16,7 +16,7 @@ use super::vm_agent::{AgentHandle, SessionEvent};
 const BUDGET: Duration = Duration::from_secs(12);
 
 #[test]
-fn dos_exec_and_startup_registration() -> Result<()> {
+fn dos_exec_startup_and_shutdown() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let bin = dir.path().join("dos_support");
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
@@ -350,7 +350,10 @@ async fn raw_reply(
         while let Some(frame) = decoder.next_frame() {
             if frame.kind == FrameKind::Ctrl {
                 let msg: serde_json::Value = serde_json::from_slice(&frame.payload)?;
-                if matches!(msg["event"].as_str(), Some("opened" | "error")) {
+                if matches!(
+                    msg["event"].as_str(),
+                    Some("opened" | "error" | "shutting_down")
+                ) {
                     return Ok(msg);
                 }
             }
@@ -359,6 +362,28 @@ async fn raw_reply(
         ensure!(n > 0, "the agent closed the connection before replying");
         decoder.push(&buf[..n]);
     }
+}
+
+#[tokio::test]
+async fn legacy_shutdown_rejects_invalid_modes_before_ack() -> Result<()> {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir()?;
+    let bin = build(dir.path())?;
+    let fixture = Fixture::process(&bin, "listen", vec![]).await?;
+    let mut stream = tokio::net::UnixStream::connect(fixture.socket()).await?;
+    for request in [
+        json!({"cmd":"shutdown"}),
+        json!({"cmd":"shutdown", "mode":false}),
+        json!({"cmd":"shutdown", "mode":"restart"}),
+        json!({"cmd":"shutdown", "mode":"halt\0suffix"}),
+        json!({"cmd":"shutdown", "mode":"x".repeat(32)}),
+    ] {
+        let reply = tokio::time::timeout(BUDGET, open_reply(&mut stream, request)).await??;
+        assert_eq!(reply["event"], "error");
+        assert_eq!(reply["msg"], "shutdown: invalid mode");
+    }
+    Ok(())
 }
 
 #[tokio::test]
