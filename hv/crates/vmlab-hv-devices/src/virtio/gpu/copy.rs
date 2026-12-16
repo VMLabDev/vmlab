@@ -203,10 +203,8 @@ fn r10_to_rgba8(pixel: u32) -> u32 {
     r | (g << 8) | (b << 16) | (a << 24)
 }
 
-/// Check every box against both memories, then copy them in order.
-/// Nothing is written when any box is out of bounds. Returns the bytes
-/// copied.
-pub(super) fn run(request: &Request, src: &dyn Memory, dst: &mut dyn Memory) -> Result<u64, u32> {
+/// Check every box against memories of `src_len` and `dst_len` bytes.
+pub(super) fn check(request: &Request, src_len: u64, dst_len: u64) -> Result<(), u32> {
     let bpp = u64::from(request.bpp);
     let fits = |offset: u64, stride: u32, x: u32, y: u32, b: &CopyBox, len: u64| {
         let row = u64::from(b.width) * bpp;
@@ -222,7 +220,6 @@ pub(super) fn run(request: &Request, src: &dyn Memory, dst: &mut dyn Memory) -> 
         })()
         .is_some_and(|end| end <= len)
     };
-    let (src_len, dst_len) = (src.len(), dst.len());
     for b in &request.boxes {
         if !fits(
             request.src_offset,
@@ -242,6 +239,35 @@ pub(super) fn run(request: &Request, src: &dyn Memory, dst: &mut dyn Memory) -> 
             return Err(super::INVALID);
         }
     }
+    Ok(())
+}
+
+/// The source rows that the boxes span, from the first to the last, for
+/// the trace. None when a box does not fit [`check`], so no guest value
+/// reaches the arithmetic before it is checked.
+pub(super) fn source_rows(request: &Request, src: &dyn Memory) -> Option<Vec<u8>> {
+    // The destination is not read here: only the source must fit.
+    check(request, src.len(), u64::MAX).ok()?;
+    let stride = u64::from(request.src_stride);
+    let top = request.boxes.iter().map(|b| u64::from(b.src_y)).min()?;
+    let bottom = request
+        .boxes
+        .iter()
+        .map(|b| u64::from(b.src_y) + u64::from(b.height))
+        .max()?;
+    let start = request.src_offset.checked_add(top.checked_mul(stride)?)?;
+    let len = ((bottom - top).checked_mul(stride)?).min(src.len().checked_sub(start)?);
+    let mut out = vec![0; usize::try_from(len).ok()?];
+    src.read(start, &mut out).ok()?;
+    Some(out)
+}
+
+/// Check every box against both memories, then copy them in order.
+/// Nothing is written when any box is out of bounds. Returns the bytes
+/// copied.
+pub(super) fn run(request: &Request, src: &dyn Memory, dst: &mut dyn Memory) -> Result<u64, u32> {
+    check(request, src.len(), dst.len())?;
+    let bpp = u64::from(request.bpp);
     let mut copied = 0;
     let mut row = Vec::new();
     for b in &request.boxes {
@@ -441,5 +467,33 @@ mod tests {
         let mut bad = body.clone();
         bad[64..68].copy_from_slice(&0u32.to_le_bytes());
         assert!(decode(&bad).is_err());
+    }
+
+    #[test]
+    fn the_trace_probe_reads_only_a_checked_request() {
+        let src = Plain((0..64).collect());
+        // Rows 1 and 2 of the source, at its pitch of 16.
+        let two = request(
+            Mode::Direct,
+            vec![CopyBox {
+                src_y: 1,
+                ..whole(2, 2)
+            }],
+        );
+        assert_eq!(source_rows(&two, &src), Some(src.0[16..48].to_vec()));
+        // Guest values whose sums overflow: no panic, and no read.
+        let hostile = request(
+            Mode::Direct,
+            vec![CopyBox {
+                src_y: u32::MAX,
+                ..whole(2, 2)
+            }],
+        );
+        assert_eq!(source_rows(&hostile, &src), None);
+        let far = Request {
+            src_offset: u64::MAX,
+            ..request(Mode::Direct, vec![whole(2, 2)])
+        };
+        assert_eq!(source_rows(&far, &src), None);
     }
 }
