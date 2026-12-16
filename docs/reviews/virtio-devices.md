@@ -728,29 +728,22 @@ These have no practical test, or were not confirmed.
   records a failed command or missing barrier reply without panicking the
   vCPU or control thread. Activation, save and restore report the failure.
   Tests cover worker exit, a dropped reply and a full command eventfd.
-- N2. `Block::activate` (`block.rs:800-806`) and the same code in
-  `fs/device.rs:267`, `394` and `sound/mod.rs:942` ignore a failed
-  `Queue::try_from(state)` and run with the queue the transport built, which
-  starts at index 0. A damaged snapshot then replays or skips requests. The
-  console returns an error for the same case, but after it replaced part of
-  its state (`console.rs:1080-1090`).
+- N2. Fixed in #2505. Block, in-process fs, sound and console convert
+  all saved queues before changing live state or staging activation.
+  Invalid queues fail restore without restarting at index zero.
 - N3. Fixed in #2476. virtio-net uses `get_slices` for switch and userspace
   TAP transmit and for direct and buffered receive. virtio-fs does the same
   for request and reply descriptors. Tests cover adjacent guest-memory
   regions on each path and rejection of a descriptor that crosses a gap.
-- N4. `apply_common_write` (`pci.rs:773-778`) accepts `queue_enable = 1`
-  after `DRIVER_OK`. The register then reads 1, but the device never gets
-  the queue. Linux enables all queues before `DRIVER_OK`.
-- N5. `status_write` (`pci.rs:580-611`) builds the status from the written
-  value only. A write that is not zero clears `DEVICE_NEEDS_RESET` after a
-  failed activation, and the device then shows `DRIVER_OK` without being
-  active.
+- N4. Fixed in #2505. The PCI transport ignores queue enable writes
+  after DRIVER_OK until reset.
+- N5. Fixed in #2505. Nonzero PCI status writes preserve latched bits,
+  including DEVICE_NEEDS_RESET after failed activation.
 - N6. When the guest turns MSI-X off while a vector is pending in the PBA,
   or while `isr` is set, no INTx is raised for it (`pci.rs:810-822`).
-- N7. `PciRoot::config_write` holds the root lock while it waits for the
-  device lock (`vmlab-hv-vmm/src/pci.rs:513-526`). A device that is slow in
-  `bar_write`, for example a block reset that waits for disk I/O, stops
-  every other PCI configuration access and every MMIO decode for that time.
+- N7. Fixed in #2518. Guest configuration accesses wait for the device
+  outside the PCI root lock. Writes serialize per function and publish
+  command, BAR and ROM state together with MMIO cache invalidation.
 - N8. The guest can place a BAR on any address. A notify region placed on
   another device's registers takes the writes to those addresses in KVM.
   Only the guest's own devices are affected.

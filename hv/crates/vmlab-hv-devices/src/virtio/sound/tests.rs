@@ -1089,6 +1089,23 @@ fn pause_freezes_both_directions() {
 }
 
 #[test]
+fn damaged_second_queue_leaves_sound_state_intact() {
+    let mut g = Guest::new(Arc::new(RecordingHost::new()), true);
+    g.negotiate();
+    g.setup_queues();
+    let mut device = g.device.lock();
+    let saved = device.save_state().unwrap();
+    let mut damaged = saved.clone();
+    damaged[17] ^= 1; // first next_avail
+    let size = 15 + super::QUEUE_STATE_BYTES + 7;
+    damaged[size..size + 2].fill(0);
+    assert!(device.restore_state(&damaged).is_err());
+    assert_eq!(device.save_state().unwrap(), saved);
+    device.reset();
+    assert!(device.restore_state(&damaged).is_err());
+}
+
+#[test]
 fn snapshot_round_trip_reopens_streams_and_discards_capture() {
     let host = PacedHost::with_script(vec![period_pcm(0x91), period_pcm(0x92), period_pcm(0x93)]);
     let mut g = Guest::new(Arc::new(host.clone()), true);

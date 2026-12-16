@@ -412,11 +412,9 @@ These have no practical test, or were not confirmed.
 - N1. Fixed in #2487. The userspace TAP worker counts malformed packets
   against its read budget and continues receiving. A datagram test checks
   that the next valid packet reaches the guest and snapshots still work.
-- N2. virtio-console: each kick is one message on an unbounded channel
-  (`console.rs:945-949`). The net device and `QueueWorker` coalesce kicks.
-  A guest that kicks from many vCPUs faster than the worker serves makes the
-  channel grow. The length of a `std::sync::mpsc` channel cannot be read, so
-  there is no test.
+- N2. Fixed in #2519. virtio-console queues at most one pending kick per
+  virtqueue. `kicks_coalesce_per_queue_until_the_worker_takes_them` counts
+  commands across two bursts separated by a worker barrier.
 - N3. Fixed in #2357. Empty descriptors and unused tails no longer grow
   the lists held for a merged receive or a vblank wait. `ReceiveWriter::new`
   retains nonempty spans up to the remaining packet size, allowing for the
@@ -428,24 +426,18 @@ These have no practical test, or were not confirmed.
 - N5. A virtio reset leaves the pending bits of the MSI-X PBA
   (`pci.rs:539-548`). A vector that was pending and masked before the reset
   fires once when the new driver unmasks it.
-- N6. `status_write` builds the status from the written value
-  (`pci.rs:589-631`). A write that clears `DRIVER_OK` without a reset leaves
-  the device active. A snapshot taken then restores a device that is not
-  activated, because restore derives the activation from `DRIVER_OK`
-  (`pci.rs:1387`). This is next to the first review's N5.
-- N7. `restore_transport` takes the saved `negotiated` set without checking
-  it against the offered features (`pci.rs:1276-1278`, `1382-1384`). Block
-  and sound apply restored queue states one by one and return on the first
-  that fails, with the earlier ones applied (`block.rs:910-912`,
-  `sound/mod.rs:1143-1146`). Both need a damaged snapshot.
+- N6. Fixed in #2505. DRIVER_OK stays set across nonzero status writes,
+  so a snapshot still records that the device needs activation.
+- N7. Fixed in #2505. PCI restore rejects unoffered negotiated features
+  before reset. Block and sound convert every queue before applying any.
 - N8. The command register keeps the INTx-disable bit (`pci.rs:936`), but
   `deliver` raises the line whatever it says (`pci.rs:192-194`). A guest
   that polls with INTx disabled and without MSI-X keeps the shared line
   asserted until it reads the ISR.
-- N9. virtio-console: `enqueue_ctrl` replaces a pending `PORT_OPEN` of the
-  same port (`console.rs:129-136`). When the guest posts no control receive
-  buffers, a close followed by a new connection reaches it as "open", and
-  the guest never learns that the first client left.
+- N9. Fixed in #2519. virtio-console reserves room for a close followed by
+  a reopen per port. `reconnect_preserves_close_until_control_buffers_arrive`
+  checks delivery order and `a_host_connection_change_is_kept_when_pending_is_full`
+  checks the bound during repeated reconnects.
 - N10. virtio-fs serves each request on the thread that delivered the kick,
   under the transport's lock (`fs/device.rs:285-287`,
   `vmlab-hv/src/devices.rs:209-220`). Block runs behind `QueueWorker`. A

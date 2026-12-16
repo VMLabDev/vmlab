@@ -176,10 +176,19 @@ impl TerminalHandle {
     /// garbage-collected, but explicit close is deterministic.
     pub fn close(&self) {
         let mut st = self.state.lock().expect("term state");
-        if let Some(session) = st.session.take() {
-            self.rt.block_on(session.close());
-        }
         st.ended.get_or_insert_with(|| "closed".to_string());
+        let session = st.session.take();
+        drop(st);
+        if let Some(session) = session {
+            self.close_session(session);
+        }
+    }
+
+    fn close_session(&self, session: AgentSession) {
+        // AgentSession marks itself closed before sending Close. Let the
+        // send finish even if cancellation detaches the script's waiter.
+        let close = self.rt.spawn(session.close());
+        super::cancel::block_on(&self.rt, close).expect("terminal close task failed");
     }
 
     /// Drain pending session events for up to `wait`, appending data to the
@@ -213,7 +222,7 @@ impl TerminalHandle {
                             TERM_BUFFER_LIMIT / (1024 * 1024)
                         ));
                         if let Some(session) = st.session.take() {
-                            self.rt.block_on(session.close());
+                            self.close_session(session);
                         }
                         return;
                     }
@@ -409,6 +418,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cancellation_interrupts_terminal_close_but_the_guest_gets_close() {
+        use crate::scripting::cancel;
+        use tokio_util::sync::CancellationToken;
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent.sock");
+        let (_agent, session, peer) = rt.block_on(async {
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let peer = tokio::spawn(flooding_agent(listener, u64::MAX));
+            let agent = AgentHandle::connect(&path, Duration::from_secs(5))
+                .await
+                .unwrap();
+            let session = agent
+                .open_terminal(SCRIPT_COLS, SCRIPT_ROWS, None, vec![], None)
+                .await
+                .unwrap();
+            (agent, session, peer)
+        });
+        let term = TerminalHandle::new("box".into(), rt.handle().clone(), session);
+        let token = CancellationToken::new();
+        let _entered = cancel::enter(token.clone(), None);
+        // Cancel at the close boundary. The runtime won't drive the close
+        // task until we resume it below, after the script has unwound.
+        token.cancel();
+        let close = std::panic::AssertUnwindSafe(|| term.close());
+        let error = std::panic::catch_unwind(close).unwrap_err();
+        assert!(error.is::<cancel::Cancelled>());
+        assert!(term.state.lock().unwrap().session.is_none());
+        let end = rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), peer).await });
+        assert_eq!(end.unwrap().unwrap(), FloodEnd::ClosedByHost);
     }
 
     /// A guest whose shell writes without end and never prints the pattern

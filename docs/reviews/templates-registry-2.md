@@ -249,17 +249,26 @@ that the lead should know about.
   A `<real>.<N>` sub-build in the store that was built locally is then
   preferred to the exact version the registry tag names. After the pull the
   exact version is taken (`:1520-1532`), so the two resolutions differ.
+  Fixed in card #2503. Only the offline lookup expands a pin. Once the
+  registry resolves the tag, the cache lookup checks the exact version
+  and rejects entries pulled from other repositories.
 - N20. A challenge's `realm` is fetched whatever its host and scheme
   (`src/oci/client.rs:1896-1946`). The Basic credential is kept from a
   foreign realm, but the request is sent, so a hostile registry makes the
   supervisor or a lab daemon send a GET to any URL, a loopback or
   link-local address included. Docker does the same. A host that runs other
   services on loopback may want a limit.
+  Fixed in card #2517. Separate realms require HTTPS. Direct connections
+  use only checked public addresses. A configured proxy resolves proxied
+  destinations. Token requests refuse URL credentials and redirects.
+  Only a direct registry challenge can delegate Basic credentials.
 - N21. A token fetched after a 401 from a URL that is not the registry (an
   absolute upload `Location`, a redirect, a `Link` page) is cached under the
   registry's scope (`src/oci/client.rs:1879-1881`). The next request to the
   registry carries the foreign token, gets a 401 and fetches a new one, so
   it costs one attempt of `MAX_RETRIES`.
+  Fixed in card #2517. Only a direct registry 401 can trigger a token
+  request or update the registry token cache.
 - N22. A catalog search resolves every repository the catalog lists, up to
   `MAX_LIST_PAGES` pages of 1000 (`src/oci/client.rs:2201-2250`,
   `src/template/catalog.rs:52-60`). Each costs a tag list, manifests and a

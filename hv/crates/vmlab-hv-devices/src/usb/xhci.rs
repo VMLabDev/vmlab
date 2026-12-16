@@ -32,6 +32,8 @@ const ERDP: usize = 0x1038;
 const MSIX: usize = 0x3000;
 const PBA: usize = 0x3800;
 const SUCCESS: u32 = 1;
+const BABBLE: u32 = 3;
+const USB_TRANSACTION_ERROR: u32 = 4;
 const TRB_ERROR: u32 = 5;
 const STALL: u32 = 6;
 const CONTEXT_ERROR: u32 = 19;
@@ -1258,6 +1260,9 @@ impl XhciController {
             }
             let (cc, actual) = match outcome {
                 UsbTransfer::Nak => break,
+                UsbTransfer::Babble => (BABBLE, 0),
+                UsbTransfer::TransactionError => (USB_TRANSACTION_ERROR, 0),
+                UsbTransfer::Out(actual) => (SUCCESS, actual.min(length)),
                 UsbTransfer::Stall => (if valid { STALL } else { TRB_ERROR }, 0),
                 UsbTransfer::Ack(bytes) => {
                     let actual = if input {

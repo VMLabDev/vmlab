@@ -1497,6 +1497,18 @@ fn bulk_in_in_flight(d: &mut Driver) -> FinisherHandles {
         }),
     )
     .unwrap();
+    configure_bulk(d, 3);
+    // Two Normal TRBs with IOC and ISP.
+    d.trb(0x8000, 0xa000, 64, (1 << 10) | 32 | 4);
+    d.trb(0x8010, 0xa100, 64, (1 << 10) | 32 | 4);
+    d.write(0x2000 + u64::from(d.slot) * 4, 3);
+    d.hc.poll();
+    assert!(*started.lock().unwrap() > 0, "no transfer in flight");
+    (ready, started)
+}
+
+/// Address the high-speed device on port 6 and configure one bulk endpoint.
+fn configure_bulk(d: &mut Driver, dci: u32) {
     d.start();
     d.write(0x490, 0x210);
     assert_eq!(d.event(34).parameter, 6 << 24);
@@ -1512,17 +1524,42 @@ fn bulk_in_in_flight(d: &mut Driver) -> FinisherHandles {
     d.mem64(0x6048, 0x7001);
     assert_eq!(d.command(11, 0x6000, d.slot << 24).status >> 24, 1);
     d.mem32(0x6000, 0);
-    d.mem32(0x6004, 9);
-    d.mem32(0x6084, (6 << 3) | (512 << 16));
-    d.mem64(0x6088, 0x8001);
+    d.mem32(0x6004, 1 | (1 << dci));
+    let context = 0x6020 + u64::from(dci) * 32;
+    let kind = if dci & 1 == 0 { 2 } else { 6 };
+    d.mem32(context + 4, (kind << 3) | (512 << 16));
+    d.mem64(context + 8, 0x8001);
     assert_eq!(d.command(12, 0x6000, d.slot << 24).status >> 24, 1);
-    // Two Normal TRBs with IOC and ISP.
-    d.trb(0x8000, 0xa000, 64, (1 << 10) | 32 | 4);
-    d.trb(0x8010, 0xa100, 64, (1 << 10) | 32 | 4);
-    d.write(0x2000 + u64::from(d.slot) * 4, 3);
-    d.hc.poll();
-    assert!(*started.lock().unwrap() > 0, "no transfer in flight");
-    (ready, started)
+}
+
+#[test]
+fn host_urb_status_and_out_length_reach_the_transfer_event() {
+    use super::host::fake::{Completion, FakeUsbFs};
+
+    for (dci, completion, code, residual) in [
+        (3, Completion::Stall, 6, 64),
+        (3, Completion::Error(-libc::EOVERFLOW), 3, 64),
+        (3, Completion::Error(-libc::EPROTO), 4, 64),
+        (3, Completion::Error(-libc::ETIMEDOUT), 4, 64),
+        (4, Completion::Data(vec![0; 17]), 13, 47),
+        (4, Completion::Data(vec![0; 64]), 1, 0),
+    ] {
+        let mut d = Driver::new();
+        let fake = FakeUsbFs::new();
+        let host = super::HostUsbDevice::new("bulk", Box::new(fake.clone())).unwrap();
+        d.hc.attach(6, Box::new(host)).unwrap();
+        configure_bulk(&mut d, dci);
+        d.trb(0x8000, 0xa000, 64, (1 << 10) | 32);
+        d.write(0x2000 + u64::from(d.slot) * 4, dci);
+        fake.complete_with(completion);
+        fake.run_irq();
+        let event = d.event(32);
+        assert_eq!(event.parameter, 0x8000);
+        assert_eq!(event.status, (code << 24) | residual);
+        if dci == 3 {
+            assert_eq!(bulk_in_state(&d), 2);
+        }
+    }
 }
 
 /// The state of the endpoint with DCI 3 in the output device context.

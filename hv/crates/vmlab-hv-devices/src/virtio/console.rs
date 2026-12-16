@@ -27,7 +27,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 
@@ -120,20 +120,26 @@ impl Shared {
     fn enqueue_ctrl(&mut self, msg: CtrlMsg) {
         // `PORT_OPEN` is the one event the host side originates after
         // enumeration, and the guest has no way to ask for it again. It gets
-        // one slot per port above the cap: `process_ctrl_tx` keeps what the
-        // driver causes at or below the cap, and a second change of the same
-        // port replaces the first in place, so the reserve cannot run out.
+        // two slots per port above the driver cap for a close and a reopen.
+        // Only coalesce the tail for this port, never across a name or add.
         let reserve = if msg.event == EV_PORT_OPEN {
-            self.ports.len()
+            2 * self.ports.len()
         } else {
             0
         };
-        if let Some(old) = self
-            .pending
-            .iter_mut()
-            .rev()
-            .find(|old| old.id == msg.id)
-            .filter(|old| old.event == msg.event)
+        // A close cancels an undelivered open. If that was a reopen, the
+        // original close remains and coalesces with this one below.
+        if msg.event == EV_PORT_OPEN
+            && msg.value == 0
+            && let Some(index) = self.pending.iter().rposition(|old| old.id == msg.id)
+            && self.pending[index].event == EV_PORT_OPEN
+            && self.pending[index].value == 1
+        {
+            self.pending.remove(index);
+        }
+        if let Some(old) = self.pending.iter_mut().rev().find(|old| old.id == msg.id)
+            && old.event == msg.event
+            && (msg.event != EV_PORT_OPEN || old.value == msg.value)
         {
             *old = msg;
         } else if self.pending.len() < self.control_cap() + reserve {
@@ -170,10 +176,11 @@ pub struct Console {
     queue_sizes: Vec<u16>,
     shared: Arc<Mutex<Shared>>,
     kicks: Sender<Cmd>,
+    kick_pending: Arc<[AtomicBool]>,
     wake: UnixStream,
     worker: Option<JoinHandle<()>>,
     /// Queue states restored before `activate`, applied when it arrives.
-    pending_queues: Option<Vec<Option<QueueState>>>,
+    pending_queues: Option<Vec<Option<Queue>>>,
 }
 
 impl Console {
@@ -189,6 +196,10 @@ impl Console {
         wake_dev.set_nonblocking(true)?;
         wake_worker.set_nonblocking(true)?;
         let (kicks, rx) = mpsc::channel();
+        let mut queue_sizes = vec![QUEUE_SIZE; 2 * (ports.len() + 2)];
+        queue_sizes[2..4].fill(32);
+        let kick_pending: Arc<[AtomicBool]> =
+            queue_sizes.iter().map(|_| AtomicBool::new(false)).collect();
         let shared = Arc::new(Mutex::new(Shared {
             snapshot_paused: false,
             mem: None,
@@ -210,16 +221,16 @@ impl Console {
             .name("virtio-console".into())
             .spawn({
                 let shared = shared.clone();
-                move || run(listeners, shared, rx, wake_worker)
+                let pending = kick_pending.clone();
+                move || run(listeners, shared, rx, pending, wake_worker)
             })?;
-        let mut queue_sizes = vec![QUEUE_SIZE; 2 * (ports.len() + 2)];
-        queue_sizes[2..4].fill(32);
         Ok(Console {
             id: id.into(),
             queue_sizes,
             ports,
             shared,
             kicks,
+            kick_pending,
             wake: wake_dev,
             worker: Some(worker),
             pending_queues: None,
@@ -313,6 +324,7 @@ fn run(
     listeners: Vec<SerialListener>,
     shared: Arc<Mutex<Shared>>,
     cmds: Receiver<Cmd>,
+    kick_pending: Arc<[AtomicBool]>,
     wake: UnixStream,
 ) {
     let mut clients: Vec<Option<UnixStream>> = (0..listeners.len()).map(|_| None).collect();
@@ -382,7 +394,12 @@ fn run(
             drain_wakeup(&wake);
             while let Ok(cmd) = cmds.try_recv() {
                 match cmd {
-                    Cmd::Kick(queue) => handle_kick(&shared, &mut clients, queue),
+                    Cmd::Kick(queue) => {
+                        // Acquire coalesced submissions before reading the ring.
+                        // A kick during processing must queue another pass.
+                        kick_pending[usize::from(queue)].swap(false, Ordering::Acquire);
+                        handle_kick(&shared, &mut clients, queue);
+                    }
                     Cmd::Barrier(done) => {
                         let _ = done.send(());
                     }
@@ -938,16 +955,12 @@ impl VirtioDevice for Console {
                 queues.len()
             )));
         }
-        let restored = self.pending_queues.take();
+        let mut restored = self.pending_queues.take().unwrap_or_default().into_iter();
         let mut sh = lock(&self.shared);
         sh.mem = Some(mem);
         sh.interrupt = Some(interrupt);
         for (i, queue) in queues.into_iter().enumerate() {
-            sh.queues[i] = Some(match restored.as_ref().and_then(|r| r[i]) {
-                Some(state) => Queue::try_from(state)
-                    .map_err(|e| DeviceError::State(format!("queue {i}: {e}")))?,
-                None => queue,
-            });
+            sh.queues[i] = Some(restored.next().flatten().unwrap_or(queue));
         }
         drop(sh);
         // Let the worker reconcile and retry pending delivery.
@@ -956,7 +969,10 @@ impl VirtioDevice for Console {
     }
 
     fn queue_notify(&mut self, index: u16) {
-        if self.kicks.send(Cmd::Kick(index)).is_ok() {
+        if let Some(pending) = self.kick_pending.get(usize::from(index))
+            && !pending.swap(true, Ordering::Release)
+            && self.kicks.send(Cmd::Kick(index)).is_ok()
+        {
             self.wake_worker();
         }
     }
@@ -1102,9 +1118,15 @@ impl Snapshot for Console {
             )));
         }
         let mut queues = Vec::with_capacity(nqueues);
-        for _ in 0..nqueues {
+        for (i, &size) in self.queue_sizes.iter().enumerate() {
             queues.push(if dec.u8()? == 1 {
-                Some(dec_queue(&mut dec)?)
+                let state = dec_queue(&mut dec)?;
+                if state.max_size != size {
+                    return Err(DeviceError::State(format!("queue {i}: wrong maximum")));
+                }
+                let queue = Queue::try_from(state)
+                    .map_err(|e| DeviceError::State(format!("queue {i}: {e}")))?;
+                Some(queue)
             } else {
                 None
             });
@@ -1136,16 +1158,7 @@ impl Snapshot for Console {
             }
         }
         if sh.mem.is_some() {
-            sh.queues = queues
-                .into_iter()
-                .enumerate()
-                .map(|(i, state)| {
-                    state
-                        .map(Queue::try_from)
-                        .transpose()
-                        .map_err(|e| DeviceError::State(format!("queue {i}: {e}")))
-                })
-                .collect::<Result<_, _>>()?;
+            sh.queues = queues;
         } else {
             self.pending_queues = Some(queues);
         }
@@ -1681,16 +1694,18 @@ mod tests {
         assert_eq!(sh.pending[cap], open(1, 1));
         assert_eq!(sh.pending[cap + 1], open(2, 1));
 
-        // Every later change of a port replaces the one that waits.
+        // Repeated churn needs at most a close and a reopen per port.
         for _ in 0..1000 {
             for i in 0..2 {
                 sh.ports[i].host_open = !sh.ports[i].host_open;
                 notify_host_open(&mut sh, i);
             }
         }
-        assert_eq!(sh.pending.len(), cap + 2);
-        assert_eq!(sh.pending[cap], open(1, 1));
-        assert_eq!(sh.pending[cap + 1], open(2, 1));
+        assert_eq!(sh.pending.len(), cap + 4);
+        assert_eq!(sh.pending[cap], open(1, 0));
+        assert_eq!(sh.pending[cap + 1], open(2, 0));
+        assert_eq!(sh.pending[cap + 2], open(1, 1));
+        assert_eq!(sh.pending[cap + 3], open(2, 1));
         // Leave the state as the worker has it before it runs again.
         for port in &mut sh.ports {
             port.host_open = false;
@@ -1980,6 +1995,27 @@ mod tests {
     }
 
     #[test]
+    fn reconnect_preserves_close_until_control_buffers_arrive() {
+        let mut f = Fixture::new();
+        f.device_ready(5, 4);
+        let client = UnixStream::connect(&f.agent_sock).unwrap();
+        wait_for("first open", || f.ctrl_delivered().len() == 5);
+        drop(client);
+        wait_for("disconnect", || !lock(&f.dev.shared).ports[1].host_open);
+        let _next = UnixStream::connect(&f.agent_sock).unwrap();
+        wait_for("reconnect", || lock(&f.dev.shared).ports[1].host_open);
+
+        f.post_ctrl_rx(5);
+        f.post_ctrl_rx(6);
+        f.dev.queue_notify(2);
+        f.settle();
+        assert_eq!(
+            &f.ctrl_delivered()[5..],
+            &[(2, EV_PORT_OPEN, 0, vec![]), (2, EV_PORT_OPEN, 1, vec![])]
+        );
+    }
+
+    #[test]
     fn port_open_follows_the_host_connection() {
         use std::os::unix::fs::MetadataExt;
 
@@ -2185,6 +2221,30 @@ mod tests {
 
     // Review virtio-devices-2, F10.
     #[test]
+    fn kicks_coalesce_per_queue_until_the_worker_takes_them() {
+        let mut f = Fixture::new();
+        // Hold the commands outside the worker so the count is deterministic.
+        for _ in 0..2 {
+            let (tx, rx) = mpsc::channel();
+            let worker = std::mem::replace(&mut f.dev.kicks, tx);
+            for _ in 0..1000 {
+                f.dev.queue_notify(4);
+                f.dev.queue_notify(5);
+            }
+            f.dev.kicks = worker;
+            let mut queues = Vec::new();
+            for cmd in rx {
+                if let Cmd::Kick(queue) = cmd {
+                    queues.push(queue);
+                }
+                f.dev.kicks.send(cmd).unwrap();
+            }
+            f.settle();
+            assert_eq!(queues, [4, 5]);
+        }
+    }
+
+    #[test]
     fn a_kick_without_work_raises_no_interrupt() {
         let mut f = Fixture::new();
         let _client = UnixStream::connect(&f.ctl_sock).unwrap();
@@ -2323,6 +2383,20 @@ mod tests {
         let mut got = [0u8; 9];
         f.mem.read_slice(&mut got, GuestAddress(addr)).unwrap();
         assert_eq!(&got, b"held back");
+    }
+
+    #[test]
+    fn bad_console_queue_cannot_change_device_ready() {
+        let mut f = Fixture::new();
+        let saved = f.dev.save_state().unwrap();
+        let mut damaged = saved.clone();
+        damaged[SNAPSHOT_MAGIC.len() + 2] = 1;
+        let last = damaged.len() - 34;
+        damaged[last + 7..last + 9].fill(0);
+        assert!(f.dev.restore_state(&damaged).is_err());
+        assert_eq!(f.dev.save_state().unwrap(), saved);
+        f.dev.reset();
+        assert!(f.dev.restore_state(&damaged).is_err());
     }
 
     #[test]

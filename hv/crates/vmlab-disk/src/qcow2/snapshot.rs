@@ -207,11 +207,10 @@ impl Qcow2Image {
         }
         let id = next_snapshot_id(&entries, name)?;
 
-        self.snapshot_mutating = true;
-
         // The active L1 must cover the vmstate area too.
+        let end = self.vmstate_range(0, vm_state_size)?.end;
+        self.snapshot_mutating = true;
         if vm_state_size > 0 {
-            let end = self.vmstate_base() + vm_state_size;
             self.ensure_l1_covers(end)?;
         }
 
@@ -293,10 +292,9 @@ impl Qcow2Image {
         if vm_state_size == 0 {
             return Ok(());
         }
-        let base = self.vmstate_base();
-        let end = base
-            .checked_add(vm_state_size)
-            .ok_or_else(|| Error::Unsupported("vmstate range overflows u64".into()))?;
+        let range = self.vmstate_range(0, vm_state_size)?;
+        let base = range.start;
+        let end = range.end;
         let shift = self.cluster_bits + (self.cluster_bits - 3);
         let first_l1 = (base >> shift) as usize;
         let last_l1 = ((end - 1) >> shift) as usize;

@@ -102,6 +102,9 @@ page guide_registries {
     `26100.1742`, vmlab resolves it against the registry's published tags to
     a concrete version before pulling, and a concrete version already in the
     store is used offline without contacting the registry at all.
+    Once the registry resolves a tag, vmlab looks for that exact version.
+    For example, if `latest` names `3.20` and the store holds only a local
+    build of `3.20.1`, vmlab pulls `3.20`.
   DOC
 
   p <<DOC
@@ -220,13 +223,17 @@ page guide_registries {
   DOC
 
   p <<DOC
-    Basic credentials and Bearer tokens are sent only over HTTPS to the
-    configured registry host and port. There is one exception: Basic
-    credentials may go to a separate HTTPS token realm named by a direct
-    401 challenge from that HTTPS registry, as Docker Hub requires. A
-    challenge received after a redirect cannot delegate credentials. A
-    pagination link or upload location on another origin gets no credentials,
-    and no credentials survive a redirect, including a token realm redirect.
+    Bearer tokens go only to the configured registry over HTTPS.
+    Only a direct 401 from that registry can trigger a token request,
+    even for anonymous pulls. The registry can name a separate HTTPS
+    token server, such as `https://gitlab.com/jwt/auth`. If you have
+    Basic credentials for the registry, vmlab sends them to that server
+    to obtain the token. Token requests reject URL credentials and redirects.
+    Direct connections to separate token servers require public addresses.
+    When an HTTPS proxy applies, the proxy resolves the server name and
+    controls which addresses it can reach.
+    A pagination link or upload location on another origin gets no credentials,
+    and no credentials survive a download redirect.
     A registry whose host is written as a loopback literal (`localhost`, an
     address in 127.0.0.0/8, or `::1`) is reached over plain HTTP, and it gets
     its credentials over plain HTTP too, `vmlab template login` included,

@@ -402,28 +402,30 @@ impl Dwc2 {
                 device.device.transfer(endpoint, &data, 0)
             }
         };
-        match answer {
+        let moved = match answer {
             UsbTransfer::Ack(bytes) => {
-                let moved = if into {
+                if into {
                     bytes.len().min(capacity)
                 } else {
                     channel.size()
-                };
-                let packets = moved.div_ceil(mps) as u32;
-                let channel = &mut self.channels[n];
-                channel.set_progress(
-                    channel.size() - moved,
-                    channel.packets().saturating_sub(packets),
-                );
-                channel.hcdma = channel.hcdma.wrapping_add(moved as u32);
-                self.halt(n, XFERCOMPL);
+                }
             }
+            UsbTransfer::Out(actual) => actual.min(channel.size()),
             // A periodic transfer is tried once in its frame; the core
             // retries a non-periodic one by itself.
-            UsbTransfer::Nak if kind == 3 => self.halt(n, NAK),
-            UsbTransfer::Nak => {}
-            UsbTransfer::Stall => self.halt(n, STALL),
-        }
+            UsbTransfer::Nak if kind == 3 => return self.halt(n, NAK),
+            UsbTransfer::Nak => return,
+            UsbTransfer::Stall => return self.halt(n, STALL),
+            UsbTransfer::Babble | UsbTransfer::TransactionError => return self.halt(n, XACTERR),
+        };
+        let packets = moved.div_ceil(mps) as u32;
+        let channel = &mut self.channels[n];
+        channel.set_progress(
+            channel.size() - moved,
+            channel.packets().saturating_sub(packets),
+        );
+        channel.hcdma = channel.hcdma.wrapping_add(moved as u32);
+        self.halt(n, XFERCOMPL);
     }
 
     fn write_hcchar(&mut self, n: usize, value: u32) {
