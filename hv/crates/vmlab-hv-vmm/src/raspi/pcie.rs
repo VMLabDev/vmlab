@@ -570,9 +570,8 @@ impl BrcmPcie {
             o if (reg::EXT_CFG_DATA..reg::EXT_CFG_DATA + 0x1000).contains(&o) => {
                 match self.selected() {
                     Some((slot, function)) => {
-                        self.root
-                            .lock()
-                            .config_read(0, slot, function, (o - reg::EXT_CFG_DATA) / 4)
+                        let reg = (o - reg::EXT_CFG_DATA) / 4;
+                        PciRoot::read_config(&self.root, 0, slot, function, reg)
                     }
                     None => u32::MAX,
                 }
@@ -605,7 +604,6 @@ impl BrcmPcie {
             o if (reg::EXT_CFG_DATA..reg::EXT_CFG_DATA + 0x1000).contains(&o) => {
                 if let Some((slot, function)) = self.selected() {
                     let bytes = value.to_le_bytes();
-                    let mut root = self.root.lock();
                     // The bytes of the mask, as one write each run.
                     let mut index = 0;
                     while index < 4 {
@@ -617,7 +615,8 @@ impl BrcmPcie {
                         while index < 4 && mask >> (index * 8) & 0xff != 0 {
                             index += 1;
                         }
-                        root.config_write(
+                        PciRoot::write_config(
+                            &self.root,
                             0,
                             slot,
                             function,

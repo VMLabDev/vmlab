@@ -31,13 +31,18 @@ const BAR_REG_BASE: usize = 4; // dword index of BAR0
 const BAR_REG_END: usize = 10; // exclusive
 
 /// One registered PCI function.
+#[derive(Clone)]
 struct Function {
     dev: Arc<Mutex<dyn PciDevice>>,
+    // Serialize config writes through publication without nesting the
+    // device and root locks. BAR traffic never takes this lock.
+    config_writer: Arc<Mutex<()>>,
     command: u16,
     bars: Vec<BarState>,
     rom: Option<OptionRom>,
 }
 
+#[derive(Clone)]
 struct OptionRom {
     image: Arc<RomImage>,
     value: u32,
@@ -85,6 +90,7 @@ impl OptionRom {
 }
 
 /// Root-side state of one BAR.
+#[derive(Clone)]
 struct BarState {
     prefetchable: bool,
     info: BarInfo,
@@ -198,6 +204,11 @@ struct CachedMmioBar {
     slot: usize,
     bar: u8,
     offset: u64,
+}
+
+enum ConfigRead {
+    Value(u32),
+    Device(Arc<Mutex<dyn PciDevice>>, bool),
 }
 
 enum PciTarget {
@@ -439,6 +450,7 @@ impl PciRoot {
         let command = dev.lock().config_read(1) as u16;
         self.slots[index] = Some(Function {
             dev,
+            config_writer: Arc::new(Mutex::new(())),
             command,
             bars,
             rom,
@@ -480,28 +492,57 @@ impl PciRoot {
 
     /// Read config dword `reg` of `(bus, slot, function)`.
     pub fn config_read(&mut self, bus: u8, slot: u8, function: u8, reg: usize) -> u32 {
+        let target = self.decode_config(bus, slot, function, reg);
+        Self::read_target(target, slot, function, reg)
+    }
+
+    pub(crate) fn read_config(
+        root: &Mutex<Self>,
+        bus: u8,
+        slot: u8,
+        function: u8,
+        reg: usize,
+    ) -> u32 {
+        let target = root.lock().decode_config(bus, slot, function, reg);
+        Self::read_target(target, slot, function, reg)
+    }
+
+    fn decode_config(&self, bus: u8, slot: u8, function: u8, reg: usize) -> ConfigRead {
         if bus != 0 || function >= 8 || slot as usize >= PCI_SLOTS || reg >= 1024 {
-            return 0xFFFF_FFFF;
+            return ConfigRead::Value(u32::MAX);
         }
         let Some(func) = self.slots[slot as usize * 8 + function as usize].as_ref() else {
-            return 0xFFFF_FFFF;
+            return ConfigRead::Value(u32::MAX);
         };
         if reg == 12
             && let Some(rom) = &func.rom
         {
-            return rom.read_config();
+            return ConfigRead::Value(rom.read_config());
         }
         if let Some(bar) = func.bars.iter().find(|b| b.dword == reg) {
-            return bar_low_read(bar);
+            return ConfigRead::Value(bar_low_read(bar));
         }
         if let Some(bar) = func
             .bars
             .iter()
             .find(|b| b.is_64bit() && b.dword + 1 == reg)
         {
-            return bar_high_read(bar);
+            return ConfigRead::Value(bar_high_read(bar));
         }
-        let mut dev = func.dev.lock();
+        let multifunction = reg == 3
+            && function == 0
+            && self.slots[slot as usize * 8 + 1..slot as usize * 8 + 8]
+                .iter()
+                .any(Option::is_some);
+        ConfigRead::Device(func.dev.clone(), multifunction)
+    }
+
+    fn read_target(target: ConfigRead, slot: u8, function: u8, reg: usize) -> u32 {
+        let (dev, multifunction) = match target {
+            ConfigRead::Value(value) => return value,
+            ConfigRead::Device(dev, multifunction) => (dev, multifunction),
+        };
+        let mut dev = dev.lock();
         let start = log::log_enabled!(target: "vmlab_hv_vmm::pci::latency", log::Level::Debug)
             .then(std::time::Instant::now);
         let mut value = dev.config_read(reg);
@@ -510,33 +551,80 @@ impl PciRoot {
         {
             log::debug!(target: "vmlab_hv_vmm::pci::latency", "PCI config read slot={slot} function={function} reg={reg} ns={}", start.elapsed().as_nanos());
         }
-        if reg == 3
-            && function == 0
-            && self.slots[slot as usize * 8 + 1..slot as usize * 8 + 8]
-                .iter()
-                .any(Option::is_some)
-        {
+        if multifunction {
             value |= 0x0080_0000;
         }
         value
     }
 
-    /// Write config bytes at `offset` (0..256) of `(bus, slot, function)`.
+    /// Write on an exclusively owned root. Guest accesses use write_config.
     pub fn config_write(&mut self, bus: u8, slot: u8, function: u8, offset: usize, data: &[u8]) {
-        let start = log::log_enabled!(target: "vmlab_hv_vmm::pci::latency", log::Level::Debug)
-            .then(std::time::Instant::now);
+        let Some(index) = Self::write_index(bus, slot, function, offset, data) else {
+            return;
+        };
+        let Some(func) = self.slots[index].as_mut() else {
+            return;
+        };
         self.mmio_cache.fill(None);
+        let policy = (self.firmware, self.io_at_zero, self.mmio_at_zero);
+        Self::apply_config(func, policy, slot, function, offset, data);
+    }
+
+    pub(crate) fn write_config(
+        root: &Mutex<Self>,
+        bus: u8,
+        slot: u8,
+        function: u8,
+        offset: usize,
+        data: &[u8],
+    ) {
+        let Some(index) = Self::write_index(bus, slot, function, offset, data) else {
+            return;
+        };
+        let writer = {
+            let root = root.lock();
+            let Some(func) = &root.slots[index] else {
+                return;
+            };
+            func.config_writer.clone()
+        };
+        let _writer = writer.lock();
+        // Slots are never removed. Copy the latest state after any earlier
+        // writer has published, then run all callbacks outside the root.
+        let (mut func, policy) = {
+            let root = root.lock();
+            let policy = (root.firmware, root.io_at_zero, root.mmio_at_zero);
+            (root.slots[index].as_ref().unwrap().clone(), policy)
+        };
+        Self::apply_config(&mut func, policy, slot, function, offset, data);
+        let mut root = root.lock();
+        root.slots[index] = Some(func);
+        root.mmio_cache.fill(None);
+    }
+
+    fn write_index(bus: u8, slot: u8, function: u8, offset: usize, data: &[u8]) -> Option<usize> {
         if bus != 0
             || function >= 8
             || slot as usize >= PCI_SLOTS
             || offset >= 4096
             || data.len() > 4096 - offset
         {
-            return;
+            return None;
         }
-        let Some(func) = self.slots[slot as usize * 8 + function as usize].as_mut() else {
-            return;
-        };
+        Some(slot as usize * 8 + function as usize)
+    }
+
+    fn apply_config(
+        func: &mut Function,
+        (firmware, io_at_zero, mmio_at_zero): (bool, bool, bool),
+        slot: u8,
+        function: u8,
+        offset: usize,
+        data: &[u8],
+    ) {
+        let start = log::log_enabled!(target: "vmlab_hv_vmm::pci::latency", log::Level::Debug)
+            .then(std::time::Instant::now);
+        let mut dev = func.dev.lock();
         // Split at dword boundaries so the device API (one dword per call)
         // is honoured even for accesses that straddle.
         let mut offset = offset;
@@ -572,25 +660,17 @@ impl PciRoot {
                     .position(|b| b.is_64bit() && b.dword + 1 == reg)
                     .unwrap();
                 Self::write_high_dword(&mut func.bars[idx], within, chunk);
-            } else if reg < 1024 && !(self.firmware && (BAR_REG_BASE..BAR_REG_END).contains(&reg)) {
-                let mut dev = func.dev.lock();
+            } else if reg < 1024 && !(firmware && (BAR_REG_BASE..BAR_REG_END).contains(&reg)) {
                 dev.config_write(reg, within as u64, chunk);
             }
             offset += n;
             data = &data[n..];
         }
-        let mut dev = func.dev.lock();
         func.command = dev.config_read(1) as u16;
         for bar in &func.bars {
             dev.set_bar_address(
                 bar.info.index,
-                bar_placement(
-                    self.firmware,
-                    self.io_at_zero,
-                    self.mmio_at_zero,
-                    func.command,
-                    bar,
-                ),
+                bar_placement(firmware, io_at_zero, mmio_at_zero, func.command, bar),
             );
         }
         if log::log_enabled!(target: "vmlab_hv_vmm::pci::bars", log::Level::Debug) {
@@ -616,11 +696,25 @@ impl PciRoot {
         }
     }
 
-    pub(crate) fn take_error(&mut self) -> Option<String> {
-        self.slots
-            .iter_mut()
+    pub(crate) fn take_error(root: &Mutex<Self>) -> Option<String> {
+        let devices: Vec<_> = root
+            .lock()
+            .slots
+            .iter()
             .flatten()
-            .find_map(|f| f.dev.lock().take_error())
+            .map(|f| f.dev.clone())
+            .collect();
+        devices.into_iter().find_map(|dev| dev.lock().take_error())
+    }
+
+    /// VGA mappings must see the command and BARs from the same publication.
+    pub(crate) fn memory_bar(&self, slot: u8, function: u8, index: usize) -> Option<u64> {
+        let func = self
+            .slots
+            .get(slot as usize * 8 + function as usize)?
+            .as_ref()?;
+        let bar = func.bars.get(index)?;
+        (func.command & 2 != 0 && !bar.sizing).then_some(bar.addr)
     }
 
     /// Overlay a partial write on the BAR's low dword and interpret it. The
@@ -947,7 +1041,7 @@ impl BusDevice for PciConfigIo {
             }
             4..=7 if self.address & 0x8000_0000 != 0 => {
                 let (bus, slot, function, reg) = self.bdf();
-                let dword = self.root.lock().config_read(bus, slot, function, reg);
+                let dword = PciRoot::read_config(&self.root, bus, slot, function, reg);
                 let bytes = dword.to_le_bytes();
                 copy_into(data, &bytes[(offset - 4) as usize..]);
             }
@@ -968,9 +1062,7 @@ impl BusDevice for PciConfigIo {
                 // 0xcfd-0xcff, ends at the dword as the read does.
                 let within = (offset - 4) as usize;
                 let data = &data[..data.len().min(4 - within)];
-                self.root
-                    .lock()
-                    .config_write(bus, slot, function, reg * 4 + within, data);
+                PciRoot::write_config(&self.root, bus, slot, function, reg * 4 + within, data);
             }
             _ => {}
         }
@@ -991,7 +1083,6 @@ impl PciEcam {
 
 impl BusDevice for PciEcam {
     fn read(&mut self, mut offset: u64, mut data: &mut [u8]) {
-        let mut root = self.root.lock();
         while !data.is_empty() {
             if offset >= MMCONFIG_SIZE {
                 data.fill(0xff);
@@ -1000,9 +1091,8 @@ impl BusDevice for PciEcam {
             let (bus, slot, function, conf_off) = ecam_decode(offset);
             let within = conf_off % 4;
             let len = data.len().min(4 - within);
-            let value = root
-                .config_read(bus, slot, function, conf_off / 4)
-                .to_le_bytes();
+            let value = PciRoot::read_config(&self.root, bus, slot, function, conf_off / 4);
+            let value = value.to_le_bytes();
             data[..len].copy_from_slice(&value[within..within + len]);
             data = &mut data[len..];
             offset += len as u64;
@@ -1014,9 +1104,7 @@ impl BusDevice for PciEcam {
             return;
         }
         let (bus, slot, function, conf_off) = ecam_decode(offset);
-        self.root
-            .lock()
-            .config_write(bus, slot, function, conf_off, data);
+        PciRoot::write_config(&self.root, bus, slot, function, conf_off, data);
     }
 }
 
@@ -1056,6 +1144,7 @@ mod tests {
         bar_log: Mutex<Vec<Access>>,
         config_log: Mutex<Vec<(usize, u64, Vec<u8>)>>,
         bar_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
+        config_gate: Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>,
         placements: Vec<(u8, Option<u64>)>,
     }
 
@@ -1068,6 +1157,7 @@ mod tests {
                 bar_log: Mutex::new(Vec::new()),
                 config_log: Mutex::new(Vec::new()),
                 bar_gate: None,
+                config_gate: None,
                 placements: Vec::new(),
             }))
         }
@@ -1089,6 +1179,10 @@ mod tests {
         }
 
         fn config_write(&mut self, reg: usize, offset: u64, data: &[u8]) {
+            if let Some((started, release)) = self.config_gate.take() {
+                started.send(()).unwrap();
+                release.recv().unwrap();
+            }
             self.config_log.lock().push((reg, offset, data.to_vec()));
             if reg == 1 {
                 let mut command = self.command.to_le_bytes();
@@ -1140,6 +1234,41 @@ mod tests {
         let mut root = PciRoot::new(0x1_0000_0000);
         root.add_device(dev.clone()).unwrap();
         (Arc::new(Mutex::new(root)), dev)
+    }
+
+    #[test]
+    fn blocked_config_write_leaves_other_functions_accessible() {
+        let (root, device) = root_with_fake();
+        root.lock().add_device(FakePci::new(test_bars())).unwrap();
+        let mut ecam = PciEcam::new(root.clone());
+        let address = 0xc300_0000u32;
+        ecam.write((2 << 15) + 16, &address.to_le_bytes());
+        let (started, entered) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        device.lock().config_gate = Some((started, released));
+        let worker = std::thread::spawn(move || ecam.write((1 << 15) + 4, &[2]));
+        let timeout = std::time::Duration::from_secs(2);
+        entered.recv_timeout(timeout).unwrap();
+
+        let (finished, done) = std::sync::mpsc::channel();
+        let other = {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                let mut ports = PciConfigIo::new(root.clone());
+                ports.write(0, &0x8000_1000u32.to_le_bytes());
+                let mut id = [0; 4];
+                ports.read(4, &mut id);
+                let mut bytes = [0; 4];
+                assert!(PciRoot::read_mmio(&root, u64::from(address), &mut bytes));
+                finished.send((u32::from_le_bytes(id), bytes)).unwrap();
+            })
+        };
+        let result = done.recv_timeout(timeout);
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        other.join().unwrap();
+        assert_eq!(result.unwrap(), (0xabcd_1234, [0xaa; 4]));
+        assert_eq!(device.lock().command, 2);
     }
 
     #[test]
