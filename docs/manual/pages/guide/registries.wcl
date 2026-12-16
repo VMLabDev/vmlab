@@ -130,6 +130,14 @@ page guide_registries {
     platform, and never silently assumes the host's.
   DOC
 
+  p <<DOC
+    One supervisor publishes indexes to a repository one at a time.
+    If another publisher changes a tag, vmlab reads the index again
+    and merges the architecture again, with up to three attempts.
+    If your registry ignores HTTP write preconditions, run pushes to
+    the same tag from different hosts one at a time.
+  DOC
+
   h2 "Variants"
 
   p <<DOC
