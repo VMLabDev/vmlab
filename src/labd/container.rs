@@ -1333,8 +1333,8 @@ impl ContainerInstance {
         // Safety net (see the VM's start): no-op unless the image is pending.
         lab.ensure_pulled(&self.cfg.name).await?;
         if self.selection_source == Some(SelectionSource::QemuMigration) {
-            self.check_host_config()?;
-            lab.record_hypervisor(&self.cfg.name, self.hypervisor(), true, output)
+            super::machine::Machine::check_host_config(&*self)?;
+            lab.record_hypervisor(&self.cfg.name, self.hypervisor, true, output)
                 .await?;
         }
         // Volumes mount from the lab's SMB server; make sure it is serving
