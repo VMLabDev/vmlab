@@ -401,7 +401,10 @@ says what was measured. The numbering continues the first review's notes.
   each open. The old tables become free clusters and a later allocation uses
   them, so the growth has a bound only when the guest allocates as much as
   the opens add. For a file of 500 GiB one open adds about 16 MiB.
-- N14. `flush_metadata` marks each table clean after its write and before the
+- N14. **Fixed in #2521.** A failed `fdatasync` now prevents later writes
+  and flushes on the same image, including flushes run in steps.
+  `failed_sync_prevents_false_success_on_retry` covers both sync phases.
+  Original finding follows. `flush_metadata` marks each table clean after its write and before the
   sync (`qcow2/mod.rs:963-977`, `:985-995`). When `sync_all` fails, the
   tables are clean and the kernel has dropped the error state of the pages.
   A second flush then writes nothing, both syncs succeed, and the guest gets

@@ -763,9 +763,15 @@ fn draw_cursor(rgb: &mut [u8], size: Size, p: &Placement, cursor: &CursorShape, 
     let w = (f64::from(cursor.width) * p.scale).ceil().max(1.0) as i64;
     let h = (f64::from(cursor.height) * p.scale).ceil().max(1.0) as i64;
     let (x0, y0) = (ox.round() as i64, oy.round() as i64);
-    for dy in 0..h {
+    // Only the part that lands in the frame. The cursor scales with the
+    // picture, so on a screen of a few pixels letterboxed into the output a
+    // cursor's far edge lies thousands of pixels outside it, and walking the
+    // whole of it took seconds a frame (fuzz-coverage D5).
+    let rows = y0.saturating_neg().max(0)..h.min(i64::from(size.height).saturating_sub(y0));
+    let cols = x0.saturating_neg().max(0)..w.min(i64::from(size.width).saturating_sub(x0));
+    for dy in rows {
         let sy = ((dy as f64 / p.scale) as u32).min(u32::from(cursor.height) - 1);
-        for dx in 0..w {
+        for dx in cols.clone() {
             let sx = ((dx as f64 / p.scale) as u32).min(u32::from(cursor.width) - 1);
             let i = ((sy * u32::from(cursor.width) + sx) * 4) as usize;
             let a = f64::from(cursor.rgba[i + 3]) / 255.0;
