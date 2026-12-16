@@ -51,8 +51,7 @@ use crate::serial::{Serial, SerialOut};
 use crate::storage_fuzzing::{Input, Interrupts, MemDisk, ReadMode, fill, memory};
 use crate::virtio::block::Block;
 use crate::{
-    BusDevice, GuestMemory, IrqLine, PciDevice, Resettable, Snapshot, VirtioDevice,
-    VirtioInterrupt,
+    BusDevice, GuestMemory, IrqLine, PciDevice, Resettable, Snapshot, VirtioDevice, VirtioInterrupt,
 };
 
 /// The operations one input runs at most.
@@ -60,8 +59,20 @@ pub const MAX_OPS: usize = 256;
 
 /// The models, in the order byte 0 picks them.
 pub const MODELS: [&str; 14] = [
-    "cpu", "hpet", "isa", "lpc", "i8042", "rtc", "smbus", "applesmc", "serial", "floppy", "nvme",
-    "ahci", "ide", "virtio-blk",
+    "cpu",
+    "hpet",
+    "isa",
+    "lpc",
+    "i8042",
+    "rtc",
+    "smbus",
+    "applesmc",
+    "serial",
+    "floppy",
+    "nvme",
+    "ahci",
+    "ide",
+    "virtio-blk",
 ];
 
 /// One model as the script drives it. `space` names a register window:
@@ -181,7 +192,12 @@ impl<T: PciDevice + Snapshot> Model for Pci<T> {
             }
             1 => {
                 let mut bytes = data.to_vec();
-                (self.port)(&mut self.device, true, u64::from(offset & self.mask), &mut bytes);
+                (self.port)(
+                    &mut self.device,
+                    true,
+                    u64::from(offset & self.mask),
+                    &mut bytes,
+                );
             }
             _ => {
                 if let Some((bar, at)) = self.bar(space / 3, offset) {
@@ -258,7 +274,10 @@ impl Model for IdeModel {
     fn read(&mut self, space: u8, offset: u16, data: &mut [u8]) {
         let channel = usize::from(space & 1);
         match space % 6 {
-            0 | 1 => self.0.device.read_taskfile(channel, u64::from(offset % 8), data),
+            0 | 1 => self
+                .0
+                .device
+                .read_taskfile(channel, u64::from(offset % 8), data),
             2 | 3 => self.0.device.read_control(channel, data),
             _ => self.0.read(space / 6, offset, data),
         }
@@ -266,7 +285,10 @@ impl Model for IdeModel {
     fn write(&mut self, space: u8, offset: u16, data: &[u8]) {
         let channel = usize::from(space & 1);
         match space % 6 {
-            0 | 1 => self.0.device.write_taskfile(channel, u64::from(offset % 8), data),
+            0 | 1 => self
+                .0
+                .device
+                .write_taskfile(channel, u64::from(offset % 8), data),
             2 | 3 => self.0.device.write_control(channel, data),
             _ => self.0.write(space / 6, offset, data),
         }

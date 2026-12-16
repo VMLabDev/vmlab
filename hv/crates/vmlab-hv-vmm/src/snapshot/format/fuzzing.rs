@@ -24,8 +24,7 @@ use std::sync::OnceLock;
 
 use super::{
     Header, Input, PAGE_SIZE, RUN_RUNNING, Reader, StreamReader, decode_ram_regions,
-    encode_header_sections, encode_ram_regions, read_header, read_section,
-    validate_ram_regions,
+    encode_header_sections, encode_ram_regions, read_header, read_section, validate_ram_regions,
 };
 
 /// What an input is, from its first byte.
@@ -179,7 +178,11 @@ where
     })
     .map_err(Failure::Pages)?;
     assert_eq!(decoded, regions, "the decode found other regions");
-    assert_eq!(reader.remaining(), 0, "the decode left bytes the validation read");
+    assert_eq!(
+        reader.remaining(),
+        0,
+        "the decode left bytes the validation read"
+    );
     assert_eq!(position(&reader), len);
     Ok(Decoded {
         header,
@@ -299,7 +302,10 @@ pub fn one(data: &[u8]) {
     };
 
     let written: u64 = decoded.writes.iter().map(|(_, b)| b.len() as u64).sum();
-    assert!(written <= len, "{written} bytes written from a stream of {len}");
+    assert!(
+        written <= len,
+        "{written} bytes written from a stream of {len}"
+    );
     for (at, run) in &decoded.writes {
         let end = at + run.len() as u64;
         assert!(
@@ -313,7 +319,11 @@ pub fn one(data: &[u8]) {
     }
 
     // Encode the state again and decode that: the same machine comes back.
-    let total: u64 = decoded.regions.iter().map(|&(_, size)| size / PAGE_SIZE).sum();
+    let total: u64 = decoded
+        .regions
+        .iter()
+        .map(|&(_, size)| size / PAGE_SIZE)
+        .sum();
     let mut sorted = decoded.regions.clone();
     sorted.sort_unstable();
     let overlap = sorted.windows(2).any(|w| w[0].0 + w[0].1 > w[1].0);
@@ -351,7 +361,11 @@ pub fn one(data: &[u8]) {
     assert_eq!(redecoded.header, header);
     assert_eq!(redecoded.sections, decoded.sections);
     assert_eq!(redecoded.regions, decoded.regions);
-    assert_eq!(pages(&redecoded), memory, "the encoded stream holds other RAM");
+    assert_eq!(
+        pages(&redecoded),
+        memory,
+        "the encoded stream holds other RAM"
+    );
 }
 
 #[cfg(test)]
@@ -397,7 +411,11 @@ mod tests {
     fn a_read_that_fails_refuses_the_stream() {
         let bytes = seed();
         let len = bytes.len() as u64;
-        let refused = decode(|at| stream_reader(bytes, Some(100), at), len, |r| r.position());
+        let refused = decode(
+            |at| stream_reader(bytes, Some(100), at),
+            len,
+            |r| r.position(),
+        );
         assert!(matches!(refused, Err(Failure::Validation(Refused::Read))));
     }
 
