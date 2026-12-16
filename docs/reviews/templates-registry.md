@@ -764,9 +764,10 @@ that the lead should know about.
 - N7. `remove` and `prune` scan for clones and take the store lock
   afterwards (`src/supervisor/store.rs:213-236`). A clone made between the
   two is not seen.
-- N8. Concurrent pushes of two architectures to one tag read, merge and
-  write the index with no precondition (`src/oci/client.rs:551-582`). One
-  can overwrite the other's entry.
+- N8. Fixed in #2531. The supervisor serializes index publication per
+  repository. Conditional version, variant and alias writes retry from
+  fresh reads on HTTP 409 or 412. A loopback test races both tags.
+  Across supervisors the registry must honor write preconditions.
 - N9. `put_blob_file` reads a whole chunk into memory and `put_blob` clones
   it for each attempt (`src/oci/client.rs:1614-1654`), so a push holds twice
   the chunk size, 1 GiB at the default.

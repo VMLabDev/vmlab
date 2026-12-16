@@ -8,6 +8,10 @@
 
 use anyhow::{Context, Result};
 
+use crate::oci::client::SearchBudget;
+
+const MAX_SEARCH_REPOS: usize = 128;
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CatalogSearchRow {
     /// Leaf name (used for query matching).
@@ -48,17 +52,25 @@ pub async fn search_catalog(
     let repos = crate::oci::list_repositories_filtered(&namespace, query.as_deref())
         .await
         .with_context(|| format!("listing templates in {namespace}"))?;
+    // Reject broad searches before creating clients or running credential
+    // helpers. Only distinct repositories matching the query count.
+    anyhow::ensure!(
+        repos.len() <= MAX_SEARCH_REPOS,
+        "{namespace} has more than {MAX_SEARCH_REPOS} matching repositories, narrow the query"
+    );
     let ns_prefix = format!("{}/", namespace.trim_end_matches('/'));
+    let budget = SearchBudget::default();
 
     // Resolve each repo's latest version + arches concurrently.
-    let found: Vec<(Option<CatalogSearchRow>, Option<String>)> =
-        futures::stream::iter(repos.into_iter().map(|repo| {
-            let ns_prefix = ns_prefix.clone();
-            async move { fetch_search_row(repo, &ns_prefix, containers).await }
-        }))
-        .buffer_unordered(8)
-        .collect()
-        .await;
+    let found: Vec<(Option<CatalogSearchRow>, Option<String>)> = futures::stream::iter(
+        repos
+            .into_iter()
+            .map(|repo| fetch_search_row(repo, &ns_prefix, containers, budget.clone())),
+    )
+    .buffer_unordered(8)
+    .collect()
+    .await;
+    budget.check()?;
     let mut rows: Vec<CatalogSearchRow> = found.iter().filter_map(|(r, _)| r.clone()).collect();
     let mut warnings: Vec<String> = found.into_iter().filter_map(|(_, w)| w).collect();
     warnings.sort();
@@ -101,9 +113,10 @@ async fn fetch_search_row(
     repo: String,
     ns_prefix: &str,
     containers: bool,
+    budget: SearchBudget,
 ) -> (Option<CatalogSearchRow>, Option<String>) {
     let name = repo.strip_prefix(ns_prefix).unwrap_or(&repo).to_string();
-    let Ok(registry) = crate::oci::Registry::new(&repo) else {
+    let Ok(registry) = crate::oci::Registry::for_search(&repo, budget) else {
         return (None, None);
     };
     search_row_of(&registry, name, repo, containers).await
@@ -273,11 +286,19 @@ mod tests {
                 "manifests": manifests,
             });
             Ok(Some(Fetched {
+                etag: None,
                 media_type: crate::oci::media_types::OCI_INDEX.to_string(),
                 body: serde_json::to_vec(&index)?,
             }))
         }
-        async fn put_manifest(&self, _: &str, _: &str, _: &str, _: Vec<u8>) -> Result<String> {
+        async fn try_put_manifest(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Vec<u8>,
+            _: crate::oci::client::WriteCondition<'_>,
+        ) -> Result<Option<String>> {
             anyhow::bail!("read-only")
         }
         async fn list_tags(&self, _: &str) -> Result<Vec<String>> {
