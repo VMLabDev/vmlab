@@ -61,6 +61,9 @@ itself, which is the acceptance seam (S2).
 
 ## Consequences
 
+- Before creating a snapshot, vmlab-disk releases active vmstate clusters
+  beyond the new stream, including all of them for a disk-only snapshot.
+  This keeps a previous restore's longer stream out of later snapshots.
 - The `DiskImage` trait in `lib.rs` is unchanged: qcow2 is one implementation
   behind it, as D8 requires.
 - Writes are never compressed (deflate read support only, per the brief);
