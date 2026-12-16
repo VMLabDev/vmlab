@@ -371,8 +371,18 @@ not faults.
   (`hv/crates/vmlab-hv-devices/src/ahci/mod.rs:906-912`). A snapshot taken
   after `eject_media` cannot be loaded into a new process, which starts with
   the medium in. I did not check whether a lab VM ever ejects.
-- N7. `KVM_GET_XSAVE` with the fixed 4096-byte area, `KVM_GET_SREGS` and no
-  nested state (`snapshot.rs:548-553`). A guest with AMX state, or a guest
+- N7. **Fixed in #2587.** A snapshot carries each vCPU's nested state
+  (`KVM_GET_NESTED_STATE`, section `nested`), its PAE PDPTRs
+  (`KVM_GET_SREGS2`, section `pdptrs`) and the XSAVE area past its first
+  4096 bytes (`KVM_GET_XSAVE2`, section `xsave-extended`), in
+  `snapshot/cpu.rs`. A load first takes the live vCPU out of any nested
+  state, restores the registers, then the saved nested state, and refuses
+  nested state or XSAVE state the host cannot take. vmlab-hv does offer
+  nested virtualization: a VM with `nested = true` runs under
+  `CpuPolicy::Nested`, which keeps VMX and SVM in CPUID. It offers no AMX,
+  because it never asks the kernel for the AMX permission, so today's area
+  fits 4096 bytes. Previously, `KVM_GET_XSAVE` with the fixed 4096-byte area,
+  `KVM_GET_SREGS` and no nested state (`snapshot.rs:548-553`). A guest with AMX state, or a guest
   that runs its own hypervisor, would lose state. vmlab-hv offers neither as
   far as I read.
 - N8. A version 2 qcow2 has no dirty bit (`qcow2/mod.rs:950-952`), so the
