@@ -221,3 +221,323 @@ pub fn oci_document(data: &[u8]) {
         let _ = oci::image::reference::parse_image_reference(text);
     }
 }
+
+/// A server's side of an RFB connection, as bytes: what the client reads
+/// comes from the slice, and what it writes is accepted and dropped. A read
+/// past the end is an `UnexpectedEof`, as a closed socket would give.
+struct ServerBytes<'a>(&'a [u8]);
+
+impl tokio::io::AsyncRead for ServerBytes<'_> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let n = self.0.len().min(buf.remaining());
+        buf.put_slice(&self.0[..n]);
+        self.0 = &self.0[n..];
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+impl tokio::io::AsyncWrite for ServerBytes<'_> {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::task::Poll::Ready(Ok(buf.len()))
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+/// The recorder settings both display targets use: a small output, so a
+/// frame costs little, at the fps the input picks.
+fn record_settings(
+    fps: u32,
+    compress_idle: Option<std::time::Duration>,
+) -> crate::record::Settings {
+    crate::record::Settings {
+        format: crate::record::Format::Mp4,
+        fps: fps.clamp(1, 120),
+        size: crate::record::Size::new(64, 48),
+        compress_idle,
+        timeline: true,
+        max_duration: None,
+    }
+}
+
+/// What a VNC server sends (P50), through the RFB client vmlab records and
+/// captures with (`crate::vnc`), and the decoded updates on into the
+/// recorder core (P51), as `crate::record`'s executor feeds them. The first
+/// byte picks the path: odd is a one-shot capture, even the stream a
+/// recording reads. The rest is the server's bytes from its
+/// `ProtocolVersion` on.
+///
+/// Every rectangle the client hands on must lie inside the screen it
+/// admitted and carry exactly its pixels, and a capture is the screen's size.
+pub fn rfb_client(data: &[u8]) {
+    let Some((&mode, server)) = data.split_first() else {
+        return;
+    };
+    thread_local! {
+        static RUNTIME: tokio::runtime::Runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("a current-thread runtime builds");
+    }
+    RUNTIME.with(|runtime| runtime.block_on(rfb_session(mode, server)));
+}
+
+/// The body of [`rfb_client`]: one connection to the server `server` plays.
+async fn rfb_session(mode: u8, server: &[u8]) {
+    use crate::vnc::{StreamEvent, VncClient};
+
+    let Ok(mut client) = VncClient::handshake(ServerBytes(server)).await else {
+        return;
+    };
+    let (mut w, mut h) = (client.width, client.height);
+    assert!(w <= 16384 && h <= 16384, "a screen within the limit");
+    if mode & 1 == 1 {
+        if let Ok(image) = client.capture().await {
+            assert_eq!(
+                image.dimensions(),
+                (u32::from(client.width), u32::from(client.height)),
+                "a capture is the whole screen"
+            );
+        }
+        return;
+    }
+    let mut core = crate::record::core::Core::new(record_settings(
+        u32::from(mode >> 1) + 1,
+        (mode & 2 == 2).then_some(std::time::Duration::from_millis(100)),
+    ));
+    core.connected(std::time::Duration::ZERO, w, h);
+    if client.start_stream().await.is_err() {
+        return;
+    }
+    let mut at = std::time::Duration::ZERO;
+    while let Ok(events) = client.next_update().await {
+        at += std::time::Duration::from_millis(40);
+        for event in events {
+            match event {
+                StreamEvent::Rect {
+                    x,
+                    y,
+                    w: rw,
+                    h: rh,
+                    bgrx,
+                } => {
+                    assert!(
+                        u32::from(x) + u32::from(rw) <= u32::from(w)
+                            && u32::from(y) + u32::from(rh) <= u32::from(h),
+                        "a rectangle inside the screen"
+                    );
+                    assert_eq!(bgrx.len(), usize::from(rw) * usize::from(rh) * 4);
+                    core.rect(at, x, y, rw, rh, &bgrx);
+                }
+                StreamEvent::DesktopSize { w: nw, h: nh } => {
+                    (w, h) = (nw, nh);
+                    core.desktop_size(at, nw, nh);
+                }
+                StreamEvent::Cursor {
+                    hotspot,
+                    w: cw,
+                    h: ch,
+                    rgba,
+                } => {
+                    assert!(cw <= 512 && ch <= 512, "a cursor within the limit");
+                    assert_eq!(rgba.len(), usize::from(cw) * usize::from(ch) * 4);
+                    let shape = crate::record::core::CursorShape {
+                        hotspot,
+                        width: cw,
+                        height: ch,
+                        rgba,
+                    };
+                    core.rfb_cursor(at, shape);
+                }
+                StreamEvent::Pointer { .. } => unreachable!("RFB never reports the pointer"),
+            }
+        }
+        // The executor's pointer is where vmlab last sent it: put it on
+        // the screen, so a cursor shape is drawn.
+        core.input(
+            at,
+            crate::record::InputEvent::Move {
+                x: i64::from(w / 2),
+                y: i64::from(h / 2),
+            },
+        );
+        let _ = core.tick(at);
+    }
+    let _ = core.finish(at + std::time::Duration::from_millis(40));
+}
+
+/// The recorder core (P51) driven by a script of the events its two sources
+/// and vmlab's own inputs deliver, with the clock between them. Sizes stay
+/// within what the RFB client and `crate::hvdisplay` admit: a screen of
+/// 16384 a side and 256 MiB, a cursor of 512 a side. A cursor's pixels and
+/// a rectangle's need not match their size: the native path does not check.
+pub fn record_core(data: &[u8]) {
+    use crate::record::InputEvent;
+    use crate::record::core::{Core, CursorShape};
+    use std::time::Duration;
+
+    let mut r = Script(data);
+    let fps = u32::from(r.byte() % 120) + 1;
+    let compress_idle = match r.byte() % 3 {
+        0 => None,
+        1 => Some(Duration::ZERO),
+        _ => Some(Duration::from_millis(u64::from(r.u16()))),
+    };
+    let mut core = Core::new(record_settings(fps, compress_idle));
+    if r.byte() & 1 == 1 {
+        core.wait_for_frame();
+    }
+    let mut at = Duration::ZERO;
+    while !r.0.is_empty() {
+        // Time runs forward by up to about two seconds between events, or a
+        // little backward, which the core must tolerate.
+        let step = r.u16();
+        at = if step & 0x8000 == 0 {
+            at + Duration::from_micros(u64::from(step) * 32)
+        } else {
+            at.saturating_sub(Duration::from_millis(u64::from(step & 0xff)))
+        };
+        // Each interval composes a frame: a long clock costs time, not
+        // coverage.
+        if at > Duration::from_secs(10) {
+            break;
+        }
+        match r.byte() % 10 {
+            0 => {
+                if let Some((w, h)) = r.screen() {
+                    core.connected(at, w, h);
+                }
+            }
+            1 => core.disconnected(at),
+            2 => {
+                if let Some((w, h)) = r.screen() {
+                    core.desktop_size(at, w, h);
+                }
+            }
+            3 => {
+                let (x, y, w, h) = (r.u16(), r.u16(), r.u16(), r.u16());
+                let len = usize::from(r.u16());
+                let pixels = r.take(len);
+                core.rect(at, x, y, w, h, pixels);
+            }
+            op @ (4 | 5) => {
+                let hotspot = (r.u16(), r.u16());
+                let (width, height) = (r.u16() % 513, r.u16() % 513);
+                let len = usize::from(width) * usize::from(height) * 4;
+                // Mostly whole, sometimes short: the native path's `argb`.
+                let len = if r.byte() == 0 { len / 2 } else { len };
+                let rgba = r.take(len).to_vec();
+                let shape = CursorShape {
+                    hotspot,
+                    width,
+                    height,
+                    rgba,
+                };
+                if op == 4 {
+                    core.cursor(at, shape);
+                } else {
+                    core.rfb_cursor(at, shape);
+                }
+            }
+            6 => {
+                let (x, y) = (r.i32(), r.i32());
+                core.pointer_state(at, x.into(), y.into(), r.byte() & 1 == 1);
+            }
+            7 => {
+                let event = match r.byte() % 5 {
+                    0 => InputEvent::Keys {
+                        chord: "ctrl-alt-delete".into(),
+                    },
+                    1 => InputEvent::Text,
+                    2 => InputEvent::Move {
+                        x: r.i32().into(),
+                        y: r.i32().into(),
+                    },
+                    3 => InputEvent::Click {
+                        button: "left".into(),
+                        x: (r.byte() & 1 == 1).then(|| r.i32().into()),
+                        y: (r.byte() & 1 == 1).then(|| r.i32().into()),
+                    },
+                    _ => InputEvent::Drag {
+                        x1: r.i32().into(),
+                        y1: r.i32().into(),
+                        x2: r.i32().into(),
+                        y2: r.i32().into(),
+                    },
+                };
+                core.input(at, event);
+            }
+            8 => {
+                let frames = core.tick(at);
+                let bytes = 64 * 48 * 3;
+                assert!(frames.runs().iter().all(|run| run.frame.rgb.len() == bytes));
+                assert!(frames.held() <= core.queue_limit());
+            }
+            _ => {
+                let _ = (
+                    core.timeline().len(),
+                    core.cuts().len(),
+                    core.draws_pointer(),
+                );
+                let _ = (core.video_duration(), core.dropped_frames());
+            }
+        }
+    }
+    let frames = core.finish(at);
+    assert!(
+        !core.video_duration().is_zero(),
+        "a finished recording has a frame"
+    );
+    let _ = frames.len();
+}
+
+/// The bytes of a `record_core` script, read as the fields of its events;
+/// past the end every field is zero.
+struct Script<'a>(&'a [u8]);
+
+impl<'a> Script<'a> {
+    fn take(&mut self, n: usize) -> &'a [u8] {
+        let (head, rest) = self.0.split_at(n.min(self.0.len()));
+        self.0 = rest;
+        head
+    }
+
+    fn byte(&mut self) -> u8 {
+        self.take(1).first().copied().unwrap_or(0)
+    }
+
+    fn u16(&mut self) -> u16 {
+        u16::from_be_bytes([self.byte(), self.byte()])
+    }
+
+    fn i32(&mut self) -> i32 {
+        i32::from_be_bytes([self.byte(), self.byte(), self.byte(), self.byte()])
+    }
+
+    /// A screen size the sources admit, or `None` when the one read is not.
+    fn screen(&mut self) -> Option<(u16, u16)> {
+        let (w, h) = (self.u16(), self.u16());
+        let fits = w <= 16384 && h <= 16384 && usize::from(w) * usize::from(h) * 4 <= 256 << 20;
+        fits.then_some((w, h))
+    }
+}

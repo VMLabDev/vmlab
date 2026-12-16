@@ -184,3 +184,17 @@ path = "fuzz_targets/fuse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "rfb_client"
+path = "fuzz_targets/rfb_client.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "record_core"
+path = "fuzz_targets/record_core.rs"
+test = false
+doc = false
+bench = false

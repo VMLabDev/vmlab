@@ -23,7 +23,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use image::RgbImage;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UnixStream;
 
 /// Button-mask bits for `PointerEvent` (RFB 6.4.4).
@@ -100,13 +100,15 @@ const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10
 /// How long a capture may take end to end before it is given up on.
 const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-pub struct VncClient {
-    stream: UnixStream,
+/// An RFB client over `S`: the VM's `vnc.sock` in production, and a byte
+/// slice under the fuzz target `rfb_client` (`crate::fuzzing`).
+pub struct VncClient<S = UnixStream> {
+    stream: S,
     pub width: u16,
     pub height: u16,
 }
 
-impl VncClient {
+impl VncClient<UnixStream> {
     /// Connect to a VM's VNC unix socket and complete the RFB 3.8 handshake
     /// (Security type "None" — QEMU's default on these sockets).
     /// The connect and the handshake are given up on together after
@@ -127,10 +129,17 @@ impl VncClient {
     }
 
     async fn open(sock: &Path) -> Result<Self> {
-        let mut stream = UnixStream::connect(sock)
+        let stream = UnixStream::connect(sock)
             .await
             .with_context(|| format!("connecting VNC socket {}", sock.display()))?;
+        Self::handshake(stream).await
+    }
+}
 
+impl<S: AsyncRead + AsyncWrite + Unpin> VncClient<S> {
+    /// Complete the RFB 3.8 handshake on a connected `stream`, up to the end
+    /// of `ServerInit`.
+    pub(crate) async fn handshake(mut stream: S) -> Result<Self> {
         // ProtocolVersion exchange.
         let mut server_ver = [0u8; 12];
         stream.read_exact(&mut server_ver).await?;
@@ -543,7 +552,7 @@ fn spend(budget: &mut usize, len: usize) -> Result<()> {
 
 /// Read and discard `n` bytes of `what` through a fixed buffer, so a length
 /// the server names costs no memory.
-async fn skip(stream: &mut UnixStream, n: u64, what: &str) -> Result<()> {
+async fn skip<S: AsyncRead + Unpin>(stream: &mut S, n: u64, what: &str) -> Result<()> {
     let mut buf = [0u8; 4096];
     let mut left = n;
     while left > 0 {
