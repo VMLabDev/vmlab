@@ -2,6 +2,8 @@
 //! Legacy task files use IRQ14/15. BAR4 contains the two bus-master windows.
 
 #[cfg(test)]
+pub mod fuzzing;
+#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
@@ -386,6 +388,8 @@ impl Ide {
             c.irq = false;
             c.transfer = Transfer::default();
             c.buffer.clear();
+            c.position = 0;
+            c.phase_bytes = 0;
             for unit in &mut c.units {
                 unit.status = 0x80;
             }
@@ -482,6 +486,7 @@ impl Ide {
             c.irq = false;
             c.buffer.clear();
             c.position = 0;
+            c.phase_bytes = 0;
             c.transfer = Transfer {
                 unit,
                 ..Default::default()

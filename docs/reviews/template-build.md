@@ -359,7 +359,12 @@ No proving test, or not a fault by itself.
   that a push publishes. By the trust rule above this is not a privilege
   gain. It matters to a user who reads a definition before a build and
   expects that it stays inside its directory.
-- N2. Nothing is signed. A template is identified by the `sha256` of its
+- N2. Fixed by #2575. PRD §6.2 now states the authenticity policy:
+  vmlab signs and checks no signature, a digest proves integrity and not
+  the builder, and trust rests on the repository (`pulled_from`, the trust
+  list for scripts). `origin` drops a URL's user information, query and
+  fragment at the build, the push and the export
+  (`template::meta::public_origin`). Before: Nothing is signed. A template is identified by the `sha256` of its
   disk in its own metadata, and the build records no signature and no
   provenance beyond `origin` (the URL or the source reference,
   `src/template/build.rs:2040-2047`). An URL in `origin` that holds a token

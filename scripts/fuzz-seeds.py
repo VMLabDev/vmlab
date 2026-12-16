@@ -315,3 +315,69 @@ def core_event(step, op, body=b""):
     + core_event(100, 2, struct.pack(">HH", 16, 9))
     + core_event(100, 5, struct.pack(">HHHHB", 0, 0, 0, 3, 1))
     + core_event(100, 1) + core_event(30000, 8) + core_event(0, 9))
+
+# The storage models (`ahci`, `ide`, `virtio_blk`): setup bytes, then a
+# script of operations, the same seeds as the `seed()` of each body's tests
+# in `hv/crates/vmlab-hv-devices/src` (`ahci/fuzzing.rs`, `ide/fuzzing.rs`,
+# `virtio/block_fuzzing.rs`).
+
+
+def storage_fill(op, at, data):
+    return bytes([op]) + struct.pack("<IH", at, len(data)) + data
+
+
+ahci = root / "ahci" / "corpus"
+ahci.mkdir(parents=True, exist_ok=True)
+header = bytearray(32)
+header[0], header[2] = 5, 1
+struct.pack_into("<I", header, 8, 0x8000)
+table = bytearray(0x90)
+table[0:4] = bytes([0x27, 0x80, 0x25, 0])
+table[7], table[12] = 0x40, 8
+struct.pack_into("<QxxxxI", table, 0x80, 0x3FF00, 4095 | 1 << 31)
+(ahci / "read-dma").write_bytes(
+    bytes([0, 1, 0]) + storage_fill(6, 0x1000, bytes(header))
+    + storage_fill(6, 0x8000, bytes(table))
+    + bytes([0]) + struct.pack("<HBQ", 0x138, 2, 1) + bytes([9, 8]))
+
+ide = root / "ide" / "corpus"
+ide.mkdir(parents=True, exist_ok=True)
+script = bytes([0, 1, 0])
+for offset, value in [(2, 1), (3, 0), (4, 0), (5, 0), (6, 0xE0), (7, 0x20)]:
+    script += bytes([0, offset, value])
+script += bytes([3, 0]) + struct.pack("<H", 256)
+script += storage_fill(10, 0x9000, struct.pack("<IHxB", 0x3F800, 4096, 0x80))
+script += bytes([6, 4, 2]) + struct.pack("<I", 0x9000)
+for offset, value in [(2, 8), (6, 0xE0), (7, 0xC8)]:
+    script += bytes([0, offset, value])
+script += bytes([6, 0, 0]) + struct.pack("<I", 9) + bytes([12])
+(ide / "pio-and-dma").write_bytes(script)
+
+
+def virtq_desc(addr, length, flags, next_):
+    return struct.pack("<QIHH", addr, length, flags, next_)
+
+
+def blk_header(kind, sector):
+    return struct.pack("<IIQ", kind, 0, sector)
+
+
+blk = root / "virtio_blk" / "corpus"
+blk.mkdir(parents=True, exist_ok=True)
+script = (bytes([0, 1]) + storage_fill(7, 0x5000, blk_header(0, 1))
+          + storage_fill(7, 0x5010, blk_header(1, 2))
+          + storage_fill(7, 0x5020, blk_header(4, 0)))
+script += storage_fill(7, 0x1000, virtq_desc(0x5000, 16, 1, 1)
+                       + virtq_desc(0x3F000, 0x1000, 3, 2)
+                       + virtq_desc(0x40000, 0x3000, 3, 3)
+                       + virtq_desc(0x5100, 1, 2, 0)
+                       + virtq_desc(0x6000, 48, 4, 0)
+                       + virtq_desc(0x5020, 16, 1, 6)
+                       + virtq_desc(0x5102, 1, 2, 0))
+script += storage_fill(7, 0x6000, virtq_desc(0x5010, 16, 1, 1)
+                       + virtq_desc(0x7000, 512, 1, 2)
+                       + virtq_desc(0x5101, 1, 2, 0))
+script += storage_fill(7, 0x2000, bytes([0, 0, 3, 0, 0, 0, 4, 0, 5, 0]))
+script += bytes([5, 0, 9, 8])
+(blk / "requests").write_bytes(script)
+(blk / "requests-woken").write_bytes(bytes([8]) + script[1:])

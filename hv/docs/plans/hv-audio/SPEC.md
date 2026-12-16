@@ -102,6 +102,7 @@ virtio-snd follows VIRTIO 1.3 chapter 5.14, as a `VirtioDevice` behind the exist
 - **Queues:** control, event, tx and rx.
 - **Streams:** one playback stream, plus one capture stream only when `microphone` is true. It offers no jacks and no channel maps beyond stereo.
 - **PCM:** the full substream state machine (SET_PARAMS, PREPARE, START, STOP, RELEASE). Each tx buffer completes with `latency_bytes` from the host seam.
+- **Pacing:** both directions move at the machine clock's frame rate. A message moves once a period of time is banked and pays for all of its frames, into a debt the clock pays before the next one. An rx message is filled whole, so its status follows the data the used length counts. A message longer than `buffer_bytes` is refused unfilled. Between a snapshot's quiesce and resume the device holds the clock and queue kicks, and a device reset keeps the machine's pause.
 
 ### Snapshots (HV-D14, HV-D32)
 
