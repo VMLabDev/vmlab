@@ -4,9 +4,15 @@
 //! the FUSE server stack (`fuse`) and serves it on a modern virtio-pci
 //! transport (1af4:105a). One hiprio queue plus one request queue, as
 //! virtiofsd shapes them; the guest's FUSE messages are decoded from the
-//! descriptor chain, answered, and the used ring updated in the same kick
-//! the way the block device does — every operation is a host syscall that
-//! is already done when the buffer goes back.
+//! descriptor chain, answered, and the used ring updated in the same pass
+//! over the queue — every operation is a host syscall that is already done
+//! when the buffer goes back.
+//!
+//! A machine serves the device behind [`QueueWorker`]
+//! ([`InProcessFs::with_worker`]), the way it serves a block device: a kick
+//! only wakes the worker thread, so a slow host operation (an `fsync` on a
+//! slow disk) holds neither the vCPU that kicked nor the transport's lock
+//! (virtio-devices-2 N10).
 //!
 //! Snapshots carry the transport-visible queue positions and the FUSE
 //! session itself (open inodes and handles, by path), so a restore resumes
@@ -24,6 +30,7 @@ use super::fuse::filesystem::FileSystem;
 use super::fuse::transport::{Reader, Writer};
 use super::passthrough::PassthroughFs;
 use super::vhost_user::{CONFIG_LEN, FS_DEVICE_TYPE, NUM_QUEUES, QUEUE_MAX_SIZE};
+use crate::virtio::worker::QueueWorker;
 use crate::{DeviceError, Snapshot, VirtioDevice, VirtioInterrupt};
 
 /// Snapshot format magic: "IVFS" (in-process virtio-fs).
@@ -109,6 +116,16 @@ impl InProcessFs {
                 pending_queues: None,
             }),
         })
+    }
+
+    /// The device a machine serves: [`Self::new`] behind a [`QueueWorker`],
+    /// so FUSE requests run on the worker thread and not on the thread that
+    /// delivered the kick.
+    pub fn with_worker(
+        id: impl Into<String>,
+        config: InProcessFsConfig,
+    ) -> Result<QueueWorker, DeviceError> {
+        QueueWorker::new(Box::new(Self::new(id, config)?))
     }
 
     /// The host directory this device serves.
@@ -402,7 +419,8 @@ impl Snapshot for InProcessFs {
 #[cfg(test)]
 mod tests {
     use parking_lot::Mutex;
-    use std::sync::Arc;
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
 
     use vm_memory::ByteValued;
     use vm_memory::{Bytes, GuestAddress, Le16, Le32, Le64};
@@ -415,10 +433,18 @@ mod tests {
     #[derive(Default)]
     struct RecInterrupt {
         notifies: Mutex<Vec<u16>>,
+        /// When set, a notification first says so on the sender and then
+        /// waits on the receiver, for at most five seconds: a request that
+        /// takes that long on the thread that serves the queue.
+        stall: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
     }
 
     impl crate::VirtioInterrupt for RecInterrupt {
         fn notify_queue(&self, queue: u16) {
+            if let Some((entered, release)) = self.stall.lock().as_ref() {
+                let _ = entered.send(());
+                let _ = release.recv_timeout(Duration::from_secs(5));
+            }
             self.notifies.lock().push(queue);
         }
         fn notify_config(&self) {}
@@ -427,7 +453,7 @@ mod tests {
     /// An activated in-process fs with a 16-entry request queue at fixed
     /// guest addresses, plus the memory the "driver" builds chains in.
     struct Fixture {
-        fs: InProcessFs,
+        fs: Box<dyn VirtioDevice>,
         mem: GuestMemory,
         desc: u64,
         avail: u64,
@@ -448,6 +474,23 @@ mod tests {
 
         /// The same fixture over a directory the caller keeps alive.
         fn over(dir: tempfile::TempDir, read_only: bool) -> Self {
+            Self::build(dir, read_only, |id, config| {
+                Box::new(InProcessFs::new(id, config).unwrap())
+            })
+        }
+
+        /// The fixture over the device a machine serves, behind its worker.
+        fn with_worker() -> Self {
+            Self::build(tempfile::tempdir().unwrap(), false, |id, config| {
+                Box::new(InProcessFs::with_worker(id, config).unwrap())
+            })
+        }
+
+        fn build(
+            dir: tempfile::TempDir,
+            read_only: bool,
+            device: impl FnOnce(&str, InProcessFsConfig) -> Box<dyn VirtioDevice>,
+        ) -> Self {
             std::fs::write(dir.path().join("hello.txt"), b"hello fuse\n").unwrap();
             let mem = GuestMemory::from_ranges(&[
                 (GuestAddress(0), 0x10000),
@@ -456,16 +499,15 @@ mod tests {
             ])
             .unwrap();
             let interrupt = Arc::new(RecInterrupt::default());
-            let mut fs = InProcessFs::new(
+            let mut fs = device(
                 "fs@test",
                 InProcessFsConfig {
                     tag: "scratch".into(),
                     path: dir.path().to_path_buf(),
                     read_only,
                 },
-            )
-            .unwrap();
-            Self::activate(&mut fs, &mem, &interrupt);
+            );
+            Self::activate(fs.as_mut(), &mem, &interrupt);
             Self {
                 fs,
                 mem,
@@ -481,7 +523,7 @@ mod tests {
             }
         }
 
-        fn activate(fs: &mut InProcessFs, mem: &GuestMemory, interrupt: &Arc<RecInterrupt>) {
+        fn activate(fs: &mut dyn VirtioDevice, mem: &GuestMemory, interrupt: &Arc<RecInterrupt>) {
             fs.ack_features(fs.features());
             let mut hiprio = Queue::new(QUEUE_MAX_SIZE).unwrap();
             hiprio.set_size(16);
@@ -649,6 +691,13 @@ mod tests {
     }
 
     fn submit_init(f: &mut Fixture) {
+        compose_init(f);
+        f.submit();
+        assert_eq!(f.out_header().error, 0, "INIT must succeed");
+    }
+
+    /// Write an INIT request and its chain, without the kick.
+    fn compose_init(f: &mut Fixture) {
         let init = InitIn {
             major: 7,
             minor: 33,
@@ -668,8 +717,58 @@ mod tests {
             std::mem::size_of::<InHeader>() as u32 + std::mem::size_of::<InitIn>() as u32,
             512,
         );
+    }
+
+    /// virtio-devices-2 N10: a request that takes long on the host holds
+    /// neither the kick nor the device's other queues. The bare device
+    /// serves the queue inside `queue_notify`, so there the kick takes the
+    /// whole five-second stall.
+    #[test]
+    fn a_slow_request_does_not_hold_the_kick() {
+        let mut f = Fixture::with_worker();
+        let (entered, stalled) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        *f.interrupt.stall.lock() = Some((entered, released));
+
+        compose_init(&mut f);
+        let kicked = Instant::now();
         f.submit();
-        assert_eq!(f.out_header().error, 0, "INIT must succeed");
+        assert!(
+            kicked.elapsed() < Duration::from_secs(1),
+            "the kick waited {:?} for the request",
+            kicked.elapsed()
+        );
+        stalled
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the worker serves the request");
+        assert_eq!(f.used_slot(0).0, 1, "the reply is on the used ring");
+
+        // While the request still runs: a kick of the other queue and the
+        // capability reads return at once.
+        let kicked = Instant::now();
+        f.fs.queue_notify(0);
+        assert_eq!(f.fs.device_type(), FS_DEVICE_TYPE);
+        assert!(kicked.elapsed() < Duration::from_secs(1));
+
+        release.send(()).unwrap();
+        f.fs.quiesce();
+        assert_eq!(*f.interrupt.notifies.lock(), vec![1]);
+        assert_eq!(f.out_header().error, 0, "INIT succeeds");
+        *f.interrupt.stall.lock() = None;
+        f.fs.resume_snapshot();
+
+        // The next request is served after the slow one.
+        let name = b"hello.txt\0";
+        f.request(Opcode::Lookup, 1, name);
+        f.chain(
+            std::mem::size_of::<InHeader>() as u32 + name.len() as u32,
+            256,
+        );
+        f.submit();
+        f.fs.quiesce();
+        assert_eq!(f.used_slot(1).0, 2);
+        assert_eq!(f.out_header().error, 0, "LOOKUP after the slow request");
+        f.fs.resume_snapshot();
     }
 
     #[test]
@@ -724,7 +823,7 @@ mod tests {
         f.fs.reset();
         f.mem = GuestMemory::from_ranges(&[(GuestAddress(0), 4 << 20)]).unwrap();
         f.submitted = 0;
-        Fixture::activate(&mut f.fs, &f.mem, &f.interrupt);
+        Fixture::activate(f.fs.as_mut(), &f.mem, &f.interrupt);
         submit_init(&mut f);
 
         let name = b"hello.txt\0";
@@ -927,7 +1026,7 @@ mod tests {
             fh: 0,
         };
         let mut f2 = Fixture {
-            fs: fs2,
+            fs: Box::new(fs2),
             mem,
             desc: 0x5000,
             avail: 0x6000,
