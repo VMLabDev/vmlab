@@ -919,7 +919,7 @@ mod tests {
         assert_eq!(streamed.remaining(), 0);
         assert!(largest_run <= STREAM_PIECE);
 
-        let reads = reads.into_inner();
+        let reads = reads.borrow();
         let largest = reads.iter().map(|&(_, len)| len).max().unwrap();
         assert!(largest <= STREAM_PIECE, "a read of {largest} bytes");
         let read: usize = reads.iter().map(|&(_, len)| len).sum();
