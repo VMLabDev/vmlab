@@ -519,6 +519,13 @@ the redacted description: it is never on an argv or in a file.
 
 ### 6.1 Template definition and build
 
+Local assets declared by a template or selected variant must use relative
+paths without `..` and resolve within the template root. This covers source
+images, `secure_boot_vars`, `m1n1`, `first_boot`, provision scripts, playbooks,
+and disk and media folders. The build checks symbolic links inside those
+folders too. Store files inherited from another template remain in the store.
+Provision scripts still run as trusted host code.
+
 The synthetic build lab keeps its playbook variables in memory on the host.
 Its recovery file records only the lab name. Build lab events stream live
 without an event history. Serial and hypervisor logs stay in the private
