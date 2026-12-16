@@ -760,13 +760,16 @@ These have no practical test, or were not confirmed.
   not check that the handle belongs to the inode (`456-460`). The guest can
   create setuid files and symlinks with any target on the host share. The
   server does not follow them, but host tools that read the share might.
-- N10. virtio-sound: playback pacing can be passed by the guest against
-  itself with a `period_bytes` of one frame (`tx_credit.saturating_sub`).
-  For an rx buffer whose capacity is not a multiple of the frame size the
-  status sits beyond the reported used length (`sound/mod.rs:712`, `839`).
-  `reset` clears `paused` (`971`). Sound has no `quiesce`, so whether
-  `advance` can run between the save of guest memory and the save of the
-  device state depends on the VMM code that was not read.
+- N10. Fixed in #2576. virtio-sound: a message in either direction pays
+  for all of its frames, into a debt the clock pays first, so a
+  `period_bytes` of one frame no longer passes the playback pacing. An rx
+  message is filled whole (a part frame as silence), so the status follows
+  the counted data, and one longer than `buffer_bytes` is refused unfilled.
+  `reset` keeps `paused`. Sound now has `quiesce`: the clock and queue
+  kicks are held until `resume_snapshot`. The VMM already paused the audio
+  clock before a running machine's save, but a snapshot load resets
+  devices, and that cleared `paused`. Tests check each case and fail
+  without the fix.
 - N11. Fixed in #2545. virtio-console now stages output under the same
   lock that protects descriptor consumption. The regression test resets
   the device on transmit completion and checks that the client receives
