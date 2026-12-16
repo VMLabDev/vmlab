@@ -888,6 +888,10 @@ impl Input for FakeCapabilities {
         Ok(())
     }
 
+    async fn pointer_in_frame(&self, _x: u32, _y: u32, _width: u32, _height: u32) -> Result<()> {
+        Ok(())
+    }
+
     async fn button(&self, _button: &str, _down: bool) -> Result<()> {
         Ok(())
     }
