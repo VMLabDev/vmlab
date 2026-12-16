@@ -174,6 +174,7 @@ pub fn qcode(evdev: u32) -> Option<&'static str> {
 }
 
 pub struct Input {
+    /// Guest key forwarding is active. The host grab is optional.
     pub grabbed: bool,
     pub buttons: u32,
     chord: BTreeSet<&'static str>,

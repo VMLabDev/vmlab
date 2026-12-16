@@ -416,7 +416,11 @@ says what was measured. The numbering continues the first review's notes.
   needs a file layer that fails one sync, which the crate does not have (as
   for N1). One guest flush also makes three `sync_all` calls (`:977`, `:995`
   and `:1499`), also when nothing changed.
-- N15. `copy_own_layer` copies a cluster with the zero flag as a cluster of
+- N15. **Fixed in #2569.** Overlay export and commit combine adjacent zero
+  mappings and preserve them as sparse zero flags on qcow2 v3. Partial
+  clusters, raw images and qcow2 v2 use ordinary writes where needed.
+  `s2_overlay_and_commit_preserve_sparse_zero_clusters` checks both paths.
+  Original finding follows. `copy_own_layer` copies a cluster with the zero flag as a cluster of
   written zeros (`ops.rs:469-482`, `qcow2/mod.rs:1314-1329`). `export_overlay`
   and `commit` use it. A disk that ran under QEMU can hold many zero-flag
   clusters (WRITE_ZEROES, F1). The result of a freeze export or a thaw is

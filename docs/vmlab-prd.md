@@ -1181,6 +1181,12 @@ For VNC, an explicit `viewer` in host config connects directly to the VNC unix s
 
 **Native viewer for vmlab-hv.** Machine status reports `hypervisor` as `qemu` or `vmlab`. For a vmlab-hv VM, `vmlab console` and `gui = true` on `up` and template builds prefer `vmlab-hv-viewer`, passing `--display <display.sock>` and `--machine <name>`. The binary comes from `host.vmlab_hv_viewer`, else beside the configured `host.vmlab_hv`, then on `PATH`. A missing binary prints an installation notice and falls back to the VNC selection above. `host.viewer_release_chord` optionally supplies `--release-chord`; otherwise the viewer keeps its default left Ctrl+Alt. The viewer waits for the display socket, reconnects across guest reboots, and selects shared memory under WSLg itself. QEMU viewers are unchanged, and `--tcp` explicitly selects the VNC bridge on either hypervisor. Screenshots and recording keep their existing shared-memory consumers.
 
+Clicking the native viewer enables keyboard input until the release chord
+or focus loss. If the desktop refuses capture, host shortcuts remain active
+and the guest receives keys delivered to the focused window. When the viewer
+cannot open a pidfd for the display server, it watches the socket alone and
+allows five seconds after disconnect for a replacement server to connect.
+
 Native clipboard sharing is off by default, including for `gui = true`.
 Only `vmlab console --clipboard` passes the lab socket and enables two-way
 text sharing for that window. Use `--clipboard=host-to-guest` or
