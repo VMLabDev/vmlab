@@ -261,7 +261,6 @@ impl CtlHandle {
     }
 
     /// Wait for the container's exit code (the `exited` event).
-    #[allow(dead_code)] // unused today; kept for ctl-channel API completeness
     pub async fn wait_exited(&self, timeout: Duration) -> Result<i32> {
         let mut rx = self.inner.exited.clone();
         let deadline = tokio::time::Instant::now() + timeout;

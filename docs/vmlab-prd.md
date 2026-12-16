@@ -1376,7 +1376,10 @@ supervisor pre-pulls images with `container.pull.*` progress
 events before spawning the lab daemon. Readiness is two-stage — process
 started, then the first passing healthcheck (when declared) — and gates
 `depends_on` waves. Events `container.starting/ready/stopped/crashed/unhealthy`
-are bindable with `on {}`. The stop ladder mirrors VMs: in-guest stop signal +
+are bindable with `on {}`. After the micro-VM exits, the daemon waits up to
+five seconds for that run's exit code or ctl channel closure. Unless a stop
+was requested, zero means a clean exit and a missing or nonzero code means
+a crash. The stop ladder mirrors VMs: in-guest stop signal +
 grace, then guest shutdown, then kill. Container stdout/stderr is the serial
 console log (`vmlab container logs [-f]`). The guest decides how much it
 writes there, so the host bounds both ends: vmlab-hv keeps a serial log under
