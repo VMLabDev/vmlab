@@ -1470,7 +1470,7 @@ async fn udp_flow_table_reuses_entries_and_expires_idle_ones() {
 fn guarded(
     pinger: Arc<dyn Pinger>,
     host: Vec<Ipv4Addr>,
-    exposed: Vec<u16>,
+    exposed: Vec<(MacAddr, u16)>,
 ) -> (Arc<NatEngine>, mpsc::Receiver<Bytes>) {
     let (engine, rx) = unguarded(pinger);
     let host: std::collections::HashSet<Ipv4Addr> = host.into_iter().collect();
@@ -1529,7 +1529,7 @@ async fn isolation_resets_tcp_to_a_host_interface_address() {
 async fn isolation_admits_an_exposed_host_service() {
     let addr = tcp_echo_server().await;
     let dst = (Ipv4Addr::LOCALHOST, addr.port());
-    let (engine, mut rx) = guarded(stub_pinger(), Vec::new(), vec![addr.port()]);
+    let (engine, mut rx) = guarded(stub_pinger(), Vec::new(), vec![(GUEST_MAC, addr.port())]);
     guest_tcp(&engine, 40102, dst, 1000, 0, TCP_SYN, b"", &[]).await;
     let t = recv_tcp(&mut rx).await;
     assert_eq!(t.flags & (TCP_SYN | TCP_ACK), TCP_SYN | TCP_ACK, "{t:?}");

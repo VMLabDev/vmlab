@@ -19,7 +19,7 @@ use bytes::Bytes;
 use crate::config::model::{L4Proto, MacAddr};
 use crate::net::frame::{ETHERTYPE_IPV4, EthView, IPPROTO_TCP, Ipv4View, TcpView, eth_build};
 use crate::net::gateway::GatewayHandle;
-use crate::net::nat::guard::FlowKind;
+use crate::net::nat::guard::{FlowKind, HostServices};
 use crate::net::nat::{HostGuard, NatConfig, NatEngine};
 use crate::net::router::Router;
 use crate::net::rules::{RuleSet, Verdict};
@@ -36,7 +36,7 @@ pub struct SegmentServices {
     /// rewriting a gateway address onto one: what a segment without egress
     /// admits, and what the engine's guard lets through to `127.0.0.1`,
     /// under worktree isolation (§21.4) and outside it (§9.7).
-    host_services: Arc<Mutex<Vec<u16>>>,
+    host_services: HostServices,
     /// Active runtime port forwards: rule id → task handle.
     pub forwards: Mutex<Vec<(u64, tokio::task::JoinHandle<()>)>>,
 }
@@ -163,7 +163,7 @@ impl SegmentServices {
                 host_services.clone(),
                 Box::new(move |dst, kind| {
                     let (proto, port) = match kind {
-                        FlowKind::Tcp { port } => (L4Proto::Tcp, Some(port)),
+                        FlowKind::Tcp { port, .. } => (L4Proto::Tcp, Some(port)),
                         FlowKind::Udp { port } => (L4Proto::Udp, Some(port)),
                         FlowKind::Icmp => (L4Proto::Icmp, None),
                     };
@@ -189,7 +189,8 @@ impl SegmentServices {
 /// frames. No extra switch port is needed — the gateway already has one.
 ///
 /// `admit` is `None` for a segment with egress. Otherwise only frames to a
-/// host loopback TCP port it lists reach the engine; the rest are dropped,
+/// host loopback TCP port listed for their source MAC reach the engine.
+/// Other frames are dropped,
 /// as they were before a segment without egress had an engine at all.
 ///
 /// Every frame is offered to `router` first: one for a connected peer
@@ -200,7 +201,7 @@ fn spawn_nat(
     gw_mac: MacAddr,
     mtu: u16,
     rules: Arc<Mutex<RuleSet>>,
-    admit: Option<Arc<Mutex<Vec<u16>>>>,
+    admit: Option<HostServices>,
     (router, segment): (&Arc<Router>, &str),
 ) -> Arc<NatEngine> {
     let (out_tx, mut out_rx) = tokio::sync::mpsc::channel::<Bytes>(1024);
@@ -265,13 +266,14 @@ fn spawn_nat(
 
 /// Whether an off-segment frame is TCP to one of `ports` on the host's
 /// loopback — where a `redirect` has already rewritten it to (§9.9).
-fn is_host_service(frame: &[u8], ports: &[u16]) -> bool {
-    EthView::parse(frame)
-        .filter(|eth| eth.ethertype() == ETHERTYPE_IPV4)
-        .and_then(|eth| Ipv4View::parse(eth.payload()))
-        .filter(|ip| ip.dst().is_loopback() && ip.proto() == IPPROTO_TCP)
+fn is_host_service(frame: &[u8], ports: &[(MacAddr, u16)]) -> bool {
+    let Some(eth) = EthView::parse(frame).filter(|eth| eth.ethertype() == ETHERTYPE_IPV4) else {
+        return false;
+    };
+    Ipv4View::parse(eth.payload())
+        .filter(|ip| ip.dst() == Ipv4Addr::LOCALHOST && ip.proto() == IPPROTO_TCP)
         .and_then(|ip| TcpView::parse(ip.payload()))
-        .is_some_and(|tcp| ports.contains(&tcp.dst_port()))
+        .is_some_and(|tcp| ports.contains(&(eth.src_mac(), tcp.dst_port())))
 }
 
 fn wrap_eth(src: MacAddr, dst: MacAddr, ipv4: &[u8]) -> Bytes {
@@ -296,24 +298,27 @@ pub fn preinstall_rules(
 }
 
 impl SegmentServices {
-    /// Let guests reach host loopback TCP `port`, also when the segment has
+    /// Let one guest NIC reach host loopback TCP `port`, also when the segment has
     /// no egress or runs under worktree isolation. The caller installs the
     /// `redirect` that rewrites a gateway address onto it; this only stops
     /// the missing egress, or the engine's host guard, dropping it.
-    pub fn expose_host_service(&self, port: u16) {
+    pub fn expose_host_service(&self, mac: MacAddr, port: u16) {
         let mut ports = self.host_services.lock_recover();
-        if !ports.contains(&port) {
-            ports.push(port);
-        }
+        ports.retain(|&(_, p)| p != port);
+        ports.push((mac, port));
     }
 
     pub fn withdraw_host_service(&self, port: u16) {
-        self.host_services.lock_recover().retain(|&p| p != port);
+        self.host_services.lock_recover().retain(|&(_, p)| p != port);
     }
 
     #[cfg(test)]
     pub(crate) fn host_service_ports(&self) -> Vec<u16> {
-        self.host_services.lock_recover().clone()
+        self.host_services
+            .lock_recover()
+            .iter()
+            .map(|&(_, port)| port)
+            .collect()
     }
 
     /// Prime the NAT engine's IP → MAC table. Forwards to a guest that has
@@ -467,7 +472,11 @@ pub(in crate::labd) mod tests {
     /// Redirect gateway:445 onto `port` on the host's loopback, the way the
     /// lab runtime points a share's segment at its `smbd`.
     fn redirect_445(services: &SegmentServices, port: u16) {
-        services.rules.lock_recover().add_redirect(RedirectRule {
+        services.rules.lock_recover().add_redirect(gateway_rule(port));
+    }
+
+    fn gateway_rule(port: u16) -> RedirectRule {
+        RedirectRule {
             from: HostPort {
                 ip: GW_IP,
                 port: Some(445),
@@ -478,7 +487,7 @@ pub(in crate::labd) mod tests {
             },
             proto: None,
             span: (0, 0),
-        });
+        }
     }
 
     /// A guest's SYN to `dst`:`port`.
@@ -513,6 +522,37 @@ pub(in crate::labd) mod tests {
             .is_ok()
     }
 
+    #[tokio::test]
+    async fn another_nic_cannot_connect_directly_to_a_machine_service() {
+        let owner = MacAddr([2, 0, 0, 0, 0, 11]);
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let direct = syn(Ipv4Addr::LOCALHOST, port);
+        assert!(!is_host_service(&direct, &[(owner, port)]));
+        assert!(is_host_service(&direct, &[(GUEST_MAC, port)]));
+
+        for isolated in [false, true] {
+            let (services, _gw, mut guest) = segment_isolated(true, isolated);
+            services
+                .rules
+                .lock_recover()
+                .add_redirect_from(owner, gateway_rule(port));
+            services.expose_host_service(owner, port);
+            guest.tx.send(direct.clone()).await.unwrap();
+            let flags = first_tcp_flags(&mut guest).await;
+            assert_ne!(flags & crate::net::frame::TCP_RST, 0, "isolated={isolated}");
+
+            // Even a declared redirect to the same port cannot widen access.
+            redirect_445(&services, port);
+            guest.tx.send(syn(GW_IP, 445)).await.unwrap();
+            let flags = first_tcp_flags(&mut guest).await;
+            assert_ne!(flags & crate::net::frame::TCP_RST, 0, "isolated={isolated}");
+        }
+        assert!(!accepted(&listener).await);
+    }
+
     /// A share on a segment without `nat` must still reach the lab's `smbd`:
     /// gateway:445 is redirected to a host loopback port, and the segment's
     /// missing egress does not drop it.
@@ -525,7 +565,7 @@ pub(in crate::labd) mod tests {
         let (services, _gw, guest) = segment(false);
         assert!(services.nat.is_none(), "no egress engine without nat");
         redirect_445(&services, port);
-        services.expose_host_service(port);
+        services.expose_host_service(GUEST_MAC, port);
 
         guest.tx.send(syn(GW_IP, 445)).await.unwrap();
         assert!(
@@ -561,7 +601,7 @@ pub(in crate::labd) mod tests {
         let port = smbd.local_addr().unwrap().port();
         let (services, _gw, guest) = segment_isolated(true, true);
         redirect_445(&services, port);
-        services.expose_host_service(port);
+        services.expose_host_service(GUEST_MAC, port);
 
         guest.tx.send(syn(GW_IP, 445)).await.unwrap();
         assert!(accepted(&smbd).await, "gateway:445 never reached smbd");

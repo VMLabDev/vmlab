@@ -83,11 +83,11 @@ impl SmbRoute {
                     ip: std::net::Ipv4Addr::LOCALHOST,
                     port: Some(port),
                 },
-                proto: None,
+                proto: Some(crate::config::model::L4Proto::Tcp),
                 span: (0, 0),
             },
         );
-        self.services.expose_host_service(port);
+        self.services.expose_host_service(mac, port);
         self.active = Some((id, port));
     }
 
@@ -11272,11 +11272,11 @@ lab "t" {
     }
 
     fn smb_redirects_to(services: &super::super::netservices::SegmentServices, port: u16) -> bool {
-        services.rules.lock().unwrap().redirects_onto(
-            std::net::Ipv4Addr::LOCALHOST,
-            crate::config::model::L4Proto::Tcp,
-            Some(port),
-        )
+        services
+            .rules
+            .lock()
+            .unwrap()
+            .has_sourced_target(std::net::Ipv4Addr::LOCALHOST, port)
     }
 
     #[tokio::test]
