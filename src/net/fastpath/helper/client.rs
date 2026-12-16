@@ -195,14 +195,14 @@ impl RemoteXdp {
         )
     }
 
-    pub(crate) fn release(&self, ifindex: u32) {
-        let _ = self.broker.done(
+    pub(crate) fn release(&self, ifindex: u32) -> Result<()> {
+        self.broker.done(
             Request::XdpRelease {
                 engine: self.engine,
                 ifindex,
             },
             &[],
-        );
+        )
     }
 
     pub(crate) fn insert_mac(&self, mac: [u8; 6], tag: u32) -> Result<()> {
