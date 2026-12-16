@@ -667,22 +667,17 @@ fn process_tx(shared: &Arc<Mutex<Shared>>, clients: &mut [Option<UnixStream>], p
             if used_any && used_needs_interrupt(q, mem) {
                 irq = sh.interrupt.clone().map(|irq| (irq, queue));
             }
+            // Reset must see all output from the descriptors we consumed.
+            if connected {
+                sh.ports[port as usize - 1].tx_stage.extend_from_slice(&out);
+            }
         }
         if let Some((irq, queue)) = irq {
             irq.notify_queue(queue);
         }
         // Port 0 has no host side: its output is always discarded.
-        if port >= 1 {
-            let i = port as usize - 1;
-            if clients[i].is_some() {
-                {
-                    let mut sh = lock(shared);
-                    sh.ports[i].tx_stage.extend_from_slice(&out);
-                }
-                if let Some(client) = clients[i].as_mut() {
-                    flush_tx(shared, i, client);
-                }
-            }
+        if port >= 1 && let Some(client) = clients[port as usize - 1].as_mut() {
+            flush_tx(shared, port as usize - 1, client);
         }
         if !blocked
             || out.is_empty()
