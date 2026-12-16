@@ -150,8 +150,12 @@ pub fn one(data: &[u8]) {
             11 => Resettable::reset(&mut ide).expect("reset"),
             12 => {
                 let saved = ide.save_state().expect("save the controller");
-                ide.restore_state(&saved)
-                    .expect("restore what the controller saved");
+                if let Err(error) = ide.restore_state(&saved) {
+                    panic!(
+                        "restore what the controller saved: {error}: {}",
+                        String::from_utf8_lossy(&saved)
+                    );
+                }
                 assert_eq!(
                     ide.save_state().expect("save again"),
                     saved,
