@@ -102,7 +102,11 @@ SRC
     while it ran; dropped once it stops). With `--json` they are the
     `pending` list, `machine` and `reason` pairs, and `config_digest` is the
     digest of the file the daemon last loaded or reloaded. Every machine not
-    in `pending` runs that file.
+    in `pending` runs that file. `host_stale` is true when host settings or
+    guest profiles differ from those loaded at daemon startup or cannot be
+    read. Fix any file errors first. The next `up`, `pull`, start or restart
+    replaces an idle daemon. If machines are running, run `vmlab down` first.
+    Let downloads and other operations finish before retrying.
   DOC
 
   h3 "Machines"

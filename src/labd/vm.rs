@@ -551,6 +551,14 @@ impl VmInstance {
         self
     }
 
+    pub(super) fn with_lab_host(
+        mut self: Arc<Self>,
+        host: crate::config::host::HostConfig,
+    ) -> Arc<Self> {
+        Arc::get_mut(&mut self).expect("sole owner").host_config = Arc::new(move || host.current());
+        self
+    }
+
     pub(super) fn with_automatic_hypervisor(
         mut self: Arc<Self>,
         host: Option<crate::config::host::HostConfig>,
@@ -1174,7 +1182,7 @@ impl VmInstance {
     /// host probe, so it happens here rather than in the argv builder
     /// (ADR-0008). A name this host lacks warns here, once per start.
     fn render_plan(&self, t: &TemplateParts) -> Result<qemu::hostgpu::RenderPlan> {
-        let host = crate::config::host::HostConfig::load_default()?;
+        let host = (self.host_config)()?;
         let plan = qemu::hostgpu::render_plan(
             t.resolved.gpu.as_ref(),
             Some(&t.resolved.arch),

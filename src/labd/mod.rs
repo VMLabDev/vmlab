@@ -131,7 +131,7 @@ async fn run_async(lab: String, root: PathBuf) -> Result<()> {
     crate::net::fastpath::init(host_cfg.fastpath);
 
     let profiles = crate::profiles::ProfileSet::load_default()?;
-    let runtime = LabRuntime::build(config, event_log, &profiles).await?;
+    let runtime = LabRuntime::build_with_host(config, event_log, &profiles, host_cfg).await?;
 
     // Worktree isolation (PRD §21.4) was decided as the runtime was built;
     // say so once, where the lab's history keeps it.
@@ -181,7 +181,7 @@ async fn run_async(lab: String, root: PathBuf) -> Result<()> {
     let wd_lab = runtime.clone();
     let watchdog = crate::config::host::spawn_disk_watchdog(
         wd_path.clone(),
-        host_cfg.disk_low_percent,
+        runtime.host_cfg.disk_low_percent,
         std::time::Duration::from_secs(60),
         tasks.cancel_token(),
         move |free| {
@@ -543,6 +543,17 @@ async fn run_playbook(
 impl Handler<LabRequest> for LabdHandler {
     async fn handle(&self, req: LabRequest, stream: &Streamer) -> Result<Value, CommandError> {
         let lab = &self.lab;
+        // Also cover direct protocol clients and edits since the CLI read status.
+        if matches!(
+            req,
+            LabRequest::Up { .. }
+                | LabRequest::Pull { .. }
+                | LabRequest::Reload {}
+                | LabRequest::MachineStart { .. }
+                | LabRequest::MachineRestart { .. }
+        ) {
+            lab.check_host_inputs()?;
+        }
         match req {
             LabRequest::Ping {} => Ok(json!("pong")),
             // The wire form of the status projection (ADR-0004); every surface

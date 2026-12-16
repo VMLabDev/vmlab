@@ -160,6 +160,15 @@ A present path must resolve to a readable regular file. Each entry in
 `trusted_template_repositories` must name an explicit registry and an untagged
 repository or namespace ending in `/`. Wildcards are invalid.
 
+The lab daemon compares the parsed host settings and guest profile set with
+its startup copies. Status reports only a `host_stale` flag for this check,
+including when either input cannot be loaded. On a change, the boot and pull
+verbs of §7.1 replace an idle daemon. They refuse while machines, downloads
+or other work keep it busy. Finish the work and run `vmlab down` for a live
+lab before retrying. A live lab-file reload cannot change these inputs.
+VM launch and template repository trust checks reject a host configuration
+that has changed since lab startup.
+
 `apple_smc_osk` has no default and accepts only an inline
 string of exactly 64 printable ASCII characters. Obtain it from your own Apple
 hardware using the public `smc_read` approach to read `OSK0` then `OSK1`, and
@@ -2522,6 +2531,10 @@ refuses with no escape. That includes a guest too slow to answer the flush:
 when the guest's watch has not reported within the flush's bound, its latest
 writes are unknown, so the capture refuses and says so rather than freezing a
 tree without them. The discard flag does not apply to capture.
+Unless discard was requested, restore checks the guest watch again at
+suspension and refuses a late save or lost watch coverage. Reload waits
+until restore has put the syncer back. The final drain is the cutoff for
+guest edits. It does not freeze guest processes.
 
 **A stop takes a last pass, and `destroy` asks first.** `down` stops a machine's
 syncer ahead of the machine, so the syncer takes a last pass while the guest
