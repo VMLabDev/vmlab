@@ -2452,8 +2452,9 @@ async fn pass(
             .scan_ledgers(ledger, pending.host_dirty, pending.guest_dirty);
     let cap = workspace.max_file_bytes;
     let resolved = pending.resolved.clone();
+    let windows = guest.windows_names() || workspace.preconditions.windows;
     let (scan, ignores) = tokio::task::spawn_blocking(move || {
-        host_scan_resolving(&root, &host_ledger, cap, &resolved)
+        host_scan_resolving(&root, &host_ledger, cap, &resolved, windows)
     })
     .await
     .map_err(|e| anyhow::anyhow!("the workspace scan panicked: {e}"))?

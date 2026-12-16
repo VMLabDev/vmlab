@@ -117,19 +117,21 @@ pub struct GuestProbe {
     pub locks: BTreeSet<String>,
 }
 
+#[cfg(test)]
+pub fn host_scan(root: &Path, ledger: &Ledger, max_file_bytes: u64) -> Result<(HostScan, Ignores)> {
+    host_scan_resolving(root, ledger, max_file_bytes, &BTreeMap::new(), false)
+}
+
 /// Walk the host tree, applying the ignore rules as the descent learns them.
 ///
 /// Blocking, deliberately: it is filesystem work, and the caller runs it off
 /// the runtime rather than pretending otherwise.
-pub fn host_scan(root: &Path, ledger: &Ledger, max_file_bytes: u64) -> Result<(HostScan, Ignores)> {
-    host_scan_resolving(root, ledger, max_file_bytes, &BTreeMap::new())
-}
-
 pub fn host_scan_resolving(
     root: &Path,
     ledger: &Ledger,
     max_file_bytes: u64,
     resolved: &BTreeMap<String, Winner>,
+    windows: bool,
 ) -> Result<(HostScan, Ignores)> {
     let mut ignores = Ignores::new();
     let mut scan = HostScan::default();
@@ -190,6 +192,15 @@ pub fn host_scan_resolving(
                     // its presence is what defers `.git`'s mutable set.
                     scan.locks.insert(rel);
                 }
+                continue;
+            }
+            // A Windows separator or stream delimiter would address a
+            // different object. Refuse the directory before descending.
+            if windows && super::ignore::validate_entry_name(name, true).is_err() {
+                scan.skipped.push(Skip {
+                    path: rel,
+                    why: "host: Windows cannot represent this name literally".into(),
+                });
                 continue;
             }
             let side = Side::new(meta.len(), mtime_ns(&meta));
@@ -269,10 +280,15 @@ pub async fn probe_guest(
     max_file_bytes: u64,
 ) -> GuestProbe {
     let mut probe = GuestProbe::default();
+    // The ledger can still name paths that the host scan refused.
+    let windows = files.windows_names();
     let stats: Vec<(String, Result<Option<crate::labd::vm_agent::Attrs>>)> =
         futures::stream::iter(paths.iter().cloned())
             .map(|rel| async move {
-                let attrs = files.lstat(&join_guest(guest_root, &rel)).await;
+                let attrs = match super::ignore::validate_relative_path(&rel, windows) {
+                    Ok(()) => files.lstat(&join_guest(guest_root, &rel)).await,
+                    Err(e) => Err(e),
+                };
                 (rel, attrs)
             })
             .buffered(PROBE_WINDOW)

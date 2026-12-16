@@ -606,6 +606,7 @@ Templates are distributable through standard OCI registries (GHCR, Docker Hub, H
 - **Registry limits.** Template and container pulls refuse a compressed layer total above `u64::MAX` bytes. Automatic versioning refuses a build when the next counter would exceed `u64::MAX`.
 - **Layout.** Config blob = template metadata (the recorded hardware, profile, agent version and wscript-surface version from `template.wcl`). Layers = the qcow2, **chunked**.
 - **Chunking.** The qcow2 is split into fixed-size chunks — **default 512 MiB, configurable** — each pushed as one ordered layer blob with a chunk media type, compressed (zstd). Manifest annotations record chunk count, chunk size, total size, and the digest of the assembled image; pull reassembles in order and verifies the whole-image digest before installing to the store. Sizing rationale: GHCR (the expected primary home for templates) enforces a 10 GB per-layer limit *and* a 10-minute per-upload timeout — the timeout, not the size cap, is the binding constraint on realistic upstream bandwidth, and 512 MiB clears it with wide margin while keeping parallel transfer and chunk-granularity retry/resume cheap.
+- **Chunk transfers.** Push streams each compressed chunk from disk on every attempt. Pull streams it to disk, refuses chunks over 1 GiB and stops if the response exceeds the declared compressed size. Each chunk must match its declared length and digest before assembly.
 - **Manifest integrity.** Template pulls verify the digest of each manifest fetched by digest and each config blob before parsing it. A base manifest must list each variant name at most once.
 - **Multi-arch.** A registry tag may resolve through an **OCI image index** keyed by platform arch — mapping the store's `arch` dimension onto OCI's native multi-platform mechanism. Consistent with §6.2, arch is always explicit: `pull` requires `--arch` (or an unambiguous single-arch manifest) and never silently assumes the host arch.
   The supervisor serializes index publication per repository. A push conditionally creates or replaces each index and moving alias, rereading and merging on conflict for up to three attempts. Concurrent publication from different supervisors requires a registry that honors HTTP write preconditions.
@@ -2294,6 +2295,10 @@ with owner read and write access plus the guest's read and execute bits
 umask applies at creation, including when replacing an existing file.
 
 #### Windows costs vmlab three actions
+
+Before transfer to Windows, the syncer reports and skips host names containing
+a backslash or colon, including the subtree under such a directory. Windows
+would interpret them as a path separator or an alternate data stream delimiter.
 
 Each is a precondition of the *mechanism* — a different category from "the
 toolchain is the author's `provision {}`" — so vmlab does them rather than

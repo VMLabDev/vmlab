@@ -768,9 +768,8 @@ that the lead should know about.
   repository. Conditional version, variant and alias writes retry from
   fresh reads on HTTP 409 or 412. A loopback test races both tags.
   Across supervisors the registry must honor write preconditions.
-- N9. `put_blob_file` reads a whole chunk into memory and `put_blob` clones
-  it for each attempt (`src/oci/client.rs:1614-1654`), so a push holds twice
-  the chunk size, 1 GiB at the default.
+- N9. Fixed in #2544. Each PUT attempt streams the chunk from a freshly
+  opened file with a known length, including rate-limited uploads.
 - N10. Fixed in #2367. `Reference::parse` checks the registry host, port,
   repository segments and tag before constructing request paths. Search
   skips malformed catalog names and tags before requesting manifests.
