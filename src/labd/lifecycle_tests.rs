@@ -2659,6 +2659,33 @@ async fn readiness_times_out_at_the_machines_own_budget() {
 
 // ---- container exit handling ------------------------------------------------
 
+/// The fake writes the final ctl line and ends the process in the same turn.
+/// The monitor must account for that line even if the reader has yet to run.
+#[tokio::test]
+async fn container_exit_classification_includes_the_final_ctl_line() {
+    let dirs = Dirs::new();
+    let (ctr, _hv) = container(
+        &dirs,
+        WORKLOAD,
+        Script {
+            agent: false,
+            runs: vec![
+                Run::container_exits(Duration::ZERO, 0),
+                Run::container_exits(Duration::ZERO, 17),
+            ],
+            ..Script::default()
+        },
+    );
+    for (code, reason) in [(0, StopReason::GuestInitiated), (17, StopReason::Crashed)] {
+        let (cbs, mut observed) = callbacks();
+        start_container(&ctr, cbs).await.expect("start");
+        let exit = observed.exit().await;
+        assert_eq!(exit.reason, reason);
+        assert_eq!(exit.status, format!("Some({code})"));
+        assert_eq!(ctr.last_exit().await, Some(code));
+    }
+}
+
 /// A crash is observable but never rescued: the container settles to stopped,
 /// and neither lifecycle payload advertises a daemon-owned respawn.
 #[tokio::test]
