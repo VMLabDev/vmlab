@@ -510,17 +510,38 @@ fn copy_own_layer(
 ) -> Result<()> {
     let cluster = src.cluster_size_bytes();
     let size = src.size();
+    // Adjacent zero flags can together cover a larger destination cluster.
+    let mut zeros = 0..0;
     src.for_each_own_cluster(&mut |src, guest_cluster| {
         check()?;
         let offset = guest_cluster * cluster;
         if offset >= size {
             return Ok(()); // vmstate area never belongs in the copy
         }
-        let mut buf = vec![0u8; cluster.min(size - offset) as usize];
+        let len = cluster.min(size - offset);
+        let zero = src.is_zero_mapping(offset)?;
+        // Bound work between cancellation checks at a multiple of every
+        // supported qcow2 cluster size (up to 2 MiB).
+        if !zeros.is_empty() && (!zero || offset != zeros.end || offset.is_multiple_of(2 << 20)) {
+            dest.write_zeroes_at(zeros.start, zeros.end - zeros.start)?;
+            zeros = 0..0;
+        }
+        if zero {
+            if zeros.is_empty() {
+                zeros.start = offset;
+            }
+            zeros.end = offset + len;
+            return Ok(());
+        }
+        let mut buf = vec![0u8; len as usize];
         src.read_at(offset, &mut buf)?;
         dest.write_at(offset, &buf)?;
         Ok(())
-    })
+    })?;
+    if !zeros.is_empty() {
+        dest.write_zeroes_at(zeros.start, zeros.end - zeros.start)?;
+    }
+    Ok(())
 }
 
 /// Create a qcow2-internal snapshot on a powered-off image (disk-only, like
