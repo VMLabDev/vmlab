@@ -1476,7 +1476,7 @@ fn guarded(
     let host: std::collections::HashSet<Ipv4Addr> = host.into_iter().collect();
     engine.set_guard(Arc::new(super::HostGuard::with_source(
         Arc::new(std::sync::Mutex::new(exposed)),
-        Box::new(move || host.clone()),
+        Box::new(move || Some(host.clone())),
     )));
     (engine, rx)
 }

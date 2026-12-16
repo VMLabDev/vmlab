@@ -140,11 +140,14 @@ page guide_networking {
     refuses every new flow to the host: `127.0.0.0/8`, `0.0.0.0/8`, and
     every address and broadcast address on a host interface, re-read at most
     once a second so a VPN or a renewed lease is covered from the next flow.
+    NAT also refuses IPv4 multicast (`224.0.0.0/4`), which can reach host
+    listeners. If the interface list cannot be read, NAT refuses all new
+    flows until the next successful read.
     A refused TCP connect gets a reset; UDP and ICMP are dropped silently.
     The only exception is TCP to `127.0.0.1` on the lab's own smbd port,
     which the gateway's port-445 redirect uses for
     [shared folders](guide_shares). The gateway's own DNS and DHCP never
-    pass through NAT and keep working, and so does the internet. A
+    pass through NAT and keep working. A
     `redirect {}` onto a host address is refused like any other flow. For
     one onto `127.x` or `0.0.0.0`, `vmlab up` prints a warning and the lab
     daemon logs it at start.
