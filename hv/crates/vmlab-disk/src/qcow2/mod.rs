@@ -14,6 +14,8 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::raw::RawImage;
 use crate::{DiskImage, Error, Format, ReadTarget, Result, SnapshotInfo};
@@ -171,6 +173,9 @@ pub struct Qcow2Image {
     path: PathBuf,
     read_only: bool,
     poisoned: bool,
+    // A failed sync can lose even uncached guest data. A stepped flush
+    // reports failure from its job without calling flush_continue.
+    sync_failed: Arc<AtomicBool>,
     snapshot_mutating: bool,
 
     version: u32,
@@ -580,6 +585,7 @@ impl Qcow2Image {
             path: path.to_path_buf(),
             read_only,
             poisoned: false,
+            sync_failed: Arc::default(),
             snapshot_mutating: false,
             version,
             cluster_bits,
@@ -725,11 +731,17 @@ impl Qcow2Image {
         Ok(())
     }
 
+    fn sync_data(file: &File, failed: &AtomicBool) -> std::io::Result<()> {
+        file.sync_data().inspect_err(|_| {
+            failed.store(true, Ordering::Relaxed);
+        })
+    }
+
     /// Make every write to the image file durable: its data and its length,
     /// which is what the image needs (`fdatasync`, as QEMU syncs an image;
     /// card #1625). A full `fsync` writes the inode's times too.
     fn sync_file(&mut self) -> Result<()> {
-        self.file.sync_data()?;
+        Self::sync_data(&self.file, &self.sync_failed)?;
         self.synced_writes = self.writes;
         #[cfg(test)]
         {
@@ -742,7 +754,9 @@ impl Qcow2Image {
     /// The sync of a flush in steps: it covers every write so far.
     fn sync_job(&mut self) -> Result<crate::SyncJob> {
         self.sync_mark = self.writes;
-        Ok(crate::SyncJob::file(self.file.try_clone()?))
+        let file = self.file.try_clone()?;
+        let failed = Arc::clone(&self.sync_failed);
+        Ok(crate::SyncJob::new(move || Self::sync_data(&file, &failed)))
     }
 
     /// The caller ran the last `sync_job` without an error.
@@ -1152,8 +1166,8 @@ impl Qcow2Image {
         self.begin_write()?;
         // Refblocks first (their location comes from the refcount table),
         // then the refcount table, the L1, the L2s and the header.
-        // Each table is marked clean only after its write succeeded, so a
-        // failed flush can be retried.
+        // Clean means written. Write failures can be retried, but a sync
+        // failure prevents further writes and flushes on this handle.
         for (index, block) in self.refblock_cache.dirty() {
             let host = self.refblock_host(index)?;
             self.write_file(host, &block)?;
@@ -1224,6 +1238,7 @@ impl Qcow2Image {
     /// Persist the dirty marker before the first data or metadata write.
     /// Version 2 has no incompatible-feature word.
     fn begin_write(&mut self) -> Result<()> {
+        self.check_sync()?;
         if self.write_started {
             return Ok(());
         }
@@ -1312,7 +1327,15 @@ impl Qcow2Image {
         put64(hc, 64, self.snapshots_offset);
     }
 
+    fn check_sync(&self) -> Result<()> {
+        if self.sync_failed.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("previous qcow2 sync failed").into());
+        }
+        Ok(())
+    }
+
     fn check_writable(&self) -> Result<()> {
+        self.check_sync()?;
         if self.poisoned {
             return Err(Error::Unsupported(
                 "snapshot change failed; reopen the image before writing".into(),
@@ -1445,6 +1468,7 @@ impl Qcow2Image {
             path: path.to_path_buf(),
             read_only: false,
             poisoned: false,
+            sync_failed: Arc::default(),
             snapshot_mutating: false,
             version: 3,
             cluster_bits,
@@ -1781,6 +1805,7 @@ impl DiskImage for Qcow2Image {
     /// table: it can only evict one, which the second phase sees.
     fn flush_start(&mut self) -> Result<crate::FlushStep> {
         self.flush_phase = FlushPhase::Idle;
+        self.check_sync()?;
         // An image that nothing wrote to since it was opened has nothing
         // to make durable, and its first flush would otherwise mark it
         // dirty with a sync of its own on the caller's thread.
@@ -1794,6 +1819,7 @@ impl DiskImage for Qcow2Image {
     }
 
     fn flush_continue(&mut self) -> Result<crate::FlushStep> {
+        self.check_sync()?;
         let phase = std::mem::take(&mut self.flush_phase);
         if phase == FlushPhase::Idle {
             return Ok(crate::FlushStep::Done);
@@ -2652,6 +2678,47 @@ mod tests {
         let mut buf = vec![0u8; len];
         reopened.read_at(offset, &mut buf).expect("read back");
         buf
+    }
+
+    #[test]
+    fn failed_sync_prevents_false_success_on_retry() {
+        use crate::FlushStep;
+
+        for (stepped, mappings) in [(false, false), (true, false), (true, true)] {
+            let (_dir, mut img) = testsupport::blank(8 << 20);
+            img.write_at(0, &[0x61; 512]).unwrap();
+            if mappings {
+                let FlushStep::Sync(job) = img.flush_start().unwrap() else {
+                    panic!("expected refcount sync");
+                };
+                job.run().unwrap();
+            }
+
+            // Accept the phase's writes but lose them and fail fdatasync.
+            // Restore the real file before retrying so only one sync fails.
+            let sink = OpenOptions::new().write(true).open("/dev/null").unwrap();
+            let original = std::mem::replace(&mut img.file, sink);
+            if stepped {
+                let step = if mappings {
+                    img.flush_continue()
+                } else {
+                    img.flush_start()
+                };
+                let FlushStep::Sync(job) = step.unwrap() else {
+                    panic!("expected sync job");
+                };
+                job.run().unwrap_err();
+            } else {
+                assert!(matches!(img.flush(), Err(Error::Io(_))));
+            }
+            img.file = original;
+            assert!(img.flush().is_err());
+            assert!(img.flush_start().is_err());
+            assert!(img.write_at(0, &[0x62; 512]).is_err());
+            let path = img.path.clone();
+            drop(img);
+            assert!(Qcow2Image::open(&path, true).unwrap().is_dirty());
+        }
     }
 
     #[test]

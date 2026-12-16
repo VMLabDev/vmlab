@@ -77,6 +77,11 @@ header, and syncs again. A new L2 table is written whole (zeros, or a copy of
 a shared table) when it is allocated, so the first sync makes it durable
 before any L1 entry points at it.
 
+A failed sync can lose writes that the image no longer holds in memory,
+including guest data and evicted tables. Both direct and stepped flushes
+remember a sync error for the lifetime of the open image (#2521). Later
+writes and flushes fail, and close skips clearing the dirty marker.
+
 Snapshot apply (#2485) writes a complete replacement L1 to fresh clusters,
 even when the snapshot fits in the old table. The first sync covers the
 replacement and its references. The header publishes the new offset, L1
