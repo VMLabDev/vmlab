@@ -149,7 +149,7 @@ impl TemplateConfig {
             accel: meta.accel.map(|a| a.as_str().to_string()),
             board: meta.board.map(|b| b.as_str().to_string()),
             created: meta.created.to_rfc3339(),
-            origin: meta.origin.clone(),
+            origin: meta.origin.as_deref().map(crate::template::meta::public_origin),
             registry: meta.registry.clone(),
             sha256: meta.sha256.clone(),
             first_boot_script: meta.first_boot_script.clone(),
@@ -558,6 +558,18 @@ mod tests {
             .into_meta(Some("ghcr.io/owner/win11:26100.1".into()))
             .unwrap();
         assert_eq!(m2.origin.as_deref(), Some("ghcr.io/owner/win11:26100.1"));
+    }
+
+    /// template-build N2: an entry sealed before origins were cleaned still
+    /// publishes none of its URL's credentials.
+    #[test]
+    fn a_pushed_config_carries_no_url_credentials() {
+        let mut m = meta();
+        m.origin = Some("https://u:p@example.com/win11.iso?token=t0ken#f".into());
+        let json = String::from_utf8(TemplateConfig::from_meta(&m).to_json().unwrap()).unwrap();
+        assert!(!json.contains("t0ken") && !json.contains("u:p@"), "{json}");
+        let cfg = TemplateConfig::from_meta(&m);
+        assert_eq!(cfg.origin.as_deref(), Some("https://example.com/win11.iso"));
     }
 
     #[test]
