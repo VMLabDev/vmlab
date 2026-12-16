@@ -110,12 +110,15 @@ the viewer's job: vmlab-hv's PipeWire and PulseAudio backends become default
 - **Resize (D4).** RequestSize is sent after 200 ms with no further size change.
   A std-VGA guest, which ignores RequestSize, is scaled with letterboxing.
 - **Clipboard (D5).**
+  - **Consent:** off unless `--clipboard` is supplied. It enables both
+    directions unless limited to `=host-to-guest` or `=guest-to-host`.
   - **Transport:** the lab daemon's `machine.clipboard_get` and
     `machine.clipboard_set`. Text only.
   - **Host to guest:** on focus gain and on the host's selection change while
     focused.
   - **Guest to host:** polled once a second while the window has focus, and set
-    on the host clipboard when it changes.
+    on the host clipboard when it changes. A host write ends the pass.
+    The first guest read after focus or a write establishes a baseline.
 - **WSL2 (D6).** WSLg is detected by `/mnt/wslg`, or a `WAYLAND_DISPLAY` there,
   and the viewer then negotiates shared-memory frames only.
 
@@ -129,7 +132,7 @@ design's change to this spec (its decision D4). The protocol's own text is in
 - **Command line.** `--app-control PATH` selects app mode. PATH is the control
   socket of an app session of the mode `console`, which the CLI got from the
   lab daemon and hands to the viewer with the display socket and the lab daemon
-  socket. `--clipboard`, only in app mode and only with the lab daemon socket,
+  socket. `--clipboard`, only with the lab daemon socket,
   turns the text clipboard on, which is the rule of `app run --clipboard`.
 - **The app channel.** The viewer reads the session's records from the control
   socket, in the framing of the agent's app vocabulary (`len u32 LE | JSON`,
@@ -199,8 +202,9 @@ design's change to this spec (its decision D4). The protocol's own text is in
 
 - Machine status gains the machine's hypervisor.
 - `vmlab console` and `gui = true` launch `vmlab-hv-viewer` for vmlab-hv
-  machines, passing the display socket, the lab daemon socket and the machine
-  identity. QEMU machines keep the existing VNC viewers.
+  machines, passing the display socket and the machine identity. Only
+  `console --clipboard` adds the lab daemon socket for clipboard sharing.
+  QEMU machines keep the existing VNC viewers.
 - `vmlab-hv-viewer` is found on PATH or through a host-config key, following the
   `vmlab_hv` binary pattern.
 - vmlab's own native-frame consumers (the recorder and screenshots) keep

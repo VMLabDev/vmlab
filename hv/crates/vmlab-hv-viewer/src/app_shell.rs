@@ -17,7 +17,7 @@
 use crate::{
     Options,
     app::{AppCore, AppEvent, AppRequest, Change, DropPlan, HostCursor, Received, RecordDecoder},
-    clipboard::{LabClipboard, Worker},
+    clipboard::Worker,
     connection::{Connection, Event},
     dropfiles::Pusher,
     render::Renderer,
@@ -675,12 +675,7 @@ pub fn run(options: Options) -> Result<i32> {
     let control =
         UnixStream::connect(&path).with_context(|| format!("connecting to {}", path.display()))?;
     let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
-    let clipboard = match (&options.lab_socket, &options.machine, options.clipboard) {
-        (Some(socket), Some(machine), true) => {
-            Some(Worker::start(LabClipboard::new(socket, machine.clone()))?)
-        }
-        _ => None,
-    };
+    let clipboard = Worker::start(&options)?;
     let pusher = match (&options.lab_socket, &options.machine) {
         (Some(socket), Some(machine)) => {
             let proxy = event_loop.create_proxy();
