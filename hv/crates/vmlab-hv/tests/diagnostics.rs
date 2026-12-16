@@ -20,10 +20,15 @@ struct Machine {
 
 impl Machine {
     fn launch(code: &[u8], runtime_error: bool) -> Option<Self> {
-        Self::launch_with_filter(code, runtime_error, "off")
+        Self::launch_with_filter(code, runtime_error, "off", false)
     }
 
-    fn launch_with_filter(code: &[u8], runtime_error: bool, filter: &str) -> Option<Self> {
+    fn launch_with_filter(
+        code: &[u8],
+        runtime_error: bool,
+        filter: &str,
+        managed: bool,
+    ) -> Option<Self> {
         if !Path::new("/dev/kvm").exists() {
             eprintln!("SKIP S1 crash diagnostics: /dev/kvm is absent");
             return None;
@@ -81,6 +86,9 @@ impl Machine {
             ));
         if runtime_error {
             command.env("VMLAB_HV_TEST_RUNTIME_ERROR", "1");
+        }
+        if managed {
+            command.env("VMLAB_HV_MANAGER_PID", std::process::id().to_string());
         }
         let mut child = ManagedChild::spawn(&mut command).unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
@@ -232,7 +240,7 @@ fn recorder_rip_is_opt_in_at_startup_and_switches_both_directions() {
     // CLI; MOV DX,80h; OUT DX,AL; JMP back to OUT.
     let code = [0xfa, 0xba, 0x80, 0, 0xee, 0xeb, 0xfd];
     for startup in ["info", DEBUG] {
-        let Some(mut machine) = Machine::launch_with_filter(&code, false, startup) else {
+        let Some(mut machine) = Machine::launch_with_filter(&code, false, startup, false) else {
             return;
         };
         let report = machine.dump();
@@ -329,6 +337,27 @@ fn guest_reset_has_its_own_final_reason_and_exits_zero() {
     };
     machine.client.call(Ctrl::Resume).unwrap();
     machine.finish(ProcessExitReason::GuestReset);
+}
+
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn managed_machine_accepts_control_shutdown_after_sigterm() {
+    let code = [0xfa, 0xf4, 0xeb, 0xfd];
+    let Some(mut machine) = Machine::launch_with_filter(&code, false, "off", true) else {
+        return;
+    };
+    let pid = i32::try_from(machine.dump()["pid"].as_u64().unwrap()).unwrap();
+    // SAFETY: the PID belongs to this fixture's VM.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    assert_eq!(
+        machine
+            .client
+            .wait_event_timeout(Duration::from_secs(1))
+            .unwrap(),
+        None
+    );
+    machine.client.call(Ctrl::Quit).unwrap();
+    machine.finish(ProcessExitReason::Quit);
 }
 
 #[test]
