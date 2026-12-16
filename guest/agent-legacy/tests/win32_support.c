@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -299,9 +300,11 @@ static HANDLE OpenMutexA(DWORD access, BOOL inherit, const char *name)
     return strcmp(mutex_held, name) == 0 ? &mutex_token : NULL;
 }
 
+static int closed_handles;
 static BOOL CloseHandle(HANDLE h)
 {
     (void)h;
+    closed_handles++;
     return TRUE;
 }
 
@@ -414,6 +417,15 @@ static int agent_run(void)
 }
 
 #include "../src/win32_support.h"
+
+typedef unsigned int UINT;
+typedef int CRITICAL_SECTION;
+#define INVALID_HANDLE_VALUE ((HANDLE)-1)
+#define WAIT_OBJECT_0 0
+#define EnterCriticalSection(lock) assert(++*(lock) == 1)
+#define LeaveCriticalSection(lock) assert(--*(lock) == 0)
+#define DeleteCriticalSection(lock) assert(*(lock) == 0)
+#include "../src/win32_proc.h"
 
 /* ---- the checks ----------------------------------------------------- */
 
@@ -598,8 +610,33 @@ static void check_stop_on_the_loop_thread(void)
     assert(opens == 1 && closes == 1 && stop_requested());
 }
 
+/* N17: simulate a writer still inside WriteFile by delaying its exit
+ * until after proc_free returns. Also cover a writer that left first. */
+static void check_proc_free(int writer_first)
+{
+    struct plat_proc *p = calloc(1, sizeof *p);
+    assert(p);
+    p->wake = p->writer = p->in_w = &mutex_token;
+    p->process = p->out_r = p->err_r = p->job = &mutex_token;
+    closed_handles = events_set = waits = 0;
+    if (writer_first) {
+        writer_exit(p);
+        assert(closed_handles == 0);
+    }
+    proc_free(p);
+    assert(waits == 0 && events_set == 1);
+    if (!writer_first) {
+        /* The wake event and stdin pipe must still be live. */
+        assert(closed_handles == 5 && p->quit);
+        writer_exit(p);
+    }
+    assert(closed_handles == 7);
+}
+
 int main(void)
 {
+    check_proc_free(0);
+    check_proc_free(1);
     check_typed_values();
     check_enumeration_needs_a_string();
     check_reclaim_only_the_agents_port();
