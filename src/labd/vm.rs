@@ -2355,10 +2355,7 @@ impl VmInstance {
     }
 }
 
-/// A VM's display is its hypervisor's: screendumps over QMP (or RFB where the
-/// scanout is a GL texture) on QEMU, over the native frame protocol on
-/// vmlab-hv (§22); input over the control channel's capability or RFB,
-/// depending on what the guest actually listens to.
+/// A VM uses the native display socket for both captures and input (§22).
 #[async_trait::async_trait]
 impl super::display::DisplayHost for VmInstance {
     fn name(&self) -> &str {
@@ -2379,10 +2376,6 @@ impl super::display::DisplayHost for VmInstance {
 
     fn stream_source(&self) -> crate::record::StreamSource {
         crate::record::StreamSource::Native(self.dirs.display_sock())
-    }
-
-    fn capture_dir(&self) -> PathBuf {
-        self.dirs.run.clone()
     }
 
     fn input_transport(&self) -> crate::profiles::InputTransport {

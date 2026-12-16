@@ -202,7 +202,9 @@ for consumers that want pixels.
 
 **Input.**
 - `Key {qcode, down}`, using the QEMU qcode names vmlab already uses.
-- `PointerAbs {x, y, width, height}`, `Buttons {mask}`, `Scroll {dx, dy}`.
+- `PointerAbs {x, y, width, height}`, `Buttons {mask}`, `Scroll {dx, dy}`. With
+  `INPUT` and `POINTER_PIXELS` (bit 8) negotiated, zero width and height
+  together tell the server to use the current console frame dimensions.
 - `LedState` is sent server to client.
 - Keys go to the PS/2 keyboard and the pointer to the xHCI tablet.
 
