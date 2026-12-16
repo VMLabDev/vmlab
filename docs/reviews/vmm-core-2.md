@@ -215,12 +215,11 @@ fault, and the state of the first-pass findings.
   HPET is asserted on the same GSI, the pulse lowers that level until
   `update_irqs` raises it again at the end of `advance`. The two timers on
   one IOAPIC pin with different trigger modes are a guest misconfiguration.
-- N-VHOST-USER. The device view's PAM mapping has no file offset, so
-  `set_mem_table` leaves 0xc0000-0xfffff out of the vhost-user table
-  (`devices/virtio/fs/vhost_user.rs:330-339`). The comment there says the RAM
-  region below covers that range, but on firmware machines low RAM stops at
-  0xa0000. A virtio-fs request with a buffer in the BIOS area fails in the
-  backend. This was so before the F4 fix too.
+- N-VHOST-USER. Fixed by #2635. Low RAM stops at 0xa0000 and the switchable
+  PAM mapping has no file offset. Socket shares now publish the shadow
+  memfd at 0xc0000-0xfffff alongside ordinary RAM. ROM has its own private
+  file and SMRAM stays out of the table. Tests check shadow coherence on
+  pc and q35 and a descriptor table inside that range over vhost-user.
 - Checked and not a fault: the floppy restore after the F2 fix (every opcode
   and operation pair, the PIO buffer on an empty drive, the drive position
   bounds), `finish_read_id` after the F6 fix, the PIIX4 and ICH9 PM window

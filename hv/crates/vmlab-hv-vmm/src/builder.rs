@@ -987,7 +987,7 @@ pub fn build(
         snap_nodes.push(DeviceNode::Plain(inventory));
     }
     // Capture ordinary RAM before the firmware views add PAM and SMRAM.
-    let vfio_mem = ram.mem.clone();
+    let ordinary_ram = ram.mem.clone();
     let mch = if let Boot::Firmware {
         firmware,
         code,
@@ -1074,7 +1074,7 @@ pub fn build(
         None
     };
     let vfio_pam = mch.as_ref().map(|mch| mch.lock().pam.clone());
-    let vfio = crate::vfio::build(desc, &kvm, &vfio_mem, vfio_pam).map_err(VmmError::Other)?;
+    let vfio = crate::vfio::build(desc, &kvm, &ordinary_ram, vfio_pam).map_err(VmmError::Other)?;
     for (device, config) in vfio.iter().zip(&desc.vfio) {
         place(device.clone(), Some(config.pci))?;
     }
@@ -1616,11 +1616,20 @@ pub fn build(
             snap_nodes.push(DeviceNode::Virtio(node));
         }
     }
-    // One vhost-user-fs function per share.
+    // In-process shares still use the switchable device view.
     for share in &desc.shares {
+        let backend_mem;
+        let mem = if let Some(mch) = &mch
+            && share.socket.is_some()
+        {
+            backend_mem = mch.lock().pam.lock().vhost_user_memory(&ordinary_ram)?;
+            &backend_mem
+        } else {
+            &ram.device_mem
+        };
         let built = add_pci(
             &pci_root,
-            factory.fs_share(share, &ram.device_mem, wiring(share.pci, 2, false)?),
+            factory.fs_share(share, mem, wiring(share.pci, 2, false)?),
             format!("share `{}`", share.tag),
         )?;
         place(built.function.clone(), share.pci)?;
