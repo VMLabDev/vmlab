@@ -30,6 +30,7 @@
 
 #include "agent.h"
 #include "plat.h"
+#include "dos_support.h"
 
 /* OpenWatcom's _snprintf leaves the buffer unterminated when the text does
  * not fit; this always terminates. */
@@ -149,35 +150,6 @@ static void temp_path(char *dst, size_t cap, const char *name)
         fmt(dst, cap, "%s\\%s", dir, name);
 }
 
-/* The DOS command tail: arguments joined by spaces, one containing a space
- * wrapped in quotes (what the C runtime of a well-behaved child undoes;
- * COMMAND.COM's internals take the tail verbatim either way). -1 when it
- * does not fit: a truncated tail runs a different command. */
-static int build_tail(char **argv, int argc, char *out, size_t cap)
-{
-    size_t n = 0;
-    int i;
-    if (cap == 0)
-        return -1;
-    out[0] = 0;
-    for (i = 0; i < argc; i++) {
-        int q = strchr(argv[i], ' ') != NULL;
-        size_t need = strlen(argv[i]) + (i ? 1u : 0u) + (q ? 2u : 0u);
-        if (need >= cap - n)
-            return -1;
-        if (i)
-            out[n++] = ' ';
-        if (q)
-            out[n++] = '"';
-        memcpy(out + n, argv[i], strlen(argv[i]));
-        n += strlen(argv[i]);
-        if (q)
-            out[n++] = '"';
-        out[n] = 0;
-    }
-    return 0;
-}
-
 static int set_exec_cwd(const char *cwd)
 {
     if (cwd[0] && cwd[1] == ':') {
@@ -234,7 +206,6 @@ static char **exec_environment(const struct exec_spec *spec)
 struct plat_proc *proc_start(const struct exec_spec *spec, char *err, int errcap,
                             void (*opened)(unsigned long), unsigned long id)
 {
-    static char tail[1024];
     struct plat_proc *p;
     char **saved_env = environ;
     char **child_env = NULL;
@@ -308,21 +279,11 @@ struct plat_proc *proc_start(const struct exec_spec *spec, char *err, int errcap
 
     busy = 1;
     opened(id);
-    /* Both spawnvp's PATH lookup and system's COMSPEC lookup read
-     * environ. The DOS process runs synchronously, so install the child
-     * table for those calls and restore the original pointer afterwards. */
+    /* spawnvp uses environ for both PATH lookup and the child. */
     if (child_env)
         environ = child_env;
-    /* A program on the path runs directly and reports its own exit code;
-     * anything else (an internal command, a batch file) goes through
-     * COMMAND.COM /C. */
-    rc = spawnvp(P_WAIT, spec->argv[0], (const char *const *)spec->argv);
-    if (rc < 0 && errno == ENOENT) {
-        if (build_tail(spec->argv, spec->argc, tail, sizeof tail) == 0)
-            rc = system(tail);
-        else
-            fprintf(stderr, "exec: command line too long for COMMAND.COM\n");
-    }
+    rc = dos_spawn(spec->argv, stderr);
+    fflush(stderr);
     environ = saved_env;
     free(child_env);
     busy = 0;
@@ -336,7 +297,7 @@ struct plat_proc *proc_start(const struct exec_spec *spec, char *err, int errcap
 
     _dos_setdrive(save_drive, &drives);
     chdir(save_cwd);
-    p->code = rc < 0 ? 127 : rc;
+    p->code = rc;
     p->out_fd = open(p->out_path, O_RDONLY | O_BINARY);
     p->err_fd = open(p->err_path, O_RDONLY | O_BINARY);
     return p;
@@ -540,8 +501,13 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
             port_name = argv[++i];
+        } else if (strcmp(argv[i], "--install") == 0 && i + 1 < argc) {
+            if (dos_register(argv[++i]) < 0) {
+                printf("vmlab bootstrap: cannot update %s\n", argv[i]);
+                return 1;
+            }
         } else {
-            printf("usage: VMLABAGT [--port COMn]\n");
+            printf("usage: VMLABAGT [--port COMn] [--install startup.bat]\n");
             return 2;
         }
     }
