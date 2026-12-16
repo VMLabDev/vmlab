@@ -3386,6 +3386,11 @@ pending interrupts, including masked MSI-X vectors.
 vmlab-hv rejects further writes and flushes on that open image. Reopening
 the image cannot guarantee recovery of writes lost during the failed sync.
 
+Writable opens rebuild refcounts for qcow2 version 2 and dirty version 3
+images. Recovery reuses a free contiguous range when one fits the replacement
+table and blocks. It keeps the current metadata intact until the replacement
+is synced and the header points to it.
+
 **Snapshots.** Every snapshot records the hypervisor that took it. An online
 snapshot holds RAM and device state in that hypervisor's own format, so
 restoring it on a machine selected for the other one is refused, naming the
