@@ -1274,7 +1274,7 @@ impl VmShared {
         }
         if self.pci_decodes_port(port) && PciRoot::write_io(&self.pci_root, port, data) {
             let error = if self.mapped_bars() {
-                self.pci_root.lock().take_error()
+                PciRoot::take_error(&self.pci_root)
             } else {
                 None
             };
@@ -1286,7 +1286,7 @@ impl VmShared {
         }
         self.io_bus.write(port, data);
         if self.mapped_bars()
-            && let Some(error) = self.pci_root.lock().take_error()
+            && let Some(error) = PciRoot::take_error(&self.pci_root)
         {
             self.request_exit(ExitReason::Error(error));
         }
@@ -1344,7 +1344,7 @@ impl VmShared {
             use vmlab_hv_devices::BusDevice;
             crate::pci::PciEcam::new(self.pci_root.clone()).write(offset, data);
             if self.mapped_bars()
-                && let Some(error) = self.pci_root.lock().take_error()
+                && let Some(error) = PciRoot::take_error(&self.pci_root)
             {
                 self.request_exit(ExitReason::Error(error));
             }
@@ -1362,7 +1362,7 @@ impl VmShared {
             let error = if self.vfio.lock().is_empty() {
                 None
             } else {
-                self.pci_root.lock().take_error()
+                PciRoot::take_error(&self.pci_root)
             };
             if let Some(error) = error {
                 self.request_exit(ExitReason::Error(error));
@@ -1424,39 +1424,28 @@ impl VmShared {
             .as_ref()
             .map(|ram| ram.layout().regions.clone())
             .unwrap_or_default();
-        let mut root = self.pci_root.lock();
-        let address = root
-            .addresses()
-            .into_iter()
-            .find(|&(slot, function)| root.config_read(0, slot, function, 0) == vga.pci_id());
-        let base = address.and_then(|(slot, function)| {
-            let decoded = root.config_read(0, slot, function, 1) & 2 != 0;
-            root.save_bar_states()
-                .into_iter()
-                .find(|(devfn, _)| *devfn == (slot << 3 | function))
-                .and_then(|(_, bars)| bars.get(vga.framebuffer_bar()).copied())
-                .filter(|(base, sizing)| {
-                    decoded
-                        && !sizing
-                        && *base >= 0x80000000
-                        && *base + vga.framebuffer_size() as u64 <= 0xfec00000
-                        && ram_regions.iter().all(|&(ram_base, ram_size)| {
-                            *base + vga.framebuffer_size() as u64 <= ram_base
-                                || *base >= ram_base + ram_size
-                        })
+        let addresses = self.pci_root.lock().addresses();
+        let id = vga.pci_id();
+        let address = addresses.into_iter().find(|&(slot, function)| {
+            PciRoot::read_config(&self.pci_root, 0, slot, function, 0) == id
+        });
+        let framebuffer = vga.framebuffer_bar();
+        let (base, blob_base) = address.map_or((None, None), |(slot, function)| {
+            let root = self.pci_root.lock();
+            (
+                root.memory_bar(slot, function, framebuffer),
+                root.memory_bar(slot, function, 2),
+            )
+        });
+        let base = base.filter(|base| {
+            *base >= 0x80000000
+                && *base + vga.framebuffer_size() as u64 <= 0xfec00000
+                && ram_regions.iter().all(|&(ram_base, ram_size)| {
+                    *base + vga.framebuffer_size() as u64 <= ram_base
+                        || *base >= ram_base + ram_size
                 })
-                .map(|(base, _)| base)
         });
-        let blob_base = address.and_then(|(slot, function)| {
-            let decoded = root.config_read(0, slot, function, 1) & 2 != 0;
-            root.save_bar_states()
-                .into_iter()
-                .find(|(devfn, _)| *devfn == (slot << 3 | function))
-                .and_then(|(_, bars)| bars.get(2).copied())
-                .filter(|(base, sizing)| decoded && !sizing && *base >= (1 << 32))
-                .map(|(base, _)| base)
-        });
-        drop(root);
+        let blob_base = blob_base.filter(|base| *base >= (1 << 32));
         vga.set_aperture_base(blob_base)?;
         let base = base.filter(|base| {
             self.cpu_address(1 << 20) == 1 << 20
@@ -1525,7 +1514,8 @@ impl VmShared {
         if !(0x88..0x98).contains(&register) || len > 0x98 - register {
             return false;
         }
-        let id = self.pci_root.lock().config_read(
+        let id = PciRoot::read_config(
+            &self.pci_root,
             (offset >> 20) as u8,
             ((offset >> 15) & 31) as u8,
             ((offset >> 12) & 7) as u8,
