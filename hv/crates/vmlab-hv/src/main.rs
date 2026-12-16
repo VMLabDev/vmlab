@@ -401,14 +401,29 @@ fn run(desc: MachineDescription, args: Args) -> Result<ExitReason, String> {
     Ok(reason)
 }
 
-fn block_termination_signals() -> Result<(), String> {
-    // SAFETY: pthread_sigmask changes only the calling thread's mask.
+fn termination_set(managed: bool) -> libc::sigset_t {
+    // SAFETY: the set is local and all signal numbers are valid.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
         libc::sigaddset(&mut set, libc::SIGTERM);
         libc::sigaddset(&mut set, libc::SIGQUIT);
         libc::sigaddset(&mut set, libc::SIGINT);
+        if managed {
+            libc::sigaddset(&mut set, libc::SIGHUP);
+        }
+        set
+    }
+}
+
+fn manager_pid() -> Option<libc::pid_t> {
+    std::env::var("VMLAB_HV_MANAGER_PID").ok()?.parse().ok()
+}
+
+fn block_termination_signals() -> Result<(), String> {
+    let set = termination_set(manager_pid().is_some());
+    // SAFETY: pthread_sigmask changes only the calling thread's mask.
+    unsafe {
         let status = libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
         if status != 0 {
             return Err(format!(
@@ -420,31 +435,78 @@ fn block_termination_signals() -> Result<(), String> {
     Ok(())
 }
 
+// Scope-wide signals reach the manager and VM together. Give the manager
+// control of guest shutdown, but honour the signal if it dies mid-teardown.
+// A second signal (including the final pthread_kill wake) ends the wait.
+fn defer_signal(first: i32, manager: libc::pid_t, set: &libc::sigset_t) -> i32 {
+    let interval = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 250_000_000,
+    };
+    // SAFETY: getppid takes no arguments and has no preconditions.
+    while unsafe { libc::getppid() } == manager {
+        // SAFETY: the waiter inherited the blocked set and both inputs live
+        // for the duration of the call. Signal details are optional.
+        let sig = unsafe { libc::sigtimedwait(set, std::ptr::null_mut(), &interval) };
+        if sig >= 0 {
+            return sig;
+        }
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::EAGAIN | libc::EINTR) => continue,
+            _ => break,
+        }
+    }
+    first
+}
+
+#[test]
+fn managed_signal_waits_for_escalation_but_orphan_stops_immediately() {
+    // Use a disposable thread so the test runner keeps its signal mask.
+    std::thread::spawn(|| {
+        let set = termination_set(true);
+        // SAFETY: mask and queue the signal on this thread alone.
+        let parent = unsafe {
+            let status = libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+            assert_eq!(status, 0);
+            assert_eq!(libc::raise(libc::SIGINT), 0);
+            libc::getppid()
+        };
+        // An orphan must leave the queued signal untouched.
+        assert_eq!(defer_signal(libc::SIGTERM, -1, &set), libc::SIGTERM);
+        assert_eq!(defer_signal(libc::SIGTERM, parent, &set), libc::SIGINT);
+    })
+    .join()
+    .unwrap();
+}
+
 fn spawn_signal_waiter(handle: VmHandle) -> Result<std::thread::JoinHandle<()>, String> {
     std::thread::Builder::new()
         .name("signal-wait".into())
         .spawn(move || {
+            use vmlab_hv_proto::control::RunState;
+            let manager = manager_pid();
+            let set = termination_set(manager.is_some());
+            let mut sig = 0;
             // SAFETY: sigwait on the set blocked process-wide at startup.
-            unsafe {
-                let mut set: libc::sigset_t = std::mem::zeroed();
-                libc::sigemptyset(&mut set);
-                libc::sigaddset(&mut set, libc::SIGTERM);
-                libc::sigaddset(&mut set, libc::SIGQUIT);
-                libc::sigaddset(&mut set, libc::SIGINT);
-                let mut sig: libc::c_int = 0;
-                let status = libc::sigwait(&set, &mut sig);
-                if handle.status() == vmlab_hv_proto::control::RunState::ShuttingDown {
-                    return;
-                }
-                if status == 0 {
-                    log::info!("caught signal {sig}, stopping the machine");
-                    handle.host_signal(sig);
-                } else {
-                    handle.runtime_error(format!(
-                        "sigwait: {}",
-                        std::io::Error::from_raw_os_error(status)
-                    ));
-                }
+            let status = unsafe { libc::sigwait(&set, &mut sig) };
+            if handle.status() == RunState::ShuttingDown {
+                return;
+            }
+            if status != 0 {
+                handle.runtime_error(format!(
+                    "sigwait: {}",
+                    std::io::Error::from_raw_os_error(status)
+                ));
+                return;
+            }
+            if let Some(parent) = manager
+                && sig != libc::SIGQUIT
+            {
+                sig = defer_signal(sig, parent, &set);
+            }
+            if handle.status() != RunState::ShuttingDown {
+                log::info!("caught signal {sig}, stopping the machine");
+                handle.host_signal(sig);
             }
         })
         .map_err(|e| format!("spawning signal waiter: {e}"))
