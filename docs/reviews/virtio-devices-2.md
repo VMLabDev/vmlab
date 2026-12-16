@@ -412,11 +412,9 @@ These have no practical test, or were not confirmed.
 - N1. Fixed in #2487. The userspace TAP worker counts malformed packets
   against its read budget and continues receiving. A datagram test checks
   that the next valid packet reaches the guest and snapshots still work.
-- N2. virtio-console: each kick is one message on an unbounded channel
-  (`console.rs:945-949`). The net device and `QueueWorker` coalesce kicks.
-  A guest that kicks from many vCPUs faster than the worker serves makes the
-  channel grow. The length of a `std::sync::mpsc` channel cannot be read, so
-  there is no test.
+- N2. Fixed in #2519. virtio-console queues at most one pending kick per
+  virtqueue. `kicks_coalesce_per_queue_until_the_worker_takes_them` counts
+  commands across two bursts separated by a worker barrier.
 - N3. Fixed in #2357. Empty descriptors and unused tails no longer grow
   the lists held for a merged receive or a vblank wait. `ReceiveWriter::new`
   retains nonempty spans up to the remaining packet size, allowing for the
@@ -436,10 +434,10 @@ These have no practical test, or were not confirmed.
   `deliver` raises the line whatever it says (`pci.rs:192-194`). A guest
   that polls with INTx disabled and without MSI-X keeps the shared line
   asserted until it reads the ISR.
-- N9. virtio-console: `enqueue_ctrl` replaces a pending `PORT_OPEN` of the
-  same port (`console.rs:129-136`). When the guest posts no control receive
-  buffers, a close followed by a new connection reaches it as "open", and
-  the guest never learns that the first client left.
+- N9. Fixed in #2519. virtio-console reserves room for a close followed by
+  a reopen per port. `reconnect_preserves_close_until_control_buffers_arrive`
+  checks delivery order and `a_host_connection_change_is_kept_when_pending_is_full`
+  checks the bound during repeated reconnects.
 - N10. virtio-fs serves each request on the thread that delivered the kick,
   under the transport's lock (`fs/device.rs:285-287`,
   `vmlab-hv/src/devices.rs:209-220`). Block runs behind `QueueWorker`. A
