@@ -21,6 +21,8 @@
 //! wait until no command is outstanding, so a saved state never holds one.
 
 #[cfg(test)]
+pub mod fuzzing;
+#[cfg(test)]
 mod tests;
 
 use std::sync::{Arc, mpsc};

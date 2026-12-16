@@ -597,6 +597,16 @@ SRC
     into the store`.
   DOC
 
+  p <<DOC
+    vmlab signs no template and checks no signature. The digests prove that
+    the disk arrived as its metadata describes, not who built it, so trust a
+    pulled template as far as you trust the repository it came from, and an
+    exported archive as far as you trust the way it reached you. The
+    `origin` a build records names its source URL without the user
+    information, the query and the fragment, so a download link that carries
+    a token is not written to `template.wcl`, pushed or exported.
+  DOC
+
   code sh { source = "vmlab template pull ghcr.io/vmlabdev/alpine:0.3.1 --arch x86_64" }
   code sh { source = "vmlab template pull 'ghcr.io/vmlabdev/windows-11:latest#win3d' --arch x86_64" }
 
