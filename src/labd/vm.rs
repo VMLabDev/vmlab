@@ -3608,7 +3608,7 @@ async fn clone_template_disk(store_root: PathBuf, backing: PathBuf, dest: PathBu
     };
     let made = crate::template::qimg::create_linked_clone(&backing, &dest).await;
     drop(held);
-    made
+    Ok(made?)
 }
 
 #[cfg(test)]
