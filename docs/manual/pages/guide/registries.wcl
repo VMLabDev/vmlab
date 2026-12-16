@@ -226,7 +226,10 @@ page guide_registries {
     both the inline `auths` entries and the `credHelpers` and `credsStore`
     fields, invoking the named `docker-credential-<helper>` binary the way
     Docker does. Registries that answer with a Bearer challenge get the
-    standard token flow. A missing credential is never fatal: anonymous pulls
+    standard token flow. Each transfer request can retry once with a fresh
+    token even after two transient failures. A failed push suggests login
+    only if the registry or its token service returns a final 401.
+    A missing credential is never fatal: anonymous pulls
     of public templates must work, so it simply means an anonymous request.
   DOC
 
