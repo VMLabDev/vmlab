@@ -79,9 +79,8 @@ static int parse_primitive(struct parser *p)
     return 0;
 }
 
-/* Recursive descent over one value. Depth is bounded by the message shapes
- * on this wire (three levels), so recursion is safe on every target. */
-static int parse_value(struct parser *p)
+/* Count open containers, including the root. A scalar needs no more descent. */
+static int parse_value(struct parser *p, int depth)
 {
     while (p->pos < p->len && is_ws(p->js[p->pos]))
         p->pos++;
@@ -93,8 +92,11 @@ static int parse_value(struct parser *p)
     case '{':
     case '[': {
         int is_obj = p->js[p->pos] == '{';
-        int me = alloc_tok(p, is_obj ? JSON_OBJECT : JSON_ARRAY, p->pos);
+        int me;
         int saved = p->parent;
+        if (depth >= JSON_MAX_DEPTH)
+            return -1;
+        me = alloc_tok(p, is_obj ? JSON_OBJECT : JSON_ARRAY, p->pos);
         if (me < 0)
             return -1;
         p->pos++;
@@ -129,11 +131,11 @@ static int parse_value(struct parser *p)
                 p->pos++;
                 /* The value hangs off the key, jsmn-style: a key has size 1. */
                 p->parent = key;
-                if (parse_value(p) < 0)
+                if (parse_value(p, depth + 1) < 0)
                     return -1;
                 p->parent = me;
             } else {
-                if (parse_value(p) < 0)
+                if (parse_value(p, depth + 1) < 0)
                     return -1;
             }
         }
@@ -156,7 +158,7 @@ int json_parse(const char *js, int len, struct json_tok *toks, int cap)
     p.cap = cap;
     p.ntok = 0;
     p.parent = -1;
-    if (parse_value(&p) < 0)
+    if (parse_value(&p, 0) < 0)
         return -1;
     while (p.pos < p.len && is_ws(p.js[p.pos]))
         p.pos++;
@@ -309,6 +311,8 @@ int json_ulong(const char *js, const struct json_tok *toks, int i, unsigned long
     for (p = toks[i].start; p < toks[i].end; p++) {
         char c = js[p];
         if (c < '0' || c > '9')
+            return -1;
+        if (v > (JSON_U32_MAX - (unsigned long)(c - '0')) / 10)
             return -1;
         v = v * 10 + (unsigned long)(c - '0');
     }

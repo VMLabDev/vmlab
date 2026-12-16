@@ -78,6 +78,8 @@ static int utf8_to_ansi(const char *src, char *dst, int cap, unsigned long *bad)
     while (*s && n < CMDLINE_CAP - 2) {
         unsigned long cp;
         int extra;
+        static const unsigned long minimum[] = {0, 0x80, 0x800, 0x10000};
+        unsigned long min_cp;
         if (*s < 0x80) {
             cp = *s;
             extra = 0;
@@ -93,13 +95,14 @@ static int utf8_to_ansi(const char *src, char *dst, int cap, unsigned long *bad)
         } else {
             return CONV_NOT_UTF8;
         }
+        min_cp = minimum[extra];
         s++;
         while (extra > 0 && (*s & 0xC0) == 0x80) {
             cp = (cp << 6) | (*s++ & 0x3F);
             extra--;
         }
-        if (extra || cp > 0x10FFFF)
-            return CONV_NOT_UTF8; /* a cut sequence is not a shorter character */
+        if (extra || cp < min_cp || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF))
+            return CONV_NOT_UTF8;
         if (cp >= 0x10000) {
             cp -= 0x10000;
             wide[n++] = (WCHAR)(0xD800 | (cp >> 10));
