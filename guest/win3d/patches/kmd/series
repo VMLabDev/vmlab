@@ -21,3 +21,5 @@ kmd-read-helper-pipe-message-inside-buffer.patch
 kmd-check-create-allocation-memory.patch
 kmd-scanout-only-for-its-owner.patch
 kmd-restrict-diagnostics.patch
+kmd-leave-waits-for-the-host.patch
+kmd-fail-dma-without-bugcheck.patch

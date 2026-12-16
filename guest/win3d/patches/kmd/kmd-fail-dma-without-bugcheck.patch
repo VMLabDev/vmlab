@@ -1,0 +1,314 @@
+Subject: [PATCH] viogpu3d: fail a DMA buffer, not the system, when a packet cannot be queued
+
+Run() bugchecked (0xE2) when the pool had no memory for the copy of a
+submit, and when any packet of a DMA buffer could not be queued.
+SetScanout and SetScanoutBlob bugchecked when the queue rejected their
+request. Under memory pressure a user's render was a crash.
+
+A packet that cannot be allocated or queued is now replaced by a fenced
+NOP, and the DMA buffer is marked failed before the NOP is queued. The
+interrupt routine then never reports its fence as done, and the
+scheduler's timeout and reset end it, as for an error answer of the
+host: the program sees a lost device. A rejected scanout request is
+logged and its buffer released. GetBuf returns NULL when it has no free
+buffer and no memory for one, instead of writing to NULL, and SubmitNop
+returns an error for it.
+
+The two invariant checks of the queue stay: an accepted scanout format
+that turns out unsupported, and a staged buffer whose scatter list
+cannot be built.
+
+Card #2561, finding N5 of the win3d driver review.
+---
+diff --git a/viogpu/common/viogpu_queue.cpp b/viogpu/common/viogpu_queue.cpp
+index 03ac1f36..a9c5c529 100644
+--- a/viogpu/common/viogpu_queue.cpp
++++ b/viogpu/common/viogpu_queue.cpp
+@@ -1456,6 +1456,10 @@ UINT CtrlQueue::SubmitNop(void (*complete_cb)(void *), void *complete_ctx, BOOLE
+     PGPU_CMD_SUBMIT cmd;
+     PGPU_VBUFFER vbuf;
+     cmd = (PGPU_CMD_SUBMIT)AllocCmd(&vbuf, sizeof(*cmd));
++    if (!cmd || !vbuf)
++    {
++        return (UINT)-1;
++    }
+     RtlZeroMemory(cmd, sizeof(*cmd));
+ 
+     cmd->hdr.type = VIRTIO_GPU_CMD_SUBMIT_3D;
+@@ -1603,6 +1607,11 @@ void CtrlQueue::SetScanout(UINT scan_id, UINT res_id, UINT width, UINT height, U
+     PGPU_SET_SCANOUT cmd;
+     PGPU_VBUFFER vbuf;
+     cmd = (PGPU_SET_SCANOUT)AllocCmd(&vbuf, sizeof(*cmd));
++    if (!cmd || !vbuf)
++    {
++        DbgPrint(TRACE_LEVEL_ERROR, ("<--- %s no buffer scan=%u res=%u\n", __FUNCTION__, scan_id, res_id));
++        return;
++    }
+     RtlZeroMemory(cmd, sizeof(*cmd));
+ 
+     cmd->hdr.type = VIRTIO_GPU_CMD_SET_SCANOUT;
+@@ -1616,7 +1625,7 @@ void CtrlQueue::SetScanout(UINT scan_id, UINT res_id, UINT width, UINT height, U
+     UINT ret = QueueBuffer(vbuf);
+     if (ret)
+     {
+-        DbgPrint(TRACE_LEVEL_FATAL,
++        DbgPrint(TRACE_LEVEL_ERROR,
+                  ("%s failed to queue set_scanout scan=%u res=%u rect=%ux%u+%u+%u ret=%u\n",
+                   __FUNCTION__,
+                   scan_id,
+@@ -1626,7 +1635,8 @@ void CtrlQueue::SetScanout(UINT scan_id, UINT res_id, UINT width, UINT height, U
+                   x,
+                   y,
+                   ret));
+-        BugCheckCtrlQueueSubmitFailure(vbuf, ret);
++        // Rejected before staging: the buffer is still this function's.
++        ReleaseBuffer(vbuf);
+     }
+ 
+     DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
+@@ -1659,6 +1669,11 @@ void CtrlQueue::SetScanoutBlob(UINT scan_id,
+     PGPU_SET_SCANOUT_BLOB cmd;
+     PGPU_VBUFFER vbuf;
+     cmd = (PGPU_SET_SCANOUT_BLOB)AllocCmd(&vbuf, sizeof(*cmd));
++    if (!cmd || !vbuf)
++    {
++        DbgPrint(TRACE_LEVEL_ERROR, ("<--- %s no buffer scan=%u res=%u\n", __FUNCTION__, scan_id, res_id));
++        return;
++    }
+     RtlZeroMemory(cmd, sizeof(*cmd));
+ 
+     cmd->hdr.type = VIRTIO_GPU_CMD_SET_SCANOUT_BLOB;
+@@ -1677,7 +1692,7 @@ void CtrlQueue::SetScanoutBlob(UINT scan_id,
+     UINT ret = QueueBuffer(vbuf);
+     if (ret)
+     {
+-        DbgPrint(TRACE_LEVEL_FATAL,
++        DbgPrint(TRACE_LEVEL_ERROR,
+                  ("%s failed to queue set_scanout_blob scan=%u res=%u rect=%ux%u+%u+%u format=%u stride=%u offset=%u ret=%u\n",
+                   __FUNCTION__,
+                   scan_id,
+@@ -1690,7 +1705,8 @@ void CtrlQueue::SetScanoutBlob(UINT scan_id,
+                   stride,
+                   offset,
+                   ret));
+-        BugCheckCtrlQueueSubmitFailure(vbuf, ret);
++        // Rejected before staging: the buffer is still this function's.
++        ReleaseBuffer(vbuf);
+     }
+ 
+     DbgPrint(TRACE_LEVEL_VERBOSE, ("<--- %s\n", __FUNCTION__));
+@@ -2192,7 +2208,8 @@ PGPU_VBUFFER VioGpuBuf::GetBuf(_In_ int size, _In_ int resp_size, _In_opt_ void
+     if (IsListEmpty(&m_FreeBufs))
+     {
+         pbuf = reinterpret_cast<PGPU_VBUFFER>(new (NonPagedPoolNx) BYTE[VBUFFER_SIZE]);
+-        ++m_uCount;
++        if (pbuf)
++            ++m_uCount;
+     }
+     else
+     {
+@@ -2200,7 +2217,17 @@ PGPU_VBUFFER VioGpuBuf::GetBuf(_In_ int size, _In_ int resp_size, _In_opt_ void
+         pbuf = CONTAINING_RECORD(pListItem, GPU_VBUFFER, list_entry);
+     }
+ 
+-    ASSERT(pbuf);
++    if (!pbuf)
++    {
++        // No free buffer and no memory for one: the caller gets NULL.
++        if (SavedIrql < DISPATCH_LEVEL)
++            KeReleaseSpinLock(&m_SpinLock, SavedIrql);
++        else if (SavedIrql == DISPATCH_LEVEL)
++            KeReleaseSpinLockFromDpcLevel(&m_SpinLock);
++        DbgPrint(TRACE_LEVEL_ERROR, ("<--- %s no memory for a buffer\n", __FUNCTION__));
++        return NULL;
++    }
++
+     memset(pbuf, 0, VBUFFER_SIZE);
+     ASSERT(size <= MAX_INLINE_CMD_SIZE);
+ 
+diff --git a/viogpu/viogpu3d/viogpu_command.cpp b/viogpu/viogpu3d/viogpu_command.cpp
+index 17716276..5533d52b 100644
+--- a/viogpu/viogpu3d/viogpu_command.cpp
++++ b/viogpu/viogpu3d/viogpu_command.cpp
+@@ -135,29 +135,6 @@ static __forceinline ULONG VioGpuBltSwapRedBlue(ULONG pixel)
+            ((pixel & 0x00ff0000u) >> 16);
+ }
+ 
+-__declspec(noreturn) static void BugCheckDmaQueueSubmitFailure(PVOID command,
+-                                                               UINT fenceId,
+-                                                               UINT nodeOrdinal,
+-                                                               UINT engineOrdinal,
+-                                                               UINT packetType,
+-                                                               UINT ret)
+-{
+-    DbgPrint(TRACE_LEVEL_FATAL,
+-             ("%s cmd=%p permanent ctrlq submit failure fence=%u node=%u engine=%u packet_type=%u ret=0x%x -> bugcheck\n",
+-              __FUNCTION__,
+-              command,
+-              fenceId,
+-              nodeOrdinal,
+-              engineOrdinal,
+-              packetType,
+-              ret));
+-    KeBugCheckEx(0x000000E2,
+-                 static_cast<ULONG_PTR>('QIVg'),
+-                 reinterpret_cast<ULONG_PTR>(command),
+-                 static_cast<ULONG_PTR>(fenceId),
+-                 static_cast<ULONG_PTR>(packetType));
+-}
+-
+ VioGpuCommand::VioGpuCommand(VioGpuAdapter *adapter)
+ {
+     DbgPrint(TRACE_LEVEL_VERBOSE, ("<---> %s", __FUNCTION__));
+@@ -890,6 +867,34 @@ static UINT CountDmaCompletionPackets(char *command, char *end, UINT fenceId, BO
+     return packets;
+ }
+ 
++// A packet of this DMA buffer that could not be allocated or queued (vmlab,
++// finding N5 of docs/reviews/win3d-driver.md). A fenced NOP takes its place in
++// the completion count, and the DMA buffer is marked failed before the NOP is
++// queued: the interrupt routine then never reports its fence as done, and the
++// scheduler's timeout and reset end it, as for an error answer of the host. The
++// program gets a lost device, and the system does not stop.
++void VioGpuCommand::FailPacket(UINT packetType, UINT ret)
++{
++    DbgPrint(TRACE_LEVEL_ERROR,
++             ("%s cmd=%p fence=%u node=%u engine=%u packet_type=%u ret=0x%x: DMA failed, left to timeout and reset\n",
++              __FUNCTION__,
++              this,
++              m_FenceId,
++              m_NodeOrdinal,
++              m_EngineOrdinal,
++              packetType,
++              ret));
++    InterlockedExchange(reinterpret_cast<volatile LONG *>(&Retirement.Failed), 1);
++    if (m_pAdapter->ctrlQueue.SubmitNop(VioGpuCommand::RunningCbDone, this, TRUE /* fenced */))
++    {
++        // Not even the NOP could be queued. The packet's reference stays
++        // taken, so the command outlives its entry in the retirement list,
++        // which the reset detaches. The command is then leaked, not freed
++        // while listed.
++        DbgPrint(TRACE_LEVEL_ERROR, ("%s cmd=%p fence=%u no NOP either\n", __FUNCTION__, this, m_FenceId));
++    }
++}
++
+ void VioGpuCommand::Run()
+ {
+     DbgPrint(TRACE_LEVEL_VERBOSE, ("<---> %s\n", __FUNCTION__));
+@@ -1005,12 +1010,7 @@ void VioGpuCommand::Run()
+         UINT ret = m_pAdapter->ctrlQueue.SubmitNop(VioGpuCommand::RunningCbDone, this, TRUE /* fenced */);
+         if (ret)
+         {
+-            BugCheckDmaQueueSubmitFailure(this,
+-                                           m_FenceId,
+-                                           m_NodeOrdinal,
+-                                           m_EngineOrdinal,
+-                                           VIOGPU_CMD_NOP,
+-                                           ret);
++            FailPacket(VIOGPU_CMD_NOP, ret);
+         }
+ 
+         VioGpuCommand::VioGpuCommandDone();
+@@ -1032,12 +1032,7 @@ void VioGpuCommand::Run()
+         UINT ret = m_pAdapter->ctrlQueue.SubmitNop(VioGpuCommand::RunningCbDone, this, TRUE /* fenced */);
+         if (ret)
+         {
+-            BugCheckDmaQueueSubmitFailure(this,
+-                                           m_FenceId,
+-                                           m_NodeOrdinal,
+-                                           m_EngineOrdinal,
+-                                           VIOGPU_CMD_NOP,
+-                                           ret);
++            FailPacket(VIOGPU_CMD_NOP, ret);
+         }
+ 
+         VioGpuCommand::VioGpuCommandDone();
+@@ -1081,12 +1076,7 @@ void VioGpuCommand::Run()
+                                                                 TRUE /* fenced */);
+                     if (ret)
+                     {
+-                        BugCheckDmaQueueSubmitFailure(this,
+-                                                       m_FenceId,
+-                                                       m_NodeOrdinal,
+-                                                       m_EngineOrdinal,
+-                                                       cmdHdr->type,
+-                                                       ret);
++                        FailPacket(cmdHdr->type, ret);
+                     }
+                     break;
+                 }
+@@ -1114,16 +1104,13 @@ void VioGpuCommand::Run()
+                         submitCmd = new (NonPagedPoolNx) BYTE[protocolSize];
+                         if (!submitCmd)
+                         {
+-                            DbgPrint(TRACE_LEVEL_FATAL,
+-                                     ("%s fence_id=%u OOM allocating submit buffer (size=%u) -> bugcheck\n",
++                            DbgPrint(TRACE_LEVEL_ERROR,
++                                     ("%s fence_id=%u no memory for the submit buffer (size=%u)\n",
+                                       __FUNCTION__,
+                                       m_FenceId,
+                                       cmdHdr->size));
+-                            KeBugCheckEx(0x000000E2,
+-                                         static_cast<ULONG_PTR>('OIVg'),
+-                                         static_cast<ULONG_PTR>(m_FenceId),
+-                                         static_cast<ULONG_PTR>(cmdHdr->size),
+-                                         reinterpret_cast<ULONG_PTR>(this));
++                            FailPacket(cmdHdr->type, static_cast<UINT>(STATUS_INSUFFICIENT_RESOURCES));
++                            break;
+                         }
+                         RtlCopyMemory(submitCmd, cmdBody, protocolSize);
+                     }
+@@ -1136,12 +1123,7 @@ void VioGpuCommand::Run()
+                                                                     ringIndex);
+                     if (ret)
+                     {
+-                        BugCheckDmaQueueSubmitFailure(this,
+-                                                       m_FenceId,
+-                                                       m_NodeOrdinal,
+-                                                       m_EngineOrdinal,
+-                                                       cmdHdr->type,
+-                                                       ret);
++                        FailPacket(cmdHdr->type, ret);
+                     }
+                     break;
+                 }
+@@ -1160,12 +1142,7 @@ void VioGpuCommand::Run()
+                                                                       this);
+                     if (ret)
+                     {
+-                        BugCheckDmaQueueSubmitFailure(this,
+-                                                       m_FenceId,
+-                                                       m_NodeOrdinal,
+-                                                       m_EngineOrdinal,
+-                                                       cmdHdr->type,
+-                                                       ret);
++                        FailPacket(cmdHdr->type, ret);
+                     }
+                     break;
+                 }
+@@ -1217,12 +1194,7 @@ void VioGpuCommand::Run()
+                                                               this);
+                     if (ret)
+                     {
+-                        BugCheckDmaQueueSubmitFailure(this,
+-                                                       m_FenceId,
+-                                                       m_NodeOrdinal,
+-                                                       m_EngineOrdinal,
+-                                                       cmdHdr->type,
+-                                                       ret);
++                        FailPacket(cmdHdr->type, ret);
+                     }
+                     break;
+                 }
+diff --git a/viogpu/viogpu3d/viogpu_command.h b/viogpu/viogpu3d/viogpu_command.h
+index 52af2712..14422d53 100644
+--- a/viogpu/viogpu3d/viogpu_command.h
++++ b/viogpu/viogpu3d/viogpu_command.h
+@@ -26,6 +26,7 @@ class VioGpuCommand
+     VIOGPU_DMA_RETIREMENT Retirement = {};
+     void CancelBeforeRun() { InterlockedIncrement(&m_done); VioGpuCommandDone(); }
+     void Run();
++    void FailPacket(UINT packetType, UINT ret);
+ 
+     void PrepareSubmit(const DXGKARG_SUBMITCOMMAND *pSubmitCommand);
+ 
