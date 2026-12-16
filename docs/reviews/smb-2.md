@@ -319,8 +319,12 @@ dropped. No test below uses a wall-clock limit.
 
 No proving test, or not a fault by itself.
 
-- N12. `smb3 unix extensions` is `Yes` by default on Samba 4.25.1 (`testparm
-  -sv` on helios), and `smb.conf` does not turn it off. The F4 fix covers
+- N12. **Fixed in card #2621.** `SmbConfig::render_conf` now sets
+  `smb3 unix extensions = no` in `[global]` alongside the SMB1 setting.
+  `conf_never_offers_unix_extensions` checks both settings for modern,
+  legacy and mixed shares. At review time,
+  `smb3 unix extensions` was `Yes` by default on Samba 4.25.1 (`testparm
+  -sv` on helios), and `smb.conf` did not turn it off. The F4 fix covered
   SMB1 only. On helios, `smbclient -m SMB3_11 --option='smb3 unix
   extensions=yes' -c 'posix; symlink /etc/passwd planted'` was refused with
   `NT_STATUS_ACCESS_DENIED` and left no link. A Linux kernel client mounted

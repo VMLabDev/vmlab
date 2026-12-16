@@ -832,11 +832,15 @@ vm "dev01" {
 
 Share contents are outside snapshot scope on both transports (§7.3).
 
+**Host edits and SMB metadata.** On both writable and read-only exports, `smbd` grants no oplocks or SMB2 leases because host writes bypass the server. It disables Windows ACL mapping, extended attribute access and storage of DOS attributes in host extended attributes or mode bits. Writable shares still allow file replacement and timestamp changes. Replacing a file can change its permissions.
+
 **Access model.** vmlab generates one SMB credential per machine automatically; a share is mappable only with its owning VM's credential, scoping shares to their declaring VM even on a shared segment. Under strategy 2 an unprivileged passdb holds one account, the host account for the daemon's effective UID, so each sharing machine gets an `smbd` of its own: its own password (`.vmlab/smb/machines/<machine>/creds`), its own host port and its shares alone, with the gateway sending port 445 from that machine's NIC to it. If that UID cannot be resolved to a Unix account, SMB startup fails. The servers answer no RPC pipe (`rpc start on demand helpers = no`), because an unprivileged `smbd` grants every session administrator rights there and a guest could set the account's password; the share list (`net view`) goes with it. Authenticated NTLMv2 + SMB signing is the baseline — required anyway because current Windows hardening (guest-auth blocking, signing requirements on recent Windows 11) rejects unauthenticated shares. None of this is user-visible: credentials are plumbed by vmlab.
 
 vmlab writes a new credential to a private `.creds.tmp` beside `creds` and renames it into place. Under the machine's SMB directory lock, each credential load first removes any `.creds.tmp` left by an interrupted write.
 
 **A share stays clear of the lab's state.** A share's host directory, and a container volume's host directory, may not hold the lab's state directory (`.vmlab`) or lie inside it, on either transport: `share { host = "." }` in a lab root is a validation error, and so is a share of a parent of the lab or of `~` when the lab is under it. The state directory holds the SMB server's own configuration, which `smbd` reads again when it changes, and every machine's disks, so a guest that reached it would not be confined to the declared directory (§2). The SMB server refuses to start with such a share however the configuration was built. Named volumes, which vmlab places under the state directory itself, are not affected.
+
+**Unix extensions.** vmlab disables SMB1 and SMB3 Unix extensions on every SMB server, including when a guest opens its own session or a share enables `smb1`.
 
 **Execute.** A guest may execute any file it can read on an SMB share, read-only shares included, whatever the host file's unix mode: Samba derives the NT ACL it reports from the mode bits, so without `acl allow execute always` a host file lacking an execute bit refuses a Windows guest's `CreateProcess` ("Access is denied") while reads and copies succeed. Execute grants nothing a read cannot already reach, and a read-only share stays read-only.
 
@@ -1145,6 +1149,8 @@ m.record(path, opts) -> Recording           # console video (§11.1); opts: fps,
 ```
 
 OCR reads the frame (or the region) in greyscale, enlarged `scale` times (1–4, default 3) with a Lanczos3 filter and capped at 16.4 MP, because tesseract misreads console-sized fonts at their own size; `layout` picks tesseract's page segmentation: `block` (psm 6, the default), `sparse` (11), `line` (7) or `auto` (3).
+
+OCR requires a region with positive width and height and an origin inside the frame. It clips the region to the frame before scaling. If Tesseract fails, the error includes its exit status and any diagnostic text from stderr.
 
 Both text waits include capture and OCR in one timeout. Even the first OCR result must arrive before the deadline. A zero timeout skips capture for text waits and allows one check for `wait_for_image`.
 

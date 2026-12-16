@@ -155,7 +155,8 @@ SRC
     short per-lab directory in vmlab's runtime root, so a lab in a deep
     directory cannot push a socket path past its 108-byte limit. And each
     share is served with `force user` as the invoking user, so `smbd` never
-    switches uid. Samba is a documented host package, and `smb1` shares
+    switches uid. vmlab disables SMB1 and SMB3 Unix extensions on all shares.
+    Samba is a documented host package, and `smb1` shares
     depend on the installed build retaining NT1 support, which vmlab checks.
   DOC
 
@@ -183,12 +184,22 @@ SRC
 
   p <<DOC
     A Windows guest can run a program straight off an SMB share, read-only
-    or not, whatever the file's unix mode. Samba builds the access list it
-    reports from the mode bits, so a host file without an execute bit would
-    otherwise refuse `Start-Process` with "Access is denied" even though
-    reading and copying it work. Every share is served with
+    or not, whatever the file's unix mode. Every share is served with
     `acl allow execute always`, which grants execute and nothing else: a
     read-only share still refuses every write.
+  DOC
+
+  p <<DOC
+    Host edits bypass Samba, so vmlab disables oplocks and leases that
+    would let a guest cache an open file across those edits. If an editor
+    replaces the file, reopen it in the guest to see the new file.
+  DOC
+
+  p <<DOC
+    SMB shares do not map Windows permissions or DOS attributes to host
+    permissions, store DOS attributes on disk or expose extended attributes.
+    A guest with write access can still change timestamps and replace a
+    file with one that has different permissions.
   DOC
 
   h2 "Mounting in the guest"
