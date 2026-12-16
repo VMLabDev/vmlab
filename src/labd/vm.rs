@@ -887,7 +887,12 @@ impl VmInstance {
             let t = self.template();
             match (&t.backing, t.disk_size) {
                 (Some(backing), _) => {
-                    crate::template::qimg::create_linked_clone(backing, &primary).await?;
+                    clone_template_disk(
+                        crate::paths::template_store_dir(),
+                        backing.clone(),
+                        primary.clone(),
+                    )
+                    .await?;
                 }
                 (None, Some(size)) => {
                     crate::template::qimg::create_blank(&primary, size).await?;
@@ -3584,6 +3589,28 @@ fn check_vmlab_ovmf_layout(fw: &qemu::firmware::UefiFirmware) -> Result<()> {
     Ok(())
 }
 
+/// Make `dest` a linked clone of `backing`. A backing in the template store
+/// at `store_root` is cloned under the store's shared lock, from before the
+/// backing is read until the overlay is on disk, so a `template remove` or
+/// `prune` either waits for the clone and sees it in its scan, or finishes
+/// first and the clone fails on the missing disk (review templates-registry
+/// N7).
+async fn clone_template_disk(store_root: PathBuf, backing: PathBuf, dest: PathBuf) -> Result<()> {
+    let held = if backing.starts_with(&store_root) {
+        let store = crate::template::store::TemplateStore::new(store_root);
+        Some(
+            tokio::task::spawn_blocking(move || store.lock_for_clone())
+                .await
+                .context("template store lock task")??,
+        )
+    } else {
+        None
+    };
+    let made = crate::template::qimg::create_linked_clone(&backing, &dest).await;
+    drop(held);
+    made
+}
+
 #[cfg(test)]
 mod tests {
     use super::{clone_source, clone_source_refusal, no_agent_hint};
@@ -3616,6 +3643,52 @@ mod tests {
             "post-snapshot data on {}",
             path.display()
         );
+    }
+
+    /// A clone of a store disk waits while a removal holds the store's
+    /// exclusive lock, so the removal's clone scan and its deletion see the
+    /// same clones (review templates-registry N7). A backing outside the
+    /// store takes no lock.
+    #[tokio::test]
+    async fn a_clone_of_a_store_disk_waits_for_a_removal_holding_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("templates");
+        let disk = root.join("x86_64/t/1/disk.qcow2");
+        std::fs::create_dir_all(disk.parent().unwrap()).unwrap();
+        crate::template::qimg::create_blank(&disk, 1 << 20)
+            .await
+            .unwrap();
+        let store = crate::template::store::TemplateStore::new(root.clone());
+        let dest = dir.path().join("disk0.qcow2");
+
+        let removing = store.lock_exclusive().unwrap();
+        let mut clone = tokio::spawn(super::clone_template_disk(
+            root.clone(),
+            disk.clone(),
+            dest.clone(),
+        ));
+        let early = tokio::time::timeout(std::time::Duration::from_millis(300), &mut clone).await;
+        assert!(early.is_err(), "the clone did not wait for the store lock");
+        assert!(!dest.exists());
+        drop(removing);
+        clone.await.unwrap().unwrap();
+        assert!(dest.is_file());
+
+        // Outside the store: no lock, even while the store is held.
+        let _removing = store.lock_exclusive().unwrap();
+        let outside = dir.path().join("outside.qcow2");
+        crate::template::qimg::create_blank(&outside, 1 << 20)
+            .await
+            .unwrap();
+        let other = dir.path().join("other.qcow2");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            super::clone_template_disk(root, outside, other.clone()),
+        )
+        .await
+        .expect("no store lock for a backing outside the store")
+        .unwrap();
+        assert!(other.is_file());
     }
 
     /// One byte that is not UTF-8 (binary or Latin-1 output of a workload)
