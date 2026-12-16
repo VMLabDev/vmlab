@@ -241,14 +241,14 @@ impl Model for FloppyModel {
         self.controller.lock().state_id()
     }
     fn read(&mut self, space: u8, offset: u16, data: &mut [u8]) {
-        if space % 2 == 0 {
+        if space.is_multiple_of(2) {
             self.ports.read(u64::from(offset & 7), data);
         } else {
             self.isa.lock().read(u64::from(offset), data);
         }
     }
     fn write(&mut self, space: u8, offset: u16, data: &[u8]) {
-        if space % 2 == 0 {
+        if space.is_multiple_of(2) {
             self.ports.write(u64::from(offset & 7), data);
         } else {
             self.isa.lock().write(u64::from(offset), data);
@@ -309,7 +309,7 @@ impl Model for BlockModel {
         &mut self.block
     }
     fn read(&mut self, space: u8, offset: u16, data: &mut [u8]) {
-        if space % 2 == 0 {
+        if space.is_multiple_of(2) {
             let len = self.block.config_len();
             let at = u64::from(offset) % len.max(1);
             let n = (data.len() as u64).min(len - at.min(len)) as usize;
@@ -319,7 +319,7 @@ impl Model for BlockModel {
         }
     }
     fn write(&mut self, space: u8, offset: u16, data: &[u8]) {
-        if space % 2 == 0 {
+        if space.is_multiple_of(2) {
             let len = self.block.config_len();
             let at = u64::from(offset) % len.max(1);
             let n = (data.len() as u64).min(len - at.min(len)) as usize;
