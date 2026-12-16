@@ -99,7 +99,10 @@ pub(super) fn fit_xsave(
     extended: &[u8],
     size: usize,
 ) -> Result<Vec<u8>, SnapshotError> {
-    if legacy.len() != XSAVE_LEGACY_BYTES || !extended.len().is_multiple_of(4) || !size.is_multiple_of(4) {
+    if legacy.len() != XSAVE_LEGACY_BYTES
+        || !extended.len().is_multiple_of(4)
+        || !size.is_multiple_of(4)
+    {
         return Err(SnapshotError::Internal("bad xsave state".into()));
     }
     let mut area = [legacy, extended].concat();
