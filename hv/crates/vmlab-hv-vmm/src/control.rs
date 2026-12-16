@@ -96,7 +96,9 @@ pub struct ControlHandler {
 
 /// What an attach opens: (hostbus, hostaddr, hostport) to a USB backend.
 pub type UsbOpener = Arc<
-    dyn Fn(u16, u16, &str) -> Result<Box<dyn vmlab_hv_devices::usb::UsbDevice>, String> + Send + Sync,
+    dyn Fn(u16, u16, &str) -> Result<Box<dyn vmlab_hv_devices::usb::UsbDevice>, String>
+        + Send
+        + Sync,
 >;
 
 /// Verify the opened USB node before taking over its interfaces.

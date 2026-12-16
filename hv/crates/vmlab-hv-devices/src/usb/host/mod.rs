@@ -252,7 +252,11 @@ impl HostUsbDevice {
             .get(..usize::from(info.num_ports))
             .filter(|path| !path.is_empty() && !path.contains(&0))
             .ok_or_else(|| Error::Other("incomplete USB port path".into()))?;
-        let actual = ports.iter().map(u8::to_string).collect::<Vec<_>>().join(".");
+        let actual = ports
+            .iter()
+            .map(u8::to_string)
+            .collect::<Vec<_>>()
+            .join(".");
         if info.busnum != u32::from(bus) || info.devnum != u32::from(dev) || actual != port {
             return Err(Error::Other(format!(
                 "expected USB port {bus}-{port} address {dev}, found {}-{actual} address {}",
