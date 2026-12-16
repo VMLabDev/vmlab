@@ -145,23 +145,72 @@ fn xdp_setlink_request(ifindex: u32, prog_fd: i32) -> Vec<u8> {
     ]
     .concat();
 
-    let mut message = Vec::with_capacity(52);
-    // nlmsghdr: length (written last), type, flags, sequence, port id.
-    message.extend_from_slice(&[0; 4]);
-    message.extend_from_slice(&RTM_SETLINK.to_ne_bytes());
-    message.extend_from_slice(&(NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
-    message.extend_from_slice(&1u32.to_ne_bytes());
-    message.extend_from_slice(&0u32.to_ne_bytes());
-    // ifinfomsg: family, padding and type, then the index, flags and change.
-    message.extend_from_slice(&[0; 4]);
-    message.extend_from_slice(&ifindex.to_ne_bytes());
-    message.extend_from_slice(&[0; 8]);
+    let mut message = route_request(RTM_SETLINK, 0, ifindex, 52);
     message.extend_from_slice(&(4 + nested.len() as u16).to_ne_bytes());
     message.extend_from_slice(&(IFLA_XDP | NLA_F_NESTED).to_ne_bytes());
     message.extend_from_slice(&nested);
-    let len = message.len() as u32;
-    message[..4].copy_from_slice(&len.to_ne_bytes());
     message
+}
+
+/// nlmsghdr and the common prefix of ifinfomsg and tcmsg.
+fn route_request(kind: u16, flags: u16, ifindex: u32, len: u32) -> Vec<u8> {
+    let mut message = Vec::with_capacity(len as usize);
+    message.extend_from_slice(&len.to_ne_bytes());
+    message.extend_from_slice(&kind.to_ne_bytes());
+    message.extend_from_slice(&(NLM_F_REQUEST | NLM_F_ACK | flags).to_ne_bytes());
+    message.extend_from_slice(&1u32.to_ne_bytes());
+    message.extend_from_slice(&[0; 8]); // port, family, padding, type
+    message.extend_from_slice(&ifindex.to_ne_bytes());
+    message.extend_from_slice(&[0; 8]); // flags/change or handle/parent
+    message
+}
+
+/// Drop ordinary host transmissions, including raw DHCP and multicast.
+/// Generic XDP redirects transmit directly to the driver, bypassing the
+/// root qdisc. The qdisc lasts for the device's lifetime, like the XDP hook.
+fn host_drop_request(ifindex: u32) -> Vec<u8> {
+    const RTM_NEWQDISC: u16 = 36;
+    const CREATE_REPLACE: u16 = 0x400 | 0x100;
+    const TC_H_ROOT: u32 = u32::MAX;
+    const TCA_KIND: u16 = 1;
+    let mut message = route_request(RTM_NEWQDISC, CREATE_REPLACE, ifindex, 52);
+    message[28..32].copy_from_slice(&TC_H_ROOT.to_ne_bytes());
+    message.extend_from_slice(&[0; 4]); // tcm_info
+    message.extend_from_slice(&14u16.to_ne_bytes());
+    message.extend_from_slice(&TCA_KIND.to_ne_bytes());
+    message.extend_from_slice(b"blackhole\0\0\0");
+    message
+}
+
+/// Suppress link-local address generation even with a read-only /proc/sys.
+fn no_link_local_request(ifindex: u32) -> Vec<u8> {
+    const IFLA_AF_SPEC: u16 = 26;
+    const IFLA_INET6_ADDR_GEN_MODE: u16 = 8;
+    const IN6_ADDR_GEN_MODE_NONE: u8 = 1;
+    let mut message = route_request(RTM_SETLINK, 0, ifindex, 48);
+    for (len, kind) in [
+        (16u16, NLA_F_NESTED | IFLA_AF_SPEC),
+        (12, NLA_F_NESTED | nix::libc::AF_INET6 as u16),
+        (5, IFLA_INET6_ADDR_GEN_MODE),
+    ] {
+        message.extend_from_slice(&len.to_ne_bytes());
+        message.extend_from_slice(&kind.to_ne_bytes());
+    }
+    message.extend_from_slice(&[IN6_ADDR_GEN_MODE_NONE, 0, 0, 0]);
+    message
+}
+
+pub(super) fn activate_tap(ifindex: u32) -> Result<()> {
+    route_ack(&host_drop_request(ifindex)).context("installing TAP blackhole qdisc")?;
+    if std::path::Path::new("/proc/sys/net/ipv6").try_exists()? {
+        route_ack(&no_link_local_request(ifindex))
+            .context("disabling TAP IPv6 autoconfiguration")?;
+    }
+    let mut up = route_request(RTM_SETLINK, 0, ifindex, 32);
+    let flag = nix::libc::IFF_UP.to_ne_bytes();
+    up[24..28].copy_from_slice(&flag);
+    up[28..32].copy_from_slice(&flag);
+    route_ack(&up).context("raising filtered TAP")
 }
 
 /// The kernel's answer to a request sent with `NLM_F_ACK`: an `NLMSG_ERROR`
@@ -190,6 +239,10 @@ fn netlink_ack(reply: &[u8]) -> std::io::Result<()> {
 /// device owns the attachment: closing `prog`, or this process ending,
 /// leaves it in place, and only the device's own destruction removes it.
 fn attach_until_the_device_goes(ifindex: u32, prog: BorrowedFd<'_>) -> std::io::Result<()> {
+    route_ack(&xdp_setlink_request(ifindex, prog.as_raw_fd()))
+}
+
+fn route_ack(request: &[u8]) -> std::io::Result<()> {
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socket_with};
     let sock = socket_with(
         AddressFamily::NETLINK,
@@ -197,7 +250,7 @@ fn attach_until_the_device_goes(ifindex: u32, prog: BorrowedFd<'_>) -> std::io::
         SocketFlags::CLOEXEC,
         None,
     )?;
-    rustix::io::write(&sock, &xdp_setlink_request(ifindex, prog.as_raw_fd()))?;
+    rustix::io::write(&sock, request)?;
     let mut reply = [0u8; 4096];
     let len = rustix::io::read(&sock, &mut reply)?;
     netlink_ack(&reply[..len])
@@ -522,6 +575,24 @@ mod tests {
         want.extend_from_slice(&3u16.to_ne_bytes()); // IFLA_XDP_FLAGS
         want.extend_from_slice(&3u32.to_ne_bytes()); // UPDATE_IF_NOEXIST | SKB_MODE
         assert_eq!(message, want);
+    }
+
+    #[test]
+    fn host_policy_targets_only_the_new_tap_while_down() {
+        let drop = host_drop_request(123);
+        assert_eq!(drop.len(), 52);
+        assert_eq!(&drop[4..6], &36u16.to_ne_bytes());
+        assert_eq!(&drop[20..24], &123u32.to_ne_bytes());
+        assert_eq!(&drop[28..32], &[0xff; 4]);
+        assert_eq!(&drop[40..50], b"blackhole\0");
+        let addr = no_link_local_request(123);
+        assert_eq!(addr.len(), 48);
+        assert_eq!(&addr[20..24], &123u32.to_ne_bytes());
+        assert_eq!(&addr[24..32], &[0; 8]);
+        assert_eq!(&addr[34..36], &0x801au16.to_ne_bytes());
+        assert_eq!(&addr[38..40], &0x800au16.to_ne_bytes());
+        assert_eq!(&addr[42..44], &8u16.to_ne_bytes());
+        assert_eq!(addr[44], 1);
     }
 
     #[test]

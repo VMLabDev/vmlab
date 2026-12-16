@@ -3,7 +3,7 @@
 //! Tesseract is driven as a subprocess: the frame is cropped, turned to
 //! greyscale and upscaled with a Lanczos3 filter, written to a temporary PNG
 //! (mode 0600, in a directory of its own with mode 0700),
-//! then `tesseract <png> stdout --psm <n>` is run with stderr discarded.
+//! then `tesseract <png> stdout --psm <n>` is run. Errors include its stderr.
 //!
 //! The upscale is what makes console fonts readable. Tesseract's model is
 //! trained on text far larger than an 8x16 cell, and on an unscaled frame it
@@ -122,8 +122,8 @@ pub struct OcrPlan {
     pub psm: u8,
 }
 
-/// Decide one OCR of a `width` x `height` frame. A region whose origin lies
-/// outside the frame is an error; one that runs past the edge is clipped. A
+/// Decide one OCR of a `width` x `height` frame. An empty region or an origin
+/// outside the frame is an error. A region past the edge is clipped. A
 /// scale outside 1 to [`MAX_SCALE`] is an error; one that would take the
 /// image past [`MAX_SCALED_PIXELS`] is lowered to fit.
 pub fn plan(
@@ -146,6 +146,9 @@ pub fn plan(
         bail!("OCR scale {scale} is outside 1 to {MAX_SCALE}");
     }
     let (w, h) = (crop.2, crop.3);
+    if w == 0 || h == 0 {
+        bail!("OCR region width and height must be positive, got {w}x{h}");
+    }
     let area = u64::from(w) * u64::from(h);
     let factor = if area <= MAX_SCALED_PIXELS / u64::from(scale * scale) {
         f64::from(scale)
@@ -254,7 +257,6 @@ async fn run_tesseract(
         .arg("stdout")
         .args(["--psm", &psm.to_string()])
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .kill_on_drop(true)
         .output()
         .await;
@@ -267,6 +269,11 @@ async fn run_tesseract(
         Err(e) => return Err(e).context("failed to spawn tesseract"),
     };
     if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        if !detail.is_empty() {
+            bail!("tesseract failed with {}: {detail}", output.status);
+        }
         bail!("tesseract failed with {}", output.status);
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -346,6 +353,14 @@ mod tests {
     fn a_region_origin_outside_the_frame_is_refused() {
         assert!(plan(10, 10, Some((20, 0, 5, 5)), &OcrOptions::default()).is_err());
         assert!(plan(10, 10, Some((0, 10, 5, 5)), &OcrOptions::default()).is_err());
+    }
+
+    #[test]
+    fn a_region_with_an_empty_side_is_refused() {
+        for (w, h) in [(0, 5), (5, 0), (0, 0)] {
+            let err = plan(10, 10, Some((1, 1, w, h)), &OcrOptions::default()).unwrap_err();
+            assert!(err.to_string().contains("width and height"), "{err}");
+        }
     }
 
     #[test]
@@ -463,6 +478,18 @@ mod tests {
         let mut command = tokio::process::Command::new("sh");
         command.args(["-c", script, "sh"]);
         command
+    }
+
+    #[tokio::test]
+    async fn tesseract_failure_reports_status_and_stderr_only() {
+        let command = stand_in("set -eu; printf partial; printf 'no data\\n' >&2; exit 3");
+        let err = run_tesseract(command, Path::new("frame.png"), 6)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "tesseract failed with exit status: 3: no data"
+        );
     }
 
     #[cfg(target_os = "linux")]
