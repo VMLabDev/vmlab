@@ -5772,9 +5772,6 @@ mod tests {
         fn vnc_sock(&self) -> PathBuf {
             self.vnc.clone()
         }
-        fn capture_dir(&self) -> PathBuf {
-            self.vnc.parent().unwrap().to_path_buf()
-        }
         fn input_transport(&self) -> crate::profiles::InputTransport {
             crate::profiles::InputTransport::Vnc
         }

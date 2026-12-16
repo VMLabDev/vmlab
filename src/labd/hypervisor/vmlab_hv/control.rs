@@ -1077,21 +1077,20 @@ mod tests {
 
         let mut control = HvControl::connect(&hv.socket).await.unwrap();
         control.set_display(display.path.clone());
-        let dir = tempfile::tempdir().unwrap();
-        let shot = dir.path().join("grab.ppm");
-        control
+        let img = control
             .frames()
             .expect("advertised")
-            .screendump(&shot)
+            .capture()
             .await
             .unwrap();
-        let img = crate::vision::load_screen(&shot).unwrap();
         assert_eq!((img.width(), img.height()), (8, 4));
         assert_eq!(img.get_pixel(3, 2).0, [3, 2, 3 ^ 2]);
 
         let input = control.input().expect("advertised");
         input.send_keys(&["ctrl", "alt", "delete"]).await.unwrap();
-        input.pointer_to(4, 2, 8, 4).await.unwrap();
+        display.show(16, 9, crate::hvdisplay::fake::pattern(16, 9), vec![]);
+        display.placeholder();
+        input.pointer_to(4, 2).await.unwrap();
         input.button("left", true).await.unwrap();
         input.button("right", true).await.unwrap();
         input.button("left", false).await.unwrap();
@@ -1109,8 +1108,8 @@ mod tests {
             Message::PointerAbs {
                 x: 4,
                 y: 2,
-                width: 8,
-                height: 4,
+                width: 16,
+                height: 9,
             },
             Message::Buttons { mask: 1 },
             Message::Buttons { mask: 5 },

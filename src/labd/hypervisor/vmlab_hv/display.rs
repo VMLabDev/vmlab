@@ -64,11 +64,8 @@ impl HvDisplay {
 
 #[async_trait::async_trait]
 impl Frames for HvDisplay {
-    /// The frame written as PNG, which the display's loader reads by its
-    /// bytes whatever the file is called.
-    async fn screendump(&self, to: &Path) -> Result<()> {
-        let image = crate::hvdisplay::capture(&self.path).await?;
-        crate::vision::save_png(&image, to)
+    async fn capture(&self) -> Result<image::RgbImage> {
+        crate::hvdisplay::capture(&self.path).await
     }
 }
 
@@ -92,16 +89,8 @@ impl Input for HvDisplay {
         .context("vmlab-hv chord task")?
     }
 
-    async fn pointer_to(&self, x: u32, y: u32, width: u32, height: u32) -> Result<()> {
-        self.send(move |input| {
-            input.send(&[Message::PointerAbs {
-                x,
-                y,
-                width,
-                height,
-            }])
-        })
-        .await
+    async fn pointer_to(&self, x: u32, y: u32) -> Result<()> {
+        self.send(move |input| input.pointer_to(x, y)).await
     }
 
     async fn button(&self, button: &str, down: bool) -> Result<()> {
@@ -144,7 +133,7 @@ mod tests {
             ))),
             path,
         };
-        let refused = display.pointer_to(1, 2, 4, 4).await;
+        let refused = display.pointer_to(1, 2).await;
         assert!(refused.is_err(), "a silent hypervisor took the input");
         hello.recv().expect("the server read the Hello");
         assert!(
