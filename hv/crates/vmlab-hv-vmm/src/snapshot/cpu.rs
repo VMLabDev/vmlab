@@ -99,7 +99,7 @@ pub(super) fn fit_xsave(
     extended: &[u8],
     size: usize,
 ) -> Result<Vec<u8>, SnapshotError> {
-    if legacy.len() != XSAVE_LEGACY_BYTES || extended.len() % 4 != 0 || size % 4 != 0 {
+    if legacy.len() != XSAVE_LEGACY_BYTES || !extended.len().is_multiple_of(4) || !size.is_multiple_of(4) {
         return Err(SnapshotError::Internal("bad xsave state".into()));
     }
     let mut area = [legacy, extended].concat();
@@ -120,8 +120,8 @@ fn words_to_bytes(words: &[u32]) -> Vec<u8> {
 }
 
 fn bytes_to_words(bytes: &[u8], words: &mut [u32]) {
-    for (word, chunk) in words.iter_mut().zip(bytes.chunks_exact(4)) {
-        *word = u32::from_le_bytes(chunk.try_into().unwrap());
+    for (word, chunk) in words.iter_mut().zip(bytes.as_chunks::<4>().0) {
+        *word = u32::from_le_bytes(*chunk);
     }
 }
 
