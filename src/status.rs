@@ -739,6 +739,10 @@ pub struct LabStatus {
     /// the field, which never matches a digest and so reads as stale.
     #[serde(default)]
     pub config_digest: String,
+    /// Host settings or profiles differ from startup or cannot be read.
+    /// Keep the settings and any secret-derived digest off the wire.
+    #[serde(default)]
+    pub host_stale: bool,
     /// Every installed port forward, ordered by machine then declaration.
     /// Absent from a daemon that predates the field.
     #[serde(default)]
@@ -1005,6 +1009,7 @@ pub(crate) mod fixtures {
             provisioned: true,
             pulls: Vec::new(),
             config_digest: String::new(),
+            host_stale: false,
             forwards: Vec::new(),
             isolation: None,
             freeze_stale: false,
