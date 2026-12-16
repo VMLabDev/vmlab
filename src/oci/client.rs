@@ -2727,7 +2727,8 @@ mod tests {
         // The server drops each socket after one reply. Without `Connection: close`
         // the client may reuse that socket from its pool and lose the request.
         let server = tokio::spawn(async move {
-            let transient = "HTTP/1.1 503 Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+            let transient =
+                "HTTP/1.1 503 Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
             for _ in 0..2 {
                 reply_once(&listener, transient).await;
             }
