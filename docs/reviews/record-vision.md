@@ -507,13 +507,8 @@ These have no proving test, or they are choices of design.
 - N8. Fixed in #2344. Both formats use ffmpeg's `-fs` to finalise each
   video at 8 GiB independently of `max_duration` and the disk watchdog.
   The final packet and trailer can take the file slightly over the limit.
-- N9. A region with width or height 0 is accepted by `ocr::plan`
-  (`src/vision/ocr.rs:136-144`): the crop is empty, the scaled size is
-  1 x 1, and tesseract reads a black pixel. The result is an empty text and
-  no error, so `wait_for_text` waits for its whole timeout. Negative
-  numbers become 0 on the way (`src/scripting/ocr.rs:38`), which
-  `docs/reviews/wscript.md` already names. `find_template` returns `None`
-  for a region outside the screen, where `ocr` returns an error.
+- N9. Fixed in #2619. `ocr::plan` rejects zero width or height before
+  scaling, so an empty crop no longer makes a text wait time out.
 - N10. A template of one flat colour is scored by the mean absolute
   difference (`src/vision/matching.rs:264-272`). At the default threshold
   it matches any area within 25 grey levels, and the first such place in
@@ -534,8 +529,8 @@ These have no proving test, or they are choices of design.
   (`src/record/core.rs:236-246`, `518-535`). Cosmetic.
   Fixed by card #2484. The recorder switches the framebuffer and overlay
   placement together on the first valid pixel, even when it is black.
-- N14. `run_tesseract` drops stderr (`src/vision/ocr.rs:220`), so a failure
-  says only `tesseract failed with exit status 1`. Cosmetic.
+- N14. Fixed in #2619. `run_tesseract` includes nonempty stderr with
+  the exit status on failure.
 
 ## Other work seen
 
