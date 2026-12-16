@@ -1685,6 +1685,11 @@ guest has logind — realised through the guest's own login machinery (so PAM
 runs) where it exists, plain `setuid` where it does not. That is the same
 standard `LoadUserProfileW` sets on Windows.
 
+PAM requires a numeric uid to resolve to an account name. The setuid route
+also accepts numeric ids absent from passwd for minimal images. The session
+enters the requested working directory under the login's credentials. PAM
+sessions receive environment overrides outside the process argument list.
+
 **A macOS session takes the PAM route.** Its `su -l` reads `/etc/pam.d/su`,
 whose session stack is `pam_launchd`, so the process lands in the account's
 own per-user launchd domain — the nearest thing to a login macOS has outside

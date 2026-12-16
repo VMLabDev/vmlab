@@ -214,7 +214,9 @@ is named in the agent's log and the terminal banner, because "rootless podman
 does not work here" is only answerable if you can see which one you got. The
 password is not verified: root needs no credential to become an account, which
 is why the container floor costs nothing. An account not in the guest's passwd
-fails by name.
+fails by name. A numeric uid needs an account entry for PAM. The setuid
+route also accepts numeric ids without an entry. The guest checks access
+to the requested working directory as the login user.
 DOC
 
   h3 "macOS: the same route, through launchd"
