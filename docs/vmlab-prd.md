@@ -1146,6 +1146,8 @@ m.record(path, opts) -> Recording           # console video (§11.1); opts: fps,
 
 OCR reads the frame (or the region) in greyscale, enlarged `scale` times (1–4, default 3) with a Lanczos3 filter and capped at 16.4 MP, because tesseract misreads console-sized fonts at their own size; `layout` picks tesseract's page segmentation: `block` (psm 6, the default), `sparse` (11), `line` (7) or `auto` (3).
 
+OCR requires a region with positive width and height and an origin inside the frame. It clips the region to the frame before scaling. If Tesseract fails, the error includes its exit status and any diagnostic text from stderr.
+
 Both text waits include capture and OCR in one timeout. Even the first OCR result must arrive before the deadline. A zero timeout skips capture for text waits and allows one check for `wait_for_image`.
 
 Reference images are paths relative to the lab (convention: `images/` beside `vmlab.wcl`). Each image wait loads a reference on first use and reuses its decoded pixels until the call ends. Matching is normalised template matching with a finite similarity threshold from 0 to 1 inclusive (default 0.9). `Match` carries location + score, so a found image can anchor a relative mouse click. `TextMatch` carries only the matched text.
