@@ -23,6 +23,7 @@ page cmd_console {
       | "Option" | "Meaning" |
       | "`<VM>`" | "The VM, as `[lab/]name`. A bare name is looked up in the lab of the current directory." |
       | "`--tcp`" | "Forward the VNC display over TCP instead of launching a viewer." |
+      | "`--clipboard[=both|host-to-guest|guest-to-host]`" | "Share text with the native viewer while focused. Omit the flag to keep sharing off." |
       | "`-h`, `--help`" | "Print help." |
   }
 
@@ -41,12 +42,24 @@ page cmd_console {
   DOC
 
   p <<DOC
-    For vmlab-hv, the command passes `--display <display.sock>`,
-    `--lab-socket <control.sock>`, and `--machine <name>` to the native
+    For vmlab-hv, the command passes `--display <display.sock>`
+    and `--machine <name>` to the native
     viewer. The viewer waits for the display socket and reconnects after
     guest reboots. Closing its window leaves the VM running. `gui = true`
     opens the same viewer on `vmlab up`. The native viewer needs `setsid`
     on `PATH` and stays open when you close the terminal.
+  DOC
+
+  p <<DOC
+    Clipboard sharing is off by default, including with `gui = true`.
+    `vmlab console --clipboard vm` shares text both ways for that window.
+    Each time it gains focus the guest receives the current host text
+    without a paste. Use this only with a trusted guest. To limit sharing,
+    use `--clipboard=host-to-guest` or `--clipboard=guest-to-host`.
+    The viewer sends host changes while focused and polls for guest changes
+    once a second in the enabled directions. The first guest sample after
+    focus or a host write sets a baseline and leaves the host untouched.
+    Sharing requires the native viewer and cannot be combined with `--tcp`.
   DOC
 
   p <<DOC

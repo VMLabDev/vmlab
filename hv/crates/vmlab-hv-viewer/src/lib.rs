@@ -38,19 +38,18 @@ pub struct Options {
     /// App mode (W7): the control socket of an app session of the mode
     /// `console`, whose windows this viewer shows, one host window each.
     pub app_control: Option<PathBuf>,
-    /// In app mode, bridge the text clipboard (W10, `app run --clipboard`).
-    pub clipboard: bool,
+    pub clipboard: Option<clipboard::Mode>,
 }
 
 impl Options {
-    pub const HELP: &str = "vmlab-hv-viewer --display PATH [--lab-socket PATH --machine NAME] [--release-chord ctrl+alt] [--shm] [--app-control PATH [--clipboard]]";
+    pub const HELP: &str = "vmlab-hv-viewer --display PATH [--machine NAME [--lab-socket PATH [--clipboard[=both|host-to-guest|guest-to-host]]]] [--release-chord ctrl+alt] [--shm] [--app-control PATH]";
 
     pub fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Self> {
         let mut args = args.into_iter();
         let (mut display, mut lab_socket, mut machine) = (None, None, None);
         let mut release_chord = "ctrl+alt".to_owned();
         let mut shm = false;
-        let (mut app_control, mut clipboard) = (None, false);
+        let (mut app_control, mut clipboard) = (None, None);
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--display" => {
@@ -83,21 +82,19 @@ impl Options {
                             .ok_or_else(|| invalid("--app-control needs a path"))?,
                     ))
                 }
-                "--clipboard" => clipboard = true,
+                "--clipboard" | "--clipboard=both" => clipboard = Some(clipboard::Mode::Both),
+                "--clipboard=host-to-guest" => clipboard = Some(clipboard::Mode::HostToGuest),
+                "--clipboard=guest-to-host" => clipboard = Some(clipboard::Mode::GuestToHost),
                 _ => anyhow::bail!("unknown argument {arg}; {}", Self::HELP),
             }
         }
         anyhow::ensure!(
-            lab_socket.is_some() == machine.is_some(),
-            "--lab-socket and --machine must be supplied together"
+            lab_socket.is_none() || machine.is_some(),
+            "--lab-socket needs --machine"
         );
         input::Input::new(&release_chord)?;
         anyhow::ensure!(
-            !clipboard || app_control.is_some(),
-            "--clipboard is for app mode, with --app-control"
-        );
-        anyhow::ensure!(
-            !clipboard || lab_socket.is_some(),
+            clipboard.is_none() || lab_socket.is_some(),
             "--clipboard needs --lab-socket and --machine"
         );
         Ok(Self {
