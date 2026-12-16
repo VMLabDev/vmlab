@@ -174,6 +174,9 @@ pub fn encode_header_sections(
     out
 }
 
+/// What receives the pieces of a run: the offset, then the bytes.
+pub type Pieces<'a> = dyn FnMut(u64, &[u8]) -> Result<(), String> + 'a;
+
 /// What the decoders read from: a slice ([`Reader`]) or a stream that is
 /// read in bounded pieces ([`StreamReader`]).
 pub trait Input {
@@ -198,7 +201,7 @@ pub trait Input {
     fn pieces(
         &mut self,
         len: u64,
-        each: &mut dyn FnMut(u64, &[u8]) -> Result<(), String>,
+        each: &mut Pieces<'_>,
     ) -> Result<(), Self::Error>;
 
     fn u8(&mut self) -> Result<u8, Self::Error> {
@@ -252,7 +255,7 @@ impl Input for Reader<'_> {
     fn pieces(
         &mut self,
         len: u64,
-        each: &mut dyn FnMut(u64, &[u8]) -> Result<(), String>,
+        each: &mut Pieces<'_>,
     ) -> Result<(), FormatError> {
         let len = usize::try_from(len).map_err(|_| ends_early())?;
         each(0, self.take(len)?).map_err(FormatError::Corrupt)
@@ -367,7 +370,7 @@ where
     fn pieces(
         &mut self,
         len: u64,
-        each: &mut dyn FnMut(u64, &[u8]) -> Result<(), String>,
+        each: &mut Pieces<'_>,
     ) -> Result<(), E> {
         self.check(len)?;
         let mut done = 0;
@@ -553,7 +556,7 @@ pub fn validate_ram_regions<I: Input>(reader: &mut I) -> Result<Vec<(u64, u64)>,
 
 fn walk_ram_regions<I: Input>(
     reader: &mut I,
-    mut write_pages: Option<&mut dyn FnMut(u64, &[u8]) -> Result<(), String>>,
+    mut write_pages: Option<&mut Pieces<'_>>,
 ) -> Result<Vec<(u64, u64)>, I::Error> {
     let count = reader.u32()? as u64;
     // The count comes from the file. Every entry is 16 bytes of the stream,
