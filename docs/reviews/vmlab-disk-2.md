@@ -448,7 +448,9 @@ says what was measured. The numbering continues the first review's notes.
   hypervisor (`hv/crates/vmlab-hv-vmm/src/snapshot.rs:746-748`) does the
   same. vmlab-disk refuses to create a second one, so this needs a disk that
   came from QEMU with such a table.
-- N18. A writable open of a crafted image can grow the refcount table
+- N18. Fixed in #2592. Growth and recovery enforce the parser's 8 MiB
+  limit before allocating a replacement refcount table.
+  Original finding follows. A writable open of a crafted image can grow the refcount table
   without a limit. `set_cluster_refcount` calls `ensure_refcount_table_len`
   for any cluster index (`qcow2/refcount.rs:165-170`, `:182-195`), and the
   index comes from an L2 entry in `walk_refcounts` (`:503-512`). An entry

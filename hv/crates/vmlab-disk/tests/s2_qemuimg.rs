@@ -112,6 +112,32 @@ fn chain_walks_stop_at_recorded_raw_even_with_a_valid_backing_name() {
 }
 
 #[test]
+fn snapshot_refuses_an_l2_mapping_beyond_refcount_table_coverage() {
+    let dir = tmpdir("refcount-limit");
+    let path = dir.path().join("disk.qcow2");
+    let mut image = Qcow2Image::create(&path, 1 << 20, 16, None).unwrap();
+    image.write_at(0, &[0x55]).unwrap();
+    drop(image);
+    if qemu_img_available() {
+        qemu_check(&path);
+    }
+
+    // With 64 KiB clusters and 16-bit refcounts, each of the 2^20
+    // permitted table entries covers 2^15 clusters. Map the first
+    // cluster beyond that range without growing the file.
+    let mut bytes = std::fs::read(&path).unwrap();
+    let l1 = u64::from_be_bytes(bytes[40..48].try_into().unwrap()) as usize;
+    let entry = u64::from_be_bytes(bytes[l1..l1 + 8].try_into().unwrap());
+    let l2 = (entry & 0x00ff_ffff_ffff_fe00) as usize;
+    bytes[l2..l2 + 8].copy_from_slice(&(1u64 << 51).to_be_bytes());
+    std::fs::write(&path, bytes).unwrap();
+
+    let mut image = Qcow2Image::open(&path, false).unwrap();
+    let err = image.snapshot_create("limit", 0, 0).unwrap_err();
+    assert!(matches!(err, vmlab_disk::Error::Unsupported(s) if s.contains("refcount table")));
+}
+
+#[test]
 fn vmstate_alignment_cannot_wrap_into_guest_data() {
     let dir = tmpdir("vmstate-alignment");
     let path = dir.path().join("disk.qcow2");
