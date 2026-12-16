@@ -24,7 +24,9 @@ impl Capabilities {
     /// Version 1 extension: one surface per guest window of the window
     /// device, by subscription (apps console, W1 to W3).
     pub const WINDOWS: u32 = 128;
-    pub const ALL: Self = Self(255);
+    /// PointerAbs with both dimensions zero uses the published console size.
+    pub const POINTER_PIXELS: u32 = 256;
+    pub const ALL: Self = Self(511);
     pub fn has(self, bit: u32) -> bool {
         self.0 & bit != 0
     }

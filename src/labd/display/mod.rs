@@ -9,9 +9,8 @@
 //! `Display` like anything else.
 //!
 //! What a display needs from the machine underneath it is [`DisplayHost`] —
-//! the machine's input and frames capabilities, a VNC socket, somewhere to drop a capture, which of the two
-//! input transports the guest actually listens to, and whether its scanout is
-//! a GL texture that only the VNC path can capture. That is the whole
+//! the machine's input and frames capabilities, a VNC socket,
+//! and the input and capture transports. That is the whole
 //! contract, and it is why this module lives beside the machine rather than
 //! inside the wscript host: the lab daemon takes screenshots for
 //! `machine.screenshot` with no script anywhere in sight, and the dependency
@@ -76,13 +75,10 @@ pub trait DisplayHost: Send + Sync + 'static {
     fn stream_source(&self) -> StreamSource {
         StreamSource::Vnc(self.vnc_sock())
     }
-    /// Where a screendump may be written and immediately deleted.
-    fn capture_dir(&self) -> PathBuf;
     /// Whether input goes over QMP or VNC — a resolved hardware fact, not a
     /// preference (the profile's `input_transport`).
     fn input_transport(&self) -> InputTransport;
-    /// Whether the scanout is a host GL texture (`gpu.mode` virgl or
-    /// vulkan): captures go over VNC, which reads the texture back.
+    /// Whether a VNC-streamed display needs GL readback over RFB.
     fn gl_display(&self) -> bool;
     /// Where every input this display sends is published, for the machine's
     /// console recorder (§11.1, D12): one per machine, for its lifetime.
@@ -135,47 +131,33 @@ impl Display {
         crate::vnc::VncClient::connect(&self.host.vnc_sock()).await
     }
 
-    /// Capture the framebuffer. A GL display is read over VNC; anything else
-    /// through the frames capability.
+    /// Native frames carry placeholder flags for every GPU mode.
     pub async fn grab(&self) -> Result<RgbImage> {
-        if self.host.gl_display() {
-            return self.grab_vnc().await;
+        if self.host.gl_display() && matches!(self.stream_source(), StreamSource::Vnc(_)) {
+            return self.vnc().await?.capture().await;
         }
-        self.grab_frames().await
-    }
-
-    /// The frames capability's screendump → decoded image.
-    async fn grab_frames(&self) -> Result<RgbImage> {
-        let frames = self.host.frames().await?;
-        let scratch = tempfile::Builder::new()
-            .prefix(".grab-")
-            .tempdir_in(self.host.capture_dir())
-            .with_context(|| format!("create capture directory for {}", self.host.name()))?;
-        let tmp = scratch.path().join("screen.ppm");
-        frames.screendump(&tmp).await?;
-        vision::load_screen(&tmp)
-    }
-
-    /// One full framebuffer update over RFB.
-    async fn grab_vnc(&self) -> Result<RgbImage> {
-        self.vnc().await?.capture().await
-    }
-
-    /// Current screen dimensions, needed to scale absolute mouse coordinates.
-    async fn size(&self) -> Result<(u32, u32)> {
-        let img = self.grab().await?;
-        Ok((img.width(), img.height()))
+        self.host
+            .frames()
+            .await?
+            .capture()
+            .await
+            .with_context(|| format!("capture screen for {}", self.host.name()))
     }
 
     /// Capture the screen to a PNG at `out`.
     pub async fn screenshot(&self, out: &Path) -> Result<()> {
         let img = self.grab().await?;
-        if let Some(parent) = out.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        vision::save_png(&img, out)
+        let out = out.to_owned();
+        tokio::task::spawn_blocking(move || {
+            if let Some(parent) = out.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            vision::save_png(&img, &out)
+        })
+        .await
+        .context("saving screenshot")?
     }
 
     /// Send a key chord (e.g. `ctrl-alt-delete`).
@@ -244,11 +226,8 @@ impl Display {
             let mut c = self.vnc().await?;
             return c.mouse_move(x, y).await;
         }
-        let (w, h) = self.size().await?;
         let input = self.host.input().await?;
-        input
-            .pointer_to(x.max(0) as u32, y.max(0) as u32, w, h)
-            .await?;
+        input.pointer_to(x.max(0) as u32, y.max(0) as u32).await?;
         Ok(())
     }
 
@@ -296,18 +275,13 @@ impl Display {
             }
             return c.pointer(x2, y2, 0).await;
         }
-        let (w, h) = self.size().await?;
         let input = self.host.input().await?;
-        input
-            .pointer_to(x1.max(0) as u32, y1.max(0) as u32, w, h)
-            .await?;
+        input.pointer_to(x1.max(0) as u32, y1.max(0) as u32).await?;
         with_button(input.clone(), "left", async move {
             for step in 1..=8 {
                 let x = x1 + (x2 - x1) * step / 8;
                 let y = y1 + (y2 - y1) * step / 8;
-                input
-                    .pointer_to(x.max(0) as u32, y.max(0) as u32, w, h)
-                    .await?;
+                input.pointer_to(x.max(0) as u32, y.max(0) as u32).await?;
                 tokio::time::sleep(Duration::from_millis(30)).await;
             }
             Ok(())
