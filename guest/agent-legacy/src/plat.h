@@ -22,6 +22,8 @@ long port_read(void *buf, long cap);
 int port_write(const void *buf, long len);
 void port_close(void);
 
+/* Milliseconds for short intervals. Subtract unsigned values across wrap. */
+unsigned long plat_now_ms(void);
 void plat_sleep_ms(int ms);
 
 /* ---- a child process ------------------------------------------------ */
