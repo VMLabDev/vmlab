@@ -680,18 +680,22 @@ pub async fn push(
                     sup.emit(Event::new("template.op.done", &*lab, done));
                 }
                 Err(e) => {
-                    let mut error = format!("{e:#}");
-                    if error.contains("401") || error.to_lowercase().contains("unauthorized") {
-                        error.push_str(" — run `vmlab template login <registry>` first");
-                    }
                     let mut data = done;
-                    data["error"] = json!(error);
+                    data["error"] = json!(push_error(&e));
                     sup.emit(Event::new("template.op.error", &*lab, data));
                 }
             },
         }
     });
     Ok(started)
+}
+
+fn push_error(error: &anyhow::Error) -> String {
+    let mut message = format!("{error:#}");
+    if error.is::<crate::oci::client::Unauthorized>() {
+        message.push_str(" — run `vmlab template login <registry>` first");
+    }
+    message
 }
 
 /// What a push's log says of its speed limit: the limit, and a warning when
@@ -835,6 +839,17 @@ pub fn namespace_remove(namespace: String) -> Result<Value, CommandError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_login_hint_requires_an_authentication_failure() {
+        for message in ["bad digest sha256:ab401cd", "unknown tag unauthorized"] {
+            assert_eq!(push_error(&anyhow!(message)), message);
+        }
+        let error = anyhow!(crate::oci::client::Unauthorized).context("uploading manifest");
+        let message = push_error(&error);
+        assert!(message.contains("uploading manifest"));
+        assert!(message.contains("vmlab template login"));
+    }
 
     #[test]
     fn a_push_log_names_its_limit_and_a_chunk_too_slow_for_it() {
