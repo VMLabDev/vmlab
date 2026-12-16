@@ -15,6 +15,39 @@ use super::vm_agent::{AgentHandle, SessionEvent};
 
 const BUDGET: Duration = Duration::from_secs(12);
 
+/// Exercise the guest parser on the host. HolyC omits parentheses on calls
+/// without arguments and declares record types with class.
+#[test]
+fn templeos_json() -> Result<()> {
+    let source = include_str!("../../guest/agent-templeos/VmlabAgt.HC");
+    let (_, parser) = source.split_once("#define JT_UNDEF").unwrap();
+    let (parser, _) = parser.split_once("// ---- reading a frame").unwrap();
+    let parser = format!("#define JT_UNDEF{parser}")
+        .replace("class CVaTok", "struct CVaTok")
+        .replace("VaParseVal<", "VaParseVal()<")
+        .replace("VaParseStr<", "VaParseStr()<")
+        .replace("return VaParseStr;", "return VaParseStr();")
+        .replace("return VaParsePrim;", "return VaParsePrim();");
+    let dir = tempfile::tempdir()?;
+    std::fs::write(dir.path().join("parser.h"), parser)?;
+    let bin = dir.path().join("templeos_json");
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let status = Command::new(cc)
+        .args(["-std=c99", "-I"])
+        .arg(dir.path())
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/guest/agent-templeos/tests/json.c"
+        ))
+        .arg("-o")
+        .arg(&bin)
+        .status()?;
+    ensure!(status.success(), "TempleOS parser test did not compile");
+    let status = Command::new(bin).current_dir(dir.path()).status()?;
+    ensure!(status.success(), "TempleOS parser test failed");
+    Ok(())
+}
+
 #[test]
 fn dos_exec_startup_and_shutdown() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -31,6 +64,29 @@ fn dos_exec_startup_and_shutdown() -> Result<()> {
     ensure!(status.success(), "DOS support test did not compile");
     let status = Command::new(bin).current_dir(dir.path()).status()?;
     ensure!(status.success(), "DOS support test failed");
+    Ok(())
+}
+
+/// The Win32 adapter's port and service lifecycle (`win32_support.h`) on
+/// stub Win32 calls: typed registry reads, one agent per port, the serial
+/// mouse reclaim on the agent's port only, and a service stop the loop's
+/// own thread carries out.
+#[test]
+fn win32_port_and_service_lifecycle() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let bin = dir.path().join("win32_support");
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let status = Command::new(cc)
+        .args(["-std=c89", "-Wall", "-Wextra", "-Werror", "-o"])
+        .arg(&bin)
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/guest/agent-legacy/tests/win32_support.c"
+        ))
+        .status()?;
+    ensure!(status.success(), "Win32 support test did not compile");
+    let status = Command::new(bin).current_dir(dir.path()).status()?;
+    ensure!(status.success(), "Win32 support test failed");
     Ok(())
 }
 
