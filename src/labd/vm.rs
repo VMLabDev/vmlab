@@ -1414,14 +1414,16 @@ impl VmInstance {
     /// there, so readiness means the agent a caller reaches is the one that
     /// stays.
     ///
-    /// The callback-level entry point [`Machine::start`](super::machine::Machine::start)
-    /// wraps: it turns these callbacks into the lab's lifecycle events and
-    /// wires the NICs first. `labd::lifecycle_tests` drives this directly,
+    /// [`Machine::start`](super::machine::Machine::start) wraps the
+    /// callback-level [`boot_hooked`](Self::boot_hooked) this is with the CPUs
+    /// released: it turns these callbacks into the lab's lifecycle events
+    /// and wires the NICs first. `labd::lifecycle_tests` drives this directly,
     /// because what it asserts on — the classified exit reason, how many times
     /// readiness fired, every healthcheck transition — is exactly what the
     /// callbacks carry and the event projection flattens. Not a second route
     /// for consumers: `pub(super)`, and nothing outside this module tree can
     /// reach it (ADR-0002).
+    #[cfg(test)]
     pub(super) async fn boot(
         self: &Arc<Self>,
         on_exit: impl Fn(StopReason, String) + Send + Sync + 'static,

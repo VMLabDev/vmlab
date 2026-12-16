@@ -821,14 +821,16 @@ impl ContainerInstance {
     /// agent answers, and the healthcheck (if any) first passes. `on_health`
     /// fires on every healthcheck transition for the container's lifetime.
     ///
-    /// The callback-level entry point [`Machine::start`](super::machine::Machine::start)
-    /// wraps: it turns these callbacks into the lab's lifecycle events and
-    /// wires the NICs first. `labd::lifecycle_tests` drives this directly,
+    /// [`Machine::start`](super::machine::Machine::start) wraps the
+    /// callback-level [`boot_with`](Self::boot_with) this is with the CPUs
+    /// released: it turns these callbacks into the lab's lifecycle events
+    /// and wires the NICs first. `labd::lifecycle_tests` drives this directly,
     /// because what it asserts on — the classified exit reason, how many times
     /// readiness fired, every healthcheck transition — is exactly what the
     /// callbacks carry and the event projection flattens. Not a second route
     /// for consumers: `pub(super)`, and nothing outside this module tree can
     /// reach it (ADR-0002).
+    #[cfg(test)]
     pub(super) async fn boot(
         self: &Arc<Self>,
         on_exit: impl Fn(StopReason, Option<i32>) + Send + Sync + 'static,
