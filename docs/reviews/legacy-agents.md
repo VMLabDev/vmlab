@@ -495,9 +495,10 @@ code states. They are listed so that the lead can decide.
 - N16. Fixed by card #2605. `VaJsonParse` permits only JSON whitespace
   after the value. The TempleOS host test covers trailing text, a second
   object and a trailing NUL.
-- N17. `proc_free` on Win32 waits up to 2 s for the stdin writer
-  (`plat_win32.c:685`). The loop serves nothing in that time. It happens
-  only where a grandchild holds the stdin pipe and does not read.
+- N17. Fixed by card #2616. Win32 `proc_free` no longer waits for the
+  stdin writer. The last of the loop and writer to release the exec frees
+  its shared state (`win32_proc.h`). The host test in `tests/win32_support.c`
+  checks both exit orders and rejects a wait in cleanup.
 - N18. Fixed by card #2586. `dos_spawn` reports the program and the
   system error on stderr. Missing programs return 127 and other launch
   failures return 126. The host test in `guest/agent-legacy/tests/dos_support.c`
