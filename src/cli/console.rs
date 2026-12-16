@@ -21,7 +21,7 @@ use crate::cli::daemon;
 use crate::status::{MachineKind, PowerState};
 use crate::viewer::{self, ConsoleViewer, Transport};
 
-pub fn cmd_console(vm_ref: &str, tcp: bool) -> Result<()> {
+pub fn cmd_console(vm_ref: &str, tcp: bool, clipboard: Option<String>) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         let (lab_opt, vm) = split_vm_ref(vm_ref)?;
@@ -53,7 +53,13 @@ pub fn cmd_console(vm_ref: &str, tcp: bool) -> Result<()> {
             bail!("machine {lab}/{vm} is stopped — start it first");
         }
         let viewer = match viewer::detect_for(machine.hypervisor, tcp) {
-            ConsoleViewer::Native(viewer) => return viewer.launch(&lab, &vm),
+            ConsoleViewer::Native(mut viewer) => {
+                viewer.clipboard = clipboard;
+                return viewer.launch(&lab, &vm);
+            }
+            ConsoleViewer::Vnc(_) if clipboard.is_some() => {
+                bail!("--clipboard requires vmlab-hv-viewer")
+            }
             ConsoleViewer::Vnc(viewer) => viewer,
         };
 

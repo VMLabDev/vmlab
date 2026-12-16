@@ -88,6 +88,7 @@ EXPECTED=(
   firmware/x86_64/COPYRIGHT
   firmware/aarch64/AAVMF_CODE.fd firmware/aarch64/AAVMF_VARS.fd
   firmware/aarch64/AAVMF_CODE.secboot.fd firmware/aarch64/AAVMF_VARS.ms.fd
+  firmware/aarch64/AAVMF_VARS.ms.debian.fd firmware/aarch64/SECUREBOOT-BUILDINFO.json
   firmware/aarch64/VERSION
   firmware/aarch64/COPYRIGHT
   firmware/riscv64/RISCV_VIRT_CODE.fd firmware/riscv64/RISCV_VIRT_VARS.fd

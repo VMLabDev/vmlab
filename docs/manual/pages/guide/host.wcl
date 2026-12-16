@@ -249,6 +249,9 @@ The blank VARS remains Debian's. The Microsoft-enrolled x86_64 store retains
 Debian's PK and both Microsoft certificate generations, with the pinned current
 x64 dbx. The original remains selectable as `OVMF_VARS_4M.ms.debian.fd` through
 `secure_boot_vars`. `SECUREBOOT-BUILDINFO.json` lists every input and output hash.
+On AArch64, the default store adds Microsoft's pinned AArch64 dbx to Debian's
+entries. The AArch64 directory includes its own `SECUREBOOT-BUILDINFO.json` and
+the original `AAVMF_VARS.ms.debian.fd` for use with `secure_boot_vars`.
 AArch64 and riscv64 CODE are built from the same pinned edk2 source with the
 same wordmark, and riscv64 adds Debian's OpenSBI 1.8.1, which runs before
 EDK2:
