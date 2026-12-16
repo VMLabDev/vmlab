@@ -45,6 +45,8 @@ pub struct Fetched {
     #[allow(dead_code)]
     pub media_type: String,
     pub body: Vec<u8>,
+    /// Strong validator for a subsequent conditional tag write.
+    pub etag: Option<String>,
 }
 
 /// Progress of a pull's chunk-download phase, reported to the callback passed
@@ -108,6 +110,18 @@ pub fn is_variant_tag(tag: &str) -> bool {
     tag.contains("--")
 }
 
+pub enum WriteCondition<'a> {
+    Unconditional,
+    Absent,
+    Matches(&'a Fetched),
+}
+
+impl<'a> WriteCondition<'a> {
+    fn observed(previous: Option<&'a Fetched>) -> Self {
+        previous.map_or(Self::Absent, Self::Matches)
+    }
+}
+
 /// The distribution-API surface push/pull is written against. Digests are
 /// `sha256:<hex>` strings; `repository` is the repo path under the host.
 #[async_trait::async_trait]
@@ -168,13 +182,51 @@ pub trait Transport: Send + Sync {
         reference: &str,
         media_type: &str,
         body: Vec<u8>,
-    ) -> Result<String>;
+    ) -> Result<String> {
+        self.try_put_manifest(
+            repository,
+            reference,
+            media_type,
+            body,
+            WriteCondition::Unconditional,
+        )
+        .await?
+        .context("unexpected conflict on unconditional manifest upload")
+    }
+    /// Returns None when another writer changed the tag.
+    async fn try_put_manifest(
+        &self,
+        repository: &str,
+        reference: &str,
+        media_type: &str,
+        body: Vec<u8>,
+        condition: WriteCondition<'_>,
+    ) -> Result<Option<String>>;
     /// List the tags of `repository` (`GET /v2/<repo>/tags/list`). Returns an
     /// empty vec when the repository does not exist yet.
     async fn list_tags(&self, repository: &str) -> Result<Vec<String>>;
     /// List every repository on the registry (`GET /v2/_catalog`). Errors on
     /// registries that don't implement the catalog endpoint (e.g. GHCR).
     async fn list_catalog(&self) -> Result<Vec<String>>;
+}
+
+/// Some registries ignore conditional PUTs. Serialize the short publication
+/// step within this supervisor, including moving aliases shared by versions.
+async fn lock_publication(host: &str, repo: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    use std::sync::{Arc, Weak};
+    use tokio::sync::Mutex;
+
+    static LOCKS: Mutex<BTreeMap<String, Weak<Mutex<()>>>> = Mutex::const_new(BTreeMap::new());
+    let mut locks = LOCKS.lock().await;
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let entry = locks.entry(format!("{host}/{repo}")).or_default();
+    let lock = entry.upgrade().unwrap_or_else(|| {
+        let lock = Arc::new(Mutex::new(()));
+        *entry = Arc::downgrade(&lock);
+        lock
+    });
+    drop(locks);
+    lock.lock_owned().await
 }
 
 /// The vmlab registry client.
@@ -646,7 +698,81 @@ impl Registry {
             .await
             .context("uploading manifest")?;
 
-        let mut index = match self.transport.get_manifest(repo, tag).await? {
+        // Read the alias first. A publisher that advances it after this
+        // snapshot must invalidate our alias write too.
+        let _guard = lock_publication(&self.reference.host, repo).await;
+        let alias = moving_tag.filter(|alias| *alias != tag);
+        for _ in 0..MAX_RETRIES {
+            let previous_alias = match alias {
+                Some(name) => self.transport.get_manifest(repo, name).await?,
+                None => None,
+            };
+            let previous = self.transport.get_manifest(repo, tag).await?;
+            let mut index = self.existing_index(repo, tag, previous.as_ref()).await?;
+            index.upsert_arch(
+                arch,
+                Descriptor::new(
+                    media_types::OCI_MANIFEST,
+                    &manifest_digest,
+                    manifest_bytes.len() as u64,
+                ),
+            );
+            if let Some(src) = source {
+                index
+                    .annotations
+                    .get_or_insert_with(BTreeMap::new)
+                    .insert(annotations::IMAGE_SOURCE.to_string(), src.to_string());
+            }
+            let index_bytes = serde_json::to_vec(&index)?;
+            if !self
+                .publish_index(repo, tag, previous.as_ref(), &index_bytes)
+                .await?
+            {
+                continue;
+            }
+            if let Some(name) = alias
+                && !self
+                    .publish_index(repo, name, previous_alias.as_ref(), &index_bytes)
+                    .await?
+            {
+                continue;
+            }
+            return Ok(manifest_digest);
+        }
+        bail!("concurrent update publishing {repo}:{tag} after {MAX_RETRIES} attempts")
+    }
+
+    async fn publish_index(
+        &self,
+        repo: &str,
+        tag: &str,
+        previous: Option<&Fetched>,
+        bytes: &[u8],
+    ) -> Result<bool> {
+        if previous.is_some_and(|f| f.body == bytes) {
+            return Ok(true);
+        }
+        Ok(self
+            .transport
+            .try_put_manifest(
+                repo,
+                tag,
+                media_types::OCI_INDEX,
+                bytes.to_vec(),
+                WriteCondition::observed(previous),
+            )
+            .await
+            .with_context(|| format!("uploading the index for tag {tag}"))?
+            .is_some())
+    }
+
+    async fn existing_index(
+        &self,
+        repo: &str,
+        tag: &str,
+        previous: Option<&Fetched>,
+    ) -> Result<ImageIndex> {
+        Ok(match previous {
             Some(f) => match parse_manifest_or_index(&f.body)? {
                 ManifestOrIndex::Index(i) => i,
                 ManifestOrIndex::Manifest(m) => {
@@ -663,33 +789,7 @@ impl Registry {
                 }
             },
             None => ImageIndex::new(),
-        };
-        index.upsert_arch(
-            arch,
-            Descriptor::new(
-                media_types::OCI_MANIFEST,
-                &manifest_digest,
-                manifest_bytes.len() as u64,
-            ),
-        );
-        if let Some(src) = source {
-            index
-                .annotations
-                .get_or_insert_with(BTreeMap::new)
-                .insert(annotations::IMAGE_SOURCE.to_string(), src.to_string());
-        }
-        let index_bytes = serde_json::to_vec(&index)?;
-        self.transport
-            .put_manifest(repo, tag, media_types::OCI_INDEX, index_bytes.clone())
-            .await
-            .with_context(|| format!("uploading the index for tag {tag}"))?;
-        if let Some(alias) = moving_tag {
-            self.transport
-                .put_manifest(repo, alias, media_types::OCI_INDEX, index_bytes)
-                .await
-                .with_context(|| format!("updating moving tag {alias}"))?;
-        }
-        Ok(manifest_digest)
+        })
     }
 
     /// Resolve this reference's tag to the per-arch [`Manifest`] and its
@@ -2254,27 +2354,64 @@ impl Transport for HttpTransport {
             .and_then(|v| v.to_str().ok())
             .unwrap_or(media_types::OCI_MANIFEST)
             .to_string();
+        let etag = resp
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .filter(|v| v.starts_with('"') && v.ends_with('"') && v.matches('"').count() == 2)
+            .map(String::from);
         let body = self.body(resp, MAX_JSON_BODY).await?;
-        Ok(Some(Fetched { media_type, body }))
+        Ok(Some(Fetched {
+            media_type,
+            body,
+            etag,
+        }))
     }
 
-    async fn put_manifest(
+    async fn try_put_manifest(
         &self,
         repository: &str,
         reference: &str,
         media_type: &str,
         body: Vec<u8>,
-    ) -> Result<String> {
+        condition: WriteCondition<'_>,
+    ) -> Result<Option<String>> {
+        use reqwest::header::{IF_MATCH, IF_NONE_MATCH};
+
+        let guard = match condition {
+            WriteCondition::Unconditional => None,
+            WriteCondition::Absent => Some((IF_NONE_MATCH, "*".to_string())),
+            WriteCondition::Matches(f) => {
+                let validator = f
+                    .etag
+                    .clone()
+                    .unwrap_or_else(|| format!("\"{}\"", digest_of(&f.body)));
+                Some((IF_MATCH, validator))
+            }
+        };
         let url = self.url(&format!("/v2/{repository}/manifests/{reference}"));
         let scope = self.scope(repository, true);
         let resp = self
             .send_with_auth(&scope, || {
-                self.client
+                let request = self
+                    .client
                     .put(&url)
                     .header(reqwest::header::CONTENT_TYPE, media_type)
-                    .body(body.clone())
+                    .body(body.clone());
+                match &guard {
+                    Some((name, value)) => request.header(name, value),
+                    None => request,
+                }
             })
             .await?;
+        if guard.is_some()
+            && matches!(
+                resp.status(),
+                reqwest::StatusCode::PRECONDITION_FAILED | reqwest::StatusCode::CONFLICT
+            )
+        {
+            return Ok(None);
+        }
         if !resp.status().is_success() {
             bail!("PUT manifest {reference} returned {}", resp.status());
         }
@@ -2284,7 +2421,7 @@ impl Transport for HttpTransport {
             .and_then(|v| v.to_str().ok())
             .map(String::from)
             .unwrap_or_else(|| digest_of(&body));
-        Ok(digest)
+        Ok(Some(digest))
     }
 
     async fn list_tags(&self, repository: &str) -> Result<Vec<String>> {
@@ -2918,28 +3055,33 @@ mod tests {
                 .unwrap()
                 .get(&key(repo, reference))
                 .map(|(mt, b)| Fetched {
+                    etag: None,
                     media_type: mt.clone(),
                     body: b.clone(),
                 }))
         }
-        async fn put_manifest(
+        async fn try_put_manifest(
             &self,
             repo: &str,
             reference: &str,
             media_type: &str,
             body: Vec<u8>,
-        ) -> Result<String> {
+            condition: WriteCondition<'_>,
+        ) -> Result<Option<String>> {
+            let mut manifests = self.manifests.lock().unwrap();
+            let current = manifests.get(&key(repo, reference));
+            let matches = match condition {
+                WriteCondition::Unconditional => true,
+                WriteCondition::Absent => current.is_none(),
+                WriteCondition::Matches(f) => current.is_some_and(|(_, b)| *b == f.body),
+            };
+            if !matches {
+                return Ok(None);
+            }
             let digest = digest_of(&body);
-            // a real registry stores by digest too
-            self.manifests
-                .lock()
-                .unwrap()
-                .insert(key(repo, &digest), (media_type.to_string(), body.clone()));
-            self.manifests
-                .lock()
-                .unwrap()
-                .insert(key(repo, reference), (media_type.to_string(), body));
-            Ok(digest)
+            manifests.insert(key(repo, &digest), (media_type.to_string(), body.clone()));
+            manifests.insert(key(repo, reference), (media_type.to_string(), body));
+            Ok(Some(digest))
         }
         async fn list_tags(&self, repo: &str) -> Result<Vec<String>> {
             let prefix = format!("{repo}@");
@@ -3032,14 +3174,15 @@ mod tests {
             async fn get_manifest(&self, r: &str, rf: &str) -> Result<Option<Fetched>> {
                 self.0.get_manifest(r, rf).await
             }
-            async fn put_manifest(
+            async fn try_put_manifest(
                 &self,
                 r: &str,
                 rf: &str,
                 mt: &str,
                 b: Vec<u8>,
-            ) -> Result<String> {
-                self.0.put_manifest(r, rf, mt, b).await
+                condition: WriteCondition<'_>,
+            ) -> Result<Option<String>> {
+                self.0.try_put_manifest(r, rf, mt, b, condition).await
             }
             async fn list_tags(&self, r: &str) -> Result<Vec<String>> {
                 self.0.list_tags(r).await
@@ -3834,8 +3977,15 @@ mod tests {
         async fn get_manifest(&self, r: &str, rf: &str) -> Result<Option<Fetched>> {
             self.inner.get_manifest(r, rf).await
         }
-        async fn put_manifest(&self, r: &str, rf: &str, mt: &str, b: Vec<u8>) -> Result<String> {
-            self.inner.put_manifest(r, rf, mt, b).await
+        async fn try_put_manifest(
+            &self,
+            r: &str,
+            rf: &str,
+            mt: &str,
+            b: Vec<u8>,
+            condition: WriteCondition<'_>,
+        ) -> Result<Option<String>> {
+            self.inner.try_put_manifest(r, rf, mt, b, condition).await
         }
         async fn list_tags(&self, r: &str) -> Result<Vec<String>> {
             self.inner.list_tags(r).await
@@ -4040,6 +4190,113 @@ mod tests {
         let preserved = index.manifest_for_arch("aarch64").unwrap();
         assert_eq!(preserved.digest, digest_of(&original));
         assert_eq!(preserved.size, original.len() as u64);
+    }
+
+    #[tokio::test]
+    async fn concurrent_index_and_alias_changes_are_merged_before_retry() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            let mut version = ImageIndex::new();
+            let mut alias = ImageIndex::new();
+            let mut writes = 0;
+            for _ in 0..10 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(socket.read_u8().await.unwrap());
+                }
+                let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+                let size = head
+                    .lines()
+                    .find_map(|s| s.strip_prefix("content-length: "))
+                    .map_or(0, |s| s.parse().unwrap());
+                let mut body = vec![0; size];
+                socket.read_exact(&mut body).await.unwrap();
+                let moving = head.contains("/latest ");
+                let mut reply = String::new();
+                let status = if head.starts_with("get ") {
+                    let index = if moving { &alias } else { &version };
+                    if index.manifests.is_empty() {
+                        "404 Not Found"
+                    } else {
+                        reply = serde_json::to_string(index).unwrap();
+                        "200 OK"
+                    }
+                } else if head.contains("/sha256:") {
+                    assert!(!head.contains("if-"));
+                    "201 Created"
+                } else {
+                    writes += 1;
+                    let incoming: ImageIndex = serde_json::from_slice(&body).unwrap();
+                    match writes {
+                        1 => {
+                            // A competing publisher creates the version first.
+                            assert!(head.contains("if-none-match: *"));
+                            version.upsert_arch(
+                                "aarch64",
+                                Descriptor::new(media_types::OCI_MANIFEST, digest_of(b"a"), 1),
+                            );
+                            "412 Precondition Failed"
+                        }
+                        2 => {
+                            assert!(!moving);
+                            assert!(head.contains("if-match: \"revision-1\""));
+                            assert!(incoming.manifest_for_arch("aarch64").is_some());
+                            version = incoming;
+                            "201 Created"
+                        }
+                        3 => {
+                            // Another push advances both tags before our alias PUT.
+                            assert!(moving && head.contains("if-none-match: *"));
+                            version.upsert_arch(
+                                "riscv64",
+                                Descriptor::new(media_types::OCI_MANIFEST, digest_of(b"r"), 1),
+                            );
+                            alias = version.clone();
+                            assert!(alias.manifest_for_arch("x86_64").is_some());
+                            "409 Conflict"
+                        }
+                        _ => panic!("stale index was republished"),
+                    }
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nETag: \"revision-1\"\r\nContent-Length: {}\r\n\r\n{reply}",
+                    reply.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            assert_eq!(writes, 3);
+        });
+        let registry = Registry::with_transport(
+            Reference::parse(&format!("{host}/owner/alpine:1")).unwrap(),
+            Box::new(HttpTransport::new(host, Credential::Anonymous).unwrap()),
+        );
+        let manifest = Manifest {
+            schema_version: 2,
+            media_type: media_types::OCI_MANIFEST.to_string(),
+            artifact_type: Some(media_types::ARTIFACT_TYPE_TEMPLATE.to_string()),
+            config: Descriptor::new(media_types::CONFIG_TEMPLATE_JSON, digest_of(b"x"), 1),
+            layers: Vec::new(),
+            annotations: None,
+        };
+        registry
+            .put_arch_manifest(
+                "owner/alpine",
+                "x86_64",
+                &manifest,
+                "1",
+                Some("latest"),
+                None,
+            )
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
     }
 
     #[tokio::test]
@@ -5282,8 +5539,17 @@ mod tests {
         async fn get_manifest(&self, r: &str, rf: &str) -> Result<Option<Fetched>> {
             self.0.get_manifest(&Self::repo(r), rf).await
         }
-        async fn put_manifest(&self, r: &str, rf: &str, mt: &str, b: Vec<u8>) -> Result<String> {
-            self.0.put_manifest(&Self::repo(r), rf, mt, b).await
+        async fn try_put_manifest(
+            &self,
+            r: &str,
+            rf: &str,
+            mt: &str,
+            b: Vec<u8>,
+            condition: WriteCondition<'_>,
+        ) -> Result<Option<String>> {
+            self.0
+                .try_put_manifest(&Self::repo(r), rf, mt, b, condition)
+                .await
         }
         async fn list_tags(&self, r: &str) -> Result<Vec<String>> {
             self.0.list_tags(&Self::repo(r)).await
