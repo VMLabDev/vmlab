@@ -309,7 +309,9 @@ impl SegmentServices {
     }
 
     pub fn withdraw_host_service(&self, port: u16) {
-        self.host_services.lock_recover().retain(|&(_, p)| p != port);
+        self.host_services
+            .lock_recover()
+            .retain(|&(_, p)| p != port);
     }
 
     #[cfg(test)]
@@ -472,7 +474,10 @@ pub(in crate::labd) mod tests {
     /// Redirect gateway:445 onto `port` on the host's loopback, the way the
     /// lab runtime points a share's segment at its `smbd`.
     fn redirect_445(services: &SegmentServices, port: u16) {
-        services.rules.lock_recover().add_redirect(gateway_rule(port));
+        services
+            .rules
+            .lock_recover()
+            .add_redirect(gateway_rule(port));
     }
 
     fn gateway_rule(port: u16) -> RedirectRule {

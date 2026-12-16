@@ -270,7 +270,12 @@ mod tests {
             Some(&host()),
             &exposed
         ));
-        assert!(refuses(Ipv4Addr::LOCALHOST, tcp_flow(44446), Some(&host()), &exposed));
+        assert!(refuses(
+            Ipv4Addr::LOCALHOST,
+            tcp_flow(44446),
+            Some(&host()),
+            &exposed
+        ));
     }
 
     /// An address the host gains after the lab started is refused once the
