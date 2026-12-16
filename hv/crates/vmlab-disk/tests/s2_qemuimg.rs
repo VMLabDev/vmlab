@@ -1151,6 +1151,11 @@ fn grow_refuses_a_snapshot_without_a_disk_size() {
     let err = ops::resize(&path, 1 << 30).unwrap_err();
     assert!(err.to_string().contains("snapshot"), "{err}");
     assert!(std::fs::read(&path).unwrap() == disk);
+    assert_eq!(ops::snapshot_apply(&path, "a").unwrap().vm_state_size, 512);
+    // Current qemu-img check rejects the legacy entry itself as incomplete.
+    // Once it is removed, growth is safe and the image must pass check.
+    ops::snapshot_delete(&path, "a").unwrap();
+    ops::resize(&path, 1 << 30).unwrap();
     if qemu_img_available() {
         qemu_check(&path);
     }
