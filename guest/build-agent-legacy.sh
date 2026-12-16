@@ -92,10 +92,16 @@ watcom_build() {
   done
   local files
   files="$(IFS=,; echo "${objs[*]}")"
+  # DOS/32A: reserve 64 KiB explicitly. JSON descent uses at most nine
+  # parse_value frames (eight containers and their innermost value).
+  local -a stack=()
+  if [[ "$bt" == dos ]]; then
+    stack=(option stack=65536)
+  fi
   local out="$DIST_DIR/$key"
   mkdir -p "$out"
   WATCOM="$WATCOM" PATH="$WATCOM/binl64:$WATCOM/binw:$PATH" \
-    "$WATCOM/binl64/wlink" system "$system" option quiet name "$out/$binary" file "$files" \
+    "$WATCOM/binl64/wlink" system "$system" option quiet "${stack[@]}" name "$out/$binary" file "$files" \
     || die "wlink failed for $key"
   [ -n "$work" ] && [ "$work" != / ] || { echo "VML-88: work is empty or /" >&2; exit 1; }
   rm -rf "$work"

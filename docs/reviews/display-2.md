@@ -437,7 +437,7 @@ are choices and not faults.
   pending RFB moves never merge in the input queue
   (`display/input.rs:30-35`), and each move offers two reports to the
   tablet.
-- N23. The viewer forwards a key only while the keyboard is grabbed
+- N23. **Fixed in #2571.** The viewer forwards a key only while the keyboard is grabbed
   (`viewer/input.rs:247-249`), and a grab on Wayland needs
   `zwp_keyboard_shortcuts_inhibit_manager_v1` (`viewer/grab.rs:110-112`).
   On a compositor without it the grab fails at every click, the error is
@@ -461,7 +461,7 @@ are choices and not faults.
   `pointer_inside` is about the window, not the picture. A click on the
   black border is a click on the edge pixel of the guest. Horizontal wheel
   steps are dropped (`viewer/shell.rs:296-299`, `vmm/display.rs:513`).
-- N28. The viewer's reader thread needs a pidfd of the server process
+- N28. **Fixed in #2571.** The viewer's reader thread needs a pidfd of the server process
   (`viewer/connection.rs:95-107`). Where the peer's pid is not visible
   (another pid namespace) `pidfd_open` fails, the error is not one that the
   start-up retries (`336-349`), and the viewer ends. Not confirmed.

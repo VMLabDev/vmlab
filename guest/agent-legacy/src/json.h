@@ -24,8 +24,11 @@ struct json_tok {
     int parent; /* token index of the container, -1 at the root */
 };
 
-/* Tokenize `len` bytes of `js`. Returns the token count, or -1 when the text
- * is malformed or `cap` tokens do not suffice. */
+#define JSON_MAX_DEPTH 8
+#define JSON_U32_MAX 0xFFFFFFFFUL
+
+/* Tokenize `len` bytes of `js`. Returns -1 for malformed text, more than
+ * JSON_MAX_DEPTH nested containers or insufficient token space. */
 int json_parse(const char *js, int len, struct json_tok *toks, int cap);
 
 /* Index of the token following the whole subtree rooted at `i`. */
@@ -44,7 +47,7 @@ int json_streq(const char *js, const struct json_tok *toks, int i, const char *s
  * when it does not fit. */
 int json_str(const char *js, const struct json_tok *toks, int i, char *out, int cap);
 
-/* Unsigned integer value of primitive token `i`. Returns 0 on success. */
+/* Unsigned 32-bit value of primitive token `i`. Returns 0 on success. */
 int json_ulong(const char *js, const struct json_tok *toks, int i, unsigned long *out);
 
 /* Primitive token `i`, a non-negative count of milliseconds, as whole
