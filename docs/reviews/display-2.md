@@ -410,25 +410,13 @@ are choices and not faults.
   machine where both a polled source and a leased GPU frame exist, a
   `CpuCopy` between the two steps loses that damage. This is the GPU path,
   which this card leaves out, so it was not followed further.
-- N18. Each pointer move, click or drag of a script on a vmlab-hv machine
-  takes a full screen capture first, only to learn the screen size
-  (`src/labd/display/mod.rs:154-157`, `238`, `289`). The capture connects,
-  makes the server allocate three buffers and copy the frame, converts it to
-  RGB, writes a PNG and reads it back (`137-146`,
-  `src/labd/hypervisor/vmlab_hv/display.rs:70-73`). While the guest's
-  display is not active the capture waits 10 s and fails
-  (`src/hvdisplay.rs:182-185`), and so does the click.
-- N19. `screendump` encodes the PNG, and `grab_frames` decodes it, on the
-  async runtime thread (`src/labd/hypervisor/vmlab_hv/display.rs:72`,
-  `src/labd/display/mod.rs:145`). A script that polls OCR on a large screen
-  keeps a runtime worker busy with each one. Not measured.
-- N20. A capture of a vmlab-hv machine with a `gpu {}` goes over RFB
-  (`src/labd/display/mod.rs:123-126`), not over the native protocol. That
-  path returns the placeholder picture "Display output is not active." as a
-  screenshot, where the native capture waits for a real frame
-  (`src/hvdisplay.rs:182-185`). OCR and image matching then read the
-  placeholder. It also has first-pass N4: a resize during the capture ends
-  it with an error. GPU path, not followed further.
+- N18. Fixed by #2548. Native pointer input uses the server's published
+  dimensions on each move, including during a drag or inactive output.
+  Older servers supply dimensions through surface configuration.
+- N19. Fixed by #2548. Captures return RGB in memory. Only saving a
+  screenshot encodes PNG, on the blocking pool.
+- N20. Fixed by #2548. Native GL captures use the same frame flags and
+  placeholder handling as 2D captures.
 - N21. Fixed by #2408. The native connection commits the button mask on
   successful write and starts empty on reconnect. Chords, clicks and drags
   finish releasing after caller cancellation. A failed drag step also
