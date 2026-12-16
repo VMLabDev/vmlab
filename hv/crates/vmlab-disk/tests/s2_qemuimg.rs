@@ -1145,6 +1145,47 @@ fn s2_ops_convert_snapshot_with_backing() {
     );
 }
 
+#[test]
+fn s2_overlay_and_commit_preserve_sparse_zero_clusters() {
+    require_qemu_img!();
+    let dir = tmpdir("sparse-zero");
+    let raw = dir.path().join("raw");
+    let base = dir.path().join("base");
+    let top = dir.path().join("top");
+    let export = dir.path().join("export");
+    let mut expected = vec![0x41; 1 << 20];
+    std::fs::write(&raw, &expected).unwrap();
+    ops::create_linked_clone(&raw, &base).unwrap();
+    write_pattern(&base, Format::Qcow2, 65536, &[0x42; 65536]);
+    ops::snapshot_create(&base, "before").unwrap();
+    // Two source clusters fit each destination cluster. The first zero
+    // covers only half a cluster and must leave its neighbour intact.
+    Qcow2Image::create(&top, 1 << 20, 15, Some((&base, Some("qcow2")))).unwrap();
+    qemu_io(&["-c", "write -z 32k 480k", top.to_str().unwrap()]);
+    expected[32768..524288].fill(0);
+
+    ops::convert(&top, &export, None, Some(&base), Some("qcow2")).unwrap();
+    for image in [&export, &base] {
+        if image == &base {
+            ops::commit(&top).unwrap();
+        }
+        qemu_check(image);
+        assert!(read_all(image, Format::Qcow2) == expected);
+        let map: serde_json::Value = serde_json::from_slice(
+            &qemu_img(&["map", "--output=json", image.to_str().unwrap()]).stdout,
+        )
+        .unwrap();
+        let zero = &map[1];
+        assert_eq!(zero["start"], 65536);
+        assert_eq!(zero["length"], 7 * 65536);
+        assert_eq!(zero["depth"], 0);
+        assert_eq!(zero["zero"], true);
+        assert_eq!(zero["data"], false);
+    }
+    ops::snapshot_apply(&base, "before").unwrap();
+    assert_eq!(&read_all(&base, Format::Qcow2)[65536..131072], &[0x42; 65536]);
+}
+
 /// `commit`: the top's active layer lands in its backing and the top is
 /// left exactly as it was (`qemu-img commit -d` semantics).
 #[test]

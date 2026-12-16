@@ -177,6 +177,20 @@ pub trait DiskImage: Send {
         Ok(())
     }
     fn write_at(&mut self, offset: u64, buf: &[u8]) -> Result<()>;
+    /// Write zeros that mask any backing data, using sparse mappings where possible.
+    fn write_zeroes_at(&mut self, mut offset: u64, mut len: u64) -> Result<()> {
+        if offset > self.size() || len > self.size() - offset {
+            return Err(Error::Unsupported("zero write beyond end of image".into()));
+        }
+        let zeros = [0; 65536];
+        while len != 0 {
+            let n = len.min(zeros.len() as u64);
+            self.write_at(offset, &zeros[..n as usize])?;
+            offset += n;
+            len -= n;
+        }
+        Ok(())
+    }
     fn flush(&mut self) -> Result<()>;
     /// Start a flush that the caller completes in steps: what [`flush`]
     /// does, with each sync of the image file handed to the caller as a
