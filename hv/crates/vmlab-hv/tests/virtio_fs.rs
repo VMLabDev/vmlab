@@ -175,7 +175,7 @@ impl DeviceFactory for TestFactory {
                 format!("share `{}` is not an in-process path", share.tag),
             ));
         };
-        let fs = InProcessFs::new(
+        let fs = InProcessFs::with_worker(
             id.clone(),
             InProcessFsConfig {
                 tag: share.tag.clone(),

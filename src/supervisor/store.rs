@@ -209,13 +209,25 @@ async fn registry_status(registry: Option<String>, version: String, arch: String
 /// disk the removal would delete: the base or a variant overlay for a
 /// version, the overlay alone for a variant.
 pub async fn remove(reference: String, force: bool) -> Result<Value, CommandError> {
-    let r = parse_store_ref(&reference).map_err(|e| format!("{e:#}"))?;
-    let in_use = if force {
-        Vec::new()
-    } else {
-        clones_by_backing().await
-    };
-    let removed = tokio::task::spawn_blocking(move || -> Result<StoredVersion> {
+    let removed = remove_from(store(), registered_labs, reference, force)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    answer(removed)
+}
+
+/// [`remove`] from `store`, with `labs` the registered labs. The clones are
+/// scanned under the store's exclusive lock, which a lab holds shared while
+/// it makes a clone, so a clone made while the removal waits for the lock
+/// is seen, and none can be made between the scan and the deletion (review
+/// templates-registry N7).
+async fn remove_from(
+    store: TemplateStore,
+    labs: impl Fn() -> Vec<(String, PathBuf)> + Send + 'static,
+    reference: String,
+    force: bool,
+) -> Result<StoredVersion> {
+    let r = parse_store_ref(&reference)?;
+    tokio::task::spawn_blocking(move || -> Result<StoredVersion> {
         let StoreRef {
             arch,
             name,
@@ -226,13 +238,21 @@ pub async fn remove(reference: String, force: bool) -> Result<Value, CommandErro
             anyhow!("specify the exact version to remove, e.g. {arch}/{name}@<version>")
         })?;
         let variant = variant.map(|v| v.as_str().to_string());
-        store().remove(
+        store.remove(
             &arch,
             &name,
             &version,
             variant.as_deref(),
             force,
-            &|doomed| backed_clones_reason(&in_use, doomed),
+            &|doomed| {
+                if force {
+                    return None;
+                }
+                match clones_now(&labs()) {
+                    Ok(in_use) => backed_clones_reason(&in_use, doomed),
+                    Err(reason) => Some(reason),
+                }
+            },
         )?;
         Ok(StoredVersion {
             arch,
@@ -242,8 +262,7 @@ pub async fn remove(reference: String, force: bool) -> Result<Value, CommandErro
         })
     })
     .await
-    .map_err(|e| e.to_string())??;
-    answer(removed)
+    .context("template removal task")?
 }
 
 /// Why `doomed` cannot be deleted: the clones (`lab/vm`) backed by one of
@@ -293,35 +312,86 @@ pub async fn prune(
             "keep must be >= 1 (use `store.remove` to remove specific versions)",
         ));
     }
-    let store = store();
+    let plan = prune_in(store(), registered_labs, filter, keep, apply, force)
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    answer(plan)
+}
+
+/// [`prune`] in `store`, with `labs` the registered labs. An applied prune
+/// scans the clones and removes under one hold of the store's exclusive
+/// lock, which a lab holds shared while it makes a clone: a clone made
+/// while the prune waits for the lock holds its version back, and none can
+/// be made between the scan and the deletion (review templates-registry N7).
+async fn prune_in(
+    store: TemplateStore,
+    labs: impl Fn() -> Vec<(String, PathBuf)> + Send + 'static,
+    filter: Option<String>,
+    keep: usize,
+    apply: bool,
+    force: bool,
+) -> Result<PrunePlan> {
     let templates = tokio::task::spawn_blocking({
         let store = store.clone();
         move || store.list()
     })
     .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| format!("{e:#}"))?;
+    .context("template list task")??;
 
     let candidates = superseded(templates, filter.as_deref(), keep);
 
-    // In-use protection: store disks currently backing a clone are skipped
-    // unless forced.
-    let in_use: HashSet<PathBuf> = if force || candidates.is_empty() {
-        HashSet::new()
-    } else {
-        clones_by_backing()
-            .await
-            .into_iter()
-            .map(|(backing, _)| backing)
-            .collect()
-    };
+    if !apply {
+        // In-use protection: store disks currently backing a clone are
+        // skipped unless forced.
+        let in_use: HashSet<PathBuf> = if force || candidates.is_empty() {
+            HashSet::new()
+        } else {
+            clones_of(&labs())
+                .await
+                .into_iter()
+                .map(|(backing, _)| backing)
+                .collect()
+        };
+        return Ok(prune_plan(&store, candidates, &in_use, false).0);
+    }
 
+    tokio::task::spawn_blocking(move || -> Result<PrunePlan> {
+        let held = store.lock_exclusive()?;
+        let in_use: HashSet<PathBuf> = if force || candidates.is_empty() {
+            HashSet::new()
+        } else {
+            clones_now(&labs())
+                .map_err(|reason| anyhow!(reason))?
+                .into_iter()
+                .map(|(backing, _)| backing)
+                .collect()
+        };
+        let (plan, to_remove) = prune_plan(&store, candidates, &in_use, true);
+        for t in &to_remove {
+            store
+                .remove_held(&held, &t.arch, &t.name, &t.version, None, true, &|_| None)
+                .with_context(|| format!("removing {}/{}@{}", t.arch, t.name, t.version))?;
+        }
+        Ok(plan)
+    })
+    .await
+    .context("template prune task")?
+}
+
+/// The plan of a prune of `candidates` while the disks of `in_use` back a
+/// clone, with the versions it removes.
+fn prune_plan(
+    store: &TemplateStore,
+    candidates: Vec<TemplateMeta>,
+    in_use: &HashSet<PathBuf>,
+    applied: bool,
+) -> (PrunePlan, Vec<TemplateMeta>) {
     let mut to_remove = Vec::new();
     let mut skipped = Vec::new();
     for t in candidates {
         // A version is held back while a clone leans on its base or on any
         // of its variants (§6.6).
-        let held = disks(&store, &t).into_iter().any(|disk| {
+        let held = disks(store, &t).into_iter().any(|disk| {
             let canon = disk.canonicalize().unwrap_or(disk);
             in_use.contains(&canon)
         });
@@ -331,29 +401,13 @@ pub async fn prune(
             to_remove.push(t);
         }
     }
-
     let plan = PrunePlan {
-        freed: to_remove.iter().map(|t| disk_size(&store, t)).sum(),
+        freed: to_remove.iter().map(|t| disk_size(store, t)).sum(),
         remove: to_remove.iter().map(StoredVersion::of).collect(),
         skipped: skipped.iter().map(StoredVersion::of).collect(),
-        applied: apply,
+        applied,
     };
-    if !apply {
-        return answer(plan);
-    }
-
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        for t in &to_remove {
-            store
-                .remove(&t.arch, &t.name, &t.version, None, true, &|_| None)
-                .with_context(|| format!("removing {}/{}@{}", t.arch, t.name, t.version))?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| format!("{e:#}"))?;
-    answer(plan)
+    (plan, to_remove)
 }
 
 /// The builds a prune would drop: versions older than the `keep` newest
@@ -1124,6 +1178,124 @@ mod tests {
         assert!(text.contains("refusing to replace"), "{text}");
         assert!(text.contains("corp/dc01"), "{text}");
         assert_eq!(std::fs::read(&installed.disk_path).unwrap(), before);
+    }
+
+    /// `x86_64/t@<version>` installed in `store`, a blank qcow2 as its base.
+    fn install_a_version(store: &TemplateStore, version: &str) -> PathBuf {
+        use crate::template::store::{DISK_FILE, sha256_file};
+        std::fs::create_dir_all(store.root()).unwrap();
+        let staging = tempfile::tempdir_in(store.root()).unwrap().keep();
+        let disk = staging.join(DISK_FILE);
+        crate::template::qimg::tool()
+            .create_blank(&disk, 1 << 20)
+            .unwrap();
+        let mut m = meta("x86_64", "t", version);
+        m.sha256 = Some(sha256_file(&disk).unwrap());
+        store.install(&staging, &m, false).unwrap();
+        store
+            .resolve_version("x86_64", "t", Some(version))
+            .unwrap()
+            .disk_path
+            .canonicalize()
+            .unwrap()
+    }
+
+    /// A registered lab `corp` whose machine `dc01` has no disk yet, and
+    /// the directory its disk goes in.
+    fn a_lab_with_no_clone(tmp: &std::path::Path) -> (Vec<(String, PathBuf)>, PathBuf) {
+        let lab_root = tmp.join("lab");
+        let machine = crate::paths::lab_local_dir(&lab_root).join("vms/dc01");
+        std::fs::create_dir_all(&machine).unwrap();
+        (vec![("corp".to_string(), lab_root)], machine)
+    }
+
+    /// Wait until `task` is blocked on the store lock: still running after
+    /// a moment.
+    async fn still_waiting<T>(task: &mut tokio::task::JoinHandle<T>) {
+        let early = tokio::time::timeout(std::time::Duration::from_millis(300), task).await;
+        assert!(early.is_err(), "the task did not wait for the clone's lock");
+    }
+
+    /// A clone in the making holds the store's lock shared, and a removal
+    /// scans the clones under the exclusive lock: a clone made while the
+    /// removal is asked for is seen, and the version stays (review
+    /// templates-registry N7).
+    #[tokio::test]
+    async fn a_removal_sees_the_clone_made_while_it_waits_for_the_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = TemplateStore::new(tmp.path().join("store"));
+        let base = install_a_version(&store, "1");
+        let (labs, machine) = a_lab_with_no_clone(tmp.path());
+
+        let cloning = store.lock_for_clone().unwrap();
+        let mut removal = tokio::spawn(remove_from(
+            store.clone(),
+            move || labs.clone(),
+            "x86_64/t@1".to_string(),
+            false,
+        ));
+        still_waiting(&mut removal).await;
+        crate::template::qimg::tool()
+            .create_linked_clone(&base, &machine.join("disk0.qcow2"))
+            .unwrap();
+        drop(cloning);
+
+        let err = removal
+            .await
+            .unwrap()
+            .expect_err("the clone of corp/dc01 is backed by the version");
+        let text = format!("{err:#}");
+        assert!(text.contains("refusing to remove"), "{text}");
+        assert!(text.contains("corp/dc01"), "{text}");
+        assert!(base.is_file());
+    }
+
+    /// The same for an applied prune: the version the clone made while the
+    /// prune waited leans on is held back (review templates-registry N7).
+    #[tokio::test]
+    async fn a_prune_holds_back_the_version_cloned_while_it_waits_for_the_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = TemplateStore::new(tmp.path().join("store"));
+        let old = install_a_version(&store, "1");
+        let new = install_a_version(&store, "2");
+        let (labs, machine) = a_lab_with_no_clone(tmp.path());
+
+        let cloning = store.lock_for_clone().unwrap();
+        let mut prune = tokio::spawn(prune_in(
+            store.clone(),
+            move || labs.clone(),
+            None,
+            1,
+            true,
+            false,
+        ));
+        still_waiting(&mut prune).await;
+        crate::template::qimg::tool()
+            .create_linked_clone(&old, &machine.join("disk0.qcow2"))
+            .unwrap();
+        drop(cloning);
+
+        let plan = prune.await.unwrap().unwrap();
+        assert!(plan.applied);
+        assert!(plan.remove.is_empty(), "{:?}", plan.remove);
+        assert_eq!(plan.skipped.len(), 1, "{:?}", plan.skipped);
+        assert_eq!(plan.skipped[0].version, "1");
+        assert!(old.is_file() && new.is_file());
+    }
+
+    /// With no clone, an applied prune still removes the superseded version.
+    #[tokio::test]
+    async fn an_applied_prune_removes_what_no_clone_leans_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = TemplateStore::new(tmp.path().join("store"));
+        let old = install_a_version(&store, "1");
+        let new = install_a_version(&store, "2");
+        let (labs, _) = a_lab_with_no_clone(tmp.path());
+        let plan = prune_in(store, move || labs.clone(), None, 1, true, false)
+            .await
+            .unwrap();
+        assert_eq!(plan.remove.len(), 1);
+        assert!(!old.exists() && new.is_file());
     }
 
     #[test]
