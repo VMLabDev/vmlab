@@ -414,6 +414,8 @@ These have no proving test, or are design points rather than faults.
 - N3. A healthcheck that times out is killed by its process group
   (`guest/cinit/src/health.rs:64-72`). A check that starts its own session
   leaves its descendants running, one set per timed-out run.
+  Fixed in #2536. cinit places the supervisor in a dedicated cgroup v2
+  before it can fork and kills the group when each probe ends.
 - N4. `start_attempt` sets the state to `Stopped` before `teardown`
   (`src/labd/container.rs:854-857`), and the exit monitor does it in the other
   order (`:999-1001`). A start that could begin between the two would have
@@ -435,6 +437,8 @@ These have no proving test, or are design points rather than faults.
   workload that orphans more than 64 children between a healthcheck's
   `fork` and its `subscribe` can push the check's exit out, and the check
   then reads as a timeout. The window is a few instructions long.
+  Fixed in #2536. PID 1 registers the probe and agent under the same lock
+  it uses to consume exits. Unrelated exits are discarded immediately.
 - N8. A failed `qemu-img create` of the scratch disk that leaves a partial
   file makes every later start fail, because the start creates the disk only
   when the path is absent (`src/labd/container.rs:793`).

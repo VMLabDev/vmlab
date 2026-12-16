@@ -2,7 +2,7 @@
 
 use crate::{
     Core, Options,
-    clipboard::{LabClipboard, Worker},
+    clipboard::Worker,
     connection::{Connection, Event},
     grab::KeyboardGrab,
     render::Renderer,
@@ -470,12 +470,7 @@ impl ApplicationHandler<Event> for App {
 
 pub fn run(options: Options) -> Result<()> {
     let event_loop = EventLoop::<Event>::with_user_event().build()?;
-    let clipboard = match (&options.lab_socket, &options.machine) {
-        (Some(socket), Some(machine)) => {
-            Some(Worker::start(LabClipboard::new(socket, machine.clone()))?)
-        }
-        _ => None,
-    };
+    let clipboard = Worker::start(&options)?;
     let proxy = event_loop.create_proxy();
     let _connection = Connection::start(options.display.clone(), options.shm, move |event| {
         proxy.send_event(event).is_ok()

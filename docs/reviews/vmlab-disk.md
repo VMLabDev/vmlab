@@ -444,12 +444,10 @@ These have no proving test yet. Each one is from reading.
 - N7. Fixed in #2506. L1 coverage uses ceiling division of the exclusive
   end by the L2 span. An empty VM state write at zero on a zero-size disk
   succeeds without changing the image.
-- N8. `probe_format` decides by the first four bytes (`qcow2/mod.rs:1503-1512`),
-  and `info`, `info_header`, `resize`, `convert` and `commit` use it. A raw
-  disk that a guest can write could be given a qcow2 header by that guest.
-  vmlab-hv gets every format from the machine description
-  (`hv/crates/vmlab-hv-vmm/src/factory.rs:40-43`), and the raw disks it opens
-  for a guest are read-only, so I found no path from a guest to a probe.
+- N8. **Fixed in #2546.** Explicit input formats bypass probing, including
+  conversion's destination check. Commit uses the backing specification.
+  Only trusted unlabelled inputs should use automatic detection. A raw
+  disk can contain a complete qcow2 image.
 - N9. **Fixed in #2520.** After `snapshot_apply`, a shorter or disk-only
   snapshot used to retain the old vmstate tail in both the active layer and
   the new snapshot. Creation now drops whole clusters beyond the new stream
@@ -462,11 +460,8 @@ These have no proving test yet. Each one is from reading.
   without its last L1 entries. The dirty bit starts a recovery at the next
   open, so the image is consistent, and the lost entries were about to be
   replaced by the apply.
-- N11. `create_linked_clone` records the backing format `qcow2` for every
-  backing file (`ops.rs:91-95`). The store accepts a raw base
-  (`src/template/store.rs:1055`). A clone of a raw base then fails at its
-  first open with "bad magic". I did not check whether a raw base can reach
-  this call.
+- N11. **Fixed in #2546.** A linked clone records the raw or qcow2
+  format used to open its base and read its virtual size.
 - N12. Every writable open of a version 2 image, and of a dirty version 3
   image, builds a new refcount table at the end of the file
   (`qcow2/recovery.rs:49-64`). vmlab-hv sets the dirty bit at the first write

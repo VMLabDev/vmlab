@@ -48,7 +48,15 @@ The default template SHA256 is
 `dd4e1c140f74bbc0ef40caa6b7965be04a198a92733a8808d0080a53f388b32d`.
 `SECUREBOOT-BUILDINFO.json` in the bundle records the complete resulting
 inventory, source pins, tool/lock hashes and the Microsoft BSD-2-Clause-Patent
-license. AArch64's template is unchanged by this x86_64 follow-up.
+license.
+
+`fetch-firmware.sh aarch64` retains Debian's 64 MiB enrolled store as
+`AAVMF_VARS.ms.debian.fd`. The manifest's `aarch64` section pins that input
+and the AArch64 archive and dbx member from the same Microsoft release.
+The default `AAVMF_VARS.ms.fd` adds all 26 AArch64 image hashes to Debian's
+443, preserving the other variables and flash layout. The AArch64 directory
+includes its own `SECUREBOOT-BUILDINFO.json`. The blank store and existing VM
+stores stay unchanged.
 
 Official release and input documentation:
 
@@ -63,7 +71,7 @@ toolchain's `uv` stage installs a pinned runner; the release build container
 and guest-assets CI job include it. From the repository root:
 
 ```sh
-bash guest/fetch-firmware.sh x86_64
+bash guest/fetch-firmware.sh x86_64 aarch64
 uv run --frozen --script guest/enroll-secureboot.py \
   --inspect guest/dist/firmware/x86_64/OVMF_VARS_4M.ms.fd
 ```
