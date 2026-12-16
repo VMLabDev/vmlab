@@ -43,8 +43,11 @@ has a proptest, quickcheck or other randomised test.
 | T26 | `virtio_blk` | `fuzz/` | #2562 | the virtio-blk device (`vmlab-hv-devices/src/virtio/block.rs`, with the shared ring helpers `virtio/ring.rs`) driven by what its transport hands it: features, configuration reads and writes, queue setup and activation checked as `virtio/pci.rs` checks them, kicks, resets, snapshot round trips and, with the worker's queue wake, its own kicks; descriptor chains, indirect tables, request headers and discard ranges are the guest memory the script writes; the disk hands reads over buffered, as a file (`read_file`, the `preadv` path) or sparse; the same oracle |
 | T27 | `snapshot_format` | `fuzz/` | #2594 | the vmstate stream (`vmlab-hv-vmm/src/snapshot/format.rs`, compiled by its path): `read_header`, `read_section`, `validate_ram_regions` and `decode_ram_regions`, through the slice `Reader` and the `StreamReader` with reads that fail from an offset; the input a whole stream, patches to a made-up one, or the RAM part after its sections; the oracle adds that both readers agree, a stream that validates decodes, every run written lies inside a region the stream names, no more bytes are written than the stream holds, and a decoded state encodes into a stream that decodes to the same header, sections, regions and RAM |
 | T28 | `device_state` | `fuzz/` | #2594 | `restore_state` of the x86 device models (`vmlab-hv-devices`, compiled by their paths): the CPU inventory, HPET, ISA DMA and PIT, LPC, i8042, RTC, SMBus, Apple SMC, 16550 UART, floppy, NVMe, AHCI, IDE and virtio-blk on an active queue; a section as it is or as patches to what the model saves, then a script of register and configuration accesses, guest-memory writes, time, resets, round trips and further sections into the model that has run, over the guest-memory image of `storage_fuzzing.rs`; the oracle adds that a state the model accepts saves, restores and saves the same again |
+| T29 | `x11_setup` | `fuzz/` | #2612 | what a guest X client writes on a shared app's connection (`src/appshare/x11.rs`): `read_setup` over the bytes, the cookie check and `rewrite_setup` with the session cookie the client presented or another, with a host cookie or none; and over the same bytes the Xauthority reader with `pick_cookie` for a local, a loopback and a remote display, and `parse_display`; the oracle adds that the reader takes exactly the padded prefix, a rewritten setup reads back as the same client with the host cookie, and a refusal is a well-formed `Failed` reply |
+| T30 | `nat_tcp` | `fuzz/` | #2612 | the guest TCP state machine of the NAT engine through `NatEngine::handle_frame`, with no host socket: the engine's new `Connector` seam hands each guest-opened flow one end of an in-memory pipe (of 1 B to 64 KiB, or a refused or a hanging connect), and tokio's paused clock runs only when the script moves it; a script of guest SYNs with MSS or raw options, segments of any flags near the flow's sequence numbers or anywhere, raw TCP frames, host-side reads, writes, shutdowns and closes, active opens toward the guest (`open_tcp_to_guest`) and time up to past the idle reset, over four guest-opened flows (one of which may name a refused destination) and two engine-opened ones; the oracle adds that every emitted frame is IPv4 and TCP with valid checksums, every byte delivered to the guest is the host side's byte at that sequence number and one it wrote, and every byte the host side reads is the guest's next byte |
+| T31 | `legacy_agent` | `guest/agent-legacy/fuzz/` | #2612 | the legacy C agent's own loop, `agent_run` in `agent.c`, over what a host sends down its port (one read hands over 1 to 256 bytes, so frames arrive split everywhere): the frame decoder with its restart scan (`wire.c`), the JSON reader (`json.c`) and every control message, on a stub platform whose child process prints, takes stdin and exits; a libFuzzer harness in C (`fuzz_agent.c`) built by clang with `-fsanitize=fuzzer,address`; the oracle adds that every frame the agent writes decodes within the protocol's cap, every control message parses as a JSON object with an `event`, a clock set is a civil time, and no session's process is used after it is freed or outlives the loop |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27 and T28. The
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27, T28, T29, T30 and T31. The
 bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16, T17 and T18 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
 `agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one`, `apple::udif::fuzzing::one` and `apple::apfs::write::decmpfs_fuzzing::one`, which the tests
 of `vmlab-hv-firmware` (T8, T9, T11, T17, T18) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
@@ -73,6 +76,18 @@ machine builder does and reuses the guest-memory image and the memory disk
 of `storage_fuzzing.rs`. The tests of both crates run them over a seeded
 mutator, so the merge bar fuzzes them too. Neither needs a corpus: their
 patch modes start from a state the decoder or the model accepts.
+
+T29's body is `appshare::x11::fuzzing::one` and T30's `net::nat::fuzzing::one`,
+both reached through `vmlab::fuzzing`; the tests of the main crate run each
+over a few scripts, so the merge bar builds them. T30 needs tokio's
+`test-util` feature for the paused clock, which `fuzz/Cargo.toml` turns on.
+It feeds no UDP or ICMP frame: those paths still open host sockets or run
+`ping`. The engine's ISN is random, so an input that depends on where the
+sequence number wraps does not replay exactly. T31 is C: `scripts/fuzz.sh`
+builds it with clang, and the conformance tests
+(`src/labd/legacy_agent_tests.rs`) build it with the host's `cc` and
+`-DFUZZ_STANDALONE`, a `main` that runs each of its checked-in seeds
+(`guest/agent-legacy/fuzz/corpus/legacy_agent/`) once.
 
 ## 2. The list
 
@@ -140,7 +155,7 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P36 | DNS server, query names | `src/net/dns.rs:423`, `:539` | **yes, T6** |
 | P37 | L3 rules: block, redirect, return path, block replies | `src/net/rules.rs:275`, `:327`, `:457`, `:520` | **yes, T6** |
 | P38 | vnet stream framing on a switch port | `src/net/framing.rs:72`, `:126` | part, T5: the record body, not the async length-prefix reader |
-| P39 | NAT engine: guest TCP state machine, MSS option, UDP flows, ICMP | `src/net/nat/mod.rs:194`, `nat/vtcp.rs:103`, `:128`, `:488`, `:613` | no |
+| P39 | NAT engine: guest TCP state machine, MSS option, UDP flows, ICMP | `src/net/nat/mod.rs:194`, `nat/vtcp.rs:103`, `:128`, `:488`, `:613` | **part, T30**: the TCP state machine and the MSS option; not UDP flows and ICMP, which open host sockets or run `ping` |
 | P40 | router between segments, TTL, ICMP errors | `src/net/router.rs:198`, `:297`, `:324` | no |
 | P41 | switch ingress, MAC learning; gateway ARP and IPv4 dispatch | `src/net/switch.rs:440`, `src/net/gateway.rs:374` | no |
 | P42 | eBPF fast path classifier (shared logic crate) | `ebpf/fastpath-logic/src/lib.rs:80`, `:192`, `:240` | no |
@@ -154,7 +169,7 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P45 | guest-reported paths of the workspace syncer | `src/labd/workspace/ignore.rs:441`, `scan.rs:388`, `apply.rs:73` | no |
 | P46 | boot identity, playbook reports (guest `exec` output) | `src/labd/boot_id.rs:99`, `:110`, `:127`, `src/labd/playbook.rs:319` | no |
 | P47 | container init events | `src/labd/container_ctl.rs:82`, `:177`, `guest/cinit-proto` | no |
-| P48 | X11 connection setup of a shared app | `src/appshare/x11.rs:322`, `:476` | no |
+| P48 | X11 connection setup of a shared app | `src/appshare/x11.rs:322`, `:476` | **yes, T29** |
 | P49 | RDP credentials reply | `src/appshare/rdp.rs:40` | no |
 | P50 | RFB server messages (QEMU relays guest pixels, cursor, clipboard) | `src/vnc.rs:89`, `:224`, `:267`, `:425` | **yes, T22** |
 | P51 | recorder core: rectangles and cursor shapes | `src/record/core.rs:251`, `:288`, `:295` | **yes, T22 and T23** |
@@ -189,7 +204,7 @@ are in C and HolyC.
 |---|---|---|---|
 | P68 | Rust agent: frames, `HostMsg`, file RPC requests, watch requests, clipboard helper | `guest/agent/src/main.rs:211`, `mux.rs:510`, `fileops.rs`, `watch/mod.rs:122`, `clipboard.rs:194` | part, T3 covers frames and `HostMsg`, T19 covers watch records |
 | P69 | cinit: control commands, kernel command line, container spec | `guest/cinit/src/ctl.rs:230`, `cmdline.rs:22` | no |
-| P70 | legacy C agent: wire decoder and JSON parser | `guest/agent-legacy/src/wire.c:40`, `:73`, `json.c:149`, `:240`, `:303` | no (conformance tests only) |
+| P70 | legacy C agent: wire decoder and JSON parser | `guest/agent-legacy/src/wire.c:40`, `:73`, `json.c:149`, `:240`, `:303` | **yes, T31** |
 | P71 | TempleOS agent: frame reader and JSON parser in HolyC | `guest/agent-templeos/VmlabAgt.HC:73`, `:222` | no, and no native way to fuzz it |
 
 ### 2.7 Local input, lower hostility
@@ -245,7 +260,7 @@ P58). The reasons:
 | N4 | vmstate decode and each device's `restore_state` (P28) | a template can carry a vmstate | **Fixed in #2594** by T27 (`snapshot_format`) and T28 (`device_state`), runs R12 to R14, fault D8. Left: the models of the other machines (aarch64, riscv64, Raspberry Pi, Apple), e1000, the virtio-pci transport and the other virtio devices |
 | N5 | layer flatten and template unpack (P61, P63) | registry tar with hostile paths | **Fixed in #2410** by T20 |
 | N6 | recorder core and RFB client (P50, P51) | guest-influenced through QEMU | **Fixed in #2499** by T22 and T23, in `fuzz/`, `VncClient` generic over its stream, runs R6 and R7 |
-| N7 | X11 setup (P48), NAT TCP state machine (P39), legacy C agent (P70) | see the list | medium each |
+| N7 | X11 setup (P48), NAT TCP state machine (P39), legacy C agent (P70) | see the list | **Fixed in #2612** by T29 (`x11_setup`), T30 (`nat_tcp`) and T31 (`legacy_agent`), runs R15 to R17. Left: the UDP and ICMP paths of the NAT engine |
 
 ## 4. The runs
 
@@ -278,6 +293,9 @@ inputs up to 1 MiB.
 | R12 | `snapshot_format`, no fork | 9241502a | 1801 s | 27 923 754 | 1054 | 512 files, 2.0 MiB | 0, 0, 0 |
 | R13 | `device_state`, no fork, stopped by D8 | 9241502a | 520 s | 910 777 | 8914 | replaced by R14's | 1 (D8), 0, 0 |
 | R14 | `device_state`, D8 fixed, on R13's corpus | d0055a60 | 1819 s | 6 225 023 | 9377 | 10 925 files, 43 MiB | 0, 0, 0 |
+| R15 | `x11_setup` | d1d0fff4 | 1810 s | 206 929 345 | 861 | 289 files, 1.4 MiB | 0, 0, 0 |
+| R16 | `nat_tcp` | d1d0fff4 | 1815 s | 2 615 533 | 4689 | 1333 files, 5.3 MiB | 0, 0, 0 |
+| R17 | `legacy_agent`, no fork | d4a37679 | 1801 s | 10 658 281 | 488 | 3816 files, 17 MiB | 0, 0, 0 |
 
 R5 ran on 2026-12-16 with the same command and `FUZZ_TARGETS=fuse`, so
 inside the bwrap sandbox of `scripts/fuzz.sh`, in a user scope with
@@ -332,6 +350,28 @@ that input. D2 was already fixed in `next` (4d010783b) before these runs: both
 counts are bounded by the bytes that remain, and R12 found no large
 allocation.
 
+R15 to R17 ran on 2026-12-17 with the same command, in user units with
+`MemoryMax=24G`. R15 and R16 ran one after the other; R17 ran beside them
+and beside a `just ci::check`. R17's commit differs from R15's only in
+Rust code and formatting: the C agent and its harness are the same. R17 ran as one process
+without `-fork=2 -ignore_crashes=1 -ignore_ooms=1 -ignore_timeouts=1`:
+the libFuzzer of clang 23.1.4 that `scripts/fuzz.sh` links into the C
+target crashes in its own fork-mode parent (a SEGV in
+`fuzzer::GlobalEnv::secondsSinceProcessStartUp`, written out as a crash
+of the empty input) within seconds, twice, before the agent's code is at
+fault; the empty input runs clean on its own. R17 went on from the corpus
+of those two attempts and of the seeds. The
+cargo-fuzz targets link the libFuzzer of `libfuzzer-sys`, which forks
+without the fault. None of the three runs found a crash, a hang, an
+out-of-memory or a breach of its oracle, so this card fixes no fault of
+the agent, the proxy or the engine. R15 was flat at 861 edges from 464 s.
+R16 still grew in its last minutes (4685 edges at 1339 s, 4689 at 1771 s),
+so a longer run can reach more of the state machine. It is slow for a
+byte-slice target, about 500 to 1500 inputs a second over two workers:
+each input builds a runtime and lets the flow tasks run after every op.
+Before the runs, smoke runs of 45 s (`x11_setup`, `nat_tcp`) and 60 s
+(`legacy_agent`) found nothing either.
+
 R3 does not count for the config blob: the checked-in `template-config` seed
 lacked the required `created` field, so R3 very likely had no input that parsed as a config
 blob, and `TemplateConfig::vars` and `into_meta` were not reached in any
@@ -367,12 +407,20 @@ removes:
 /home/vmlab/src/stc/fuzz-corpus/card-2594/smoke.log     (the run that found the oracle fault)
 /home/vmlab/src/stc/fuzz-corpus/card-2594/run-r12-r13.log
 /home/vmlab/src/stc/fuzz-corpus/card-2594/run-r14.log
+/home/vmlab/src/stc/fuzz-corpus/card-2612/x11_setup/
+/home/vmlab/src/stc/fuzz-corpus/card-2612/nat_tcp/
+/home/vmlab/src/stc/fuzz-corpus/card-2612/legacy_agent/
+/home/vmlab/src/stc/fuzz-corpus/card-2612/run-r15-r16.log
+/home/vmlab/src/stc/fuzz-corpus/card-2612/run-r17.log
+/home/vmlab/src/stc/fuzz-corpus/card-2612/legacy-fork-mode.log  (the two fork-mode attempts)
 ```
 
 To continue a run from a kept corpus, copy it to
 `$CARGO_TARGET_DIR/fuzz-runs/<target>/corpus/` before `just fuzz`. They are
-not in the repository: 84 MiB in about 20 000 files. The checked-in seeds are the
-hand-written ones under `fuzz/corpus/` and those `scripts/fuzz-seeds.py`
+not in the repository: 84 MiB in about 20 000 files up to card #2594, and
+25 MiB in 5438 files of #2612. The checked-in seeds are the
+hand-written ones under `fuzz/corpus/` and
+`guest/agent-legacy/fuzz/corpus/`, and those `scripts/fuzz-seeds.py`
 generates.
 
 What a clean run says, and what it does not:
@@ -390,7 +438,7 @@ What a clean run says, and what it does not:
 ## 5. Findings
 
 Up to R11 no run of the table produced a crash artifact (D7 came from a
-smoke run before R11). R13 found D8. For card #382: one defect was found
+smoke run before R11). R13 found D8. R15 to R17 found nothing. For card #382: one defect was found
 by reading the code while writing the list and then reproduced with the new target (D1). Three
 more were seen by reading and are not reproduced (D2 to D4): each needs a
 target that does not exist yet. Nothing is fixed in this card: no fix is one
@@ -577,10 +625,11 @@ through a fixed buffer). T22 reaches each of these, and R6 found no fault.
   4 MiB including the newline plus one probe byte and drains excess input
   through the newline. The host checks the same limit before sending.
   The QMP client was removed in phase 3d C16.
-- O2. `net_frame` leaves the NAT engine out because `NatEngine::handle_frame`
-  opens host sockets to the destination a frame names. A target for the guest
-  TCP state machine (`nat/vtcp.rs`) needs the engine split from its sockets
-  first (N7).
+- O2. Fixed in #2612. `net_frame` leaves the NAT engine out because
+  `NatEngine::handle_frame` opens host sockets to the destination a frame
+  names. The engine now reaches a guest-opened TCP flow's destination through
+  a `Connector` (`SocketConnector`, a host `TcpStream`, outside the fuzz
+  target), so T30 drives the guest TCP state machine with no socket.
 - O3. The nightly workflow `parser-fuzz.yml` now builds the main crate under
   ASan for two targets. Its timeout went from 30 to 60 minutes. It was not run
   on GitHub in this card.

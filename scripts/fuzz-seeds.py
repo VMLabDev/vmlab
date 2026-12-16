@@ -398,3 +398,40 @@ states.mkdir(parents=True, exist_ok=True)
 for pick in range(14):
     (states / f"model-{pick}").write_bytes(
         bytes([pick, 0, 0, 0, 5, 1, 0, 0, 0, 0]) + bytes(8))
+
+# The X11 setup of a shared app (`x11_setup`, `appshare/x11.rs`): byte 0
+# picks the cookies (0: the client's own, so a right name is accepted), then
+# a client's setup in each byte order with a request behind it.
+x11 = root / "x11_setup" / "corpus"
+x11.mkdir(parents=True, exist_ok=True)
+for order, pack in ((b"l", "<"), (b"B", ">")):
+    name, cookie = b"MIT-MAGIC-COOKIE-1", bytes(range(16))
+    setup = (order + b"\0" + struct.pack(pack + "HHHH", 11, 0, len(name), len(cookie))
+             + b"\0\0" + name + b"\0\0" + cookie)
+    tag = order.decode()
+    (x11 / f"setup-{tag}").write_bytes(bytes([0]) + setup + b"\x62\0\x01\0")
+    (x11 / f"setup-{tag}-refused").write_bytes(bytes([1]) + setup)
+
+# The NAT engine's TCP flows (`nat_tcp`, `net/nat/fuzzing.rs`): an MTU, then
+# ops of a slot (high nibble) and a kind (low nibble). A SYN with a pipe and
+# an MSS, the ACK of the SYN-ACK with 300 bytes, a host read and write, a
+# second, a host shutdown, then past the idle reset.
+nat = root / "nat_tcp" / "corpus"
+nat.mkdir(parents=True, exist_ok=True)
+
+
+def nat_segment(slot, flags, seq_off, length):
+    return bytes([slot << 4 | 1, 0, flags]) + struct.pack(">hhHH", seq_off, 0, 0xFFFF, length)
+
+
+flow = (bytes([0x05, 0x96])
+        + bytes([0x10]) + struct.pack(">I", 0xFFFFFFF0) + bytes([0, 0x0F, 0xFF, 1, 0x05, 0xB4, 0xFF, 0xFF])
+        + nat_segment(1, 0x10, 0, 300)
+        + bytes([0x16, 0x10, 0, 0x15, 0x01, 0x00, 0x19, 20, 0x17, 0x19, 255]))
+(nat / "flow").write_bytes(flow)
+# The engine opens a connection to slot 4's port; the guest answers SYN-ACK.
+active = (bytes([0, 0, 0x4A, 0x19, 1])
+          + bytes([0x41, 0, 0x12]) + struct.pack(">hhHH", 0, 0, 0xFFFF, 0)
+          + bytes([0x45, 0x01, 0x00, 0x41, 0, 0x10]) + struct.pack(">hhHH", 0, 0, 0xFFFF, 100)
+          + bytes([0x46, 0x10, 0]))
+(nat / "active").write_bytes(active)
