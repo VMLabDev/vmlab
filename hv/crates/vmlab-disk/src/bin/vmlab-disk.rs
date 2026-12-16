@@ -32,7 +32,7 @@ commands:
   commit <path>
   read <path> <offset> <len> [--format raw|qcow2]
   write <path> <offset> <hex-bytes> [--format raw|qcow2]
-  bench <path> <write|read> <total-bytes> [--chunk <bytes>] [--seed <n>]"; [--format raw|qcow2]
+  bench <path> <write|read> <total-bytes> [--chunk <bytes>] [--seed <n>] [--format raw|qcow2]";
 
 fn run(args: &[String]) -> Result<(), String> {
     let cmd = args.first().ok_or_else(|| USAGE.to_string())?;
