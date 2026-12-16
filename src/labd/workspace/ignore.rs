@@ -664,6 +664,12 @@ pub fn join_rel(dir: &str, name: &str) -> String {
     }
 }
 
+/// Check each component before interpreting a workspace path on the guest.
+pub fn validate_relative_path(path: &str, windows: bool) -> anyhow::Result<()> {
+    path.split('/')
+        .try_for_each(|name| validate_entry_name(name, windows))
+}
+
 /// A guest directory entry is one component, never a path.
 pub fn validate_entry_name(name: &str, windows: bool) -> anyhow::Result<()> {
     if name.is_empty()
