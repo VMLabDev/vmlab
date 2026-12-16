@@ -209,10 +209,17 @@ impl Qcow2Image {
 
         // The active L1 must cover the vmstate area too.
         let end = self.vmstate_range(0, vm_state_size)?.end;
+        let tail = end
+            .checked_next_multiple_of(self.cluster_size)
+            .ok_or_else(|| Error::Unsupported("vmstate alignment overflows u64".into()))?;
         self.snapshot_mutating = true;
         if vm_state_size > 0 {
             self.ensure_l1_covers(end)?;
         }
+
+        // Apply leaves the old stream readable. Drop its unused clusters
+        // before sharing the active mappings, even for a disk-only snapshot.
+        self.drop_mappings_from(tail)?;
 
         // Everything reachable from the active L1 becomes shared with the
         // snapshot that will point at the same L2 tables and clusters.
