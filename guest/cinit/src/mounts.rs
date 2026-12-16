@@ -67,6 +67,13 @@ pub fn mount_early() -> Result<()> {
     Ok(())
 }
 
+/// Private to cinit's mount namespace. Only one probe runs at a time.
+pub fn mount_health_cgroup() -> Result<()> {
+    ensure_dir("/run/cgroup")?;
+    do_mount("none", "/run/cgroup", "cgroup2", MsFlags::empty(), None)?;
+    ensure_dir("/run/cgroup/health")
+}
+
 /// Load the kernel modules listed (dependency-first) in /etc/vmlab-modules,
 /// written by guest/build-asset.sh alongside the trimmed /lib/modules tree.
 pub fn load_modules() -> Result<()> {
