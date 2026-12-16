@@ -892,6 +892,94 @@ fn a_failed_save_leaves_no_snapshot_and_no_vmstate() {
     }
 }
 
+/// Snapshots N3 (card #2560): a load that must refuse, for another
+/// machine description or a stream whose RAM framing is broken, says so
+/// before it writes the rollback checkpoint or switches a disk. The image
+/// file is not written at all, the disk keeps its present contents and the
+/// guest keeps running.
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn a_load_that_must_refuse_writes_and_switches_nothing() {
+    use snapshot::SnapshotError;
+    use vmlab_hv_proto::control::RunState;
+
+    let _permit = vmlab_hv_tests::process::VmPermit::acquire().unwrap();
+    let Some(m) = machine(&[0xeb, 0xfe], 8) else {
+        assert!(
+            std::env::var_os("VMLAB_REQUIRE_KVM").is_none(),
+            "KVM fixture unavailable"
+        );
+        return;
+    };
+    let shared = m.handle.shared();
+    let original = shared.snapshot_registry().unwrap();
+    let image = original.disks[0].image.clone();
+    image.lock().write_at(0, &[0x11]).unwrap();
+    snapshot::save(&m.handle, "s").unwrap();
+
+    // "torn": the stream of "s" with one byte after its RAM. Building it
+    // switches the disk; the present is written after it.
+    {
+        let mut image = image.lock();
+        let info = image.snapshot_apply("s").unwrap();
+        let mut bytes = vec![0; info.vm_state_size as usize];
+        image.read_vmstate(0, &mut bytes).unwrap();
+        bytes.push(0);
+        image.write_vmstate(0, &bytes).unwrap();
+        image
+            .snapshot_create("torn", bytes.len() as u64, 0)
+            .unwrap();
+        image.write_at(0, &[0x42]).unwrap();
+        image.flush().unwrap();
+    }
+    let names = |image: &crate::factory::SharedImage| -> Vec<String> {
+        let snapshots = image.lock().snapshots().unwrap();
+        snapshots.into_iter().map(|s| s.name).collect()
+    };
+    let before_names = names(&image);
+
+    let another = Arc::new(SnapshotRegistry {
+        digest: [1u8; 32],
+        disks: original.disks.clone(),
+        nodes: original.nodes.clone(),
+    });
+    for (case, registry, name) in [
+        ("another machine", another, "s"),
+        ("torn stream", original.clone(), "torn"),
+    ] {
+        shared.set_snapshot_registry(registry);
+        let before = std::fs::read(&m.disk_path).unwrap();
+        let error = snapshot::load(&m.handle, name).unwrap_err();
+        match case {
+            "another machine" => assert!(
+                matches!(error, SnapshotError::Incompatible(ref msg) if msg.contains("digest")),
+                "{case}: {error}"
+            ),
+            _ => assert!(
+                error.to_string().contains("trailing bytes after RAM"),
+                "{case}: {error}"
+            ),
+        }
+        assert!(
+            !error.to_string().contains("rollback"),
+            "{case}: no rollback ran: {error}"
+        );
+        assert!(
+            std::fs::read(&m.disk_path).unwrap() == before,
+            "{case}: the refused load wrote the image file"
+        );
+        assert_eq!(names(&image), before_names, "{case}");
+        let mut byte = [0];
+        image.lock().read_at(0, &mut byte).unwrap();
+        assert_eq!(byte, [0x42], "{case}: the disk was switched");
+        assert!(
+            matches!(m.handle.status(), RunState::Running),
+            "{case}: {:?}",
+            m.handle.status()
+        );
+    }
+}
+
 #[test]
 #[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
 fn failed_smi_restore_rolls_back_disks_ram_cpu_devices_and_run_state() {
