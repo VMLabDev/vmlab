@@ -2081,6 +2081,9 @@ implies a stat-walk, so the loss self-heals through a path that has to exist
 anyway. The watch root vanishing fails the channel **by name** rather than
 degrading to `Rescan`, so the resulting halt can say *the workspace directory is
 gone* instead of *the guest deleted 4 000 files*.
+When Linux reports an unmount inside the guest workspace, the agent fails
+the channel so the host reopens watches on the exposed tree and treats
+missing paths as unwitnessed during the stat-walk (§19.6).
 
 **Identity rides per-open and self-contained.** Every channel-opening message
 that touches a user's resources carries an optional `logon { user, secret,
