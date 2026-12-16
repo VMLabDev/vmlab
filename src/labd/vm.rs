@@ -148,6 +148,18 @@ pub enum StopReason {
     Crashed,
 }
 
+/// Whether a start lets the guest run once the hypervisor is up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Startup {
+    /// Release the CPUs: the guest boots from the disks as they are.
+    Run,
+    /// Leave the CPUs paused for an online restore to load into (snapshots
+    /// N4, snapshots-2 N17). No guest instruction runs from the present
+    /// disks: the load decides what the guest runs, and a load that fails
+    /// stops the machine again.
+    Quiescent,
+}
+
 /// The callbacks a boot runs with, shared by the tasks the boot spawns.
 #[derive(Clone)]
 struct BootHooks {
@@ -1407,14 +1419,16 @@ impl VmInstance {
     /// there, so readiness means the agent a caller reaches is the one that
     /// stays.
     ///
-    /// The callback-level entry point [`Machine::start`](super::machine::Machine::start)
-    /// wraps: it turns these callbacks into the lab's lifecycle events and
-    /// wires the NICs first. `labd::lifecycle_tests` drives this directly,
+    /// [`Machine::start`](super::machine::Machine::start) wraps the
+    /// callback-level [`boot_hooked`](Self::boot_hooked) this is with the CPUs
+    /// released: it turns these callbacks into the lab's lifecycle events
+    /// and wires the NICs first. `labd::lifecycle_tests` drives this directly,
     /// because what it asserts on — the classified exit reason, how many times
     /// readiness fired, every healthcheck transition — is exactly what the
     /// callbacks carry and the event projection flattens. Not a second route
     /// for consumers: `pub(super)`, and nothing outside this module tree can
     /// reach it (ADR-0002).
+    #[cfg(test)]
     pub(super) async fn boot(
         self: &Arc<Self>,
         on_exit: impl Fn(StopReason, String) + Send + Sync + 'static,
@@ -1423,13 +1437,39 @@ impl VmInstance {
         before_resume: impl std::future::Future<Output = Result<()>> + Send + 'static,
         on_sleep: impl Fn(SleepChange) + Send + Sync + 'static,
     ) -> Result<()> {
+        self.boot_hooked(
+            on_exit,
+            on_ready,
+            before_ready,
+            before_resume,
+            on_sleep,
+            Startup::Run,
+        )
+        .await
+    }
+
+    /// [`boot`](Self::boot), with the CPUs released or left paused.
+    async fn boot_hooked(
+        self: &Arc<Self>,
+        on_exit: impl Fn(StopReason, String) + Send + Sync + 'static,
+        on_ready: impl Fn() + Send + Sync + 'static,
+        before_ready: impl std::future::Future<Output = ()> + Send + 'static,
+        before_resume: impl std::future::Future<Output = Result<()>> + Send + 'static,
+        on_sleep: impl Fn(SleepChange) + Send + Sync + 'static,
+        startup: Startup,
+    ) -> Result<()> {
         let hooks = BootHooks {
             on_exit: Arc::new(on_exit),
             on_ready: Arc::new(on_ready),
             on_sleep: Arc::new(on_sleep),
         };
         Arc::clone(self)
-            .boot_with(hooks, Box::pin(before_ready), Box::pin(before_resume))
+            .boot_with(
+                hooks,
+                Box::pin(before_ready),
+                Box::pin(before_resume),
+                startup,
+            )
             .await
     }
 
@@ -1439,13 +1479,15 @@ impl VmInstance {
         hooks: BootHooks,
         before_ready: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
         before_resume: std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>,
+        startup: Startup,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>> {
         // In a task of its own (F17 of the second lab-lifecycle review): a
         // caller that is dropped part-way would otherwise leave `Starting`
         // set, and a hypervisor and helpers that nothing owns. The boot runs
         // to its end instead, and an abandoned one is stopped again.
         Box::pin(super::machine::finish_start(move |abandoned| async move {
-            self.boot_inner(hooks, before_ready, before_resume).await?;
+            self.boot_inner(hooks, before_ready, before_resume, startup)
+                .await?;
             if abandoned.get() {
                 tracing::info!("{}: its start was abandoned, stopping it", self.cfg.name);
                 self.stop_ladder(true).await?;
@@ -1470,6 +1512,7 @@ impl VmInstance {
         hooks: BootHooks,
         before_ready: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>,
         before_resume: std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send>>,
+        startup: Startup,
     ) -> Result<()> {
         {
             let _snapshot = super::machine::snapshot_guard(&self.snapshot_gate, &self.cfg.name)?;
@@ -1696,7 +1739,11 @@ impl VmInstance {
             // and no guest instruction has run. Whatever must catch the
             // first frame attaches here, then the CPUs go.
             before_resume.await?;
-            control.resume().await?;
+            // A start for an online restore leaves the CPUs where they are:
+            // the load decides what the guest runs (snapshots N4, N17).
+            if startup == Startup::Run {
+                control.resume().await?;
+            }
             *self.control.lock().await = Some(control.clone());
 
             Ok::<_, anyhow::Error>((proc, control))
@@ -2256,27 +2303,108 @@ impl VmInstance {
         if online && let Some(why) = self.online_snapshot_refusal().await {
             bail!("{why}");
         }
-        // Restoring into a running VM needs NIC listeners only if QEMU must be
-        // booted; go through `start` for that so the wiring stays in one place.
-        if online && self.power_state().await == PowerState::Stopped {
-            Arc::clone(&self).start(Arc::clone(&lab), None).await?;
+        // A stopped VM is started for the load through the normal start, so
+        // the NIC wiring and the lifecycle events stay in one place, but
+        // quiescent: its CPUs stay paused until the load has replaced what
+        // they would run, so no guest boots from the present disks and goes
+        // on the lab network first (snapshots N4, snapshots-2 N17).
+        let fresh = online && self.power_state().await == PowerState::Stopped;
+        if fresh {
+            Arc::clone(&self)
+                .launch(Arc::clone(&lab), None, Startup::Quiescent)
+                .await?;
         }
-        let events_exit = lab.events().clone();
-        let events_ready = lab.events().clone();
-        let n1 = self.cfg.name.clone();
-        let n2 = self.cfg.name.clone();
-        self.load_snapshot(
-            snap,
-            online,
-            hold,
+        let loaded = self.load_snapshot(snap, online, hold, fresh).await;
+        if fresh && let Err(error) = loaded {
+            // It was stopped, and the guest it was started for never ran:
+            // it goes back to stopped rather than boot the present disks.
+            let stopped = self.stop_ladder(true).await;
+            return Err(error.context(format!(
+                "{}: started paused for the load and stopped again: {stopped:?}",
+                self.cfg.name
+            )));
+        }
+        loaded
+    }
+
+    /// [`Machine::start`](super::machine::Machine::start), and the start an
+    /// online restore of a stopped VM makes with `startup` quiescent: the
+    /// same NIC wiring and lifecycle events, the CPUs left paused.
+    async fn launch(
+        self: Arc<Self>,
+        lab: Arc<dyn super::machine::LabServices>,
+        output: Option<&crate::scripting::OutputSink>,
+        startup: Startup,
+    ) -> Result<()> {
+        match self.power_state().await {
+            PowerState::Stopped => {}
+            // Starting a sleeping machine means waking it: QEMU is already
+            // running it, and a second one would fight it for the disks.
+            PowerState::Suspended => return self.wake(WakeCause::Start).await,
+            _ => return Ok(()),
+        }
+        // Safety net for paths that don't pull explicitly (restore, wscript):
+        // a no-op unless this VM's template download is still pending.
+        lab.ensure_pulled(&self.cfg.name).await?;
+        let selection = self.pinned_selection.get_or_init(|| self.selection());
+        let migrating = selection.source == SelectionSource::QemuMigration;
+        if migrating {
+            self.check_host_config()?;
+        }
+        lab.record_hypervisor(&self.cfg.name, selection.kind, migrating, output)
+            .await?;
+        if !self.cfg.shares.is_empty() {
+            lab.ensure_shares().await;
+        }
+        let events = lab.events().clone();
+        events.emit("vm.starting", serde_json::json!({"vm": self.cfg.name}));
+        self.agent.set_handshake_hook(super::boot_clock::lab_hook(
+            &self.cfg.name,
+            self.cfg.clock,
+            events.clone(),
+        ));
+
+        // The host speaks first on COM1 only to an agent sealed before
+        // guest-first, so only where the template records an agent.
+        self.agent
+            .arm_fallback_hello(lab.fallback_hello() && self.template().agent_version.is_some());
+
+        std::fs::create_dir_all(&self.dirs.run)?;
+        let attachments = lab.attach_nics(&*self).await?;
+        self.set_nic_attachments(attachments).await;
+
+        let events_exit = events.clone();
+        let vm_name = self.cfg.name.clone();
+        let vm_name2 = self.cfg.name.clone();
+        let ready_lab = Arc::clone(&lab);
+        let gate_lab = Arc::clone(&lab);
+        let gate_name = self.cfg.name.clone();
+        let resume_lab = Arc::clone(&lab);
+        let resume_name = self.cfg.name.clone();
+        self.boot_hooked(
             move |reason, status| {
-                events_exit.emit(
-                    "vm.stopped",
-                    serde_json::json!({"vm": n1, "reason": reason, "status": status}),
-                );
+                let payload =
+                    serde_json::json!({"vm": vm_name, "reason": reason, "status": status});
+                match reason {
+                    StopReason::Crashed => {
+                        events_exit.emit("vm.crashed", payload.clone());
+                        events_exit.emit("vm.stopped", payload);
+                    }
+                    _ => events_exit.emit("vm.stopped", payload),
+                }
             },
-            move || events_ready.emit("vm.ready", serde_json::json!({"vm": n2})),
+            move || {
+                events.emit("vm.ready", serde_json::json!({"vm": vm_name2}));
+                // Forwards target the VM's lease; install them once it is
+                // ready, as a container does.
+                let lab = Arc::clone(&ready_lab);
+                let n = vm_name2.clone();
+                tokio::spawn(async move { lab.machine_ready(&n).await });
+            },
+            async move { gate_lab.before_ready(&gate_name).await },
+            async move { resume_lab.before_resume(&resume_name).await },
             sleep_events(lab.events().clone(), self.cfg.name.clone()),
+            startup,
         )
         .await
     }
@@ -2287,27 +2415,17 @@ impl VmInstance {
     /// leaves an online load paused, for a lab-wide restore that lets every
     /// machine run only once the last one is loaded
     /// ([`Machine::resume_restored`](super::machine::Machine::resume_restored)).
+    /// An online load needs a running hypervisor; `fresh` says the caller
+    /// started it paused for this load, so a failed load does not let its
+    /// CPUs run the present disks: the caller stops it.
     async fn load_snapshot(
         self: &Arc<Self>,
         name: &str,
         was_online: bool,
         hold: bool,
-        on_exit: impl Fn(StopReason, String) + Send + Sync + 'static,
-        on_ready: impl Fn() + Send + Sync + 'static,
-        on_sleep: impl Fn(SleepChange) + Send + Sync + 'static,
+        fresh: bool,
     ) -> Result<()> {
         if was_online {
-            // Ensure a running QEMU to load into.
-            if self.power_state().await == PowerState::Stopped {
-                self.boot(
-                    on_exit,
-                    on_ready,
-                    std::future::ready(()),
-                    std::future::ready(Ok(())),
-                    on_sleep,
-                )
-                .await?;
-            }
             // QEMU loads a snapshot into a running machine; one that is
             // asleep is woken first, and the snapshot decides what it runs.
             self.wake(WakeCause::Restore).await?;
@@ -2320,6 +2438,9 @@ impl VmInstance {
             self.agent
                 .rewind(control.pause(), async {
                     if let Err(error) = snapshots.load(name, "disk0", &refs).await {
+                        if fresh {
+                            return Err(error);
+                        }
                         // A failed load must not strand a running VM.
                         let resume = control.resume().await;
                         return Err(
@@ -2707,76 +2828,7 @@ impl super::machine::Machine for VmInstance {
         lab: Arc<dyn super::machine::LabServices>,
         output: Option<&crate::scripting::OutputSink>,
     ) -> Result<()> {
-        match self.power_state().await {
-            PowerState::Stopped => {}
-            // Starting a sleeping machine means waking it: QEMU is already
-            // running it, and a second one would fight it for the disks.
-            PowerState::Suspended => return self.wake(WakeCause::Start).await,
-            _ => return Ok(()),
-        }
-        // Safety net for paths that don't pull explicitly (restore, wscript):
-        // a no-op unless this VM's template download is still pending.
-        lab.ensure_pulled(&self.cfg.name).await?;
-        let selection = self.pinned_selection.get_or_init(|| self.selection());
-        let migrating = selection.source == SelectionSource::QemuMigration;
-        if migrating {
-            self.check_host_config()?;
-        }
-        lab.record_hypervisor(&self.cfg.name, selection.kind, migrating, output)
-            .await?;
-        if !self.cfg.shares.is_empty() {
-            lab.ensure_shares().await;
-        }
-        let events = lab.events().clone();
-        events.emit("vm.starting", serde_json::json!({"vm": self.cfg.name}));
-        self.agent.set_handshake_hook(super::boot_clock::lab_hook(
-            &self.cfg.name,
-            self.cfg.clock,
-            events.clone(),
-        ));
-
-        // The host speaks first on COM1 only to an agent sealed before
-        // guest-first, so only where the template records an agent.
-        self.agent
-            .arm_fallback_hello(lab.fallback_hello() && self.template().agent_version.is_some());
-
-        std::fs::create_dir_all(&self.dirs.run)?;
-        let attachments = lab.attach_nics(&*self).await?;
-        self.set_nic_attachments(attachments).await;
-
-        let events_exit = events.clone();
-        let vm_name = self.cfg.name.clone();
-        let vm_name2 = self.cfg.name.clone();
-        let ready_lab = Arc::clone(&lab);
-        let gate_lab = Arc::clone(&lab);
-        let gate_name = self.cfg.name.clone();
-        let resume_lab = Arc::clone(&lab);
-        let resume_name = self.cfg.name.clone();
-        self.boot(
-            move |reason, status| {
-                let payload =
-                    serde_json::json!({"vm": vm_name, "reason": reason, "status": status});
-                match reason {
-                    StopReason::Crashed => {
-                        events_exit.emit("vm.crashed", payload.clone());
-                        events_exit.emit("vm.stopped", payload);
-                    }
-                    _ => events_exit.emit("vm.stopped", payload),
-                }
-            },
-            move || {
-                events.emit("vm.ready", serde_json::json!({"vm": vm_name2}));
-                // Forwards target the VM's lease; install them once it is
-                // ready, as a container does.
-                let lab = Arc::clone(&ready_lab);
-                let n = vm_name2.clone();
-                tokio::spawn(async move { lab.machine_ready(&n).await });
-            },
-            async move { gate_lab.before_ready(&gate_name).await },
-            async move { resume_lab.before_resume(&resume_name).await },
-            sleep_events(lab.events().clone(), self.cfg.name.clone()),
-        )
-        .await
+        self.launch(lab, output, Startup::Run).await
     }
 
     /// The refusals [`restore`](Self::restore) makes that need nothing to

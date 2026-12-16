@@ -1094,6 +1094,8 @@ fn ctx_create(ctx: u32) -> Vec<u8> {
 /// test, and answers with it.
 fn slow_fixture() -> (QueueFixture, std::sync::mpsc::Sender<Answer>) {
     let f = QueueFixture::new(FEATURES);
+    // The slow part stands in for a renderer, whose device offers VIRGL.
+    f.gpu.state.lock().acked |= F_VIRGL;
     let (answer, answers) = std::sync::mpsc::channel();
     let answers = parking_lot::Mutex::new(answers);
     f.gpu.state.lock().slow = Some(Arc::new(move |_| answers.lock().recv().unwrap()));
@@ -1172,6 +1174,29 @@ fn context_creates_in_a_row_are_answered_in_order() {
     assert_eq!(f.used_entry(2).0, 4);
 }
 
+/// A create with a context type the driver has not negotiated is refused
+/// at once: it is not deferred past the feature gate.
+#[test]
+fn a_create_without_its_negotiated_feature_is_not_deferred() {
+    let (mut f, answer) = slow_fixture();
+    let mut venus = ctx_create(1);
+    venus[28..32].copy_from_slice(&4u32.to_le_bytes());
+    f.put(0, &venus, 24);
+    f.notify();
+    assert!(f.gpu.state.lock().deferred.is_none());
+    assert_eq!(f.used(), 1);
+    assert_eq!(u32_at(&f.response(0, 24), 0), INVALID);
+
+    // With CONTEXT_INIT acked the same create goes to the renderer.
+    f.gpu.state.lock().acked |= F_CONTEXT_INIT;
+    f.put(2, &venus, 24);
+    f.notify();
+    assert!(f.gpu.state.lock().deferred.is_some());
+    answer.send(Ok((NODATA, Vec::new()))).unwrap();
+    wait_for("the create is answered", || f.used() == 2);
+    assert_eq!(u32_at(&f.response(2, 24), 0), NODATA);
+}
+
 /// A fenced create carries its fence header back, as an answer made on the
 /// kicking thread does.
 #[test]
@@ -1230,4 +1255,48 @@ fn a_device_without_a_renderer_defers_nothing() {
     f.notify();
     assert_eq!(f.used(), 1);
     assert!(f.gpu.state.lock().deferred.is_none());
+}
+
+#[test]
+fn renderer_commands_need_their_negotiated_feature() {
+    // Header (type, flags, fence id, ctx, ring), then the body's first words.
+    let request = |kind: u32, flags: u32, body: &[u32]| {
+        let mut request = vec![0; 24];
+        request[..4].copy_from_slice(&kind.to_le_bytes());
+        request[4..8].copy_from_slice(&flags.to_le_bytes());
+        for word in body {
+            request.extend_from_slice(&word.to_le_bytes());
+        }
+        request
+    };
+    // 3D commands need VIRTIO_GPU_F_VIRGL, blob commands RESOURCE_BLOB.
+    for kind in 0x200..=0x207 {
+        assert!(
+            !negotiated(&request(kind, 0, &[]), F_RESOURCE_BLOB),
+            "{kind:#x}"
+        );
+        assert!(negotiated(&request(kind, 0, &[]), F_VIRGL), "{kind:#x}");
+    }
+    for kind in [0x10c, 0x10d, 0x208, 0x209] {
+        assert!(!negotiated(&request(kind, 0, &[]), F_VIRGL), "{kind:#x}");
+        assert!(
+            negotiated(&request(kind, 0, &[]), F_RESOURCE_BLOB),
+            "{kind:#x}"
+        );
+    }
+    // The 2D commands need none.
+    for kind in 0x101..=0x109 {
+        assert!(negotiated(&request(kind, 0, &[]), 0), "{kind:#x}");
+    }
+    // A context type and a ring-index fence need CONTEXT_INIT.
+    let venus = request(CMD_CTX_CREATE, 0, &[0, 4]);
+    assert!(!negotiated(&venus, F_VIRGL));
+    assert!(negotiated(&venus, F_VIRGL | F_CONTEXT_INIT));
+    assert!(negotiated(&request(CMD_CTX_CREATE, 0, &[0, 0]), F_VIRGL));
+    let ring = request(0x207, 3, &[]);
+    assert!(!negotiated(&ring, F_VIRGL));
+    assert!(negotiated(&ring, F_VIRGL | F_CONTEXT_INIT));
+    // A plain fence needs nothing more.
+    assert!(negotiated(&request(0x207, 1, &[]), F_VIRGL));
+    assert!(!negotiated(&request(0x104, 2, &[]), 0));
 }
