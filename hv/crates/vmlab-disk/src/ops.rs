@@ -84,21 +84,23 @@ pub fn create_qcow2(
 /// path is canonicalised so the clone works from any cwd (vmlab relies on
 /// this).
 pub fn create_linked_clone(backing: &Path, dest: &Path) -> Result<()> {
+    create_linked_clone_with_format(backing, probe_format(backing)?, dest)
+}
+
+/// Clone a known backing format without interpreting raw guest bytes.
+pub fn create_linked_clone_with_format(backing: &Path, format: Format, dest: &Path) -> Result<()> {
     let canonical = backing
         .canonicalize()
         .map_err(|e| Error::Unsupported(format!("cannot resolve {}: {e}", backing.display())))?;
-    create_qcow2(
-        dest,
-        probe_size_of(backing)?,
-        Some(&canonical),
-        Some("qcow2"),
-    )
+    let size = crate::open(&canonical, format, true)?.size();
+    create_qcow2(dest, size, Some(&canonical), Some(format_name(format)))
 }
 
-fn probe_size_of(path: &Path) -> Result<u64> {
-    let fmt = probe_format(path)?;
-    let img = crate::open(path, fmt, true)?;
-    Ok(img.size())
+fn format_name(format: Format) -> &'static str {
+    match format {
+        Format::Raw => "raw",
+        Format::Qcow2 => "qcow2",
+    }
 }
 
 /// Rewrite `path`'s backing-file reference to `backing` (recorded exactly as
@@ -141,7 +143,7 @@ pub fn rebase_safe(path: &Path, backing: &Path, format: Option<&str>) -> Result<
         }
         offset += n;
     }
-    img.set_backing(&backing_name, format)?;
+    img.set_backing(&backing_name, Some(format_name(fmt)))?;
     img.flush()
 }
 
@@ -158,7 +160,11 @@ fn format_to_format(name: &str) -> Result<Format> {
 /// Inspect an image; mirrors the fields vmlab reads from
 /// `qemu-img info --output=json` plus the full backing chain.
 pub fn info(path: &Path) -> Result<ImageInfo> {
-    let fmt = probe_format(path)?;
+    info_with_format(path, probe_format(path)?)
+}
+
+/// Inspect a known image format and its opened backing chain.
+pub fn info_with_format(path: &Path, fmt: Format) -> Result<ImageInfo> {
     let actual_size = actual_size(path)?;
     match fmt {
         Format::Raw => {
@@ -204,31 +210,11 @@ pub fn info(path: &Path) -> Result<ImageInfo> {
                 format: "qcow2".into(),
                 virtual_size,
             }];
-            let mut cursor = full_backing_file.clone();
-            while let Some(bp) = cursor {
-                let bfmt = probe_format(&bp)?;
-                match bfmt {
-                    Format::Raw => {
-                        let size = crate::raw::RawImage::open(&bp, true)?.size();
-                        chain.push(ChainEntry {
-                            filename: bp,
-                            format: "raw".into(),
-                            virtual_size: size,
-                        });
-                        cursor = None;
-                    }
-                    Format::Qcow2 => {
-                        let bimg = Qcow2Image::open(&bp, true)?;
-                        let next = bimg.backing_file_path();
-                        chain.push(ChainEntry {
-                            filename: bp,
-                            format: "qcow2".into(),
-                            virtual_size: bimg.size(),
-                        });
-                        cursor = next;
-                    }
-                }
-            }
+            chain.extend(img.backing_layers().map(|(path, fmt, size)| ChainEntry {
+                filename: path.to_owned(),
+                format: format_name(fmt).into(),
+                virtual_size: size,
+            }));
 
             Ok(ImageInfo {
                 format: "qcow2".into(),
@@ -248,8 +234,13 @@ pub fn info(path: &Path) -> Result<ImageInfo> {
 /// `--backing-chain`: the backing chain is not opened, so an image whose
 /// backing file is missing still answers. `chain` holds the image alone.
 pub fn info_header(path: &Path) -> Result<ImageInfo> {
+    info_header_with_format(path, probe_format(path)?)
+}
+
+/// Inspect a known image format without opening any backing files.
+pub fn info_header_with_format(path: &Path, fmt: Format) -> Result<ImageInfo> {
     let actual_size = actual_size(path)?;
-    let (format, virtual_size, img) = match probe_format(path)? {
+    let (format, virtual_size, img) = match fmt {
         Format::Raw => ("raw", std::fs::metadata(path)?.len(), None),
         Format::Qcow2 => {
             let img = Qcow2Image::open_header(path)?;
@@ -318,7 +309,8 @@ pub fn resize(path: &Path, new_size: u64) -> Result<()> {
     resize_with_format(path, probe_format(path)?, new_size)
 }
 
-fn resize_with_format(path: &Path, format: Format, new_size: u64) -> Result<()> {
+/// Grow an image without probing its contents.
+pub fn resize_with_format(path: &Path, format: Format, new_size: u64) -> Result<()> {
     match format {
         Format::Raw => {
             let file = std::fs::OpenOptions::new().write(true).open(path)?;
@@ -369,15 +361,41 @@ pub fn convert_checked(
     backing_format: Option<&str>,
     mut check: impl FnMut() -> std::io::Result<()>,
 ) -> Result<()> {
+    check()?;
+    let format = if snapshot.is_some() {
+        Format::Qcow2
+    } else {
+        probe_format(src)?
+    };
+    convert_with_format(src, format, dest, snapshot, backing, backing_format, check)
+}
+
+/// Like [`convert_checked`] with an explicit source format.
+pub fn convert_with_format(
+    src: &Path,
+    format: Format,
+    dest: &Path,
+    snapshot: Option<&str>,
+    backing: Option<&Path>,
+    backing_format: Option<&str>,
+    mut check: impl FnMut() -> std::io::Result<()>,
+) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
     check()?;
+    let base = backing.map(|b| resolve_backing(dest, &b.to_string_lossy()));
+    let base_format = base
+        .as_deref()
+        .map(|path| match backing_format {
+            Some(name) => format_to_format(name),
+            None => probe_format(path),
+        })
+        .transpose()?;
     if dest.exists() {
-        // The destination is replaced, so it must not be an image this
-        // convert reads: the source, the `backing` argument, or a file of
-        // either backing chain, under any name (review vmlab-disk F11).
-        for input in std::iter::once(src).chain(backing) {
-            if let Some(used) = chain_file_same_as(input, dest) {
+        // The destination must not replace any file in either input chain.
+        let base_input = base.as_deref().zip(base_format);
+        for (input, fmt) in std::iter::once((src, format)).chain(base_input) {
+            if let Some(used) = chain_file_same_as(input, fmt, dest) {
                 return Err(Error::Unsupported(format!(
                     "convert destination {} is {}, an image the convert reads; \
                      nothing was changed",
@@ -393,16 +411,19 @@ pub fn convert_checked(
     }
     let mut source = match snapshot {
         Some(name) => {
+            if format == Format::Raw {
+                return Err(Error::Unsupported("raw images have no snapshots".into()));
+            }
             let mut view = Qcow2Image::open(src, true)?;
             view.install_snapshot_view(name)?;
             Source::Qcow2(Box::new(view))
         }
-        None => match probe_format(src)? {
+        None => match format {
             Format::Raw => Source::Raw(crate::raw::RawImage::open(src, true)?),
             Format::Qcow2 => Source::Qcow2(Box::new(Qcow2Image::open(src, true)?)),
         },
     };
-    let backing_ref = backing.map(|b| (b, backing_format));
+    let backing_ref = backing.map(|b| (b, base_format.map(format_name)));
     let size = match &source {
         Source::Raw(reader) => reader.size(),
         Source::Qcow2(reader) => reader.size(),
@@ -433,7 +454,7 @@ pub fn convert_checked(
 /// is the same file as `target`, by any name. The walk reads headers only
 /// and stops at the first file it cannot read: `convert` reports that error
 /// itself when it opens the chain.
-fn chain_file_same_as(image: &Path, target: &Path) -> Option<PathBuf> {
+fn chain_file_same_as(image: &Path, format: Format, target: &Path) -> Option<PathBuf> {
     use std::collections::HashSet;
     use std::os::unix::fs::MetadataExt;
 
@@ -444,21 +465,16 @@ fn chain_file_same_as(image: &Path, target: &Path) -> Option<PathBuf> {
     };
     let target_id = identity(target)?;
     let mut seen = HashSet::new();
-    let mut cursor = Some(image.to_path_buf());
-    while let Some(path) = cursor {
+    let mut cursor = Some((image.to_path_buf(), format));
+    while let Some((path, fmt)) = cursor {
         let id = identity(&path)?;
         if id == target_id {
             return Some(path);
         }
-        if !seen.insert(id) {
+        if fmt == Format::Raw || !seen.insert(id) {
             break;
         }
-        cursor = match probe_format(&path) {
-            Ok(Format::Qcow2) => Qcow2Image::open_header(&path)
-                .ok()
-                .and_then(|img| img.backing_file_path()),
-            _ => None,
-        };
+        cursor = Qcow2Image::open_header(&path).ok()?.backing_spec().ok()?;
     }
     None
 }
@@ -539,13 +555,9 @@ pub fn snapshot_list(path: &Path) -> Result<Vec<crate::SnapshotInfo>> {
 /// as it was (`qemu-img commit -d`).
 pub fn commit(top: &Path) -> Result<()> {
     let mut img = Qcow2Image::open(top, true)?; // top is only read
-    let backing_path = img
-        .backing_file_path()
+    let (backing_path, backing_format) = img
+        .backing_spec()?
         .ok_or_else(|| Error::Unsupported("image has no backing file to commit into".into()))?;
-    let backing_format = match img.backing_format() {
-        Some(f) => format_to_format(f)?,
-        None => probe_format(&backing_path)?,
-    };
     let top_size = img.size();
     let mut backing = crate::open(&backing_path, backing_format, false)?;
     if backing.size() < top_size {

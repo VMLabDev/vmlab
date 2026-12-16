@@ -703,6 +703,12 @@ Without `depends_on_provision`, machines provision in parallel, each running its
 
 ### 7.3 Snapshots
 
+`vmlab-disk` linked clones record the backing format used to read the base.
+Inspection and conversion follow recorded formats at every layer. Raw ends
+the chain. Use the disk CLI's `--format raw` for guest-controlled raw input
+to clone, inspect, resize, convert, read, write or benchmark an image.
+Automatic detection is for trusted unlabelled images only.
+
 For raw and qcow2 images, `vmlab-disk` holds an exclusive advisory file lock
 while writing. A second writable open by the hypervisor or the disk CLI
 fails immediately. Read-only inspection remains available and may see

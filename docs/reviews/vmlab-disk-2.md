@@ -462,12 +462,9 @@ says what was measured. The numbering continues the first review's notes.
   a power cut. This is the design, and it keeps the image recoverable. I
   found no test in `hv/crates/vmlab-hv-vmm` for what the machine does with a
   poisoned disk after a failed online snapshot or delete.
-- N22. `info` walks the backing chain with `probe_format` for each file
-  (`ops.rs:205-229`), and `open_backing` uses the recorded format
-  (`qcow2/mod.rs:510-519`). For an image that records `raw` for a backing
-  file whose first bytes are the qcow2 magic, the two disagree: the open
-  reads the file as raw, and `info` reports it as qcow2 and follows the
-  backing name inside it. This is one more caller for N8.
+- N22. **Fixed in #2546.** `info` reports the layers opened for reads.
+  A recorded raw layer ends the chain even when its contents describe
+  a qcow2 image with a backing file.
 
 ## What I read and what I did not
 
