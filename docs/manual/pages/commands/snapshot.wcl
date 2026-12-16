@@ -113,6 +113,12 @@ page cmd_snapshot {
   DOC
 
   p <<DOC
+    After a container resumes, the daemon asks its init process to replay
+    lifecycle events. If that request fails, the daemon logs a warning and
+    the restore succeeds. Health stays unknown until the next verdict.
+  DOC
+
+  p <<DOC
     After an online restore, each machine whose `clock` is `host`, the
     default, has its clock set to the host's current time through the guest
     agent, which the restore waits up to 60 seconds for. A machine whose

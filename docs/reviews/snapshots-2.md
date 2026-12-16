@@ -376,10 +376,10 @@ not faults.
   drops the future. The backend finishes the snapshot, no record is written,
   and the name is listed as an interrupted capture. A delete removes it. No
   data is lost.
-- N14. After a container's online load, a failed `Resync` to cinit fails the
-  whole restore with `?` (`src/labd/container.rs:1253-1255`), though the
-  guest was restored and resumed. The lab then says the restore failed, emits
-  no `snapshot.restored`, and does not set the clock.
+- N14. **Fixed in #2622.** After the container resumes,
+  `resume_after_load` logs a warning if it cannot send `Resync` to cinit.
+  The lab still handles the guest clock and emits `snapshot.restored`.
+  Previously the send error propagated as a load failure.
 - N15. **Fixed in #2574.** The lab-wide restore loads each online snapshot
   with its guest paused (`Machine::restore_paused`) and lets every loaded
   guest run once the last machine is rewound (`LabRuntime::finish_restore`),
