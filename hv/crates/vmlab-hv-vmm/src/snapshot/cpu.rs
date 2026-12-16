@@ -85,9 +85,7 @@ pub(super) fn restore_xsave(
     let mut xsave = kvm_bindings::Xsave::new(tail.len() / 4)
         .map_err(|e| SnapshotError::Internal(format!("sizing the XSAVE area: {e}")))?;
     // SAFETY: the wrapper's entries are plain u32 words; the length is kept.
-    bytes_to_words(head, unsafe {
-        &mut xsave.as_mut_fam_struct().xsave.region
-    });
+    bytes_to_words(head, unsafe { &mut xsave.as_mut_fam_struct().xsave.region });
     bytes_to_words(tail, xsave.as_mut_slice());
     // SAFETY: the wrapper holds KVM_CAP_XSAVE2's size, the most the kernel
     // reads.
@@ -327,7 +325,10 @@ pub(super) fn nested_to_restore(
 }
 
 /// `KVM_SET_NESTED_STATE`.
-pub(super) fn restore_nested(fd: &VcpuFd, state: &KvmNestedStateBuffer) -> Result<(), SnapshotError> {
+pub(super) fn restore_nested(
+    fd: &VcpuFd,
+    state: &KvmNestedStateBuffer,
+) -> Result<(), SnapshotError> {
     fd.set_nested_state(state)
         .map_err(io("KVM_SET_NESTED_STATE"))
 }
@@ -371,7 +372,12 @@ mod tests {
             assert!(nested_is_idle(&idle));
             assert_eq!(idle.size as usize, NESTED_HEADER_BYTES);
             let bytes = &idle.as_bytes()[..NESTED_HEADER_BYTES];
-            assert_eq!(nested_to_restore(Some(bytes), None).unwrap().map(|s| s.size), None);
+            assert_eq!(
+                nested_to_restore(Some(bytes), None)
+                    .unwrap()
+                    .map(|s| s.size),
+                None
+            );
         }
         // VMX root: a VMXON region.
         let mut vmx = idle_nested(NESTED_FORMAT_VMX).as_bytes()[..NESTED_HEADER_BYTES].to_vec();

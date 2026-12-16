@@ -2333,9 +2333,7 @@ fn control_snapshot_restores_pae_pdptrs() {
     let cpus = m.handle.shared().vcpus.lock().clone();
     let cpu = &cpus[0].1;
     let ram = m.handle.shared().ram().unwrap();
-    ram.mem
-        .write_obj(0x2_0001u64, GuestAddress(PDPT))
-        .unwrap();
+    ram.mem.write_obj(0x2_0001u64, GuestAddress(PDPT)).unwrap();
     {
         let fd = cpu.lock();
         let mut sregs = fd.get_sregs().unwrap();
@@ -2344,9 +2342,7 @@ fn control_snapshot_restores_pae_pdptrs() {
         sregs.cr3 = PDPT;
         fd.set_sregs(&sregs).unwrap();
     }
-    ram.mem
-        .write_obj(0x3_0001u64, GuestAddress(PDPT))
-        .unwrap();
+    ram.mem.write_obj(0x3_0001u64, GuestAddress(PDPT)).unwrap();
     let pdptr0 = || crate::snapshot::cpu::get_sregs2(&cpu.lock()).unwrap().pdptrs[0];
     if pdptr0() != 0x2_0001 {
         eprintln!("skipping: this KVM reports no cached PDPTRs");

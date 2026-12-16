@@ -1511,10 +1511,7 @@ pub(crate) fn restore_kernel_state(
         // refuses a waiting-for-SIPI state in VMX root, and leaving a
         // nested guest later would overwrite the restored registers.
         let nested_format = cpu::leave_nested(&shared.kvm.kvm, &fd)?;
-        let nested = cpu::nested_to_restore(
-            sections.get(&p("nested")),
-            nested_format,
-        )?;
+        let nested = cpu::nested_to_restore(sections.get(&p("nested")), nested_format)?;
         let mut entries = decode_msrs(get("msrs")?)?;
         let mp_state: kvm_mp_state = from_json(get("mp_state")?, "mp_state")?;
         fd.set_mp_state(mp_state).map_err(io)?;
