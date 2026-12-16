@@ -97,7 +97,7 @@ SRC
   DOC
 
   list {
-    li "NAT refuses every new flow to the host itself: loopback, `0.0.0.0/8`, and every address and broadcast address on a host interface. The lab's own smbd stays reachable, so [shared folders](guide_shares) keep working."
+    li "NAT refuses new flows to loopback, `0.0.0.0/8`, host interface addresses and broadcasts, and IPv4 multicast. If NAT cannot read the host interface list, it refuses all new flows until a read succeeds. The lab's own smbd stays reachable, so [shared folders](guide_shares) keep working."
     li "Port forwards bind `127.0.0.1` instead of every interface, and a fixed port is shifted by the lab's port slot, as Ports below describes."
     li "A worktree lab's global segments join `<segment>@<worktree>`, named after the git worktree, so they are shared with no other lab of the family. A global segment with a `connect {}` peer refuses `up` in a worktree lab."
   }
