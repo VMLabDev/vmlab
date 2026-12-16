@@ -539,8 +539,13 @@ static int handle_ctrl(const unsigned char *payload, unsigned long len)
     } else if (strcmp(cmd, "shutdown") == 0) {
         static char mode[32];
         int mt = json_get(js, toks, ntok, 0, "mode");
-        if (mt < 0 || json_str(js, toks, mt, mode, (int)sizeof mode) < 0)
-            strcpy(mode, "powerdown");
+        int len = mt < 0 ? -1 : json_str(js, toks, mt, mode, (int)sizeof mode);
+        /* Include the decoded length so an embedded NUL cannot hide a suffix. */
+        if (len < 0 || (size_t)len != strlen(mode) ||
+            (strcmp(mode, "powerdown") && strcmp(mode, "reboot") && strcmp(mode, "halt"))) {
+            send_error(0, "shutdown: invalid mode");
+            return 0;
+        }
         /* The ack may be the last bytes on the wire; send it first. */
         send_shutting_down(mode);
         /* "Initiated" is not "will happen": the guest may refuse or abort

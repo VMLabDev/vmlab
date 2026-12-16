@@ -73,12 +73,24 @@ impl BufferLease {
 
     /// [`Self::retire`] with the wait before the revocation given.
     pub fn retire_within(&self, patience: Duration) {
+        self.retire_until(patience, None);
+    }
+
+    /// [`Self::retire`] that waits at most `limit` in all for the readers
+    /// that cannot be revoked, for a caller that holds a lock a guest is
+    /// waiting on. False when one is still there: the publication lends
+    /// no more, but that reader may still read it.
+    pub fn retire_bounded(&self, limit: Duration) -> bool {
+        self.retire_until(REVOKE_AFTER.min(limit), Some(Instant::now() + limit))
+    }
+
+    fn retire_until(&self, patience: Duration, limit: Option<Instant>) -> bool {
         let deadline = Instant::now() + patience;
         let mut state = self.state.lock().unwrap();
         state.valid = false;
         loop {
             if state.readers == 0 {
-                return;
+                return true;
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -94,8 +106,17 @@ impl BufferLease {
         }
         let mut state = self.state.lock().unwrap();
         while state.readers != 0 {
-            state = self.released.wait(state).unwrap();
+            let Some(limit) = limit else {
+                state = self.released.wait(state).unwrap();
+                continue;
+            };
+            let left = limit.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self.released.wait_timeout(state, left).unwrap().0;
         }
+        true
     }
 
     pub fn try_retire(&self) -> bool {
@@ -177,5 +198,31 @@ mod tests {
         assert!(lease.try_retire());
         assert!(lease.acquire().is_none());
         assert!(lease.acquire_revocable(|| ()).is_none());
+    }
+
+    #[test]
+    fn a_bounded_retirement_ends_while_a_reader_that_cannot_be_revoked_stays() {
+        let lease = BufferLease::new();
+        let reader = lease.acquire().unwrap();
+        let start = Instant::now();
+        assert!(!lease.retire_bounded(Duration::from_millis(50)));
+        assert!(start.elapsed() >= Duration::from_millis(50));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        // It lends no more, and a later retirement waits for the reader.
+        assert!(lease.acquire().is_none());
+        drop(reader);
+        assert!(lease.retire_bounded(Duration::ZERO));
+        // Revocable readers are still revoked within the limit.
+        let lease = BufferLease::new();
+        let holder = Arc::new(Mutex::new(None));
+        let owner = holder.clone();
+        let guard = lease
+            .acquire_revocable(move || {
+                owner.lock().unwrap().take();
+            })
+            .unwrap();
+        *holder.lock().unwrap() = Some(guard);
+        assert!(lease.retire_bounded(Duration::from_millis(50)));
+        assert!(holder.lock().unwrap().is_none());
     }
 }
