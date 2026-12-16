@@ -815,7 +815,8 @@ impl WorkspaceSyncers {
             return Ok(self.suspend(machine).await);
         }
         let expected = self.get(machine).await;
-        self.before_restore(machine, false, declared, running).await?;
+        self.before_restore(machine, false, declared, running)
+            .await?;
         if let Some(syncer) = &expected {
             let (reply, mut answer) = oneshot::channel();
             *syncer.suspend.lock().expect("workspace suspension") = Some(reply);
@@ -825,7 +826,9 @@ impl WorkspaceSyncers {
                 Err(_) => {
                     // Accept a racing answer or prevent the loop from exiting.
                     answer.close();
-                    answer.try_recv().context("workspace suspension timed out")??;
+                    answer
+                        .try_recv()
+                        .context("workspace suspension timed out")??;
                 }
             }
         }
@@ -1716,15 +1719,17 @@ async fn run(
                 if let Some(reply) = request {
                     let mut report = syncer.report();
                     let settled = match guest_watch.as_deref_mut() {
-                        Some(watch) => settle_guest(
-                            watch,
-                            &mut draining,
-                            &mut guest_debounce,
-                            &mut rescan.guest,
-                            syncer.settle,
-                            workspace.preconditions.windows,
-                        )
-                        .await,
+                        Some(watch) => {
+                            settle_guest(
+                                watch,
+                                &mut draining,
+                                &mut guest_debounce,
+                                &mut rescan.guest,
+                                syncer.settle,
+                                workspace.preconditions.windows,
+                            )
+                            .await
+                        }
                         None => Ok(false),
                     };
                     if !matches!(settled, Ok(true)) || rescan.guest {
