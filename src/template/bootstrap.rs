@@ -659,8 +659,8 @@ mod tests {
     /// FreeDOS 1.2+ boots C:\FDAUTO.BAT and never reads AUTOEXEC.BAT, so the
     /// DOS script registers the agent in FDAUTO.BAT where it exists — a line
     /// in AUTOEXEC.BAT alone left a FreeDOS clone with no agent after its
-    /// first reboot. The append is preceded by a bare line break, so a file
-    /// ending without one cannot swallow it into its last line.
+    /// first reboot. The agent checks the file itself because older DOS
+    /// versions can leave ERRORLEVEL unchanged after FIND.
     #[test]
     fn dos_script_registers_in_fdauto_where_it_exists() {
         let lines: Vec<&str> = INSTALL_DOS_BAT.lines().map(str::trim).collect();
@@ -672,16 +672,9 @@ mod tests {
         };
         let default = pos(r"SET VMLAUTO=C:\AUTOEXEC.BAT");
         let freedos = pos(r"IF EXIST C:\FDAUTO.BAT SET VMLAUTO=C:\FDAUTO.BAT");
-        let find = pos(r#"FIND "VMLABAGT" %VMLAUTO% >NUL"#);
-        let gap = pos(r"ECHO.>>%VMLAUTO%");
-        let append = pos(r"ECHO C:\VMLAB\VMLABAGT.EXE>>%VMLAUTO%");
-        assert!(default < freedos && freedos < find && find < gap && gap < append);
-        assert!(
-            !lines
-                .iter()
-                .any(|l| !l.starts_with("REM") && l.contains(">>C:\\AUTOEXEC.BAT")),
-            "the agent line must follow VMLAUTO, not a fixed AUTOEXEC.BAT"
-        );
+        let install = pos(r"C:\VMLAB\VMLABAGT.EXE --install %VMLAUTO%");
+        assert!(default < freedos && freedos < install);
+        assert!(!lines.iter().any(|line| line.starts_with("FIND ")));
     }
 
     #[test]
