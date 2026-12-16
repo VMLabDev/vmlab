@@ -32,7 +32,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use ipnet::Ipv4Net;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::ReadBuf;
 use tokio::sync::mpsc;
 
 use super::vtcp::{Connector, GuestStream, HostConn};

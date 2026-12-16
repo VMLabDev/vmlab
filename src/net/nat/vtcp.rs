@@ -301,6 +301,7 @@ pub(super) fn spawn_passive(
                 flow.run_passive(stream, rx).await;
             }
             other => {
+                let other = other.map(|connected| connected.map(drop));
                 debug!(?key, ?other, "nat: connect failed, resetting guest");
                 // Connect refused / timed out: RST the guest's SYN.
                 let flow = Flow::new(engine.clone(), key, guest_mac, &syn);
