@@ -2543,16 +2543,20 @@ mod tests {
             budget.charge().unwrap();
         }
         budget.check().unwrap();
-        let (url, request) = http_once(
-            "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n".into(),
-        )
-        .await;
+        let (url, request) =
+            http_once("HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n".into())
+                .await;
         let repo = format!("{}/acme/image", url.trim_start_matches("http://"));
         let registry = Registry::for_search(&repo, budget.clone()).unwrap();
         let error = registry.list_tags().await.unwrap_err();
         assert!(format!("{error:#}").contains("catalog request budget exceeded"));
         assert!(budget.check().is_err());
-        assert!(request.await.unwrap().starts_with("GET /v2/acme/image/tags/"));
+        assert!(
+            request
+                .await
+                .unwrap()
+                .starts_with("GET /v2/acme/image/tags/")
+        );
     }
 
     fn private_transport(host: &str) -> HttpTransport {

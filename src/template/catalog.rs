@@ -62,13 +62,14 @@ pub async fn search_catalog(
     let budget = SearchBudget::default();
 
     // Resolve each repo's latest version + arches concurrently.
-    let found: Vec<(Option<CatalogSearchRow>, Option<String>)> =
-        futures::stream::iter(repos.into_iter().map(|repo| {
-            fetch_search_row(repo, &ns_prefix, containers, budget.clone())
-        }))
-        .buffer_unordered(8)
-        .collect()
-        .await;
+    let found: Vec<(Option<CatalogSearchRow>, Option<String>)> = futures::stream::iter(
+        repos
+            .into_iter()
+            .map(|repo| fetch_search_row(repo, &ns_prefix, containers, budget.clone())),
+    )
+    .buffer_unordered(8)
+    .collect()
+    .await;
     budget.check()?;
     let mut rows: Vec<CatalogSearchRow> = found.iter().filter_map(|(r, _)| r.clone()).collect();
     let mut warnings: Vec<String> = found.into_iter().filter_map(|(_, w)| w).collect();
