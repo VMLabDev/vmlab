@@ -2,6 +2,8 @@
 //! Legacy task files use IRQ14/15. BAR4 contains the two bus-master windows.
 
 #[cfg(test)]
+pub mod fuzzing;
+#[cfg(test)]
 mod tests;
 
 use std::sync::Arc;
