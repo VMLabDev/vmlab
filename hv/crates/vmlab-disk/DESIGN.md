@@ -61,6 +61,9 @@ itself, which is the acceptance seam (S2).
 
 ## Consequences
 
+- Before creating a snapshot, vmlab-disk releases active vmstate clusters
+  beyond the new stream, including all of them for a disk-only snapshot.
+  This keeps a previous restore's longer stream out of later snapshots.
 - The `DiskImage` trait in `lib.rs` is unchanged: qcow2 is one implementation
   behind it, as D8 requires.
 - Writes are never compressed (deflate read support only, per the brief);
@@ -76,6 +79,11 @@ then the refcount table) and syncs, then writes the L2 tables, the L1 and the
 header, and syncs again. A new L2 table is written whole (zeros, or a copy of
 a shared table) when it is allocated, so the first sync makes it durable
 before any L1 entry points at it.
+
+A failed sync can lose writes that the image no longer holds in memory,
+including guest data and evicted tables. Both direct and stepped flushes
+remember a sync error for the lifetime of the open image (#2521). Later
+writes and flushes fail, and close skips clearing the dirty marker.
 
 Snapshot apply (#2485) writes a complete replacement L1 to fresh clusters,
 even when the snapshot fits in the old table. The first sync covers the
