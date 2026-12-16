@@ -676,7 +676,9 @@ fn process_tx(shared: &Arc<Mutex<Shared>>, clients: &mut [Option<UnixStream>], p
             irq.notify_queue(queue);
         }
         // Port 0 has no host side: its output is always discarded.
-        if port >= 1 && let Some(client) = clients[port as usize - 1].as_mut() {
+        if port >= 1
+            && let Some(client) = clients[port as usize - 1].as_mut()
+        {
             flush_tx(shared, port as usize - 1, client);
         }
         if !blocked
