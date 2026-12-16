@@ -437,12 +437,10 @@ code states. They are listed so that the lead can decide.
 - N2. Fixed in #2572. `guest/build-agent-legacy.sh` requests a 64 KiB
   DOS/32A stack with `option stack=65536`. The depth limit in `json.c`
   bounds simultaneous `parse_value` calls to nine (guest-agents N8).
-- N3. The `COMMAND.COM` fallback on DOS (`plat_dos.c:147-170`, `232-237`):
-  the exit code is that of `system`, which for MS-DOS `COMMAND.COM` is 0
-  also for "Bad command or file name". Only spaces are quoted, so `>`, `<`
-  and `|` in an argument redirect, and a `"` is not escaped. The tail is
-  checked against 1024 bytes, and DOS takes 126. What OpenWatcom's `system`
-  does with a longer one was not checked.
+- N3. Fixed by card #2586. DOS exec runs COM and EXE programs directly.
+  A missing name never becomes shell input. The agent checks the 126-byte
+  tail limit before spawning. Callers request shell syntax and the shell's
+  exit status explicitly with `COMMAND.COM /C`.
 - N4. `reclaim_port_from_serial_mouse` (`plat_win32.c:855-885`, called at
   `944`) runs when the port open fails with "access denied" for any reason,
   also a second agent instance or another program on COM1. It deletes every
@@ -455,9 +453,8 @@ code states. They are listed so that the lead can decide.
   (`plat_dos.c:411-420`, `plat_win32.c:782-802`, `VmlabAgt.HC:625-627`), and
   the agent echoes the string it got in `shutting_down`. The host sends
   three fixed modes.
-- N7. `INSTALL.BAT` (line 22-23) relies on the exit code of `FIND`. MS-DOS
-  before version 6 may not set it. The line would then never be added to
-  `AUTOEXEC.BAT`. Not checked on such a guest.
+- N7. Fixed by card #2586. `INSTALL.BAT` passes the selected startup file
+  to the agent, which checks and appends its own line without using FIND.
 - N8. `install_9x` (`plat_win32.c:1099-1106`) starts a new agent in every
   case. Where one runs already, the new one cannot open the port and tries
   again every 2 s without end (`942-947`).
@@ -493,8 +490,10 @@ code states. They are listed so that the lead can decide.
 - N17. `proc_free` on Win32 waits up to 2 s for the stdin writer
   (`plat_win32.c:685`). The loop serves nothing in that time. It happens
   only where a grandchild holds the stdin pipe and does not read.
-- N18. On DOS a spawn that fails for another reason than "not found" gives
-  exit 127 and no text (`plat_dos.c:232-237`, `265`).
+- N18. Fixed by card #2586. `dos_spawn` reports the program and the
+  system error on stderr. Missing programs return 127 and other launch
+  failures return 126. The host test in `guest/agent-legacy/tests/dos_support.c`
+  covers these errors, shell dispatch and startup registration.
 - N19. Fixed by card #2365. `guest/agent-legacy/README.md:11` now lists
   both features in the hello, `exec` and `set_time`
   (`guest/agent-legacy/src/agent.c:160`).

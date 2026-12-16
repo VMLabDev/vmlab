@@ -827,6 +827,58 @@ fn s2_snapshot_interop_disk_only() {
 }
 
 #[test]
+fn foreign_snapshot_bytes_survive_create_and_delete() {
+    require_qemu_img!();
+    let temp = tmpdir("foreign-entry");
+    let path = temp.path().join("disk.qcow2");
+    ops::create_qcow2(&path, 8 << 20, None, None).unwrap();
+    qemu_img(&["snapshot", "-c", "x", path.to_str().unwrap()]);
+    let mut disk = std::fs::read(&path).unwrap();
+    let table = |disk: &[u8]| u64::from_be_bytes(disk[64..72].try_into().unwrap()) as usize;
+    let start = table(&disk);
+    // Nonzero icount, an unknown extension and non-UTF-8 ID and name.
+    disk.resize(disk.len().max(start + 74), 0);
+    disk[start + 36..start + 40].copy_from_slice(&32u32.to_be_bytes());
+    disk[start + 56..start + 72].fill(0x47);
+    disk[start + 72..start + 74].copy_from_slice(&[0xfe, 0xff]);
+    let original = disk[start..start + 74].to_vec();
+    std::fs::write(&path, disk).unwrap();
+    for create in [true, false] {
+        if create {
+            ops::snapshot_create(&path, "local").unwrap();
+        } else {
+            ops::snapshot_delete(&path, "local").unwrap();
+        }
+        let disk = std::fs::read(&path).unwrap();
+        let start = table(&disk);
+        assert_eq!(&disk[start..start + 74], original);
+        qemu_check(&path);
+    }
+}
+
+#[test]
+fn foreign_duplicate_snapshot_names_refuse_selection() {
+    require_qemu_img!();
+    let temp = tmpdir("duplicate-name");
+    let path = temp.path().join("disk.qcow2");
+    ops::create_qcow2(&path, 8 << 20, None, None).unwrap();
+    for _ in 0..2 {
+        qemu_img(&["snapshot", "-c", "x", path.to_str().unwrap()]);
+    }
+    let before = ops::snapshot_list(&path).unwrap();
+    assert_eq!(before.len(), 2);
+    for err in [
+        ops::snapshot_apply(&path, "x").unwrap_err(),
+        ops::snapshot_delete(&path, "x").unwrap_err(),
+        ops::convert(&path, &temp.path().join("out"), Some("x"), None, None).unwrap_err(),
+    ] {
+        assert!(err.to_string().contains("ambiguous"), "{err}");
+    }
+    assert_eq!(ops::snapshot_list(&path).unwrap(), before);
+    qemu_check(&path);
+}
+
+#[test]
 fn a_name_wins_over_another_snapshots_id() {
     require_qemu_img!();
     let temp = tmpdir("snapshot-name-collision");

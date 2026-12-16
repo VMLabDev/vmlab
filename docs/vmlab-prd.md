@@ -769,6 +769,8 @@ The vmlab guest agent (`vmlab-agent`, one multiplexed virtio-serial channel — 
 
 **The legacy tier.** A profile names the agent channel's device with `agent_transport`: `"virtio-serial"` (the default, above), `"isa-serial"`, or `"none"` (no agent is possible; the guest is screen-driven and never reports ready). With `isa-serial` the same host socket is wired to a 16550 UART on COM1, the serial console log moves to COM2, and the guest runs **`vmlab-agent-legacy`** (`guest/agent-legacy`): the same wire protocol, in C89 because Rust has no supported target for NT4 through XP/2003, Windows 9x/ME or DOS. It advertises two features, `exec` and `set_time` (§7.3), and refuses every other open by name on the channel that asked, so every surface degrades truthfully — readiness, `vmlab exec`, `os_info` and the stop ladder work; a terminal, `vmlab cp` and `repair-agent` say what is missing. A `logon` on an exec is refused: nothing in that tier mints one. Two limits are deliberate: QEMU times UART transmit to the baud rate (about 11 KB/s at 115200), which is why no file transfer is offered; and DOS runs one program at a time, so on DOS the agent is the foreground program, output arrives after the command exits, stdin is acknowledged and discarded, and the agent answers nothing else while a command runs. The bootstrap ISO carries the three legacy builds (`legacy/nt`, `legacy/9x`, `legacy/dos`, 8.3-safe because DOS reads no Joliet) with an install script each; `install.cmd` defers to the NT one on a 4.x/5.x kernel. A Linux guest too old for virtio-serial needs no C agent: `vmlab-agent` takes COM1 itself when the VM has no virtio-serial controller, with its full feature set at serial speed. **TempleOS** joins the tier in its own language (`guest/agent-templeos`): HolyC, compiled by the guest, one task polling the same UART and advertising `exec` alone. A command there *is* HolyC source, which `ExePrint` compiles and runs. It cannot ride the bootstrap ISO, because TempleOS reads no ISO 9660 and has no network, so the one way in is the screen: `vmlab::templeos_agent_script()` returns the source as statements to type, and the provision that types them registers the agent in `~/MakeHome.HC.Z`, which `StartOS.HC` includes at every later boot. A command's output is captured by a hook the agent adds to the kernel's StdOut key-device chain, ahead of the DolDoc one: while a command runs it claims whatever the agent's task prints, which needs no window or document, and the DolDoc markup is reduced to the text the screen would show. A compile error or an uncaught exception is exit code 1 with the OS's own report as the output.
 
+On DOS, `INSTALL.BAT` asks the agent to register itself once in `FDAUTO.BAT` if present or `AUTOEXEC.BAT` otherwise. DOS exec runs a program directly, trying `.COM` then `.EXE` for a name without an extension. The command tail including separators is limited to 126 bytes. A missing program returns 127 and other launch failures return 126 with a diagnostic on stderr. Built-ins, batch files and shell syntax require explicit `COMMAND.COM /C`, whose status is the shell's own.
+
 The legacy C agent accepts up to eight nested JSON objects or arrays,
 counting the root. Channel IDs and available output credit fit in 32 unsigned
 bits. An overflowing window adjustment reports an error and leaves credit
@@ -1083,8 +1085,10 @@ agent. A script that asks its guest to reboot reads `boot_id` first and calls
 `wait_rebooted` after. `boot_id` is read over the agent's `exec`, on every agent
 tier: Linux's `/proc/sys/kernel/random/boot_id` (container micro-VMs included),
 Windows' kernel boot counter (`BootId` under the prefetcher's registry key),
-falling back to WMI's last boot time in UTC where that counter is missing, and
-macOS's `kern.bootsessionuuid` (`sysctl -n`).
+and macOS's `kern.bootsessionuuid` (`sysctl -n`).
+If Windows' counter is missing or unreadable, `boot_id` fails and
+`wait_rebooted` retries within its timeout. WMI's last boot time can change
+when the clock is corrected, so it cannot establish a reboot.
 Windows 9x/ME, DOS and TempleOS have no boot identity and say so.
 
 **Snapshots**
@@ -3426,7 +3430,11 @@ snapshot holds RAM and device state in that hypervisor's own format, so
 restoring it on a machine selected for the other one is refused, naming the
 hypervisor that took it. See §22.3 for QEMU online snapshots after migration.
 An offline snapshot is a plain qcow2 internal snapshot and
-restores under either. A snapshot recorded before vmlab kept the field was
+restores under either. Creating or deleting an internal snapshot preserves
+the other qcow2 records, including fields written by other tools. If a disk
+has multiple snapshots with the requested name, listing shows them all
+and restore, deletion and conversion by that name refuse the ambiguity.
+A snapshot recorded before vmlab kept the field was
 QEMU's. A VM on vmlab-hv with a `gpu {}` of any mode takes no online snapshot
 and loads none, because neither an accelerated renderer's state nor a
 passed-through device's is vmlab-hv's to save; offline snapshots are

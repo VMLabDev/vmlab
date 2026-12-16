@@ -1781,7 +1781,13 @@ async fn dos_exec_opens_before_the_child_runs() -> Result<()> {
     stream
         .write_all(&encode_ctrl(&HostMsg::OpenExec {
             id: 1,
-            argv: vec!["ECHO".into(), "!".into(), ">AUX".into()],
+            argv: vec![
+                r"C:\COMMAND.COM".into(),
+                "/C".into(),
+                "ECHO".into(),
+                "!".into(),
+                ">AUX".into(),
+            ],
             env: vec![],
             cwd: None,
             logon: None,
@@ -1825,7 +1831,12 @@ async fn dos_exec_environment_override_does_not_outlive_the_child() -> Result<()
 
     async fn list(handle: &AgentHandle, env: Vec<(String, String)>) -> Result<Vec<u8>> {
         let mut session = handle
-            .open_exec(vec!["SET".into()], env, None, None)
+            .open_exec(
+                vec![r"C:\COMMAND.COM".into(), "/C".into(), "SET".into()],
+                env,
+                None,
+                None,
+            )
             .await?;
         let mut stdout = Vec::new();
         while let Some(event) = session.recv().await {
