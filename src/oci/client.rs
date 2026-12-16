@@ -2363,7 +2363,9 @@ impl Transport for HttpTransport {
                 .try_flatten();
             match self.upload_limit.clone() {
                 Some(limit) => reqwest::Body::wrap_stream(
-                    pieces.map_ok(move |piece| limit.stream(piece)).try_flatten(),
+                    pieces
+                        .map_ok(move |piece| limit.stream(piece))
+                        .try_flatten(),
                 ),
                 None => reqwest::Body::wrap_stream(pieces),
             }
@@ -5086,9 +5088,8 @@ mod tests {
                         "201 Created"
                     }
                 };
-                let reply = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                );
+                let reply =
+                    format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 socket.write_all(reply.as_bytes()).await.unwrap();
             }
             Ok::<_, anyhow::Error>(())
