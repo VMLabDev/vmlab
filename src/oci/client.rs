@@ -2724,22 +2724,24 @@ mod tests {
     async fn bearer_retry_survives_two_transient_failures() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        // The server drops each socket after one reply. Without `Connection: close`
+        // the client may reuse that socket from its pool and lose the request.
         let server = tokio::spawn(async move {
-            let transient = "HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n";
+            let transient = "HTTP/1.1 503 Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
             for _ in 0..2 {
                 reply_once(&listener, transient).await;
             }
             let challenge = format!(
-                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"http://{addr}/token\"\r\nContent-Length: 0\r\n\r\n"
+                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer realm=\"http://{addr}/token\"\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
             );
             reply_once(&listener, &challenge).await;
-            let token = "HTTP/1.1 200 OK\r\nContent-Length: 14\r\n\r\n{\"token\":\"ok\"}";
+            let token = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 14\r\n\r\n{\"token\":\"ok\"}";
             assert!(
                 reply_once(&listener, token)
                     .await
                     .starts_with("GET /token ")
             );
-            let success = "HTTP/1.1 202 Accepted\r\nLocation: /upload\r\nContent-Length: 0\r\n\r\n";
+            let success = "HTTP/1.1 202 Accepted\r\nLocation: /upload\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
             let head = reply_once(&listener, success).await.to_ascii_lowercase();
             assert!(head.contains("\r\nauthorization: bearer ok\r\n"));
         });
