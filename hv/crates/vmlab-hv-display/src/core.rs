@@ -1002,6 +1002,21 @@ impl DisplayServer {
                         self.capture(true)?;
                     }
                 }
+                Message::PointerAbs {
+                    x,
+                    y,
+                    width: 0,
+                    height: 0,
+                } if caps.has(Capabilities::INPUT) && caps.has(Capabilities::POINTER_PIXELS) => {
+                    let (frame, ..) = self.snapshot();
+                    input.send(Message::PointerAbs {
+                        x,
+                        y,
+                        width: frame.width,
+                        height: frame.height,
+                    })?;
+                    continue;
+                }
                 Message::Key { .. }
                 | Message::PointerAbs { .. }
                 | Message::Buttons { .. }

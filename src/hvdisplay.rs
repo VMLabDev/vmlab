@@ -321,7 +321,8 @@ struct InputSession {
 
 impl InputSession {
     fn open(path: &Path, patience: Duration) -> Result<Self> {
-        let client = connect(path, Capabilities::INPUT, patience)?;
+        let caps = Capabilities::INPUT | Capabilities::POINTER_PIXELS;
+        let client = connect(path, caps, patience)?;
         client.stream().set_write_timeout(Some(patience))?;
         let socket = client.stream().try_clone()?;
         // LED changes can fill the server's send buffer even while we are
@@ -379,6 +380,37 @@ impl InputConn {
                 }
             }
             Ok(())
+        })
+    }
+
+    pub(crate) fn pointer_to(&mut self, x: u32, y: u32) -> Result<()> {
+        let path = self.path.clone();
+        let patience = self.patience;
+        self.send_with(|client, _| {
+            let (width, height) = if client.capabilities.has(Capabilities::POINTER_PIXELS) {
+                (0, 0)
+            } else {
+                // Older servers need explicit dimensions. Stop at configure,
+                // even when the screen is still showing the placeholder.
+                let size = || {
+                    let frames = connect(&path, Capabilities::FRAMES, patience)
+                        .map_err(io::Error::other)?;
+                    frames.stream().set_read_timeout(Some(patience))?;
+                    match frames.receive()?.message {
+                        Message::SurfaceConfigure { width, height, .. } => Ok((width, height)),
+                        _ => Err(io::Error::other("expected display surface configuration")),
+                    }
+                };
+                size().map_err(|e| (0, e))?
+            };
+            client
+                .send(&Message::PointerAbs {
+                    x,
+                    y,
+                    width,
+                    height,
+                })
+                .map_err(|e| (0, e))
         })
     }
 

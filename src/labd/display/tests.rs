@@ -13,37 +13,32 @@ use crate::labd::hypervisor::{Frames, Input};
 use crate::profiles::InputTransport;
 use crate::vnc::fake::{self, FakeRfb, pattern, raw_rect, update};
 
-/// How the fake frames capability answers `screendump`.
+/// How the fake frames capability answers `capture`.
 #[derive(Clone)]
-enum Screendump {
-    /// Write this image as a PPM to the requested file.
-    Writes(RgbImage),
+enum Capture {
+    /// Return this image.
+    Image(RgbImage),
     /// Fail with this message.
     Fails(&'static str),
 }
 
 /// The machine's frames and input capabilities, in memory, counting the
-/// screendumps it was asked for.
+/// captures it was asked for.
 struct FakeCaps {
     keys: Mutex<Vec<Vec<String>>>,
     pressed: tokio::sync::Notify,
     released: tokio::sync::Notify,
-    answer: Screendump,
+    answer: Capture,
     dumps: Arc<AtomicUsize>,
 }
 
 #[async_trait::async_trait]
 impl Frames for FakeCaps {
-    async fn screendump(&self, to: &std::path::Path) -> Result<()> {
+    async fn capture(&self) -> Result<RgbImage> {
         self.dumps.fetch_add(1, Ordering::SeqCst);
         match &self.answer {
-            Screendump::Writes(img) => {
-                let mut ppm = format!("P6\n{} {}\n255\n", img.width(), img.height()).into_bytes();
-                ppm.extend_from_slice(img.as_raw());
-                std::fs::write(to, ppm)?;
-                Ok(())
-            }
-            Screendump::Fails(desc) => anyhow::bail!("{desc}"),
+            Capture::Image(img) => Ok(img.clone()),
+            Capture::Fails(desc) => anyhow::bail!("{desc}"),
         }
     }
 }
@@ -57,7 +52,7 @@ impl Input for FakeCaps {
             .push(keys.iter().map(|k| k.to_string()).collect());
         Ok(())
     }
-    async fn pointer_to(&self, _x: u32, _y: u32, _width: u32, _height: u32) -> Result<()> {
+    async fn pointer_to(&self, _x: u32, _y: u32) -> Result<()> {
         Ok(())
     }
     async fn button(&self, _button: &str, down: bool) -> Result<()> {
@@ -110,9 +105,6 @@ impl DisplayHost for FakeHost {
     fn vnc_sock(&self) -> PathBuf {
         self.vnc.clone()
     }
-    fn capture_dir(&self) -> PathBuf {
-        self.dir.path().to_path_buf()
-    }
     fn input_transport(&self) -> InputTransport {
         self.transport
     }
@@ -132,12 +124,12 @@ impl DisplayHost for FakeHost {
     }
 }
 
-/// A display whose frames capability answers `screendump` with `answer` and
+/// A display whose frames capability answers `capture` with `answer` and
 /// whose VNC serves `vnc_img`. Returns the fake RFB server for its message
 /// log.
 fn display(
     gl: bool,
-    answer: Screendump,
+    answer: Capture,
     vnc_img: &RgbImage,
 ) -> (Display, Arc<FakeHost>, FakeRfb, Arc<AtomicUsize>) {
     let dir = tempfile::tempdir().unwrap();
@@ -164,7 +156,7 @@ fn display(
     (Display::new(host.clone()), host, rfb, dumps)
 }
 
-/// The image the frames capability writes, distinct from the VNC one so a
+/// The image the frames capability returns, distinct from the VNC one so a
 /// test can tell which path produced its result.
 fn frames_image() -> RgbImage {
     RgbImage::from_pixel(6, 4, image::Rgb([200, 10, 10]))
@@ -174,30 +166,23 @@ fn frames_image() -> RgbImage {
 struct GatedFrames {
     calls: AtomicUsize,
     finish_second: tokio::sync::Notify,
-    return_from_dump: [tokio::sync::Notify; 2],
+    return_from_capture: [tokio::sync::Notify; 2],
 }
 
 #[async_trait::async_trait]
 impl Frames for GatedFrames {
-    async fn screendump(&self, to: &std::path::Path) -> Result<()> {
-        use std::io::Write;
-
+    async fn capture(&self) -> Result<RgbImage> {
         let call = self.calls.fetch_add(1, Ordering::Relaxed);
-        let img = frames_image();
-        let mut file = std::fs::File::create(to)?;
-        write!(file, "P6\n{} {}\n255\n", img.width(), img.height())?;
         if call == 1 {
             self.finish_second.notified().await;
         }
-        file.write_all(img.as_raw())?;
-        drop(file);
-        self.return_from_dump[call].notified().await;
-        Ok(())
+        self.return_from_capture[call].notified().await;
+        Ok(frames_image())
     }
 }
 
 #[tokio::test]
-async fn two_captures_at_once_both_decode() {
+async fn concurrent_captures_need_no_scratch_files() {
     use std::future::Future;
     use std::task::{Context, Waker};
 
@@ -223,14 +208,15 @@ async fn two_captures_at_once_both_decode() {
         assert!(first.as_mut().poll(&mut cx).is_pending());
         assert!(second.as_mut().poll(&mut cx).is_pending());
 
+        assert_eq!(std::fs::read_dir(&capture_dir).unwrap().count(), 0);
         if finish_second_before_first_reads {
             frames.finish_second.notify_one();
             assert!(second.as_mut().poll(&mut cx).is_pending());
         }
-        frames.return_from_dump[0].notify_one();
+        frames.return_from_capture[0].notify_one();
         let first = first.await;
         frames.finish_second.notify_one();
-        frames.return_from_dump[1].notify_one();
+        frames.return_from_capture[1].notify_one();
         let second = second.await;
         let scratch_entries = std::fs::read_dir(capture_dir).unwrap().count();
         captures.push((first, second, scratch_entries));
@@ -246,11 +232,24 @@ async fn two_captures_at_once_both_decode() {
     );
 }
 
-/// A GL display is captured over VNC and never asks for a screendump.
+#[tokio::test]
+async fn native_gl_capture_uses_guest_frames_even_with_vnc_available() {
+    let (d, mut host, rfb, dumps) = display(true, Capture::Image(frames_image()), &pattern(10, 6));
+    drop(d);
+    Arc::get_mut(&mut host).unwrap().native = true;
+    let d = Display::new(host.clone());
+    let out = host.dir.path().join("nested/screen.png");
+    d.screenshot(&out).await.unwrap();
+    assert_eq!(crate::vision::load_screen(&out).unwrap(), frames_image());
+    assert_eq!(dumps.load(Ordering::SeqCst), 1);
+    assert!(rfb.received.lock().unwrap().is_empty());
+}
+
+/// A VNC-streamed GL display still reads back over RFB.
 #[tokio::test]
 async fn grab_reads_a_gl_display_over_vnc() {
     let vnc_img = pattern(10, 6);
-    let (d, host, _rfb, dumps) = display(true, Screendump::Writes(frames_image()), &vnc_img);
+    let (d, host, _rfb, dumps) = display(true, Capture::Image(frames_image()), &vnc_img);
 
     assert_eq!(d.grab().await.unwrap(), vnc_img);
     assert_eq!(dumps.load(Ordering::SeqCst), 0);
@@ -261,17 +260,17 @@ async fn grab_reads_a_gl_display_over_vnc() {
 #[tokio::test]
 async fn grab_uses_the_frames_capability_for_a_2d_display() {
     let (d, _host, rfb, dumps) =
-        display(false, Screendump::Writes(frames_image()), &pattern(10, 6));
+        display(false, Capture::Image(frames_image()), &pattern(10, 6));
 
     assert_eq!(d.grab().await.unwrap(), frames_image());
     assert_eq!(dumps.load(Ordering::SeqCst), 1);
     assert!(rfb.received.lock().unwrap().is_empty());
 }
 
-/// A screendump failure is returned as-is, without a VNC attempt.
+/// A capture failure is returned as-is, without a VNC attempt.
 #[tokio::test]
-async fn grab_does_not_fall_back_to_vnc_on_a_screendump_error() {
-    let (d, _host, rfb, _dumps) = display(false, Screendump::Fails("device busy"), &pattern(4, 4));
+async fn grab_does_not_fall_back_to_vnc_on_a_capture_error() {
+    let (d, _host, rfb, _dumps) = display(false, Capture::Fails("device busy"), &pattern(4, 4));
 
     let err = format!("{:#}", d.grab().await.unwrap_err());
     assert!(err.contains("device busy"), "{err}");
@@ -285,7 +284,7 @@ async fn grab_does_not_fall_back_to_vnc_on_a_screendump_error() {
 async fn inputs_are_published_to_the_tap() {
     use crate::record::InputEvent;
     let (d, host, _rfb, _dumps) =
-        display(false, Screendump::Writes(frames_image()), &frames_image());
+        display(false, Capture::Image(frames_image()), &frames_image());
     let mut rx = host.tap.attach();
     d.send_keys("ctrl-c").await.unwrap();
     d.type_text("hi", 0).await.unwrap();
@@ -327,7 +326,7 @@ async fn inputs_are_published_to_the_tap() {
 
 #[tokio::test]
 async fn cancelled_click_and_drag_still_release_the_button() {
-    let (d, host, _, _) = display(false, Screendump::Writes(frames_image()), &frames_image());
+    let (d, host, _, _) = display(false, Capture::Image(frames_image()), &frames_image());
     let caps = host.caps().unwrap();
     for drag in [false, true] {
         tokio::select! {
@@ -348,8 +347,8 @@ async fn cancelled_click_and_drag_still_release_the_button() {
 
 #[tokio::test]
 async fn a_native_display_routes_a_vnc_profile_through_its_input_capability() {
-    let (mut d, mut host, rfb, _) =
-        display(false, Screendump::Writes(frames_image()), &frames_image());
+    let (mut d, mut host, rfb, dumps) =
+        display(false, Capture::Fails("inactive display"), &frames_image());
     drop(d);
     let h = Arc::get_mut(&mut host).unwrap();
     h.native = true;
@@ -360,15 +359,16 @@ async fn a_native_display_routes_a_vnc_profile_through_its_input_capability() {
     let caps = host.caps().unwrap();
     assert_eq!(caps.keys.lock().unwrap()[1], ["shift", "h"]);
     d.mouse_move(1, 2).await.unwrap();
-    d.mouse_click("left", None).await.unwrap();
+    d.mouse_click("left", Some((2, 1))).await.unwrap();
     d.mouse_drag(1, 1, 2, 2).await.unwrap();
+    assert_eq!(dumps.load(Ordering::SeqCst), 0);
     assert!(*host.opens.lock().unwrap() >= 5);
     assert!(rfb.received.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn a_vnc_streamed_display_keeps_vnc_input_for_a_vnc_profile() {
-    let (d, mut host, rfb, _) = display(false, Screendump::Writes(frames_image()), &frames_image());
+    let (d, mut host, rfb, _) = display(false, Capture::Image(frames_image()), &frames_image());
     drop(d);
     Arc::get_mut(&mut host).unwrap().transport = InputTransport::Vnc;
     let d = Display::new(host.clone());

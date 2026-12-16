@@ -1097,7 +1097,7 @@ Both text waits include capture and OCR in one timeout. Even the first OCR resul
 
 Reference images are paths relative to the lab (convention: `images/` beside `vmlab.wcl`). Each image wait loads a reference on first use and reuses its decoded pixels until the call ends. Matching is normalised template matching with a finite similarity threshold from 0 to 1 inclusive (default 0.9). `Match` carries location + score, so a found image can anchor a relative mouse click. `TextMatch` carries only the matched text.
 
-Every capture — `screenshot`, `ocr`, `find_image` and the waits built on them, from wscript and the CLI alike — reads the framebuffer through QMP `screendump`, except on a GL display. When `gpu.mode` is `virgl` or `vulkan` the scanout is a host GL texture and `screendump` answers `no surface`, so the capture is one full, non-incremental RFB update (32 bpp, Raw) read from the VM's own VNC socket, which egl-headless already feeds. Any other VM whose `screendump` answers `no surface` falls back to that VNC read once; when it fails as well, the QMP error is reported with the VNC failure beside it.
+Screenshots, OCR, image matching and their waits use the native frame protocol for every vmlab-hv display, including virgl and Vulkan. They wait for guest output as described in §11.1. Scripted pointer input uses the current display dimensions without waiting for guest pixels.
 
 **Guest agent**
 
