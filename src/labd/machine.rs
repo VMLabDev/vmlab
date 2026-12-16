@@ -1256,7 +1256,7 @@ impl AgentSlot {
     }
 
     /// How this handshake may greet the guest. On ISA serial the host waits
-    /// for the guest's first byte, which every current agent sends about
+    /// for a NUL announcement, which every current agent sends about
     /// once a second. An agent sealed into a template before that never
     /// speaks first, so a silent guest that is expected to hold an agent
     /// still gets a hello after the wait, from the budget of
