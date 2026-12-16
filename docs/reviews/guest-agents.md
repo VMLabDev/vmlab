@@ -614,16 +614,12 @@ code states. They are listed so that the lead can decide.
   call, and the loop would then run without end while it holds the cursor
   lock. Fixed in #2314. The cursor stops on the first error and returns it
   on retries. A test injects an error and rejects any further iteration.
-- N8. The legacy JSON parser recurses once per nesting level
-  (`json.c:84`). The comment says the depth is three. The real bound is the
-  token count of 256. Whether 256 levels fit the stack of the DOS build was
-  not checked.
-- N9. `json_ulong` (`json.c:313`) and `window_adjust` in the legacy agent
-  (`agent.c:491`) wrap on overflow without an error. The host sends no such
-  value.
-- N10. `utf8_to_ansi` in `plat_win32.c:54-103` accepts overlong UTF-8. The
-  bytes `C0 80` become a NUL inside an argument, which cuts the argument.
-  serde_json on the host does not produce that encoding.
+- N8. Fixed in #2572. `parse_value` limits nesting to eight containers
+  independently of the 256-token limit.
+- N9. Fixed in #2572. `json_ulong` checks the 32-bit limit before each
+  decimal step. `window_adjust` reports overflow and leaves credit intact.
+- N10. Fixed in #2572. `utf8_to_ansi` rejects overlong encodings and
+  surrogate code points before Windows code page conversion.
 - N11. `unix/in_root.rs` resolves a path and then acts on it in two steps.
   The file says so and names the micro-VM as the boundary. No finding.
 - N12. A second `hello` from the guest with the right token replaces the
