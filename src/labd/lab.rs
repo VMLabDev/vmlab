@@ -390,8 +390,6 @@ const CLOCK_AGENT_WAIT: Duration = Duration::from_secs(60);
 /// How long the agent has to answer `set_time`.
 pub(super) const CLOCK_SET_WAIT: Duration = Duration::from_secs(10);
 
-/// What an online restore did with the guest clock (§7.3).
-#[derive(Debug, Clone, PartialEq, Eq)]
 /// One machine's restore after its rewind ([`LabRuntime::rewind`]), before
 /// [`LabRuntime::finish_restore`].
 struct Rewound {
@@ -405,6 +403,8 @@ struct Rewound {
     bracket: Option<Bracket>,
 }
 
+/// What an online restore did with the guest clock (§7.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ClockAfterRestore {
     /// Set to the host's time.
     Set,
