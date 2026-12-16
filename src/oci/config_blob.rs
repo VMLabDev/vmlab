@@ -149,7 +149,10 @@ impl TemplateConfig {
             accel: meta.accel.map(|a| a.as_str().to_string()),
             board: meta.board.map(|b| b.as_str().to_string()),
             created: meta.created.to_rfc3339(),
-            origin: meta.origin.as_deref().map(crate::template::meta::public_origin),
+            origin: meta
+                .origin
+                .as_deref()
+                .map(crate::template::meta::public_origin),
             registry: meta.registry.clone(),
             sha256: meta.sha256.clone(),
             first_boot_script: meta.first_boot_script.clone(),

@@ -1039,9 +1039,15 @@ mod tests {
     fn public_origin_drops_the_parts_that_carry_a_token() {
         for (given, kept) in [
             ("https://example.com/x.iso", "https://example.com/x.iso"),
-            ("https://example.com/x.iso?sig=t0ken", "https://example.com/x.iso"),
+            (
+                "https://example.com/x.iso?sig=t0ken",
+                "https://example.com/x.iso",
+            ),
             ("https://u:p@example.com/x.iso", "https://example.com/x.iso"),
-            ("https://u@example.com:8443/a/x.iso#f", "https://example.com:8443/a/x.iso"),
+            (
+                "https://u@example.com:8443/a/x.iso#f",
+                "https://example.com:8443/a/x.iso",
+            ),
             ("http://example.com/x.iso?", "http://example.com/x.iso"),
             ("x86_64/win11@26100.1", "x86_64/win11@26100.1"),
             ("ghcr.io/owner/win11:26100.1", "ghcr.io/owner/win11:26100.1"),

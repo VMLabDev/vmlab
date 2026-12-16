@@ -3131,7 +3131,10 @@ mod tests {
         store.export("x86_64", "alpine", None, &archive).unwrap();
         let (_tmp2, other) = new_store();
         let imported = other.import(&archive, false).unwrap();
-        assert_eq!(imported.origin.as_deref(), Some("https://example.com/a.img"));
+        assert_eq!(
+            imported.origin.as_deref(),
+            Some("https://example.com/a.img")
+        );
     }
 
     #[test]
