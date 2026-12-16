@@ -207,7 +207,7 @@ impl vmlab_hv_vmm::DeviceFactory for DeviceSet {
             }
             // The in-process device rooted at the host directory.
             Some(FsBacking::Directory(path)) => {
-                let fs = InProcessFs::new(
+                let fs = InProcessFs::with_worker(
                     id.clone(),
                     InProcessFsConfig {
                         tag: share.tag.clone(),

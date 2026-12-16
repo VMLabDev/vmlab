@@ -435,11 +435,13 @@ These have no practical test, or were not confirmed.
   a reopen per port. `reconnect_preserves_close_until_control_buffers_arrive`
   checks delivery order and `a_host_connection_change_is_kept_when_pending_is_full`
   checks the bound during repeated reconnects.
-- N10. virtio-fs serves each request on the thread that delivered the kick,
-  under the transport's lock (`fs/device.rs:285-287`,
-  `vmlab-hv/src/devices.rs:209-220`). Block runs behind `QueueWorker`. A
-  slow host operation, such as `fsync` on a slow disk, stops that vCPU and
-  every other access to the device for its time.
+- N10. Fixed in #2589. The machine builds the in-process virtio-fs device
+  with `InProcessFs::with_worker`, behind `QueueWorker` as block is, so a
+  kick only wakes the worker thread and a slow host operation holds neither
+  the vCPU that kicked nor the transport's lock. A driver read of the device
+  configuration still waits for the pass in progress, as it does for block.
+  `a_slow_request_does_not_hold_the_kick` stalls a request for five seconds
+  on the serving thread and checks that both queue kicks return at once.
 - N11. Fixed in #2534. virtio-fs strips `O_NOATIME` and `O_DIRECT` from
   host opens. Plain `READDIR` reserves guest inode numbers in a bounded
   cache for subsequent lookups. Tests check host descriptor flags, inode
