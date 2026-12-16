@@ -1297,7 +1297,11 @@ impl ContainerInstance {
     /// resume it exactly where it was, then ask cinit to replay lifecycle
     /// events — the resumed guest never re-emits `net_up`/`started`/`health`
     /// on its own, and host-side caches need them after a fresh boot.
-    async fn restore_online(&self, name: &str) -> Result<()> {
+    ///
+    /// `hold` stops after the load with the guest paused, for a lab-wide
+    /// restore that lets every machine run only once the last one is
+    /// loaded; [`Self::resume_after_load`] is the rest.
+    async fn restore_online(&self, name: &str, hold: bool) -> Result<()> {
         let snapshots = self.capability(|c| c.snapshots()).await?;
         let control = self.running_control().await?;
         control.pause().await?;
@@ -1308,6 +1312,16 @@ impl ContainerInstance {
         // A snapshot taken before the first probe has no verdict to replay.
         // Clear the old one before the resumed guest can report a new one.
         *self.healthy.write().await = None;
+        if hold {
+            return Ok(());
+        }
+        self.resume_after_load().await
+    }
+
+    /// Let a guest whose snapshot is loaded run, and bring the host side
+    /// back to it.
+    async fn resume_after_load(&self) -> Result<()> {
+        let control = self.running_control().await?;
         // Drop the agent connection BEFORE resuming: the rewound guest
         // replays virtio-serial response bytes the host already consumed.
         // With no client attached, QEMU discards the replayed bytes; the
@@ -1713,13 +1727,40 @@ impl super::machine::Machine for ContainerInstance {
             if self.power_state().await == PowerState::Stopped {
                 Arc::clone(&self).start(Arc::clone(&lab), None).await?;
             }
-            self.restore_online(snap).await?;
+            self.restore_online(snap, false).await?;
             // Re-point forwards / re-prime the NAT MAC at the restored lease.
             lab.machine_ready(&self.cfg.name).await;
             Ok(())
         } else {
             self.restore_offline(snap).await
         }
+    }
+
+    /// The online restore of [`restore`](Self::restore), with the guest left
+    /// paused after its load (snapshots-2 N15).
+    async fn restore_paused(
+        self: Arc<Self>,
+        lab: Arc<dyn super::machine::LabServices>,
+        snap: &str,
+    ) -> Result<bool> {
+        lab.ensure_pulled(&self.cfg.name).await?;
+        if let Some(why) = self.online_snapshot_refusal().await {
+            bail!("{why}");
+        }
+        if self.power_state().await == PowerState::Stopped {
+            Arc::clone(&self).start(Arc::clone(&lab), None).await?;
+        }
+        self.restore_online(snap, true).await?;
+        Ok(true)
+    }
+
+    async fn resume_restored(
+        self: Arc<Self>,
+        lab: Arc<dyn super::machine::LabServices>,
+    ) -> Result<()> {
+        self.resume_after_load().await?;
+        lab.machine_ready(&self.cfg.name).await;
+        Ok(())
     }
 
     async fn agent(&self) -> Result<super::vm_agent::AgentHandle> {
