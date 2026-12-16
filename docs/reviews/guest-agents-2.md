@@ -442,12 +442,10 @@ states. They are listed so that the lead can decide.
 - N5. Fixed in #2327. `Op::Setstat` now requires data write access only
   for resizing. Timestamp updates without a size use `utimensat` on Unix
   and `FILE_WRITE_ATTRIBUTES` on Windows, including for directories.
-- N6. The ctl reader stops for good on a `boot` event with another protocol
-  version at any time, not only at boot (`src/labd/container_ctl.rs:117-123`).
-  A replayed or forged line after the start has the effect that F11 removed
-  for bad bytes. Whether a workload can write the ctl port was not checked.
-  `read_ctl_line` also skips a line whose content is exactly
-  `MAX_CTL_LINE` bytes, because the newline is counted (line 295).
+- N6. Fixed in #2573. The ctl reader rejects an incompatible first `boot`
+  and skips conflicting replays without changing the negotiated version or
+  closing the stream. Matching replays still reach the watcher. The event
+  cap now allows exactly `MAX_CTL_LINE` bytes before the newline.
 - N7. The Windows boot identity falls back to `LastBootUpTime` when the
   `BootId` registry value is missing (`src/labd/boot_id.rs`, the `WINDOWS`
   probes). That value is the clock less the uptime, so a `set_time` (which
