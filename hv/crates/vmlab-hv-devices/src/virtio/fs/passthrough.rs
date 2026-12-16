@@ -94,6 +94,10 @@ struct Session {
     /// Live path → inode, so repeat lookups of one file share one guest
     /// inode and one attribute cache. Open and idle inodes alike.
     by_path: HashMap<PathBuf, u64>,
+    /// READDIR takes no lookup reference, so FORGET cannot bound these
+    /// reservations. Rotate two batches to keep recent listings across
+    /// a rollover. Only a LOOKUP makes a number part of snapshot state.
+    listed: [HashMap<PathBuf, u64>; 2],
     /// Open files and directories by handle.
     handles: HashMap<u64, Handle>,
     /// Open handle counts by inode, so FORGET is constant-time.
@@ -163,7 +167,6 @@ enum HandleKind {
 /// One directory entry as getdents64 served it.
 struct HostDirent {
     name: Vec<u8>,
-    host_ino: u64,
     d_type: u8,
     /// The host's `d_off`: the cookie that resumes after this entry.
     cookie: u64,
@@ -213,6 +216,7 @@ impl PassthroughFs {
                 idle: HashMap::new(),
                 clock: 0,
                 by_path: [(PathBuf::new(), ROOT_ID)].into(),
+                listed: Default::default(),
                 handles: HashMap::new(),
                 handles_by_inode: HashMap::new(),
                 next_ino: ROOT_ID + 1,
@@ -340,6 +344,7 @@ impl PassthroughFs {
             idle: HashMap::new(),
             clock: 0,
             by_path: HashMap::new(),
+            listed: Default::default(),
             handles: HashMap::new(),
             handles_by_inode: HashMap::new(),
             next_ino: ROOT_ID + 1,
@@ -534,6 +539,7 @@ impl FileSystem for PassthroughFs {
         session.inodes.retain(|&ino, _| ino == ROOT_ID);
         session.idle.clear();
         session.by_path.retain(|_, ino| *ino == ROOT_ID);
+        session.listed = Default::default();
         session.handles.clear();
         session.handles_by_inode.clear();
         session.next_ino = ROOT_ID + 1;
@@ -756,6 +762,9 @@ impl FileSystem for PassthroughFs {
         // but it no longer owns the name: whatever is created there next is
         // another file and gets another node id.
         session.by_path.remove(&path);
+        for batch in &mut session.listed {
+            batch.remove(&path);
+        }
         Ok(())
     }
 
@@ -1063,11 +1072,8 @@ impl FileSystem for PassthroughFs {
                 if used > size as usize {
                     return Ok(());
                 }
-                let ino = session
-                    .by_path
-                    .get(&dir_path.join(OsStr::from_bytes(&entry.name)))
-                    .copied()
-                    .unwrap_or(entry.host_ino);
+                let path = dir_path.join(OsStr::from_bytes(&entry.name));
+                let ino = session.listed_inode(path);
                 match add_entry(DirEntry {
                     ino,
                     offset: entry.cookie,
@@ -1289,6 +1295,9 @@ impl Session {
     /// Take the inode at `root` and every inode below it out of `by_path`,
     /// each with its path relative to `root`. The inodes themselves stay.
     fn take_subtree(&mut self, root: &Path) -> Vec<(PathBuf, u64)> {
+        for batch in &mut self.listed {
+            batch.retain(|path, _| !path.starts_with(root));
+        }
         let paths: Vec<PathBuf> = self
             .by_path
             .keys()
@@ -1350,6 +1359,31 @@ impl Session {
         self.handles_by_inode.contains_key(&inode)
     }
 
+    fn allocate_inode(&mut self) -> u64 {
+        let ino = self.next_ino;
+        self.next_ino += 1;
+        ino
+    }
+
+    /// Reserve only a number until the guest looks up the name.
+    fn listed_inode(&mut self, path: PathBuf) -> u64 {
+        if let Some(&ino) = self.by_path.get(&path) {
+            return ino;
+        }
+        if let Some(&ino) = self.listed[0].get(&path) {
+            return ino;
+        }
+        let ino = self.listed[1]
+            .remove(&path)
+            .unwrap_or_else(|| self.allocate_inode());
+        if self.listed[0].len() >= SESSION_LIMIT {
+            self.listed.swap(0, 1);
+            self.listed[0].clear();
+        }
+        self.listed[0].insert(path, ino);
+        ino
+    }
+
     /// The inode for `path`, newly opened (`fd`) or already live: repeat
     /// lookups of one file keep one guest inode. Bumps the lookup count.
     #[allow(clippy::too_many_arguments)]
@@ -1399,8 +1433,11 @@ impl Session {
             }
             None => {
                 self.make_room(0)?;
-                let ino = self.next_ino;
-                self.next_ino += 1;
+                let ino = self
+                    .listed
+                    .iter_mut()
+                    .find_map(|batch| batch.remove(&path))
+                    .unwrap_or_else(|| self.allocate_inode());
                 self.by_path.insert(path.clone(), ino);
                 self.inodes.insert(
                     ino,
@@ -1673,7 +1710,9 @@ impl Session {
     /// over every open directory handle.
     #[cfg(test)]
     fn held_dirents(&self) -> usize {
-        self.handles
+        let cached = self.listed.iter().map(HashMap::len).sum::<usize>();
+        let handles = self
+            .handles
             .values()
             .map(|open| match &open.kind {
                 // A directory handle is a descriptor and a cookie.
@@ -1683,7 +1722,8 @@ impl Session {
                 } => 0,
                 HandleKind::File { .. } => 0,
             })
-            .sum()
+            .sum::<usize>();
+        cached + handles
     }
 
     fn forget_handle(&mut self, inode: u64, handle: u64) {
@@ -1766,20 +1806,16 @@ fn open_path(path: &Path, flags: i32) -> io::Result<OwnedFd> {
 }
 
 fn host_open_flags(mut flags: i32, writeback_cache: bool) -> i32 {
+    // O_NOATIME depends on host ownership and O_DIRECT requires buffer
+    // alignment the FUSE transport does not guarantee.
     // With writeback, the guest owns the append offset. Linux positional
     // writes on an O_APPEND descriptor would still append at host EOF.
     if writeback_cache {
         flags &= !libc::O_APPEND;
     }
-    (flags
-        & (libc::O_ACCMODE
-            | libc::O_DIRECT
-            | libc::O_NONBLOCK
-            | libc::O_NOATIME
-            | libc::O_APPEND
-            | libc::O_SYNC
-            | libc::O_DSYNC))
-        | libc::O_CLOEXEC
+    let allowed =
+        libc::O_ACCMODE | libc::O_NONBLOCK | libc::O_APPEND | libc::O_SYNC | libc::O_DSYNC;
+    (flags & allowed) | libc::O_CLOEXEC
 }
 
 /// `flags` with a write-only access mode made read-write when the writeback
@@ -2186,7 +2222,6 @@ fn read_dir_batch(dir: &File, budget: usize) -> io::Result<Option<(Vec<HostDiren
         }
         // Parse bytes rather than forming an aligned reference into a u8 buffer.
         let record = &buffer[pos..n as usize];
-        let ino = u64::from_ne_bytes(record[..8].try_into().unwrap());
         // `d_off` is signed on the host and never negative.
         let cookie = u64::from_ne_bytes(record[8..16].try_into().unwrap());
         let reclen = u16::from_ne_bytes(record[16..18].try_into().unwrap()) as usize;
@@ -2201,7 +2236,6 @@ fn read_dir_batch(dir: &File, budget: usize) -> io::Result<Option<(Vec<HostDiren
         if name != b"." && name != b".." {
             entries.push(HostDirent {
                 name,
-                host_ino: ino,
                 d_type: record[18],
                 cookie,
             });
@@ -2831,6 +2865,19 @@ mod tests {
     }
 
     #[test]
+    fn guest_io_hints_do_not_reach_host_descriptors() {
+        let (_dir, fs) = scratch();
+        let ino = lookup(&fs, b"hello.txt").unwrap().inode;
+        let hints = libc::O_NOATIME | libc::O_DIRECT;
+        let (handle, _, _) = fs.open(&ctx(), ino, hints as u32, 0).unwrap();
+        let file = fs.inner.lock().file_handle(ino, handle.unwrap()).unwrap();
+        // SAFETY: F_GETFL takes no third argument and the fd is owned.
+        let actual = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        assert_ne!(actual, -1);
+        assert_eq!(actual & hints, 0);
+    }
+
+    #[test]
     fn synchronous_open_flags_survive_open_and_restore() {
         let (_dir, fs) = scratch();
         let ino = lookup(&fs, b"hello.txt").unwrap().inode;
@@ -2947,6 +2994,32 @@ mod tests {
         // opened, the way an unlinked open file behaves.
         let (st, _) = FileSystem::getattr(&fs, &ctx(), entry.inode, handle).unwrap();
         assert!(st.st_mode & libc::S_IFMT == libc::S_IFREG);
+    }
+
+    #[test]
+    fn readdir_agrees_with_lookup_without_taking_references() {
+        let (_dir, fs) = scratch();
+        let handle = fs.opendir(&ctx(), ROOT_ID, 0).unwrap().0.unwrap();
+        let list = || {
+            let mut entries = HashMap::new();
+            fs.readdir(&ctx(), ROOT_ID, handle, 4096, 0, &mut |d| {
+                entries.insert(d.name.to_vec(), d.ino);
+                Ok(d.name.len() + 24)
+            })
+            .unwrap();
+            entries
+        };
+        let listed = list();
+        assert_eq!(listed.len(), 3);
+        assert_eq!(list(), listed);
+        assert_eq!(fs.inner.lock().inodes.len(), 1);
+        for (name, ino) in &listed {
+            let entry = lookup(&fs, name).unwrap();
+            assert_eq!(entry.inode, *ino);
+            assert_eq!(entry.attr.st_ino, *ino);
+            assert_eq!(fs.inner.lock().inodes[ino].lookups, 1);
+        }
+        assert_eq!(list(), listed);
     }
 
     #[test]
@@ -3142,6 +3215,7 @@ mod tests {
             names.sort();
             names.dedup();
             assert_eq!(names.len(), FILES + 3);
+            assert!(fs.inner.lock().held_dirents() <= 2 * SESSION_LIMIT);
             FileSystem::releasedir(&fs, &ctx(), ROOT_ID, 0, handle).unwrap();
         }
     }

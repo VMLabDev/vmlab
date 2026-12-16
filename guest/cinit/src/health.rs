@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use nix::sys::signal::{Signal, kill};
-use nix::unistd::{ForkResult, Pid, chroot, execve, fork, setsid};
+use nix::fcntl::OFlag;
+use nix::unistd::{ForkResult, Pid, chroot, execve, fork, pipe2, read, setsid, write};
 
 use vmlab_cinit_proto::{CtlEvent, HealthSpec};
 
@@ -70,14 +70,31 @@ fn run_check(
     namespaces: &Namespaces,
     identity: &ExecIdentity,
 ) -> bool {
+    let Ok((gate, release)) = pipe2(OFlag::O_CLOEXEC) else {
+        return false;
+    };
     // SAFETY: same contract as the container fork — the child only makes
     // async-signal-safe calls before execve, with everything pre-allocated.
-    let child = match unsafe { fork() } {
-        Ok(ForkResult::Parent { child }) => child,
+    let exit = reaper.spawn(|| match unsafe { fork() } {
+        Ok(ForkResult::Parent { child }) => {
+            drop(gate);
+            // Enrol the supervisor before it can fork. Every descendant
+            // inherits the cgroup, even across setsid and reparenting.
+            let pid = child.as_raw().to_string();
+            if let Err(e) = std::fs::write("/run/cgroup/health/cgroup.procs", pid) {
+                eprintln!("vmlab-cinit: cannot place healthcheck in cgroup: {e}");
+            } else {
+                let _ = write(&release, &[1]);
+            }
+            drop(release);
+            Some(child)
+        }
         Ok(ForkResult::Child) => {
-            // A process group lets the timeout path kill both this supervisor
-            // and the check created after PID-namespace entry.
-            if setsid().is_err() || namespaces.enter_for_child().is_err() {
+            drop(release);
+            if read(&gate, &mut [0]).ok() != Some(1)
+                || setsid().is_err()
+                || namespaces.enter_for_child().is_err()
+            {
                 unsafe { libc::_exit(126) }
             }
             match unsafe { fork() } {
@@ -94,20 +111,23 @@ fn run_check(
         }
         Err(e) => {
             eprintln!("vmlab-cinit: warning: healthcheck fork failed: {e}");
-            return false;
+            None
         }
+    });
+    let Some(rx) = exit else {
+        return false;
     };
-
-    let rx = reaper.subscribe(child.as_raw());
-    match rx.recv_timeout(timeout) {
-        Ok(code) => code == 0,
-        Err(_) => {
-            // Timed out: kill and wait for the reap loop to deliver the exit.
-            let _ = kill(Pid::from_raw(-child.as_raw()), Signal::SIGKILL);
-            let _ = rx.recv_timeout(Duration::from_secs(5));
-            false
-        }
+    let result = rx.recv_timeout(timeout);
+    // Also clear any background children after a normal exit so the next
+    // probe starts with an empty group.
+    if let Err(e) = std::fs::write("/run/cgroup/health/cgroup.kill", "1") {
+        eprintln!("vmlab-cinit: cannot kill healthcheck cgroup: {e}");
+        return false;
     }
+    if result.is_err() {
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+    }
+    result == Ok(0)
 }
 
 /// Spawn the healthcheck thread. `exited` stops the loop once the container
@@ -137,6 +157,7 @@ pub fn spawn(
         .map(|(k, v)| CString::new(format!("{k}={v}")).map_err(|e| e.to_string()))
         .collect::<Result<_>>()?;
 
+    crate::mounts::mount_health_cgroup()?;
     let start = Instant::now();
     let spec = spec.clone();
     thread::spawn(move || {

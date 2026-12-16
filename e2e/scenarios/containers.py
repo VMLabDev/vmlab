@@ -93,8 +93,15 @@ def run(h):
         except Exception:
             unhealthy = False
         failing = "health=failing" in h.machine_line(lab, "web")
-        h.ok("container.healthcheck", healthy and unhealthy and failing,
-             f"healthy first={healthy}, container.unhealthy event={unhealthy}, status failing={failing}")
+        # A new session escapes a process-group kill. A zombie awaiting the
+        # workload's waitpid is dead, so accept it as well as a missing PID.
+        cleaned = sh(h, lab, "web",
+                     'read -r pid < /tmp/probe.pid && test -n "$pid" && '
+                     '{ test ! -d /proc/$pid || grep -q "^State:.*Z" /proc/$pid/status; }',
+                     check=False, container=True).code == 0
+        h.ok("container.healthcheck", healthy and unhealthy and failing and cleaned,
+             f"healthy first={healthy}, container.unhealthy event={unhealthy}, "
+             f"status failing={failing}, detached child stopped={cleaned}")
 
         # -- container.power: ip, stop, start, restart ----------------------
         power = []

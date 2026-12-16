@@ -1385,7 +1385,9 @@ record existed is taken to be of the image pinned at its next start. The
 supervisor pre-pulls images with `container.pull.*` progress
 events before spawning the lab daemon. Readiness is two-stage — process
 started, then the first passing healthcheck (when declared) — and gates
-`depends_on` waves. Events `container.starting/ready/stopped/crashed/unhealthy`
+`depends_on` waves. When a healthcheck exits or times out, cinit kills
+any remaining probe processes, including children in separate sessions.
+Events `container.starting/ready/stopped/crashed/unhealthy`
 are bindable with `on {}`. The stop ladder mirrors VMs: in-guest stop signal +
 grace, then guest shutdown, then kill. Container stdout/stderr is the serial
 console log (`vmlab container logs [-f]`). The guest decides how much it
@@ -3263,6 +3265,10 @@ owner's, as under QEMU.
 virtio-fs device straight from the host directory, read-only where the share
 is, after the tablet as QEMU's `vhost-user-fs-pci` devices come last — no
 virtiofsd runs for them, and their state rides vmlab-hv's online snapshots.
+The device strips guest `O_NOATIME` and `O_DIRECT` from host opens. Directory
+listings use guest inode numbers. Plain `READDIR` reserves numbers for recent
+names until lookup, without opening the files. These bounded reservations
+can expire before lookup and do not survive a snapshot restore.
 What serves virtio-fs is asked per machine: a share whose guest cannot mount
 virtio-fs falls back to SMB by §7.5's rules, a Windows guest is warned about
 as there, and a QEMU VM in the same lab still uses the host's virtiofsd or SMB.
