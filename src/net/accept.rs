@@ -19,11 +19,15 @@ pub struct AcceptErrors {
 }
 
 impl AcceptErrors {
-    /// `accept` failed: warn when the last one did not, and wait.
+    /// Warn on the first failure in a run and wait after every failure.
     pub async fn failed(&mut self, listener: &str, error: &std::io::Error) {
+        self.failed_operation(listener, "accept", error).await;
+    }
+
+    pub async fn failed_operation(&mut self, listener: &str, operation: &str, error: &std::io::Error) {
         if !self.failing {
             self.failing = true;
-            tracing::warn!("{listener}: accept failed: {error}; trying again until it works");
+            tracing::warn!("{listener}: {operation} failed: {error}; trying again until it works");
         }
         tokio::time::sleep(PAUSE).await;
     }
