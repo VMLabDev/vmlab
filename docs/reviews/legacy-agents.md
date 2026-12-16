@@ -449,10 +449,8 @@ code states. They are listed so that the lead can decide.
 - N5. `stop_enumerating_port` (`plat_win32.c:910-922`) reads `PortName` and
   `Driver` without a check of the type or of the terminating NUL and then
   uses them as C strings. The data is the guest's own registry.
-- N6. Any `mode` that is not `reboot` powers the guest off
-  (`plat_dos.c:411-420`, `plat_win32.c:782-802`, `VmlabAgt.HC:625-627`), and
-  the agent echoes the string it got in `shutting_down`. The host sends
-  three fixed modes.
+- N6. Fixed by card #2598. The C and HolyC handlers reject missing or
+  invalid modes before sending `shutting_down` or taking a power action.
 - N7. Fixed by card #2586. `INSTALL.BAT` passes the selected startup file
   to the agent, which checks and appends its own line without using FIND.
 - N8. `install_9x` (`plat_win32.c:1099-1106`) starts a new agent in every
@@ -482,9 +480,8 @@ code states. They are listed so that the lead can decide.
 - N14. A hello kills every running command (`agent.c:479`). Proved on the
   POSIX build. This is the design (both sides drop channel state). It is
   listed because it is what makes F4 and F8 costly.
-- N15. The DOS power-off and reset (`plat_dos.c:385-420`) flush no disk
-  cache first. A guest with a write-behind cache (SMARTDRV) could lose
-  writes. Not checked.
+- N15. Fixed by card #2598. DOS issues INT 21h AH=0Dh to flush disk
+  buffers and SMARTDrive before reset or APM power-off.
 - N16. `VaJsonParse` (`VmlabAgt.HC:222-227`) accepts bytes after the JSON
   value. `json_parse` refuses them (`json.c:163`).
 - N17. `proc_free` on Win32 waits up to 2 s for the stdin writer

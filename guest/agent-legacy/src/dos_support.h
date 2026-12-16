@@ -1,8 +1,27 @@
-/* DOS adapter routines also exercised by the host with a stub spawnvp. */
+/* DOS adapter routines also exercised by the host with stub DOS calls. */
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+
+static int apm_power_off(void);
+
+int plat_shutdown(const char *mode)
+{
+    union REGS r;
+    /* DOS disk reset also drains SMARTDrive write-behind synchronously
+     * (Microsoft KB Q82203). Do this before either hardware action. */
+    memset(&r, 0, sizeof r);
+    r.h.ah = 0x0D;
+    int386(0x21, &r, &r);
+    if (strcmp(mode, "reboot") == 0) {
+        /* Pulse the keyboard controller's reset line. */
+        outp(0x64, 0xFE);
+        return 0;
+    }
+    /* "halt" has no distinct meaning here: power off. */
+    return apm_power_off();
+}
 
 /* Only hand executable names to Watcom. Its extension search can dispatch
  * a .BAT via the shell even without an explicit system() call. */

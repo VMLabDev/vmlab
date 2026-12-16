@@ -771,6 +771,11 @@ The vmlab guest agent (`vmlab-agent`, one multiplexed virtio-serial channel — 
 
 On DOS, `INSTALL.BAT` asks the agent to register itself once in `FDAUTO.BAT` if present or `AUTOEXEC.BAT` otherwise. DOS exec runs a program directly, trying `.COM` then `.EXE` for a name without an extension. The command tail including separators is limited to 126 bytes. A missing program returns 127 and other launch failures return 126 with a diagnostic on stderr. Built-ins, batch files and shell syntax require explicit `COMMAND.COM /C`, whose status is the shell's own.
 
+The legacy C and TempleOS agents accept only `powerdown`, `reboot` and
+`halt` for shutdown. A missing or invalid mode returns an error without
+acknowledging shutdown or changing power state. DOS flushes disk buffers
+before reset or power-off and treats `halt` as power-off.
+
 The legacy C agent accepts up to eight nested JSON objects or arrays,
 counting the root. Channel IDs and available output credit fit in 32 unsigned
 bits. An overflowing window adjustment reports an error and leaves credit
@@ -3423,7 +3428,8 @@ the image cannot guarantee recovery of writes lost during the failed sync.
 Writable opens rebuild refcounts for qcow2 version 2 and dirty version 3
 images. Recovery reuses a free contiguous range when one fits the replacement
 table and blocks. It keeps the current metadata intact until the replacement
-is synced and the header points to it.
+is synced and the header points to it. Growth and recovery refuse a qcow2
+refcount table larger than the 8 MiB limit enforced at open.
 
 **Snapshots.** Every snapshot records the hypervisor that took it. An online
 snapshot holds RAM and device state in that hypervisor's own format, so
