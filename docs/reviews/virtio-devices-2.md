@@ -446,10 +446,9 @@ These have no practical test, or were not confirmed.
   agreement, lookup counts and the cache bound across directory handles.
 - N12. Fixed in #2487. Direct and buffered switch reads skip empty frames.
   Tests check that the next frame survives and uses the first guest buffer.
-- N13. 2D `TRANSFER_TO_HOST` walks the backing list from its start for each
-  row (`gpu/mod.rs:1025-1033`, `1209-1233`). With 16384 entries and 2160
-  rows that is some ten million steps for one command, under the device
-  lock.
+- N13. Fixed in #2568. 2D `TRANSFER_TO_HOST` walks the backing list once
+  across all rows. A 2160-row test checks pixel values and counts visits
+  to all 16384 entries, including gaps between rows.
 - N14. `InterruptState::new` asserts fewer than 64 queues (`pci.rs:150-153`),
   and a transitional block device gets one queue for each vector but one
   (`vmlab-hv/src/devices.rs:108-110`). `Block::with_num_queues` accepts up to
