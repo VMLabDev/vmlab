@@ -379,19 +379,28 @@ impl SmbConfig {
                 "    read only = {}\n",
                 if s.readonly { "yes" } else { "no" }
             ));
-            // Keep DOS archive attributes out of the host file's execute bits.
+            // Local host writes bypass smbd and cannot break a guest oplock.
+            // This also matters on read-only exports (smb.md N1).
+            out.push_str("    oplocks = no\n");
+            out.push_str("    level2 oplocks = no\n");
+            // Do not translate Windows ACLs or attributes into host mode
+            // changes or xattrs (smb.md N9). With DOS storage off, Samba
+            // falls back to the individual mode-bit mappings.
             out.push_str("    create mask = 0644\n");
+            out.push_str("    nt acl support = no\n");
+            out.push_str("    ea support = no\n");
+            out.push_str("    store dos attributes = no\n");
             out.push_str("    map archive = no\n");
+            out.push_str("    map hidden = no\n");
+            out.push_str("    map system = no\n");
+            out.push_str("    map readonly = no\n");
             // Scope the share to exactly its owning VM's account.
             out.push_str(&format!("    valid users = {}\n", s.allowed_user));
             out.push_str("    browseable = yes\n");
             out.push_str("    guest ok = no\n");
             // Access the host tree as the daemon's own unix user.
             out.push_str(&format!("    force user = {unix_user}\n"));
-            // Samba maps a file's unix mode into the NT ACL it reports, so a
-            // file without an `x` bit (any `.exe` downloaded or copied on the
-            // host) carries no FILE_EXECUTE, and the guest's CreateProcess
-            // fails with "Access is denied" while reads and copies work.
+            // Keep guest execution independent of the host execute bit.
             // Granting execute on open changes nothing a guest can write; it
             // could copy the file off the share and run it anyway.
             out.push_str("    acl allow execute always = yes\n");
@@ -811,6 +820,43 @@ mod tests {
         c.any_smb1 = true;
         c.shares[0].smb1 = true;
         c
+    }
+
+    #[test]
+    fn host_edits_are_not_hidden_by_smb_caching_grants() {
+        for config in [cfg(false), mixed(), cfg(true)] {
+            let conf = config.render_conf().unwrap();
+            assert!(section(&conf, "global").contains("smb2 leases = no"));
+            for share in &config.shares {
+                let body = section(&conf, &share.name);
+                assert!(body.lines().any(|line| line.trim() == "oplocks = no"));
+                assert!(body.contains("level2 oplocks = no"));
+            }
+        }
+    }
+
+    #[test]
+    fn windows_metadata_does_not_map_to_host_permissions_or_xattrs() {
+        for config in [cfg(false), mixed(), cfg(true)] {
+            let conf = config.render_conf().unwrap();
+            for share in &config.shares {
+                let body = section(&conf, &share.name);
+                for setting in [
+                    "nt acl support",
+                    "ea support",
+                    "store dos attributes",
+                    "map archive",
+                    "map hidden",
+                    "map system",
+                    "map readonly",
+                ] {
+                    assert!(
+                        body.contains(&format!("{setting} = no")),
+                        "{setting}: {body}"
+                    );
+                }
+            }
+        }
     }
 
     /// docs/reviews/smb.md F4, point 1: the relaxation `smb1 = true` asks for
