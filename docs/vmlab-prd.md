@@ -926,6 +926,7 @@ Each segment is a virtual L2 switch inside its owning daemon (lab daemon for lab
 The substitution seam above is exercised by two opt-in eBPF fast-path tiers, selected empirically at daemon startup and surfaced by `vmlab fastpath` (and a badge in the web UI):
 
 - **afxdp** — VM NICs attach as TAP devices, inherited by QEMU or passed to vmlab-hv over its control socket, with a per-segment XDP program forwarding known non-isolated guest unicast tap-to-tap in-kernel. Broadcast, gateway-addressed, unknown, and isolated traffic punts to the daemon over a tagged host tap and traverses the userspace switch as before.
+  The helper keeps each TAP down until it attaches XDP, installs a blackhole root qdisc to discard host stack transmissions and suppresses IPv6 link-local address generation. Failure at any step closes the queues without handing them to the daemon.
 - **sockmap** — the stream-socket attachment is kept, but sk_skb programs splice known guest-to-guest unicast between the QEMU sockets in-kernel; everything else passes to the daemon's readers unchanged. Functionally validated but *measured slower* than the userspace fabric (af_unix redirects ride the kernel's psock backlog workqueue), so `auto` never selects it — it exists for explicit evaluation via `fastpath = "sockmap"`.
 - **userspace** — the fabric exactly as specified above; always the fallback.
 
@@ -3090,7 +3091,10 @@ and Windows SIDs, so labs in the family must never share a wire or a route:
 
 - **NAT** (§9.7) refuses every new flow to a host address: `127.0.0.0/8`,
   `0.0.0.0/8`, and every address and broadcast address on a host interface,
-  re-read at most once a second so a new interface is covered. A refused TCP
+  re-read at most once a second so a new interface is covered. It also refuses
+  IPv4 multicast (`224.0.0.0/4`) because host listeners can receive it.
+  If the interface read fails, NAT refuses all new flows until a read succeeds,
+  subject to the same host service exception below. A refused TCP
   connect gets a RST; UDP and ICMP are dropped. The one exception is TCP to
   `127.0.0.1` on a port the segment exposes as a host service, which today is
   only the lab's own `smbd` behind the gateway:445 redirect. The gateway's DNS
