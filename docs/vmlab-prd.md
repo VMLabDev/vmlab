@@ -3256,6 +3256,10 @@ owner's, as under QEMU.
 virtio-fs device straight from the host directory, read-only where the share
 is, after the tablet as QEMU's `vhost-user-fs-pci` devices come last — no
 virtiofsd runs for them, and their state rides vmlab-hv's online snapshots.
+The device strips guest `O_NOATIME` and `O_DIRECT` from host opens. Directory
+listings use guest inode numbers. Plain `READDIR` reserves numbers for recent
+names until lookup, without opening the files. These bounded reservations
+can expire before lookup and do not survive a snapshot restore.
 What serves virtio-fs is asked per machine: a share whose guest cannot mount
 virtio-fs falls back to SMB by §7.5's rules, a Windows guest is warned about
 as there, and a QEMU VM in the same lab still uses the host's virtiofsd or SMB.
