@@ -5,6 +5,8 @@
 
 mod compose;
 mod copy;
+#[cfg(any(test, fuzzing))]
+pub mod fuzzing;
 mod lost;
 mod modifiers;
 mod pacer;

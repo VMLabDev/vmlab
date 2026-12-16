@@ -14,6 +14,8 @@
 //! address outside guest RAM fails that access and is skipped, never a host
 //! access.
 
+#[cfg(any(test, fuzzing))]
+pub mod fuzzing;
 #[cfg(test)]
 mod tests;
 
