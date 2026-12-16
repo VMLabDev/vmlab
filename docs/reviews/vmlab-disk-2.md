@@ -425,7 +425,10 @@ says what was measured. The numbering continues the first review's notes.
   and `commit` use it. A disk that ran under QEMU can hold many zero-flag
   clusters (WRITE_ZEROES, F1). The result of a freeze export or a thaw is
   right and can be much larger than the source. It is a cost.
-- N16. A rewrite of the snapshot table changes entries it did not create.
+- N16. **Fixed in #2582.** Table rewrites copy surviving records in bounded
+  chunks. `foreign_snapshot_bytes_survive_create_and_delete` checks the raw
+  ID, name, icount and unknown extra bytes after each operation.
+  Original finding follows. A rewrite of the snapshot table changes entries it did not create.
   `parse_table` reads the id and the name through `from_utf8_lossy`
   (`qcow2/snapshot.rs:130-131`), so a name that is not UTF-8 comes back with
   replacement characters and another length. It keeps only the first 16
@@ -433,7 +436,12 @@ says what was measured. The numbering continues the first review's notes.
   (`:66-69`), so the icount of a record and replay snapshot and any later
   field are lost at the first create or delete. `qemu-img snapshot -c` also
   writes an icount of 0 (run: both rows of `qemu-img snapshot -l` show 0).
-- N17. QEMU lets two snapshots have the same name (run: `qemu-img snapshot
+- N17. **Fixed in #2582.** Disk selection and hypervisor preflight reject
+  ambiguous names. `foreign_duplicate_snapshot_names_refuse_selection`
+  covers apply, delete and conversion on a QEMU image.
+  `duplicate_names_on_a_later_disk_prevent_partial_deletion` checks that
+  the hypervisor leaves both disks intact.
+  Original finding follows. QEMU lets two snapshots have the same name (run: `qemu-img snapshot
   -c x` twice exits 0 both times). `snapshot_apply`, `snapshot_delete` and
   `install_snapshot_view` take the first entry with the name
   (`qcow2/snapshot.rs:162-165`, `:424-427`, `:471-474`). The check of the

@@ -3419,7 +3419,11 @@ snapshot holds RAM and device state in that hypervisor's own format, so
 restoring it on a machine selected for the other one is refused, naming the
 hypervisor that took it. See §22.3 for QEMU online snapshots after migration.
 An offline snapshot is a plain qcow2 internal snapshot and
-restores under either. A snapshot recorded before vmlab kept the field was
+restores under either. Creating or deleting an internal snapshot preserves
+the other qcow2 records, including fields written by other tools. If a disk
+has multiple snapshots with the requested name, listing shows them all
+and restore, deletion and conversion by that name refuse the ambiguity.
+A snapshot recorded before vmlab kept the field was
 QEMU's. A VM on vmlab-hv with a `gpu {}` of any mode takes no online snapshot
 and loads none, because neither an accelerated renderer's state nor a
 passed-through device's is vmlab-hv's to save; offline snapshots are
