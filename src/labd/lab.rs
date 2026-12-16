@@ -26,6 +26,7 @@ use super::pull_ledger::{
 use super::share_plan;
 use super::state::{LabState, SnapshotRecord};
 use super::vm::{PowerState, VmDirs, VmInstance};
+use super::workspace::syncer::Bracket;
 use crate::config::LabFile;
 use crate::profiles::ProfileSet;
 use crate::status::{LabStatus, SegmentFrames, SegmentStatus};
@@ -388,6 +389,19 @@ fn daemon_log(machine: &str) -> crate::scripting::OutputSink {
 const CLOCK_AGENT_WAIT: Duration = Duration::from_secs(60);
 /// How long the agent has to answer `set_time`.
 pub(super) const CLOCK_SET_WAIT: Duration = Duration::from_secs(10);
+
+/// One machine's restore after its rewind ([`LabRuntime::rewind`]), before
+/// [`LabRuntime::finish_restore`].
+struct Rewound {
+    m: Arc<dyn Machine>,
+    name: String,
+    snap: String,
+    record: SnapshotRecord,
+    /// The guest is loaded and paused, and its workspace syncer is off.
+    paused: bool,
+    /// The syncer taken off a paused guest's workspace, if one ran.
+    bracket: Option<Bracket>,
+}
 
 /// What an online restore did with the guest clock (§7.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -4637,7 +4651,34 @@ impl LabRuntime {
     /// the records, and each machine's own answer ([`Machine::check_restore`],
     /// the freeze-point plan), so a refusal that needs nothing to have moved
     /// is made before the first machine is rewound.
+    ///
+    /// **No restored guest runs before the last one is loaded** (snapshots-2
+    /// N15). Each online snapshot is loaded with its guest left paused
+    /// ([`Machine::restore_paused`]), and the guests run again together once
+    /// every machine is rewound, so none talks on the lab network at the
+    /// snapshot's time to a machine that is still at the present. A machine
+    /// that fails stops the restore there, and the guests loaded before it
+    /// run all the same: a guest left paused helps nobody.
+    ///
+    /// It runs to its end whoever stops waiting for it, as
+    /// [`restore`](Self::restore) does, and for one more reason: a caller
+    /// that went away between two loads would leave the loaded guests paused.
     pub async fn restore_all(self: &Arc<Self>, snap: &str, discard: bool) -> Result<Vec<String>> {
+        let lab = Arc::clone(self);
+        let snap = snap.to_string();
+        let restore = tokio::spawn(async move { lab.restore_all_to_its_end(&snap, discard).await });
+        match restore.await {
+            Ok(restored) => restored,
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Err(e) => Err(anyhow!("the restore did not run to its end: {e}")),
+        }
+    }
+
+    async fn restore_all_to_its_end(
+        self: &Arc<Self>,
+        snap: &str,
+        discard: bool,
+    ) -> Result<Vec<String>> {
         // Held over the whole lab, the gaps between two machines included.
         let _working = self.working(format!("the restore of every machine to snapshot `{snap}`"));
         let machines: Vec<_> = self.machines().collect();
@@ -4651,11 +4692,30 @@ impl LabRuntime {
         }
 
         let mut warnings = Vec::new();
+        let mut paused = Vec::new();
+        let mut failed = None;
         for m in machines {
             // Records and workspace halts can change while earlier machines restore.
-            warnings.extend(self.restore(m.name(), snap, discard).await?);
+            match self.rewind(m.name(), snap, discard, true).await {
+                Ok(rewound) if rewound.paused => paused.push(rewound),
+                Ok(rewound) => warnings.extend(self.finish_restore(rewound).await),
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
         }
-        Ok(warnings)
+        let resumed = futures::future::join_all(
+            paused
+                .into_iter()
+                .map(|rewound| self.finish_restore(rewound)),
+        )
+        .await;
+        warnings.extend(resumed.into_iter().flatten());
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(warnings),
+        }
     }
 
     /// Roll one machine back to a snapshot (PRD §7.3; containers §18).
@@ -4710,6 +4770,21 @@ impl LabRuntime {
         snap: &str,
         discard: bool,
     ) -> Result<Vec<String>> {
+        let rewound = self.rewind(name, snap, discard, false).await?;
+        Ok(self.finish_restore(rewound).await)
+    }
+
+    /// The rewind of one machine's restore, up to its guest running again.
+    /// With `hold`, an online snapshot's guest is left paused after its load
+    /// and its workspace syncer off, and [`finish_restore`](Self::finish_restore)
+    /// lets it run.
+    async fn rewind(
+        self: &Arc<Self>,
+        name: &str,
+        snap: &str,
+        discard: bool,
+        hold: bool,
+    ) -> Result<Rewound> {
         let m = self
             .machine(name)
             .map_err(|_| missing_snapshot(name, snap))?;
@@ -4762,31 +4837,39 @@ impl LabRuntime {
             // A freeze point is no internal snapshot of the machine's own
             // disks but the state of the frozen files under them (§21.3).
             Ok(()) => match record.freeze_point {
-                Some(generation) => self.restore_freeze_point(&m, snap, generation).await,
+                Some(generation) => self
+                    .restore_freeze_point(&m, snap, generation)
+                    .await
+                    .map(|()| false),
                 None => {
                     if !record.online {
                         self.stop_forwarding(name).await;
                     } else if m.state().await == PowerState::Stopped {
                         self.stopped_forwards.lock_recover().remove(name);
                     }
-                    Arc::clone(&m)
-                        .restore(self.services(), snap, record.online)
-                        .await
+                    if hold && record.online {
+                        Arc::clone(&m).restore_paused(self.services(), snap).await
+                    } else {
+                        Arc::clone(&m)
+                            .restore(self.services(), snap, record.online)
+                            .await
+                            .map(|()| false)
+                    }
                 }
             },
             Err(e) => Err(e),
         };
+        let paused = matches!(restored, Ok(true));
         // Put back on **both** paths. A workspace whose syncer quietly never
         // came back looks exactly like a machine with nothing to sync, which
-        // is the silent-divergence failure ADR-0014 exists to rule out.
-        match bracket {
-            Some(bracket) => self.workspaces.resume(bracket).await,
-            // None was taken off, and the machine may run now all the same:
-            // an online restore boots a stopped one, and a discard restore
-            // goes ahead on one that ran with no syncer. Either way the
-            // syncer starts here, owing the re-seed noted above.
-            None => self.ensure_workspace(name, None).await,
-        }
+        // is the silent-divergence failure ADR-0014 exists to rule out. A
+        // paused guest gets its syncer back when it runs again.
+        let bracket = if paused {
+            bracket
+        } else {
+            self.resume_workspace(name, bracket).await;
+            None
+        };
         drop(gate);
         drop(reserved);
         if let (Err(e), Some(workspace)) = (&restored, &workspace) {
@@ -4809,9 +4892,64 @@ impl LabRuntime {
             );
         }
         restored?;
+        Ok(Rewound {
+            m,
+            name: name.to_string(),
+            snap: snap.to_string(),
+            record,
+            paused,
+            bracket,
+        })
+    }
+
+    /// Put a restored machine's workspace syncer back on (§19.6).
+    async fn resume_workspace(self: &Arc<Self>, name: &str, bracket: Option<Bracket>) {
+        match bracket {
+            Some(bracket) => self.workspaces.resume(bracket).await,
+            // None was taken off, and the machine may run now all the same:
+            // an online restore boots a stopped one, and a discard restore
+            // goes ahead on one that ran with no syncer. Either way the
+            // syncer starts here, owing the re-seed noted above.
+            None => self.ensure_workspace(name, None).await,
+        }
+    }
+
+    /// The end of one machine's restore: a guest [`rewind`](Self::rewind)
+    /// left paused runs again and gets its syncer back, an online guest's
+    /// clock is set, and the restore is announced. Answers with the warnings
+    /// to show.
+    async fn finish_restore(self: &Arc<Self>, rewound: Rewound) -> Vec<String> {
+        let Rewound {
+            m,
+            name,
+            snap,
+            record,
+            paused,
+            bracket,
+        } = rewound;
+        let name = name.as_str();
         let mut warnings = Vec::new();
+        let mut resumed = true;
+        if paused {
+            let gate = self.rebuild_gate.read().await;
+            if let Err(e) = Arc::clone(&m).resume_restored(self.services()).await {
+                tracing::warn!("{name}: the restored guest did not run again: {e:#}");
+                warnings.push(format!(
+                    "\"{name}\": the guest was restored but did not run again: {e:#}"
+                ));
+                resumed = false;
+            }
+            // A machine rebuilt while it was paused has a syncer of its own.
+            match self.machine(name) {
+                Ok(current) if Arc::ptr_eq(&m, &current) => {
+                    self.resume_workspace(name, bracket).await;
+                }
+                _ => self.ensure_workspace(name, None).await,
+            }
+            drop(gate);
+        }
         let mut event = json!({"vm": name, "name": snap, "online": record.online});
-        if record.online {
+        if record.online && resumed {
             let clock = self.set_clock_after_restore(&m).await;
             event["clock"] = json!(clock.as_str());
             if let ClockAfterRestore::NotSet(why) = &clock {
@@ -4823,7 +4961,7 @@ impl LabRuntime {
             }
         }
         self.events.emit("snapshot.restored", event);
-        Ok(warnings)
+        warnings
     }
 
     /// Take what a restore of `m` runs under, and ask everything that can
@@ -5668,6 +5806,9 @@ mod tests {
         /// own disks and hypervisor: said when asked, and again by a
         /// `restore` that was not asked first.
         restore_refused: Option<&'static str>,
+        /// Why the load itself fails, which no question asked before can
+        /// find out.
+        load_fails: Option<&'static str>,
         /// `start` makes `disk0.qcow2`, as a real machine makes its clone.
         makes_disk: bool,
     }
@@ -5841,6 +5982,7 @@ mod tests {
                 hold_restore: None,
                 hold_capture: None,
                 restore_refused: None,
+                load_fails: None,
                 makes_disk: false,
             })
         }
@@ -6221,6 +6363,24 @@ mod tests {
             if let Some(held) = &self.hold_restore {
                 held.pass().await;
             }
+            if let Some(why) = self.load_fails {
+                bail!("{}: {why}", self.name);
+            }
+            Ok(())
+        }
+
+        /// Loads as `restore` does and leaves the guest paused.
+        async fn restore_paused(
+            self: Arc<Self>,
+            lab: Arc<dyn LabServices>,
+            snap: &str,
+        ) -> Result<bool> {
+            Arc::clone(&self).restore(lab, snap, true).await?;
+            Ok(true)
+        }
+
+        async fn resume_restored(self: Arc<Self>, _lab: Arc<dyn LabServices>) -> Result<()> {
+            self.note("run").await;
             Ok(())
         }
 
@@ -6621,6 +6781,86 @@ lab "t" {
             !log.iter().any(|line| line.contains("restore:s")),
             "a machine was rewound before every machine was asked: {log:?}"
         );
+    }
+
+    /// Review snapshots-2 N15: a lab-wide restore lets no restored guest run
+    /// before the last machine is loaded, so none talks at the snapshot's
+    /// time to a machine still at the present.
+    #[tokio::test]
+    async fn a_lab_wide_restore_runs_no_guest_before_the_last_load() {
+        use crate::config::model::Clock;
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let lab = lab_of(
+            dir.path(),
+            r#"import <vmlab.wcl>
+lab "t" {
+ vm "a" { template = "x86_64/t" clock = "snapshot" }
+ vm "b" { template = "x86_64/t" clock = "snapshot" }
+ vm "c" { template = "x86_64/t" clock = "snapshot" }
+}"#,
+            vec![
+                FakeMachine::clocked("a", &sh, Clock::Snapshot),
+                FakeMachine::clocked("b", &sh, Clock::Snapshot),
+                FakeMachine::clocked("c", &sh, Clock::Snapshot),
+            ],
+        );
+        lab.snapshot_all("s").await.unwrap();
+        sh.log.lock().await.clear();
+
+        let warnings = lab.restore_all("s", false).await.unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let log = sh.log.lock().await;
+        let last_load = log.iter().rposition(|l| l.ends_with(":restore:s"));
+        let first_run = log.iter().position(|l| l.ends_with(":run"));
+        assert_eq!(
+            log.iter().filter(|l| l.ends_with(":restore:s")).count(),
+            3,
+            "{log:?}"
+        );
+        assert_eq!(
+            log.iter().filter(|l| l.ends_with(":run")).count(),
+            3,
+            "{log:?}"
+        );
+        assert!(
+            last_load < first_run,
+            "a guest ran before the last machine was loaded: {log:?}"
+        );
+    }
+
+    /// The same, where a later machine's load fails: the guests loaded
+    /// before it run again, and the restore fails naming it.
+    #[tokio::test]
+    async fn a_failed_lab_wide_restore_runs_the_guests_it_loaded() {
+        use crate::config::model::Clock;
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let mut last = Arc::into_inner(FakeMachine::clocked("b", &sh, Clock::Snapshot)).unwrap();
+        last.load_fails = Some("the load was refused");
+        let lab = lab_of(
+            dir.path(),
+            r#"import <vmlab.wcl>
+lab "t" {
+ vm "a" { template = "x86_64/t" clock = "snapshot" }
+ vm "b" { template = "x86_64/t" clock = "snapshot" }
+}"#,
+            vec![
+                FakeMachine::clocked("a", &sh, Clock::Snapshot),
+                Arc::new(last),
+            ],
+        );
+        lab.snapshot_all("s").await.unwrap();
+        sh.log.lock().await.clear();
+
+        let error = lab.restore_all("s", false).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("b: the load was refused"),
+            "{error:#}"
+        );
+        let log = sh.log.lock().await;
+        assert!(log.iter().any(|l| l.ends_with(":a:run")), "{log:?}");
+        assert!(!log.iter().any(|l| l.ends_with(":b:run")), "{log:?}");
     }
 
     #[tokio::test]
