@@ -741,10 +741,9 @@ These have no practical test, or were not confirmed.
   including DEVICE_NEEDS_RESET after failed activation.
 - N6. When the guest turns MSI-X off while a vector is pending in the PBA,
   or while `isr` is set, no INTx is raised for it (`pci.rs:810-822`).
-- N7. `PciRoot::config_write` holds the root lock while it waits for the
-  device lock (`vmlab-hv-vmm/src/pci.rs:513-526`). A device that is slow in
-  `bar_write`, for example a block reset that waits for disk I/O, stops
-  every other PCI configuration access and every MMIO decode for that time.
+- N7. Fixed in #2518. Guest configuration accesses wait for the device
+  outside the PCI root lock. Writes serialize per function and publish
+  command, BAR and ROM state together with MMIO cache invalidation.
 - N8. The guest can place a BAR on any address. A notify region placed on
   another device's registers takes the writes to those addresses in KVM.
   Only the guest's own devices are affected.
