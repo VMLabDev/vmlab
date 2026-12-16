@@ -667,22 +667,19 @@ fn process_tx(shared: &Arc<Mutex<Shared>>, clients: &mut [Option<UnixStream>], p
             if used_any && used_needs_interrupt(q, mem) {
                 irq = sh.interrupt.clone().map(|irq| (irq, queue));
             }
+            // Reset must see all output from the descriptors we consumed.
+            if connected {
+                sh.ports[port as usize - 1].tx_stage.extend_from_slice(&out);
+            }
         }
         if let Some((irq, queue)) = irq {
             irq.notify_queue(queue);
         }
         // Port 0 has no host side: its output is always discarded.
-        if port >= 1 {
-            let i = port as usize - 1;
-            if clients[i].is_some() {
-                {
-                    let mut sh = lock(shared);
-                    sh.ports[i].tx_stage.extend_from_slice(&out);
-                }
-                if let Some(client) = clients[i].as_mut() {
-                    flush_tx(shared, i, client);
-                }
-            }
+        if port >= 1
+            && let Some(client) = clients[port as usize - 1].as_mut()
+        {
+            flush_tx(shared, port as usize - 1, client);
         }
         if !blocked
             || out.is_empty()
@@ -1803,6 +1800,37 @@ mod tests {
         assert_eq!(sh.pending.len(), 4);
         assert_eq!(sh.pending[0].value, 1);
         assert_eq!(sh.pending[2].value, 0);
+    }
+
+    #[test]
+    fn reset_on_tx_completion_discards_output_before_flush() {
+        struct ResetOnCompletion(std::sync::Weak<Mutex<Console>>);
+
+        impl VirtioInterrupt for ResetOnCompletion {
+            fn notify_queue(&self, queue: u16) {
+                assert_eq!(queue, 5);
+                self.0.upgrade().unwrap().lock().reset();
+            }
+
+            fn notify_config(&self) {}
+        }
+
+        let mut f = Fixture::new();
+        let addr = f.data(1);
+        f.mem.write_slice(b"old", GuestAddress(addr)).unwrap();
+        f.vqs[5].add_chain(&f.mem, &[(addr, 3, false)]);
+        let shared = f.dev.shared.clone();
+        let dev = Arc::new(Mutex::new(f.dev));
+        lock(&shared).interrupt = Some(Arc::new(ResetOnCompletion(Arc::downgrade(&dev))));
+
+        // Run synchronously so the completion resets the device before flush_tx.
+        let (producer, mut client) = UnixStream::pair().unwrap();
+        process_tx(&shared, &mut [Some(producer)], 1);
+        assert_eq!(f.vqs[5].used_idx(&f.mem), 1);
+        assert!(lock(&shared).mem.is_none());
+        let mut received = Vec::new();
+        client.read_to_end(&mut received).unwrap();
+        assert!(received.is_empty(), "stale output: {received:?}");
     }
 
     #[test]

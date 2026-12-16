@@ -606,6 +606,7 @@ Templates are distributable through standard OCI registries (GHCR, Docker Hub, H
 - **Registry limits.** Template and container pulls refuse a compressed layer total above `u64::MAX` bytes. Automatic versioning refuses a build when the next counter would exceed `u64::MAX`.
 - **Layout.** Config blob = template metadata (the recorded hardware, profile, agent version and wscript-surface version from `template.wcl`). Layers = the qcow2, **chunked**.
 - **Chunking.** The qcow2 is split into fixed-size chunks — **default 512 MiB, configurable** — each pushed as one ordered layer blob with a chunk media type, compressed (zstd). Manifest annotations record chunk count, chunk size, total size, and the digest of the assembled image; pull reassembles in order and verifies the whole-image digest before installing to the store. Sizing rationale: GHCR (the expected primary home for templates) enforces a 10 GB per-layer limit *and* a 10-minute per-upload timeout — the timeout, not the size cap, is the binding constraint on realistic upstream bandwidth, and 512 MiB clears it with wide margin while keeping parallel transfer and chunk-granularity retry/resume cheap.
+- **Chunk transfers.** Push streams each compressed chunk from disk on every attempt. Pull streams it to disk, refuses chunks over 1 GiB and stops if the response exceeds the declared compressed size. Each chunk must match its declared length and digest before assembly.
 - **Manifest integrity.** Template pulls verify the digest of each manifest fetched by digest and each config blob before parsing it. A base manifest must list each variant name at most once.
 - **Multi-arch.** A registry tag may resolve through an **OCI image index** keyed by platform arch — mapping the store's `arch` dimension onto OCI's native multi-platform mechanism. Consistent with §6.2, arch is always explicit: `pull` requires `--arch` (or an unambiguous single-arch manifest) and never silently assumes the host arch.
   The supervisor serializes index publication per repository. A push conditionally creates or replaces each index and moving alias, rereading and merging on conflict for up to three attempts. Concurrent publication from different supervisors requires a registry that honors HTTP write preconditions.
@@ -702,6 +703,12 @@ Without `depends_on_provision`, machines provision in parallel, each running its
 **`prevent_sleep = true`** on a VM keeps it awake: the daemon issues `system_wakeup` the moment the guest suspends, and `vm.woken` records that the guest tried to sleep and was woken. It is runtime policy the daemon applies, not hardware — the guest still sees S3 advertised — so it is declared on the `vm` block alone, default false, and never resolved through template or profile (§5.3's chain resolves hardware). The template build VM (§6.1) always runs with it on: a build is unattended, and a sleeping build VM is indistinguishable from a hung one. A container micro-VM never sleeps (vmlab's own init is its whole userland), so a `container {}` block does not take the field.
 
 ### 7.3 Snapshots
+
+`vmlab-disk` linked clones record the backing format used to read the base.
+Inspection and conversion follow recorded formats at every layer. Raw ends
+the chain. Use the disk CLI's `--format raw` for guest-controlled raw input
+to clone, inspect, resize, convert, read, write or benchmark an image.
+Automatic detection is for trusted unlabelled images only.
 
 For raw and qcow2 images, `vmlab-disk` holds an exclusive advisory file lock
 while writing. A second writable open by the hypervisor or the disk CLI
@@ -1071,9 +1078,13 @@ m.delete_snapshot(name)
 
 ```
 m.send_keys("ctrl-alt-del")         # chords, QMP sendkey naming
-m.type_text("Password1!\n", opts)   # human-ish pacing options
+m.type_text(text)  m.type_text_paced(text, delay_ms)
 m.mouse_move(x, y)  m.mouse_click(button)  m.mouse_drag(...)
 ```
+
+Paced typing treats negative delays as zero and rejects delays above 365 days before sending input.
+Within a script run, all handles for the same machine share a click target. It starts at (0, 0)
+and follows the last successful move or drag to its endpoint.
 
 **Screen** — the Display capability
 
