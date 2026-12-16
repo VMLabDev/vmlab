@@ -90,6 +90,45 @@ fn win32_port_and_service_lifecycle() -> Result<()> {
     Ok(())
 }
 
+/// The fuzz target `legacy_agent` (`guest/agent-legacy/fuzz/fuzz_agent.c`)
+/// builds with the host's compiler as a plain program and runs each of its
+/// seeds and kept reproducers once: the agent's loop over a stub platform,
+/// with the harness's oracle.
+#[test]
+fn the_fuzz_harness_runs_its_seeds() -> Result<()> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("guest/agent-legacy");
+    let dir = tempfile::tempdir()?;
+    let bin = dir.path().join("fuzz_agent");
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let status = Command::new(&cc)
+        .args(["-std=c99", "-Wall", "-Wextra", "-Werror", "-O1"])
+        .args(["-DFUZZ_STANDALONE", "-DAGENT_VERSION=\"agent-legacy=fuzz\"", "-I"])
+        .arg(root.join("src"))
+        .arg("-o")
+        .arg(&bin)
+        .args(["json.c", "wire.c", "agent.c"].iter().map(|f| root.join("src").join(f)))
+        .arg(root.join("fuzz/fuzz_agent.c"))
+        .status()
+        .context("C compiler required for the legacy agent's fuzz harness")?;
+    ensure!(status.success(), "the fuzz harness did not compile cleanly");
+    let mut inputs: Vec<PathBuf> = std::fs::read_dir(root.join("fuzz/corpus/legacy_agent"))?
+        .map(|entry| entry.map(|e| e.path()))
+        .collect::<std::io::Result<_>>()?;
+    inputs.sort();
+    ensure!(!inputs.is_empty(), "the harness has seeds");
+    let out = Command::new(bin).args(&inputs).output()?;
+    ensure!(
+        out.status.success(),
+        "the fuzz harness failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    ensure!(
+        String::from_utf8_lossy(&out.stdout).lines().count() == inputs.len(),
+        "the harness ran every input"
+    );
+    Ok(())
+}
+
 fn build(dir: &Path) -> Result<PathBuf> {
     build_with(dir, &[])
 }

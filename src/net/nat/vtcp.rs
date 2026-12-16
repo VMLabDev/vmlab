@@ -45,7 +45,7 @@
 //! retransmit crawl.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, SocketAddrV4};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -53,6 +53,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
+use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
@@ -208,6 +209,37 @@ pub(super) fn rst_for(ip: &Ipv4View<'_>, tcp: &TcpView<'_>, ip_id: u16) -> Optio
 }
 
 // ---------------------------------------------------------------------------
+// The host side of a guest-opened flow
+// ---------------------------------------------------------------------------
+
+/// The host side of a guest-opened flow: a byte stream to its destination.
+pub trait HostConn: AsyncRead + AsyncWrite + Send + Unpin {}
+
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> HostConn for T {}
+
+/// How the destination of a guest's SYN is reached. The engine's default,
+/// [`SocketConnector`], dials it with a host socket. The fuzz target
+/// `nat_tcp` hands each flow one end of an in-memory pipe instead, so that a
+/// guest's segments drive the whole state machine with no socket opened
+/// (`docs/reviews/fuzz-coverage.md`, O2).
+#[async_trait]
+pub trait Connector: Send + Sync {
+    /// Connect to `dst`. [`CONNECT_TIMEOUT`] bounds the wait.
+    async fn connect(&self, dst: SocketAddrV4) -> std::io::Result<Box<dyn HostConn>>;
+}
+
+/// Dials the destination with a host [`TcpStream`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SocketConnector;
+
+#[async_trait]
+impl Connector for SocketConnector {
+    async fn connect(&self, dst: SocketAddrV4) -> std::io::Result<Box<dyn HostConn>> {
+        Ok(Box::new(TcpStream::connect(dst).await?))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // GuestStream
 // ---------------------------------------------------------------------------
 
@@ -262,8 +294,8 @@ pub(super) fn spawn_passive(
     tokio::spawn(async move {
         // Given back when the task ends, however it ends.
         let _slot = slot;
-        let dst = (key.dst_ip, key.dst_port);
-        match timeout(CONNECT_TIMEOUT, TcpStream::connect(dst)).await {
+        let dst = SocketAddrV4::new(key.dst_ip, key.dst_port);
+        match timeout(CONNECT_TIMEOUT, engine.connector().connect(dst)).await {
             Ok(Ok(stream)) => {
                 let mut flow = Flow::new(engine.clone(), key, guest_mac, &syn);
                 flow.run_passive(stream, rx).await;
@@ -871,7 +903,7 @@ impl Flow {
     // -- passive ---------------------------------------------------------
 
     /// Host connect succeeded: complete the guest handshake, then proxy.
-    async fn run_passive(&mut self, stream: TcpStream, mut rx: mpsc::Receiver<Segment>) {
+    async fn run_passive(&mut self, stream: Box<dyn HostConn>, mut rx: mpsc::Receiver<Segment>) {
         // SYN-ACK consumes one sequence number.
         let isn = self.snd_nxt;
         let mss = self.mss_clamp().to_be_bytes();

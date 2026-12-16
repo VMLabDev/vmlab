@@ -48,6 +48,8 @@ virtio-queue = "0.18"
 # cargo-fuzz sets) holds each target's body. No eBPF: the fabric under test is
 # the userspace one.
 vmlab = { path = "..", default-features = false }
+# `nat_tcp` runs the NAT engine's flows on tokio's paused clock.
+tokio = { version = "1", features = ["full", "test-util"] }
 
 [workspace]
 members = ["."]
@@ -237,6 +239,20 @@ bench = false
 [[bin]]
 name = "device_state"
 path = "fuzz_targets/device_state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "x11_setup"
+path = "fuzz_targets/x11_setup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nat_tcp"
+path = "fuzz_targets/nat_tcp.rs"
 test = false
 doc = false
 bench = false

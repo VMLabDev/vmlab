@@ -61,6 +61,8 @@
 //! floods.
 
 mod forward;
+#[cfg(any(test, fuzzing))]
+pub(crate) mod fuzzing;
 pub mod guard;
 mod icmp;
 mod udp;
@@ -86,6 +88,8 @@ use bytes::Bytes;
 use ipnet::Ipv4Net;
 use tokio::sync::mpsc;
 use tracing::{debug, trace};
+
+use vtcp::{Connector, SocketConnector};
 
 use crate::config::model::MacAddr;
 use crate::net::bounded::BoundedMap;
@@ -147,6 +151,8 @@ pub struct NatEngine {
     macs: StdMutex<GuestMacs>,
     icmp: icmp::IcmpState,
     pinger: Arc<dyn Pinger>,
+    /// How a guest-opened TCP flow reaches its destination.
+    connector: Arc<dyn Connector>,
     /// What of the host a new flow may not reach: the segment's guard, or
     /// worktree isolation's (§21.4). Unset, the engine refuses the host's
     /// loopback outright.
@@ -233,6 +239,17 @@ impl NatEngine {
         output: mpsc::Sender<Bytes>,
         pinger: Arc<dyn Pinger>,
     ) -> Arc<Self> {
+        Self::with_seams(cfg, output, pinger, Arc::new(SocketConnector))
+    }
+
+    /// New engine with a custom [`Pinger`] and [`Connector`]: the fuzz
+    /// target `nat_tcp` replaces both, so that no frame reaches the host.
+    pub fn with_seams(
+        cfg: NatConfig,
+        output: mpsc::Sender<Bytes>,
+        pinger: Arc<dyn Pinger>,
+        connector: Arc<dyn Connector>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             cfg,
             output,
@@ -247,6 +264,7 @@ impl NatEngine {
             }),
             icmp: icmp::IcmpState::new(),
             pinger,
+            connector,
             guard: std::sync::OnceLock::new(),
             lab_subnets: std::sync::OnceLock::new(),
             ip_id: AtomicU16::new(1),
@@ -257,6 +275,10 @@ impl NatEngine {
 
     pub fn config(&self) -> &NatConfig {
         &self.cfg
+    }
+
+    fn connector(&self) -> &dyn Connector {
+        &*self.connector
     }
 
     /// Give the engine its guard: from now on every new flow `guard`

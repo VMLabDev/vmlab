@@ -530,6 +530,158 @@ pub async fn proxy(mut guest: UnixStream, display: &HostDisplay, cookie: &str) -
     }
 }
 
+/// The body of the fuzz target `x11_setup` (`crate::fuzzing`, P48 of
+/// `docs/reviews/fuzz-coverage.md`).
+#[cfg(any(test, fuzzing))]
+pub(crate) mod fuzzing {
+    use super::*;
+
+    /// The host cookie the fuzzed setup is rewritten to carry.
+    const HOST: [u8; 16] = [0xc3; 16];
+
+    /// The first byte picks the session cookie and the host cookie; the rest
+    /// is what a guest X client writes on its connection, from its setup on.
+    /// The same bytes also go through the Xauthority reader and the cookie
+    /// pick, and as text through `DISPLAY`, the two local inputs of the
+    /// proxy.
+    ///
+    /// The setup reader must consume exactly its padded prefix and leave
+    /// what follows. A rewritten setup must read back as the same client
+    /// carrying the host cookie, and a refusal must be a well-formed
+    /// `Failed` reply in the client's byte order.
+    pub fn one(data: &[u8]) {
+        let Some((&mode, guest)) = data.split_first() else {
+            return;
+        };
+        thread_local! {
+            static RUNTIME: tokio::runtime::Runtime =
+                tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .expect("a current-thread runtime builds");
+        }
+        RUNTIME.with(|runtime| runtime.block_on(setup(mode, guest)));
+
+        let entries = parse_xauthority(guest);
+        let hostname = "vmlab-fuzz";
+        let addresses = [
+            IpAddr::from([127, 0, 0, 1]),
+            IpAddr::from([192, 0, 2, 7]),
+            IpAddr::from([0x2001, 0xdb8, 0, 0, 0, 0, 0, 1]),
+        ];
+        for number in [0, u32::from(mode)] {
+            for key in [
+                CookieKey::Local { hostname },
+                CookieKey::Tcp {
+                    addresses: &addresses,
+                    hostname,
+                },
+                CookieKey::Tcp {
+                    addresses: &addresses[1..],
+                    hostname,
+                },
+            ] {
+                if let Some(cookie) = pick_cookie(&entries, number, &key) {
+                    assert!(
+                        entries.iter().any(|e| e.data == cookie),
+                        "a picked cookie is the data of an entry"
+                    );
+                }
+            }
+        }
+        if let Ok(text) = std::str::from_utf8(guest)
+            && let Ok(display) = parse_display(text)
+            && let Endpoint::Tcp { port, .. } = display.endpoint
+        {
+            assert_eq!(u64::from(port), 6000 + u64::from(display.number));
+        }
+    }
+
+    /// Read the setup from `guest`, then check and rewrite it as `proxy`
+    /// does.
+    async fn setup(mode: u8, guest: &[u8]) {
+        let mut stream = guest;
+        let Ok(setup) = read_setup(&mut stream).await else {
+            return;
+        };
+        let consumed = guest.len() - stream.len();
+        assert_eq!(
+            consumed,
+            12 + pad4(setup.auth_name.len()) + pad4(setup.auth_data.len()),
+            "the setup reader takes exactly the padded prefix"
+        );
+        // Mostly a cookie the client did present, so the accepted path runs
+        // whenever the name is right; sometimes a fixed one it rarely has.
+        let session = if mode & 1 == 0 {
+            setup.auth_data.clone()
+        } else {
+            vec![0x5a; 16]
+        };
+        let host = (mode & 2 == 0).then_some(&HOST[..]);
+        match rewrite_setup(&setup, &session, host) {
+            Ok(prefix) => {
+                assert_eq!(setup.auth_name, MIT_MAGIC_COOKIE);
+                assert_eq!(setup.auth_data, session);
+                let mut again = &prefix[..];
+                let sent = read_setup(&mut again)
+                    .await
+                    .expect("a rewritten setup reads back");
+                assert!(again.is_empty(), "the rewritten prefix is whole");
+                let (name, data) = match host {
+                    Some(cookie) => (MIT_MAGIC_COOKIE.to_vec(), cookie.to_vec()),
+                    None => (Vec::new(), Vec::new()),
+                };
+                assert_eq!(
+                    sent,
+                    Setup {
+                        order: setup.order,
+                        major: setup.major,
+                        minor: setup.minor,
+                        auth_name: name,
+                        auth_data: data,
+                    }
+                );
+            }
+            Err(reply) => {
+                assert_eq!(reply[0], 0, "a Failed reply");
+                let reason = usize::from(reply[1]);
+                let units = usize::from(setup.order.read([reply[6], reply[7]]));
+                assert_eq!(reply.len(), 8 + units * 4, "the reply's length field");
+                assert!(reason <= units * 4, "the reason fits the reply");
+                assert_eq!(setup.order.read([reply[2], reply[3]]), 11);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A setup in either byte order, accepted and refused, with a
+        /// request behind it, passes the target's oracle.
+        #[test]
+        fn setups_pass_the_oracle() {
+            for order in [ByteOrder::Msb, ByteOrder::Lsb] {
+                let setup = encode_setup(
+                    &Setup {
+                        order,
+                        major: 11,
+                        minor: 0,
+                        auth_name: Vec::new(),
+                        auth_data: Vec::new(),
+                    },
+                    Some((MIT_MAGIC_COOKIE, &[7; 16])),
+                );
+                for mode in 0..4u8 {
+                    let mut input = vec![mode];
+                    input.extend_from_slice(&setup);
+                    input.extend_from_slice(&[0x62, 0, 1, 0]);
+                    one(&input);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

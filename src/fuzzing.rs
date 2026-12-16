@@ -386,6 +386,21 @@ async fn rfb_session(mode: u8, server: &[u8]) {
     let _ = core.finish(at + std::time::Duration::from_millis(40));
 }
 
+/// A guest X client's connection setup (P48), through the reader and the
+/// cookie check of the shared-app X11 proxy (`crate::appshare::x11`), with
+/// the Xauthority reader and `DISPLAY` over the same bytes.
+pub fn x11_setup(data: &[u8]) {
+    crate::appshare::x11::fuzzing::one(data);
+}
+
+/// The guest TCP state machine of the NAT engine (P39), driven through
+/// `NatEngine::handle_frame` by a script of guest segments, host-side reads
+/// and writes, active opens and time, with no host socket
+/// (`crate::net::nat::fuzzing`).
+pub fn nat_tcp(data: &[u8]) {
+    crate::net::nat::fuzzing::one(data);
+}
+
 /// The recorder core (P51) driven by a script of the events its two sources
 /// and vmlab's own inputs deliver, with the clock between them. Sizes stay
 /// within what the RFB client and `crate::hvdisplay` admit: a screen of
