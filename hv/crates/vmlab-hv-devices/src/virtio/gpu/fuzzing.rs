@@ -133,10 +133,13 @@ fn put(memory: &GuestMemory, head: u16, request: &[u8], response: u32) {
 
 /// Run one input.
 pub fn one(data: &[u8]) {
+    run(data);
+}
+
+/// [`one`], with the guest memory it leaves, for the tests.
+fn run(data: &[u8]) -> Option<GuestMemory> {
     let mut input = Input::new(data);
-    let Some(flags) = input.u8() else {
-        return;
-    };
+    let flags = input.u8()?;
     let memory = memory();
     let interrupt: Arc<dyn VirtioInterrupt> = Arc::new(Interrupts::default());
     let mut gpu = Gpu::new("virtio-gpu-fuzz");
@@ -294,6 +297,7 @@ pub fn one(data: &[u8]) {
         }
     }
     gpu.reset();
+    Some(memory)
 }
 
 #[cfg(test)]
@@ -374,7 +378,19 @@ mod tests {
 
     #[test]
     fn the_seed_draws_and_sets_a_cursor() {
-        one(&seed());
+        let memory = run(&seed()).unwrap();
+        // Eight commands answered on the control queue, each with the
+        // answer it asks for: display info, OK for the 2D commands, EDID.
+        let used: u16 = memory.read_obj(GuestAddress(0x3002)).unwrap();
+        assert_eq!(used, 8);
+        for (head, answer) in [0x1101u32, 0x1100, 0x1100, 0x1100, 0x1100, 0x1100, 0x1104, 0x1100]
+            .into_iter()
+            .enumerate()
+        {
+            let at = REQUESTS + head as u64 * 0x1000 + 0x800;
+            let kind: u32 = memory.read_obj(GuestAddress(at)).unwrap();
+            assert_eq!(kind, answer, "the answer of command {head}");
+        }
         let mut sink = seed();
         sink[0] = 2;
         one(&sink);

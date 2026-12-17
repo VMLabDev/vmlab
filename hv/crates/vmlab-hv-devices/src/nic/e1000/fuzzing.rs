@@ -34,10 +34,13 @@ const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x26, 0x38, 0x01];
 
 /// Run one input.
 pub fn one(data: &[u8]) {
+    run(data);
+}
+
+/// [`one`], with the guest memory it leaves, for the tests.
+fn run(data: &[u8]) -> Option<GuestMemory> {
     let mut input = Input::new(data);
-    let Some(flags) = input.u8() else {
-        return;
-    };
+    let flags = input.u8()?;
     let memory = memory();
     let mut nic = E1000::new(
         "e1000-fuzz",
@@ -181,6 +184,7 @@ pub fn one(data: &[u8]) {
             }
         }
     }
+    Some(memory)
 }
 
 #[cfg(test)]
@@ -271,8 +275,17 @@ mod tests {
 
     #[test]
     fn the_seed_sends_segments_and_receives() {
+        use vm_memory::{Bytes, GuestAddress};
         let mut data = seed();
-        one(&data);
+        let memory = run(&data).unwrap();
+        // The three transmit descriptors are done, and so are the first
+        // two receive descriptors, the first with the TCP frame's length.
+        for at in [0x1000u64, 0x1010, 0x1020, 0x2000, 0x2010] {
+            let status: u8 = memory.read_obj(GuestAddress(at + 12)).unwrap();
+            assert_eq!(status & 1, 1, "descriptor at {at:#x} is done");
+        }
+        let length: u16 = memory.read_obj(GuestAddress(0x2008)).unwrap();
+        assert_eq!(length, 154);
         // The same script with no preamble.
         data[0] = 1;
         one(&data);

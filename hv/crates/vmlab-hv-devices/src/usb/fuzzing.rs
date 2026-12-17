@@ -63,10 +63,13 @@ fn round_trip(device: &mut dyn Snapshot) {
 
 /// Run one input against the xHCI.
 pub fn xhci(data: &[u8]) {
+    run_xhci(data);
+}
+
+/// [`xhci`], with the guest memory it leaves, for the tests.
+fn run_xhci(data: &[u8]) -> Option<crate::GuestMemory> {
     let mut input = Input::new(data);
-    let Some(flags) = input.u8() else {
-        return;
-    };
+    let flags = input.u8()?;
     let memory = memory();
     let interrupts = Arc::new(Interrupts::default());
     let mut hc = XhciController::new("xhci-fuzz", memory.clone(), interrupts.clone(), None);
@@ -189,14 +192,18 @@ pub fn xhci(data: &[u8]) {
             }
         }
     }
+    Some(memory)
 }
 
 /// Run one input against the UHCI.
 pub fn uhci(data: &[u8]) {
+    run_uhci(data);
+}
+
+/// [`uhci`], with the guest memory it leaves, for the tests.
+fn run_uhci(data: &[u8]) -> Option<crate::GuestMemory> {
     let mut input = Input::new(data);
-    let Some(flags) = input.u8() else {
-        return;
-    };
+    let flags = input.u8()?;
     let memory = memory();
     let interrupts = Arc::new(Interrupts::default());
     let mut hc = UhciController::new("uhci-fuzz", memory.clone(), interrupts);
@@ -287,6 +294,7 @@ pub fn uhci(data: &[u8]) {
             }
         }
     }
+    Some(memory)
 }
 
 #[cfg(test)]
@@ -416,20 +424,32 @@ mod tests {
         }
     }
 
+    /// The first bytes of the tablet's device descriptor at `at`.
+    fn descriptor(memory: &crate::GuestMemory, at: u64) -> [u8; 2] {
+        use vm_memory::{Bytes, GuestAddress};
+        let mut bytes = [0; 2];
+        memory.read_slice(&mut bytes, GuestAddress(at)).unwrap();
+        bytes
+    }
+
     #[test]
     fn the_xhci_seed_enumerates_the_tablet() {
-        xhci(&xhci_seed());
+        let memory = run_xhci(&xhci_seed()).unwrap();
+        assert_eq!(descriptor(&memory, 0x9000), [18, 1]);
         let mut hub = xhci_seed();
         hub[0] = 2;
-        xhci(&hub);
+        let memory = run_xhci(&hub).unwrap();
+        assert_eq!(descriptor(&memory, 0x9000), [18, 1]);
     }
 
     #[test]
     fn the_uhci_seed_reads_a_descriptor() {
-        uhci(&uhci_seed());
+        let memory = run_uhci(&uhci_seed()).unwrap();
+        assert_eq!(descriptor(&memory, 0x3100), [18, 1]);
         let mut hub = uhci_seed();
         hub[0] = 2;
-        uhci(&hub);
+        let memory = run_uhci(&hub).unwrap();
+        assert_eq!(descriptor(&memory, 0x3100), [18, 1]);
     }
 
     /// The merge bar's fuzzing of the xHCI: a fixed count of mutated
