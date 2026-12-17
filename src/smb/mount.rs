@@ -69,7 +69,7 @@ exec /usr/bin/expect -c '
     if {$env(VMLAB_RO) == 1} { set options {-o rdonly} }
     spawn -noecho /sbin/mount_smbfs {*}$options $env(VMLAB_URL) $env(VMLAB_PATH)
     expect {
-        -nocase "password:" { send -- "$password\r"; unset password }
+        -nocase -re {password[^:]*:} { send -- "$password\r"; unset password }
         timeout { exit 1 }
         eof { exit 1 }
     }
@@ -85,7 +85,11 @@ exec /usr/bin/expect -c '
         "-c".into(),
         script.into(),
         "mount_smbfs".into(),
-        format!("//{}@{gateway}/{}", url_component(user), url_component(share)),
+        format!(
+            "//{}@{gateway}/{}",
+            url_component(user),
+            url_component(share)
+        ),
         guest_path.into(),
         u8::from(readonly).to_string(),
     ];
@@ -174,11 +178,7 @@ pub fn windows_mount_cmds(
         // Folder-path target: authenticate, then link the folder to the UNC.
         let auth = cmd(
             "net",
-            vec![
-                "use".to_string(),
-                unc,
-                "/persistent:yes".to_string(),
-            ],
+            vec!["use".to_string(), unc, "/persistent:yes".to_string()],
         );
         // Encoded, so no layer between here and PowerShell (the agent's
         // command line, `cmd`, PowerShell's own parser) can re-read a

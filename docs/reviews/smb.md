@@ -443,11 +443,13 @@ No proving test, or not a fault by itself.
   either LANMAN directive. The 24-character password has no LM hash,
   and client settings do not apply to the server.
   `conf_protocol_floor_toggles_on_smb1` checks the entire override.
-- N7. Inside the guest the password is in the `HKLM\...\Run` value, in
-  `C:\Users\Public\Desktop\vmlab-shares.cmd`, and in the argv of `mount` and
-  `mount_smbfs` while they run (`src/smb/mount.rs`). Every user of the
-  guest can read it. With F2 that was every share of the lab. Since card
-  #609 it is the shares of that machine.
+- N7. Fixed by card #2663. Modern agents receive the machine password on
+  stdin. Linux passes a descriptor to mount.cifs and macOS answers the
+  mount_smbfs prompt over a private terminal. Windows removes the old Run
+  value and desktop script and uses SYSTEM session credentials to connect
+  each logon. See `modern_mounts_keep_the_machine_password_off_command_lines`
+  and `windows_registers_one_private_credential_for_letters_and_folders`.
+  The legacy XP agent still requires net use arguments.
 - N8. Fixed in `e2cc37aa1b`, verified by card #2425. After the diagnostic
   child is reaped, cleanup clears a dead PID before removing the directory.
   Card #2425 puts that check inside `remove_run_dir` in `src/smb/server.rs`

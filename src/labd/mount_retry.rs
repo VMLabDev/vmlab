@@ -178,11 +178,7 @@ pub async fn run_plan<E, F>(
             given_up.push(share);
         } else if step.secret.is_some() {
             // No Windows mapping may proceed with stale gateway credentials.
-            for pending in &plan.steps[i + 1..] {
-                if let Some(share) = pending.share.as_deref() {
-                    report.gave_up(Some(share), &reason);
-                }
-            }
+            report.abandoned(&reason);
             break;
         }
     }
@@ -221,6 +217,38 @@ mod tests {
         report.planned([share], &[], RetryPolicy::MOUNT.deadline);
         report.ready();
         report
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn credential_retries_resend_stdin_and_failure_stops_mapping() {
+        let report = report_for("data");
+        report.require_for_provisioning("data");
+        let mut setup = net_use("data", Some(1));
+        setup.share = None;
+        setup.command = "agent".into();
+        setup.secret = Some(String::from("marker"));
+        let mut calls = 0;
+        run_plan(
+            "win",
+            &plan(vec![setup, net_use("data", None)]),
+            &report,
+            |argv, stdin, _timeout| {
+                calls += 1;
+                assert_eq!(argv[0], "agent");
+                assert!(stdin.as_deref() == Some(b"marker".as_slice()));
+                let exit_code = if calls == 1 { 2 } else { 1 };
+                async move {
+                    Ok(Exited {
+                        exit_code,
+                        stderr: String::new(),
+                    })
+                }
+            },
+            |_| {},
+        )
+        .await;
+        assert_eq!(calls, 2);
+        assert!(report.check_provisioning_mounts("win").is_err());
     }
 
     /// Windows' SMB client is still starting for four minutes after boot,

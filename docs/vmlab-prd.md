@@ -516,7 +516,7 @@ the redacted description: it is never on an argv or in a file.
 
 - **Agent.** `vmlab-agent` built for `x86_64-apple-darwin` rides virtio-serial `vmlab.agent.0`, seen in the guest as `/dev/cu.vmlab.agent.0`, and runs as root under launchd (§7.4).
 - **Boot identity** (§10.3) is `kern.bootsessionuuid`, read with `/usr/sbin/sysctl -n kern.bootsessionuuid`.
-- **Shares** (§7.5) ride SMB: `mkdir -p <guest path>`, then `/sbin/mount_smbfs -N [-o rdonly] //<user>:<password>@<gateway>/<share> <guest path>`, the credentials percent-encoded in the URL because `mount_smbfs` takes them nowhere else short of a keychain, and no dialect named — the client negotiates SMB 2/3. A share declared `transport = "virtiofs"` is reported unmountable (*"macOS guests have no virtiofs client — mount it over smb instead"*), not attempted; `auto` never chooses it.
+- **Shares** (§7.5) ride SMB: `mkdir -p <guest path>`, then `/sbin/mount_smbfs [-o rdonly] //<user>@<gateway>/<share> <guest path>`, with `/usr/bin/expect` answering the password prompt over a private terminal and no dialect named — the client negotiates SMB 2/3. A share declared `transport = "virtiofs"` is reported unmountable (*"macOS guests have no virtiofs client — mount it over smb instead"*), not attempted; `auto` never chooses it.
 - **Logins** (§19.2) follow Linux's rules: the agent is root, so a `login {}` needs no `password`, and `elevated` is a validation error.
 - **Playbooks** need `guest_bin` (§5.1): config-weave ships no macOS binary for vmlab to push, so validation refuses a macOS `playbook {}` that names none. The guest directory defaults to `/var/lib/vmlab/weave`, as on Linux.
 - **Shared apps** (§20) are refused by name: macOS serves none of the protocols vmlab carries.
@@ -860,21 +860,19 @@ vmlab writes a new credential to a private `.creds.tmp` beside `creds` and renam
 
 **Execute.** A guest may execute any file it can read on an SMB share, read-only shares included, whatever the host file's unix mode: Samba derives the NT ACL it reports from the mode bits, so without `acl allow execute always` a host file lacking an execute bit refuses a Windows guest's `CreateProcess` ("Access is denied") while reads and copies succeed. Execute grants nothing a read cannot already reach, and a read-only share stays read-only.
 
-**Correction required by §19.2.** The agent's mounts run as the agent identity
-and land in the global DOS-device namespace, so every session *sees* the drive
-letters and folder symlinks while each logon authenticates separately; today's
-fix is an `HKLM\…\Run` hook storing a `cmdkey` credential, registered for every
-Windows SMB share whatever its target, which a logon the agent mints never fires
-because it is not a desktop session. **The agent must write the lab's share
-credential into each logon it mints**, before spawning anything — otherwise a
-developer in a shell finds the share visible and unopenable, reporting a wrong
-password. Only SMB is affected.
+**Windows sessions (§19.2).** Drive letters and folder links are visible
+across sessions, but each logon must authenticate separately. The Windows
+agent receives the password over stdin, removes the old public desktop
+script and Run value, and stores the machine credential in SYSTEM's
+Credential Manager for the session. It connects existing desktops and
+new interactive logons to the gateway. It also connects each developer
+logon before spawning anything in it.
 
 **Guest mounting** is performed through the guest agent once the VM is ready, which for a VM carrying a first-boot script (§6.1) is once that script has finished, since the script may run for half an hour and reboot the guest:
 
 - **Linux (virtiofs):** `mount -t virtiofs <tag> <guest_path>` — no credential, no network dependency.
-- **Linux (SMB):** `mount -t cifs //<gateway>/<share> <guest_path>` with the generated credential.
-- **macOS (SMB):** `/sbin/mount_smbfs -N //<user>:<password>@<gateway>/<share> <guest_path>` (`-o rdonly` for a read-only share) with the generated credential, percent-encoded. macOS has no virtiofs client, so a virtiofs share on it is reported unmountable (§5.3).
+- **Linux (SMB):** `mount.cifs //<gateway>/<share> <guest_path>` with the password on a private descriptor (`PASSWD_FD`).
+- **macOS (SMB):** `/sbin/mount_smbfs //<user>@<gateway>/<share> <guest_path>` (`-o rdonly` for a read-only share) with `/usr/bin/expect` answering the password prompt on a private terminal. macOS has no virtiofs client, so a virtiofs share on it is reported unmountable (§5.3).
 - On Linux and macOS the guest path is created (`mkdir -p`) before any mount. A mount that still fails once its retries run out is reported as a `share.unmountable` event naming the share and the error.
 - **Retries.** Each mount step is retried on a capped backoff, 1 second doubling to at most 10, for five minutes from its first attempt: Windows' SMB client takes three to four minutes after boot to start. An attempt starts only within the five minutes, and its exec is cut to the time left, at most 30 seconds, so a step gives up at most five minutes plus one exec timeout after it began. A refusal the step names (`refused_exit`) stops it at once. The window is a constant, not a setting.
 - **A machine's provisions and playbooks wait for its mounts.** A step may read a share, so `up` waits for that machine's mounts to finish and prints its mount report before provisioning. A failed SMB mount on a modern Windows guest fails the wait and stops provisioning for that machine.
@@ -1826,14 +1824,8 @@ one `LogonId`, one ticket cache.
 anything is spawned. This is a **correction to §7.5**, not an addition: the
 agent's own mounts run as SYSTEM and land in the global DOS-device namespace, so
 every session *sees* the drive letters while each logon authenticates
-separately. The existing fix is a `Run`-key hook, and a minted logon never
-fires one — a `Run` key needs a desktop session, and `NETWORK_CLEARTEXT` +
-`CreateProcessAsUserW` is not that. Without the injection a developer in a
-shell lands in exactly the documented failure: `Z:` is visible and opening it says the
-password is wrong. The hook's `cmdkey` cannot be replayed in the minted logon
-either: a network logon has no credential store, and `cmdkey` in one fails with
-"Credentials cannot be saved from this logon session". The agent instead opens a
-deviceless `net use \\<gateway>\IPC$` with the same credential as that logon,
+separately. A network logon has no credential store. The agent impersonates
+the logon and uses `WNetAddConnection2W` to open `\\<gateway>\IPC$`,
 an SMB session bound to its `LogonId` that every later open of a share on the
 gateway rides, and that lives as long as the cached logon does. Only SMB is
 affected; virtiofs mounts through a service-owned global device with no

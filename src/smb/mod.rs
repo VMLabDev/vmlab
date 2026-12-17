@@ -364,7 +364,11 @@ impl LabSmb {
             steps.push(MountStep {
                 os_hint,
                 command: r"C:\ProgramData\vmlab\vmlab-agent.exe".into(),
-                args: vec!["--smb-credential".into(), gw.to_string(), creds.username.clone()],
+                args: vec![
+                    "--smb-credential".into(),
+                    gw.to_string(),
+                    creds.username.clone(),
+                ],
                 share: None,
                 refused_exit: None,
                 secret: Some(creds.password.clone()),
@@ -383,14 +387,8 @@ impl LabSmb {
                         refused_exit: None,
                         secret: None,
                     });
-                    let (cmd, args) = linux_mount_cmd(
-                        gw,
-                        share,
-                        guest,
-                        &creds.username,
-                        *readonly,
-                        *smb1,
-                    );
+                    let (cmd, args) =
+                        linux_mount_cmd(gw, share, guest, &creds.username, *readonly, *smb1);
                     steps.push(MountStep {
                         os_hint,
                         command: cmd,
@@ -421,13 +419,7 @@ impl LabSmb {
                         refused_exit: None,
                         secret: None,
                     });
-                    let (cmd, args) = macos_mount_cmd(
-                        gw,
-                        share,
-                        guest,
-                        &creds.username,
-                        *readonly,
-                    );
+                    let (cmd, args) = macos_mount_cmd(gw, share, guest, &creds.username, *readonly);
                     steps.push(MountStep {
                         os_hint,
                         command: cmd,
@@ -641,10 +633,16 @@ mod tests {
             let steps = lab.mount_plan("xp", os);
             assert!(!steps.is_empty());
             for step in &steps {
-                assert!(!step.args.iter().any(|arg| arg.contains(password)), "{os:?}");
+                assert!(
+                    !step.args.iter().any(|arg| arg.contains(password)),
+                    "{os:?}"
+                );
             }
             let inputs: Vec<_> = steps.iter().filter_map(MountStep::stdin).collect();
-            assert!(inputs.len() == 1 && inputs[0] == password.as_bytes(), "{os:?}");
+            assert!(
+                inputs.len() == 1 && inputs[0] == password.as_bytes(),
+                "{os:?}"
+            );
         }
     }
 
@@ -776,7 +774,11 @@ mod tests {
         assert!(steps[1..].iter().all(|s| s.stdin().is_none()));
         assert_eq!(steps[2].command, "powershell");
         assert_eq!(steps[2].refused_exit, Some(mount::LINK_REFUSED_EXIT));
-        assert!(steps.iter().all(|s| !s.args.join(" ").contains("vmlab-shares")));
+        assert!(
+            steps
+                .iter()
+                .all(|s| !s.args.join(" ").contains("vmlab-shares"))
+        );
     }
 
     /// PRD §7.5: "a share is mappable only with its owning VM's credential".

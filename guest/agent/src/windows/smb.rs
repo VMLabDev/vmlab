@@ -36,7 +36,13 @@ fn retire_public_copies() -> io::Result<()> {
     let mut handle = null_mut();
     // SAFETY: terminated names, closing only a successfully opened key.
     let status = unsafe {
-        match RegOpenKeyExW(HKEY_LOCAL_MACHINE, key.as_ptr(), 0, KEY_SET_VALUE, &mut handle) {
+        match RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            0,
+            KEY_SET_VALUE,
+            &mut handle,
+        ) {
             ERROR_SUCCESS => {
                 let result = RegDeleteValueW(handle, wide("vmlab-shares").as_ptr());
                 RegCloseKey(handle);
@@ -133,7 +139,16 @@ pub fn connect_logon(token: HANDLE) {
     // SAFETY: duplicate the borrowed token so the worker can outlive the wait.
     unsafe {
         let process = GetCurrentProcess();
-        if DuplicateHandle(process, token, process, &mut copy.0, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
+        if DuplicateHandle(
+            process,
+            token,
+            process,
+            &mut copy.0,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        ) == 0
+        {
             return;
         }
     }
@@ -160,7 +175,12 @@ fn connect(token: Owned) {
             && !cred.CredentialBlob.is_null()
             && size >= 4
             && size.is_multiple_of(2)
-            && cred.CredentialBlob.add(size - 2).cast::<u16>().read_unaligned() == 0
+            && cred
+                .CredentialBlob
+                .add(size - 2)
+                .cast::<u16>()
+                .read_unaligned()
+                == 0
             && ImpersonateLoggedOnUser(token.0) != 0
         {
             let resource = NETRESOURCEW {
