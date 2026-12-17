@@ -494,7 +494,9 @@ runs. The four files of the boot set, the runs and the tools stay under
 ## Questions for the operator
 
 - **Q7** is answered and done: the trace is built and it named the cause.
-- **Q8. The boot nonce hash of AppleImage4.** The kext panics at its start
+- **Q8. The boot nonce hash of AppleImage4.** *Answered on 2026-12-17 by
+  the operator: O2, narrowed to `BNCH` alone (section "MC6h" below,
+  `DESIGN.md` V3q).* The kext panics at its start
   because `/chosen/manifest-properties` lacks the property it looks for
   (the boot nonce hash by the panic text). The options:
   - **O1.** A card that first measures, with the trace, what else the
@@ -1598,7 +1600,8 @@ out here. The tools of the work folder now cut such a path.
 ## Questions for the operator (MC6f)
 
 - **Q8** stays open. Every step past the kext's start is still reachable
-  only with `BNCH` filled on a scratch build.
+  only with `BNCH` filled on a scratch build. *Answered since, on
+  2026-12-17: O2, `BNCH` alone (section "MC6h" below).*
 - **Q10** is answered: the check is K2, the register is `SPRR_PERM_EL1`,
   and the model keeps the guarded write.
 - **Q11** stays open (`TPIDR_GL1` at EL2).

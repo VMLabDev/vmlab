@@ -28,7 +28,10 @@
 //! (`vmlab_hv_devices::apple::amcc`). The NVRAM store of V3g (card MC6b)
 //! is an empty store of ours of one bank (`super::nvram`): its size, the
 //! number of banks, the bank in use and its image, the four properties
-//! that the 13.5 kernel reads when IOKit starts.
+//! that the 13.5 kernel reads when IOKit starts. The boot nonce hash of
+//! V3q (card MC6h, Q8 = O2) is `BNCH` in `/chosen/manifest-properties`,
+//! [`BOOT_NONCE_HASH`]: 48 bytes of ours (mark TR), the only property of a
+//! manifest node that the fills write.
 //!
 //! **The check (V4)** runs on the filled tree, so that a property that
 //! iBoot fills is checked as the fills leave it (MC2, D1). It compares
@@ -131,6 +134,8 @@ pub enum Source {
     Reading32(u32),
     /// The same, a 64-bit integer.
     Reading64(u64),
+    /// The boot nonce hash of V3q: [`BOOT_NONCE_HASH`], ours.
+    BootNonceHash,
 }
 
 /// One row of the fills.
@@ -460,7 +465,53 @@ pub const FILLS: &[Fill] = &[
     ctrr("lock-reg-mask", Source::Reading32(AMCC.lock.mask)),
     ctrr("lock-reg-value", Source::Reading32(AMCC.lock.value)),
     ctrr("page-size-shift", Source::Reading32(AMCC.page_size_shift)),
+    // V3q: the boot nonce hash (MC6 Q8, answered O2 by the operator on
+    // 2026-12-17; card MC6h): `BNCH` in `/chosen/manifest-properties`, the
+    // one property of the boot manifest that the start of the 13.5
+    // kernel's AppleImage4 demands (MC6c, a trace). The value is
+    // [`BOOT_NONCE_HASH`], ours, mark TR. It is the only row on that node
+    // and the only row of a manifest node: no policy property (`lp-smb0`,
+    // `lp-smb1`, `lp-spih`) and no other manifest property is written
+    // (ST3, ST5), and a test holds the table to that.
+    row(
+        "V3q",
+        MANIFEST_PROPERTIES,
+        BOOT_NONCE_HASH_NAME,
+        Always,
+        Source::BootNonceHash,
+    ),
 ];
+
+/// The node of the properties of the boot manifest, which iBoot fills from
+/// the manifest that it verified. The file of a restore image holds it with
+/// placeholder properties and no manifest tag (MC6c).
+pub const MANIFEST_PROPERTIES: &str = "/chosen/manifest-properties";
+/// The manifest tag of the boot nonce hash (T3,
+/// `EXTERNAL_HEADERS/img4/nonce.h`).
+pub const BOOT_NONCE_HASH_NAME: &str = "BNCH";
+/// The size of the boot nonce hash on this chip: a SHA-384 digest, the size
+/// of `/chosen` `boot-manifest-hash` in the tree.
+pub const BOOT_NONCE_HASH_SIZE: usize = 48;
+/// The boot nonce hash of V3q: 48 bytes of zeros. **Ours, mark TR**: taken
+/// from no Apple file, and the hash of no nonce.
+///
+/// Why a value at all: the start of the 13.5 kernel's AppleImage4 panics
+/// when `BNCH` is absent, reads the 48 bytes whole when it is there and
+/// compares them with nothing before it goes on (MC6c F1, a trace of the
+/// unmodified guest). The operator allowed this one property (Q8 = O2).
+///
+/// Why zeros: our boot stage verified no boot manifest and holds no boot
+/// nonce (`/chosen` `boot-objects-nonce` has no source, V3f), so there is
+/// nothing that a hash could be of. A digest of a made-up nonce would look
+/// like the record of a verification that never ran. Zeros state that
+/// plainly, and they are the value that every stop past the kext was
+/// measured with (MC6d to MC6f).
+///
+/// What it does not do: the kext keeps the value as the shadow that a
+/// manifest's nonce is validated against later (T3,
+/// `bsd/kern/code_signing/ppl.c`). No manifest that Apple signed carries
+/// a nonce that hashes to it, so it makes no later check pass (MC6c F3).
+pub const BOOT_NONCE_HASH: [u8; BOOT_NONCE_HASH_SIZE] = [0; BOOT_NONCE_HASH_SIZE];
 
 /// The layout of the memory controller's lock block (V3p).
 const AMCC: vmlab_hv_devices::apple::amcc::Layout = vmlab_hv_devices::apple::amcc::M1;
@@ -657,6 +708,7 @@ fn value(
         Source::NvramBank => nvram::empty_bank(),
         Source::Reading32(value) => value.to_le_bytes().to_vec(),
         Source::Reading64(value) => value.to_le_bytes().to_vec(),
+        Source::BootNonceHash => BOOT_NONCE_HASH.to_vec(),
     })
 }
 
