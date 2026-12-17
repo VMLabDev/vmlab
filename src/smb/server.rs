@@ -681,6 +681,10 @@ mod tests {
         let share_dir = tmp.path().join("share");
         std::fs::create_dir_all(&share_dir).unwrap();
         std::fs::write(share_dir.join("hello.txt"), b"hi").unwrap();
+        // smb.md N10: two illegal Windows names and one ambiguous lookup.
+        for name in ["bad:name", "dot.", "Case", "case"] {
+            std::fs::write(share_dir.join(name), name).unwrap();
+        }
 
         // The unprivileged passdb requires a real Unix account; use ours.
         let user = super::super::config::current_unix_user().unwrap();
@@ -751,7 +755,9 @@ mod tests {
                 .arg(format!("{user}%{pass}"))
                 .current_dir(&share_dir)
                 .arg("-c")
-                .arg(format!("ls; put hello.txt from-guest-{round}.txt"))
+                .arg(format!(
+                    "ls; get CASE ../lookup-{round}; put hello.txt from-guest-{round}.txt"
+                ))
                 .output()
                 .expect("run smbclient");
 
@@ -766,6 +772,21 @@ mod tests {
                      stdout:\n{stdout}\nstderr:\n{stderr}"
                 );
             }
+            // Samba chooses the short aliases and the winner of a folded
+            // lookup. Neither choice is stable across host filesystems.
+            let names: Vec<_> = stdout
+                .lines()
+                .filter_map(|line| line.split_whitespace().next())
+                .collect();
+            assert!(
+                !names.contains(&"bad:name") && !names.contains(&"dot."),
+                "{stdout}"
+            );
+            let aliases = names.iter().filter(|n| n.contains('~')).count();
+            assert_eq!(aliases, 2, "{stdout}");
+            let lookup = tmp.path().join(format!("lookup-{round}"));
+            let found = std::fs::read_to_string(lookup).unwrap();
+            assert!(matches!(found.as_str(), "Case" | "case"), "{found}");
             use std::os::unix::fs::PermissionsExt;
             let uploaded = share_dir.join(format!("from-guest-{round}.txt"));
             assert_eq!(std::fs::read(&uploaded).unwrap(), b"hi");
