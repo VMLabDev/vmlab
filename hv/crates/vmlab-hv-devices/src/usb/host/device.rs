@@ -401,20 +401,10 @@ impl Device {
         }
     }
 
-    /// Get bConfigurationValue of the currently active configuration. A
-    /// single-configuration device is answered from the descriptors without
-    /// a control transfer. Any other device is asked with a synchronous
-    /// control transfer that holds the caller for up to 5 s, so this is for
-    /// the open only, never for a guest request (review usb.md F4).
+    /// Even a device with one configuration can be unconfigured (0).
+    /// This synchronous transfer can block for 5 s, so only ask at open,
+    /// never during a guest request (review usb.md F4).
     pub fn get_active_configuration(&self) -> Result<u8> {
-        if self.device_descriptor_tree.bNumConfigurations == 1
-            && let Some(config_descriptor) = self
-                .device_descriptor_tree
-                .get_config_descriptor_by_index(0)
-        {
-            return Ok(config_descriptor.bConfigurationValue);
-        }
-
         // Send a synchronous control transfer to get the active configuration.
         let mut active_config: u8 = 0;
         let ctrl_transfer = sys::usbdevfs_ctrltransfer {

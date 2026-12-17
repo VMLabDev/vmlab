@@ -453,12 +453,16 @@ established, or are not faults against the specification.
   once for each millisecond it takes, and once more for each doorbell write.
   F11 bounded the ring reads and left the data buffers outside the limit by
   design.
-- N17. A device with one configuration is taken to be in it without a
+- N17. Fixed in #2679. Open queries GET_CONFIGURATION even for a single
+  configuration and defers claims at zero. Previously a device with one
+  configuration was taken to be in it without a
   question (`usb/host/device.rs:400-406`). When the host has it at
   configuration 0, the open fails at the first claim. If the claims are
   skipped, the guest's first SET_CONFIGURATION sets nothing, because the
   value equals the assumed one (`usb/host/mod.rs:587-588`).
-- N18. A `SetConfig` job whose claim of interface k fails gives back the
+- N18. Fixed in #2679. Rollback reconnects the saved drivers even on the
+  failed and unvisited interfaces. Previously a `SetConfig` job whose
+  claim of interface k failed gave back the
   interfaces before k and reports none as claimed
   (`usb/host/mod.rs:139-156`). The interfaces from k on were released by the
   same job and have no host driver. The detach reconnects the claimed list
