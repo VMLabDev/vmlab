@@ -11,7 +11,9 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::NetworkManagement::WNet::{
     NETRESOURCEW, RESOURCETYPE_ANY, WNetAddConnection2W,
 };
-use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredFree, CredReadW, CredWriteW};
+use windows_sys::Win32::Security::Credentials::{
+    CRED_TYPE_GENERIC, CredFree, CredReadW, CredWriteW,
+};
 use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
 use windows_sys::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, KEY_SET_VALUE, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
@@ -24,7 +26,6 @@ use windows_sys::Win32::System::Threading::GetCurrentProcess;
 use super::port::wide;
 use super::proc::Owned;
 use crate::logon::wipe;
-
 use crate::smb::TARGET;
 
 /// Remove the two public copies left by older versions before mapping.
