@@ -126,6 +126,34 @@ digests.json                   sha256 and size of every entry, always last
 The digests are in a last entry and not in the manifest, so the export hashes
 each file while it writes it and reads no file twice.
 
+C2 (#2687) built both files as types in `src/freeze/base/`. It adds one field
+to the list above: `unpacked_bytes`, the bytes of every entry once unpacked,
+because K7 runs before the unpack and `digests.json` is the last entry. The
+manifest's shape, as `BaseManifest` writes it:
+
+```text
+{"format": 1, "vmlab": "...", "created": "<RFC 3339>", "lab": "...",
+ "commit": "...", "snapshot": "...", "unpacked_bytes": <n>,
+ "machines": [{"name": "...", "kind": "vm" | "container", "arch": "...",
+   "source": "...", "disks": [{"name": "disk0.qcow2", "virtual_size": <n>}],
+   "backing": {"template": {"reference": "<arch>/<name>@<version>",
+                            "variant": "...", "disks": ["<sha256>", ...]}}
+            | {"image": {"digest": "sha256:<hex>"}}}],
+ "volumes": ["..."]}
+```
+
+`digests.json` is `{"entries": [{"path": "...", "sha256": "...", "size": <n>}]}`,
+each path relative and listed once. The parsers read `format` alone first
+and refuse another value by K1 before they read the rest. Fields they do not
+know are ignored, so a later vmlab can add one without a new format. A name
+that becomes a path is one path component (a machine name is a DNS label),
+and a string that can reach a message holds no control character.
+
+The design does not say what an export does with a VM declared on no
+template (`scratch`): its disk has no template under it, so it has no
+backing identity. Format 1 has no form for it, and an export of such a lab
+must refuse until a decision adds one.
+
 ### D3. How each disk is written
 
 The export writes each frozen VM disk as one new qcow2 that holds the freeze
@@ -161,6 +189,7 @@ way to drop its internal snapshots.
 | The generation number and older generations | The import always installs generation 1 |
 | Snapshots other than the freeze point | They live in the frozen files as internal snapshots (D3). Their records are removed from `state.json`, as `worktree_record` does for a clone (`src/labd/freeze_clone.rs:441`) |
 | `timed_out_run` in the record | It names a process tree in a guest that ran on the first machine |
+| Capture intents (`pending_snapshots`) in the record | C2 (#2687): a half-made snapshot of the first machine. The reduced record (`freeze::base::reduced_record`) keeps the freeze point only, marked as the freeze point of generation 1, and refuses a freeze point that is missing or online |
 | The main lab's overlays | They are the work done after the freeze. To export the current state, take an offline snapshot and freeze again first (Q6) |
 | Workspace ledgers (`.vmlab/workspace/<machine>.json`) | They hold host paths and are not part of a freeze (F4) |
 | Logs, sockets, built media, `snapshot-state/` | Working data of the first machine |
@@ -238,6 +267,20 @@ rolling-back executor the freeze uses (`src/freeze/steps.rs`).
 | K6 | This host can run each machine: `vmlab_refusals` for its arch and devices | Refuse, with the list vmlab already prints on `up` |
 | K7 | Free space for the archive's unpacked size, from `base.json` | Refuse. Name the size needed |
 | K8 | Every unpacked entry has the sha256 and the size of `digests.json` | Refuse. Remove the staging directory. The archive is damaged |
+
+C2 (#2687) built K1 to K7 as `freeze::base::check::check`, a pure function
+of the bytes of `base.json` and the facts the daemon gathers: the lab
+(`LabFacts`), the declared machines with the refusals of `vmlab_refusals`
+already computed for each (`DeclaredMachine`), and the store and the image
+cache (`StoreFacts`). An unread manifest is refused by K1 alone. Every other
+failing check is listed in one refusal, in the order of the codes, with the
+archive's lab and commit said once under a K3 or K4. K2 also refuses a
+linked git worktree, which D1 implies and the table does not say. K4 takes a
+declared disk whose size the lab file does not fix (the primary disk of a
+template clone, whose bytes K5 binds) as matching. K5 calls a store template
+"built or imported on this machine" when no pull installed it (its
+`pulled_from` is empty). For a container, "can be pulled" is a fact the
+caller supplies.
 
 A machine that the lab file declares and the archive does not hold is no
 mismatch. It is built from its template on `up`, as §21.2 says for a worktree.
@@ -403,7 +446,7 @@ Three limits on these numbers:
 | Code | Size | Card | Depends on |
 |---|---|---|---|
 | C1 | S | Measure on helios: freeze a real lab, write its newest generation by hand as D3 says, and record `D`, the archive size, and the times for zstd levels and thread counts. Replace the estimates of this document with the numbers | none |
-| C2 | M | The manifest: `base.json` and `digests.json` as types with the format gate, the reduced record, and the checks K1 to K7 as one pure function over the manifest, the declared machines and the store facts (ADR-0003), with tests and a fuzz target | none |
+| C2 | M | Built by #2687. The manifest: `base.json` and `digests.json` as types with the format gate, the reduced record, and the checks K1 to K7 as one pure function over the manifest, the declared machines and the store facts (ADR-0003), with tests and a fuzz target | none |
 | C3 | M | The disk half of an export: collapse one frozen chain into one delta over its template with no internal snapshot and the placeholder backing name, in both image tools, with a test that compares guest-visible content | none |
 | C4 | M | `worktree.export` in the lab daemon: the plan and the archive writer over C2 and C3, the refusals (not frozen, linked worktree, apple-derived), mode `0600` and the warning line | C2, C3 |
 | C5 | L | `worktree.import` in the lab daemon: the bounded unpack, K8, the header checks and the rebind, the install as generation 1, and the main lab built from the freeze, as one step list with undos | C2 |
@@ -425,6 +468,7 @@ Three limits on these numbers:
   - Recommendation: O1a now, O1b as the next card. O1a is the smallest archive
     and reuses the binding of ADR-0017. O1b removes R1 for labs that build
     their own templates. O1c repeats the template in every machine's disk.
+  - Answered 2026-12-17 by the operator: O1a now, and O1b as the next card (C9, #2694).
 - Q2: What does an import do when one machine of the archive does not match the
   lab file (K3, K4)?
   - O2a: Refuse the whole import and list every difference.
@@ -433,16 +477,19 @@ Three limits on these numbers:
   - Recommendation: O2a. A second machine normally has the same commit, so a
     difference is a mistake to show. O2b can give a lab in which half the
     machines are provisioned and half are new, which a domain does not survive.
+  - Answered 2026-12-17 by the operator: O2a.
 - Q3: Is a file the only transport?
   - O3a: A file only. The user moves it.
   - O3b: Also `push` and `pull` of a base through an OCI registry.
   - Recommendation: O3a. A base holds the lab's secrets (F5), and a registry
     makes it easy to publish them by mistake.
+  - Answered 2026-12-17 by the operator: O3a.
 - Q4: Does vmlab encrypt the archive?
   - O4a: No. Mode `0600`, a warning line, and the user encrypts it in transit.
   - O4b: Yes, with a passphrase.
   - Recommendation: O4a. The lab's disks are not encrypted at rest either, and
     a second key format is more to maintain.
+  - Answered 2026-12-17 by the operator: O4a.
 - Q5: Two machines hold the same guest identities after an import (R2). What
   does vmlab do about it?
   - O5a: Nothing more than §21.4 does today, and the manual says it.
@@ -450,9 +497,11 @@ Three limits on these numbers:
     lab does.
   - Recommendation: O5b. The mark in `worktree.json` (D7) makes it one check,
     and it closes the only vmlab path that joins the two copies.
+  - Answered 2026-12-17 by the operator: O5b.
 - Q6: Which state does an export write?
   - O6a: The freeze point of the newest generation only.
   - O6b: Also the main lab's current state, which is in its overlays.
   - Recommendation: O6a. The freeze point is what every worktree lab starts
     from, and it is offline by construction. A user who wants the current state
     takes an offline snapshot and freezes again.
+  - Answered 2026-12-17 by the operator: O6a.
