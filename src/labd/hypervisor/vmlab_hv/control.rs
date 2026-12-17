@@ -3,9 +3,9 @@
 //! power itself off, is it asleep — and the capabilities its handshake
 //! advertised (ADR-0020).
 //!
-//! The protocol client is synchronous, so this holds **two** connections to
-//! the one control socket, as the protocol allows: one carries commands, each
-//! run on the blocking pool, and one is read by a thread of its own for
+//! The synchronous client uses separate connections for general commands
+//! and host USB commands, so a blocking claim or release cannot hold up
+//! lifecycle requests. A dedicated thread reads another connection for
 //! events, which the server broadcasts to every connection. The command
 //! connection's buffered copies of those events are dropped; the event
 //! connection sees every one in order.
@@ -43,21 +43,24 @@ pub(crate) struct HvControl {
     events_closed: watch::Receiver<bool>,
     /// The machine's display socket, for a machine launched with a display.
     display: Option<Arc<HvDisplay>>,
-    /// The ids of hot-plugged devices `device_deleted` has reported gone
-    /// since a detach last asked about them.
-    deleted: watch::Sender<BTreeSet<String>>,
+    hotplug: Option<Arc<HvHotplug>>,
 }
 
 impl HvControl {
-    /// Connect both connections and start reading events. Fails when the
+    /// Connect and start reading events. Fails when the
     /// socket does not answer the handshake — not there yet, or a server
     /// speaking another protocol version.
     pub(crate) async fn connect(socket: &Path) -> Result<Self> {
         let path = socket.to_path_buf();
-        let (commands, events) = tokio::task::spawn_blocking(move || {
+        let (commands, events, usb) = tokio::task::spawn_blocking(move || {
             let commands = Client::connect(&path)?;
             let events = Client::connect(&path)?;
-            Ok::<_, ClientError>((commands, events))
+            let usb = commands
+                .capabilities()
+                .contains(&Capability::Hotplug)
+                .then(|| Client::connect(&path))
+                .transpose()?;
+            Ok::<_, ClientError>((commands, events, usb))
         })
         .await
         .context("vmlab-hv control connect task")?
@@ -117,7 +120,12 @@ impl HvControl {
             asleep,
             events_closed,
             display: None,
-            deleted,
+            hotplug: usb.map(|client| {
+                Arc::new(HvHotplug {
+                    commands: Arc::new(Mutex::new(client)),
+                    deleted,
+                })
+            }),
         })
     }
 
@@ -368,12 +376,7 @@ impl Control for HvControl {
     /// Host USB passthrough (phase 2f), on a machine launched with the
     /// `usbx` controller.
     fn hotplug(&self) -> Option<Arc<dyn Hotplug>> {
-        self.capabilities.contains(&Capability::Hotplug).then(|| {
-            Arc::new(HvHotplug {
-                commands: self.commands.clone(),
-                deleted: self.deleted.clone(),
-            }) as Arc<dyn Hotplug>
-        })
+        self.hotplug.clone().map(|usb| usb as Arc<dyn Hotplug>)
     }
 
     async fn typec_plug(&self, port: u8, plugged: bool) -> Result<()> {
@@ -456,6 +459,10 @@ struct HvHotplug {
 
 #[async_trait::async_trait]
 impl Hotplug for HvHotplug {
+    fn deleted(&self, id: &str) -> bool {
+        self.deleted.borrow().contains(id)
+    }
+
     /// The plan's arguments are QEMU's `usb-host` ones, which the protocol
     /// carries field for field.
     async fn attach_usb(&self, plan: &crate::usb::AttachPlan) -> Result<()> {
@@ -463,14 +470,18 @@ impl Hotplug for HvHotplug {
         command["command"] = "device_add".into();
         let command: Command = serde_json::from_value(command)
             .context("the attach plan is not a vmlab-hv `device_add`")?;
+        // A port reuses its id. Clear the previous generation before sending
+        // the add, as the new device can disappear before the reply arrives.
+        self.deleted.send_modify(|ids| {
+            ids.remove(&plan.device.qdev_id());
+        });
         call(&self.commands, command).await.map(drop)
     }
 
     async fn detach(&self, id: &str, wait: Duration) -> Result<()> {
-        // Forget an earlier unplug of the same id, so only this one counts.
-        self.deleted.send_modify(|ids| {
-            ids.remove(id);
-        });
+        if self.deleted(id) {
+            return Ok(());
+        }
         let mut gone = self.deleted.subscribe();
         let outcome = send(&self.commands, Command::DeviceDel { id: id.into() }).await?;
         match outcome {
@@ -1091,6 +1102,12 @@ mod tests {
         display.show(16, 9, crate::hvdisplay::fake::pattern(16, 9), vec![]);
         display.placeholder();
         input.pointer_to(4, 2).await.unwrap();
+        // The server's input queue merges a pointer move into one the guest
+        // has not taken yet, so let the first reach the sink before the next.
+        eventually("the first pointer move", || {
+            display.inputs.lock().unwrap().len() >= 7
+        })
+        .await;
         // A match from the earlier capture retains its centre after resize.
         input
             .pointer_in_frame(4, 2, img.width(), img.height())
@@ -1177,6 +1194,44 @@ mod tests {
         assert!(err.contains("device_not_found"), "{err}");
     }
 
+    #[tokio::test]
+    async fn powerdown_does_not_wait_for_host_usb_release() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("control.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let entered = started.clone();
+        let (release, blocked) = mpsc::channel();
+        let blocked = Mutex::new(blocked);
+        let server =
+            Server::with_hotplug("fake-hv", vec![Capability::Hotplug], move |command, _| {
+                match command {
+                    Command::DeviceDel { .. } => {
+                        entered.notify_one();
+                        blocked.lock().unwrap().recv().unwrap();
+                        Outcome::Error {
+                            code: ErrorCode::DeviceNotFound,
+                            message: "already gone".into(),
+                        }
+                    }
+                    Command::Powerdown => Outcome::Ok { status: None },
+                    other => panic!("unexpected {other:?}"),
+                }
+            });
+        std::thread::spawn(move || server.serve(listener));
+        let control = HvControl::connect(&socket).await.unwrap();
+        let usb = control.hotplug().unwrap();
+        let bound = Duration::from_secs(5);
+        let detach = tokio::spawn(async move { usb.detach("usbhost-1", bound).await });
+        tokio::time::timeout(bound, started.notified())
+            .await
+            .unwrap();
+        let result = tokio::time::timeout(bound, control.powerdown()).await;
+        release.send(()).unwrap();
+        detach.await.unwrap().unwrap();
+        result.expect("powerdown blocked behind USB").unwrap();
+    }
+
     /// USB passthrough (phase 2f): an attach plan is `device_add` field for
     /// field, a detach is `device_del` that returns once `device_deleted`
     /// names the device — not on another device's — and a device vmlab-hv
@@ -1211,7 +1266,20 @@ mod tests {
                 "hostbus": 3, "hostaddr": 5, "hostport": "1.2",
             }),
         };
+        // A spontaneous deletion survives until the next attach, even
+        // when the watch obtains a fresh capability handle.
+        let mut resets = control.reset_watch().unwrap();
+        (hv.events)(Event::DeviceDeleted {
+            id: plan.device.qdev_id(),
+        });
+        (hv.events)(Event::Reset);
+        tokio::time::timeout(Duration::from_secs(5), resets.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(control.hotplug().unwrap().deleted(&plan.device.qdev_id()));
         hotplug.attach_usb(&plan).await.unwrap();
+        assert!(!hotplug.deleted(&plan.device.qdev_id()));
         assert_eq!(
             hv.seen.recv_timeout(Duration::from_secs(5)).unwrap(),
             Command::DeviceAdd {

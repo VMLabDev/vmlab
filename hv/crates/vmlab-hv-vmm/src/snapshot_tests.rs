@@ -2112,7 +2112,7 @@ fn macos_snapshot_preserves_cpuid_msr_log_and_refuses_changed_tsc_frequency() {
             .unwrap(),
         Outcome::Ok { .. }
     ));
-    shared.ignored_msrs.lock().insert(0x3f8);
+    *shared.ignored_msrs.lock() = std::collections::BTreeSet::from([0x3f8]);
     let mut changed_cpuid = initial.clone();
     changed_cpuid
         .as_mut_slice()
@@ -2147,6 +2147,10 @@ fn macos_snapshot_preserves_cpuid_msr_log_and_refuses_changed_tsc_frequency() {
         .read_slice(&mut byte, GuestAddress(0x9000))
         .unwrap();
     assert_eq!(byte, [42], "frequency rejection changed guest RAM");
+    assert_eq!(
+        *shared.ignored_msrs.lock(),
+        std::collections::BTreeSet::from([0x3f8])
+    );
     cpus[0].1.lock().set_tsc_khz(frequency).unwrap();
     let changed_tsc = kvm_bindings::Msrs::from_entries(&[kvm_bindings::kvm_msr_entry {
         index: 0x10,
@@ -2165,7 +2169,7 @@ fn macos_snapshot_preserves_cpuid_msr_log_and_refuses_changed_tsc_frequency() {
     ));
     assert_eq!(
         *shared.ignored_msrs.lock(),
-        std::collections::BTreeSet::from([0x60d, 0x3f8])
+        std::collections::BTreeSet::from([0x60d])
     );
     assert_eq!(cpus[0].1.lock().get_tsc_khz().unwrap(), frequency);
     let mut observed = kvm_bindings::Msrs::from_entries(changed_tsc.as_slice()).unwrap();

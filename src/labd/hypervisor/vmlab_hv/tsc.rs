@@ -8,6 +8,10 @@ use tokio::process::Command;
 use vmlab_hv_proto::host::HostFacts;
 
 pub(crate) async fn probe_host_hz(binary: &Path) -> Result<u64> {
+    parse_host_hz(&probe_host(binary).await?)
+}
+
+pub(crate) async fn probe_host(binary: &Path) -> Result<Vec<u8>> {
     let output = tokio::time::timeout(
         Duration::from_secs(20),
         Command::new(binary)
@@ -26,7 +30,7 @@ pub(crate) async fn probe_host_hz(binary: &Path) -> Result<u64> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    parse_host_hz(&output.stdout)
+    Ok(output.stdout)
 }
 
 fn parse_host_hz(bytes: &[u8]) -> Result<u64> {
