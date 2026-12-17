@@ -463,9 +463,9 @@ fn create_user(conf_path: &PathBuf, user: &str, pass: &str) -> Result<()> {
     Ok(())
 }
 
-/// Keep the account from changing its own password over SMB1's
-/// `SamOEMChangePassword`, which is no RPC pipe and so is not covered by
-/// `rpc start on demand helpers = no`: a minimum password age of 136 years.
+/// Set a minimum password age of 136 years as a second guard. SMB1's
+/// `SamOEMChangePassword` uses RAP, but modern Samba still opens SAMR
+/// internally and refuses the request when the RPC helpers are disabled.
 /// `pdbedit -a` sets the password at each start whatever the age. Best
 /// effort: a server whose policy could not be written still serves.
 fn forbid_password_change(conf_path: &PathBuf) {
@@ -924,8 +924,9 @@ mod tests {
         std::fs::write(new_dir.join("hello.txt"), b"hi").unwrap();
         std::fs::write(old_dir.join("readme.txt"), b"hi").unwrap();
 
-        let user = super::super::config::current_unix_user().unwrap();
-        let pass = "TestPass123abc";
+        let account = super::super::config::SmbCredentials::load_or_create(&smb_dir).unwrap();
+        let user = account.username;
+        let pass = account.password;
         let share = |name: &str, dir: &PathBuf, smb1| ShareDef {
             name: name.to_string(),
             host_path: dir.clone(),
@@ -971,6 +972,57 @@ mod tests {
                 + &String::from_utf8_lossy(&out.stderr)
         };
         Some((server, smbclient))
+    }
+
+    /// smb-2 N17. A failed client alone could mean it never sent the RAP
+    /// request. Require evidence from the handler and a fresh NT1 login.
+    #[test]
+    fn smb1_refuses_oem_password_change() {
+        use super::super::config::SmbCredentials;
+
+        if which("net").is_none() {
+            eprintln!("SKIP: Samba net not found");
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let Some((server, smbclient)) = smb1_lab(tmp.path()) else {
+            return;
+        };
+        let account = SmbCredentials::load_or_create(&server.config.lab_dir).unwrap();
+        let replacement = SmbCredentials::load_or_create(&tmp.path().join("other")).unwrap();
+        let list = || smbclient("old", &["-m", "NT1"], "ls").contains("readme.txt");
+        assert!(list(), "initial NT1 login failed");
+        let change = Command::new("net")
+            .args(["-s", "/dev/null", "-S", "127.0.0.1", "-p"])
+            .arg(server.listen_port().to_string())
+            .args(["--option=client min protocol=NT1", "--option=client max protocol=NT1"])
+            .arg("-U")
+            .arg(&account.username)
+            .env("PASSWD", &account.password)
+            .args(["rap", "password"])
+            .arg(&account.username)
+            .arg(&account.password)
+            .arg(&replacement.password)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run net rap password");
+        assert!(!change.status.success(), "OEM password change succeeded");
+        let log = std::fs::read_to_string(server.config.log_path()).unwrap();
+        assert!(
+            log.contains("api_SamOEMChangePassword: could not connect to samr"),
+            "missing server-side RAP refusal"
+        );
+        assert!(list(), "original NT1 login failed after RAP request");
+
+        // The refusal happens before the password policy is evaluated.
+        let policy = Command::new("pdbedit")
+            .arg("-s")
+            .arg(server.config.conf_path())
+            .args(["-P", "minimum password age"])
+            .output()
+            .unwrap();
+        assert!(policy.status.success());
+        assert!(String::from_utf8_lossy(&policy.stdout).contains(&u32::MAX.to_string()));
     }
 
     /// docs/reviews/smb.md F4, point 2: Samba's SMB1 server offers the CIFS
