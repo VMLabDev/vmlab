@@ -8,6 +8,7 @@ pub mod daemon;
 pub mod debug;
 pub mod dev;
 mod display_install;
+mod doctor;
 pub mod lab;
 mod lab_move;
 pub mod machine;
@@ -126,6 +127,8 @@ pub enum Command {
     },
     /// Validate the lab file with no side effects
     Validate,
+    /// Check host and local lab prerequisites and suggest fixes
+    Doctor,
     /// Per-VM power control and interaction: start/stop, screenshot, input, OCR
     Vm {
         #[command(subcommand)]
@@ -803,6 +806,7 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
         } => lab::cmd_destroy(discard_guest_changes),
         Command::Status { verbose, json } => lab::cmd_status(verbose, json),
         Command::Validate => validate::cmd_validate().map(|_| ()),
+        Command::Doctor => return doctor::run(),
         Command::Vm { cmd } => match cmd {
             VmCmd::Start { vm, record } => record
                 .requests()
