@@ -888,7 +888,7 @@ password. Only SMB is affected.
 
 The PRD permits shipping 2 first and replacing with 1 later — including a hybrid where the embedded server handles SMB2 shares and `smb1` shares route to smbd; the user surface must not change between strategies.
 
-**XP-era caveat, stated honestly:** XP/2003-era guests carry the legacy agent over COM1 (§7.4), which serves `exec` and `set_time` and no file session, so vmlab's agent-driven mounting applies to them through an exec'd `net use X: \\<gateway>\<share> /user:...` rather than through the file session a modern guest gets; the mount step is the same one the provision script would type. DOS guests have no SMB client worth automating, and stay screen-driven for whatever their template does with the network. The docs should include the XP mount as a worked example.
+**XP-era mounts.** The `windows-xp` and `windows-legacy` profiles require a free drive letter (`X:` or `X:\`) for each SMB share. Validation rejects folder targets. XP/2003-era guests carry the legacy agent over COM1 (§7.4), which runs `net use X: \\<gateway>\<share> /user:...` through `exec`. DOS guests have no SMB client worth automating, and stay screen-driven for whatever their template does with the network.
 
 **Constraints, stated plainly:**
 
@@ -2686,6 +2686,9 @@ Per-machine destroy removes the ledger before deleting disks and fails if
 an existing ledger cannot be removed. A change to either workspace root
 starts a fresh agreement only after any halt, outstanding stop record or
 owed re-seed has cleared. Until then sync stops and preserves the old ledger.
+An unavailable host directory prevents sync from starting. Capture and
+destroy still check the ledger. Restore and worktree clone still record
+the re-seed against the declared host path, resolving existing ancestors.
 
 **There is no resync token, and it costs nothing**, because the list of
 stat-walk triggers — first sync, ledger loss, overflow, post-restore
@@ -3269,6 +3272,11 @@ The pc floppy controller uses 512-byte image sectors. For DMA and programmed
 I/O, the command's data length (DTL) limits the whole transfer when the size
 code N is zero. Otherwise each requested unit counts as `128 << min(N, 7)`
 bytes. A short write preserves the remaining bytes of the image sector.
+
+On q35 with secure OVMF, the VMM reserves 64 MiB at the top of low RAM
+for TSEG. Enabling TSEG always selects that extended size. Online restore
+refuses an incompatible enabled size or SMRAM visibility flags that disagree
+with the saved chipset controls.
 
 **Refusals.** Validation (§5.1), and the lab daemon again before it builds a
 machine and before each start, refuse a machine on vmlab-hv that it cannot run
