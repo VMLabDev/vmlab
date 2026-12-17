@@ -2396,14 +2396,26 @@ impl LabRuntime {
         // this ticket, and the restart then boots nothing behind it.
         self.starts.stop_requested([name]);
         let ticket = self.starts.ticket()?;
-        self.stop_behind_starts(name, force).await?;
-        self.machine(name)?
-            .wait_state(PowerState::Stopped, Duration::from_secs(60))
-            .await
-            .map_err(|_| anyhow!("{name} did not stop for restart"))?;
-        self.start_machine_at(name, Some(output), ticket, StartRefresh::None)
-            .await?;
-        self.run_owed_first_boot(name, output).await
+        // Cancelling a script drops its host call. Keep the stop and the
+        // subsequent boot together even if the caller stops waiting.
+        let lab = Arc::clone(self);
+        let name = name.to_owned();
+        let output = Arc::clone(output);
+        let restart = tokio::spawn(async move {
+            lab.stop_behind_starts(&name, force).await?;
+            lab.machine(&name)?
+                .wait_state(PowerState::Stopped, Duration::from_secs(60))
+                .await
+                .map_err(|_| anyhow!("{name} did not stop for restart"))?;
+            lab.start_machine_at(&name, Some(&output), ticket, StartRefresh::None)
+                .await?;
+            lab.run_owed_first_boot(&name, &output).await
+        });
+        match restart.await {
+            Ok(result) => result,
+            Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+            Err(e) => Err(anyhow!("the restart did not run to its end: {e}")),
+        }
     }
 
     /// Run `name`'s template first boot if it still owes one — the clone's
@@ -4591,6 +4603,7 @@ impl LabRuntime {
                     freeze_point: None,
                     frozen_in: None,
                     hypervisor: m.hypervisor(),
+                    machine_digest: online.then(|| m.description_digest()).flatten(),
                 },
             );
             state.machine_mut(vm_name).pending_snapshots.remove(snap);
@@ -5193,7 +5206,9 @@ impl LabRuntime {
     }
 
     pub async fn snapshots(&self, vm_name: &str) -> Result<Value> {
-        let hypervisor = self.machine(vm_name)?.hypervisor();
+        let machine = self.machine(vm_name)?;
+        let hypervisor = machine.hypervisor();
+        let description = machine.description_digest();
         let state = self.state.lock().await;
         let snaps = state
             .machines
@@ -5213,7 +5228,10 @@ impl LabRuntime {
                     "frozen_in": r.frozen_in,
                     "freeze_point": r.freeze_point,
                 });
-                if let Some(why) = r.hypervisor_refusal(vm_name, &name, hypervisor) {
+                if let Some(why) = r
+                    .hypervisor_refusal(vm_name, &name, hypervisor)
+                    .or_else(|| r.description_refusal(vm_name, &name, description.as_deref()))
+                {
                     entry["unrestorable"] = Value::String(why);
                 }
                 entry
@@ -8707,6 +8725,49 @@ lab "t" {
         );
     }
 
+    #[tokio::test]
+    async fn cancelling_a_script_after_stop_still_finishes_the_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let sh = shared(dir.path());
+        let settle = Hold::new();
+        let a = FakeMachine::held("a", &sh, None, Some(&settle));
+        let b = FakeMachine::new("b", MachineKind::Container, &sh);
+        let lab = lab_of(dir.path(), TWO_DEPENDENT, vec![a.clone(), b]);
+        lab.start_machine("a").await.expect("start");
+
+        let token = tokio_util::sync::CancellationToken::new();
+        let run = tokio::spawn(crate::scripting::run_script_source(
+            lab.clone(),
+            r#"use vmlab
+fn main(lab: Lab) { let r = lab.container("a").expect("container").restart() }
+"#
+            .into(),
+            "restart.ws",
+            dir.path().to_path_buf(),
+            Some(crate::scripting::ScriptOwner::provision("a").cancelled_by(token.clone())),
+            None,
+            Arc::new(|_| {}),
+        ));
+        let timeout = Duration::from_secs(5);
+        tokio::time::timeout(timeout, settle.reached())
+            .await
+            .expect("restart reached the wait after stop");
+        assert_eq!(a.state().await, PowerState::Stopped);
+        token.cancel();
+        let err = tokio::time::timeout(timeout, run)
+            .await
+            .expect("script stopped waiting")
+            .expect("script task")
+            .expect_err("cancelled script completed");
+        assert!(err.is::<crate::scripting::ScriptCancelled>(), "{err:#}");
+
+        settle.release();
+        // The double also pauses our own wait_state call.
+        settle.release();
+        a.wait_state(PowerState::Running, timeout).await.unwrap();
+        assert_eq!(a.starts.load(Ordering::SeqCst), 2);
+    }
+
     /// F21's second half. A `down` requested while a restart is still
     /// stopping the machine invalidates the restart's start ticket, even
     /// while the two stops wait for the same machine lock.
@@ -9687,6 +9748,7 @@ lab "t" {
                     freeze_point: None,
                     frozen_in: None,
                     hypervisor: Machine::hypervisor(&*machine),
+                    machine_digest: None,
                 },
             );
         lab.usb_attach("dev01", "port:1-10", false).await.unwrap();
@@ -9777,6 +9839,7 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
                 freeze_point: Some(1),
                 frozen_in: None,
                 hypervisor: Machine::hypervisor(&*machine),
+                machine_digest: None,
             },
         );
 
@@ -10723,6 +10786,7 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
                     freeze_point,
                     frozen_in: freeze_point.xor(Some(1)),
                     hypervisor: Default::default(),
+                    machine_digest: None,
                 },
             );
         }
@@ -11272,11 +11336,11 @@ lab "t" {
     }
 
     fn smb_redirects_to(services: &super::super::netservices::SegmentServices, port: u16) -> bool {
-        services.rules.lock().unwrap().redirects_onto(
-            std::net::Ipv4Addr::LOCALHOST,
-            crate::config::model::L4Proto::Tcp,
-            Some(port),
-        )
+        services
+            .rules
+            .lock()
+            .unwrap()
+            .has_sourced_target(std::net::Ipv4Addr::LOCALHOST, port)
     }
 
     #[tokio::test]

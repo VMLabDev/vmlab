@@ -12,6 +12,7 @@
 //!   RST/ICMP reply back to the guest, `redirect` DNATs in place.
 
 use crate::sync::LockRecover;
+use std::net::Ipv4Addr;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -191,7 +192,8 @@ impl SegmentServices {
 /// frames. No extra switch port is needed — the gateway already has one.
 ///
 /// `admit` is `None` for a segment with egress. Otherwise only frames to a
-/// host loopback TCP port it lists reach the engine; the rest are dropped,
+/// host loopback TCP port listed for their source MAC reach the engine.
+/// Other frames are dropped,
 /// as they were before a segment without egress had an engine at all.
 ///
 /// Every frame is offered to `router` first: one for a connected peer
@@ -272,7 +274,7 @@ fn is_host_service(frame: &[u8], ports: &[(MacAddr, u16)]) -> bool {
         return false;
     };
     Ipv4View::parse(eth.payload())
-        .filter(|ip| ip.dst() == std::net::Ipv4Addr::LOCALHOST && ip.proto() == IPPROTO_TCP)
+        .filter(|ip| ip.dst() == Ipv4Addr::LOCALHOST && ip.proto() == IPPROTO_TCP)
         .and_then(|ip| TcpView::parse(ip.payload()))
         .is_some_and(|tcp| ports.contains(&(eth.src_mac(), tcp.dst_port())))
 }
@@ -299,15 +301,14 @@ pub fn preinstall_rules(
 }
 
 impl SegmentServices {
-    /// Let `source` reach host loopback TCP `port`, also when the segment has
+    /// Let one guest NIC reach host loopback TCP `port`, also when the segment has
     /// no egress or runs under worktree isolation. The caller installs the
     /// `redirect` that rewrites a gateway address onto it; this only stops
     /// the missing egress, or the engine's host guard, dropping it.
-    pub fn expose_host_service(&self, source: MacAddr, port: u16) {
+    pub fn expose_host_service(&self, mac: MacAddr, port: u16) {
         let mut ports = self.host_services.lock_recover();
-        if !ports.contains(&(source, port)) {
-            ports.push((source, port));
-        }
+        ports.retain(|&(_, p)| p != port);
+        ports.push((mac, port));
     }
 
     pub fn withdraw_host_service(&self, port: u16) {
@@ -413,7 +414,6 @@ fn listen_error(addr: std::net::SocketAddr, e: &std::io::Error) -> String {
 
 #[cfg(test)]
 pub(in crate::labd) mod tests {
-    use std::net::Ipv4Addr;
     use std::time::Duration;
 
     use super::*;
@@ -476,10 +476,13 @@ pub(in crate::labd) mod tests {
     /// Redirect gateway:445 onto `port` on the host's loopback, the way the
     /// lab runtime points a share's segment at its `smbd`.
     fn redirect_445(services: &SegmentServices, port: u16) {
-        services.rules.lock_recover().add_redirect(smb_rule(port));
+        services
+            .rules
+            .lock_recover()
+            .add_redirect(gateway_rule(port));
     }
 
-    fn smb_rule(port: u16) -> RedirectRule {
+    fn gateway_rule(port: u16) -> RedirectRule {
         RedirectRule {
             from: HostPort {
                 ip: GW_IP,
@@ -527,25 +530,34 @@ pub(in crate::labd) mod tests {
     }
 
     #[tokio::test]
-    async fn another_nic_cannot_dial_the_smb_loopback_port() {
+    async fn another_nic_cannot_connect_directly_to_a_machine_service() {
         let owner = MacAddr([2, 0, 0, 0, 0, 11]);
-        let smbd = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
-        let port = smbd.local_addr().unwrap().port();
-        let frame = syn(Ipv4Addr::LOCALHOST, port);
-        assert!(!is_host_service(&frame, &[(owner, port)]));
+        let port = listener.local_addr().unwrap().port();
+        let direct = syn(Ipv4Addr::LOCALHOST, port);
+        assert!(!is_host_service(&direct, &[(owner, port)]));
+        assert!(is_host_service(&direct, &[(GUEST_MAC, port)]));
+
         for isolated in [false, true] {
             let (services, _gw, mut guest) = segment_isolated(true, isolated);
             services
                 .rules
                 .lock_recover()
-                .add_redirect_from(owner, smb_rule(port));
+                .add_redirect_from(owner, gateway_rule(port));
             services.expose_host_service(owner, port);
-            guest.tx.send(frame.clone()).await.unwrap();
+            guest.tx.send(direct.clone()).await.unwrap();
             let flags = first_tcp_flags(&mut guest).await;
-            assert_ne!(flags & crate::net::frame::TCP_RST, 0, "{flags:#x}");
+            assert_ne!(flags & crate::net::frame::TCP_RST, 0, "isolated={isolated}");
+
+            // Even a declared redirect to the same port cannot widen access.
+            redirect_445(&services, port);
+            guest.tx.send(syn(GW_IP, 445)).await.unwrap();
+            let flags = first_tcp_flags(&mut guest).await;
+            assert_ne!(flags & crate::net::frame::TCP_RST, 0, "isolated={isolated}");
         }
+        assert!(!accepted(&listener).await);
     }
 
     /// A share on a segment without `nat` must still reach the lab's `smbd`:
