@@ -402,7 +402,7 @@ impl LabRuntime {
             .filter_map(|e| e.file_name().to_str().map(str::to_string))
             .collect();
         let free_bytes = nix::sys::statvfs::statvfs(&self.lab_local)
-            .map(|s| u64::from(s.blocks_available()) * u64::from(s.fragment_size()))
+            .map(|s| s.blocks_available() * s.fragment_size())
             .unwrap_or(0);
         Ok(crate::freeze::base::check::LabFacts {
             linked_worktree: self.in_linked_worktree(),
