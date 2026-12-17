@@ -50,8 +50,9 @@ has a proptest, quickcheck or other randomised test.
 | T33 | `uhci` | `fuzz/` | #2638 | the PIIX3 UHCI (`vmlab-hv-devices/src/usb/uhci.rs`, through the crate) with the full-speed tablet on port 1 and a keyboard or a hub on port 2, driven by the same kind of script: I/O reads and writes of every width, config writes, guest-memory writes (the frame list, queue heads and TD chains), running time of up to 128 frames a call, pointer input, resets and snapshot round trips; the same oracle as T32 |
 | T34 | `e1000` | `fuzz/` | #2638 | the 82540EM (`vmlab-hv-devices/src/nic/e1000/`, through the crate): MMIO and I/O-window reads and writes, config writes, guest-memory writes (legacy, context and data transmit descriptors with checksum offload and TCP segmentation, receive descriptors and buffers), frames of up to 16 KiB from the switch into the receive path, the link's timers at any time, the carrier, ring tails, resets and snapshot round trips, with the frames it sends taken off its link; the oracle adds that a saved state restores and saves the same bytes |
 | T35 | `virtio_gpu` | `fuzz/` | #2638 | the virtio-gpu device in its 2D mode (`vmlab-hv-devices/src/virtio/gpu/`, through the crate, no renderer) driven by what its transport hands it: features, configuration reads and writes, queue setup and activation checked as `virtio/pci.rs` checks them, kicks, resets, guest-memory writes and whole commands on the control queue (resources, backing lists, scanouts, transfers, flushes, EDID, the cursor queue), the console's reads of the frame and the cursor, size requests, and with or without a display sink and its frame thread; the oracle adds that a saved state restores into the device and into a fresh one, which then save the same bytes when no sink is set |
+| T36 | `worktree_base` | `fuzz/` | #2687 | a worktree base archive's `base.json` and `digests.json` (`src/freeze/base/`): `BaseManifest::parse` with its length bound, the format gate (K1) and the rules of every name that becomes a path and every string that reaches a message, `Digests::parse` with its path rules, and the checks K1 to K7 (`check::check`); the oracle adds that both files write out and read back the same, a manifest is accepted against the facts it describes and refused by K3 by a lab that declares nothing, and an input that does not parse is refused by K1 alone |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34 and T35. The
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34, T35 and T36. The
 bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16, T17 and T18 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
 `agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one`, `apple::udif::fuzzing::one` and `apple::apfs::write::decmpfs_fuzzing::one`, which the tests
 of `vmlab-hv-firmware` (T8, T9, T11, T17, T18) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
@@ -105,6 +106,11 @@ virtio-gpu module cannot be built apart from its renderer. The USB oracle
 does not compare the bytes of two saves: the HID devices and the xHCI's
 interval counters save the time that has passed. `scripts/fuzz-seeds.py`
 writes the same seeds as the tests.
+
+T36's body is `freeze::base::fuzzing::one` (#2687), reached through
+`vmlab::fuzzing` and compiled under `cfg(any(test, fuzzing))`. The test
+`the_fuzz_body_holds_on_its_seeds` of the main crate runs it over the
+checked-in seeds of `fuzz/corpus/worktree_base/`, so the merge bar builds it.
 
 ## 2. The list
 
@@ -211,6 +217,7 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P65 | backing file of a qcow2 header, `qemu-img info` JSON | `src/template/store.rs:837`, `src/template/qimg.rs:358` | no |
 | P66 | version pins against registry tags | `src/template/store.rs:1040`, `:1088`, `:1118` | no |
 | P67 | image `/etc/passwd` and `/etc/group` in the guest init | `guest/cinit/src/users.rs:25`, `:45`, `:62` | no |
+| P85 | worktree base manifest and digests list (#2300), the file another machine wrote | `src/freeze/base/mod.rs` `BaseManifest::parse`, `Digests::parse`, `check.rs` `check` | **yes, T36** |
 
 ### 2.6 Guest agents: input from the host channel
 

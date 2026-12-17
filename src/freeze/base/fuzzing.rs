@@ -11,8 +11,6 @@
 //!   itself, and refused by K3 against a lab that declares nothing;
 //! - an input that does not parse is refused by K1 alone.
 
-use std::collections::BTreeMap;
-
 use super::check::{
     Check, DeclaredDisk, DeclaredMachine, ImageFact, ImportFacts, LabFacts, StoreFacts,
     TemplateFact, check,
@@ -22,8 +20,8 @@ use super::{Backing, BaseManifest, Digests};
 pub fn one(data: &[u8]) {
     match BaseManifest::parse(data) {
         Ok(manifest) => {
-            let again: BaseManifest = serde_json::from_slice(&manifest.to_json())
-                .expect("a parsed manifest reads back");
+            let again: BaseManifest =
+                serde_json::from_slice(&manifest.to_json()).expect("a parsed manifest reads back");
             again.validate().expect("and is valid again");
             assert_eq!(again, manifest, "a manifest round trip");
 
@@ -97,9 +95,6 @@ pub fn facts_of(manifest: &BaseManifest) -> ImportFacts {
                 refusals: Vec::new(),
             })
             .collect(),
-        store: StoreFacts {
-            templates: store.templates,
-            images: store.images.into_iter().collect::<BTreeMap<_, _>>(),
-        },
+        store,
     }
 }

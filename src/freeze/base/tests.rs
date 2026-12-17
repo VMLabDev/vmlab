@@ -1,6 +1,4 @@
-use super::check::{
-    Check, DeclaredDisk, DeclaredMachine, ImageFact, ImportFacts, Refused, check,
-};
+use super::check::{Check, DeclaredDisk, DeclaredMachine, ImageFact, ImportFacts, Refused, check};
 use super::*;
 use crate::config::model::MacAddr;
 use crate::labd::state::{SnapshotRecord, TimedOutRun};
@@ -263,9 +261,7 @@ fn digests_write_and_read_back() {
 
 #[test]
 fn a_digest_entry_names_a_safe_relative_path_once() {
-    let entry = |path: &str, sha: &str| {
-        serde_json::json!({"entries": [{"path": path, "sha256": sha, "size": 1}]})
-    };
+    let entry = |path: &str, sha: &str| serde_json::json!({"entries": [{"path": path, "sha256": sha, "size": 1}]});
     for (path, sha) in [
         ("/etc/passwd", SHA_A),
         ("../x", SHA_A),
@@ -348,8 +344,16 @@ fn the_reduced_record_keeps_the_identity_and_the_freeze_point_only() {
 #[test]
 fn the_reduced_record_refuses_a_missing_or_online_freeze_point() {
     let frozen = frozen_record();
-    assert!(reduced_record(&frozen, "gone").unwrap_err().contains("\"gone\""));
-    assert!(reduced_record(&frozen, "live").unwrap_err().contains("online"));
+    assert!(
+        reduced_record(&frozen, "gone")
+            .unwrap_err()
+            .contains("\"gone\"")
+    );
+    assert!(
+        reduced_record(&frozen, "live")
+            .unwrap_err()
+            .contains("online")
+    );
 }
 
 #[test]
@@ -429,7 +433,10 @@ fn k3_lists_every_machine_that_differs_and_names_the_commit() {
     let r = refused(&manifest(), &f);
     assert_eq!(codes(&r), [Check::K3, Check::K3]);
     let text = r.to_string();
-    assert!(text.contains("\"x86_64/windows-server-2025@26100.1742.9#desktop\""), "{text}");
+    assert!(
+        text.contains("\"x86_64/windows-server-2025@26100.1742.9#desktop\""),
+        "{text}"
+    );
     assert!(text.contains("declares no machine"), "{text}");
     assert!(
         r.commit_note
@@ -472,7 +479,10 @@ fn k4_refuses_an_undeclared_disk_and_another_size() {
     assert_eq!(codes(&r), [Check::K4, Check::K4]);
     let text = r.to_string();
     assert!(text.contains("disk-data.qcow2"), "{text}");
-    assert!(text.contains("64.0 GiB") && text.contains("32.0 GiB"), "{text}");
+    assert!(
+        text.contains("64.0 GiB") && text.contains("32.0 GiB"),
+        "{text}"
+    );
     assert!(r.commit_note.is_some());
 }
 
@@ -490,7 +500,10 @@ fn k5_names_a_missing_template_and_how_to_get_it() {
     let r = refused(&manifest(), &f);
     assert_eq!(codes(&r), [Check::K5]);
     let text = r.to_string();
-    assert!(text.contains("x86_64/windows-server-2025@26100.1742.9#desktop"), "{text}");
+    assert!(
+        text.contains("x86_64/windows-server-2025@26100.1742.9#desktop"),
+        "{text}"
+    );
     assert!(text.contains("vmlab template pull") && text.contains("vmlab template import"));
 }
 
@@ -502,7 +515,10 @@ fn k5_names_a_template_built_here_with_other_bytes_as_such() {
     fact.local = true;
     let r = refused(&manifest(), &f);
     assert_eq!(codes(&r), [Check::K5]);
-    assert!(r.to_string().contains("built or imported on this machine with other bytes"));
+    assert!(
+        r.to_string()
+            .contains("built or imported on this machine with other bytes")
+    );
 
     let fact = f.store.templates.values_mut().next().unwrap();
     fact.local = false;
@@ -533,9 +549,10 @@ fn k5_takes_a_pullable_image_and_refuses_one_that_is_not() {
     let mut f = facts();
     f.store.images.insert(digest.clone(), ImageFact::Pullable);
     assert!(check(&json(&manifest()), &f).is_ok());
-    f.store
-        .images
-        .insert(digest.clone(), ImageFact::Unavailable("the registry is offline".into()));
+    f.store.images.insert(
+        digest.clone(),
+        ImageFact::Unavailable("the registry is offline".into()),
+    );
     let r = refused(&manifest(), &f);
     assert_eq!(codes(&r), [Check::K5]);
     assert!(r.to_string().contains("the registry is offline"));

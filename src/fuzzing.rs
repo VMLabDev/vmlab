@@ -11,10 +11,10 @@ use std::net::Ipv4Addr;
 use ipnet::Ipv4Net;
 
 pub use crate::archive_fuzz::archive;
+use crate::config::model::{BlockRule, HostPort, MacAddr, RedirectRule, SinkholeMode};
 /// A worktree base's `base.json` and `digests.json`, and the checks K1 to
 /// K7 of an import, with the oracle of [`crate::freeze::base::fuzzing`].
 pub use crate::freeze::base::fuzzing::one as worktree_base;
-use crate::config::model::{BlockRule, HostPort, MacAddr, RedirectRule, SinkholeMode};
 use crate::net::dhcp::{DhcpConfig, DhcpServer};
 use crate::net::dns::{DnsAction, DnsServer, DnsZone};
 use crate::net::frame::{

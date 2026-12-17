@@ -67,10 +67,7 @@ pub enum ParseError {
     Malformed { file: &'static str, why: String },
     /// K1: a format this vmlab does not know. `vmlab` is the version that
     /// wrote it, when the manifest names one printable enough to repeat.
-    UnknownFormat {
-        format: u64,
-        vmlab: Option<String>,
-    },
+    UnknownFormat { format: u64, vmlab: Option<String> },
     /// Well-formed JSON whose content breaks a rule of the format.
     Invalid { file: &'static str, why: String },
 }
@@ -79,10 +76,16 @@ impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParseError::TooLarge { file, limit } => {
-                write!(f, "{file} is longer than {limit} bytes, so the archive is damaged")
+                write!(
+                    f,
+                    "{file} is longer than {limit} bytes, so the archive is damaged"
+                )
             }
             ParseError::Malformed { file, why } => {
-                write!(f, "{file} cannot be read ({why}), so the archive is damaged")
+                write!(
+                    f,
+                    "{file} cannot be read ({why}), so the archive is damaged"
+                )
             }
             ParseError::UnknownFormat { format, vmlab } => {
                 let by = match vmlab {
@@ -230,7 +233,9 @@ impl BaseManifest {
             return Err(ParseError::UnknownFormat { format, vmlab });
         }
         let manifest: Self = serde_json::from_slice(bytes).map_err(|e| malformed(FILE, e))?;
-        manifest.validate().map_err(|why| ParseError::Invalid { file: FILE, why })?;
+        manifest
+            .validate()
+            .map_err(|why| ParseError::Invalid { file: FILE, why })?;
         Ok(manifest)
     }
 
@@ -372,7 +377,9 @@ impl TemplateBacking {
             ));
         }
         if !self.disks.iter().all(|d| sha256_hex(d)) {
-            return Err(format!("{who}: a template disk digest is not 64 lowercase hex digits"));
+            return Err(format!(
+                "{who}: a template disk digest is not 64 lowercase hex digits"
+            ));
         }
         Ok(())
     }
@@ -539,14 +546,14 @@ fn text(what: &str, s: &str, max: usize) -> Result<(), String> {
 /// One path component the import may create: printable, bounded, no
 /// separator, and not `.` or `..`.
 fn component(what: &str, s: &str) -> Result<(), String> {
-    let ok = text_ok(s, MAX_NAME_BYTES)
-        && s != "."
-        && s != ".."
-        && !s.contains(['/', '\\']);
+    let ok = text_ok(s, MAX_NAME_BYTES) && s != "." && s != ".." && !s.contains(['/', '\\']);
     if ok {
         Ok(())
     } else {
-        Err(format!("{what} name {:?} is not one path component", shown(s)))
+        Err(format!(
+            "{what} name {:?} is not one path component",
+            shown(s)
+        ))
     }
 }
 

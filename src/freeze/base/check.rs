@@ -152,8 +152,11 @@ pub fn check(base_json: &[u8], facts: &ImportFacts) -> Result<Accepted, Refused>
     let manifest = BaseManifest::parse(base_json)?;
     let mut refusals = Vec::new();
     lab(&facts.lab, &mut refusals);
-    let declared: BTreeMap<&str, &DeclaredMachine> =
-        facts.declared.iter().map(|d| (d.name.as_str(), d)).collect();
+    let declared: BTreeMap<&str, &DeclaredMachine> = facts
+        .declared
+        .iter()
+        .map(|d| (d.name.as_str(), d))
+        .collect();
     for m in &manifest.machines {
         if let Some(d) = declaration(m, declared.get(m.name.as_str()).copied(), &mut refusals) {
             disks(m, d, &mut refusals);
@@ -232,7 +235,11 @@ fn lab(lab: &LabFacts, out: &mut Vec<Refusal>) {
     if !lab.running.is_empty() {
         refuse(format!(
             "{} running ({}); run `vmlab down` first",
-            if lab.running.len() == 1 { "a machine is" } else { "machines are" },
+            if lab.running.len() == 1 {
+                "a machine is"
+            } else {
+                "machines are"
+            },
             lab.running.join(", ")
         ));
     }
@@ -246,9 +253,17 @@ fn lab(lab: &LabFacts, out: &mut Vec<Refusal>) {
     if !lab.with_disks.is_empty() {
         refuse(format!(
             "{} a disk ({}); run `vmlab destroy` first, which discards {}",
-            if lab.with_disks.len() == 1 { "a machine has" } else { "machines have" },
+            if lab.with_disks.len() == 1 {
+                "a machine has"
+            } else {
+                "machines have"
+            },
             lab.with_disks.join(", "),
-            if lab.with_disks.len() == 1 { "it" } else { "them" },
+            if lab.with_disks.len() == 1 {
+                "it"
+            } else {
+                "them"
+            },
         ));
     }
 }
@@ -328,7 +343,10 @@ fn backing(m: &BaseMachine, store: &StoreFacts, out: &mut Vec<Refusal>) {
                 Some(v) => format!("{}#{v}", t.reference),
                 None => t.reference.clone(),
             };
-            match store.templates.get(&(t.reference.clone(), t.variant.clone())) {
+            match store
+                .templates
+                .get(&(t.reference.clone(), t.variant.clone()))
+            {
                 None => format!(
                     "vm \"{}\" is a delta over template {shown}, which the template store does \
                      not hold. Get the same bytes: `vmlab template pull` it from the registry it \
@@ -376,11 +394,7 @@ fn backing(m: &BaseMachine, store: &StoreFacts, out: &mut Vec<Refusal>) {
 
 /// Two digest chains, either maybe `sha256:`-prefixed, compared without case.
 fn same_disks(a: &[String], b: &[String]) -> bool {
-    let norm = |d: &String| {
-        d.strip_prefix("sha256:")
-            .unwrap_or(d)
-            .to_ascii_lowercase()
-    };
+    let norm = |d: &String| d.strip_prefix("sha256:").unwrap_or(d).to_ascii_lowercase();
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| norm(x) == norm(y))
 }
 
@@ -405,4 +419,3 @@ impl From<ParseError> for Refused {
         }
     }
 }
-
