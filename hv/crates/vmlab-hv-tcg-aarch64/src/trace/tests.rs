@@ -67,7 +67,10 @@ fn a_data_abort_at_zero_writes_the_blocks_and_loads_before_it() {
     for jit in [false, true] {
         let mut cpu = guest(jit, SPEC);
         let stop = cpu.run(1000);
-        assert!(matches!(stop, Stop::Hypercall { .. }), "jit {jit}: {stop:?}");
+        assert!(
+            matches!(stop, Stop::Hypercall { .. }),
+            "jit {jit}: {stop:?}"
+        );
         assert_eq!(cpu.state.system.regs[reg::FAR_EL1], 0, "jit {jit}");
         assert_eq!(cpu.state.system.regs[reg::ESR_EL1] >> 26, 0x25, "jit {jit}");
         let trace = cpu.trace().unwrap();
@@ -78,14 +81,20 @@ fn a_data_abort_at_zero_writes_the_blocks_and_loads_before_it() {
             vec![BASE, BASE + 4, BASE + 4, BASE + 0xc, VECTORS + 0x200],
             "jit {jit}"
         );
-        let loads: Vec<_> = trace.loads().map(|kept| (kept.block, kept.access)).collect();
+        let loads: Vec<_> = trace
+            .loads()
+            .map(|kept| (kept.block, kept.access))
+            .collect();
         assert_eq!(loads.len(), 1, "jit {jit}: {loads:?}");
         assert_eq!(loads[0].0, 4);
         assert_eq!(
             (loads[0].1.address, loads[0].1.bytes, loads[0].1.value),
             (CELL, 8, 0)
         );
-        let stores: Vec<_> = trace.stores().map(|kept| (kept.block, kept.access)).collect();
+        let stores: Vec<_> = trace
+            .stores()
+            .map(|kept| (kept.block, kept.access))
+            .collect();
         assert_eq!(stores.len(), 1, "jit {jit}");
         assert_eq!((stores[0].1.address, stores[0].1.value), (CELL, 0));
         assert!(cpu.jit_enabled() == jit);

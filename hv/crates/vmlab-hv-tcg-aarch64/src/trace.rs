@@ -133,7 +133,11 @@ impl std::str::FromStr for Spec {
     /// is a number, or `<region>+<offset>`.
     fn from_str(text: &str) -> Result<Self, String> {
         let mut spec = Self::default();
-        for part in text.split(',').map(str::trim).filter(|part| !part.is_empty()) {
+        for part in text
+            .split(',')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+        {
             let (key, value) = part
                 .split_once('=')
                 .ok_or_else(|| format!("{part:?} is not key=value"))?;
@@ -287,9 +291,10 @@ impl Trace {
                 access,
             };
             if access.write {
-                if watched.iter().any(|&address| {
-                    address.wrapping_sub(access.address) < u64::from(access.bytes)
-                }) && self.watch_lines < WATCH_LINES
+                if watched
+                    .iter()
+                    .any(|&address| address.wrapping_sub(access.address) < u64::from(access.bytes))
+                    && self.watch_lines < WATCH_LINES
                 {
                     self.watch_lines += 1;
                     self.reports.push(format!(

@@ -430,7 +430,16 @@ fn the_trace_regions_are_the_segments_at_their_slid_addresses() {
     let file = testing::kernel_collection(LINK, &program(), 2);
     let kc = boot_set::kernel_collection(&file).unwrap();
     for slide in [0, 5 * BLOCK] {
-        let stage = stage(&kc.image, &[], &[], &super::super::tree(&desc), RAM, "", slide).unwrap();
+        let stage = stage(
+            &kc.image,
+            &[],
+            &[],
+            &super::super::tree(&desc),
+            RAM,
+            "",
+            slide,
+        )
+        .unwrap();
         let regions = super::trace_regions(&kc.image, &stage);
         let names: Vec<&str> = regions.iter().map(|region| region.name.as_str()).collect();
         assert_eq!(names, ["__TEXT", "__TEXT_EXEC", "__DATA"]);
