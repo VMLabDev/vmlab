@@ -788,7 +788,7 @@ mod usb_tests {
             let live = Arc::downgrade(&lost);
             let handler = ControlHandler::with_usb_opener(
                 vm.handle(),
-                Arc::new(move |_, _| Ok(Box::new(FakeHostDevice { lost: lost.clone() }))),
+                Arc::new(move |_, _, _| Ok(Box::new(FakeHostDevice { lost: lost.clone() }))),
             );
             for id in ["one", "two"] {
                 assert_eq!(
