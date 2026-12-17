@@ -230,7 +230,7 @@ be dropped.
   2. NT1 is refused on every share that did not ask for it: such a share
      gets a `preexec` (a `/bin/sh -c` line) that fails unless `%R` (the dialect of the session) is
      SMB2 or newer, with `preexec close = yes`. `ntlm auth` is
-     `ntlmv2-only` in `smb.conf`. The NTLMv1 and LM acceptance moved to
+     `ntlmv2-only` in `smb.conf`. The NTLMv1 acceptance moved to
      `smb.NT1.conf` beside it, read through `include = .../smb.%R.conf`:
      `smbd` reads its configuration again after the dialect is chosen, so
      only an NT1 session gets it. Proof 2 was written as "cannot pass with
@@ -439,9 +439,10 @@ No proving test, or not a fault by itself.
   surrounding whitespace or a final backslash. The regression test
   `samba_cannot_trim_or_continue_a_host_path` also covers internal spaces
   and a final forward slash.
-- N6. `lanman auth = yes` and `client lanman auth = yes` (`:249-250`) do
-  nothing useful. The password has 24 characters, so no LM hash exists, and
-  the second directive is a client setting.
+- N6. Fixed by card #2646. The NT1 include permits NTLMv1 without
+  either LANMAN directive. The 24-character password has no LM hash,
+  and client settings do not apply to the server.
+  `conf_protocol_floor_toggles_on_smb1` checks the entire override.
 - N7. Inside the guest the password is in the `HKLM\...\Run` value, in
   `C:\Users\Public\Desktop\vmlab-shares.cmd`, and in the argv of `mount` and
   `mount_smbfs` while they run (`src/smb/mount.rs`). Every user of the
