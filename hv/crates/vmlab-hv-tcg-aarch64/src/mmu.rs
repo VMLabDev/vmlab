@@ -1022,6 +1022,9 @@ pub struct Mmu {
     /// ASID and nothing else (card J10): an entry of the jump cache is
     /// tagged with its ASID, as an entry of the TLB is, and stays.
     spaces: u64,
+    /// The flushes of every entry of the TLB (`flush`), for the measurement
+    /// of MR5 (phase macos-m1, card MC6).
+    flushes: u64,
     /// What the memory named its host pages when the entries took theirs
     /// (`Memory::host_mapping`).
     mapping: Option<(u64, u64)>,
@@ -1058,6 +1061,7 @@ impl Mmu {
             asid: controls.asid(),
             changes: 0,
             spaces: 0,
+            flushes: 0,
             mapping: None,
             fast: None,
             pan: state.pan,
@@ -1151,6 +1155,12 @@ impl Mmu {
             self.flush();
             self.mapping = mapping;
         }
+    }
+
+    /// The count of flushes of the whole TLB since the MMU was made.
+    #[inline]
+    pub fn flushes(&self) -> u64 {
+        self.flushes
     }
 
     /// The count of changes of the translation (`changes`).
@@ -1579,6 +1589,7 @@ impl Mmu {
     /// Drop every entry of every regime.
     pub fn flush(&mut self) {
         self.changes += 1;
+        self.flushes += 1;
         self.pan_dirty = false;
         for tlb in &mut self.tlbs {
             tlb.flush();

@@ -421,6 +421,9 @@ mod p2 {
                         let counted = if counting { 2 } else { 0 };
                         [first, 0, (PATTERN & pmu::COUNTER_MASK) + counted]
                     }
+                    // The counter alias (card MC6) reads the machine's
+                    // counter, which is 0 here, and takes no write.
+                    (Some(_), _) if row.encoding == CNTVCT_ALIAS => [0, UNDEFINED, 0],
                     // `L2C_ERR_STS` from the page's value, whose bit 56
                     // makes its two fault bits clear on a write of 1 (card
                     // Z22): the pattern's are set, and they read clear.
@@ -889,7 +892,9 @@ mod p2 {
             data
         }
 
-        fn run_image(id: usize) -> Vec<u64> {
+        /// What the image stored, and the counts of card MC6 (MR5): the
+        /// `genter` and `gexit` that ran and the TLB flushes they caused.
+        fn run_image(id: usize) -> (Vec<u64>, [u64; 3]) {
             let f = m1_cores();
             let mut state = State::reset_as(PROGRAM, model(id));
             state.system.regs[reg::VBAR_EL1] = BASE;
@@ -921,12 +926,15 @@ mod p2 {
             }
             let unknown: Vec<String> = cpu.unknown.iter().map(ToString::to_string).collect();
             assert!(unknown.is_empty(), "{unknown:?}");
+            assert!(cpu.tlb_flushes() >= cpu.gxf_flushes);
+            let counts = [cpu.gxf_entries, cpu.gxf_exits, cpu.gxf_flushes];
             let stored = (cpu.state.x(10) - OUT) as usize / 8;
             let bytes = cpu.memory.bytes();
             let at = (OUT - BASE) as usize;
-            (0..stored)
+            let results = (0..stored)
                 .map(|n| u64::from_le_bytes(bytes[at + n * 8..at + n * 8 + 8].try_into().unwrap()))
-                .collect()
+                .collect();
+            (results, counts)
         }
 
         /// What a probe of the rights `rights` (read 1, write 2, execute 4)
@@ -939,7 +947,7 @@ mod p2 {
         fn the_sixteen_values_of_sprr_give_their_rights_at_el1_and_gl1_and_genter_and_gexit_keep_every_bank()
          {
             for id in [0, 4] {
-                let results = run_image(id);
+                let (results, [entries, exits, flushes]) = run_image(id);
                 assert_eq!(results.len(), 16 * 6 + 7 + 5, "core {id}");
                 let (mut el_faults, mut gl_faults) = (0, 0);
                 for value in 0..16 {
@@ -972,6 +980,13 @@ mod p2 {
                     [0, 0, 0xff00_0000_4002_0a00, gl_faults, el_faults],
                     "core {id}"
                 );
+                // Each `genter` ran, and each fault at GL1 came back to GL1
+                // through a `gexit` of its handler beside the `gexit` of each
+                // entry. Only a change of the level flushed the TLB, whose
+                // entries hold the rights of one level (card MC6, MR5).
+                assert!(entries > 0, "core {id}");
+                assert_eq!(exits, entries + gl_faults, "core {id}");
+                assert_eq!(flushes, 2 * entries, "core {id}");
             }
         }
     }
@@ -1295,4 +1310,62 @@ fn the_rows_of_the_trace_are_stored_and_stop_at_a_read_before_a_write() {
         assert_eq!(m1.register(0, &el2, row.encoding, None), Some(5));
         assert!(lines.lock().is_empty(), "{}", row.name);
     }
+}
+
+/// `CNTVCT_ALIAS_EL0` under `apple-m1` (card MC6, mark TR): the machine's
+/// counter with `CNTVOFF_EL2` taken off outside the regime of EL2, as
+/// `CNTVCT_EL0` reads it; a count that moves, read-only, and no stop. The
+/// counts and the offset are made up.
+#[test]
+fn the_counter_alias_reads_the_machine_counter_with_the_virtual_offset() {
+    use vmlab_hv_tcg_aarch64::sysreg::reg;
+    let now = Arc::new(AtomicU64::new(0x1234_5678));
+    let clock = now.clone();
+    let m1 = Cores::with_model(
+        Model::AppleM1,
+        (0..MAX_CPUS)
+            .map(|_| Arc::new(CoreFiq::new(Arc::new(Line::default()))))
+            .collect(),
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+    );
+    let (lines, stop) = recorder();
+    m1.set_stop(stop);
+    let mut el2 = State::reset_at_el2(0x8_0000_4000, model(0));
+    el2.system.regs[reg::CNTVOFF_EL2] = 0x1000;
+    let mut el1 = el2.clone();
+    el1.context.el = 1;
+    let mut el0 = el2.clone();
+    el0.context.el = 0;
+    assert_eq!(
+        CNTVCT_ALIAS,
+        vmlab_hv_tcg_aarch64::sysreg::encoding(3, 4, 15, 10, 6)
+    );
+    for id in [0, 4] {
+        // In the regime of EL2 the whole count, at EL1 the offset behind.
+        assert_eq!(m1.register(id, &el2, CNTVCT_ALIAS, None), Some(0x1234_5678));
+        assert_eq!(m1.register(id, &el1, CNTVCT_ALIAS, None), Some(0x1234_4678));
+    }
+    // It counts with the machine's counter: no stored value.
+    now.store(0x2_0000_0000, Ordering::SeqCst);
+    assert_eq!(
+        m1.register(0, &el2, CNTVCT_ALIAS, None),
+        Some(0x2_0000_0000)
+    );
+    assert_eq!(
+        m1.register(4, &el1, CNTVCT_ALIAS, None),
+        Some(0x1_ffff_f000)
+    );
+    // An offset past the count wraps, as CNTVCT_EL0 does.
+    now.store(0x10, Ordering::SeqCst);
+    assert_eq!(
+        m1.register(0, &el1, CNTVCT_ALIAS, None),
+        Some(0x10u64.wrapping_sub(0x1000))
+    );
+    // Read-only, and not at EL0.
+    assert_eq!(m1.register(0, &el2, CNTVCT_ALIAS, Some(5)), None);
+    assert_eq!(m1.register(0, &el0, CNTVCT_ALIAS, None), None);
+    // A read before any write is no stop: its value is not a reset value.
+    assert!(lines.lock().is_empty(), "{:?}", lines.lock());
+    // Not a register of the CPU of the bring-up.
+    assert_eq!(cores(1).mrs(0, CNTVCT_ALIAS), None);
 }

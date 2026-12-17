@@ -192,6 +192,17 @@ impl EmulatedVcpu {
     pub(crate) fn report_boot_counts(&self, instructions: bool) {
         if instructions {
             eprintln!("boot instructions: {} {}", self.id, self.cpu.instructions);
+            // The guarded level and the TLB (phase macos-m1, card MC6, MR5).
+            if self.cpu.gxf_entries != 0 {
+                eprintln!(
+                    "boot gxf: {} entries {} exits {} flushes {} of {} tlb flushes",
+                    self.id,
+                    self.cpu.gxf_entries,
+                    self.cpu.gxf_exits,
+                    self.cpu.gxf_flushes,
+                    self.cpu.tlb_flushes()
+                );
+            }
         }
         if let Some(counts) = &self.cpu.block_counts {
             eprintln!("boot block counts: {} {counts:?}", self.id);

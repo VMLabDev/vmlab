@@ -5533,6 +5533,13 @@ pub struct Cpu<M> {
     pub instructions: u64,
     /// Blocks translated since the CPU was made.
     pub translations: u64,
+    /// The `genter` and `gexit` that ran since the CPU was made, and the
+    /// flushes of the whole TLB that they caused (phase macos-m1, card MC6,
+    /// MR5): the guarded level changes the SPRR rights that the entries
+    /// hold.
+    pub gxf_entries: u64,
+    pub gxf_exits: u64,
+    pub gxf_flushes: u64,
     /// The host time that the translations took, in nanoseconds.
     pub translation_ns: u64,
     /// The blocks that the CPU translated, by the physical address and the
@@ -5678,6 +5685,9 @@ impl<M: Memory> Cpu<M> {
             exceptions: 0,
             instructions: 0,
             translations: 0,
+            gxf_entries: 0,
+            gxf_exits: 0,
+            gxf_flushes: 0,
             translation_ns: 0,
             translated: FastSet::default(),
             block_counts: None,
@@ -6290,14 +6300,27 @@ impl<M: Memory> Cpu<M> {
         Ok(())
     }
 
+    /// The flushes of the whole TLB since the CPU was made (card MC6, MR5).
+    pub fn tlb_flushes(&self) -> u64 {
+        self.side.mmu.flushes()
+    }
+
     /// An Apple instruction of GXF at `pc` (phase asahi N22, card Z18):
     /// `genter`, `gexit` and `at_as1elx`. `false`: `word` is none of them,
     /// or it is undefined here, and nothing ran.
     fn gxf(&mut self, word: u32, pc: u64) -> Result<bool, Stop> {
         use crate::gxf::{AT_AS1ELX, GENTER, GEXIT};
         let ran = match word {
-            GEXIT => crate::gxf::gexit(&mut self.state),
-            _ if word & !0x1f == GENTER => crate::gxf::genter(&mut self.state, pc, word & 0x1f),
+            GEXIT => {
+                let ran = crate::gxf::gexit(&mut self.state);
+                self.gxf_exits += u64::from(ran);
+                ran
+            }
+            _ if word & !0x1f == GENTER => {
+                let ran = crate::gxf::genter(&mut self.state, pc, word & 0x1f);
+                self.gxf_entries += u64::from(ran);
+                ran
+            }
             _ if word & !0x1f == AT_AS1ELX && self.state.context.el != 0 => {
                 let rt = (word & 0x1f) as usize;
                 let address = if rt == 31 { 0 } else { self.state.x(rt) };
@@ -6316,8 +6339,10 @@ impl<M: Memory> Cpu<M> {
             _ => false,
         };
         if ran {
+            let flushes = self.side.mmu.flushes();
             self.side.mmu.set_pan(self.state.pan);
             self.side.mmu.sync(&self.state);
+            self.gxf_flushes += self.side.mmu.flushes() - flushes;
             self.clear_exclusive();
             // A change of the level is a point where the CPU sees new code.
             self.settle();
