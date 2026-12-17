@@ -2288,6 +2288,57 @@ async fn a_booting_guest_that_ignores_acpi_is_stopped_through_its_agent() {
     assert_eq!(exit.status, "exit status: 0", "the agent shut it down");
 }
 
+/// Card #2698: a template build verifies the agent with a handshake of its
+/// own and seals at once. The build template records no sealed agent and
+/// the guest has no ACPI shutdown (a Raspberry Pi), so when the readiness
+/// poller had not yet seen the agent, the stop plan had no agent rung, went
+/// to the quit rung and the seal was refused. The handshake counts as the
+/// agent's answer.
+#[tokio::test(start_paused = true)]
+async fn a_seal_right_after_the_first_handshake_asks_the_agent() {
+    let dirs = Dirs::new();
+    let (vm, hv) = vm(
+        &dirs,
+        r#"vm "mac" { template = "scratch" arch = "x86_64" profile = "macos" disk = 10GiB }"#,
+        Script {
+            runs: vec![Run {
+                agent_answers_after: Some(Duration::from_millis(2500)),
+                agent_journal: true,
+                ignores_powerdown: true,
+                ..Run::forever()
+            }],
+            ..Script::healthy()
+        },
+    );
+    let parts = vm.template();
+    vm.set_template(TemplateParts {
+        resolved: parts.resolved.clone(),
+        backing: parts.backing.clone(),
+        disk_size: parts.disk_size,
+        first_boot: None,
+        agent_version: None,
+        logins: Vec::new(),
+        variant: None,
+        template_vars: None,
+        template_m1n1: None,
+        template_macos: None,
+    });
+    assert!(!vm.template().resolved.acpi_shutdown);
+    crate::qemu::tsc::write_pin(&vm.dirs.tsc_pin(), 3_000_000_000).expect("pin");
+    let (cbs, mut observed) = callbacks();
+    start_vm(&vm, cbs).await.expect("start");
+    // Between two probes of the readiness poller, as the build's verify is.
+    tokio::time::sleep(Duration::from_millis(2600)).await;
+    vm.agent().await.expect("the agent answers its handshake");
+    assert!(!vm.is_agent_up().await, "the poller has not seen it yet");
+
+    let result = crate::template::build::shutdown_for_seal(&vm).await;
+
+    result.expect("the seal ends at the agent rung");
+    assert_eq!(hv.journal(), ["agent shutdown"]);
+    assert_eq!(observed.exit().await.status, "exit status: 0");
+}
+
 /// A forced stop skips the graceful rungs outright. That is the whole of the
 /// flag's contract: a caller who says `force` is saying "I am not waiting for
 /// this guest", and a machine wedged mid-boot has no agent and no ACPI to
