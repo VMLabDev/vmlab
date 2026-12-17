@@ -525,6 +525,8 @@ the redacted description: it is never on an argv or in a file.
 
 **The host.** XNU reads Intel MSRs KVM does not emulate, and KVM injects a #GP for each unless the `kvm` module's `ignore_msrs` is on — on an AMD host that is every boot. So `up` warns for a macOS VM (its profile's family, or `apple_smc` resolved on) running on QEMU under KVM when `/sys/module/kvm/parameters/ignore_msrs` is not `Y`, naming the fix: `options kvm ignore_msrs=1 report_ignored_msrs=0` in a file under `/etc/modprobe.d`, and `echo 1 | sudo tee /sys/module/kvm/parameters/ignore_msrs` until the next boot. It is a warning, not a refusal; the guest then faults during boot. vmlab-hv needs no module parameter: for a macOS guest it answers the MSRs in `hv/docs/macos-msrs.md` itself, and every other unknown MSR still faults.
 
+An online snapshot restores the set of MSR indices that vmlab-hv had logged at capture. An index first seen after capture can be logged again after restore. A guest reset keeps the current set.
+
 ---
 
 ## 6. Templates

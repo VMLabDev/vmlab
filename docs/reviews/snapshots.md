@@ -340,10 +340,10 @@ Severity words: **data loss**, **crash** (of the VM or a host process),
 These have no test that I can name with confidence, or they are choices and
 not faults.
 
-- N1. `restore_kernel_state` adds the saved `ignored-msrs` to the live set
-  and does not replace it (`hv/crates/vmlab-hv-vmm/src/snapshot.rs:1038-1041`).
-  After a load the set is the union of both moments. I did not read how the
-  set changes what the guest sees.
+- N1. **Fixed in #2652.** `restore_kernel_state` replaces the live
+  `ignored-msrs` set with the saved history. The macOS control socket test
+  checks that a rejected load keeps the live set and a successful load
+  restores only the saved indices. This affects logging only.
 - N2. **Fixed in #2560.** A load streams the vmstate in pieces of one
   data record (`format::StreamReader`) and holds no copy of the stream.
   Previously, a load read the whole vmstate into one buffer
