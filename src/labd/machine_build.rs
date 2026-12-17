@@ -119,15 +119,61 @@ pub(crate) fn local_template(
     }
 }
 
+/// Whether `vm` names a store template that the store holds no version of
+/// (#2712). Such a VM is built unbound, as a pending registry pull is, so
+/// the lab daemon still starts — `worktree import` and `template import`
+/// are what put the template there. Its start binds the template, or
+/// refuses with [`missing_store_template`].
+pub(crate) fn store_template_absent(vm: &Vm, store: &TemplateStore) -> bool {
+    let TemplateRef::Store {
+        arch,
+        name,
+        version,
+        ..
+    } = &vm.template
+    else {
+        return false;
+    };
+    match store.versions_of(arch, name) {
+        Ok(versions) => match version {
+            None => versions.is_empty(),
+            Some(pin) => crate::template::store::resolve_version_pin(&versions, pin).is_none(),
+        },
+        Err(_) => false,
+    }
+}
+
+/// The refusal of the start of a VM whose store template is not in the
+/// store, naming the template and the ways to get it (#2712).
+pub(crate) fn missing_store_template(vm: &Vm) -> anyhow::Error {
+    crate::proto::CommandError::not_found(format!(
+        "vm \"{}\" cannot start: template {} is not in the template store. Build it, \
+         `vmlab template pull` it from a registry, or `vmlab template export` it on a machine \
+         that holds it and `vmlab template import` it here",
+        vm.name, vm.template
+    ))
+    .into()
+}
+
 /// Build one VM, and the download it is waiting on when its registry
-/// template is not in the store yet. Never downloads.
+/// template is not in the store yet. Never downloads. A VM whose store
+/// template is absent is built unbound, with no pull to wait on.
 pub(super) async fn build_vm(
     cx: &BuildContext<'_>,
     vm_cfg: &Vm,
     state: &mut LabState,
 ) -> Result<(Arc<VmInstance>, Option<PullJob>)> {
-    let local =
-        local_template(vm_cfg, cx.store).with_context(|| format!("vm \"{}\"", vm_cfg.name))?;
+    let local = match local_template(vm_cfg, cx.store) {
+        Err(_) if store_template_absent(vm_cfg, cx.store) => {
+            tracing::info!(
+                "vm \"{}\": template {} is not in the store; its start will refuse until it is",
+                vm_cfg.name,
+                vm_cfg.template
+            );
+            None
+        }
+        found => found.with_context(|| format!("vm \"{}\"", vm_cfg.name))?,
+    };
     let mut pending = None;
     let (backing, meta, variant, disk_size, (template_vars, template_m1n1, template_macos)) =
         if let Some(resolved) = local {
