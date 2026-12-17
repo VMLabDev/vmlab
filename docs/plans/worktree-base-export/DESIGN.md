@@ -292,6 +292,10 @@ this design is silent:
   freeze` keeps it, and `vmlab worktree thaw` removes it with the file.
 - An imported main lab refuses a `connect {}` peer on `up` (Q5, O5b), in
   its own words (`IsolationPlan::refusal`).
+- Step 3's rebind found that `vmlab-disk`'s `rebase -u` opened the old
+  backing chain, which `qemu-img rebase -u` never does, so it failed on the
+  placeholder that names no file. It now opens the image without its chain
+  (`Qcow2Image::open_unchained`), with an S2 test against `qemu-img`.
 
 ### D8. The checks of an import, and what a mismatch does
 
