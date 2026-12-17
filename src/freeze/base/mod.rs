@@ -558,7 +558,7 @@ fn component(what: &str, s: &str) -> Result<(), String> {
 }
 
 /// A relative archive path of safe components.
-fn archive_path(path: &str) -> Result<(), String> {
+pub(crate) fn archive_path(path: &str) -> Result<(), String> {
     if path.is_empty() || path.len() > MAX_PATH_BYTES {
         return Err("an entry path is empty or too long".into());
     }
