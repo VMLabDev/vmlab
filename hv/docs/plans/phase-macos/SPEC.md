@@ -96,7 +96,8 @@ host config, and lift the refusal.
   machine. This applies only where the machine's MSR policy says `ignore`, so
   every other machine keeps faulting.
 - **Snapshots.** The CPU model, the TSC pin and the logged-MSR set ride the
-  snapshot. A restore under a different TSC frequency is refused, as phase 2
+  snapshot. Loading replaces the live log history with the saved set.
+  A restore under a different TSC frequency is refused, as phase 2
   already does.
 
 ### Devices (`vmlab-hv-devices`) and firmware
@@ -221,7 +222,7 @@ host config, and lift the refusal.
   The passing S1 regression
   `macos_snapshot_preserves_cpuid_msr_log_and_refuses_changed_tsc_frequency`
   sets `IA32_TSC` to `1 << 60` and verifies rollback on restore, restoration
-  of CPUID and the pinned frequency, and preservation of the union of logged
+  of CPUID and the pinned frequency, and exact restoration of the saved
   MSR indices. It also verifies that a changed destination TSC frequency is
   rejected before guest RAM changes. This synthetic evidence does not
   establish cross-reboot behavior. Measure and record that behavior during
