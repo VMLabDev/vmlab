@@ -489,12 +489,12 @@ struct ShareMounts {
 /// has not settled yet is said as still being tried. A machine whose report
 /// a provision or playbook already waited for and printed is not repeated.
 ///
-/// Past the hold `up` goes on waiting for a machine while one of its shares
-/// is mounting without a fault ([`MountReport::mounting_without_fault`]):
-/// Windows' SMB client still starting, or a step in flight that has not
-/// failed. Its retry window bounds that wait, and when it ends the share is
-/// mounted or named with its reason, never left unmounted with no word
-/// (#2300).
+/// A machine with a share mounting without a fault when the hold runs out
+/// ([`MountReport::mounting_without_fault`]: Windows' SMB client still
+/// starting, or a step in flight that has not failed) is waited for until
+/// its mount task ends, whatever its steps meet after that: each step's
+/// retry window bounds the wait, and at its end every share is mounted or
+/// named with its reason, never left unmounted with no word (#2300).
 async fn report_share_mounts(
     mounts: Vec<ShareMounts>,
     hold: Duration,
@@ -512,16 +512,10 @@ async fn report_share_mounts(
                  take minutes to start after its first boot\n",
                 m.machine
             ));
-            while m.report.mounting_without_fault() {
-                if tokio::time::timeout(MOUNT_PROGRESS_POLL, &mut m.task)
-                    .await
-                    .is_ok()
-                {
-                    finished = true;
-                    break;
-                }
-            }
-            if finished && m.report.lines(&m.machine, true).is_empty() {
+            // An abort (the machine stopped) ends the wait as well.
+            let _ = (&mut m.task).await;
+            finished = true;
+            if m.report.lines(&m.machine, true).is_empty() {
                 output(format!("\"{}\": shares mounted\n", m.machine));
             }
         }
@@ -530,10 +524,6 @@ async fn report_share_mounts(
         }
     }
 }
-
-/// How often `up`, waiting past its hold for a share mounting without a
-/// fault, looks again at whether one has turned up.
-const MOUNT_PROGRESS_POLL: Duration = Duration::from_secs(1);
 
 /// The error a cancelled download fails with. A distinct type so the pull
 /// paths can tell a cancellation from a transport failure and report the
@@ -9765,6 +9755,33 @@ lab "t" {
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].contains("\"win\": waiting for its shares to mount"));
         assert_eq!(lines[1], "\"win\": shares mounted\n");
+    }
+
+    /// Once `up` waits, it waits for the end of the mount task, through a
+    /// failure after the client started too. Seen live on helios: the first
+    /// `cmdkey` after the Workstation service started timed out, the next
+    /// attempt passed, and the share mounted 70 seconds later.
+    #[tokio::test(start_paused = true)]
+    async fn up_waits_through_a_failure_after_the_smb_client_started() {
+        let (lines, took) = report_past_a_warm_up(Duration::from_secs(120), |r| {
+            r.attempt_failed(
+                Some("data"),
+                0,
+                Duration::from_secs(30),
+                "exec `cmdkey /add:10.0.0.1` timed out after 30s",
+            );
+        })
+        .await;
+        assert!(took >= Duration::from_secs(120), "returned after {took:?}");
+        assert!(lines[0].contains("\"win\": waiting for its shares to mount"));
+        // The task here ends at that failure, so the share is reported as
+        // the task left it, never as still being tried.
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[1].starts_with("WARNING: \"win\": share \"data\" was not mounted"),
+            "{lines:?}"
+        );
+        assert!(!lines[1].contains("still retrying"), "{lines:?}");
     }
 
     /// And when the share never mounts, `up` ends naming it and the reason.
