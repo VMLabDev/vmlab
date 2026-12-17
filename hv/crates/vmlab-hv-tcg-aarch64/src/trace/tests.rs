@@ -134,6 +134,7 @@ fn a_trigger_that_does_not_match_writes_nothing() {
     for spec in [
         "class=0x24",
         "far=8",
+        "far_below=0",
         "pc=text+0x10",
         "pc=nowhere+0x14",
         "count=0",
@@ -144,6 +145,14 @@ fn a_trigger_that_does_not_match_writes_nothing() {
             assert!(cpu.take_trace_reports().is_empty(), "{spec}, jit {jit}");
         }
     }
+    // A bound of FAR above the fault's address matches (card #2723).
+    let mut cpu = guest(false, "class=0x25,far_below=0x4000");
+    cpu.run(1000);
+    assert!(
+        cpu.take_trace_reports()
+            .iter()
+            .any(|line| line.starts_with("trace 1 of 1: exception class 0x25")),
+    );
     // Without a trigger, the first exception writes the rings.
     let mut cpu = guest(false, "");
     cpu.run(1000);
@@ -254,13 +263,23 @@ fn the_spec_parses_its_keys_and_refuses_others() {
     assert_eq!(spec.stores, Spec::default().stores);
     assert_eq!(spec.class, Some(0x25));
     assert_eq!(spec.far, Some(Place::At(0)));
+    assert_eq!(spec.far_below, None);
+    let bound: Spec = "far_below=0x4000".parse().unwrap();
+    assert_eq!(bound.far_below, Some(0x4000));
     assert_eq!(spec.pc, Some(Place::In("__TEXT_EXEC".into(), 0x719f8c)));
     assert_eq!(spec.count, 2);
     assert_eq!(
         spec.watch,
         vec![Place::In("__DATA".into(), 0x10), Place::At(0x1000)]
     );
-    for bad in ["blocks", "class=0x40", "speed=1", "far=zero", "pc=a+b"] {
+    for bad in [
+        "blocks",
+        "class=0x40",
+        "speed=1",
+        "far=zero",
+        "far_below=low",
+        "pc=a+b",
+    ] {
         assert!(bad.parse::<Spec>().is_err(), "{bad}");
     }
 }

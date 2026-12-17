@@ -107,7 +107,10 @@ impl Running {
         let log_file = std::fs::File::create(&hv_log).unwrap();
         let mut child = Machine(
             Command::new(hv_binary())
-                .env("VMLAB_HV_LOG", "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::sep=info")
+                .env(
+                    "VMLAB_HV_LOG",
+                    "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::sep=info",
+                )
                 .arg("--machine")
                 .arg(&machine)
                 .arg("--control")

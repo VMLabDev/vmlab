@@ -251,7 +251,13 @@ impl Mailbox {
     /// off its queue.
     pub fn read_word(&mut self, offset: u64) -> u32 {
         let high = offset & 4 != 0;
-        let half = |value: u64| if high { (value >> 32) as u32 } else { value as u32 };
+        let half = |value: u64| {
+            if high {
+                (value >> 32) as u32
+            } else {
+                value as u32
+            }
+        };
         match offset & !4 {
             _ if offset == A2I_CONTROL => self.state.a2i.control(),
             _ if offset == I2A_CONTROL => self.state.i2a.control(),

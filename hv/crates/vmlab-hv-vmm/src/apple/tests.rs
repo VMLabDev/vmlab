@@ -503,7 +503,10 @@ fn the_sep_block_is_in_the_map_and_answers_the_one_request_on_the_bus() {
     use vmlab_hv_devices::apple::sep::{self, SepMessage};
     let dir = tempfile::tempdir().unwrap();
     let desc = description(dir.path());
-    assert!(tree(&desc).at("/arm-io/sep").is_none(), "not in our own tree");
+    assert!(
+        tree(&desc).at("/arm-io/sep").is_none(),
+        "not in our own tree"
+    );
     let expect = model_map(&desc)
         .into_iter()
         .find(|expect| expect.path == "/arm-io/sep")

@@ -211,7 +211,10 @@ fn an_offset_between_two_registers_is_no_register_of_64_bits() {
 #[test]
 fn the_a2i_control_keeps_bit_0_and_nothing_else_of_a_write() {
     let (mut mailbox, _) = wired();
-    mailbox.write_word(A2I_CONTROL, CONTROL_ENABLE | CONTROL_EMPTY | CONTROL_FULL | 0x8000);
+    mailbox.write_word(
+        A2I_CONTROL,
+        CONTROL_ENABLE | CONTROL_EMPTY | CONTROL_FULL | 0x8000,
+    );
     assert_eq!(
         mailbox.read_word(A2I_CONTROL),
         CONTROL_ENABLE | CONTROL_EMPTY
@@ -233,7 +236,8 @@ fn the_a2i_control_keeps_bit_0_and_nothing_else_of_a_write() {
 
 #[test]
 fn a_section_from_before_the_words_restores() {
-    let old = r#"{"a2i":{"messages":[],"msg0":5},"i2a":{"messages":[{"msg0":7,"msg1":2}],"msg0":0}}"#;
+    let old =
+        r#"{"a2i":{"messages":[],"msg0":5},"i2a":{"messages":[{"msg0":7,"msg1":2}],"msg0":0}}"#;
     let (mut mailbox, _) = wired();
     mailbox.restore(serde_json::from_str(old).unwrap());
     mailbox.write(A2I_SEND1, 3);

@@ -62,8 +62,14 @@ fn the_fields_of_a_message_are_those_of_the_open_format() {
 #[test]
 fn at_reset_both_queues_say_empty_and_the_enable_bit_is_clear() {
     let mut sep = Sep::new("apple/sep");
-    assert_eq!(read32(&mut sep, M + mailbox::A2I_CONTROL), mailbox::CONTROL_EMPTY);
-    assert_eq!(read32(&mut sep, M + mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
+    assert_eq!(
+        read32(&mut sep, M + mailbox::A2I_CONTROL),
+        mailbox::CONTROL_EMPTY
+    );
+    assert_eq!(
+        read32(&mut sep, M + mailbox::I2A_CONTROL),
+        mailbox::CONTROL_EMPTY
+    );
     assert_eq!(receive_words(&mut sep), None);
     // A read of the empty queue reads 0, as words and as a register.
     assert_eq!(read32(&mut sep, M + mailbox::I2A_RECV0), 0);
@@ -88,7 +94,10 @@ fn the_kernel_sets_bit_0_of_the_a2i_control_and_reads_it_back() {
     assert_eq!(sep.counts(), (0, 0));
     // A write of the other bits changes nothing.
     write32(&mut sep, M + mailbox::A2I_CONTROL, mailbox::CONTROL_FULL);
-    assert_eq!(read32(&mut sep, M + mailbox::A2I_CONTROL), mailbox::CONTROL_EMPTY);
+    assert_eq!(
+        read32(&mut sep, M + mailbox::A2I_CONTROL),
+        mailbox::CONTROL_EMPTY
+    );
 }
 
 #[test]
@@ -145,7 +154,10 @@ fn the_request_as_two_registers_of_64_bits_gets_the_same_reply() {
     let mut sep = Sep::new("apple/sep");
     let request = message(ROM_ENDPOINT, 3, ROM_INVALIDATE_HMAC, 0, 0);
     sep.write(M + mailbox::A2I_SEND0, &request.encode().to_le_bytes());
-    assert_eq!(read32(&mut sep, M + mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
+    assert_eq!(
+        read32(&mut sep, M + mailbox::I2A_CONTROL),
+        mailbox::CONTROL_EMPTY
+    );
     sep.write(M + mailbox::A2I_SEND1, &0u64.to_le_bytes());
     assert_eq!(read32(&mut sep, M + mailbox::I2A_CONTROL), 0);
     // And read as two registers: the second takes it.
@@ -154,7 +166,10 @@ fn the_request_as_two_registers_of_64_bits_gets_the_same_reply() {
         message(ROM_ENDPOINT, 3, ROM_INVALIDATE_HMAC_DONE, 0, 0)
     );
     assert_eq!(read64(&mut sep, M + mailbox::I2A_RECV1), 0);
-    assert_eq!(read32(&mut sep, M + mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
+    assert_eq!(
+        read32(&mut sep, M + mailbox::I2A_CONTROL),
+        mailbox::CONTROL_EMPTY
+    );
 }
 
 #[test]
@@ -184,7 +199,10 @@ fn every_other_message_is_logged_and_gets_no_reply() {
         assert_eq!(sep.counts(), (0, index as u64 + 1));
         assert_eq!(sep.last_unanswered(), Some(other));
         // The SEP took it: A2I never fills with what it does not answer.
-        assert_eq!(read32(&mut sep, M + mailbox::A2I_CONTROL), mailbox::CONTROL_EMPTY);
+        assert_eq!(
+            read32(&mut sep, M + mailbox::A2I_CONTROL),
+            mailbox::CONTROL_EMPTY
+        );
     }
     // The one request is still answered after them.
     send_words(
@@ -277,7 +295,10 @@ fn a_reset_empties_both_queues_and_clears_the_enable_bit() {
         0,
     );
     sep.reset().unwrap();
-    assert_eq!(read32(&mut sep, M + mailbox::A2I_CONTROL), mailbox::CONTROL_EMPTY);
+    assert_eq!(
+        read32(&mut sep, M + mailbox::A2I_CONTROL),
+        mailbox::CONTROL_EMPTY
+    );
     assert_eq!(receive_words(&mut sep), None);
 }
 
@@ -288,7 +309,10 @@ fn replies_that_the_guest_never_reads_fill_i2a_and_the_next_is_lost() {
     for _ in 0..mailbox::DEPTH + 1 {
         send_words(&mut sep, request, 0);
     }
-    assert_eq!(read32(&mut sep, M + mailbox::I2A_CONTROL), mailbox::CONTROL_FULL);
+    assert_eq!(
+        read32(&mut sep, M + mailbox::I2A_CONTROL),
+        mailbox::CONTROL_FULL
+    );
     assert_eq!(sep.counts(), (mailbox::DEPTH as u64, 0));
     let mut read = 0;
     while receive_words(&mut sep).is_some() {
