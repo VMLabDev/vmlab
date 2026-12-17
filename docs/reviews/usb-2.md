@@ -446,8 +446,9 @@ established, or are not faults against the specification.
   Detected or USB Transaction Error. An OUT transfer is acknowledged with the
   whole TD length whatever `actual_length` says (`usb/host/mod.rs:408`,
   `usb/xhci.rs:1088`).
-- N16. While a host transfer is in flight, each poll walks the TD again and
-  copies its OUT data out of guest memory again before the backend answers
+- N16. **Fixed by #2673.** xHCI polls pending OUT requests before reading
+  guest payloads. Previously, while a host transfer was in flight, each poll walked the TD again and
+  copied its OUT data out of guest memory again before the backend answered
   `Nak` (`usb/xhci.rs:1027-1044`). A 1 MiB OUT TD on a slow device is copied
   once for each millisecond it takes, and once more for each doorbell write.
   F11 bounded the ring reads and left the data buffers outside the limit by
@@ -471,7 +472,9 @@ established, or are not faults against the specification.
   after the open and the claims, and `device_del` after the device is back on
   the host, both of which block in the kernel. During that time no other
   command of that VM is served. F17 is the case where this hangs a stop.
-- N20. One host transfer needs one poll to be collected, so an isochronous
+- N20. **Fixed by #2673.** The host queues isochronous IN and OUT URBs
+  and retires them in order. Transfer errors leave the endpoint running.
+  Previously one host transfer needed one poll to be collected, so an isochronous
   endpoint passes at most one TD for each millisecond. A high-speed endpoint
   with an interval of 125 microseconds gets an eighth of its packets. Isochronous OUT
   answers `Stall` (`usb/host/mod.rs:887-890`) and halts an endpoint type that

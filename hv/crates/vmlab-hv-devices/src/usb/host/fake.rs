@@ -149,6 +149,15 @@ impl FakeUsbFs {
         fake
     }
 
+    pub fn with_iso_out() -> Self {
+        let mut descriptors = FAKE_DESCRIPTORS.to_vec();
+        let at = descriptors.iter().position(|&b| b == 0x83).unwrap();
+        descriptors[at] = 3;
+        let fake = Self::new();
+        fake.shared().lock().descriptors = Some(descriptors);
+        fake
+    }
+
     /// A fake whose isochronous IN endpoint 0x83 is high-bandwidth:
     /// `wMaxPacketSize` 0x1400, three packets of 1024 bytes per microframe.
     pub fn with_high_bandwidth_iso() -> Self {
