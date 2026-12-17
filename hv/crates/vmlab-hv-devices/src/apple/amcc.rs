@@ -16,20 +16,26 @@
 //!
 //! **What the model does.** The block is the aperture of [`M1`]:
 //! `plane-count` planes `plane-stride` apart, and a broadcast register past
-//! them.
+//! them. The trace of the 13.5 kernel up to its next stop (MS1b) reads the
+//! lower and the upper limit of each of the four planes, once each, before
+//! any write, and touches nothing else of the block: those reads are TR
+//! (they return the reset value 0, as no iBoot ran). The other parts follow
+//! the description that the reading gives, are TR by the same reading, and
+//! wait for a trace that uses them.
 //!
 //! - In each plane, the four CTRR registers of `amcc-ctrr-a` (the lower
 //!   and upper limits, the enable and the lock) keep what is written (TR).
+//!   They read 0 at reset.
 //! - Once a plane's lock register holds the lock value under its mask, the
 //!   four CTRR registers of that plane keep their values and drop a write
 //!   (TR): the lock is one-way until a reset.
 //! - Each plane's cache status reads the value of `cache-status-reg-value`
 //!   under its mask, the state the kernel waits for, and drops a write
 //!   (TR).
-//! - The broadcast register keeps what is written (TR). It changes nothing
-//!   else: the trace shows no use of it beyond the write.
+//! - The broadcast register keeps what is written (TR), and changes
+//!   nothing else: no trace shows what a write of it does.
 //! - Any other offset reads 0, drops a write, and its first access is
-//!   logged: no register is made up beyond what the trace touches.
+//!   logged: no register is made up beyond what the reading names.
 //! - An access is to the 32-bit register that holds its first byte; the
 //!   registers are 32 bits wide (the masks of the reading), and an access
 //!   of 8 bytes is two registers, low first.

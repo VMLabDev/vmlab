@@ -432,3 +432,132 @@ region, and the kernel's panic at the MS1 stop is text in RAM.
   ci::apple-assets` passed (37 tests), before the work and after it. No
   `vmlab-hv` of the work folder runs. The extracted files and the scripts
   stay on helios under `/home/vmlab/src/stc/b1765`.
+
+## MS1b (card #2684): the lock-regs fill, the lock block, and the next stop
+
+Q1 was answered O1 (overseer mails 1551, 1736, 1737, 1746): take the names
+and values that iBoot leaves on a real M1. The reading is of m1
+(MacBookPro17,1, board J293, accepted in place of a J274 with the rework
+risk the design names), under macOS 26.6 (25G72), with `ioreg`, the
+`/chosen/lock-regs` subtree only, on 2026-12-17. Its values are register
+offsets, masks and limits of the memory controller, no identity value, so
+they stand in the code and here. A reading from a 13.7.8 boot is to check
+them later.
+
+- **The fill (V3p).** 22 rows in the boot stage
+  (`vmlab-hv-vmm/src/apple/macos_tree.rs`): the 11 properties of
+  `/chosen/lock-regs/amcc` (`aperture-count` 1, `aperture-phys-addr`
+  `0x2_0000_0000` as 64 bits, `aperture-size` `0x104000`, `plane-count` 4,
+  `plane-stride` `0x40000`, the broadcast register at `0x10000c` with mask
+  and value 1, the cache status at `0x1c00` with mask `0x1f` and value 0)
+  and the 11 of `amcc-ctrr-a` (the lower limit at `0x680` and the upper at
+  `0x684`, both mask `0xffffffff`, the enable at `0x688` and the lock at
+  `0x68c`, both mask and value 1, `page-size-shift` 14), each a 32-bit
+  integer but the aperture's address. The values live once, in
+  `vmlab_hv_devices::apple::amcc::M1`, which both the rows and the machine
+  read. The 26.6 tree's `amcc-ctrr-b` to `-d`, which have only a name and
+  which the 13.5 file lacks, are not added. On the 13.5 file the fills now
+  write 50 properties (28 before), with 3 pending and 42 zeroed as before.
+- **The lock block.** `vmlab-hv-devices/src/apple/amcc.rs`, placed at the
+  aperture, `0x104000` bytes. Each of the four planes keeps what is written
+  to its lower and upper limit, enable and lock, and a plane whose lock
+  holds the lock value drops every later write of those four until a
+  reset. The cache status reads the value of the fill and drops a write.
+  The broadcast register keeps what is written and does nothing else. Any
+  other offset reads 0, drops a write and is logged on its first access.
+  The block is in the machine's snapshot as a section that older snapshots
+  lack (it resets). Every part is TR (MN5, HM4): no public text describes
+  these registers.
+- **The tests.** Unit tests on a made-up layout (`amcc/tests.rs`: storing,
+  the lock, the cache status, the broadcast register, an unnamed offset,
+  the snapshot) and on a made-up tree (`macos_tree/tests.rs`: the 22 rows
+  and their sizes, the phandle kept, no node made). At S1 the test kernel
+  of MC3 prints both nodes as the boot stage filled them and drives plane
+  1 of the block: the lower limit keeps what was written before the lock
+  and drops the write after it, and the cache status reads 0 after a write
+  (`s1_apple_macos.rs`). No value of an Apple file is in a test.
+
+### The boot
+
+F5 on helios on 2026-12-17, as the account vmlab, in the work folder
+`b2684`. `git status --porcelain` was empty and `just ci::apple-assets`
+passed (38 tests) before the work. The four members of the restore image
+that MS1 names were read into `b2684/set`, mode 0400. The release build of
+vmlab-hv at the commit `bba9987b1` ran the description of MS1's final run:
+`apple-m1`, 8 vCPUs, 8 GiB, the four files, `stop_at_unknown = true`, `-v
+serial=3`, no disk. The machine ran 10 seconds and was paused, and the
+registers of core 0 and the panic region were read through the debug port
+(T8). The same result came from the run at the commit `9e1cfdf52`, which
+has the same code of vmlab-hv.
+
+- **The lock-regs panic is passed.** The kernel reads the lower and the
+  upper limit of each of the four planes, eight reads, once each, and
+  makes no other access to the block: no write, no read of the enable, the
+  lock or the cache status, no write of the broadcast register. Each read
+  is before any write and returns the reset value 0, since no iBoot
+  programmed the block. The panic on `aperture-count` at
+  `amcc_rorgn_ppl.c:185` does not come.
+- **The next stop.** 38.7 ms of host time after the first of those reads
+  the kernel panics, takes its debugger trap at EL2, and stays in its last
+  loop at `virt_base + 0x25e7f34` with every interrupt masked, waiting for
+  a debugger that does not come. Core 0 alone ran: the other seven ran no
+  instruction. The panic text in the panic region of V3o, its first line
+  with the two times left out:
+
+  ```
+  panic(cpu 0 caller <address>): Non-monotonic time: dispatch at <dispatch>, runnable at <runnable> @sched_prim.c:3723
+  ```
+
+  The kernel's scheduler found a thread made runnable at a time later than
+  the time it dispatched it. `<dispatch>` is the machine's 24 MHz counter
+  about 0.65 seconds after the entry. `<runnable>` equals the reset value
+  of the row `CNTVCT_ALIAS_EL0` (`S3_4_C15_C10_6`) of the E core, which
+  `rows.rs` takes from the Asahi page "System Register Dumps" (W1): a
+  stored read-only row that holds the moment of that dump and never counts.
+  The log shows core 0 reading `CNTVCT_ALIAS_EL0`; it reads no other
+  register of the page that it had not read in MS1.
+- **The cause, checked by a scratch build.** A build of the scratch clone
+  `b2684/dev`, not committed, where reads of `CNTVCT_ALIAS_EL0` and
+  `S3_4_C15_C10_5` return the machine's counter, passes this panic. That
+  run stops at a later panic, a kernel data abort (`ESR` class data abort,
+  a translation fault at level 1) at address 0, with eight first reads at
+  offset `0x40090` of eight blocks in `0x2_1004_0000` to `0x2_1134_0000`
+  that no device decodes just before it. It is named here as the input of
+  the next card, not analysed.
+- **The CPU rows.** No P2 stop: the stop mode found no new register before
+  the panic (ST1 none).
+
+### F5 step 2 after the work
+
+After the last run, at the commit `bba9987b1` in `co/card-2684`: `git
+status --porcelain` was empty, and `just ci::apple-assets` passed (38
+tests). No `vmlab-hv` of the work folder runs. The extracted files, the
+traces, the scripts and the scratch clone stay on helios under
+`/home/vmlab/src/stc/b2684`.
+
+### Questions for the operator
+
+- **Q4. The counter alias.** `CNTVCT_ALIAS_EL0` is a stored row with the
+  frozen value of a dump, and the kernel of 13.5 takes it as a time. The
+  options:
+  - **O1.** Make the row read the machine's counter, as m1n1's name for it
+    says it is an alias of `CNTVCT_EL0`, in a card of MC6 (the CPU under the
+    kernel), marked TR, with the data abort above as that card's next stop.
+    Recommended: the scratch build shows that it is enough for this panic.
+  - **O2.** Leave the row, and stop the path here.
+  Whether `S3_4_C15_C10_5`, which has the same dump value and no public
+  name, is the physical alias is not shown: the kernel did not read it
+  before this stop.
+- **Q5. The limits that iBoot programs.** The kernel reads the CTRR limits
+  of each plane before it writes them. On a real Mac iBoot has most likely
+  programmed them by then (*from memory*), and the reading of the tree does
+  not hold their values: they are registers, not properties. Here they
+  read 0, and the kernel goes on. The options:
+  - **O1.** Keep 0 until a trace shows a check that depends on them, and
+    then ask again. Recommended.
+  - **O2.** Let the boot stage program limits of its own from the layout of
+    the kernel collection. Not recommended: no public text says which
+    region iBoot covers, so the values would be made up.
+- **Q6. The 13.7.8 reading.** The fill is the 26.6 reading. When the
+  reading from a 13.7.8 boot comes, a difference in any of the 22 values
+  is one change of `amcc::M1`; the tests do not depend on the values.
