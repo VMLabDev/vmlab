@@ -11100,8 +11100,13 @@ lab "l" {
                     .write(&elsewhere);
             let root = scratch.join("lab");
             std::fs::create_dir_all(&root).unwrap();
+            // A container built for real needs its hardware.
+            let source = IMPORT_LAB.replace(
+                "image = \"registry.example/web:1\"",
+                "image = \"registry.example/web:1\"\n    profile = \"container\"",
+            );
             let config =
-                crate::config::load_lab_source(IMPORT_LAB, "<test>", &root).expect("lab source");
+                crate::config::load_lab_source(&source, "<test>", &root).expect("lab source");
             let (tx, _rx) = tokio::sync::broadcast::channel(64);
             let events = Arc::new(super::super::events::EventLog::new("l", tx).unwrap());
             let lab = LabRuntime::build(config, events, &ProfileSet::shipped().unwrap())
