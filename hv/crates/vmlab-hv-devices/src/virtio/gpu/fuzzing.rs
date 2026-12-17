@@ -383,10 +383,10 @@ mod tests {
         // answer it asks for: display info, OK for the 2D commands, EDID.
         let used: u16 = memory.read_obj(GuestAddress(0x3002)).unwrap();
         assert_eq!(used, 8);
-        for (head, answer) in [0x1101u32, 0x1100, 0x1100, 0x1100, 0x1100, 0x1100, 0x1104, 0x1100]
-            .into_iter()
-            .enumerate()
-        {
+        let answers = [
+            0x1101u32, 0x1100, 0x1100, 0x1100, 0x1100, 0x1100, 0x1104, 0x1100,
+        ];
+        for (head, answer) in answers.into_iter().enumerate() {
             let at = REQUESTS + head as u64 * 0x1000 + 0x800;
             let kind: u32 = memory.read_obj(GuestAddress(at)).unwrap();
             assert_eq!(kind, answer, "the answer of command {head}");
