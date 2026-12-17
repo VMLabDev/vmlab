@@ -374,7 +374,8 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
                     format!("share name \"{}\": {problem}", share.name.escape_debug()),
                 ));
             }
-            if let Some(problem) = share_guest_problem(&share.guest, family) {
+            let target_problem = share_guest_problem(&share.guest, family, profile_name.as_deref());
+            if let Some(problem) = target_problem {
                 issues.push(Issue::at(share.span, format!("share guest path {problem}")));
             }
             // Whatever the transport: `auto` can land on SMB, and a virtiofs
@@ -1797,10 +1798,19 @@ fn guest_path_problem(path: &str, family: Option<GuestOs>) -> Option<String> {
 /// is: an absolute path, or on Windows a drive letter (`S:`), which is mapped
 /// with `net use` (§7.5). A relative path would be made and mounted under the
 /// agent's working directory.
-fn share_guest_problem(guest: &str, family: Option<GuestOs>) -> Option<String> {
+fn share_guest_problem(
+    guest: &str,
+    family: Option<GuestOs>,
+    profile: Option<&str>,
+) -> Option<String> {
     let drive = crate::smb::mount::is_drive_letter(guest);
     match family {
         Some(GuestOs::Windows) if drive => None,
+        Some(os) if crate::smb::guest_os_hint(os, profile) == crate::smb::OsHint::WindowsXp => {
+            Some(format!(
+                "must be a drive letter (like S:) for XP-era SMB mappings, got \"{guest}\""
+            ))
+        }
         Some(GuestOs::Windows) => guest_path_problem(guest, family).map(|_| {
             format!(
                 "must be a drive letter (`S:`) or an absolute drive-letter path (`C:\\…`), got \
@@ -4150,6 +4160,17 @@ lab "l" {{
         };
         let linux = r#"profile = "linux""#;
         let windows = r#"profile = "windows-11""#;
+        for profile in [r#"profile = "windows-xp""#, r#"profile = "windows-legacy""#] {
+            for guest in [r"C:\\share", "C:/share"] {
+                let es = share_errs(guest, profile);
+                assert_eq!(es.len(), 1, "{guest:?} with {profile:?} → {es:#?}");
+                assert!(es[0].contains("must be a drive letter"), "{es:#?}");
+            }
+            for guest in ["Z:", r"z:\\"] {
+                let es = share_errs(guest, profile);
+                assert!(es.is_empty(), "{guest:?} with {profile:?} → {es:#?}");
+            }
+        }
         for (guest, profile) in [
             ("mnt/src", linux),
             ("", linux),
