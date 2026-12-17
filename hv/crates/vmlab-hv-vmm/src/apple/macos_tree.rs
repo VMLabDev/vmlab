@@ -1124,6 +1124,7 @@ pub mod testing {
                 &[map::DOCKCHANNEL, map::DOCKCHANNEL_IRQ],
                 &[],
             ))
+            .with(device("sep", map::SEP, &[]))
             .with(device("pmgr", map::PMGR, &[]))
             .with(device("wdt", map::WDT, &[map::WDT_IRQ as u32]))
             .with(device("dart-dcp", map::DCP_DART, &[]))
