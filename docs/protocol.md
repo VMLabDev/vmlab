@@ -122,6 +122,8 @@ the code is the contract.
 | `snapshot.list` | `machine: String` | `cli` | One machine's snapshots. |
 | `worktree.freeze` | `snapshot: String` | `cli` | Freeze the stopped lab at the offline snapshot `snapshot` on every machine, as the next generation worktree labs clone from (PRD §21.1). |
 | `worktree.thaw` | `drop_online_snapshots: bool` | `cli` | Fold the freeze back into the stopped main lab's disks and unlock its earlier snapshots (PRD §21.3). Refused while any worktree lab backs onto it. `drop_online_snapshots` gives up the online snapshots taken since a freeze, whose machine state no commit can carry, rather than refusing. |
+| `worktree.export` | `archive: std::path::PathBuf` | `cli` | Write the newest generation at its freeze point to the absolute path `archive`. |
+| `worktree.import` | `archive: std::path::PathBuf` | `cli` | Install the base from the absolute path `archive` as generation 1 in an empty main lab. |
 | `workspace.flush` | `machine: String` | `cli` | Run a workspace sync pass now and answer with what it decided (PRD §19.6). What `vmlab dev sync flush` and `status --wait` are. |
 | `workspace.resolve` | `machine: String`, `paths: Vec<String>`, `all: bool`, `halt_digest: Option<String>`, `winner: String` | `cli` | Say which side wins at halted paths, and carry it out (§19.6). With `all` set, send the status `halt_digest` and no paths to confirm the full halt. |
 | `workspace.diff` | `machine: String`, `paths: Vec<String>` | `cli` | Bring the guest's copy of one workspace path to the host (§19.6). The host copy is a plain directory on the developer's own workstation, so only the *guest* side is behind the seam — which is the whole reason this verb exists rather than "attach and look". |
@@ -172,6 +174,8 @@ Deliberate, with the reason recorded beside the declaration:
 - `playbook.list` — One flat table is the shape a shell wants. The console builds its playbook list from the lab's declarations directly and asks the daemon only which runs are in flight.
 - `worktree.freeze` — Freezing is done once, by hand, in the main checkout: the machines' disks become read-only files every worktree of the repository depends on. A lab script has no reason to take a decision with that reach, and nothing to gain from it.
 - `worktree.thaw` — The counterpart of `worktree.freeze`, for the same reason.
+- `worktree.export` — The operator chooses where to store a copy of the guests' disks and secrets.
+- `worktree.import` — The operator chooses which archive to trust before any lab machines exist.
 - `workspace.flush` — The console already has the answer: a syncer's report is part of the machine's status projection, which the console polls. What this adds is *waiting for a pass*, which is a terminal's idiom — a page that blocks for up to two minutes on a guest that has stopped answering is a page nobody wants.
 - `workspace.resolve` — §19.6 states it outright: the console reads the halt and does not act on it. Resolution is a per-path judgement about a developer's own working copy, made beside the two directories in question, and the copy that loses is not recoverable from vmlab — which is a decision for a terminal in the lab directory, not a button.
 - `workspace.diff` — It answers with the guest's bytes for a host-side `diff`, whose audience is a terminal. A console showing two versions of a source file is a diff viewer, which is the editor's job — and the editor is already attached into the guest.

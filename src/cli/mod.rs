@@ -175,8 +175,7 @@ pub enum Command {
         #[command(subcommand)]
         cmd: SnapshotCmd,
     },
-    /// Worktree labs: freeze the main lab for linked git worktrees to clone,
-    /// thaw it, and list who depends on it (PRD §21)
+    /// Freeze, thaw, export, import or inspect a worktree base (PRD §21)
     Worktree {
         #[command(subcommand)]
         cmd: worktree::WorktreeCmd,

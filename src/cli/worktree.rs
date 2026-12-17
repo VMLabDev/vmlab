@@ -1,16 +1,18 @@
 //! `vmlab worktree` — freeze the main checkout's lab for worktree labs to
 //! clone from, thaw it, and say where the family stands (PRD §21).
 //!
-//! `freeze` and `thaw` go to the lab daemon, as the snapshot verbs do: it
+//! Base changes and exports go to the lab daemon, as the snapshot verbs do: it
 //! owns the lab's state and its machines. `status` reads the files alone —
 //! the freeze, `worktree.json` and every worktree disk's backing chain — so it
 //! answers in a worktree whose main lab has no daemon running, or none at all.
+
+use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Subcommand;
 use serde_json::Value;
 
-use super::daemon::remote;
+use super::daemon::{abs_path, remote};
 use super::lab::{lab_client_for, rt};
 use crate::freeze::inspect::FreezeStatus;
 use crate::proto::LabRequest;
@@ -46,6 +48,27 @@ pub enum WorktreeCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Export the newest freeze point from the main checkout
+    ///
+    /// Machines can keep running. The archive contains guest secrets and
+    /// excludes templates and changes made since the freeze.
+    Export {
+        /// New archive file
+        archive: PathBuf,
+        /// Emit the raw JSON reply instead of a report
+        #[arg(long)]
+        json: bool,
+    },
+    /// Install a frozen base in a main checkout with no disks or freeze
+    ///
+    /// Matching templates must already be in the local store.
+    Import {
+        /// Archive file created by `vmlab worktree export`
+        archive: PathBuf,
+        /// Emit the raw JSON reply instead of a report
+        #[arg(long)]
+        json: bool,
+    },
     /// Each generation of the main lab's freeze, its snapshot, and the
     /// worktrees whose disks back onto it
     Status {
@@ -57,23 +80,42 @@ pub enum WorktreeCmd {
 
 pub fn cmd_worktree(cmd: WorktreeCmd) -> Result<()> {
     match cmd {
-        WorktreeCmd::Freeze { snapshot, json } => cmd_freeze(snapshot, json),
+        WorktreeCmd::Freeze { snapshot, json } => {
+            send(LabRequest::WorktreeFreeze { snapshot }, json, render_freeze)
+        }
         WorktreeCmd::Thaw {
             drop_online_snapshots,
             json,
-        } => cmd_thaw(drop_online_snapshots, json),
+        } => send(
+            LabRequest::WorktreeThaw {
+                drop_online_snapshots,
+            },
+            json,
+            render_thaw,
+        ),
+        WorktreeCmd::Export { archive, json } => send(
+            LabRequest::WorktreeExport {
+                archive: abs_path(&archive)?,
+            },
+            json,
+            render_export,
+        ),
+        WorktreeCmd::Import { archive, json } => send(
+            LabRequest::WorktreeImport {
+                archive: abs_path(&archive)?,
+            },
+            json,
+            render_import,
+        ),
         WorktreeCmd::Status { json } => cmd_status(json),
     }
 }
 
-fn cmd_freeze(snapshot: String, json: bool) -> Result<()> {
+fn send(request: LabRequest, json: bool, render: fn(&Value) -> String) -> Result<()> {
     rt()?.block_on(async {
         let (_name, client) = lab_client_for(None).await?;
-        let reply = client
-            .send(LabRequest::WorktreeFreeze { snapshot })
-            .await
-            .map_err(remote)?;
-        super::emit(json, &reply, render_freeze)
+        let reply = client.send(request).await.map_err(remote)?;
+        super::emit(json, &reply, render)
     })
 }
 
@@ -96,17 +138,25 @@ fn render_freeze(reply: &Value) -> String {
     out
 }
 
-fn cmd_thaw(drop_online_snapshots: bool, json: bool) -> Result<()> {
-    rt()?.block_on(async {
-        let (_name, client) = lab_client_for(None).await?;
-        let reply = client
-            .send(LabRequest::WorktreeThaw {
-                drop_online_snapshots,
-            })
-            .await
-            .map_err(remote)?;
-        super::emit(json, &reply, render_thaw)
-    })
+fn render_export(reply: &Value) -> String {
+    let mut out = String::from("exported the newest freeze point\n");
+    push_warnings(&mut out, reply);
+    out
+}
+
+fn render_import(reply: &Value) -> String {
+    let mut out = format!(
+        "imported generation {} at \"{}\"\n",
+        reply["generation"],
+        reply["snapshot"].as_str().unwrap_or("?")
+    );
+    for note in reply["notes"].as_array().into_iter().flatten() {
+        if let Some(note) = note.as_str() {
+            out.push_str(&format!("{note}\n"));
+        }
+    }
+    push_warnings(&mut out, reply);
+    out
 }
 
 fn render_thaw(reply: &Value) -> String {
@@ -161,10 +211,11 @@ fn render_status(s: &FreezeStatus) -> String {
                 .map(|w| w.display().to_string())
                 .collect();
             [
-                if g.newest {
-                    format!("{} (newest)", g.generation)
-                } else {
-                    g.generation.to_string()
+                match (g.newest, g.imported) {
+                    (true, true) => format!("{} (newest, imported)", g.generation),
+                    (true, false) => format!("{} (newest)", g.generation),
+                    (false, true) => format!("{} (imported)", g.generation),
+                    (false, false) => g.generation.to_string(),
                 },
                 g.snapshot.clone().unwrap_or_else(|| "?".into()),
                 g.machines.join(", "),
@@ -218,6 +269,58 @@ mod tests {
     use crate::freeze::inspect::GenerationStatus;
 
     #[test]
+    fn archive_verbs_require_a_file_and_accept_json() {
+        use clap::Parser;
+
+        for verb in ["export", "import"] {
+            let args = ["vmlab", "worktree", verb];
+            assert!(crate::cli::Cli::try_parse_from(args).is_err());
+            let args = args.into_iter().chain(["base.tar.zst", "--json"]);
+            assert!(crate::cli::Cli::try_parse_from(args).is_ok());
+        }
+    }
+
+    #[test]
+    fn archive_reports_keep_the_warning_and_version_note() {
+        let export = render_export(&serde_json::json!({"warnings": ["Protect the archive."]}));
+        assert_eq!(export.matches("WARNING: Protect the archive.").count(), 1);
+        let import = render_import(&serde_json::json!({
+            "generation": 1, "snapshot": "base",
+            "notes": ["Exported by 1.0, importing with 1.1."],
+            "warnings": ["cleanup failed"],
+        }));
+        assert!(import.contains("imported generation 1 at \"base\""));
+        assert!(import.contains("Exported by 1.0, importing with 1.1."));
+        assert!(import.contains("WARNING: cleanup failed"));
+    }
+
+    #[tokio::test]
+    async fn only_the_original_generation_is_imported_after_refreezing() {
+        let root = tempfile::tempdir().unwrap();
+        let local = crate::paths::lab_local_dir(root.path());
+        for generation in [1, 2] {
+            std::fs::create_dir_all(crate::freeze::generation_dir(&local, generation)).unwrap();
+            WorktreeConfig {
+                generation,
+                snapshot: format!("base{generation}"),
+                imported: true,
+            }
+            .save(&local)
+            .unwrap();
+            let status = crate::freeze::inspect::status(root.path()).await.unwrap();
+            let json = serde_json::to_value(&status).unwrap();
+            let out = render_status(&status);
+            assert_eq!(json["generations"][0]["imported"], true);
+            if generation == 1 {
+                assert!(out.contains("1 (newest, imported)"));
+            } else {
+                assert_eq!(json["generations"][1]["imported"], false);
+                assert!(out.contains("1 (imported)") && out.contains("2 (newest)"));
+            }
+        }
+    }
+
+    #[test]
     fn status_tabulates_each_generation_and_its_worktrees() {
         let s = FreezeStatus {
             main_root: "/m/labs/demo".into(),
@@ -233,6 +336,7 @@ mod tests {
                     snapshot: Some("base".into()),
                     machines: vec!["dc".into(), "ws".into()],
                     newest: false,
+                    imported: false,
                     worktrees: vec!["/wt/a/labs/demo".into()],
                 },
                 GenerationStatus {
@@ -240,6 +344,7 @@ mod tests {
                     snapshot: Some("two".into()),
                     machines: vec!["dc".into()],
                     newest: true,
+                    imported: false,
                     worktrees: vec![],
                 },
             ],

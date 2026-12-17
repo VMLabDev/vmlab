@@ -28,8 +28,7 @@ const WARNING: &str = "This archive holds the guests' disks and their secrets. \
                        Transport it like a disk of the lab.";
 
 impl LabRuntime {
-    /// C6 forwards the warnings to the CLI as it does for freeze and thaw.
-    #[allow(dead_code)] // C6 adds the typed request and dispatch.
+    /// Return the archive handling warning with every successful export.
     pub async fn worktree_export(self: &Arc<Self>, archive: PathBuf) -> Result<Value> {
         let lab = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
