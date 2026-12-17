@@ -172,7 +172,10 @@ fn a_block_that_starts_at_a_place_writes_the_rings_without_an_exception() {
         assert_eq!(report, &reports[0]);
     }
     let report = &reports[0];
-    assert_eq!(report[0], "trace 1 of 1: block #4 starts at text+0xc at EL1");
+    assert_eq!(
+        report[0],
+        "trace 1 of 1: block #4 starts at text+0xc at EL1"
+    );
     // The block has not run yet: the loop's blocks, no access, and no
     // lines for the data abort that follows.
     let rest: Vec<&str> = report[9..].iter().map(String::as_str).collect();
