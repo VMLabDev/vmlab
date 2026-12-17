@@ -1197,28 +1197,29 @@ mod tests {
         let entered = started.clone();
         let (release, blocked) = mpsc::channel();
         let blocked = Mutex::new(blocked);
-        let server = Server::with_hotplug(
-            "fake-hv",
-            vec![Capability::Hotplug],
-            move |command, _| match command {
-                Command::DeviceDel { .. } => {
-                    entered.notify_one();
-                    blocked.lock().unwrap().recv().unwrap();
-                    Outcome::Error {
-                        code: ErrorCode::DeviceNotFound,
-                        message: "already gone".into(),
+        let server =
+            Server::with_hotplug("fake-hv", vec![Capability::Hotplug], move |command, _| {
+                match command {
+                    Command::DeviceDel { .. } => {
+                        entered.notify_one();
+                        blocked.lock().unwrap().recv().unwrap();
+                        Outcome::Error {
+                            code: ErrorCode::DeviceNotFound,
+                            message: "already gone".into(),
+                        }
                     }
+                    Command::Powerdown => Outcome::Ok { status: None },
+                    other => panic!("unexpected {other:?}"),
                 }
-                Command::Powerdown => Outcome::Ok { status: None },
-                other => panic!("unexpected {other:?}"),
-            },
-        );
+            });
         std::thread::spawn(move || server.serve(listener));
         let control = HvControl::connect(&socket).await.unwrap();
         let usb = control.hotplug().unwrap();
         let bound = Duration::from_secs(5);
         let detach = tokio::spawn(async move { usb.detach("usbhost-1", bound).await });
-        tokio::time::timeout(bound, started.notified()).await.unwrap();
+        tokio::time::timeout(bound, started.notified())
+            .await
+            .unwrap();
         let result = tokio::time::timeout(bound, control.powerdown()).await;
         release.send(()).unwrap();
         detach.await.unwrap().unwrap();
