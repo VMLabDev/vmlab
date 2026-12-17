@@ -55,8 +55,8 @@ fn each_module_is_aligned_and_inside_the_region() {
 fn no_module_is_an_empty_region_with_a_count_of_zero() {
     assert_eq!(region(&[]).unwrap(), Vec::<u8>::new());
     // The kernel reads the count at the address of a region of length 0.
-    assert_eq!(modules(&[0; 16], 0).unwrap(), []);
-    assert_eq!(modules(&[], 0).unwrap(), []);
+    assert!(modules(&[0; 16], 0).unwrap().is_empty());
+    assert!(modules(&[], 0).unwrap().is_empty());
     let error = modules(&[2, 0, 0, 0], 0).unwrap_err();
     assert!(error.contains("zero length but trust caches are available"));
     assert!(region(&[b"module", b""]).unwrap_err().contains("module 1"));

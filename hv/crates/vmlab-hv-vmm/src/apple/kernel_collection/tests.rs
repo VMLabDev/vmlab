@@ -192,7 +192,7 @@ fn no_trust_cache_is_an_empty_region_over_a_page_of_zeros() {
             .iter()
             .all(|(at, bytes)| at + bytes.len() as u64 <= trust_at || *at >= image_at)
     );
-    assert_eq!(trust_cache::modules(&[0; 4], 0).unwrap(), []);
+    assert!(trust_cache::modules(&[0; 4], 0).unwrap().is_empty());
 }
 
 #[test]
