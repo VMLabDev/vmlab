@@ -535,38 +535,39 @@ impl GlobalServices {
     /// addresses and MTU into its DHCP. Returns what [`Directory::admit`]
     /// refused, for the lab to say.
     fn join(&self, name: &str, subnet: Ipv4Net, joining: Joining) -> Vec<String> {
-        let leases = self.gateway.leases_probe()().unwrap_or_default();
         let gw = self.gateway.gw_ip();
-        let mut dir = self.directory.lock().expect("global directory");
-        let warnings = dir.admit(name, subnet, gw, joining, &leases);
-        self.sync_dhcp(&dir);
-        self.sync_dns(&mut dir);
-        warnings
+        self.update_directory(|dir, leases| dir.admit(name, subnet, gw, joining, leases))
     }
 
     /// Take a lab's machines back out of the segment's DNS and DHCP.
     fn leave(&self, lab: Option<&str>) {
         let Some(lab) = lab else { return };
-        let mut dir = self.directory.lock().expect("global directory");
-        if dir.members.remove(lab).is_some() {
-            self.sync_dhcp(&dir);
-            self.sync_dns(&mut dir);
-        }
-    }
-
-    fn sync_dhcp(&self, dir: &Directory) {
-        let (reservations, mtu) = (dir.reservations(), dir.mtu());
-        self.gateway.reconfigure_dhcp(|c| {
-            c.reservations = reservations;
-            c.mtu = mtu;
+        self.update_directory(|dir, _| {
+            dir.members.remove(lab);
         });
     }
 
-    fn sync_dns(&self, dir: &mut Directory) {
-        if let (Some(zone), Some(leases)) = (self.gateway.dns_zone(), self.gateway.leases_probe()())
-        {
+    /// Keep DHCP grants out from the lease check through publication of
+    /// the new reservations. Release DHCP before taking the DNS zone lock.
+    fn update_directory<T>(
+        &self,
+        update: impl FnOnce(&mut Directory, &[(MacAddr, Ipv4Addr)]) -> T,
+    ) -> T {
+        use crate::sync::LockRecover;
+        let mut dir = self.directory.lock().expect("global directory");
+        let server = self.gateway.dhcp_server().expect("global DHCP");
+        let mut dhcp = server.lock_recover();
+        let leases = dhcp.leases();
+        let result = update(&mut dir, &leases);
+        dhcp.reconfigure(|c| {
+            c.reservations = dir.reservations();
+            c.mtu = dir.mtu();
+        });
+        drop(dhcp);
+        if let Some(zone) = self.gateway.dns_zone() {
             dir.sync(&zone, &leases);
         }
+        result
     }
 }
 
@@ -610,12 +611,9 @@ impl GlobalSeg {
     /// subnet the peer served, with the gateway's address and MAC the
     /// guests already know, and the attached labs' members back in them.
     fn serve_again(&mut self, services: GlobalServices) {
-        {
-            let mut dir = services.directory.lock().expect("global directory");
+        services.update_directory(|dir, _| {
             *dir = std::mem::take(&mut self.parked);
-            services.sync_dhcp(&dir);
-            services.sync_dns(&mut dir);
-        }
+        });
         self.services = Some(services);
     }
 
@@ -2444,6 +2442,39 @@ mod tests {
             members,
             mtu,
         }
+    }
+
+    /// A grant between admission and publication would give two NICs the
+    /// same address. Try to take the grant lock at that exact point (N10).
+    #[tokio::test]
+    async fn reservation_admission_excludes_concurrent_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let globals = globals_without_psk(dir.path().into());
+        let subnet = "10.82.9.0/24".parse().unwrap();
+        let switch = Switch::new("wan".into());
+        let services = globals.start_services("wan", subnet, &switch);
+        let server = services.gateway.dhcp_server().unwrap();
+        let gw = services.gateway.gw_ip();
+        let held = Ipv4Addr::new(10, 82, 9, 50);
+        let free = Ipv4Addr::new(10, 82, 9, 51);
+        let owner = member("owner", 1, None).mac;
+        server.lock().unwrap().grant(owner, held);
+        let taken = member("taken", 2, Some(held.octets()));
+        let accepted = member("accepted", 3, Some(free.octets()));
+        let mac = accepted.mac;
+        let lab = joining("lab", None, vec![taken, accepted]);
+        services.update_directory(|dir, leases| {
+            let warnings = dir.admit("wan", subnet, gw, lab, leases);
+            assert_eq!(warnings.len(), 1);
+            assert!(warnings[0].contains("holds it on a lease"));
+            assert!(matches!(
+                server.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+        });
+        let dhcp = server.lock().unwrap();
+        assert_eq!(dhcp.granted_lease(owner), Some(held));
+        assert_eq!(dhcp.config().reservations, HashMap::from([(mac, free)]));
     }
 
     /// Every attached lab's static addresses are the segment's DHCP
