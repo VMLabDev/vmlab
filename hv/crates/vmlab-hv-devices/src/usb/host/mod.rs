@@ -523,7 +523,9 @@ impl HostUsbDevice {
         if self.device.is_lost() {
             return;
         }
-        if self.attached && let Err(e) = self.device.fs().reset_device() {
+        if self.attached
+            && let Err(e) = self.device.fs().reset_device()
+        {
             log::warn!("usb host {}: reset on detach failed: {e}", self.describe());
             if e.raw_os_error() == Some(libc::ENODEV) {
                 return;

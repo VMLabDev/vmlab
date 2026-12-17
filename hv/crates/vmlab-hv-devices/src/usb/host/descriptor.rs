@@ -249,7 +249,11 @@ pub fn parse_usbfs_descriptors(data: &[u8]) -> Result<DeviceDescriptorTree> {
                 || config_descriptor
                     .interface_descriptors
                     .keys()
-                    .any(|&(id, _)| !config_descriptor.interface_descriptors.contains_key(&(id, 0)))
+                    .any(|&(id, _)| {
+                        !config_descriptor
+                            .interface_descriptors
+                            .contains_key(&(id, 0))
+                    })
             {
                 return Err(Error::DescriptorParse);
             }

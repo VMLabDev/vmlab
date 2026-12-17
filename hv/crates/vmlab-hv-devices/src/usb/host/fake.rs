@@ -483,7 +483,9 @@ impl UsbFs for FakeUsbFs {
 
     fn reset_device(&self) -> io::Result<()> {
         let calls = &mut self.shared().lock().calls;
-        calls.resets.push((calls.releases.len(), calls.connects.len()));
+        calls
+            .resets
+            .push((calls.releases.len(), calls.connects.len()));
         Ok(())
     }
 
