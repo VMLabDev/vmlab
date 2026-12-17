@@ -235,6 +235,15 @@ impl Display {
     /// for an explicit one-shot click); when `None`, QMP clicks at the
     /// pointer's current position and VNC errors (it needs coordinates).
     pub async fn mouse_click(&self, button: &str, at: Option<(i64, i64)>) -> Result<()> {
+        self.click_at(button, at, None).await
+    }
+
+    pub(crate) async fn click_at(
+        &self,
+        button: &str,
+        at: Option<(i64, i64)>,
+        frame: Option<(u32, u32)>,
+    ) -> Result<()> {
         self.host.input_tap().publish(InputEvent::Click {
             button: button.to_string(),
             x: at.map(|p| p.0),
@@ -244,12 +253,22 @@ impl Display {
             let mask = vnc_button(button)?;
             let (x, y) = at.ok_or_else(|| anyhow!("VNC input needs coordinates for a click"))?;
             let mut c = self.vnc().await?;
+            if let Some(size) = frame
+                && size != (u32::from(c.width), u32::from(c.height))
+            {
+                anyhow::bail!("display resized since image match");
+            }
             return c.click(x, y, mask).await;
         }
-        if let Some((x, y)) = at {
-            self.move_pointer(x, y).await?;
-        }
         let input = self.host.input().await?;
+        if let Some((x, y)) = at {
+            let (x, y) = (x.max(0) as u32, y.max(0) as u32);
+            if let Some((width, height)) = frame {
+                input.pointer_in_frame(x, y, width, height).await?;
+            } else {
+                input.pointer_to(x, y).await?;
+            }
+        }
         with_button(input, button, async {
             tokio::time::sleep(Duration::from_millis(60)).await;
             Ok(())

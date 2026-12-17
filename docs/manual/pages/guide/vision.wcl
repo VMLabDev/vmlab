@@ -137,14 +137,16 @@ DOC
 
   p <<'DOC'
 A `Match` carries the top-left `x`, `y`, the template's `w`, `h`, the `score`,
-and the centre `cx`, `cy`, so a found image anchors a click:
+and the centre `cx`, `cy`. Use `mouse_click_match` to click that centre.
+It uses the original screen dimensions if the guest resizes. A separate
+`mouse_move(m.cx, m.cy)` uses pixels on the current screen. If the guest
+rearranges its controls, search again before clicking.
 DOC
 
   code ws { source = <<'SRC'
 match vm.wait_for_image("images/install-now.png", 300) {
     Ok(m) => {
-        let mv = vm.mouse_move(m.cx, m.cy)
-        let cl = vm.mouse_click("left")
+        let cl = vm.mouse_click_match(m, "left")
     }
     Err(e) => lab.log(e),
 }
