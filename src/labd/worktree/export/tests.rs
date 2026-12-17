@@ -9,6 +9,7 @@ fn config() -> WorktreeConfig {
     WorktreeConfig {
         generation: 2,
         snapshot: "base".into(),
+        imported: false,
     }
 }
 

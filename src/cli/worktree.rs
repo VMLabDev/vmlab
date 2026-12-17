@@ -225,6 +225,7 @@ mod tests {
             config: Some(WorktreeConfig {
                 generation: 2,
                 snapshot: "two".into(),
+                imported: false,
             }),
             generations: vec![
                 GenerationStatus {

@@ -263,6 +263,48 @@ template store's in-use check already walks the chain into the frozen files
 The import is all or nothing. It is a step list with undos, run by the
 rolling-back executor the freeze uses (`src/freeze/steps.rs`).
 
+C5 (#2690) built the import as `LabRuntime::worktree_import`
+(`src/labd/worktree.rs`) over `freeze::base::unpack` (steps 1 to 3 and K8)
+and `freeze::base::install` (step 4); step 5 is `freeze_clone::plan` run for
+the main lab (`observe_import`) and turned into steps
+(`freeze_clone::install_steps`). C6 wires the request. What it decided where
+this design is silent:
+
+- C4 (#2689) counts `base.json` and `digests.json` in `unpacked_bytes` and
+  lists `base.json` in `digests.json`. The unpack charges the other files
+  against `unpacked_bytes` and refuses an archive whose files unpack to
+  more. K8 checks a listed `base.json` against the bytes the checks read.
+- The unpack takes only the entries D2 names for the manifest's machines and
+  volumes, as regular files or directories. A link, a special file, a
+  `tsc-hz` (D4), a disk the manifest does not list, or an entry after
+  `digests.json` refuses the import as a damaged archive. Everything it
+  writes is mode `0600` (`0700` for a directory). Its limits: 1 TiB in all,
+  256 GiB for one entry, 64 MiB for a machine file that is not a disk, and
+  262,144 entries.
+- Step 3 also checks each disk's virtual size against the manifest, that a
+  disk other than a VM's primary disk names no backing file, that each
+  `state.json` is a reduced record (`is_reduced`), that a container's record
+  pins the manifest's image and digest, and that a VM's `clone-source` is
+  the manifest's source. Every difference is listed in one refusal.
+- Step 5 writes `freeze-generation` beside each machine's disks, as a
+  worktree clone has it, and refuses the import when a machine of the
+  archive would not be built from the freeze.
+- K2 also refuses a named volume that the lab and the archive both hold:
+  the clone plan keeps a volume the lab has, which would drop the
+  archive's copy without a word.
+- K5 asks the image cache offline only. An image it does not hold counts as
+  pullable, because `up` pulls a container at the digest its record pins.
+- K6 asks `vmlab_refusals` without the hardware a template adds, which
+  `up` checks again before any boot.
+- The mark in `worktree.json` is `"imported": true`. A later `vmlab worktree
+  freeze` keeps it, and `vmlab worktree thaw` removes it with the file.
+- An imported main lab refuses a `connect {}` peer on `up` (Q5, O5b), in
+  its own words (`IsolationPlan::refusal`).
+- Step 3's rebind found that `vmlab-disk`'s `rebase -u` opened the old
+  backing chain, which `qemu-img rebase -u` never does, so it failed on the
+  placeholder that names no file. It now opens the image without its chain
+  (`Qcow2Image::open_unchained`), with an S2 test against `qemu-img`.
+
 ### D8. The checks of an import, and what a mismatch does
 
 | Code | Check | On a mismatch |
@@ -425,7 +467,9 @@ Three limits on these numbers:
   machine, they must travel too (Q1), and each adds its own size.
 - The template archive limit is 256 GiB in total and 128 GiB for one entry
   (`src/template/store.rs:1469`). A base can be larger than a template. C5
-  sets the limits of a base archive from the measurement of C1.
+  (#2690) set the limits of a base archive to 1 TiB in total and 256 GiB for
+  one entry (D7), with the manifest's `unpacked_bytes` as the tighter bound
+  of each archive.
 - An export needs about `D` of temporary space (D3), and an import needs the
   archive and `D` at the same time.
 
@@ -457,7 +501,7 @@ Three limits on these numbers:
 | C2 | M | Built by #2687. The manifest: `base.json` and `digests.json` as types with the format gate, the reduced record, and the checks K1 to K7 as one pure function over the manifest, the declared machines and the store facts (ADR-0003), with tests and a fuzz target | none |
 | C3 | M | The disk half of an export: collapse one frozen chain into one delta over its template with no internal snapshot and the placeholder backing name, in both image tools, with a test that compares guest-visible content | none |
 | C4 | M | #2689. `worktree.export` in the lab daemon: the plan and the archive writer over C2 and C3, the refusals (not frozen, linked worktree, apple-derived), mode `0600` and the warning line | C2, C3 |
-| C5 | L | `worktree.import` in the lab daemon: the bounded unpack, K8, the header checks and the rebind, the install as generation 1, and the main lab built from the freeze, as one step list with undos | C2 |
+| C5 | L | Built by #2690. `worktree.import` in the lab daemon: the bounded unpack, K8, the header checks and the rebind, the install as generation 1, and the main lab built from the freeze, as one step list with undos | C2 |
 | C6 | S | The CLI verbs `vmlab worktree export` and `import`, the protocol vocabulary, `docs/protocol.md`, and `worktree status` naming an imported generation | C4, C5 |
 | C7 | S | PRD §21.8, an amendment to ADR-0019, and the manual chapter on worktree labs | C6 |
 | C8 | M | An e2e scenario: export in one lab directory, import in a second directory with its own store, `up`, then a linked worktree clones from the imported base | C6 |

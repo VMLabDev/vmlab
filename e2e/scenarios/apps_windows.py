@@ -18,6 +18,7 @@ import os
 import pathlib
 import signal
 import subprocess
+import time
 
 from harness import ScenarioFailed
 
@@ -232,6 +233,9 @@ def console(h, lab) -> bool:
         x(h, "xdotool", "windowfocus", "--sync", wid)
         h.wait_until(lambda: h.vmlab("clipboard", "get", M, cwd=lab, check=False).out.strip() == "host-clip-71",
                      timeout=60, what="the host clipboard in the guest")
+        # The first guest poll after a host write only sets the baseline (§11).
+        # Allow two one-second polls plus scheduling slack before copying.
+        time.sleep(2.5)
         h.vmlab("clipboard", "set", M, "guest-clip-93", cwd=lab)
         h.wait_until(lambda: x(h, "xclip", "-selection", "clipboard", "-o", check=False).out == "guest-clip-93",
                      timeout=60, what="the guest clipboard on the host")

@@ -108,7 +108,9 @@ fn format_name(format: Format) -> &'static str {
 /// without touching data: `qemu-img rebase -u`. Only correct when `backing`
 /// names the same image the overlay was written against.
 pub fn rebase_unsafe(path: &Path, backing: &str, format: Option<&str>) -> Result<()> {
-    let mut img = Qcow2Image::open(path, false)?;
+    // The old chain is never read, and may be gone (#2690: an imported
+    // worktree base names a placeholder until it is rebound).
+    let mut img = Qcow2Image::open_unchained(path, false)?;
     img.set_backing(backing, format)?;
     img.flush()
 }
