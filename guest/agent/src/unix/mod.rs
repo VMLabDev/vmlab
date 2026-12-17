@@ -26,6 +26,8 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub mod shepherd;
 #[cfg(target_os = "linux")]
+pub mod smb_mount;
+#[cfg(target_os = "linux")]
 use linux as os;
 
 #[cfg(target_os = "macos")]
