@@ -90,6 +90,10 @@ Both go to the lab daemon, as `freeze` and `thaw` do, because the daemon owns
 the lab's state. The import reads the template store under the store's shared
 lock, as a clone does.
 
+C6 (#2691) sends the absolute file path as `archive` in `worktree.export`
+and `worktree.import`. Both accept `--json` like freeze and thaw. The text
+reports print the daemon's warnings (D6) and import notes (D8).
+
 ### D2. What the archive carries
 
 One `tar` stream compressed with zstd, as a template archive is:
@@ -298,6 +302,8 @@ this design is silent:
   `up` checks again before any boot.
 - The mark in `worktree.json` is `"imported": true`. A later `vmlab worktree
   freeze` keeps it, and `vmlab worktree thaw` removes it with the file.
+  C6 (#2691) shows `imported` on generation 1 in the `worktree status` table
+  and JSON. Later generations are local even while the family keeps the mark.
 - An imported main lab refuses a `connect {}` peer on `up` (Q5, O5b), in
   its own words (`IsolationPlan::refusal`).
 - Step 3's rebind found that `vmlab-disk`'s `rebase -u` opened the old

@@ -985,6 +985,22 @@ vocabulary! {
         WorktreeThaw = "worktree.thaw" {
             #[serde(default)] drop_online_snapshots: bool,
         },
+        /// Write the newest generation at its freeze point to the absolute path `archive`.
+        #[one_way(
+            "cli",
+            "The operator chooses where to store a copy of the guests' disks and secrets."
+        )]
+        WorktreeExport = "worktree.export" {
+            archive: std::path::PathBuf,
+        },
+        /// Install the base from the absolute path `archive` as generation 1 in an empty main lab.
+        #[one_way(
+            "cli",
+            "The operator chooses which archive to trust before any lab machines exist."
+        )]
+        WorktreeImport = "worktree.import" {
+            archive: std::path::PathBuf,
+        },
 
         /// Run a workspace sync pass now and answer with what it decided
         /// (PRD §19.6). What `vmlab dev sync flush` and `status --wait` are.
@@ -1395,6 +1411,16 @@ vocabulary! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_archives_round_trip_by_path() {
+        for cmd in ["worktree.export", "worktree.import"] {
+            let args = json!({"archive": "/tmp/base.tar.zst"});
+            let request = LabRequest::from_wire(cmd, args.clone()).unwrap();
+            assert_eq!(request.to_wire(), (cmd, args));
+            assert!(LabRequest::from_wire(cmd, json!({})).is_err());
+        }
+    }
 
     #[test]
     fn a_request_round_trips_through_the_wire_pair() {
