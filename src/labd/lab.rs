@@ -1871,7 +1871,7 @@ impl LabRuntime {
         // An `@dev` machine's guest tree is the main checkout's, as of the
         // freeze: the re-seed carries this worktree's tree in before its
         // watch opens (§19.6), exactly as after a restore.
-        if let Some(workspace) = self.workspace_of(name) {
+        if let Some(workspace) = self.ledger_workspace_of(name) {
             crate::labd::workspace::ledger::Ledger::mark_rewound(
                 &workspace.ledger_path,
                 &workspace.host_root,
@@ -4032,7 +4032,7 @@ impl LabRuntime {
         if discard {
             return Ok(());
         }
-        let workspace = self.workspace_of(name);
+        let workspace = self.ledger_workspace_of(name);
         self.workspaces
             .before_destroy(name, discard, workspace.as_ref())
             .await
@@ -4158,12 +4158,7 @@ impl LabRuntime {
     /// `None` for a machine that is not a dev machine carrying one, or whose
     /// canonical directory is not there.
     ///
-    /// Resolved in one place because two callers need the same answer for
-    /// opposite reasons: [`start_workspace`](Self::start_workspace) starts a
-    /// syncer with it, and the snapshot bracket (§19.6) needs the ledger's
-    /// location for a machine that is **down** — where there is no syncer to
-    /// ask and the restore still has to leave its note.
-    ///
+    /// Ledger operations use [`Self::ledger_workspace_of`] even when sync cannot start.
     /// A workspace whose host directory is not there does not resolve, loudly.
     /// Creating it would be worse than refusing: an empty canonical tree is a
     /// tree the syncer would then propagate *as* empty.
@@ -4214,46 +4209,27 @@ impl LabRuntime {
         })
     }
 
-    /// The workspace a **restore** brackets (§19.6): what
-    /// [`workspace_of`](Self::workspace_of) answers, and also the workspace
-    /// of a dev machine whose host directory is away
-    /// (docs/reviews/dev-machines.md F2).
-    ///
-    /// A missing directory starts no syncer, and that is all it may decide.
-    /// The halt a restore refuses on and the note that a re-seed is owed both
-    /// ride the ledger, which lives under the lab's state directory and is
-    /// there whether the workspace is or not. A branch without the directory
-    /// or an unmounted volume must not turn a dev machine's restore into the
-    /// restore of a machine with nothing to bracket: the directory comes back,
-    /// and a syncer with no note then carries the rewound tree onto it.
-    ///
-    /// With the directory away its canonical path cannot be asked for, so the
-    /// root is the one the ledger on disk records. With no such ledger it is
-    /// the declared path resolved as far as the host still holds it, which is
-    /// what the directory canonicalises to once it is back unless a symlink
-    /// stands in the missing part.
-    fn restore_workspace_of(&self, machine: &str) -> Option<crate::labd::workspace::Workspace> {
-        use crate::labd::workspace::ledger::Ledger;
+    /// Capture, destroy, restore and worktree clone need the ledger even
+    /// when the host directory is away (§19.6). Resolve the current declaration
+    /// as far as possible so a changed path cannot inherit an old agreement.
+    /// Only `workspace_of` may supply a root for starting a syncer.
+    fn ledger_workspace_of(&self, machine: &str) -> Option<crate::labd::workspace::Workspace> {
         let dev = self
             .dev_machines()
             .into_iter()
             .find(|d| d.name == machine)?;
         let declared = self.root.join(dev.workspace.as_ref()?);
-        if declared.canonicalize().is_ok_and(|root| root.is_dir()) {
-            return self.workspace_of(machine);
+        let host_root = resolved_as_far_as_it_exists(&declared);
+        if !host_root.is_dir() {
+            self.events.emit(
+                "workspace.unavailable",
+                json!({
+                    "machine": machine,
+                    "workspace": declared.display().to_string(),
+                    "reason": "the host workspace directory is unavailable, its sync ledger still applies",
+                }),
+            );
         }
-        self.events.emit(
-            "workspace.unavailable",
-            json!({
-                "machine": machine,
-                "workspace": declared.display().to_string(),
-                "reason": "the host workspace directory is not there: the restore still \
-                           reads the sync ledger for a halt and still notes the re-seed",
-            }),
-        );
-        let ledger_path = Ledger::path(&self.lab_local, machine);
-        let host_root = Ledger::recorded_host_root(&ledger_path, &dev.workspace_guest)
-            .unwrap_or_else(|| resolved_as_far_as_it_exists(&declared));
         self.workspace_at(machine, host_root, &dev.workspace_guest)
     }
 
@@ -4548,7 +4524,7 @@ impl LabRuntime {
         }
         let running = m.state().await != PowerState::Stopped;
         self.workspaces
-            .before_capture(vm_name, self.workspace_of(vm_name).as_ref(), running)
+            .before_capture(vm_name, self.ledger_workspace_of(vm_name).as_ref(), running)
             .await?;
         let _active = {
             let mut state = self.state.lock().await;
@@ -4697,7 +4673,7 @@ impl LabRuntime {
         let machines: Vec<_> = self.machines().collect();
         for m in &machines {
             self.check_restore(m.as_ref(), snap).await?;
-            let workspace = self.restore_workspace_of(m.name());
+            let workspace = self.ledger_workspace_of(m.name());
             let running = m.state().await != PowerState::Stopped;
             self.workspaces
                 .before_restore(m.name(), discard, workspace.as_ref(), running)
@@ -4809,7 +4785,7 @@ impl LabRuntime {
         let reserved = self.reserve_restore(&m, snap, &record).await?;
         let gate = self.rebuild_gate.read().await;
         let current = self.machine(name)?;
-        let workspace = self.restore_workspace_of(name);
+        let workspace = self.ledger_workspace_of(name);
         if !Arc::ptr_eq(&m, &current) {
             bail!("{name} was rebuilt during restore preflight, retry the restore");
         }
@@ -7839,6 +7815,43 @@ lab "t" {
         assert!(lab.workspace_of("dev01").is_none());
     }
 
+    #[tokio::test]
+    async fn capture_and_destroy_still_read_a_halt_with_the_host_workspace_away() {
+        use crate::labd::workspace::ledger::Ledger;
+        let dir = tempfile::tempdir().unwrap();
+        let lab = dev_lab(dir.path());
+        let ws = lab.workspace_of("dev01").unwrap();
+        let mut ledger = Ledger::new(&ws.host_root, &ws.guest_root);
+        ledger.halted = vec!["main.rs".into()];
+        ledger.save(&ws.ledger_path).unwrap();
+        std::fs::rename(&ws.host_root, dir.path().join("away")).unwrap();
+
+        let capture = lab.snapshot("dev01", "s").await.unwrap_err();
+        assert!(format!("{capture:#}").contains("main.rs"));
+        let destroy = lab.destroy_machine("dev01", false).await.unwrap_err();
+        assert!(format!("{destroy:#}").contains("main.rs"));
+        assert!(ws.ledger_path.exists());
+        assert!(!ws.host_root.exists());
+        lab.destroy_machine("dev01", true).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn restore_marks_the_new_missing_root_even_with_an_old_ledger() {
+        use crate::labd::workspace::ledger::Ledger;
+        let dir = tempfile::tempdir().unwrap();
+        let lab = dev_lab(dir.path());
+        lab.snapshot("dev01", "s").await.unwrap();
+        let ws = lab.workspace_of("dev01").unwrap();
+        Ledger::new(&dir.path().join("old"), &ws.guest_root)
+            .save(&ws.ledger_path)
+            .unwrap();
+        std::fs::rename(&ws.host_root, dir.path().join("away")).unwrap();
+
+        lab.restore("dev01", "s", false).await.unwrap();
+        std::fs::rename(dir.path().join("away"), &ws.host_root).unwrap();
+        assert!(Ledger::load(&ws.ledger_path, &ws.host_root, &ws.guest_root).reseed_owed);
+    }
+
     /// A restore brackets the workspace from the **ledger**, which does not
     /// live in the host directory (docs/reviews/dev-machines.md F2). With that
     /// directory away — another branch, an unmounted volume — the halt the
@@ -10786,7 +10799,7 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
         let src = r#"import <vmlab.wcl>
             lab "l" {
                 segment "lan" { subnet = "10.71.0.0/24" }
-                vm "dc01" {
+                @dev(workspace = "./src") vm "dc01" {
                     template = "scratch"
                     arch = "x86_64"
                     disk = 1MiB
@@ -10799,6 +10812,7 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
                     nic { segment = "lan" }
                 }
             }"#;
+        std::fs::create_dir(wt.join("src")).unwrap();
         std::fs::write(wt.join("vmlab.wcl"), src).unwrap();
 
         let main_local = crate::paths::lab_local_dir(&main);
@@ -10860,7 +10874,16 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
         );
         assert!(!lab.status().await.freeze_stale);
 
+        let ws = lab.workspace_of("dc01").unwrap();
+        std::fs::remove_dir(&ws.host_root).unwrap();
         lab.clone_from_freeze("dc01").await.unwrap();
+        std::fs::create_dir(&ws.host_root).unwrap();
+        let ledger = crate::labd::workspace::ledger::Ledger::load(
+            &ws.ledger_path,
+            &ws.host_root,
+            &ws.guest_root,
+        );
+        assert!(ledger.reseed_owed);
         lab.clone_from_freeze("web").await.unwrap();
         let local = &lab.vm("dc01").unwrap().dirs.local;
         let info = crate::template::qimg::image_info(&local.join("disk0.qcow2"))
@@ -12830,6 +12853,9 @@ fn main(lab: Lab) { let r = lab.this_vm().expect("vm").restore("s") }
         assert!(said.contains("--discard-guest-changes"), "{said}");
         assert!(ws.ledger_path.exists(), "a refused destroy removes nothing");
 
+        std::fs::rename(&ws.host_root, dir.path().join("away")).unwrap();
+        let refused = lab.destroy(false).await.unwrap_err();
+        assert!(format!("{refused:#}").contains("new.rs"));
         lab.destroy(true).await.expect("discarding");
         assert!(!ws.ledger_path.exists());
     }

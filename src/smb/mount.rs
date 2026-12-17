@@ -352,7 +352,7 @@ pub(super) fn xp_net_use_cmd(
     user: &str,
     pass: &str,
 ) -> (String, Vec<String>) {
-    let letter = drive_letter.get(..2).unwrap_or(drive_letter);
+    let letter = drive_letter.strip_suffix('\\').unwrap_or(drive_letter);
     (
         "net".into(),
         vec![
