@@ -558,7 +558,12 @@ fn k7_names_the_space_needed() {
     f.lab.free_bytes = 1 << 30;
     let r = refused(&manifest(), &f);
     assert_eq!(codes(&r), [Check::K7]);
-    assert!(r.to_string().contains("3.0 GiB") && r.to_string().contains("2.0 GiB more"));
+    let text = r.to_string();
+    assert!(text.contains("3.0 GiB"), "{text}");
+    assert!(
+        text.contains("free at least 2147483648 bytes (2.0 GiB) more"),
+        "{text}"
+    );
 }
 
 #[test]
