@@ -1347,8 +1347,14 @@ fn the_counter_alias_reads_the_machine_counter_with_the_virtual_offset() {
     }
     // It counts with the machine's counter: no stored value.
     now.store(0x2_0000_0000, Ordering::SeqCst);
-    assert_eq!(m1.register(0, &el2, CNTVCT_ALIAS, None), Some(0x2_0000_0000));
-    assert_eq!(m1.register(4, &el1, CNTVCT_ALIAS, None), Some(0x1_ffff_f000));
+    assert_eq!(
+        m1.register(0, &el2, CNTVCT_ALIAS, None),
+        Some(0x2_0000_0000)
+    );
+    assert_eq!(
+        m1.register(4, &el1, CNTVCT_ALIAS, None),
+        Some(0x1_ffff_f000)
+    );
     // An offset past the count wraps, as CNTVCT_EL0 does.
     now.store(0x10, Ordering::SeqCst);
     assert_eq!(
