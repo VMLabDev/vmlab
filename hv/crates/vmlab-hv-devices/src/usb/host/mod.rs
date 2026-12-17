@@ -72,12 +72,13 @@ enum Pending {
 #[derive(Clone)]
 enum Job {
     /// Release `release`, set configuration `config` when `set`, then
-    /// claim interfaces `0..interfaces`.
+    /// claim interfaces listed in the descriptor.
     SetConfig {
         config: u8,
         release: Vec<u8>,
         set: bool,
-        interfaces: u8,
+        interfaces: Vec<u8>,
+        reconnect: Option<Vec<u8>>,
     },
     /// Switch `interface` to `alt`; `endpoints` is the endpoint table that
     /// holds once the switch succeeded.
@@ -96,6 +97,7 @@ struct JobDone {
     result: Result<()>,
     /// The interfaces held now; meaningful for `SetConfig` only.
     claimed: Vec<u8>,
+    reconnect: Vec<u8>,
     /// The kernel answered ENODEV.
     lost: bool,
 }
@@ -121,6 +123,7 @@ fn run_job(fs: &dyn UsbFs, job: &Job) -> JobDone {
             release,
             set,
             interfaces,
+            reconnect,
         } => {
             for interface in release {
                 // Errors are expected when the device is already gone.
@@ -132,33 +135,44 @@ fn run_job(fs: &dyn UsbFs, job: &Job) -> JobDone {
                 return JobDone {
                     result: Err(Error::SetConfiguration(*config, Box::new(e))),
                     claimed: Vec::new(),
+                    reconnect: Vec::new(),
                     lost,
                 };
             }
             let mut claimed = Vec::new();
-            for interface in 0..*interfaces {
-                if let Err(e) = fs.claim_interface(interface) {
-                    // All or none, as at the open: give back what was
-                    // taken so the host's drivers rebind.
-                    for taken in &claimed {
-                        let _ = fs.release_interface(*taken);
+            let mut detached = Vec::new();
+            for &interface in interfaces {
+                match fs.claim_interface(interface) {
+                    Ok(bound) => {
+                        claimed.push(interface);
+                        if bound {
+                            detached.push(interface);
+                        }
                     }
-                    for taken in &claimed {
-                        let _ = fs.connect_interface(*taken);
+                    Err(e) => {
+                        for taken in &claimed {
+                            let _ = fs.release_interface(*taken);
+                        }
+                        for taken in reconnect.as_ref().unwrap_or(&detached) {
+                            if claimed.contains(taken) {
+                                let _ = fs.connect_interface(*taken);
+                            }
+                        }
+                        let lost = gone(&e);
+                        let e = device::claim_error(e);
+                        return JobDone {
+                            result: Err(Error::ClaimInterface(interface, Box::new(e))),
+                            claimed: Vec::new(),
+                            reconnect: Vec::new(),
+                            lost,
+                        };
                     }
-                    let lost = gone(&e);
-                    let e = device::claim_error(e);
-                    return JobDone {
-                        result: Err(Error::ClaimInterface(interface, Box::new(e))),
-                        claimed: Vec::new(),
-                        lost,
-                    };
                 }
-                claimed.push(interface);
             }
             JobDone {
                 result: Ok(()),
                 claimed,
+                reconnect: reconnect.clone().unwrap_or(detached),
                 lost: false,
             }
         }
@@ -171,6 +185,7 @@ fn run_job(fs: &dyn UsbFs, job: &Job) -> JobDone {
                     Error::SetInterface(*interface, *alt, Box::new(e))
                 }),
                 claimed: Vec::new(),
+                reconnect: Vec::new(),
                 lost,
             }
         }
@@ -180,6 +195,7 @@ fn run_job(fs: &dyn UsbFs, job: &Job) -> JobDone {
             JobDone {
                 result: result.map_err(|e| Error::IoctlFailed(sys::USBDEVFS_CLEAR_HALT, e)),
                 claimed: Vec::new(),
+                reconnect: Vec::new(),
                 lost,
             }
         }
@@ -195,6 +211,10 @@ pub struct HostUsbDevice {
     initialized: bool,
     alt_settings: HashMap<u8, u8>,
     claimed_interfaces: Vec<u8>,
+    /// Drivers displaced at open, retained across guest configuration changes.
+    opened_drivers: Vec<u8>,
+    reconnect: Vec<u8>,
+    attached: bool,
     endpoints: HashMap<u8, EndpointInfo>,
     /// Per-endpoint transfer state, keyed by USB endpoint address
     /// (0 for the control endpoint).
@@ -282,6 +302,9 @@ impl HostUsbDevice {
             initialized: false,
             alt_settings: HashMap::new(),
             claimed_interfaces: Vec::new(),
+            opened_drivers: Vec::new(),
+            reconnect: Vec::new(),
+            attached: false,
             endpoints: HashMap::new(),
             pending: HashMap::new(),
             discarded: HashSet::new(),
@@ -301,6 +324,8 @@ impl HostUsbDevice {
             this.claim_interfaces(&descriptor)?;
             this.endpoints = this.endpoint_table(&descriptor, &this.alt_settings)?;
         }
+        this.opened_drivers.clone_from(&this.reconnect);
+        this.attached = true;
         Ok(this)
     }
 
@@ -350,6 +375,7 @@ impl HostUsbDevice {
         let done = running.worker.join().unwrap_or_else(|_| JobDone {
             result: Err(Error::Other("the usbdevfs worker panicked".into())),
             claimed: Vec::new(),
+            reconnect: Vec::new(),
             lost: false,
         });
         if done.lost {
@@ -359,6 +385,7 @@ impl HostUsbDevice {
         let what = match running.job {
             Job::SetConfig { config, .. } => {
                 self.claimed_interfaces = done.claimed;
+                self.reconnect = done.reconnect;
                 self.endpoints.clear();
                 // SET_CONFIGURATION puts every interface of the device at
                 // alt setting 0; what SET_INTERFACE chose before belongs to
@@ -474,86 +501,60 @@ impl HostUsbDevice {
     /// or none are; on failure the detached interfaces are reconnected so
     /// the host's drivers rebind.
     fn claim_interfaces(&mut self, config_descriptor: &ConfigDescriptorTree) -> Result<()> {
-        for i in 0..config_descriptor.bNumInterfaces {
-            // Bound to a variable, not matched on directly: the Err arm
-            // below releases and reconnects, which must not hold a borrow.
-            let claimed = self.device.claim_interface(i);
-            match claimed {
-                Ok(()) => {
-                    self.claimed_interfaces.push(i);
-                }
-                Err(e) => {
-                    self.release_and_reconnect();
-                    return Err(Error::ClaimInterface(i, Box::new(e)));
-                }
+        for i in config_descriptor.interface_numbers() {
+            // Drop rolls back partial claims without resetting a device
+            // that the guest never owned.
+            let bound = self
+                .device
+                .claim_interface(i)
+                .map_err(|e| Error::ClaimInterface(i, Box::new(e)))?;
+            self.claimed_interfaces.push(i);
+            if bound {
+                self.reconnect.push(i);
             }
         }
         Ok(())
     }
 
-    /// Release every claimed interface and let host kernel drivers bind
-    /// again (USBDEVFS_CONNECT). This is the claim-failure path of the open
-    /// and the detach of a device that is still in the configuration found
-    /// at the open ([`Self::return_to_host`]); a guest-driven
-    /// reconfiguration is a [`Job`].
-    fn release_and_reconnect(&mut self) {
-        for i in &self.claimed_interfaces {
-            // Errors are expected when the device is already gone.
-            let _ = self.device.release_interface(*i);
-        }
-        for i in &self.claimed_interfaces {
-            // Errors are expected when the device is already gone.
-            let _ = self.device.connect_interface(*i);
-        }
-        self.claimed_interfaces.clear();
-        self.endpoints.clear();
-    }
-
-    /// The detach: give the device back to the host as the host had it.
-    ///
-    /// The guest may have left the device in another configuration than the
-    /// one found at the open, or in none (SET_CONFIGURATION with value 0).
-    /// A device without a configuration has no interfaces, so no host
-    /// driver binds to it until a replug. The configuration found at the
-    /// open is set again in that case. Setting it when the device still has
-    /// it would only reset the device, so that is not done.
-    ///
-    /// A device that was at configuration 0 at the open stays in the
-    /// guest's configuration: that leaves the host more than it had.
     fn return_to_host(&mut self) {
-        let restore = self
-            .opened_config
-            .filter(|opened| *opened != 0 && self.active_config != Some(*opened));
-        let Some(opened) = restore else {
-            self.release_and_reconnect();
-            return;
-        };
-        // The kernel refuses SETCONFIGURATION while an interface is
-        // claimed, so the guest's claims go first.
-        for i in &self.claimed_interfaces {
-            // Errors are expected when the device is already gone.
-            let _ = self.device.release_interface(*i);
+        for &i in &self.claimed_interfaces {
+            let _ = self.device.release_interface(i);
         }
-        self.claimed_interfaces.clear();
-        self.endpoints.clear();
         if self.device.is_lost() {
             return;
         }
-        if let Err(e) = self.device.fs().set_configuration(opened) {
-            log::warn!(
-                "usb host {}: the device does not return to configuration {opened}: {e}",
-                self.describe()
-            );
-            return;
+        if self.attached
+            && let Err(e) = self.device.fs().reset_device()
+        {
+            log::warn!("usb host {}: reset on detach failed: {e}", self.describe());
+            if e.raw_os_error() == Some(libc::ENODEV) {
+                return;
+            }
         }
-        self.active_config = Some(opened);
-        // The kernel probes the drivers of a configuration it has just
-        // set. The connect covers an interface whose probe did not bind.
-        let interfaces = self
-            .device
-            .get_config_descriptor(opened)
-            .map_or(0, |descriptor| descriptor.bNumInterfaces);
-        for i in 0..interfaces {
+        if let Some(opened) = self.opened_config
+            && opened != 0
+            && self.active_config != Some(opened)
+        {
+            if let Err(e) = self.device.fs().set_configuration(opened) {
+                log::warn!(
+                    "usb host {}: the device does not return to configuration {opened}: {e}",
+                    self.describe()
+                );
+                return;
+            }
+            // SETCONFIGURATION probes drivers automatically. Undo probes
+            // on originally unbound interfaces without taking a usbfs claim
+            // from another process.
+            if let Ok(descriptor) = self.device.get_config_descriptor(opened) {
+                for i in descriptor.interface_numbers() {
+                    if !self.opened_drivers.contains(&i) && self.device.claim_interface(i).is_ok() {
+                        let _ = self.device.release_interface(i);
+                    }
+                }
+            }
+            self.reconnect.clone_from(&self.opened_drivers);
+        }
+        for &i in &self.reconnect {
             let _ = self.device.connect_interface(i);
         }
     }
@@ -606,9 +607,12 @@ impl HostUsbDevice {
     /// descriptors is refused here, the rest is a job.
     fn set_config(&mut self, config: u8) -> Result<UsbTransfer> {
         let interfaces = if config == 0 {
-            0
+            Vec::new()
         } else {
-            self.device.get_config_descriptor(config)?.bNumInterfaces
+            self.device
+                .get_config_descriptor(config)?
+                .interface_numbers()
+                .collect()
         };
         // The guest's first SET_CONFIGURATION usually names the
         // configuration the device is in already; setting it again would
@@ -629,6 +633,13 @@ impl HostUsbDevice {
             release: self.claimed_interfaces.clone(),
             set,
             interfaces,
+            reconnect: if self.opened_config == Some(config) {
+                Some(self.opened_drivers.clone())
+            } else if !set {
+                Some(self.reconnect.clone())
+            } else {
+                None
+            },
         }))
     }
 
@@ -680,7 +691,7 @@ impl HostUsbDevice {
         let mut descriptor_data = device_descriptor.raw()[config_start..config_end].to_vec();
 
         if self.active_config == Some(config_descriptor.bConfigurationValue) {
-            for i in 0..config_descriptor.bNumInterfaces {
+            for i in config_descriptor.interface_numbers() {
                 if !self.claimed_interfaces.contains(&i) {
                     // Rewrite descriptors for unclaimed interfaces to vendor-specific class.
                     // This prevents them from being recognized by the guest drivers.
@@ -1133,6 +1144,60 @@ mod tests {
     }
 
     #[test]
+    fn sparse_interfaces_are_claimed_once_per_configuration() {
+        let fake = FakeUsbFs::with_sparse_interfaces();
+        let mut host = HostUsbDevice::new("sparse", Box::new(fake.clone())).expect("device");
+        assert_eq!(fake.calls().claims, [3, 7]);
+        assert!(host.config_descriptor_filtered(0).is_ok());
+        assert_eq!(
+            control(&mut host, set_config(1)),
+            UsbTransfer::Ack(Vec::new())
+        );
+        drop(host);
+        assert_eq!(fake.calls().claims, [3, 7, 3, 7]);
+        assert_eq!(fake.calls().connects, [3, 7]);
+    }
+
+    #[test]
+    fn driverless_interface_stays_unbound_across_configuration_changes() {
+        let fake = FakeUsbFs::with_two_configurations();
+        fake.unbind(0);
+        let mut host = HostUsbDevice::new("mixed", Box::new(fake.clone())).expect("device");
+        for config in [1, 2] {
+            assert_eq!(
+                control(&mut host, set_config(config)),
+                UsbTransfer::Ack(Vec::new())
+            );
+        }
+        drop(host);
+        let calls = fake.calls();
+        assert_eq!(calls.connects, [1]);
+        // Undo the automatic probe of interface 0 after restoring config 1.
+        assert_eq!(calls.releases, [0, 1, 0, 1, 0, 1, 0]);
+    }
+
+    #[test]
+    fn failed_open_leaves_unbound_interfaces_alone_and_skips_reset() {
+        let fake = FakeUsbFs::new();
+        fake.unbind(0);
+        fake.fail_claim(1);
+        assert!(HostUsbDevice::new("busy", Box::new(fake.clone())).is_err());
+        assert_eq!(fake.calls().releases, [0]);
+        assert!(fake.calls().connects.is_empty());
+        assert!(fake.calls().resets.is_empty());
+    }
+
+    #[test]
+    fn only_detach_resets_the_device_between_release_and_reconnect() {
+        let (mut host, fake) = device();
+        host.reset();
+        assert!(fake.calls().resets.is_empty());
+        drop(host);
+        assert_eq!(fake.calls().resets, [(2, 0)]);
+        assert_eq!(fake.calls().connects, [0, 1]);
+    }
+
+    #[test]
     fn opening_claims_the_active_configuration() {
         let (host, fake) = device();
         assert_eq!(host.usb_speed(), UsbSpeed::High);
@@ -1210,6 +1275,7 @@ mod tests {
         );
         host.device.mark_lost();
         drop(host);
+        assert!(fake.calls().resets.is_empty());
         assert_eq!(fake.calls().set_configurations, vec![0]);
     }
 

@@ -74,6 +74,13 @@ impl Deref for DeviceDescriptorTree {
 }
 
 impl ConfigDescriptorTree {
+    /// Each interface has exactly one default setting, even with sparse IDs.
+    pub fn interface_numbers(&self) -> impl Iterator<Item = u8> + '_ {
+        self.interface_descriptors
+            .keys()
+            .filter_map(|&(number, alt)| (alt == 0).then_some(number))
+    }
+
     /// Get interface by number and alt setting.
     pub fn get_interface_descriptor(
         &self,
@@ -237,13 +244,18 @@ pub fn parse_usbfs_descriptors(data: &[u8]) -> Result<DeviceDescriptorTree> {
                 );
             }
 
-            for intf_idx in 0..config_descriptor.bNumInterfaces {
-                if !config_descriptor
+            if config_descriptor.interface_numbers().count()
+                != usize::from(config_descriptor.bNumInterfaces)
+                || config_descriptor
                     .interface_descriptors
-                    .contains_key(&(intf_idx, 0))
-                {
-                    return Err(Error::DescriptorParse);
-                }
+                    .keys()
+                    .any(|&(id, _)| {
+                        !config_descriptor
+                            .interface_descriptors
+                            .contains_key(&(id, 0))
+                    })
+            {
+                return Err(Error::DescriptorParse);
             }
 
             device_descriptor

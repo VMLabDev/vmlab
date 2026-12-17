@@ -115,6 +115,13 @@ the VM does the same. Nothing about an attachment is saved: a VM that starts
 again starts with no host devices.
 DOC
 
+  p <<'DOC'
+On detach, vmlab-hv tries to reset the device, restore its original active
+configuration and reconnect the drivers it displaced. A reset cannot undo
+writes to storage or firmware. A guest can permanently change a device with
+writable firmware. Pass it through only to a guest you trust.
+DOC
+
   h2 "Unplugging, snapshots and events"
 
   p <<'DOC'

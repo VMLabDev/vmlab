@@ -156,10 +156,13 @@ active configuration is read at the open and followed from there, never
 asked of the device on a guest request. `HostUsbDevice::open` and the drop
 of a backend do block: call both with no controller lock held.
 
-Detach paths differ from crosvm deliberately: releasing an interface
-claim leaves the host driverless, because only USBDEVFS_CONNECT rebinds,
-so `device_del`, VM exit, host unplug and claim failure all release and reconnect
-every claimed interface. At exit the VMM detaches tracked devices after
+Claims use each descriptor's interface number once across alternate settings.
+A plain claim succeeds on a driverless interface. A busy one needs
+USBDEVFS_DISCONNECT_CLAIM, which excludes other usbfs users.
+Detach releases claims, attempts USBDEVFS_RESET, restores the original
+nonzero configuration if changed and requests USBDEVFS_CONNECT only for
+displaced drivers. A failed open rolls back without a physical reset.
+At exit the VMM detaches tracked devices after
 joining the workers and drops the backends outside the controller lock.
 A device whose host side disappears is
 reaped as lost; the controller reports the port and the machine detaches
