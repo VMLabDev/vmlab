@@ -37,7 +37,7 @@ SRC
   DOC
 
   p <<DOC
-    On a Windows guest, `guest` is either a drive letter (`guest = "S:"`,
+    On modern Windows, `guest` is either a drive letter (`guest = "S:"`,
     mapped with `net use`) or a folder on an existing drive
     (`guest = "C:\\data"`, a symbolic link to the share). Pick a free letter:
     on vmlab's Windows VMs `D:` is usually the optical drive, so
@@ -271,9 +271,9 @@ SRC
     `vmlab exec` would see the share and be unable to open it.
   DOC
 
-  callout "XP-era guests mount by screen" {
+  callout "XP-era guests require a drive letter" {
     kind = :info
-    body = "The agent does not target XP or 2003-era guests, so automatic mounting does not apply there. A provision script maps the share instead, by typing `net use X: \\\\<gateway>\\<share> /user:… /persistent:yes` through the screen-driven API described in [Screens, input and vision](guide_vision)."
+    body = "For `windows-xp` and `windows-legacy`, set `guest = \"S:\"` with a free drive letter. The agent maps the share with `net use`. Validation rejects folder targets on these profiles."
   }
 
   h2 "What a share is not"
