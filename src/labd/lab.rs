@@ -5795,7 +5795,7 @@ mod tests {
         boot_ids: std::sync::Mutex<Vec<Result<&'static str, &'static str>>>,
         /// Host USB devices it holds, when it is a VM booted with
         /// `usb = true`; `None` keeps the trait's refusal.
-        usb: Option<std::sync::Mutex<Vec<crate::usb::Attachment>>>,
+        usb: Option<std::sync::Mutex<Vec<(crate::usb::Attachment, std::fs::File)>>>,
         /// The hypervisor refuses each detach and keeps the device.
         usb_detach_fails: AtomicBool,
         usb_deleted: AtomicBool,
@@ -6479,6 +6479,7 @@ mod tests {
         async fn usb_attach(
             &self,
             plan: &crate::usb::AttachPlan,
+            reservation: std::fs::File,
         ) -> Result<crate::usb::Attachment> {
             self.usb_ready().await?;
             let a = crate::usb::Attachment {
@@ -6486,7 +6487,12 @@ mod tests {
                 qdev_id: plan.device.qdev_id(),
                 device: plan.device.clone(),
             };
-            self.usb.as_ref().unwrap().lock().unwrap().push(a.clone());
+            self.usb
+                .as_ref()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .push((a.clone(), reservation));
             self.note(&format!("usb_attach:{}", a.device.port)).await;
             Ok(a)
         }
@@ -6498,9 +6504,9 @@ mod tests {
                 let mut held = self.usb.as_ref().unwrap().lock().unwrap();
                 let i = held
                     .iter()
-                    .position(|a| a.qdev_id == qdev_id)
+                    .position(|(a, _)| a.qdev_id == qdev_id)
                     .ok_or_else(|| anyhow!("no {qdev_id}"))?;
-                held.remove(i)
+                held.remove(i).0
             };
             self.note(&format!("usb_detach:{}", gone.device.port)).await;
             Ok(gone)
@@ -6514,7 +6520,7 @@ mod tests {
         async fn usb_attached(&self) -> Vec<crate::usb::Attachment> {
             self.usb
                 .as_ref()
-                .map(|u| u.lock().unwrap().clone())
+                .map(|u| u.lock().unwrap().iter().map(|(a, _)| a.clone()).collect())
                 .unwrap_or_default()
         }
         fn clock(&self) -> crate::config::model::Clock {
@@ -9690,8 +9696,11 @@ lab "t" {
         std::fs::create_dir_all(dev.join("001")).unwrap();
         for (n, mode) in [("006", 0o666), ("007", 0o666), ("015", 0o444)] {
             let node = dev.join("001").join(n);
-            std::fs::write(&node, b"").unwrap();
-            std::fs::set_permissions(&node, std::fs::Permissions::from_mode(mode)).unwrap();
+            // A second lab can share this tree, including the read-only receiver.
+            if !node.exists() {
+                std::fs::write(&node, b"").unwrap();
+                std::fs::set_permissions(&node, std::fs::Permissions::from_mode(mode)).unwrap();
+            }
         }
         let a = FakeMachine::usb_vm("a", &sh);
         let b = FakeMachine::usb_vm("b", &sh);
@@ -9859,6 +9868,34 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
             "the machine was stopped for a restore that was then refused"
         );
         assert_eq!(machine.state().await, PowerState::Running);
+    }
+
+    #[tokio::test]
+    async fn independent_labs_reserve_the_same_node_until_detach() {
+        let dir = tempfile::tempdir().unwrap();
+        let (first, _sys1, a) = usb_lab(dir.path());
+        let (second, _sys2, _) = usb_lab(dir.path());
+        // Neither lab can see the other through the supervisor.
+        let log = a.log.lock().await;
+        let mut attach = std::pin::pin!(first.usb_attach("a", "port:1-9", false));
+        assert!(futures::poll!(&mut attach).is_pending());
+        let err = second
+            .usb_attach("b", "0781:5581@BB22", true)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("already attached"), "{err}");
+        assert!(second.usb_attached(None).await.unwrap().is_empty());
+        drop(log);
+        let held = attach.await.unwrap();
+        second.usb_attach("b", "port:1-10", false).await.unwrap();
+        a.usb_detach_fails.store(true, Ordering::SeqCst);
+        assert!(first.usb_detach("a", None).await.is_err());
+        assert!(second.usb_attach("b", "port:1-9", false).await.is_err());
+        a.usb_detach_fails.store(false, Ordering::SeqCst);
+        first.usb_detach("a", None).await.unwrap();
+        // A caller retaining the returned metadata must not keep the lock.
+        second.usb_attach("b", "port:1-9", false).await.unwrap();
+        assert_eq!(held.device.port, "1-9");
     }
 
     #[tokio::test]

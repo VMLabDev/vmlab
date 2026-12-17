@@ -339,6 +339,17 @@ impl Default for FakeUsbFs {
 }
 
 impl UsbFs for FakeUsbFs {
+    fn connection_info(&self) -> io::Result<sys::usbdevfs_conninfo_ex> {
+        Ok(sys::usbdevfs_conninfo_ex {
+            size: 24,
+            busnum: 1,
+            devnum: 5,
+            speed: 3,
+            num_ports: 2,
+            ports: [2, 4, 0, 0, 0, 0, 0],
+        })
+    }
+
     fn read_descriptors(&self) -> io::Result<Vec<u8>> {
         Ok(self
             .shared()
