@@ -1509,6 +1509,10 @@ fn bulk_in_in_flight(d: &mut Driver) -> FinisherHandles {
 
 /// Address the high-speed device on port 6 and configure one bulk endpoint.
 fn configure_bulk(d: &mut Driver, dci: u32) {
+    configure_endpoint(d, dci, if dci & 1 == 0 { 2 } else { 6 });
+}
+
+fn configure_endpoint(d: &mut Driver, dci: u32, kind: u32) {
     d.start();
     d.write(0x490, 0x210);
     assert_eq!(d.event(34).parameter, 6 << 24);
@@ -1526,10 +1530,78 @@ fn configure_bulk(d: &mut Driver, dci: u32) {
     d.mem32(0x6000, 0);
     d.mem32(0x6004, 1 | (1 << dci));
     let context = 0x6020 + u64::from(dci) * 32;
-    let kind = if dci & 1 == 0 { 2 } else { 6 };
     d.mem32(context + 4, (kind << 3) | (512 << 16));
     d.mem64(context + 8, 0x8001);
     assert_eq!(d.command(12, 0x6000, d.slot << 24).status >> 24, 1);
+}
+
+#[test]
+fn iso_in_and_out_retire_eight_intervals_in_one_poll() {
+    use super::host::fake::{Completion, FakeUsbFs};
+
+    for (dci, kind, fake) in [(7, 5, FakeUsbFs::new()), (6, 1, FakeUsbFs::with_iso_out())] {
+        let mut d = Driver::new();
+        let host = super::HostUsbDevice::new("iso", Box::new(fake.clone())).unwrap();
+        d.hc.attach(6, Box::new(host)).unwrap();
+        configure_endpoint(&mut d, dci, kind);
+        for i in 0..8u64 {
+            d.trb(0x8000 + i * 16, 0xa000 + i * 4, 4, (5 << 10) | 32);
+            if dci == 6 {
+                d.mem32(0xa000 + i * 4, i as u32);
+            }
+        }
+        d.write(0x2000 + u64::from(d.slot) * 4, dci);
+        d.hc.poll();
+        let submitted = fake.submitted_payloads();
+        assert_eq!(submitted.len(), 8);
+        for (i, (_, bytes)) in submitted.iter().enumerate() {
+            if dci == 6 {
+                assert_eq!(bytes.as_slice(), (i as u32).to_le_bytes());
+            }
+            fake.complete_with(if i == 2 {
+                Completion::Error(-libc::EPROTO)
+            } else {
+                Completion::Data(vec![i as u8; 4])
+            });
+        }
+        fake.run_irq();
+        d.hc.poll();
+        for i in 0..8u64 {
+            let event = Trb::read(&d.mem, d.event + i * 16).unwrap();
+            assert_eq!(event.parameter, 0x8000 + i * 16);
+            assert_eq!(event.status >> 24, if i == 2 { 4 } else { 1 });
+            if dci == 7 && i != 2 {
+                let mut bytes = [0; 4];
+                d.mem
+                    .read_slice(&mut bytes, GuestAddress(0xa000 + i * 4))
+                    .unwrap();
+                assert_eq!(bytes, [i as u8; 4]);
+            }
+        }
+    }
+}
+
+#[test]
+fn pending_out_never_rereads_guest_payload() {
+    use super::host::fake::{Completion, FakeUsbFs};
+
+    let mut d = Driver::new();
+    let fake = FakeUsbFs::new();
+    let host = super::HostUsbDevice::new("bulk", Box::new(fake.clone())).unwrap();
+    d.hc.attach(6, Box::new(host)).unwrap();
+    configure_bulk(&mut d, 4);
+    let doorbell = 0x2000 + u64::from(d.slot) * 4;
+    d.trb(0x8000, 0xa000, 64, (1 << 10) | 32);
+    d.write(doorbell, 4);
+    assert_eq!(fake.submitted_payloads().len(), 1);
+    // Poison the DMA address after submission. Any retry reading it fails.
+    d.mem64(0x8000, u64::MAX);
+    d.hc.poll();
+    d.write(doorbell, 4);
+    fake.complete_with(Completion::Data(vec![0; 64]));
+    fake.run_irq();
+    d.hc.poll();
+    assert_eq!(Trb::read(&d.mem, d.event).unwrap().status >> 24, 1);
 }
 
 #[test]
