@@ -39,7 +39,7 @@ be dropped.
 | F5 | security | Any guest can change the lab's SMB password over RPC and lock the other guests out (fixed, card #609, `36f3e2cf`) |
 | F6 | wrong result | A `%` in a share's host path is expanded by Samba, so the share serves another directory (fixed, card #846, `9e8178c1`) |
 | F7 | wrong result | The gateway redirect and the exposed loopback port stay after `smbd` stops (fixed, card #776, `6665e537`) |
-| F8 | wrong result | The start check takes any listener on the port for the lab's `smbd` (partially fixed, card #652, `e2cc37aa`) |
+| F8 | wrong result | The start check takes any listener on the port for the lab's `smbd` (fixed, card #2677) |
 | F9 | wrong result | Nothing notices that `smbd` died, and nothing starts it again (fixed, card #776, `6665e537`) |
 | F10 | wrong result | A credential file that cannot be parsed gives a new password at every start (fixed, card #846, `9e8178c1`) |
 | F11 | cosmetic | Files a guest creates are executable on the host (fixed, card #868, `f4706593`) |
@@ -224,7 +224,7 @@ be dropped.
      one modern share. Assert that the modern share cannot be mapped with
      NT1. This cannot pass with one `smbd`, which is the fault.
      `conf_protocol_floor_toggles_on_smb1` (`:504`) shows the global switch.
-- Fixed by card #610, with one `smbd` and one remainder.
+- Fixed by cards #610 and #2676 with one `smbd` per machine.
   1. `smb1 unix extensions = no` is written for every server, so no SMB1 client
      is offered the extensions and the symlink call fails.
   2. NT1 is refused on every share that did not ask for it: such a share
@@ -236,17 +236,12 @@ be dropped.
      only an NT1 session gets it. Proof 2 was written as "cannot pass with
      one `smbd`". It does pass: the three directives were tried on helios
      (Samba 4.25.1) before the fix was written.
-  3. Remainder: `server signing = auto` still holds for every session of a
-     server with an `smb1` share. Since card #609 that is the server of one
-     machine, not of the lab. `smbd` fixes signing before the dialect is
-     negotiated, so the include cannot restore `mandatory` for SMB2 and
-     newer (tried: the NT1 client with signing off was refused under
-     `mandatory` plus the include). A modern share of such a machine is
-     therefore reached with NTLMv2 only and never over NT1, but a client
-     that does not ask for signing is not made to sign. This now concerns
-     only the modern shares of a machine that also declares an `smb1`
-     share. Closing it needs proof that XP-era clients sign reliably under
-     `mandatory`.
+  3. F4a fixed by card #2676. Since `smbd` fixes signing before dialect
+     negotiation, a single modern SMB share requires `server signing =
+     mandatory` for the entire machine. Only servers whose shares all
+     opt into SMB1 retain `auto`. The mixed-server test checks that an
+     NT1 client using NTLMv1 can list files with signing available and
+     cannot list them with signing disabled.
   The tests: `an_smb1_client_cannot_create_a_symlink` and
   `an_smb1_share_does_not_relax_the_share_beside_it` in `src/smb/server.rs`
   (real `smbd`), `an_smb1_share_relaxes_only_itself` and
@@ -343,7 +338,7 @@ be dropped.
   assert that the segment has no redirect from `gateway:445` and that
   `host_services` is empty. Today both remain.
 
-### F8. The start check takes any listener for `smbd` (wrong result)
+### F8. The start check takes any listener for `smbd` (fixed, card #2677)
 
 - Where: `src/smb/server.rs:216-235` (`wait_for_start`),
   `src/labd/share_plan.rs:40-44` (the port is probed before, not held).
@@ -364,10 +359,11 @@ be dropped.
   as the child, call `wait_for_start(&mut child, port)`. Today it returns
   `None` (started). The test kills the child at its end and has no limit of
   its own.
-- Card #652 (`e2cc37aa`) rejects a bind failure reported in the startup
-  log. The readiness probe still accepts a listener without checking which
-  process owns it, and the timeout still accepts a live child without a
-  listener.
+- Card #652 (`e2cc37aa`) rejects bind failures in the startup log. Card
+  #2677 also matches the loopback listener inode to a descriptor of the
+  foreground child. The test above and `a_live_child_without_a_listener_is_not_a_start`
+  cover rejection and reaping on timeout. `a_child_holding_the_loopback_listener_is_ready`
+  covers successful startup.
 
 ### F9. A dead `smbd` is not noticed (wrong result)
 

@@ -184,7 +184,7 @@ impl SmbServer {
                 }
             })?;
 
-        if let Err(error) = wait_for_start(&mut child, &config, &startup_logs) {
+        if let Err(error) = wait_for_start(&mut child, &config, &startup_logs, START_MAX) {
             remove_run_dir(&config);
             return Err(error);
         }
@@ -230,8 +230,7 @@ impl Drop for SmbServer {
 /// Give smbd time to report a bind failure even if another server already
 /// accepts connections on the port.
 const START_MIN: std::time::Duration = std::time::Duration::from_millis(300);
-/// The longest wait for `smbd` to open its port or exit. A live `smbd` past
-/// it counts as started, as one past [`START_MIN`] always did.
+/// The longest wait for `smbd` to own its loopback listener.
 const START_MAX: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Save the append offsets so a failed attempt cannot poison a port retry.
@@ -259,12 +258,48 @@ fn bind_failure(log: &Path, offset: u64) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Linux lists every socket in the network namespace in /proc/net/tcp.
+/// Match the LISTEN row to an open descriptor of the foreground child.
+fn owns_listener(pid: u32, port: u16) -> std::io::Result<bool> {
+    use std::io::BufRead;
+
+    let loopback = u32::from_ne_bytes([127, 0, 0, 1]);
+    let local = format!("{loopback:08X}:{port:04X}");
+    let tcp = std::fs::File::open("/proc/net/tcp")?;
+    for line in std::io::BufReader::new(tcp).lines().skip(1) {
+        let line = line?;
+        let mut fields = line.split_ascii_whitespace();
+        if fields.nth(1) != Some(local.as_str()) || fields.nth(1) != Some("0A") {
+            continue;
+        }
+        // The inode is column 10, six fields after the state.
+        let Some(inode) = fields.nth(5) else {
+            return Ok(false);
+        };
+        let socket = PathBuf::from(format!("socket:[{inode}]"));
+        for fd in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
+            match std::fs::read_link(fd?.path()) {
+                Ok(target) if target == socket => return Ok(true),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        return Ok(false);
+    }
+    Ok(false)
+}
+
 /// A failed bind can leave the child alive while it dumps core. Check the
-/// startup logs before the readiness probe or the slow-start fallback
-/// (VML-61).
-fn wait_for_start(child: &mut Child, config: &SmbConfig, logs: &[(PathBuf, u64)]) -> Result<()> {
+/// startup logs before the readiness probe (VML-61).
+fn wait_for_start(
+    child: &mut Child,
+    config: &SmbConfig,
+    logs: &[(PathBuf, u64)],
+    timeout: std::time::Duration,
+) -> Result<()> {
     let started = std::time::Instant::now();
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], config.listen_port));
+    let port = config.listen_port;
     loop {
         let status = child.try_wait().ok().flatten();
         for (log, offset) in logs {
@@ -289,16 +324,25 @@ fn wait_for_start(child: &mut Child, config: &SmbConfig, logs: &[(PathBuf, u64)]
             });
         }
         let waited = started.elapsed();
-        if waited >= START_MAX {
-            return Ok(());
+        if waited < START_MIN {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            continue;
         }
-        if waited >= START_MIN
-            && std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(100))
-                .is_ok()
-        {
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        let reason = match owns_listener(child.id(), port) {
+            Ok(true) => return Ok(()),
+            Ok(false) if waited < timeout => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                continue;
+            }
+            Ok(false) => format!("timed out waiting for smbd to listen on 127.0.0.1:{port}"),
+            Err(e) => format!("cannot verify smbd listener on 127.0.0.1:{port}: {e}"),
+        };
+        let _ = child.kill();
+        return Err(SmbError::DiedOnStart {
+            code: child.wait().ok().and_then(|status| status.code()),
+            reason,
+            log: config.log_path(),
+        });
     }
 }
 
@@ -579,6 +623,54 @@ mod tests {
     }
 
     #[test]
+    fn a_listener_that_is_not_the_child_is_not_a_start() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert_start_times_out(listener.local_addr().unwrap().port());
+    }
+
+    #[test]
+    fn a_live_child_without_a_listener_is_not_a_start() {
+        let (_bound, port) = hold_port();
+        assert_start_times_out(port);
+    }
+
+    fn assert_start_times_out(port: u16) {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = test_config(tmp.path().to_path_buf());
+        config.listen_port = port;
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        let timeout = START_MIN + Duration::from_millis(100);
+        let result = wait_for_start(&mut child, &config, &[], timeout);
+        let reaped = child.try_wait().unwrap().is_some();
+        if !reaped {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(
+            matches!(result, Err(SmbError::DiedOnStart { ref reason, .. }) if reason.contains("timed out")),
+            "{result:?}"
+        );
+        assert!(reaped);
+    }
+
+    #[test]
+    fn a_child_holding_the_loopback_listener_is_ready() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut config = test_config(tmp.path().to_path_buf());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        config.listen_port = listener.local_addr().unwrap().port();
+        let mut child = Command::new("sleep")
+            .arg("60")
+            .stdin(std::os::fd::OwnedFd::from(listener))
+            .spawn()
+            .unwrap();
+        let result = wait_for_start(&mut child, &config, &[], START_MIN);
+        let _ = child.kill();
+        let _ = child.wait();
+        result.unwrap();
+    }
+
+    #[test]
     fn bind_failure_is_reported_while_the_child_is_alive() {
         let tmp = tempfile::tempdir().unwrap();
         let (_held, port) = hold_port();
@@ -601,7 +693,7 @@ mod tests {
             .spawn()
             .unwrap();
 
-        let result = wait_for_start(&mut child, &config, &startup_logs);
+        let result = wait_for_start(&mut child, &config, &startup_logs, START_MAX);
         let reaped = child.try_wait().unwrap().is_some();
         if !reaped {
             let _ = child.kill();
@@ -1064,6 +1156,11 @@ mod tests {
         };
         let ntlmv1 = "--option=client ntlmv2 auth=no";
         let old_nt1 = smbclient("old", &["-m", "NT1", ntlmv1], "ls");
+        let unsigned = smbclient(
+            "old",
+            &["-m", "NT1", ntlmv1, "--option=client signing=off"],
+            "ls",
+        );
         let new_nt1 = smbclient("new", &["-m", "NT1"], "ls");
         let new_smb3 = smbclient("new", &["-m", "SMB3"], "ls");
         let new_smb2 = smbclient(
@@ -1078,6 +1175,10 @@ mod tests {
         assert!(
             old_nt1.contains("readme.txt"),
             "the smb1 share refused SMB1 with NTLMv1:\n{old_nt1}"
+        );
+        assert!(
+            !unsigned.contains("readme.txt"),
+            "mixed server allowed unsigned NT1"
         );
         // The modern share serves every modern dialect.
         assert!(new_smb3.contains("hello.txt"), "SMB3:\n{new_smb3}");
