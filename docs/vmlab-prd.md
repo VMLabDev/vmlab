@@ -841,7 +841,7 @@ vm "dev01" {
 **SMB, served by the daemon at the segment gateway**, remains the universal fallback and the `auto` choice whenever host or guest lacks virtiofs support. Each SMB share is exposed as `\\<gateway>\<share>` on the VM's segment:
 
 - **No guest driver burden.** Windows speaks SMB natively — nothing extra in template builds. Linux needs only `cifs-utils` (kernel CIFS is ubiquitous).
-- **`windows-legacy` works** instead of being excluded — SMB2 covers Windows 7/2008R2-era guests, and **SMB1 (NT1/CIFS) is supported for guests that predate SMB2** (XP/2003-era): `smb1 = true` on a share enables the SMB1 dialect *and* the auth relaxation those guests require (NTLMv1/LM acceptance — XP doesn't send NTLMv2 by default; conflicts with `transport = "virtiofs"`). Off unless asked for; irrelevant as a security concern on an isolated lab segment, which is the whole reason vmlab can offer what the rest of the world has rightly abandoned.
+- **`windows-legacy` works** instead of being excluded — SMB2 covers Windows 7/2008R2-era guests, and **SMB1 (NT1/CIFS) is supported for guests that predate SMB2** (XP/2003-era). Setting `smb1 = true` allows that share to accept SMB1 and permits NTLMv1 only on NT1 sessions. LM-only clients cannot authenticate because the generated 24-character password has no LM hash. SMB1 is off by default and conflicts with `transport = "virtiofs"`.
 - **Zero device state in the snapshot** — pure network traffic; a restored VM's SMB sessions are stale TCP that the guest's SMB client transparently re-establishes; mounts persist.
 
 Share contents are outside snapshot scope on both transports (§7.3).
@@ -883,7 +883,7 @@ password. Only SMB is affected.
 
 **Server implementation.** No mature embeddable SMB *server* library exists in the Rust ecosystem (clients only, verified at time of writing), so this is the largest single engineering component the feature implies. Two permitted strategies behind the identical WCL/user surface:
 
-1. **Embedded minimal SMB server in the daemon** — the design goal: SMB2 (negotiate/session(NTLMv2)/tree/create/read/write/query-directory/close + signing) plus the **SMB1/NT1 dialect for `smb1` shares** — a second, older protocol surface (different framing, NTLMv1/LM auth) that materially enlarges this component; no oplocks, no DFS. Self-contained, no dependencies.
+1. **Embedded minimal SMB server in the daemon** — the design goal: SMB2 (negotiate/session(NTLMv2)/tree/create/read/write/query-directory/close + signing) plus the **SMB1/NT1 dialect for `smb1` shares** — a second, older protocol surface (different framing, NTLMv1 auth) that materially enlarges this component; no oplocks, no DFS. Self-contained, no dependencies.
 2. **Bundled `smbd` as an interim backend** — the daemon generates config, runs Samba unprivileged on a localhost high port, and the switch proxies the segment gateway's port 445 to it. On startup and recovery the daemon searches for free loopback ports from 14450 through 65535, then from 1025 through 14449. Samba still ships an SMB1 server behind explicit configuration (`server min protocol`), so this backend covers `smb1` shares from day one. Cost: a Samba dependency (a documented host package) — **⚠ verify at implementation** that the bundled/target Samba build retains NT1 support, since distros increasingly trim it.
 
 The PRD permits shipping 2 first and replacing with 1 later — including a hybrid where the embedded server handles SMB2 shares and `smb1` shares route to smbd; the user surface must not change between strategies.
