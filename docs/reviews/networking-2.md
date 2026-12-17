@@ -516,18 +516,12 @@ themselves.
   A silent guest now produces a timeout naming the destination.
 - N17. **Fixed in #2457.** `parse_mss` ignores zero in both SYN and SYN-ACK
   segments, so the flow retains its local MSS and can send data.
-- N18. **Only the DNS issue was fixed in #2343.** `DnsZone::lookup` returns
-  NXDOMAIN for unknown names at or below the configured suffix, keeping
-  mistyped or unregistered machine names off the upstream resolver.
-  **UDP forwarding and SMB redirects remain open.** The UDP forward's
-  receive loop repeats a failing
-  `recv_from` without a pause (`src/net/nat/forward.rs:143-149`), which the
-  fix of F11 changed for the TCP loop only. Per-machine SMB redirects are
-  granted to the whole segment: the guard admits any guest to every
-  machine's server port on `127.0.0.1`
-  (`src/labd/netservices.rs:113-129`, `src/net/rules.rs:516-524`). What
-  that is worth depends on the servers' authentication, which I did not
-  read.
+- N18. **Fixed in #2343 and #2630.** Local DNS misses return NXDOMAIN
+  without going upstream (#2343). UDP forwards wait 100 ms after each
+  receive failure and warn once per run of errors (#2630). The gateway
+  and NAT guard restrict each SMB TCP port to its machine's source MAC,
+  including on segments without egress and under worktree isolation.
+  Only declared redirects grant segment-wide access (#2630).
 
 ## First-pass fixes I checked
 

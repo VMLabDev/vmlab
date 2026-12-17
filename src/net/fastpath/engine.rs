@@ -86,9 +86,13 @@ impl XdpEngine {
         Ok(())
     }
 
+    pub(super) fn clear_tag(&mut self, tag: u32) -> Result<()> {
+        // A zero ifindex clears a BPF_MAP_TYPE_DEVMAP array entry even
+        // while the hypervisor still holds a queue open.
+        self.ports.set(tag, 0, None, 0).context("devmap clear")
+    }
+
     pub(super) fn remove_port(&mut self, ifindex: u32) {
-        // The devmap slot is purged by the kernel when the tap is destroyed
-        // (and overwritten on tag reuse); only PORT_CONF needs cleanup.
         let _ = self.port_conf.remove(&ifindex);
     }
 

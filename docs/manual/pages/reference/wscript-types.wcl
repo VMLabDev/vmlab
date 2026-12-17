@@ -230,6 +230,8 @@ struct Match {
     score: float,
     cx: int,
     cy: int,
+    screen_width: int,
+    screen_height: int,
     text: string,
 }
 SRC
@@ -244,6 +246,8 @@ SRC
       | "`score`" | "float" | "The similarity score, 0 to 1." |
       | "`cx`" | "int" | "Horizontal centre, for `Machine.mouse_move`." |
       | "`cy`" | "int" | "Vertical centre." |
+      | "`screen_width`" | "int" | "Full capture width in pixels." |
+      | "`screen_height`" | "int" | "Full capture height in pixels." |
       | "`text`" | "string" | "Always empty for an image match." |
   }
   p <<DOC

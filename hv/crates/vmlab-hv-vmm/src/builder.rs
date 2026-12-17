@@ -1236,6 +1236,7 @@ pub fn build(
                     vm_fd.clone(),
                     kvm.kvm.get_nr_memslots() as u32,
                     display.vram_bytes,
+                    layout.ram_top(),
                 ));
                 vga.lock()
                     .enable_3d(mode, node, mapper)

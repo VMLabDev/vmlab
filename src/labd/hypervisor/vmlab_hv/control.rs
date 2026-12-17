@@ -1091,6 +1091,11 @@ mod tests {
         display.show(16, 9, crate::hvdisplay::fake::pattern(16, 9), vec![]);
         display.placeholder();
         input.pointer_to(4, 2).await.unwrap();
+        // A match from the earlier capture retains its centre after resize.
+        input
+            .pointer_in_frame(4, 2, img.width(), img.height())
+            .await
+            .unwrap();
         input.button("left", true).await.unwrap();
         input.button("right", true).await.unwrap();
         input.button("left", false).await.unwrap();
@@ -1110,6 +1115,12 @@ mod tests {
                 y: 2,
                 width: 16,
                 height: 9,
+            },
+            Message::PointerAbs {
+                x: 4,
+                y: 2,
+                width: 8,
+                height: 4,
             },
             Message::Buttons { mask: 1 },
             Message::Buttons { mask: 5 },
