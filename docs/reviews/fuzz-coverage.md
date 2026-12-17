@@ -46,8 +46,12 @@ has a proptest, quickcheck or other randomised test.
 | T29 | `x11_setup` | `fuzz/` | #2612 | what a guest X client writes on a shared app's connection (`src/appshare/x11.rs`): `read_setup` over the bytes, the cookie check and `rewrite_setup` with the session cookie the client presented or another, with a host cookie or none; and over the same bytes the Xauthority reader with `pick_cookie` for a local, a loopback and a remote display, and `parse_display`; the oracle adds that the reader takes exactly the padded prefix, a rewritten setup reads back as the same client with the host cookie, and a refusal is a well-formed `Failed` reply |
 | T30 | `nat_tcp` | `fuzz/` | #2612 | the guest TCP state machine of the NAT engine through `NatEngine::handle_frame`, with no host socket: the engine's new `Connector` seam hands each guest-opened flow one end of an in-memory pipe (of 1 B to 64 KiB, or a refused or a hanging connect), and tokio's paused clock runs only when the script moves it; a script of guest SYNs with MSS or raw options, segments of any flags near the flow's sequence numbers or anywhere, raw TCP frames, host-side reads, writes, shutdowns and closes, active opens toward the guest (`open_tcp_to_guest`) and time up to past the idle reset, over four guest-opened flows (one of which may name a refused destination) and two engine-opened ones; the oracle adds that every emitted frame is IPv4 and TCP with valid checksums, every byte delivered to the guest is the host side's byte at that sequence number and one it wrote, and every byte the host side reads is the guest's next byte |
 | T31 | `legacy_agent` | `guest/agent-legacy/fuzz/` | #2612 | the legacy C agent's own loop, `agent_run` in `agent.c`, over what a host sends down its port (one read hands over 1 to 256 bytes, so frames arrive split everywhere): the frame decoder with its restart scan (`wire.c`), the JSON reader (`json.c`) and every control message, on a stub platform whose child process prints, takes stdin and exits; a libFuzzer harness in C (`fuzz_agent.c`) built by clang with `-fsanitize=fuzzer,address`; the oracle adds that every frame the agent writes decodes within the protocol's cap, every control message parses as a JSON object with an `event`, a clock set is a civil time, and no session's process is used after it is freed or outlives the loop |
+| T32 | `xhci` | `fuzz/` | #2638 | the xHCI controller (`vmlab-hv-devices/src/usb/xhci.rs`, through the crate) with emulated devices only, the tablet on port 5 and a keyboard or a hub with a keyboard and a tablet on port 6, driven by a script of BAR0 reads and writes of any width, doorbells, config-space writes, guest-memory writes (the command ring, the contexts, the transfer rings and the event ring segment table), polls, pointer and key input, resets, snapshot round trips and late attaches and detaches; the oracle adds that a saved state restores and the restored controller saves |
+| T33 | `uhci` | `fuzz/` | #2638 | the PIIX3 UHCI (`vmlab-hv-devices/src/usb/uhci.rs`, through the crate) with the full-speed tablet on port 1 and a keyboard or a hub on port 2, driven by the same kind of script: I/O reads and writes of every width, config writes, guest-memory writes (the frame list, queue heads and TD chains), running time of up to 128 frames a call, pointer input, resets and snapshot round trips; the same oracle as T32 |
+| T34 | `e1000` | `fuzz/` | #2638 | the 82540EM (`vmlab-hv-devices/src/nic/e1000/`, through the crate): MMIO and I/O-window reads and writes, config writes, guest-memory writes (legacy, context and data transmit descriptors with checksum offload and TCP segmentation, receive descriptors and buffers), frames of up to 16 KiB from the switch into the receive path, the link's timers at any time, the carrier, ring tails, resets and snapshot round trips, with the frames it sends taken off its link; the oracle adds that a saved state restores and saves the same bytes |
+| T35 | `virtio_gpu` | `fuzz/` | #2638 | the virtio-gpu device in its 2D mode (`vmlab-hv-devices/src/virtio/gpu/`, through the crate, no renderer) driven by what its transport hands it: features, configuration reads and writes, queue setup and activation checked as `virtio/pci.rs` checks them, kicks, resets, guest-memory writes and whole commands on the control queue (resources, backing lists, scanouts, transfers, flushes, EDID, the cursor queue), the console's reads of the frame and the cursor, size requests, and with or without a display sink and its frame thread; the oracle adds that a saved state restores into the device and into a fresh one, which then save the same bytes when no sink is set |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27, T28, T29, T30 and T31. The
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34 and T35. The
 bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16, T17 and T18 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
 `agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one`, `apple::udif::fuzzing::one` and `apple::apfs::write::decmpfs_fuzzing::one`, which the tests
 of `vmlab-hv-firmware` (T8, T9, T11, T17, T18) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
@@ -89,6 +93,19 @@ builds it with clang, and the conformance tests
 `-DFUZZ_STANDALONE`, a `main` that runs each of its checked-in seeds
 (`guest/agent-legacy/fuzz/corpus/legacy_agent/`) once.
 
+T32 to T35 (#2638) use the harness of `storage_fuzzing.rs` (the input read
+as a script, the guest-memory image). Their bodies are `usb::fuzzing::xhci`,
+`usb::fuzzing::uhci`, `nic::e1000::fuzzing::one` and
+`virtio::gpu::fuzzing::one`, compiled under `cfg(any(test, fuzzing))`, which
+the tests of `vmlab-hv-devices` run over a seeded mutator from a seed each,
+so the merge bar fuzzes them too. Unlike T24 to T28 they are not compiled by
+their paths: the fuzz crate depends on `vmlab-hv-devices` itself, which it
+already links through `vmlab` and `vmlab-hv-firmware`, because the
+virtio-gpu module cannot be built apart from its renderer. The USB oracle
+does not compare the bytes of two saves: the HID devices and the xHCI's
+interval counters save the time that has passed. `scripts/fuzz-seeds.py`
+writes the same seeds as the tests.
+
 ## 2. The list
 
 ### 2.1 vmlab-hv: input from the guest through a device
@@ -104,7 +121,7 @@ MMIO instructions are decoded by KVM, and bzImage loading is the external
 | P3 | virtio-net TX, control queue | `virtio/net.rs:1157`, `:1204`, `:1564` | guest | part: T5 reaches the header decode and the offload completion, not the queue code |
 | P4 | virtio-net RX from the switch socket, RX checksum parse | `virtio/net.rs:804`, `:1038`, `virtio/net/checksum.rs:117` | other guests, through the switch | no |
 | P5 | vnet stream record: virtio-net header, GSO and checksum completion | `vmlab-hv-proto/src/net.rs:43`, `:86`, `:124`, `:136`, `:343` | guest (TX header), other guests (RX) | **yes, T5** |
-| P6 | virtio-gpu 2D commands, backing lists | `virtio/gpu/mod.rs:804`, `:1088`, `:1159` | guest | no |
+| P6 | virtio-gpu 2D commands, backing lists | `virtio/gpu/mod.rs:804`, `:1088`, `:1159` | guest | **yes, T35**: the 2D mode only, not the renderer's 3D, blob and present-copy commands |
 | P7 | virtio-gpu 3D command stream (handed to virglrenderer) | `virtio/gpu/renderer.rs:456`, `:1098` | guest | no |
 | P8 | virtio-snd control and PCM messages | `virtio/sound/mod.rs:254`, `:472`, `:611`, `:751` | guest | no |
 | P9 | virtio-console TX and control | `virtio/console.rs:562`, `:680`, `:746` | guest | no |
@@ -112,11 +129,11 @@ MMIO instructions are decoded by KVM, and bzImage loading is the external
 | P11 | AHCI command headers, FIS, PRDT | `ahci/mod.rs:350`, `:562`, `:628` | guest | **yes, T24** |
 | P12 | IDE task file, BMDMA PRD walk; ATA and ATAPI packets | `ide/mod.rs:328`, `:499`, `:897`, `ata/mod.rs:61`, `ata/atapi.rs:128` | guest | **yes, T25** |
 | P13 | floppy controller commands | `floppy/mod.rs:312`, `:415`, `:796` | guest PIO | no |
-| P14 | xHCI TRBs, input contexts, event ring segments | `usb/xhci.rs:388`, `:616`, `:716`, `:847`, `usb/ring.rs:71` | guest memory | no |
-| P15 | UHCI frame list, QH and TD chains | `usb/uhci.rs:376`, `:396`, `:428` | guest memory | no |
+| P14 | xHCI TRBs, input contexts, event ring segments | `usb/xhci.rs:388`, `:616`, `:716`, `:847`, `usb/ring.rs:71` | guest memory | **yes, T32** |
+| P15 | UHCI frame list, QH and TD chains | `usb/uhci.rs:376`, `:396`, `:428` | guest memory | **yes, T33** |
 | P16 | USB setup packets: keyboard, tablet, host passthrough | `usb/keyboard.rs:149`, `usb/tablet.rs:176`, `usb/host/mod.rs:350` | guest | no |
 | P17 | HDA CORB verbs, buffer descriptor lists | `hda/mod.rs:297`, `:501`, `hda/codec.rs:31` | guest | no |
-| P18 | e1000 TX descriptors and TSO, RX | `nic/e1000/mod.rs:684`, `:734`, `:1205`, `:944` | guest (TX), other guests (RX) | no |
+| P18 | e1000 TX descriptors and TSO, RX | `nic/e1000/mod.rs:684`, `:734`, `:1205`, `:944` | guest (TX), other guests (RX) | **yes, T34** |
 | P19 | PCnet init block, descriptors | `nic/pcnet/mod.rs:344`, `:501`, `:565`, `:687` | guest, other guests | no |
 | P20 | TPM TIS FIFO, swtpm response length | `tpm/mod.rs:135`, `:317`, `tpm/backend.rs:112` | guest, the swtpm socket | no |
 | P21 | pflash CFI commands | `pflash/mod.rs:78`, `:229` | guest MMIO | no |

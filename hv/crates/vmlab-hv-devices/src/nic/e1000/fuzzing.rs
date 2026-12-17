@@ -39,8 +39,13 @@ pub fn one(data: &[u8]) {
         return;
     };
     let memory = memory();
-    let mut nic = E1000::new("e1000-fuzz", MAC, memory.clone(), Arc::new(Interrupts::default()))
-        .expect("a socket pair for the link");
+    let mut nic = E1000::new(
+        "e1000-fuzz",
+        MAC,
+        memory.clone(),
+        Arc::new(Interrupts::default()),
+    )
+    .expect("a socket pair for the link");
     let start = Instant::now();
     let write = |nic: &mut E1000, offset: u64, value: u32| {
         nic.bar_write(0, offset, &value.to_le_bytes());
@@ -56,7 +61,11 @@ pub fn one(data: &[u8]) {
         }
         write(&mut nic, super::TDBAL as u64, 0x1000);
         write(&mut nic, super::TDLEN as u64, 16 * 16);
-        write(&mut nic, super::TCTL as u64, super::TCTL_EN | 0x0f << 4 | 0x40 << 12);
+        write(
+            &mut nic,
+            super::TCTL as u64,
+            super::TCTL_EN | 0x0f << 4 | 0x40 << 12,
+        );
         write(&mut nic, super::RDBAL as u64, 0x2000);
         write(&mut nic, super::RDLEN as u64, 16 * 16);
         write(&mut nic, super::RDT as u64, 15);

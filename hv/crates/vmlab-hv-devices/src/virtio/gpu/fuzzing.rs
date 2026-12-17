@@ -68,7 +68,12 @@ struct QueueConfig {
 
 /// The queues as the transport builds them at DRIVER_OK, or `None` where
 /// the transport refuses and sets DEVICE_NEEDS_RESET instead.
-fn queues(gpu: &Gpu, configs: &[QueueConfig], negotiated: u64, memory: &GuestMemory) -> Option<Vec<Queue>> {
+fn queues(
+    gpu: &Gpu,
+    configs: &[QueueConfig],
+    negotiated: u64,
+    memory: &GuestMemory,
+) -> Option<Vec<Queue>> {
     let mut queues = Vec::with_capacity(configs.len());
     for (config, &max) in configs.iter().zip(gpu.queue_max_sizes()) {
         let mut queue = Queue::new(max).ok()?;
@@ -276,7 +281,12 @@ pub fn one(data: &[u8]) {
                     break;
                 };
                 let request = input.up_to(usize::from(len % 0x800));
-                put(&memory, u16::from(head), request, u32::from(response % 0x801));
+                put(
+                    &memory,
+                    u16::from(head),
+                    request,
+                    u32::from(response % 0x801),
+                );
                 if active {
                     gpu.queue_notify(0);
                 }
@@ -324,7 +334,12 @@ mod tests {
         }
         command(&mut data, 0, 0x100, &[]);
         command(&mut data, 1, 0x101, &[1, 1, 64, 64]);
-        command(&mut data, 2, 0x106, &[1, 2, 0x3_e000, 0, 0x2000, 0, 0x4_0000, 0, 0x2000, 0]);
+        command(
+            &mut data,
+            2,
+            0x106,
+            &[1, 2, 0x3_e000, 0, 0x2000, 0, 0x4_0000, 0, 0x2000, 0],
+        );
         command(&mut data, 3, 0x103, &[0, 0, 64, 64, 0, 1]);
         command(&mut data, 4, 0x105, &[0, 0, 64, 64, 0, 0, 1, 0]);
         command(&mut data, 5, 0x104, &[0, 0, 64, 64, 1, 0]);
