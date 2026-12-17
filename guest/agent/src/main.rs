@@ -92,6 +92,8 @@ fn main() {
         // The subreaper an exec in a process tree runs under
         // (see unix::shepherd).
         Some("--shepherd") => unix::shepherd::main(&args[1..]),
+        // A lab SMB share on a guest without mount.cifs (unix::smb_mount).
+        Some("--smb-mount") => unix::smb_mount::main(&args[1..]),
         // cinit spawns the agent with the container config it wrote.
         Some("--container") => {
             let Some(config) = args.get(1) else {
