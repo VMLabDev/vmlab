@@ -1,3 +1,18 @@
+> **Unofficial fork for win3d guest driver builds.** This repository is a fork
+> of [VMLabDev/vmlab](https://github.com/VMLabDev/vmlab). It is not affiliated
+> with or endorsed by the vmlab project. Its only addition is a CI workflow
+> (`.github/workflows/win3d-build.yml`) that builds the Windows 3D guest
+> driver package from the unmodified `guest/win3d` sources and publishes it
+> under [Releases](../../releases).
+>
+> The package is **alpha** and **test-signed** with a certificate made for
+> each build: turn Secure Boot off and test signing on
+> (`bcdedit /set testsigning on`) before running `Install.cmd` as
+> Administrator in a Windows 10 or 11 guest. Each zip carries the upstream
+> licence texts and `THIRD_PARTY_NOTICES`, and its release notes name the
+> upstream commit it was built from. Report driver bugs upstream; report
+> build problems here.
+
 # vmlab
 
 `hv/` contains the hypervisor crates in the root Cargo workspace. Protocol
