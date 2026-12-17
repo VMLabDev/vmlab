@@ -29,6 +29,20 @@
 //!   (`recv-not-empty`). The ASC variant has no mask of its own: Linux
 //!   masks them at the AIC.
 //! - The depth of a queue is [`DEPTH`]: no open text gives it (mark D).
+//! - A register of 64 bits can be accessed as two words of 32 bits
+//!   ([`Mailbox::read_word`], [`Mailbox::write_word`]; phase macos-m1,
+//!   card #2723): the kernel of macOS 13.5 writes and reads each half of
+//!   a message as a low and a high word (MC6g, the trace of
+//!   `/arm-io/sep`), where m1n1 and Linux use one access of 64 bits. The
+//!   write of the high word of the second half queues the message, and
+//!   the read of the high word of the second half takes it off (mark D:
+//!   which word does it is in no text, and the trace shows the kernel
+//!   accessing the low word first). An access of 64 bits is the two words,
+//!   low first.
+//! - The A2I control keeps its bit 0 ([`CONTROL_ENABLE`], "enable" in
+//!   m1n1's client), which the kernel of macOS sets before its first
+//!   message (MC6g X1). It changes nothing else (mark TR: no text says
+//!   what it enables).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -49,6 +63,8 @@ pub const I2A_SEND1: u64 = 0x828;
 pub const I2A_RECV0: u64 = 0x830;
 pub const I2A_RECV1: u64 = 0x838;
 
+/// Bit 0 of the A2I control: kept as written (card #2723).
+pub const CONTROL_ENABLE: u32 = 1 << 0;
 pub const CONTROL_FULL: u32 = 1 << 16;
 pub const CONTROL_EMPTY: u32 = 1 << 17;
 
@@ -75,11 +91,18 @@ pub struct Message {
 struct Queue {
     messages: VecDeque<Message>,
     msg0: u64,
+    /// The low word of the second half of a send in progress (card
+    /// #2723). A section from before has none.
+    #[serde(default)]
+    msg1: u32,
+    /// The bits of the control that are kept as written.
+    #[serde(default)]
+    control: u32,
 }
 
 impl Queue {
     fn control(&self) -> u32 {
-        let mut control = 0;
+        let mut control = self.control;
         if self.messages.len() >= DEPTH {
             control |= CONTROL_FULL;
         }
@@ -194,30 +217,90 @@ impl Mailbox {
         self.state.i2a.messages.is_empty()
     }
 
-    /// A register read at `offset` of the block. The receive of a second
-    /// half takes the message off its queue.
+    /// A register read of 64 bits at `offset` of the block, the offset of
+    /// a register: its two words, low first. The receive of a second half
+    /// takes the message off its queue.
     pub fn read(&mut self, offset: u64) -> u64 {
         match offset {
-            A2I_CONTROL => u64::from(self.state.a2i.control()),
-            I2A_CONTROL => u64::from(self.state.i2a.control()),
-            A2I_RECV0 => self.state.a2i.messages.front().map_or(0, |m| m.msg0),
-            I2A_RECV0 => self.state.i2a.messages.front().map_or(0, |m| m.msg0),
-            A2I_RECV1 => self.iop_receive().map_or(0, |m| u64::from(m.msg1)),
-            I2A_RECV1 => self.ap_receive().map_or(0, |m| u64::from(m.msg1)),
+            // The controls are 32 bits wide, one behind the other.
+            A2I_CONTROL | I2A_CONTROL => u64::from(self.read_word(offset)),
+            A2I_RECV0 | A2I_RECV1 | I2A_RECV0 | I2A_RECV1 => {
+                let low = u64::from(self.read_word(offset));
+                low | u64::from(self.read_word(offset + 4)) << 32
+            }
             _ => 0,
         }
     }
 
-    /// A register write at `offset` of the block. The send of a second
-    /// half queues the message.
+    /// A register write of 64 bits at `offset` of the block, the offset of
+    /// a register: its two words, low first. The send of a second half
+    /// queues the message.
     pub fn write(&mut self, offset: u64, value: u64) {
         match offset {
-            A2I_SEND0 => self.state.a2i.msg0 = value,
-            I2A_SEND0 => self.state.i2a.msg0 = value,
+            A2I_CONTROL | I2A_CONTROL => self.write_word(offset, value as u32),
+            A2I_SEND0 | A2I_SEND1 | I2A_SEND0 | I2A_SEND1 => {
+                self.write_word(offset, value as u32);
+                self.write_word(offset + 4, (value >> 32) as u32);
+            }
+            _ => {}
+        }
+    }
+
+    /// A read of the 32-bit word at `offset` of the block, a multiple of
+    /// 4. The high word of the receive of a second half takes the message
+    /// off its queue.
+    pub fn read_word(&mut self, offset: u64) -> u32 {
+        let high = offset & 4 != 0;
+        let half = |value: u64| {
+            if high {
+                (value >> 32) as u32
+            } else {
+                value as u32
+            }
+        };
+        match offset & !4 {
+            _ if offset == A2I_CONTROL => self.state.a2i.control(),
+            _ if offset == I2A_CONTROL => self.state.i2a.control(),
+            A2I_RECV0 => half(self.state.a2i.messages.front().map_or(0, |m| m.msg0)),
+            I2A_RECV0 => half(self.state.i2a.messages.front().map_or(0, |m| m.msg0)),
+            A2I_RECV1 if !high => self.state.a2i.messages.front().map_or(0, |m| m.msg1),
+            I2A_RECV1 if !high => self.state.i2a.messages.front().map_or(0, |m| m.msg1),
+            // The high 32 bits of a second half read 0 (mark D).
+            A2I_RECV1 => {
+                self.iop_receive();
+                0
+            }
+            I2A_RECV1 => {
+                self.ap_receive();
+                0
+            }
+            _ => 0,
+        }
+    }
+
+    /// A write of the 32-bit word at `offset` of the block, a multiple of
+    /// 4. The high word of the send of a second half queues the message.
+    pub fn write_word(&mut self, offset: u64, value: u32) {
+        let high = offset & 4 != 0;
+        let merge = |old: u64| {
+            if high {
+                old & 0xffff_ffff | u64::from(value) << 32
+            } else {
+                old & !0xffff_ffff | u64::from(value)
+            }
+        };
+        match offset & !4 {
+            _ if offset == A2I_CONTROL => self.state.a2i.control = value & CONTROL_ENABLE,
+            // No trace shows a write of the I2A control: dropped.
+            _ if offset == I2A_CONTROL => {}
+            A2I_SEND0 => self.state.a2i.msg0 = merge(self.state.a2i.msg0),
+            I2A_SEND0 => self.state.i2a.msg0 = merge(self.state.i2a.msg0),
+            A2I_SEND1 if !high => self.state.a2i.msg1 = value,
+            I2A_SEND1 if !high => self.state.i2a.msg1 = value,
             A2I_SEND1 => {
                 let message = Message {
                     msg0: self.state.a2i.msg0,
-                    msg1: value as u32,
+                    msg1: self.state.a2i.msg1,
                 };
                 if !self.ap_send(message) {
                     log::warn!("apple mailbox: A2I is full, a message of the AP is lost");
@@ -226,7 +309,7 @@ impl Mailbox {
             I2A_SEND1 => {
                 let message = Message {
                     msg0: self.state.i2a.msg0,
-                    msg1: value as u32,
+                    msg1: self.state.i2a.msg1,
                 };
                 if !self.iop_send(message) {
                     log::warn!("apple mailbox: I2A is full, a message of the IOP is lost");

@@ -24,6 +24,8 @@
 //! DockChannel UART.
 //! Card #2684 (macos-m1 MS1 Q1 O1) brings the lock block of the memory
 //! controller that `/chosen/lock-regs` describes.
+//! Card #2723 (macos-m1 MC6i, Q14 = O1) brings the SEP's block: the mailbox
+//! and a boot ROM endpoint that answers one request.
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
@@ -50,6 +52,7 @@ pub mod pmic;
 pub mod regfile;
 pub mod rtkit;
 pub mod sart;
+pub mod sep;
 pub mod smc;
 pub mod spmi;
 pub mod uart;

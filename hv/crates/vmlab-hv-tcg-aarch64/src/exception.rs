@@ -471,8 +471,18 @@ pub fn legal_return(spsr: u64, state: &State) -> bool {
 /// from its ELR. A saved state that the level cannot return to sets
 /// PSTATE.IL and leaves the level and the stack pointer as they are.
 pub fn exception_return(state: &mut State) {
-    let target = state.system.regs[elr_row(state)];
+    let target = return_address(state);
     exception_return_to(state, target);
+}
+
+/// The address that an exception return goes to: ELR of the current
+/// level, or, while the level runs guarded, ELR of its guarded bank
+/// (`gxf::return_bank`).
+pub fn return_address(state: &State) -> u64 {
+    match crate::gxf::return_bank(state) {
+        Some(bank) => bank.elr,
+        None => state.system.regs[elr_row(state)],
+    }
 }
 
 /// The ELR of the current level.
@@ -485,13 +495,20 @@ pub fn elr_row(state: &State) -> usize {
 }
 
 /// An exception return to `target` in place of ELR: `ERETAA` and `ERETAB`
-/// return to ELR checked (card Y13).
+/// return to ELR checked (card Y13). The saved PSTATE is SPSR of the
+/// current level, or, while the level runs guarded, SPSR of its guarded
+/// bank; the guarded state stays as it is.
 pub fn exception_return_to(state: &mut State, target: u64) {
-    let spsr = state.system.regs[if state.context.el == 2 {
-        reg::SPSR_EL2
-    } else {
-        reg::SPSR_EL1
-    }];
+    let spsr = match crate::gxf::return_bank(state) {
+        Some(bank) => bank.spsr,
+        None => {
+            state.system.regs[if state.context.el == 2 {
+                reg::SPSR_EL2
+            } else {
+                reg::SPSR_EL1
+            }]
+        }
+    };
     state.set_nzcv((spsr >> 28) as u8 & 15);
     state.daif = (spsr >> 6) as u8 & 15;
     if legal_return(spsr, state) {

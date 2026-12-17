@@ -12,7 +12,14 @@
 // 0x2_0000_0000 + 0x40000: it writes the lower and upper limits, the
 // enable and the lock, writes the lower limit and the cache status again,
 // and prints what the lower limit, the lock and the cache status read as
-// "amcc_lower", "amcc_lock" and "amcc_cache". It prints its end. When
+// "amcc_lower", "amcc_lock" and "amcc_cache". Then (card #2723, Q14 = O1)
+// it drives the mailbox of the SEP's block at 0x2_4240_0000 + 0x8000 as
+// the kernel of macOS does, in words of 32 bits: it sets bit 0 of the A2I
+// control, sends the boot ROM (endpoint 0xff) a request of type 0x1b,
+// prints the two controls as "sep_a2i" and "sep_i2a" and the low word of
+// the reply as "sep_reply", reads the reply's other three words, sends a
+// request of type 2, and prints the I2A control as "sep_silent". It
+// prints its end. When
 // /chosen has `vmlab-p2-probe` it then
 // reads S3_7_C15_C3_0, an Apple encoding with no row, for the stop mode
 // of P2. Then it waits.
@@ -155,6 +162,39 @@ _start:
     bl field
     adr x0, s_amcc_cache
     ldr w1, [x9, #0x1c00]
+    bl field
+    movz x9, #0x4240, lsl #16
+    movk x9, #0x2, lsl #32
+    add x9, x9, #0x8, lsl #12         // the mailbox of the SEP's block
+    ldr w10, [x9, #0x110]             // the A2I control
+    orr w10, w10, #1
+    str w10, [x9, #0x110]
+    movz w10, #0xff                   // endpoint 0xff, tag 0
+    movk w10, #0x1b, lsl #16          // type 0x1b, parameter 0
+    str w10, [x9, #0x800]
+    str wzr, [x9, #0x804]
+    str wzr, [x9, #0x808]
+    str wzr, [x9, #0x80c]             // the SEP takes it here
+    adr x0, s_sep_a2i
+    ldr w1, [x9, #0x110]
+    bl field
+    adr x0, s_sep_i2a
+    ldr w1, [x9, #0x114]
+    bl field
+    adr x0, s_sep_reply
+    ldr w1, [x9, #0x830]
+    bl field
+    ldr w10, [x9, #0x834]
+    ldr w10, [x9, #0x838]
+    ldr w10, [x9, #0x83c]             // the reply leaves I2A here
+    movz w10, #0xff
+    movk w10, #0x2, lsl #16           // type 2: no answer of ours
+    str w10, [x9, #0x800]
+    str wzr, [x9, #0x804]
+    str wzr, [x9, #0x808]
+    str wzr, [x9, #0x80c]
+    adr x0, s_sep_silent
+    ldr w1, [x9, #0x114]
     bl field
     adr x0, s_end
     bl puts
@@ -440,5 +480,9 @@ n_ctrr_a: .asciz "amcc-ctrr-a"
 s_amcc_lower: .asciz "amcc_lower "
 s_amcc_lock: .asciz "amcc_lock "
 s_amcc_cache: .asciz "amcc_cache "
+s_sep_a2i: .asciz "sep_a2i "
+s_sep_i2a: .asciz "sep_i2a "
+s_sep_reply: .asciz "sep_reply "
+s_sep_silent: .asciz "sep_silent "
 s_probe: .asciz "macos test kernel: p2 probe\n"
 s_went_on: .asciz "macos test kernel: p2 went on\n"

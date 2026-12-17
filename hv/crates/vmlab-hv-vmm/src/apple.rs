@@ -166,6 +166,11 @@
 //! memory controller (`vmlab_hv_devices::apple::amcc`) at the aperture
 //! that the boot stage writes into `/chosen/lock-regs/amcc` (V3p): the
 //! reading of a real M1. Our own tree of the m1n1 path does not name it.
+//!
+//! Card #2723 (phase macos-m1, MC6i, Q14 = O1) places the SEP's block
+//! (`vmlab_hv_devices::apple::sep`) at the first range of `/arm-io/sep`:
+//! the mailbox and a boot ROM endpoint that answers one request. V4 checks
+//! the user's tree against its address. Our own tree does not name it.
 
 pub mod cpu;
 pub mod kernel_collection;
@@ -197,6 +202,7 @@ use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
 use vmlab_hv_devices::apple::pmic::{self, Pmic};
 use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::sart::{self, Sart};
+use vmlab_hv_devices::apple::sep::{self, Sep};
 use vmlab_hv_devices::apple::smc::{self, Smc, Sram, SramWindow};
 use vmlab_hv_devices::apple::spmi::{self, SpmiController};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
@@ -257,6 +263,11 @@ pub mod map {
     /// #1774, DQ3: DS6): the FIFO of channel 0 and the interrupt block.
     pub const DOCKCHANNEL: u64 = 0x2_3d12_8000;
     pub const DOCKCHANNEL_IRQ: u64 = 0x2_3d10_c000;
+    /// The SEP's block, the first range of `/arm-io/sep` (card #2723). No
+    /// open tree has the node: the address is the `reg` of the J274's
+    /// tree as MC6g measured it on the filled tree (mark TR), and V4
+    /// refuses a user's tree that says another.
+    pub const SEP: u64 = 0x2_4240_0000;
     /// The two power manager blocks, `power-management@23b700000` (with
     /// the CPU start block at +0x54000) and `power-management@23d280000`.
     pub const PMGR: u64 = 0x2_3b70_0000;
@@ -918,6 +929,8 @@ pub struct Peripherals {
     dockchannel_socket: Option<HostSocket>,
     /// The lock block of the memory controller (card #2684).
     amcc: Arc<Mutex<AmccLock>>,
+    /// The SEP's block (card #2723).
+    sep: Arc<Mutex<Sep>>,
     /// The 16K pages outside RAM and the devices that were accessed: each
     /// is logged once.
     absent: Mutex<BTreeSet<u64>>,
@@ -1058,6 +1071,7 @@ impl Peripherals {
         }
         self.dockchannel.lock().reset().map_err(device)?;
         self.amcc.lock().reset().map_err(device)?;
+        self.sep.lock().reset().map_err(device)?;
         self.wdt.lock().reset().map_err(device)?;
         self.pmgr.lock().reset().map_err(device)?;
         for file in self
@@ -2225,6 +2239,9 @@ pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
             &[(0, map::DOCKCHANNEL), (1, map::DOCKCHANNEL_IRQ)],
             &[],
         ),
+        // The SEP's block at the node's first `reg` (card #2723). The
+        // device drives no interrupt, so none is checked.
+        node("/arm-io/sep".into(), &[(0, map::SEP)], &[]),
         node("/arm-io/pmgr".into(), &[(0, map::PMGR)], &[]),
         node("/arm-io/wdt".into(), &[(0, map::WDT)], &[(0, map::WDT_IRQ)]),
         node("/arm-io/dart-dcp".into(), &[(0, map::DCP_DART)], &[]),
@@ -2980,6 +2997,11 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let amcc_size = amcc.lock().size();
     place(amcc::M1.aperture_phys_addr, amcc_size, amcc.clone())?;
 
+    // The SEP's block (card #2723, Q14 = O1): the mailbox, and a boot ROM
+    // endpoint that answers the one request of the kernel's lockdown.
+    let sep = Arc::new(Mutex::new(Sep::new("apple/sep")));
+    place(map::SEP, sep::SIZE, sep.clone())?;
+
     // The power manager with the CPU start block (H6), and its second block.
     let pmgr = Arc::new(Mutex::new(PowerManager::pmgr()));
     place(map::PMGR, pmgr::PMGR_SIZE, pmgr.clone())?;
@@ -3531,6 +3553,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // Snapshots from before card #2684 have no section of the memory
     // controller's lock block: it resets.
     nodes.push(DeviceNode::NewResettable(amcc.clone()));
+    // Snapshots from before card #2723 have no section of the SEP's block:
+    // it resets.
+    nodes.push(DeviceNode::NewResettable(sep.clone()));
     // Snapshots from before card Z24 have no sections of the display's
     // DARTs and coprocessor: those reset, to the boot stage's streams.
     nodes.extend(display_files.iter().cloned().map(DeviceNode::NewResettable));
@@ -3574,6 +3599,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             dockchannel,
             dockchannel_socket,
             amcc,
+            sep,
             absent: Mutex::new(BTreeSet::new()),
             aic,
             wdt,
