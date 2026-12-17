@@ -339,7 +339,7 @@ SRC
     rows:
       | "Field" | "Type" | "Default" | "Meaning" |
       | "`host`" | "utf8" | "required" | "Host directory to share. Must exist." |
-      | "`guest`" | "utf8" | "required" | "Guest mount path, for example `/mnt/src` or `D:\\data`." |
+      | "`guest`" | "utf8" | "required" | "Guest mount path, for example `/mnt/src` or `D:\\data`. `windows-xp` and `windows-legacy` require a drive letter such as `S:`." |
       | "`readonly`" | "bool" | "`false`" | "Mount read-only." |
       | "`smb1`" | "bool" | "`false`" | "Enable the SMB1 dialect and the auth relaxation XP and 2003-era guests need." |
       | "`name`" | "utf8" | "derived" | "Share name. Derived from the guest path if omitted." |
