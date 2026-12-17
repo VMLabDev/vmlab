@@ -1064,6 +1064,11 @@ mod tests {
         };
         let ntlmv1 = "--option=client ntlmv2 auth=no";
         let old_nt1 = smbclient("old", &["-m", "NT1", ntlmv1], "ls");
+        let unsigned = smbclient(
+            "old",
+            &["-m", "NT1", ntlmv1, "--option=client signing=off"],
+            "ls",
+        );
         let new_nt1 = smbclient("new", &["-m", "NT1"], "ls");
         let new_smb3 = smbclient("new", &["-m", "SMB3"], "ls");
         let new_smb2 = smbclient(
@@ -1078,6 +1083,10 @@ mod tests {
         assert!(
             old_nt1.contains("readme.txt"),
             "the smb1 share refused SMB1 with NTLMv1:\n{old_nt1}"
+        );
+        assert!(
+            !unsigned.contains("readme.txt"),
+            "mixed server allowed unsigned NT1"
         );
         // The modern share serves every modern dialect.
         assert!(new_smb3.contains("hello.txt"), "SMB3:\n{new_smb3}");

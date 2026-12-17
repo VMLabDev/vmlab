@@ -224,7 +224,7 @@ be dropped.
      one modern share. Assert that the modern share cannot be mapped with
      NT1. This cannot pass with one `smbd`, which is the fault.
      `conf_protocol_floor_toggles_on_smb1` (`:504`) shows the global switch.
-- Fixed by card #610, with one `smbd` and one remainder.
+- Fixed by cards #610 and #2676 with one `smbd` per machine.
   1. `smb1 unix extensions = no` is written for every server, so no SMB1 client
      is offered the extensions and the symlink call fails.
   2. NT1 is refused on every share that did not ask for it: such a share
@@ -236,17 +236,12 @@ be dropped.
      only an NT1 session gets it. Proof 2 was written as "cannot pass with
      one `smbd`". It does pass: the three directives were tried on helios
      (Samba 4.25.1) before the fix was written.
-  3. Remainder: `server signing = auto` still holds for every session of a
-     server with an `smb1` share. Since card #609 that is the server of one
-     machine, not of the lab. `smbd` fixes signing before the dialect is
-     negotiated, so the include cannot restore `mandatory` for SMB2 and
-     newer (tried: the NT1 client with signing off was refused under
-     `mandatory` plus the include). A modern share of such a machine is
-     therefore reached with NTLMv2 only and never over NT1, but a client
-     that does not ask for signing is not made to sign. This now concerns
-     only the modern shares of a machine that also declares an `smb1`
-     share. Closing it needs proof that XP-era clients sign reliably under
-     `mandatory`.
+  3. F4a fixed by card #2676. Since `smbd` fixes signing before dialect
+     negotiation, a single modern SMB share requires `server signing =
+     mandatory` for the entire machine. Only servers whose shares all
+     opt into SMB1 retain `auto`. The mixed-server test checks that an
+     NT1 client using NTLMv1 can list files with signing available and
+     cannot list them with signing disabled.
   The tests: `an_smb1_client_cannot_create_a_symlink` and
   `an_smb1_share_does_not_relax_the_share_beside_it` in `src/smb/server.rs`
   (real `smbd`), `an_smb1_share_relaxes_only_itself` and

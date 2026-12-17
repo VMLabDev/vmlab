@@ -25,8 +25,8 @@
 //! share turns an NT1 session away, and the NTLMv1 acceptance sits in a
 //! file `smbd` reads for NT1 sessions only ([`SmbConfig::nt1_conf_path`]).
 //! Signing is the one setting that cannot follow the session: `smbd` fixes
-//! it before a dialect is chosen, so the server of a machine with an `smb1`
-//! share offers signing to every session and demands it of none.
+//! it before a dialect is chosen. Only machines whose SMB shares all opt
+//! into SMB1 allow unsigned sessions.
 //!
 //! Disable Unix extensions for both SMB1 and SMB3. With SMB1 extensions a
 //! guest can create a symlink to any host path inside a writable share
@@ -178,9 +178,8 @@ pub struct SmbConfig {
     /// bytes, so these must not grow with the lab's own path.
     pub run_dir: PathBuf,
     pub shares: Vec<ShareDef>,
-    /// True if any share opted into smb1 — lowers the protocol floor and
-    /// the signing demand of the whole instance (a single `smbd` has one of
-    /// each). Every share that did not opt in then refuses an NT1 session,
+    /// True if any share opted into smb1, lowering the protocol floor for
+    /// the whole instance. Every other share then refuses an NT1 session,
     /// and NTLMv1 is accepted from NT1 sessions only.
     pub any_smb1: bool,
 }
@@ -284,12 +283,13 @@ impl SmbConfig {
         // is the modern floor (covers Windows 7/2008R2 upward).
         let min_proto = if self.any_smb1 { "NT1" } else { "SMB2_02" };
 
-        // Signing: mandatory is the PRD baseline. SMB1/NTLMv1 clients cannot
-        // satisfy mandatory signing reliably, so relax to `auto` when smb1 is
-        // in play (still negotiates signing where the client supports it).
-        // smbd fixes this before a dialect is negotiated, so unlike the NTLM
-        // level below it cannot be kept to NT1 sessions.
-        let signing = if self.any_smb1 { "auto" } else { "mandatory" };
+        // smbd fixes signing before dialect negotiation. A modern share
+        // therefore requires signed sessions even on its SMB1 neighbours.
+        let signing = if self.any_smb1 && self.shares.iter().all(|share| share.smb1) {
+            "auto"
+        } else {
+            "mandatory"
+        };
 
         let mut out = String::new();
         out.push_str("[global]\n");
@@ -862,6 +862,7 @@ mod tests {
         let global = conf.split("\n[").next().unwrap();
         // The baseline, with the dialect on offer: smbd has one floor.
         assert!(global.contains("server min protocol = NT1\n"), "{global}");
+        assert!(global.contains("server signing = mandatory\n"), "{global}");
         assert!(global.contains("ntlm auth = ntlmv2-only\n"), "{global}");
         for relaxed in ["ntlmv1-permitted", "lanman auth = yes"] {
             assert!(
