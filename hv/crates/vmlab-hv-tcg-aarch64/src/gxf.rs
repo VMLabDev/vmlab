@@ -38,6 +38,13 @@
 //!   guarded levels need GXF on; `SPRR_CONFIG_EL1`, a read of
 //!   `GXF_CONFIG_EL1` and `GXF_STATUS_EL1` need neither, as the page of the
 //!   register dumps reads them on a core with both off.
+//! - **The `_GL2` names.** m1n1's list of Apple registers names a bank of
+//!   GL2 of its own beside the `_GL1` names, at CRm 11 of the same group.
+//!   One of them is here, `TPIDR_GL2`, the one that a guest writes: the
+//!   kernel of macOS 13.5 at EL2, guarded, with a kernel address (phase
+//!   macos-m1, card MC6e). It reaches the thread pointer of GL2 at EL2 and
+//!   is undefined at EL1 and EL0, as a name of EL2 is, and needs GXF on as
+//!   the rest of the bank does.
 //!
 //! Marks (S1 of the design): E by m1n1 for the SPRR permissions that it
 //! writes, the enable bits, `genter`, `gexit`, the setup of both guarded
@@ -45,6 +52,10 @@
 //! card does: the lock bits of `SPRR_CONFIG_EL1` (bit 1 makes the register
 //! keep its value; bit 4 does so for the EL0 permissions, bit 5 for those
 //! of EL1 and EL2), exceptions taken while guarded, `at_as1elx`, and the
+//! levels at which `TPIDR_GL2` is defined, that `TPIDR_GL1` at EL2 reaches
+//! the same word (the list has no `TPIDR_GL12`, and m1n1's hypervisor
+//! redirects no thread pointer, so on the chip the two may be apart; no
+//! guest of ours writes `TPIDR_GL1` at EL2), and the
 //! choices that no open text settles and that are ours: `genter` masks
 //! D, A, I and F and selects SP_ELx as an exception entry does; a `gexit`
 //! whose SPSR names another level sets PSTATE.IL and stays at the level;
@@ -62,7 +73,8 @@
 //! `_EL02` and `_GL12` forms, the lock bits, ASPSR and the GXF bit of
 //! `AIDR_EL1`, `src/gxf.c` and `src/gxf_asm.S` for how it sets up and
 //! calls the guarded levels, and `src/memory.c` for the permissions that
-//! it writes. Read for facts, nothing copied. No Arm text and no QEMU
+//! it writes, and `proxyclient/m1n1/apple_regs.json` for the name and the
+//! encoding of `TPIDR_GL2`. Read for facts, nothing copied. No Arm text and no QEMU
 //! source (X1, X2): QEMU has no GXF.
 
 use crate::state::{State, slot};
@@ -314,9 +326,11 @@ pub const ASPSR_GL12: u16 = apple(6, 9, 4);
 pub const ESR_GL12: u16 = apple(6, 9, 5);
 pub const ELR_GL12: u16 = apple(6, 9, 6);
 pub const SP_GL12: u16 = apple(6, 10, 0);
+/// The thread pointer of GL2 by its own name (m1n1's `apple_regs.json`).
+pub const TPIDR_GL2: u16 = apple(6, 11, 1);
 
 /// Every register of SPRR and GXF, with its name, for a machine and a log.
-pub const REGISTERS: [(&str, u16); 24] = [
+pub const REGISTERS: [(&str, u16); 25] = [
     ("SPRR_CONFIG_EL1", SPRR_CONFIG_EL1),
     ("GXF_CONFIG_EL1", GXF_CONFIG_EL1),
     ("SPRR_PERM_EL0", SPRR_PERM_EL0),
@@ -341,6 +355,7 @@ pub const REGISTERS: [(&str, u16); 24] = [
     ("ESR_GL12", ESR_GL12),
     ("ELR_GL12", ELR_GL12),
     ("SP_GL12", SP_GL12),
+    ("TPIDR_GL2", TPIDR_GL2),
 ];
 
 /// Whether `encoding` is a register of SPRR and GXF: on a model with GXF
@@ -377,34 +392,46 @@ enum Name {
     Bank(Field),
 }
 
-/// The register that `encoding` names, and whether by an `_EL12`, `_EL02`
-/// or `_GL12` name.
-fn name(encoding: u16) -> Option<(Name, bool)> {
+/// The level whose register a name reaches.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// The current level: the `_EL1`, `_EL0` and `_GL1` names.
+    Current,
+    /// EL1 and GL1 from EL2: the `_EL12`, `_EL02` and `_GL12` names.
+    Lower,
+    /// EL2 and GL2 by their own names: the `_GL2` names.
+    El2,
+}
+
+/// The register that `encoding` names, and the level that the name reaches.
+fn name(encoding: u16) -> Option<(Name, Reach)> {
+    use Reach::{Current, El2, Lower};
     Some(match encoding {
-        SPRR_CONFIG_EL1 => (Name::SprrConfig, false),
-        GXF_CONFIG_EL1 => (Name::GxfConfig, false),
-        GXF_STATUS_EL1 => (Name::Status, false),
-        SPRR_PERM_EL0 => (Name::Perm { el0: true }, false),
-        SPRR_PERM_EL1 => (Name::Perm { el0: false }, false),
-        SPRR_PERM_EL02 => (Name::Perm { el0: true }, true),
-        SPRR_PERM_EL12 => (Name::Perm { el0: false }, true),
-        GXF_ENTER_EL1 => (Name::Enter, false),
-        GXF_ABORT_EL1 => (Name::Abort, false),
-        GXF_ENTER_EL12 => (Name::Enter, true),
-        GXF_ABORT_EL12 => (Name::Abort, true),
-        TPIDR_GL1 => (Name::Bank(Field::Tpidr), false),
-        VBAR_GL1 => (Name::Bank(Field::Vbar), false),
-        SPSR_GL1 => (Name::Bank(Field::Spsr), false),
-        ASPSR_GL1 => (Name::Bank(Field::Aspsr), false),
-        ESR_GL1 => (Name::Bank(Field::Esr), false),
-        ELR_GL1 => (Name::Bank(Field::Elr), false),
-        FAR_GL1 => (Name::Bank(Field::Far), false),
-        VBAR_GL12 => (Name::Bank(Field::Vbar), true),
-        SPSR_GL12 => (Name::Bank(Field::Spsr), true),
-        ASPSR_GL12 => (Name::Bank(Field::Aspsr), true),
-        ESR_GL12 => (Name::Bank(Field::Esr), true),
-        ELR_GL12 => (Name::Bank(Field::Elr), true),
-        SP_GL12 => (Name::Bank(Field::Sp), true),
+        SPRR_CONFIG_EL1 => (Name::SprrConfig, Current),
+        GXF_CONFIG_EL1 => (Name::GxfConfig, Current),
+        GXF_STATUS_EL1 => (Name::Status, Current),
+        SPRR_PERM_EL0 => (Name::Perm { el0: true }, Current),
+        SPRR_PERM_EL1 => (Name::Perm { el0: false }, Current),
+        SPRR_PERM_EL02 => (Name::Perm { el0: true }, Lower),
+        SPRR_PERM_EL12 => (Name::Perm { el0: false }, Lower),
+        GXF_ENTER_EL1 => (Name::Enter, Current),
+        GXF_ABORT_EL1 => (Name::Abort, Current),
+        GXF_ENTER_EL12 => (Name::Enter, Lower),
+        GXF_ABORT_EL12 => (Name::Abort, Lower),
+        TPIDR_GL1 => (Name::Bank(Field::Tpidr), Current),
+        VBAR_GL1 => (Name::Bank(Field::Vbar), Current),
+        SPSR_GL1 => (Name::Bank(Field::Spsr), Current),
+        ASPSR_GL1 => (Name::Bank(Field::Aspsr), Current),
+        ESR_GL1 => (Name::Bank(Field::Esr), Current),
+        ELR_GL1 => (Name::Bank(Field::Elr), Current),
+        FAR_GL1 => (Name::Bank(Field::Far), Current),
+        VBAR_GL12 => (Name::Bank(Field::Vbar), Lower),
+        SPSR_GL12 => (Name::Bank(Field::Spsr), Lower),
+        ASPSR_GL12 => (Name::Bank(Field::Aspsr), Lower),
+        ESR_GL12 => (Name::Bank(Field::Esr), Lower),
+        ELR_GL12 => (Name::Bank(Field::Elr), Lower),
+        SP_GL12 => (Name::Bank(Field::Sp), Lower),
+        TPIDR_GL2 => (Name::Bank(Field::Tpidr), El2),
         _ => return None,
     })
 }
@@ -417,12 +444,13 @@ pub fn access(state: &mut State, encoding: u16, write: Option<u64>) -> Option<Op
     if !present(state) {
         return None;
     }
-    let (name, of12) = name(encoding)?;
+    let (name, reach) = name(encoding)?;
     let el = state.context.el;
-    // The place of the level that the name reaches.
-    let level = match (el, of12) {
-        (0, _) | (1, true) => return Some(None),
-        (1, false) | (_, true) => 0,
+    // The place of the level that the name reaches. EL1 has no name for a
+    // register of EL2.
+    let level = match (el, reach) {
+        (0, _) | (1, Reach::Lower | Reach::El2) => return Some(None),
+        (1, Reach::Current) | (_, Reach::Lower) => 0,
         _ => 1,
     };
     let gxf = &mut state.gxf;
@@ -674,6 +702,28 @@ mod tests {
         assert_eq!(state.gxf.sp_aside[0], 0x20);
         assert_eq!(at(&mut state, 1, VBAR_GL1, None), Some(0x100));
         assert_eq!(at(&mut state, 1, GXF_ENTER_EL1, None), Some(0x10));
+        // TPIDR_GL2 is the thread pointer of GL2 by its own name: stored
+        // at EL2 on either side, apart from GL1's, and no name at EL1 or
+        // EL0.
+        assert_eq!(at(&mut state, 2, TPIDR_GL2, None), Some(0), "reset");
+        assert_eq!(at(&mut state, 2, TPIDR_GL2, Some(0x77)), Some(0x77));
+        at(&mut state, 1, TPIDR_GL1, Some(0x66));
+        state.gxf.guarded = true;
+        assert_eq!(at(&mut state, 2, TPIDR_GL2, None), Some(0x77));
+        state.gxf.guarded = false;
+        assert_eq!(
+            (state.gxf.banks[0].tpidr, state.gxf.banks[1].tpidr),
+            (0x66, 0x77)
+        );
+        assert_eq!(at(&mut state, 2, TPIDR_GL1, None), Some(0x77));
+        assert_eq!(at(&mut state, 1, TPIDR_GL2, None), None, "EL1");
+        assert_eq!(at(&mut state, 0, TPIDR_GL2, Some(1)), None, "EL0");
+        assert_eq!(state.gxf.banks[1].tpidr, 0x77);
+        // With GXF off the bank is not there, by this name too.
+        state.gxf.gxf_config = 0;
+        assert_eq!(at(&mut state, 2, TPIDR_GL2, None), None, "GXF off");
+        state.gxf.gxf_config = GXF_EN;
+        assert!(owns(TPIDR_GL2));
         // The SPRR of each regime.
         state.context.el = 2;
         state.gxf.guarded = true;
