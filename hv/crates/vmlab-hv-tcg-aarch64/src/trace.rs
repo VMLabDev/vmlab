@@ -11,8 +11,10 @@
 //! exception that the trigger matches (its class, its FAR and the PC that
 //! took it, each optional), the rings and the general registers become
 //! lines of `Trace::reports`, which the owner of the CPU writes to the log
-//! of the run. A watched address adds a line for every store that covers
-//! it, at the time of the store.
+//! of the run. A stop that is no exception (a panic that spins) has the
+//! second trigger: a block that starts at a chosen place, or in the `span`
+//! bytes before it, writes the same lines. A watched address adds a line
+//! for every store that covers it, at the time of the store.
 //!
 //! Addresses and values are written as `<region>+<offset>` where they fall
 //! in a region that the machine names (`Regions`), so that a trace of a
@@ -101,7 +103,12 @@ pub struct Spec {
     pub class: Option<u8>,
     pub far: Option<Place>,
     pub pc: Option<Place>,
-    /// How many matching exceptions write the rings.
+    /// The second trigger: a block that starts at this place, or at most
+    /// `span` bytes before it. With it the exception trigger is off unless
+    /// the spec gives one of its parts.
+    pub at: Option<Place>,
+    pub span: u64,
+    /// How many matches write the rings.
     pub count: u32,
     /// Addresses whose stores each give a line.
     pub watch: Vec<Place>,
@@ -116,6 +123,8 @@ impl Default for Spec {
             class: None,
             far: None,
             pc: None,
+            at: None,
+            span: 0,
             count: 1,
             watch: Vec::new(),
         }
@@ -129,8 +138,8 @@ impl std::str::FromStr for Spec {
     type Err = String;
 
     /// `key=value` pairs separated by commas: `blocks`, `loads`, `stores`,
-    /// `class`, `far`, `pc`, `count` and `watch` (more than once). A place
-    /// is a number, or `<region>+<offset>`.
+    /// `class`, `far`, `pc`, `at`, `span`, `count` and `watch` (more than
+    /// once). A place is a number, or `<region>+<offset>`.
     fn from_str(text: &str) -> Result<Self, String> {
         let mut spec = Self::default();
         for part in text
@@ -159,6 +168,8 @@ impl std::str::FromStr for Spec {
                 }
                 "far" => spec.far = Some(Place::parse(value)?),
                 "pc" => spec.pc = Some(Place::parse(value)?),
+                "at" => spec.at = Some(Place::parse(value)?),
+                "span" => spec.span = number(value)?,
                 "count" => {
                     spec.count = u32::try_from(number(value)?)
                         .map_err(|_| format!("the count {value:?} is too large"))?;
@@ -257,13 +268,46 @@ impl Trace {
         name_in(&self.regions(), address)
     }
 
-    /// A block starts at `pc`. The accesses that `log` holds belong to the
-    /// block before it.
-    pub(crate) fn block(&mut self, pc: u64, log: Option<&mut Vec<Access>>) {
+    /// A block starts at `pc`, with the CPU in `state`. The accesses that
+    /// `log` holds belong to the block before it. Where the block trigger
+    /// matches, the rings become lines of `reports`.
+    pub(crate) fn block(&mut self, pc: u64, state: &State, log: Option<&mut Vec<Access>>) {
         self.drain(log);
         self.block += 1;
         self.at = pc;
         push(&mut self.blocks, self.spec.blocks, (self.block, pc));
+        if self.written >= self.spec.count {
+            return;
+        }
+        let Some(place) = &self.spec.at else {
+            return;
+        };
+        let regions = self.regions();
+        let Some(place) = place.resolve(&regions) else {
+            return;
+        };
+        if place.wrapping_sub(pc) > self.spec.span {
+            return;
+        }
+        self.written += 1;
+        let head = format!(
+            "trace {} of {}: block #{} starts at {} at EL{}",
+            self.written,
+            self.spec.count,
+            self.block,
+            name_in(&regions, pc),
+            state.context.el,
+        );
+        self.write(head, &regions, state);
+    }
+
+    /// Whether the spec has the exception trigger: a part of it, or no
+    /// block trigger.
+    fn on_exceptions(&self) -> bool {
+        self.spec.at.is_none()
+            || self.spec.class.is_some()
+            || self.spec.far.is_some()
+            || self.spec.pc.is_some()
     }
 
     /// Move the accesses of `log` into the rings.
@@ -328,7 +372,7 @@ impl Trace {
         log: Option<&mut Vec<Access>>,
     ) {
         self.drain(log);
-        if self.written >= self.spec.count {
+        if self.written >= self.spec.count || !self.on_exceptions() {
             return;
         }
         let class = (esr >> 26) as u8;
@@ -345,8 +389,7 @@ impl Trace {
         }
         self.written += 1;
         let name = |address| name_in(&regions, address);
-        let mut lines = Vec::new();
-        lines.push(format!(
+        let head = format!(
             "trace {} of {}: exception class {class:#04x} (ESR {esr:#010x}) at {} from EL{from} to EL{to}, FAR {}, in block #{} at {}",
             self.written,
             self.spec.count,
@@ -354,11 +397,19 @@ impl Trace {
             far.map_or("none".to_string(), name),
             self.block,
             name(self.at),
-        ));
+        );
+        self.write(head, &regions, state);
+    }
+
+    /// The lines of one match: `head`, the general registers of `state`
+    /// and the rings.
+    fn write(&mut self, head: String, regions: &[Region], state: &State) {
+        let name = |address| name_in(regions, address);
+        let mut lines = vec![head];
         for row in 0..8 {
             let mut line = String::from("registers:");
             for n in (row * 4)..(row * 4 + 4).min(31) {
-                let _ = write!(line, " x{n} {}", value_in(&regions, u128::from(state.x(n))));
+                let _ = write!(line, " x{n} {}", value_in(regions, u128::from(state.x(n))));
             }
             lines.push(line);
         }
@@ -378,7 +429,7 @@ impl Trace {
                     kept.block,
                     name(kept.access.address),
                     kept.access.bytes,
-                    value_in(&regions, kept.access.value),
+                    value_in(regions, kept.access.value),
                 ));
             }
         }

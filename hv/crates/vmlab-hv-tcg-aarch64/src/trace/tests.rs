@@ -157,6 +157,61 @@ fn a_trigger_that_does_not_match_writes_nothing() {
 }
 
 #[test]
+fn a_block_that_starts_at_a_place_writes_the_rings_without_an_exception() {
+    let mut reports = Vec::new();
+    // The place itself, and a place 4 bytes past the block's start with a
+    // span that reaches it.
+    for spec in ["at=text+0xc,blocks=8", "at=text+0x10,span=4,blocks=8"] {
+        for jit in [false, true] {
+            let mut cpu = guest(jit, spec);
+            assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+            reports.push(cpu.take_trace_reports());
+        }
+    }
+    for report in &reports {
+        assert_eq!(report, &reports[0]);
+    }
+    let report = &reports[0];
+    assert_eq!(report[0], "trace 1 of 1: block #4 starts at text+0xc at EL1");
+    // The block has not run yet: the loop's blocks, no access, and no
+    // lines for the data abort that follows.
+    let rest: Vec<&str> = report[9..].iter().map(String::as_str).collect();
+    assert_eq!(
+        rest,
+        [
+            "the last 4 blocks, oldest first",
+            "block #1 at text+0x0",
+            "block #2 at text+0x4",
+            "block #3 at text+0x4",
+            "block #4 at text+0xc",
+            "the last 0 loads, oldest first",
+            "the last 0 stores, oldest first",
+            "end of the trace",
+        ]
+    );
+    // A place inside a block that no block starts at, with no span, and a
+    // place in an unknown region: nothing. With a part of the exception
+    // trigger beside it, the exception writes.
+    for (spec, lines) in [
+        ("at=text+0x10", 0),
+        ("at=nowhere+0xc", 0),
+        ("at=text+0x10,class=0x25", 1),
+        ("at=text+0xc,class=0x25,count=2", 2),
+    ] {
+        for jit in [false, true] {
+            let mut cpu = guest(jit, spec);
+            assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+            let heads = cpu
+                .take_trace_reports()
+                .iter()
+                .filter(|line| line.starts_with("trace "))
+                .count();
+            assert_eq!(heads, lines, "{spec}, jit {jit}");
+        }
+    }
+}
+
+#[test]
 fn the_rings_keep_the_last_of_each_kind() {
     let mut cpu = guest(true, "blocks=2,loads=0,stores=1");
     cpu.run(1000);

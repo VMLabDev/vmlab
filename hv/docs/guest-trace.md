@@ -29,7 +29,9 @@ vmlab-hv --machine machine.json --control control.sock --trace <spec>
 | `class` | the trigger's exception class, ESR bits 31 to 26 | any |
 | `far` | the trigger's FAR, a place | any |
 | `pc` | the trigger's PC, the instruction that took the exception, a place | any |
-| `count` | how many matching exceptions write the rings | 1 |
+| `at` | the block trigger: a block that starts at this place | none |
+| `span` | with `at`: the block may start up to this many bytes before the place | 0 |
+| `count` | how many matches write the rings | 1 |
 | `watch` | a place whose stores each give a line when they happen; may repeat | none |
 
 A place is a number (`0`, `0x1000`) or `<region>+<offset>`
@@ -39,6 +41,14 @@ trigger that the spec gives matches. With no part, the first synchronous
 exception of each vCPU writes the rings, which is rarely useful: give at
 least `class`.
 
+`at` is for a stop that is no exception, such as a panic, which the 13.5
+kernel reaches without a trap. A block that starts at the place writes the
+rings before it runs. A panic's text names its caller, the return address
+of the call to `panic`: the call is the last instruction of a block, so
+`at=<caller less 4>` with a `span` of some tens of bytes matches the block
+that calls. With `at`, an exception writes the rings only when the spec
+also gives `class`, `far` or `pc`.
+
 Examples:
 
 - `class=0x25,far=0`: the first data abort from the current level at
@@ -47,6 +57,8 @@ Examples:
   the abort at one instruction, with long rings.
 - `class=0x25,far=0,watch=__DATA+0x4fd38`: the same, and a line for every
   store to one cell of the kernel's data.
+- `at=__TEXT_EXEC+0x2a4b1f8,span=0x80,blocks=20000,loads=30000`: the block
+  that calls `panic`, from the caller of a panic's text.
 
 ## Regions
 
@@ -79,6 +91,10 @@ the last <k> stores, oldest first
 store block #<n> [<address>] <bytes> bytes <value>
 end of the trace
 ```
+
+A block trigger writes the same lines under the head `trace 1 of 1: block
+#<n> starts at <start> at EL<a>`, with the registers as they are before
+the block runs.
 
 A watched place writes `watch: block #<n> at <start> stores <bytes> bytes
 <value> at <address>` at the time of the store, at most 4096 lines in a
@@ -132,6 +148,7 @@ it: a race may not show under the trace.
 - `vmlab-hv/src/main.rs`: `--trace`.
 
 Limits: aarch64 emulated machines only. A KVM machine has no trace. The
-trigger is a synchronous exception: an interrupt writes nothing. The rings
+triggers are a synchronous exception and a block start: an interrupt
+writes nothing. The rings
 are per vCPU. A `DC ZVA` is in the store ring as stores of 16 bytes of
 zeros.

@@ -7154,7 +7154,7 @@ impl<M: Memory> Cpu<M> {
         };
         let block: *mut Compiled = &mut **block;
         if let Some(trace) = &mut self.trace {
-            trace.block(pc, self.side.log.as_mut());
+            trace.block(pc, &self.state, self.side.log.as_mut());
         }
         let terminal = self.terminal_run();
         // SAFETY: the block is in its cache and nothing else refers to it.
@@ -7407,7 +7407,7 @@ impl<M: Memory> Cpu<M> {
             {
                 let block: *mut Compiled = &mut **block;
                 if let Some(trace) = &mut self.trace {
-                    trace.block(self.state.pc(), self.side.log.as_mut());
+                    trace.block(self.state.pc(), &self.state, self.side.log.as_mut());
                 }
                 let terminal = self.terminal_run();
                 // SAFETY: the block is in its cache and nothing else refers
