@@ -549,7 +549,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     // V3h, V3k and V3m are the zeros of a template that no row names.
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
-        "V3q",
+        "V3q", "V3r",
     ]
     .into_iter()
     .collect();
@@ -907,4 +907,116 @@ fn the_map_has_every_modelled_device_at_a_fixed_address() {
     let map = crate::apple::model_map(&description(true));
     let ans = map.iter().find(|e| e.path == "/arm-io/ans").unwrap();
     assert_eq!(ans.among, [583, 584, 585, 586, 590]);
+}
+
+/// The six frequencies that the kernel reads from the node of the running
+/// CPU (T3, `pexpert/arm/pe_identify_machine.c`).
+const CPU_FREQUENCIES: [&str; 6] = [
+    "timebase-frequency",
+    "bus-frequency",
+    "memory-frequency",
+    "peripheral-frequency",
+    "fixed-frequency",
+    "clock-frequency",
+];
+
+#[test]
+fn the_cpu_that_boots_gets_the_fixed_clock_of_24_mhz_and_no_other_frequency() {
+    // V3r (card MC6j). The made-up tree has no frequency on a CPU, as the
+    // file of a restore image, a watchdog that names the clock number 4,
+    // and a table of clocks in `/arm-io` that the fills must leave alone.
+    let mut tree = made_up_tree();
+    let table = vec![0u8; 24];
+    {
+        let arm_io = tree.root.at_mut("/arm-io").unwrap();
+        arm_io.set("clock-frequencies", table.clone());
+        arm_io
+            .at_mut("wdt")
+            .unwrap()
+            .set("clock-ids", 4u32.to_le_bytes().to_vec());
+    }
+    let filled = fill(&tree, &inputs()).unwrap();
+    let out = &filled.tree;
+
+    // The value: 24 MHz, the rate of the model's watchdog and of the
+    // machine's counter, in 8 bytes.
+    assert_eq!(FIXED_FREQUENCY, 24_000_000);
+    assert_eq!(FIXED_FREQUENCY, vmlab_hv_devices::apple::wdt::FREQUENCY);
+    assert_eq!(FIXED_FREQUENCY, crate::apple::COUNTER_FREQUENCY);
+    assert_eq!(
+        property(out, "/cpus/cpu0", "fixed-frequency"),
+        24_000_000u64.to_le_bytes()
+    );
+    // On the CPU that boots and on no other.
+    assert!(out.at("/cpus/cpu1").unwrap().property("fixed-frequency").is_none());
+    let rows: Vec<_> = filled
+        .written
+        .iter()
+        .filter(|(_, _, code)| *code == "V3r")
+        .collect();
+    assert_eq!(
+        rows,
+        [&("/cpus/cpu0".to_string(), "fixed-frequency".to_string(), "V3r")]
+    );
+    // No other frequency of the node is written, on any CPU.
+    for cpu in ["/cpus/cpu0", "/cpus/cpu1"] {
+        for name in CPU_FREQUENCIES {
+            assert_eq!(
+                out.at(cpu).unwrap().property(name).is_some(),
+                cpu == "/cpus/cpu0" && name == "fixed-frequency",
+                "{cpu} {name}"
+            );
+        }
+    }
+    // The table of `/arm-io` and the watchdog's clock number stay.
+    assert_eq!(property(out, "/arm-io", "clock-frequencies"), table);
+    assert_eq!(property(out, "/arm-io/wdt", "clock-ids"), 4u32.to_le_bytes());
+    // The filled tree is written and read back by the boot stage's form.
+    let bytes = adt::encode(out).unwrap();
+    assert_eq!(&adt::decode(&bytes).unwrap(), out);
+}
+
+#[test]
+fn the_fixed_clock_follows_the_cpu_that_boots_and_the_size_of_the_tree() {
+    // The CPU that boots is the one whose `cpu-id` is 0, wherever it
+    // stands, and a tree that has the property in 4 bytes keeps 4 bytes.
+    let mut tree = made_up_tree();
+    {
+        let cpus = tree.root.at_mut("/cpus").unwrap();
+        cpus.at_mut("cpu0").unwrap().set("cpu-id", 1u32.to_le_bytes().to_vec());
+        let cpu1 = cpus.at_mut("cpu1").unwrap();
+        cpu1.set("cpu-id", 0u32.to_le_bytes().to_vec());
+        cpu1.set("fixed-frequency", vec![PLACEHOLDER; 4]);
+    }
+    let filled = fill(&tree, &inputs()).unwrap();
+    let out = &filled.tree;
+    assert_eq!(property(out, "/cpus/cpu1", "state"), b"running\0");
+    assert_eq!(
+        property(out, "/cpus/cpu1", "fixed-frequency"),
+        24_000_000u32.to_le_bytes()
+    );
+    assert!(out.at("/cpus/cpu0").unwrap().property("fixed-frequency").is_none());
+}
+
+#[test]
+fn the_table_has_one_row_of_a_clock_and_it_is_the_fixed_one() {
+    // By the table itself: one row of class V3r, on the CPUs, and no row
+    // names another frequency of a CPU or the clock table of `/arm-io`.
+    let rows: Vec<&Fill> = FILLS.iter().filter(|fill| fill.code == "V3r").collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].node, "/cpus/*");
+    assert_eq!(rows[0].property, FIXED_FREQUENCY_NAME);
+    assert_eq!(rows[0].source, Source::FixedFrequency);
+    for fill in FILLS {
+        assert_eq!(
+            fill.source == Source::FixedFrequency,
+            fill.property == "fixed-frequency",
+            "{fill:?}"
+        );
+        assert!(
+            !CPU_FREQUENCIES.contains(&fill.property) || fill.property == "fixed-frequency",
+            "{fill:?}"
+        );
+        assert!(!fill.property.starts_with("clock-frequencies"), "{fill:?}");
+    }
 }

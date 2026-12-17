@@ -428,6 +428,14 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
         get(&printed(&log, "cpu1"), "state"),
         (8, u64::from_le_bytes(*b"waiting\0"))
     );
+    // V3r (card #2726): the fixed clock of 24 MHz on the CPU that boots,
+    // which the made-up tree lacks as the file of a restore image does,
+    // and on no other CPU.
+    assert_eq!(
+        get(&printed(&log, "cpu0"), "fixed-frequency"),
+        (8, 24_000_000)
+    );
+    assert!(!printed(&log, "cpu1").contains_key("fixed-frequency"));
     assert_eq!(
         get(&printed(&log, "defaults"), "serial-device"),
         (4, u64::from(made_up::UART0_PHANDLE))

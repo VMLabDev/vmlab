@@ -31,7 +31,11 @@
 //! that the 13.5 kernel reads when IOKit starts. The boot nonce hash of
 //! V3q (card MC6h, Q8 = O2) is `BNCH` in `/chosen/manifest-properties`,
 //! [`BOOT_NONCE_HASH`]: 48 bytes of ours (mark TR), the only property of a
-//! manifest node that the fills write.
+//! manifest node that the fills write. The fixed clock of V3r (card MC6j)
+//! is `fixed-frequency` on the CPU that boots, [`FIXED_FREQUENCY`]: the
+//! 24 MHz reference, the clock that the watchdog, the UARTs and the I2C
+//! buses of the J274's tree name by the clock number 4, which the file of
+//! a restore image leaves out with the five other frequencies of the node.
 //!
 //! **The check (V4)** runs on the filled tree, so that a property that
 //! iBoot fills is checked as the fills leave it (MC2, D1). It compares
@@ -58,7 +62,12 @@
 //! (the cells and `ranges` of a `reg`); T1, the Asahi page "ADT"; T3, XNU
 //! `xnu-8796.141.3`, `pexpert/arm/pe_init.c` (the panic region: `/pram`
 //! `reg` and `/chosen` `embedded-panic-log-size`, a 32-bit size),
-//! `iokit/Kernel/IONVRAM.cpp` (the four `nvram-` properties of `/chosen`).
+//! `iokit/Kernel/IONVRAM.cpp` (the four `nvram-` properties of `/chosen`),
+//! `pexpert/arm/pe_identify_machine.c` and `pexpert/arm/pe_serial.c` (the
+//! six frequencies of the running CPU's node, and the UART's clock as the
+//! fixed one); T1, the Asahi pages "Clocks" and "Watchdog Timer (WDT)";
+//! T4, Linux's `t8103.dtsi` (the reference clock of 24 MHz as the clock of
+//! the watchdog, the UART and the I2C buses).
 //! Read for
 //! facts, nothing copied. No Apple file and no user's tree was read: the
 //! tests use made-up trees only (F1).
@@ -136,6 +145,9 @@ pub enum Source {
     Reading64(u64),
     /// The boot nonce hash of V3q: [`BOOT_NONCE_HASH`], ours.
     BootNonceHash,
+    /// The fixed clock of V3r: [`FIXED_FREQUENCY`], on the CPU that boots
+    /// and on no other.
+    FixedFrequency,
 }
 
 /// One row of the fills.
@@ -480,7 +492,51 @@ pub const FILLS: &[Fill] = &[
         Always,
         Source::BootNonceHash,
     ),
+    // V3r: the fixed clock of the CPU that boots (card MC6j, MC6i Q16).
+    // The 13.5 kernel reads six frequencies from the node of the running
+    // CPU (T3, `pexpert/arm/pe_identify_machine.c`), and the file of a
+    // restore image has none of them: iBoot adds them. The watchdog's
+    // `clock-ids` names the clock number 4, a number below 0x100 and so a
+    // clock of that node and no entry of `/arm-io` `clock-frequencies` (T1,
+    // "Clocks"). The watchdog's driver reads entry 4 of a table of six, and
+    // panics when it is not the rate of the kernel's time (a trace,
+    // MC6-REPORT.md "MC6j"). Entry 4 is `fixed-frequency`: mark TR. The
+    // row writes that one name, on the one CPU that boots. The five others
+    // (`timebase-`, `bus-`, `memory-`, `peripheral-` and `clock-frequency`)
+    // have no row: no stop reads them, and the kernel's own default of the
+    // timebase is the model's 24 MHz.
+    row(
+        "V3r",
+        "/cpus/*",
+        FIXED_FREQUENCY_NAME,
+        Always,
+        Source::FixedFrequency,
+    ),
 ];
+
+/// The property of the fixed clock on a CPU's node (T3,
+/// `pexpert/arm/pe_identify_machine.c`).
+pub const FIXED_FREQUENCY_NAME: &str = "fixed-frequency";
+/// The fixed clock of V3r in Hz: the 24 MHz reference of the M1.
+///
+/// The value is **E**, from public texts and equal to the model's own
+/// clocks: T4, Linux's `t8103.dtsi`, has one fixed reference clock of
+/// 24 MHz (`clkref`) and names it as the clock of the watchdog, of the
+/// UART and of each I2C bus; T1, "Watchdog Timer (WDT)", says the
+/// watchdog's counter runs at 24 MHz, and "Clocks" that the clocks of the
+/// CPU's node are 24 MHz; T3, `pexpert/arm/pe_serial.c`, takes the UART's
+/// clock from the fixed frequency. It is the rate of the watchdog's counter
+/// in the model (`wdt::FREQUENCY`) and of the machine's counter, which a
+/// test holds equal. It is no reading of a machine and no identity or
+/// calibration value (V6, MD10).
+///
+/// That the clock number 4 of the tree is this property is **TR**: the
+/// J274's tree gives the number 4 to the watchdog, two UARTs and four I2C
+/// buses, which are the users of the reference clock in T4, and with the
+/// property the 13.5 kernel's watchdog driver reads 24,000,000 where it
+/// read 0 (MC6j). The size is **D**: 8 bytes where the tree lacks the
+/// property, since the kernel takes 8 bytes or 4 (T3).
+pub const FIXED_FREQUENCY: u64 = vmlab_hv_devices::apple::wdt::FREQUENCY;
 
 /// The node of the properties of the boot manifest, which iBoot fills from
 /// the manifest that it verified. The file of a restore image holds it with
@@ -709,6 +765,12 @@ fn value(
         Source::Reading32(value) => value.to_le_bytes().to_vec(),
         Source::Reading64(value) => value.to_le_bytes().to_vec(),
         Source::BootNonceHash => BOOT_NONCE_HASH.to_vec(),
+        Source::FixedFrequency => {
+            if Some(path) != boot {
+                return None;
+            }
+            integer(existing, FIXED_FREQUENCY, 8)
+        }
     })
 }
 
