@@ -53,6 +53,7 @@ struct Needs {
     disk: u64,
     tpm: bool,
     nested: bool,
+    incomplete: bool,
 }
 
 impl Needs {
@@ -91,14 +92,18 @@ impl Needs {
             let meta = local.as_ref().map(|t| &t.meta);
             let disk = vm.disk.or_else(|| meta.and_then(|m| m.disk));
             if disk.is_none() {
-                report.warn(&format!(
-                    "{} disk size unknown — restore the template or set scratch disk size",
-                    vm.name
-                ));
+                needs.incomplete = true;
             }
             needs.disk = needs.disk.saturating_add(disk.unwrap_or_default());
             for extra in &vm.extra_disks {
-                needs.disk = needs.disk.saturating_add(extra.size.unwrap_or_default());
+                let size = match &extra.from {
+                    Some(folder) => {
+                        labd::vm::fat_disk_size(&file.root.join(folder), extra.size).ok()
+                    }
+                    None => extra.size,
+                };
+                needs.incomplete |= size.is_none();
+                needs.disk = needs.disk.saturating_add(size.unwrap_or_default());
             }
             needs.nested |= vm.nested;
             match qemu::resolve_vm(vm, meta, profiles) {
@@ -108,6 +113,7 @@ impl Needs {
                     guest(report, &vm.name, hw.guest_os, &hw.arch);
                 }
                 Err(_) => {
+                    needs.incomplete = true;
                     needs.memory = needs.memory.saturating_add(vm.memory.unwrap_or_default());
                     report.warn(&format!(
                         "{} hardware unresolved — restore its template and run vmlab validate",
@@ -123,21 +129,38 @@ impl Needs {
                     needs.memory = needs.memory.saturating_add(hw.memory);
                     guest(report, &container.name, GuestOs::Linux, &hw.arch);
                 }
-                Err(_) => report.warn(&format!(
-                    "{} hardware unresolved — run vmlab validate",
-                    container.name
-                )),
+                Err(_) => {
+                    needs.incomplete = true;
+                    report.warn(&format!(
+                        "{} hardware unresolved — run vmlab validate",
+                        container.name
+                    ));
+                }
             }
         }
         needs
     }
 }
 
-fn capacity(report: &mut Report, name: &str, available: Option<u64>, need: u64, fix: &str) {
+fn capacity(
+    report: &mut Report,
+    name: &str,
+    available: Option<u64>,
+    need: u64,
+    incomplete: bool,
+    fix: &str,
+) {
     let Some(bytes) = available else {
         report.warn(&format!("cannot measure {name} — {fix}"));
         return;
     };
+    if incomplete && bytes >= need {
+        report.warn(&format!(
+            "{name} {} MiB available, lab total unknown — check templates and disk sources, then rerun vmlab doctor",
+            bytes / MIB
+        ));
+        return;
+    }
     report.check(
         bytes >= need,
         &format!(
@@ -321,6 +344,7 @@ pub(super) fn run() -> ExitCode {
         "RAM",
         mem,
         needs.memory,
+        needs.incomplete,
         "free memory or increase the WSL2 memory limit",
     );
     capacity(
@@ -328,6 +352,7 @@ pub(super) fn run() -> ExitCode {
         "disk",
         disk(&storage),
         needs.disk,
+        needs.incomplete,
         "free space on the lab filesystem (df -h)",
     );
     binaries(
@@ -380,7 +405,7 @@ mod tests {
         for resource in ["RAM", "disk"] {
             for available in [Some(GIB), Some(GIB - 1), None] {
                 let mut r = Report::default();
-                capacity(&mut r, resource, available, GIB, "free space");
+                capacity(&mut r, resource, available, GIB, false, "free space");
                 assert_eq!(r.finish() == ExitCode::SUCCESS, available == Some(GIB));
             }
         }
@@ -445,6 +470,10 @@ mod tests {
         assert_eq!(needs.memory, 4 * GIB);
         assert_eq!(needs.disk, 9 * GIB);
         assert!(needs.tpm);
+        assert!(needs.incomplete);
+        let mut partial = Report::default();
+        capacity(&mut partial, "disk", Some(20 * GIB), needs.disk, true, "");
+        assert!(partial.lines[0].starts_with("warning: disk"));
         let lines = report.lines.join("\n");
         assert!(lines.contains("ok: one template x86_64/base@1"), "{lines}");
         assert!(lines.contains("missing: two template x86_64/other"));

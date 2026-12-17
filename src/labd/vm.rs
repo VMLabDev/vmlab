@@ -3535,9 +3535,7 @@ pub(crate) fn validate_snapshot_name(name: &str) -> Result<()> {
 
 /// Build a FAT-formatted qcow2 disk pre-populated from a folder (PRD §5.2).
 async fn fat_disk_from_folder(folder: &Path, dest: &Path, size: Option<u64>) -> Result<()> {
-    let content: u64 = walk_size(folder)?;
-    // FAT32 floor is ~33 MiB; add slack for tables.
-    let bytes = size.unwrap_or(0).max(content * 2).max(64 << 20);
+    let bytes = fat_disk_size(folder, size)?;
     let tmp = dest.with_extension("raw.tmp");
     let _ = std::fs::remove_file(&tmp);
 
@@ -3564,6 +3562,11 @@ async fn fat_disk_from_folder(folder: &Path, dest: &Path, size: Option<u64>) -> 
     crate::template::qimg::convert_to_qcow2(&tmp, dest).await?;
     let _ = std::fs::remove_file(&tmp);
     Ok(())
+}
+
+pub(crate) fn fat_disk_size(folder: &Path, size: Option<u64>) -> Result<u64> {
+    // FAT32 floor is ~33 MiB; add slack for tables.
+    Ok(size.unwrap_or(0).max(walk_size(folder)? * 2).max(64 << 20))
 }
 
 fn walk_size(dir: &Path) -> Result<u64> {
