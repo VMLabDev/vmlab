@@ -14,6 +14,7 @@ use vmlab_hv_devices::{BusDevice, DeviceError, Snapshot};
 use crate::VmmError;
 
 pub const SMM_ADDRESS_SPACE: u32 = 1 << 16;
+pub(crate) const TSEG_MIB: u16 = 64;
 pub const SMI_BROADCAST: u64 = 1;
 pub const SMI_CPU_HOTPLUG: u64 = 1 << 1;
 pub const SMI_CPU_HOT_UNPLUG: u64 = 1 << 2;
@@ -106,7 +107,11 @@ impl SmramControl {
                     self.smramc &= !0x40;
                 }
             }
-            0x9e if self.smramc & 0x10 == 0 => self.esmramc = 0x38 | (value & 7),
+            0x9e if self.smramc & 0x10 == 0 => {
+                // The builder reserves one fixed slot. While enabled, report
+                // the extended size even for a legacy size request.
+                self.esmramc = 0x38 | if value & 1 != 0 { 7 } else { value & 6 };
+            }
             0x50..=0x51 | 0x9d..=0x9e | 0xac..=0xaf => {}
             _ => return false,
         }
@@ -117,12 +122,7 @@ impl SmramControl {
         if self.esmramc & 1 == 0 {
             return 0;
         }
-        match self.esmramc & 6 {
-            0 => 1 << 20,
-            2 => 2 << 20,
-            4 => 8 << 20,
-            _ => u64::from(self.extended_mb) << 20,
-        }
+        u64::from(self.extended_mb) << 20
     }
     pub fn tseg_base(&self) -> u64 {
         self.low_ram_end - self.tseg_size()
@@ -138,6 +138,26 @@ impl SmramControl {
     }
     pub fn enabled(&self) -> bool {
         self.smramc & 8 != 0
+    }
+
+    fn aliases(&self) -> [bool; 3] {
+        [self.default_smbase_open(), self.open(), self.tseg_open()]
+    }
+
+    pub(crate) fn validate_snapshot(
+        &self,
+        sections: &crate::snapshot::SavedSections,
+    ) -> Result<(), DeviceError> {
+        let mut saved = self.clone();
+        saved.restore_state(sections.get("smm-mch").unwrap_or_default())?;
+        let expected = saved.aliases().map(u8::from);
+        let ram = sections.get("smm-ram").unwrap_or_default();
+        if Smram::saved_aliases(ram, expected.len())? != expected {
+            return Err(DeviceError::State(
+                "SMRAM aliases disagree with saved MCH controls".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Private default-SMBASE backing, legacy SMRAM and enabled TSEG.
@@ -166,6 +186,7 @@ impl Snapshot for SmramControl {
             || state[3] > 2
             || state[1] & !0x78 != 2
             || state[2] & !7 != 0x38
+            || (state[2] & 1 != 0 && state[2] != 0x3f)
             || state[1] & 0x50 == 0x50
         {
             return Err(DeviceError::State("invalid SMRAM controls".into()));
@@ -230,6 +251,24 @@ impl Smram {
                 .map_err(|e| VmmError::ioctl("KVM_SET_USER_MEMORY_REGION(SMRAM)", e))?;
         }
         Ok(())
+    }
+
+    pub(crate) fn apply_control(&mut self, control: &SmramControl) -> Result<(), VmmError> {
+        for (index, open) in control.aliases().into_iter().enumerate() {
+            self.set_region_open(index, open)?;
+        }
+        Ok(())
+    }
+
+    fn saved_aliases(state: &[u8], count: usize) -> Result<&[u8], DeviceError> {
+        if state.len() < 5 + count
+            || state[0] != 2
+            || u32::from_le_bytes(state[1..5].try_into().unwrap()) as usize != count
+            || state[5..5 + count].iter().any(|b| *b > 1)
+        {
+            return Err(DeviceError::State("invalid SMRAM state".into()));
+        }
+        Ok(&state[5..5 + count])
     }
 
     pub fn set_open(&mut self, open: bool) -> Result<(), VmmError> {
@@ -300,13 +339,7 @@ impl Snapshot for Smram {
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
         let invalid = || DeviceError::State("invalid SMRAM state".into());
         let count = self.open.len();
-        if state.len() < 5 + count
-            || state[0] != 2
-            || u32::from_le_bytes(state[1..5].try_into().unwrap()) as usize != count
-            || state[5..5 + count].iter().any(|b| *b > 1)
-        {
-            return Err(invalid());
-        }
+        let aliases = Self::saved_aliases(state, count)?;
         let mut rest = &state[5 + count..];
         let mut buffers = Vec::new();
         for region in self.memory.iter() {
@@ -326,8 +359,8 @@ impl Snapshot for Smram {
         if !rest.is_empty() {
             return Err(invalid());
         }
-        for index in 0..count {
-            self.set_region_open(index, state[5 + index] != 0)
+        for (index, &open) in aliases.iter().enumerate() {
+            self.set_region_open(index, open != 0)
                 .map_err(|e| DeviceError::State(e.to_string()))?;
         }
         for (region, data) in self.memory.iter().zip(buffers) {

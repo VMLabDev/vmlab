@@ -602,6 +602,16 @@ impl Mch {
         Some((value & 0x0000_000f_ffff_ffff & !(size - 1), size))
     }
 
+    pub(crate) fn validate_smram(
+        &self,
+        sections: &crate::snapshot::SavedSections,
+    ) -> Result<(), DeviceError> {
+        if let Some(smm) = &self.smm {
+            smm.control.lock().validate_snapshot(sections)?;
+        }
+        Ok(())
+    }
+
     /// Read diagnostic registers without waiting for SMRAM configuration locks.
     pub(crate) fn diagnostic_smram(&self) -> Option<[u32; 3]> {
         let control = match &self.smm {
@@ -645,12 +655,7 @@ impl PciDevice for Mch {
             if let Some(smm) = &self.smm {
                 let mut control = smm.control.lock();
                 if control.write_config(pos, *byte) {
-                    let mut memory = smm.memory.lock();
-                    if let Err(e) = memory
-                        .set_region_open(0, control.default_smbase_open())
-                        .and_then(|()| memory.set_region_open(1, control.open()))
-                        .and_then(|()| memory.set_region_open(2, control.tseg_open()))
-                    {
+                    if let Err(e) = smm.memory.lock().apply_control(&control) {
                         self.error = Some(e.to_string());
                     }
                     continue;

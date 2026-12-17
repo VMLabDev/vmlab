@@ -616,15 +616,15 @@ not a fault.
   top of high RAM. Both paths remove old slots on collision and allow
   relocation. Tests cover the RAM boundary and slot removal in both
   KVM address spaces.
-- N-TSEG. The SMRAM slot is sized once, but a guest can select a 1, 2 or
-  8 MiB TSEG in ESMRAMC before D_LCK. Not traced to a fault.
+- N-TSEG. Fixed in #2648. Enabling TSEG selects the extended 64 MiB
+  reservation for every size encoding. Restore rejects smaller enabled sizes.
 - N-CPUID. `ResetState::reset` restores CPUID through `restore_kernel_state`
   (`snapshot.rs:1173`) after `KVM_RUN`. Some host kernels since 5.16 refuse
   a changed `KVM_SET_CPUID2` after the first run once the guest has set
   CR4.OSXSAVE, and the reset then ends the VM. Depends on the host kernel.
-- N-SMRAM-RESTORE. A changed snapshot can restore `Smram` open flags that
-  disagree with a locked `SmramControl`. The next owned config write
-  repairs it.
+- N-SMRAM-RESTORE. Fixed in #2648. Snapshot preflight checks the default
+  SMBASE, legacy SMRAM and TSEG aliases against the saved controls before
+  switching disks or restoring memory.
 - N-PC-RESTORE. Fixed in #2359. PC register restore validates and restores
   SMI before writing `fast_a20`. An invalid SMI payload leaves both unchanged.
 - N-PIT. Confirmed and fixed. KVM services PIT programming inside
