@@ -892,7 +892,9 @@ mod p2 {
             data
         }
 
-        fn run_image(id: usize) -> Vec<u64> {
+        /// What the image stored, and the counts of card MC6 (MR5): the
+        /// `genter` and `gexit` that ran and the TLB flushes they caused.
+        fn run_image(id: usize) -> (Vec<u64>, [u64; 3]) {
             let f = m1_cores();
             let mut state = State::reset_as(PROGRAM, model(id));
             state.system.regs[reg::VBAR_EL1] = BASE;
@@ -924,19 +926,15 @@ mod p2 {
             }
             let unknown: Vec<String> = cpu.unknown.iter().map(ToString::to_string).collect();
             assert!(unknown.is_empty(), "{unknown:?}");
-            // The counts of card MC6 (MR5): each `genter` came back through
-            // a `gexit`, and each change of the guarded level under SPRR
-            // flushed the TLB, whose entries hold the rights of one level.
-            assert!(cpu.gxf_entries > 0, "the image enters GL1");
-            assert_eq!(cpu.gxf_exits, cpu.gxf_entries);
-            assert_eq!(cpu.gxf_flushes, cpu.gxf_entries + cpu.gxf_exits);
             assert!(cpu.tlb_flushes() >= cpu.gxf_flushes);
+            let counts = [cpu.gxf_entries, cpu.gxf_exits, cpu.gxf_flushes];
             let stored = (cpu.state.x(10) - OUT) as usize / 8;
             let bytes = cpu.memory.bytes();
             let at = (OUT - BASE) as usize;
-            (0..stored)
+            let results = (0..stored)
                 .map(|n| u64::from_le_bytes(bytes[at + n * 8..at + n * 8 + 8].try_into().unwrap()))
-                .collect()
+                .collect();
+            (results, counts)
         }
 
         /// What a probe of the rights `rights` (read 1, write 2, execute 4)
@@ -949,7 +947,7 @@ mod p2 {
         fn the_sixteen_values_of_sprr_give_their_rights_at_el1_and_gl1_and_genter_and_gexit_keep_every_bank()
          {
             for id in [0, 4] {
-                let results = run_image(id);
+                let (results, [entries, exits, flushes]) = run_image(id);
                 assert_eq!(results.len(), 16 * 6 + 7 + 5, "core {id}");
                 let (mut el_faults, mut gl_faults) = (0, 0);
                 for value in 0..16 {
@@ -982,6 +980,13 @@ mod p2 {
                     [0, 0, 0xff00_0000_4002_0a00, gl_faults, el_faults],
                     "core {id}"
                 );
+                // Each `genter` ran, and each fault at GL1 came back to GL1
+                // through a `gexit` of its handler beside the `gexit` of each
+                // entry. Only a change of the level flushed the TLB, whose
+                // entries hold the rights of one level (card MC6, MR5).
+                assert!(entries > 0, "core {id}");
+                assert_eq!(exits, entries + gl_faults, "core {id}");
+                assert_eq!(flushes, 2 * entries, "core {id}");
             }
         }
     }
