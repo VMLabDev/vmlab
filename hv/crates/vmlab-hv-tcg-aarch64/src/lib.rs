@@ -29,6 +29,7 @@ pub mod shootdown;
 pub mod state;
 pub mod sysreg;
 pub mod timer;
+pub mod trace;
 
 pub use exec::{Conduit, Cpu, Stop, Taken};
 pub use generated::decode::{Decoded, Features, Fields, FormatClass, Record, decode, decode_for};
