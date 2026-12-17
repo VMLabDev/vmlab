@@ -16,6 +16,11 @@
 //! them before the machine's hook. The two rows that Z3 added after the
 //! page, `SPRR_PERM_EL0` and `SPRR_PERM_EL1`, are gone: they are the
 //! core's too.
+//!
+//! One row's value is not used: `CNTVCT_ALIAS_EL0` reads the machine's
+//! counter since card MC6 (`super::cpu::CNTVCT_ALIAS`, mark TR); its stored
+//! value is the moment of the dump, which the kernel of macOS 13.5 took as
+//! a time.
 
 use super::cpu::{Access, AppleRow};
 use Access::{Ro, Rw};
