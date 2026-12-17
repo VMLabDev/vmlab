@@ -45,13 +45,22 @@
 //!   macos-m1, card MC6e). It reaches the thread pointer of GL2 at EL2 and
 //!   is undefined at EL1 and EL0, as a name of EL2 is, and needs GXF on as
 //!   the rest of the bank does.
+//! - **The locks.** A lock bit of `SPRR_CONFIG_EL1` stops a write from the
+//!   normal level and not one from the guarded level. The kernel of macOS
+//!   13.5 shows the half that matters (phase macos-m1, card MC6f): it sets
+//!   the bits 1, 4 and 5 from EL2, later writes `SPRR_PERM_EL1` in GL2, and
+//!   its PPL entry reads the register there and refuses the call when the
+//!   value is not the one written. That the guarded level also writes past
+//!   the lock of the configuration and of the EL0 permissions is ours (D):
+//!   one rule for the three bits.
 //!
 //! Marks (S1 of the design): E by m1n1 for the SPRR permissions that it
 //! writes, the enable bits, `genter`, `gexit`, the setup of both guarded
 //! levels and the `_EL12` and `_GL12` forms. D for what no guest of the
 //! card does: the lock bits of `SPRR_CONFIG_EL1` (bit 1 makes the register
 //! keep its value; bit 4 does so for the EL0 permissions, bit 5 for those
-//! of EL1 and EL2), exceptions taken while guarded, `at_as1elx`, and the
+//! of EL1 and EL2; each holds against a write from the normal level only,
+//! see "The locks" below), exceptions taken while guarded, `at_as1elx`, and the
 //! levels at which `TPIDR_GL2` is defined, that `TPIDR_GL1` at EL2 reaches
 //! the same word (the list has no `TPIDR_GL12`, and m1n1's hypervisor
 //! redirects no thread pointer, so on the chip the two may be apart; no
@@ -84,11 +93,14 @@ use crate::sysreg::{Extensions, encoding};
 pub mod config {
     /// SPRR is on.
     pub const EN: u64 = 1;
-    /// The register keeps its value (D).
+    /// The register keeps its value against the normal level (D).
     pub const LOCK_CONFIG: u64 = 1 << 1;
-    /// The EL0 permission registers keep their values (D).
+    /// The EL0 permission registers keep their values against the normal
+    /// level (D).
     pub const LOCK_PERM_EL0: u64 = 1 << 4;
-    /// The EL1 and EL2 permission registers keep their values (D).
+    /// The EL1 and EL2 permission registers keep their values against the
+    /// normal level: a write from the guarded level is kept (macos-m1
+    /// MC6f).
     pub const LOCK_PERM_EL1: u64 = 1 << 5;
     /// The bits that the register has.
     pub const MASK: u64 = EN | LOCK_CONFIG | LOCK_PERM_EL0 | LOCK_PERM_EL1;
@@ -454,10 +466,13 @@ pub fn access(state: &mut State, encoding: u16, write: Option<u64>) -> Option<Op
         _ => 1,
     };
     let gxf = &mut state.gxf;
+    // A lock holds against the normal level only: the guarded level
+    // writes past it (the module text, "The locks").
+    let locked = |gxf: &Gxf, lock: u64| !gxf.guarded && gxf.sprr_config & lock != 0;
     Some(match name {
         Name::SprrConfig => {
             if let Some(value) = write
-                && gxf.sprr_config & config::LOCK_CONFIG == 0
+                && !locked(gxf, config::LOCK_CONFIG)
             {
                 gxf.sprr_config = value & config::MASK;
             }
@@ -489,7 +504,7 @@ pub fn access(state: &mut State, encoding: u16, write: Option<u64>) -> Option<Op
                 config::LOCK_PERM_EL1
             };
             if let Some(value) = write
-                && gxf.sprr_config & lock == 0
+                && !locked(gxf, lock)
             {
                 gxf.perm[at] = value;
             }
@@ -674,6 +689,24 @@ mod tests {
             Some(config::MASK)
         );
         assert_eq!(at(&mut state, 2, SPRR_PERM_EL1, Some(5)), Some(0));
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL0, Some(5)), Some(0));
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL12, Some(5)), Some(0));
+        // The locks hold against the normal level only: the guarded level
+        // writes the permissions and the configuration, and the normal
+        // level reads what it wrote and still cannot change it.
+        state.gxf.guarded = true;
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL1, Some(6)), Some(6));
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL0, Some(7)), Some(7));
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL12, Some(8)), Some(8));
+        assert_eq!(
+            at(&mut state, 2, SPRR_CONFIG_EL1, Some(config::MASK)),
+            Some(config::MASK)
+        );
+        state.gxf.guarded = false;
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL1, Some(5)), Some(6));
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL0, Some(5)), Some(7));
+        assert_eq!(state.gxf.perm, [0, 8, 7, 6]);
+        state.gxf.perm = [0; 4];
         state.gxf.sprr_config = config::EN;
         // The names of EL1 reach EL2's at EL2, the _EL12 and _EL02 names
         // EL1's; those are undefined at EL1.
