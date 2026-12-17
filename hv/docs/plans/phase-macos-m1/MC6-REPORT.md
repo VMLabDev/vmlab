@@ -859,3 +859,219 @@ local policy). T6: "Contents of a LocalPolicy file for
 a Mac with Apple silicon" of the Apple Platform Security guide, the web
 page read on 2026-12-17 (`spih`, `smb0`, `smb1`, `losv`). Nothing was
 copied.
+
+# MC6d: the boot stage writes the table of the trust cache region (MC6c F5)
+
+The report of card #2709. The stop that MC6c found past the boot nonce
+hash, `trust cache module begins after segment ends`, is a fault of our
+boot stage (L2d, V3a, M7). This card names the layout that the kernel
+expects, makes the stage write it, and boots the 13.5 image past it on a
+scratch build. Every *measured* fact is from helios on 2026-12-17/18, as
+the account vmlab, by the checklist F5, in the work folder `b2709`, with
+the boot set and the description of MC6.
+
+By V6 and MD10 this section holds names, sizes, counts, offsets and lines
+of the kernel's own output. No Apple binary was disassembled or changed
+(MD2, MD3). The layout is from the open XNU source (T3) alone.
+
+**The scratch build.** The 13.5 boot stops at the boot nonce hash before
+it reaches the trust cache (Q8, the operator's to answer). So the runs
+below used a build that was never pushed and is removed: a detached
+worktree of this card's commit `42a82431d` under `b2709/src` with the one
+change E4 of MC6c, a property named on the environment and added to the
+filled tree, used for `BNCH` of 48 bytes of zeros in
+`/chosen/manifest-properties` as MC6c did. The card's branch does not
+hold it. The diff is kept as `b2709/scratch.diff` (24 lines).
+
+## The result in short
+
+- **The layout is named.** The region that `/chosen/memory-map`
+  `TrustCache` names starts with a table: a count of modules of 4 bytes,
+  then one offset of 4 bytes for each module, from the start of the
+  region. The modules follow. Our stage wrote the module alone, so the
+  kernel took the module's version, 2, for the count ("attempting to load
+  2 external trust cache modules" in MC6c) and bytes of the module's
+  identifier for an offset.
+- **The change.** The stage puts the table in front of the one module it
+  has, the static trust cache of the user's file, at offset 8. The region
+  of the 13.5 file grows by 8 bytes.
+- **The check passes.** In the scratch runs the kernel loads module 0 and
+  goes on: `loaded external trust cache module: 0`, `completed loading
+  external trust cache modules`. The panic is gone.
+- **The next stop is a register with no row:** a write of the vendor
+  register `S3_6_C15_C11_1` at EL2 in the guarded level. The stop mode
+  stops there. It is a matter of the CPU model, and this card changes
+  nothing for it.
+
+## The layout that the kernel expects
+
+By T3. The memory map entry is two 64-bit words, the physical address and
+the length (`DTTrustCacheRange` of `pexpert/pexpert/device_tree.h`). The
+kernel refuses an entry of another size. The table is
+`trust_cache_offsets_t` of `osfmk/kern/trustcache.h`, little-endian and
+packed, which that header calls the structure that iBoot uses to deliver
+the trust caches:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | `num_caches`: the count of modules |
+| 4 | 4 for each module | `offsets[i]`: where module i starts, from the start of the region |
+| each offset | | the module |
+
+`load_static_trust_cache` of `bsd/kern/kern_trustcache.c` reads it, with
+these checks in this order:
+
+- **K1.** A region of the length 0: the kernel still reads the count at
+  the entry's address, and stops when it is not 0. With a count of 0 it
+  loads nothing and goes on.
+- **K2.** A region of another length with a count of 0: a stop.
+- **K3.** The table, 4 bytes and 4 for each module, must fit in the
+  length. The two sums are checked for overflow.
+- **K4.** For each module, the address of the region plus the offset must
+  not overflow and must be below the end of the region. This is the check
+  that stopped MC6c: `trust cache module begins after segment ends`.
+- **K5.** The kernel hands the module's loader the bytes from the offset
+  to the end of the region. The region holds no length of a module: the
+  loader finds the size in the module's own header. The kernel does not
+  compare an offset with the end of the table or with another offset.
+- **K6.** Module 0 is the static trust cache. A failure to load it is a
+  stop. A later module is an engineering trust cache, skipped where the
+  kernel's runtime does not allow one, or a second static one where the
+  kernel is built for it.
+
+**The alignment.** The source names none, and the table and the header of
+a module are packed. Where iBoot puts a module is not in an open text: T1
+("Apple Silicon Boot Flow", `docs/fw/boot.md` at `91f1406`) names the
+region and its memory map entry and says nothing of what is inside. Our
+writer puts each module on a multiple of 8 bytes, which is ours.
+
+**A module**, by `EXTERNAL_HEADERS/TrustCache/RawTypes.h` of T3: a version
+of 4 bytes, an identifier of 16 bytes, a count of entries of 4 bytes, and
+the entries, each a code directory hash cut to 20 bytes, alone in version
+0, with 2 more bytes in version 1 and 4 more in version 2. The loader of
+a module is in AMFI, which is not published (MU13).
+
+**The file of 13.5**, *measured* (sizes and counts only): an Image4
+payload of the type `trst` of 329,161 bytes, whose payload of 329,136
+bytes is exactly one module of version 2: the header of 24 bytes and
+13,713 entries of 24 bytes. So the region is the table of 8 bytes and
+that module, 329,144 bytes (`0x505b8`).
+
+## The change
+
+- `vmlab_hv_firmware::apple::trust_cache` is new. `region` writes the
+  table and the modules. `modules` reads a region as the kernel does, K1
+  to K5 in the kernel's order, and gives the bytes that each module's
+  loader would get. `module_len` is the size of a module by its published
+  header. Each is a pure function of its bytes (ADR-0003).
+- `kernel_collection::stage` builds the region from the static module
+  and names the region's length in the memory map. The stage does not
+  judge the module: it places the bytes of the user's file (MU13).
+- With no trust cache the region has the length 0, and the stage now
+  keeps one page of its own for it, with nothing loaded. Before, the
+  entry's address was the first page of the kernel image, whose first
+  word is not 0, which K1 stops on.
+- The fuzz body of the boot set (`apple::fuzzing`, target
+  `apple_boot_set`) runs the kernel's reading on hostile input and checks
+  that a region around any module reads back.
+
+Tests, on made-up modules with no byte of an Apple file
+(`testing::trust_cache_module`): 6 in
+`vmlab-hv-firmware/src/apple/trust_cache/tests.rs` (one module after a
+table of one offset; several modules, each aligned, inside the region,
+not over the table or each other, and whole; the empty region; the bare
+module of before this card, refused with the kernel's words of K4; each
+of K1 to K4 on its fault; the size of a module in the three versions), 2
+in `vmlab-hv-vmm/src/apple/kernel_collection/tests.rs` (the region as the
+stage loads it, read back by the kernel's reading with the module whole
+in it; the empty region over a page that nothing is loaded into), and
+the seam test S1 (`s1_apple_macos.rs`), which reads the region's length
+from the guest's tree.
+
+## The scratch runs
+
+| Run | Build | Stop mode | Result |
+|---|---|---|---|
+| c1 | `42a82431d` with E4, `BNCH` of 48 zeros | on | vmlab-hv stops 4.4 s of host time into the run: core 0 writes `S3_6_C15_C11_1`, EL2 guarded, a vendor encoding with no row |
+| c2 | the same | off | 75 s. No panic text. The kernel log ends with the three trust cache lines below |
+
+vmlab-hv's own log of both runs: `memory-map TrustCache at 0x801048000,
+0x505b8 bytes`, and the kernel image at the next page boundary after
+its end.
+
+The kernel log of run c2 after `initialized PPL provisioning profile
+data`, whole:
+
+```
+attempting to load 1 external trust cache modules
+loaded external trust cache module: 0
+completed loading external trust cache modules
+```
+
+So K1 to K5 pass on the real file, and the unpublished loader of K6
+accepts the static module of the user's file as module 0 at offset 8.
+Whether it checks more than the module's format (MU13) is not measured
+further: it reported no error.
+
+## The next stop: a vendor register with no row
+
+Run c1. After the last trust cache line, core 0 writes the system
+register `S3_6_C15_C11_1` (op0 3, op1 6, CRn 15, CRm 11, op2 1) at EL2 in
+the guarded level. The register has no row in `rows.rs`, so the stop
+mode ends the run (P2). The instruction is outside the seven segments
+that the guest trace names, and the value written is a kernel address
+outside them too. m1n1's list of Apple registers (T2, `tools/apple_regs.json`
+of v1.9.9) has no entry of that encoding. Six registers that the model answers
+are written for the first time just before it: `S3_4_C15_C10_0` to
+`_3`, `S3_5_C15_C10_1` and `S3_4_C15_C12_5`.
+
+With the stop mode off (run c2) the write takes the Undefined Instruction
+exception that the model gives an unknown register, and the kernel
+prints nothing more in 75 s: no panic text is in the panic region and
+the log does not go on. What the kernel does there was not measured.
+
+This is a question of the CPU model (HM4): which register this is, what
+the guarded level expects of it, and whether a public text names it. It
+needs a card of its own. It is reachable only with `BNCH` filled, so it
+waits for Q8 like every step past the kext's start.
+
+## The rows (HM4)
+
+No new register row and no new TR part. The table of the trust cache
+region is by T3, not a reading of a machine. Ours in it: the alignment
+of 8 bytes, and the page kept for an empty region.
+
+## F5 step 2, and the handling of the files
+
+Before the work: `git status --porcelain` of the card's checkout was
+empty and `just ci::apple-assets` passed (38 tests). After the last run
+the scratch worktree and its build are removed, and no `vmlab-hv` of the
+work folder runs. The same two checks after the work are in the card's
+report beside `just ci::check`. The four files of the boot set (mode
+0400, in a folder of mode 0700), the runs, the tools and the scratch diff
+stay under `/home/vmlab/src/stc/b2709`.
+
+What left helios: vmlab-hv's own log lines, the sizes and counts above,
+and the three kernel log lines quoted. The tool that prints kernel log
+lines takes only text that holds the printed count of modules and no
+`%`, so that it cannot print the format strings of the code (the slip of
+MC6c).
+
+## Questions for the operator (MC6d)
+
+- **Q8** stays open. The trust cache no longer stands behind it.
+- **Q9. The register `S3_6_C15_C11_1`.** The next stop past `BNCH`. A
+  card that finds what the public texts say of it and gives it a row, or
+  reports that no text names it. Size S to M. It can be measured only on
+  a scratch build with `BNCH` until Q8 is answered.
+
+## Sources read (MC6d)
+
+T3 (`xnu-8796.141.3`), for facts only: `bsd/kern/kern_trustcache.c`
+(`load_static_trust_cache`), `osfmk/kern/trustcache.h` (the table),
+`pexpert/pexpert/device_tree.h` (the memory map entry),
+`EXTERNAL_HEADERS/TrustCache/RawTypes.h` and `Types.h` (the header of a
+module, the kinds). T1 at `91f1406`: `docs/fw/boot.md` and
+`docs/fw/macho-boot-protocol.md` (the region's name). T2, m1n1 v1.9.9:
+`tools/apple_regs.json` (no entry for the register of the next stop).
+Nothing was copied.

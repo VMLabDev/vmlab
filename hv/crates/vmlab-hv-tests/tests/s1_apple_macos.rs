@@ -263,10 +263,7 @@ fn the_test_kernel_finds_the_boot_arguments_the_level_and_the_memory_map_of_l2()
     assert_eq!(tree_size % PAGE, 0);
     assert_eq!(memory_map["DeviceTree"], (REGION, tree_size));
     let trust_at = REGION + tree_size;
-    assert_eq!(
-        memory_map["TrustCache"],
-        (trust_at, TRUST_REGION)
-    );
+    assert_eq!(memory_map["TrustCache"], (trust_at, TRUST_REGION));
     let image_at = (trust_at + TRUST_REGION).next_multiple_of(PAGE);
     assert_eq!(memory_map["Kernel-mach_header"], (image_at, 0));
     // The collection: a header page, a text page, two pages of zeros.
