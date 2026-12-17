@@ -60,6 +60,10 @@ pub enum TransferStatus {
 }
 
 impl Transfer {
+    pub(super) fn tag(&self) -> usize {
+        self.urb().usercontext
+    }
+
     fn urb(&self) -> &sys::usbdevfs_urb {
         &self.urb[0]
     }
@@ -290,7 +294,7 @@ impl Device {
 
     /// Submit a transfer for asynchronous processing; it comes back through
     /// [`Device::poll_transfer`].
-    pub fn submit_transfer(&mut self, mut transfer: Transfer) -> Result<()> {
+    pub fn submit_transfer(&mut self, mut transfer: Transfer) -> Result<usize> {
         if self.is_lost() {
             return Err(Error::NoDevice);
         }
@@ -307,7 +311,7 @@ impl Device {
             return Err(Error::IoctlFailed(sys::USBDEVFS_SUBMITURB, e));
         }
         self.in_flight.insert(tag, transfer);
-        Ok(())
+        Ok(tag as usize)
     }
 
     /// Discard in-flight transfers on `endpoint`. Discarded URBs are still

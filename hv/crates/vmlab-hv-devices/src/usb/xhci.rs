@@ -1080,9 +1080,14 @@ impl XhciController {
     /// Serve the TDs of one endpoint. With `stopping`, this is the last
     /// look of a Stop Endpoint command at the TD at the dequeue pointer:
     /// the backend is asked through `endpoint_stopped` for a transfer that
-    /// has finished already, nothing new is started, and at most that one
-    /// TD completes.
+    /// has finished already. A stop drains completed iso TDs but starts none.
     fn serve(&mut self, slot: usize, ep: usize, stopping: bool) -> Result<Served, DeviceError> {
+        // Cover two milliseconds at eight service intervals per millisecond.
+        // The speculative cursor never advances the guest dequeue pointer.
+        const ISO_WINDOW: usize = 16;
+        let mut ahead = None;
+        let mut queued = 0;
+        let mut seen = Vec::new();
         for _ in 0..BUDGET {
             // A stop reports what the backend holds whatever is queued:
             // the command drops that result otherwise.
@@ -1101,7 +1106,7 @@ impl XhciController {
             }
             let interrupt = matches!((endpoint.context[1] >> 3) & 7, 3 | 7);
             let interval = (endpoint.context[0] >> 16) & 15;
-            let mut ring = endpoint.ring;
+            let mut ring = ahead.unwrap_or(endpoint.ring);
             let mut td = Vec::new();
             let control = ep == 1;
             let mut finished = false;
@@ -1130,7 +1135,7 @@ impl XhciController {
                 break;
             }
             if !finished {
-                if stopping {
+                if stopping || ahead.is_some() {
                     break;
                 }
                 // An unfinished TD waits for the guest to queue the rest,
@@ -1202,8 +1207,36 @@ impl XhciController {
             if !stopping && interrupt && bus_transfer && endpoint.service_remaining() != 0 {
                 break;
             }
+            let (port, route) = (
+                self.state.slots[slot].port,
+                self.state.slots[slot].context[0],
+            );
+            let address = ((ep / 2) as u8) | if input { 0x80 } else { 0 };
+            let enabled = valid && port != 0 && self.get(PORT + (port - 1) * 16) & 2 != 0;
+            let iso = !control && matches!((endpoint.context[1] >> 3) & 7, 1 | 5);
+            if ahead.is_some() {
+                // Bound extra buffering and never enqueue the same ring entry twice.
+                if !enabled || td[0].1.kind() != 5 || length > 65536 || seen.contains(&td[0].0) {
+                    break;
+                }
+                if seen.len() < queued {
+                    seen.push(td[0].0);
+                    ahead = Some(ring);
+                    continue;
+                }
+            }
+            let pending = if ahead.is_none()
+                && enabled
+                && !input
+                && !stopping
+                && (setup.is_some() || (!control && bus_transfer))
+            {
+                routed(&mut self.devices, port, route).and_then(|d| d.poll_out(address))
+            } else {
+                None
+            };
             let mut data = Vec::new();
-            if valid && !input && !stopping {
+            if enabled && !input && !stopping && pending.is_none() {
                 for &(_, t) in &buffers {
                     if t.control & 64 != 0 {
                         data.extend_from_slice(&t.parameter.to_le_bytes()[..t.length()]);
@@ -1220,12 +1253,22 @@ impl XhciController {
                     }
                 }
             }
-            let (port, route) = (
-                self.state.slots[slot].port,
-                self.state.slots[slot].context[0],
-            );
-            let address = ((ep / 2) as u8) | if input { 0x80 } else { 0 };
-            let outcome = if !valid || port == 0 || self.get(PORT + (port - 1) * 16) & 2 == 0 {
+            if ahead.is_some() {
+                if !routed(&mut self.devices, port, route)
+                    .is_some_and(|d| d.queue_iso(address, &data, length))
+                {
+                    break;
+                }
+                seen.push(td[0].0);
+                if seen.len() == ISO_WINDOW {
+                    break;
+                }
+                ahead = Some(ring);
+                continue;
+            }
+            let outcome = if let Some(result) = pending {
+                result
+            } else if !enabled {
                 UsbTransfer::Stall
             } else if stopping {
                 routed(&mut self.devices, port, route)
@@ -1259,6 +1302,16 @@ impl XhciController {
                 endpoint.service_clock = Instant::now();
             }
             let (cc, actual) = match outcome {
+                UsbTransfer::Nak if iso && !stopping && td[0].1.kind() == 5 => {
+                    queued =
+                        routed(&mut self.devices, port, route).map_or(0, |d| d.iso_depth(address));
+                    if queued == 0 || queued >= ISO_WINDOW {
+                        break;
+                    }
+                    seen.push(td[0].0);
+                    ahead = Some(ring);
+                    continue;
+                }
                 UsbTransfer::Nak => break,
                 UsbTransfer::Babble => (BABBLE, 0),
                 UsbTransfer::TransactionError => (USB_TRANSACTION_ERROR, 0),
@@ -1283,9 +1336,11 @@ impl XhciController {
             };
             self.state.slots[slot].endpoints[ep].ring = ring;
             if cc != SUCCESS {
-                self.state.slots[slot].endpoints[ep].context[0] =
-                    (self.state.slots[slot].endpoints[ep].context[0] & !7) | 2;
-                self.state.slots[slot].endpoints[ep].kicked = false;
+                if !iso || !valid {
+                    self.state.slots[slot].endpoints[ep].context[0] =
+                        (self.state.slots[slot].endpoints[ep].context[0] & !7) | 2;
+                    self.state.slots[slot].endpoints[ep].kicked = false;
+                }
                 self.transfer_event(
                     (slot, ep),
                     td[0].0,
@@ -1333,7 +1388,7 @@ impl XhciController {
                 }
             }
             self.store_endpoint(slot, ep)?;
-            if cc != SUCCESS || !self.running() || stopping {
+            if !valid || !self.running() || (!iso && (cc != SUCCESS || stopping)) {
                 break;
             }
         }
