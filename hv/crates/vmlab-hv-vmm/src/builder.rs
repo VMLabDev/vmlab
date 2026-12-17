@@ -816,7 +816,7 @@ pub fn build(
                 "secure OVMF requires at least 128 MiB RAM".into(),
             ));
         }
-        layout.regions[1].1 -= 64 << 20;
+        layout.regions[1].1 -= u64::from(crate::smm::TSEG_MIB) << 20;
         layout.regions[0] = (0, 0x30000);
         layout.regions.insert(1, (0x50000, 0x50000));
     }
@@ -1047,7 +1047,7 @@ pub fn build(
             crate::q35::Mch::new(pam)
         };
         if secure_smm {
-            let control = crate::smm::SmramControl::new(physical_low_end, 64)?;
+            let control = crate::smm::SmramControl::new(physical_low_end, crate::smm::TSEG_MIB)?;
             let mut geometry = control.clone();
             geometry.write_config(0x9e, 7);
             geometry.write_config(0x9d, 8);
@@ -1056,9 +1056,8 @@ pub fn build(
                 &geometry.ranges(),
                 first_slot + 15,
             )?));
+            memory.lock().apply_control(&control)?;
             let control = Arc::new(Mutex::new(control));
-            memory.lock().set_region_open(0, true)?;
-            memory.lock().set_region_open(2, true)?;
             snap_nodes.push(DeviceNode::Plain(control.clone()));
             snap_nodes.push(DeviceNode::Plain(memory.clone()));
             mch = mch.with_smm(control, memory);
