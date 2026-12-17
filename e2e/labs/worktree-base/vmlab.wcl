@@ -1,0 +1,11 @@
+import <vmlab.wcl>
+
+lab "e2e-base" {
+  segment "lan" { subnet = "10.87.0.0/24" }
+  vm "vm01" {
+    template = "x86_64/e2e-alpine@1.0.0"
+    cpus     = 1
+    memory   = 512MiB
+    nic { segment = "lan" }
+  }
+}
