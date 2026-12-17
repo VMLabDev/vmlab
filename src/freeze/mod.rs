@@ -23,6 +23,7 @@
 //! .vmlab/freeze/<n>/volumes/<name>/          the lab's named volumes
 //! ```
 
+pub mod base;
 pub mod inspect;
 pub mod plan;
 pub mod ports;
