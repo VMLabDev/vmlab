@@ -152,5 +152,7 @@ it: a race may not show under the trace.
 Limits: aarch64 emulated machines only. A KVM machine has no trace. The
 triggers are a synchronous exception and a block start: an interrupt
 writes nothing. The rings
-are per vCPU. A `DC ZVA` is in the store ring as stores of 16 bytes of
+are per vCPU. The lines go to the log of vmlab-hv, which stops at 64 MiB:
+that is about 400,000 lines, so rings that are longer in sum are cut at
+their end, where the newest accesses are (card MC6c). A `DC ZVA` is in the store ring as stores of 16 bytes of
 zeros.
