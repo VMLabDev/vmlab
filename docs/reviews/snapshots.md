@@ -350,7 +350,16 @@ not faults.
   (`snapshot.rs:749-753`), after it has written a full checkpoint. For a
   guest with much non-zero RAM the process needs about that much extra host
   memory for the time of the load.
-- N3. **Fixed in #2560** for the order of the check: a load reads the
+- N3. **Fixed in #2560** for the order of the check, and **fixed in
+  #2634** for the list: each online capture records the digest of the
+  machine description (`SnapshotRecord::machine_digest`, from
+  `MachineDescription::snapshot_digest`, the function vmlab-hv's own check
+  now calls), the vmlab-hv adapter keeps the digest of each start beside
+  `machine.json`, and `vmlab snapshot list` marks an online snapshot
+  unrestorable when the two differ (`SnapshotRecord::description_refusal`,
+  test `snapshot_list_names_an_online_snapshot_of_another_description`).
+  The comparison is with the last start, so a change made while the machine
+  is stopped shows after its next start. A load reads the
   snapshot's vmstate in place (`DiskImage::read_snapshot_vmstate`) and checks
   the header, the digest, the sections and the whole RAM framing before it
   writes the checkpoint or switches a disk. The note on `vmlab snapshot list`

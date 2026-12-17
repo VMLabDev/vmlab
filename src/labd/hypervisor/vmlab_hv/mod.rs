@@ -172,6 +172,41 @@ fn machine_file(control_sock: &Path) -> PathBuf {
     control_sock.with_file_name("machine.json")
 }
 
+/// Where the digest of the description a machine was last started with
+/// goes, beside the description: what each online snapshot taken in that run
+/// is bound to (D32). It outlives the run, so `vmlab snapshot list` can
+/// compare a stopped machine's snapshots with its last start too.
+fn digest_file(control_sock: &Path) -> PathBuf {
+    control_sock.with_file_name("machine.digest")
+}
+
+/// Record the snapshot digest of the description this start hands vmlab-hv.
+/// A stale file from an earlier start goes first, so a failed write never
+/// leaves the old digest standing for the new description.
+fn write_launched_digest(
+    control_sock: &Path,
+    description: &vmlab_hv_proto::machine::MachineDescription,
+) -> Result<()> {
+    let path = digest_file(control_sock);
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
+    }
+    std::fs::write(&path, hex::encode(description.snapshot_digest()))
+        .with_context(|| format!("writing {}", path.display()))
+}
+
+/// The snapshot digest of the description the machine whose control socket
+/// this is was last started with under vmlab-hv, as hex: `None` when it has
+/// never started there, or the record is unreadable.
+pub(crate) fn launched_digest(control_sock: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(digest_file(control_sock)).ok()?;
+    let digest = text.trim();
+    (digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| digest.to_ascii_lowercase())
+}
+
 /// A description that holds a secret, handed to vmlab-hv through a pipe at
 /// the machine file's path, then replaced there by its redacted form, which
 /// is what every later reader (and `kill_lab_orphans`' argv match) sees.
@@ -369,6 +404,7 @@ impl Hypervisor for VmlabHv {
         if let Some(dir) = machine.parent() {
             std::fs::create_dir_all(dir)?;
         }
+        write_launched_digest(control_sock, &description)?;
         // A description carrying the Apple SMC key goes through a pipe at the
         // usual path, never a file (HV macOS phase: no file ever holds it).
         let handover = if description.applesmc.is_some() {

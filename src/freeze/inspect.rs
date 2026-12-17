@@ -319,6 +319,7 @@ mod tests {
                 freeze_point: Some(1),
                 frozen_in: None,
                 hypervisor: Default::default(),
+                machine_digest: None,
             },
         );
         let dir = super::super::machine_dir(tmp.path(), 1, "dc");

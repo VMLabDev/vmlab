@@ -193,6 +193,19 @@ SRC
   DOC
 
   p <<DOC
+    For `smb` or `auto`, avoid whitespace at either end of the resolved
+    host path and a backslash at the end. vmlab rejects those paths
+    because Samba would change them. Spaces inside the path are fine.
+  DOC
+
+  p <<DOC
+    Inside an SMB share, Windows can see short aliases for host filenames
+    that contain a colon or end in a dot. Give files distinct names even
+    when read without regard to case. If the host has both `Case` and
+    `case`, opening `CASE` from Windows can return either file.
+  DOC
+
+  p <<DOC
     Host edits bypass Samba, so vmlab disables oplocks and leases that
     would let a guest cache an open file across those edits. If an editor
     replaces the file, reopen it in the guest to see the new file.
