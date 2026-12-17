@@ -22,6 +22,8 @@ use super::sys::{
 /// `WouldBlock` from `reap_urb` means "no completed URB right now" and
 /// `NotFound` (ENODEV) means the device is gone.
 pub trait UsbFs: Send + Sync {
+    /// Physical topology of the open descriptor, even if its address was reused.
+    fn connection_info(&self) -> io::Result<sys::usbdevfs_conninfo_ex>;
     /// read(2) the full descriptor blob from the usbdevfs file.
     fn read_descriptors(&self) -> io::Result<Vec<u8>>;
     /// Submit `urb` for asynchronous processing. The URB, and the buffer it
@@ -128,6 +130,12 @@ fn disconnect_claim_request(interface: u8) -> usbdevfs_disconnect_claim {
 }
 
 impl UsbFs for Usbdevfs {
+    fn connection_info(&self) -> io::Result<sys::usbdevfs_conninfo_ex> {
+        let mut info = sys::usbdevfs_conninfo_ex::default();
+        self.ioctl_with_mut_ref(sys::USBDEVFS_CONNINFO_EX, &mut info)?;
+        Ok(info)
+    }
+
     fn read_descriptors(&self) -> io::Result<Vec<u8>> {
         use std::io::{Read, Seek, SeekFrom};
         let mut file = self.file.try_clone()?;
