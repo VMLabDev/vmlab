@@ -2017,7 +2017,13 @@ impl VmInstance {
         super::stop_plan::StopFacts {
             force,
             agent_channel: t.resolved.agent_transport.has_channel(),
-            agent_answered: self.agent_up_flag().await,
+            // The readiness poller sets the flag up to a second after the
+            // agent's first handshake. A caller that handshook itself (a
+            // template build's verification) can stop the machine in that
+            // second: the handshake recorded on the slot counts too, or the
+            // plan has no agent rung for a build template, which records no
+            // sealed agent, and a board without ACPI goes to the quit rung.
+            agent_answered: self.agent_up_flag().await || self.agent.answered_version().is_some(),
             agent_sealed: t.agent_version.is_some(),
             acpi_shutdown: t.resolved.acpi_shutdown,
             ready_timeout: super::machine::Machine::ready_timeout(self),
