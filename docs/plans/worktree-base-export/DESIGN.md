@@ -35,7 +35,7 @@ week.
 - F6: On Helios, a fresh Windows Server 2025 lab took 346.424 s to reach
   guest readiness. Its 1.53 GiB delta produced a 1.27 GiB archive in 18.659 s
   at zstd level 3 with four workers (C1). This measures the local write only.
-- The operator must decide six things (Q1 to Q6). The cards are C1 to C9.
+- The operator answered Q1 to Q6 below. The cards are C1 to C9.
 
 ## How this was done, and what was not looked at
 
@@ -525,7 +525,7 @@ Three limits on these numbers:
 | C4 | M | #2689. `worktree.export` in the lab daemon: the plan and the archive writer over C2 and C3, the refusals (not frozen, linked worktree, apple-derived), mode `0600` and the warning line | C2, C3 |
 | C5 | L | Built by #2690. `worktree.import` in the lab daemon: the bounded unpack, K8, the header checks and the rebind, the install as generation 1, and the main lab built from the freeze, as one step list with undos | C2 |
 | C6 | S | The CLI verbs `vmlab worktree export` and `import`, the protocol vocabulary, `docs/protocol.md`, and `worktree status` naming an imported generation | C4, C5 |
-| C7 | S | PRD §21.8, an amendment to ADR-0019, and the manual chapter on worktree labs | C6 |
+| C7 | S | #2692 documents Q1–Q6 in PRD §21.8, the ADR-0019 amendment and the worktree guide and command reference. Template bundling follows in C9. | C6 |
 | C8 | M | #2693. The `worktree_base` e2e scenario exports a frozen VM, checks K5 in an empty second store, transfers the template, imports the base and boots the main lab and a linked clone from generation 1 (D7) | C6 |
 | C9 | M | Optional, only with O1b of Q1: `export --with-templates` puts each template's archive into the base archive, and the import installs them first through the store | C6 |
 
