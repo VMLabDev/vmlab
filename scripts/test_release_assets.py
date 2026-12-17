@@ -48,13 +48,29 @@ class ReleaseDryRun(unittest.TestCase):
                         FIXTURES=str(self.dist), MARKER=str(self.root / 'executed'),
                         VMLAB_RELEASE_BASE_URL='https://fixture.invalid',
                         VMLAB_INSTALL_DIR=str(self.root / 'installed'),
+                        XDG_DATA_HOME=str(self.root / 'data'),
                         VMLAB_INSECURE_SKIP_SIGNATURE='0',
                         VMLAB_GUEST_DIR=str(self.root / 'guest'))
         self.prepare()
+        self.weave = self.root / 'data/config-weave/bin'
+        self.linux = 'config-weave-linux-x86_64'
+        self.windows = 'config-weave-windows-x86_64.exe'
+        installer = INSTALL.read_text()
+        for platform, name in [('LINUX', self.linux), ('WINDOWS', self.windows)]:
+            fixture = self.root / name
+            fixture.write_text(name)
+            installer = re.sub(rf'WEAVE_{platform}_SHA=[a-f0-9]{{64}}',
+                               f'WEAVE_{platform}_SHA={ASSETS.digest(fixture)}', installer)
+        self.installer = self.root / 'install.sh'
+        self.installer.write_text(installer)
         (self.dist / 'SHA256SUMS.key.bundle').write_text('offline-signature-stub')
         self.tool('curl', '''#!/bin/sh
 set -eu
 name="${4##*/}"
+case "$4" in
+  https://github.com/Configweave/config-weave/releases/download/v*/config-weave-*)
+    FIXTURES="${FIXTURES%/dist}" ;;
+esac
 [ "${TIMEOUT_DOWNLOAD:-}" != "$name" ] || exit 28
 if [ "${FAIL_DOWNLOAD:-}" = "$name" ] || [ ! -f "$FIXTURES/$name" ]; then
   printf 404
@@ -119,9 +135,49 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         return script
 
     def install(self, *args, script=None, checks=False, umask=-1):
-        return subprocess.run(['sh', str(script or INSTALL), '--version', '1.2.3',
+        return subprocess.run(['sh', str(script or self.installer), '--version', '1.2.3',
                                '--no-fastpath', *([] if checks else ['--skip-checks']), *args],
                               env=self.env, capture_output=True, text=True, umask=umask)
+
+    def test_weave_matches_playbook_version(self):
+        probe = (ROOT / 'src/labd/playbook_vars.rs').read_text()
+        minimum = re.search(r'SECRET_VAR_FILE_SINCE: .* = \(([0-9, ]+)\)', probe)[1]
+        self.assertIn('WEAVE_VERSION=' + minimum.replace(', ', '.') + '-alpha\n',
+                      INSTALL.read_text())
+
+    def test_weave_only_updates_changed_binaries(self):
+        self.env['FAIL_DOWNLOAD'] = 'vmlab-guest-1.2.3.tar.gz'
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cli = self.root / 'installed/config-weave'
+        linux, windows = self.weave / self.linux, self.weave / self.windows
+        self.assertTrue(cli.samefile(linux) and os.access(cli, os.X_OK))
+        self.assertEqual(windows.read_text(), self.windows)
+        before = [p.lstat().st_ino for p in (cli, linux, windows)]
+        (self.root / self.linux).unlink()
+        windows_fixture = self.root / self.windows
+        windows_fixture.unlink()
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(before, [p.lstat().st_ino for p in (cli, linux, windows)])
+        windows.write_text('previous')
+        windows_fixture.write_text(self.windows)
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(windows.read_text(), self.windows)
+        self.assertEqual(linux.stat().st_ino, before[1])
+
+    def test_weave_bad_checksum_preserves_previous_pair(self):
+        self.weave.mkdir(parents=True)
+        for name in (self.linux, self.windows):
+            (self.weave / name).write_text('previous')
+        (self.root / self.windows).write_text('damaged')
+        result = self.install()
+        self.refused(result)
+        self.assertIn('checksum mismatch for ' + self.windows, result.stderr)
+        self.assertIn('just install', result.stderr)
+        for name in (self.linux, self.windows):
+            self.assertEqual((self.weave / name).read_text(), 'previous')
 
     def refused(self, result):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
