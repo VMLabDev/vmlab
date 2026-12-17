@@ -32,6 +32,19 @@
 //! `orchestration_never_branches_on_machine_kind` in [`super::lab`] fails the
 //! build if the lab runtime learns to ask what kind it is holding.
 
+/// External tools shared by startup preflight and the offline doctor.
+pub(crate) fn boot_binaries(emulator: String, tpm: bool) -> Vec<String> {
+    let mut needed = Vec::new();
+    if let Some(tool) = crate::template::qimg::backend().required_binary() {
+        needed.push(tool.to_string());
+    }
+    needed.push(emulator);
+    if tpm {
+        needed.push("swtpm".to_string());
+    }
+    needed
+}
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;

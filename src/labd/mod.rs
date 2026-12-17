@@ -28,6 +28,7 @@ mod legacy_agent_tests;
 mod lifecycle_tests;
 pub mod machine;
 mod machine_build;
+pub(crate) use machine_build::local_template;
 pub mod mount_report;
 pub mod mount_retry;
 pub mod netservices;
