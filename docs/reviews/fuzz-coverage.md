@@ -272,7 +272,7 @@ P58). The reasons:
 | Code | Target to add | Why | Cost |
 |---|---|---|---|
 | N1 | FUSE server over a temporary directory, in a bwrap sandbox (P1) | most hostile parser without a target | **Fixed in #2467** by T21, in `fuzz/` (the server and the file system compiled by their paths), `Reader`/`Writer::from_slices` behind `cfg(fuzzing)`, run R5 |
-| N2 | device models driven by a script of register writes over a guest-memory image: virtio-blk (P2), AHCI and IDE (P11, P12), xHCI and UHCI (P14, P15), virtio-gpu 2D (P6), e1000 RX and TSO (P18) | guest memory walkers, several with `unsafe` | **Storage part fixed in #2562** by T24 (AHCI), T25 (IDE) and T26 (virtio-blk), in `fuzz/` with one harness shape (`storage_fuzzing.rs`), runs R9 to R11, faults D6 and D7. Left: xHCI and UHCI (P14, P15), virtio-gpu 2D (P6), e1000 RX and TSO (P18) |
+| N2 | device models driven by a script of register writes over a guest-memory image: virtio-blk (P2), AHCI and IDE (P11, P12), xHCI and UHCI (P14, P15), virtio-gpu 2D (P6), e1000 RX and TSO (P18) | guest memory walkers, several with `unsafe` | **Fixed.** The storage part in #2562 by T24 (AHCI), T25 (IDE) and T26 (virtio-blk), in `fuzz/` with one harness shape (`storage_fuzzing.rs`), runs R9 to R11, faults D6 and D7. The rest in #2638 by T32 (xHCI), T33 (UHCI), T34 (e1000, RX and TSO) and T35 (virtio-gpu 2D) on the same harness, runs R18 to R21, no fault found |
 | N3 | agent channel records (P44) | guest input on every file transfer and every sync | **Fixed in #2326** by T19 |
 | N4 | vmstate decode and each device's `restore_state` (P28) | a template can carry a vmstate | **Fixed in #2594** by T27 (`snapshot_format`) and T28 (`device_state`), runs R12 to R14, fault D8. Left: the models of the other machines (aarch64, riscv64, Raspberry Pi, Apple), e1000, the virtio-pci transport and the other virtio devices |
 | N5 | layer flatten and template unpack (P61, P63) | registry tar with hostile paths | **Fixed in #2410** by T20 |
@@ -313,6 +313,10 @@ inputs up to 1 MiB.
 | R15 | `x11_setup` | d1d0fff4 | 1810 s | 206 929 345 | 861 | 289 files, 1.4 MiB | 0, 0, 0 |
 | R16 | `nat_tcp` | d1d0fff4 | 1815 s | 2 615 533 | 4689 | 1333 files, 5.3 MiB | 0, 0, 0 |
 | R17 | `legacy_agent`, no fork | d4a37679 | 1801 s | 10 658 281 | 488 | 3816 files, 17 MiB | 0, 0, 0 |
+| R18 | `xhci` | cca6fece | 1838 s | 156 823 | 2221 | 986 files, 3.9 MiB | 0, 0, 0 |
+| R19 | `uhci` | cca6fece | 1818 s | 665 761 | 1277 | 914 files, 3.7 MiB | 0, 0, 0 |
+| R20 | `e1000` | cca6fece | 1833 s | 102 225 | 2023 | 940 files, 3.7 MiB | 0, 0, 0 |
+| R21 | `virtio_gpu` | cca6fece | 1821 s | 1 390 644 | 2558 | 1212 files, 16 MiB | 0, 0, 0 |
 
 R5 ran on 2026-12-16 with the same command and `FUZZ_TARGETS=fuse`, so
 inside the bwrap sandbox of `scripts/fuzz.sh`, in a user scope with
@@ -389,6 +393,22 @@ each input builds a runtime and lets the flow tasks run after every op.
 Before the runs, smoke runs of 45 s (`x11_setup`, `nat_tcp`) and 60 s
 (`legacy_agent`) found nothing either.
 
+R18 to R21 ran on 2026-12-17 with the same command, in two user units
+with `MemoryMax=24G` that ran side by side (R18 then R19 in one, R20 then
+R21 in the other), beside a `just ci::check` for most of R18 and R20 and
+beside other work on helios. Before them, smoke runs of 60 s each without
+fork found nothing; the UHCI seed of that smoke run wrote no frame list
+(a fill of 4096 bytes is a fill of none), which the seed test now catches,
+so R19 ran on the corrected seed. None of the four runs found a crash, a
+hang, an out-of-memory or a breach of its oracle, so this card fixes no
+fault of the models. The coverage of all four still grew in their last
+minute (R18 at 1795 s, R19 at 1818 s, R20 at 1792 s, R21 at 1781 s), so
+longer runs can reach more. `xhci` and `e1000` are slow for their size,
+about 35 to 90 and 20 to 40 inputs a second over two workers under that
+load: each input builds the controller (the xHCI with its 64 slots of 31
+endpoints, the e1000 with its socket pair) and a guest-memory image, and the
+xHCI's poll walks every endpoint.
+
 R3 does not count for the config blob: the checked-in `template-config` seed
 lacked the required `created` field, so R3 very likely had no input that parsed as a config
 blob, and `TemplateConfig::vars` and `into_meta` were not reached in any
@@ -430,12 +450,19 @@ removes:
 /home/vmlab/src/stc/fuzz-corpus/card-2612/run-r15-r16.log
 /home/vmlab/src/stc/fuzz-corpus/card-2612/run-r17.log
 /home/vmlab/src/stc/fuzz-corpus/card-2612/legacy-fork-mode.log  (the two fork-mode attempts)
+/home/vmlab/src/stc/fuzz-corpus/card-2638/xhci/
+/home/vmlab/src/stc/fuzz-corpus/card-2638/uhci/
+/home/vmlab/src/stc/fuzz-corpus/card-2638/e1000/
+/home/vmlab/src/stc/fuzz-corpus/card-2638/virtio_gpu/
+/home/vmlab/src/stc/fuzz-corpus/card-2638/smoke.log
+/home/vmlab/src/stc/fuzz-corpus/card-2638/run-r18-r19.log
+/home/vmlab/src/stc/fuzz-corpus/card-2638/run-r20-r21.log
 ```
 
 To continue a run from a kept corpus, copy it to
 `$CARGO_TARGET_DIR/fuzz-runs/<target>/corpus/` before `just fuzz`. They are
 not in the repository: 84 MiB in about 20 000 files up to card #2594, and
-25 MiB in 5438 files of #2612. The checked-in seeds are the
+25 MiB in 5438 files of #2612, and 27 MiB in 4052 files of #2638. The checked-in seeds are the
 hand-written ones under `fuzz/corpus/` and
 `guest/agent-legacy/fuzz/corpus/`, and those `scripts/fuzz-seeds.py`
 generates.
