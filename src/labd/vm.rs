@@ -403,7 +403,7 @@ pub struct VmInstance {
     /// Host USB devices this run holds (§5.2.1). Runtime only — teardown
     /// clears it, since a stopped QEMU holds nothing. Held across the QMP
     /// call of an attach or detach, so two never interleave on one VM.
-    usb: Mutex<Vec<crate::usb::Attachment>>,
+    usb: Mutex<Vec<(crate::usb::Attachment, std::fs::File)>>,
     /// The running machine's control channel (see [`Control`]); `None` while
     /// stopped.
     control: Mutex<Option<Arc<dyn Control>>>,
@@ -2135,7 +2135,7 @@ impl VmInstance {
     async fn usb_return_before_kill(&self, control: Option<&dyn Control>) {
         let deadline = tokio::time::Instant::now() + USB_KILL_DETACH_WAIT;
         let held = match tokio::time::timeout_at(deadline, self.usb.lock()).await {
-            Ok(attached) => attached.clone(),
+            Ok(attached) => attached.iter().map(|(a, _)| a.clone()).collect::<Vec<_>>(),
             Err(_) => {
                 tracing::warn!(
                     "{}: a USB operation is still pending before the kill; attached devices \
@@ -2239,7 +2239,7 @@ impl VmInstance {
                     return Err(anyhow!("{why}").into());
                 }
                 // See `usb::snapshot_refusal` for why, and PRD §5.2.1.
-                let attached = self.usb.lock().await.clone();
+                let attached = self.usb_attached().await;
                 if !attached.is_empty() {
                     return Err(
                         anyhow!(crate::usb::snapshot_refusal(&self.cfg.name, &attached)).into(),
@@ -3035,7 +3035,11 @@ impl super::machine::Machine for VmInstance {
             .await
     }
 
-    async fn usb_attach(&self, plan: &crate::usb::AttachPlan) -> Result<crate::usb::Attachment> {
+    async fn usb_attach(
+        &self,
+        plan: &crate::usb::AttachPlan,
+        reservation: std::fs::File,
+    ) -> Result<crate::usb::Attachment> {
         self.usb_ready().await?;
         let mut attached = self.usb.lock().await;
         let hotplug = self.capability(|c| c.hotplug()).await?;
@@ -3047,7 +3051,7 @@ impl super::machine::Machine for VmInstance {
             qdev_id: plan.device.qdev_id(),
             device: plan.device.clone(),
         };
-        attached.push(attachment.clone());
+        attached.push((attachment.clone(), reservation));
         Ok(attachment)
     }
 
@@ -3055,7 +3059,7 @@ impl super::machine::Machine for VmInstance {
         let mut attached = self.usb.lock().await;
         let i = attached
             .iter()
-            .position(|a| a.qdev_id == qdev_id)
+            .position(|(a, _)| a.qdev_id == qdev_id)
             .ok_or_else(|| anyhow!("\"{}\" holds no USB device {qdev_id}", self.cfg.name))?;
         // The tracking follows the hypervisor. Both adapters answer a device
         // the hypervisor no longer knows as success, so only a detach that
@@ -3068,11 +3072,11 @@ impl super::machine::Machine for VmInstance {
             Err(e) => Err(e),
         };
         match outcome {
-            Ok(()) => Ok(attached.remove(i)),
+            Ok(()) => Ok(attached.remove(i).0),
             Err(e) => Err(e).with_context(|| {
                 format!(
                     "detaching {} from {}",
-                    attached[i].device.describe(),
+                    attached[i].0.device.describe(),
                     self.cfg.name
                 )
             }),
@@ -3080,7 +3084,12 @@ impl super::machine::Machine for VmInstance {
     }
 
     async fn usb_attached(&self) -> Vec<crate::usb::Attachment> {
-        self.usb.lock().await.clone()
+        self.usb
+            .lock()
+            .await
+            .iter()
+            .map(|(a, _)| a.clone())
+            .collect()
     }
 
     /// None on vmlab-hv's emulated `virt` machine when it has no display

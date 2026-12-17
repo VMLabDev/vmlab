@@ -177,7 +177,26 @@ impl LabRuntime {
             usb::node_accessible,
         )
         .map_err(|e| anyhow!(e))?;
-        let attachment = m.usb_attach(&plan).await?;
+        // A supervisor listing can miss a simultaneous attach in another
+        // daemon. Lock the node itself, shared across labs and selectors.
+        // Keep this open file description with the VM's tracking record.
+        let node = plan.device.node(&self.usb.dev);
+        let reservation = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&node)
+            .map_err(|e| anyhow!("opening {} for USB reservation: {e}", node.display()))?;
+        match reservation.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(anyhow!(
+                    "{} is already attached or being attached by another machine",
+                    plan.device.describe()
+                ));
+            }
+            Err(e) => return Err(anyhow!("reserving {}: {e}", node.display())),
+        }
+        let attachment = m.usb_attach(&plan, reservation).await?;
         self.events
             .emit("usb.attached", attachment_event(&attachment, None));
         self.usb_watch();
