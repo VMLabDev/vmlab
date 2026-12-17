@@ -43,18 +43,29 @@ pub(crate) struct ResetState {
     msrs: Vec<(u8, Vec<kvm_bindings::kvm_msr_entry>)>,
 }
 
+fn reset_sections(sections: Vec<(String, Vec<u8>)>) -> SavedSections {
+    let mut kernel = SavedSections::default();
+    for (key, bytes) in sections {
+        // Reset starts a new TSC epoch and keeps the current MSR log.
+        if key == "tsc-offsets" || key == "ignored-msrs" {
+            continue;
+        }
+        // The same vCPU keeps its CPU model. KVM can reject SET_CPUID2
+        // after KVM_RUN when CR4.OSXSAVE has changed. Restoring sregs
+        // resets CR4 and lets KVM update the dynamic CPUID bits.
+        if key.ends_with("/cpuid") {
+            continue;
+        }
+        kernel.insert(key, bytes);
+    }
+    kernel
+}
+
 impl ResetState {
     pub(crate) fn capture(shared: &VmShared) -> Result<Self, String> {
         let mut sections = Vec::new();
         crate::snapshot::save_kernel_state(shared, &mut sections).map_err(|e| e.to_string())?;
-        let mut kernel = SavedSections::default();
-        for (key, bytes) in sections {
-            // Reset starts a new TSC epoch, rather than migrating the saved
-            // TSC/reference-clock relation. Its MSR writes synchronize at zero.
-            if key != "tsc-offsets" && key != "ignored-msrs" {
-                kernel.insert(key, bytes);
-            }
-        }
+        let kernel = reset_sections(sections);
         let mut devices = Vec::new();
         if let Some(registry) = shared.snapshot_registry() {
             for node in &registry.nodes {
@@ -221,6 +232,20 @@ impl ResetState {
 mod tests {
     use super::*;
     use vmlab_hv_devices::{BusDevice, GuestMemory};
+
+    #[test]
+    fn reset_restores_control_registers_without_reinstalling_cpuid() {
+        let kernel = reset_sections(vec![
+            ("vcpu0/cpuid".into(), vec![1]),
+            ("vcpu0/sregs".into(), vec![2]),
+            ("vcpu12/cpuid".into(), vec![3]),
+            ("vcpu12/sregs".into(), vec![4]),
+        ]);
+        assert!(kernel.get("vcpu0/cpuid").is_none());
+        assert!(kernel.get("vcpu12/cpuid").is_none());
+        assert_eq!(kernel.get("vcpu0/sregs").unwrap(), &[2]);
+        assert_eq!(kernel.get("vcpu12/sregs").unwrap(), &[4]);
+    }
 
     #[test]
     fn fw_cfg_power_on_reset_preserves_extra_inputs_and_rewinds_the_stream() {
