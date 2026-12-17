@@ -958,7 +958,10 @@ mod tests {
             let out = staging.path().join("disk0.qcow2");
             t.collapse_frozen(src, Some(&base), &out).unwrap();
             let info = t.image_info(&out).unwrap();
-            assert_eq!(info.backing_file.as_deref(), Some(Path::new(EXPORT_BACKING)));
+            assert_eq!(
+                info.backing_file.as_deref(),
+                Some(Path::new(EXPORT_BACKING))
+            );
             assert!(info.snapshots.is_empty());
             assert!(info.actual_size < info.virtual_size);
             assert_eq!(out.metadata().unwrap().permissions().mode() & 0o777, 0o600);
