@@ -1073,6 +1073,102 @@ mod p2 {
             }
         }
 
+        /// An `ERET` in the guarded level of EL2 returns through the guarded
+        /// bank and stays guarded (phase macos-m1, card #2723, MC6i), in the
+        /// order of the kernel of macOS 13.5 when it goes back to guarded
+        /// code that an interrupt left: `genter`, then in GL2 a write of
+        /// `ELR_GL1` and of `SPSR_GL1`, and `ERET`. A flat image of our own
+        /// at EL2 with the MMU off, on each core type, under the stop mode.
+        /// `ELR_EL2` holds another place, as after an older interrupt of
+        /// the normal level: the model before the card went there. The
+        /// code after the `ERET` reads that it is guarded, and leaves with
+        /// `gexit`.
+        #[test]
+        fn an_eret_in_the_guarded_level_of_el2_goes_to_elr_gl1_and_stays_guarded() {
+            use vmlab_hv_tcg_aarch64::gxf::{
+                ELR_GL1, GENTER, GEXIT, GXF_CONFIG_EL1, GXF_ENTER_EL1, GXF_STATUS_EL1,
+                SPRR_CONFIG_EL1, SPSR_GL1,
+            };
+            const ELR_EL2: u32 = 0xe201;
+            const SPSR_EL2: u32 = 0xe200;
+            const ERET: u32 = 0xd69f_03e0;
+            #[rustfmt::skip]
+            let program = [
+                0xd280_0024, // movz x4, #1
+                msr(SPRR_CONFIG_EL1.into(), 4),
+                msr(GXF_CONFIG_EL1.into(), 4),
+                msr(GXF_ENTER_EL1.into(), 5),
+                msr(ELR_EL2, 12),
+                msr(SPSR_EL2, 9),
+                GENTER,
+                // 7: at EL2 again, after `gexit`.
+                CLEAR,
+                mrs(1, GXF_STATUS_EL1.into()),
+                STORE,
+                0x1400_0000, // 10: b .
+                // 11: where ELR_EL2 points.
+                0xd29b_d5a1, // movz x1, #0xdead
+                STORE,
+                0x17ff_fffd, // b 10
+                // 14: the entry of GL2.
+                msr(ELR_GL1.into(), 8),
+                msr(SPSR_GL1.into(), 9),
+                ERET,
+                // 17: where ELR_GL1 points.
+                CLEAR,
+                mrs(1, GXF_STATUS_EL1.into()),
+                STORE,
+                msr(ELR_GL1.into(), 11),
+                GEXIT,
+            ];
+            let end = PROGRAM + 4 * 10;
+            for id in [0, 4] {
+                let f = m1_cores();
+                let (lines, stop) = recorder();
+                f.set_stop(stop);
+                let mut data = vec![0u8; SIZE];
+                for (n, word) in program.iter().enumerate() {
+                    let at = (PROGRAM - BASE) as usize + n * 4;
+                    data[at..at + 4].copy_from_slice(&word.to_le_bytes());
+                }
+                let mut state = State::reset_at_el2(PROGRAM, model(id));
+                state.set_x(5, PROGRAM + 4 * 14);
+                state.set_x(8, PROGRAM + 4 * 17);
+                // EL2 with SP_EL2, D, A, I and F masked.
+                state.set_x(9, 0x3c9);
+                state.set_x(10, OUT);
+                state.set_x(11, PROGRAM + 4 * 7);
+                state.set_x(12, PROGRAM + 4 * 11);
+                let mut cpu = Cpu::new(FlatMemory::new(BASE, data), state);
+                let cores = f.clone();
+                cpu.hooks.register = Some(Arc::new(move |state, encoding, write| {
+                    cores.register(id, state, encoding, write)
+                }));
+                cpu.hooks.instruction = Some(instruction);
+                let mut budget = 10_000u64;
+                while cpu.state.pc() != end {
+                    assert_eq!(cpu.run(1000), Stop::Budget);
+                    budget = budget
+                        .checked_sub(1000)
+                        .unwrap_or_else(|| panic!("the image ends: pc {:#x}", cpu.state.pc()));
+                }
+                let bytes = cpu.memory.bytes();
+                let at = (OUT - BASE) as usize;
+                let results: Vec<u64> = (0..(cpu.state.x(10) - OUT) as usize / 8)
+                    .map(|n| {
+                        u64::from_le_bytes(bytes[at + n * 8..at + n * 8 + 8].try_into().unwrap())
+                    })
+                    .collect();
+                // Guarded after the `ERET`, not guarded after `gexit`, and
+                // the place of ELR_EL2 never ran.
+                assert_eq!(results, [1, 0], "core {id}");
+                assert_eq!((cpu.gxf_entries, cpu.gxf_exits), (1, 1), "core {id}");
+                assert_eq!(cpu.state.context.el, 2, "core {id}");
+                let seen = lines.lock().clone();
+                assert!(seen.is_empty(), "core {id}: {seen:?}");
+            }
+        }
+
         /// The locks of `SPRR_CONFIG_EL1` on `apple-m1` hold against the
         /// normal level and not against the guarded one (phase macos-m1,
         /// card MC6f), in the order of the kernel of macOS 13.5: SPRR on,

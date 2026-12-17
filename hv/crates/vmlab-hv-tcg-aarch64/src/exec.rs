@@ -6544,7 +6544,7 @@ impl<M: Memory> Cpu<M> {
             Trap::EretAuth { key_b } => {
                 use crate::helpers::pauth::{self, Key, Operation};
                 let key = if key_b { Key::Ib } else { Key::Ia };
-                let elr = self.state.system.regs[exception::elr_row(&self.state)];
+                let elr = exception::return_address(&self.state);
                 let sp = self.state.sp();
                 let (target, checked) = pauth::run(&self.state, Operation::Combined, key, elr, sp);
                 if !checked {
