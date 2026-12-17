@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use super::E1000;
 use crate::nic::LinkClient;
 use crate::storage_fuzzing::{Input, Interrupts, MAX_OPS, fill, memory};
-use crate::{PciDevice, Resettable, Snapshot};
+use crate::{GuestMemory, PciDevice, Resettable, Snapshot};
 
 const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x26, 0x38, 0x01];
 
