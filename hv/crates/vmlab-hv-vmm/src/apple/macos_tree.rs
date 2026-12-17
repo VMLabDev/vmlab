@@ -19,7 +19,13 @@
 //! of its size (V3h, V3k, V3m): what a loader that fills nothing of it
 //! leaves. The memory map of V3a is the layout's, and
 //! `kernel_collection::stage` writes it. The panic region of V3o is the
-//! layout's too, right below the framebuffer and outside `mem_size`.
+//! layout's too, right below the framebuffer and outside `mem_size`. The
+//! lock block of V3p (card #2684) is the reading of a real M1 (J293, macOS
+//! 26.6 25G72, read with `ioreg` on 2026-12-17): register offsets, masks
+//! and limits of the memory controller, no identity value, written where the
+//! user's tree has `/chosen/lock-regs/amcc` and `amcc-ctrr-a`, and the
+//! machine places the block they describe
+//! (`vmlab_hv_devices::apple::amcc`).
 //!
 //! **The check (V4)** runs on the filled tree, so that a property that
 //! iBoot fills is checked as the fills leave it (MC2, D1). It compares
@@ -106,6 +112,10 @@ pub enum Source {
     /// The most the kernel writes into the panic region: a 32-bit integer,
     /// the region's size in bytes (V3o).
     PanicLogSize,
+    /// A value of the reading of a real M1 (V3p): a 32-bit integer.
+    Reading32(u32),
+    /// The same, a 64-bit integer.
+    Reading64(u64),
 }
 
 /// One row of the fills.
@@ -340,7 +350,90 @@ pub const FILLS: &[Fill] = &[
         Always,
         Source::PanicLogSize,
     ),
+    // V3p: the lock block of the memory controller (MS1 Q1, O1), from the
+    // reading of a real M1 (J293, macOS 26.6 25G72, `ioreg`, 2026-12-17):
+    // the layout of `vmlab_hv_devices::apple::amcc::M1`, where the machine
+    // places that block. The 13.5 file has both nodes with no property but
+    // `AAPL,phandle`, and its kernel panics without `aperture-count` (MS1).
+    // The 26.6 tree's `amcc-ctrr-b` to `-d` have only a name, and the 13.5
+    // file lacks them: no row names them.
+    lock("aperture-count", Source::Reading32(AMCC.aperture_count)),
+    lock(
+        "aperture-phys-addr",
+        Source::Reading64(AMCC.aperture_phys_addr),
+    ),
+    lock("aperture-size", Source::Reading32(AMCC.aperture_size)),
+    lock("plane-count", Source::Reading32(AMCC.plane_count)),
+    lock("plane-stride", Source::Reading32(AMCC.plane_stride)),
+    lock(
+        "broadcast-reg-offset",
+        Source::Reading32(AMCC.broadcast.offset as u32),
+    ),
+    lock("broadcast-reg-mask", Source::Reading32(AMCC.broadcast.mask)),
+    lock(
+        "broadcast-reg-value",
+        Source::Reading32(AMCC.broadcast.value),
+    ),
+    lock(
+        "cache-status-reg-offset",
+        Source::Reading32(AMCC.cache_status.offset as u32),
+    ),
+    lock(
+        "cache-status-reg-mask",
+        Source::Reading32(AMCC.cache_status.mask),
+    ),
+    lock(
+        "cache-status-reg-value",
+        Source::Reading32(AMCC.cache_status.value),
+    ),
+    ctrr(
+        "lower-limit-reg-offset",
+        Source::Reading32(AMCC.lower_limit.offset as u32),
+    ),
+    ctrr(
+        "lower-limit-reg-mask",
+        Source::Reading32(AMCC.lower_limit.mask),
+    ),
+    ctrr(
+        "upper-limit-reg-offset",
+        Source::Reading32(AMCC.upper_limit.offset as u32),
+    ),
+    ctrr(
+        "upper-limit-reg-mask",
+        Source::Reading32(AMCC.upper_limit.mask),
+    ),
+    ctrr(
+        "enable-reg-offset",
+        Source::Reading32(AMCC.enable.offset as u32),
+    ),
+    ctrr("enable-reg-mask", Source::Reading32(AMCC.enable.mask)),
+    ctrr("enable-reg-value", Source::Reading32(AMCC.enable.value)),
+    ctrr(
+        "lock-reg-offset",
+        Source::Reading32(AMCC.lock.offset as u32),
+    ),
+    ctrr("lock-reg-mask", Source::Reading32(AMCC.lock.mask)),
+    ctrr("lock-reg-value", Source::Reading32(AMCC.lock.value)),
+    ctrr("page-size-shift", Source::Reading32(AMCC.page_size_shift)),
 ];
+
+/// The layout of the memory controller's lock block (V3p).
+const AMCC: vmlab_hv_devices::apple::amcc::Layout = vmlab_hv_devices::apple::amcc::M1;
+
+/// The node of V3p's properties of the aperture.
+pub const LOCK_REGS_AMCC: &str = "/chosen/lock-regs/amcc";
+/// The node of V3p's properties of the read-only region.
+pub const LOCK_REGS_CTRR_A: &str = "/chosen/lock-regs/amcc/amcc-ctrr-a";
+
+/// A row of V3p on `/chosen/lock-regs/amcc`.
+const fn lock(property: &'static str, source: Source) -> Fill {
+    row("V3p", LOCK_REGS_AMCC, property, Always, source)
+}
+
+/// A row of V3p on `/chosen/lock-regs/amcc/amcc-ctrr-a`.
+const fn ctrr(property: &'static str, source: Source) -> Fill {
+    row("V3p", LOCK_REGS_CTRR_A, property, Always, source)
+}
 
 /// What the fills read of the machine.
 #[derive(Clone, Copy, Debug)]
@@ -510,6 +603,8 @@ fn value(
             .ok()?
             .to_le_bytes()
             .to_vec(),
+        Source::Reading32(value) => value.to_le_bytes().to_vec(),
+        Source::Reading64(value) => value.to_le_bytes().to_vec(),
     })
 }
 

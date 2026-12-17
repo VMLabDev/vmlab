@@ -6,7 +6,14 @@
 // MC4) each property of /chosen, /cpus/cpu0, /cpus/cpu1 and /defaults as
 // "<node> <name> <size> <first 8 bytes>", reads 0x2_9000_0000, where the
 // made-up tree of the test names a node and the machine has no device
-// (HM2), and prints its end. When /chosen has `vmlab-p2-probe` it then
+// (HM2), then (card #2684, V3p) each property of /chosen/lock-regs/amcc
+// and its child amcc-ctrr-a as "amcc ..." and "amcc-ctrr-a ...", and
+// drives the memory controller's lock block in plane 1 at
+// 0x2_0000_0000 + 0x40000: it writes the lower and upper limits, the
+// enable and the lock, writes the lower limit and the cache status again,
+// and prints what the lower limit, the lock and the cache status read as
+// "amcc_lower", "amcc_lock" and "amcc_cache". It prints its end. When
+// /chosen has `vmlab-p2-probe` it then
 // reads S3_7_C15_C3_0, an Apple encoding with no row, for the stop mode
 // of P2. Then it waits.
 // Its stack is the 2 pages of zeros of the __DATA segment that follows
@@ -107,6 +114,48 @@ _start:
 4:  movz x9, #0x9000, lsl #16
     movk x9, #0x2, lsl #32            // HM2: no device at 0x2_9000_0000
     ldr w10, [x9]
+    // V3p (card #2684): the lock-regs nodes, then the lock block.
+    bl tree_root
+    adr x1, n_chosen
+    bl child
+    cbz x0, 6f
+    adr x1, n_lock_regs
+    bl child
+    cbz x0, 6f
+    adr x1, n_amcc
+    bl child
+    cbz x0, 6f
+    mov x28, x0
+    adr x1, n_amcc
+    bl dump
+    mov x0, x28
+    adr x1, n_ctrr_a
+    bl child
+    cbz x0, 6f
+    adr x1, n_ctrr_a
+    bl dump
+6:  movz x9, #0x2, lsl #32
+    add x9, x9, #0x40, lsl #12        // plane 1 of the aperture
+    mov w10, #0x111
+    str w10, [x9, #0x680]             // lower limit
+    mov w10, #0x222
+    str w10, [x9, #0x684]             // upper limit
+    mov w10, #1
+    str w10, [x9, #0x688]             // enable
+    str w10, [x9, #0x68c]             // lock
+    mov w10, #0x333
+    str w10, [x9, #0x680]             // dropped: the plane is locked
+    mov w10, #0x1f
+    str w10, [x9, #0x1c00]            // dropped: the cache status
+    adr x0, s_amcc_lower
+    ldr w1, [x9, #0x680]
+    bl field
+    adr x0, s_amcc_lock
+    ldr w1, [x9, #0x68c]
+    bl field
+    adr x0, s_amcc_cache
+    ldr w1, [x9, #0x1c00]
+    bl field
     adr x0, s_end
     bl puts
     cbz x21, halt
@@ -385,5 +434,11 @@ n_cpu0: .asciz "cpu0"
 n_cpu1: .asciz "cpu1"
 n_defaults: .asciz "defaults"
 n_probe: .asciz "vmlab-p2-probe"
+n_lock_regs: .asciz "lock-regs"
+n_amcc: .asciz "amcc"
+n_ctrr_a: .asciz "amcc-ctrr-a"
+s_amcc_lower: .asciz "amcc_lower "
+s_amcc_lock: .asciz "amcc_lock "
+s_amcc_cache: .asciz "amcc_cache "
 s_probe: .asciz "macos test kernel: p2 probe\n"
 s_went_on: .asciz "macos test kernel: p2 went on\n"

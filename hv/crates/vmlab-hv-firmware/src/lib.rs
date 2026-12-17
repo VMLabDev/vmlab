@@ -4,6 +4,7 @@
 
 pub mod acpi;
 pub mod apple;
+#[cfg(feature = "devices")]
 pub mod fw_cfg;
 pub mod loader;
 pub mod pc;
@@ -13,5 +14,6 @@ pub mod smbios;
 pub mod virt;
 
 pub use acpi::{PciDevice, Platform};
+#[cfg(feature = "devices")]
 pub use fw_cfg::FwCfg;
 pub use platform::FirmwareOptions;
