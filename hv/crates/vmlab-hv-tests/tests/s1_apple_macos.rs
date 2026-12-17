@@ -107,7 +107,10 @@ impl Running {
         let log_file = std::fs::File::create(&hv_log).unwrap();
         let mut child = Machine(
             Command::new(hv_binary())
-                .env("VMLAB_HV_LOG", "warn,vmlab_hv_vmm::apple=info")
+                .env(
+                    "VMLAB_HV_LOG",
+                    "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::sep=info",
+                )
                 .arg("--machine")
                 .arg(&machine)
                 .arg("--control")
@@ -456,6 +459,15 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
     assert_eq!(values["amcc_lower"], 0x111);
     assert_eq!(values["amcc_lock"], 1);
     assert_eq!(values["amcc_cache"], 0);
+    // Card #2723 (Q14 = O1): the SEP's block. The A2I control keeps bit 0
+    // beside "empty" (bit 17), the request of type 0x1b to the boot ROM is
+    // answered in the write that sends it (the I2A control has no "empty"
+    // bit) from endpoint 0xff with type 0x7f, and a request of type 2 gets
+    // no reply: the I2A control reads "empty" again.
+    assert_eq!(values["sep_a2i"], 0x2_0001);
+    assert_eq!(values["sep_i2a"], 0);
+    assert_eq!(values["sep_reply"], 0x7f_00ff);
+    assert_eq!(values["sep_silent"], 0x2_0000);
     // HM2.
     let hv_log = std::fs::read_to_string(&machine.hv_log).unwrap();
     assert!(
@@ -463,6 +475,17 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
         "{hv_log}"
     );
     assert!(hv_log.contains("written by V3"), "{hv_log}");
+    assert!(
+        hv_log.contains("apple/sep: the boot ROM is asked to invalidate the HMAC"),
+        "{hv_log}"
+    );
+    assert!(
+        hv_log.contains(
+            "apple/sep: a message with no answer of ours (Q14 = O1): endpoint 0xff, tag 0x0, \
+             type 0x2, parameter 0x0, data 0x0"
+        ),
+        "{hv_log}"
+    );
     machine.quit();
 }
 

@@ -102,6 +102,10 @@ pub struct Spec {
     /// PC of the instruction that took it. An absent part matches any.
     pub class: Option<u8>,
     pub far: Option<Place>,
+    /// A bound of FAR in place of its value (card #2723): the exception
+    /// matches when its FAR is below this number. For a fault at a low
+    /// address that differs from run to run.
+    pub far_below: Option<u64>,
     pub pc: Option<Place>,
     /// The second trigger: a block that starts at this place, or at most
     /// `span` bytes before it. With it the exception trigger is off unless
@@ -122,6 +126,7 @@ impl Default for Spec {
             stores: 32,
             class: None,
             far: None,
+            far_below: None,
             pc: None,
             at: None,
             span: 0,
@@ -138,8 +143,8 @@ impl std::str::FromStr for Spec {
     type Err = String;
 
     /// `key=value` pairs separated by commas: `blocks`, `loads`, `stores`,
-    /// `class`, `far`, `pc`, `at`, `span`, `count` and `watch` (more than
-    /// once). A place is a number, or `<region>+<offset>`.
+    /// `class`, `far`, `far_below`, `pc`, `at`, `span`, `count` and `watch`
+    /// (more than once). A place is a number, or `<region>+<offset>`.
     fn from_str(text: &str) -> Result<Self, String> {
         let mut spec = Self::default();
         for part in text
@@ -167,6 +172,7 @@ impl std::str::FromStr for Spec {
                     );
                 }
                 "far" => spec.far = Some(Place::parse(value)?),
+                "far_below" => spec.far_below = Some(number(value)?),
                 "pc" => spec.pc = Some(Place::parse(value)?),
                 "at" => spec.at = Some(Place::parse(value)?),
                 "span" => spec.span = number(value)?,
@@ -307,6 +313,7 @@ impl Trace {
         self.spec.at.is_none()
             || self.spec.class.is_some()
             || self.spec.far.is_some()
+            || self.spec.far_below.is_some()
             || self.spec.pc.is_some()
     }
 
@@ -383,6 +390,10 @@ impl Trace {
         };
         if self.spec.class.is_some_and(|wanted| wanted != class)
             || !matches(&self.spec.far, far)
+            || self
+                .spec
+                .far_below
+                .is_some_and(|bound| far.is_none_or(|far| far >= bound))
             || !matches(&self.spec.pc, Some(pc))
         {
             return;

@@ -26,6 +26,9 @@
 //!   address, thread pointer, entry and abort entry. An exception taken
 //!   from a guarded level to its own level stays guarded and goes through
 //!   the guarded bank: VBAR_GL plus the usual offset, ASPSR 1.
+//!   An `ERET` while guarded returns through the guarded bank too, to ELR
+//!   with the PSTATE of SPSR, and stays guarded whatever ASPSR holds
+//!   ("The return while guarded" below).
 //!   `GXF_STATUS_EL1` bit 0 says that the CPU is guarded. `at_as1elx`
 //!   translates the address of its register in the current regime and
 //!   leaves what `PAR_EL1` would hold there.
@@ -53,6 +56,21 @@
 //!   value is not the one written. That the guarded level also writes past
 //!   the lock of the configuration and of the EL0 permissions is ours (D):
 //!   one rule for the three bits.
+//! - **The return while guarded.** An `ERET` that runs at a guarded level
+//!   returns to ELR of the guarded bank with the PSTATE of its SPSR, and
+//!   the level stays guarded: ASPSR is not read. The kernel of macOS 13.5
+//!   shows it (phase macos-m1, card #2723, MC6i): an interrupt is taken
+//!   while its guarded code runs, the kernel serves it at the normal level
+//!   and enters the guarded level again with `genter`, and there the
+//!   guarded code writes `ELR_GL1` with the interrupted address and
+//!   `SPSR_GL1` with the interrupted PSTATE, leaves `ASPSR_GL1` at the 0
+//!   of the `genter`, and runs `ERET`. The interrupted code is guarded
+//!   code, so the return has to stay guarded. Before the card the model
+//!   returned through ELR and SPSR of the normal level (D), which held
+//!   the address of an older interrupt. Mark TR: one trace, and no open
+//!   text. `ERETAA` and `ERETAB` follow the same bank (D: no guest runs
+//!   one while guarded). A return whose SPSR names a lower level keeps
+//!   the guarded state as before (D: no guest does it).
 //!
 //! Marks (S1 of the design): E by m1n1 for the SPRR permissions that it
 //! writes, the enable bits, `genter`, `gexit`, the setup of both guarded
@@ -69,8 +87,7 @@
 //! D, A, I and F and selects SP_ELx as an exception entry does; a `gexit`
 //! whose SPSR names another level sets PSTATE.IL and stays at the level;
 //! an exception from a guarded level to a higher one leaves the guarded
-//! state (its `ERET` comes back to the normal level); `ERET` while guarded
-//! stays guarded; the abort entry is stored and no exception takes it,
+//! state (its `ERET` comes back to the normal level); the abort entry is stored and no exception takes it,
 //! since m1n1 points it at the same handler as the synchronous vectors of
 //! VBAR_GL.
 //!
@@ -608,6 +625,14 @@ pub fn gexit(state: &mut State) -> bool {
     true
 }
 
+/// The bank that an exception return goes through while the current level
+/// runs guarded: its ELR and SPSR take the place of those of the level
+/// (TR, phase macos-m1 card #2723). `None`: the level runs normal.
+pub fn return_bank(state: &State) -> Option<&Bank> {
+    let el = state.context.el;
+    (state.gxf.guarded && el != 0).then(|| &state.gxf.banks[usize::from(el) - 1])
+}
+
 /// Where an exception taken to `target` from the current level goes: `Some`
 /// with the guarded bank of the level when it is taken there, from the
 /// guarded level to itself. An exception to a higher level leaves the
@@ -798,6 +823,59 @@ mod tests {
         assert!(gexit(&mut state));
         assert!(state.il);
         assert_eq!(state.context.el, 1);
+    }
+
+    /// Card #2723 (phase macos-m1, MC6i): an `ERET` while guarded returns
+    /// through the guarded bank and stays guarded, with ASPSR 0 and with
+    /// ASPSR 1. The normal level's ELR and SPSR are not used and keep
+    /// their values. Not guarded, `ERET` uses them as before.
+    #[test]
+    fn an_eret_while_guarded_returns_through_the_guarded_bank_and_stays_guarded() {
+        use crate::exception::{exception_return, return_address};
+        use crate::sysreg::{APPLE_M1_ICESTORM, reg};
+        for aspsr in [0, 1] {
+            let mut state = State::reset_as(0x1000, &APPLE_M1_ICESTORM);
+            state.gxf.gxf_config = GXF_EN;
+            state.gxf.enter[0] = 0x8000;
+            state.gxf.sp_aside[0] = 0x9000;
+            state.set_sp(0x7000);
+            // Where an older exception of the normal level came from.
+            state.system.regs[reg::ELR_EL1] = 0x2000;
+            state.system.regs[reg::SPSR_EL1] = 0x3c5;
+            assert_eq!(return_address(&state), 0x2000, "not guarded");
+            assert!(return_bank(&state).is_none());
+            assert!(genter(&mut state, 0x1000, 0));
+            // The guarded code names where it goes on: EL1 with SP_EL1,
+            // D and F masked, A and I open, and Z of the flags.
+            state.gxf.banks[0].elr = 0x8040;
+            state.gxf.banks[0].spsr = 0x4000_0245;
+            state.gxf.banks[0].aspsr = aspsr;
+            assert_eq!(return_address(&state), 0x8040);
+            exception_return(&mut state);
+            assert_eq!(state.pc(), 0x8040, "ASPSR {aspsr}");
+            assert!(state.gxf.guarded, "ASPSR {aspsr}");
+            assert_eq!(state.context.el, 1);
+            assert!(state.context.sp_sel);
+            assert_eq!(state.sp(), 0x9000, "the stack pointer of GL1 still");
+            assert_eq!(state.daif, 0x9);
+            assert_eq!(state.nzcv(), 0x4);
+            assert!(!state.il);
+            assert_eq!(state.system.regs[reg::ELR_EL1], 0x2000);
+            assert_eq!(state.system.regs[reg::SPSR_EL1], 0x3c5);
+            assert_eq!(state.gxf.banks[0].aspsr, aspsr, "ASPSR is not written");
+            // `gexit` then leaves through the same bank, by ASPSR.
+            state.gxf.banks[0].elr = 0x1004;
+            state.gxf.banks[0].spsr = 0x5;
+            state.gxf.banks[0].aspsr = 0;
+            assert!(gexit(&mut state));
+            assert!(!state.gxf.guarded);
+            assert_eq!((state.pc(), state.sp()), (0x1004, 0x7000));
+            // At the normal level `ERET` takes the level's own registers.
+            state.system.regs[reg::SPSR_EL1] = 0x5;
+            exception_return(&mut state);
+            assert_eq!(state.pc(), 0x2000);
+            assert!(!state.gxf.guarded);
+        }
     }
 
     #[test]
