@@ -78,10 +78,8 @@ pub struct MountStep {
     /// guest is in a state another attempt will not change, so the executor
     /// reports it at once instead of retrying.
     pub refused_exit: Option<i32>,
-    /// The password this step's command line carries, if any. Whoever runs
-    /// the step passes every text it reports about it through
-    /// [`MountStep::scrub`], because an error that quotes the command line
-    /// quotes the password.
+    /// Private stdin for modern agents. Only legacy net use needs argv.
+    /// Scrub diagnostics on every platform.
     pub secret: Option<String>,
 }
 
@@ -89,6 +87,13 @@ pub struct MountStep {
 pub const REDACTED: &str = "[redacted]";
 
 impl MountStep {
+    pub fn stdin(&self) -> Option<Vec<u8>> {
+        if self.os_hint == OsHint::WindowsXp {
+            return None;
+        }
+        self.secret.as_ref().map(|s| s.as_bytes().to_vec())
+    }
+
     /// `text` without this step's password, in the spelling of the command
     /// line and in the percent-encoded one of a `mount_smbfs` URL.
     pub fn scrub(&self, text: &str) -> String {
@@ -368,15 +373,8 @@ impl LabSmb {
                         refused_exit: None,
                         secret: None,
                     });
-                    let (cmd, args) = linux_mount_cmd(
-                        gw,
-                        share,
-                        guest,
-                        &creds.username,
-                        &creds.password,
-                        *readonly,
-                        *smb1,
-                    );
+                    let (cmd, args) =
+                        linux_mount_cmd(gw, share, guest, &creds.username, *readonly, *smb1);
                     steps.push(MountStep {
                         os_hint,
                         command: cmd,
@@ -387,16 +385,14 @@ impl LabSmb {
                     });
                 }
                 OsHint::Windows => {
-                    for cmd in
-                        windows_mount_cmds(gw, share, guest, &creds.username, &creds.password)
-                    {
+                    for cmd in windows_mount_cmds(gw, share, guest) {
                         steps.push(MountStep {
                             os_hint,
                             command: cmd.program,
                             args: cmd.args,
                             share: Some(share.clone()),
                             refused_exit: cmd.refused_exit,
-                            secret: Some(creds.password.clone()),
+                            secret: None,
                         });
                     }
                 }
@@ -409,14 +405,7 @@ impl LabSmb {
                         refused_exit: None,
                         secret: None,
                     });
-                    let (cmd, args) = macos_mount_cmd(
-                        gw,
-                        share,
-                        guest,
-                        &creds.username,
-                        &creds.password,
-                        *readonly,
-                    );
+                    let (cmd, args) = macos_mount_cmd(gw, share, guest, &creds.username, *readonly);
                     steps.push(MountStep {
                         os_hint,
                         command: cmd,
@@ -446,47 +435,24 @@ impl LabSmb {
                 OsHint::Windows9x => {}
             }
         }
-        // The agent's mounts live in SYSTEM's logon session: every session
-        // sees the drive letters and folder symlinks, but each logon
-        // authenticates to the gateway separately.
-        if os_hint == OsHint::Windows && !plan.shares.is_empty() {
-            // Drop a double-clickable connect script on the shared desktop
-            // naming the letters, so an interactive user can authenticate by
-            // hand.
-            let letters: Vec<(&str, &str)> = plan
-                .shares
-                .iter()
-                .filter(|(_, _, guest, _, _)| mount::is_drive_letter(guest))
-                .map(|(share, _, guest, _, _)| (share.as_str(), &guest[..2]))
-                .collect();
-            if !letters.is_empty() {
-                let (cmd, args) = mount::windows_desktop_script_cmd(
-                    gw,
-                    &letters,
-                    &creds.username,
-                    &creds.password,
-                );
-                steps.push(MountStep {
+        if os_hint == OsHint::Windows && !steps.is_empty() {
+            // Install once after the first Workstation wait. Installation
+            // also connects any interactive sessions already open.
+            steps.insert(
+                1,
+                MountStep {
                     os_hint,
-                    command: cmd,
-                    args,
+                    command: r"C:\ProgramData\vmlab\vmlab-agent.exe".into(),
+                    args: vec![
+                        "--smb-credential".into(),
+                        gw.to_string(),
+                        creds.username.clone(),
+                    ],
                     share: None,
                     refused_exit: None,
                     secret: Some(creds.password.clone()),
-                });
-            }
-            // And authenticate future logons automatically — a folder-path
-            // share needs this as much as a letter does, and the agent reads
-            // it back into every logon it mints (§19.2).
-            let (cmd, args) = mount::windows_logon_cred_cmd(gw, &creds.username, &creds.password);
-            steps.push(MountStep {
-                os_hint,
-                command: cmd,
-                args,
-                share: None,
-                refused_exit: None,
-                secret: Some(creds.password.clone()),
-            });
+                },
+            );
         }
         steps
     }
@@ -658,36 +624,30 @@ mod tests {
         assert_eq!(steps.len(), 2);
         assert_eq!(steps[0].command, "mkdir");
         assert_eq!(steps[0].args, ["-p", "/mnt/src"]);
-        assert_eq!(steps[1].command, "/sbin/mount_smbfs");
+        assert_eq!(steps[1].command, "/bin/sh");
         assert!(steps.iter().all(|s| s.share.as_deref() == Some("src")));
-        let url = &steps[1].args[steps[1].args.len() - 2];
+        let url = &steps[1].args[3];
         assert!(url.ends_with("@10.0.0.1/src"), "{url}");
     }
 
-    /// Every step of a plan whose command line holds the password names it,
-    /// on each guest family, so the executor can scrub what it reports.
     #[test]
-    fn every_step_that_carries_the_password_names_it() {
+    fn modern_mounts_keep_the_machine_password_off_command_lines() {
         let lab = sample();
-        let password = lab.credentials("xp").unwrap().password.clone();
-        for os in [
-            OsHint::Linux,
-            OsHint::Windows,
-            OsHint::WindowsXp,
-            OsHint::Macos,
-        ] {
+        let password = &lab.credentials("xp").unwrap().password;
+        for os in [OsHint::Linux, OsHint::Windows, OsHint::Macos] {
             let steps = lab.mount_plan("xp", os);
-            assert!(!steps.is_empty(), "{os:?}");
-            let mut carriers = 0;
+            assert!(!steps.is_empty());
             for step in &steps {
-                let line = format!("{} {}", step.command, step.args.join(" "));
-                if line.contains(&password) {
-                    carriers += 1;
-                    assert_eq!(step.secret.as_deref(), Some(password.as_str()), "{os:?}");
-                    assert!(!step.scrub(&line).contains(&password), "{os:?}");
-                }
+                assert!(
+                    !step.args.iter().any(|arg| arg.contains(password)),
+                    "{os:?}"
+                );
             }
-            assert!(carriers > 0, "{os:?}");
+            let inputs: Vec<_> = steps.iter().filter_map(MountStep::stdin).collect();
+            assert!(
+                inputs.len() == 1 && inputs[0] == password.as_bytes(),
+                "{os:?}"
+            );
         }
     }
 
@@ -722,7 +682,7 @@ mod tests {
         // is usually one nobody made.
         assert_eq!(steps[0].command, "mkdir");
         assert_eq!(steps[0].args, ["-p", "/mnt/src"]);
-        assert_eq!(steps[1].command, "mount");
+        assert_eq!(steps[1].command, "/bin/sh");
         assert!(steps.iter().all(|s| s.share.as_deref() == Some("src")));
         let joined = steps[1].args.join(" ");
         assert!(joined.contains("//10.0.0.1/src"));
@@ -801,53 +761,34 @@ mod tests {
         assert_eq!(args[5], "/persistent:yes");
     }
 
-    /// A folder-path share is a symlink to the gateway's UNC path, which any
-    /// logon other than SYSTEM's cannot open without the lab credential — so
-    /// it registers the logon hook too, and the agent reads that hook back
-    /// into every logon it mints (§19.2). No desktop script: it names letters.
     #[test]
-    fn windows_folder_mount_plan_links_and_registers_the_logon_hook() {
+    fn windows_registers_one_private_credential_for_letters_and_folders() {
         let vms = vec![(
             "win".to_string(),
             Ipv4Addr::new(10, 0, 0, 1),
-            vec![share("data", "C:\\mnt\\data", false, false)],
+            vec![
+                share("data", r"C:\mnt\data", false, false),
+                share("src", "Z:", false, false),
+            ],
         )];
         let lab = LabSmb::plan(tempfile::tempdir().unwrap().path(), &vms).unwrap();
         let steps = lab.mount_plan("win", OsHint::Windows);
-        assert_eq!(steps.len(), 5); // client wait + credential + net use auth + link + hook
-        assert_eq!(steps[0].args, mount::windows_smb_client_cmd().args);
-        assert_eq!(steps[0].refused_exit, Some(mount::CLIENT_DISABLED_EXIT));
+        assert_eq!(steps.len(), 7);
+        for (i, share) in [(0, "data"), (4, "src")] {
+            assert_eq!(steps[i].share.as_deref(), Some(share));
+            assert_eq!(steps[i].args, mount::windows_smb_client_cmd().args);
+            assert_eq!(steps[i].refused_exit, Some(mount::CLIENT_DISABLED_EXIT));
+        }
+        assert_eq!(steps[1].args[..2], ["--smb-credential", "10.0.0.1"]);
+        assert!(steps[1].stdin().is_some());
+        assert_eq!(steps.iter().filter_map(MountStep::stdin).count(), 1);
         assert_eq!(steps[3].command, "powershell");
         assert_eq!(steps[3].refused_exit, Some(mount::LINK_REFUSED_EXIT));
-        assert!(steps.iter().filter(|s| s.refused_exit.is_some()).count() == 2);
-        assert_eq!(steps[4].command, "reg");
-        let hook = steps[4].args.join(" ");
         assert!(
-            hook.contains("CurrentVersion\\Run /v vmlab-shares"),
-            "{hook}"
-        );
-        assert!(hook.contains("cmdkey /add:10.0.0.1 "), "{hook}");
-        assert!(
-            !steps
+            steps
                 .iter()
-                .any(|s| s.args.join(" ").contains(mount::DESKTOP_SCRIPT))
+                .all(|s| !s.args.join(" ").contains("vmlab-shares"))
         );
-    }
-
-    /// A drive letter gets the connect script naming it, then the same hook.
-    #[test]
-    fn windows_drive_letter_mount_plan_adds_the_desktop_script() {
-        let vms = vec![(
-            "win".to_string(),
-            Ipv4Addr::new(10, 0, 0, 1),
-            vec![share("data", "Z:", false, false)],
-        )];
-        let lab = LabSmb::plan(tempfile::tempdir().unwrap().path(), &vms).unwrap();
-        let steps = lab.mount_plan("win", OsHint::Windows);
-        assert_eq!(steps.len(), 6); // client wait + credential + cleanup + map + script + hook
-        assert_eq!(steps[0].share.as_deref(), Some("data"));
-        assert!(steps[4].args.join(" ").contains(mount::DESKTOP_SCRIPT));
-        assert!(steps[5].args.join(" ").contains("/v vmlab-shares"));
     }
 
     /// PRD §7.5: "a share is mappable only with its owning VM's credential".

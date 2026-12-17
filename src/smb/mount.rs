@@ -12,9 +12,7 @@ use std::net::Ipv4Addr;
 
 /// Build a Linux `mount -t cifs` invocation for a share.
 ///
-/// Returns `("mount", [args...])`:
-/// `mount -t cifs //<gw>/<share> <guest_path> -o username=..,password=..,vers=..[,ro]`
-///
+/// The helper reads the password from stdin via PASSWD_FD.
 /// `vers` is `1.0` for smb1 (NT1/CIFS) guests, else `3.0` (the modern SMB2/3
 /// dialect every supported guest negotiates).
 ///
@@ -29,57 +27,73 @@ pub fn linux_mount_cmd(
     share: &str,
     guest_path: &str,
     user: &str,
-    pass: &str,
     readonly: bool,
     smb1: bool,
 ) -> (String, Vec<String>) {
     let vers = if smb1 { "1.0" } else { "3.0" };
-    let mut opts = format!("username={user},password={pass},vers={vers}");
+    let mut opts = format!("username={user},vers={vers}");
     if readonly {
         opts.push_str(",ro");
     }
     let args = vec![
-        "-t".to_string(),
-        "cifs".to_string(),
+        "-c".to_string(),
+        r#"set -eu; PASSWD_FD=3 exec mount.cifs "$@" 3<&0"#.into(),
+        "mount".into(),
         format!("//{gateway}/{share}"),
         guest_path.to_string(),
         "-o".to_string(),
         opts,
     ];
-    ("mount".to_string(), args)
+    ("/bin/sh".to_string(), args)
 }
 
 /// Build a macOS `mount_smbfs` invocation for a share.
 ///
-/// Returns `("/sbin/mount_smbfs", [args...])`:
-/// `mount_smbfs -N [-o rdonly] //<user>:<pass>@<gw>/<share> <guest_path>`
-///
-/// The credentials ride in the URL, percent-encoded, because `mount_smbfs`
-/// takes them nowhere else short of a keychain; `-N` stops it prompting when
-/// they are refused. No dialect is named: the macOS client negotiates SMB 2/3
-/// on its own, and the lab's `smbd` serves those whether or not a share also
-/// allows SMB1 for an older guest.
+/// mount_smbfs prompts on its controlling terminal. Expect supplies a
+/// private pty and sends stdin only after the prompt. Keep guest paths
+/// out of both interpreters' source and suppress terminal echoes.
 pub fn macos_mount_cmd(
     gateway: Ipv4Addr,
     share: &str,
     guest_path: &str,
     user: &str,
-    pass: &str,
     readonly: bool,
 ) -> (String, Vec<String>) {
-    let mut args = vec!["-N".to_string()];
-    if readonly {
-        args.push("-o".to_string());
-        args.push("rdonly".to_string());
+    let script = r#"set -eu
+export VMLAB_URL="$1" VMLAB_PATH="$2" VMLAB_RO="$3"
+exec /usr/bin/expect -c '
+    log_user 0
+    set timeout 25
+    if {[gets stdin password] <= 0} { exit 1 }
+    set options {}
+    if {$env(VMLAB_RO) == 1} { set options {-o rdonly} }
+    spawn -noecho /sbin/mount_smbfs {*}$options $env(VMLAB_URL) $env(VMLAB_PATH)
+    expect {
+        -nocase -re {password[^:]*:} { send -- "$password\r"; unset password }
+        timeout { exit 1 }
+        eof { exit 1 }
     }
-    args.push(format!(
-        "//{}:{}@{gateway}/{}",
-        url_component(user),
-        url_component(pass),
-        url_component(share)
-    ));
-    args.push(guest_path.to_string());
-    ("/sbin/mount_smbfs".to_string(), args)
+    expect {
+        eof {}
+        timeout { exit 1 }
+    }
+    set result [wait]
+    if {[llength $result] != 4 || [lindex $result 2] != 0} { exit 1 }
+    exit [lindex $result 3]
+'"#;
+    let args = vec![
+        "-c".into(),
+        script.into(),
+        "mount_smbfs".into(),
+        format!(
+            "//{}@{gateway}/{}",
+            url_component(user),
+            url_component(share)
+        ),
+        guest_path.into(),
+        u8::from(readonly).to_string(),
+    ];
+    ("/bin/sh".into(), args)
 }
 
 /// `s` percent-encoded for one component of an `smb://` URL: everything but
@@ -159,25 +173,12 @@ pub fn windows_smb_client_cmd() -> WindowsMountCmd {
 
 /// Build the Windows mount command(s) for a share.
 ///
-/// The first waits for the guest's SMB client ([`windows_smb_client_cmd`]).
-/// The agent then stores the gateway credential in SYSTEM's Credential
-/// Manager so later opens can authenticate even if the mapping reconnects.
-///
-/// - **Drive-letter target** (`X:`): `net use X: \\<gw>\<share>
-///   /user:<u> <p> /persistent:yes`. This maps directly (PRD §7.5).
-/// - **Folder-path target** (e.g. `C:\mnt\data`): realised as a directory
-///   symbolic link to the UNC path. Windows permits UNC targets for `/D`;
-///   `/J` junctions cannot target UNC paths. We additionally prime
-///   credentials with a credential-only `net use \\<gw>\<share> /user:<u>
-///   <p>` so the symbolic link resolves authenticated. The link step is
-///   [`windows_link_script`], run every `up`: it keeps a link that already
-///   points at this gateway and replaces one that points at another.
+/// Each share waits for the Workstation service. The mount plan installs
+/// SYSTEM's private credential once after the first wait, before net use.
 pub fn windows_mount_cmds(
     gateway: Ipv4Addr,
     share: &str,
     guest_path: &str,
-    user: &str,
-    pass: &str,
 ) -> Vec<WindowsMountCmd> {
     let unc = format!("\\\\{gateway}\\{share}");
     let cmd = |program: &str, args: Vec<String>| WindowsMountCmd {
@@ -185,14 +186,6 @@ pub fn windows_mount_cmds(
         args,
         refused_exit: None,
     };
-    let credential = cmd(
-        "cmdkey",
-        vec![
-            format!("/add:{gateway}"),
-            format!("/user:{user}"),
-            format!("/pass:{pass}"),
-        ],
-    );
     if is_drive_letter(guest_path) {
         // Normalise `X:\` to `X:` for net use.
         let letter = &guest_path[..2];
@@ -213,23 +206,15 @@ pub fn windows_mount_cmds(
                 "use".to_string(),
                 letter.to_string(),
                 unc,
-                format!("/user:{user}"),
-                pass.to_string(),
                 "/persistent:yes".to_string(),
             ],
         );
-        vec![windows_smb_client_cmd(), credential, cleanup, map]
+        vec![windows_smb_client_cmd(), cleanup, map]
     } else {
         // Folder-path target: authenticate, then link the folder to the UNC.
         let auth = cmd(
             "net",
-            vec![
-                "use".to_string(),
-                unc,
-                format!("/user:{user}"),
-                pass.to_string(),
-                "/persistent:yes".to_string(),
-            ],
+            vec!["use".to_string(), unc, "/persistent:yes".to_string()],
         );
         // Encoded, so no layer between here and PowerShell (the agent's
         // command line, `cmd`, PowerShell's own parser) can re-read a
@@ -247,7 +232,7 @@ pub fn windows_mount_cmds(
             ],
             refused_exit: Some(LINK_REFUSED_EXIT),
         };
-        vec![windows_smb_client_cmd(), credential, auth, link]
+        vec![windows_smb_client_cmd(), auth, link]
     }
 }
 
@@ -308,79 +293,6 @@ exit 0
     )
 }
 
-/// Path of the connect script dropped on the shared desktop (visible to
-/// every interactive user).
-pub const DESKTOP_SCRIPT: &str = "C:\\Users\\Public\\Desktop\\vmlab-shares.cmd";
-
-/// Build the command that (re)writes a double-clickable script on the
-/// guest's shared desktop authenticating the lab shares for the user who
-/// runs it.
-///
-/// The agent's mounts run as SYSTEM, whose drive mappings land in the
-/// GLOBAL DOS-device namespace: every session *sees* the letters, but each
-/// logon authenticates separately — interactive users hit "user name or
-/// password is incorrect" (and `net use X:` says "already in use", error
-/// 85). A Credential Manager entry for the gateway makes the existing
-/// letters work, so the script is one `cmdkey /add` per lab, not `net use`.
-pub fn windows_desktop_script_cmd(
-    gateway: Ipv4Addr,
-    shares: &[(&str, &str)], // (share name, drive letter "X:") — for the message
-    user: &str,
-    pass: &str,
-) -> (String, Vec<String>) {
-    let letters: Vec<&str> = shares.iter().map(|(_, l)| *l).collect();
-    let lines = vec![
-        "@echo off".to_string(),
-        format!("cmdkey /delete:{gateway}"),
-        format!("cmdkey /add:{gateway} /user:{user} /pass:{pass}"),
-        format!(
-            "echo Lab shares authenticated - {} now open in Explorer.",
-            letters.join(" ")
-        ),
-        "pause".to_string(),
-    ];
-    let echoes: Vec<String> = lines.into_iter().map(|l| format!("echo {l}")).collect();
-    (
-        "cmd".to_string(),
-        vec![
-            "/c".to_string(),
-            format!("({}) > {DESKTOP_SCRIPT}", echoes.join("& ")),
-        ],
-    )
-}
-
-/// Build the command registering a machine-wide logon hook (HKLM Run) that
-/// stores the lab credential in each interactive user's session at logon —
-/// so the globally-visible drive letters authenticate without anyone
-/// running the desktop script. Re-registered on every mount, so a rotated
-/// credential (after `destroy`) heals on the next logon.
-///
-/// **The guest agent reads this value back.** A `Run` key needs a desktop
-/// session, and the logon the agent mints for an attached developer is not
-/// one (PRD §19.2's correction to §7.5) — so `windows/logon.rs` fetches this
-/// value inside each logon it mints and, because a network logon cannot hold
-/// a `cmdkey` credential, parses it into a `net use \\<gw>\IPC$` session
-/// instead (`share_session_command` in the agent's `logon.rs`). Changing the
-/// value's shape means the agent no longer recognises it; changing its name
-/// or location means the agent finds nothing. Either way an attached
-/// developer's share silently stops opening.
-pub fn windows_logon_cred_cmd(gateway: Ipv4Addr, user: &str, pass: &str) -> (String, Vec<String>) {
-    (
-        "reg".to_string(),
-        vec![
-            "add".to_string(),
-            "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run".to_string(),
-            "/v".to_string(),
-            "vmlab-shares".to_string(),
-            "/t".to_string(),
-            "REG_SZ".to_string(),
-            "/d".to_string(),
-            format!("cmdkey /add:{gateway} /user:{user} /pass:{pass}"),
-            "/f".to_string(),
-        ],
-    )
-}
-
 /// XP/2003-era drive mapping through the legacy agent (PRD §7.5).
 pub(super) fn xp_net_use_cmd(
     gateway: Ipv4Addr,
@@ -413,20 +325,21 @@ mod tests {
 
     #[test]
     fn linux_cifs_smb3_with_ro() {
-        let (prog, args) = linux_mount_cmd(gw(), "src", "/mnt/src", "u", "p", true, false);
-        assert_eq!(prog, "mount");
+        let (prog, args) = linux_mount_cmd(gw(), "src", "/mnt/src", "u", true, false);
+        assert_eq!(prog, "/bin/sh");
+        assert!(args[1].contains("PASSWD_FD=3"));
         let joined = args.join(" ");
-        assert!(joined.contains("-t cifs"));
+        assert!(joined.contains("exec mount.cifs"));
         assert!(joined.contains("//10.0.0.1/src"));
         assert!(joined.contains("/mnt/src"));
         assert!(joined.contains("vers=3.0"));
-        assert!(joined.contains("username=u,password=p"));
+        assert!(joined.contains("username=u,vers="));
         assert!(joined.contains(",ro"));
     }
 
     #[test]
     fn linux_cifs_smb1_no_ro() {
-        let (_, args) = linux_mount_cmd(gw(), "old", "/mnt/old", "u", "p", false, true);
+        let (_, args) = linux_mount_cmd(gw(), "old", "/mnt/old", "u", false, true);
         let joined = args.join(" ");
         assert!(joined.contains("vers=1.0"));
         assert!(!joined.contains(",ro"));
@@ -443,12 +356,11 @@ mod tests {
 
     #[test]
     fn windows_drive_letter_net_use() {
-        let cmds = windows_mount_cmds(gw(), "data", "X:", "u", "p");
-        let [client, credential, cleanup, map] = cmds.as_slice() else {
-            panic!("expected the SMB client wait, credential registration, cleanup and mapping");
+        let cmds = windows_mount_cmds(gw(), "data", "X:");
+        let [client, cleanup, map] = cmds.as_slice() else {
+            panic!("expected the SMB client wait, cleanup and mapping");
         };
         assert_eq!(client, &windows_smb_client_cmd());
-        assert_eq!(credential.program, "cmdkey");
         // Cleanup clears any stale remembered mapping and must always
         // exit 0 (the daemon retries failing steps).
         assert_eq!(cleanup.program, "cmd");
@@ -458,7 +370,7 @@ mod tests {
         assert_eq!(map.program, "net");
         let joined = map.args.join(" ");
         assert!(joined.starts_with("use X: \\\\10.0.0.1\\data"));
-        assert!(joined.contains("/user:u"));
+        assert!(!joined.contains("/user:"));
         assert!(joined.contains("/persistent:yes"));
         assert!(cmds[1..].iter().all(|c| c.refused_exit.is_none()));
     }
@@ -470,7 +382,7 @@ mod tests {
     #[test]
     fn a_windows_mount_waits_for_the_smb_client_first() {
         for target in ["X:", "C:\\mnt\\data"] {
-            let cmds = windows_mount_cmds(gw(), "data", target, "u", "p");
+            let cmds = windows_mount_cmds(gw(), "data", target);
             assert_eq!(cmds[0], windows_smb_client_cmd(), "{target}");
         }
         let client = windows_smb_client_cmd();
@@ -506,28 +418,6 @@ mod tests {
         assert!(!CLIENT_NOT_RUNNING.contains(['(', ')', '&', '|', '<', '>', '^']));
     }
 
-    #[test]
-    fn windows_desktop_script_stores_session_credential() {
-        let (prog, args) =
-            windows_desktop_script_cmd(gw(), &[("data", "X:"), ("src", "Y:")], "u", "p");
-        assert_eq!(prog, "cmd");
-        let script = &args[1];
-        assert!(script.contains("echo cmdkey /delete:10.0.0.1"));
-        assert!(script.contains("echo cmdkey /add:10.0.0.1 /user:u /pass:p"));
-        assert!(script.contains("X: Y:"));
-        assert!(script.ends_with(&format!("> {DESKTOP_SCRIPT}")));
-    }
-
-    #[test]
-    fn windows_logon_hook_registers_cmdkey() {
-        let (prog, args) = windows_logon_cred_cmd(gw(), "u", "p");
-        assert_eq!(prog, "reg");
-        let joined = args.join(" ");
-        assert!(joined.contains("CurrentVersion\\Run /v vmlab-shares"));
-        assert!(joined.contains("cmdkey /add:10.0.0.1 /user:u /pass:p"));
-        assert!(joined.ends_with("/f"));
-    }
-
     /// The script a step carries, decoded the way PowerShell decodes
     /// `-EncodedCommand`.
     fn decoded(cmd: &WindowsMountCmd) -> String {
@@ -550,20 +440,16 @@ mod tests {
 
     #[test]
     fn windows_folder_path_links_through_the_encoded_script() {
-        let cmds = windows_mount_cmds(gw(), "data", "C:\\mnt\\data", "u", "p");
-        let [client, credential, auth, link] = cmds.as_slice() else {
-            panic!(
-                "expected the SMB client wait, credential registration, authentication and link check"
-            );
+        let cmds = windows_mount_cmds(gw(), "data", "C:\\mnt\\data");
+        let [client, auth, link] = cmds.as_slice() else {
+            panic!("expected the SMB client wait, authentication and link check");
         };
         assert_eq!(client, &windows_smb_client_cmd());
-        assert_eq!(credential.program, "cmdkey");
-        assert_eq!(credential.args, ["/add:10.0.0.1", "/user:u", "/pass:p"]);
         assert_eq!(auth.program, "net");
         assert!(
             auth.args
                 .join(" ")
-                .starts_with("use \\\\10.0.0.1\\data /user:u")
+                .starts_with("use \\\\10.0.0.1\\data /persistent:yes")
         );
         assert_eq!(link.program, "powershell");
         assert_eq!(link.refused_exit, Some(LINK_REFUSED_EXIT));
@@ -626,21 +512,17 @@ mod tests {
         assert!(script.contains("$path = 'C:\\Bob''s files'"), "{script}");
     }
 
-    /// `mount_smbfs` with the credentials in the URL, encoded, and `rdonly`
-    /// only for a read-only share.
     #[test]
-    fn macos_mount_cmd_shape() {
-        let gw = Ipv4Addr::new(10, 0, 0, 1);
-        let (cmd, args) = macos_mount_cmd(gw, "src", "/Volumes/src", "vm-a", "p@ss/w:rd", false);
-        assert_eq!(cmd, "/sbin/mount_smbfs");
-        assert_eq!(
-            args,
-            ["-N", "//vm-a:p%40ss%2Fw%3Ard@10.0.0.1/src", "/Volumes/src"]
-        );
-        let (_, args) = macos_mount_cmd(gw, "src", "/Volumes/src", "u", "p", true);
-        assert_eq!(
-            args,
-            ["-N", "-o", "rdonly", "//u:p@10.0.0.1/src", "/Volumes/src"]
-        );
+    fn macos_mount_uses_a_private_prompt_and_keeps_paths_out_of_scripts() {
+        for ro in [false, true] {
+            let (cmd, args) = macos_mount_cmd(gw(), "s c", "/Volumes/$x", "a@b", ro);
+            assert_eq!(cmd, "/bin/sh");
+            assert!(args[1].contains("gets stdin password"));
+            assert!(args[1].contains("spawn -noecho /sbin/mount_smbfs"));
+            assert!(args[1].contains("-o rdonly"));
+            assert_eq!(args[3], "//a%40b@10.0.0.1/s%20c");
+            assert_eq!(args[4], "/Volumes/$x");
+            assert_eq!(args[5], if ro { "1" } else { "0" });
+        }
     }
 }

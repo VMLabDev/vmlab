@@ -174,11 +174,8 @@ SH
   p <<DOC
     It needs `x86_64/windows-server-2025` and `x86_64/ubuntu-24.04` in the
     store. Both are published, so pull them; building them from
-    `examples/templates` is the fallback. The README
-    explains one thing about the share worth knowing: the daemon maps `S:`
-    as SYSTEM, so an interactive user opening it sees a credential error
-    until they run the `vmlab-shares` script vmlab drops on the desktop,
-    once per user.
+    `examples/templates` is the fallback. The agent maps `S:`
+    as SYSTEM and connects interactive sessions automatically.
   DOC
   code sh { source = <<'SH'
 vmlab template pull ghcr.io/vmlabdev/vmlab-templates/windows-server-2025 --arch x86_64
