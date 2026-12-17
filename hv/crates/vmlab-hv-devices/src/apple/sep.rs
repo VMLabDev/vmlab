@@ -264,9 +264,9 @@ impl BusDevice for Sep {
             self.unknown(offset, true);
             return;
         }
-        for (index, word) in data.chunks_exact(4).enumerate() {
-            let value = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
-            self.write_word(offset + 4 * index as u64, value);
+        let (words, _) = data.as_chunks::<4>();
+        for (index, word) in words.iter().enumerate() {
+            self.write_word(offset + 4 * index as u64, u32::from_le_bytes(*word));
         }
     }
 }
