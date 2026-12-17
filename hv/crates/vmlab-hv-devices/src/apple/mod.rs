@@ -22,6 +22,8 @@
 //! Card Z28 brings AFK, the DCP's system and DP-AV services, and the EDID.
 //! Card #1774 (macos-m1 DQ3, DK1 to DK4) brings the output side of the
 //! DockChannel UART.
+//! Card #2684 (macos-m1 MS1 Q1 O1) brings the lock block of the memory
+//! controller that `/chosen/lock-regs` describes.
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
@@ -30,6 +32,7 @@
 
 pub mod afk;
 pub mod agx;
+pub mod amcc;
 pub mod aic;
 pub mod ans;
 pub mod asc;

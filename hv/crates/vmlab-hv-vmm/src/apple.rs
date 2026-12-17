@@ -161,6 +161,11 @@
 //! DockChannel UART at the two ranges of `/arm-io/dockchannel-uart`, names
 //! the node in our own tree, and sends its bytes to a log of their own
 //! beside the serial log ([`dockchannel_log`]).
+//!
+//! Card #2684 (phase macos-m1, MS1 Q1 O1) places the lock block of the
+//! memory controller (`vmlab_hv_devices::apple::amcc`) at the aperture
+//! that the boot stage writes into `/chosen/lock-regs/amcc` (V3p): the
+//! reading of a real M1. Our own tree of the m1n1 path does not name it.
 
 pub mod cpu;
 pub mod kernel_collection;
@@ -177,6 +182,7 @@ use parking_lot::Mutex;
 use vmlab_hv_devices::apple::agx::vulkan::{Node as RenderNode, VulkanRenderer};
 use vmlab_hv_devices::apple::agx::{self, Firmware, Sgx};
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
+use vmlab_hv_devices::apple::amcc::{self, AmccLock};
 use vmlab_hv_devices::apple::ans::{self, Ans, AnsAsc, AnsNvme};
 use vmlab_hv_devices::apple::asc::{self, Asc};
 use vmlab_hv_devices::apple::atcphy::{self, AtcCore, Pipehandler};
@@ -909,6 +915,8 @@ pub struct Peripherals {
     /// The DockChannel UART (card #1774).
     dockchannel: Arc<Mutex<DockChannelUart>>,
     dockchannel_socket: Option<HostSocket>,
+    /// The lock block of the memory controller (card #2684).
+    amcc: Arc<Mutex<AmccLock>>,
     /// The 16K pages outside RAM and the devices that were accessed: each
     /// is logged once.
     absent: Mutex<BTreeSet<u64>>,
@@ -1048,6 +1056,7 @@ impl Peripherals {
             uart.lock().reset().map_err(device)?;
         }
         self.dockchannel.lock().reset().map_err(device)?;
+        self.amcc.lock().reset().map_err(device)?;
         self.wdt.lock().reset().map_err(device)?;
         self.pmgr.lock().reset().map_err(device)?;
         for file in self
@@ -2962,6 +2971,13 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         Arc::new(Mutex::new(dockchannel::Interrupts(dockchannel.clone()))),
     )?;
 
+    // The lock block of the memory controller that `/chosen/lock-regs`
+    // describes (card #2684, V3p), at the aperture of the reading of a real
+    // M1.
+    let amcc = Arc::new(Mutex::new(AmccLock::new(amcc::M1)));
+    let amcc_size = amcc.lock().size();
+    place(amcc::M1.aperture_phys_addr, amcc_size, amcc.clone())?;
+
     // The power manager with the CPU start block (H6), and its second block.
     let pmgr = Arc::new(Mutex::new(PowerManager::pmgr()));
     place(map::PMGR, pmgr::PMGR_SIZE, pmgr.clone())?;
@@ -3510,6 +3526,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // Snapshots from before card #1774 have no section of the DockChannel
     // UART: it resets.
     nodes.push(DeviceNode::NewResettable(dockchannel.clone()));
+    // Snapshots from before card #2684 have no section of the memory
+    // controller's lock block: it resets.
+    nodes.push(DeviceNode::NewResettable(amcc.clone()));
     // Snapshots from before card Z24 have no sections of the display's
     // DARTs and coprocessor: those reset, to the boot stage's streams.
     nodes.extend(display_files.iter().cloned().map(DeviceNode::NewResettable));
@@ -3552,6 +3571,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             agent,
             dockchannel,
             dockchannel_socket,
+            amcc,
             absent: Mutex::new(BTreeSet::new()),
             aic,
             wdt,

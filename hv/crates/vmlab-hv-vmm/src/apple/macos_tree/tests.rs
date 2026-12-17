@@ -275,6 +275,89 @@ fn the_panic_region_is_filled_where_the_tree_lacks_its_size() {
 }
 
 #[test]
+fn the_lock_regs_of_the_memory_controller_are_filled_from_the_reading() {
+    use vmlab_hv_devices::apple::amcc::M1;
+    // A restore image's tree: `/chosen/lock-regs/amcc` and its child
+    // `amcc-ctrr-a`, each with a made-up phandle and nothing else (MS1).
+    let mut tree = made_up_tree();
+    let ctrr = Node::new("amcc-ctrr-a").bytes("AAPL,phandle", &0x71u32.to_le_bytes());
+    let amcc = Node::new("amcc")
+        .bytes("AAPL,phandle", &0x72u32.to_le_bytes())
+        .with(ctrr);
+    let lock_regs = Node::new("lock-regs")
+        .bytes("AAPL,phandle", &0x73u32.to_le_bytes())
+        .with(amcc);
+    let chosen = tree.root.at_mut("/chosen").unwrap();
+    *chosen = chosen.clone().with(lock_regs);
+    let filled = fill(&tree, &inputs()).unwrap();
+    let out = &filled.tree;
+
+    let word = |value: u32| value.to_le_bytes().to_vec();
+    let aperture: [(&str, Vec<u8>); 11] = [
+        ("aperture-count", word(M1.aperture_count)),
+        (
+            "aperture-phys-addr",
+            M1.aperture_phys_addr.to_le_bytes().to_vec(),
+        ),
+        ("aperture-size", word(M1.aperture_size)),
+        ("plane-count", word(M1.plane_count)),
+        ("plane-stride", word(M1.plane_stride)),
+        ("broadcast-reg-offset", word(M1.broadcast.offset as u32)),
+        ("broadcast-reg-mask", word(M1.broadcast.mask)),
+        ("broadcast-reg-value", word(M1.broadcast.value)),
+        ("cache-status-reg-offset", word(M1.cache_status.offset as u32)),
+        ("cache-status-reg-mask", word(M1.cache_status.mask)),
+        ("cache-status-reg-value", word(M1.cache_status.value)),
+    ];
+    let region: [(&str, Vec<u8>); 11] = [
+        ("lower-limit-reg-offset", word(M1.lower_limit.offset as u32)),
+        ("lower-limit-reg-mask", word(M1.lower_limit.mask)),
+        ("upper-limit-reg-offset", word(M1.upper_limit.offset as u32)),
+        ("upper-limit-reg-mask", word(M1.upper_limit.mask)),
+        ("enable-reg-offset", word(M1.enable.offset as u32)),
+        ("enable-reg-mask", word(M1.enable.mask)),
+        ("enable-reg-value", word(M1.enable.value)),
+        ("lock-reg-offset", word(M1.lock.offset as u32)),
+        ("lock-reg-mask", word(M1.lock.mask)),
+        ("lock-reg-value", word(M1.lock.value)),
+        ("page-size-shift", word(M1.page_size_shift)),
+    ];
+    for (path, rows) in [(LOCK_REGS_AMCC, &aperture), (LOCK_REGS_CTRR_A, &region)] {
+        for (name, value) in rows {
+            assert_eq!(property(out, path, name), value.as_slice(), "{path} {name}");
+            assert!(
+                filled
+                    .written
+                    .iter()
+                    .any(|(at, written, code)| at == path && written == name && *code == "V3p"),
+                "{path} {name}"
+            );
+        }
+        // The phandle stays, and no other property is made.
+        assert_eq!(out.at(path).unwrap().properties.len(), 11 + 2, "{path}");
+    }
+    assert_eq!(
+        property(out, LOCK_REGS_AMCC, "AAPL,phandle"),
+        0x72u32.to_le_bytes()
+    );
+    // The layout is the block the machine places: one aperture, the
+    // planes inside it.
+    assert_eq!(M1.aperture_count, 1);
+    assert!(
+        u64::from(M1.plane_count) * u64::from(M1.plane_stride) <= u64::from(M1.aperture_size)
+    );
+    assert!(M1.broadcast.offset < u64::from(M1.aperture_size));
+    // The filled tree is written and read back by the boot stage's form.
+    let bytes = adt::encode(out).unwrap();
+    assert_eq!(&adt::decode(&bytes).unwrap(), out);
+
+    // A tree without `/chosen/lock-regs` gets none: the fills make no node.
+    let bare = fill(&made_up_tree(), &inputs()).unwrap();
+    assert!(bare.tree.at("/chosen/lock-regs").is_none());
+    assert!(!bare.written.iter().any(|(_, _, code)| *code == "V3p"));
+}
+
+#[test]
 fn the_panic_region_of_a_boot_is_below_the_framebuffer_and_outside_the_kernel() {
     use crate::apple::{PANIC_SIZE, framebuffer_base, panic_base};
     let base = panic_base(RAM).unwrap();
@@ -291,6 +374,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     // V3h, V3k and V3m are the zeros of a template that no row names.
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o",
+        "V3p",
     ]
     .into_iter()
     .collect();
