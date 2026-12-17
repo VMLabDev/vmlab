@@ -31,6 +31,8 @@ use crate::freeze::{self as fz, WorktreeConfig};
 use crate::proto::CommandError;
 use crate::template::store::TemplateStore;
 
+mod export;
+
 /// How long a freeze-point restore waits for a running machine to stop.
 const STOP_WAIT: Duration = Duration::from_secs(60);
 

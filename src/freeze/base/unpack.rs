@@ -21,6 +21,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use sha2::Digest;
 
 use super::{
     BaseMachine, BaseManifest, DIGESTS_FILE, Digests, MANIFEST_FILE, MAX_DIGESTS_BYTES,
@@ -210,6 +211,9 @@ pub fn read_manifest(archive: &Path) -> Result<Vec<u8>> {
 pub struct Unpacked {
     pub files: BTreeMap<String, u64>,
     pub digests: Digests,
+    /// The sha256 and length of `base.json`, which an export lists in
+    /// `digests.json` too (#2689).
+    pub manifest: (String, u64),
 }
 
 /// Unpack `archive` into the empty directory `dest` (D7 step 2): every entry
@@ -328,7 +332,14 @@ pub fn unpack(
         files.insert(path, size);
     }
     let digests = digests.ok_or_else(|| damaged(format!("it ends without {DIGESTS_FILE}")))?;
-    Ok(Unpacked { files, digests })
+    Ok(Unpacked {
+        files,
+        digests,
+        manifest: (
+            hex::encode(sha2::Sha256::digest(manifest_bytes)),
+            manifest_bytes.len() as u64,
+        ),
+    })
 }
 
 /// A directory under the staging root, mode `0700`.
@@ -367,7 +378,16 @@ pub fn verify(dest: &Path, unpacked: &Unpacked) -> Result<()> {
         }
     }
     for entry in unpacked.digests.entries() {
-        if !unpacked.files.contains_key(&entry.path) {
+        if entry.path == MANIFEST_FILE {
+            // An export lists the manifest it wrote first (#2689); the
+            // import read it whole, so it is checked against those bytes.
+            let (sha256, size) = &unpacked.manifest;
+            if entry.size != *size || entry.sha256 != *sha256 {
+                problems.push(format!(
+                    "{MANIFEST_FILE} does not have the size and sha256 {DIGESTS_FILE} lists"
+                ));
+            }
+        } else if !unpacked.files.contains_key(&entry.path) {
             problems.push(format!(
                 "{} is listed in {DIGESTS_FILE} and not in the archive",
                 entry.path

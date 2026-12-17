@@ -214,9 +214,16 @@ impl Base {
             .sum()
     }
 
-    /// `digests.json` for the file entries as they are now.
+    /// `digests.json` for the file entries as they are now, with
+    /// `base.json` listed as an export lists it (#2689).
     pub fn digests(&self) -> Vec<u8> {
         let mut d = Digests::default();
+        let manifest = self.manifest.to_json();
+        d.insert(DigestEntry {
+            path: MANIFEST_FILE.to_string(),
+            sha256: sha256(&manifest),
+            size: manifest.len() as u64,
+        });
         for (path, e) in &self.entries {
             if let Entry::File(bytes) = e {
                 d.insert(DigestEntry {

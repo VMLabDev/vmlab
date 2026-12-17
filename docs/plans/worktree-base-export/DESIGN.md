@@ -178,6 +178,14 @@ the archive. The export never changes a frozen file.
 A container's `scratch.qcow2` has no backing file. It is converted the same
 way to drop its internal snapshots.
 
+C4 (#2689) also converts VM extra disks as standalone disks. VMLab creates
+them blank or from a folder (`src/labd/vm.rs`), so only the primary VM disk
+gets the placeholder. C5 must expect no backing on extra and scratch disks.
+The writer counts all regular files including both JSON entries for K7.
+It stages beside the destination and publishes only a complete archive,
+refusing an existing destination. C6 passes an absolute path to
+`LabRuntime::worktree_export` and prints the one line in its `warnings` reply.
+
 ### D4. What the archive must not carry
 
 | Left out | Why |
@@ -262,10 +270,10 @@ the main lab (`observe_import`) and turned into steps
 (`freeze_clone::install_steps`). C6 wires the request. What it decided where
 this design is silent:
 
-- `unpacked_bytes` counts the bytes of the files `digests.json` lists, not
-  `base.json` and `digests.json` themselves, because an export writes
-  `base.json` before it knows the size of `digests.json`. The unpack refuses
-  an archive that unpacks to more.
+- C4 (#2689) counts `base.json` and `digests.json` in `unpacked_bytes` and
+  lists `base.json` in `digests.json`. The unpack charges the other files
+  against `unpacked_bytes` and refuses an archive whose files unpack to
+  more. K8 checks a listed `base.json` against the bytes the checks read.
 - The unpack takes only the entries D2 names for the manifest's machines and
   volumes, as regular files or directories. A link, a special file, a
   `tsc-hz` (D4), a disk the manifest does not list, or an entry after
@@ -492,7 +500,7 @@ Three limits on these numbers:
 | C1 | S | Measure on helios: freeze a real lab, write its newest generation by hand as D3 says, and record `D`, the archive size, and the times for zstd levels and thread counts. Replace the estimates of this document with the numbers | none |
 | C2 | M | Built by #2687. The manifest: `base.json` and `digests.json` as types with the format gate, the reduced record, and the checks K1 to K7 as one pure function over the manifest, the declared machines and the store facts (ADR-0003), with tests and a fuzz target | none |
 | C3 | M | The disk half of an export: collapse one frozen chain into one delta over its template with no internal snapshot and the placeholder backing name, in both image tools, with a test that compares guest-visible content | none |
-| C4 | M | `worktree.export` in the lab daemon: the plan and the archive writer over C2 and C3, the refusals (not frozen, linked worktree, apple-derived), mode `0600` and the warning line | C2, C3 |
+| C4 | M | #2689. `worktree.export` in the lab daemon: the plan and the archive writer over C2 and C3, the refusals (not frozen, linked worktree, apple-derived), mode `0600` and the warning line | C2, C3 |
 | C5 | L | Built by #2690. `worktree.import` in the lab daemon: the bounded unpack, K8, the header checks and the rebind, the install as generation 1, and the main lab built from the freeze, as one step list with undos | C2 |
 | C6 | S | The CLI verbs `vmlab worktree export` and `import`, the protocol vocabulary, `docs/protocol.md`, and `worktree status` naming an imported generation | C4, C5 |
 | C7 | S | PRD §21.8, an amendment to ADR-0019, and the manual chapter on worktree labs | C6 |

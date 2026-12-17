@@ -135,6 +135,21 @@ fn k8_lists_every_damaged_missing_and_unlisted_file() {
 }
 
 #[test]
+fn k8_checks_the_manifest_an_export_lists_against_the_one_read() {
+    let mut f = fixture();
+    let digests = f.base.digests();
+    f.base.manifest.lab = "another".into();
+    let mut entries = f.base.archive_entries();
+    *entries.last_mut().unwrap() = ("digests.json".into(), Entry::File(digests));
+    let (staging, u) = f.unpack_entries(&entries).unwrap();
+    let why = err(verify(&staging, &u).map(|()| 0));
+    assert!(
+        why.contains("K8: base.json does not have the size and sha256"),
+        "{why}"
+    );
+}
+
+#[test]
 fn an_entry_the_format_does_not_have_is_refused() {
     let f = fixture();
     for (path, entry) in [
