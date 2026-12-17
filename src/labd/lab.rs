@@ -5622,6 +5622,7 @@ impl Drop for UpInFlight<'_> {
 mod tests {
     use super::*;
     use crate::labd::machine::{Capabilities, LabServices, MachineKind, MachineStatus};
+    use crate::labd::usb::Reservation;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
     /// The property ADR-0002 exists to hold, checked against the source rather
@@ -5769,7 +5770,7 @@ mod tests {
         boot_ids: std::sync::Mutex<Vec<Result<&'static str, &'static str>>>,
         /// Host USB devices it holds, when it is a VM booted with
         /// `usb = true`; `None` keeps the trait's refusal.
-        usb: Option<std::sync::Mutex<Vec<(crate::usb::Attachment, super::super::usb::Reservation)>>>,
+        usb: Option<std::sync::Mutex<Vec<(crate::usb::Attachment, Reservation)>>>,
         /// The hypervisor refuses each detach and keeps the device.
         usb_detach_fails: AtomicBool,
         usb_deleted: AtomicBool,
@@ -6453,7 +6454,7 @@ mod tests {
         async fn usb_attach(
             &self,
             plan: &crate::usb::AttachPlan,
-            reservation: super::super::usb::Reservation,
+            reservation: Reservation,
         ) -> Result<crate::usb::Attachment> {
             self.usb_ready().await?;
             let a = crate::usb::Attachment {
