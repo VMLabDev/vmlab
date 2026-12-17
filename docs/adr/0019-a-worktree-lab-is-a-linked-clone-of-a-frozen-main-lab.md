@@ -136,3 +136,39 @@ main checkout. `vmlab worktree thaw` undoes it.
   family.
 - New host-facing listeners. Each one is a path between labs unless worktree
   isolation covers it.
+
+## Amendment 2026-12-17 — transferring a frozen base (§21.8)
+
+The earlier rejection of export concerned the cost of making local clones.
+On a second host the alternative is to provision the lab again. We pay for
+one copy of the newest offline freeze point and reuse it for all worktrees
+there. In the [design measurement](../plans/worktree-base-export/DESIGN.md)
+(F6), one Windows guest took 346 s to reach readiness. Writing its 1.27 GiB
+archive locally took 18.7 s, excluding template transfer, transport and import.
+
+**Keep the provisioned family together (F1–F4, F7–F9).** A sealed template
+gives clones fresh identities. A joined domain needs the existing identities
+of all its members. Export reads immutable files and preserves the guests,
+their TPM state and named volumes together. Import refuses every archived
+machine if any one fails the checks. Mixing fresh and provisioned members
+could leave the domain unusable. The destination supplies its checkout,
+workspace trees, port assignments and clock pins.
+
+**Bind deltas to exact bytes (R1, R4).** Collapse the frozen chain above
+each VM template, preserving guest-visible bytes without carrying snapshot
+history. Reuse ADR-0017's SHA-256 binding for the entire template chain.
+This lets the importer replace a placeholder with a local path even when
+store locations differ. Rebuilding the same recipe can produce different
+bytes. Transfer the exact templates separately in this format. Bundling
+them with `--with-templates` is a follow-up (C9).
+
+**Protect both copies (F5, R2, R3, R5).** A base is a private, unencrypted
+file (mode `0600`) with a warning on export. The user controls its transport.
+Bounded extraction, digest and disk header checks precede installation
+through the freeze executor with rollback. The digest index travels with
+the data and cannot establish who sent it.
+
+The receiving main lab inherits the worktree ban on `connect {}` peers.
+Refreezing preserves the imported identities, so the ban lasts until thaw.
+Both copies can still contact the same outside service. A cold boot on a
+different CPU can also affect licences and sealed keys.

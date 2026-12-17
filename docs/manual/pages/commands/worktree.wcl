@@ -3,14 +3,15 @@ page cmd_worktree {
   chapter_header "vmlab worktree" {
     kicker       = "Commands · reference"
     reading_time = "6 min read"
-    updated      = "2026-10-28"
-    version      = "vmlab 0.31"
+    updated      = "2026-12-17"
+    version      = "vmlab vnext"
   }
 
   p <<DOC
     `vmlab worktree` freezes the main checkout's lab for
     [worktree labs](guide_worktrees) to clone their machines from, thaws it,
-    and reports where the family stands. `freeze` and `thaw` run in the main
+    transfers frozen bases and reports where the family stands.
+    `freeze`, `thaw`, `export` and `import` run in the main
     checkout and go to its lab daemon, as the snapshot verbs do. `status`
     reads the files alone, so it answers in the main checkout or any linked
     worktree with no daemon running.
@@ -23,13 +24,15 @@ page cmd_worktree {
       | "Subcommand" | "Meaning" |
       | "`freeze`" | "Freeze the stopped main lab at an offline snapshot every machine has, for linked git worktrees to clone their machines from." |
       | "`thaw`" | "Fold the freeze back into the stopped main lab's disks and unlock its earlier snapshots." |
+      | "`export`" | "Write the newest freeze point to a new archive file." |
+      | "`import`" | "Install a base as generation 1 and clone the stopped main lab from it." |
       | "`status`" | "Each generation of the main lab's freeze, its snapshot, and the worktrees whose disks back onto it." |
       | "`-h`, `--help`" | "Print help." |
   }
 
   p <<DOC
     A lab daemon decides [worktree isolation](guide_worktrees) when it
-    starts, and `freeze` and `thaw` run in a daemon that started before
+    starts, and `freeze`, `import` and `thaw` run in a daemon that started before
     them. The next `up`, `pull`, `vm start` or `vm restart` in the main
     checkout replaces that daemon first, as it does after an edit to
     `vmlab.wcl` (see [vmlab up](cmd_up)). Unlike an edit, this cannot be
@@ -140,6 +143,32 @@ SRC
     li "a disk's chain is not the shape a freeze leaves: a temporary snapshot left by an interrupted freeze, a snapshot name stored twice in one chain, or a generation that does not hold its own freeze point."
   }
 
+  h2 "vmlab worktree export"
+
+  code sh { source = "vmlab worktree export [--json] <ARCHIVE>" }
+
+  p <<DOC
+    Writes a zstd-compressed tar file from a frozen main checkout, even
+    while machines run. Refuses an existing destination, a VM without a
+    template or an `apple-derived` template. The file contains guest
+    secrets and is unencrypted (mode `0600`). The report warns you on
+    success. `--json` returns the raw reply including `warnings`.
+  DOC
+
+  h2 "vmlab worktree import"
+
+  code sh { source = "vmlab worktree import [--json] <ARCHIVE>" }
+
+  p <<DOC
+    Requires a stopped, unfrozen main checkout without machine disks or
+    conflicting named volumes. See [Worktree labs](guide_worktrees) for
+    template transfer and matching rules. Import checks compatibility,
+    free space and archive integrity before installing the whole base.
+    A different writer version produces a note if the format is supported.
+    The report names the generation and snapshot. `--json` returns the raw
+    reply including `notes` and `warnings`.
+  DOC
+
   h2 "vmlab worktree status"
 
   code sh { source = "vmlab worktree status [OPTIONS]" }
@@ -159,7 +188,8 @@ SRC
     backing chain directly, so it counts worktree labs whose daemons are not
     running. An unfrozen lab prints `not frozen` with the command that
     freezes it. Generations on disk with no `worktree.json` add a warning
-    that worktree labs do not clone from them.
+    that worktree labs do not clone from them. After import only generation
+    1 carries the `imported` label and JSON flag, even after another freeze.
   DOC
 
   h2 "Examples"
@@ -191,7 +221,8 @@ SRC
 
   p <<DOC
     Exit status is 0 on success, and 0 for `status` on an unfrozen lab.
-    Every refusal listed above exits 5 (`conflict`). A step that failed and
+    A conflict such as a mismatch with the lab file exits 5 (`conflict`).
+    An existing export destination, a step that failed and
     was rolled back, an invalid snapshot name, or a daemon that cannot be
     reached exits 1 (`failed`). A usage error exits 2.
   DOC

@@ -3149,7 +3149,8 @@ and Windows SIDs, so labs in the family must never share a wire or a route:
 - **Global segments** (§9.2): a worktree lab's `global = true` segment joins
   `<segment>@<worktree>` instead of `<segment>`. Two lab files of one worktree
   still share it, but no worktree shares it with the main lab or with another
-  worktree. A `connect {}` peer is refused in a worktree lab.
+  worktree. A `connect {}` peer is refused in a worktree lab and in a main
+  lab with an imported base (§21.8).
 
 A guest in a worktree lab can still reach the internet, and two labs could meet
 through an outside service both use. vmlab does not police that.
@@ -3173,7 +3174,7 @@ freeze and `worktree.json` along with the rest of `.vmlab/`.
 ### 21.6 Non-goals
 
 - **Live freezing.** The main lab is stopped for the length of a freeze. Every
-  later step runs with it up.
+  export can run with it up (§21.8).
 - **Clones outside git worktrees.** A lab instance named by `--instance` or
   `VMLAB_INSTANCE` in an ordinary directory is not a worktree lab.
 - **Isolation without a freeze.** Instances that are not worktree labs keep
@@ -3218,6 +3219,78 @@ ports (§9.8) are unchanged.
 
 Outside a frozen family nothing here applies, and two instances of one lab file
 declaring one fixed port still collide (§3.2).
+
+### 21.8 Exporting and importing a frozen worktree base
+
+**Transfer (D1, D5, D6).** In a frozen main checkout, `vmlab worktree export
+<archive>` writes only the newest generation's offline freeze point. The main
+lab and its worktrees may keep running. To include later work, take a new
+offline snapshot and freeze again first. Both export and `vmlab worktree
+import <archive>` send an absolute file path to the main lab daemon and
+accept `--json`. The user moves the file. There is no registry transport for
+bases or built-in encryption. Export stages beside the destination, refuses
+an existing path and publishes a complete mode `0600` file with a warning
+that it contains the guests' secrets. It refuses `apple-derived` templates
+and, in format 1, VMs without a backing template.
+
+**Archive (D2–D4).** A zstd-compressed tar starts with `base.json`. It records
+the format, writer version, creation time, declared lab, available git commit,
+freeze point, unpacked byte count and volume names. Each machine has a name,
+kind, architecture, source, disk names and virtual sizes, and either a pinned
+container image digest or a template reference, optional variant and SHA-256
+of each template disk in the chain. The final entry, `digests.json`, lists
+the paths, sizes and SHA-256 hashes of the preceding files.
+
+Each VM primary disk collapses the frozen generations into one qcow2 delta
+over its selected template disk with `template.qcow2` as the backing name.
+Extra disks and container scratch disks stand alone. No internal snapshot
+or guest RAM travels. The archive carries named volumes, UEFI variables and
+boot metadata, TPM state, clone source, first-boot marker and machine records
+with their identities and only the freeze point, numbered as generation 1.
+It drops pending captures and timed-out runs. It omits live overlays, template
+disks, image layers, lab and host configuration, workspace ledgers, port
+slots, host TSC pins, logs, sockets and built media.
+
+**Admission (D8).** Import reads the manifest before unpacking. K1 alone
+stops the checks early. Otherwise report all detected differences together
+and refuse the entire import on any failure.
+
+- **K1** requires a readable format 1 manifest. Identify the writer on an
+  unsupported format. A different vmlab version with the same format only
+  produces a note naming both versions.
+- **K2** requires a stopped main lab without a freeze, machine disks or
+  existing named volumes that overlap the archive.
+- **K3 and K4** require every archived machine in `vmlab.wcl` with matching
+  kind and source, and every archived disk with matching size where specified.
+  Report differences with the originating lab and commit when available.
+  Additional declared machines build normally on `up`.
+- **K5** checks the local template chain under the shared store lock against
+  every recorded hash. Identify missing or different templates and how to
+  pull or import them. Check container pins offline. A cache miss defers
+  the pull by digest to `up`.
+- **K6** checks host support for declared machines. `up` checks again with
+  hardware inherited from templates.
+- **K7** requires space on the lab filesystem for the declared unpacked size.
+  Report the required size on refusal.
+
+**Install (D7, D9).** Stage under `.vmlab/`. Accept only expected relative
+paths, directories and regular files within the declared size and hard
+limits (1 TiB total, 256 GiB per entry, 64 MiB per non-disk machine file,
+262,144 entries). **K8** verifies file sizes and hashes against the final
+index. Reject damaged archives and discard staging. Verify reduced records,
+sources, pins and disk sizes. Refuse external data files and any backing
+other than the required VM primary placeholder. Rebind it to the verified
+local template path without copying disk data.
+
+Install read-only disks under `.vmlab/freeze/1/` and build the stopped main
+lab from them using §21.2, including fresh overlays, copied volumes and a
+re-seed owed for each `@dev` workspace. Roll back the install on failure.
+Recreate §21.7's slot 0 locally and pin a host TSC on first start where
+requested. Linked worktrees clone normally and §21.5 protects the templates.
+Set `imported: true` in `worktree.json`. While marked, the main lab refuses
+`up` with a global segment's `connect {}` peer. Refreezing retains the mark,
+but `worktree status` labels only generation 1 as imported in text and JSON.
+Thaw removes the mark with the freeze.
 
 ## 22. Hypervisors
 
