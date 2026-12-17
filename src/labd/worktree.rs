@@ -186,9 +186,6 @@ impl LabRuntime {
     /// The template store is read under its shared lock, held until the
     /// rebound disks are in `freeze/1/` where its in-use walk finds them, as
     /// a clone holds it (D1).
-    ///
-    /// C6 of the design wires the protocol request and the CLI verb.
-    #[allow(dead_code)]
     pub async fn worktree_import(&self, archive: &Path) -> Result<Value> {
         self.worktree_import_with(
             archive,

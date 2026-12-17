@@ -71,6 +71,8 @@ pub fn serves(req: &LabRequest) -> bool {
         | LabRequest::SnapshotList { .. }
         | LabRequest::WorktreeFreeze { .. }
         | LabRequest::WorktreeThaw { .. }
+        | LabRequest::WorktreeExport { .. }
+        | LabRequest::WorktreeImport { .. }
         | LabRequest::MachineUsbAttach { .. }
         | LabRequest::MachineUsbDetach { .. }
         | LabRequest::MachineTypecPlug { .. }
