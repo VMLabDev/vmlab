@@ -989,6 +989,89 @@ mod p2 {
                 assert_eq!(flushes, 2 * entries, "core {id}");
             }
         }
+
+        /// `TPIDR_GL2` on `apple-m1` (phase macos-m1, card MC6e): the
+        /// thread pointer of GL2 by the name of m1n1's `apple_regs.json`,
+        /// which the kernel of macOS 13.5 writes at EL2 in the guarded
+        /// level. A flat image of our own at EL2 with the MMU off, on each
+        /// core type, under the stop mode: it turns SPRR and GXF on, enters
+        /// GL2, writes the register there and reads it there and, after
+        /// `gexit`, at EL2. The core answers, so the machine stops at
+        /// nothing. The value is made up.
+        #[test]
+        fn tpidr_gl2_keeps_a_write_of_the_guarded_level_of_el2_and_is_no_stop() {
+            use vmlab_hv_tcg_aarch64::gxf::{
+                GENTER, GEXIT, GXF_CONFIG_EL1, GXF_ENTER_EL1, GXF_STATUS_EL1, SPRR_CONFIG_EL1,
+                TPIDR_GL2,
+            };
+            #[rustfmt::skip]
+            let program = [
+                0xd280_0024, // movz x4, #1
+                msr(SPRR_CONFIG_EL1.into(), 4),
+                msr(GXF_CONFIG_EL1.into(), 4),
+                msr(GXF_ENTER_EL1.into(), 5),
+                GENTER,
+                // At EL2 again.
+                CLEAR,
+                mrs(1, GXF_STATUS_EL1.into()),
+                STORE,
+                CLEAR,
+                mrs(1, TPIDR_GL2.into()),
+                STORE,
+                0x1400_0000, // b .
+                // The entry of GL2.
+                mrs(1, GXF_STATUS_EL1.into()),
+                STORE,
+                msr(TPIDR_GL2.into(), 2),
+                CLEAR,
+                mrs(1, TPIDR_GL2.into()),
+                STORE,
+                GEXIT,
+            ];
+            let end = PROGRAM + 4 * 11;
+            let entry = PROGRAM + 4 * 12;
+            for id in [0, 4] {
+                let f = m1_cores();
+                let (lines, stop) = recorder();
+                f.set_stop(stop);
+                let mut data = vec![0u8; SIZE];
+                for (n, word) in program.iter().enumerate() {
+                    let at = (PROGRAM - BASE) as usize + n * 4;
+                    data[at..at + 4].copy_from_slice(&word.to_le_bytes());
+                }
+                let mut state = State::reset_at_el2(PROGRAM, model(id));
+                state.set_x(2, PATTERN);
+                state.set_x(5, entry);
+                state.set_x(10, OUT);
+                let mut cpu = Cpu::new(FlatMemory::new(BASE, data), state);
+                let cores = f.clone();
+                cpu.hooks.register = Some(Arc::new(move |state, encoding, write| {
+                    cores.register(id, state, encoding, write)
+                }));
+                cpu.hooks.instruction = Some(instruction);
+                let mut budget = 10_000u64;
+                while cpu.state.pc() != end {
+                    assert_eq!(cpu.run(1000), Stop::Budget);
+                    budget = budget
+                        .checked_sub(1000)
+                        .unwrap_or_else(|| panic!("the image ends: pc {:#x}", cpu.state.pc()));
+                }
+                let bytes = cpu.memory.bytes();
+                let at = (OUT - BASE) as usize;
+                let results: Vec<u64> = (0..(cpu.state.x(10) - OUT) as usize / 8)
+                    .map(|n| {
+                        u64::from_le_bytes(bytes[at + n * 8..at + n * 8 + 8].try_into().unwrap())
+                    })
+                    .collect();
+                // Guarded at the entry, the value read back at GL2, not
+                // guarded after `gexit`, and the value still there.
+                assert_eq!(results, [1, PATTERN, 0, PATTERN], "core {id}");
+                assert_eq!((cpu.gxf_entries, cpu.gxf_exits), (1, 1), "core {id}");
+                assert_eq!(cpu.state.context.el, 2, "core {id}");
+                let seen = lines.lock().clone();
+                assert!(seen.is_empty(), "core {id}: {seen:?}");
+            }
+        }
     }
 }
 
