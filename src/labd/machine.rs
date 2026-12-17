@@ -32,6 +32,19 @@
 //! `orchestration_never_branches_on_machine_kind` in [`super::lab`] fails the
 //! build if the lab runtime learns to ask what kind it is holding.
 
+/// External tools shared by startup preflight and the offline doctor.
+pub(crate) fn boot_binaries(emulator: String, tpm: bool) -> Vec<String> {
+    let mut needed = Vec::new();
+    if let Some(tool) = crate::template::qimg::backend().required_binary() {
+        needed.push(tool.to_string());
+    }
+    needed.push(emulator);
+    if tpm {
+        needed.push("swtpm".to_string());
+    }
+    needed
+}
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -814,6 +827,11 @@ pub trait Machine: Send + Sync + 'static {
     async fn usb_detach(&self, qdev_id: &str) -> Result<crate::usb::Attachment> {
         let _ = qdev_id;
         bail!(crate::usb::container_refusal(self.name()))
+    }
+
+    /// Remove tracked attachments already returned by the hypervisor.
+    async fn usb_take_deleted(&self) -> Vec<crate::usb::Attachment> {
+        Vec::new()
     }
 
     /// The host devices this machine holds now. Runtime only: a stop clears

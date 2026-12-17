@@ -241,6 +241,11 @@ pub trait Frames: Send + Sync {
 /// the running machine (PRD §5.2.1).
 #[async_trait::async_trait]
 pub trait Hotplug: Send + Sync {
+    /// The hypervisor reported this device gone since its last attach.
+    fn deleted(&self, _id: &str) -> bool {
+        false
+    }
+
     /// Attach the host USB device `plan` resolved.
     async fn attach_usb(&self, plan: &crate::usb::AttachPlan) -> Result<()>;
 

@@ -10,14 +10,14 @@ use crate::scripting::ScriptEntry;
 /// Real validation context: consults the on-disk template store and the
 /// profile set. Script compile checking is wired to the wscript host module.
 pub struct HostContext {
-    profiles: crate::profiles::ProfileSet,
-    store: crate::template::TemplateStore,
+    pub(super) profiles: crate::profiles::ProfileSet,
+    pub(super) store: crate::template::TemplateStore,
     state: crate::labd::state::LabState,
     lab_local: std::path::PathBuf,
     /// The host config, read one time. A file that does not load fails the
     /// context, for every lab: each check below would else run on defaults
     /// the file does not state.
-    host: crate::config::host::HostConfig,
+    pub(super) host: crate::config::host::HostConfig,
 }
 
 impl HostContext {
@@ -27,7 +27,7 @@ impl HostContext {
         Self::at(&root)
     }
 
-    fn at(root: &Path) -> Result<Self> {
+    pub(super) fn at(root: &Path) -> Result<Self> {
         let lab_local = crate::paths::lab_local_dir(root);
         Ok(Self {
             profiles: crate::profiles::ProfileSet::load_default()?,
