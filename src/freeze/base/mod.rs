@@ -11,12 +11,12 @@
 //! never a panic; the fuzz target `worktree_base` holds them to that.
 
 pub mod check;
+#[cfg(any(test, fuzzing))]
+pub mod fuzzing;
 pub mod install;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod unpack;
-#[cfg(any(test, fuzzing))]
-pub mod fuzzing;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

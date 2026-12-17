@@ -148,7 +148,10 @@ fn an_entry_the_format_does_not_have_is_refused() {
         let mut entries = f.base.archive_entries();
         entries.insert(1, (path.to_string(), entry));
         let why = err(f.unpack_entries(&entries));
-        assert!(why.contains(path) && why.contains("damaged"), "{path}: {why}");
+        assert!(
+            why.contains(path) && why.contains("damaged"),
+            "{path}: {why}"
+        );
     }
 }
 

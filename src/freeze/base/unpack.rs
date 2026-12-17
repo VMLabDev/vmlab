@@ -23,15 +23,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 
 use super::{
-    BaseMachine, BaseManifest, DIGESTS_FILE, Digests, MANIFEST_FILE,
-    MAX_DIGESTS_BYTES, MAX_MANIFEST_BYTES, MachineKind, VM_PRIMARY_DISK, archive_path,
+    BaseMachine, BaseManifest, DIGESTS_FILE, Digests, MANIFEST_FILE, MAX_DIGESTS_BYTES,
+    MAX_MANIFEST_BYTES, MachineKind, VM_PRIMARY_DISK, archive_path,
 };
 use crate::freeze::{MACHINE_STATE_FILE, VOLUMES_DIR};
 use crate::labd::state::MachineState;
 use crate::template::qimg::EXPORT_BACKING;
-use crate::template::store::{
-    TarReader, qcow2_backing_file, refuse_qcow2_data_file, sha256_file,
-};
+use crate::template::store::{TarReader, qcow2_backing_file, refuse_qcow2_data_file, sha256_file};
 
 /// The most a base archive unpacks to. C1 measured 1.53 GiB of delta for
 /// one Windows Server VM; a template archive allows 256 GiB for one whole
@@ -437,9 +435,8 @@ pub fn check_staged(dest: &Path, manifest: &BaseManifest) -> Result<Vec<Rebind>>
                             "{shown} must name the backing file \"{EXPORT_BACKING}\" and names {}",
                             backing.map_or("none".to_string(), |b| format!("{b:?}"))
                         )),
-                        (false, Some(b)) => {
-                            problems.push(format!("{shown} must name no backing file and names {b:?}"))
-                        }
+                        (false, Some(b)) => problems
+                            .push(format!("{shown} must name no backing file and names {b:?}")),
                     }
                 }
             }
@@ -448,7 +445,11 @@ pub fn check_staged(dest: &Path, manifest: &BaseManifest) -> Result<Vec<Rebind>>
             problems.push(format!("{} \"{}\": {e:#}", m.kind, m.name));
         }
     }
-    refuse("D7", "a staged machine is not what the manifest says", problems)?;
+    refuse(
+        "D7",
+        "a staged machine is not what the manifest says",
+        problems,
+    )?;
     Ok(rebinds)
 }
 
@@ -472,7 +473,9 @@ fn qcow2_virtual_size(path: &Path) -> Result<u64> {
     File::open(path)
         .and_then(|mut f| f.read_exact(&mut header))
         .with_context(|| format!("reading the header of {}", path.display()))?;
-    Ok(u64::from_be_bytes(header[24..32].try_into().expect("8 bytes")))
+    Ok(u64::from_be_bytes(
+        header[24..32].try_into().expect("8 bytes"),
+    ))
 }
 
 /// The staged machine's record and source agree with the manifest.

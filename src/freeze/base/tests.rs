@@ -432,7 +432,10 @@ fn k2_refuses_a_volume_the_lab_and_the_archive_both_hold() {
     let r = refused(&manifest(), &f);
     assert_eq!(codes(&r), [Check::K2]);
     let text = r.to_string();
-    assert!(text.contains("(shared)") && text.contains("vmlab destroy"), "{text}");
+    assert!(
+        text.contains("(shared)") && text.contains("vmlab destroy"),
+        "{text}"
+    );
     assert!(!text.contains("other"), "{text}");
 }
 

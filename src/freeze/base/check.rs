@@ -290,7 +290,11 @@ fn volumes(manifest: &BaseManifest, lab: &LabFacts, out: &mut Vec<Refusal>) {
         message: format!(
             "the lab has named {} the archive holds too ({}); run `vmlab destroy` first, \
              which discards {}",
-            if both.len() == 1 { "a volume" } else { "volumes" },
+            if both.len() == 1 {
+                "a volume"
+            } else {
+                "volumes"
+            },
             both.join(", "),
             if both.len() == 1 { "it" } else { "them" },
         ),

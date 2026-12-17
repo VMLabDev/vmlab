@@ -4232,7 +4232,10 @@ impl LabRuntime {
     /// when the host directory is away (§19.6). Resolve the current declaration
     /// as far as possible so a changed path cannot inherit an old agreement.
     /// Only `workspace_of` may supply a root for starting a syncer.
-    pub(super) fn ledger_workspace_of(&self, machine: &str) -> Option<crate::labd::workspace::Workspace> {
+    pub(super) fn ledger_workspace_of(
+        &self,
+        machine: &str,
+    ) -> Option<crate::labd::workspace::Workspace> {
         let dev = self
             .dev_machines()
             .into_iter()
@@ -10928,7 +10931,9 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
 
     /// The made-up template store, image cache and lab an import test runs
     /// against (#2690): `x86_64/tiny@1.0` installed with a blank disk.
-    fn import_env(root: &std::path::Path) -> (crate::template::store::TemplateStore, PathBuf, String) {
+    fn import_env(
+        root: &std::path::Path,
+    ) -> (crate::template::store::TemplateStore, PathBuf, String) {
         use crate::template::meta::TemplateMeta;
         let store = crate::template::store::TemplateStore::new(root.join("templates"));
         std::fs::create_dir_all(store.root()).unwrap();
@@ -11037,8 +11042,18 @@ lab "l" {
             Some(template.to_str().unwrap())
         );
         use std::os::unix::fs::PermissionsExt;
-        assert_eq!(frozen.metadata().unwrap().permissions().mode() & 0o777, 0o444);
-        assert!(!generation.join("dc/state.json").metadata().unwrap().permissions().readonly());
+        assert_eq!(
+            frozen.metadata().unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+        assert!(
+            !generation
+                .join("dc/state.json")
+                .metadata()
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
 
         let local = |name: &str| {
             lab.freeze_declared
@@ -11057,7 +11072,12 @@ lab "l" {
             backing(local("web").join("scratch.qcow2")),
             Some(generation.join("web/scratch.qcow2").display().to_string())
         );
-        for carried in ["OVMF_VARS.fd", "tpm-state/tpm2-00.permall", "clone-source", "firstboot.done"] {
+        for carried in [
+            "OVMF_VARS.fd",
+            "tpm-state/tpm2-00.permall",
+            "clone-source",
+            "firstboot.done",
+        ] {
             assert!(local("dc").join(carried).exists(), "{carried}");
         }
         assert_eq!(
@@ -11095,7 +11115,10 @@ lab "l" {
             .await
             .unwrap_err();
         let why = format!("{again:#}");
-        assert!(why.contains("K2") && why.contains("frozen already"), "{why}");
+        assert!(
+            why.contains("K2") && why.contains("frozen already"),
+            "{why}"
+        );
     }
 
     /// A refused import writes nothing (D7, Q2 O2a): here the lab file runs
@@ -11125,9 +11148,16 @@ lab "l" {
                 .await
                 .unwrap_err()
         );
-        assert!(why.contains("K3") && why.contains("registry.example/web:2"), "{why}");
+        assert!(
+            why.contains("K3") && why.contains("registry.example/web:2"),
+            "{why}"
+        );
         let nothing = |lab: &LabRuntime| {
-            assert!(crate::freeze::WorktreeConfig::load(&lab.lab_local).unwrap().is_none());
+            assert!(
+                crate::freeze::WorktreeConfig::load(&lab.lab_local)
+                    .unwrap()
+                    .is_none()
+            );
             assert!(!crate::freeze::freeze_root(&lab.lab_local).exists());
             assert!(!lab.lab_local.join("volumes").exists());
         };

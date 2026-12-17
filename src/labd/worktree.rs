@@ -281,7 +281,10 @@ impl LabRuntime {
                 Some(freeze_clone::Source::Built) => {
                     Some(format!("\"{}\": it has a disk already", m.name))
                 }
-                None => Some(format!("\"{}\": vmlab.wcl declares no such machine", m.name)),
+                None => Some(format!(
+                    "\"{}\": vmlab.wcl declares no such machine",
+                    m.name
+                )),
             })
             .collect();
         if !not_cloned.is_empty() {
@@ -315,7 +318,9 @@ impl LabRuntime {
         // as a freeze commits: its presence is what makes the family frozen.
         let mut imported = state.clone();
         for (name, clone) in built.clones() {
-            imported.machines.insert(name.to_string(), clone.record.clone());
+            imported
+                .machines
+                .insert(name.to_string(), clone.record.clone());
         }
         let declared = ports::main_declared(forward_plan::declared_fixed(&self.config().lab));
         let mut main_ports = None;

@@ -241,7 +241,12 @@ pub fn install_steps(plan: &FreezePlan, steps: &mut crate::freeze::steps::Plan) 
             dest: o.dest.clone(),
         };
         for o in extra {
-            steps.push(overlay(o), vec![Step::Remove { path: o.dest.clone() }]);
+            steps.push(
+                overlay(o),
+                vec![Step::Remove {
+                    path: o.dest.clone(),
+                }],
+            );
         }
         steps.push(
             Step::WriteFile {

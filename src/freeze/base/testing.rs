@@ -93,7 +93,9 @@ pub fn exported_overlay(dir: &Path, template: &Path) -> Vec<u8> {
 /// A reduced record of the freeze point (D4), with one made-up MAC.
 pub fn reduced(mac: u8, image: Option<(&str, &str)>) -> MachineState {
     MachineState {
-        macs: vec![crate::config::model::MacAddr([0x52, 0x54, 0, 0x0b, 0xa5, mac])],
+        macs: vec![crate::config::model::MacAddr([
+            0x52, 0x54, 0, 0x0b, 0xa5, mac,
+        ])],
         image_ref: image.map(|(r, _)| r.to_string()),
         image_digest: image.map(|(_, d)| d.to_string()),
         snapshots: BTreeMap::from([(
