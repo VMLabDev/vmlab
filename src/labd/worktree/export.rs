@@ -29,7 +29,11 @@ const WARNING: &str = "This archive holds the guests' disks and their secrets. \
 
 impl LabRuntime {
     /// Return the archive handling warning with every successful export.
-    pub async fn worktree_export(self: &Arc<Self>, archive: PathBuf) -> Result<Value> {
+    pub async fn worktree_export(
+        self: &Arc<Self>,
+        archive: PathBuf,
+        with_templates: bool,
+    ) -> Result<Value> {
         let lab = Arc::clone(self);
         tokio::task::spawn_blocking(move || {
             // Keep the guard in the worker even if the requester disconnects.
@@ -41,7 +45,11 @@ impl LabRuntime {
             let store = TemplateStore::new(crate::paths::template_store_dir());
             let _store = store.lock_for_clone()?;
             let plan = Plan::read(&lab.lab_local, config, declared.lab.name, &store)?;
-            plan.write(&archive, commit(&lab.root))?;
+            plan.write(
+                &archive,
+                commit(&lab.root),
+                with_templates.then_some(&store),
+            )?;
             Ok(json!({"warnings": [WARNING]}))
         })
         .await?
@@ -133,6 +141,7 @@ impl Plan {
                 commit: None,
                 snapshot: config.snapshot,
                 unpacked_bytes: 0,
+                with_templates: false,
                 machines: Vec::new(),
                 volumes: Vec::new(),
             },
@@ -265,7 +274,12 @@ impl Plan {
         })
     }
 
-    fn write(mut self, out: &Path, commit: Option<String>) -> Result<()> {
+    fn write(
+        mut self,
+        out: &Path,
+        commit: Option<String>,
+        templates: Option<&TemplateStore>,
+    ) -> Result<()> {
         ensure!(out.is_absolute(), "export needs an absolute archive path");
         let parent = out
             .parent()
@@ -286,6 +300,16 @@ impl Plan {
                 fs::create_dir_all(dest.parent().expect("machine directory"))?;
                 qimg::tool().collapse_frozen(path, template.as_deref(), &dest)?;
                 *source = Source::File(dest);
+            }
+        }
+        if let Some(store) = templates {
+            self.manifest.with_templates = true;
+            for (file, reference) in self.manifest.bundles() {
+                let path = stage.path().join(&file);
+                let (arch, rest) = reference.split_once('/').context("missing arch")?;
+                let (name, version) = rest.split_once('@').context("missing version")?;
+                store.export_held(arch, name, version, &path)?;
+                self.entries.insert(file, Source::File(path));
             }
         }
         let file = tempfile::NamedTempFile::new_in(stage.path())?;

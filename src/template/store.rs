@@ -919,6 +919,26 @@ impl TemplateStore {
     /// missing are left out. Read-only, so no lock.
     pub fn export(&self, arch: &str, name: &str, version: Option<&str>, out: &Path) -> Result<()> {
         let resolved = self.resolve_version(arch, name, version)?;
+        Self::export_version(&resolved, out)
+    }
+
+    /// A frozen backing is an exact version, never a version pin. The
+    /// caller holds the clone lock, so avoid the recovery lock here.
+    pub(crate) fn export_held(
+        &self,
+        arch: &str,
+        name: &str,
+        version: &str,
+        out: &Path,
+    ) -> Result<()> {
+        super::trust::store_key(arch, name, Some(version))?;
+        let resolved = self
+            .installed_as_is(arch, name, version)?
+            .context("missing backing template")?;
+        Self::export_version(&resolved, out)
+    }
+
+    fn export_version(resolved: &TemplateVersion, out: &Path) -> Result<()> {
         apple_derived_refusal(&resolved.dir, &resolved.meta, "export")?;
         let file = File::create(out).with_context(|| format!("cannot create {}", out.display()))?;
         let encoder = zstd::Encoder::new(file, 0).context("cannot start zstd stream")?;
@@ -973,6 +993,16 @@ impl TemplateStore {
         overwrite: bool,
         trust_scripts: bool,
     ) -> Result<TemplateMeta> {
+        let (staging, meta) = self.stage_import(archive, trust_scripts)?;
+        self.install(staging.path(), &meta, overwrite)?;
+        Ok(meta)
+    }
+
+    fn stage_import(
+        &self,
+        archive: &Path,
+        trust_scripts: bool,
+    ) -> Result<(StagingDir, TemplateMeta)> {
         // StagingDir protects itself against the sweeper. Other writers can
         // proceed while we read the archive and hash the staged disks.
         crate::durable_json::ensure_directory(&self.root)?;
@@ -1012,8 +1042,45 @@ impl TemplateStore {
             base_digest = Some(actual);
         }
         verify_variants(staging.path(), &meta, base_digest.as_deref())?;
-        self.install(staging.path(), &meta, overwrite)?;
-        Ok(meta)
+        Ok((staging, meta))
+    }
+
+    /// Verify even a redundant bundle. Never overwrite a local version.
+    /// Return the new version only when the caller must undo an install.
+    pub(crate) fn import_held(
+        &self,
+        held: &StoreLock,
+        archive: &Path,
+        check: impl FnOnce(&TemplateMeta) -> Result<()>,
+    ) -> Result<Option<TemplateMeta>> {
+        ensure!(held.exclusive && held.root == self.root, "need store lock");
+        let (staging, meta) = self
+            .stage_import(archive, false)
+            .map_err(|_| anyhow!("bundled template failed store verification or script policy"))?;
+        check(&meta)?;
+        if self
+            .installed_locked(&meta.arch, &meta.name, &meta.version)?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        self.install_locked(staging.path(), &meta, false)?;
+        Ok(Some(meta))
+    }
+
+    pub(crate) fn installed_held(
+        &self,
+        held: &StoreLock,
+        arch: &str,
+        name: &str,
+        version: &str,
+    ) -> Result<Option<TemplateVersion>> {
+        ensure!(held.root == self.root, "wrong store lock");
+        if held.exclusive {
+            return self.installed_locked(arch, name, version);
+        }
+        super::trust::store_key(arch, name, Some(version))?;
+        self.installed_as_is(arch, name, version)
     }
 
     /// Install a staged directory holding a whole version — `disk.qcow2` and

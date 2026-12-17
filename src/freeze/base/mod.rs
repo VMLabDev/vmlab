@@ -148,6 +148,8 @@ pub struct BaseManifest {
     /// The bytes every entry of the archive takes once unpacked, which K7
     /// needs before anything is unpacked.
     pub unpacked_bytes: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_templates: bool,
     pub machines: Vec<BaseMachine>,
     /// The lab's named volumes, `volumes/<name>/` in the archive.
     #[serde(default)]
@@ -210,6 +212,25 @@ struct FormatProbe {
 }
 
 impl BaseManifest {
+    /// One store archive per distinct version, even across variants. Only
+    /// generated indices become paths, never the archive's reference text.
+    pub(crate) fn bundles(&self) -> BTreeMap<String, &str> {
+        if !self.with_templates {
+            return BTreeMap::new();
+        }
+        self.machines
+            .iter()
+            .filter_map(|m| match &m.backing {
+                Backing::Template(t) => Some(t.reference.as_str()),
+                Backing::Image(_) => None,
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .enumerate()
+            .map(|(i, reference)| (format!("template-{i}.tar.zst"), reference))
+            .collect()
+    }
+
     /// Parse and check `base.json`: the bound, then the format gate (K1),
     /// then the shape and every rule of [`BaseManifest::validate`].
     pub fn parse(bytes: &[u8]) -> Result<Self, ParseError> {

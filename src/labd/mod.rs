@@ -1329,7 +1329,10 @@ impl Handler<LabRequest> for LabdHandler {
             LabRequest::WorktreeThaw {
                 drop_online_snapshots,
             } => Ok(lab.worktree_thaw(drop_online_snapshots).await?),
-            LabRequest::WorktreeExport { archive } => Ok(lab.worktree_export(archive).await?),
+            LabRequest::WorktreeExport {
+                archive,
+                with_templates,
+            } => Ok(lab.worktree_export(archive, with_templates).await?),
             LabRequest::WorktreeImport { archive } => Ok(lab.worktree_import(&archive).await?),
 
             // The three `dev sync` verbs that need the daemon (§19.6).

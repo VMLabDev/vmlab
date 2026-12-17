@@ -80,7 +80,7 @@ Three facts follow from the code:
 
 ### D1. Two verbs on `vmlab worktree`
 
-- `vmlab worktree export <archive>` runs in a frozen main checkout. It writes
+- `vmlab worktree export [--with-templates] <archive>` runs in a frozen main checkout. It writes
   the newest generation at its freeze point. It needs no machine stopped (F9).
 - `vmlab worktree import <archive>` runs in a main checkout whose lab has no
   disks and no freeze. It installs the archive as generation 1 and leaves the
@@ -88,7 +88,8 @@ Three facts follow from the code:
 
 Both go to the lab daemon, as `freeze` and `thaw` do, because the daemon owns
 the lab's state. The import reads the template store under the store's shared
-lock, as a clone does.
+lock, as a clone does. C9 (#2694) takes the exclusive store lock for a
+bundled import through commit or rollback.
 
 C6 (#2691) sends the absolute file path as `archive` in `worktree.export`
 and `worktree.import`. Both accept `--json` like freeze and thaw. The text
@@ -110,8 +111,15 @@ base.json                      the manifest, always the first entry
 <machine>/firstboot.done
 <machine>/state.json           the reduced record (D4)
 volumes/<name>/
+template-<index>.tar.zst       optional store archives (C9, #2694)
 digests.json                   sha256 and size of every entry, always last
 ```
+
+C9 (#2694) sets `with_templates: true` in the request and manifest only
+for `--with-templates`. Number distinct VM template references in lexical
+order from zero. Each exact version includes all installed variants in
+one standard store archive. K7 counts its compressed file size and K8
+covers it like a disk. Container images still use the cache or registry.
 
 `base.json` holds what the import must know before it unpacks anything:
 
@@ -266,6 +274,14 @@ template store's in-use check already walks the chain into the frozen files
 
 The import is all or nothing. It is a step list with undos, run by the
 rolling-back executor the freeze uses (`src/freeze/steps.rs`).
+
+C9 (#2694) defers K5 for missing bundled templates until after K8 and
+the staged disk checks. The store verifies each archive with its normal
+size limits and script policy. The import checks the reference and disk
+chain against the manifest, installs absent versions, removes the nested
+archives from staging and runs K5 again before rebinding. It never
+overwrites an existing version. A mismatch refuses the import. Rollback
+removes only versions this import added.
 
 C5 (#2690) built the import as `LabRuntime::worktree_import`
 (`src/labd/worktree.rs`) over `freeze::base::unpack` (steps 1 to 3 and K8)
