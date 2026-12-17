@@ -368,8 +368,9 @@ mod tests {
     /// reset), then two frames, a snapshot and a reset.
     fn uhci_seed() -> Vec<u8> {
         let mut data = vec![0];
+        // The first 16 frames: a write holds less than 4 KiB.
         let mut frame_list = Vec::new();
-        for _ in 0..1024 {
+        for _ in 0..16 {
             frame_list.extend_from_slice(&(0x2000u32 | 2).to_le_bytes());
         }
         put_fill(&mut data, 4, 0x1000, &frame_list);

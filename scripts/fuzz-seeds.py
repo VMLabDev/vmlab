@@ -477,7 +477,7 @@ def uhci_td(link, pid, length, buffer):
     return struct.pack("<IIII", link, 1 << 23 | 3 << 27, token, buffer)
 
 
-script = bytes([0]) + device_fill(4, 0x1000, struct.pack("<I", 0x2002) * 1024)
+script = bytes([0]) + device_fill(4, 0x1000, struct.pack("<I", 0x2002) * 16)
 script += device_fill(4, 0x2000, struct.pack("<II", 1, 0x2020) + bytes(24)
                       + uhci_td(0x2034, 0x2D, 8, 0x3000)
                       + uhci_td(0x2044, 0x69, 18, 0x3100)
