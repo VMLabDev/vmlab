@@ -864,14 +864,21 @@ vmlab writes a new credential to a private `.creds.tmp` beside `creds` and renam
 across sessions, but each logon must authenticate separately. The Windows
 agent receives the password over stdin, removes the old public desktop
 script and Run value, and stores the machine credential in SYSTEM's
-Credential Manager for the session. It connects existing desktops and
-new interactive logons to the gateway. It also connects each developer
-logon before spawning anything in it.
+Credential Manager on that guest. Both the gateway entry and SYSTEM's
+private copy for new logons survive a reboot without another `up`. The
+agent connects existing desktops and new interactive logons, including
+both tokens of a UAC split logon. It connects each developer logon before
+spawning anything in it.
+
+Modern Windows SMB mounts require an agent supporting `--smb-credential`.
+If an older agent remains installed (for example with `agent_update = false`),
+credential setup fails and all SMB mappings on that machine stop after the
+retry window. Update the agent and run `up` again.
 
 **Guest mounting** is performed through the guest agent once the VM is ready, which for a VM carrying a first-boot script (§6.1) is once that script has finished, since the script may run for half an hour and reboot the guest:
 
 - **Linux (virtiofs):** `mount -t virtiofs <tag> <guest_path>` — no credential, no network dependency.
-- **Linux (SMB):** `mount.cifs //<gateway>/<share> <guest_path>` with the password on a private descriptor (`PASSWD_FD`).
+- **Linux (SMB):** the guest requires `cifs-utils` for `mount.cifs //<gateway>/<share> <guest_path>` with the password on a private descriptor (`PASSWD_FD`).
 - **macOS (SMB):** `/sbin/mount_smbfs //<user>@<gateway>/<share> <guest_path>` (`-o rdonly` for a read-only share) with `/usr/bin/expect` answering the password prompt on a private terminal. macOS has no virtiofs client, so a virtiofs share on it is reported unmountable (§5.3).
 - On Linux and macOS the guest path is created (`mkdir -p`) before any mount. A mount that still fails once its retries run out is reported as a `share.unmountable` event naming the share and the error.
 - **Retries.** Each mount step is retried on a capped backoff, 1 second doubling to at most 10, for five minutes from its first attempt: Windows' SMB client takes three to four minutes after boot to start. An attempt starts only within the five minutes, and its exec is cut to the time left, at most 30 seconds, so a step gives up at most five minutes plus one exec timeout after it began. A refusal the step names (`refused_exit`) stops it at once. The window is a constant, not a setting.

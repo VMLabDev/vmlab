@@ -26,6 +26,6 @@ Guest credentials: `Administrator` / `vmlab123!` (Windows), `vmlab` /
 `vmlab` (Ubuntu). The `shared/` folder appears on winsrv as `S:\`.
 
 The agent maps `S:` as SYSTEM and connects each interactive session
-automatically. The machine credential stays in SYSTEM's session on the
-guest. On the host it persists in `.vmlab/smb/machines/<machine>/creds`
+automatically. SYSTEM's private credential store retains the machine
+credential across reboots. On the host it persists in `.vmlab/smb/machines/<machine>/creds`
 across `vmlab up` cycles. `vmlab destroy` rotates it.

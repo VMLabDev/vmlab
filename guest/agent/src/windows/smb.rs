@@ -1,5 +1,5 @@
-//! Windows SMB authentication (§7.5). Only SYSTEM keeps a session-scoped
-//! copy. Other logons get a connection, never a command containing a password.
+//! Windows SMB authentication (§7.5). SYSTEM's private entries must survive
+//! guest reboots because only up runs the mount plan. Other logons get IPC$.
 
 use std::io::{self, Read};
 use std::ptr::null_mut;
@@ -11,10 +11,7 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::NetworkManagement::WNet::{
     NETRESOURCEW, RESOURCETYPE_ANY, WNetAddConnection2W,
 };
-use windows_sys::Win32::Security::Credentials::{
-    CRED_PERSIST_SESSION, CRED_TYPE_DOMAIN_PASSWORD, CRED_TYPE_GENERIC, CREDENTIALW, CredFree,
-    CredReadW, CredWriteW,
-};
+use windows_sys::Win32::Security::Credentials::{CRED_TYPE_GENERIC, CredFree, CredReadW, CredWriteW};
 use windows_sys::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
 use windows_sys::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, KEY_SET_VALUE, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
@@ -28,7 +25,7 @@ use super::port::wide;
 use super::proc::Owned;
 use crate::logon::wipe;
 
-const TARGET: &str = "vmlab-smb";
+use crate::smb::TARGET;
 
 /// Remove the two public copies left by older versions before mapping.
 fn retire_public_copies() -> io::Result<()> {
@@ -76,36 +73,14 @@ pub fn install(args: &[String]) -> io::Result<()> {
     }
     let mut password: Vec<u16> = bytes.iter().copied().map(u16::from).chain([0]).collect();
     wipe(&mut bytes);
-    let mut server = wide(&gateway.to_string());
-    let mut username = wide(user);
-    let mut target = wide(TARGET);
-    let mut ipc = wide(&format!(r"\\{gateway}\IPC$"));
-    let mut cred = CREDENTIALW {
-        Type: CRED_TYPE_DOMAIN_PASSWORD,
-        TargetName: server.as_mut_ptr(),
-        UserName: username.as_mut_ptr(),
-        CredentialBlob: password.as_mut_ptr().cast(),
-        CredentialBlobSize: ((password.len() - 1) * 2) as u32,
-        Persist: CRED_PERSIST_SESSION,
-        ..Default::default()
-    };
-    // SAFETY: all buffers live through both calls. The domain password is
-    // counted without a terminator. Include one for WNet in the private copy.
-    let result = unsafe {
-        if CredWriteW(&cred, 0) == 0 {
+    let result = crate::smb::write_credentials(gateway, user, &mut password, |cred| {
+        // SAFETY: write_credentials keeps each field alive through this call.
+        if unsafe { CredWriteW(cred, 0) } == 0 {
             Err(io::Error::last_os_error())
         } else {
-            cred.Type = CRED_TYPE_GENERIC;
-            cred.TargetName = target.as_mut_ptr();
-            cred.Comment = ipc.as_mut_ptr();
-            cred.CredentialBlobSize += 2;
-            if CredWriteW(&cred, 0) == 0 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(())
-            }
+            Ok(())
         }
-    };
+    });
     wipe(&mut password);
     result?;
 
@@ -128,7 +103,12 @@ pub fn connect_session(session: u32) {
     let mut token = Owned(null_mut());
     // SAFETY: token owns the returned handle on success.
     if unsafe { WTSQueryUserToken(session, &mut token.0) } != 0 {
+        // UAC gives the elevated and filtered tokens separate SMB sessions.
+        let linked = super::logon::linked_primary(token.0).map(Owned);
         connect(token);
+        if let Some(linked) = linked {
+            connect(linked);
+        }
     }
 }
 

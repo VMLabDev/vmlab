@@ -34,6 +34,8 @@ mod mux;
 // any host, compiled only where it is used.
 #[cfg(any(windows, test))]
 mod rtc;
+#[cfg(any(windows, test))]
+mod smb;
 mod spawn;
 // What the Windows service reports to the SCM: portable like `rtc`.
 #[cfg(any(windows, test))]

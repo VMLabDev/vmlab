@@ -249,6 +249,17 @@ fn apply_elevation(token: HANDLE, elevated: bool) -> std::io::Result<HANDLE> {
         return Ok(token);
     }
 
+    let Some(primary) = linked_primary(token) else {
+        return Ok(token);
+    };
+    // SAFETY: the original token is ours and now superseded.
+    unsafe { CloseHandle(token) };
+    Ok(primary)
+}
+
+/// The other half of a split logon. The caller owns the returned token.
+pub(super) fn linked_primary(token: HANDLE) -> Option<HANDLE> {
+    let mut len = 0;
     let mut linked: TOKEN_LINKED_TOKEN = unsafe { std::mem::zeroed() };
     // SAFETY: out param sized for a TOKEN_LINKED_TOKEN.
     let ok = unsafe {
@@ -261,7 +272,7 @@ fn apply_elevation(token: HANDLE, elevated: bool) -> std::io::Result<HANDLE> {
         )
     };
     if ok == 0 || linked.LinkedToken.is_null() {
-        return Ok(token);
+        return None;
     }
     // The linked token comes back as an impersonation token; only a primary
     // token can start a process.
@@ -279,12 +290,7 @@ fn apply_elevation(token: HANDLE, elevated: bool) -> std::io::Result<HANDLE> {
     };
     // SAFETY: we own the linked handle whether or not the duplicate worked.
     unsafe { CloseHandle(linked.LinkedToken) };
-    if ok == 0 {
-        return Ok(token);
-    }
-    // SAFETY: the original token is ours and now superseded.
-    unsafe { CloseHandle(token) };
-    Ok(primary)
+    (ok != 0).then_some(primary)
 }
 
 /// The impersonation level the linked token is duplicated at before being

@@ -101,6 +101,8 @@ winrt = { package = "windows", version = "0.62", features = [
 
 [dev-dependencies]
 tempfile = "3"
+# Exercise both Credential Manager records on the Linux test host.
+windows-sys = { version = "0.61", features = ["Win32_Security_Credentials"] }
 
 [profile.release]
 opt-level = "z"
