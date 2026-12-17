@@ -3092,7 +3092,8 @@ impl super::machine::Machine for VmInstance {
             return Vec::new();
         };
         attached
-            .extract_if(.., |a| hotplug.deleted(&a.qdev_id))
+            .extract_if(.., |(a, _)| hotplug.deleted(&a.qdev_id))
+            .map(|(a, _)| a)
             .collect()
     }
 

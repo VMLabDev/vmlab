@@ -6489,7 +6489,8 @@ mod tests {
         }
         async fn usb_take_deleted(&self) -> Vec<crate::usb::Attachment> {
             if self.usb_deleted.swap(false, Ordering::SeqCst) {
-                return std::mem::take(&mut *self.usb.as_ref().unwrap().lock().unwrap());
+                let mut attached = self.usb.as_ref().unwrap().lock().unwrap();
+                return attached.drain(..).map(|(a, _)| a).collect();
             }
             Vec::new()
         }
