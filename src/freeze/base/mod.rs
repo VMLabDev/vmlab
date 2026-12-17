@@ -13,6 +13,10 @@
 pub mod check;
 #[cfg(any(test, fuzzing))]
 pub mod fuzzing;
+pub mod install;
+#[cfg(test)]
+pub(crate) mod testing;
+pub mod unpack;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

@@ -49,7 +49,8 @@ pub struct IsolationPlan {
     /// joins in the supervisor.
     pub globals: BTreeMap<String, String>,
     /// The global segments declaring a `connect {}` peer — refused in a
-    /// worktree lab, empty in the main lab.
+    /// worktree lab and in a main lab whose base was imported, empty in
+    /// any other main lab.
     pub refused_peers: Vec<String>,
     /// Declared rules isolation will defeat, said once at lab start: a
     /// `redirect {}` onto a host address is a NAT flow like any other.
@@ -93,9 +94,11 @@ pub fn plan(
     let globals = global_segments()
         .map(|s| (s.name.clone(), global_name(&role, &s.name)))
         .collect();
+    // A main lab whose base was imported holds copies of another machine's
+    // guests, so it refuses a peer as a worktree lab does (#2690, Q5 O5b).
     let refused_peers = match role {
-        Role::Main => Vec::new(),
-        Role::Worktree { .. } => global_segments()
+        Role::Main if !config.imported => Vec::new(),
+        Role::Main | Role::Worktree { .. } => global_segments()
             .filter(|s| s.connect.is_some())
             .map(|s| s.name.clone())
             .collect(),
@@ -200,10 +203,17 @@ impl IsolationPlan {
             .map(|s| format!("\"{s}\""))
             .collect::<Vec<_>>()
             .join(", ");
-        Some(format!(
-            "global segment {segments} declares a `connect {{}}` peer, which a worktree lab \
-             may not have: its machines are clones of the main lab's (PRD §21.4)"
-        ))
+        Some(match self.role {
+            Role::Main => format!(
+                "global segment {segments} declares a `connect {{}}` peer, which a lab with an \
+                 imported worktree base may not have: its machines carry the identities of the \
+                 lab the base was exported from, which may run on the peer's host"
+            ),
+            Role::Worktree { .. } => format!(
+                "global segment {segments} declares a `connect {{}}` peer, which a worktree lab \
+                 may not have: its machines are clones of the main lab's (PRD §21.4)"
+            ),
+        })
     }
 
     /// The line a lab says at start, and the event it records.
@@ -261,6 +271,7 @@ mod tests {
         WorktreeConfig {
             generation: 2,
             snapshot: "base".into(),
+            imported: false,
         }
     }
 
@@ -346,6 +357,29 @@ lab "l" {
             plan(&lab, &main(), None, "/src/main/.vmlab".into()).refusal(),
             None
         );
+    }
+
+    /// A main lab whose base came from another machine's export refuses a
+    /// peer too (#2690, Q5 O5b), and says why in its own words.
+    #[test]
+    fn an_imported_main_lab_with_a_peer_is_refused() {
+        let lab = lab_of(
+            r#"import <vmlab.wcl>
+lab "l" {
+  segment "shared" { global = true connect { host = "otherhost:13947" } }
+}"#,
+        );
+        let mut config = config();
+        config.imported = true;
+        let imported = Family::FrozenMain { config };
+        let p = plan(&lab, &imported, None, "/src/main/.vmlab".into());
+        assert_eq!(p.role, Role::Main);
+        assert_eq!(p.refused_peers, vec!["shared".to_string()]);
+        let why = p.refusal().expect("refused");
+        assert!(why.contains("\"shared\""), "{why}");
+        assert!(why.contains("imported worktree base"), "{why}");
+        // Global names stay the main lab's own.
+        assert_eq!(p.global_name("shared"), "shared");
     }
 
     #[test]

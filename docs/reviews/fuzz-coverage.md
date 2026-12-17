@@ -218,6 +218,7 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P66 | version pins against registry tags | `src/template/store.rs:1040`, `:1088`, `:1118` | no |
 | P67 | image `/etc/passwd` and `/etc/group` in the guest init | `guest/cinit/src/users.rs:25`, `:45`, `:62` | no |
 | P85 | worktree base manifest and digests list (#2300), the file another machine wrote | `src/freeze/base/mod.rs` `BaseManifest::parse`, `Digests::parse`, `check.rs` `check` | **yes, T36** |
+| P86 | worktree base archive unpack (tar in zstd), its staged qcow2 headers and `state.json` records (#2690) | `src/freeze/base/unpack.rs` `read_manifest`, `unpack`, `check_staged` | no (its two JSON files are P85) |
 
 ### 2.6 Guest agents: input from the host channel
 

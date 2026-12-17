@@ -327,6 +327,17 @@ impl ReadTarget for SliceReadTarget<'_> {
 
 impl Qcow2Image {
     pub fn open(path: &Path, read_only: bool) -> Result<Self> {
+        let mut img = Self::open_unchained(path, read_only)?;
+        img.open_backing()?;
+        Ok(img)
+    }
+
+    /// Open without opening the backing chain, writable when `read_only` is
+    /// false: what `rebase -u` needs, which rewrites the backing reference
+    /// and reads no guest data, so a missing old backing file is no error
+    /// (as `qemu-img rebase -u`). Guest data that would read through to a
+    /// backing file is not readable from it.
+    pub fn open_unchained(path: &Path, read_only: bool) -> Result<Self> {
         let file = OpenOptions::new().read(true).write(!read_only).open(path)?;
         if !read_only {
             crate::lock_writer(&file, path)?;
@@ -341,7 +352,6 @@ impl Qcow2Image {
             img.read_only = true;
             return Err(error);
         }
-        img.open_backing()?;
         Ok(img)
     }
 
