@@ -11,18 +11,19 @@ for entry in "${PACKAGES[@]}"; do
 done
 [[ "$name" == "$package" ]] || die "no pin for $package"
 
+declare -A versions=()
 for arch in x86_64 aarch64; do
   index="$(curl -fsSL "$(package_dir "$repo" "$arch")/")"
   latest="$(latest_version "$name" <<<"$index")"
   [[ -n "$latest" ]] || die "no upstream APK for $name ($arch)"
-  case "$arch" in
-    x86_64) version="$latest" ;;
-    aarch64) [[ "$version" == "$latest" ]] ||
-      die "upstream versions differ: x86_64 has $version, aarch64 has $latest" ;;
-  esac
+  versions[$arch]="$latest"
 done
-if [[ "$version" == "$old_version" ]]; then
-  log "$name is already pinned at $version"
+pins="${versions[x86_64]}"
+if [[ "$pins" != "${versions[aarch64]}" ]]; then
+  pins+=",${versions[aarch64]}"
+fi
+if [[ "$pins" == "$old_version" ]]; then
+  log "$name is already pinned at $pins"
   exit 0
 fi
 
@@ -39,12 +40,12 @@ trap cleanup EXIT
 declare -A hashes=()
 for arch in x86_64 aarch64; do
   file="$work/$arch.apk"
-  curl -fsSL -o "$file" "$(package_dir "$repo" "$arch")/$name-$version.apk"
+  curl -fsSL -o "$file" "$(package_dir "$repo" "$arch")/$name-${versions[$arch]}.apk"
   hash="$(sha256sum "$file")"
   hashes[$arch]="${hash%% *}"
 done
 for arch in x86_64 aarch64; do
-  file="$CACHE_DIR/${arch}--$name-$version.apk"
+  file="$CACHE_DIR/${arch}--$name-${versions[$arch]}.apk"
   if [[ -e "$file" ]]; then
     verify_pkg "${hashes[$arch]}" "$file" || die "sha256 mismatch for $file"
   else
@@ -57,7 +58,7 @@ done
 pin_file="$SCRIPT_DIR/build-asset.sh"
 pin_tmp="$(mktemp "$SCRIPT_DIR/.build-asset.XXXXXX")"
 [ -n "$pin_tmp" ] && [ "$pin_tmp" != / ] || exit 1
-new_entry="$repo|$name|$version|${hashes[x86_64]}|${hashes[aarch64]}"
+new_entry="$repo|$name|$pins|${hashes[x86_64]}|${hashes[aarch64]}"
 awk -v old="  \"$entry\"" -v new="  \"$new_entry\"" '
   $0 == old { print new; changed++; next }
   { print }
@@ -66,4 +67,4 @@ awk -v old="  \"$entry\"" -v new="  \"$new_entry\"" '
 chmod --reference="$pin_file" "$pin_tmp"
 [ -n "$pin_file" ] && [ "$pin_file" != / ] || exit 1
 mv -fT -- "$pin_tmp" "$pin_file"
-log "pinned $name at $version for x86_64 and aarch64"
+log "pinned $name at ${versions[x86_64]} (x86_64) and ${versions[aarch64]} (aarch64)"

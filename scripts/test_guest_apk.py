@@ -140,6 +140,37 @@ class GuestApkTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.apk.read_bytes(), DATA)
 
+    def test_busybox_repin_and_offline_fetch_with_different_revisions(self):
+        asset = self.root / ASSET_SCRIPT.name
+        repin = self.root / "repin-asset.sh"
+        shutil.copyfile(ASSET_SCRIPT, asset)
+        shutil.copyfile(GUEST / repin.name, repin)
+        packages = {
+            "x86_64": "busybox-static-1.99.0-r2.apk",
+            "aarch64": "busybox-static-1.99.0-r1.apk",
+        }
+        for arch, package in packages.items():
+            index = f"/v3.22/main/{arch}/"
+            self.responses[index] = f'<a href="{package}">{package}</a>'.encode()
+            self.responses[index + package] = arch.encode()
+
+        result = self.run_bash(repin, "busybox-static")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        check = self.run_bash(asset, "--check-upstream")
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertNotIn("warning:", check.stderr)
+        self.responses.clear()
+        self.requests.clear()
+        for arch, package in packages.items():
+            result = self.run_bash(
+                "-c", 'set -eu; source "$1"; fetch_busybox "$2"', "bash", asset, arch,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            cached = Path(result.stdout.strip())
+            self.assertEqual(cached, self.cache / f"{arch}--{package}")
+            self.assertEqual(cached.read_bytes(), arch.encode())
+        self.assertEqual(self.requests, [])
+
     def test_upstream_warning_and_deliberate_repin(self):
         asset = self.root / ASSET_SCRIPT.name
         repin = self.root / "repin-asset.sh"
