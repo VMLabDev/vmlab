@@ -165,8 +165,10 @@ at GL1 returns through a `gexit` that stays at GL1, beside the `gexit` of
 each entry, and only the changes of the level flush (two per entry).
 
 In the boot up to this stop the kernel ran **no** `genter`: 0 entries in
-3.7 s of kernel time, under the JIT and under the interpreter (360,722,165
-instructions of core 0 in 3 s of host time). The kernel of T8103 is built
+3.7 s of kernel time in run m1 (the JIT, to the fault), and none in the
+first 3 s of host time of run m2 (the interpreter, 360,722,165
+instructions of core 0, past the memory setup). The machine prints the
+counts of a vCPU only when it entered GXF, and neither run printed them. The kernel of T8103 is built
 with its page table monitor (`XNU_MONITOR`, T3
 `pexpert/pexpert/arm64/board_config.h`), and its memory setup ran without
 an entry. That agrees with a monitor that the kernel calls directly until
