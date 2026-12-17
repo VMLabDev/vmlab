@@ -46,7 +46,13 @@ const SCREENSHOT_DIR: &str = "screenshots";
 // Script-visible types
 // ---------------------------------------------------------------------------
 
-type PointerPosition = Arc<Mutex<(i64, i64)>>;
+#[derive(Clone, Copy, Default)]
+struct PointerTarget {
+    at: (i64, i64),
+    frame: Option<(u32, u32)>,
+}
+
+type PointerPosition = Arc<Mutex<PointerTarget>>;
 
 /// The lab handle every script receives (PRD §10.1).
 #[derive(Script)]
@@ -233,6 +239,8 @@ pub struct ScriptMatch {
     /// Center point, for `vm.mouse_move(m.cx, m.cy)`.
     pub cx: i64,
     pub cy: i64,
+    pub screen_width: i64,
+    pub screen_height: i64,
     /// Always empty for an image match.
     pub text: String,
 }
@@ -244,8 +252,8 @@ pub struct ScriptTextMatch {
     pub text: String,
 }
 
-impl From<vision::Match> for ScriptMatch {
-    fn from(m: vision::Match) -> Self {
+impl ScriptMatch {
+    fn new(m: vision::Match, (width, height): (u32, u32)) -> Self {
         let (cx, cy) = m.center();
         ScriptMatch {
             x: m.x as i64,
@@ -255,6 +263,8 @@ impl From<vision::Match> for ScriptMatch {
             score: m.score,
             cx: cx as i64,
             cy: cy as i64,
+            screen_width: width.into(),
+            screen_height: height.into(),
             text: String::new(),
         }
     }
@@ -355,7 +365,7 @@ fn find_in_frame<'a>(
             ),
         };
         if let Some(m) = vision::find_template(screen, template, opts) {
-            return Ok(Some(m.into()));
+            return Ok(Some(ScriptMatch::new(m, screen.dimensions())));
         }
     }
     Ok(None)
@@ -1138,7 +1148,10 @@ pub fn lab_module() -> Module {
             |h: &MachineHandle, x: i64, y: i64| -> Result<(), String> {
                 let display = h.display()?;
                 h.block(display.mouse_move(x, y)).map_err(estr)?;
-                *h.last_pointer.lock_recover() = (x, y);
+                *h.last_pointer.lock_recover() = PointerTarget {
+                    at: (x, y),
+                    frame: None,
+                };
                 Ok(())
             },
         )
@@ -1146,8 +1159,29 @@ pub fn lab_module() -> Module {
             "mouse_click",
             |h: &MachineHandle, button: &str| -> Result<(), String> {
                 let display = h.display()?;
-                let at = *h.last_pointer.lock_recover();
-                h.block(display.mouse_click(button, Some(at))).map_err(estr)
+                let target = *h.last_pointer.lock_recover();
+                h.block(display.click_at(button, Some(target.at), target.frame))
+                    .map_err(estr)
+            },
+        )
+        .method(
+            "mouse_click_match",
+            |h: &MachineHandle, m: ScriptMatch, button: String| -> Result<(), String> {
+                if !(0..m.screen_width).contains(&m.cx) || !(0..m.screen_height).contains(&m.cy) {
+                    return Err("match centre outside screen".into());
+                }
+                let target = PointerTarget {
+                    at: (m.cx, m.cy),
+                    frame: Some((
+                        u32::try_from(m.screen_width).map_err(estr)?,
+                        u32::try_from(m.screen_height).map_err(estr)?,
+                    )),
+                };
+                let display = h.display()?;
+                h.block(display.click_at(&button, Some(target.at), target.frame))
+                    .map_err(estr)?;
+                *h.last_pointer.lock_recover() = target;
+                Ok(())
             },
         )
         .method(
@@ -1155,7 +1189,10 @@ pub fn lab_module() -> Module {
             |h: &MachineHandle, x1: i64, y1: i64, x2: i64, y2: i64| -> Result<(), String> {
                 let display = h.display()?;
                 h.block(display.mouse_drag(x1, y1, x2, y2)).map_err(estr)?;
-                *h.last_pointer.lock_recover() = (x2, y2);
+                *h.last_pointer.lock_recover() = PointerTarget {
+                    at: (x2, y2),
+                    frame: None,
+                };
                 Ok(())
             },
         )
@@ -1685,8 +1722,7 @@ fn provision_dc(lab: Lab) {
     let k1 = dc.type_text("Password1!\n")
     match dc.wait_for_image("images/login.png", 120) {
         Ok(m) => {
-            let mv = dc.mouse_move(m.cx, m.cy)
-            let cl = dc.mouse_click("left")
+            let cl = dc.mouse_click_match(m, "left")
             lab.log("clicked")
         }
         Err(e) => lab.log(e),
@@ -1985,6 +2021,19 @@ fn main(vm: Machine) {{
     }
 
     #[test]
+    fn match_keeps_the_full_frame_size_for_a_region_click() {
+        let paths = [PathBuf::from("button.png")];
+        let screen = image::RgbImage::new(16, 8);
+        let mut templates = HashMap::from([(&paths[0], image::RgbImage::new(2, 2))]);
+        let opts = MachineHandle::match_opts(1.0, vec![6, 4, 2, 2]).unwrap();
+        let m = find_in_frame(&screen, &paths, &mut templates, &opts)
+            .unwrap()
+            .unwrap();
+        assert_eq!((m.cx, m.cy), (7, 5));
+        assert_eq!((m.screen_width, m.screen_height), (16, 8));
+    }
+
+    #[test]
     fn image_wait_reuses_references_across_frames_only() {
         let dir = tempfile::tempdir().unwrap();
         let paths = [dir.path().join("first.png"), dir.path().join("second.png")];
@@ -2153,10 +2202,10 @@ fn main(lab: Lab) {
     #[test]
     fn a_template_above_the_surface_ceiling_asks_for_a_newer_vmlab() {
         let err =
-            ensure_wscript_surface_supported("x86_64/win11@newer", Some(7.into())).unwrap_err();
+            ensure_wscript_surface_supported("x86_64/win11@newer", Some(8.into())).unwrap_err();
         assert_eq!(
             err,
-            "template `x86_64/win11@newer` records wscript surface 7, newer than this host's 6; \
+            "template `x86_64/win11@newer` records wscript surface 8, newer than this host's 7; \
              upgrade vmlab to use it"
         );
     }

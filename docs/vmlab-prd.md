@@ -353,6 +353,10 @@ Each VM block can express:
 
   `gpu.vram: std.ByteSize?` selects the host-visible shared-memory window per VM, default `4GiB`. Both hypervisors accept powers of two from `256MiB` through `256GiB`; validation refuses other sizes and any `vram` under `passthrough`. On QEMU it sets `hostmem=`; an explicit value on `virgl` also enables blob resources. On vmlab-hv it sizes the 64-bit BAR, shared-memory capability, and blob mapping bounds, with a PCI window above RAM large enough for alignment and the other BARs. KVM slots are consumed per mapped blob, not per aperture page. A guest address width too small for RAM and that window is refused. The setting takes effect on the next start, does not reserve physical host VRAM, and does not change the host Vulkan heap sizes Linux Venus reports. The current guest/win3d driver reads the capability length but clamps its blob allocator to 16 GiB. Accelerated-GPU online snapshots on vmlab-hv remain refused; the selected size is part of the machine-description digest checked at restore.
 
+  On vmlab-hv, if the guest places a VFIO BAR or the virtio-vga blob window
+  over guest RAM, RAM stays mapped and the VM keeps running. Direct mappings
+  for that BAR resume when the guest moves it to a valid address.
+
   An omitted `vram` preserves QEMU's existing virgl device without blob resources; an explicit value enables its host-visible window. The current guest/win3d KMD describes that window as a WDDM aperture segment. Its size does not directly set DXGI dedicated video memory or Windows's shared-system-memory budget. Reporting dedicated video memory requires a driver memory-segment implementation, including its backing and paging operations, rather than a larger BAR alone.
 
   The win3d KMD requires administrator access for timeout diagnostics, flip trace reads and trace controls. The installer package accepts only a non-trace KMD whose SHA-256 matches its build record. A thread waiting in the KMD for the host can end: the busy-resource escape waits alertable, and a control request gives up after 60 seconds. A DMA buffer that cannot be allocated or queued fails through the timeout and reset, without a bugcheck.
@@ -449,6 +453,8 @@ The attach is then QMP `device_add` of `usb-host` on `usbx.0`, pinned by `hostbu
 **Detach** (`machine.usb_detach`; `vmlab usb detach`; wscript `usb_detach`/`usb_detach_all`) resolves its selector against what the VM holds, not against the host — the device may already be gone — or takes every one with `--all`. It is QMP `device_del`, waiting for QEMU's `DEVICE_DELETED` naming the device. The tracking is dropped even when QEMU no longer knows the device, so a detach never leaves a phantom attachment.
 
 **Tracking is runtime only.** The lab daemon tracks attachments per VM in memory; nothing is persisted. A VM stop releases everything it held, with no per-device event — `vm.stopped` says it. Each attach and detach emits `usb.attached` / `usb.detached` carrying `vm`, `port`, `id` (`vid:pid`), `product` and `qdev_id`; a detach vmlab made on its own adds `reason`: `unplugged` or `restore`.
+
+**Return on exit.** On `quit`, guest power-off or a handled termination signal, vmlab-hv detaches the remaining host devices and attempts to reconnect their host drivers before exit, even if a control connection still holds the VM open.
 
 **Unplugged from the host.** QEMU keeps a `usb-host` device whose host device left: it detaches from the guest's bus, waits for a match to reappear, and emits no QMP event either way. So while any device is attached the lab daemon reads sysfs every 2 seconds, and an attachment whose port is empty, or holds a device with a different device number (a replug), is removed with `device_del` and reported as `usb.detached` with `reason = "unplugged"`. The watch stops once nothing is attached.
 
@@ -592,6 +598,7 @@ A failed variant build reports which variant failed and stops; the base and ever
 - Store key components must each match `[a-z0-9][a-z0-9._-]*`, contain at most 128 bytes and exclude `..`. This applies to installation, lookup and removal, including `rm --force`.
 - `vmlab template list / rm` manage the store. `list` shows each version's variants beneath it, the default marked and a stale one flagged; `rm <arch>/<name>@<version>` removes the version with all its variants, and `rm …#<variant>` removes that one variant (§6.6).
 - Surface 6 adds template-declared logins (§19.2), recorded in `template.wcl` even when there is no embedded first-boot script. Older metadata schemas reject the new `login` blocks before they can report a surface-version mismatch. Templates declaring logins therefore require a surface-6 host.
+- Surface 7 adds the matched screen dimensions and `mouse_click_match` (§10.3).
 - `vmlab template export` produces a single portable archive (qcow2 + metadata, and every variant's `variants/<variant>/disk.qcow2` with the full `template.wcl`); `vmlab template import` installs one, refusing any variant whose overlay is not the one its block's `sha256` names or whose `base_sha256` is not the archive's base — the offline/sneakernet sharing path.
   Import accepts up to 4096 files and directories, 8 MiB of `template.wcl`, 128 GiB per other file, 256 GiB total logical file size (including sparse holes) and 16 MiB of decompressed tar headers, extension records and padding.
 - The online sharing path is OCI registries (§6.4).
@@ -931,6 +938,7 @@ The substitution seam above is exercised by two opt-in eBPF fast-path tiers, sel
 
 - **afxdp** — VM NICs attach as TAP devices, inherited by QEMU or passed to vmlab-hv over its control socket, with a per-segment XDP program forwarding known non-isolated guest unicast tap-to-tap in-kernel. Broadcast, gateway-addressed, unknown, and isolated traffic punts to the daemon over a tagged host tap and traverses the userspace switch as before.
   The helper keeps each TAP down until it attaches XDP, installs a blackhole root qdisc to discard host stack transmissions and suppresses IPv6 link-local address generation. Failure at any step closes the queues without handing them to the daemon.
+  On release the helper clears every devmap slot still pointing to the TAP before closing its queue, even if the hypervisor keeps the TAP open. The daemon reuses the tag only after the helper confirms release.
 - **sockmap** — the stream-socket attachment is kept, but sk_skb programs splice known guest-to-guest unicast between the QEMU sockets in-kernel; everything else passes to the daemon's readers unchanged. Functionally validated but *measured slower* than the userspace fabric (af_unix redirects ride the kernel's psock backlog workqueue), so `auto` never selects it — it exists for explicit evaluation via `fastpath = "sockmap"`.
 - **userspace** — the fabric exactly as specified above; always the fallback.
 
@@ -991,7 +999,7 @@ Internet egress is provided by a **slirp/passt-style userspace NAT attached as a
 
 Combined with the no-NIC default (§5.2), the connectivity ladder is: nothing → `nat = true` shorthand → declared segments.
 
-**The host's loopback is not part of egress.** A flow leaves the NAT as a connection from the host itself, so the NAT refuses every new flow to `127.0.0.0/8` and `0.0.0.0/8`: a TCP connect gets a RST, UDP and ICMP are dropped. A service bound to loopback stays reachable from the host only. Two things on loopback remain reachable, both put there by the lab: its own host services (the `smbd` behind the gateway:445 redirect) and the target of a `redirect {}` (§9.9) the lab declares onto a loopback address, in the protocol and at the port the rule names. The host's interface addresses stay reachable, which is how a guest reaches a host-side service. Worktree isolation (§21.4) refuses those too.
+**The host's loopback is not part of egress.** A flow leaves the NAT as a connection from the host itself, so the NAT refuses every new flow to `127.0.0.0/8` and `0.0.0.0/8`: a TCP connect gets a RST, UDP and ICMP are dropped. A service bound to loopback stays reachable from the host only. Two things on loopback remain reachable, both put there by the lab: its own host services (each `smbd` TCP port is granted only to its machine's source MAC) and the target of a `redirect {}` (§9.9) the lab declares onto a loopback address, in the protocol and at the port the rule names. The host's interface addresses stay reachable, which is how a guest reaches a host-side service. Worktree isolation (§21.4) refuses those too.
 
 The userspace TCP engine treats a zero maximum segment size (MSS) in a guest SYN or SYN-ACK as an omitted option. It uses the segment's MTU to size outgoing data in that case.
 
@@ -1003,7 +1011,7 @@ A TCP forward holds at most 128 connections at once, and the TCP forwards of one
 
 The daemon waits up to ten seconds for a guest to answer a TCP forward's handshake. It retries the SYN five times at one-second intervals and accepts a reply until the deadline.
 
-A UDP forward tracks up to 128 peers, with at most 32 per source IP. Each source IP and port pair holds one gateway port until 60 seconds pass without traffic in either direction. The listener drops datagrams from new peers beyond either limit. If a peer's queue fills, the listener drops further datagrams from that peer until space opens and continues serving other peers.
+A UDP forward tracks up to 128 peers, with at most 32 per source IP. Each source IP and port pair holds one gateway port until 60 seconds pass without traffic in either direction. The listener drops datagrams from new peers beyond either limit. If a peer's queue fills, the listener drops further datagrams from that peer until space opens and continues serving other peers. After a receive error the listener waits 100 ms before retrying and warns only on the first consecutive failure.
 
 `host_port` may be omitted (`forward { to = "web:80" }`): the host port is then **automatic**. WCL has no int-or-string type, so leaving the field out is the only spelling. The lab daemon binds a free port (port 0) when it installs the forward and reports the port it got: `vmlab status` lists every installed forward in a `FORWARD HOST GUEST PROTO` table, marking an automatic port `(auto)`, `status --json` carries the same as the lab's `forwards` list (`machine`, `segment`, `host_port`, `guest`, `proto`, `auto`), and the `forward.installed` event names the bound port. A machine restart re-installs its forwards against the new lease, and an automatic one asks for the port it held first, falling back to a fresh one only when that port has been taken meanwhile; so the port is stable while that lab daemon runs, and may change after a full `vmlab down` (which ends the daemon) and `up`, or any other daemon restart. Duplicate detection (validation and the forward plan) applies to declared ports only. Two lab instances of one file (§3) use automatic ports; fixed ones collide.
 
@@ -1126,6 +1134,7 @@ m.delete_snapshot(name)
 m.send_keys("ctrl-alt-del")         # chords, QMP sendkey naming
 m.type_text(text)  m.type_text_paced(text, delay_ms)
 m.mouse_move(x, y)  m.mouse_click(button)  m.mouse_drag(...)
+m.mouse_click_match(match_result, button)
 ```
 
 Paced typing treats negative delays as zero and rejects delays above 365 days before sending input.
@@ -1156,7 +1165,7 @@ Both text waits include capture and OCR in one timeout. Even the first OCR resul
 
 Reference images are paths relative to the lab (convention: `images/` beside `vmlab.wcl`). Each image wait loads a reference on first use and reuses its decoded pixels until the call ends. Matching is normalised template matching with a finite similarity threshold from 0 to 1 inclusive (default 0.9). `Match` carries location + score, so a found image can anchor a relative mouse click. `TextMatch` carries only the matched text.
 
-Screenshots, OCR, image matching and their waits use the native frame protocol for every vmlab-hv display, including virgl and Vulkan. They wait for guest output as described in §11.1. Scripted pointer input uses the current display dimensions without waiting for guest pixels.
+Screenshots, OCR, image matching and their waits use the native frame protocol for every vmlab-hv display, including virgl and Vulkan. They wait for guest output as described in §11.1. Ordinary pointer input uses current display dimensions without waiting for guest pixels. An image `Match` carries the full capture's `screen_width` and `screen_height`. `mouse_click_match` scales its centre against those dimensions even after a resize. Subsequent clicks reuse that position until another move or drag. The guest may have rearranged its controls.
 
 **Guest agent**
 
@@ -1457,6 +1466,9 @@ started, then the first passing healthcheck (when declared) — and gates
 `depends_on` waves. When a healthcheck exits or times out, cinit kills
 any remaining probe processes, including children in separate sessions.
 An online restore clears the cached health verdict when the snapshot loads.
+After the container resumes, the daemon asks cinit to replay lifecycle events.
+If the request fails, the daemon logs a warning and completes the restore,
+including the clock policy and `snapshot.restored` event (§7.3).
 For a container with a healthcheck, health is unknown and `is_healthy()`
 returns false until cinit replays a verdict or reports a new one.
 Events `container.starting/ready/stopped/crashed/unhealthy`

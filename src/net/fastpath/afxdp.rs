@@ -242,8 +242,7 @@ impl SegmentXdp {
                 self.remove_nic(tag);
             } else {
                 self.engine.remove_mac(mac.0);
-                self.engine.release(ifindex);
-                self.free_tags.lock_recover().push(tag);
+                self.release_tag(tag, ifindex);
             }
             return Err(e);
         }
@@ -284,9 +283,17 @@ impl SegmentXdp {
         let nic = self.nics.lock_recover().remove(&tag);
         if let Some(nic) = nic {
             self.engine.remove_mac(nic.mac);
-            self.engine.release(nic.ifindex);
+            self.release_tag(tag, nic.ifindex);
         }
-        self.free_tags.lock_recover().push(tag);
+    }
+
+    fn release_tag(&self, tag: u32, ifindex: u32) {
+        match self.engine.release(ifindex) {
+            Ok(()) => self.free_tags.lock_recover().push(tag),
+            Err(error) => {
+                tracing::warn!(tag, ifindex, %error, "XDP release failed, reserving tag");
+            }
+        }
     }
 
     /// (forwarded, punted, dropped, injected) kernel counters.

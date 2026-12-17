@@ -13,6 +13,36 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use super::NatEngine;
+use crate::net::accept::AcceptErrors;
+
+async fn udp_receive(
+    errors: &mut AcceptErrors,
+    result: std::io::Result<(usize, SocketAddr)>,
+) -> Option<(usize, SocketAddr)> {
+    match result {
+        Ok(packet) => {
+            errors.accepted();
+            Some(packet)
+        }
+        Err(e) => {
+            errors.failed_operation("udp forward", "recv", &e).await;
+            None
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn udp_receive_pauses_after_each_error_only() {
+    let mut errors = AcceptErrors::default();
+    let start = tokio::time::Instant::now();
+    for _ in 0..2 {
+        let error = std::io::Error::other("receive failed");
+        assert!(udp_receive(&mut errors, Err(error)).await.is_none());
+    }
+    let packet = (0, SocketAddr::from(([127, 0, 0, 1], 1234)));
+    assert_eq!(udp_receive(&mut errors, Ok(packet)).await, Some(packet));
+    assert_eq!(start.elapsed(), crate::net::accept::PAUSE * 2);
+}
 
 /// Spawners tying host sockets to guest endpoints via a [`NatEngine`].
 pub struct PortForwarder;
@@ -84,7 +114,7 @@ impl PortForwarder {
         guest_port: u16,
     ) {
         info!(addr = ?listener.local_addr().ok(), %guest_ip, guest_port, "tcp forward up");
-        let mut errors = crate::net::accept::AcceptErrors::default();
+        let mut errors = AcceptErrors::default();
         let own = Arc::new(Semaphore::new(MAX_TCP_PER_FORWARD));
         // Whether the last connection was refused, so that a run of
         // refusals is one warning.
@@ -178,13 +208,11 @@ impl PortForwarder {
         let sock = Arc::new(sock);
         let mut remotes: HashMap<SocketAddr, mpsc::Sender<Vec<u8>>> = HashMap::new();
         let mut buf = vec![0u8; 65535];
+        let mut errors = AcceptErrors::default();
         loop {
-            let (n, from) = match sock.recv_from(&mut buf).await {
-                Ok(r) => r,
-                Err(e) => {
-                    warn!(error = %e, "udp forward: recv failed");
-                    continue;
-                }
+            let Some((n, from)) = udp_receive(&mut errors, sock.recv_from(&mut buf).await).await
+            else {
+                continue;
             };
             let tx = match remotes.get(&from) {
                 Some(tx) if !tx.is_closed() => tx.clone(),

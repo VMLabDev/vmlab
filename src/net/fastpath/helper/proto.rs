@@ -55,7 +55,7 @@ pub(crate) enum Request {
         tag: u32,
         flags: u32,
     },
-    /// Forget a tap: drop its port config and the helper's queue.
+    /// Clear the tap's devmap slots and port config, then drop the helper's queue.
     XdpRelease {
         engine: u32,
         ifindex: u32,

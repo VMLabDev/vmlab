@@ -132,6 +132,23 @@ impl Routes {
     }
 }
 
+// A guest can move a BAR through RAM while programming its two dwords.
+// Disable direct access for the entire BAR, including sparse mmap areas.
+fn direct_bar_base(memory: &GuestMemory, base: Option<u64>, size: u64) -> Option<u64> {
+    use vm_memory::{GuestMemoryBackend, GuestMemoryRegion};
+    let base = base?;
+    let end = base.checked_add(size)?;
+    if base < 0x80000000
+        || end > 0xfec00000 && base < 1 << 32
+        || memory
+            .iter()
+            .any(|r| base <= r.last_addr().0 && r.start_addr().0 < end)
+    {
+        return None;
+    }
+    Some(base)
+}
+
 struct Mapping {
     bar: u8,
     offset: u64,
@@ -490,8 +507,9 @@ impl Backend for Host {
     }
 
     fn map(&mut self, bar: u8, base: Option<u64>, traps: &[(u64, u64)]) -> Result<(), String> {
+        let size = self.device.get_region_size(u32::from(bar));
+        let base = direct_bar_base(&self.domain.memory, base, size);
         if !self.mapped_bars.contains(&bar) {
-            let size = self.device.get_region_size(u32::from(bar));
             let flags = self.device.get_region_flags(u32::from(bar));
             if flags & VFIO_REGION_INFO_FLAG_MMAP != 0 {
                 let mut areas = vec![(0, size & !4095)];
@@ -544,22 +562,6 @@ impl Backend for Host {
         for mapping in &mut self.mappings {
             if mapping.bar != bar || mapping.bases == [base; 2] {
                 continue;
-            }
-            if let Some(base) = base {
-                let end = base
-                    .checked_add(self.device.get_region_size(u32::from(bar)))
-                    .ok_or("VFIO BAR overflow")?;
-                use vm_memory::{GuestMemoryBackend, GuestMemoryRegion};
-                if base < 0x80000000
-                    || end > 0xfec00000 && base < 1 << 32
-                    || self
-                        .domain
-                        .memory
-                        .iter()
-                        .any(|r| base <= r.last_addr().0 && r.start_addr().0 < end)
-                {
-                    return Err("VFIO BAR overlaps RAM or platform MMIO".into());
-                }
             }
             // SAFETY: the BAR mmap is live until all slots are removed.
             mapping.register(base, |region| unsafe {
@@ -864,6 +866,43 @@ pub(crate) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_over_high_ram_removes_both_slots_until_relocated() {
+        let high = 1 << 32;
+        let memory = GuestMemory::from_ranges(&[(vm_memory::GuestAddress(high), 8192)]).unwrap();
+        let place = |base| direct_bar_base(&memory, Some(base), 8192);
+        let mut mapping = Mapping {
+            bar: 0,
+            offset: 4096,
+            size: 4096,
+            host: 0,
+            slot: 64,
+            bases: [Some(high + 16384); 2],
+        };
+        let mut changes = Vec::new();
+        for base in [high, high + 8192] {
+            mapping
+                .register(place(base), |region| {
+                    changes.push((region.slot, region.guest_phys_addr, region.memory_size));
+                    Ok(())
+                })
+                .unwrap();
+        }
+        let smm = (1 << 16) | 64;
+        assert_eq!(
+            changes,
+            [
+                (64, 0, 0),
+                (smm, 0, 0),
+                (64, high + 12288, 4096),
+                (smm, high + 12288, 4096),
+            ]
+        );
+        assert_eq!(place(0x8000_0000), Some(0x8000_0000));
+        assert_eq!(place(0xfec0_0000), None);
+        assert_eq!(place(u64::MAX - 8191), None);
+    }
 
     #[test]
     fn bar_cleanup_retries_only_the_slot_that_remains_registered() {

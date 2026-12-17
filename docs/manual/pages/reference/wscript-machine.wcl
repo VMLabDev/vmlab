@@ -26,7 +26,7 @@ page ref_ws_machine {
     `state`, `is_ready`, `wait_ready`, `is_healthy`, `agent_answering`,
     `boot_id`, `wait_rebooted`, `wait_shutdown`, `ip`, `ip_nic`. Snapshots: `snapshot`, `restore`,
     `restore_discarding_workspace`, `snapshots`, `delete_snapshot`. Input:
-    `send_keys`, `type_text`, `type_text_paced`, `mouse_move`, `mouse_click`,
+    `send_keys`, `type_text`, `type_text_paced`, `mouse_move`, `mouse_click`, `mouse_click_match`,
     `mouse_drag`. Screen: `screenshot`, `wait_for_image`,
     `wait_for_image_opts`, `wait_for_any`, `find_image`, `ocr`, `ocr_region`,
     `ocr_opts`, `wait_for_text`, `wait_for_text_opts`. Guest agent: `exec`, `exec_timeout`, `copy_to`,
@@ -667,7 +667,7 @@ SRC
   }
   p <<DOC
     Presses and releases the button with a short pause between, at the
-    position of the last successful `Machine.mouse_move` or `Machine.mouse_drag`
+    position of the last successful `mouse_move`, `mouse_click_match` or `mouse_drag`
     on this machine in this run. The initial position is (0, 0). It fails on a
     machine without a display and on an unknown button name.
   DOC
@@ -679,6 +679,15 @@ fn main(lab: Lab) {
 }
 SRC
   }
+
+  h2 "Machine.mouse_click_match"
+  p "Click the centre of an image match with the left, middle or right button."
+  code wscript { source = "fn mouse_click_match(self, m: Match, button: string) -> Result[unit, string]" }
+  p <<DOC
+    The click uses the full screen size saved in the match, even when the
+    search covered only a region. A resize preserves the relative position.
+    Search again if the controls have moved. Added in surface 7.
+  DOC
 
   h2 "Machine.mouse_drag"
   p "Press the left button at one point, drag to another, and release."
@@ -827,7 +836,7 @@ SRC
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.find_image("images/update-prompt.png") {
-        Ok(Some(m)) => { let mv = dc.mouse_move(m.cx, m.cy) let cl = dc.mouse_click("left") }
+        Ok(Some(m)) => { let cl = dc.mouse_click_match(m, "left") }
         Ok(None) => lab.log("no prompt"),
         Err(e) => lab.log(e),
     }

@@ -83,11 +83,11 @@ impl SmbRoute {
                     ip: std::net::Ipv4Addr::LOCALHOST,
                     port: Some(port),
                 },
-                proto: None,
+                proto: Some(crate::config::model::L4Proto::Tcp),
                 span: (0, 0),
             },
         );
-        self.services.expose_host_service(port);
+        self.services.expose_host_service(mac, port);
         self.active = Some((id, port));
     }
 

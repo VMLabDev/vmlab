@@ -93,6 +93,18 @@ impl Input for HvDisplay {
         self.send(move |input| input.pointer_to(x, y)).await
     }
 
+    async fn pointer_in_frame(&self, x: u32, y: u32, width: u32, height: u32) -> Result<()> {
+        self.send(move |input| {
+            input.send(&[Message::PointerAbs {
+                x,
+                y,
+                width,
+                height,
+            }])
+        })
+        .await
+    }
+
     async fn button(&self, button: &str, down: bool) -> Result<()> {
         let bit = button_bit(button)?;
         self.send(move |input| input.button(bit, down)).await
