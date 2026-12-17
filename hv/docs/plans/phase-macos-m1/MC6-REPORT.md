@@ -521,3 +521,341 @@ names of the three properties), `iokit/Kernel/IONVRAMCHRPHandler.cpp`
 header of a bank, its checksum and its Adler-32) and
 `iokit/Kernel/IONVRAMV3Handler.cpp` (the test for the other form of a
 store). Nothing was copied.
+
+# MC6c: what AppleImage4 reads of the boot manifest nodes (Q8, O1)
+
+The report of card #2706: option O1 of Q8 above, a measurement only. It
+fills nothing. Every fact is *measured* on helios on 2026-12-17/18, as the
+account vmlab, by the checklist F5, in the work folder `b2706`, with the
+boot set and the description of MC6 and the guest trace of MC6b.
+
+By V6 and MD10 this section holds node and property names, sizes, counts,
+offsets and lines of the kernel's own output. It holds no value of a
+property. No Apple binary was disassembled or changed (MD2, MD3). A name
+below is a string that the running guest loaded while it looked for it
+(T8), set beside the open texts. The trace lines stay on helios under
+`/home/vmlab/src/stc/b2706` (F4, C2).
+
+**The scratch build.** The measurement ran on a build that was never
+pushed and is removed: a detached worktree of the branch of MC6b under
+`b2706/src` with four changes that only observe or that the card allows
+for the measurement. E1: the trace lines go to a file (the log of
+vmlab-hv stops at 64 MiB). E2: the copy of the device tree is a region of
+the trace, and each load from it gives a line for the whole run. E3: from
+the first read of one tree offset on, every load gives a line. E4: a
+property named on the environment is added to the filled tree, used for
+one name only, to see what the guest reads after the name it misses. The
+card's branch holds none of them. The diff is kept as
+`b2706/scratch.diff`.
+
+## The result in short
+
+- **The start of the kext demands one property of the boot manifest:
+  `BNCH` in `/chosen/manifest-properties`.** Every other name that it asks
+  for before and after is either in the filled tree or is missed without a
+  stop.
+- **With `BNCH` there, the start passes.** In the scratch run a `BNCH` of
+  48 bytes of zeros was read whole, and the kext went on. The kernel then
+  loaded AMFI, Sandbox and Quarantine and reached a new stop in open code
+  of XNU, in the loader of the trust cache region, which is a matter of our
+  boot stage and not of the manifest.
+- **The demand that ST3 is about is not at this place.** After `BNCH` the
+  kext asks `/chosen/asmb` for `lp-spih`, which by T6 is the hash of the
+  manifest of B4 that the kernel compares later. Our tree does not have it,
+  and the kext's start does not stop on that.
+- **The restore tree holds the manifest nodes as empty slots.** The two
+  property nodes have 50 placeholder properties each and no manifest tag.
+  The other manifest nodes have a name and a phandle only.
+
+## The runs
+
+| Run | Build | What it records | Result |
+|---|---|---|---|
+| a1 | MC6b | the rings at the block that calls `panic` (`at=__TEXT_EXEC+0x1247e08,span=0x80`), 400,000 loads | the panic of MC6b. The log was cut at 64 MiB before the tree reads |
+| a2 | scratch E1 | the same trigger, 3,000,000 loads to a file | the panic. The kext's start is the last 20,000 blocks |
+| a3 | scratch E1, E2 | every load from the tree of the whole run | the panic. 1,032,250 loads from the tree in 216,235,152 blocks |
+| b1 | scratch E4 | `BNCH`, 48 bytes of zeros, added to `/chosen/manifest-properties` | no panic of AppleImage4. The stop in the trust cache loader |
+| b2 | scratch E2, E4 | as b1, every load from the tree | the same stop. `BNCH` read 6,476,587 blocks before it |
+| b3 | scratch E3, E4 | as b1, the 1,500,000 loads after the read of `BNCH` | the same stop |
+
+How a name is told apart. The kext reads the tree in two ways, and the
+trace shows both. Way 1, the registry of IOKit: the kext loads the path
+and the name from its own text, and where the property exists it then
+loads the value's bytes from the copy of the tree (IOKit's objects point
+into the tree). A name that is loaded and followed by no load of a value,
+in a node that does not have it, is a miss. Way 2, the flat tree: a walk
+that compares the wanted name with each property name of the node, which
+is `SecureDTLookupEntry` and `SecureDTGetProperty` of T3
+(`pexpert/gen/device_tree.c`). A walk that reaches the last name without
+a whole match is a miss. "In the tree" below means the filled tree as the
+run left it in RAM, parsed by the flat format that T3 reads
+(`pexpert/pexpert/device_tree.h`).
+
+## What the kext reads before the panic (run a2)
+
+In order. All of it is in the last 20,000 blocks before the call to
+`panic`, after the kext's segments are walked.
+
+| Code | Node | Name | In the tree | What the kext did |
+|---|---|---|---|---|
+| N1 | `/chosen` | `use-ddi-secure-boot` | no | asked, missed, went on (asked twice) |
+| N2 | `/chosen` | `crypto-hash-method` | yes, 9 bytes | read whole, then compared with the strings `sha1` and `sha2-384` of its text (twice) |
+| N3 | `/chosen/asmb` | `lp-smb0` | no | asked, missed, went on |
+| N4 | `/chosen/asmb` | `lp-smb1` | no | asked, missed, went on |
+| N5 | `/chosen` | `chip-epoch` | no | asked, missed, went on |
+| N6 | `/chosen` | `board-id` | yes, 4 bytes | read whole |
+| N7 | `/chosen` | `chip-id` | yes, 4 bytes | read whole |
+| N8 | `/chosen` | `security-domain` | no | asked, missed, went on |
+| N9 | `/chosen` | `unique-chip-id` | yes, 8 bytes | read whole |
+| N10 | `/chosen` | `certificate-production-status` | yes, 4 bytes | read whole |
+| N11 | `/chosen` | `certificate-security-mode` | yes, 4 bytes | read whole |
+| N12 | `/chosen` | `effective-production-status-ap` | yes, 4 bytes | read whole |
+| N13 | `/chosen` | `effective-security-mode-ap` | yes, 4 bytes | read whole |
+| N14 | `/chosen` | `internal-use-only-unit` | no | asked, missed, went on |
+| N15 | `/chosen` | `engineering-use-only-unit` | no | asked, missed, went on |
+| N16 | `/chosen` | `research-enabled` | no | asked, missed, went on |
+| N17 | `/chosen` | `esdm-fuses` | no | asked, missed, went on |
+| N18 | `/chosen` | `chip-id`, `unique-chip-id` | yes | read whole again, and written out as hexadecimal text |
+| N19 | `/chosen` | `mix-n-match-prevention-status` | yes, 4 bytes | read whole |
+| N20 | `/chosen/manifest-properties` | `BNCH` | no | way 2: the walk compared the first byte of all 52 names, no match, then `panic` |
+
+N1 to N19 go through the registry (way 1). N20 alone goes through the flat
+tree: the lookup of the path walks 45 of the 84 names of `/chosen` and 33
+of the 52 names of `/chosen/manifest-properties` for `name`, and then the
+walk for the wanted name. In run a2 only the first byte of the wanted
+name, `B`, is compared, as MC6b saw. That the name is `BNCH` is measured
+in run b2: with a property of that name in the node, the walk compares
+the five bytes of the name to its end and stops there.
+
+This list differs from the order that MC6b gave from its shorter ring
+(`chip-epoch` and `board-id` first). A load of 16 bytes at the start of
+one string of the kext's text also covers the end of the string before
+it, so the shorter record named a neighbour for some lookups. The order
+here is from the loads that start at the string.
+
+## The manifest and nonce nodes in the filled tree
+
+| Node | Properties | What they are |
+|---|---|---|
+| `/chosen/manifest-properties` | 52 | `name`, `AAPL,phandle`, and 50 placeholders: `UnusedIntegerProperty0` to `19` (8 bytes each), `UnusedBooleanProperty0` to `19` (4 bytes), `UnusedStringProperty0` to `9` (64 bytes) |
+| `/chosen/manifest-object-properties` | 52 | the same 52 names and sizes |
+| `/chosen/boot-object-manifests` | 2 | `name`, `AAPL,phandle` |
+| `/chosen/secure-boot-hashes` | 2 | `name`, `AAPL,phandle` |
+| `/chosen/asmb` | 2 | `name`, `AAPL,phandle` |
+| `/chosen/iBoot` | 6 | `name`, `AAPL,phandle`, `load-kernel-start`, `debug-wait-start`, `start-time`, `populate-registry-time` (4 bytes each) |
+| `/iboot-syscfg/manifest-entitlements` | 2 | `name`, `AAPL,phandle` |
+| `/chosen` | 84 | among them `boot-manifest-hash` (48 bytes, as the file has it, V3f pending), `boot-nonce` (8 bytes), `crypto-hash-method` (9), `image4-supported` (0), `allow-ap-nonce-retrieval` (0), `apfs-preboot-uuid` (38) |
+
+So the tree of a restore image has no manifest tag and no local policy
+property at all. The 50 placeholders of each property node, in three
+sizes, are the room that the loader has for them. That iBoot renames a
+placeholder to a tag and writes its value is *inferred* from these names
+and from T3's reads of tags in the node (below). No text that was read
+says it.
+
+Over the whole run a3, up to the panic, the code around the kext did
+this with these nodes:
+
+- No value of a property of `manifest-properties`,
+  `manifest-object-properties`, `boot-object-manifests`,
+  `secure-boot-hashes`, `asmb` or `iBoot` is read by a lookup. Their
+  `name` is read by path lookups. One pass of IOKit over every node, at
+  0.18 of the run, reads the values of about half of the properties of
+  each node (24 of 52 in the two property nodes) while it builds the
+  registry.
+- `/chosen/manifest-properties` is walked to its last name with no match
+  ten times between 0.029 and 0.055 of the run, before IOKit. The wanted
+  name was not recorded for these walks. Nine of them are part of passes
+  that walk every child of `/chosen` to its last name in the same way. One
+  stands between two walks of `/chosen/asmb`, which is the order of T3's
+  `bsd/kern/kern_csr.c`: `lp-sip0` of `/chosen/asmb`, then `iuos` of
+  `/chosen/manifest-properties`, then `lp-sip1`.
+- `/chosen` `boot-nonce` is never read, in any run, up to the last stop
+  reached.
+- Of the 84 properties of `/chosen`, the value of 47 is read at some time.
+  Before IOKit's pass these are `debug-enabled`, `firmware-version`,
+  `unique-chip-id`, `dram-vendor-id`, `csr-allow-device-configuration`,
+  `random-seed`, `consistent-debug-root`, `embedded-panic-log-size`,
+  `effective-production-status-ap`, `dram-base`, `dram-size`,
+  `osenvironment`, `ephemeral-storage` and `use-recovery-securityd`.
+
+## What the open texts say of the names
+
+| Name | Text | What it holds, as names and sizes |
+|---|---|---|
+| `BNCH` | T3 `EXTERNAL_HEADERS/img4/nonce.h`, `bsd/kern/code_signing/ppl.c`, `xnu.c` | The tag of the nonce in a signing request for a manifest. AppleImage4 keeps a "BNCH shadow" in memory that the lockdown protects, and validates the nonce when it evaluates a manifest. The size is not in T3. The kext read 48 bytes, the size of the hash that `crypto-hash-method` names. |
+| `/chosen/manifest-properties` | T3 `bsd/kern/kern_csr.c` | The node where the kernel looks up a tag of the boot manifest by its four letters (`iuos`, a boolean). |
+| `/chosen/asmb` | T3 `bsd/kern/kern_csr.c`, T1 "Apple Silicon Boot Flow", T6 "Contents of a LocalPolicy file" | The node of the local boot policy. The kernel reads `lp-sip0` (a 64-bit number), `lp-sip1`, `lp-sip2`: the policy's key behind the prefix `lp-`. |
+| `lp-smb0`, `lp-smb1` | T1, T6 | Booleans of the local policy: reduced security, permissive security. Absent means full security. |
+| `lp-spih` | T6 | `spih`: 48 bytes, the SHA-384 of the Cryptex1 Image4 manifest. T6: when macOS starts, XNU and the Page Protection Layer ensure that the hash of that manifest matches what iBoot published from this field. This is B4. |
+| `love` | T1, T6 (older editions, `losv` in the current one) | A key of the local policy: the OS version that the policy is made for. The kext asks for it in `manifest-properties`. |
+| `boot-manifest-hash` | T3 `bsd/kern/kern_sysctl.c`, `iokit/bsddev/IOKitBSDInit.cpp` | Under `/chosen`: the hash of the boot manifest, which also names the directory of the boot objects on the preboot volume. 48 bytes in the tree. |
+| `boot-object-manifests`, `secure-boot-hashes` | T3 `iokit/Kernel/IOHibernateIO.cpp` | The two nodes that a wake from hibernation may replace. Nothing else in T3 reads them. |
+| `internal-use-only-unit`, `engineering-use-only-unit`, `mix-n-match-prevention-status`, `research-enabled`, `effective-production-status-ap` | T3 `EXTERNAL_HEADERS/img4/chip.h`, `runtime.h`, `pexpert/arm/pe_init.c`, `osfmk/arm64/cpu.c`, `kern_csr.c` | Properties of the chip's security state, each a boolean or a 32-bit number of `/chosen`. V3e. |
+| `use-ddi-secure-boot`, `chip-epoch`, `security-domain`, `esdm-fuses`, `certificate-production-status`, `certificate-security-mode`, `effective-security-mode-ap`, `crypto-hash-method` | none of T1, T3, T6 | Not found in the texts read. Four of them are in the tree. |
+
+T1 says nothing of `/chosen/manifest-properties` or of `BNCH`. "The
+relation of `BNCH` to `/chosen` `boot-nonce`" (the hash of the nonce) is
+*from memory* and is not in a text that was read.
+
+## What the kext reads after `BNCH` (scratch runs b1 to b3)
+
+With E4 the filled tree has one more property: `BNCH` in
+`/chosen/manifest-properties`, 48 bytes of zeros. Nothing else differs.
+
+| Code | Node | Name | In the tree | What the kext did |
+|---|---|---|---|---|
+| S1 | `/chosen/manifest-properties` | `BNCH` | scratch, 48 bytes | the walk matched the whole name, and the 48 bytes were read in six loads of 8 |
+| S2 | `/chosen` | `boot-manifest-hash` | yes, 48 bytes | read whole (way 1), 461 blocks after S1 |
+| S3 | `/chosen/manifest-properties` | `love` | no | asked, missed, went on |
+| S4 | `/chosen/asmb` | `lp-spih` | no | asked, missed (way 1). Then a walk of the two names of the node for a name that starts with `l` (way 2), no match. Went on |
+| S5 | `/chosen` | `apfs-preboot-uuid` | yes, 38 bytes | read whole |
+
+After S5 the kext formats values as text and walks its segments again,
+and its start ends. The kernel's log of run b1, after the version line of
+the kext:
+
+```
+calling mpo_policy_init for AppleImage4
+Security policy loaded: AppleImage4 sysctl hook (AppleImage4)
+AppleImage4: failed to read nvram property: oblit-inprogress: 2
+AppleImage4: failed to read nvram property: 40A0DDD2-77F8-4392-B4A3-1E7304206516:nonce-seeds: 2
+AppleImage4: nonce manager: error reading seeds: 2
+AppleImage4: nonce manager: nonce blob has unexpected length: version = 0, actual = 0, minimum = 266
+explicit BNCH-shadow-set not required for the PPL
+AMFI: UDID enforcement enabled
+Security policy loaded: Apple Mobile File Integrity (AMFI)
+Security policy loaded: Seatbelt sandbox policy (Sandbox)
+Security policy loaded: Quarantine policy (Quarantine)
+initialized PPL provisioning profile data
+attempting to load 2 external trust cache modules
+```
+
+So the kext also asks the NVRAM for two variables, `oblit-inprogress` and
+`nonce-seeds` of the system GUID (T3 `iokit/Kernel/IONVRAM.cpp` names
+`nonce-seeds` as a kernel-only variable). The empty store of V3g has
+neither, and the kext goes on. The line with `BNCH-shadow-set` is T3's
+`ppl_image4_set_bnch_shadow` (`bsd/kern/code_signing/ppl.c`): the kext
+hands the shadow to the kernel's monitor interface.
+
+From the end of the kext's start to the next stop (run b2, the tree
+only), these values are read, by code that the record does not name:
+`/chosen` `boot-type` (12 bytes), `osenvironment` (32), `/product`
+`ephemeral-data-mode` (4), `udid-version` (4), `/chosen`
+`amfi-allows-trust-cache-load` (4), `amfi-exec-req-tc` (4), and
+`/chosen/memory-map` `TrustCache` (16). No further property of a manifest
+node is read.
+
+**The stop after it, in the scratch runs only.** The kernel panics with
+`trust cache module begins after segment ends` (caller `Kernel text exec
+base + 0x511830`). By T3 (`bsd/kern/kern_trustcache.c`) the kernel takes
+the region that `/chosen/memory-map` `TrustCache` names as a table: a
+count of modules, then one offset for each, then the modules, and it
+panics where an offset is at or past the region's end. Our boot stage
+writes the user's trust cache file into the region without that table
+(M7, V3a). This is a fault of our stage that open source describes. It
+is not a manifest question, and it is not fixed here: the card's branch
+holds the report only, and the boot does not reach this place without
+`BNCH`.
+
+Not measured: whether the kext accepts a `BNCH` of another size, and
+what a later evaluation of a manifest does with the shadow. No manifest
+was evaluated up to the stop reached.
+
+## The recommendation for Q8
+
+What the measurement shows for the decision:
+
+- **F1.** The kext's start demands the presence of `BNCH` and nothing
+  else of the manifest. It did not compare the 48 bytes with anything
+  before it went on: zeros passed.
+- **F2.** The properties whose purpose is to lower the security of the
+  machine, `lp-smb0` and `lp-smb1`, are asked for and are absent in our
+  tree. Absent is the state of full security by T1 and T6, and it is
+  true of our machine. They must stay absent (ST5).
+- **F3.** The check of B4 is ahead and is untouched: `lp-spih` is what
+  the kernel compares the Cryptex1 manifest with (T6), and by T3 the
+  `BNCH` shadow is what a manifest's nonce is validated against. A
+  `BNCH` of ours makes neither check pass. No manifest that Apple signed
+  can carry a nonce of ours.
+- **F4.** Past the kext the next stop is ours (the trust cache table),
+  and the boot cannot reach it without `BNCH`.
+
+The options of Q8, with the risk to ST3 and ST5 of each:
+
+- **O2, narrowed: fill `BNCH` alone.** One property of 48 bytes in
+  `/chosen/manifest-properties`, a value of ours, marked TR, and no other
+  manifest or policy property. *ST5:* low by F1 and F3. It turns no check
+  off that was measured: the kext stores the value, and every later
+  evaluation still runs against it and fails against a manifest that does
+  not exist. It is still a statement that a boot manifest with this nonce
+  hash was verified, which our stage did not do, so only the operator can
+  allow it. *ST3:* not answered and not hidden. The stop of B4 stays
+  where MS4 measures it, and it may then show as a nonce or hash mismatch
+  and not as a missing manifest. **Recommended**, because MQ7 asks to
+  decide ST3 when MS4 has measured it, and MS4 cannot be reached at 3.3 s
+  of kernel time. The value: by F1 any 48 bytes pass the start. The card
+  that fills it should derive it from a nonce of ours by a relation that a
+  public text gives, and say so, and not use zeros that could be read as
+  a wildcard.
+- **O2, wide: fill the policy too** (`lp-spih`, `love`, `lp-smb0`,
+  `lp-smb1`). *ST5:* high for `lp-smb0` and `lp-smb1`, which exist to
+  lower checks. *ST3:* high for `lp-spih`: a value of ours there would be
+  the hash that the kernel compares the manifest of B4 with, which is the
+  answer that the design does not build. **Not recommended.** The kext
+  does not demand any of them.
+- **O3. Stop until MC11 and MQ7.** *ST5, ST3:* none. The cost: the path
+  stays at the kext's start, the trust cache fault of our stage stays
+  unmeasured by a boot, and MQ7 has no measurement of B4 to decide on.
+
+If the operator allows the narrowed O2, two cards follow: the fill of
+`BNCH` (V3f, size S, with the made-up-tree test of the row), and the
+trust cache table of the boot stage (M7, by T3, size S, testable with a
+made-up trust cache without `BNCH`).
+
+## The tool
+
+The guest trace of MC6b did the work. Its one limit found here is in
+`hv/docs/guest-trace.md` now: the log of vmlab-hv stops at 64 MiB, which
+is about 400,000 lines of rings, so longer rings are cut. A later card
+that needs longer rings, or a record of the whole run for one region,
+can take E1 to E3 of `b2706/scratch.diff` as a start. They are not in the
+tree because this card's branch holds the report only.
+
+## F5 step 2, and the handling of the files
+
+Before the work: `git status --porcelain` of the card's checkout was
+empty and `just ci::apple-assets` passed (38 tests). After the last run
+the scratch worktree and its build are removed, and no `vmlab-hv` of the
+work folder runs. The same two checks after the work are in the card's
+report beside `just ci::check`. The four files of the boot set (mode
+0400, in a folder of mode 0700), the runs, the tools and the scratch diff
+stay under `/home/vmlab/src/stc/b2706`.
+
+One slip, said plainly: a command of this card that was meant to print
+the kernel's log lines of run b1 read the wrong hit of a RAM search and
+printed about 30 short string constants of the AppleImage4 kext (error
+texts and section names) into the worker's session, which is off helios.
+None of them is in this report, in the repo or on the card. The command
+that followed printed only lines with the kernel log's time stamp.
+
+## Questions for the operator (MC6c)
+
+- **Q8** stays open for the operator, with the measurement above. The
+  recommendation is the narrowed O2: `BNCH` alone.
+
+## Sources read (MC6c)
+
+T3 (`xnu-8796.141.3`), for facts only: `bsd/kern/kern_csr.c` (the reads
+of `/chosen/asmb` and `/chosen/manifest-properties`),
+`EXTERNAL_HEADERS/img4/nonce.h`, `chip.h` and `runtime.h`,
+`bsd/kern/code_signing/ppl.c` and `xnu.c` (the BNCH shadow),
+`bsd/kern/kern_trustcache.c` (the table of the trust cache region),
+`bsd/kern/kern_sysctl.c` and `iokit/bsddev/IOKitBSDInit.cpp`
+(`boot-manifest-hash`), `iokit/Kernel/IOHibernateIO.cpp` (the two nodes),
+`iokit/Kernel/IONVRAM.cpp` (`nonce-seeds`), `pexpert/gen/device_tree.c`
+and `pexpert/pexpert/device_tree.h` (the flat tree and its walk). T1 at `91f1406`: `docs/fw/boot.md` (the keys of the
+local policy). T6: "Contents of a LocalPolicy file for
+a Mac with Apple silicon" of the Apple Platform Security guide, the web
+page read on 2026-12-17 (`spih`, `smb0`, `smb1`, `losv`). Nothing was
+copied.
