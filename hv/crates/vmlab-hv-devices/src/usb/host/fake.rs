@@ -24,6 +24,8 @@ use super::sys;
 /// Everything the fake remembers, for assertions.
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct FakeCalls {
+    /// Release and connect counts at each physical reset.
+    pub resets: Vec<(usize, usize)>,
     pub claims: Vec<u8>,
     pub releases: Vec<u8>,
     pub connects: Vec<u8>,
@@ -86,6 +88,7 @@ struct Shared {
     /// Tags ready to reap and injected ioctl errors, in order.
     completed: VecDeque<io::Result<usize>>,
     lost: bool,
+    unbound: Vec<u8>,
     claim_fails: Vec<u8>,
     /// The descriptor blob served instead of [`FAKE_DESCRIPTORS`].
     descriptors: Option<Vec<u8>>,
@@ -173,6 +176,21 @@ impl FakeUsbFs {
         let fake = Self::new();
         fake.shared().lock().descriptors = Some(descriptors);
         fake
+    }
+
+    pub fn with_sparse_interfaces() -> Self {
+        let mut descriptors = FAKE_DESCRIPTORS.to_vec();
+        // Interface 0 has two alternate settings, interface 1 has one.
+        descriptors[29] = 3;
+        descriptors[52] = 7;
+        descriptors[68] = 3;
+        let fake = Self::new();
+        fake.shared().lock().descriptors = Some(descriptors);
+        fake
+    }
+
+    pub fn unbind(&self, interface: u8) {
+        self.shared().lock().unbound.push(interface);
     }
 
     fn shared(&self) -> &Mutex<Shared> {
@@ -447,7 +465,7 @@ impl UsbFs for FakeUsbFs {
         Ok(0)
     }
 
-    fn claim_interface(&self, interface: u8) -> io::Result<()> {
+    fn claim_interface(&self, interface: u8) -> io::Result<bool> {
         let mut shared = self.shared().lock();
         if shared.lost {
             return Err(Self::errno(libc::ENODEV));
@@ -456,6 +474,16 @@ impl UsbFs for FakeUsbFs {
             return Err(Self::errno(libc::EBUSY));
         }
         shared.calls.claims.push(interface);
+        let bound = !shared.unbound.contains(&interface);
+        if bound {
+            shared.unbound.push(interface);
+        }
+        Ok(bound)
+    }
+
+    fn reset_device(&self) -> io::Result<()> {
+        let calls = &mut self.shared().lock().calls;
+        calls.resets.push((calls.releases.len(), calls.connects.len()));
         Ok(())
     }
 
@@ -465,7 +493,9 @@ impl UsbFs for FakeUsbFs {
     }
 
     fn connect_interface(&self, interface: u8) -> io::Result<()> {
-        self.shared().lock().calls.connects.push(interface);
+        let mut shared = self.shared().lock();
+        shared.unbound.retain(|&i| i != interface);
+        shared.calls.connects.push(interface);
         Ok(())
     }
 
@@ -498,7 +528,9 @@ impl UsbFs for FakeUsbFs {
     }
 
     fn set_configuration(&self, config: u8) -> io::Result<()> {
-        self.shared().lock().calls.set_configurations.push(config);
+        let mut shared = self.shared().lock();
+        shared.unbound.clear();
+        shared.calls.set_configurations.push(config);
         Ok(())
     }
 
