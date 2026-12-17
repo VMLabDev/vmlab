@@ -380,7 +380,7 @@ impl LabSmb {
                         command: cmd,
                         args,
                         share: Some(share.clone()),
-                        refused_exit: None,
+                        refused_exit: Some(mount::NO_CIFS_HELPER_EXIT),
                         secret: Some(creds.password.clone()),
                     });
                 }
