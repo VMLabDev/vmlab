@@ -3174,7 +3174,7 @@ freeze and `worktree.json` along with the rest of `.vmlab/`.
 ### 21.6 Non-goals
 
 - **Live freezing.** The main lab is stopped for the length of a freeze. Every
-  export can run with it up (§21.8).
+  later step runs with it up.
 - **Clones outside git worktrees.** A lab instance named by `--instance` or
   `VMLAB_INSTANCE` in an ordinary directory is not a worktree lab.
 - **Isolation without a freeze.** Instances that are not worktree labs keep

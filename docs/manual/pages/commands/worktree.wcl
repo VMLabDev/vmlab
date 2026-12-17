@@ -222,8 +222,9 @@ SRC
   p <<DOC
     Exit status is 0 on success, and 0 for `status` on an unfrozen lab.
     A conflict such as a mismatch with the lab file exits 5 (`conflict`).
-    An existing export destination, a step that failed and
-    was rolled back, an invalid snapshot name, or a daemon that cannot be
-    reached exits 1 (`failed`). A usage error exits 2.
+    Export exits 1 (`failed`) if the destination already exists, a VM has
+    no template or a template is marked `apple-derived`. A failed step
+    that was rolled back, an invalid snapshot name or an unreachable
+    daemon also gives exit status 1. A usage error exits 2.
   DOC
 }
