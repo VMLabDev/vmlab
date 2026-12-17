@@ -49,7 +49,9 @@ mod qtest_oracle;
 mod riscv_virt_oracle;
 #[cfg(test)]
 pub mod state_fuzzing;
-#[cfg(test)]
+// The device fuzz targets of #2638 call their bodies through this crate,
+// which cargo-fuzz builds with `--cfg fuzzing`.
+#[cfg(any(test, fuzzing))]
 pub mod storage_fuzzing;
 #[cfg(test)]
 mod virt_oracle;
