@@ -494,7 +494,9 @@ runs. The four files of the boot set, the runs and the tools stay under
 ## Questions for the operator
 
 - **Q7** is answered and done: the trace is built and it named the cause.
-- **Q8. The boot nonce hash of AppleImage4.** The kext panics at its start
+- **Q8. The boot nonce hash of AppleImage4.** *Answered on 2026-12-17 by
+  the operator: O2, narrowed to `BNCH` alone (section "MC6h" below,
+  `DESIGN.md` V3q).* The kext panics at its start
   because `/chosen/manifest-properties` lacks the property it looks for
   (the boot nonce hash by the panic text). The options:
   - **O1.** A card that first measures, with the trace, what else the
@@ -1598,7 +1600,8 @@ out here. The tools of the work folder now cut such a path.
 ## Questions for the operator (MC6f)
 
 - **Q8** stays open. Every step past the kext's start is still reachable
-  only with `BNCH` filled on a scratch build.
+  only with `BNCH` filled on a scratch build. *Answered since, on
+  2026-12-17: O2, `BNCH` alone (section "MC6h" below).*
 - **Q10** is answered: the check is K2, the register is `SPRR_PERM_EL1`,
   and the model keeps the guarded write.
 - **Q11** stays open (`TPIDR_GL1` at EL2).
@@ -1631,3 +1634,544 @@ Guarded Exception Levels (GXF)" by the author of T1's page. It says that
 the PPL entry verifies the SPRR permissions and that the kernel's guarded
 start code changes the EL1 permissions before a lockdown, which agrees
 with the trace. Nothing was copied.
+
+# MC6g: what the kernel asks of the SEP at the SIO HMAC stop, and options for a stand-in (MC6f Q12)
+
+The report of card #2718. MC6f's next stop was the panic of AppleSEPManager
+`REQUIRE fail: rom_endpoint == response.endpoint` at about 3.5 s. This card
+measures and plans. It writes down what the public texts say of the SEP's
+mailbox and of its boot ROM, traces every access of the guest to the range
+of `/arm-io/sep` up to the panic, measures on scratch builds what the
+kernel does with three other answers, and gives the options for a SEP
+stand-in with a recommendation. It changes no code. Every *measured* fact
+is from helios on 2026-12-18, as the account vmlab, by the checklist F5,
+in the work folder `b2718`, with the boot set and the description of MC6.
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, bit
+numbers, the header fields of a message in the public format, and lines of
+the kernel's own output. It holds no other value. No Apple binary was
+disassembled or changed (MD2, MD3), and no word of the guest's code was
+read. The tools cut the path of Apple's build root out of every line they
+print.
+
+**The scratch builds.** A detached worktree under `b2718/src` at
+`450895d39` (next with card-2715 merged), never pushed and removed after
+the last run. Three changes that are not in this card's commits: E4 of
+MC6c, used for `BNCH` of 48 bytes of zeros (kept as `b2718/scratch.diff`,
+24 lines). S2, one line on stderr for every access of the first 0xc000
+bytes of the range of `/arm-io/sep` (`b2718/tools/patch2.py`). S3, S2 with
+a mailbox of a few lines in that range, whose answer an environment
+variable selects (`b2718/tools/patch3.py`). Q8 is still the operator's.
+
+## The result in short
+
+- **F1. The kernel sends one message and reads one reply.** Between the
+  last region lock register and the panic there are 11 accesses of the
+  range, all to the mailbox at +0x8000: the control of the queue to the
+  SEP read and written, one message written, the control of the queue from
+  the SEP read once, one message read.
+- **F2. The message is for the SEP's boot ROM.** In the format of T1 and
+  T2: endpoint 0xff, tag 0, type 0x1b, parameter 0, data 0. The second
+  half is 0.
+- **F3. Type 0x1b is in no listed text.** T2 names the ROM's types 2, 5,
+  6, 0x18 and 16, and the replies 0x66, 0x69, 0x6a, 0xd2 and 116.
+- **F4. Why the panic names the endpoint.** No device decodes the range,
+  so every read gives 0. A control of 0 has no "empty" bit: the kernel
+  takes the queue as not empty, reads a reply of zeros, and endpoint 0 is
+  not 0xff.
+- **F5. What the kernel checks, measured on three scratch answers.** A
+  mailbox that never answers: 272 reads of the control, then the panic `No
+  response after 3 seconds`. A reply with endpoint 0xff and type 0: the
+  panic `REQUIRE fail: invalidate_response == response.opcode ||
+  announce_panic_opcode == response.opcode`. A reply with endpoint 0xff
+  and type 0x7f: the kernel logs `Finished SIO HMAC invalidation.` and
+  goes on.
+- **F6. Type 0x7f is from a pattern, not from a text.** Each of the four
+  request and reply pairs that T2 names differs by 100. 0x1b plus 100 is
+  0x7f. The kernel's own check then accepted it on our model.
+- **F7. Behind that answer the boot goes on for 0.3 to 0.5 s** of kernel
+  time, to a fault in another kernel thread beside the PPL enter code
+  (Q15). No further access of the range of the SEP comes before it.
+- **F8. The recommendation is O1** (Q14): a SEP device of our own with the
+  mailbox and a boot ROM endpoint that answers this one request, and that
+  logs every other message and does not answer it. It needs the operator,
+  because the reply is not in a text and because the device then speaks
+  for a SEP. This card builds nothing: the condition of its step 5 is not
+  met (F3, F6).
+
+## What the public texts say
+
+Facts only. Nothing was copied.
+
+**The mailbox.**
+
+| Code | Fact | Text |
+|---|---|---|
+| SP1 | The SEP is a coprocessor behind an ASC, with the mailbox at +0x8000 of its block, like the other coprocessors | T1 "SEP", T2 `src/asc.c`, `src/sep.c` |
+| SP2 | The queue to the coprocessor (A2I): control at +0x8110, the two halves of a message written at +0x8800 and +0x8808. The queue from the coprocessor (I2A): control at +0x8114, the two halves read at +0x8830 and +0x8838 | T1 "ASC", T2 `src/asc.c`, T4 `drivers/soc/apple/mailbox.c` |
+| SP3 | In a control, bit 17 is "empty" and bit 16 is "full" (T1's page calls bit 16 "not empty"). Bit 0 is "enable" in T2's client | T2 `src/asc.c`, `proxyclient/m1n1/hw/asc.py`, T4 |
+| SP4 | A message is 128 bits. The second half is unused by the SEP's ROM and by AppleSEPManager | T1 "SEP" |
+| SP5 | Four interrupts in a row at the AIC. m1n1 polls the control | T1 "ASC", T2 |
+
+**The message.** The first half, by T2 (`src/sep.c`, `hw/sep.py`): the
+endpoint in bits 7 to 0, a tag in bits 15 to 8, the type in bits 23 to
+16, a parameter in bits 31 to 24, data in bits 63 to 32. T1's page gives
+the same fields with the type as bits 16 to 24 and the parameter as bits
+25 to 31, which overlaps by one bit: T2 and T4 (`drivers/soc/apple/sep.rs`
+of the Asahi kernel, type as 8 bits from bit 16) agree with each other.
+
+**The endpoints.** T1 lists 15: twelve services (0x00, 0x08 to 0x18),
+0xfd for discovery, and 0xfe and 0xff for the boot. T2 and T4 use 0xff
+for the boot ROM and 0xfe for the shared memory message.
+
+**The boot ROM's conversation**, as m1n1's client and the Asahi kernel
+hold it:
+
+| Request (endpoint, type) | Reply type | Text |
+|---|---|---|
+| 0xff, 2 (get status) | 0x66 (status OK) | T2 `hw/sep.py` |
+| 0xff, 5 (boot TZ0) | 0x69, then 0xd2 | T2, T4 |
+| 0xff, 6 (boot IMG4, data: the firmware's address in pages) with 0xfe, 0x18 (set shared memory) | 0x6a | T2, T4 |
+| 0xff, 16 (get random) | 116, data: 32 random bits | T2 `src/sep.c` |
+| 0xfd, type 0 from the SEP: an endpoint announced, its number in the parameter, four letters in the data | | T2, T4 |
+
+A reply of the ROM has endpoint 0xff. In each of the four pairs the
+reply type is the request type plus 100. No text states that as a rule.
+
+**The flow.** T1: iBoot leaves the firmware in RAM, the kernel sends boot
+TZ0 and then the IMG4, the SEP checks the firmware and starts its own
+system (not RTKit), and the endpoints are set up. The firmware is
+encrypted with a key of the chip (M10).
+
+**The kernel's side** (T3, `xnu-8796.141.3`). `machine_lockdown` in
+`osfmk/arm64/machine_routines.c` calls `pmap_lockdown_ppl`, then
+`rorgn_lockdown`, then a function that a kext registered through
+`set_invalidate_hmac_function`, if one did. The function is exported to
+kexts (`config/Private.arm64.exports`). So this stop is the last step of
+the lockdown, in the kernel's main thread, and the kext only registers
+the function. `iokit/IOKit/IOHibernatePrivate.h` has the hibernation
+image's HMAC fields of 48 bytes, and `osfmk/arm64/pal_hibernate.h` a
+field for the address of "the hmac block registers". T3 does not have
+AppleSEPManager.
+
+**What no listed text says.** A request of type 0x1b, a request to
+invalidate an HMAC, the reply to it, an error reply of the ROM, and what
+"SIO" is. So the texts do not say how the kernel's request at this stop
+is answered.
+
+## The node in the filled tree
+
+From the copy of the tree in the RAM of run s1 (`b2718/tools/node.py`):
+names, sizes and `reg` numbers.
+
+| Node | What |
+|---|---|
+| `/arm-io/sep` | 17 properties, 1 child. `compatible` has two names, `iop-sep` and `ascwrap-v4`. `device_type` is `sep`. `reg` has two ranges against `/arm-io`: +0x4240_0000 of 0x6c000 bytes, which is 0x2_4240_0000 in the machine's map, and +0x4205_0000 of 0x60000 bytes. Four interrupts, 253 to 256. An `iommu-parent`. Further names: `iop-version`, `sika-support`, `role`, `clock-ids`, `cpu-ctrl-filtered`, `self-power-gate` |
+| `/arm-io/sep/iop-sep-nub` | 5 properties, 3 children. `compatible` is `iop-nub,sep`. `rom-panic-bytes`, `function-wait_for_power_gate` |
+| `/arm-io/dart-sep` | 17 properties, 1 child `mapper-sep`, which is the SEP's `iommu-parent`. `reg` +0x412c_0000 of 0x4000 bytes, one interrupt |
+
+The accesses of this card are all in the first range. The second range
+and the DART are not touched before the panic.
+
+## The trace
+
+Run s1: the scratch build with E4 and S2, stop mode on, 75 s. The panic
+is the one of MC6f, with the same caller, `Kernel text exec base +
+0x2a79604`, at 3.356 s of kernel time. All 11 accesses are of 4 bytes, in
+this order, after the last line of the region lock registers and before
+the panic's trap. Offsets are against the node's first range.
+
+| No. | Offset | Register (SP2) | Access | What |
+|---|---|---|---|---|
+| 1 | +0x8110 | A2I control | read | reads 0: no device |
+| 2 | +0x8110 | A2I control | write | the value of run s1 was not brought back. With a control that reads bit 17 (run v0) the write has the bits 0 and 17: the kernel sets bit 0 |
+| 3 | +0x8800 | A2I send, first half, low word | write | endpoint 0xff, tag 0, type 0x1b, parameter 0 |
+| 4 | +0x8804 | the same, high word | write | the data field: 0 |
+| 5 | +0x8808 | A2I send, second half, low word | write | 0 |
+| 6 | +0x880c | the same, high word | write | 0 |
+| 7 | +0x8114 | I2A control | read | reads 0, which has no "empty" bit |
+| 8 | +0x8830 | I2A receive, first half, low word | read | reads 0: the reply's endpoint, tag, type and parameter |
+| 9 | +0x8834 | the same, high word | read | reads 0 |
+| 10 | +0x8838 | I2A receive, second half, low word | read | reads 0 |
+| 11 | +0x883c | the same, high word | read | reads 0 |
+
+**The reply that the kernel compares** is the first half read in no. 8
+and 9. Its endpoint field is 0, and the kernel requires 0xff
+(`rom_endpoint == response.endpoint`).
+
+What the trace shows beside the message:
+
+- The kernel accesses each 64-bit register of the mailbox as two words of
+  32 bits. m1n1 and Linux use 64-bit accesses, and the model's mailbox
+  (`vmlab-hv-devices/src/apple/mailbox.rs`) was built for those.
+- The kernel polls. It uses no interrupt at this stop: in run v0 it reads
+  the I2A control 272 times in 3 s.
+- It writes no register of the ASC's own block (CPU control at +0x44) and
+  nothing of the second range. It does not start the SEP's CPU and sends
+  no boot message before this one.
+
+## What the kernel expects, on three scratch answers
+
+The scratch change S3 puts a mailbox of our own into the range, for
+measuring only. Its A2I control reads "empty". Each run is one boot of
+75 s with E4.
+
+| Run | The mailbox | Stop mode | Accesses | Result |
+|---|---|---|---|---|
+| s1 | absent, as the machine is today | on | 11 | the panic of MC6f, line 298 of the kext's file, at 3.356 s |
+| v0 | there, and never answers: the I2A control always reads "empty" | on | 278: no. 1 to 6, then 272 reads of the I2A control | panic `No response after 3 seconds`, line 241, caller `+0x2a79930`, at 6.543 s. The two SIO lines are at 3.461 s |
+| v1 | answers with endpoint 0xff, type 0, all else 0 | on | 11 | panic `REQUIRE fail: invalidate_response == response.opcode \|\| announce_panic_opcode == response.opcode`, line 300, caller `+0x2a795b8`, at 3.628 s |
+| v2 | answers with endpoint 0xff, type 0x7f, all else 0 | on | 11 | `Finished SIO HMAC invalidation.` 1.4 ms after the line `config = 0`. The boot goes on (below) |
+| v3 | as v2 | off | 11 | the same line. The boot goes on (below) |
+
+So at this stop the kernel expects of the SEP, in order:
+
+1. **X1.** A mailbox whose A2I control it can read and write (it sets
+   bit 0).
+2. **X2.** A reply within 3 s, seen by polling the I2A control for a
+   cleared bit 17.
+3. **X3.** The reply's endpoint is 0xff.
+4. **X4.** The reply's type is one of two values that the kext calls
+   `invalidate_response` and `announce_panic_opcode`. 0x7f is one of
+   them. Which of the two it is was not measured. The log line
+   `Finished SIO HMAC invalidation.` and the boot going on speak for
+   `invalidate_response`. The second value is not known.
+5. **X5.** The tag, the parameter and the data of the reply were 0 in v2 and v3
+   and the kernel accepted that. Whether it reads them was not measured.
+
+The kernel log of run v2 after the lockdown line, addresses left out:
+
+```
+[3.629781]: CTRR (MMU) Begin: <address> End: <address>, setting lockdown
+[3.630881]: Beginning SIO HMAC invalidation...
+[3.631193]: SIO HMAC invalidation config = 0
+[3.632558]: Finished SIO HMAC invalidation.
+[3.672691]: PMRD: PMTraceWorker <address>
+```
+
+## The next stop behind the answer (scratch only)
+
+With the answer of v2 the kernel leaves the lockdown and starts IOKit:
+24 log lines of the power management root domain follow. No access of
+the range of the SEP follows in either run: the count stays at 11. Then
+the kernel panics, in a different form in each run.
+
+| | Run v2 (stop mode on) | Run v3 (stop mode off) |
+|---|---|---|
+| Panic | `Kernel data abort.` | `Invalid kernel stack pointer (probable corruption).` |
+| Kernel time | 4.097 s | 3.542 s |
+| `pc` | `Kernel text exec base + 0xc28` | `+ 0x77ec` |
+| `lr` | `+ 0x7fac` | `+ 0x7ff840` |
+| ESR | class 0x25, a write, fault status 0x5 | the same |
+| FAR | below 0x4000 | below 0x4000 |
+| Thread | tid 123 of 45, pid 0 | tid 123 of 44, pid 0 |
+| Kexts listed | 74, the last started `com.apple.iokit.IOGraphicsFamily` | 59, the last started `com.apple.iokit.IOSCSIArchitectureModelFamily` |
+| Panic's caller | `+ 0x7dccf8` | `+ 0x7dccf8` |
+
+The backtrace of run v2 has 21 frames. Four of them, `+0x77f8`,
+`+0x7fac`, `+0x177f24` and `+0xfd980`, lie beside the enter stub of the
+PPL (`+0x7e94` to `+0x7f94` in MC6f) and the caller of MC6f's refused
+call (`+0x177644`). So a second kernel thread, not the main thread of the
+lockdown, faults with a write to a low address on its way into or out of
+a PPL call. That is a question of the CPU model again. It was not traced:
+it lies behind an answer that the model does not give (Q15).
+
+## The options
+
+What "the texts say the kernel then does" is thin for every option: T3
+has no AppleSEPManager, and T1's page calls itself incomplete. Where a
+row says "measured", it is a scratch run of this card.
+
+| Code | The stand-in | What the kernel then does | Cost and limits |
+|---|---|---|---|
+| O1 | A SEP device of our own in the node's first range: the ASC's mailbox with 32-bit accesses and bit 0 of the control, and a boot ROM endpoint that answers type 0x1b with type 0x7f. Every other message gets a log line and no reply | Measured (v2, v3): the HMAC step finishes and the boot goes on past the lockdown. By T1 the kernel later sends boot TZ0 and the IMG4. With no reply to those, what it does is not in a text. The one measured case of a silent ROM is a panic after 3 s (v0) | S. The reply type is by a pattern and by the kernel's own check on our model, not by a text (F6): mark D, and KX1's item 2 does not cover it. The device then says "the HMAC is invalid" for a machine that has no hibernation image and no such key, which is true of our machine |
+| O2 | The boot conversation of the texts as well: get status, boot TZ0, boot IMG4 with the shared memory message, and the discovery on 0xfd with no service (EM3's second case) | By T1 the kernel then sets up the endpoints: the xART store, the key store and the rest. No text has a format for one (M10, EO2) | M, and unknown after. A reply 0x6a says that the SEP accepted its firmware and runs its system. No firmware runs (KX2), so that reply is not true of our machine. This is EO2's ground and MQ6, which the operator has not answered. An RTKit-shaped stand-in, as the card names it, is not possible: by T1 the SEP does not speak RTKit, and the first message is in the SEP's own format |
+| O3 | The tree without `/arm-io/sep` | By T3 the lockdown calls the function only if a kext registered one. Whether AppleSEPManager registers it without the node is not in a text. T1 and the design (S5, B5, ST4) name other users of the SEP: the key store and the data volume | S to try. It needs MQ4, which is not answered and whose recommendation is "devices outside the goal line only": the SEP is inside it. Removing a node so that a step of the lockdown does not run is close to ST5 |
+| O4 | A mailbox that is there and silent (EM3's first case) | Measured (v0): panic `No response after 3 seconds` | None. It moves the stop by 3 s |
+| O5 | Stop here (EO4) | The macOS path ends at the lockdown, 3.5 s into the kernel | None |
+
+**The recommendation: O1, as one small card, if the operator agrees to
+Q14.** The reasons:
+
+- It is the smallest stand-in that the measurements support, and the
+  only one whose single answer is true of our machine.
+- It does not turn a check of the guest off (ST5). The kernel asks the
+  SEP's ROM to invalidate a key and requires an answer from the ROM's
+  endpoint with the type of a done invalidation. A device that has no
+  such key answers that the key is not valid.
+- It keeps KX1's item 3 for everything else: a message with no public
+  meaning is logged and not answered, and the model does not guess. So
+  the next message that the kernel sends to the SEP shows in the log by
+  endpoint and type, which is what MS3 wants to measure (EM2, EM4).
+- It decides nothing of DP2. O2 and EO2 stay open, and O1's device is
+  the place where either would be built.
+
+What a card for O1 has to build, by the trace: the node's first range
+as a device (tier `asahi:T2` for the block, the mailbox at +0x8000), the
+mailbox's registers under accesses of 4 bytes at both words (X1, no. 3
+to 11), bit 0 of the A2I control kept, the reply in the same write that
+sends the message (the kernel polls at once), no interrupt line until a
+trace shows the kernel waiting for one, snapshot and reset, and tests
+with made-up messages: the request of F2, a request of another type, a
+message to another endpoint, a message written as two words and as one.
+
+Not recommended: O2 before the operator answers MQ6, O3 before MQ4 and
+because of ST5, O4.
+
+## Why this card builds nothing
+
+Step 5 of the card allows the smallest option to be built if it is "a
+mailbox answer of a few words that the texts fully describe". The answer
+is a few words, and the texts describe the mailbox and the format of the
+message. They do not describe the request of type 0x1b or its reply
+(F3). The reply type 0x7f is our inference from four pairs and from the
+kernel's check (F6). So the condition is not met, and the code is
+unchanged.
+
+**An assumption of the card that is not exact.** O2 in the card is "an
+RTKit-shaped stand-in for the endpoints the boot uses". By T1 the SEP
+runs a system of its own and not RTKit, and the trace agrees: the first
+message is a SEP message to endpoint 0xff, with no RTKit management
+message before it. The O2 above is the SEP-shaped equivalent.
+
+## The rows (HM4)
+
+No new register, no new row, no change of the model.
+
+## F5 step 2, and the handling of the files
+
+Before the work: `git status --porcelain` of the card's checkout was
+empty and `just ci::apple-assets` passed (38 tests). After the last run
+the scratch worktree and its build are removed, and no `vmlab-hv` of the
+work folder runs. The same two checks after the work are in the card's
+report beside `just ci::check`. A copy of the four files of the boot set
+(mode 0400, in a folder of mode 0700), the five runs, the tools and the
+scratch diff stay under `/home/vmlab/src/stc/b2718`.
+
+What left helios: vmlab-hv's own log lines, the offsets, sizes and
+directions of the 11 accesses, the bit numbers of the control write, the
+header fields of the one message that the kernel sent, whether its other
+words are 0, the property names, sizes and `reg` numbers of three nodes,
+offsets against the kernel text exec base, the class and status of an
+ESR, counts, kext names, kernel times, and the lines of the kernel's log
+and panic texts quoted above with every address and the path of Apple's
+build root left out. No other value of a register, of a property or of
+the guest's memory left helios.
+
+## Questions for the operator (MC6g)
+
+- **Q8** stays open. Every step past the kext's start is still reachable
+  only with `BNCH` filled on a scratch build.
+- **Q12** is answered as far as a trace can: F1 to F6, and the options
+  above.
+- **Q14. May the model get the SEP device of O1?** A mailbox at the
+  node's address and a boot ROM endpoint that answers the request of
+  type 0x1b with type 0x7f and nothing else. Two things make it the
+  operator's: the reply type comes from a pattern and from the kernel's
+  own check on our model, not from a text (KX1), and the device speaks
+  for a SEP, which the design leaves to DP2 (E4, MQ6). Recommended: yes,
+  with the reply marked D and every other message logged and not
+  answered.
+- **Q15. The stop behind it.** With the answer of O1 the next stop is a
+  fault of a second kernel thread beside the PPL enter code, at 3.5 to
+  4.1 s (the table above). It can be traced only after Q14, or on a
+  scratch build with S3. A card for it would use the register method of
+  MC6f.
+- **Q11** and **Q13** stay open.
+
+## Sources read (MC6g)
+
+T1, at `91f1406b`: `docs/hw/soc/sep.md` (the message format, the
+endpoint table, the boot flow, the notes on the firmware) and
+`docs/hw/soc/asc.md` (the ASC registers and the mailbox). T2, m1n1
+v1.9.9: `src/sep.c`, `src/sep.h`, `src/asc.c`,
+`proxyclient/m1n1/hw/sep.py`, `proxyclient/m1n1/hw/asc.py` (the names of
+the control bits) and the head of `proxyclient/m1n1/trace/asc.py`. T4,
+the Asahi kernel at tag `asahi-7.3.4-2`: `drivers/soc/apple/sep.rs` and
+the register names of `drivers/soc/apple/mailbox.c`. T3,
+`xnu-8796.141.3`, for facts only: `osfmk/arm64/machine_routines.c`
+(`machine_lockdown`, `set_invalidate_hmac_function`),
+`config/Private.arm64.exports`, `osfmk/kern/startup.c` (the call of
+`machine_lockdown`), `iokit/IOKit/IOHibernatePrivate.h`,
+`osfmk/arm64/pal_hibernate.h`, `osfmk/arm64/hibernate_ppl_hmac.c`. No
+text outside the design's list was read. Nothing was copied.
+
+# MC6h: the boot stage fills `BNCH` alone (Q8 = O2), and the real build reaches the SEP stop
+
+The report of card #2721. The operator answered Q8 on 2026-12-17 with O2
+in the narrowed form of MC6c: `BNCH` alone. This card builds that answer
+and boots the real build, with no scratch change, for the first time past
+the start of AppleImage4. Every fact is *measured* on helios on
+2026-12-17/18, as the account vmlab, by the checklist F5, in the work
+folder `b2721`, with the boot set and the description of MC6.
+
+By V6 and MD10 this section holds node and property names, sizes, counts,
+offsets and lines of the kernel's own output with every address left out.
+It holds no value of a property of the user's tree. The one value named
+is ours: 48 bytes of zeros. No Apple binary was disassembled or changed
+(MD2, MD3). The runs stay on helios under `/home/vmlab/src/stc/b2721`
+(F4, C2).
+
+## The result in short
+
+- **Q8 is answered and built.** The boot stage writes one property of the
+  boot manifest: `BNCH` in `/chosen/manifest-properties`, 48 bytes of
+  ours, mark TR (`DESIGN.md` V3q). It writes no property of the local
+  policy and no other manifest property.
+- **The real build passes 3.30 s.** The pushed commit of the card's
+  branch, built with no scratch change, goes past the start of
+  AppleImage4 in both runs.
+- **It reaches the stop that MC6f recorded,** the panic of
+  AppleSEPManager after `SIO HMAC invalidation config = 0`, with the same
+  text and the same caller offset. Nothing new stops the boot between the
+  kext's start and that panic.
+- **Q12 (the SEP) is the next question.** It no longer needs a scratch
+  build.
+
+## The change
+
+`macos_tree::FILLS` gains one row, class V3q: node
+`/chosen/manifest-properties`, property `BNCH`, written where the tree
+has the node, from `Source::BootNonceHash`. The value is the constant
+`macos_tree::BOOT_NONCE_HASH`: 48 bytes of zeros, the size of a SHA-384
+digest and of `/chosen` `boot-manifest-hash`.
+
+**Why zeros, and not a digest of a nonce of ours.** MC6c suggested to
+derive the value from a nonce of ours, so that zeros are not read as a
+wildcard. This card does not do that, for three reasons. The boot stage
+holds no boot nonce: `/chosen` `boot-objects-nonce` has no source (V3f,
+pending MC11), and the answer to Q8 allows no second property. A digest
+of a made-up nonce would look like the record of a verification, and our
+stage verified no manifest. And every stop past the kext (MC6d, MC6e,
+MC6f) was measured with zeros, so the real build is the build that was
+measured. The constant's comment says this. The value is no wildcard by
+what was measured: the kext stores it as the shadow that a manifest's
+nonce is validated against (MC6c F3, T3), and no manifest that Apple
+signed carries a nonce that hashes to it.
+
+**The tests** (made-up trees only, F1), in `macos_tree/tests.rs`:
+
+- `the_boot_nonce_hash_is_the_one_manifest_property_that_the_fills_write`:
+  on a made-up tree with the five nodes of MC6c (`manifest-properties`
+  and `manifest-object-properties` with placeholder slots,
+  `boot-object-manifests`, `secure-boot-hashes`, `asmb`), the filled tree
+  has `BNCH` with the 48 bytes. It is the only property that the fills add
+  under those five nodes. No property whose name starts with `lp-`, and
+  no `love`, is anywhere in the filled tree. The fills make no node, and
+  a tree without the node gets no `BNCH`.
+- `the_table_names_no_policy_property_and_one_manifest_property`: by the
+  table alone, one row names a manifest or policy node, it is `BNCH`, and
+  no row names `lp-smb0`, `lp-smb1`, `lp-spih` or `love`.
+- `every_row_of_the_table_is_a_class_of_v3` now lists V3q.
+
+`DESIGN.md` records the decision at V3 (the row V3q and the paragraph
+"V3q, the decision"), with the date, the operator and the constraints.
+
+## The runs
+
+Two boots, r1 and r2, of the 13.5 boot set (the four files of MC6) on a
+release build of the card's commit `99f60b5b3`, in a detached worktree
+under `b2721/src` with an empty `git status --porcelain`. Eight cores,
+8 GiB, the stop mode on, `-v serial=3`, no guest trace, 90 s of host time
+each. Both ended by the tool's pause and quit, exit 0.
+
+**The filled tree, read back from the guest's RAM** (names, sizes and
+whether the bytes are all zero, by `b2721/tools/tree.py`):
+
+| Node | Properties | Of four letters | `lp-*` or `love` |
+|---|---|---|---|
+| `/chosen/manifest-properties` | 53: the 50 slots as zeros, `name`, `AAPL,phandle`, and one new | `BNCH`, 48 bytes, all zero | none |
+| `/chosen/manifest-object-properties` | 52: the 50 slots as zeros, `name`, `AAPL,phandle` | none | none |
+| `/chosen/boot-object-manifests` | 2 | none | none |
+| `/chosen/secure-boot-hashes` | 2 | none | none |
+| `/chosen/asmb` | 2 | none | none |
+
+So the real tree holds what the tests demand of the made-up one.
+
+**The stop.** Both runs end in the panic of MC6f:
+
+```
+panic(cpu 0 caller <address>): "REQUIRE fail: rom_endpoint == response.endpoint @ void invalidate_hmac_command_seprom():298:<path>/AppleSEPManager/SEPHibernation/InvalidateHmac.cpp: " @InvalidateHmac.cpp:298
+```
+
+The path of the build root in the text is left out.
+
+| | r1 | r2 | MC6f (scratch, e1 and e2) |
+|---|---|---|---|
+| `mach_absolute_time` of the panic | 3.715 s | 3.522 s | 3.525 s, 3.517 s |
+| Caller | `Kernel text exec base + 0x2a79604` | the same | the same |
+| Thread | pid 0, tid 101 | the same | the same |
+| Loaded kexts in the panic | 17 | 17 | 17 |
+| Last started kext | `com.apple.AppleSystemPolicy` | the same | the same |
+| Lines of the panic text | 96 | 96 | |
+| Reads that no device decodes, in the log of vmlab-hv | 10 | 10 | 1 and then 9 |
+| Stop lines of the stop mode | 0 | 0 | 0 |
+
+The kernel's log of run r1 before the panic:
+
+```
+[    3.673524]: initialized PPL provisioning profile data
+[    3.674950]: attempting to load 1 external trust cache modules
+[    3.676598]: loaded external trust cache module: 0
+[    3.677827]: completed loading external trust cache modules
+[    3.686838]: CTRR (MMU) Begin: <address> End: <address>, setting lockdown
+[    3.688043]: Beginning SIO HMAC invalidation...
+[    3.688419]: SIO HMAC invalidation config = 0
+[    3.767796]: MACH Reboot
+```
+
+The times of r1 are about 0.19 s later than those of r2 and of MC6f. The
+order of the lines, the caller and the counts are the same. The kernel's
+clock follows the model's counter and the load of helios, which ran a
+`just ci::check` at the same time, so the difference is not looked into.
+
+The stop of the real build before this card, at 3.30 s on the missing
+`BNCH`, is gone. Between the start of AppleImage4 and the panic the real
+build passes, with no scratch change, each step that MC6d, MC6e and MC6f
+measured on scratch builds: the trust cache table (one module loaded),
+`TPIDR_GL2`, the guarded write of `SPRR_PERM_EL1`, and the lock of the
+read-only region.
+
+Not measured here: the nodes of the ten reads with no device were not
+named again (MC6f names them: one of `/arm-io/sep`, nine of
+`/arm-io/pmgr` by the panic code), and the runs had no guest trace.
+
+## The rows (HM4)
+
+No new register and no new device row. One value of the tree is new and
+is marked TR: `BNCH` of V3q. It rests on the trace of MC6c (the kext
+demands the name, reads 48 bytes, compares nothing at its start). What
+may show it wrong: a later evaluation of a manifest against the shadow
+(MS4, B4), which is expected to fail by ST3 with any value of ours.
+
+## F5 step 2, and the handling of the files
+
+Before the work: `git status --porcelain` of the card's checkout was
+empty and `just ci::apple-assets` passed (38 tests). After the last run
+the worktree `b2721/src` and its build are removed, and no `vmlab-hv` of
+the work folder runs. The same two checks after the work are in the
+card's report beside `just ci::check`. The four files of the boot set
+(mode 0400, in a folder of mode 0700, copied on helios from `b2715/set`),
+the two runs and the tools stay under `/home/vmlab/src/stc/b2721`.
+
+What left helios: counts and sizes of properties with their names and
+whether the bytes of `BNCH` are all zero (a value of ours), the first
+line of the panic with the address and the path of Apple's build root
+cut, the kernel version line of the panic text, the eight log lines
+above with addresses cut, kernel times, the caller as an offset, and
+counts. The tools of the work folder cut a build root path before they
+print (`run.sh`, `sum.py`), as those of `b2715` do. No value of the
+user's tree and no string of an Apple file left helios.
+
+## Questions for the operator (MC6h)
+
+- **Q8** is answered (O2, `BNCH` alone) and done.
+- **Q12 (the SEP)** is the next stop of the real build, as MC6f states
+  it. Its first card can now run on the real build.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6h)
+
+None new. The names and sizes are those of MC6c, by T3
+(`EXTERNAL_HEADERS/img4/nonce.h`, `bsd/kern/code_signing/ppl.c`) and the
+trace. Nothing was copied.

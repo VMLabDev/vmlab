@@ -379,6 +379,159 @@ fn the_lock_regs_of_the_memory_controller_are_filled_from_the_reading() {
     assert!(!bare.written.iter().any(|(_, _, code)| *code == "V3p"));
 }
 
+/// The names of the local policy that lower or state the security of the
+/// machine, and the other names that the 13.5 kext asks the manifest nodes
+/// for (MC6c S3, S4; T6): the fills write none of them (Q8 = O2).
+const NEVER_WRITTEN: [&str; 4] = ["lp-smb0", "lp-smb1", "lp-spih", "love"];
+
+/// Every node of `tree` with its path.
+fn nodes<'a>(node: &'a Node, path: &str, out: &mut Vec<(String, &'a Node)>) {
+    out.push((path.to_string(), node));
+    for child in &node.children {
+        let name = child.name().expect("a named node");
+        let at = if path == "/" {
+            format!("/{name}")
+        } else {
+            format!("{path}/{name}")
+        };
+        nodes(child, &at, out);
+    }
+}
+
+#[test]
+fn the_boot_nonce_hash_is_the_one_manifest_property_that_the_fills_write() {
+    // A restore image's tree: `/chosen/manifest-properties` and
+    // `manifest-object-properties` with placeholder properties that carry
+    // the template flag, the other manifest nodes and `/chosen/asmb` with a
+    // made-up phandle only (MC6c).
+    let slots = |name: &str| {
+        Node::new(name)
+            .bytes("AAPL,phandle", &0x81u32.to_le_bytes())
+            .bytes("made-up-slot0", &[PLACEHOLDER; 8])
+            .bytes("made-up-slot1", &[PLACEHOLDER; 8])
+    };
+    let bare = |name: &str| Node::new(name).bytes("AAPL,phandle", &0x82u32.to_le_bytes());
+    let mut tree = made_up_tree();
+    let chosen = tree.root.at_mut("/chosen").unwrap();
+    *chosen = chosen
+        .clone()
+        .with(slots("manifest-properties"))
+        .with(slots("manifest-object-properties"))
+        .with(bare("boot-object-manifests"))
+        .with(bare("secure-boot-hashes"))
+        .with(bare("asmb"));
+    for node in ["manifest-properties", "manifest-object-properties"] {
+        for slot in ["made-up-slot0", "made-up-slot1"] {
+            tree.templates
+                .push((format!("/chosen/{node}"), slot.to_string()));
+        }
+    }
+    let before = tree.root.clone();
+    let filled = fill(&tree, &inputs()).unwrap();
+    let out = &filled.tree;
+
+    // The property is there with 48 bytes of ours.
+    assert_eq!(BOOT_NONCE_HASH_SIZE, 48);
+    assert_eq!(
+        property(out, MANIFEST_PROPERTIES, "BNCH"),
+        BOOT_NONCE_HASH.as_slice()
+    );
+    assert_eq!(property(out, MANIFEST_PROPERTIES, "BNCH").len(), 48);
+    assert!(
+        filled
+            .written
+            .iter()
+            .any(|(at, name, code)| at == MANIFEST_PROPERTIES && name == "BNCH" && *code == "V3q")
+    );
+
+    // It is the only property that the fills add under a manifest node or
+    // the policy node, and the only one of the whole tree with class V3q.
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    nodes(&before, "/", &mut old);
+    nodes(out, "/", &mut new);
+    assert_eq!(old.len(), new.len(), "the fills make no node");
+    let mut added = Vec::new();
+    for ((path, was), (_, now)) in old.iter().zip(&new) {
+        for (name, _) in &now.properties {
+            if was.property(name).is_none() {
+                added.push((path.clone(), name.clone()));
+            }
+        }
+    }
+    let guarded = |path: &str| {
+        [
+            "/chosen/manifest-properties",
+            "/chosen/manifest-object-properties",
+            "/chosen/boot-object-manifests",
+            "/chosen/secure-boot-hashes",
+            "/chosen/asmb",
+        ]
+        .contains(&path)
+    };
+    let manifest: Vec<_> = added.iter().filter(|(path, _)| guarded(path)).collect();
+    assert_eq!(
+        manifest,
+        [&(MANIFEST_PROPERTIES.to_string(), "BNCH".to_string())]
+    );
+    assert_eq!(
+        filled
+            .written
+            .iter()
+            .filter(|(at, _, code)| guarded(at) || *code == "V3q")
+            .count(),
+        1
+    );
+
+    // No property of the local policy is anywhere in the filled tree.
+    for (path, node) in &new {
+        for (name, _) in &node.properties {
+            assert!(!name.starts_with("lp-"), "{path} {name}");
+            assert!(!NEVER_WRITTEN.contains(&name.as_str()), "{path} {name}");
+        }
+    }
+    // The placeholder slots of the two property nodes become zeros of
+    // their size, as every template that no row names (V3h), and the
+    // phandles stay.
+    for node in [MANIFEST_PROPERTIES, "/chosen/manifest-object-properties"] {
+        assert_eq!(property(out, node, "made-up-slot0"), [0; 8]);
+        assert_eq!(property(out, node, "AAPL,phandle"), 0x81u32.to_le_bytes());
+    }
+    // The filled tree is written and read back by the boot stage's form.
+    let bytes = adt::encode(out).unwrap();
+    assert_eq!(&adt::decode(&bytes).unwrap(), out);
+
+    // A tree without the node gets none: the fills make no node.
+    let none = fill(&made_up_tree(), &inputs()).unwrap();
+    assert!(none.tree.at(MANIFEST_PROPERTIES).is_none());
+    assert!(!none.written.iter().any(|(_, _, code)| *code == "V3q"));
+}
+
+#[test]
+fn the_table_names_no_policy_property_and_one_manifest_property() {
+    // By the table itself, whatever tree it meets: one row under a manifest
+    // node or the policy node, and it is `BNCH`. No row names a property of
+    // the local policy, and no row writes every property of such a node.
+    let manifest = |node: &str| {
+        node.contains("manifest") || node.contains("secure-boot-hashes") || node.contains("asmb")
+    };
+    let rows: Vec<&Fill> = FILLS.iter().filter(|fill| manifest(fill.node)).collect();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].node, MANIFEST_PROPERTIES);
+    assert_eq!(rows[0].property, "BNCH");
+    assert_eq!(rows[0].code, "V3q");
+    assert_eq!(rows[0].source, Source::BootNonceHash);
+    for fill in FILLS {
+        assert!(!fill.property.starts_with("lp-"), "{fill:?}");
+        assert!(!NEVER_WRITTEN.contains(&fill.property), "{fill:?}");
+        // The value of ours has one row.
+        assert_eq!(
+            fill.source == Source::BootNonceHash,
+            fill.property == "BNCH",
+            "{fill:?}"
+        );
+    }
+}
+
 #[test]
 fn the_panic_region_of_a_boot_is_below_the_framebuffer_and_outside_the_kernel() {
     use crate::apple::{PANIC_SIZE, framebuffer_base, panic_base};
@@ -396,6 +549,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     // V3h, V3k and V3m are the zeros of a template that no row names.
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
+        "V3q",
     ]
     .into_iter()
     .collect();

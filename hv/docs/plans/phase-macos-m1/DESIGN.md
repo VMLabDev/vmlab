@@ -337,7 +337,24 @@ DP1 may start it for its breakpoints (MQ11).
   | V3n | `/defaults` `serial-device` | M8 | By the transport of the console (H1), MU6. |
   | V3o | The panic region: `/pram` `reg` and `/chosen` `embedded-panic-log-size` | T3 (`pexpert/arm/pe_init.c`: iBoot fills both; the size is a 32-bit integer, the most the kernel writes at the base of `reg`), MS1 | Ours: 64 KiB right below the framebuffer and outside `mem_size`, the size the region's own. Four of the kernel's pages hold the header, the panic string, the backtraces and the list of loaded extensions, and cost 64 KiB of RAM. A restore image's tree holds `reg` as zeros and lacks the size, so without the row a panic leaves no text (MS1, MD12). It turns no check off (ST5). |
   | V3p | The memory controller's lock block: the 11 properties of `/chosen/lock-regs/amcc` (`aperture-count`, `aperture-phys-addr`, `aperture-size`, `plane-count`, `plane-stride`, and the offset, mask and value of the broadcast register and of the cache status) and the 11 of its child `amcc-ctrr-a` (the offset and mask of the lower and upper limits, the offset, mask and value of the enable and of the lock, `page-size-shift`) | MS1 (the panic on `aperture-count`), Q1 answered O1 | The reading of a real M1 (MacBookPro17,1, board J293, macOS 26.6 25G72, read with `ioreg` on 2026-12-17, the `/chosen/lock-regs` subtree only): register offsets, masks and limits, no identity value (`vmlab_hv_devices::apple::amcc::M1`). The 13.5 file has both nodes with only `AAPL,phandle`; the 26.6 tree's empty `amcc-ctrr-b` to `-d` are not added. The machine places the block they describe at the aperture, with the behaviour the trace needs, marked TR (MN5, HM4; card #2684, MS1-REPORT.md "MS1b"). To be checked against a reading from a 13.7.8 boot. |
+  | V3q | The boot nonce hash: `BNCH` in `/chosen/manifest-properties` | MC6c (a trace: the start of the 13.5 kernel's AppleImage4 panics without it, reads its 48 bytes whole when it is there and compares them with nothing before it goes on), Q8 answered O2 | Ours, marked TR: 48 bytes of zeros (`macos_tree::BOOT_NONCE_HASH`), taken from no Apple file and the hash of no nonce, because the boot stage verified no manifest and holds no boot nonce. The only property of a manifest node that the stage writes. No property of the local policy (`lp-smb0`, `lp-smb1`, `lp-spih`) and no other manifest property is written (ST3, ST5; card #2721, MC6-REPORT.md "MC6h"). It makes no later check pass: no manifest that Apple signed carries a nonce that hashes to it. |
 
+- **V3q, the decision (Q8 of `MC6-REPORT.md`, answered O2).** On
+  2026-12-17 the operator answered Q8 with O2, in the narrowed form that
+  MC6c recommends (the answer came through the overseer, mail 1795; card
+  #2721). The constraints of the answer:
+  - The boot stage fills `BNCH` alone, in `/chosen/manifest-properties`
+    of the tree that it hands the kernel, with 48 bytes.
+  - The value is ours and is marked TR. It is not taken from any Apple
+    file.
+  - No policy property is written: not `lp-smb0` or `lp-smb1`, not
+    `lp-spih`. No other manifest property is written.
+  - ST3 and ST5 stay as they are. The decision allows this one value and
+    no setting whose purpose is to turn a check of the guest off. The
+    check of B4 is ahead and is untouched, and MQ7 stays open.
+
+  The row is `macos_tree::FILLS` V3q, and two tests hold the table and a
+  filled made-up tree to the constraints.
 - **V4. The tree must agree with the model.** At boot the stage compares
   `reg` and the interrupts of every node whose device the model has with the
   model's map, which comes from `asahi:W4`. A difference refuses the boot
