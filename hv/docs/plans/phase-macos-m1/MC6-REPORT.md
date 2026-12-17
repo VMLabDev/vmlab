@@ -1974,7 +1974,9 @@ the guest's memory left helios.
   for a SEP, which the design leaves to DP2 (E4, MQ6). Recommended: yes,
   with the reply marked D and every other message logged and not
   answered.
-- **Q15. The stop behind it.** With the answer of O1 the next stop is a
+- **Q15. The stop behind it.** *Answered by card #2723 (section "MC6i"
+  below): a fault of our model, an `ERET` in the guarded level, fixed.*
+  With the answer of O1 the next stop is a
   fault of a second kernel thread beside the PPL enter code, at 3.5 to
   4.1 s (the table above). It can be traced only after Q14, or on a
   scratch build with S3. A card for it would use the register method of
@@ -2177,3 +2179,351 @@ user's tree and no string of an Apple file left helios.
 None new. The names and sizes are those of MC6c, by T3
 (`EXTERNAL_HEADERS/img4/nonce.h`, `bsd/kern/code_signing/ppl.c`) and the
 trace. Nothing was copied.
+
+# MC6i: a SEP device of ours answers the ROM's HMAC request (Q14 = O1), and the data abort behind it is an `ERET` in the guarded level
+
+The report of card #2723. The operator answered Q14 on 2026-12-17 with
+O1. This card builds that device, boots the real build past the SIO HMAC
+stop, traces the stop behind it (Q15 of MC6g), finds its cause in our CPU
+model, fixes it, and records the stop after it. Every *measured* fact is
+from helios on 2026-12-17/18, as the account vmlab, by the checklist F5,
+in the work folder `b2723`, with the boot set and the description of MC6.
+The branch has card-2721 merged (`BNCH`, Q8 = O2), so the real build
+reaches the stop with no scratch change.
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, bit
+numbers, the header fields of a message in the public format, and lines
+of the kernel's own output with every address left out. No Apple binary
+was disassembled or changed (MD2, MD3), and no word of the guest's code
+was read: the trace gives block start addresses, the sizes and the kinds
+of loads and stores, and the accesses of the registers of SPRR and GXF.
+The tools cut the path of Apple's build root out of every line they
+print.
+
+## The result in short
+
+- **F1. The SEP device is in.** `vmlab_hv_devices::apple::sep`, at the
+  first range of `/arm-io/sep` (0x2_4240_0000, 0x6c000 bytes): the
+  mailbox under accesses of 32 bits and of 64 bits, bit 0 of the A2I
+  control kept, and a boot ROM endpoint that answers type 0x1b with type
+  0x7f and nothing else. Every other message gets a log line and no
+  reply. `DESIGN.md` S5 "E5" records the decision and its limits.
+- **F2. The real build logs `Finished SIO HMAC invalidation.`** at
+  3.523 s of kernel time (run r1, commit `c292bcdca`, stop mode on, no
+  scratch change), 1.5 ms after `SIO HMAC invalidation config = 0`. The
+  device's log has one message of the kernel: endpoint 0xff, tag 0, type
+  0x1b, parameter 0, data 0. No other message reaches the SEP in any run
+  of this card.
+- **F3. The stop behind it is the one of MC6g F7,** now on the real
+  build: `Kernel data abort.` at 3.686 s, pc `Kernel text exec base +
+  0xc28`, a write to an address below 0x4000, in a second kernel thread.
+- **F4. Its cause is a fault of our CPU model.** An interrupt is taken
+  while the kernel's guarded code (the PPL) runs. The kernel serves it at
+  the normal level and enters the guarded level again, and there the
+  guarded code writes `ELR_GL1` and `SPSR_GL1` and runs `ERET`. The model
+  returned an `ERET` in a guarded level through `ELR_EL2` and `SPSR_EL2`
+  (a choice of `asahi:Z18`, mark D), which held the address of an older
+  interrupt. So the guarded code's registers went on in a zeroing loop of
+  the kernel, which wrote to a small number.
+- **F5. The fix:** an `ERET` in a guarded level returns through the
+  guarded bank, `ELR_GL` and `SPSR_GL`, and stays guarded. Mark TR. Two
+  tests on made-up code.
+- **F6. With the fix the boot goes 1.6 s further,** to 5.3 s of kernel
+  time, 97 to 99 kexts and 143 to 172 threads. The next stop of the real
+  build is the panic `AppleARMWatchdogTimer: clock speed 0 does not match
+  absolute time` (Q16). One scratch run stopped 0.4 s earlier at an
+  assertion of `AppleT8103MemCacheController` (Q17).
+
+## The device
+
+What the card builds, by the trace of MC6g (X1 to X5):
+
+| Part | What | Mark |
+|---|---|---|
+| The block | `apple::map::SEP`, the node's first range, 0x6c000 bytes. V4 checks `reg` 0 of `/arm-io/sep` of a user's tree against it (`model_map`). Our own tree of the m1n1 path does not name it | TR: the address is the `reg` of the J274's tree as MC6g measured it. No open tree has the node |
+| The mailbox | `mailbox.rs` at +0x8000, the AP's side: the two controls, the send of A2I, the receive of I2A. `Mailbox::read_word` and `write_word` take each 64-bit register as two words of 32 bits. An access of 64 bits is the two words, low first, so m1n1's and Linux's accesses behave as before | E for the layout (T1, T2, T4). D: the high word of the second half queues a message and takes one off |
+| Bit 0 of the A2I control | Kept as written, read back, cleared by a reset. It changes nothing else. On every ASC of the model, since the mailbox is shared | TR (MC6g X1) |
+| The one answer | A message to endpoint 0xff of type 0x1b gets a reply from endpoint 0xff with the same tag, type 0x7f, parameter 0, data 0, second half 0, in the write that sends it | TR: the reply type is an inference (MC6g F6) |
+| Every other message | One log line at `info`: endpoint, tag, type, parameter, data, second half. No reply. The SEP takes it off A2I, so A2I does not fill | by Q14 = O1 |
+| The rest of the block | Reads 0, drops a write, the first access of an offset is logged. The ASC's own registers and the IOP's side of the mailbox are among it: the guest cannot put a message into I2A | by the trace: no access outside the mailbox |
+| Interrupts | None | by the trace: the kernel polls |
+| Snapshot and reset | The mailbox, in the section `apple/sep`. A snapshot from before the card has no section, and the device resets | |
+
+Not built, by the limits of the decision: the boot conversation (get
+status, boot TZ0, boot IMG4), the shared memory message, the endpoint
+discovery, a reply that says the SEP accepted its firmware, a service.
+MQ6 stays open. The node stays in the tree.
+
+**The tests** (made-up messages, no value of an Apple file):
+
+- `apple/mailbox/tests.rs`, 6 new: a message sent as four words, a
+  message read as four words, words and whole registers mixed, an offset
+  between two registers, bit 0 of the control with its snapshot and
+  reset, a section from before the card.
+- `apple/sep/tests.rs`, 12: the fields of the public format, the reset
+  state, bit 0, the request as four words with the reply in the same
+  write, the tag kept, the request as two registers of 64 bits, eleven
+  other messages each logged and not answered (the ROM's four requests
+  of the open texts, another type, the reply type as a request, the
+  shared memory endpoint, the discovery endpoint, a service endpoint, a
+  message of zeros), the rest of the block, a write of a part of a word,
+  snapshot, reset, and I2A filled by replies that nobody reads.
+- `vmlab-hv-vmm` `apple/tests.rs`, 1: the block in the machine's map and
+  in `model_map`, not in our own tree, the request and a silent message
+  through the machine's bus, the machine's reset.
+- The S1 seam, `s1_apple_macos.rs`: the test kernel of F1 drives the
+  mailbox in words as the kernel of macOS does (the bytes of
+  `macos-test-kernel.S` assembled again), and the test holds the two
+  controls, the reply and the silence after a request of type 2, and the
+  two log lines of the device.
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs. "Real" is
+the pushed commit of the card's branch with no scratch change. S4 is a
+scratch change that is in no commit: one line on stderr for each event of
+the guarded level (an exception taken while guarded, `genter`, `gexit`,
+an `ERET` while guarded) and for each access of a register of SPRR and
+GXF, and the region lines of the trace without the trace
+(`b2723/tools/patch4.py`, kept as `b2723/scratch.diff`, 78 lines, in the
+worktree `b2723/scr`, never pushed).
+
+| Run | Build | Stop mode | Trace | Result |
+|---|---|---|---|---|
+| r1 | real, `c292bcdca` | on | none | `Finished SIO HMAC invalidation.` at 3.523 s. Data abort at 3.686 s, tid 119, 20 kexts |
+| t1 | real, `c292bcdca` | on | `class=0x25,pc=__TEXT_EXEC+0xc28` | the first match is a fault of the zeroing loop at a kernel address that the kernel serves. The panic's FAR is another small number than in r1 |
+| t2 | real, `26b289f9c` | on | `class=0x25,far_below=0x4000`, rings of 6000, 8000 and 4000 | the fault, with the 6000 blocks before it |
+| e1 | S4 on `26b289f9c` | on | none | the events of the guarded level up to the fault (below) |
+| r2 | real, `b48e0916c` (the fix) | on | none | no data abort. The watchdog panic at 5.332 s, 97 kexts, 172 threads |
+| r3 | real, `b48e0916c` | off | none | the same panic at 5.422 s, 99 kexts, 143 threads |
+| e2 | S4 on `b48e0916c` | on | none | 12 interrupts taken while guarded, 12 `ERET` while guarded, each to the ELR of the guarded bank. The assertion of the memory cache controller at 4.957 s, 81 threads |
+
+Each of r1 to r3 has 9 log lines of an access with no device, as the
+runs of MC6h. Run e2 has 17.
+
+The kernel log of run r1 from the lockdown on, addresses left out:
+
+```
+[3.519880]: CTRR (MMU) Begin: <address> End: <address>, setting lockdown
+[3.521195]: Beginning SIO HMAC invalidation...
+[3.521633]: SIO HMAC invalidation config = 0
+[3.523087]: Finished SIO HMAC invalidation.
+[3.945347]: MACH Reboot
+```
+
+## The stop behind the SEP: the trace
+
+The panic of run r1: `Kernel data abort.`, cpu 0, at 3.686 s, pc `Kernel
+text exec base + 0xc28`, ESR class 0x25, a write, fault status 0x5, FAR
+below 0x4000, thread tid 119 of 20, pid 0, the panic's caller `+
+0x7dccf8`, the last started kext `com.apple.driver.AppleARMPlatform`. It
+is the stop of MC6g F7. The `lr` of the panic is in the PPL's code and
+differs from run to run (`+0x7ff270` in r1, `+0x7fe0a4` in e1), and so
+does the FAR (3 in r1, 0x49 in t1, 0x43 in t2, 1 in e1).
+
+**What `+0xc28` is (t1).** Two blocks alternate before the first match,
+`+0xc28` with four stores of 16 bytes of zeros each, and `+0xc2c` with no
+access: a loop that zeroes 64 bytes per round. It is no exception vector.
+The first match of t1 is a fault of that loop at a kernel address, which
+the kernel serves and which is no stop.
+
+**The path to the fault (t2).** The spec needed a new key: the FAR is a
+small number that changes, so `far=` cannot name it. `far_below=0x4000`
+matches a FAR below a bound (`vmlab_hv_tcg_aarch64::trace`, with tests).
+The last blocks before the fault, as offsets against `__TEXT_EXEC`:
+
+| Blocks | Start | What |
+|---|---|---|
+| many | `+0x180248` to `+0x18b40c`, `+0x189a48` to `+0x189aa8` | the kernel at the normal level. No block of the guarded level in the 700 blocks before |
+| 6 | `+0x7900` to `+0x7948` | 3 loads and 2 stores, then into the enter stub of MC6f past its head |
+| 9 | `+0x7ed4` to `+0x7f0c` | the enter stub, no access. The last block ends in `genter` |
+| 12 | `+0x7e8000` to `+0x7e8094` | the guarded entry, 2 loads and 1 store |
+| 9 | `+0x7edb18` to `+0x7edba8`, with `+0x11fd0` and `+0x11ff4` between | a guarded function that the entry jumps to. Its last block makes 48 loads from kernel addresses and no store: 45 of 16 bytes and 3 of 8 bytes |
+| 1 | `+0xc2c` | the second block of the zeroing loop, entered from the block of 48 loads, not from the loop's head |
+| 1 | `+0xc28` | the store of the loop faults: the register that holds its address holds a small number |
+
+So the guarded function loads a whole register state and leaves to the
+middle of a loop that it did not call, with registers that are not the
+loop's: two of them hold places of the guarded function's own code, one a
+place beside the PPL's state in `__DATA`, others small counts. The
+registers and the address do not belong together.
+
+**The events of the guarded level (e1).** One boot gives 193 `genter`,
+193 `gexit`, 2 exceptions taken while guarded and 1 `ERET` while guarded.
+The last events before the panic, in order:
+
+| No. | Event | What |
+|---|---|---|
+| 1 | an interrupt is taken while guarded | at `+0x8046f8`, in the PPL's code, from GL2 to GL2 through the guarded bank (vector offset 0x100) |
+| 2 | the guarded vector reads `ELR_GL1`, `SPSR_GL1`, `FAR_GL1`, `ESR_GL1`, `TPIDR_GL2` | `ELR_GL1` reads `+0x8046f8` |
+| 3 | it writes `ELR_GL1` with `+0x78c4`, `SPSR_GL1`, and `ASPSR_GL1` with 0, and runs `gexit` | to `+0x78c4`, at the normal level: the kernel serves the interrupt |
+| 4 | `genter` at `+0x7948` | the kernel enters the guarded level again, by the path of t2 |
+| 5 | the guarded code reads `ASPSR_GL1` (0), `ESR_GL1`, `SPSR_GL1`, `SPRR_PERM_EL1`, `TPIDR_GL2` | the entry check of MC6f |
+| 6 | it writes `ELR_GL1` with `+0x8046f8` and `SPSR_GL1` with the PSTATE that no. 2 read | the interrupted place and state. It does not write `ASPSR_GL1` |
+| 7 | **`ERET` while guarded** | the model returns to `ELR_EL2`, which holds `+0xc28`, with `SPSR_EL2`. `ELR_GL1` holds `+0x8046f8` |
+| 8 | a data abort is taken while guarded | at `+0xc28`, FAR 1: the fault of the panic |
+
+## The cause
+
+The kernel's guarded code goes back to guarded code that an interrupt
+left by writing `ELR_GL1` and `SPSR_GL1` and running `ERET`, with
+`ASPSR_GL1` at 0. On the chip that returns to the interrupted guarded
+code, or no interrupt in the PPL would be survived. So an `ERET` in a
+guarded level returns to ELR of the guarded bank with the PSTATE of its
+SPSR, and it stays guarded without reading ASPSR (`gexit` is the
+instruction that reads it).
+
+The model had the rule "an `ERET` while guarded stays guarded" with the
+registers of the normal level, `ELR_EL2` and `SPSR_EL2`. It was a choice
+of `asahi:Z18` with the mark D: m1n1 runs no `ERET` in a guarded level,
+and T1's page "SPRR and GXF" does not say. `ELR_EL2` held the place of
+the last interrupt of the normal level, which in these runs is the
+zeroing loop. This is a fault of our model (HM4, P4) and no value that a
+public text would have to give (not ST1): the address that the return
+must reach is the guest's own write.
+
+Why MC6g saw two forms of the panic: the place that `ELR_EL2` holds and
+the registers of the PPL depend on when the interrupt comes. With the
+stop mode off the same wrong return ended in `Invalid kernel stack
+pointer`.
+
+What the trace does not say:
+
+- **A7.** Whether an `ERET` in a guarded level with a set bit 0 of
+  `ASPSR_GL1` behaves in another way. The model: no (TR). The kernel
+  leaves the register at the 0 of the `genter`.
+- **A8.** Whether `ERETAA` and `ERETAB` in a guarded level use the same
+  bank. The model: yes (D). No guest runs one there.
+- **A9.** What an `ERET` in a guarded level does when its SPSR names a
+  lower level. The model keeps what it did before (D).
+
+## The change
+
+- `vmlab-hv-tcg-aarch64/src/gxf.rs`: `return_bank`, the bank that an
+  exception return goes through while the level runs guarded. The header
+  has the new paragraph "The return while guarded" with its mark TR and
+  the trace, and the old choice is out of the list of D choices.
+- `vmlab-hv-tcg-aarch64/src/exception.rs`: `return_address` gives ELR of
+  the guarded bank while guarded, and `exception_return_to` takes SPSR
+  from the same bank. `exec.rs`: the checked return (`ERETAA`, `ERETAB`)
+  authenticates that address.
+- Tests on made-up code: `gxf.rs`
+  `an_eret_while_guarded_returns_through_the_guarded_bank_and_stays_guarded`
+  (with ASPSR 0 and 1, the stack pointer of the guarded side, the PSTATE
+  of the bank, the normal level's registers untouched, `gexit` and a
+  normal `ERET` after it), and `vmlab-hv-vmm` `apple/cpu/tests.rs`
+  `an_eret_in_the_guarded_level_of_el2_goes_to_elr_gl1_and_stays_guarded`,
+  a flat image of our own at EL2 on each core type under the stop mode,
+  in the order of the kernel: `genter`, `ELR_GL1` and `SPSR_GL1` written
+  in GL2, `ERET`, with `ELR_EL2` pointing at a place that must not run.
+- The trace's key `far_below`, with tests of the match and of the parse.
+
+## The next stop
+
+With the fix the real build takes every interrupt in the PPL and goes on
+(run e2 counts 12 in 5 s, each returned to the ELR of the guarded bank).
+Run r2, stop mode on:
+
+- The panic `"AppleARMWatchdogTimer: clock speed 0 does not match
+  absolute time"`, line 197 of the kext's file, cpu 0, at **5.332 s** of
+  kernel time, caller `Kernel text exec base + 0x9bfda8`, thread tid 200
+  of 172, the last started kext `com.apple.driver.AppleARMWatchdogTimer`,
+  97 kexts listed. Run r3, stop mode off: the same text and caller at
+  5.422 s, 99 kexts.
+- Between `Finished SIO HMAC invalidation.` and the panic the kernel
+  logs 110 lines and more: the power management root domain, the
+  graphics family, `AppleCredentialManager`, the BSD copyright, `MAC
+  Framework successfully initialized`, the buffer headers, two lines of
+  AMFI, and the first lines of drivers.
+- No further message reaches the SEP: the device's log has the one
+  request.
+
+What the tree says of the watchdog's clock, from the filled tree of run
+r2 (names, sizes, and whether all bytes are zero): `/arm-io/wdt` has 15
+properties, among them `clock-ids` of 4 bytes, not zero, and no property
+with a frequency. `/arm-io` has `clock-frequencies` of 384 bytes, **all
+zero**. On a real machine the boot loader fills that table, as it fills
+the nodes of V3. So the clock that the watchdog names has the speed 0
+because the boot stage does not fill the table. That is a missing fill of
+V3 and a question of which values (Q16). It was not traced: the reading
+of the table by the kext is an inference from the panic text and the two
+properties.
+
+**A second stop that races the first.** Run e2, slowed by the lines of
+S4, stops at 4.957 s at the panic `"Assert failed:
+pDSIDLimits_T8103[dsidGroup] != 0"`, line 4083 of the file of
+`AppleT8103MemCacheController`, caller `+ 0x170004c`, with 17 accesses
+with no device against 9. The real build did not reach it in two runs.
+Whichever comes first depends on the order in which the kernel's threads
+start the drivers (Q17).
+
+## The rows (HM4)
+
+No new register of the CPU and no new row of `M1_ROWS`. The parts with a
+mark that this card adds or changes:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The SEP's reply type 0x7f | TR | a kernel that reads the reply's type as another answer. The 13.5 kernel logs the invalidation as finished |
+| Bit 0 of the A2I control, kept | TR | a driver that waits for the bit to do something |
+| The address of the SEP's block | TR | V4 refuses a tree that says another |
+| The word of a message that queues it and that takes it off | D | a guest that writes or reads the high word first |
+| An `ERET` in a guarded level returns through the guarded bank and stays guarded | TR, in place of a D choice | A7 to A9 |
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty at
+its start, and it is empty after the last run. `just ci::apple-assets`
+was not run before the work, which the checklist asks for: it ran after
+the work, with the result in the card's report beside `just ci::check`.
+After the last run the worktrees `b2723/src` and `b2723/scr` and their
+builds are removed, and no `vmlab-hv` of the work folder runs. The four
+files of the boot set (mode 0400, in a folder of mode 0700, copied on
+helios from `b2721/set`), the seven runs, the tools and the scratch diff
+stay under `/home/vmlab/src/stc/b2723`.
+
+What left helios: vmlab-hv's own log lines of the SEP device with the
+header fields of the one message, offsets against `__TEXT_EXEC` and the
+kernel text exec base, the counts and sizes of loads and stores and
+whether a loaded or stored word is zero, a place of a named region, a
+number below 0x10000 or another word, the names of the registers of SPRR
+and GXF with the order of their accesses and which access equals which,
+the fields of a saved PSTATE (the level, the stack pointer selection, the
+four mask bits), the class and status of an ESR, four FAR values below
+0x4000, counts, kext names, kernel times, the property names and sizes of
+`/arm-io/wdt`, whether seven clock properties are all zero, and the lines
+of the kernel's log and panic texts quoted above with every address and
+the path of Apple's build root left out. One slip: a tool printed the
+first 17 events of run e2 with the written words of `SPRR_CONFIG_EL1` and
+`GXF_CONFIG_EL1`, whose bit numbers MC6f already gives. No other value of
+a register, of a property or of the guest's memory left helios, and no
+string of an Apple file.
+
+## Questions for the operator (MC6i)
+
+- **Q14** is answered (O1) and built.
+- **Q15** is answered: the stop was a fault of our model, and it is
+  fixed.
+- **Q16. The clock table of the tree.** The next stop of the real build
+  is the watchdog's panic on a clock speed of 0, and `/arm-io`
+  `clock-frequencies` (384 bytes) is all zero in the filled tree. A card
+  would first trace which property the kext reads and which entries of
+  the table the boot reads, and then look for a public text with the
+  values (T2 and T4 give the rates of the M1's fixed clocks). A fill
+  from a public text is a row of V3 and needs no decision. A fill that
+  only a real machine's reading gives is the kind of V3p and is the
+  operator's. Recommended: the card that measures.
+- **Q17. The assertion of the memory cache controller.** Seen once, on a
+  scratch run, 0.4 s before the watchdog's stop, with 8 more accesses
+  with no device. It may show on the real build once Q16 is past, or
+  before it by chance. Recommended: no card of its own until a real
+  build stops there.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6i)
+
+None new for the device: T1, T2 and T4 as MC6g lists them. For the
+return while guarded: T1's page "SPRR and GXF" and T2's `src/gxf.c` and
+`src/gxf_asm.S`, as `gxf.rs` lists them, which have no `ERET` in a
+guarded level. No text outside the design's list was read. Nothing was
+copied.
