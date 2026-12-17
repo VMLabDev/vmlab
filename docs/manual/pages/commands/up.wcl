@@ -130,9 +130,12 @@ TXT
     five minutes from its first attempt, and its `share.unmountable` event
     reaches [vmlab logs](cmd_logs) if it gives up, saying how long it was
     tried.
-    On Windows, a share whose `net use` still fails with system error 67 gets
-    a plain line instead of a warning: the SMB client takes a few minutes
-    after boot to start, so the share is expected to mount moments later.
+    A share that is mounting without a fault when the 30 seconds run out is
+    waited for instead: its step is in flight and has not failed, or a
+    Windows guest's SMB client has not started yet, which can take minutes
+    after a first boot. `up` prints `"<vm>": waiting for its shares to
+    mount` and returns once that VM's mount steps end, with the share
+    mounted or named in a `WARNING:` line with its reason.
   DOC
 
   p <<DOC

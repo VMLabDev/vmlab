@@ -360,20 +360,6 @@ impl LabSmb {
         let creds = &plan.creds;
         let gw = plan.gateway;
         let mut steps = Vec::new();
-        if os_hint == OsHint::Windows && !plan.shares.is_empty() {
-            steps.push(MountStep {
-                os_hint,
-                command: r"C:\ProgramData\vmlab\vmlab-agent.exe".into(),
-                args: vec![
-                    "--smb-credential".into(),
-                    gw.to_string(),
-                    creds.username.clone(),
-                ],
-                share: None,
-                refused_exit: None,
-                secret: Some(creds.password.clone()),
-            });
-        }
         for (share, _host, guest, readonly, smb1) in &plan.shares {
             match os_hint {
                 OsHint::Linux => {
@@ -448,6 +434,25 @@ impl LabSmb {
                 }
                 OsHint::Windows9x => {}
             }
+        }
+        if os_hint == OsHint::Windows && !steps.is_empty() {
+            // Install once after the first Workstation wait. Installation
+            // also connects any interactive sessions already open.
+            steps.insert(
+                1,
+                MountStep {
+                    os_hint,
+                    command: r"C:\ProgramData\vmlab\vmlab-agent.exe".into(),
+                    args: vec![
+                        "--smb-credential".into(),
+                        gw.to_string(),
+                        creds.username.clone(),
+                    ],
+                    share: None,
+                    refused_exit: None,
+                    secret: Some(creds.password.clone()),
+                },
+            );
         }
         steps
     }
@@ -768,12 +773,17 @@ mod tests {
         )];
         let lab = LabSmb::plan(tempfile::tempdir().unwrap().path(), &vms).unwrap();
         let steps = lab.mount_plan("win", OsHint::Windows);
-        assert_eq!(steps.len(), 5);
-        assert_eq!(steps[0].args[..2], ["--smb-credential", "10.0.0.1"]);
-        assert!(steps[0].stdin().is_some());
-        assert!(steps[1..].iter().all(|s| s.stdin().is_none()));
-        assert_eq!(steps[2].command, "powershell");
-        assert_eq!(steps[2].refused_exit, Some(mount::LINK_REFUSED_EXIT));
+        assert_eq!(steps.len(), 7);
+        for (i, share) in [(0, "data"), (4, "src")] {
+            assert_eq!(steps[i].share.as_deref(), Some(share));
+            assert_eq!(steps[i].args, mount::windows_smb_client_cmd().args);
+            assert_eq!(steps[i].refused_exit, Some(mount::CLIENT_DISABLED_EXIT));
+        }
+        assert_eq!(steps[1].args[..2], ["--smb-credential", "10.0.0.1"]);
+        assert!(steps[1].stdin().is_some());
+        assert_eq!(steps.iter().filter_map(MountStep::stdin).count(), 1);
+        assert_eq!(steps[3].command, "powershell");
+        assert_eq!(steps[3].refused_exit, Some(mount::LINK_REFUSED_EXIT));
         assert!(
             steps
                 .iter()

@@ -135,10 +135,46 @@ pub struct WindowsMountCmd {
 /// and is not a link vmlab made, so replacing it could destroy user data.
 pub const LINK_REFUSED_EXIT: i32 = 64;
 
+/// The exit code the SMB client step refuses with: the guest's Workstation
+/// service is disabled, so it will never start however long vmlab waits.
+pub const CLIENT_DISABLED_EXIT: i32 = 65;
+
+/// What the SMB client step says while the Workstation service has not
+/// started. [`crate::labd::mount_report`] reads it as the guest warming up.
+pub const CLIENT_NOT_RUNNING: &str =
+    "Windows' SMB client is not running yet: the Workstation service has not started";
+
+/// The step every Windows share mount starts with: succeed once the guest's
+/// SMB client, the Workstation service (`LanmanWorkstation`), runs.
+///
+/// Until it runs, `net use` answers system error 67, "The network name
+/// cannot be found", which is also what a share name the server does not
+/// know answers. On a first boot the service can start minutes after the
+/// agent answers. Waiting for the service itself means the retry window of
+/// the mapping that follows starts once the client can map at all, and a
+/// failure of the mapping is a fault and not the guest starting up (#2300).
+/// A disabled service is refused at once, by name.
+pub fn windows_smb_client_cmd() -> WindowsMountCmd {
+    // `cmd` and `sc` start in well under a second even on a guest that is
+    // still busy after its first boot; PowerShell can take many seconds.
+    let script = format!(
+        "sc query LanmanWorkstation | findstr /c:RUNNING >nul && exit /b 0 \
+         & sc qc LanmanWorkstation | findstr /c:DISABLED >nul \
+         && (echo Windows' SMB client is disabled: the Workstation service LanmanWorkstation has start type Disabled 1>&2 \
+         & exit /b {CLIENT_DISABLED_EXIT}) \
+         & echo {CLIENT_NOT_RUNNING} 1>&2 & exit /b 1"
+    );
+    WindowsMountCmd {
+        program: "cmd".to_string(),
+        args: vec!["/c".to_string(), script],
+        refused_exit: Some(CLIENT_DISABLED_EXIT),
+    }
+}
+
 /// Build the Windows mount command(s) for a share.
 ///
-/// SYSTEM's session credential is installed before these commands.
-/// net use resolves it by gateway for both drive and folder targets.
+/// Each share waits for the Workstation service. The mount plan installs
+/// SYSTEM's private credential once after the first wait, before net use.
 pub fn windows_mount_cmds(
     gateway: Ipv4Addr,
     share: &str,
@@ -173,7 +209,7 @@ pub fn windows_mount_cmds(
                 "/persistent:yes".to_string(),
             ],
         );
-        vec![cleanup, map]
+        vec![windows_smb_client_cmd(), cleanup, map]
     } else {
         // Folder-path target: authenticate, then link the folder to the UNC.
         let auth = cmd(
@@ -196,7 +232,7 @@ pub fn windows_mount_cmds(
             ],
             refused_exit: Some(LINK_REFUSED_EXIT),
         };
-        vec![auth, link]
+        vec![windows_smb_client_cmd(), auth, link]
     }
 }
 
@@ -321,9 +357,10 @@ mod tests {
     #[test]
     fn windows_drive_letter_net_use() {
         let cmds = windows_mount_cmds(gw(), "data", "X:");
-        let [cleanup, map] = cmds.as_slice() else {
-            panic!("expected cleanup and mapping");
+        let [client, cleanup, map] = cmds.as_slice() else {
+            panic!("expected the SMB client wait, cleanup and mapping");
         };
+        assert_eq!(client, &windows_smb_client_cmd());
         // Cleanup clears any stale remembered mapping and must always
         // exit 0 (the daemon retries failing steps).
         assert_eq!(cleanup.program, "cmd");
@@ -335,7 +372,50 @@ mod tests {
         assert!(joined.starts_with("use X: \\\\10.0.0.1\\data"));
         assert!(!joined.contains("/user:"));
         assert!(joined.contains("/persistent:yes"));
-        assert!(cmds.iter().all(|c| c.refused_exit.is_none()));
+        assert!(cmds[1..].iter().all(|c| c.refused_exit.is_none()));
+    }
+
+    /// #2300: every Windows share mount waits for the guest's SMB client
+    /// first. Until the Workstation service runs, `net use` answers system
+    /// error 67, the same as a share name the server does not know, and on a
+    /// first boot that lasted past the mapping's whole retry window.
+    #[test]
+    fn a_windows_mount_waits_for_the_smb_client_first() {
+        for target in ["X:", "C:\\mnt\\data"] {
+            let cmds = windows_mount_cmds(gw(), "data", target);
+            assert_eq!(cmds[0], windows_smb_client_cmd(), "{target}");
+        }
+        let client = windows_smb_client_cmd();
+        assert_eq!(client.program, "cmd");
+        let [c, script] = client.args.as_slice() else {
+            panic!("cmd /c and one script: {:?}", client.args);
+        };
+        assert_eq!(c, "/c");
+        // Succeeds only once the service runs.
+        assert!(
+            script
+                .starts_with("sc query LanmanWorkstation | findstr /c:RUNNING >nul && exit /b 0 "),
+            "{script}"
+        );
+        // A disabled service never starts: refused at once, not retried.
+        assert_eq!(client.refused_exit, Some(CLIENT_DISABLED_EXIT));
+        assert!(
+            script.contains("sc qc LanmanWorkstation | findstr /c:DISABLED"),
+            "{script}"
+        );
+        assert!(
+            script.contains(&format!("exit /b {CLIENT_DISABLED_EXIT})")),
+            "{script}"
+        );
+        // Anything else is the client still starting: retried, and said so.
+        assert!(
+            script.ends_with(&format!("echo {CLIENT_NOT_RUNNING} 1>&2 & exit /b 1")),
+            "{script}"
+        );
+        // No credential reaches a step that does not need one.
+        assert!(!script.contains("/pass:") && !script.contains("/user:"));
+        // A cmd line: nothing in it may close the group it echoes in.
+        assert!(!CLIENT_NOT_RUNNING.contains(['(', ')', '&', '|', '<', '>', '^']));
     }
 
     /// The script a step carries, decoded the way PowerShell decodes
@@ -361,9 +441,10 @@ mod tests {
     #[test]
     fn windows_folder_path_links_through_the_encoded_script() {
         let cmds = windows_mount_cmds(gw(), "data", "C:\\mnt\\data");
-        let [auth, link] = cmds.as_slice() else {
-            panic!("expected authentication and link check");
+        let [client, auth, link] = cmds.as_slice() else {
+            panic!("expected the SMB client wait, authentication and link check");
         };
+        assert_eq!(client, &windows_smb_client_cmd());
         assert_eq!(auth.program, "net");
         assert!(
             auth.args
