@@ -15,7 +15,7 @@
 //! removed the device. On success the daemon drops the record and emits
 //! `usb.detached` with reason `unplugged`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -49,6 +49,10 @@ pub struct UsbHost {
     watching: AtomicBool,
     /// Socket for other labs' holders. Absent in isolated tests.
     pub(super) supervisor: Option<PathBuf>,
+    /// Reserve in this process's table rather than with `flock(2)`: the
+    /// lab tests, which see a release at once (see [`Reservation`]).
+    #[cfg(test)]
+    in_process: bool,
 }
 
 impl Default for UsbHost {
@@ -60,6 +64,8 @@ impl Default for UsbHost {
             op: tokio::sync::Mutex::new(()),
             watching: AtomicBool::new(false),
             supervisor: Some(crate::paths::supervisor_socket()),
+            #[cfg(test)]
+            in_process: false,
         }
     }
 }
@@ -74,12 +80,102 @@ impl UsbHost {
             // refusal is proven in `usb/tests.rs`.
             mounts: "/dev/null".into(),
             supervisor: None,
+            in_process: true,
             ..UsbHost::default()
         }
     }
 
+    /// Reserve the device node `node` for one machine, shared across labs
+    /// and selectors: a supervisor listing can miss a simultaneous attach in
+    /// another daemon.
+    fn reserve(&self, node: &Path, device: &HostDevice) -> Result<Reservation> {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(node)
+            .map_err(|e| anyhow!("opening {} for USB reservation: {e}", node.display()))?;
+        #[cfg(test)]
+        if self.in_process {
+            return Reservation::in_process(file, node, device);
+        }
+        Reservation::lock(file, node, device)
+    }
+
     fn scan(&self) -> Result<Vec<HostDevice>> {
         usb::scan(&self.sysfs).map_err(|e| anyhow!("reading {}: {e}", self.sysfs.display()))
+    }
+}
+
+/// What keeps a host USB device to the one machine holding it: an open file
+/// description of its node with `flock(2)` taken on it, kept with the
+/// machine's tracking record and released when that record is dropped.
+///
+/// A process that forks while the lock is held shares the description, so
+/// the lock outlives the drop until the child execs. In the daemon that is
+/// a moment; in the test binary, whose other tests spawn children on other
+/// threads, it made a re-attach right after a detach fail now and then
+/// (#2670). The lab tests reserve in a table of this process instead, keyed
+/// by the node path under each test's own directory, so a release is seen
+/// at once and no test meets another's reservation.
+pub struct Reservation {
+    _file: std::fs::File,
+    #[cfg(test)]
+    _entry: Option<TableEntry>,
+}
+
+impl Reservation {
+    fn lock(file: std::fs::File, node: &Path, device: &HostDevice) -> Result<Self> {
+        match file.try_lock() {
+            Ok(()) => Ok(Reservation {
+                _file: file,
+                #[cfg(test)]
+                _entry: None,
+            }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(held(device)),
+            Err(e) => Err(anyhow!("reserving {}: {e}", node.display())),
+        }
+    }
+
+    #[cfg(test)]
+    fn in_process(file: std::fs::File, node: &Path, device: &HostDevice) -> Result<Self> {
+        if !TABLE.lock().unwrap().insert(node.to_path_buf()) {
+            return Err(held(device));
+        }
+        Ok(Reservation {
+            _file: file,
+            _entry: Some(TableEntry(node.to_path_buf())),
+        })
+    }
+
+    /// A reservation of nothing, for tests that drive a machine directly.
+    #[cfg(test)]
+    pub(crate) fn unshared(file: std::fs::File) -> Self {
+        Reservation {
+            _file: file,
+            _entry: None,
+        }
+    }
+}
+
+fn held(device: &HostDevice) -> anyhow::Error {
+    anyhow!(
+        "{} is already attached or being attached by another machine",
+        device.describe()
+    )
+}
+
+/// The nodes reserved in this process when [`UsbHost::in_process`] is set.
+#[cfg(test)]
+static TABLE: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+#[cfg(test)]
+struct TableEntry(PathBuf);
+
+#[cfg(test)]
+impl Drop for TableEntry {
+    fn drop(&mut self) {
+        TABLE.lock().unwrap().remove(&self.0);
     }
 }
 
@@ -181,21 +277,7 @@ impl LabRuntime {
         // daemon. Lock the node itself, shared across labs and selectors.
         // Keep this open file description with the VM's tracking record.
         let node = plan.device.node(&self.usb.dev);
-        let reservation = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&node)
-            .map_err(|e| anyhow!("opening {} for USB reservation: {e}", node.display()))?;
-        match reservation.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(anyhow!(
-                    "{} is already attached or being attached by another machine",
-                    plan.device.describe()
-                ));
-            }
-            Err(e) => return Err(anyhow!("reserving {}: {e}", node.display())),
-        }
+        let reservation = self.usb.reserve(&node, &plan.device)?;
         let attachment = m.usb_attach(&plan, reservation).await?;
         self.events
             .emit("usb.attached", attachment_event(&attachment, None));
@@ -340,5 +422,57 @@ impl LabRuntime {
                 return;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A device of the fake sysfs and a node for it under `dir`.
+    fn device_and_node(dir: &Path) -> (HostDevice, PathBuf) {
+        let sys = usb::tests::fake_sysfs();
+        let device = usb::scan(sys.path())
+            .unwrap()
+            .into_iter()
+            .find(|d| d.port == "1-9")
+            .unwrap();
+        let node = device.node(dir);
+        std::fs::create_dir_all(node.parent().unwrap()).unwrap();
+        std::fs::write(&node, b"").unwrap();
+        (device, node)
+    }
+
+    /// The production reservation: a second `flock(2)` on the node is
+    /// refused while the first holds it, by the same words a lab says. Only
+    /// the refusal is asserted; a release is the kernel's, seen at once only
+    /// where no other thread forks (see [`Reservation`]).
+    #[test]
+    fn a_locked_node_refuses_a_second_reservation() {
+        let dir = tempfile::tempdir().unwrap();
+        let (device, node) = device_and_node(dir.path());
+        let host = UsbHost::default();
+        let first = host.reserve(&node, &device).unwrap();
+        let err = host.reserve(&node, &device).err().unwrap();
+        assert!(err.to_string().contains("already attached"), "{err}");
+        drop(first);
+    }
+
+    /// The tests' reservation: one holder per node, released by the drop,
+    /// and a node under another directory is a node of its own.
+    #[test]
+    fn the_in_process_table_holds_until_the_drop_and_per_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let (device, node) = device_and_node(dir.path());
+        let (_, other_node) = device_and_node(other.path());
+        let host = UsbHost::fake(PathBuf::new(), dir.path().to_path_buf());
+        let first = host.reserve(&node, &device).unwrap();
+        let err = host.reserve(&node, &device).err().unwrap();
+        assert!(err.to_string().contains("already attached"), "{err}");
+        let elsewhere = host.reserve(&other_node, &device).unwrap();
+        drop(first);
+        let again = host.reserve(&node, &device).unwrap();
+        drop((again, elsewhere));
     }
 }

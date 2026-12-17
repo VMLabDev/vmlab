@@ -3450,7 +3450,8 @@ no `vm.stopped`, no second `vm.ready`, and a script waiting with
 the old agent and clears the VM's readiness, which returns once the rebooted
 guest's agent answers the handshake; a recording carries on across it. A Windows clone
 reboots through sysprep's specialize pass and its first-boot provision on
-every first start.
+every first start. On x86, an in-place reset keeps the configured CPU model
+and restores the power-on control registers, including CR4.
 
 **Display.** A VM on vmlab-hv has no QMP: its framebuffer and input are
 vmlab-hv's native frame protocol on `display.sock` in the machine's runtime
