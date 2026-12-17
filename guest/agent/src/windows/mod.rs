@@ -15,6 +15,7 @@ pub mod port;
 pub mod proc;
 pub mod registry;
 pub mod service;
+pub mod smb;
 pub mod sysinfo;
 pub mod tree;
 

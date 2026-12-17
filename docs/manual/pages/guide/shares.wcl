@@ -266,25 +266,33 @@ SRC
 
   list {
     li "**Linux, virtiofs:** `mkdir -p <guest_path>`, then `mount -t virtiofs <tag> <guest_path>`."
-    li "**Linux, SMB:** `mkdir -p <guest_path>`, then `mount -t cifs //<gateway>/<share> <guest_path>` with the generated credential."
-    li "**macOS, SMB:** `mkdir -p <guest_path>`, then `/sbin/mount_smbfs -N //<user>:<password>@<gateway>/<share> <guest_path>`, adding `-o rdonly` for a read-only share. `mount_smbfs` takes the generated credential only in the URL, so it is percent-encoded there. macOS has no virtiofs client: a share declared `transport = \"virtiofs\"` on a macOS guest is reported unmountable, naming SMB as the transport to use, and an `auto` share always rides SMB."
-    li "**Windows:** the step waits for the SMB client (the Workstation service) to run, then the credential is stored once per lab with `cmdkey`. A drive-letter target such as `S:` is mapped with `net use`. A folder-path target becomes a directory symbolic link to the UNC path with `mklink /D`, because a junction cannot target a UNC path. Each `up` keeps a link that already points at the current gateway and replaces one that points at the same share through an old gateway, for example after the machine moved to a segment with another subnet. If the folder path holds anything else, such as a real folder, vmlab leaves it untouched and reports the share as `share.unmountable`."
+    li "**Linux, SMB:** install `cifs-utils` in the guest. The agent runs `mkdir -p <guest_path>`, then `mount.cifs //<gateway>/<share> <guest_path>` with the password on a private file descriptor."
+    li "**macOS, SMB:** `mkdir -p <guest_path>`, then `/sbin/mount_smbfs //<user>@<gateway>/<share> <guest_path>`, adding `-o rdonly` for a read-only share. `/usr/bin/expect` answers the password prompt over a private terminal. macOS has no virtiofs client: a share declared `transport = \"virtiofs\"` on a macOS guest is reported unmountable, naming SMB as the transport to use, and an `auto` share always rides SMB."
+    li "**Windows:** SYSTEM’s private Credential Manager entries survive guest reboots. A drive-letter target such as `S:` is mapped with `net use`. A folder-path target becomes a directory symbolic link to the UNC path with `mklink /D`, because a junction cannot target a UNC path. Each `up` keeps a link that already points at the current gateway and replaces one that points at the same share through an old gateway, for example after the machine moved to a segment with another subnet. If the folder path holds anything else, such as a real folder, vmlab leaves it untouched and reports the share as `share.unmountable`."
   }
 
   p <<DOC
     The agent's mounts run as the agent identity, SYSTEM on Windows, and a
     drive letter or folder link is visible in every session while each logon
-    authenticates separately. An interactive logon picks the credential up
-    from a logon hook. A logon the agent mints is not interactive and cannot
-    store a `cmdkey` credential, so the agent opens an SMB session to the
-    gateway in every logon it mints instead, before spawning anything.
-    Without that, a [login](guide_logins) running `vmlab shell` or
-    `vmlab exec` would see the share and be unable to open it.
+    authenticates separately. The agent connects existing desktop sessions,
+    new interactive logons (including elevated administrator sessions)
+    and each [login](guide_logins) it creates for a developer.
+    On the next SMB mount it removes the old public desktop script and
+    registry logon command.
+  DOC
+
+  p <<DOC
+    An older Windows agent may reject `--smb-credential`, especially if
+    `agent_update = false` keeps it installed. After the retry window
+    all SMB mappings on that machine fail. Use `vmlab machine repair-agent`
+    to update the running guest, then run `vmlab up` again.
+    On macOS the guest needs `/usr/bin/expect` and a password prompt
+    containing the word `password` followed by a colon, ignoring case.
   DOC
 
   callout "XP-era guests require a drive letter" {
     kind = :info
-    body = "For `windows-xp` and `windows-legacy`, set `guest = \"S:\"` with a free drive letter. The agent maps the share with `net use`. Validation rejects folder targets on these profiles."
+    body = "For `windows-xp` and `windows-legacy`, set `guest = \"S:\"` with a free drive letter. The legacy agent maps the share with `net use` and exposes its password in the command line while it runs. Validation rejects folder targets on these profiles."
   }
 
   h2 "What a share is not"

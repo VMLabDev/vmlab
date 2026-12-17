@@ -34,6 +34,8 @@ mod mux;
 // any host, compiled only where it is used.
 #[cfg(any(windows, test))]
 mod rtc;
+#[cfg(any(windows, test))]
+mod smb;
 mod spawn;
 // What the Windows service reports to the SCM: portable like `rtc`.
 #[cfg(any(windows, test))]
@@ -124,6 +126,14 @@ fn main() {
             }
             // Windows: skip the SCM dispatcher and run in this console.
             "--console" => console = true,
+            #[cfg(windows)]
+            "--smb-credential" => {
+                if let Err(e) = windows::smb::install(args_iter.as_slice()) {
+                    eprintln!("SMB credential setup failed: {e}");
+                    std::process::exit(1);
+                }
+                return;
+            }
             // Windows-internal: the user-session clipboard helper the
             // service spawns (see windows/clipboard.rs).
             #[cfg(windows)]
