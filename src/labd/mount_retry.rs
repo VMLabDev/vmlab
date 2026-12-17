@@ -116,7 +116,7 @@ pub async fn run_plan<E, F>(
     mut exec: E,
     mut unmountable: impl FnMut(serde_json::Value),
 ) where
-    E: FnMut(Vec<String>, Duration) -> F,
+    E: FnMut(Vec<String>, Option<Vec<u8>>, Duration) -> F,
     F: Future<Output = anyhow::Result<Exited>>,
 {
     let mut given_up: Vec<&str> = Vec::new();
@@ -129,7 +129,7 @@ pub async fn run_plan<E, F>(
         let outcome = run_step(
             &plan.retry,
             step.refused_exit,
-            |timeout| exec(argv.clone(), timeout),
+            |timeout| exec(argv.clone(), step.stdin(), timeout),
             |attempt, elapsed, err| {
                 let err = &step.scrub(err);
                 tracing::debug!("{vm_name}: mount attempt {attempt} ({elapsed:?}): {err}");
@@ -176,6 +176,10 @@ pub async fn run_plan<E, F>(
         report.gave_up(step.share.as_deref(), &reason);
         if let Some(share) = step.share.as_deref() {
             given_up.push(share);
+        } else if step.secret.is_some() {
+            // No Windows mapping may proceed with stale gateway credentials.
+            report.abandoned(&reason);
+            break;
         }
     }
 }
@@ -215,6 +219,38 @@ mod tests {
         report
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn credential_retries_resend_stdin_and_failure_stops_mapping() {
+        let report = report_for("data");
+        report.require_for_provisioning("data");
+        let mut setup = net_use("data", Some(1));
+        setup.share = None;
+        setup.command = "agent".into();
+        setup.secret = Some(String::from("marker"));
+        let mut calls = 0;
+        run_plan(
+            "win",
+            &plan(vec![setup, net_use("data", None)]),
+            &report,
+            |argv, stdin, _timeout| {
+                calls += 1;
+                assert_eq!(argv[0], "agent");
+                assert!(stdin.as_deref() == Some(b"marker".as_slice()));
+                let exit_code = if calls == 1 { 2 } else { 1 };
+                async move {
+                    Ok(Exited {
+                        exit_code,
+                        stderr: String::new(),
+                    })
+                }
+            },
+            |_| {},
+        )
+        .await;
+        assert_eq!(calls, 2);
+        assert!(report.check_provisioning_mounts("win").is_err());
+    }
+
     /// Windows' SMB client is still starting for four minutes after boot,
     /// and `net use` fails with error 67 until it is up. The step keeps
     /// retrying through all of it and the share is reported mounted, on a
@@ -230,7 +266,7 @@ mod tests {
             "win",
             &plan(vec![net_use("c_repo", Some(85))]),
             &report,
-            |_argv, _timeout| {
+            |_argv, _stdin, _timeout| {
                 *calls.lock().unwrap() += 1;
                 async move {
                     // A failing `net use` still takes a moment.
@@ -275,7 +311,7 @@ mod tests {
             "win",
             &plan(vec![net_use("c_repo", None)]),
             &report,
-            |_argv, timeout| {
+            |_argv, _stdin, timeout| {
                 timeouts.lock().unwrap().push(timeout);
                 async move {
                     tokio::time::sleep(timeout).await;
@@ -332,7 +368,7 @@ mod tests {
             "web",
             &plan(vec![step]),
             &report,
-            |argv, timeout| async move {
+            |argv, _stdin, timeout| async move {
                 tokio::time::sleep(timeout).await;
                 // The text of `VmAgent::exec`'s timeout error.
                 Err(anyhow::anyhow!(
@@ -389,7 +425,7 @@ mod tests {
             "win",
             &plan(vec![net_use("c_repo", Some(85)), net_use("c_repo", None)]),
             &report,
-            |_argv, _timeout| {
+            |_argv, _stdin, _timeout| {
                 *calls.lock().unwrap() += 1;
                 async {
                     Ok(Exited {

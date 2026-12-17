@@ -618,10 +618,10 @@ not a fault.
   KVM address spaces.
 - N-TSEG. Fixed in #2648. Enabling TSEG selects the extended 64 MiB
   reservation for every size encoding. Restore rejects smaller enabled sizes.
-- N-CPUID. `ResetState::reset` restores CPUID through `restore_kernel_state`
-  (`snapshot.rs:1173`) after `KVM_RUN`. Some host kernels since 5.16 refuse
-  a changed `KVM_SET_CPUID2` after the first run once the guest has set
-  CR4.OSXSAVE, and the reset then ends the VM. Depends on the host kernel.
+- N-CPUID. Fixed in #2666. In-place reset omits each vCPU's CPUID section,
+  avoiding a post-run `KVM_SET_CPUID2` that some kernels reject after the
+  guest sets CR4.OSXSAVE. Reset still restores CR4. Snapshot restore keeps
+  its saved CPUID.
 - N-SMRAM-RESTORE. Fixed in #2648. Snapshot preflight checks the default
   SMBASE, legacy SMRAM and TSEG aliases against the saved controls before
   switching disks or restoring memory.
