@@ -1572,7 +1572,9 @@ fn iso_in_and_out_retire_eight_intervals_in_one_poll() {
             assert_eq!(event.status >> 24, if i == 2 { 4 } else { 1 });
             if dci == 7 && i != 2 {
                 let mut bytes = [0; 4];
-                d.mem.read_slice(&mut bytes, GuestAddress(0xa000 + i * 4)).unwrap();
+                d.mem
+                    .read_slice(&mut bytes, GuestAddress(0xa000 + i * 4))
+                    .unwrap();
                 assert_eq!(bytes, [i as u8; 4]);
             }
         }

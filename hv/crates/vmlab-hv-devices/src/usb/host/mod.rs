@@ -427,7 +427,8 @@ impl HostUsbDevice {
             }
         };
         if !running.abandoned {
-            self.pending.insert(0, VecDeque::from([Pending::Done(outcome)]));
+            self.pending
+                .insert(0, VecDeque::from([Pending::Done(outcome)]));
         }
         for endpoint in std::mem::take(&mut self.deferred_discards) {
             self.device.discard_endpoint(endpoint);
@@ -476,7 +477,9 @@ impl HostUsbDevice {
                     };
                     // Reaps may arrive out of order. Only retire the head TD.
                     if let Some(entry) = self.pending.get_mut(&endpoint).and_then(|queue| {
-                        queue.iter_mut().find(|p| matches!(p, Pending::InFlight(tag) if *tag == transfer.tag()))
+                        queue
+                            .iter_mut()
+                            .find(|p| matches!(p, Pending::InFlight(tag) if *tag == transfer.tag()))
                     }) {
                         *entry = Pending::Done(outcome);
                     }
@@ -493,7 +496,10 @@ impl HostUsbDevice {
         }
         match self.device.submit_transfer(transfer) {
             Ok(tag) => {
-                self.pending.entry(endpoint).or_default().push_back(Pending::InFlight(tag));
+                self.pending
+                    .entry(endpoint)
+                    .or_default()
+                    .push_back(Pending::InFlight(tag));
                 UsbTransfer::Nak
             }
             Err(_) => UsbTransfer::Stall,
@@ -501,7 +507,10 @@ impl HostUsbDevice {
     }
 
     fn ready(&self, endpoint: u8) -> bool {
-        matches!(self.pending.get(&endpoint).and_then(VecDeque::front), Some(Pending::Done(_)))
+        matches!(
+            self.pending.get(&endpoint).and_then(VecDeque::front),
+            Some(Pending::Done(_))
+        )
     }
 
     fn take_pending(&mut self, endpoint: u8) -> UsbTransfer {
@@ -979,7 +988,12 @@ impl UsbDevice for HostUsbDevice {
     }
 
     fn iso_depth(&self, endpoint: u8) -> usize {
-        if self.job.is_some() || !self.endpoints.get(&endpoint).is_some_and(|e| e.ty == EndpointType::Isochronous) {
+        if self.job.is_some()
+            || !self
+                .endpoints
+                .get(&endpoint)
+                .is_some_and(|e| e.ty == EndpointType::Isochronous)
+        {
             return 0;
         }
         self.pending.get(&endpoint).map_or(0, VecDeque::len)
@@ -1024,8 +1038,13 @@ impl UsbDevice for HostUsbDevice {
         {
             running.abandoned = true;
         }
-        let outstanding = self.pending.remove(&endpoint).into_iter().flatten()
-            .filter(|p| matches!(p, Pending::InFlight(_))).count();
+        let outstanding = self
+            .pending
+            .remove(&endpoint)
+            .into_iter()
+            .flatten()
+            .filter(|p| matches!(p, Pending::InFlight(_)))
+            .count();
         if outstanding != 0 {
             self.discarded.insert(endpoint, outstanding);
             if self.job.is_some() {

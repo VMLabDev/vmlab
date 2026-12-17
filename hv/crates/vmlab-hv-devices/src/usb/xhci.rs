@@ -1225,7 +1225,12 @@ impl XhciController {
                     continue;
                 }
             }
-            let pending = if ahead.is_none() && enabled && !input && !stopping && (setup.is_some() || (!control && bus_transfer)) {
+            let pending = if ahead.is_none()
+                && enabled
+                && !input
+                && !stopping
+                && (setup.is_some() || (!control && bus_transfer))
+            {
                 routed(&mut self.devices, port, route).and_then(|d| d.poll_out(address))
             } else {
                 None
@@ -1249,7 +1254,9 @@ impl XhciController {
                 }
             }
             if ahead.is_some() {
-                if !routed(&mut self.devices, port, route).is_some_and(|d| d.queue_iso(address, &data, length)) {
+                if !routed(&mut self.devices, port, route)
+                    .is_some_and(|d| d.queue_iso(address, &data, length))
+                {
                     break;
                 }
                 seen.push(td[0].0);
@@ -1296,7 +1303,8 @@ impl XhciController {
             }
             let (cc, actual) = match outcome {
                 UsbTransfer::Nak if iso && !stopping && td[0].1.kind() == 5 => {
-                    queued = routed(&mut self.devices, port, route).map_or(0, |d| d.iso_depth(address));
+                    queued =
+                        routed(&mut self.devices, port, route).map_or(0, |d| d.iso_depth(address));
                     if queued == 0 || queued >= ISO_WINDOW {
                         break;
                     }
