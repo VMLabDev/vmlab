@@ -1105,6 +1105,10 @@ m.logs(lines) -> string              # console log, where the machine keeps one
 m.eject_cdrom()                      # install CD-ROM only; out until QEMU restarts
 ```
 
+Once the daemon accepts `m.restart()`, cancelling the script ends its wait.
+The daemon continues the restart, including any pending first boot. A later
+stop or `down` can still prevent the machine from starting again.
+
 Inside a machine's **own first-boot provision**, `is_ready` / `wait_ready` mean
 agent-level readiness rather than full readiness: full readiness is unreachable
 until that script returns, and a first-boot script that reboots its guest needs

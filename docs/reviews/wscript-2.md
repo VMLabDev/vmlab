@@ -433,13 +433,10 @@ or they belong to another review.
   is `"ok\u{fffd}"` and the later byte `0xac` reads as `"\u{fffd}"`. A
   pattern that ends in `.` or `\s*$` can hit it. It is the rest of F8 and is
   rare.
-- N17. A cancelled `m.restart()` leaves the machine stopped
-  (`src/labd/lab.rs:2229-2250`: the stop, the wait and the start are one
-  future, and `cancel::block_on` drops it). The first pass named the drop for
-  every host call under F3 and followed `restore` only. The fix of F3 made
-  `restore` and `snapshot` tasks of their own (`:4013`, `:4203`). `restart`,
-  `usb_attach` and `copy_from` are as they were. The start itself runs to
-  its end (`finish_start`, `:1620`).
+- N17. Fixed in #2637. `Lab::restart_machine` runs the stop, wait, start
+  and any pending first boot in one daemon task. The regression test
+  `cancelling_a_script_after_stop_still_finishes_the_restart` cancels the
+  script while the machine is stopped and checks that it boots once more.
 - N18. Fixed in #2491. `src/labd/handlers.rs` caps concurrent runs at eight,
   guards against self-triggering and logs the count of lost events on lag.
 - N19. Fixed in #2491. Handlers and provisioning share `OutputLines` in
