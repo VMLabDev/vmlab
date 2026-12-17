@@ -1,12 +1,12 @@
 # Review findings on main
 
-The review covered `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. Of 936 findings, 873 are fixed, 61 are classified as not a fault and 2 remain open in [one assignment](#open-work). The four probe tables repeat 45 parent rows and do not increase these totals.
+The review covered `f82489f8b674c15f2d44f55add294bcd37f5f634` on 2026-12-14. Of 936 findings, 875 are fixed and 61 are classified as not a fault. None remain open. The four probe tables repeat 45 parent rows and do not increase these totals.
 
 Codes are local to the linked review. Lowercase suffixes separate six residual cases from the original fixes. The fuzz inventory uses P for parsers, T for targets and R for runs. Only its proposed coverage work (N), findings (D) and observations (O) are triaged.
 
-Fixed rows cite the implementation card or commit. Open rows point to the relevant source on this revision and a work ID. Open includes unverified behavior and policy questions that still need a decision. A line identifies where to check the claim, without implying a live reproduction. The not a fault rows describe accepted behavior, unsupported premises or observations with no defect found.
+Fixed rows cite the implementation card or commit. The not a fault rows describe accepted behavior, unsupported premises or observations with no defect found.
 
-This is a source and history review. For the Windows kernel driver, the repository contains a pin and patches. Locations in upstream files refer to the patched sources described in [the driver review](win3d-driver.md). Cases needing that external tree remain verification work.
+This is a source and history review. For the Windows kernel driver, the repository contains a pin and patches. Locations in upstream files refer to the patched sources described in [the driver review](win3d-driver.md).
 
 ## [appshare-media.md](appshare-media.md)
 
@@ -956,8 +956,8 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 | N14 | Unsolicited deletion events are not consumed | fixed | #2647 |
 | N15 | Distinct URB failures become stalls | fixed | #2504 |
 | N16 | Pending transfers repeatedly copy outbound data | fixed | #2673 |
-| N17 | Single configuration is assumed active | open | `hv/crates/vmlab-hv-devices/src/usb/host/device.rs:400` · W185 |
-| N18 | Partial claim rollback leaves configuration ambiguous | open | `hv/crates/vmlab-hv-devices/src/usb/host/mod.rs:139` · W185 |
+| N17 | Single configuration is assumed active | fixed | #2679 |
+| N18 | Partial claim rollback leaves configuration ambiguous | fixed | #2679 |
 | N19 | One slow command delays other VM controls | fixed | #2647 |
 | N20 | Isochronous throughput depends on poll rate | fixed | #2673 |
 | N21 | Stopping a halted endpoint changes its state | fixed | #2486 |
@@ -1224,8 +1224,4 @@ The probes reproduce cases from [labd-sync-2.md](labd-sync-2.md). Rows use the p
 
 ## Open work
 
-The remaining assignment is medium (M) and spans the USB subsystem. The Helios column estimates the minimum integration environment beyond ordinary checks. Testing driver return requires a physical USB device.
-
-| ID | Work | Review and codes | Size | Helios |
-| --- | --- | --- | --- | --- |
-| W185 | Configuration claim rollback | `usb-2` N17, N18 | M | VM |
+No assignments remain open.
