@@ -53,6 +53,7 @@ SCENARIOS = [
     "playbooks",
     "dev",
     "worktree_clone",
+    "worktree_base",
     "apps",
     "apps_windows",
     "peers",

@@ -210,6 +210,7 @@ FEATURES: dict[str, str] = {
     # -- worktree labs -----------------------------------------------------
     "worktree.clone": "`up` in a linked worktree clones each machine from the main checkout's freeze",
     "worktree.clone.macs": "a worktree machine keeps the frozen MACs, and the main and worktree labs run at once",
+    "worktree.base": "export a frozen VM, import it into a second store and boot the imported main lab and a linked clone",
     # -- architectures -----------------------------------------------------
     "arch.emulated": "aarch64 and riscv64 guests under emulation: vmlab-hv's, or QEMU's TCG for aarch64 on a QEMU run",
     "vm.legacy.freedos": "FreeDOS 1.3: agent, exec, disk roundtrip, display and stop",
@@ -295,6 +296,7 @@ _GROUPS: dict[str, list[str]] = {
         "net.peer", "net.fastpath.kernel", "share.smb", "worktree.isolation.status",
         "worktree.isolation.forward", "worktree.isolation.nat", "worktree.isolation.global",
         "worktree.ports.shift", "worktree.ports.stable", "worktree.clone", "worktree.clone.macs",
+        "worktree.base",
         "script.run", "script.provision", "script.as_login", "script.segment-api", "script.vision-api",
         "script.terminal", "script.snapshot-api", "events.handlers", "logs.streams", "logs.follow",
         "playbook.up", "playbook.list", "playbook.check-apply", "playbook.timeout", "app.console",
