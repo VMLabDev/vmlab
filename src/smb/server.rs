@@ -995,10 +995,7 @@ mod tests {
         let change = Command::new("net")
             .args(["-s", "/dev/null", "-S", "127.0.0.1", "-p"])
             .arg(server.listen_port().to_string())
-            .args([
-                "--option=client min protocol=NT1",
-                "--option=client max protocol=NT1",
-            ])
+            .args(["--option=client min protocol=NT1", "-m", "NT1"])
             .arg("-U")
             .arg(&account.username)
             .env("PASSWD", &account.password)
