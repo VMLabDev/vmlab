@@ -28,7 +28,7 @@ struct Args {
     control: PathBuf,
     paused: bool,
     /// The guest trace of a debug run.
-    trace: Option<vmlab_hv_vmm::guest_trace::Spec>,
+    trace: Option<Box<vmlab_hv_vmm::guest_trace::Spec>>,
 }
 
 fn parse_args(argv: impl Iterator<Item = String>) -> Result<Invocation, String> {
@@ -47,7 +47,9 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Invocation, String> 
             "--trace" => {
                 let spec = next_value(&mut argv, &arg)?;
                 let spec = spec.to_string_lossy();
-                trace = Some(spec.parse().map_err(|e| format!("--trace {spec:?}: {e}"))?);
+                let parsed: vmlab_hv_vmm::guest_trace::Spec =
+                    spec.parse().map_err(|e| format!("--trace {spec:?}: {e}"))?;
+                trace = Some(Box::new(parsed));
             }
             "--help" | "-h" => {
                 println!("{USAGE}");
@@ -243,7 +245,7 @@ fn main() -> ExitCode {
 
     if let Some(spec) = &args.trace {
         log::info!("the guest trace is on: {spec:?}");
-        vmlab_hv_vmm::guest_trace::set_spec(spec.clone());
+        vmlab_hv_vmm::guest_trace::set_spec((**spec).clone());
     }
 
     let (reason, errors) = match run(desc, args) {
