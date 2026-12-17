@@ -508,7 +508,7 @@ impl RuleSet {
         }
     }
 
-    /// Whether some redirect rewrites traffic of `proto` onto `ip`, at
+    /// Whether a declared redirect rewrites traffic of `proto` onto `ip`, at
     /// `port` when the rule names one: the question the NAT engine's guard
     /// asks before it refuses a flow to the host's loopback, since a
     /// declared `redirect` onto it is the operator's own grant (§9.7).
@@ -536,6 +536,13 @@ impl RuleSet {
                 // reaches every port of its target.
                 && r.to.port.or(r.from.port).is_none_or(|p| port == Some(p))
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_sourced_target(&self, ip: Ipv4Addr, port: u16) -> bool {
+        self.sourced
+            .iter()
+            .any(|(_, _, r)| r.to.ip == ip && r.to.port == Some(port))
     }
 
     /// Number of live translation entries (diagnostics; asserted by tests).
@@ -915,6 +922,7 @@ mod tests {
         assert_eq!(port_for(&rs, None), None);
         assert!(rs.redirects_onto(lo, L4Proto::Tcp, Some(14451)));
         assert!(!rs.declared_redirects_onto(lo, L4Proto::Tcp, Some(14451)));
+        assert!(!rs.declared_redirects_onto(lo, L4Proto::Udp, Some(14451)));
         assert!(rs.list().is_empty(), "not a declared rule");
 
         rs.add_redirect(redirect(DST_A, Some(445), lo, Some(9000), None));
@@ -927,7 +935,7 @@ mod tests {
         // The same source and address again: the newer target, not both.
         rs.add_redirect_from(xp, redirect(DST_A, Some(445), lo, Some(14460), None));
         assert_eq!(port_for(&rs, Some(xp)), Some(14460));
-        assert!(!rs.redirects_onto(lo, L4Proto::Tcp, Some(14451)));
+        assert!(!rs.has_sourced_target(lo, 14451));
     }
 
     #[test]

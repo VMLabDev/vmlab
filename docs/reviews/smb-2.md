@@ -331,12 +331,10 @@ No proving test, or not a fault by itself.
   with `vers=3.1.1,posix` and `ln -s` was not tried. vmlab's own Linux mount
   uses `vers=3.0`, which negotiates no POSIX context, but a hostile guest can
   open its own session with its credential.
-- N13. The host guard admits a guest flow to `127.0.0.1:<port>` for every
-  port exposed on the segment, whatever the source MAC
-  (`src/net/nat/guard.rs:69-80`, `src/labd/netservices.rs:223-230`). So a
-  guest reaches another machine's `smbd` of the same segment directly, not
-  only by forging a MAC for the gateway redirect. The other machine's
-  password still stops it, as the first pass said of the forged MAC.
+- N13. Fixed in card #2633. The NAT guard and the uplink without egress
+  admit the machine's loopback TCP port only for its assigned source MAC.
+  Machine redirects no longer grant segment-wide access. A guest can still
+  forge a MAC, so the server checks the machine's credential.
 - N14. The XP-era plan maps the first two characters of the guest path
   (`src/smb/mount.rs:359-363`). A folder path such as `C:\share` on a
   `windows-xp` machine becomes `net use C: ...`, which fails. Validation does

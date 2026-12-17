@@ -345,6 +345,8 @@ Each VM block can express:
 
   **Shared-memory monitor.** `virtual_display = true` inside a passthrough `gpu {}` enables the version-one virtual monitor for Windows on `hypervisor = "vmlab"`. Default false. It requires the Windows indirect display driver and the virtio-win IVSHMEM driver in the guest. Native viewing, VNC, recording, and vision commands use its frames after the first publication, with the emulated display retained for boot and fallback. A blanked or absent driver, or a heartbeat that stops advancing for three seconds, returns output to the emulated display. Viewer resize hints become preferred guest modes, clamped to 3840x2160. QEMU, virgl, and vulkan refuse this option. `virtual_display_memory` defaults to `128MiB` and requires `virtual_display = true`. It must be a power of two sufficient for three 3840x2160 XRGB8888 buffers plus the 4KiB header and 256x256 cursor area, so 128MiB is the minimum accepted size. These settings apply at VM start and are the lab's choice, never inherited from a sealed template.
 
+  The Windows indirect display service activates the monitor as the signed-in console user on the default desktop. Installation without a console user defers activation until sign-in. Windows can reuse the saved display configuration at subsequent sign-ins.
+
   **Window device.** `window_device = true` on a VM gives it the window device of the apps console (`hv/docs/plans/apps-console/`): a second shared-memory PCI device of the same model, version 2 of its layout, with 32 window slots, which a helper in a Windows guest publishes each app window into and vmlab-hv serves as a surface of its own. The device is on by default since AC11 for x86_64 VMs with the `windows-11` or `windows-server` profile on q35 with OVMF and Secure Boot off. Elsewhere the default is off. The setting is never inherited, and `window_device = false` disables it. Windows app sharing uses the apps console, and AC12 removed RDP RemoteApp (§20.1). `window_device_memory` (default `256MiB`, a power of two of at least `64MiB`) needs the device. It is vmlab-hv's, Windows's and q35's only, allowed with every `gpu {}` mode and with none, and beside `virtual_display`. **It needs Secure Boot off**: the guest's IVSHMEM driver does not load under Secure Boot, and vmlab ships no signed driver. `secure_boot = true`, from any layer, is refused, and so is a start on a variable store that was booted with Secure Boot on, which vmlab does not replace. Adding or removing it changes the machine an online snapshot restores against.
 
   The paravirtualised modes must coexist with vmlab's headless VNC model — host-side rendering with the framebuffer scraped for VNC/screenshots (QEMU's egl-headless-style display path). **⚠ Implementation note:** exact device/display flag combinations for virgl/Venus alongside VNC, and their behaviour on WSL2's GPU stack, change across QEMU versions and must be verified at implementation time rather than taken from this document. Screenshot/image-matching APIs (§10.3) must keep working in all GPU modes.
@@ -358,6 +360,8 @@ Each VM block can express:
   for that BAR resume when the guest moves it to a valid address.
 
   An omitted `vram` preserves QEMU's existing virgl device without blob resources; an explicit value enables its host-visible window. The current guest/win3d KMD describes that window as a WDDM aperture segment. Its size does not directly set DXGI dedicated video memory or Windows's shared-system-memory budget. Reporting dedicated video memory requires a driver memory-segment implementation, including its backing and paging operations, rather than a larger BAR alone.
+
+  The win3d resolution helper runs with the console user's primary token and environment. It does not request a linked administrator token.
 
   The win3d KMD requires administrator access for timeout diagnostics, flip trace reads and trace controls. The installer package accepts only a non-trace KMD whose SHA-256 matches its build record. A thread waiting in the KMD for the host can end: the busy-resource escape waits alertable, and a control request gives up after 60 seconds. A DMA buffer that cannot be allocated or queued fails through the timeout and reset, without a bugcheck.
 
@@ -746,6 +750,7 @@ Both **online** and **offline** snapshots are required:
 - **Online** (VM running): disk + RAM + device state, taken without stopping the guest beyond the unavoidable pause.
   If a virtio queue worker stops or fails to acknowledge the snapshot barrier, vmlab-hv reports a device error on save or restore.
   Online restore rejects negotiated virtio-pci features the device no longer offers and malformed queue records for virtio block, sound, console and in-process filesystem devices.
+  vmlab-hv binds an online snapshot to the machine description it was taken under (its digest), and refuses to load it into any other: a device, disk, share, memory size, CPU count or firmware file that changed makes it unrestorable. Each online snapshot records that digest, and `vmlab snapshot list` marks one unrestorable when it differs from the digest of the description the machine was last started with. The comparison is with the last start, so a change made since the machine stopped shows only after its next start. A snapshot recorded before vmlab kept the digest is not checked.
   On x86_64, vmlab-hv locks the VM's OVMF variable store exclusively. Restore needs write access to its directory to replace the store atomically. A host crash during replacement leaves either the old store or the complete snapshot store.
 
 Every snapshot records the VM's **power state at capture time**. Restore must do the right thing: restoring an online snapshot resumes the VM running exactly where it was; restoring an offline snapshot leaves the VM powered off. An online restore of a stopped machine starts its hypervisor with the CPUs paused and lets them run only once the snapshot is loaded, so no guest boots from the present disks or reaches the lab network first, and a container's image entrypoint does not run against its host volumes, which the load does not roll back (§18). A failed load stops the machine again. Snapshots are named, listable, and deletable per VM; a lab-wide snapshot verb captures all VMs (and containers, §18) in a lab under one name (consistency across VMs is best-effort, not coordinated — document this). The lab-wide restore is coordinated where the capture is not: it rewinds the machines one after another and leaves each online snapshot's guest paused after its load, and every restored guest runs again only once the last machine is loaded, so no machine at the snapshot's time talks on the lab network to one still at the present. A machine whose restore fails stops the lab-wide restore there, and the guests loaded before it run all the same.
@@ -1001,7 +1006,7 @@ Internet egress is provided by a **slirp/passt-style userspace NAT attached as a
 
 Combined with the no-NIC default (§5.2), the connectivity ladder is: nothing → `nat = true` shorthand → declared segments.
 
-**The host's loopback is not part of egress.** A flow leaves the NAT as a connection from the host itself, so the NAT refuses every new flow to `127.0.0.0/8` and `0.0.0.0/8`: a TCP connect gets a RST, UDP and ICMP are dropped. A service bound to loopback stays reachable from the host only. Two things on loopback remain reachable, both put there by the lab: its own host services (each `smbd` TCP port is granted only to its machine's source MAC) and the target of a `redirect {}` (§9.9) the lab declares onto a loopback address, in the protocol and at the port the rule names. The host's interface addresses stay reachable, which is how a guest reaches a host-side service. Worktree isolation (§21.4) refuses those too.
+**The host's loopback is not part of egress.** A flow leaves the NAT as a connection from the host itself, so the NAT refuses every new flow to `127.0.0.0/8` and `0.0.0.0/8`: a TCP connect gets a RST, UDP and ICMP are dropped. A service bound to loopback stays reachable from the host only. Two things on loopback remain reachable, both put there by the lab: its own host services (each `smbd` TCP port only for the source MAC assigned to its gateway:445 redirect, even if another rule targets that port) and the target of a `redirect {}` (§9.9) the lab declares onto a loopback address, in the protocol and at the port the rule names. The host's interface addresses stay reachable, which is how a guest reaches a host-side service. Worktree isolation (§21.4) refuses those too.
 
 The userspace TCP engine treats a zero maximum segment size (MSS) in a guest SYN or SYN-ACK as an omitted option. It uses the segment's MTU to size outgoing data in that case.
 
@@ -1103,6 +1108,10 @@ m.ip() -> string   m.ip_nic(i) -> string     # from lease table / agent
 m.logs(lines) -> string              # console log, where the machine keeps one
 m.eject_cdrom()                      # install CD-ROM only; out until QEMU restarts
 ```
+
+Once the daemon accepts `m.restart()`, cancelling the script ends its wait.
+The daemon continues the restart, including any pending first boot. A later
+stop or `down` can still prevent the machine from starting again.
 
 Inside a machine's **own first-boot provision**, `is_ready` / `wait_ready` mean
 agent-level readiness rather than full readiness: full readiness is unreachable
@@ -3586,6 +3595,10 @@ guests, under KVM where the host is that architecture and TCG elsewhere, and
 - **Firmware shadowing.** On pc and q35, a write-only PAM bank serves ROM
   to CPUs and emulated devices. Their writes update shadow RAM, visible
   once the guest enables reads. VFIO maps such banks as read-only ROM.
+  External virtiofsd has a static, writable mapping of shadow RAM at
+  0xc0000–0xfffff independent of PAM settings. Guests must enable shadow
+  reads and writes before using that range for shared buffers. The backend
+  receives neither ROM nor SMRAM.
 - **Selection.** Automatic selection puts every x86 VM and every container on
   an x86_64 host on vmlab-hv. It does not fall back to QEMU: a
   `vmlab_refusals` reason is an error from validation (§5.1) and from the lab
