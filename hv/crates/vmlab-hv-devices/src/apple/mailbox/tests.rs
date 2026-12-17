@@ -137,3 +137,106 @@ fn a_restore_brings_back_the_queues_and_drives_the_lines() {
     );
     assert_eq!(other.ap_receive(), Some(Message { msg0: 7, msg1: 2 }));
 }
+
+// Card #2723 (phase macos-m1, MC6g): the kernel of macOS accesses each
+// half of a message as two words of 32 bits.
+
+#[test]
+fn a_message_sent_as_four_words_queues_at_the_high_word_of_the_second_half() {
+    let (mut mailbox, lines) = wired();
+    mailbox.write_word(A2I_SEND0, 0x1122_3344);
+    mailbox.write_word(A2I_SEND0 + 4, 0x5566_7788);
+    mailbox.write_word(A2I_SEND1, 0x20);
+    assert!(
+        !mailbox.a2i_pending(),
+        "the low word of the second half queues nothing"
+    );
+    mailbox.write_word(A2I_SEND1 + 4, 0);
+    assert_eq!(levels(&lines), [false, true, true, false]);
+    assert_eq!(
+        mailbox.iop_receive(),
+        Some(Message {
+            msg0: 0x5566_7788_1122_3344,
+            msg1: 0x20
+        })
+    );
+}
+
+#[test]
+fn a_message_read_as_four_words_leaves_at_the_high_word_of_the_second_half() {
+    let (mut mailbox, _) = wired();
+    mailbox.iop_send(Message {
+        msg0: 0x0102_0304_0506_0708,
+        msg1: 0x99,
+    });
+    mailbox.iop_send(Message { msg0: 2, msg1: 3 });
+    assert_eq!(mailbox.read_word(I2A_RECV0), 0x0506_0708);
+    assert_eq!(mailbox.read_word(I2A_RECV0 + 4), 0x0102_0304);
+    assert_eq!(mailbox.read_word(I2A_RECV1), 0x99);
+    assert_eq!(
+        mailbox.read_word(I2A_RECV0),
+        0x0506_0708,
+        "the low word of the second half does not take it"
+    );
+    assert_eq!(mailbox.read_word(I2A_RECV1 + 4), 0);
+    assert_eq!(mailbox.read_word(I2A_RECV0), 2, "the next message");
+    assert_eq!(mailbox.read_word(I2A_RECV1), 3);
+    assert_eq!(mailbox.read_word(I2A_RECV1 + 4), 0);
+    assert_eq!(mailbox.read_word(I2A_CONTROL), CONTROL_EMPTY);
+}
+
+#[test]
+fn words_and_whole_registers_mix_on_one_message() {
+    let (mut mailbox, _) = wired();
+    // The first half as one register, the second as two words.
+    mailbox.write(A2I_SEND0, 0xaaaa_bbbb_cccc_dddd);
+    mailbox.write_word(A2I_SEND0 + 4, 0x1111_2222);
+    mailbox.write_word(A2I_SEND1, 7);
+    mailbox.write_word(A2I_SEND1 + 4, 0xffff_ffff);
+    assert_eq!(mailbox.read(A2I_RECV0), 0x1111_2222_cccc_dddd);
+    assert_eq!(mailbox.read(A2I_RECV1), 7, "the high 32 bits read 0");
+    assert!(!mailbox.a2i_pending());
+}
+
+#[test]
+fn an_offset_between_two_registers_is_no_register_of_64_bits() {
+    let (mut mailbox, _) = wired();
+    mailbox.write(A2I_SEND1 + 4, 0x1234);
+    assert!(!mailbox.a2i_pending());
+    mailbox.iop_send(Message { msg0: 1, msg1: 2 });
+    assert_eq!(mailbox.read(I2A_RECV1 + 4), 0);
+    assert!(!mailbox.i2a_empty());
+}
+
+#[test]
+fn the_a2i_control_keeps_bit_0_and_nothing_else_of_a_write() {
+    let (mut mailbox, _) = wired();
+    mailbox.write_word(A2I_CONTROL, CONTROL_ENABLE | CONTROL_EMPTY | CONTROL_FULL | 0x8000);
+    assert_eq!(
+        mailbox.read_word(A2I_CONTROL),
+        CONTROL_ENABLE | CONTROL_EMPTY
+    );
+    mailbox.write(A2I_SEND0, 1);
+    mailbox.write(A2I_SEND1, 0);
+    assert_eq!(mailbox.read_word(A2I_CONTROL), CONTROL_ENABLE);
+    // The I2A control keeps nothing.
+    mailbox.write_word(I2A_CONTROL, CONTROL_ENABLE);
+    assert_eq!(mailbox.read_word(I2A_CONTROL), CONTROL_EMPTY);
+    // It is saved, and a reset clears it.
+    let saved = serde_json::to_vec(&mailbox.save()).unwrap();
+    let (mut other, _) = wired();
+    other.restore(serde_json::from_slice(&saved).unwrap());
+    assert_eq!(other.read_word(A2I_CONTROL), CONTROL_ENABLE);
+    mailbox.clear();
+    assert_eq!(mailbox.read_word(A2I_CONTROL), CONTROL_EMPTY);
+}
+
+#[test]
+fn a_section_from_before_the_words_restores() {
+    let old = r#"{"a2i":{"messages":[],"msg0":5},"i2a":{"messages":[{"msg0":7,"msg1":2}],"msg0":0}}"#;
+    let (mut mailbox, _) = wired();
+    mailbox.restore(serde_json::from_str(old).unwrap());
+    mailbox.write(A2I_SEND1, 3);
+    assert_eq!(mailbox.iop_receive(), Some(Message { msg0: 5, msg1: 3 }));
+    assert_eq!(mailbox.ap_receive(), Some(Message { msg0: 7, msg1: 2 }));
+}

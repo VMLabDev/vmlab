@@ -493,6 +493,94 @@ fn the_dockchannel_uart_is_in_the_tree_and_the_map_and_its_bytes_reach_its_log()
     assert_eq!(u32::from_le_bytes(word), 0);
 }
 
+/// Card #2723 (phase macos-m1, MC6i, Q14 = O1): the SEP's block is in the
+/// map at the address that V4 checks `/arm-io/sep` against, not in our own
+/// tree, and its boot ROM endpoint answers the one request through the
+/// machine's bus, as words of 32 bits.
+#[test]
+fn the_sep_block_is_in_the_map_and_answers_the_one_request_on_the_bus() {
+    use vmlab_hv_devices::apple::mailbox;
+    use vmlab_hv_devices::apple::sep::{self, SepMessage};
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path());
+    assert!(tree(&desc).at("/arm-io/sep").is_none(), "not in our own tree");
+    let expect = model_map(&desc)
+        .into_iter()
+        .find(|expect| expect.path == "/arm-io/sep")
+        .expect("V4 checks the node");
+    assert_eq!(expect.regs, [(0, map::SEP)]);
+    assert!(expect.interrupts.is_empty() && expect.among.is_empty());
+
+    let assembled = assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let at = map::SEP + sep::MAILBOX;
+    let read = |offset: u64| {
+        let mut word = [0u8; 4];
+        bus.read(at + offset, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let write = |offset: u64, value: u32| bus.write(at + offset, &value.to_le_bytes());
+    let send = |message: SepMessage| {
+        let msg0 = message.encode();
+        write(mailbox::A2I_SEND0, msg0 as u32);
+        write(mailbox::A2I_SEND0 + 4, (msg0 >> 32) as u32);
+        write(mailbox::A2I_SEND1, 0);
+        write(mailbox::A2I_SEND1 + 4, 0);
+    };
+    assert_eq!(read(mailbox::A2I_CONTROL), mailbox::CONTROL_EMPTY);
+    write(
+        mailbox::A2I_CONTROL,
+        mailbox::CONTROL_ENABLE | mailbox::CONTROL_EMPTY,
+    );
+    assert_eq!(
+        read(mailbox::A2I_CONTROL),
+        mailbox::CONTROL_ENABLE | mailbox::CONTROL_EMPTY
+    );
+    // A made-up request of the ROM's other types: no reply.
+    send(SepMessage {
+        endpoint: sep::ROM_ENDPOINT,
+        kind: 2,
+        ..Default::default()
+    });
+    assert_eq!(read(mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
+    // The one request: the reply, once.
+    send(SepMessage {
+        endpoint: sep::ROM_ENDPOINT,
+        tag: 9,
+        kind: sep::ROM_INVALIDATE_HMAC,
+        ..Default::default()
+    });
+    assert_eq!(read(mailbox::I2A_CONTROL), 0);
+    let reply = u64::from(read(mailbox::I2A_RECV0)) | u64::from(read(mailbox::I2A_RECV0 + 4)) << 32;
+    assert_eq!(
+        SepMessage::decode(reply),
+        SepMessage {
+            endpoint: sep::ROM_ENDPOINT,
+            tag: 9,
+            kind: sep::ROM_INVALIDATE_HMAC_DONE,
+            param: 0,
+            data: 0,
+        }
+    );
+    assert_eq!(read(mailbox::I2A_RECV1), 0);
+    assert_eq!(read(mailbox::I2A_RECV1 + 4), 0);
+    assert_eq!(read(mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
+    // The end of the block is the device's, and reads 0.
+    let mut word = [0xffu8; 4];
+    bus.read(map::SEP + sep::SIZE - 4, &mut word);
+    assert_eq!(word, [0; 4]);
+    // A reset of the machine clears the control's bit and a waiting reply.
+    send(SepMessage {
+        endpoint: sep::ROM_ENDPOINT,
+        kind: sep::ROM_INVALIDATE_HMAC,
+        ..Default::default()
+    });
+    let virt = assembled.shared.virt.get().unwrap();
+    virt.apple.as_ref().unwrap().reset().unwrap();
+    assert_eq!(read(mailbox::A2I_CONTROL), mailbox::CONTROL_EMPTY);
+    assert_eq!(read(mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
+}
+
 /// Card #1519, F10 of Z16-REPORT.md: while a snapshot operation has the
 /// machine its peripherals are not polled. A load puts the clock back
 /// before the watchdog's state, and the watchdog bit at each poll in
