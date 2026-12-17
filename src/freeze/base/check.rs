@@ -154,6 +154,20 @@ pub struct Accepted {
 
 /// Run K1 to K7 on `base_json` against `facts`.
 pub fn check(base_json: &[u8], facts: &ImportFacts) -> Result<Accepted, Refused> {
+    check_inner(base_json, facts, false)
+}
+
+/// Missing bundled versions can only be checked after K8. Existing
+/// conflicts and all other refusals still stop the unpack.
+pub(crate) fn preflight(base_json: &[u8], facts: &ImportFacts) -> Result<Accepted, Refused> {
+    check_inner(base_json, facts, true)
+}
+
+fn check_inner(
+    base_json: &[u8],
+    facts: &ImportFacts,
+    preflight: bool,
+) -> Result<Accepted, Refused> {
     let manifest = BaseManifest::parse(base_json)?;
     let mut refusals = Vec::new();
     lab(&facts.lab, &mut refusals);
@@ -169,6 +183,16 @@ pub fn check(base_json: &[u8], facts: &ImportFacts) -> Result<Accepted, Refused>
         }
     }
     for m in &manifest.machines {
+        if preflight
+            && manifest.with_templates
+            && let Backing::Template(t) = &m.backing
+            && !facts
+                .store
+                .templates
+                .contains_key(&(t.reference.clone(), t.variant.clone()))
+        {
+            continue;
+        }
         backing(m, &facts.store, &mut refusals);
     }
     for m in &manifest.machines {
@@ -426,7 +450,7 @@ fn backing(m: &BaseMachine, store: &StoreFacts, out: &mut Vec<Refusal>) {
 }
 
 /// Two digest chains, either maybe `sha256:`-prefixed, compared without case.
-fn same_disks(a: &[String], b: &[String]) -> bool {
+pub(crate) fn same_disks(a: &[String], b: &[String]) -> bool {
     let norm = |d: &String| d.strip_prefix("sha256:").unwrap_or(d).to_ascii_lowercase();
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| norm(x) == norm(y))
 }

@@ -51,17 +51,20 @@ pub enum WorktreeCmd {
     /// Export the newest freeze point from the main checkout
     ///
     /// Machines can keep running. The archive contains guest secrets and
-    /// excludes templates and changes made since the freeze.
+    /// excludes changes made since the freeze.
     Export {
         /// New archive file
         archive: PathBuf,
+        /// Include each backing template and its installed variants
+        #[arg(long)]
+        with_templates: bool,
         /// Emit the raw JSON reply instead of a report
         #[arg(long)]
         json: bool,
     },
     /// Install a frozen base in a main checkout with no disks or freeze
     ///
-    /// Matching templates must already be in the local store.
+    /// Installs missing bundled templates. Other templates must match the local store.
     Import {
         /// Archive file created by `vmlab worktree export`
         archive: PathBuf,
@@ -93,9 +96,14 @@ pub fn cmd_worktree(cmd: WorktreeCmd) -> Result<()> {
             json,
             render_thaw,
         ),
-        WorktreeCmd::Export { archive, json } => send(
+        WorktreeCmd::Export {
+            archive,
+            with_templates,
+            json,
+        } => send(
             LabRequest::WorktreeExport {
                 archive: abs_path(&archive)?,
+                with_templates,
             },
             json,
             render_export,
@@ -277,6 +285,17 @@ mod tests {
             assert!(crate::cli::Cli::try_parse_from(args).is_err());
             let args = args.into_iter().chain(["base.tar.zst", "--json"]);
             assert!(crate::cli::Cli::try_parse_from(args).is_ok());
+            let bundled = [
+                "vmlab",
+                "worktree",
+                verb,
+                "base.tar.zst",
+                "--with-templates",
+            ];
+            assert_eq!(
+                crate::cli::Cli::try_parse_from(bundled).is_ok(),
+                verb == "export"
+            );
         }
     }
 

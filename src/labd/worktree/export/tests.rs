@@ -94,9 +94,9 @@ fn exports_only_the_committed_freeze_point() -> Result<()> {
     fs::write(volume.join("file"), [])?;
     let out = local.join("base.tar.zst");
     let plan = || Plan::read(local, selected(local, local)?, "lab".into(), &store);
-    plan()?.write(&out, None)?;
+    plan()?.write(&out, None, None)?;
     assert_eq!(out.metadata()?.permissions().mode() & 0o777, 0o600);
-    assert!(plan()?.write(&out, None).is_err());
+    assert!(plan()?.write(&out, None, None).is_err());
     assert!(store::sha256_file(&primary)? == before);
     let mut archive = tar::Archive::new(zstd::Decoder::new(fs::File::open(out)?)?);
     let mut files = BTreeMap::new();
@@ -116,6 +116,8 @@ fn exports_only_the_committed_freeze_point() -> Result<()> {
     assert_eq!(order.first().unwrap(), base::MANIFEST_FILE);
     assert_eq!(order.last().unwrap(), base::DIGESTS_FILE);
     let manifest = BaseManifest::parse(&files[base::MANIFEST_FILE])?;
+    assert!(!manifest.with_templates);
+    assert!(!files.contains_key("template-0.tar.zst"));
     assert_eq!(
         manifest.unpacked_bytes,
         files.values().map(|v| v.len() as u64).sum::<u64>()
@@ -158,6 +160,42 @@ fn exports_only_the_committed_freeze_point() -> Result<()> {
     let exported = local.join("delta.qcow2");
     fs::write(&exported, &files["vm/disk0.qcow2"])?;
     assert!(store::qcow2_backing_file(&exported)?.as_deref() == Some(qimg::EXPORT_BACKING));
+    Ok(())
+}
+
+#[test]
+fn bundles_one_exact_version_and_rolls_back_only_new_installs() -> Result<()> {
+    use crate::freeze::base::unpack;
+    use crate::labd::worktree::bundles::Versions;
+
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let source = TemplateStore::new(root.join("source"));
+    let disk = template(&source)?;
+    for name in ["first", "second"] {
+        let vm = machine(root, name, false)?;
+        qimg::tool().create_linked_clone(&disk, &vm.join(VM_PRIMARY_DISK))?;
+    }
+    let out = root.join("bundle.tar.zst");
+    Plan::read(root, config(), "lab".into(), &source)?.write(&out, None, Some(&source))?;
+    let bytes = unpack::read_manifest(&out)?;
+    let manifest = BaseManifest::parse(&bytes)?;
+    assert_eq!(manifest.bundles().len(), 1);
+    let target = TemplateStore::new(root.join("target"));
+    let install = || -> Result<Versions> {
+        let stage = tempfile::tempdir_in(root)?;
+        let unpacked = unpack::unpack(&out, stage.path(), &bytes, &manifest)?;
+        unpack::verify(stage.path(), &unpacked)?;
+        let versions = Versions::new(target.clone(), true)?.install(stage.path(), &manifest)?;
+        assert!(!stage.path().join("template-0.tar.zst").exists());
+        Ok(versions)
+    };
+    drop(install()?);
+    assert!(target.installed("x86_64", "demo", "1")?.is_none());
+    install()?.commit();
+    drop(install()?);
+    let found = target.installed("x86_64", "demo", "1")?.unwrap();
+    assert!(store::sha256_file(&found.disk_path)? == store::sha256_file(&disk)?);
     Ok(())
 }
 
