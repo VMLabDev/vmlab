@@ -521,20 +521,16 @@ These have no proving test, or are not faults against the specification.
   then scans the host and reads current local holders under the lock.
   The supervisor queries labs concurrently so their 3 s timeouts no longer
   add up past the caller's 5 s deadline (`src/supervisor/mod.rs`).
-- N5. `claim_interfaces` claims the numbers 0 to `bNumInterfaces - 1`
-  (`usb/host/mod.rs:195`), and the parser refuses a configuration whose
-  interface numbers are not exactly those (`usb/host/descriptor.rs:233-240`).
-  A device with other interface numbers cannot be attached. The USB
-  specification asks for numbers from 0 without gaps, so only broken devices
-  are affected.
-- N6. After a detach `USBDEVFS_CONNECT` is sent for every interface that was
-  claimed (`usb/host/mod.rs:216-227`). An interface that had no host driver
-  before the attach, because the user unbound it, gets one afterwards.
-- N7. No port reset is sent to the device when it goes back to the host
-  (`usb/host/device.rs:444-447`). The host gets the device in the state the
-  guest left it: halted endpoints, alternate settings, and whatever the guest
-  wrote to it. A device with writable firmware can come back changed. That is
-  a property of USB passthrough, and the manual should say it.
+- N5. Fixed in #2665. Parsing validates the count and default settings.
+  Claims and descriptor filtering use the actual interface numbers.
+  Covered by `sparse_interfaces_are_claimed_once_per_configuration`.
+- N6. Fixed in #2665. A plain claim identifies driverless interfaces.
+  Return and rollback reconnect only displaced drivers. Covered by
+  `driverless_interface_stays_unbound_across_configuration_changes` and
+  `failed_open_leaves_unbound_interfaces_alone_and_skips_reset`.
+- N7. Fixed in #2665. Detach attempts USBDEVFS_RESET before reconnecting.
+  The manual warns that firmware changes persist. Covered by
+  `only_detach_resets_the_device_between_release_and_reconnect`.
 - N8. Fixed in #2475. `HostUsbDevice::reap` records each completion before
   calling `Device::poll_transfer` again. A later ioctl error used to discard
   the whole batch and leave those endpoints in flight indefinitely.

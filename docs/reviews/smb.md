@@ -283,8 +283,9 @@ be dropped.
   `samba-dcerpcd`, and this keeps it from starting one, so `samr`, `lsarpc`
   and `srvsvc` are refused and shares still mount. The share list (`net
   view`, `smbclient -L`) is empty as a result. The minimum password age is
-  set as well (`forbid_password_change` in `src/smb/server.rs`), for SMB1's
-  `SamOEMChangePassword`, which is no RPC pipe. That path was not run.
+  set as well (`forbid_password_change` in `src/smb/server.rs`). Card #2664
+  verified that SMB1's `SamOEMChangePassword` arrives over RAP but still
+  needs SAMR internally on Samba 4.25.1 (see `smb-2.md` N17).
   With F2 fixed, the account is one machine's own in any case. Proof test:
   `a_guest_cannot_change_the_lab_password` (`src/smb/server.rs`), which runs
   both `chgpasswd3` and `setuserinfo2`. It failed before the fix on helios.

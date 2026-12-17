@@ -345,10 +345,13 @@ No proving test, or not a fault by itself.
   from the report when the guest became ready.
 - N16. F8 stays as the first pass left it (partially fixed): the readiness
   probe accepts any listener on the port. Not repeated here.
-- N17. F5's open point is still open: the SMB1 `SamOEMChangePassword` path,
-  which the minimum password age is to stop, was not run. Since card #609 the
-  account is that machine's own, so a guest that changes it locks out only
-  itself until the next server start.
+- N17. **Fixed in #2664.** On helios with Samba 4.25.1,
+  `smb1_refuses_oem_password_change` in `src/smb/server.rs` sent
+  `net rap password` over NT1 to a live server. The client failed and
+  `SamOEMChangePassword` logged that it could not connect to SAMR. A fresh
+  NT1 login with the original credential still listed the share. The test
+  checks the minimum password age separately with `pdbedit` because the
+  refusal happens before Samba evaluates that policy.
 - N18. **Fixed in #2345.** `SmbCredentials::load_or_create` removes an
   interrupted write's `.creds.tmp` under the directory lock before loading
   or creating `creds`. Older generic temporary names cannot be distinguished

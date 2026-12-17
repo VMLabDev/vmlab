@@ -40,7 +40,10 @@ pub trait UsbFs: Send + Sync {
     /// Claim `interface`, detaching whatever host kernel driver owns it. A
     /// claim another usbdevfs user holds (another VM, a libusb program) is
     /// not such a driver: it stays, and the call fails with EBUSY.
-    fn claim_interface(&self, interface: u8) -> io::Result<()>;
+    /// Returns true if a kernel driver had to be detached.
+    fn claim_interface(&self, interface: u8) -> io::Result<bool>;
+    /// Reset the physical device before returning it to the host.
+    fn reset_device(&self) -> io::Result<()>;
     /// Release an interface previously claimed with `claim_interface`.
     fn release_interface(&self, interface: u8) -> io::Result<()>;
     /// Let host kernel drivers bind to `interface` again. This is the
@@ -165,10 +168,22 @@ impl UsbFs for Usbdevfs {
         self.ioctl_with_ref(sys::USBDEVFS_CONTROL, transfer)
     }
 
-    fn claim_interface(&self, interface: u8) -> io::Result<()> {
-        let disconnect_claim = disconnect_claim_request(interface);
-        self.ioctl_with_ref(sys::USBDEVFS_DISCONNECT_CLAIM, &disconnect_claim)
-            .map(|_| ())
+    fn claim_interface(&self, interface: u8) -> io::Result<bool> {
+        // A plain claim takes a driverless interface without a separate
+        // GETDRIVER lookup. Only a busy interface needs DISCONNECT_CLAIM.
+        let ifnum = c_uint::from(interface);
+        match self.ioctl_with_ref(sys::USBDEVFS_CLAIMINTERFACE, &ifnum) {
+            Ok(_) => return Ok(false),
+            Err(e) if e.raw_os_error() == Some(libc::EBUSY) => {}
+            Err(e) => return Err(e),
+        }
+        let request = disconnect_claim_request(interface);
+        self.ioctl_with_ref(sys::USBDEVFS_DISCONNECT_CLAIM, &request)
+            .map(|_| true)
+    }
+
+    fn reset_device(&self) -> io::Result<()> {
+        self.ioctl(sys::USBDEVFS_RESET).map(|_| ())
     }
 
     fn release_interface(&self, interface: u8) -> io::Result<()> {
