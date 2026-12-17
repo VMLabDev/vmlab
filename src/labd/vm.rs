@@ -403,7 +403,7 @@ pub struct VmInstance {
     /// Host USB devices this run holds (§5.2.1). Runtime only — teardown
     /// clears it, since a stopped QEMU holds nothing. Held across the QMP
     /// call of an attach or detach, so two never interleave on one VM.
-    usb: Mutex<Vec<(crate::usb::Attachment, std::fs::File)>>,
+    usb: Mutex<Vec<(crate::usb::Attachment, super::usb::Reservation)>>,
     /// The running machine's control channel (see [`Control`]); `None` while
     /// stopped.
     control: Mutex<Option<Arc<dyn Control>>>,
@@ -3032,7 +3032,7 @@ impl super::machine::Machine for VmInstance {
     async fn usb_attach(
         &self,
         plan: &crate::usb::AttachPlan,
-        reservation: std::fs::File,
+        reservation: super::usb::Reservation,
     ) -> Result<crate::usb::Attachment> {
         self.usb_ready().await?;
         let mut attached = self.usb.lock().await;
