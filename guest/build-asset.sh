@@ -33,9 +33,10 @@ ALPINE_VERSION=3.22
 MIRROR="${VMLAB_ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}"
 
 # Pinned packages: repo|name|version|sha256(x86_64)|sha256(aarch64)
+# When revisions differ, version is x86_64,aarch64 in the same order as the hashes.
 PACKAGES=(
-  "main|linux-virt|6.12.120-r0|39f7de2e7b08e25a79f39b87c6f21ac23eaa65e9e36cb9dc5351b5e4ca28979c|132433447d0470f36d56d4141abaddcae99abe8d21f198d06d416dcb6c795a4d"
-  "main|busybox-static|1.37.0-r20|488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b|ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2"
+  "main|linux-virt|6.12.122-r0|b65dfdaf64aeb1fc9873d2d210d98052dc6c6f0a66c04f62951c50ae65839693|2ecbf8a7f16832efa51e916b9bce0be6469be0b59df52228b2acefb55f42420d"
+  "main|busybox-static|1.37.0-r24,1.37.0-r21|df999906665ef6e59baf870715fc8a19bd350788ba016747f726f29ed3040f22|0abd6363fa000084690b08e3df5500c3ea890a641d6807666c06ad2b0fa60541"
   "main|musl|1.2.5-r13|359890bc7c4dc5fee7a85192de60a471c987e4664767288578beca60a44db2c8|d616c430bcbe0bf452b7f6ea2669f2cad14e85644a7599f4f495115d021742ef"
   "main|e2fsprogs|1.47.2-r2|4e59067f388ba8338dca3babd5784799d2d434eb6c19076d17ff96e50fbb1a49|3f57194ef8a75326d95ea2ab72ef92a82349230b1686c988c09e7ee869a1d24f"
   "main|e2fsprogs-libs|1.47.2-r2|4aeee327c9d8465ca403e4283e07055c353a2e3446f69113e624c91eab2e7e9e|43118bb26b5b631affeca249dc394055b14240f40a1754b093322bf9f1623344"
@@ -131,20 +132,34 @@ fetch_pkg() (
   printf '%s\n' "$file"
 )
 
-arch_sha() {
+# Set the caller's local repo, name, ver and sha for one architecture.
+read_pin() {
+  local versions sha_x86 sha_arm
+  IFS='|' read -r repo name versions sha_x86 sha_arm <<<"$2"
   case "$1" in
-    x86_64) printf '%s\n' "$2" ;;
-    aarch64) printf '%s\n' "$3" ;;
+    x86_64) ver="${versions%%,*}"; sha="$sha_x86" ;;
+    aarch64) ver="${versions##*,}"; sha="$sha_arm" ;;
     *) die "unsupported arch '$1' (supported: x86_64 aarch64)" ;;
   esac
 }
 
+fetch_busybox() {
+  local entry repo name ver sha
+  for entry in "${PACKAGES[@]}"; do
+    read_pin "$1" "$entry"
+    if [[ "$name" == busybox-static ]]; then
+      fetch_pkg "$repo" "$name" "$ver" "$sha" "$1"
+      return
+    fi
+  done
+  die "no pin for busybox-static"
+}
+
 cache_packages() {
-  local arch entry repo name ver sha_x86 sha_arm sha
+  local arch entry repo name ver sha
   for arch in "$@"; do
     for entry in "${PACKAGES[@]}"; do
-      IFS='|' read -r repo name ver sha_x86 sha_arm <<<"$entry"
-      sha="$(arch_sha "$arch" "$sha_x86" "$sha_arm")"
+      read_pin "$arch" "$entry"
       fetch_pkg "$repo" "$name" "$ver" "$sha" "$arch" >/dev/null
     done
   done
@@ -153,11 +168,11 @@ cache_packages() {
 # Upstream checks are separate from fetch_pkg so a cache hit needs no network.
 # Check one listing per repository/architecture and warn once per pin.
 check_upstream() {
-  local arch entry repo name ver latest
+  local arch entry repo name ver sha latest
   local -A listings=() warned=()
   for arch in "$@"; do
     for entry in "${PACKAGES[@]}"; do
-      IFS='|' read -r repo name ver _ <<<"$entry"
+      read_pin "$arch" "$entry"
       [[ ! -v 'warned[$name]' ]] || continue
       if [[ ! -v 'listings[$repo/$arch]' ]]; then
         listings[$repo/$arch]="$(curl -fsSL --connect-timeout 5 --max-time 15 \
@@ -369,10 +384,9 @@ build_arch() {
   mkdir -p "$root" "$extract" "$kextract"
 
   # -- fetch + unpack the pinned packages (apk = tar.gz, no root needed) -----
-  local entry repo name ver sha_x86 sha_arm sha apk
+  local entry repo name ver sha apk
   for entry in "${PACKAGES[@]}"; do
-    IFS='|' read -r repo name ver sha_x86 sha_arm <<<"$entry"
-    sha="$(arch_sha "$arch" "$sha_x86" "$sha_arm")"
+    read_pin "$arch" "$entry"
     apk="$(fetch_pkg "$repo" "$name" "$ver" "$sha" "$arch")"
     local dest="$extract"
     [[ "$name" == "linux-virt" ]] && dest="$kextract"

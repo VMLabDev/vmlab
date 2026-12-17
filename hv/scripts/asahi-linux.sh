@@ -266,10 +266,6 @@ if [ "$stage" = z23 ] || [ "$stage" = z24 ] || [ "$stage" = z26 ] || [ "$stage" 
 	linux_url=https://github.com/AsahiLinux/linux/archive/refs/tags/$linux.tar.gz
 	linux_tar=linux-$linux.tar.gz
 fi
-alpine=https://dl-cdn.alpinelinux.org/alpine/v3.22/main
-busybox=busybox-static-1.37.0-r20
-busybox_x86_64=488ad6efd04b5a722719e79f8e0dcc2c24afd6758867af3ce41b04839e60c74b
-busybox_aarch64=ee469aee2958feffd7f64dd96655704025ff60af614f77a1d7323dc237c34da2
 case "$stage" in
 g1 | z5 | z6 | z8 | z9 | z12 | z13 | z14 | z15 | z20 | z21 | z23 | z24 | gz2 | gz3 | gz11 | gz12 | gz22) bootargs="earlycon console=ttySAC0,115200 rdinit=/init" ;;
 z17) bootargs="earlycon console=tty0 console=ttySAC0,115200 rdinit=/init" ;;
@@ -293,12 +289,10 @@ fetch() {
 
 fetch "$linux_url" "$dir/$linux_tar" "$linux_sum"
 for arch in x86_64 aarch64; do
-	sum=busybox_$arch
-	fetch "$alpine/$arch/$busybox.apk" "$dir/$busybox-$arch.apk" "${!sum}"
-	if [ ! -x "$dir/busybox-$arch/bin/busybox.static" ]; then
-		mkdir -p "$dir/busybox-$arch"
-		tar -xzf "$dir/$busybox-$arch.apk" -C "$dir/busybox-$arch" bin/busybox.static 2>/dev/null
-	fi
+	# Share the guest pins and verified APK cache across all Asahi stages.
+	apk=$(source "$here/../guest/build-asset.sh" && fetch_busybox "$arch")
+	mkdir -p "$dir/busybox-$arch"
+	tar -xzf "$apk" -C "$dir/busybox-$arch" bin/busybox.static 2>/dev/null
 done
 
 # The host tools: bc from busybox when the host has none.
