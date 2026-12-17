@@ -363,6 +363,8 @@ Each VM block can express:
 
   The win3d resolution helper runs with the console user's primary token and environment. It does not request a linked administrator token.
 
+  The win3d KMD waits up to 250 ms for the no-op following each hardware pointer upload. A late completion cannot end another upload's wait.
+
   The win3d KMD requires administrator access for timeout diagnostics, flip trace reads and trace controls. The installer package accepts only a non-trace KMD whose SHA-256 matches its build record. A thread waiting in the KMD for the host can end: the busy-resource escape waits alertable, and a control request gives up after 60 seconds. A DMA buffer that cannot be allocated or queued fails through the timeout and reset, without a bugcheck.
 
   The Linux KMD build runs Clang static analysis on each patched driver and VirtioLib source before compilation. It logs findings as warnings and stops if the analyzer exits unsuccessfully.
@@ -1294,6 +1296,7 @@ values stay unchanged. Interactive shell and console sessions remain raw.
 | `vmlab destroy [--discard-guest-changes]` | Stop and delete clones, lab-local state and dynamic net config. If the daemon does not answer, both this verb and `lab destroy` wait for supervisor release before cleaning up machine runtime directories and deleting local state. Both refuse while a dev machine's workspace holds guest work the host has not taken, unless the flag says to lose it (§19.6) |
 | `vmlab lab move <lab> [--from <dir>]` | Run in the lab root that should own a stopped lab (its `vmlab.wcl` declaring the same lab; `<lab>` is the declared name or an instance of it, §3.2): refuses while any of the lab's machines or processes run, or when this root already holds machine data; warns naming each machine the two lab files declare differently; releases the name; moves the working data (`.vmlab/`, or the `VMLAB_WORK_DIR` directory keyed by the root), renaming on one filesystem and otherwise copying, verifying and only then deleting the source; drops `smb/smb.conf` and rebases each `@dev` sync ledger onto the new root; lists each share, volume or workspace folder missing under the new root; and registers the lab from there under the name that root runs it as. `--from` names the old root once the name is released |
 | `vmlab status [-v] [--json]` | Machine status, IPs and segments, installed port forwards with their bound host ports (§9.8), plus `dev` (§19.1); `-v` adds raw state and per-kind detail; `--json` prints the status projection |
+| `vmlab doctor` | Check Linux x86_64, WSL2 nested virtualization where applicable, read/write KVM access, config-weave version and startup tools. Require 2 GiB available RAM and 10 GiB free disk outside a lab. In a lab use summed boot RAM and virtual disk sizes instead, validate (§5.1) and check local templates including versions and variants, TPM and playbook tools. No pulls or boots. Print one ok, warning or missing line per check with fixes for problems. Exit zero only for all ok. |
 | `vmlab validate` | Full §5.1 validation, no side effects; reports the effective lab name (§3.2) |
 | `vmlab vm start / stop / restart <vm>` | Per-VM power control; `start` wakes a `suspended` VM (§7.2); `start` and `restart` run a clone's pending first boot (§6.1) and take `--record vm=path` (§11.1) |
 | `vmlab snapshot create / restore / list / delete` | Per-VM or lab-wide (§7.3) |
@@ -3410,6 +3413,10 @@ controller, `usbx`, which QEMU adds in the same slot and hangs the tablet on
 too. `vmlab usb attach` and `detach` (§5.2.1) are vmlab-hv's `device_add` and
 `device_del` with QEMU's `usb-host` arguments, and a detach completes when
 vmlab-hv reports `device_deleted` for the device, as QEMU's `DEVICE_DELETED`.
+The two-second unplug watch also removes devices vmlab-hv reports deleted
+on its own and emits `usb.detached` with `reason = "unplugged"` even when
+sysfs still lists the same device. Host USB commands use a separate control
+connection so lifecycle commands can proceed during host claims and releases.
 Queued transfers cannot reach a disabled root port or a replacement device
 on a reused port. An xHCI controller reset clears the USB input devices'
 configuration and queued reports. Host USB completions distinguish endpoint

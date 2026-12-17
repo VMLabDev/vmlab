@@ -477,11 +477,10 @@ These have no proving test, or are decisions that are written down already.
   (`viogpu_adapter.cpp:1447-1464`, up to 20 ms at DISPATCH_LEVEL) and trace
   reads now require administrator access. `build/package/build.sh` requires
   an explicit non-trace build record and checks the driver hash before signing.
-- N8. `UploadCursor` (`kmd-hardware-pointer.patch`) waits on one event for
-  the no-op that follows the pointer upload, with a limit of 250 ms. The
-  completion of an earlier no-op that passed its limit sets the same event,
-  so a later upload can stop waiting too early and the host can show the
-  old pointer image for one update. Cosmetic.
+- N8. **Fixed #2653.** `kmd-cursor-completion.patch` gives each call to
+  `UploadCursor` its own event. A no-op that completes after the 250 ms
+  timeout can no longer wake the next upload. `scripts/test_kmd_cursor.py`
+  runs that sequence against the old and new callbacks.
 - N9. `guest/vdisplay-windows/driver.cpp:366` writes the pointer image and
   position from the timer without `publish_lock`, while the frame thread
   writes the frame header under it. The two areas do not overlap, and the

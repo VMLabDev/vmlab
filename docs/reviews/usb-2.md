@@ -426,7 +426,9 @@ established, or are not faults against the specification.
   that the guest queued for the first device. A unit test with two recording
   backends can show it. No realistic sequence of `vmlab usb` commands was
   found that is fast enough.
-- N14. The lab daemon reads `device_deleted` only inside a detach it asked
+- N14. Fixed in #2647. The unplug watch consumes unsolicited deletions
+  even with unchanged sysfs and reports each loss once. Reattaching clears
+  the previous deletion. Previously the lab daemon read `device_deleted` only inside a detach it asked
   for (`src/labd/hypervisor/vmlab_hv/control.rs:101-105`, `421-438`). When
   vmlab-hv drops a lost device by itself (`vmm/vm.rs:577-596`), the tracking
   is corrected by the sysfs sweep alone. A device that vmlab-hv marks lost
@@ -461,7 +463,9 @@ established, or are not faults against the specification.
   same job and have no host driver. The detach reconnects the claimed list
   only (`usb/host/mod.rs:468-479`), so they stay without one when the
   configuration is still the one found at the open.
-- N19. The lab daemon has one command connection for each VM, and a command
+- N19. Fixed in #2647. Host USB commands have a separate connection and
+  server handler so a blocked release no longer delays powerdown. Previously
+  the lab daemon had one command connection for each VM, and a command
   holds it until vmlab-hv answers
   (`src/labd/hypervisor/vmlab_hv/control.rs:207-220`). `device_add` answers
   after the open and the claims, and `device_del` after the device is back on

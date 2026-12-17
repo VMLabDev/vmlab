@@ -60,6 +60,7 @@ import "./pages/commands/down.wcl"
 import "./pages/commands/pull.wcl"
 import "./pages/commands/destroy.wcl"
 import "./pages/commands/status.wcl"
+import "./pages/commands/doctor.wcl"
 import "./pages/commands/validate.wcl"
 import "./pages/commands/vm.wcl"
 import "./pages/commands/container.wcl"
@@ -167,6 +168,7 @@ site manual {
       chapter "vmlab pull"       { page = cmd_pull }
       chapter "vmlab destroy"    { page = cmd_destroy }
       chapter "vmlab status"     { page = cmd_status }
+      chapter "vmlab doctor"     { page = cmd_doctor }
       chapter "vmlab validate"   { page = cmd_validate }
       chapter "vmlab vm"         { page = cmd_vm }
       chapter "vmlab container"  { page = cmd_container }
