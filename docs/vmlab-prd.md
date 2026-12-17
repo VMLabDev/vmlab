@@ -363,6 +363,8 @@ Each VM block can express:
 
   The win3d resolution helper runs with the console user's primary token and environment. It does not request a linked administrator token.
 
+  The win3d KMD waits up to 250 ms for the no-op following each hardware pointer upload. A late completion cannot end another upload's wait.
+
   The win3d KMD requires administrator access for timeout diagnostics, flip trace reads and trace controls. The installer package accepts only a non-trace KMD whose SHA-256 matches its build record. A thread waiting in the KMD for the host can end: the busy-resource escape waits alertable, and a control request gives up after 60 seconds. A DMA buffer that cannot be allocated or queued fails through the timeout and reset, without a bugcheck.
 
   The Linux KMD build runs Clang static analysis on each patched driver and VirtioLib source before compilation. It logs findings as warnings and stops if the analyzer exits unsuccessfully.

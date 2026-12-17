@@ -31,7 +31,10 @@ old behaviour back after a restart of the device. The driver version is
 - **Order.** The image is uploaded on the control queue and the commands are
   on the cursor queue, which the host reads independently. The driver waits
   up to 250 ms for a no-op queued behind the upload before it sends the
-  command.
+  command. With `kmd-cursor-completion.patch` each upload has its own
+  event. A late completion or reset cancellation signals only that event.
+  If allocation or submission fails, the driver sends the command without
+  waiting.
 - **Reset.** A device reset (timeout recovery, D3 to D0) destroys the host's
   resource. `RestoreHostObjects` makes it again under the same id and sends
   the last shape, hotspot and visibility again.
