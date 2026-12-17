@@ -464,6 +464,7 @@ Three limits on these numbers:
   - Recommendation: O1a now, O1b as the next card. O1a is the smallest archive
     and reuses the binding of ADR-0017. O1b removes R1 for labs that build
     their own templates. O1c repeats the template in every machine's disk.
+  - Answered 2026-12-17 by the operator: O1a now, and O1b as the next card (C9, #2694).
 - Q2: What does an import do when one machine of the archive does not match the
   lab file (K3, K4)?
   - O2a: Refuse the whole import and list every difference.
@@ -472,16 +473,19 @@ Three limits on these numbers:
   - Recommendation: O2a. A second machine normally has the same commit, so a
     difference is a mistake to show. O2b can give a lab in which half the
     machines are provisioned and half are new, which a domain does not survive.
+  - Answered 2026-12-17 by the operator: O2a.
 - Q3: Is a file the only transport?
   - O3a: A file only. The user moves it.
   - O3b: Also `push` and `pull` of a base through an OCI registry.
   - Recommendation: O3a. A base holds the lab's secrets (F5), and a registry
     makes it easy to publish them by mistake.
+  - Answered 2026-12-17 by the operator: O3a.
 - Q4: Does vmlab encrypt the archive?
   - O4a: No. Mode `0600`, a warning line, and the user encrypts it in transit.
   - O4b: Yes, with a passphrase.
   - Recommendation: O4a. The lab's disks are not encrypted at rest either, and
     a second key format is more to maintain.
+  - Answered 2026-12-17 by the operator: O4a.
 - Q5: Two machines hold the same guest identities after an import (R2). What
   does vmlab do about it?
   - O5a: Nothing more than §21.4 does today, and the manual says it.
@@ -489,9 +493,11 @@ Three limits on these numbers:
     lab does.
   - Recommendation: O5b. The mark in `worktree.json` (D7) makes it one check,
     and it closes the only vmlab path that joins the two copies.
+  - Answered 2026-12-17 by the operator: O5b.
 - Q6: Which state does an export write?
   - O6a: The freeze point of the newest generation only.
   - O6b: Also the main lab's current state, which is in its overlays.
   - Recommendation: O6a. The freeze point is what every worktree lab starts
     from, and it is offline by construction. A user who wants the current state
     takes an offline snapshot and freezes again.
+  - Answered 2026-12-17 by the operator: O6a.
