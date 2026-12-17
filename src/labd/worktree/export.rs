@@ -45,7 +45,11 @@ impl LabRuntime {
             let store = TemplateStore::new(crate::paths::template_store_dir());
             let _store = store.lock_for_clone()?;
             let plan = Plan::read(&lab.lab_local, config, declared.lab.name, &store)?;
-            plan.write(&archive, commit(&lab.root), with_templates.then_some(&store))?;
+            plan.write(
+                &archive,
+                commit(&lab.root),
+                with_templates.then_some(&store),
+            )?;
             Ok(json!({"warnings": [WARNING]}))
         })
         .await?

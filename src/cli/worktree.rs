@@ -285,8 +285,17 @@ mod tests {
             assert!(crate::cli::Cli::try_parse_from(args).is_err());
             let args = args.into_iter().chain(["base.tar.zst", "--json"]);
             assert!(crate::cli::Cli::try_parse_from(args).is_ok());
-            let bundled = ["vmlab", "worktree", verb, "base.tar.zst", "--with-templates"];
-            assert_eq!(crate::cli::Cli::try_parse_from(bundled).is_ok(), verb == "export");
+            let bundled = [
+                "vmlab",
+                "worktree",
+                verb,
+                "base.tar.zst",
+                "--with-templates",
+            ];
+            assert_eq!(
+                crate::cli::Cli::try_parse_from(bundled).is_ok(),
+                verb == "export"
+            );
         }
     }
 

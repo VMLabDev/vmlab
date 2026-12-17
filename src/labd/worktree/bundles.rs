@@ -41,9 +41,9 @@ impl Versions {
     pub(super) fn install(mut self, dir: &Path, base: &BaseManifest) -> Result<Self> {
         for (file, reference) in base.bundles() {
             let path = dir.join(file);
-            let added = self.store.import_held(&self.held, &path, |meta| {
-                verify(base, reference, meta)
-            })?;
+            let added = self
+                .store
+                .import_held(&self.held, &path, |meta| verify(base, reference, meta))?;
             if let Some(meta) = added {
                 self.added.push(meta);
             }

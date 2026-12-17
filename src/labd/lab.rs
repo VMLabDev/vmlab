@@ -11006,11 +11006,14 @@ lab "l" {
         let root = tmp.path().canonicalize().unwrap();
         let (source, template, sha) = import_env(&root);
         let nested = root.join("template.tar.zst");
-        source.export("x86_64", "tiny", Some("1.0"), &nested).unwrap();
+        source
+            .export("x86_64", "tiny", Some("1.0"), &nested)
+            .unwrap();
         let mut base = Base::new(&root, Some((&template, &sha)));
         base.manifest.with_templates = true;
         let name = "template-0.tar.zst";
-        base.entries.push((name.into(), Entry::File(std::fs::read(nested).unwrap())));
+        base.entries
+            .push((name.into(), Entry::File(std::fs::read(nested).unwrap())));
         base.manifest.unpacked_bytes = base.payload_bytes();
         let sh = shared(&root.join("fakes"));
         let lab = lab_of(
@@ -11038,7 +11041,11 @@ lab "l" {
             .unwrap();
         let installed = store.installed("x86_64", "tiny", "1.0").unwrap().unwrap();
         assert!(crate::template::store::sha256_file(&installed.disk_path).unwrap() == sha);
-        assert!(!crate::freeze::generation_dir(&lab.lab_local, 1).join(name).exists());
+        assert!(
+            !crate::freeze::generation_dir(&lab.lab_local, 1)
+                .join(name)
+                .exists()
+        );
     }
 
     /// An exported base installs as generation 1, marked imported, and the
