@@ -141,7 +141,8 @@ the error `<physical> is not guest RAM or firmware ROM`, and the number
 in it is the physical address. One request for each page of the rings is
 enough: the offset in the page is the same on both sides. A tool that
 waits for a line of the log to pause must keep the rings below the log's
-limit (see "Limits" below), or the line never comes.
+limit of 64 MiB (the limits at the end of this document), or the line
+never comes.
 
 `MC6-REPORT.md`, section MC6k, is a worked case: the load that an
 assertion tests is placed at one register of the memory controller.
