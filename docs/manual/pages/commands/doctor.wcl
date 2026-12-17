@@ -1,0 +1,47 @@
+page cmd_doctor {
+  title = "vmlab doctor"
+  chapter_header "vmlab doctor" {
+    kicker       = "Commands · reference"
+    reading_time = "2 min read"
+    updated      = "2026-12-17"
+  }
+
+  p <<DOC
+    Run this after [installation](gs_install) or before starting a lab on
+    another host. Each line says `ok`, `warning` or `missing` and gives a
+    remedy when a check fails. The exit code is zero only if every check
+    passes. The command starts no daemon and downloads nothing.
+  DOC
+
+  code sh { source = "vmlab doctor" }
+
+  h2 "Host checks"
+
+  p <<DOC
+    Doctor checks Linux x86_64, read and write access to `/dev/kvm`, the
+    hypervisor and image tools, and config-weave with support for
+    `--secret-var-file` (0.12.2 or later). On Windows, use WSL2.
+    Doctor runs `vmlab-hv --probe` there to verify nested virtualization.
+    Outside a lab, allow at least 2 GiB of available RAM and 10 GiB of
+    free space on the current filesystem.
+  DOC
+
+  h2 "Lab checks"
+
+  p <<DOC
+    When the current directory or an ancestor contains `vmlab.wcl`,
+    doctor runs [validation](cmd_validate) and checks the local store
+    for each VM's template, including version and variant. Use
+    [vmlab pull](cmd_pull) to cache registry templates. Import or build
+    local templates before retrying. Doctor also checks for `swtpm` and
+    guest playbook binaries when the machines need them.
+  DOC
+
+  p <<DOC
+    Lab totals replace the host minimums. Doctor compares available RAM
+    with the sum of boot memory and free space on the lab data filesystem
+    with virtual disk sizes, including extra disks and container scratch
+    disks. Sparse disks can use less. Downloads and snapshots need extra
+    space. Totals can be incomplete until missing templates are installed.
+  DOC
+}

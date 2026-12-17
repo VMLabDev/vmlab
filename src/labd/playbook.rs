@@ -84,6 +84,10 @@ pub fn weave_binary(dir: &Path, os: GuestOs, arch: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+pub(crate) fn needs_binary(lab: &Lab, name: &str) -> bool {
+    playbooks_of(lab, name).is_some_and(|p| p.iter().any(|pb| pb.guest_bin.is_none()))
+}
+
 /// The `playbook {}` blocks declared inside `machine`, in declaration order.
 /// `None` when the lab has no such VM or container.
 pub fn playbooks_of<'a>(lab: &'a Lab, machine: &str) -> Option<&'a [Playbook]> {

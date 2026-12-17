@@ -274,6 +274,14 @@ impl LabRuntime {
     /// anything is still attached.
     pub(super) async fn usb_sweep(&self) -> bool {
         let _op = self.usb.op.lock().await;
+        // The VMM may have lost a device even if sysfs still lists the
+        // same address. Its confirmation also stands if the scan fails.
+        for m in self.machines() {
+            for gone in m.usb_take_deleted().await {
+                self.events
+                    .emit("usb.detached", attachment_event(&gone, Some("unplugged")));
+            }
+        }
         let host = match self.usb.scan() {
             Ok(host) => host,
             Err(e) => {
