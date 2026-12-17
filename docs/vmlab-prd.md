@@ -2686,6 +2686,9 @@ Per-machine destroy removes the ledger before deleting disks and fails if
 an existing ledger cannot be removed. A change to either workspace root
 starts a fresh agreement only after any halt, outstanding stop record or
 owed re-seed has cleared. Until then sync stops and preserves the old ledger.
+An unavailable host directory prevents sync from starting. Capture and
+destroy still check the ledger. Restore and worktree clone still record
+the re-seed against the declared host path, resolving existing ancestors.
 
 **There is no resync token, and it costs nothing**, because the list of
 stat-walk triggers — first sync, ledger loss, overflow, post-restore
