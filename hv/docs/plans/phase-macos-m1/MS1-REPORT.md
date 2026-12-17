@@ -514,16 +514,22 @@ has the same code of vmlab-hv.
   of the row `CNTVCT_ALIAS_EL0` (`S3_4_C15_C10_6`) of the E core, which
   `rows.rs` takes from the Asahi page "System Register Dumps" (W1): a
   stored read-only row that holds the moment of that dump and never counts.
-  The log shows core 0 reading `CNTVCT_ALIAS_EL0`; it reads no other
-  register of the page that it had not read in MS1.
+  Core 0 touches the same 27 Apple registers as in MS1,
+  `CNTVCT_ALIAS_EL0` among them, and no other.
+- **After the trap** the kernel's panic code reads offset `0x40090` of
+  eight blocks, `0x2_1004_0000` to `0x2_1034_0000` and `0x2_1104_0000` to
+  `0x2_1134_0000`, one per core, which no device decodes (they read 0).
+  The panic text then lists each core's last instruction as 0. They come
+  after the stop and do not cause it.
 - **The cause, checked by a scratch build.** A build of the scratch clone
   `b2684/dev`, not committed, where reads of `CNTVCT_ALIAS_EL0` and
   `S3_4_C15_C10_5` return the machine's counter, passes this panic. That
-  run stops at a later panic, a kernel data abort (`ESR` class data abort,
-  a translation fault at level 1) at address 0, with eight first reads at
-  offset `0x40090` of eight blocks in `0x2_1004_0000` to `0x2_1134_0000`
-  that no device decodes just before it. It is named here as the input of
-  the next card, not analysed.
+  run stops about 2.9 seconds of host time after the first lock-regs read
+  at a later panic, a kernel data abort (`ESR` class data abort from the
+  current level, a translation fault at level 1) at address 0. Before it
+  the kernel also touches `AMX_STATE_T` and `S3_5_C15_C10_1`, two rows of
+  the page that did not stop it. It is named here as the input of the next
+  card, not analysed.
 - **The CPU rows.** No P2 stop: the stop mode found no new register before
   the panic (ST1 none).
 
