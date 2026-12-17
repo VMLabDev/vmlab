@@ -15,10 +15,6 @@ use std::net::Ipv4Addr;
 /// mount anything.
 pub const NO_CIFS_HELPER_EXIT: i32 = 127;
 
-/// Where the bootstrap installer puts the Linux agent
-/// (`src/template/bootstrap/install.sh`).
-pub const LINUX_AGENT: &str = "/usr/local/lib/vmlab/vmlab-agent";
-
 /// The Linux mount step's script. The password arrives on stdin and never
 /// on an argv: `mount.cifs` reads it on `PASSWD_FD`, and a guest without
 /// cifs-utils (busybox or util-linux `mount` take it only in `-o`) has the
@@ -409,6 +405,9 @@ mod tests {
     /// installer gives it; with neither, the step refuses by name.
     #[test]
     fn linux_script_without_any_helper_refuses_naming_cifs_utils() {
+        // Where the bootstrap installer puts the Linux agent
+        // (`src/template/bootstrap/install.sh`).
+        const LINUX_AGENT: &str = "/usr/local/lib/vmlab/vmlab-agent";
         assert!(LINUX_MOUNT_SCRIPT.contains(&format!("agent={LINUX_AGENT}\n")));
         assert!(LINUX_MOUNT_SCRIPT.contains(r#"exec "$agent" --smb-mount "$@""#));
         if std::path::Path::new(LINUX_AGENT).exists() {
