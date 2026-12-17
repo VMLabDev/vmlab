@@ -948,7 +948,12 @@ fn the_cpu_that_boots_gets_the_fixed_clock_of_24_mhz_and_no_other_frequency() {
         24_000_000u64.to_le_bytes()
     );
     // On the CPU that boots and on no other.
-    assert!(out.at("/cpus/cpu1").unwrap().property("fixed-frequency").is_none());
+    assert!(
+        out.at("/cpus/cpu1")
+            .unwrap()
+            .property("fixed-frequency")
+            .is_none()
+    );
     let rows: Vec<_> = filled
         .written
         .iter()
@@ -956,7 +961,11 @@ fn the_cpu_that_boots_gets_the_fixed_clock_of_24_mhz_and_no_other_frequency() {
         .collect();
     assert_eq!(
         rows,
-        [&("/cpus/cpu0".to_string(), "fixed-frequency".to_string(), "V3r")]
+        [&(
+            "/cpus/cpu0".to_string(),
+            "fixed-frequency".to_string(),
+            "V3r"
+        )]
     );
     // No other frequency of the node is written, on any CPU.
     for cpu in ["/cpus/cpu0", "/cpus/cpu1"] {
@@ -970,7 +979,10 @@ fn the_cpu_that_boots_gets_the_fixed_clock_of_24_mhz_and_no_other_frequency() {
     }
     // The table of `/arm-io` and the watchdog's clock number stay.
     assert_eq!(property(out, "/arm-io", "clock-frequencies"), table);
-    assert_eq!(property(out, "/arm-io/wdt", "clock-ids"), 4u32.to_le_bytes());
+    assert_eq!(
+        property(out, "/arm-io/wdt", "clock-ids"),
+        4u32.to_le_bytes()
+    );
     // The filled tree is written and read back by the boot stage's form.
     let bytes = adt::encode(out).unwrap();
     assert_eq!(&adt::decode(&bytes).unwrap(), out);
@@ -983,7 +995,9 @@ fn the_fixed_clock_follows_the_cpu_that_boots_and_the_size_of_the_tree() {
     let mut tree = made_up_tree();
     {
         let cpus = tree.root.at_mut("/cpus").unwrap();
-        cpus.at_mut("cpu0").unwrap().set("cpu-id", 1u32.to_le_bytes().to_vec());
+        cpus.at_mut("cpu0")
+            .unwrap()
+            .set("cpu-id", 1u32.to_le_bytes().to_vec());
         let cpu1 = cpus.at_mut("cpu1").unwrap();
         cpu1.set("cpu-id", 0u32.to_le_bytes().to_vec());
         cpu1.set("fixed-frequency", vec![PLACEHOLDER; 4]);
@@ -995,7 +1009,12 @@ fn the_fixed_clock_follows_the_cpu_that_boots_and_the_size_of_the_tree() {
         property(out, "/cpus/cpu1", "fixed-frequency"),
         24_000_000u32.to_le_bytes()
     );
-    assert!(out.at("/cpus/cpu0").unwrap().property("fixed-frequency").is_none());
+    assert!(
+        out.at("/cpus/cpu0")
+            .unwrap()
+            .property("fixed-frequency")
+            .is_none()
+    );
 }
 
 #[test]
