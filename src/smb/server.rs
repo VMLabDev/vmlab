@@ -1015,7 +1015,7 @@ mod tests {
                 log.contains("api_SamOEMChangePassword: could not connect to samr")
             })
         });
-        assert!(refused, "missing server-side RAP refusal: {}", String::from_utf8_lossy(&change.stderr).replace(&account.password, "***").replace(&replacement.password, "***"));
+        assert!(refused, "missing server-side RAP refusal");
         assert!(list(), "original NT1 login failed after RAP request");
 
         // The refusal happens before the password policy is evaluated.
