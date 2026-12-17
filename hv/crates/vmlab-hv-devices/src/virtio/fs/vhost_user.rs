@@ -328,13 +328,9 @@ impl Inner {
                 continue;
             }
             let Some(file_offset) = region.file_offset() else {
-                // Firmware-boot machines add anonymous overlays to the DMA
-                // view (the q35 PAM shadow and SMRAM aliases at
-                // 0xa0000–0x100000). They are switchable and file-less, and
-                // the file-backed RAM region underneath already covers their
-                // guest-physical range in the table, so the backend can
-                // translate every address without them — and the vhost-user
-                // table could not carry the overlap anyway.
+                // Anonymous regions cannot cross SCM_RIGHTS. The VMM
+                // supplies a separate file-backed PAM shadow for socket
+                // shares. No RAM region spans the firmware hole.
                 continue;
             };
             let file = file_offset
@@ -1433,14 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn activation_skips_firmware_overlays_in_the_mem_table() {
-        // Regression: a q35 firmware-boot machine's DMA view carries the PAM
-        // shadow and SMRAM aliases as anonymous regions inside the
-        // 0xa0000-0x100000 hole between the RAM regions. Publishing one to
-        // virtiofsd used to fail activation (and the transport then flagged
-        // DEVICE_NEEDS_RESET, so the guest's share died with every FUSE
-        // request unanswered). Only the file-backed RAM regions belong in
-        // the table.
+    fn activation_publishes_shadow_and_skips_anonymous_memory() {
         let backend = FakeBackend::new("overlay").serve();
         // SAFETY: memfd_create(2) with a NUL-terminated name; the return is
         // either a valid fd or -1 with errno set.
@@ -1450,38 +1439,41 @@ mod tests {
         let memfd = unsafe { File::from_raw_fd(fd as RawFd) };
         memfd.set_len(0x1_0040_0000).expect("size memfd");
         let file = |off: u64| Some(FileOffset::new(memfd.try_clone().unwrap(), off));
+        let shadow = tempfile::tempfile().unwrap();
+        shadow.set_len(0x40000).unwrap();
+        let shadow = Some(FileOffset::new(shadow, 0));
         let mem = GuestMemory::from_ranges_with_files([
             (GuestAddress(0), 0xa0000, file(0)),
+            (GuestAddress(0xc0000), 0x40000, shadow),
             (GuestAddress(0x100000), 0x400000 - 0x100000, file(0x100000)),
             (GuestAddress(0x1_0000_0000), 4 << 20, file(0x1_0000_0000)),
         ])
         .expect("guest memory");
         let mem = mem
             .insert_region(std::sync::Arc::new(
-                vm_memory::GuestRegionMmap::from_range(GuestAddress(0xc0000), 0x40000, None)
+                vm_memory::GuestRegionMmap::from_range(GuestAddress(0xa0000), 0x20000, None)
                     .unwrap(),
             ))
             .unwrap();
-        std::mem::forget(memfd);
-
+        let mut queues = ready_queues(&mem, 128);
+        queues[0].set_desc_table_address(Some(0xc0000), Some(0));
+        let host = mem.get_host_address(GuestAddress(0xc0000)).unwrap() as u64;
         let mut fs = Fs::new("fs-scratch", backend.config()).unwrap();
         fs.ack_features(1 << 32);
-        fs.activate(
-            mem,
-            Arc::new(RecInterrupt::default()),
-            ready_queues(&shared_guest_memory(), 128),
-        )
-        .unwrap();
+        fs.activate(mem, Arc::new(RecInterrupt::default()), queues)
+            .unwrap();
         drop(fs);
 
         let log = backend.join();
         let log = log.lock();
         assert!(log.unexpected.is_empty(), "{:?}", log.unexpected);
-        assert_eq!(log.mem_fd_count, 3);
+        assert_eq!(log.vring_addr[&0].0, host);
+        assert_eq!(log.mem_fd_count, 4);
         assert_eq!(
             log.mem_regions,
             vec![
                 (0, 0xa0000, 0),
+                (0xc0000, 0x40000, 0),
                 (0x100000, 0x400000 - 0x100000, 0x100000),
                 (0x1_0000_0000, 4 << 20, 0x1_0000_0000)
             ]

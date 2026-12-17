@@ -4603,6 +4603,7 @@ impl LabRuntime {
                     freeze_point: None,
                     frozen_in: None,
                     hypervisor: m.hypervisor(),
+                    machine_digest: online.then(|| m.description_digest()).flatten(),
                 },
             );
             state.machine_mut(vm_name).pending_snapshots.remove(snap);
@@ -5205,7 +5206,9 @@ impl LabRuntime {
     }
 
     pub async fn snapshots(&self, vm_name: &str) -> Result<Value> {
-        let hypervisor = self.machine(vm_name)?.hypervisor();
+        let machine = self.machine(vm_name)?;
+        let hypervisor = machine.hypervisor();
+        let description = machine.description_digest();
         let state = self.state.lock().await;
         let snaps = state
             .machines
@@ -5225,7 +5228,10 @@ impl LabRuntime {
                     "frozen_in": r.frozen_in,
                     "freeze_point": r.freeze_point,
                 });
-                if let Some(why) = r.hypervisor_refusal(vm_name, &name, hypervisor) {
+                if let Some(why) = r
+                    .hypervisor_refusal(vm_name, &name, hypervisor)
+                    .or_else(|| r.description_refusal(vm_name, &name, description.as_deref()))
+                {
                     entry["unrestorable"] = Value::String(why);
                 }
                 entry
@@ -9742,6 +9748,7 @@ lab "t" {
                     freeze_point: None,
                     frozen_in: None,
                     hypervisor: Machine::hypervisor(&*machine),
+                    machine_digest: None,
                 },
             );
         lab.usb_attach("dev01", "port:1-10", false).await.unwrap();
@@ -9832,6 +9839,7 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
                 freeze_point: Some(1),
                 frozen_in: None,
                 hypervisor: Machine::hypervisor(&*machine),
+                machine_digest: None,
             },
         );
 
@@ -10778,6 +10786,7 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
                     freeze_point,
                     frozen_in: freeze_point.xor(Some(1)),
                     hypervisor: Default::default(),
+                    machine_digest: None,
                 },
             );
         }
@@ -11327,11 +11336,11 @@ lab "t" {
     }
 
     fn smb_redirects_to(services: &super::super::netservices::SegmentServices, port: u16) -> bool {
-        services.rules.lock().unwrap().redirects_onto(
-            std::net::Ipv4Addr::LOCALHOST,
-            crate::config::model::L4Proto::Tcp,
-            Some(port),
-        )
+        services
+            .rules
+            .lock()
+            .unwrap()
+            .has_sourced_target(std::net::Ipv4Addr::LOCALHOST, port)
     }
 
     #[tokio::test]

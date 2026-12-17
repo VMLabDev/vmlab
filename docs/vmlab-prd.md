@@ -746,6 +746,7 @@ Both **online** and **offline** snapshots are required:
 - **Online** (VM running): disk + RAM + device state, taken without stopping the guest beyond the unavoidable pause.
   If a virtio queue worker stops or fails to acknowledge the snapshot barrier, vmlab-hv reports a device error on save or restore.
   Online restore rejects negotiated virtio-pci features the device no longer offers and malformed queue records for virtio block, sound, console and in-process filesystem devices.
+  vmlab-hv binds an online snapshot to the machine description it was taken under (its digest), and refuses to load it into any other: a device, disk, share, memory size, CPU count or firmware file that changed makes it unrestorable. Each online snapshot records that digest, and `vmlab snapshot list` marks one unrestorable when it differs from the digest of the description the machine was last started with. The comparison is with the last start, so a change made since the machine stopped shows only after its next start. A snapshot recorded before vmlab kept the digest is not checked.
   On x86_64, vmlab-hv locks the VM's OVMF variable store exclusively. Restore needs write access to its directory to replace the store atomically. A host crash during replacement leaves either the old store or the complete snapshot store.
 
 Every snapshot records the VM's **power state at capture time**. Restore must do the right thing: restoring an online snapshot resumes the VM running exactly where it was; restoring an offline snapshot leaves the VM powered off. An online restore of a stopped machine starts its hypervisor with the CPUs paused and lets them run only once the snapshot is loaded, so no guest boots from the present disks or reaches the lab network first, and a container's image entrypoint does not run against its host volumes, which the load does not roll back (§18). A failed load stops the machine again. Snapshots are named, listable, and deletable per VM; a lab-wide snapshot verb captures all VMs (and containers, §18) in a lab under one name (consistency across VMs is best-effort, not coordinated — document this). The lab-wide restore is coordinated where the capture is not: it rewinds the machines one after another and leaves each online snapshot's guest paused after its load, and every restored guest runs again only once the last machine is loaded, so no machine at the snapshot's time talks on the lab network to one still at the present. A machine whose restore fails stops the lab-wide restore there, and the guests loaded before it run all the same.
@@ -838,6 +839,8 @@ vm "dev01" {
 - **Zero device state in the snapshot** — pure network traffic; a restored VM's SMB sessions are stale TCP that the guest's SMB client transparently re-establishes; mounts persist.
 
 Share contents are outside snapshot scope on both transports (§7.3).
+
+**SMB paths and filenames.** For `auto` and `smb` shares and host-backed container volumes, the resolved host path must have no leading or trailing whitespace and must not end in a backslash. Samba trims whitespace and treats a final backslash as line continuation. Inside the share, Samba supplies short aliases for Windows-incompatible names such as `bad:name` and `dot.` and uses automatic case handling. A case-insensitive lookup can select either of two files whose names differ only in case.
 
 **Host edits and SMB metadata.** On both writable and read-only exports, `smbd` grants no oplocks or SMB2 leases because host writes bypass the server. It disables Windows ACL mapping, extended attribute access and storage of DOS attributes in host extended attributes or mode bits. Writable shares still allow file replacement and timestamp changes. Replacing a file can change its permissions.
 
@@ -999,7 +1002,7 @@ Internet egress is provided by a **slirp/passt-style userspace NAT attached as a
 
 Combined with the no-NIC default (§5.2), the connectivity ladder is: nothing → `nat = true` shorthand → declared segments.
 
-**The host's loopback is not part of egress.** A flow leaves the NAT as a connection from the host itself, so the NAT refuses every new flow to `127.0.0.0/8` and `0.0.0.0/8`: a TCP connect gets a RST, UDP and ICMP are dropped. A service bound to loopback stays reachable from the host only. Two things on loopback remain reachable, both put there by the lab: its own host services (each `smbd` TCP port is granted only to its machine's source MAC) and the target of a `redirect {}` (§9.9) the lab declares onto a loopback address, in the protocol and at the port the rule names. The host's interface addresses stay reachable, which is how a guest reaches a host-side service. Worktree isolation (§21.4) refuses those too.
+**The host's loopback is not part of egress.** A flow leaves the NAT as a connection from the host itself, so the NAT refuses every new flow to `127.0.0.0/8` and `0.0.0.0/8`: a TCP connect gets a RST, UDP and ICMP are dropped. A service bound to loopback stays reachable from the host only. Two things on loopback remain reachable, both put there by the lab: its own host services (each `smbd` TCP port only for the source MAC assigned to its gateway:445 redirect, even if another rule targets that port) and the target of a `redirect {}` (§9.9) the lab declares onto a loopback address, in the protocol and at the port the rule names. The host's interface addresses stay reachable, which is how a guest reaches a host-side service. Worktree isolation (§21.4) refuses those too.
 
 The userspace TCP engine treats a zero maximum segment size (MSS) in a guest SYN or SYN-ACK as an omitted option. It uses the segment's MTU to size outgoing data in that case.
 
@@ -3588,6 +3591,10 @@ guests, under KVM where the host is that architecture and TCG elsewhere, and
 - **Firmware shadowing.** On pc and q35, a write-only PAM bank serves ROM
   to CPUs and emulated devices. Their writes update shadow RAM, visible
   once the guest enables reads. VFIO maps such banks as read-only ROM.
+  External virtiofsd has a static, writable mapping of shadow RAM at
+  0xc0000–0xfffff independent of PAM settings. Guests must enable shadow
+  reads and writes before using that range for shared buffers. The backend
+  receives neither ROM nor SMRAM.
 - **Selection.** Automatic selection puts every x86 VM and every container on
   an x86_64 host on vmlab-hv. It does not fall back to QEMU: a
   `vmlab_refusals` reason is an error from validation (§5.1) and from the lab

@@ -280,6 +280,12 @@ async fn a_container_is_launched_from_its_description_and_controlled() {
         serde_json::from_slice(&std::fs::read(run.join("machine.json")).unwrap()).unwrap();
     assert_eq!(description.name, "vmlab:lab1/web");
     assert!(description.ksm);
+    // Review snapshots N3: the digest an online snapshot of this run is
+    // bound to, kept beside the description for `vmlab snapshot list`.
+    assert_eq!(
+        launched_digest(&run.join("control.sock")),
+        Some(hex::encode(description.snapshot_digest()))
+    );
     // The launch header leads the log, as QEMU's does.
     let log = std::fs::read_to_string(run.join("vmlab-hv.log")).unwrap();
     assert!(
