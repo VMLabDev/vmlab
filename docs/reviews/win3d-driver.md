@@ -439,14 +439,14 @@ These have no proving test, or are decisions that are written down already.
   `.signing/` at the repository root. The script writes
   `~/.config/vmlab/signing/win3d/`. `guest/vdisplay-windows/sign.ps1` makes
   a new certificate per build and deletes its key, which has no such tail.
-- N2. `viogpuap.exe` runs with the linked token. For an administrator with
-  UAC that is the elevated token, on the user's desktop, with the user's
-  environment block (`Session.cpp:134-165`). The reviewer found no way to
-  use it, but a helper that only changes the resolution does not need it.
-- N3. `VMLabDisplayConsole` starts a child with a copy of its own SYSTEM
-  token in the console session, on `winsta0\default`
-  (`guest/vdisplay-windows/install.cpp:108-123`). The child was not read for
-  windows or message loops.
+- N2. **Fixed #2636.** `kmd-session-user.patch` makes `Session.cpp` start
+  `viogpuap.exe` with the console user's primary token. It no longer
+  requests the linked administrator token or inherits the service environment.
+- N3. **Fixed #2636.** In `guest/vdisplay-windows/install.cpp`, both
+  activation and the watcher run as the console user on `winsta0\default`.
+  The service waits for sign-in when no user token is available. It no
+  longer copies SYSTEM into the session or switches to the input desktop.
+  `guest/win3d/scripts/test_helper_identity.py` covers both findings.
 - N4. **Fixed #2561.** `kmd-leave-waits-for-the-host.patch`: the
   `VIOGPU_RES_BUSY` escape waits in user mode and alertable and returns when
   the program's thread is to end, `DxgkDdiDestroyAllocation` keeps its kernel

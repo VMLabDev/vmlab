@@ -164,6 +164,9 @@ SRC
     vmlab mints an SMB credential for each machine automatically, and a
     share is mappable only with its owning machine's credential. That scopes
     shares to the machine that declared them even on a shared segment.
+    The gateway routes TCP port 445 by source MAC. The same MAC check
+    applies to direct connections to the server's loopback port. A guest
+    can forge a MAC, so the server still checks the machine's credential.
     Authenticated NTLMv2 with SMB signing is the baseline, because current
     Windows hardening rejects unauthenticated shares. None of this is
     visible to you: the credentials are plumbed by vmlab.

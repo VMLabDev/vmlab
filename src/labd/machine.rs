@@ -770,6 +770,14 @@ pub trait Machine: Send + Sync + 'static {
         None
     }
 
+    /// The snapshot digest of the machine description this machine was
+    /// last started with under vmlab-hv, as hex (D32): what an online
+    /// snapshot taken now is bound to, and what `vmlab snapshot list`
+    /// compares a recorded one with. `None` when it has not started there.
+    fn description_digest(&self) -> Option<String> {
+        None
+    }
+
     /// Whether the machine declares the window device (apps console AC4),
     /// which a shared app of the mode `console` needs. A container has none.
     fn window_device(&self) -> bool {
