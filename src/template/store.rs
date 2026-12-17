@@ -1474,9 +1474,9 @@ const MAX_ENTRIES: usize = 4096;
 
 // tar consumes extension records (including long names and sparse maps)
 // before yielding an entry. Bound those reads independently of disk sizes.
-struct TarReader<'a, R> {
-    reader: R,
-    remaining: &'a std::cell::Cell<u64>,
+pub(crate) struct TarReader<'a, R> {
+    pub(crate) reader: R,
+    pub(crate) remaining: &'a std::cell::Cell<u64>,
 }
 
 impl<R: std::io::Read> std::io::Read for TarReader<'_, R> {

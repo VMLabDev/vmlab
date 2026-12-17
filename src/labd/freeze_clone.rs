@@ -120,8 +120,23 @@ pub fn observe(root: &Path, lab_local: &Path, machines: &[Declared]) -> Result<O
     };
     let generation = freeze::generation_dir(&main_lab_local, config.generation);
     observed.generation_present = generation.is_dir();
+    (observed.frozen, observed.frozen_volumes) = observe_generation(&generation, machines);
+    // `main_lab_root` of a lab at the top of its checkout ends in a
+    // separator; said in a message, the path reads better without it.
+    let main_root = main_root.components().collect();
+    observed.family = Some((main_root, main_lab_local, config));
+    Ok(observed)
+}
+
+/// The machine directories of `machines` and the named volumes in the
+/// generation directory `generation`.
+pub fn observe_generation(
+    generation: &Path,
+    machines: &[Declared],
+) -> (BTreeMap<String, Frozen>, BTreeSet<String>) {
+    let mut frozen = BTreeMap::new();
     for m in machines {
-        let dir = freeze::machine_dir(&main_lab_local, config.generation, &m.name);
+        let dir = generation.join(&m.name);
         let Ok(read) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -139,7 +154,7 @@ pub fn observe(root: &Path, lab_local: &Path, machines: &[Declared]) -> Result<O
                 serde_json::from_slice(&bytes)
                     .map_err(|e| format!("parsing {}: {e}", state.display()))
             });
-        observed.frozen.insert(
+        frozen.insert(
             m.name.clone(),
             Frozen {
                 entries,
@@ -148,19 +163,128 @@ pub fn observe(root: &Path, lab_local: &Path, machines: &[Declared]) -> Result<O
             },
         );
     }
-    observed.frozen_volumes =
-        std::fs::read_dir(freeze::volumes_dir(&main_lab_local, config.generation))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().is_dir())
-            .filter_map(|e| e.file_name().to_str().map(str::to_string))
-            .collect();
-    // `main_lab_root` of a lab at the top of its checkout ends in a
-    // separator; said in a message, the path reads better without it.
-    let main_root = main_root.components().collect();
-    observed.family = Some((main_root, main_lab_local, config));
-    Ok(observed)
+    let volumes = std::fs::read_dir(generation.join(freeze::VOLUMES_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .collect();
+    (frozen, volumes)
+}
+
+/// What [`plan`] needs to build the main lab at `root` from a base an import
+/// has unpacked into `staged` and is about to install as `config`'s
+/// generation (`docs/plans/worktree-base-export/DESIGN.md` D7 step 5,
+/// #2690): the staged machines read as the generation they become, and the
+/// main lab its own family's main checkout. Every path the plan names is the
+/// installed generation's, not the staging directory's.
+pub fn observe_import(
+    root: &Path,
+    lab_local: &Path,
+    staged: &Path,
+    config: WorktreeConfig,
+    machines: &[Declared],
+) -> Observed {
+    let (frozen, frozen_volumes) = observe_generation(staged, machines);
+    Observed {
+        family: Some((root.to_path_buf(), lab_local.to_path_buf(), config)),
+        generation_present: true,
+        frozen,
+        frozen_volumes,
+        built: machines
+            .iter()
+            .filter(|m| m.local.join(m.primary()).exists())
+            .map(|m| m.name.clone())
+            .collect(),
+        lab_local: lab_local.to_path_buf(),
+        volumes_present: machines
+            .iter()
+            .flat_map(|m| &m.volumes)
+            .filter(|v| crate::labd::container::named_volume_dir(lab_local, v).exists())
+            .cloned()
+            .collect(),
+    }
+}
+
+/// `plan`'s clones and volume copies as steps with undos, for an import
+/// that builds the main lab from its new generation in the one step list
+/// its install runs (D7: all or nothing). Each machine's primary disk comes
+/// last among its steps, as [`MachineClone::finish`] makes it last. The
+/// records are not steps: the caller writes them with the lab's state.
+pub fn install_steps(plan: &FreezePlan, steps: &mut crate::freeze::steps::Plan) {
+    use crate::freeze::steps::Step;
+    for (_, clone) in plan.clones() {
+        steps.push(
+            Step::CreateDir {
+                path: clone.local.clone(),
+            },
+            vec![Step::RemoveIfEmpty {
+                path: clone.local.clone(),
+            }],
+        );
+        for c in &clone.copies {
+            steps.push(
+                Step::Copy {
+                    from: c.from.clone(),
+                    to: c.to.clone(),
+                },
+                vec![Step::Remove { path: c.to.clone() }],
+            );
+        }
+        let (primary, extra) = clone
+            .overlays
+            .split_last()
+            .expect("a clone has its primary disk");
+        let overlay = |o: &Overlay| Step::Overlay {
+            backing: o.backing.clone(),
+            dest: o.dest.clone(),
+        };
+        for o in extra {
+            steps.push(
+                overlay(o),
+                vec![Step::Remove {
+                    path: o.dest.clone(),
+                }],
+            );
+        }
+        steps.push(
+            Step::WriteFile {
+                path: clone.generation_file.clone(),
+                bytes: format!("{}\n", clone.generation).into_bytes(),
+            },
+            vec![Step::Remove {
+                path: clone.generation_file.clone(),
+            }],
+        );
+        steps.push(
+            overlay(primary),
+            vec![Step::Remove {
+                path: primary.dest.clone(),
+            }],
+        );
+    }
+    for v in &plan.volumes {
+        if let Some(parent) = v.copy.to.parent() {
+            steps.push(
+                Step::CreateDir {
+                    path: parent.to_path_buf(),
+                },
+                vec![Step::RemoveIfEmpty {
+                    path: parent.to_path_buf(),
+                }],
+            );
+        }
+        steps.push(
+            Step::Copy {
+                from: v.copy.from.clone(),
+                to: v.copy.to.clone(),
+            },
+            vec![Step::Remove {
+                path: v.copy.to.clone(),
+            }],
+        );
+    }
 }
 
 /// Where one machine's disk comes from on its next start.
@@ -639,6 +763,7 @@ mod tests {
                 WorktreeConfig {
                     generation: 1,
                     snapshot: "base".into(),
+                    imported: false,
                 },
             )),
             generation_present: true,
@@ -662,6 +787,52 @@ mod tests {
 
     fn gen1(m: &str) -> PathBuf {
         Path::new(MAIN_LOCAL).join("freeze/1").join(m)
+    }
+
+    /// An import builds the main lab from its new generation by the same
+    /// plan, as steps with undos (#2690): the directory, the copies, the
+    /// extra disks, `freeze-generation`, and the primary disk last.
+    #[test]
+    fn an_import_builds_each_clone_by_steps_with_the_primary_disk_last() {
+        use crate::freeze::steps::{Plan, Step};
+        let m = vm("dc01", "x86_64/win2022", &["data"]);
+        let o = observed(vec![(
+            "dc01",
+            frozen(
+                &["disk0.qcow2", "disk-data.qcow2", "OVMF_VARS.fd"],
+                Some("x86_64/win2022"),
+                record(1),
+            ),
+        )]);
+        let p = plan(std::slice::from_ref(&m), &o).unwrap();
+        let mut steps = Plan::default();
+        install_steps(&p, &mut steps);
+        let (local, g) = (m.local.clone(), gen1("dc01"));
+        assert_eq!(
+            steps.forward(),
+            vec![
+                &Step::CreateDir {
+                    path: local.clone()
+                },
+                &Step::Copy {
+                    from: g.join("OVMF_VARS.fd"),
+                    to: local.join("OVMF_VARS.fd")
+                },
+                &Step::Overlay {
+                    backing: g.join("disk-data.qcow2"),
+                    dest: local.join("disk-data.qcow2")
+                },
+                &Step::WriteFile {
+                    path: local.join("freeze-generation"),
+                    bytes: b"1\n".to_vec()
+                },
+                &Step::Overlay {
+                    backing: g.join("disk0.qcow2"),
+                    dest: local.join("disk0.qcow2")
+                },
+            ]
+        );
+        assert!(steps.steps.iter().all(|s| !s.undo.is_empty()));
     }
 
     #[test]
@@ -1058,6 +1229,7 @@ mod tests {
         WorktreeConfig {
             generation: 2,
             snapshot: "second".into(),
+            imported: false,
         }
         .save(&main_local)
         .unwrap();

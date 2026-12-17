@@ -10,6 +10,7 @@
 //! records only once every disk is done.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ use anyhow::Result;
 use serde_json::{Value, json};
 
 use super::forward_plan;
+use super::freeze_clone;
 use super::lab::LabRuntime;
 use super::machine::Machine;
 use super::state::LabState;
@@ -27,6 +29,7 @@ use crate::freeze::ports;
 use crate::freeze::steps::{execute, rolled_back};
 use crate::freeze::{self as fz, WorktreeConfig};
 use crate::proto::CommandError;
+use crate::template::store::TemplateStore;
 
 mod export;
 
@@ -125,6 +128,9 @@ impl LabRuntime {
         let config = WorktreeConfig {
             generation,
             snapshot: snapshot.to_string(),
+            // A base imported from another machine stays one: refreezing
+            // keeps the guests' identities (#2690, Q5).
+            imported: previous.as_ref().is_some_and(|p| p.imported),
         };
         let declared = ports::main_declared(forward_plan::declared_fixed(&self.config().lab));
         let mut main_ports = None;
@@ -162,6 +168,298 @@ impl LabRuntime {
             "machines": names,
             "warnings": warnings,
         }))
+    }
+
+    /// `vmlab worktree import <archive>` (`docs/plans/worktree-base-export/
+    /// DESIGN.md` D7, #2690): install another machine's exported base as
+    /// generation 1 and build the main lab from it.
+    ///
+    /// In order, nothing written before K1 to K7 pass: `base.json` read on
+    /// its own and checked against this lab, the store and the image cache;
+    /// the bounded unpack into a staging directory inside `.vmlab/` and K8;
+    /// the header checks; then one step list with undos — the rebind, the
+    /// move to `freeze/1/`, the read-only disks, and each machine built from
+    /// the freeze as a worktree lab's `up` builds it (§21.2) — and last the
+    /// records, the port record and `worktree.json`, marked imported. Any
+    /// failure after the first step undoes every step.
+    ///
+    /// The template store is read under its shared lock, held until the
+    /// rebound disks are in `freeze/1/` where its in-use walk finds them, as
+    /// a clone holds it (D1).
+    ///
+    /// C6 of the design wires the protocol request and the CLI verb.
+    #[allow(dead_code)]
+    pub async fn worktree_import(&self, archive: &Path) -> Result<Value> {
+        self.worktree_import_with(
+            archive,
+            TemplateStore::new(crate::paths::template_store_dir()),
+            crate::oci::image::ImageCache::open_default(),
+            crate::config::hypervisor::HostFacts::probe(),
+        )
+        .await
+    }
+
+    /// [`Self::worktree_import`] against the template store `store`, the
+    /// image cache `cache` and the host `host` (K6).
+    pub(super) async fn worktree_import_with(
+        &self,
+        archive: &Path,
+        store: TemplateStore,
+        cache: crate::oci::image::ImageCache,
+        host: crate::config::hypervisor::HostFacts,
+    ) -> Result<Value> {
+        use crate::freeze::base::check::{self as k, ImportFacts};
+        use crate::freeze::base::{BaseManifest, install, unpack};
+
+        let _working = self.working("a worktree base import");
+        let _layout = self.freeze_delete.write().await;
+        let mut state = self.state.lock().await;
+
+        let path = archive.to_path_buf();
+        let manifest_bytes = blocking(move || unpack::read_manifest(&path))
+            .await
+            .map_err(|e| CommandError::conflict(format!("{e:#}")))?;
+        let held = {
+            let store = store.clone();
+            blocking(move || store.lock_for_clone()).await?
+        };
+        let (store_facts, template_disks) = match BaseManifest::parse(&manifest_bytes) {
+            Ok(m) => store_facts(&store, &cache, &m)?,
+            // K1 refuses it below, with the reason.
+            Err(_) => Default::default(),
+        };
+        let facts = ImportFacts {
+            vmlab: crate::version::BUILD.to_string(),
+            lab: self.import_lab_facts().await?,
+            declared: self.import_declared(&host),
+            store: store_facts,
+        };
+        let accepted = k::check(&manifest_bytes, &facts)
+            .map_err(|refused| CommandError::conflict(refused.to_string()))?;
+        let manifest = accepted.manifest;
+
+        let prefix = format!("{}base-", crate::staging::STAGING_PREFIX);
+        let _ = crate::staging::sweep(&self.lab_local, &prefix);
+        let staging = crate::staging::StagingDir::create(&self.lab_local, &prefix, 0o700)?;
+        let staged = staging.path().to_path_buf();
+        let rebinds = {
+            let (archive, staged, manifest, bytes) = (
+                archive.to_path_buf(),
+                staged.clone(),
+                manifest.clone(),
+                manifest_bytes.clone(),
+            );
+            blocking(move || {
+                let unpacked = unpack::unpack(&archive, &staged, &bytes, &manifest)?;
+                unpack::verify(&staged, &unpacked)?;
+                unpack::check_staged(&staged, &manifest)
+            })
+            .await
+            .map_err(|e| CommandError::conflict(format!("{e:#}")))?
+        };
+
+        let config = WorktreeConfig {
+            generation: crate::freeze::base::IMPORTED_GENERATION,
+            snapshot: manifest.snapshot.clone(),
+            imported: true,
+        };
+        let observed = freeze_clone::observe_import(
+            &self.root,
+            &self.lab_local,
+            &staged,
+            config.clone(),
+            &self.freeze_declared,
+        );
+        let built = freeze_clone::plan(&self.freeze_declared, &observed)
+            .expect("an import observes a family");
+        let not_cloned: Vec<String> = manifest
+            .machines
+            .iter()
+            .filter_map(|m| match built.machines.get(&m.name) {
+                Some(freeze_clone::Source::Freeze(_)) => None,
+                Some(freeze_clone::Source::Template(why) | freeze_clone::Source::Refused(why)) => {
+                    Some(format!("\"{}\": {why}", m.name))
+                }
+                Some(freeze_clone::Source::Built) => {
+                    Some(format!("\"{}\": it has a disk already", m.name))
+                }
+                None => Some(format!(
+                    "\"{}\": vmlab.wcl declares no such machine",
+                    m.name
+                )),
+            })
+            .collect();
+        if !not_cloned.is_empty() {
+            return Err(CommandError::conflict(format!(
+                "the worktree base cannot be imported: a machine of the archive would not be built \
+                 from it:\n  {}",
+                not_cloned.join("\n  ")
+            ))
+            .into());
+        }
+        let mut steps = install::plan_install(&install::InstallInput {
+            lab_local: self.lab_local.clone(),
+            staging: staged.clone(),
+            rebinds: rebinds
+                .into_iter()
+                .map(|r| {
+                    let template = template_disks
+                        .get(&r.machine)
+                        .cloned()
+                        .expect("K5 found every VM's template");
+                    (r.disk, template)
+                })
+                .collect(),
+            disks: unpack::disk_paths(&manifest),
+        })?;
+        freeze_clone::install_steps(&built, &mut steps);
+        let applied = execute(steps).await?;
+        drop(held);
+
+        // The records, the ports and the ledgers, then `worktree.json` last,
+        // as a freeze commits: its presence is what makes the family frozen.
+        let mut imported = state.clone();
+        for (name, clone) in built.clones() {
+            imported
+                .machines
+                .insert(name.to_string(), clone.record.clone());
+        }
+        let declared = ports::main_declared(forward_plan::declared_fixed(&self.config().lab));
+        let mut main_ports = None;
+        let mut ledgers: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
+        let committed = imported
+            .save(&self.lab_local)
+            .and_then(|()| {
+                ports::update(&self.lab_local, |f| {
+                    main_ports = Some(f.main_records());
+                    f.replace_main(declared);
+                })
+            })
+            .and_then(|()| {
+                // An `@dev` machine's guest tree is the exporter's: the
+                // re-seed carries this checkout's tree in before its watch
+                // opens (§19.6), as for a worktree clone.
+                for (name, _) in built.clones() {
+                    let Some(ws) = self.ledger_workspace_of(name) else {
+                        continue;
+                    };
+                    ledgers.push((ws.ledger_path.clone(), std::fs::read(&ws.ledger_path).ok()));
+                    crate::labd::workspace::ledger::Ledger::mark_rewound(
+                        &ws.ledger_path,
+                        &ws.host_root,
+                        &ws.guest_root,
+                    )?;
+                }
+                Ok(())
+            })
+            .and_then(|()| config.save(&self.lab_local));
+        if let Err(e) = committed {
+            let failed = applied.rollback().await;
+            let _ = state.save(&self.lab_local);
+            if let Some(records) = main_ports {
+                let _ = ports::restore_main(&self.lab_local, records);
+            }
+            for (path, before) in ledgers {
+                let _ = match before {
+                    Some(bytes) => std::fs::write(&path, bytes),
+                    None => std::fs::remove_file(&path),
+                };
+            }
+            let _ = WorktreeConfig::remove(&self.lab_local);
+            return Err(rolled_back(e, &failed));
+        }
+        *state = imported;
+        let warnings = applied.finish().await;
+        let names: Vec<String> = manifest.machines.iter().map(|m| m.name.clone()).collect();
+        self.events.emit(
+            "worktree.imported",
+            json!({
+                "generation": config.generation,
+                "snapshot": config.snapshot,
+                "machines": names,
+                "vmlab": manifest.vmlab,
+            }),
+        );
+        Ok(json!({
+            "generation": config.generation,
+            "snapshot": config.snapshot,
+            "machines": names,
+            "notes": accepted.notes,
+            "warnings": warnings,
+        }))
+    }
+
+    /// K2's facts: where the lab stands before an import.
+    async fn import_lab_facts(&self) -> Result<crate::freeze::base::check::LabFacts> {
+        let mut running = Vec::new();
+        let mut with_disks = Vec::new();
+        for m in self.machines() {
+            if m.state().await != PowerState::Stopped {
+                running.push(m.name().to_string());
+            }
+            if m.disk_paths().iter().any(|p| p.exists()) {
+                with_disks.push(m.name().to_string());
+            }
+        }
+        let with_volumes = std::fs::read_dir(self.lab_local.join(fz::VOLUMES_DIR))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().to_str().map(str::to_string))
+            .collect();
+        let free_bytes = nix::sys::statvfs::statvfs(&self.lab_local)
+            .map(|s| s.blocks_available() * s.fragment_size())
+            .unwrap_or(0);
+        Ok(crate::freeze::base::check::LabFacts {
+            linked_worktree: self.in_linked_worktree(),
+            running,
+            frozen: WorktreeConfig::load(&self.lab_local)?.is_some()
+                || fz::freeze_root(&self.lab_local).exists(),
+            with_disks,
+            with_volumes,
+            free_bytes,
+        })
+    }
+
+    /// K3, K4 and K6's facts: every machine the lab file declares.
+    fn import_declared(
+        &self,
+        host: &crate::config::hypervisor::HostFacts,
+    ) -> Vec<crate::freeze::base::check::DeclaredMachine> {
+        use crate::config::hypervisor::vmlab_refusals;
+        use crate::config::model::MachineCfg;
+        use crate::freeze::base::MachineKind;
+        use crate::freeze::base::check::{DeclaredDisk, DeclaredMachine};
+        let config = self.config();
+        // The hardware a template adds is not resolved here: what vmlab-hv
+        // refuses of it is said again by `up` before any boot, as today.
+        let vms = config.lab.vms.iter().map(|vm| DeclaredMachine {
+            name: vm.name.clone(),
+            kind: MachineKind::Vm,
+            source: super::vm::clone_source(vm),
+            disks: std::iter::once(DeclaredDisk {
+                name: crate::freeze::base::VM_PRIMARY_DISK.to_string(),
+                virtual_size: vm.disk,
+            })
+            .chain(vm.extra_disks.iter().map(|d| DeclaredDisk {
+                name: format!("disk-{}.qcow2", d.name),
+                virtual_size: d.size.filter(|_| d.from.is_none()),
+            }))
+            .collect(),
+            refusals: vmlab_refusals(MachineCfg::Vm(vm), host, None),
+        });
+        let containers = config.lab.containers.iter().map(|c| DeclaredMachine {
+            name: c.name.clone(),
+            kind: MachineKind::Container,
+            source: c.image.reference.clone(),
+            disks: vec![DeclaredDisk {
+                name: crate::freeze::base::CONTAINER_DISK.to_string(),
+                virtual_size: None,
+            }],
+            refusals: vmlab_refusals(MachineCfg::Container(c), host, None),
+        });
+        vms.chain(containers).collect()
     }
 
     /// `vmlab worktree thaw` (§21.3).
@@ -322,6 +620,80 @@ impl LabRuntime {
         let firmware = inspect::firmware_facts(m.local_dir(), &disks);
         plan::plan_point_restore(m.name(), snap, generation, &disks, &firmware)
     }
+}
+
+/// Run `f` off the async runtime.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| anyhow::anyhow!("worktree import task: {e}"))?
+}
+
+/// K5's facts: what the template store and the image cache hold for the
+/// manifest's backings, and for each VM the local template disk its primary
+/// disk is rebound to when the digests agree. The image cache is asked
+/// offline only: an image it lacks counts as pullable, because `up` pulls a
+/// container at the digest its record pins.
+fn store_facts(
+    store: &TemplateStore,
+    cache: &crate::oci::image::ImageCache,
+    manifest: &crate::freeze::base::BaseManifest,
+) -> Result<(
+    crate::freeze::base::check::StoreFacts,
+    BTreeMap<String, PathBuf>,
+)> {
+    use crate::freeze::base::Backing;
+    use crate::freeze::base::check::{ImageFact, StoreFacts, TemplateFact};
+    let mut facts = StoreFacts::default();
+    let mut disks = BTreeMap::new();
+    for m in &manifest.machines {
+        match &m.backing {
+            Backing::Template(t) => {
+                let Some((arch, rest)) = t.reference.split_once('/') else {
+                    continue;
+                };
+                let Some((name, version)) = rest.split_once('@') else {
+                    continue;
+                };
+                // A name the store refuses as a key, or a corrupt version,
+                // is a template the store does not hold.
+                let Ok(Some(installed)) = store.installed(arch, name, version) else {
+                    continue;
+                };
+                let base = match &installed.meta.sha256 {
+                    Some(d) => d.clone(),
+                    None => crate::template::store::sha256_file(&installed.disk_path)?,
+                };
+                let mut chain = vec![base];
+                let mut disk = installed.disk_path.clone();
+                if let Some(v) = &t.variant {
+                    let Some(variant) = installed.meta.variants.iter().find(|x| &x.name == v)
+                    else {
+                        continue;
+                    };
+                    chain.push(variant.sha256.clone());
+                    disk = installed.variant_disk(v);
+                }
+                facts.templates.insert(
+                    (t.reference.clone(), t.variant.clone()),
+                    TemplateFact {
+                        disks: chain,
+                        local: installed.meta.pulled_from.is_none(),
+                    },
+                );
+                disks.insert(m.name.clone(), disk);
+            }
+            Backing::Image(i) => {
+                let fact = if cache.cached_image(&i.digest).is_some() {
+                    ImageFact::Cached
+                } else {
+                    ImageFact::Pullable
+                };
+                facts.images.insert(i.digest.clone(), fact);
+            }
+        }
+    }
+    Ok((facts, disks))
 }
 
 /// The refusal for taking a snapshot under a name a freeze owns: a locked
