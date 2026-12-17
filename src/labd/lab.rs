@@ -1656,9 +1656,7 @@ impl LabRuntime {
         let dir = playbook::default_bin_dir(self.host_cfg.config_weave_bin_dir.as_deref());
         let mut errs: Vec<String> = Vec::new();
         for name in targets {
-            let targeted = playbook::playbooks_of(lab, name)
-                .is_some_and(|p| p.iter().any(|pb| pb.guest_bin.is_none()));
-            if !targeted {
+            if !playbook::needs_binary(lab, name) {
                 continue;
             }
             let m = self.machine(name)?;

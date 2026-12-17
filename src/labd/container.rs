@@ -31,7 +31,7 @@ use crate::qemu::{self, ResolvedContainer};
 
 /// Scratch (overlay upper layer) qcow2 virtual size. Sparse — real usage is
 /// whatever the container writes.
-const SCRATCH_SIZE: u64 = 2 << 30;
+pub(crate) const SCRATCH_SIZE: u64 = 2 << 30;
 
 /// What to tell a user whose container has no answering vmlab-agent. Every
 /// boot asset vmlab ships runs one, so a micro-VM that has not answered yet
@@ -1720,13 +1720,7 @@ impl super::machine::Machine for ContainerInstance {
     /// (`VMLAB_IMAGE_TOOL`): the image tool makes the scratch disk and takes
     /// the offline snapshots.
     fn required_binaries(&self) -> Vec<String> {
-        let mut needed: Vec<String> = crate::template::qimg::backend()
-            .required_binary()
-            .map(str::to_string)
-            .into_iter()
-            .collect();
-        needed.push(self.hv.emulator_binary(&self.resolved.arch));
-        needed
+        super::machine::boot_binaries(self.hv.emulator_binary(&self.resolved.arch), false)
     }
 
     fn hypervisor(&self) -> HypervisorKind {

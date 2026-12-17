@@ -1,5 +1,5 @@
 #!/bin/sh
-# install.sh — install the `vmlab` CLI and its guest assets from a GitHub release.
+# install.sh — install the vmlab CLI, guest assets and config-weave for playbooks.
 #
 #   curl -fsSL https://vmlab.io/install.sh | sh                       # latest stable
 #   curl -fsSL https://vmlab.io/install.sh | sh -s -- --pre           # latest pre-release
@@ -191,6 +191,13 @@ fi
 # Pull the first "tag_name": "..." out of a GitHub API JSON response.
 first_tag() { sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1; }
 
+# Pin both upstream artifacts for SECRET_VAR_FILE_SINCE in src/labd/playbook_vars.rs.
+WEAVE_VERSION=0.12.2-alpha
+WEAVE_LINUX_SHA=1c20d5aec91e64c73b6488ad87727e7f5ed3d83d97ed7c3e26ca4f3c670250ff
+WEAVE_WINDOWS_SHA=0bfa269b78b22b991ee68f6d61c7170d9da7aedd44a33c160799f49c72a846a1
+weave_manual="To build config-weave manually on Linux or WSL 2:
+  git clone --branch v$WEAVE_VERSION https://github.com/Configweave/config-weave.git && cd config-weave && just install"
+
 # ── Detect platform ─────────────────────────────────────────────────────────
 os="$(uname -s)"
 arch="$(uname -m)"
@@ -200,12 +207,15 @@ esac
 case "$os" in
   Linux)
     [ "$arch" = "x86_64" ] || err "no prebuilt binary for Linux/$arch — build from source:
-  $SOURCE_BUILD"
+  $SOURCE_BUILD
+$weave_manual"
     suffix="linux-x86_64" ;;
   Darwin)
-    err "no macOS build — vmlab runs on Linux (or Windows via WSL 2)." ;;
+    err "no macOS build — vmlab runs on Linux (or Windows via WSL 2).
+$weave_manual" ;;
   *)
-    err "unsupported platform: $os/$arch — vmlab runs on Linux (or Windows via WSL 2)." ;;
+    err "unsupported platform: $os/$arch — vmlab runs on Linux (or Windows via WSL 2).
+$weave_manual" ;;
 esac
 
 # ── Resolve version ─────────────────────────────────────────────────────────
@@ -348,6 +358,27 @@ fi
 
 [ -n "$BIN_DIR" ] && [ "$BIN_DIR" != / ] || err "BIN_DIR is empty or /"
 mkdir -p -- "$BIN_DIR"
+
+# Check exact release bytes without executing a previous install or needing
+# a Windows runtime. Verify both downloads before replacing either binary.
+weave_dir="${XDG_DATA_HOME:-$HOME/.local/share}/config-weave/bin"
+weave_linux=config-weave-linux-x86_64
+weave_windows=config-weave-windows-x86_64.exe
+prepare_weave() {
+  if [ -f "$weave_dir/$1" ] && [ "$(sha256sum < "$weave_dir/$1" | cut -d' ' -f1)" = "$2" ]; then
+    return 0
+  fi
+  weave_url="https://github.com/Configweave/config-weave/releases/download/v$WEAVE_VERSION/$1"
+  download_file "$weave_url" "$verify_dir/$1" || err "download failed: $weave_url
+$weave_manual"
+  [ "$(sha256sum < "$verify_dir/$1" | cut -d' ' -f1)" = "$2" ] || err "checksum mismatch for $1
+$weave_manual"
+}
+
+if [ "$NO_GUEST" -eq 0 ]; then
+  prepare_weave "$weave_linux" "$WEAVE_LINUX_SHA"
+  prepare_weave "$weave_windows" "$WEAVE_WINDOWS_SHA"
+fi
 
 # ── Guest assets ────────────────────────────────────────────────────────────
 # An upgrade must not run the new CLI with an earlier guest bundle.
@@ -520,6 +551,22 @@ if [ "$guest_ready" -eq 1 ]; then
   elif [ "$GUEST_DIR" = "$default_dir" ] && [ -d /usr/share/vmlab/guest ]; then
     printf 'Note: /usr/share/vmlab/guest exists and takes precedence over %s.\n' "$GUEST_DIR"
   fi
+fi
+
+if [ "$NO_GUEST" -eq 0 ]; then
+  mkdir -p -- "$weave_dir"
+  [ -n "$weave_dir" ] && [ "$weave_dir" != / ] || err "unsafe config-weave directory"
+  for name in "$weave_linux" "$weave_windows"; do
+    if [ -f "$verify_dir/$name" ]; then
+      chmod 0755 "$verify_dir/$name"
+      mv -fT -- "$verify_dir/$name" "$weave_dir/$name"
+    fi
+  done
+  [ -x "$weave_dir/$weave_linux" ] || chmod 0755 "$weave_dir/$weave_linux"
+  if [ ! "$BIN_DIR/config-weave" -ef "$weave_dir/$weave_linux" ]; then
+    ln -sfT -- "$(realpath -- "$weave_dir/$weave_linux")" "$BIN_DIR/config-weave"
+  fi
+  printf 'Installed config-weave %s in %s\n' "$WEAVE_VERSION" "$weave_dir"
 fi
 
 printf 'Installed: %s\n' "$("$BIN_DIR/vmlab" --version 2>/dev/null || echo "$BIN_DIR/vmlab")"

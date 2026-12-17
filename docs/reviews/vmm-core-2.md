@@ -89,7 +89,7 @@ read most of these in full.
 - Fixed by card #941 (`4875fd91`). `answer` logs an index only while the
   logged set holds fewer than `MSR_LOG_LIMIT` (256) indices. The index that
   fills the set says so on its own line, and after it the set and the log
-  take nothing more. `merge_logged` keeps the same limit for the set that a
+  take nothing more. `restore_logged` keeps the same limit for the set that a
   snapshot brings.
 
 ### F2. The F12 fix puts every q35 PCI MMIO access behind the chipset MMIO bus lock, which a TPM command holds
@@ -187,10 +187,10 @@ fault, and the state of the first-pass findings.
   fallback without claiming a hardware guarantee. Emulated device writes
   reach shadow RAM before the device view drops its private pages.
   `device_reads_rom_while_writes_go_to_shadow` covers both bridges.
-- N-MSR-MERGE. `restore_kernel_state` adds the saved `ignored-msrs` to the
-  live set (`snapshot.rs:1204`) instead of replacing it, so after a load the
-  machine keeps the indices of the machine it replaced. It only suppresses a
-  log line. A test needs KVM.
+- N-MSR-MERGE. **Fixed in #2652.** `restore_logged` replaces the live
+  history even when full. `restore_replaces_even_a_full_msr_log` covers
+  populated and empty snapshots. `restored_msr_set_keeps_the_bound`
+  checks the 256-index limit on oversized input.
 - N-LOWPORT. Since the F11 fix, a port below 0x1000 that no chipset handler
   and no `io_bus` device takes goes through `PciRoot::dispatch_io_*`, a scan
   of every function under the root lock (`vm.rs:911-913`). On a
