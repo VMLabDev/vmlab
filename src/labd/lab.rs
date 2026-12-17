@@ -11095,8 +11095,9 @@ lab "l" {
             let elsewhere = scratch.join("elsewhere");
             std::fs::create_dir_all(&elsewhere).unwrap();
             let (_, template, sha) = import_env(&elsewhere);
-            let archive = crate::freeze::base::testing::Base::new(&elsewhere, Some((&template, &sha)))
-                .write(&elsewhere);
+            let archive =
+                crate::freeze::base::testing::Base::new(&elsewhere, Some((&template, &sha)))
+                    .write(&elsewhere);
             let root = scratch.join("lab");
             std::fs::create_dir_all(&root).unwrap();
             let config =
