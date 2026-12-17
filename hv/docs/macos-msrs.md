@@ -29,8 +29,9 @@ decision (`msr_action`):
   hardware, and raises #GP where the register is read-only there.
 - Every other unknown MSR raises #GP, as it does for any other guest.
 
-The first access to each index is logged once per machine. The set of logged
-indices is saved in a snapshot, so a restore or a reset logs nothing twice.
+The first access to each index is logged. A reset keeps the set of logged
+indices. A snapshot load restores the saved set, so an index first seen
+after the snapshot can be logged again.
 
 ```text
 kvm: macOS MSR 0x000000e7 (IA32_MPERF) answered in user space
