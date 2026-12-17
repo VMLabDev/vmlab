@@ -140,10 +140,14 @@ For a machine no step waited on, `vmlab up` waits for the mount steps, at most
 30 seconds after everything else is done, and prints `WARNING: "<vm>": share "<share>" will not mount: <reason>`
 for each share that gave up, or `... not mounted yet, still retrying (attempt
 N of 30): <last error>` for one still failing at the bound (it keeps retrying).
-A guest not yet ready is said to be still mounting, without a warning, and so
-is a Windows share whose `net use` still fails with system error 67 (the SMB
-client starts three to four minutes after boot). Error 53 stays a warning.
-Exit status stays 0.
+A guest not yet ready is said to be still mounting, without a warning. A share
+mounting without a fault at the bound (its step in flight, or a Windows guest's
+SMB client not started yet, system error 67 included) holds `up` until that
+machine's mount steps end, then it is mounted or named in a `WARNING:` line.
+Error 53 stays a warning at the bound. Exit status stays 0.
+
+On Windows the first step of every share waits for the guest's SMB client, the
+Workstation service, to run; a disabled service is refused at once.
 
 - **Linux, virtiofs:** `mkdir -p <guest_path>`, then
   `mount -t virtiofs <tag> <guest_path>`.
