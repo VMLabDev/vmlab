@@ -199,12 +199,13 @@ a missing directory. The test named above is in the tree, with a second one
 for a restore with no ledger on disk
 (`a_restore_with_the_host_workspace_away_and_no_ledger_notes_the_re_seed`).
 Before the fix both failed on helios: the restore returned `Ok` past the
-recorded halt, and no `reseed_owed` was on the ledger. Two cases stay open,
-read and not run. A capture (`snapshot`) and a worktree clone still read
-`workspace_of`, so with the directory away a capture does not refuse on a
-recorded halt and a clone leaves no note. A declaration that was changed to a
-directory that is away keeps the old ledger's root, so the note does not reach
-the new workspace, whose first sync starts from an empty ledger.
+recorded halt, and no `reseed_owed` was on the ledger.
+
+**F2a, F2b and F2c fixed by card #2649.** With the directory away, capture
+still checks the ledger (F2a) and a worktree clone records the re-seed (F2b).
+`ledger_workspace_of` supersedes `restore_workspace_of`. It resolves the
+current declaration through its longest existing ancestor (F2c). A clean
+old ledger can be replaced, while pending work blocks a change of roots.
 
 ### F3. A running dev machine with no syncer is treated as stopped
 
@@ -358,10 +359,11 @@ files (`ledger::stopped_work`). A workspace that owes a re-seed is not refused.
 The tests are `a_destroy_of_a_halted_workspace_refuses_without_the_discard_flag`,
 `a_destroy_of_a_workspace_with_unsynced_paths_refuses_without_the_discard_flag`
 and `a_lab_destroy_refuses_on_work_a_stop_left_owed` in `src/labd/lab.rs`.
-Before the fix all three failed on helios: each destroy returned `Ok`. The
-check reads the workspace through `workspace_of`, so F2 applies to it until F2
-is fixed: with the host directory away, a stopped machine's ledger is not read
-by the daemon.
+Before the fix all three failed on helios: each destroy returned `Ok`.
+
+**F5a fixed by card #2649.** Machine and lab destroy use
+`ledger_workspace_of` so a halt or outstanding stop record still protects
+guest work while the host directory is away.
 
 ### F6. One machine's pass holds a host-wide lock across its guest I/O
 
