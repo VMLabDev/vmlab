@@ -82,6 +82,7 @@ struct Submitted {
 #[derive(Default)]
 struct Shared {
     calls: FakeCalls,
+    active_config: u8,
     /// Completions queued for the next URBs `run_irq` services; missing
     /// entries mean an empty `Data`.
     completions: VecDeque<Completion>,
@@ -124,13 +125,22 @@ impl FakeUsbFs {
     pub fn new() -> Self {
         FakeUsbFs {
             inner: Arc::new(Inner {
-                shared: Mutex::new(Shared::default()),
+                shared: Mutex::new(Shared {
+                    active_config: 1,
+                    ..Shared::default()
+                }),
                 in_flight: Mutex::new(Vec::new()),
                 done: Mutex::new(Vec::new()),
                 next_tag: std::sync::atomic::AtomicUsize::new(1),
                 gate: Mutex::new(None),
             }),
         }
+    }
+
+    pub fn unconfigured() -> Self {
+        let fake = Self::new();
+        fake.shared().lock().active_config = 0;
+        fake
     }
 
     /// A fake whose device has two configurations: [`FAKE_DESCRIPTORS`]
@@ -463,11 +473,11 @@ impl UsbFs for FakeUsbFs {
         if shared.lost {
             return Err(Self::errno(libc::ENODEV));
         }
-        // The fake answers GET_CONFIGURATION with configuration 1.
+        // GET_CONFIGURATION
         if transfer.bRequest == 8 {
             // SAFETY: a one-byte write into the caller's buffer.
             unsafe {
-                *(transfer.data as *mut u8) = 1;
+                *(transfer.data as *mut u8) = shared.active_config;
             }
             return Ok(1);
         }
@@ -478,6 +488,9 @@ impl UsbFs for FakeUsbFs {
         let mut shared = self.shared().lock();
         if shared.lost {
             return Err(Self::errno(libc::ENODEV));
+        }
+        if shared.active_config == 0 {
+            return Err(Self::errno(libc::ENOENT));
         }
         if shared.claim_fails.contains(&interface) {
             return Err(Self::errno(libc::EBUSY));
@@ -541,6 +554,7 @@ impl UsbFs for FakeUsbFs {
     fn set_configuration(&self, config: u8) -> io::Result<()> {
         let mut shared = self.shared().lock();
         shared.unbound.clear();
+        shared.active_config = config;
         shared.calls.set_configurations.push(config);
         Ok(())
     }

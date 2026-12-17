@@ -153,10 +153,10 @@ fn run_job(fs: &dyn UsbFs, job: &Job) -> JobDone {
                         for taken in &claimed {
                             let _ = fs.release_interface(*taken);
                         }
-                        for taken in reconnect.as_ref().unwrap_or(&detached) {
-                            if claimed.contains(taken) {
-                                let _ = fs.connect_interface(*taken);
-                            }
+                        // The initial release also left drivers detached on
+                        // the failed interface and those we never reached.
+                        for &i in reconnect.as_ref().unwrap_or(&detached) {
+                            let _ = fs.connect_interface(i);
                         }
                         let lost = gone(&e);
                         let e = device::claim_error(e);
@@ -242,8 +242,8 @@ pub struct HostUsbDevice {
 
 impl HostUsbDevice {
     /// Open `/dev/bus/usb/<bus>/<dev>` and take over its interfaces. This
-    /// blocks: the claim waits for the host driver to let go, and a device
-    /// with several configurations is asked which one is active. Call it
+    /// blocks while querying the active configuration and waiting for
+    /// host drivers to release their interfaces. Call it
     /// before the device is on a controller, with no controller lock held.
     pub fn open(id: impl Into<String>, bus: u16, dev: u16, port: &str) -> Result<Self> {
         let path = device_node(bus, dev);
@@ -1268,6 +1268,20 @@ mod tests {
     }
 
     #[test]
+    fn single_configuration_device_waits_for_guest_when_unconfigured() {
+        let fake = FakeUsbFs::unconfigured();
+        let mut host = HostUsbDevice::new("unconfigured", Box::new(fake.clone())).expect("device");
+        assert_eq!(host.active_config, Some(0));
+        assert!(fake.calls().claims.is_empty());
+        assert_eq!(
+            control(&mut host, set_config(1)),
+            UsbTransfer::Ack(Vec::new())
+        );
+        assert_eq!(fake.calls().set_configurations, [1]);
+        assert_eq!(fake.calls().claims, [0, 1]);
+    }
+
+    #[test]
     fn opening_claims_the_active_configuration() {
         let (host, fake) = device();
         assert_eq!(host.usb_speed(), UsbSpeed::High);
@@ -1554,9 +1568,21 @@ mod tests {
         let calls = fake.calls();
         assert_eq!(calls.claims, vec![0, 1, 0]);
         assert_eq!(calls.releases, vec![0, 1, 0]);
-        assert_eq!(calls.connects, vec![0]);
+        assert_eq!(calls.connects, vec![0, 1]);
         assert!(host.claimed_interfaces.is_empty());
         assert_eq!(host.transfer(0x81, &[], 64), UsbTransfer::Stall);
+    }
+
+    #[test]
+    fn failed_first_reclaim_restores_only_previously_bound_drivers() {
+        let fake = FakeUsbFs::new();
+        fake.unbind(0);
+        let mut host = HostUsbDevice::new("mixed", Box::new(fake.clone())).expect("device");
+        fake.fail_claim(0);
+        assert_eq!(control(&mut host, set_config(1)), UsbTransfer::Stall);
+        drop(host);
+        assert_eq!(fake.calls().releases, [0, 1]);
+        assert_eq!(fake.calls().connects, [1]);
     }
 
     #[test]
