@@ -10997,6 +10997,50 @@ lab "l" {
         }
     }
 
+    #[tokio::test]
+    async fn bundled_base_verifies_the_template_before_installing_in_an_empty_store() {
+        use crate::freeze::base::testing::{Base, Entry};
+        use crate::template::store::TemplateStore;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (source, template, sha) = import_env(&root);
+        let nested = root.join("template.tar.zst");
+        source.export("x86_64", "tiny", Some("1.0"), &nested).unwrap();
+        let mut base = Base::new(&root, Some((&template, &sha)));
+        base.manifest.with_templates = true;
+        let name = "template-0.tar.zst";
+        base.entries.push((name.into(), Entry::File(std::fs::read(nested).unwrap())));
+        base.manifest.unpacked_bytes = base.payload_bytes();
+        let sh = shared(&root.join("fakes"));
+        let lab = lab_of(
+            &root,
+            IMPORT_LAB,
+            vec![
+                FakeMachine::new("dc", MachineKind::Vm, &sh),
+                FakeMachine::new("web", MachineKind::Container, &sh),
+            ],
+        );
+        let store = TemplateStore::new(root.join("destination"));
+        let cache = crate::oci::image::ImageCache::new(root.join("oci"));
+        let mut damaged = base.clone();
+        damaged.file_mut(name)[0] ^= 1;
+        let archive = damaged.write(&root);
+        let err = lab
+            .worktree_import_with(&archive, store.clone(), cache.clone(), kvm_host())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("store verification"));
+        assert!(store.installed("x86_64", "tiny", "1.0").unwrap().is_none());
+        let archive = base.write(&root);
+        lab.worktree_import_with(&archive, store.clone(), cache, kvm_host())
+            .await
+            .unwrap();
+        let installed = store.installed("x86_64", "tiny", "1.0").unwrap().unwrap();
+        assert!(crate::template::store::sha256_file(&installed.disk_path).unwrap() == sha);
+        assert!(!crate::freeze::generation_dir(&lab.lab_local, 1).join(name).exists());
+    }
+
     /// An exported base installs as generation 1, marked imported, and the
     /// main lab is built from it as a worktree lab's `up` builds a clone
     /// (D7, #2690): the frozen disks read-only, the VM's rebound to the

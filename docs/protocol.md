@@ -122,7 +122,7 @@ the code is the contract.
 | `snapshot.list` | `machine: String` | `cli` | One machine's snapshots. |
 | `worktree.freeze` | `snapshot: String` | `cli` | Freeze the stopped lab at the offline snapshot `snapshot` on every machine, as the next generation worktree labs clone from (PRD §21.1). |
 | `worktree.thaw` | `drop_online_snapshots: bool` | `cli` | Fold the freeze back into the stopped main lab's disks and unlock its earlier snapshots (PRD §21.3). Refused while any worktree lab backs onto it. `drop_online_snapshots` gives up the online snapshots taken since a freeze, whose machine state no commit can carry, rather than refusing. |
-| `worktree.export` | `archive: std::path::PathBuf` | `cli` | Write the newest generation at its freeze point to the absolute path `archive`. |
+| `worktree.export` | `archive: std::path::PathBuf`, `with_templates: bool` | `cli` | Write the newest generation at its freeze point to the absolute path `archive`. |
 | `worktree.import` | `archive: std::path::PathBuf` | `cli` | Install the base from the absolute path `archive` as generation 1 in an empty main lab. |
 | `workspace.flush` | `machine: String` | `cli` | Run a workspace sync pass now and answer with what it decided (PRD §19.6). What `vmlab dev sync flush` and `status --wait` are. |
 | `workspace.resolve` | `machine: String`, `paths: Vec<String>`, `all: bool`, `halt_digest: Option<String>`, `winner: String` | `cli` | Say which side wins at halted paths, and carry it out (§19.6). With `all` set, send the status `halt_digest` and no paths to confirm the full halt. |
