@@ -11,7 +11,7 @@
 //! its count): an Image4 container, an LZFSE stream, a Mach-O, a kernel
 //! file, a trust cache file, or the user's tree file (card MC4).
 
-use super::{adt, boot_set, im4p, lzfse, macho};
+use super::{adt, boot_set, im4p, lzfse, macho, trust_cache};
 
 /// The most bytes that an input may unpack to: small, so that each input
 /// runs in a short time.
@@ -104,6 +104,19 @@ pub fn one(data: &[u8]) {
         Mode::TrustCache => {
             if let Ok(bytes) = boot_set::trust_cache(body) {
                 assert!(bytes.len() <= boot_set::MAX_TRUST_CACHE);
+                // The region around the module reads back as the kernel
+                // reads it, whatever the module holds.
+                if !bytes.is_empty() {
+                    let region = trust_cache::region(&[&bytes]).expect("a region");
+                    let found = trust_cache::modules(&region, region.len()).expect("a table");
+                    assert_eq!(found.len(), 1);
+                    assert_eq!(&region[found[0].clone()], bytes.as_slice());
+                }
+                let _ = trust_cache::module_len(&bytes);
+            }
+            // The kernel's reading of a region, on the input itself.
+            if let Ok(found) = trust_cache::modules(body, body.len()) {
+                assert!(found.iter().all(|module| module.end == body.len()));
             }
             let _ = boot_set::sep_firmware(body);
         }

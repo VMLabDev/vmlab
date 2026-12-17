@@ -35,7 +35,7 @@ week.
 - F6: On Helios, a fresh Windows Server 2025 lab took 346.424 s to reach
   guest readiness. Its 1.53 GiB delta produced a 1.27 GiB archive in 18.659 s
   at zstd level 3 with four workers (C1). This measures the local write only.
-- The operator must decide six things (Q1 to Q6). The cards are C1 to C9.
+- The operator answered Q1 to Q6 below. The cards are C1 to C9.
 
 ## How this was done, and what was not looked at
 
@@ -80,7 +80,7 @@ Three facts follow from the code:
 
 ### D1. Two verbs on `vmlab worktree`
 
-- `vmlab worktree export <archive>` runs in a frozen main checkout. It writes
+- `vmlab worktree export [--with-templates] <archive>` runs in a frozen main checkout. It writes
   the newest generation at its freeze point. It needs no machine stopped (F9).
 - `vmlab worktree import <archive>` runs in a main checkout whose lab has no
   disks and no freeze. It installs the archive as generation 1 and leaves the
@@ -88,7 +88,8 @@ Three facts follow from the code:
 
 Both go to the lab daemon, as `freeze` and `thaw` do, because the daemon owns
 the lab's state. The import reads the template store under the store's shared
-lock, as a clone does.
+lock, as a clone does. C9 (#2694) takes the exclusive store lock for a
+bundled import through commit or rollback.
 
 C6 (#2691) sends the absolute file path as `archive` in `worktree.export`
 and `worktree.import`. Both accept `--json` like freeze and thaw. The text
@@ -110,8 +111,15 @@ base.json                      the manifest, always the first entry
 <machine>/firstboot.done
 <machine>/state.json           the reduced record (D4)
 volumes/<name>/
+template-<index>.tar.zst       optional store archives (C9, #2694)
 digests.json                   sha256 and size of every entry, always last
 ```
+
+C9 (#2694) sets `with_templates: true` in the request and manifest only
+for `--with-templates`. Number distinct VM template references in lexical
+order from zero. Each exact version includes all installed variants in
+one standard store archive. K7 counts its compressed file size and K8
+covers it like a disk. Container images still use the cache or registry.
 
 `base.json` holds what the import must know before it unpacks anything:
 
@@ -266,6 +274,14 @@ template store's in-use check already walks the chain into the frozen files
 
 The import is all or nothing. It is a step list with undos, run by the
 rolling-back executor the freeze uses (`src/freeze/steps.rs`).
+
+C9 (#2694) defers K5 for missing bundled templates until after K8 and
+the staged disk checks. The store verifies each archive with its normal
+size limits and script policy. The import checks the reference and disk
+chain against the manifest, installs absent versions, removes the nested
+archives from staging and runs K5 again before rebinding. It never
+overwrites an existing version. A mismatch refuses the import. Rollback
+removes only versions this import added.
 
 C5 (#2690) built the import as `LabRuntime::worktree_import`
 (`src/labd/worktree.rs`) over `freeze::base::unpack` (steps 1 to 3 and K8)
@@ -509,8 +525,8 @@ Three limits on these numbers:
 | C4 | M | #2689. `worktree.export` in the lab daemon: the plan and the archive writer over C2 and C3, the refusals (not frozen, linked worktree, apple-derived), mode `0600` and the warning line | C2, C3 |
 | C5 | L | Built by #2690. `worktree.import` in the lab daemon: the bounded unpack, K8, the header checks and the rebind, the install as generation 1, and the main lab built from the freeze, as one step list with undos | C2 |
 | C6 | S | The CLI verbs `vmlab worktree export` and `import`, the protocol vocabulary, `docs/protocol.md`, and `worktree status` naming an imported generation | C4, C5 |
-| C7 | S | PRD §21.8, an amendment to ADR-0019, and the manual chapter on worktree labs | C6 |
-| C8 | M | An e2e scenario: export in one lab directory, import in a second directory with its own store, `up`, then a linked worktree clones from the imported base | C6 |
+| C7 | S | #2692 documents Q1–Q6 in PRD §21.8, the ADR-0019 amendment and the worktree guide and command reference. Template bundling follows in C9. | C6 |
+| C8 | M | #2693. The `worktree_base` e2e scenario exports a frozen VM, checks K5 in an empty second store, transfers the template, imports the base and boots the main lab and a linked clone from generation 1 (D7) | C6 |
 | C9 | M | Optional, only with O1b of Q1: `export --with-templates` puts each template's archive into the base archive, and the import installs them first through the store | C6 |
 
 ## Questions for the operator

@@ -55,6 +55,30 @@ pub fn im4p(kind: &str, payload: &[u8], compression: Option<(u64, u64)>) -> Vec<
     der(0x30, &body)
 }
 
+/// A made-up trust cache module of `version` (0, 1 or 2) with `entries`
+/// entries, by the published header (`trust_cache`): the version, an
+/// identifier of 16 bytes, the count, then entries of made-up hashes in
+/// rising order. No byte of an Apple file.
+pub fn trust_cache_module(version: u32, entries: u32) -> Vec<u8> {
+    let extra = match version {
+        0 => 0,
+        1 => 2,
+        2 => 4,
+        _ => panic!("no trust cache module of the version {version}"),
+    };
+    let mut out = version.to_le_bytes().to_vec();
+    out.extend((0..16u8).map(|at| 0xa0 | at));
+    out.extend(entries.to_le_bytes());
+    for entry in 0..entries {
+        let mut hash = [0u8; 20];
+        hash[..4].copy_from_slice(&entry.to_be_bytes());
+        hash[19] = 0x5a;
+        out.extend(hash);
+        out.extend(std::iter::repeat_n(0, extra));
+    }
+    out
+}
+
 /// An LZFSE stream of one raw block that holds `bytes`.
 pub fn lzfse_raw(bytes: &[u8]) -> Vec<u8> {
     let mut out = b"bvx-".to_vec();

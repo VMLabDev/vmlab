@@ -194,6 +194,7 @@ impl Base {
                 commit: None,
                 snapshot: SNAPSHOT.into(),
                 unpacked_bytes: 0,
+                with_templates: false,
                 machines,
                 volumes: vec!["shared".into()],
             },

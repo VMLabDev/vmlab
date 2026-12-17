@@ -31,6 +31,7 @@ use crate::freeze::{self as fz, WorktreeConfig};
 use crate::proto::CommandError;
 use crate::template::store::TemplateStore;
 
+mod bundles;
 mod export;
 
 /// How long a freeze-point restore waits for a running machine to stop.
@@ -183,9 +184,8 @@ impl LabRuntime {
     /// records, the port record and `worktree.json`, marked imported. Any
     /// failure after the first step undoes every step.
     ///
-    /// The template store is read under its shared lock, held until the
-    /// rebound disks are in `freeze/1/` where its in-use walk finds them, as
-    /// a clone holds it (D1).
+    /// Hold the store lock through commit. Bundled imports need the
+    /// exclusive lock to undo newly installed versions on failure.
     pub async fn worktree_import(&self, archive: &Path) -> Result<Value> {
         self.worktree_import_with(
             archive,
@@ -216,22 +216,21 @@ impl LabRuntime {
         let manifest_bytes = blocking(move || unpack::read_manifest(&path))
             .await
             .map_err(|e| CommandError::conflict(format!("{e:#}")))?;
-        let held = {
-            let store = store.clone();
-            blocking(move || store.lock_for_clone()).await?
-        };
-        let (store_facts, template_disks) = match BaseManifest::parse(&manifest_bytes) {
-            Ok(m) => store_facts(&store, &cache, &m)?,
+        let parsed = BaseManifest::parse(&manifest_bytes);
+        let bundled = parsed.as_ref().is_ok_and(|m| m.with_templates);
+        let mut versions = blocking(move || bundles::Versions::new(store, bundled)).await?;
+        let (local, mut template_disks) = match parsed {
+            Ok(m) => store_facts(&versions, &cache, &m)?,
             // K1 refuses it below, with the reason.
             Err(_) => Default::default(),
         };
-        let facts = ImportFacts {
+        let mut facts = ImportFacts {
             vmlab: crate::version::BUILD.to_string(),
             lab: self.import_lab_facts().await?,
             declared: self.import_declared(&host),
-            store: store_facts,
+            store: local,
         };
-        let accepted = k::check(&manifest_bytes, &facts)
+        let accepted = k::preflight(&manifest_bytes, &facts)
             .map_err(|refused| CommandError::conflict(refused.to_string()))?;
         let manifest = accepted.manifest;
 
@@ -255,6 +254,16 @@ impl LabRuntime {
             .map_err(|e| CommandError::conflict(format!("{e:#}")))?
         };
 
+        if bundled {
+            let dir = staged.clone();
+            let base = manifest.clone();
+            versions = blocking(move || versions.install(&dir, &base))
+                .await
+                .map_err(|e| CommandError::conflict(format!("{e:#}")))?;
+            (facts.store, template_disks) = store_facts(&versions, &cache, &manifest)?;
+            k::check(&manifest_bytes, &facts)
+                .map_err(|refused| CommandError::conflict(refused.to_string()))?;
+        }
         let config = WorktreeConfig {
             generation: crate::freeze::base::IMPORTED_GENERATION,
             snapshot: manifest.snapshot.clone(),
@@ -311,7 +320,6 @@ impl LabRuntime {
         })?;
         freeze_clone::install_steps(&built, &mut steps);
         let applied = execute(steps).await?;
-        drop(held);
 
         // The records, the ports and the ledgers, then `worktree.json` last,
         // as a freeze commits: its presence is what makes the family frozen.
@@ -365,6 +373,7 @@ impl LabRuntime {
             let _ = WorktreeConfig::remove(&self.lab_local);
             return Err(rolled_back(e, &failed));
         }
+        versions.commit();
         *state = imported;
         let warnings = applied.finish().await;
         let names: Vec<String> = manifest.machines.iter().map(|m| m.name.clone()).collect();
@@ -632,7 +641,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'sta
 /// offline only: an image it lacks counts as pullable, because `up` pulls a
 /// container at the digest its record pins.
 fn store_facts(
-    store: &TemplateStore,
+    versions: &bundles::Versions,
     cache: &crate::oci::image::ImageCache,
     manifest: &crate::freeze::base::BaseManifest,
 ) -> Result<(
@@ -654,7 +663,7 @@ fn store_facts(
                 };
                 // A name the store refuses as a key, or a corrupt version,
                 // is a template the store does not hold.
-                let Ok(Some(installed)) = store.installed(arch, name, version) else {
+                let Ok(Some(installed)) = versions.installed(arch, name, version) else {
                     continue;
                 };
                 let base = match &installed.meta.sha256 {

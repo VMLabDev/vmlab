@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import harness
 from features import HOST, NO_X86_ON_QEMU, PHASES, out_of_scope
-from run import scenario_features
+from run import SCENARIOS, scenario_features
 from scenarios.fastpath import nic_attachments
 
 
@@ -45,6 +45,13 @@ class ScenarioScopeTests(unittest.TestCase):
         self.assertIn("lab.down.isolation", delivered)
         self.assertIn("arch.emulated", delivered)
         self.assertEqual(len(delivered), 38)
+
+    def test_worktree_base_runs_with_the_ovmf_template(self):
+        self.assertIn("worktree_base", SCENARIOS)
+        self.assertEqual(scenario_features("worktree_base"), {"worktree.base"})
+        self.assertEqual(PHASES["worktree.base"], "2c")
+        self.assertIsNone(self.new_harness("vmlab").out_of_scope("worktree.base"))
+        self.assertTrue(self.new_harness("qemu").out_of_scope("worktree.base"))
 
     def test_default_vmlab_scope_reports_phase_4_results(self):
         h = self.new_harness("vmlab")

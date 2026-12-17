@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use vmlab_hv_firmware::apple::{adt, boot_set, testing};
+use vmlab_hv_firmware::apple::{adt, boot_set, testing, trust_cache};
 use vmlab_hv_proto::machine::{Boot, MachineDescription};
 
 use super::*;
@@ -78,7 +78,9 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
     let desc = description(dir.path(), "apple-m1");
     let file = testing::kernel_collection(LINK, &program(), 2);
     let kc = boot_set::kernel_collection(&file).unwrap();
-    let trust = vec![0x77; 100];
+    let trust = testing::trust_cache_module(2, 4);
+    let region = trust_cache::region(&[&trust]).unwrap();
+    assert_eq!(region.len(), 8 + 24 + 4 * 24);
     let sep = vec![0x5e; 0x5000];
     for slide in [0, 3 * BLOCK, (SLIDES - 1) * BLOCK] {
         let stage = stage(
@@ -104,8 +106,8 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
         assert_eq!(tree_at, REGION);
         assert_eq!(tree_size % PAGE, 0);
         assert_eq!(trust_at, tree_at + tree_size);
-        assert_eq!(trust_size, 100);
-        assert_eq!(image_at, (trust_at + 100).next_multiple_of(PAGE));
+        assert_eq!(trust_size, region.len() as u64);
+        assert_eq!(image_at, trust_at + PAGE);
         assert_eq!(image_size, 0);
         assert_eq!(sep_at, image_at + 4 * PAGE);
         assert_eq!(sep_size, 0x5000);
@@ -115,7 +117,18 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
         // The entry is the first instruction of the text segment.
         assert_eq!(stage.entry, image_at + PAGE);
         assert_eq!(&load(&stage, image_at + PAGE)[..8], program().as_slice());
-        assert_eq!(load(&stage, trust_at), trust.as_slice());
+        // The trust cache region as the kernel reads it (card MC6d): one
+        // module, inside the region, the static trust cache whole.
+        let loaded = load(&stage, trust_at);
+        assert_eq!(loaded, region.as_slice());
+        let modules = trust_cache::modules(loaded, trust_size as usize).unwrap();
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0], 8..loaded.len());
+        assert_eq!(&loaded[modules[0].clone()], trust.as_slice());
+        assert_eq!(
+            trust_cache::module_len(&loaded[modules[0].clone()]).unwrap(),
+            trust.len()
+        );
         assert_eq!(load(&stage, sep_at), sep.as_slice());
         // The zeros of __DATA are loaded too: the stack of a kernel.
         assert_eq!(
@@ -158,6 +171,28 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
         // The m1n1 path's fixed SEP region is not there.
         assert_eq!(map_node.properties.len(), 6);
     }
+}
+
+#[test]
+fn no_trust_cache_is_an_empty_region_over_a_page_of_zeros() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let file = testing::kernel_collection(LINK, &program(), 2);
+    let kc = boot_set::kernel_collection(&file).unwrap();
+    let stage = stage(&kc.image, &[], &[], &super::super::tree(&desc), RAM, "", 0).unwrap();
+    let (_, trust_at, trust_size) = stage.memory_map[1];
+    let (_, image_at, _) = stage.memory_map[2];
+    assert_eq!(trust_size, 0);
+    // The kernel reads a count at the region's address: nothing is loaded
+    // in that page, so the count is the 0 of fresh RAM, not the image.
+    assert_eq!(image_at, trust_at + PAGE);
+    assert!(
+        stage
+            .loads
+            .iter()
+            .all(|(at, bytes)| at + bytes.len() as u64 <= trust_at || *at >= image_at)
+    );
+    assert!(trust_cache::modules(&[0; 4], 0).unwrap().is_empty());
 }
 
 #[test]

@@ -521,3 +521,787 @@ names of the three properties), `iokit/Kernel/IONVRAMCHRPHandler.cpp`
 header of a bank, its checksum and its Adler-32) and
 `iokit/Kernel/IONVRAMV3Handler.cpp` (the test for the other form of a
 store). Nothing was copied.
+
+# MC6c: what AppleImage4 reads of the boot manifest nodes (Q8, O1)
+
+The report of card #2706: option O1 of Q8 above, a measurement only. It
+fills nothing. Every fact is *measured* on helios on 2026-12-17/18, as the
+account vmlab, by the checklist F5, in the work folder `b2706`, with the
+boot set and the description of MC6 and the guest trace of MC6b.
+
+By V6 and MD10 this section holds node and property names, sizes, counts,
+offsets and lines of the kernel's own output. It holds no value of a
+property. No Apple binary was disassembled or changed (MD2, MD3). A name
+below is a string that the running guest loaded while it looked for it
+(T8), set beside the open texts. The trace lines stay on helios under
+`/home/vmlab/src/stc/b2706` (F4, C2).
+
+**The scratch build.** The measurement ran on a build that was never
+pushed and is removed: a detached worktree of the branch of MC6b under
+`b2706/src` with four changes that only observe or that the card allows
+for the measurement. E1: the trace lines go to a file (the log of
+vmlab-hv stops at 64 MiB). E2: the copy of the device tree is a region of
+the trace, and each load from it gives a line for the whole run. E3: from
+the first read of one tree offset on, every load gives a line. E4: a
+property named on the environment is added to the filled tree, used for
+one name only, to see what the guest reads after the name it misses. The
+card's branch holds none of them. The diff is kept as
+`b2706/scratch.diff`.
+
+## The result in short
+
+- **The start of the kext demands one property of the boot manifest:
+  `BNCH` in `/chosen/manifest-properties`.** Every other name that it asks
+  for before and after is either in the filled tree or is missed without a
+  stop.
+- **With `BNCH` there, the start passes.** In the scratch run a `BNCH` of
+  48 bytes of zeros was read whole, and the kext went on. The kernel then
+  loaded AMFI, Sandbox and Quarantine and reached a new stop in open code
+  of XNU, in the loader of the trust cache region, which is a matter of our
+  boot stage and not of the manifest.
+- **The demand that ST3 is about is not at this place.** After `BNCH` the
+  kext asks `/chosen/asmb` for `lp-spih`, which by T6 is the hash of the
+  manifest of B4 that the kernel compares later. Our tree does not have it,
+  and the kext's start does not stop on that.
+- **The restore tree holds the manifest nodes as empty slots.** The two
+  property nodes have 50 placeholder properties each and no manifest tag.
+  The other manifest nodes have a name and a phandle only.
+
+## The runs
+
+| Run | Build | What it records | Result |
+|---|---|---|---|
+| a1 | MC6b | the rings at the block that calls `panic` (`at=__TEXT_EXEC+0x1247e08,span=0x80`), 400,000 loads | the panic of MC6b. The log was cut at 64 MiB before the tree reads |
+| a2 | scratch E1 | the same trigger, 3,000,000 loads to a file | the panic. The kext's start is the last 20,000 blocks |
+| a3 | scratch E1, E2 | every load from the tree of the whole run | the panic. 1,032,250 loads from the tree in 216,235,152 blocks |
+| b1 | scratch E4 | `BNCH`, 48 bytes of zeros, added to `/chosen/manifest-properties` | no panic of AppleImage4. The stop in the trust cache loader |
+| b2 | scratch E2, E4 | as b1, every load from the tree | the same stop. `BNCH` read 6,476,587 blocks before it |
+| b3 | scratch E3, E4 | as b1, the 1,500,000 loads after the read of `BNCH` | the same stop |
+
+How a name is told apart. The kext reads the tree in two ways, and the
+trace shows both. Way 1, the registry of IOKit: the kext loads the path
+and the name from its own text, and where the property exists it then
+loads the value's bytes from the copy of the tree (IOKit's objects point
+into the tree). A name that is loaded and followed by no load of a value,
+in a node that does not have it, is a miss. Way 2, the flat tree: a walk
+that compares the wanted name with each property name of the node, which
+is `SecureDTLookupEntry` and `SecureDTGetProperty` of T3
+(`pexpert/gen/device_tree.c`). A walk that reaches the last name without
+a whole match is a miss. "In the tree" below means the filled tree as the
+run left it in RAM, parsed by the flat format that T3 reads
+(`pexpert/pexpert/device_tree.h`).
+
+## What the kext reads before the panic (run a2)
+
+In order. All of it is in the last 20,000 blocks before the call to
+`panic`, after the kext's segments are walked.
+
+| Code | Node | Name | In the tree | What the kext did |
+|---|---|---|---|---|
+| N1 | `/chosen` | `use-ddi-secure-boot` | no | asked, missed, went on (asked twice) |
+| N2 | `/chosen` | `crypto-hash-method` | yes, 9 bytes | read whole, then compared with the strings `sha1` and `sha2-384` of its text (twice) |
+| N3 | `/chosen/asmb` | `lp-smb0` | no | asked, missed, went on |
+| N4 | `/chosen/asmb` | `lp-smb1` | no | asked, missed, went on |
+| N5 | `/chosen` | `chip-epoch` | no | asked, missed, went on |
+| N6 | `/chosen` | `board-id` | yes, 4 bytes | read whole |
+| N7 | `/chosen` | `chip-id` | yes, 4 bytes | read whole |
+| N8 | `/chosen` | `security-domain` | no | asked, missed, went on |
+| N9 | `/chosen` | `unique-chip-id` | yes, 8 bytes | read whole |
+| N10 | `/chosen` | `certificate-production-status` | yes, 4 bytes | read whole |
+| N11 | `/chosen` | `certificate-security-mode` | yes, 4 bytes | read whole |
+| N12 | `/chosen` | `effective-production-status-ap` | yes, 4 bytes | read whole |
+| N13 | `/chosen` | `effective-security-mode-ap` | yes, 4 bytes | read whole |
+| N14 | `/chosen` | `internal-use-only-unit` | no | asked, missed, went on |
+| N15 | `/chosen` | `engineering-use-only-unit` | no | asked, missed, went on |
+| N16 | `/chosen` | `research-enabled` | no | asked, missed, went on |
+| N17 | `/chosen` | `esdm-fuses` | no | asked, missed, went on |
+| N18 | `/chosen` | `chip-id`, `unique-chip-id` | yes | read whole again, and written out as hexadecimal text |
+| N19 | `/chosen` | `mix-n-match-prevention-status` | yes, 4 bytes | read whole |
+| N20 | `/chosen/manifest-properties` | `BNCH` | no | way 2: the walk compared the first byte of all 52 names, no match, then `panic` |
+
+N1 to N19 go through the registry (way 1). N20 alone goes through the flat
+tree: the lookup of the path walks 45 of the 84 names of `/chosen` and 33
+of the 52 names of `/chosen/manifest-properties` for `name`, and then the
+walk for the wanted name. In run a2 only the first byte of the wanted
+name, `B`, is compared, as MC6b saw. That the name is `BNCH` is measured
+in run b2: with a property of that name in the node, the walk compares
+the five bytes of the name to its end and stops there.
+
+This list differs from the order that MC6b gave from its shorter ring
+(`chip-epoch` and `board-id` first). A load of 16 bytes at the start of
+one string of the kext's text also covers the end of the string before
+it, so the shorter record named a neighbour for some lookups. The order
+here is from the loads that start at the string.
+
+## The manifest and nonce nodes in the filled tree
+
+| Node | Properties | What they are |
+|---|---|---|
+| `/chosen/manifest-properties` | 52 | `name`, `AAPL,phandle`, and 50 placeholders: `UnusedIntegerProperty0` to `19` (8 bytes each), `UnusedBooleanProperty0` to `19` (4 bytes), `UnusedStringProperty0` to `9` (64 bytes) |
+| `/chosen/manifest-object-properties` | 52 | the same 52 names and sizes |
+| `/chosen/boot-object-manifests` | 2 | `name`, `AAPL,phandle` |
+| `/chosen/secure-boot-hashes` | 2 | `name`, `AAPL,phandle` |
+| `/chosen/asmb` | 2 | `name`, `AAPL,phandle` |
+| `/chosen/iBoot` | 6 | `name`, `AAPL,phandle`, `load-kernel-start`, `debug-wait-start`, `start-time`, `populate-registry-time` (4 bytes each) |
+| `/iboot-syscfg/manifest-entitlements` | 2 | `name`, `AAPL,phandle` |
+| `/chosen` | 84 | among them `boot-manifest-hash` (48 bytes, as the file has it, V3f pending), `boot-nonce` (8 bytes), `crypto-hash-method` (9), `image4-supported` (0), `allow-ap-nonce-retrieval` (0), `apfs-preboot-uuid` (38) |
+
+So the tree of a restore image has no manifest tag and no local policy
+property at all. The 50 placeholders of each property node, in three
+sizes, are the room that the loader has for them. That iBoot renames a
+placeholder to a tag and writes its value is *inferred* from these names
+and from T3's reads of tags in the node (below). No text that was read
+says it.
+
+Over the whole run a3, up to the panic, the code around the kext did
+this with these nodes:
+
+- No value of a property of `manifest-properties`,
+  `manifest-object-properties`, `boot-object-manifests`,
+  `secure-boot-hashes`, `asmb` or `iBoot` is read by a lookup. Their
+  `name` is read by path lookups. One pass of IOKit over every node, at
+  0.18 of the run, reads the values of about half of the properties of
+  each node (24 of 52 in the two property nodes) while it builds the
+  registry.
+- `/chosen/manifest-properties` is walked to its last name with no match
+  ten times between 0.029 and 0.055 of the run, before IOKit. The wanted
+  name was not recorded for these walks. Nine of them are part of passes
+  that walk every child of `/chosen` to its last name in the same way. One
+  stands between two walks of `/chosen/asmb`, which is the order of T3's
+  `bsd/kern/kern_csr.c`: `lp-sip0` of `/chosen/asmb`, then `iuos` of
+  `/chosen/manifest-properties`, then `lp-sip1`.
+- `/chosen` `boot-nonce` is never read, in any run, up to the last stop
+  reached.
+- Of the 84 properties of `/chosen`, the value of 47 is read at some time.
+  Before IOKit's pass these are `debug-enabled`, `firmware-version`,
+  `unique-chip-id`, `dram-vendor-id`, `csr-allow-device-configuration`,
+  `random-seed`, `consistent-debug-root`, `embedded-panic-log-size`,
+  `effective-production-status-ap`, `dram-base`, `dram-size`,
+  `osenvironment`, `ephemeral-storage` and `use-recovery-securityd`.
+
+## What the open texts say of the names
+
+| Name | Text | What it holds, as names and sizes |
+|---|---|---|
+| `BNCH` | T3 `EXTERNAL_HEADERS/img4/nonce.h`, `bsd/kern/code_signing/ppl.c`, `xnu.c` | The tag of the nonce in a signing request for a manifest. AppleImage4 keeps a "BNCH shadow" in memory that the lockdown protects, and validates the nonce when it evaluates a manifest. The size is not in T3. The kext read 48 bytes, the size of the hash that `crypto-hash-method` names. |
+| `/chosen/manifest-properties` | T3 `bsd/kern/kern_csr.c` | The node where the kernel looks up a tag of the boot manifest by its four letters (`iuos`, a boolean). |
+| `/chosen/asmb` | T3 `bsd/kern/kern_csr.c`, T1 "Apple Silicon Boot Flow", T6 "Contents of a LocalPolicy file" | The node of the local boot policy. The kernel reads `lp-sip0` (a 64-bit number), `lp-sip1`, `lp-sip2`: the policy's key behind the prefix `lp-`. |
+| `lp-smb0`, `lp-smb1` | T1, T6 | Booleans of the local policy: reduced security, permissive security. Absent means full security. |
+| `lp-spih` | T6 | `spih`: 48 bytes, the SHA-384 of the Cryptex1 Image4 manifest. T6: when macOS starts, XNU and the Page Protection Layer ensure that the hash of that manifest matches what iBoot published from this field. This is B4. |
+| `love` | T1, T6 (older editions, `losv` in the current one) | A key of the local policy: the OS version that the policy is made for. The kext asks for it in `manifest-properties`. |
+| `boot-manifest-hash` | T3 `bsd/kern/kern_sysctl.c`, `iokit/bsddev/IOKitBSDInit.cpp` | Under `/chosen`: the hash of the boot manifest, which also names the directory of the boot objects on the preboot volume. 48 bytes in the tree. |
+| `boot-object-manifests`, `secure-boot-hashes` | T3 `iokit/Kernel/IOHibernateIO.cpp` | The two nodes that a wake from hibernation may replace. Nothing else in T3 reads them. |
+| `internal-use-only-unit`, `engineering-use-only-unit`, `mix-n-match-prevention-status`, `research-enabled`, `effective-production-status-ap` | T3 `EXTERNAL_HEADERS/img4/chip.h`, `runtime.h`, `pexpert/arm/pe_init.c`, `osfmk/arm64/cpu.c`, `kern_csr.c` | Properties of the chip's security state, each a boolean or a 32-bit number of `/chosen`. V3e. |
+| `use-ddi-secure-boot`, `chip-epoch`, `security-domain`, `esdm-fuses`, `certificate-production-status`, `certificate-security-mode`, `effective-security-mode-ap`, `crypto-hash-method` | none of T1, T3, T6 | Not found in the texts read. Four of them are in the tree. |
+
+T1 says nothing of `/chosen/manifest-properties` or of `BNCH`. "The
+relation of `BNCH` to `/chosen` `boot-nonce`" (the hash of the nonce) is
+*from memory* and is not in a text that was read.
+
+## What the kext reads after `BNCH` (scratch runs b1 to b3)
+
+With E4 the filled tree has one more property: `BNCH` in
+`/chosen/manifest-properties`, 48 bytes of zeros. Nothing else differs.
+
+| Code | Node | Name | In the tree | What the kext did |
+|---|---|---|---|---|
+| S1 | `/chosen/manifest-properties` | `BNCH` | scratch, 48 bytes | the walk matched the whole name, and the 48 bytes were read in six loads of 8 |
+| S2 | `/chosen` | `boot-manifest-hash` | yes, 48 bytes | read whole (way 1), 461 blocks after S1 |
+| S3 | `/chosen/manifest-properties` | `love` | no | asked, missed, went on |
+| S4 | `/chosen/asmb` | `lp-spih` | no | asked, missed (way 1). Then a walk of the two names of the node for a name that starts with `l` (way 2), no match. Went on |
+| S5 | `/chosen` | `apfs-preboot-uuid` | yes, 38 bytes | read whole |
+
+After S5 the kext formats values as text and walks its segments again,
+and its start ends. The kernel's log of run b1, after the version line of
+the kext:
+
+```
+calling mpo_policy_init for AppleImage4
+Security policy loaded: AppleImage4 sysctl hook (AppleImage4)
+AppleImage4: failed to read nvram property: oblit-inprogress: 2
+AppleImage4: failed to read nvram property: 40A0DDD2-77F8-4392-B4A3-1E7304206516:nonce-seeds: 2
+AppleImage4: nonce manager: error reading seeds: 2
+AppleImage4: nonce manager: nonce blob has unexpected length: version = 0, actual = 0, minimum = 266
+explicit BNCH-shadow-set not required for the PPL
+AMFI: UDID enforcement enabled
+Security policy loaded: Apple Mobile File Integrity (AMFI)
+Security policy loaded: Seatbelt sandbox policy (Sandbox)
+Security policy loaded: Quarantine policy (Quarantine)
+initialized PPL provisioning profile data
+attempting to load 2 external trust cache modules
+```
+
+So the kext also asks the NVRAM for two variables, `oblit-inprogress` and
+`nonce-seeds` of the system GUID (T3 `iokit/Kernel/IONVRAM.cpp` names
+`nonce-seeds` as a kernel-only variable). The empty store of V3g has
+neither, and the kext goes on. The line with `BNCH-shadow-set` is T3's
+`ppl_image4_set_bnch_shadow` (`bsd/kern/code_signing/ppl.c`): the kext
+hands the shadow to the kernel's monitor interface.
+
+From the end of the kext's start to the next stop (run b2, the tree
+only), these values are read, by code that the record does not name:
+`/chosen` `boot-type` (12 bytes), `osenvironment` (32), `/product`
+`ephemeral-data-mode` (4), `udid-version` (4), `/chosen`
+`amfi-allows-trust-cache-load` (4), `amfi-exec-req-tc` (4), and
+`/chosen/memory-map` `TrustCache` (16). No further property of a manifest
+node is read.
+
+**The stop after it, in the scratch runs only.** The kernel panics with
+`trust cache module begins after segment ends` (caller `Kernel text exec
+base + 0x511830`). By T3 (`bsd/kern/kern_trustcache.c`) the kernel takes
+the region that `/chosen/memory-map` `TrustCache` names as a table: a
+count of modules, then one offset for each, then the modules, and it
+panics where an offset is at or past the region's end. Our boot stage
+writes the user's trust cache file into the region without that table
+(M7, V3a). This is a fault of our stage that open source describes. It
+is not a manifest question, and it is not fixed here: the card's branch
+holds the report only, and the boot does not reach this place without
+`BNCH`.
+
+Not measured: whether the kext accepts a `BNCH` of another size, and
+what a later evaluation of a manifest does with the shadow. No manifest
+was evaluated up to the stop reached.
+
+## The recommendation for Q8
+
+What the measurement shows for the decision:
+
+- **F1.** The kext's start demands the presence of `BNCH` and nothing
+  else of the manifest. It did not compare the 48 bytes with anything
+  before it went on: zeros passed.
+- **F2.** The properties whose purpose is to lower the security of the
+  machine, `lp-smb0` and `lp-smb1`, are asked for and are absent in our
+  tree. Absent is the state of full security by T1 and T6, and it is
+  true of our machine. They must stay absent (ST5).
+- **F3.** The check of B4 is ahead and is untouched: `lp-spih` is what
+  the kernel compares the Cryptex1 manifest with (T6), and by T3 the
+  `BNCH` shadow is what a manifest's nonce is validated against. A
+  `BNCH` of ours makes neither check pass. No manifest that Apple signed
+  can carry a nonce of ours.
+- **F4.** Past the kext the next stop is ours (the trust cache table),
+  and the boot cannot reach it without `BNCH`.
+
+The options of Q8, with the risk to ST3 and ST5 of each:
+
+- **O2, narrowed: fill `BNCH` alone.** One property of 48 bytes in
+  `/chosen/manifest-properties`, a value of ours, marked TR, and no other
+  manifest or policy property. *ST5:* low by F1 and F3. It turns no check
+  off that was measured: the kext stores the value, and every later
+  evaluation still runs against it and fails against a manifest that does
+  not exist. It is still a statement that a boot manifest with this nonce
+  hash was verified, which our stage did not do, so only the operator can
+  allow it. *ST3:* not answered and not hidden. The stop of B4 stays
+  where MS4 measures it, and it may then show as a nonce or hash mismatch
+  and not as a missing manifest. **Recommended**, because MQ7 asks to
+  decide ST3 when MS4 has measured it, and MS4 cannot be reached at 3.3 s
+  of kernel time. The value: by F1 any 48 bytes pass the start. The card
+  that fills it should derive it from a nonce of ours by a relation that a
+  public text gives, and say so, and not use zeros that could be read as
+  a wildcard.
+- **O2, wide: fill the policy too** (`lp-spih`, `love`, `lp-smb0`,
+  `lp-smb1`). *ST5:* high for `lp-smb0` and `lp-smb1`, which exist to
+  lower checks. *ST3:* high for `lp-spih`: a value of ours there would be
+  the hash that the kernel compares the manifest of B4 with, which is the
+  answer that the design does not build. **Not recommended.** The kext
+  does not demand any of them.
+- **O3. Stop until MC11 and MQ7.** *ST5, ST3:* none. The cost: the path
+  stays at the kext's start, the trust cache fault of our stage stays
+  unmeasured by a boot, and MQ7 has no measurement of B4 to decide on.
+
+If the operator allows the narrowed O2, two cards follow: the fill of
+`BNCH` (V3f, size S, with the made-up-tree test of the row), and the
+trust cache table of the boot stage (M7, by T3, size S, testable with a
+made-up trust cache without `BNCH`).
+
+## The tool
+
+The guest trace of MC6b did the work. Its one limit found here is in
+`hv/docs/guest-trace.md` now: the log of vmlab-hv stops at 64 MiB, which
+is about 400,000 lines of rings, so longer rings are cut. A later card
+that needs longer rings, or a record of the whole run for one region,
+can take E1 to E3 of `b2706/scratch.diff` as a start. They are not in the
+tree because this card's branch holds the report only.
+
+## F5 step 2, and the handling of the files
+
+Before the work: `git status --porcelain` of the card's checkout was
+empty and `just ci::apple-assets` passed (38 tests). After the last run
+the scratch worktree and its build are removed, and no `vmlab-hv` of the
+work folder runs. The same two checks after the work are in the card's
+report beside `just ci::check`. The four files of the boot set (mode
+0400, in a folder of mode 0700), the runs, the tools and the scratch diff
+stay under `/home/vmlab/src/stc/b2706`.
+
+One slip, said plainly: a command of this card that was meant to print
+the kernel's log lines of run b1 read the wrong hit of a RAM search and
+printed about 30 short string constants of the AppleImage4 kext (error
+texts and section names) into the worker's session, which is off helios.
+None of them is in this report, in the repo or on the card. The command
+that followed printed only lines with the kernel log's time stamp.
+
+## Questions for the operator (MC6c)
+
+- **Q8** stays open for the operator, with the measurement above. The
+  recommendation is the narrowed O2: `BNCH` alone.
+
+## Sources read (MC6c)
+
+T3 (`xnu-8796.141.3`), for facts only: `bsd/kern/kern_csr.c` (the reads
+of `/chosen/asmb` and `/chosen/manifest-properties`),
+`EXTERNAL_HEADERS/img4/nonce.h`, `chip.h` and `runtime.h`,
+`bsd/kern/code_signing/ppl.c` and `xnu.c` (the BNCH shadow),
+`bsd/kern/kern_trustcache.c` (the table of the trust cache region),
+`bsd/kern/kern_sysctl.c` and `iokit/bsddev/IOKitBSDInit.cpp`
+(`boot-manifest-hash`), `iokit/Kernel/IOHibernateIO.cpp` (the two nodes),
+`iokit/Kernel/IONVRAM.cpp` (`nonce-seeds`), `pexpert/gen/device_tree.c`
+and `pexpert/pexpert/device_tree.h` (the flat tree and its walk). T1 at `91f1406`: `docs/fw/boot.md` (the keys of the
+local policy). T6: "Contents of a LocalPolicy file for
+a Mac with Apple silicon" of the Apple Platform Security guide, the web
+page read on 2026-12-17 (`spih`, `smb0`, `smb1`, `losv`). Nothing was
+copied.
+
+# MC6d: the boot stage writes the table of the trust cache region (MC6c F5)
+
+The report of card #2709. The stop that MC6c found past the boot nonce
+hash, `trust cache module begins after segment ends`, is a fault of our
+boot stage (L2d, V3a, M7). This card names the layout that the kernel
+expects, makes the stage write it, and boots the 13.5 image past it on a
+scratch build. Every *measured* fact is from helios on 2026-12-17/18, as
+the account vmlab, by the checklist F5, in the work folder `b2709`, with
+the boot set and the description of MC6.
+
+By V6 and MD10 this section holds names, sizes, counts, offsets and lines
+of the kernel's own output. No Apple binary was disassembled or changed
+(MD2, MD3). The layout is from the open XNU source (T3) alone.
+
+**The scratch build.** The 13.5 boot stops at the boot nonce hash before
+it reaches the trust cache (Q8, the operator's to answer). So the runs
+below used a build that was never pushed and is removed: a detached
+worktree of this card's commit `42a82431d` under `b2709/src` with the one
+change E4 of MC6c, a property named on the environment and added to the
+filled tree, used for `BNCH` of 48 bytes of zeros in
+`/chosen/manifest-properties` as MC6c did. The card's branch does not
+hold it. The diff is kept as `b2709/scratch.diff` (24 lines).
+
+## The result in short
+
+- **The layout is named.** The region that `/chosen/memory-map`
+  `TrustCache` names starts with a table: a count of modules of 4 bytes,
+  then one offset of 4 bytes for each module, from the start of the
+  region. The modules follow. Our stage wrote the module alone, so the
+  kernel took the module's version, 2, for the count ("attempting to load
+  2 external trust cache modules" in MC6c) and bytes of the module's
+  identifier for an offset.
+- **The change.** The stage puts the table in front of the one module it
+  has, the static trust cache of the user's file, at offset 8. The region
+  of the 13.5 file grows by 8 bytes.
+- **The check passes.** In the scratch runs the kernel loads module 0 and
+  goes on: `loaded external trust cache module: 0`, `completed loading
+  external trust cache modules`. The panic is gone.
+- **The next stop is a register with no row:** a write of the vendor
+  register `S3_6_C15_C11_1` at EL2 in the guarded level. The stop mode
+  stops there. It is a matter of the CPU model, and this card changes
+  nothing for it.
+
+## The layout that the kernel expects
+
+By T3. The memory map entry is two 64-bit words, the physical address and
+the length (`DTTrustCacheRange` of `pexpert/pexpert/device_tree.h`). The
+kernel refuses an entry of another size. The table is
+`trust_cache_offsets_t` of `osfmk/kern/trustcache.h`, little-endian and
+packed, which that header calls the structure that iBoot uses to deliver
+the trust caches:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 4 | `num_caches`: the count of modules |
+| 4 | 4 for each module | `offsets[i]`: where module i starts, from the start of the region |
+| each offset | | the module |
+
+`load_static_trust_cache` of `bsd/kern/kern_trustcache.c` reads it, with
+these checks in this order:
+
+- **K1.** A region of the length 0: the kernel still reads the count at
+  the entry's address, and stops when it is not 0. With a count of 0 it
+  loads nothing and goes on.
+- **K2.** A region of another length with a count of 0: a stop.
+- **K3.** The table, 4 bytes and 4 for each module, must fit in the
+  length. The two sums are checked for overflow.
+- **K4.** For each module, the address of the region plus the offset must
+  not overflow and must be below the end of the region. This is the check
+  that stopped MC6c: `trust cache module begins after segment ends`.
+- **K5.** The kernel hands the module's loader the bytes from the offset
+  to the end of the region. The region holds no length of a module: the
+  loader finds the size in the module's own header. The kernel does not
+  compare an offset with the end of the table or with another offset.
+- **K6.** Module 0 is the static trust cache. A failure to load it is a
+  stop. A later module is an engineering trust cache, skipped where the
+  kernel's runtime does not allow one, or a second static one where the
+  kernel is built for it.
+
+**The alignment.** The source names none, and the table and the header of
+a module are packed. Where iBoot puts a module is not in an open text: T1
+("Apple Silicon Boot Flow", `docs/fw/boot.md` at `91f1406`) names the
+region and its memory map entry and says nothing of what is inside. Our
+writer puts each module on a multiple of 8 bytes, which is ours.
+
+**A module**, by `EXTERNAL_HEADERS/TrustCache/RawTypes.h` of T3: a version
+of 4 bytes, an identifier of 16 bytes, a count of entries of 4 bytes, and
+the entries, each a code directory hash cut to 20 bytes, alone in version
+0, with 2 more bytes in version 1 and 4 more in version 2. The loader of
+a module is in AMFI, which is not published (MU13).
+
+**The file of 13.5**, *measured* (sizes and counts only): an Image4
+payload of the type `trst` of 329,161 bytes, whose payload of 329,136
+bytes is exactly one module of version 2: the header of 24 bytes and
+13,713 entries of 24 bytes. So the region is the table of 8 bytes and
+that module, 329,144 bytes (`0x505b8`).
+
+## The change
+
+- `vmlab_hv_firmware::apple::trust_cache` is new. `region` writes the
+  table and the modules. `modules` reads a region as the kernel does, K1
+  to K5 in the kernel's order, and gives the bytes that each module's
+  loader would get. `module_len` is the size of a module by its published
+  header. Each is a pure function of its bytes (ADR-0003).
+- `kernel_collection::stage` builds the region from the static module
+  and names the region's length in the memory map. The stage does not
+  judge the module: it places the bytes of the user's file (MU13).
+- With no trust cache the region has the length 0, and the stage now
+  keeps one page of its own for it, with nothing loaded. Before, the
+  entry's address was the first page of the kernel image, whose first
+  word is not 0, which K1 stops on.
+- The fuzz body of the boot set (`apple::fuzzing`, target
+  `apple_boot_set`) runs the kernel's reading on hostile input and checks
+  that a region around any module reads back.
+
+Tests, on made-up modules with no byte of an Apple file
+(`testing::trust_cache_module`): 6 in
+`vmlab-hv-firmware/src/apple/trust_cache/tests.rs` (one module after a
+table of one offset; several modules, each aligned, inside the region,
+not over the table or each other, and whole; the empty region; the bare
+module of before this card, refused with the kernel's words of K4; each
+of K1 to K4 on its fault; the size of a module in the three versions), 2
+in `vmlab-hv-vmm/src/apple/kernel_collection/tests.rs` (the region as the
+stage loads it, read back by the kernel's reading with the module whole
+in it; the empty region over a page that nothing is loaded into), and
+the seam test S1 (`s1_apple_macos.rs`), which reads the region's length
+from the guest's tree.
+
+## The scratch runs
+
+| Run | Build | Stop mode | Result |
+|---|---|---|---|
+| c1 | `42a82431d` with E4, `BNCH` of 48 zeros | on | vmlab-hv stops 4.4 s of host time into the run: core 0 writes `S3_6_C15_C11_1`, EL2 guarded, a vendor encoding with no row |
+| c2 | the same | off | 75 s. No panic text. The kernel log ends with the three trust cache lines below |
+
+vmlab-hv's own log of both runs: `memory-map TrustCache at 0x801048000,
+0x505b8 bytes`, and the kernel image at the next page boundary after
+its end.
+
+The kernel log of run c2 after `initialized PPL provisioning profile
+data`, whole:
+
+```
+attempting to load 1 external trust cache modules
+loaded external trust cache module: 0
+completed loading external trust cache modules
+```
+
+So K1 to K5 pass on the real file, and the unpublished loader of K6
+accepts the static module of the user's file as module 0 at offset 8.
+Whether it checks more than the module's format (MU13) is not measured
+further: it reported no error.
+
+## The next stop: a vendor register with no row
+
+Run c1. After the last trust cache line, core 0 writes the system
+register `S3_6_C15_C11_1` (op0 3, op1 6, CRn 15, CRm 11, op2 1) at EL2 in
+the guarded level. The register has no row in `rows.rs`, so the stop
+mode ends the run (P2). The instruction is outside the seven segments
+that the guest trace names, and the value written is a kernel address
+outside them too. m1n1's list of Apple registers (T2, `tools/apple_regs.json`
+of v1.9.9) has no entry of that encoding. Six registers that the model answers
+are written for the first time just before it: `S3_4_C15_C10_0` to
+`_3`, `S3_5_C15_C10_1` and `S3_4_C15_C12_5`.
+
+With the stop mode off (run c2) the write takes the Undefined Instruction
+exception that the model gives an unknown register, and the kernel
+prints nothing more in 75 s: no panic text is in the panic region and
+the log does not go on. What the kernel does there was not measured.
+
+This is a question of the CPU model (HM4): which register this is, what
+the guarded level expects of it, and whether a public text names it. It
+needs a card of its own. It is reachable only with `BNCH` filled, so it
+waits for Q8 like every step past the kext's start.
+
+## The rows (HM4)
+
+No new register row and no new TR part. The table of the trust cache
+region is by T3, not a reading of a machine. Ours in it: the alignment
+of 8 bytes, and the page kept for an empty region.
+
+## F5 step 2, and the handling of the files
+
+Before the work: `git status --porcelain` of the card's checkout was
+empty and `just ci::apple-assets` passed (38 tests). After the last run
+the scratch worktree and its build are removed, and no `vmlab-hv` of the
+work folder runs. The same two checks after the work are in the card's
+report beside `just ci::check`. The four files of the boot set (mode
+0400, in a folder of mode 0700), the runs, the tools and the scratch diff
+stay under `/home/vmlab/src/stc/b2709`.
+
+What left helios: vmlab-hv's own log lines, the sizes and counts above,
+and the three kernel log lines quoted. The tool that prints kernel log
+lines takes only text that holds the printed count of modules and no
+`%`, so that it cannot print the format strings of the code (the slip of
+MC6c).
+
+## Questions for the operator (MC6d)
+
+- **Q8** stays open. The trust cache no longer stands behind it.
+- **Q9. The register `S3_6_C15_C11_1`.** The next stop past `BNCH`. A
+  card that finds what the public texts say of it and gives it a row, or
+  reports that no text names it. Size S to M. It can be measured only on
+  a scratch build with `BNCH` until Q8 is answered.
+
+## Sources read (MC6d)
+
+T3 (`xnu-8796.141.3`), for facts only: `bsd/kern/kern_trustcache.c`
+(`load_static_trust_cache`), `osfmk/kern/trustcache.h` (the table),
+`pexpert/pexpert/device_tree.h` (the memory map entry),
+`EXTERNAL_HEADERS/TrustCache/RawTypes.h` and `Types.h` (the header of a
+module, the kinds). T1 at `91f1406`: `docs/fw/boot.md` and
+`docs/fw/macho-boot-protocol.md` (the region's name). T2, m1n1 v1.9.9:
+`tools/apple_regs.json` (no entry for the register of the next stop).
+Nothing was copied.
+
+# MC6e: the register `S3_6_C15_C11_1` is `TPIDR_GL2`, and the next stop (MC6d Q9)
+
+The report of card #2711. MC6d's next stop was a write of the vendor
+register `S3_6_C15_C11_1` at EL2 in the guarded level, a register with no
+row. This card finds what the public texts say of it, gives the model the
+register, and boots the 13.5 image past it on a scratch build. Every
+*measured* fact is from helios on 2026-12-18, as the account vmlab, by
+the checklist F5, in the work folder `b2711`, with the boot set and the
+description of MC6.
+
+By V6 and MD10 this section holds names, encodings, counts, offsets and
+lines of the kernel's own output. It holds no value that the kernel
+wrote. No Apple binary was disassembled or changed (MD2, MD3).
+
+**The scratch build.** As in MC6c and MC6d: a detached worktree of this
+card's commit `7644d910c` under `b2711/src` with the one change E4 of
+MC6c, used for `BNCH` of 48 bytes of zeros in
+`/chosen/manifest-properties`. It was never pushed and is removed. The
+diff is kept as `b2711/scratch.diff` (24 lines). Q8 is still the
+operator's.
+
+## The result in short
+
+- **E1. A public text names the register.** m1n1 v1.9.9,
+  `proxyclient/m1n1/apple_regs.json` (T2): the encoding is `TPIDR_GL2`,
+  "Software Thread ID Register (GL2)", 64 bits. MC6d wrote that m1n1's
+  list has no entry. That was wrong: it names the path
+  `tools/apple_regs.json`, which v1.9.9 does not have.
+- **E2. The register is the core's, not a row of `rows.rs`.** It is the
+  thread pointer of GL2, one word of the bank of the guarded level that
+  the core has had since `asahi:Z18` (`vmlab_hv_tcg_aarch64::gxf`). The
+  card asked for a row in `rows.rs`. A stored row there would be a second
+  copy of a word that `genter`, `gexit` and the other names of the bank
+  already use, so the name went into the core. The machine's stop mode
+  never sees it (`gxf::owns`).
+- **E3. The write passes.** On the scratch build, with the stop mode on,
+  the run does not stop at the register. The kernel goes on to the line
+  of the read-only region and writes the eight registers of the region
+  lock for the first time.
+- **E4. The next stop is a panic of the kernel:** `ppl_dispatch: failed
+  due to bad arguments/state`, at about 3.6 s of kernel time, 22 ms after
+  the line of the read-only region. The stop mode stopped nowhere. It
+  needs a card of its own (Q10).
+
+## What the public texts say
+
+| Text | What it has |
+|---|---|
+| T2, m1n1 v1.9.9, `proxyclient/m1n1/apple_regs.json` (291 entries) | `TPIDR_GL2` at op1 6, CRn 15, CRm 11, op2 1. The same group has `VBAR_GL2`, `SPSR_GL2`, `ASPSR_GL2`, `ESR_GL2`, `ELR_GL2` and `FAR_GL2` at op2 2 to 7, and `GXF_ENTRY_EL2` and `GXF_PABENTRY_EL2` at CRm 12, op2 0 and 1. The names of GL1 are at CRm 10 with the same op2, and the `_GL12` names at CRm 9. The list has `TPIDR_GL1` and `TPIDR_GL2` and no `TPIDR_GL12`. It gives a name and a width, no reset value and no rule. |
+| T2, `src/cpu_regs.h` | Names CRm 9 and 10 of the group (the `_GL12` and `_GL1` names) and nothing at CRm 11. |
+| T2, `src/gxf.c`, `src/gxf_asm.S` | m1n1 at EL2 sets up GL2 through the `_GL1` names and never uses a `_GL2` name or a thread pointer of a guarded level. |
+| T2, `proxyclient/m1n1/hv/__init__.py` | The hypervisor's table of names that it redirects from `_EL1` to `_EL12` has the vector base, the saved PSTATE, ASPSR, the syndrome and the return address of GL1. It has no thread pointer. |
+| T1 at `91f1406b`, "SPRR and GXF", "System Registers", "System Register Dumps" | The seven names of GL1 at CRm 10. Nothing at CRm 11 of op1 6. The page of dumps does not list the register: it was read with GXF off. |
+| T3, `osfmk/arm64/proc_reg.h` of `xnu-8796.141.3`, `xnu-10063.101.15` and `xnu-11417.101.15` | No name of GXF, SPRR or a guarded level, and no encoding of the group. |
+| T3, `osfmk/arm64/exception_asm.h` of `xnu-8796.141.3` | Names without encodings: a "kernel mode" set of six registers with the suffix `_GL11` (return address, fault address, syndrome, saved PSTATE, vector base, thread pointer) and a "guarded mode" set that is the `_EL1` names. No code of the published source uses them. |
+| T4, Linux (`arch/arm64/include/asm/apple_m1_pmu.h` of the Asahi tree) | No register of GXF. Linux does not use the guarded levels. |
+
+By the register method (P2 step 2 and 3): the name is public, and its
+meaning is the one of its family, a word of the bank of a guarded level
+that the guest stores and reads. No text gives a reset value, the levels
+at which the name is defined, or a side effect.
+
+## The register in the model
+
+`TPIDR_GL2` reaches the thread pointer of GL2, `Gxf::banks[1].tpidr`.
+
+| Property | Value | By |
+|---|---|---|
+| Encoding | op0 3, op1 6, CRn 15, CRm 11, op2 1 | T2 (E) |
+| Storage | the thread pointer of the bank of GL2, kept on a write and read back | T2 for the name, the family for the rule (E) |
+| Levels | EL2, on either side of GXF. Undefined at EL1 and EL0 | Ours (D). The trace shows EL2 guarded. A name of EL2 has no meaning at EL1, as `_EL12` names have none there |
+| Condition | GXF on, as every word of the bank | Ours (D), the rule of `asahi:Z18` for the bank |
+| Reset | 0 | Ours (D). No text gives one. The stop mode does not stop at a read of it |
+| Snapshot | in the state of GXF already (`Gxf::words`): no new word | |
+
+**Assumptions, each ours.**
+
+- **A1.** At EL2 the name `TPIDR_GL1` reaches the same word. That is
+  the rule of `asahi:Z18` for every `_GL1` name, and this card did not
+  change it. On the chip the two may be apart: the list has no
+  `TPIDR_GL12`, m1n1's hypervisor redirects no thread pointer, and the
+  kernel, which reaches the other words of GL2 through names that the
+  model already had, uses the `_GL2` name for this one. No guest of ours
+  writes `TPIDR_GL1` at EL2, so the trace cannot say.
+- **A2.** The other eight names of the group that the list has
+  (`VBAR_GL2` to `FAR_GL2`, `GXF_ENTRY_EL2`, `GXF_PABENTRY_EL2`) are not
+  in the model. No guest touched one (`asahi:D7`), and the stop mode
+  stops at the first that a guest does.
+- **A3.** The row models the hardware as far as a text names it. It
+  turns no check of the guest off (ST5): the guest writes a value and
+  the model keeps it.
+
+Tests: `the_names_reach_the_registers_of_the_level_under_their_conditions`
+in `vmlab-hv-tcg-aarch64/src/gxf.rs` (reset 0, a write kept at EL2 on
+both sides, apart from GL1's word, undefined at EL1 and EL0 and with GXF
+off, one of the core's names), and
+`tpidr_gl2_keeps_a_write_of_the_guarded_level_of_el2_and_is_no_stop` in
+`vmlab-hv-vmm/src/apple/cpu/tests.rs`: an image of our own at EL2 on each
+core type of `apple-m1` with the machine's hooks and the stop mode on,
+which enters GL2, writes the register, reads it there and again after
+`gexit`, and stops at nothing.
+
+## The scratch runs
+
+| Run | Build | Stop mode | Result |
+|---|---|---|---|
+| d1 | `7644d910c` with E4, `BNCH` of 48 zeros | on | 75 s. No stop line. The kernel panics at 3.622 s of kernel time |
+| d2 | the same | off | 75 s. The same panic, at 3.459 s |
+
+The kernel log of run d1 after the three trust cache lines of MC6d, with
+the two addresses left out:
+
+```
+[3.599597]: CTRR (MMU) Begin: <address> End: <address>, setting lockdown
+[3.670536]: MACH Reboot
+```
+
+vmlab-hv's own log of run d1 has 56 lines of a first access of an Apple
+register by core 0 and no line of a stop. The ten after
+`S3_4_C15_C12_5`, the last one of MC6d: `CTRR_A_LWR_EL1` and
+`CTRR_A_UPR_EL1` written, `CTRR_A_CTL_EL1` read and written,
+`CTRR_B_CTL_EL1`, `CTRR_A_LWR_EL2` and `CTRR_A_UPR_EL2` written,
+`ACC_CTRR_A_CTL_EL2` read and written, `ACC_CTRR_B_CTL_EL2` written. All
+are rows of the page of dumps, stored with no behaviour (`asahi:A4`). The
+core's registers, `TPIDR_GL2` among them, have no such line: the machine
+does not see them. That the write passed is shown by the missing stop
+with the stop mode on and by the log that goes on.
+
+## The next stop: a PPL call that the kernel refuses
+
+```
+panic(cpu 0 caller <address>): ppl_dispatch: failed due to bad arguments/state
+```
+
+- **When.** `mach_absolute_time` is 3.622 s in run d1 and 3.459 s in run
+  d2. In run d1 the line of the read-only region is at 3.600 s and the
+  kernel's reboot line at 3.671 s.
+- **Where.** The caller is `Kernel text exec base + 0x177644` in both
+  runs. The thread is a kernel thread of the kernel task (pid 0, tid
+  101) with 12 frames. The task has 17 threads. The panic lists 17
+  loaded kexts (10 at the panic of MC6b). The last started is
+  `com.apple.AppleSystemPolicy`, 44 ms before the panic. Only core 0
+  runs.
+- **By T3** (`osfmk/arm64/machine_routines.c`, `machine_lockdown`): the
+  kernel finishes the protections of its image, locks the PPL down, and
+  then locks the read-only region, where the `CTRR` line and the eight
+  registers belong. So the kernel has passed the start of IOKit and is in
+  or just past `machine_lockdown`.
+- **By T3** (`osfmk/arm64/locore.s`): the panic's text is the one of a
+  PPL call that was refused. The entry code of the PPL refuses a call
+  when the number of the request is not below the count of requests,
+  when the state of the PPL of this CPU is not the one that the caller
+  claims (kernel, dispatch, exception), or on one more comparison whose
+  operands the published source leaves out (an `#error` line stands in
+  their place). Which of these fails here was not measured. Earlier
+  work of the PPL passed, as far as the log says: the kernel prints
+  `initialized PPL provisioning profile data` and loads the trust
+  cache.
+- **One oddity.** In run d1 the panic prints the caller, and the same
+  address as frame 8 of the backtrace, with the bits 63 to 47 as 0. In
+  run d2 both have the upper bits of a kernel address. The other eleven
+  frames have them in both runs. Not explained.
+- **The stop mode stopped nowhere.** In vmlab-hv's log the ten lines of
+  the region lock registers are the last before the panic's trap, with
+  no access without a device between them. After the trap the panic
+  code reads addresses of the tree's node `/arm-io/pmgr` that no device
+  decodes.
+
+This is a question of the CPU model again (HM4, P3, P4): the first PPL
+call after the lock of the read-only region fails, or a call whose state
+our model got wrong. Candidates that a trace can tell apart: the region
+lock registers and `SPR_LOCKDOWN_EL2`, which the model stores with no
+behaviour, the SPRR permissions that the entry code may compare, and the
+state that an exception taken inside the guarded level leaves (marked D
+in `asahi:Z18`). The guest trace of MC6b can name the refusing
+comparison without a disassembly: it shows the loads and the registers
+read before the branch.
+
+## The rows (HM4)
+
+One register is new, and it is the core's: `TPIDR_GL2`, mark E for its
+name and encoding (T2) and D for its levels, its condition and its reset
+value. No new row of `rows.rs` or `trace_rows.rs`, and no new TR part.
+`gxf::REGISTERS` has 25 names.
+
+## F5 step 2, and the handling of the files
+
+Before the work: `git status --porcelain` of the card's checkout was
+empty and `just ci::apple-assets` passed (38 tests). After the last run
+the scratch worktree and its build are removed, and no `vmlab-hv` of the
+work folder runs. The same two checks after the work are in the card's
+report beside `just ci::check`. The four files of the boot set (mode
+0400, in a folder of mode 0700), the two runs, the tools and the scratch
+diff stay under `/home/vmlab/src/stc/b2711`.
+
+What left helios: vmlab-hv's own log lines, the names of the kernel's
+panic text and log quoted above with every address left out, counts,
+offsets against the kernel's own base, and kernel times. The lines of
+the panic text that hold a version, a UUID or an identity were left out
+by the tool before it printed.
+
+## Questions for the operator (MC6e)
+
+- **Q8** stays open. Every step past the kext's start is still reachable
+  only with `BNCH` filled on a scratch build.
+- **Q9** is answered: the register is `TPIDR_GL2`, and the model has it.
+- **Q10. The refused PPL call.** A card that runs the guest trace of
+  MC6b at the panic's caller, names the comparison that refuses the
+  call, and looks up what the public texts say of the registers it
+  reads (the region lock, `SPR_LOCKDOWN_EL2`, the SPRR permissions).
+  Size M. If the comparison needs a value that no public text gives,
+  that is ST1.
+- **Q11. `TPIDR_GL1` at EL2 (A1).** Whether it should stay the same word
+  as `TPIDR_GL2`. No guest needs an answer today. It can wait for a
+  trace that shows a guest using both.
+
+## Sources read (MC6e)
+
+T2, m1n1 v1.9.9, for facts only: `proxyclient/m1n1/apple_regs.json`,
+`src/cpu_regs.h`, `src/gxf.c`, `src/gxf_asm.S`,
+`proxyclient/m1n1/hv/__init__.py` (the table of redirected names). T1 at
+`91f1406b`: `docs/hw/cpu/sprr-gxf.md`, `system-registers.md`,
+`system-register-dumps.md`. T3: `osfmk/arm64/proc_reg.h` of three tags
+(no name of the group), and of `xnu-8796.141.3`
+`osfmk/arm64/exception_asm.h`, `osfmk/arm64/locore.s` (the entry of the
+PPL and its panic), `osfmk/arm64/machine_routines.c`
+(`machine_lockdown`) and `osfmk/arm/pmap/pmap.c` (`pmap_lockdown_ppl`).
+T4: `arch/arm64/include/asm/apple_m1_pmu.h` of the Asahi Linux tree.
+Nothing was copied.

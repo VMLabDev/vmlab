@@ -24,6 +24,9 @@ mod lzfse;
 #[allow(dead_code)]
 #[path = "../../hv/crates/vmlab-hv-firmware/src/apple/macho.rs"]
 mod macho;
+#[allow(dead_code)]
+#[path = "../../hv/crates/vmlab-hv-firmware/src/apple/trust_cache.rs"]
+mod trust_cache;
 
 use libfuzzer_sys::fuzz_target;
 
