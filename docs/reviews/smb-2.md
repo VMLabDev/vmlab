@@ -126,7 +126,7 @@ dropped. No test below uses a wall-clock limit.
 - Fixed in card #930 (`b8016937`). The XP-era step is the argv `net use
   <letter> \\<gw>\<share> <password> /user:<u> /persistent:yes`, one
   element per argument (`xp_net_use_cmd`), for `windows-xp` and
-  `windows-legacy`. N14 stands. Tests: `every_mount_step_is_an_argv`,
+  `windows-legacy`. N14 was fixed separately in #2651. Tests: `every_mount_step_is_an_argv`,
   `xp_mount_plan_passes_net_use_arguments_to_the_agent`.
 
 ### F14. Share names that differ only in case become one section (wrong result)
@@ -335,11 +335,9 @@ No proving test, or not a fault by itself.
   admit the machine's loopback TCP port only for its assigned source MAC.
   Machine redirects no longer grant segment-wide access. A guest can still
   forge a MAC, so the server checks the machine's credential.
-- N14. The XP-era plan maps the first two characters of the guest path
-  (`src/smb/mount.rs:359-363`). A folder path such as `C:\share` on a
-  `windows-xp` machine becomes `net use C: ...`, which fails. Validation does
-  not ask for a drive letter on those profiles. This is moot while F13
-  stands.
+- N14. Fixed in #2651. Validation requires a drive letter on `windows-xp`
+  and `windows-legacy`. The SMB planner skips invalid targets with a warning
+  and strips only the optional trailing backslash from a drive root.
 - N15. Fixed in card #2470. The mount report now names each deferred
   SMB share and gives the commands to serve it. Previously, after a reload
   that kept the old servers because a machine was running, a

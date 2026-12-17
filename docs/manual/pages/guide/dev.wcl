@@ -216,6 +216,9 @@ sync stops and keeps the old ledger. Restore the previous roots, run
 `vmlab up` and finish syncing before changing them. When you destroy one
 machine, vmlab removes its ledger first. If removal fails, the disks stay
 in place so you can correct the problem and retry.
+If the host directory is missing, sync cannot start. Capture and destroy
+still check the ledger. Restore and worktree clone record a re-seed for
+the declared path so the host copy takes precedence when sync starts.
 DOC
 
   p <<'DOC'
