@@ -1033,6 +1033,11 @@ fn validate(
         sections.insert(id, body);
     }
     validate_cpu_frequencies(shared, &sections)?;
+    if let Some(mch) = shared.mch.lock().as_ref() {
+        mch.lock()
+            .validate_smram(&sections)
+            .map_err(|e| SnapshotError::Incompatible(e.to_string()))?;
+    }
     let legacy_reset_control = decode_legacy_reset_control(sections.get(LEGACY_RESET_CONTROL))?;
 
     // The region list and the complete stream, before memory is replaced.

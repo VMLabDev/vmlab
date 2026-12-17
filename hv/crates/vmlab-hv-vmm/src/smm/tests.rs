@@ -77,13 +77,23 @@ fn kvm_tseg_alias_executes_and_snapshots_without_opening_legacy_smram() {
 }
 
 #[test]
-fn mch_lock_tseg_sizes_and_snapshot() {
+fn mch_lock_fixed_tseg_and_snapshot() {
     let mut control = SmramControl::new(0x80000000, 64).unwrap();
     assert!(!control.open());
-    for (encoding, size) in [(0, 1), (2, 2), (4, 8), (6, 64)] {
+    for encoding in [0, 2, 4, 6] {
+        control.write_config(0x9e, encoding);
+        assert!(control.tseg_open());
+        assert_eq!(control.tseg_size(), 0);
         control.write_config(0x9e, encoding | 1);
-        assert_eq!(control.tseg_size(), size << 20);
-        assert_eq!(control.tseg_base(), 0x80000000 - (size << 20));
+        assert_eq!(control.read_config(0x9e), Some(0x3f));
+        assert_eq!(control.tseg_size(), 64 << 20);
+        assert_eq!(control.tseg_base(), 0x7c000000);
+        assert!(!control.tseg_open());
+        if encoding != 6 {
+            let mut inconsistent = control.save_state().unwrap();
+            inconsistent[2] = 0x39 | encoding;
+            assert!(control.restore_state(&inconsistent).is_err());
+        }
     }
     control.write_config(0x9d, 0x48);
     assert!(control.open());
@@ -105,6 +115,32 @@ fn mch_lock_tseg_sizes_and_snapshot() {
     restored.restore_state(&state).unwrap();
     assert!(!restored.open());
     assert_eq!(restored.tseg_size(), 64 << 20);
+}
+
+#[test]
+fn snapshot_aliases_must_match_saved_controls_before_restore() {
+    let live = SmramControl::new(0x80000000, 64).unwrap();
+    let before = live.save_state().unwrap();
+    let mut saved = live.clone();
+    saved.write_config(0x9c, 2);
+    saved.write_config(0x9e, 7);
+    saved.write_config(0x9d, 0x18);
+    let mut sections = crate::snapshot::SavedSections::default();
+    sections.insert(saved.state_id(), saved.save_state().unwrap());
+    // Only the version, region count and alias bytes are needed for preflight.
+    let mut header = vec![2, 3, 0, 0, 0, 0, 0, 0];
+    sections.insert("smm-ram".into(), header.clone());
+    live.validate_snapshot(&sections).unwrap();
+    for index in 5..8 {
+        header[index] = 1;
+        sections.insert("smm-ram".into(), header.clone());
+        assert!(live.validate_snapshot(&sections).is_err());
+        header[index] = 0;
+    }
+    sections.insert(live.state_id(), before.clone());
+    sections.insert("smm-ram".into(), header);
+    assert!(live.validate_snapshot(&sections).is_err());
+    assert_eq!(live.save_state().unwrap(), before);
 }
 
 #[test]
