@@ -39,7 +39,7 @@ be dropped.
 | F5 | security | Any guest can change the lab's SMB password over RPC and lock the other guests out (fixed, card #609, `36f3e2cf`) |
 | F6 | wrong result | A `%` in a share's host path is expanded by Samba, so the share serves another directory (fixed, card #846, `9e8178c1`) |
 | F7 | wrong result | The gateway redirect and the exposed loopback port stay after `smbd` stops (fixed, card #776, `6665e537`) |
-| F8 | wrong result | The start check takes any listener on the port for the lab's `smbd` (partially fixed, card #652, `e2cc37aa`) |
+| F8 | wrong result | The start check takes any listener on the port for the lab's `smbd` (fixed, card #2677) |
 | F9 | wrong result | Nothing notices that `smbd` died, and nothing starts it again (fixed, card #776, `6665e537`) |
 | F10 | wrong result | A credential file that cannot be parsed gives a new password at every start (fixed, card #846, `9e8178c1`) |
 | F11 | cosmetic | Files a guest creates are executable on the host (fixed, card #868, `f4706593`) |
@@ -338,7 +338,7 @@ be dropped.
   assert that the segment has no redirect from `gateway:445` and that
   `host_services` is empty. Today both remain.
 
-### F8. The start check takes any listener for `smbd` (wrong result)
+### F8. The start check takes any listener for `smbd` (fixed, card #2677)
 
 - Where: `src/smb/server.rs:216-235` (`wait_for_start`),
   `src/labd/share_plan.rs:40-44` (the port is probed before, not held).
@@ -359,10 +359,11 @@ be dropped.
   as the child, call `wait_for_start(&mut child, port)`. Today it returns
   `None` (started). The test kills the child at its end and has no limit of
   its own.
-- Card #652 (`e2cc37aa`) rejects a bind failure reported in the startup
-  log. The readiness probe still accepts a listener without checking which
-  process owns it, and the timeout still accepts a live child without a
-  listener.
+- Card #652 (`e2cc37aa`) rejects bind failures in the startup log. Card
+  #2677 also matches the loopback listener inode to a descriptor of the
+  foreground child. The test above and `a_live_child_without_a_listener_is_not_a_start`
+  cover rejection and reaping on timeout. `a_child_holding_the_loopback_listener_is_ready`
+  covers successful startup.
 
 ### F9. A dead `smbd` is not noticed (wrong result)
 
