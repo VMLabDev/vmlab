@@ -109,21 +109,42 @@ fn the_fills_write_the_table_of_v3_into_the_tree() {
             .property("security-domain")
             .is_none()
     );
-    // V3f and V3g: pending, the placeholder stays, named by its card.
-    for name in ["boot-manifest-hash", "nvram-proxy-data"] {
-        assert!(
-            property(out, "/chosen", name)
-                .iter()
-                .all(|byte| *byte == PLACEHOLDER)
-        );
-        assert!(
-            filled
-                .pending
-                .iter()
-                .any(|(node, pending, _)| node == "/chosen" && pending == name),
-            "{name}"
-        );
-    }
+    // V3f: pending, the placeholder stays, named by its card.
+    assert!(
+        property(out, "/chosen", "boot-manifest-hash")
+            .iter()
+            .all(|byte| *byte == PLACEHOLDER)
+    );
+    assert!(
+        filled
+            .pending
+            .iter()
+            .any(|(node, pending, _)| node == "/chosen" && pending == "boot-manifest-hash")
+    );
+    // V3g: an empty store of one bank. The image has the size that the
+    // tree names, and the three numbers are added where the tree lacks
+    // them, as this made-up tree does.
+    let bank = property(out, "/chosen", "nvram-proxy-data");
+    assert_eq!(bank, nvram::empty_bank().as_slice());
+    assert_eq!(
+        property(out, "/chosen", "nvram-bank-size"),
+        u32::try_from(bank.len()).unwrap().to_le_bytes()
+    );
+    assert_eq!(
+        property(out, "/chosen", "nvram-bank-count"),
+        1u32.to_le_bytes()
+    );
+    assert_eq!(
+        property(out, "/chosen", "nvram-current-bank"),
+        0u32.to_le_bytes()
+    );
+    // ... and the size of all banks is not added.
+    assert!(
+        out.at("/chosen")
+            .unwrap()
+            .property("nvram-total-size")
+            .is_none()
+    );
     // V3i: the boot CPU runs, the others wait.
     assert_eq!(property(out, "/cpus/cpu0", "state"), b"running\0");
     assert_eq!(property(out, "/cpus/cpu1", "state"), b"waiting\0");

@@ -25,7 +25,10 @@
 //! and limits of the memory controller, no identity value, written where the
 //! user's tree has `/chosen/lock-regs/amcc` and `amcc-ctrr-a`, and the
 //! machine places the block they describe
-//! (`vmlab_hv_devices::apple::amcc`).
+//! (`vmlab_hv_devices::apple::amcc`). The NVRAM store of V3g (card MC6b)
+//! is an empty store of ours of one bank (`super::nvram`): its size, the
+//! number of banks, the bank in use and its image, the four properties
+//! that the 13.5 kernel reads when IOKit starts.
 //!
 //! **The check (V4)** runs on the filled tree, so that a property that
 //! iBoot fills is checked as the fills leave it (MC2, D1). It compares
@@ -51,13 +54,17 @@
 //! `dram-size`, the `mac-address-*` names, `serial-number`), `src/adt.c`
 //! (the cells and `ranges` of a `reg`); T1, the Asahi page "ADT"; T3, XNU
 //! `xnu-8796.141.3`, `pexpert/arm/pe_init.c` (the panic region: `/pram`
-//! `reg` and `/chosen` `embedded-panic-log-size`, a 32-bit size). Read for
+//! `reg` and `/chosen` `embedded-panic-log-size`, a 32-bit size),
+//! `iokit/Kernel/IONVRAM.cpp` (the four `nvram-` properties of `/chosen`).
+//! Read for
 //! facts, nothing copied. No Apple file and no user's tree was read: the
 //! tests use made-up trees only (F1).
 
 use std::collections::BTreeSet;
 
 use vmlab_hv_firmware::apple::adt::{Foreign, Node, cells64};
+
+use super::nvram;
 
 /// Whether a row writes its property where the node lacks it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +119,14 @@ pub enum Source {
     /// The most the kernel writes into the panic region: a 32-bit integer,
     /// the region's size in bytes (V3o).
     PanicLogSize,
+    /// The empty NVRAM store of V3g (`super::nvram`): the size of a bank,
+    /// the number of banks, the bank in use and the size of all banks as
+    /// 32-bit integers, and the image of the bank.
+    NvramBankSize,
+    NvramBankCount,
+    NvramCurrentBank,
+    NvramTotalSize,
+    NvramBank,
     /// A value of the reading of a real M1 (V3p): a 32-bit integer.
     Reading32(u32),
     /// The same, a 64-bit integer.
@@ -272,20 +287,50 @@ pub const FILLS: &[Fill] = &[
         IfPresent,
         Source::Pending("MC11 (ST3)"),
     ),
-    // V3g: the content of the NVRAM (*from memory*): the store of H7.
+    // V3g: the NVRAM store (T3, `iokit/Kernel/IONVRAM.cpp`: the 13.5
+    // kernel reads the size of a bank, the number of banks, the bank in use
+    // and the image of that bank from `/chosen`; card MC6b): an empty store
+    // of one bank, `nvram::empty_bank`. The file of a restore image gives
+    // the kernel a bank size of 0, and the kernel then reads an image that
+    // it never made (MC6-REPORT.md). The four are written together, so
+    // that the image always has the size that the tree names. The store is
+    // new at each boot: keeping it is MC8 (H7, MU10).
+    row(
+        "V3g",
+        "/chosen",
+        "nvram-bank-size",
+        Always,
+        Source::NvramBankSize,
+    ),
+    row(
+        "V3g",
+        "/chosen",
+        "nvram-bank-count",
+        Always,
+        Source::NvramBankCount,
+    ),
+    row(
+        "V3g",
+        "/chosen",
+        "nvram-current-bank",
+        Always,
+        Source::NvramCurrentBank,
+    ),
     row(
         "V3g",
         "/chosen",
         "nvram-proxy-data",
-        IfPresent,
-        Source::Pending("MC8 (H7, MU10)"),
+        Always,
+        Source::NvramBank,
     ),
+    // The size of all banks (*from memory*; the 13.5 kernel does not read
+    // it).
     row(
         "V3g",
         "/chosen",
         "nvram-total-size",
         IfPresent,
-        Source::Pending("MC8 (H7, MU10)"),
+        Source::NvramTotalSize,
     ),
     // V3i: the state of each CPU (M6, m1n1's `smp.c`).
     row("V3i", "/cpus/*", "state", Always, Source::CpuState),
@@ -603,6 +648,13 @@ fn value(
             .ok()?
             .to_le_bytes()
             .to_vec(),
+        Source::NvramBankSize => nvram::BANK_SIZE.to_le_bytes().to_vec(),
+        Source::NvramBankCount => nvram::BANK_COUNT.to_le_bytes().to_vec(),
+        Source::NvramCurrentBank => nvram::CURRENT_BANK.to_le_bytes().to_vec(),
+        Source::NvramTotalSize => (nvram::BANK_SIZE * nvram::BANK_COUNT)
+            .to_le_bytes()
+            .to_vec(),
+        Source::NvramBank => nvram::empty_bank(),
         Source::Reading32(value) => value.to_le_bytes().to_vec(),
         Source::Reading64(value) => value.to_le_bytes().to_vec(),
     })

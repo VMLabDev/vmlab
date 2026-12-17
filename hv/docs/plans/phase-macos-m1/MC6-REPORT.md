@@ -254,3 +254,270 @@ bootstrap), `pexpert/arm/pe_init.c` (`PE_init_iokit`),
 flags), `pexpert/pexpert/arm64/board_config.h` and `makedefs/MakeInc.def`
 (`XNU_MONITOR` of T8103). W2 for the name of the alias. Nothing was
 copied.
+
+# MC6b: the guest trace, the cause of the data abort at 0, and the next stop
+
+The report of card #2702, which follows the operator's answer to Q7 (O1:
+build a guest trace that reads no Apple file content, then use it on the
+stop above). Every fact is *measured* on helios on 2026-12-17, as the
+account vmlab, by the checklist F5, in the work folder `b2702`, with the
+release build of vmlab-hv of the card's commits and the boot set and the
+description of MC6 above.
+
+By V6 and MD10 this section holds names, counts, offsets and the kernel's
+own output lines. It holds no value of a property of the user's tree
+except where it says that a value the kernel read was 0, and no word of
+the guest's code. No Apple binary was disassembled or changed (MD2, MD3):
+the trace records the addresses and the values that the running guest
+loads and stores, and the names below are strings that the guest itself
+read while it ran, set beside the open XNU source of 13.5 (T3). The trace
+lines stay on helios under `/home/vmlab/src/stc/b2702` (F4, C2).
+
+## The result in short
+
+- **The tool is in.** `vmlab-hv --trace <spec>` keeps, for each emulated
+  aarch64 vCPU, rings of the last block starts, loads and stores, and
+  writes them to the run's log at a chosen exception (class, FAR, PC) or
+  at a chosen block start. `hv/docs/guest-trace.md` says how to use it.
+- **The cause of the data abort at 0 is named.** The kernel's NVRAM
+  service read a bank size of 0 from `/chosen` `nvram-bank-size`, made its
+  handler of the store without an image, and then read the first byte of
+  that absent image. Our fills left the NVRAM properties of the tree as
+  the file has them (V3g was pending).
+- **The change.** V3g fills an empty NVRAM store of ours: the bank's size,
+  the number of banks, the bank in use and the image of the bank. Mark TR.
+  The data abort is gone.
+- **The next stop is a panic of AppleImage4**, 3.30 s of kernel time into
+  the boot: `failed to read boot nonce hash: secure boot level = 0: 2`. The
+  kext looks for a property of the boot manifest in
+  `/chosen/manifest-properties` and does not find it. That is the boot
+  manifest of B3 and ST3, so it is a question for the operator (Q8), and
+  this card changes nothing for it.
+
+## The tool
+
+The trace is `vmlab_hv_tcg_aarch64::trace`: three rings per vCPU (block
+start addresses, loads, stores, each access with its address, size and
+value and the number of its block) and two triggers. The exception
+trigger matches a synchronous exception by its class, its FAR and its PC,
+each optional. The block trigger (`at`, `span`) matches a block that
+starts at a place, for a stop that is no exception. `watch` gives a line
+for each store to a place. Addresses and values that fall in a segment of
+the kernel collection are written as `<segment>+<offset>`, so runs with
+different slides compare. The apple machine names the seven segments at
+each boot.
+
+On, the CPU keeps every access and runs one block per dispatch, without
+chaining and superblocks, under the JIT and the interpreter alike. Off,
+it costs a test of an `Option` per dispatched block and nothing in
+compiled code. The tests run a made-up guest (a loop, a store of 0 into a
+cell, a load of the cell, a load through the 0) under the interpreter and
+the JIT and compare the lines of both: 6 tests in
+`vmlab-hv-tcg-aarch64/src/trace/tests.rs`, one of the regions in
+`apple/kernel_collection/tests.rs`, and the parse of `--trace` in
+`vmlab-hv/src/main.rs`. With the trace on, the 13.5 boot reaches the data
+abort after about 18 s of host time, against 3 s without it.
+
+The first form of the tool had the exception trigger only. The next stop
+below is a panic, and a spec of `class=0x3c` wrote nothing: this kernel's
+panic does not run a `BRK`. It traps with an undefined instruction (class
+`0x00`) inside `panic`. The block trigger was added for that: the caller
+address of the panic text, less 4, with a span.
+
+## The runs
+
+| Run | Build | Trace spec | Result |
+|---|---|---|---|
+| t1 | `c33a22c88` | `class=0x25,far=0`, rings of 256, 256 and 128 | the data abort, the rings written once |
+| t2 | `c33a22c88` | `class=0x25,far=0,blocks=6000,loads=12000,stores=6000` | the same, 18,000 accesses over 12,657 blocks |
+| n1 | `96d2130aa` (the V3g fill) | none | no data abort, the panic of AppleImage4 |
+| n2 | `96d2130aa` | `class=0x3c` | the panic, nothing written (no `BRK`) |
+| n3 | `06d984c67` | `at=__TEXT_EXEC+0x1247e08,span=0x80,blocks=20000,loads=40000` | the rings at the block that calls `panic` |
+
+## The cause of the data abort at 0
+
+**The faulting block** starts at `__TEXT_EXEC+0x719f68` and is entered
+from `+0x719ed4`, which a virtual call reaches through the fourth slot of
+the object's table (`__DATA_CONST+0x130950`). Its last loads, in order:
+
+| Block at | Load | Value |
+|---|---|---|
+| `+0x719ed4` | 8 bytes at object + `0x38` | 0 in the low half, `0x800` in the high half |
+| `+0x719ed4` | 8 bytes at object + `0x40` | 0 |
+| `+0x719f68` | 8 bytes at object + `0x30` | 0: the pointer |
+
+The next access reads through that pointer: FAR 0. The object is a heap
+object whose first word points at `__DATA_CONST+0x130938`.
+
+**Where the 0 came from.** Run t2 holds every access to the object from
+its allocation to the fault. The allocator finds the block zero (loads of
+zeros over object + 0 to `0x5f`). Then one block stores the table pointer
+at + 0, `0x800` as 4 bytes at + `0x3c` and two pointers at + `0x20` and +
+`0x48`. Then three stores of 4 bytes write 0 at + 8, + `0xc` and +
+`0x10`. There is **no store to + `0x30`**: the pointer is the zero of the
+allocation, never set.
+
+**Which function, by T3.** The loads between those stores name it. Before
+each of the three stores of 0 the kernel reads a name string from its own
+text and then 4 bytes from the copy of the device tree:
+
+| Order | Name that the kernel reads | Value read from the tree | Stored at |
+|---|---|---|---|
+| 1 | `nvram-bank-size` | 0 | (a local) |
+| 2 | `nvram-proxy-data` | (looked up, no bytes read) | |
+| 3 | `nvram-bank-size` | 0 | object + 8 |
+| 4 | `nvram-bank-count` | 0 | object + `0xc` |
+| 5 | `nvram-current-bank` | 0 | object + `0x10` |
+
+That is `IODTNVRAM::initImageFormat` and
+`IODTNVRAMFormatHandler::getNVRAMProperties` of T3
+(`iokit/Kernel/IONVRAM.cpp`), which read these names from `/chosen` in
+this order, and the object is the `IONVRAMCHRPHandler` of
+`iokit/Kernel/IONVRAMCHRPHandler.cpp`: its constructor sets the size of
+the common partition to `0x800` and nothing else, and the fourth virtual
+function of the handler's class is `unserializeVariables`. By that source
+`IONVRAMCHRPHandler::init` makes the image (`_nvramImage`) only when the
+image of the tree is not null and its length is not 0, and it accepts a
+length of 0 when the bank size is 0 too. `unserializeVariables` then
+takes the common partition (offset 0, size `0x800`, not 0) and reads the
+first byte of `_nvramImage` + 0. The three loads of the table above are
+its two region records and `_nvramImage`. The trace and the source agree
+in every access.
+
+**So the cause** is a property of ours and not a device: the kernel got a
+bank size of 0 from `/chosen` `nvram-bank-size` in the filled tree. A
+loader gives the kernel a bank of the size it names. Our fills had a
+pending row for `nvram-proxy-data` (V3g, MC8) and no row for the three
+numbers, which MC2 had listed as the likely names. Whether the 0 is the
+file's own value or the zero that the fills write over a template
+property was not told apart: either way the loader writes it.
+
+## The change
+
+`macos_tree::FILLS`, class V3g, now writes four properties of `/chosen`
+together, whether the tree has them or not: `nvram-bank-size`,
+`nvram-bank-count`, `nvram-current-bank` and `nvram-proxy-data`, and
+`nvram-total-size` where the tree has it. The values are an empty store
+of ours, `apple::nvram`:
+
+- one bank of `0x10000` bytes, bank 0 in use;
+- the image in the form that the kernel's reader checks, by T3: the
+  store's header named `nvram` with its header checksum, an Adler-32 of
+  the rest of the bank and a generation, then the partitions `common` and
+  `system` with no variable (zeros).
+
+Mark **TR**, with T3 for the form. Ours, and not a reading of a real
+machine: the size of the bank and of the partitions, one bank, and the
+signature bytes of the headers, which the kernel's reader does not check
+(*from memory*). No hardware was added: there is still no flash chip and
+no SPI controller (H7), so the kernel has the tree's copy alone, which is
+the first half of MU10. The store is new at each boot. Keeping it with
+the machine's state is MC8.
+
+This is no setting that turns a check off (ST5): the store is empty, and
+it holds no variable such as `boot-args`.
+
+Tests: `apple/nvram/tests.rs` reads the bank back as the kernel's reader
+does (the name, the checksum by hand, the Adler-32, the walk over the
+partitions to the end of the bank, no variable), and
+`macos_tree/tests.rs` checks the four properties on the made-up tree and
+that the image has the size the tree names. With the 13.5 file the fills
+now write 54 properties, leave 2 pending (`/chosen boot-manifest-hash`,
+`/chosen/carveout-memory-map AAPL,phandle`) and zero 42.
+
+## The next stop: a panic of AppleImage4
+
+Run n1, the fixed model without the trace, stop mode on. The kernel's log
+after the six lines `Matching service count = 0` goes on with the version
+line of the Image4 kext (`Darwin Image4 Validator Version 5.0.0`, at
+3.257 s of kernel time), and then the kernel panics:
+
+```
+panic(cpu 0 caller <address>): failed to read boot nonce hash: secure boot level = 0: 2
+```
+
+- **Where.** `mach_absolute_time` is 3.30 s. The caller is `Kernel text
+  exec base + 0x1247e0c`, inside `com.apple.security.AppleImage4`, the
+  one kext in the backtrace and the last one started. The thread is a
+  kernel thread of the kernel task with 17 frames. The panic's list of
+  loaded kexts has 10 lines (6 at the data abort). On the host the panic's
+  trap comes 3.26 s after the first Apple register read, with the JIT.
+- **The stop mode stopped nowhere.** One register is new since MC6:
+  `IPI_SR_EL1`, first read 0.02 s before the panic's trap, which the
+  model of the CPU already answers (the state of the IPI). No access
+  without a device comes before the panic. After it the panic code reads
+  offset `0x40090` of the eight blocks, as before.
+- **What the kext read (run n3).** The block trigger at the caller wrote
+  the 40,000 loads before the call. The kext's start reads these names, in
+  this order: `/chosen` with `chip-epoch` and `board-id`;
+  `use-ddi-secure-boot`; `crypto-hash-method`; `/chosen/asmb` with
+  `lp-smb0` and `lp-smb1`; `chip-id`, `security-domain`, `esdm-fuses`,
+  `unique-chip-id`, `certificate-production-status`,
+  `certificate-security-mode`, `effective-production-status-ap`,
+  `effective-security-mode-ap`, `internal-use-only-unit`,
+  `research-enabled`, `mix-n-match-prevention-status`,
+  `engineering-use-only-unit`; and last the path
+  `/chosen/manifest-properties`. In the node that this path gives, the
+  kernel walks all 52 properties and compares the first byte of each name
+  with the first byte of the name it looks for, which is `B`. No name of
+  the node starts with `B`, the walk ends, and the next block is the one
+  that calls `panic`. The names before the last one did not stop the
+  kext. Whether each was found was not checked.
+- **The cause, as far as the trace names it.** The kext looks for one
+  property of the boot manifest in `/chosen/manifest-properties`, and the
+  node of the filled tree does not have it. The panic text calls it the
+  boot nonce hash. In the public descriptions of Image4 the tag of the
+  boot nonce hash in a manifest is `BNCH` (*from memory*, not checked
+  against a text on this card), which agrees with the first byte. On a
+  real machine iBoot writes the properties of the manifest that it
+  verified into this node. Our boot stage verifies no manifest and has
+  none: a manifest is signed by Apple for one machine and one nonce (B4).
+  This is the area of V3f, B3 and ST3, where the design builds no answer
+  without the operator (MQ7). So this card stops here and asks (Q8).
+
+## The rows (HM4)
+
+No new register row. New parts marked TR: the empty NVRAM store of V3g
+(`apple::nvram`, the four properties of `/chosen`). The list of TR parts
+is now the six rows of `trace_rows.rs` (MS1), the memory controller's
+lock block (MS1b), the counter alias (MC6) and the NVRAM store (MC6b).
+
+## F5 step 2 after the work
+
+Before the work (the first worker of this card): `git status --porcelain`
+of the card's checkout was empty and `just ci::apple-assets` passed (38
+tests). After the last run: the same two checks, with the result in the
+card's report beside `just ci::check`. No `vmlab-hv` of the work folder
+runs. The four files of the boot set, the runs and the tools stay under
+`/home/vmlab/src/stc/b2702`.
+
+## Questions for the operator
+
+- **Q7** is answered and done: the trace is built and it named the cause.
+- **Q8. The boot nonce hash of AppleImage4.** The kext panics at its start
+  because `/chosen/manifest-properties` lacks the property it looks for
+  (the boot nonce hash by the panic text). The options:
+  - **O1.** A card that first measures, with the trace, what else the
+    kext reads of `/chosen/manifest-properties` and of the nodes beside it
+    (`manifest-object-properties`, `boot-object-manifests`,
+    `secure-boot-hashes`) when the property is there, on a scratch build
+    that is never merged, and reports the list of names. It decides
+    nothing and shows how far the demand goes: a value that only says
+    what was booted, or a signature for one machine (ST3). Size S.
+    Recommended: the decision of MQ7 needs that list.
+  - **O2.** Fill the node as a loader that booted this kernel would, from
+    values of ours (a nonce of ours and its hash), marked TR. This is a
+    statement about a manifest that does not exist, so it is close to ST5
+    and to ST3: only the operator can allow it.
+  - **O3.** Stop the path at this stop until MC11 (B3, MU14) and the
+    answer to MQ7.
+
+## Sources read (MC6b)
+
+T3 (`xnu-8796.141.3`), for facts only: `iokit/Kernel/IONVRAM.cpp`
+(`initImageFormat`, `IODTNVRAMFormatHandler::getNVRAMProperties`, the
+names of the three properties), `iokit/Kernel/IONVRAMCHRPHandler.cpp`
+(the constructor, `init`, `unserializeImage`, `unserializeVariables`, the
+header of a bank, its checksum and its Adler-32) and
+`iokit/Kernel/IONVRAMV3Handler.cpp` (the test for the other form of a
+store). Nothing was copied.
