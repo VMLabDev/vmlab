@@ -413,7 +413,8 @@ mod tests {
         let stage = tempfile::tempdir_in(tmp.path()).unwrap();
         std::fs::write(stage.path().join("disk.qcow2"), []).unwrap();
         let mut meta = crate::template::TemplateMeta::from_wcl(
-            r#"template_meta "base" {
+            r#"import <vmlab-meta.wcl>
+            template_meta "base" {
                 arch = "x86_64" version = "1" profile = "linux-modern"
                 created = "2026-11-03T00:00:00Z"
             }"#,
