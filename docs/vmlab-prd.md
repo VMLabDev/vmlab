@@ -848,6 +848,7 @@ vm "dev01" {
 
 - **No guest driver burden.** Windows speaks SMB natively — nothing extra in template builds. Linux needs only `cifs-utils` (kernel CIFS is ubiquitous).
 - **`windows-legacy` works** instead of being excluded — SMB2 covers Windows 7/2008R2-era guests, and **SMB1 (NT1/CIFS) is supported for guests that predate SMB2** (XP/2003-era). Setting `smb1 = true` allows that share to accept SMB1 and permits NTLMv1 only on NT1 sessions. LM-only clients cannot authenticate because the generated 24-character password has no LM hash. SMB1 is off by default and conflicts with `transport = "virtiofs"`.
+- Signing is mandatory for every SMB session on a machine, including NT1 sessions, unless all its SMB shares set `smb1 = true`. Only then is signing optional.
 - **Zero device state in the snapshot** — pure network traffic; a restored VM's SMB sessions are stale TCP that the guest's SMB client transparently re-establishes; mounts persist.
 
 Share contents are outside snapshot scope on both transports (§7.3).

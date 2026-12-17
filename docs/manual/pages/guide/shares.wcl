@@ -109,10 +109,9 @@ SRC
     SMB1 dialect and the NTLMv1 authentication those guests require, for
     that share alone: the machine's other shares refuse an SMB1 session,
     and only an SMB1 session logs on with NTLMv1. It is off unless asked
-    for. One thing it does change for the whole machine: while one of its
-    shares has `smb1 = true`, its server offers SMB signing to every
-    session and
-    demands it of none. SMB
+    for. If any SMB share on the machine leaves SMB1 off, every session
+    must sign, including SMB1 sessions. Clients that cannot sign can
+    connect only when all SMB shares on that machine set `smb1 = true`. SMB
     carries no device state at all, so a restored VM's sessions are stale
     TCP that the guest's SMB client re-establishes transparently.
   DOC
