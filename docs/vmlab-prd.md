@@ -460,6 +460,8 @@ Before hot-plug the lab takes a nonblocking exclusive file lock on the device no
 
 The attach sends `device_add` of `usb-host` on `usbx.0` with the id `usbhost-<port path>`. Before claiming interfaces, vmlab-hv checks `hostbus`, the full `hostport` path and `hostaddr` (device number) against `USBDEVFS_CONNINFO_EX` on the open descriptor. If the kernel cannot report the path or any field differs, the attach fails.
 
+At open, vmlab-hv queries the active configuration even when the device advertises only one. At configuration zero it waits for the guest to select a configuration before claiming interfaces. If reclaiming the original configuration fails, vmlab-hv releases partial claims and attempts to reconnect all drivers displaced at open.
+
 **Detach** (`machine.usb_detach`; `vmlab usb detach`; wscript `usb_detach`/`usb_detach_all`) resolves its selector against what the VM holds, not against the host — the device may already be gone — or takes every one with `--all`. It is QMP `device_del`, waiting for QEMU's `DEVICE_DELETED` naming the device. The tracking is dropped even when QEMU no longer knows the device, so a detach never leaves a phantom attachment.
 
 **Tracking is runtime only.** The lab daemon tracks attachments per VM in memory; nothing is persisted. A VM stop releases everything it held, with no per-device event — `vm.stopped` says it. Each attach and detach emits `usb.attached` / `usb.detached` carrying `vm`, `port`, `id` (`vid:pid`), `product` and `qdev_id`; a detach vmlab made on its own adds `reason`: `unplugged` or `restore`.
