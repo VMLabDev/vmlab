@@ -252,8 +252,8 @@ pub(crate) fn user_msr(
 pub(crate) const MSR_LOG_LIMIT: usize = 256;
 
 /// The answer to one access, and the line to log the first time a macOS
-/// machine touches that index. `seen` rides the snapshot, so a rewind or a
-/// reset does not log an index again.
+/// machine touches that index. A snapshot rewinds `seen` along with the
+/// guest. A reset keeps it.
 fn answer(
     policy: MsrPolicy,
     seen: &mut std::collections::BTreeSet<u32>,
@@ -302,18 +302,12 @@ fn log_once(
     Some(line)
 }
 
-/// Puts a snapshot's logged set into the live one, up to the same limit: the
-/// section is read from a file, so its size is not trusted either.
-pub(crate) fn merge_logged(
+/// Replace the log history, enforcing the same limit on untrusted snapshots.
+pub(crate) fn restore_logged(
     seen: &mut std::collections::BTreeSet<u32>,
     saved: std::collections::BTreeSet<u32>,
 ) {
-    for index in saved {
-        if seen.len() >= MSR_LOG_LIMIT {
-            break;
-        }
-        seen.insert(index);
-    }
+    *seen = saved.into_iter().take(MSR_LOG_LIMIT).collect();
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -527,7 +521,7 @@ mod tests {
             seen,
             std::collections::BTreeSet::from([0xe7, 0x3f8, 0xdeadbeef])
         );
-        // The set survives a snapshot: a restored machine logs nothing again.
+        // An index already in the snapshot stays silent after restore.
         let saved = serde_json::to_vec(&seen).unwrap();
         let mut restored: std::collections::BTreeSet<u32> = serde_json::from_slice(&saved).unwrap();
         assert_eq!(
@@ -581,18 +575,23 @@ mod tests {
         assert!(seen.len() <= MSR_LOG_LIMIT);
     }
 
-    /// vmm-core-2 F1: a snapshot section is input too. A restore merges the
-    /// saved set into the live one, and the result keeps the bound.
+    #[test]
+    fn restore_replaces_even_a_full_msr_log() {
+        let mut live = (0..MSR_LOG_LIMIT as u32).collect();
+        let saved = std::collections::BTreeSet::from([0x60d, 0x3f8]);
+        restore_logged(&mut live, saved.clone());
+        assert_eq!(live, saved);
+        restore_logged(&mut live, Default::default());
+        assert!(live.is_empty());
+    }
+
+    /// vmm-core-2 F1: a snapshot section is input too.
     #[test]
     fn restored_msr_set_keeps_the_bound() {
         let mut live: std::collections::BTreeSet<u32> = (0..200).collect();
         let saved: std::collections::BTreeSet<u32> = (0x1000..0x2000).collect();
-        merge_logged(&mut live, saved);
-        assert_eq!(live.len(), MSR_LOG_LIMIT);
-        assert!((0..200).all(|index| live.contains(&index)));
-        let mut empty = std::collections::BTreeSet::new();
-        merge_logged(&mut empty, std::collections::BTreeSet::from([0x60d, 0x3f8]));
-        assert_eq!(empty, std::collections::BTreeSet::from([0x3f8, 0x60d]));
+        restore_logged(&mut live, saved);
+        assert_eq!(live, (0x1000..0x1000 + MSR_LOG_LIMIT as u32).collect());
     }
 
     /// Real mode: `rdmsr` of ECX into [0x9000], `wrmsr` of 0x78563412, `rdmsr`
