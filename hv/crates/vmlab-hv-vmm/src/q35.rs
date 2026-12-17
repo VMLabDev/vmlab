@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use kvm_bindings::{KVM_MEM_READONLY, kvm_userspace_memory_region};
 use kvm_ioctls::VmFd;
 use parking_lot::Mutex;
-use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, VolatileMemory};
+use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryRegion, VolatileMemory};
 use vmlab_hv_devices::GuestMemory;
 use vmlab_hv_devices::{BarInfo, BusDevice, DeviceError, PciDevice, Snapshot};
 
@@ -66,9 +66,6 @@ pub struct Pam {
     dma: Option<crate::vfio::PamDma>,
     shadow: GuestMemory,
     rom: GuestMemory,
-    /// The memfd behind `shadow` (offset 0) and `rom` (offset `ALIAS_SIZE`),
-    /// so the device view can map either.
-    backing: std::fs::File,
     device: GuestMemory,
     vm: Option<Arc<VmFd>>,
     first_slot: u32,
@@ -81,6 +78,13 @@ pub struct Pam {
 }
 
 impl Pam {
+    /// SET_MEM_TABLE is static and writable. Export shadow RAM for guest
+    /// buffers, never the switchable device mapping, ROM or SMRAM.
+    pub(crate) fn vhost_user_memory(&self, ram: &GuestMemory) -> Result<GuestMemory, VmmError> {
+        ram.insert_region(self.shadow_region())
+            .map_err(|e| VmmError::Memory(e.to_string()))
+    }
+
     pub fn shadow_region(&self) -> Arc<vmlab_hv_devices::GuestRegion> {
         Arc::new(
             vmlab_hv_devices::GuestRegion::with_arc(
@@ -129,23 +133,21 @@ impl Pam {
         first_slot: u32,
         isolated_smram: bool,
     ) -> Result<Self, VmmError> {
-        let backing = crate::memory::create_memfd().map_err(VmmError::Memory)?;
-        backing
-            .set_len(2 * ALIAS_SIZE as u64)
-            .map_err(|e| VmmError::Memory(format!("sizing the PAM memfd: {e}")))?;
-        let file_backed = |offset: u64| {
-            let file = backing
-                .try_clone()
-                .map_err(|e| VmmError::Memory(e.to_string()))?;
+        // A backend receiving the shadow fd can map the entire file.
+        // Keep the firmware image on a separate fd.
+        let file_backed = || {
+            let file = crate::memory::create_memfd().map_err(VmmError::Memory)?;
+            file.set_len(ALIAS_SIZE as u64)
+                .map_err(|e| VmmError::Memory(format!("sizing the PAM memfd: {e}")))?;
             GuestMemory::from_ranges_with_files([(
                 GuestAddress(ALIAS),
                 ALIAS_SIZE,
-                Some(vm_memory::FileOffset::new(file, offset)),
+                Some(vm_memory::FileOffset::new(file, 0)),
             )])
             .map_err(|e| VmmError::Memory(e.to_string()))
         };
-        let shadow = file_backed(0)?;
-        let rom = file_backed(ALIAS_SIZE as u64)?;
+        let shadow = file_backed()?;
+        let rom = file_backed()?;
         let device = GuestMemory::from_ranges(&[(GuestAddress(ALIAS), ALIAS_SIZE)])
             .map_err(|e| VmmError::Memory(e.to_string()))?;
         rom.write_slice(&vec![0xff; ALIAS_SIZE], GuestAddress(ALIAS))
@@ -199,7 +201,6 @@ impl Pam {
             dma: None,
             shadow,
             rom,
-            backing,
             device,
             vm,
             first_slot,
@@ -244,13 +245,12 @@ impl Pam {
             .device
             .get_host_address(GuestAddress(base))
             .map_err(|e| VmmError::Memory(e.to_string()))?;
-        let within = base - ALIAS;
-        let (sharing, offset) = if attr == 3 {
-            (libc::MAP_SHARED, within)
-        } else if attr & 1 != 0 {
-            (libc::MAP_PRIVATE, within)
+        let region = self.read_backing(attr).iter().next().unwrap();
+        let file = region.file_offset().expect("file-backed PAM bank").file();
+        let sharing = if attr == 3 {
+            libc::MAP_SHARED
         } else {
-            (libc::MAP_PRIVATE, ALIAS_SIZE as u64 + within)
+            libc::MAP_PRIVATE
         };
         // SAFETY: the target is one whole, page-aligned bank inside the
         // mapping `self.device` owns, and MAP_FIXED replaces those pages
@@ -263,8 +263,8 @@ impl Pam {
                 size,
                 libc::PROT_READ | libc::PROT_WRITE,
                 sharing | libc::MAP_FIXED | libc::MAP_NORESERVE,
-                self.backing.as_raw_fd(),
-                offset as libc::off_t,
+                file.as_raw_fd(),
+                (base - ALIAS) as libc::off_t,
             )
         };
         if mapped == libc::MAP_FAILED {
@@ -602,6 +602,16 @@ impl Mch {
         Some((value & 0x0000_000f_ffff_ffff & !(size - 1), size))
     }
 
+    pub(crate) fn validate_smram(
+        &self,
+        sections: &crate::snapshot::SavedSections,
+    ) -> Result<(), DeviceError> {
+        if let Some(smm) = &self.smm {
+            smm.control.lock().validate_snapshot(sections)?;
+        }
+        Ok(())
+    }
+
     /// Read diagnostic registers without waiting for SMRAM configuration locks.
     pub(crate) fn diagnostic_smram(&self) -> Option<[u32; 3]> {
         let control = match &self.smm {
@@ -645,12 +655,7 @@ impl PciDevice for Mch {
             if let Some(smm) = &self.smm {
                 let mut control = smm.control.lock();
                 if control.write_config(pos, *byte) {
-                    let mut memory = smm.memory.lock();
-                    if let Err(e) = memory
-                        .set_region_open(0, control.default_smbase_open())
-                        .and_then(|()| memory.set_region_open(1, control.open()))
-                        .and_then(|()| memory.set_region_open(2, control.tseg_open()))
-                    {
+                    if let Err(e) = smm.memory.lock().apply_control(&control) {
                         self.error = Some(e.to_string());
                     }
                     continue;
@@ -1001,6 +1006,38 @@ mod tests {
         // Bank 0, 0xc0000, never enabled: it reads the ROM and takes no write.
         floppy_dma_read(&mut isa, 0x0c, 0, &mut [0xd7; 512]);
         assert_eq!(backing(&mch.pam.lock().shadow, 0xc0000), [0; 512]);
+    }
+
+    #[test]
+    fn vhost_user_shares_only_shadow_in_the_firmware_window() {
+        use crate::layout::MemLayout;
+        use std::os::unix::fs::FileExt;
+
+        for layout in [MemLayout::pc(16), MemLayout::q35(16)] {
+            let mut ram = crate::memory::GuestRam::shared_memfd(layout.unwrap()).unwrap();
+            let ordinary = ram.mem.clone();
+            let mut pam = Pam::new(&[0x5a], None, 0).unwrap();
+            attach_firmware_memory(&mut ram, &pam, false).unwrap();
+            let backend = pam.vhost_user_memory(&ordinary).unwrap();
+            assert!(backend.find_region(GuestAddress(0xbffff)).is_none());
+            let region = backend.find_region(GuestAddress(ALIAS)).unwrap();
+            assert_eq!(region.len(), ALIAS_SIZE as u64);
+            let offset = region.file_offset().unwrap();
+            assert_eq!(offset.start(), 0);
+            let file = offset.file();
+            assert_eq!(file.metadata().unwrap().len(), ALIAS_SIZE as u64);
+
+            let last = GuestAddress(0xfffff);
+            file.write_all_at(&[0x33], 0x3ffff).unwrap();
+            assert_eq!(ram.device_mem.read_obj::<u8>(last).unwrap(), 0x5a);
+            pam.attributes[12] = 3;
+            pam.map_device_bank(12).unwrap();
+            assert_eq!(ram.device_mem.read_obj::<u8>(last).unwrap(), 0x33);
+            ram.device_mem.write_obj(0x44u8, last).unwrap();
+            let mut byte = [0];
+            file.read_exact_at(&mut byte, 0x3ffff).unwrap();
+            assert_eq!(byte, [0x44]);
+        }
     }
 
     #[test]

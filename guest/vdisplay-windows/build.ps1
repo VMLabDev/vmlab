@@ -111,7 +111,7 @@ if ($Mode -eq 'msvc') {
     & $compiler @common (Join-Path $PSScriptRoot 'install.cpp') "/Fo$work\install.obj"
     if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed.' }
     & $linker /nologo /machine:x64 /subsystem:console,10.0 /Brepro /dynamicbase /nxcompat `
-        "/out:$Package\install.exe" "$work\install.obj" kernel32.lib setupapi.lib newdev.lib uuid.lib user32.lib advapi32.lib
+        "/out:$Package\install.exe" "$work\install.obj" kernel32.lib setupapi.lib newdev.lib uuid.lib user32.lib advapi32.lib userenv.lib wtsapi32.lib
     if ($LASTEXITCODE -ne 0) { throw 'Installer link failed.' }
     foreach ($file in @('vmlab-display.inf', 'install.ps1', 'sign.ps1', 'LICENSE-Microsoft.txt', 'LICENSE-IVSHMEM.txt')) {
         Copy-Item (Join-Path $PSScriptRoot $file) $Package -Force

@@ -147,6 +147,9 @@ SRC
     Runs `Machine.stop`, waits up to sixty seconds for the power state to
     reach stopped, then runs `Machine.start`, first boot included. A
     first-boot script restarting its own machine does not run itself again.
+    If you cancel the script during a restart, the script stops waiting
+    and the daemon continues the restart. A later stop or `down` can still
+    prevent the machine from starting again.
     It fails with
     "<name> did not stop for restart" when the machine does not settle in
     time, and otherwise with the stop or start error. This restarts the

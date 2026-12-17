@@ -861,10 +861,13 @@ These have no test that proves them, or they are not faults by themselves.
   while leaving its socket file in place. `Switch::accept_stream` now uses
   `AcceptErrors` to wait 100 ms after each failure and warn once until the
   next successful accept. The hypervisor can reconnect on the same socket.
-- N7. DHCP leases live only in memory. If a lab daemon is restarted while
-  its guests run, the new daemon can lease an address a running guest still
-  holds, until that guest renews and gets a NAK. I did not check whether a
-  daemon restart with running guests is possible.
+- N7. Not a fault (#2645). A lab daemon reload keeps the existing network
+  and lease table (`src/labd/reload_plan.rs`). On restart, `restart_lab`
+  goes through `ensure_lab_locked` in `src/supervisor/mod.rs`. It checks
+  the daemon socket guard and waits for `reap_lab_orphans` to succeed
+  before spawning a successor. A running guest cannot carry its lease
+  into the new daemon. Tests `a_failed_lab_is_reaped_before_its_successor_starts`
+  and `an_orphaned_vmlab_hv_matches_its_labs_markers` cover this path.
 - N8. Fixed in #2422. The listener in `src/net/nat/forward.rs` drops
   datagrams when the destination peer's queue is full. Each forward admits
   up to 32 peers per source IP and 128 in total before allocating any more
@@ -873,9 +876,11 @@ These have no test that proves them, or they are not faults by themselves.
 - N9. Fixed in #2331. `Ipv4View::parse` (`src/net/frame.rs:249`) now rejects
   invalid header checksums after checking lengths. Regression tests cover
   corruption of both the TTL and the last byte of the IPv4 options.
-- N10. The global segment's lease check in `Directory::admit` reads leases
-  once (`src/supervisor/global.rs:419`). A lease granted between that read
-  and `sync_dhcp` can collide with a reservation admitted in the same call.
+- N10. Fixed in #2645. In `src/supervisor/global.rs`,
+  `GlobalServices::update_directory` holds the DHCP lock from reading live
+  leases through admission and installation of the reservations.
+  `reservation_admission_excludes_concurrent_grants` checks that a held
+  address is refused and a grant cannot intervene before publication.
 
 ## What I read and what I did not
 

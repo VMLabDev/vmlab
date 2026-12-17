@@ -230,7 +230,7 @@ be dropped.
   2. NT1 is refused on every share that did not ask for it: such a share
      gets a `preexec` (a `/bin/sh -c` line) that fails unless `%R` (the dialect of the session) is
      SMB2 or newer, with `preexec close = yes`. `ntlm auth` is
-     `ntlmv2-only` in `smb.conf`. The NTLMv1 and LM acceptance moved to
+     `ntlmv2-only` in `smb.conf`. The NTLMv1 acceptance moved to
      `smb.NT1.conf` beside it, read through `include = .../smb.%R.conf`:
      `smbd` reads its configuration again after the dialect is chosen, so
      only an NT1 session gets it. Proof 2 was written as "cannot pass with
@@ -435,13 +435,14 @@ No proving test, or not a fault by itself.
   effective UID for the SMB credential and `force user`. The regression
   test `smb_identity_ignores_login_environment` sets misleading `USER` and
   `LOGNAME` values in a child process.
-- N5. `share_host_problem` (`:350-354`) refuses line breaks only. A host
-  path that ends in `\` continues onto the next line of `smb.conf`, and
-  leading or trailing spaces are dropped by Samba. Both lose the share, not
-  the confinement.
-- N6. `lanman auth = yes` and `client lanman auth = yes` (`:249-250`) do
-  nothing useful. The password has 24 characters, so no LM hash exists, and
-  the second directive is a client setting.
+- N5. Fixed by card #2632. Validation and rendering refuse SMB paths with
+  surrounding whitespace or a final backslash. The regression test
+  `samba_cannot_trim_or_continue_a_host_path` also covers internal spaces
+  and a final forward slash.
+- N6. Fixed by card #2646. The NT1 include permits NTLMv1 without
+  either LANMAN directive. The 24-character password has no LM hash,
+  and client settings do not apply to the server.
+  `conf_protocol_floor_toggles_on_smb1` checks the entire override.
 - N7. Inside the guest the password is in the `HKLM\...\Run` value, in
   `C:\Users\Public\Desktop\vmlab-shares.cmd`, and in the argv of `mount` and
   `mount_smbfs` while they run (`src/smb/mount.rs`). Every user of the
@@ -456,9 +457,10 @@ No proving test, or not a fault by itself.
   DOS mode-bit mappings. The real server upload test checks for absence
   of `user.DOSATTRIB` and host execute bits. Writable shares still permit
   timestamp changes and file replacement.
-- N10. Not checked: host file names that Windows cannot show (a `:`, a
-  trailing dot) and two host names that differ only in case. Samba mangles
-  the first and shows one of the second to a Windows client.
+- N10. Fixed by card #2632. The server explicitly requests aliases for
+  illegal names and automatic case handling. `real_smbd_serves_a_share`
+  checks aliases for a colon and a trailing dot and opens one of two
+  case variants by a third spelling. Windows lookup remains ambiguous.
 - N11. Sessions are bounded by the NAT engine, not by `smbd`: 256 guest TCP
   flows per engine and 128 per guest address (`src/net/nat/mod.rs:173-176`),
   so one guest can make at most 128 `smbd` children per segment. No `max

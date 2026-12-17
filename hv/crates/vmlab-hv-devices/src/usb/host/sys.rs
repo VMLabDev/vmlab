@@ -247,6 +247,19 @@ ioctl_io_nr!(USBDEVFS_CONNECT, U, 23);
 ioctl_ior_nr!(USBDEVFS_DISCONNECT_CLAIM, U, 27, usbdevfs_disconnect_claim);
 ioctl_io_nr!(USBDEVFS_GET_SPEED, U, 31);
 
+/// USBDEVFS_CONNINFO_EX(len) with the Linux usbdevfs_conninfo_ex layout.
+#[repr(C)]
+#[derive(Default)]
+pub struct usbdevfs_conninfo_ex {
+    pub size: u32,
+    pub busnum: u32,
+    pub devnum: u32,
+    pub speed: u32,
+    pub num_ports: u8,
+    pub ports: [u8; 7],
+}
+ioctl_ior_nr!(USBDEVFS_CONNINFO_EX, U, 32, usbdevfs_conninfo_ex);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +282,7 @@ mod tests {
         assert_eq!(USBDEVFS_CONNECT, 0x5517);
         assert_eq!(USBDEVFS_DISCONNECT_CLAIM, 0x8108_551b);
         assert_eq!(USBDEVFS_GET_SPEED, 0x551f);
+        assert_eq!(USBDEVFS_CONNINFO_EX, 0x8018_5520);
         assert_eq!(std::mem::size_of::<usbdevfs_urb>(), 56);
     }
 }

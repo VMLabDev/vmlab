@@ -18,11 +18,11 @@
 //! One `smbd` serves one machine ([`super::LabSmb`]). Auth baseline is NTLMv2 +
 //! mandatory SMB signing. `smb1 = true` relaxes **that share**: it alone is
 //! reachable over the NT1 dialect, and only an NT1 session logs on with
-//! NTLMv1/LM, for XP/2003-era guests that never send NTLMv2 (PRD §7.5). One
+//! NTLMv1, for XP/2003-era guests that do not send NTLMv2 (PRD §7.5). One
 //! `smbd` has one protocol floor, so the dialect is on offer to the whole
 //! machine as soon as one of its shares asks for it; what keeps the
 //! relaxation to the share is in [`SmbConfig::render_conf`] — every other
-//! share turns an NT1 session away, and the NTLMv1/LM acceptance sits in a
+//! share turns an NT1 session away, and the NTLMv1 acceptance sits in a
 //! file `smbd` reads for NT1 sessions only ([`SmbConfig::nt1_conf_path`]).
 //! Signing is the one setting that cannot follow the session: `smbd` fixes
 //! it before a dialect is chosen, so the server of a machine with an `smb1`
@@ -181,7 +181,7 @@ pub struct SmbConfig {
     /// True if any share opted into smb1 — lowers the protocol floor and
     /// the signing demand of the whole instance (a single `smbd` has one of
     /// each). Every share that did not opt in then refuses an NT1 session,
-    /// and NTLMv1/LM is accepted from NT1 sessions only.
+    /// and NTLMv1 is accepted from NT1 sessions only.
     pub any_smb1: bool,
 }
 
@@ -208,18 +208,11 @@ impl SmbConfig {
         self.lab_dir.join(format!("smb.{NT1}.conf"))
     }
 
-    /// The text of [`Self::nt1_conf_path`]: what an XP/2003-era client needs
-    /// to log on, since it sends NTLMv1 or LM and never NTLMv2. `None` when
-    /// no share asks for `smb1`.
+    /// Permit NTLMv1 for XP/2003-era clients only when a share asks for `smb1`.
+    /// The generated 24-character password has no LM hash.
     pub fn render_nt1_conf(&self) -> Option<String> {
-        self.any_smb1.then(|| {
-            [
-                "    ntlm auth = ntlmv1-permitted\n",
-                "    lanman auth = yes\n",
-                "    client lanman auth = yes\n",
-            ]
-            .concat()
-        })
+        self.any_smb1
+            .then(|| "    ntlm auth = ntlmv1-permitted\n".to_owned())
     }
 
     /// Render the `smb.conf`. Every directive is annotated below; the key
@@ -346,7 +339,7 @@ impl SmbConfig {
         out.push_str("    smb1 unix extensions = no\n");
         out.push_str("    smb3 unix extensions = no\n");
         if self.any_smb1 {
-            // XP/2003 send NTLMv1/LM only. smbd reads its configuration
+            // XP/2003 may send NTLMv1. smbd reads its configuration
             // again once a session has negotiated its dialect, with `%R` as
             // that dialect, so the acceptance in `smb.NT1.conf` holds for
             // NT1 sessions and no other; the file a newer dialect names does
@@ -375,6 +368,10 @@ impl SmbConfig {
         for s in &self.shares {
             out.push_str(&format!("[{}]\n", s.name));
             out.push_str(&format!("    path = {}\n", s.host_path.display()));
+            // Give Windows short aliases for illegal names. Keep native
+            // case lookup for clients that request it (smb.md N10).
+            out.push_str("    mangled names = illegal\n");
+            out.push_str("    case sensitive = auto\n");
             out.push_str(&format!(
                 "    read only = {}\n",
                 if s.readonly { "yes" } else { "no" }
@@ -481,11 +478,20 @@ pub fn share_name_problem(name: &str) -> Option<String> {
 }
 
 /// Why `host` cannot be a share's host path in `smb.conf`, or `None`. A line
-/// break would end the `path =` line. Samba expands percent variables.
+/// break would end the `path =` line. Samba expands percent variables,
+/// strips surrounding whitespace and continues a line ending in `\`.
 pub fn share_host_problem(host: &Path, may_use_smb: bool) -> Option<String> {
     let text = host.to_string_lossy();
     if text.contains(['\n', '\r']) {
         Some(format!("the host path {text:?} holds a line break"))
+    } else if may_use_smb && text.trim() != text {
+        Some(format!(
+            "the host path {text:?} has leading or trailing whitespace that Samba can strip"
+        ))
+    } else if may_use_smb && text.ends_with('\\') {
+        Some(format!(
+            "the host path {text:?} ends in a backslash, which continues the line in smb.conf"
+        ))
     } else if may_use_smb && text.contains('%') {
         Some(format!(
             "the host path {text:?} contains %, which Samba uses for variable expansion"
@@ -496,21 +502,9 @@ pub fn share_host_problem(host: &Path, may_use_smb: bool) -> Option<String> {
 }
 
 /// Why `dir`, one of the server's own directories (`what` names it), cannot
-/// be written into `smb.conf`'s `[global]`, or `None`. The same two faults as
-/// [`share_host_problem`]: a line break ends the line, and Samba expands a
-/// `%` in `include`, `log file` and the state paths.
+/// be written into `smb.conf`'s `[global]`, or `None`.
 fn server_dir_problem(dir: &Path, what: &str) -> Option<String> {
-    let text = dir.to_string_lossy();
-    if text.contains(['\n', '\r']) {
-        Some(format!("{what} {text:?} holds a line break"))
-    } else if text.contains('%') {
-        Some(format!(
-            "{what} {text:?} contains %, which Samba uses for variable expansion; \
-             move the lab to a path without one"
-        ))
-    } else {
-        None
-    }
+    share_host_problem(dir, true).map(|reason| format!("{what}: {reason}"))
 }
 
 /// Why the directory `host` cannot be shared given that `state` is one of
@@ -790,8 +784,7 @@ mod tests {
         assert!(legacy.contains("server min protocol = NT1"));
         // signing relaxed for smb1
         assert!(legacy.contains("server signing = auto"));
-        // NTLMv1 and LM for NT1 sessions only, from the file smbd reads for
-        // them; every share here is smb1, so none turns NT1 away.
+        // Only NT1 sessions get the NTLMv1 override. All shares here allow NT1.
         assert!(legacy.contains("ntlm auth = ntlmv2-only"));
         assert!(legacy.contains("include = /labroot/.vmlab/smb/smb.%R.conf\n"));
         assert!(!legacy.contains("preexec"));
@@ -800,8 +793,7 @@ mod tests {
             PathBuf::from("/labroot/.vmlab/smb/smb.NT1.conf")
         );
         let nt1 = cfg(true).render_nt1_conf().unwrap();
-        assert!(nt1.contains("ntlm auth = ntlmv1-permitted"));
-        assert!(nt1.contains("lanman auth = yes"));
+        assert_eq!(nt1.trim(), "ntlm auth = ntlmv1-permitted");
     }
 
     /// The text of one share's section in a rendered `smb.conf`.
@@ -918,6 +910,32 @@ mod tests {
                 "{conf}"
             );
         }
+    }
+
+    #[test]
+    fn windows_name_handling_is_explicit_on_each_share() {
+        let config = mixed();
+        let conf = config.render_conf().unwrap();
+        for share in &config.shares {
+            let body = section(&conf, &share.name);
+            assert!(body.contains("mangled names = illegal"));
+            assert!(body.contains("case sensitive = auto"));
+        }
+    }
+
+    #[test]
+    fn samba_cannot_trim_or_continue_a_host_path() {
+        let mut config = cfg(false);
+        for path in [" /src", "/src ", "/src\t", "/src\\"] {
+            config.shares[0].host_path = PathBuf::from(path);
+            let refusal = config.render_conf().unwrap_err();
+            assert_eq!(refusal.name, "src");
+            assert!(refusal.reason.contains(&format!("{path:?}")));
+            assert!(share_host_problem(Path::new(path), false).is_none());
+        }
+        config.shares[0].host_path = PathBuf::from("/src tree/");
+        let conf = config.render_conf().unwrap();
+        assert!(conf.contains("path = /src tree/\n"));
     }
 
     #[test]
