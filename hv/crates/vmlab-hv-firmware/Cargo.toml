@@ -28,3 +28,20 @@ workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+
+# These tests drive the fw_cfg device.
+[[test]]
+name = "acpi"
+required-features = ["devices"]
+
+[[test]]
+name = "fw_cfg"
+required-features = ["devices"]
+
+[[test]]
+name = "pc"
+required-features = ["devices"]
+
+[[test]]
+name = "virt_hwref"
+required-features = ["devices"]
