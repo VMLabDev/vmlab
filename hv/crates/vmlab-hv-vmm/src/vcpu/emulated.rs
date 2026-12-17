@@ -266,6 +266,16 @@ impl EmulatedVcpu {
         }
         cpu.clock = clock;
         cpu.lines = Some(shared);
+        // The guest trace of a debug run (card MC6b).
+        if let Some(spec) = crate::guest_trace::spec() {
+            let trace = crate::guest_trace::Trace::new(spec.clone(), crate::guest_trace::regions());
+            match cpu.set_trace(Some(trace)) {
+                Ok(()) => log::info!(
+                    "vcpu {id}: the guest trace is on: one block per dispatch, every access kept"
+                ),
+                Err(error) => log::warn!("vcpu {id}: the guest trace does not start: {error}"),
+            }
+        }
         if std::env::var_os("VMLAB_HV_BOOT_BLOCK_COUNTS").is_some() {
             cpu.block_counts = Some(Default::default());
         }
@@ -532,6 +542,13 @@ impl EmulatedVcpu {
         }
     }
 
+    /// The lines of the guest trace (card MC6b), to the log of the run.
+    fn log_trace(&mut self) {
+        for line in self.cpu.take_trace_reports() {
+            log::warn!("vcpu {}: guest trace: {line}", self.id);
+        }
+    }
+
     fn log_unknown(&mut self) {
         if self.cpu.unknown.len() == self.logged {
             return;
@@ -561,6 +578,7 @@ impl EmulatedVcpu {
         CURRENT.with(|current| current.set(None));
         self.drive_timer();
         self.log_unknown();
+        self.log_trace();
         match result {
             Ok(()) | Err(Stop::Halt | Stop::WaitEvent | Stop::Budget) => Ok(()),
             Err(Stop::Hypercall {
@@ -737,6 +755,7 @@ impl VcpuBackend for EmulatedVcpu {
         }
         self.drive_timer();
         self.log_unknown();
+        self.log_trace();
         self.log_jit();
         if matches!(stop, Stop::Budget)
             && let Some(windows) = &mut self.windows

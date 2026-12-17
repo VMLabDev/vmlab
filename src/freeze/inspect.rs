@@ -207,6 +207,8 @@ pub struct GenerationStatus {
     pub machines: Vec<String>,
     /// Whether `worktree.json` names it: what a worktree's next `up` clones.
     pub newest: bool,
+    /// Only generation 1 came from the archive, even after a later freeze.
+    pub imported: bool,
     /// The worktree lab roots with a disk whose newest generation is this.
     pub worktrees: Vec<PathBuf>,
 }
@@ -255,6 +257,8 @@ pub async fn status(root: &Path) -> Result<FreezeStatus> {
                 }),
                 machines,
                 newest: config.as_ref().is_some_and(|c| c.generation == g),
+                imported: g == super::base::IMPORTED_GENERATION
+                    && config.as_ref().is_some_and(|c| c.imported),
                 worktrees: deps
                     .iter()
                     .filter(|d| d.generations().contains(&g))
