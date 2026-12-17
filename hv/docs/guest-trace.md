@@ -47,7 +47,9 @@ rings before it runs. A panic's text names its caller, the return address
 of the call to `panic`: the call is the last instruction of a block, so
 `at=<caller less 4>` with a `span` of some tens of bytes matches the block
 that calls. With `at`, an exception writes the rings only when the spec
-also gives `class`, `far` or `pc`.
+also gives `class`, `far` or `pc`. (The panic of that kernel does trap
+later, inside `panic`, with an undefined instruction, class `0x00`, and
+not with a `BRK`: `class=0` catches that, a little after the call.)
 
 Examples:
 
