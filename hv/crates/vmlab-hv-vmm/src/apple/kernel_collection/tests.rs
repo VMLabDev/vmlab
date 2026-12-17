@@ -122,7 +122,8 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
         let loaded = load(&stage, trust_at);
         assert_eq!(loaded, region.as_slice());
         let modules = trust_cache::modules(loaded, trust_size as usize).unwrap();
-        assert_eq!(modules, [8..loaded.len()]);
+        assert_eq!(modules.len(), 1);
+        assert_eq!(modules[0], 8..loaded.len());
         assert_eq!(&loaded[modules[0].clone()], trust.as_slice());
         assert_eq!(
             trust_cache::module_len(&loaded[modules[0].clone()]).unwrap(),

@@ -14,7 +14,8 @@ fn one_module_follows_a_table_of_one_offset() {
     assert_eq!(&bytes[4..8], 8u32.to_le_bytes());
     assert_eq!(&bytes[8..], module.as_slice());
     let found = modules(&bytes, bytes.len()).unwrap();
-    assert_eq!(found, [8..bytes.len()]);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0], 8..bytes.len());
     // The loader of the module gets the bytes to the end of the region and
     // finds the module whole in them.
     assert_eq!(module_len(&bytes[found[0].clone()]).unwrap(), module.len());
