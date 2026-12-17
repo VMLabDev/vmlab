@@ -462,7 +462,7 @@ The attach sends `device_add` of `usb-host` on `usbx.0` with the id `usbhost-<po
 
 **Tracking is runtime only.** The lab daemon tracks attachments per VM in memory; nothing is persisted. A VM stop releases everything it held, with no per-device event — `vm.stopped` says it. Each attach and detach emits `usb.attached` / `usb.detached` carrying `vm`, `port`, `id` (`vid:pid`), `product` and `qdev_id`; a detach vmlab made on its own adds `reason`: `unplugged` or `restore`.
 
-**Return on exit.** On `quit`, guest power-off or a handled termination signal, vmlab-hv detaches the remaining host devices and attempts to reconnect their host drivers before exit, even if a control connection still holds the VM open.
+**Return on detach and exit.** On `quit`, guest power-off or a handled termination signal, vmlab-hv detaches the remaining host devices before exit, even if a control connection still holds the VM open. Detach releases the claimed interfaces, attempts a device reset, restores the original nonzero configuration if changed and requests reconnection only for interfaces that had drivers. A reset cannot undo persistent writes, including firmware changes.
 
 **Unplugged from the host.** QEMU keeps a `usb-host` device whose host device left: it detaches from the guest's bus, waits for a match to reappear, and emits no QMP event either way. So while any device is attached the lab daemon reads sysfs every 2 seconds, and an attachment whose port is empty, or holds a device with a different device number (a replug), is removed with `device_del` and reported as `usb.detached` with `reason = "unplugged"`. The watch stops once nothing is attached.
 
@@ -3451,7 +3451,8 @@ no `vm.stopped`, no second `vm.ready`, and a script waiting with
 the old agent and clears the VM's readiness, which returns once the rebooted
 guest's agent answers the handshake; a recording carries on across it. A Windows clone
 reboots through sysprep's specialize pass and its first-boot provision on
-every first start.
+every first start. On x86, an in-place reset keeps the configured CPU model
+and restores the power-on control registers, including CR4.
 
 **Display.** A VM on vmlab-hv has no QMP: its framebuffer and input are
 vmlab-hv's native frame protocol on `display.sock` in the machine's runtime
