@@ -2,10 +2,13 @@
 round trip through a local OCI registry."""
 
 import json
+import os
 import re
 import shutil
+from contextlib import closing
 
 from harness import E2E, WORK, ScenarioFailed
+from scenarios.peers import Subscriber
 
 REF = "x86_64/e2e-alpine"
 REGISTRY = "localhost:5000/e2e/e2e-alpine"
@@ -50,10 +53,14 @@ def rm_all(h, name: str) -> bool:
     return bool(found)
 
 
-def built_event(h, name: str) -> bool:
-    """The build lab's own event log carries `template.built`."""
-    r = h.vmlab("logs", f"build-x86_64-{name}", "-n", "500", "-o", "jsonl", check=False)
-    return "template.built" in r.out
+def built_event(sub: Subscriber) -> bool:
+    """The supervisor forwards the base install with its synthetic lab identity."""
+    return any(
+        msg["event"] == "template.built"
+        and msg["data"].get("lab") == "build-x86_64-e2e-alpine"
+        and msg["data"].get("data") == {"arch": "x86_64", "name": "e2e-alpine", "version": "1.0.0"}
+        for msg in sub.events
+    )
 
 
 # Alpine's BIOS cloud image, for a run whose VMs boot SeaBIOS (vmlab-hv from
@@ -93,11 +100,14 @@ def run(h):
 
     # A clean store, so the build is exercised rather than found.
     rm_all(h, "e2e-alpine")
-    built = h.vmlab("template", "build", "--version", "1.0.0", cwd=src, timeout=900, check=False)
-    if not h.ok("template.build.qcow2", built.code == 0 and has(h, "e2e-alpine"), built.text.strip()[-300:]):
-        raise ScenarioFailed("the e2e template did not build; every later scenario needs it")
+    with closing(Subscriber(os.environ["XDG_RUNTIME_DIR"] + "/vmlab/vmlabd.sock")) as sub:
+        built = h.vmlab("template", "build", "--version", "1.0.0", cwd=src, timeout=900, check=False)
+        if not h.ok("template.build.qcow2", built.code == 0 and has(h, "e2e-alpine"), built.text.strip()[-300:]):
+            raise ScenarioFailed("the e2e template did not build; every later scenario needs it")
+        h.check("template.event", lambda: h.wait_until(
+            lambda: built_event(sub), timeout=5, what="template.built on the supervisor stream"
+        ))
     h.check("template.list", lambda: has(h, "e2e-alpine"))
-    h.check("template.event", lambda: built_event(h, "e2e-alpine"), "the build lab logged template.built")
 
     # Layered on the first, with one provision.
     layered = WORK / "template-layered"

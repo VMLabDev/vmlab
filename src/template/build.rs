@@ -80,10 +80,7 @@ impl BuildMachine {
 /// served, and with `None` once neither is any longer.
 pub type Inspectable = Arc<dyn Fn(Option<&BuildMachine>) + Send + Sync>;
 
-/// Called for every structured event the synthetic build lab emits whose
-/// kind starts with `playbook.` — the config-weave step stream (§10.4). The
-/// supervisor forwards these as `template.op.step` so build UIs can render
-/// per-step progress instead of opaque log lines.
+/// Receives playbook progress (§10.4) and `template.built` for each install.
 pub type BuildEvent = Arc<dyn Fn(crate::proto::Event) + Send + Sync>;
 
 /// Asked before a variant's overlay is replaced (§6.6): why the given disks
@@ -656,7 +653,6 @@ async fn build_variant(
     if control.cancel.is_cancelled() {
         bail!("build cancelled");
     }
-    let events = runtime.events.clone();
     drop(inspection);
     drop(runtime);
 
@@ -706,13 +702,7 @@ async fn build_variant(
         &control.cancel,
     )
     .context("installing the variant into the store")?;
-    events.emit(
-        "template.built",
-        serde_json::json!({
-            "arch": base.meta.arch, "name": base.meta.name, "version": base.meta.version,
-            "variant": v.name,
-        }),
-    );
+    notify_built(control, lab_name, &base.meta, Some(&v.name));
     Ok(())
 }
 
@@ -805,6 +795,21 @@ fn variant_meta(v: &TemplateVariantDef, image: VariantImage) -> super::meta::Var
         tsc: v.tsc,
         accel: v.accel,
     }
+}
+
+/// Report the install synchronously so the supervisor's terminal operation
+/// event cannot overtake it on the asynchronous playbook bridge.
+fn notify_built(control: &BuildControl, lab: &str, meta: &TemplateMeta, variant: Option<&str>) {
+    let Some(on_event) = &control.on_event else {
+        return;
+    };
+    let mut data = serde_json::json!({
+        "arch": meta.arch, "name": meta.name, "version": meta.version,
+    });
+    if let Some(name) = variant {
+        data["variant"] = name.into();
+    }
+    on_event(crate::proto::Event::new("template.built", lab, data));
 }
 
 /// Forward the synthetic build lab's `playbook.*` events — config-weave's
@@ -1547,8 +1552,7 @@ async fn run_build(
     }
 
     // Free the build runtime's sockets/watchers before any verification
-    // boot reuses the same lab dirs; keep the event log for the final emit.
-    let events = runtime.events.clone();
+    // boot reuses the same lab dirs.
     drop(inspection);
     drop(runtime);
 
@@ -1633,12 +1637,7 @@ async fn run_build(
         "installed {}/{}@{}\n",
         meta.arch, meta.name, meta.version
     ));
-    events.emit(
-        "template.built",
-        serde_json::json!({
-            "arch": meta.arch, "name": meta.name, "version": meta.version,
-        }),
-    );
+    notify_built(run.control, &lab_name, &meta, None);
     Ok(meta)
 }
 
