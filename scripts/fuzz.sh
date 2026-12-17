@@ -12,8 +12,8 @@ python3 "$root/scripts/fuzz-seeds.py" "$out"
 # FUZZ_TARGETS narrows the run to some targets, for a long run of one, and
 # FUZZ_ARGS adds libFuzzer arguments (`-fork=1 -ignore_crashes=1` keeps a long
 # run going past its first crash).
-for target in ${FUZZ_TARGETS:-qcow2 hv_proto agent_proto agent_records vnet_offload net_frame oci_document archive raspi_stage apple_boot_set apple_agx apple_agx_shaders apple_agx_vdm apple_agx_cdm apple_agx_texture apple_agx_probe_set apple_apfs apple_gpt apple_udif apple_decmpfs rfb_client record_core ahci ide virtio_blk snapshot_format device_state x11_setup nat_tcp legacy_agent}; do
-    case "$target" in qcow2|hv_proto|agent_proto|agent_records|vnet_offload|net_frame|oci_document|archive|raspi_stage|apple_boot_set|apple_agx|apple_agx_shaders|apple_agx_vdm|apple_agx_cdm|apple_agx_texture|apple_agx_probe_set|apple_apfs|apple_gpt|apple_udif|apple_decmpfs|rfb_client|record_core|ahci|ide|virtio_blk|snapshot_format|device_state|x11_setup|nat_tcp|legacy_agent|fuse) ;; *) printf 'unknown fuzz target: %s\n' "$target" >&2; exit 2;; esac
+for target in ${FUZZ_TARGETS:-qcow2 hv_proto agent_proto agent_records vnet_offload net_frame oci_document archive raspi_stage apple_boot_set apple_agx apple_agx_shaders apple_agx_vdm apple_agx_cdm apple_agx_texture apple_agx_probe_set apple_apfs apple_gpt apple_udif apple_decmpfs rfb_client record_core ahci ide virtio_blk snapshot_format device_state x11_setup nat_tcp legacy_agent xhci uhci e1000 virtio_gpu}; do
+    case "$target" in qcow2|hv_proto|agent_proto|agent_records|vnet_offload|net_frame|oci_document|archive|raspi_stage|apple_boot_set|apple_agx|apple_agx_shaders|apple_agx_vdm|apple_agx_cdm|apple_agx_texture|apple_agx_probe_set|apple_apfs|apple_gpt|apple_udif|apple_decmpfs|rfb_client|record_core|ahci|ide|virtio_blk|snapshot_format|device_state|x11_setup|nat_tcp|legacy_agent|xhci|uhci|e1000|virtio_gpu|fuse) ;; *) printf 'unknown fuzz target: %s\n' "$target" >&2; exit 2;; esac
     crate=$root/fuzz
     case "$target" in
         agent_proto|agent_records) crate=$root/guest/agent-proto/fuzz;;
