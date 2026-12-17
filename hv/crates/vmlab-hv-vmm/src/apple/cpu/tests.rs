@@ -1085,7 +1085,8 @@ mod p2 {
         #[test]
         fn the_guarded_level_of_el2_writes_the_sprr_permissions_past_the_locks() {
             use vmlab_hv_tcg_aarch64::gxf::{
-                GENTER, GEXIT, GXF_CONFIG_EL1, GXF_ENTER_EL1, SPRR_CONFIG_EL1, SPRR_PERM_EL1, config,
+                GENTER, GEXIT, GXF_CONFIG_EL1, GXF_ENTER_EL1, SPRR_CONFIG_EL1, SPRR_PERM_EL1,
+                config,
             };
             const SECOND: u64 = 0xfedc_ba98_7654_3210;
             #[rustfmt::skip]

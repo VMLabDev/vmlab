@@ -1305,3 +1305,329 @@ PPL and its panic), `osfmk/arm64/machine_routines.c`
 (`machine_lockdown`) and `osfmk/arm/pmap/pmap.c` (`pmap_lockdown_ppl`).
 T4: `arch/arm64/include/asm/apple_m1_pmu.h` of the Asahi Linux tree.
 Nothing was copied.
+
+# MC6f: the refused PPL call is a dropped write of `SPRR_PERM_EL1`, and the next stop (MC6e Q10)
+
+The report of card #2715. MC6e's next stop was the kernel's panic
+`ppl_dispatch: failed due to bad arguments/state` at about 3.6 s. This
+card lists what the open source says can print that text, names the check
+that refused by a trace, finds the cause in our model, changes the model,
+and boots the 13.5 image past the call on a scratch build. Every
+*measured* fact is from helios on 2026-12-18, as the account vmlab, by
+the checklist F5, in the work folder `b2715`, with the boot set and the
+description of MC6.
+
+By V6 and MD10 this section holds names, encodings, bit and field
+numbers, counts, offsets and lines of the kernel's own output. It holds
+no value of a register. No Apple binary was disassembled or changed (MD2,
+MD3). The trace gives block addresses, loads, stores and the registers at
+a block start. No word of the guest's code was read.
+
+**The scratch builds.** A detached worktree under `b2715/src`, never
+pushed and removed after the last run. Two changes that are not in this
+card's commits: E4 of MC6c, used for `BNCH` of 48 bytes of zeros in
+`/chosen/manifest-properties` (kept as `b2715/scratch.diff`, 24 lines),
+and S1, one line on stderr for every access of a register of SPRR and GXF
+that the core answers (its name, the level, the side, whether it is a
+write, and the values, which stay on helios. Kept as
+`b2715/tools/patch1.py`). Q8 is still the operator's.
+
+## The result in short
+
+- **F1. The check that refuses is the one that the open source leaves
+  out.** The entry code of the PPL compares two registers, `x14` and
+  `x21`, before it looks at the request number or the state of the CPU.
+  In the published file an `#error` line stands where the two are
+  loaded. At the refusal they differ in the 4-bit fields 1 and 8 and are
+  equal in the other fourteen.
+- **F2. One of the two is `SPRR_PERM_EL1` as the model holds it, the
+  other is the value that the kernel wrote to `SPRR_PERM_EL1` in the
+  guarded level.** The model had dropped that write.
+- **F3. The cause is ours.** The model treated bit 5 of `SPRR_CONFIG_EL1`
+  as a lock against every write of the permission register, a choice of
+  `asahi:Z18` with the mark D. The kernel sets the bits 1, 4 and 5 from
+  EL2 early in its start and writes `SPRR_PERM_EL1` in GL2 later. So on
+  the chip the bit does not stop a write from the guarded level.
+- **F4. The change.** A lock bit of `SPRR_CONFIG_EL1` now holds against a
+  write from the normal level only. Two tests on code of our own.
+- **F5. The call passes.** On the scratch build the guarded write is
+  kept, 31 entries of the guarded level read the register, and no PPL
+  call is refused.
+- **F6. The next stop is a panic of AppleSEPManager** at about 3.52 s of
+  kernel time: `REQUIRE fail: rom_endpoint == response.endpoint`, in the
+  invalidation of the SIO HMAC. The machine has no SEP (Q12).
+
+## What the open source says can print the text
+
+T3, `osfmk/arm64/locore.s` of `xnu-8796.141.3`. The text is at two
+places, and before each stands a list of conditions.
+
+| Code | Where | The condition that refuses |
+|---|---|---|
+| K1 | `ppl_bootstrap_dispatch`, the path of a PPL call before `pmap_lockdown_ppl`: the call runs the handler directly, with no entry into the guarded level | the request number is not below the count of requests |
+| K2 | `ppl_trampoline_start`, the entry of a PPL call after the lockdown | `x14` is not `x21`. The lines that load the two are replaced by `#error "XPRR configuration error"` |
+| K3 | the same, next | the request number is not below the count of requests |
+| K4 | the same, after the per-CPU data is found | the state of the PPL of this CPU is "kernel" and the caller's claim in `w10` is not "kernel" |
+| K5 | the same | the state is "dispatch": a call from inside the PPL. It also puts the kernel's stack pointer back |
+| K6 | the same | the state is none of "kernel", "dispatch" and "exception" |
+| K7 | the same | the state is "exception" and the claim in `w10` is not "exception" |
+
+K2 to K7 do not panic at once. They set the exit code "bad call", leave
+the guarded level, and the code after the exit, back in the caller's
+frame, prints the text. K1 is the only check of a call before the
+lockdown, which is why the PPL work before 3.6 s passed: by the same file
+and `osfmk/arm/pmap/pmap.c` the first calls after `pmap_lockdown_ppl` are
+the first that enter the guarded level through this code.
+
+## The trace
+
+Three runs of the scratch build of `ae5ed81e6` with E4, stop mode on,
+each 200 to 240 s of host time under the trace.
+
+| Run | Trace | Result |
+|---|---|---|
+| t1 | `class=0,blocks=60000,loads=100000,stores=40000`: the trap inside `panic` | the path from the caller to the panic, 66 blocks |
+| t2 | `at=__TEXT_EXEC+0x7e80e4,span=0xe4,count=64`: every block start of the first 0xe4 bytes of the entry | 3 triggers in each boot: the registers at three block starts |
+| t3 | as t2, with S1 | the same, with the accesses of the SPRR and GXF registers |
+
+**The path (t1).** Offsets are against `__TEXT_EXEC`.
+
+| Blocks | Start | What |
+|---|---|---|
+| 1 | `+0x177604` | the block that ends in the call, 4 loads. The panic's caller is `+0x177644` |
+| 1 | `+0x14910` | a branch to the enter stub |
+| 13 | `+0x7e94` to `+0x7f0c` | the enter stub: 3 stores and 2 loads in its first block, none after. The last block ends in `genter` |
+| 9 | `+0x7e8000`, `+0x7e8024`, `+0x7e80e4`, `+0x7e8128` to `+0x7e814c` | the guarded level. No load and no store in any of the nine |
+| 9 | `+0x7f14` to `+0x7f94` | back in the stub after `gexit`: 5 loads, 1 store, then the branch to `panic` |
+| 33 | `+0x7d2510` on | `panic`, to its trap at `+0x56954` |
+
+The guarded level makes no load. K4 to K7 need a load of the state of the
+CPU, so they are out. Left are K2 and K3.
+
+**The registers (t2).** At the start of the third block, `+0x7e80e4`,
+which K2 and K3 branch to: `x14` is not `x21`. They differ in the fields
+1 and 8 of sixteen fields of 4 bits. `x15` is a small number and `w10` is
+below 8. At the start of the second block, `+0x7e8024`, the two differ in
+the same two fields, and between the two block starts field 9 of both
+changes in the same way. So the comparison is in the second block, after
+both operands lose one field, and it is K2. Whether K3 would pass was not
+measured: the code does not reach it. The second boot of each run (the
+kernel reboots after the panic) gives the same three triggers.
+
+**The registers behind the operands (t3).** S1 gives every access of the
+core's SPRR and GXF registers of one boot in order. Without the 9,663
+reads of `GXF_STATUS_EL1`:
+
+| No. | Register | Side | Access | In the model before this card |
+|---|---|---|---|---|
+| 1 | `SPRR_CONFIG_EL1` | EL2 | write, bit 0 | kept |
+| 2 | `SPRR_PERM_EL1` | EL2 | write | kept |
+| 3, 4 | `SPRR_CONFIG_EL1` | EL2 | write of 0, then of bit 0 | kept |
+| 5 | `SPRR_PERM_EL0` | EL2 | write | kept |
+| 6 | `SPRR_CONFIG_EL1` | EL2 | write, bits 0, 1, 3, 4, 5, 6, 7 | the model has the bits 0, 1, 4, 5 and keeps those |
+| 7 to 9 | `GXF_CONFIG_EL1` (bit 0), `GXF_ABORT_EL1`, `GXF_ENTER_EL1` | EL2 | write | kept |
+| 10 to 13 | `ASPSR_GL1` read, `GXF_ENTER_EL1`, `VBAR_GL1`, `TPIDR_GL2` written | GL2 | | kept |
+| 14 | `SPRR_PERM_EL1` | GL2 | write. It differs from the value of no. 2 in the fields 1 and 8 | **dropped**: bit 5 of the configuration is set |
+| 15 | `SPRR_CONFIG_EL1` | GL2 | write, bits 0 to 7 | dropped: bit 1 is set. The bits that the model has are the same as before |
+| 16 | `GXF_CONFIG_EL1` | GL2 | write, bits 0, 2, 3, 5 | the model has bit 0 and keeps it |
+| 17 to 26 | `ASPSR_GL1`, `ESR_GL1` twice, `SPSR_GL1`, **`SPRR_PERM_EL1`** read, `ELR_GL1`, `ASPSR_GL1` and `SPSR_GL1` written | GL2 | the entry of the refused call | |
+
+No. 1 to 6 are at the kernel's start, no. 7 to 16 at the lockdown at
+3.6 s, and no. 17 to 26 are the first PPL call through the guarded
+entry. At the start of the second block of that entry, one operand
+equals the result of the read no. 21, which is the value of no. 2, and
+the other equals the value written in no. 14 and no result of any
+access. So K2 compares `SPRR_PERM_EL1`, read in the guarded level, with
+the value that the kernel's guarded code wrote to it, and the model
+answered with the older value.
+
+## The cause
+
+`asahi:Z18` gave `SPRR_CONFIG_EL1` three lock bits by the names of T2
+(`src/cpu_regs.h`: `SPRR_CONFIG_LOCK_CONFIG` bit 1, `SPRR_CONFIG_LOCK_PERM`
+bit 4, `SPRR_CONFIG_LOCK_KERNEL_PERM` bit 5) and the rule that a set bit
+makes its register keep its value against every write. The rule had the
+mark D: T2 has the names and no code of m1n1 sets one, and T1's page
+"SPRR and GXF" lists the names and no rule.
+
+The kernel sets the three bits from EL2 at its start (no. 6) and, 3.6 s
+later, writes the permissions of EL2 in GL2 (no. 14) and checks at every
+PPL entry that the register holds that value. On the chip the write is
+kept, or no PPL call of macOS would pass. So bit 5 does not stop a write
+of `SPRR_PERM_EL1` from the guarded level. This is a fault of our model
+(HM4, P4), and no value that a public text would have to give (not ST1):
+the compared value is the guest's own write.
+
+What the trace does not say:
+
+- **A4.** Whether the bits stop a write from the normal level at all. No
+  write of a permission register from EL2 follows no. 6 in the trace.
+  The model keeps the rule there, by the names of T2.
+- **A5.** Whether the guarded level also writes past bit 1 (the
+  configuration) and bit 4 (the EL0 permissions). The model says yes:
+  one rule for the three bits (D). The write no. 15 gives no evidence,
+  since the bits that the model has do not change in it.
+- **A6.** What the bits 2, 3, 6 and 7 of `SPRR_CONFIG_EL1` and the bits
+  2, 3 and 5 of `GXF_CONFIG_EL1` do. The kernel writes them, the model
+  does not have them, and they read as 0. The kernel sets bit 2 of the
+  configuration only in GL2 (no. 15), after its last write of the
+  permissions. A lock against the guarded level would fit that order. No
+  listed text says so, and no check of the guest depends on it so far.
+
+**The oddity of MC6e** (the caller printed with the bits 63 to 47 as 0)
+showed again in run t3 and not in t1 and t2, all three with the stop mode
+on. It belongs to the refused call, which the fixed model no longer
+takes. Not explained, and not looked at further.
+
+## The change
+
+`vmlab_hv_tcg_aarch64::gxf::access`: a lock bit of `SPRR_CONFIG_EL1`
+stops a write of its register from the normal level and not from the
+guarded level. The module text has the rule and its marks under "The
+locks".
+
+| Property | Before | Now | By |
+|---|---|---|---|
+| A write of `SPRR_PERM_EL1`, `SPRR_PERM_EL12` with bit 5 set, from GL | dropped | kept | T8, the trace above (the `_EL1` name at EL2). The `_EL12` name by the same rule (D) |
+| A write of `SPRR_PERM_EL0`, `SPRR_PERM_EL02` with bit 4 set, from GL | dropped | kept | Ours (D), A5 |
+| A write of `SPRR_CONFIG_EL1` with bit 1 set, from GL | dropped | kept | Ours (D), A5 |
+| The same writes from the normal level | dropped | dropped | T2 for the names, the rule ours (D), A4 |
+
+The change turns no check of the guest off (ST5): the guest writes a
+value, the model keeps it, and the guest's own check then compares the
+true values. No new register, no new word of the snapshot.
+
+Tests:
+`the_names_reach_the_registers_of_the_level_under_their_conditions` in
+`vmlab-hv-tcg-aarch64/src/gxf.rs` (with all locks set, a write of each
+permission register and of the configuration is dropped from the normal
+level, kept from the guarded level, read back on the normal side, and
+still dropped there), and
+`the_guarded_level_of_el2_writes_the_sprr_permissions_past_the_locks` in
+`vmlab-hv-vmm/src/apple/cpu/tests.rs`: an image of our own at EL2 on each
+core type of `apple-m1` with the machine's hooks and the stop mode on,
+in the kernel's order. It turns SPRR on, writes the permissions, sets
+the locks, turns GXF on, writes the permissions from EL2 (dropped),
+enters GL2, writes them there (kept), and reads them in GL2 and after
+`gexit`. Made-up values.
+
+## The scratch runs with the change
+
+The scratch build with the change of `e1d0e51f3` in `gxf.rs`, E4 and S1.
+
+| Run | Stop mode | Result |
+|---|---|---|
+| e1 | on | 75 s. No stop line, no `ppl_dispatch` panic. A panic of AppleSEPManager at 3.525 s of kernel time |
+| e2 | off | 75 s. The same panic, at 3.517 s |
+
+In run e1 S1 has 10,058 accesses in one boot. The write no. 14 is kept.
+`SPRR_PERM_EL1` is read 31 times in the guarded level, once at each
+entry, with 31 writes of `ELR_GL1`, and no entry is refused. `TPIDR_GL2`
+is read 33 times there.
+
+The kernel log of run e1 after the three trust cache lines, with the two
+addresses left out:
+
+```
+[3.493091]: CTRR (MMU) Begin: <address> End: <address>, setting lockdown
+[3.494450]: Beginning SIO HMAC invalidation...
+[3.494796]: SIO HMAC invalidation config = 0
+[3.578204]: MACH Reboot
+```
+
+## The next stop: a panic of AppleSEPManager
+
+```
+panic(cpu 0 caller <address>): "REQUIRE fail: rom_endpoint == response.endpoint @ void invalidate_hmac_command_seprom():298:<path>/AppleSEPManager/SEPHibernation/InvalidateHmac.cpp: " @InvalidateHmac.cpp:2
+```
+
+The path of the build root in the text is left out.
+
+- **When.** `mach_absolute_time` is 3.525 s in run e1 and 3.517 s in run
+  e2. In run e1 the line of the read-only region is at 3.493 s, the two
+  lines of the SIO HMAC at 3.494 s and 3.495 s, and the reboot line at
+  3.578 s.
+- **Where.** The caller is `Kernel text exec base + 0x2a79604` in both
+  runs, with the upper bits of a kernel address. The thread is the same
+  kernel thread as in MC6e (pid 0, tid 101), now with 13 frames. The
+  panic lists 17 loaded kexts. The last started is still
+  `com.apple.AppleSystemPolicy`. Only core 0 runs.
+- **What the log of vmlab-hv has.** After the ten lines of the region
+  lock registers, one read of an address that no device decodes, in the
+  tree's node `/arm-io/sep`. Then the panic's trap and nine reads of
+  addresses of `/arm-io/pmgr` by the panic code. No stop line: a read
+  with no device is no stop of the stop mode.
+- **By the names of the text.** The kernel is past the lock of the
+  read-only region, starts to invalidate the HMAC of the SIO through the
+  SEP's boot ROM, and requires that the answer names the endpoint of the
+  ROM. Our machine has no SEP: the memory regions of the coprocessors
+  are reserved and empty (V3m, KX2), and the read of the node's address
+  gives 0. T3 does not have the kext. T1 has a page "SEP".
+
+This is not a question of the CPU model any more. It is the first place
+where the kernel needs an answer from the SEP, which the design puts
+under KX2 (no Apple firmware runs).
+
+## The rows (HM4)
+
+No new register and no new row. One rule of the core changed: the locks
+of `SPRR_CONFIG_EL1`, mark D before, now T8 for the write of
+`SPRR_PERM_EL1` from GL2 and D for the rest (A4, A5). `gxf::REGISTERS`
+has 25 names as before.
+
+## F5 step 2, and the handling of the files
+
+Before the work: `git status --porcelain` of the card's checkout was
+empty and `just ci::apple-assets` passed (38 tests). After the last run
+the scratch worktree and its build are removed, and no `vmlab-hv` of the
+work folder runs. The same two checks after the work are in the card's
+report beside `just ci::check`. The four files of the boot set (mode
+0400, in a folder of mode 0700), the five runs with their traces, the
+tools and the scratch diff stay under `/home/vmlab/src/stc/b2715`.
+
+What left helios: vmlab-hv's own log lines, block offsets against
+`__TEXT_EXEC`, counts of loads and stores, the names of the registers
+accessed with bit and field numbers and whether two values were equal,
+the lines of the kernel's log and panic text quoted above with every
+address left out, and kernel times. No value of a register left helios.
+One slip: the tool that prints the first line of a panic printed the new
+panic's line with the path of Apple's build root in it, which holds an
+identifier of the build. It is in the session of this card and is left
+out here. The tools of the work folder now cut such a path.
+
+## Questions for the operator (MC6f)
+
+- **Q8** stays open. Every step past the kext's start is still reachable
+  only with `BNCH` filled on a scratch build.
+- **Q10** is answered: the check is K2, the register is `SPRR_PERM_EL1`,
+  and the model keeps the guarded write.
+- **Q11** stays open (`TPIDR_GL1` at EL2).
+- **Q12. The SEP.** The kernel now panics where it asks the SEP's boot
+  ROM to invalidate the SIO HMAC and gets no answer. KX2 says that no
+  Apple firmware runs. The options that a card can weigh: O1, a model of
+  the SEP's mailbox that answers the boot ROM's endpoint by what T1's
+  page "SEP" and T2's tracers say. O2, find by T3 and the tree whether a
+  property or a boot argument makes the kernel skip the step on a
+  machine without one (it must not be a setting whose purpose is to turn
+  a check off, ST5). A first card of size S can trace what the kext
+  reads and sends before the panic, as MC6c did for AppleImage4, and
+  recommend.
+- **Q13. The lock bits (A4 to A6).** Whether the model should give
+  `SPRR_CONFIG_EL1` its bits 2, 3, 6 and 7 and `GXF_CONFIG_EL1` its bits
+  2, 3 and 5. No guest needs it today. It can wait for a check that
+  depends on one.
+
+## Sources read (MC6f)
+
+T3, `xnu-8796.141.3`, for facts only: `osfmk/arm64/locore.s` (the two
+places of the panic text, the entry of the PPL and its exit),
+`osfmk/arm/pmap/pmap.c` (`pmap_ppl_locked_down`, `pmap_lockdown_ppl`).
+T1: `docs/hw/cpu/sprr-gxf.md` (the lock bit names, no rule). T2, m1n1
+v1.9.9: `src/cpu_regs.h` (the three lock names), `src/gxf.c`,
+`src/memory.c` and `proxyclient/m1n1/hv/__init__.py` (none sets a lock
+bit). One text outside the list of the design was read once and nothing
+here rests on it: the article "Apple Silicon Hardware Secrets: SPRR and
+Guarded Exception Levels (GXF)" by the author of T1's page. It says that
+the PPL entry verifies the SPRR permissions and that the kernel's guarded
+start code changes the EL1 permissions before a lockdown, which agrees
+with the trace. Nothing was copied.
