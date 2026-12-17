@@ -243,7 +243,7 @@ pub struct LabRuntime {
     /// Every machine as the freeze planner compares it against the main
     /// checkout's freeze (§21.2), kept so `status` can plan again and say
     /// whether this daemon's plan still holds.
-    freeze_declared: Vec<freeze_clone::Declared>,
+    pub(super) freeze_declared: Vec<freeze_clone::Declared>,
     /// Which machines this daemon builds from the main checkout's freeze, as
     /// planned when it was built (§21.2): their MACs and image pins are the
     /// frozen ones already. A clone, once made, is marked built. Held across
@@ -802,6 +802,7 @@ impl LabRuntime {
         let (tx, _rx) = tokio::sync::broadcast::channel(64);
         let events = Arc::new(super::events::EventLog::new(&name, tx)?);
         let profiles = ProfileSet::shipped()?;
+        let declared = freeze_declared(&config, &name, &lab_local);
         let config = Arc::new(config);
         let mut set = MachineSet::default();
         for m in machines {
@@ -850,7 +851,7 @@ impl LabRuntime {
             recordings: super::record::Recordings::default(),
             usb,
             isolation,
-            freeze_declared: Vec::new(),
+            freeze_declared: declared,
             freeze: Mutex::new(None),
         }))
     }
@@ -4231,7 +4232,10 @@ impl LabRuntime {
     /// when the host directory is away (§19.6). Resolve the current declaration
     /// as far as possible so a changed path cannot inherit an old agreement.
     /// Only `workspace_of` may supply a root for starting a syncer.
-    fn ledger_workspace_of(&self, machine: &str) -> Option<crate::labd::workspace::Workspace> {
+    pub(super) fn ledger_workspace_of(
+        &self,
+        machine: &str,
+    ) -> Option<crate::labd::workspace::Workspace> {
         let dev = self
             .dev_machines()
             .into_iter()
@@ -7126,6 +7130,7 @@ lab "t" { vm "web" { template = "scratch" arch = "x86_64" } }"#,
         crate::freeze::WorktreeConfig {
             generation: 1,
             snapshot: "base".into(),
+            imported: false,
         }
         .save(&crate::paths::lab_local_dir(&main))
         .unwrap();
@@ -10924,6 +10929,276 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
         }
     }
 
+    /// The made-up template store, image cache and lab an import test runs
+    /// against (#2690): `x86_64/tiny@1.0` installed with a blank disk.
+    fn import_env(
+        root: &std::path::Path,
+    ) -> (crate::template::store::TemplateStore, PathBuf, String) {
+        use crate::template::meta::TemplateMeta;
+        let store = crate::template::store::TemplateStore::new(root.join("templates"));
+        std::fs::create_dir_all(store.root()).unwrap();
+        let staging = tempfile::tempdir_in(store.root()).unwrap().keep();
+        let disk = staging.join("disk.qcow2");
+        crate::template::qimg::tool()
+            .create_blank(&disk, crate::freeze::base::testing::VM_DISK)
+            .unwrap();
+        let sha = crate::template::store::sha256_file(&disk).unwrap();
+        let meta = TemplateMeta {
+            name: "tiny".into(),
+            arch: "x86_64".into(),
+            version: "1.0".into(),
+            profile: Some("linux".into()),
+            cpus: Some(1),
+            memory: Some(256 << 20),
+            disk: Some(crate::freeze::base::testing::VM_DISK),
+            firmware: None,
+            tpm: None,
+            secure_boot: None,
+            secure_boot_keys: None,
+            display: None,
+            cpu_model: None,
+            hyperv: None,
+            apple_smc: None,
+            input: None,
+            tsc: None,
+            accel: None,
+            board: None,
+            created: "2026-12-17T00:00:00Z".parse().unwrap(),
+            origin: None,
+            registry: None,
+            pulled_from: None,
+            sha256: Some(sha.clone()),
+            first_boot_script: None,
+            agent_version: None,
+            wscript_surface: None,
+            variants_expected: false,
+            apple_derived: false,
+            logins: Vec::new(),
+            variants: Vec::new(),
+        };
+        store.install(&staging, &meta, false).unwrap();
+        let installed = store.installed("x86_64", "tiny", "1.0").unwrap().unwrap();
+        (store, installed.disk_path, sha)
+    }
+
+    const IMPORT_LAB: &str = r#"import <vmlab.wcl>
+lab "l" {
+  vm "dc" { template = "x86_64/tiny@1.0" }
+  container "web" {
+    image = "registry.example/web:1"
+    volume { name = "shared" target = "/srv" }
+  }
+}"#;
+
+    fn kvm_host() -> crate::config::hypervisor::HostFacts {
+        crate::config::hypervisor::HostFacts {
+            arch: "x86_64".into(),
+            kvm: true,
+        }
+    }
+
+    /// An exported base installs as generation 1, marked imported, and the
+    /// main lab is built from it as a worktree lab's `up` builds a clone
+    /// (D7, #2690): the frozen disks read-only, the VM's rebound to the
+    /// local template, an overlay on each, the carried files, the volume
+    /// and the records with the archive's MACs and the freeze point alone.
+    #[tokio::test]
+    async fn a_worktree_base_imports_as_generation_one_and_builds_the_main_lab() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (store, template, sha) = import_env(&root);
+        let scratch = root.join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        let base = crate::freeze::base::testing::Base::new(&scratch, Some((&template, &sha)));
+        let archive = base.write(&scratch);
+        let sh = shared(&root.join("fakes"));
+        let lab = lab_of(
+            &root,
+            IMPORT_LAB,
+            vec![
+                FakeMachine::new("dc", MachineKind::Vm, &sh),
+                FakeMachine::new("web", MachineKind::Container, &sh),
+            ],
+        );
+        let cache = crate::oci::image::ImageCache::new(root.join("oci"));
+        let out = lab
+            .worktree_import_with(&archive, store.clone(), cache.clone(), kvm_host())
+            .await
+            .unwrap();
+        assert_eq!(out["generation"], 1);
+        assert_eq!(out["machines"], json!(["dc", "web"]));
+
+        let config = crate::freeze::WorktreeConfig::load(&lab.lab_local)
+            .unwrap()
+            .unwrap();
+        assert!(config.imported);
+        assert_eq!((config.generation, config.snapshot.as_str()), (1, "base"));
+        let generation = crate::freeze::generation_dir(&lab.lab_local, 1);
+        let frozen = generation.join("dc/disk0.qcow2");
+        assert_eq!(
+            crate::template::store::qcow2_backing_file(&frozen)
+                .unwrap()
+                .as_deref(),
+            Some(template.to_str().unwrap())
+        );
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            frozen.metadata().unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+        assert!(
+            !generation
+                .join("dc/state.json")
+                .metadata()
+                .unwrap()
+                .permissions()
+                .readonly()
+        );
+
+        let local = |name: &str| {
+            lab.freeze_declared
+                .iter()
+                .find(|d| d.name == name)
+                .unwrap()
+                .local
+                .clone()
+        };
+        let backing = |p: PathBuf| crate::template::store::qcow2_backing_file(&p).unwrap();
+        assert_eq!(
+            backing(local("dc").join("disk0.qcow2")),
+            Some(frozen.display().to_string())
+        );
+        assert_eq!(
+            backing(local("web").join("scratch.qcow2")),
+            Some(generation.join("web/scratch.qcow2").display().to_string())
+        );
+        for carried in [
+            "OVMF_VARS.fd",
+            "tpm-state/tpm2-00.permall",
+            "clone-source",
+            "firstboot.done",
+        ] {
+            assert!(local("dc").join(carried).exists(), "{carried}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(local("dc").join("freeze-generation")).unwrap(),
+            "1\n"
+        );
+        assert!(lab.lab_local.join("volumes/shared/note.txt").is_file());
+
+        let state = LabState::load(&lab.lab_local).unwrap();
+        let reduced = crate::freeze::base::testing::reduced(1, None);
+        assert_eq!(state.machines["dc"].macs, reduced.macs);
+        assert_eq!(
+            state.machines["dc"].snapshots.keys().collect::<Vec<_>>(),
+            ["base"]
+        );
+        assert_eq!(
+            state.machines["web"].image_digest.as_deref(),
+            Some(crate::freeze::base::testing::IMAGE_DIGEST)
+        );
+        let plan = super::super::isolation::decide(&root, &lab.config().lab)
+            .unwrap()
+            .expect("the lab is in a family now");
+        assert_eq!(plan.role, super::super::isolation::Role::Main);
+        assert!(
+            std::fs::read_dir(&lab.lab_local)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with(".staging-")),
+            "no staging directory is left"
+        );
+
+        // A second import finds the lab frozen and built (K2).
+        let again = lab
+            .worktree_import_with(&archive, store, cache, kvm_host())
+            .await
+            .unwrap_err();
+        let why = format!("{again:#}");
+        assert!(
+            why.contains("K2") && why.contains("frozen already"),
+            "{why}"
+        );
+    }
+
+    /// A refused import writes nothing (D7, Q2 O2a): here the lab file runs
+    /// another image, and the archive is damaged too late to matter.
+    #[tokio::test]
+    async fn a_refused_worktree_base_import_writes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (store, template, sha) = import_env(&root);
+        let scratch = root.join("scratch");
+        std::fs::create_dir(&scratch).unwrap();
+        let base = crate::freeze::base::testing::Base::new(&scratch, Some((&template, &sha)));
+        let archive = base.write(&scratch);
+        let sh = shared(&root.join("fakes"));
+        let lab = lab_of(
+            &root,
+            &IMPORT_LAB.replace("registry.example/web:1", "registry.example/web:2"),
+            vec![
+                FakeMachine::new("dc", MachineKind::Vm, &sh),
+                FakeMachine::new("web", MachineKind::Container, &sh),
+            ],
+        );
+        let cache = crate::oci::image::ImageCache::new(root.join("oci"));
+        let why = format!(
+            "{:#}",
+            lab.worktree_import_with(&archive, store.clone(), cache.clone(), kvm_host())
+                .await
+                .unwrap_err()
+        );
+        assert!(
+            why.contains("K3") && why.contains("registry.example/web:2"),
+            "{why}"
+        );
+        let nothing = |lab: &LabRuntime| {
+            assert!(
+                crate::freeze::WorktreeConfig::load(&lab.lab_local)
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(!crate::freeze::freeze_root(&lab.lab_local).exists());
+            assert!(!lab.lab_local.join("volumes").exists());
+        };
+        nothing(&lab);
+
+        // A damaged entry is refused by K8 after the unpack, and the staging
+        // directory goes with the refusal.
+        let lab = lab_of(
+            &root,
+            IMPORT_LAB,
+            vec![
+                FakeMachine::new("dc", MachineKind::Vm, &sh),
+                FakeMachine::new("web", MachineKind::Container, &sh),
+            ],
+        );
+        let mut damaged = base.clone();
+        let digests = damaged.digests();
+        damaged.file_mut("volumes/shared/note.txt")[0] ^= 1;
+        let mut entries = damaged.archive_entries();
+        *entries.last_mut().unwrap() = (
+            "digests.json".into(),
+            crate::freeze::base::testing::Entry::File(digests),
+        );
+        crate::freeze::base::testing::write_archive(&archive, &entries);
+        let why = format!(
+            "{:#}",
+            lab.worktree_import_with(&archive, store, cache, kvm_host())
+                .await
+                .unwrap_err()
+        );
+        assert!(why.contains("K8"), "{why}");
+        nothing(&lab);
+        assert!(
+            std::fs::read_dir(&lab.lab_local)
+                .unwrap()
+                .flatten()
+                .all(|e| !e.file_name().to_string_lossy().starts_with(".staging-")),
+            "the staging directory is removed"
+        );
+    }
+
     /// A worktree lab of a frozen main checkout (§21.2), built for real: the
     /// machine in the freeze is built with the frozen MACs, its record is
     /// written only when the clone is made, and the clone keeps the freeze
@@ -10999,6 +11274,7 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
         crate::freeze::WorktreeConfig {
             generation: 1,
             snapshot: "base".into(),
+            imported: false,
         }
         .save(&main_local)
         .unwrap();

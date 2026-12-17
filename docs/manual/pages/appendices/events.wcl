@@ -164,7 +164,7 @@ SRC
   h2 "Template builds and pushes"
   p <<DOC
     The supervisor emits these for `vmlab template build` and
-    `vmlab template push`. Every payload carries `template`, `arch` and
+    `vmlab template push`. Every `template.op.*` payload carries `template`, `arch` and
     `kind`, which is `build` or `push`. See
     [Templates and the store](guide_templates).
   DOC
@@ -178,7 +178,7 @@ SRC
       | "`template.op.done`" | "base, `version`" | "The build sealed that version, or the push completed." |
       | "`template.op.cancelled`" | "base; `version` for a push" | "The `vmlab template build` or `push` driving it was interrupted, and the supervisor aborted the operation." |
       | "`template.op.error`" | "base, `error`; `version` for a push" | "The build or push failed." |
-      | "`template.built`" | "`arch`, `name`, `version`" | "The template landed in the store. Emitted on the build's own synthetic lab, so it appears in that lab's history file rather than in the supervisor stream." |
+      | "`template.built`" | "`arch`, `name`, `version`, and `variant` for a variant" | "The base or variant landed in the store. The live supervisor stream identifies the synthetic build lab. Build labs keep no event history." |
 
   }
   h2 "Workspace syncer"
