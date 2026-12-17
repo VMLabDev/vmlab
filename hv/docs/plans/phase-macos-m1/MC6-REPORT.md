@@ -1964,7 +1964,9 @@ the guest's memory left helios.
   only with `BNCH` filled on a scratch build.
 - **Q12** is answered as far as a trace can: F1 to F6, and the options
   above.
-- **Q14. May the model get the SEP device of O1?** A mailbox at the
+- **Q14. May the model get the SEP device of O1?** *Answered on
+  2026-12-17 by the operator: O1 (section "MC6i" below, `DESIGN.md` S5
+  "E5").* A mailbox at the
   node's address and a boot ROM endpoint that answers the request of
   type 0x1b with type 0x7f and nothing else. Two things make it the
   operator's: the reply type comes from a pattern and from the kernel's

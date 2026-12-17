@@ -554,6 +554,41 @@ With macOS the other side is Apple's driver.
   EM1 to EM4 (ST2 for the SEP). It designs neither EO1 nor EO2 further. It
   names no setting that makes the kernel or a daemon skip a check that the
   SEP would answer (ST5).
+- **E5. The SEP device of ours, the decision (Q14 of `MC6-REPORT.md`,
+  answered O1).** On 2026-12-17 the operator answered Q14 with O1 (the
+  answer came through the overseer, mail 1800; card #2723). The model has
+  a device of our own at the first range of `/arm-io/sep`
+  (`vmlab_hv_devices::apple::sep`, `apple::map::SEP`, the part of MN18).
+  The limits of the answer:
+  - The device has the ASC's mailbox of the node, under the accesses of
+    the 13.5 kernel: each register of 64 bits as two words of 32 bits, and
+    bit 0 of the A2I control kept (MC6g F8).
+  - Its boot ROM endpoint (0xff) answers one request, the type 0x1b that
+    the kernel sends at its SIO HMAC invalidation, with the type 0x7f on
+    the same endpoint with the same tag. The reply type is ours and is
+    marked TR: an inference from the four request and reply pairs of T2
+    and from the kernel's own check on our model (MC6g F6), in no text. It
+    is true of our machine, which has no hibernation image and no key of
+    one.
+  - Every other message gets a log line with its endpoint, type and the
+    other fields of the public header, and no reply.
+  - Nothing else: no boot conversation (get status, boot TZ0, boot IMG4),
+    no endpoint discovery, no reply that says the SEP accepted its
+    firmware, no service. No SEP firmware runs (KX2). The node stays in
+    the tree (not O3).
+  - ST5 stays as it is: the device turns no check of the guest off. The
+    kernel asks the ROM to invalidate a key and requires the ROM's answer.
+
+  **How it relates to DP2.** The decision takes nothing from DP2. EO1, EO2
+  and EO4 stay open, MQ6 stays unanswered, and E4 stays: this design
+  still designs neither EO1 nor EO2. The device is the mailbox that MN18
+  and EM1 to EM4 need, with one answer more than "present and silent"
+  (EM3's first case), which the kernel needs to leave its lockdown. Its
+  log of the unanswered messages is the measurement of EM2 and EM4. If
+  DP2 ends in EO2, the device is the place where a model would be built.
+  By KX1 the one answer is a case of its own: a message that a trace
+  shows and no text explains (item 3), answered by the operator's
+  decision and not by the model's guess.
 
 ## S6. Trust caches (G6) and the disk (G7)
 
@@ -808,7 +843,7 @@ stage decides.
 | MN15 | The SMC's keys (K2) | MS3 | M | E, TR | MN14 |
 | MN16 | The disk under Apple's driver (K3) | MS3 | M | E, TR | MN14 |
 | MN17 | The quiet coprocessors (K5) | MS3 | S to M | TR | MN14 |
-| MN18 | The SEP mailbox for EM1 to EM4 (E2) | MS3 | S | TR | |
+| MN18 | The SEP mailbox for EM1 to EM4 (E2). The mailbox and the one answer of E5 are built (card #2723) | MS3 | S | TR | |
 | MN19 | The trust cache region and the RAM disk root (B1, B6a) | MS4 | M | E | MN2 |
 | MN20 | The disk composer (B6b) | MS5 | L to XL | E | MC10 |
 | MN21 | The agent for `aarch64-apple-darwin` and its transport (A4, A5) | MS5 | M | E | |
