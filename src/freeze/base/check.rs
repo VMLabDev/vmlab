@@ -41,8 +41,13 @@ pub struct LabFacts {
     pub running: Vec<String>,
     /// `.vmlab/worktree.json` exists.
     pub frozen: bool,
-    /// The machines that have a primary disk.
+    /// The machines that have a disk.
     pub with_disks: Vec<String>,
+    /// The named volumes the lab has already (`.vmlab/volumes/<name>/`).
+    /// One the archive also holds is refused under K2 (#2690): the import
+    /// would otherwise keep this lab's copy and drop the archive's in
+    /// silence, as a worktree clone keeps a volume it has.
+    pub with_volumes: Vec<String>,
     /// Free bytes on the file system of the lab's working data.
     pub free_bytes: u64,
 }
@@ -152,6 +157,7 @@ pub fn check(base_json: &[u8], facts: &ImportFacts) -> Result<Accepted, Refused>
     let manifest = BaseManifest::parse(base_json)?;
     let mut refusals = Vec::new();
     lab(&facts.lab, &mut refusals);
+    volumes(&manifest, &facts.lab, &mut refusals);
     let declared: BTreeMap<&str, &DeclaredMachine> = facts
         .declared
         .iter()
@@ -266,6 +272,29 @@ fn lab(lab: &LabFacts, out: &mut Vec<Refusal>) {
             },
         ));
     }
+}
+
+/// K2, for the named volumes the archive holds and the lab has already.
+fn volumes(manifest: &BaseManifest, lab: &LabFacts, out: &mut Vec<Refusal>) {
+    let both: Vec<&str> = manifest
+        .volumes
+        .iter()
+        .filter(|v| lab.with_volumes.contains(v))
+        .map(String::as_str)
+        .collect();
+    if both.is_empty() {
+        return;
+    }
+    out.push(Refusal {
+        check: Check::K2,
+        message: format!(
+            "the lab has named {} the archive holds too ({}); run `vmlab destroy` first, \
+             which discards {}",
+            if both.len() == 1 { "a volume" } else { "volumes" },
+            both.join(", "),
+            if both.len() == 1 { "it" } else { "them" },
+        ),
+    });
 }
 
 /// K3: the machine's declaration, when it matches the archive's.

@@ -426,6 +426,17 @@ fn k2_names_what_stands_in_the_way() {
 }
 
 #[test]
+fn k2_refuses_a_volume_the_lab_and_the_archive_both_hold() {
+    let mut f = facts();
+    f.lab.with_volumes = vec!["shared".into(), "other".into()];
+    let r = refused(&manifest(), &f);
+    assert_eq!(codes(&r), [Check::K2]);
+    let text = r.to_string();
+    assert!(text.contains("(shared)") && text.contains("vmlab destroy"), "{text}");
+    assert!(!text.contains("other"), "{text}");
+}
+
+#[test]
 fn k3_lists_every_machine_that_differs_and_names_the_commit() {
     let mut f = facts();
     f.declared.retain(|d| d.name != "web");
