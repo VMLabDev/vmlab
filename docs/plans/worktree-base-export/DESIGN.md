@@ -32,9 +32,9 @@ week.
 - F5: The guest disks hold whatever provisioning put into them: passwords,
   domain keys, host keys, TPM-sealed secrets. An export cannot remove them. The
   archive is as sensitive as the lab itself (D6, Q4).
-- F6: Not measured. The estimate for a base whose disks hold 60 GiB above their
-  templates is a 30 GiB archive and 10 to 15 minutes from export to a usable
-  lab, against 60 to 120 minutes for a rebuild. The first card measures it (C1).
+- F6: On Helios, a fresh Windows Server 2025 lab took 346.424 s to reach
+  guest readiness. Its 1.53 GiB delta produced a 1.27 GiB archive in 18.659 s
+  at zstd level 3 with four workers (C1). This measures the local write only.
 - The operator must decide six things (Q1 to Q6). The cards are C1 to C9.
 
 ## How this was done, and what was not looked at
@@ -45,9 +45,9 @@ Read: PRD §21 and §6.2, ADR-0019, `src/freeze/` (`mod.rs`, `plan.rs`),
 `src/supervisor/backing.rs`, and the export and import of
 `src/template/store.rs`.
 
-Not done: no lab was frozen and no archive was written, so every size and time
-below is an estimate with its assumption stated. The text of issue #2300 was
-not read (the sandbox has no GitHub access). The card's summary of it was used.
+C1 (#2672) measured one frozen lab on Helios. The original design used the
+card's summary of issue #2300. The example below has no domain provisioning
+and does not establish the time saved on that issue's larger lab.
 
 ## What a frozen base is on disk today
 
@@ -270,26 +270,97 @@ its identities and its TPM.
 
 ## Size and time against a rebuild
 
-Not measured (F6). The model:
+On 2026-12-17 on Helios, C1 used vmlab 0.49.0-alpha with its matching guest
+and hypervisor bundles, QEMU image tools 11.1.3 and zstd 1.5.7. The lab was
+`examples/winsrv-desktop` (one VM, four vCPUs, 8 GiB RAM) with the cached
+`x86_64/windows-server-2025@26100.1742.9` template. The optional viewer had
+no display. The guest reached readiness and the lab shut down normally.
 
-- `D` is the data the frozen disks hold above their templates, plus the
-  volumes. On the first machine it is close to `du -sh .vmlab/freeze/<n>` minus
-  the internal snapshots.
-- Archive size is `D` times the zstd ratio. For operating system and
-  application files at the default level the ratio is assumed to be 0.5.
-- Export time is `D` divided by the compressor's speed. One zstd thread at the
-  default level is assumed to take 350 MB/s. The template export uses one
-  thread today.
-- Transfer time is the archive size divided by the link speed: 110 MB/s for
-  gigabit Ethernet.
-- Import time is one pass to unpack and hash, assumed at 500 MB/s of unpacked
-  data, bounded by the disk.
+A rebuild from an empty lab directory took **346.424 s** through `up --wait`.
+Shutdown took 7.015 s, the offline snapshot 0.156 s and freeze 5.745 s,
+or **359.340 s** from the start of the build through generation 1.
 
-| `D` | Archive | Export | Transfer (1 Gbit/s) | Import | Total | Rebuild |
-|---|---|---|---|---|---|---|
-| 20 GiB | 10 GiB | 1 min | 2 min | 1 min | about 4 min | 60 to 120 min |
-| 60 GiB | 30 GiB | 3 min | 5 min | 2 min | about 10 min | 60 to 120 min |
-| 150 GiB | 75 GiB | 7 min | 12 min | 5 min | about 24 min | 60 to 120 min |
+`D` counts allocated bytes in the converted disks plus named volumes. Here
+there were no volumes. Generation 1 occupied 2,020,773,888 bytes including
+metadata and snapshots. The converted disk occupied **1,645,285,376 bytes**
+(3,213,448 blocks of 512 bytes), with a file length of 1,645,346,816 bytes.
+The level 3 archive was about 83% of `D`.
+
+| zstd level | Workers | Archive bytes | Stage (s) | tar + zstd (s) | Total write (s) |
+|---|---|---|---|---|---|
+| 1 | 1 | 1,378,872,996 | 10.880 | 0.800 | 11.680 |
+| 1 | 4 | 1,378,872,994 | 19.989 | 0.392 | 20.381 |
+| 3 | 1 | 1,366,396,708 | 20.544 | 1.453 | 21.996 |
+| 3 | 4 | 1,366,396,709 | 18.054 | 0.605 | 18.659 |
+| 6 | 1 | 1,361,099,552 | 15.245 | 2.530 | 17.774 |
+| 6 | 4 | 1,361,099,555 | 17.971 | 1.018 | 18.989 |
+
+Each row is one wall-clock run on the same freeze after a verification pass.
+Staging includes copying the machine files, conversion and the placeholder
+rebase. Four workers cut compression time at every level. Staging varied
+enough to obscure that gain in total time. The manual archive includes the
+machine files and delta. It excludes the proposed manifest, digest creation,
+transfer and import. No second host or end-to-end restore was timed.
+
+### C1 commands
+
+Run in a private directory with the release binaries on `PATH`, matching
+`VMLAB_GUEST_ASSET_DIR`, private XDG runtime, state, config and cache
+directories, and the existing template store. Set `example` to the absolute
+path of `examples/winsrv-desktop/vmlab.wcl`. The only snapshot was `base`
+and the record had no timed-out run. The single disk backed directly onto
+the template. For a longer chain the immediate backing file would be wrong.
+
+```bash
+set -eu -o pipefail
+umask 077
+export VMLAB_SKIP_UPDATES=1
+mkdir lab
+install -m600 "$example" lab/
+git init -q lab
+(
+  cd lab
+  trap 'vmlab down --force || true; vmlab daemon stop' EXIT
+  time timeout 400 vmlab up --wait
+  time vmlab down
+  time vmlab snapshot create base
+  time vmlab worktree freeze base
+  vmlab daemon stop
+  trap - EXIT
+)
+f=lab/.vmlab/freeze/1
+du -sB1 "$f"
+src=$(find "$f" -name disk0.qcow2)
+m=$(basename "$(dirname "$src")")
+backing=$(qemu-img info --output=json "$src" | jq -er '."full-backing-filename"')
+for level in 1 3 6; do
+  for threads in 1 4; do
+    dir=$PWD/run-$level-$threads
+    mkdir "$dir"
+    dst=$dir/$m/disk0.qcow2
+    time {
+      time {
+        tar -C "$f" --exclude=disk0.qcow2 --exclude=tsc-hz -cf - "$m" |
+          tar -C "$dir" -xf -
+        qemu-img convert -f qcow2 -O qcow2 -B "$backing" -F qcow2 "$src" "$dst"
+        qemu-img rebase -u -f qcow2 -F qcow2 -b template.qcow2 "$dst"
+      }
+      time tar --owner=0 --group=0 --numeric-owner -C "$dir" -cf - "$m" |
+        zstd -q -"$level" -T"$threads" -o "$dir/base.tar.zst"
+    }
+    stat -c '%s %b' "$dst"
+    stat -c '%s %a' "$dir/base.tar.zst"
+    zstd -tq "$dir/base.tar.zst"
+    test -n "$dir" && test "$dir" != / && rm -r -- "$dir"
+  done
+done
+```
+
+In the verification pass, before rebasing, `qemu-img compare -q "$src" "$dst"`
+passed and `qemu-img info --output=json "$dst"` showed no internal snapshots.
+After rebasing, `cmp` matched each timed delta to that reference. All six
+archives had mode 0600 and passed `zstd -tq`. The temporary lab, reference
+and archives were removed after use.
 
 Three limits on these numbers:
 
