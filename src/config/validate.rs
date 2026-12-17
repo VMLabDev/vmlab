@@ -2809,7 +2809,7 @@ fn valid_peer(peer: &str) -> bool {
     valid_domain(host)
 }
 
-pub(super) fn is_dns_label(name: &str) -> bool {
+pub(crate) fn is_dns_label(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 63
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')

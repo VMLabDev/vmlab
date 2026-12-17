@@ -351,6 +351,15 @@ pub const VM_TMR_FIQ_ENA: u16 = row(5, 15, 1, 3);
 /// of `cpufeature.c`, card Z12). It reads 0: no `TDS` (mark D, no open
 /// text gives the M1's value).
 pub const ICH_VTR: u16 = row(4, 12, 11, 1);
+/// `CNTVCT_ALIAS_EL0` (`S3_4_C15_C10_6`), under `apple-m1` the machine's
+/// counter as `CNTVCT_EL0` reads it: `CNTVOFF_EL2` behind outside the
+/// regime of EL2, read-only, at EL1 and EL2 (mark TR, card MC6). The
+/// source: m1n1's name for the encoding (W2, `src/cpu_regs.h`) says it is
+/// an alias of `CNTVCT_EL0`; the kernel of macOS 13.5 takes it as a time
+/// and panicked on the page's frozen value (`MS1-REPORT.md`, MS1b); the
+/// operator's answer to Q4 (O1). The row of the page keeps its place in
+/// [`super::rows::M1_ROWS`], and its stored value is never read.
+pub const CNTVCT_ALIAS: u16 = row(4, 15, 10, 6);
 const VM_TMR_FIQ_ENABLE_V: u64 = 1 << 0;
 const VM_TMR_FIQ_ENABLE_P: u64 = 1 << 1;
 
@@ -980,6 +989,19 @@ impl Cores {
                     "a read of a row that nothing wrote, whose reset value is marked D",
                 );
                 Some(0)
+            }
+            CNTVCT_ALIAS if self.model == Model::AppleM1 => {
+                // Read-only: a write is undefined, as for a stored `Ro` row.
+                if write.is_some() {
+                    return None;
+                }
+                self.touch(id, "CNTVCT_ALIAS_EL0", encoding, false);
+                let count = (self.counter)();
+                Some(if state.host() {
+                    count
+                } else {
+                    count.wrapping_sub(state.virtual_offset())
+                })
             }
             IPI_CR => {
                 self.touch(id, "IPI_CR_EL1", encoding, write.is_some());

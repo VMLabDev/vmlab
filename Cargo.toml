@@ -60,7 +60,9 @@ vmlab-hv-display = { path = "hv/crates/vmlab-hv-display" }
 vmlab-disk = { path = "hv/crates/vmlab-disk" }
 # The APFS writer and its disk composer of B6b (phase macos-m1, MN20): the
 # build of a macOS template composes its disk with it (`template::macos`).
-vmlab-hv-firmware = { path = "hv/crates/vmlab-hv-firmware" }
+# Without its `devices` feature: the fw_cfg device would pull in
+# vmlab-hv-devices and virglrenderer, which the CLI does not use.
+vmlab-hv-firmware = { path = "hv/crates/vmlab-hv-firmware", default-features = false }
 
 anyhow = "1"
 thiserror = "2"

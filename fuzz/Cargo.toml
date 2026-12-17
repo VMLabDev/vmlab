@@ -288,3 +288,10 @@ path = "fuzz_targets/virtio_gpu.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "worktree_base"
+path = "fuzz_targets/worktree_base.rs"
+test = false
+doc = false
+bench = false

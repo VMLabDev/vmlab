@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-vmlab-hv-devices.workspace = true
+vmlab-hv-devices = { workspace = true, optional = true }
 vm-memory.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -16,8 +16,32 @@ flate2.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 
+[features]
+default = ["devices"]
+# The fw_cfg device (`fw_cfg`), the one module built on vmlab-hv-devices,
+# which links virglrenderer. The vmlab CLI reads APFS and UDIF only and
+# builds without it, so a host without virglrenderer builds the CLI.
+devices = ["dep:vmlab-hv-devices"]
+
 [lints]
 workspace = true
 
 [dev-dependencies]
 tempfile = "3"
+
+# These tests drive the fw_cfg device.
+[[test]]
+name = "acpi"
+required-features = ["devices"]
+
+[[test]]
+name = "fw_cfg"
+required-features = ["devices"]
+
+[[test]]
+name = "pc"
+required-features = ["devices"]
+
+[[test]]
+name = "virt_hwref"
+required-features = ["devices"]

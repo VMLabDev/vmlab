@@ -367,7 +367,17 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
         .prefix("hv-s1-apple-macos-")
         .tempdir()
         .unwrap();
-    let boot = boot_with_tree(dir.path(), &made_up::made_up_tree(), false);
+    // The nodes of V3p as a restore image's tree has them: a made-up
+    // phandle each and nothing else (card #2684).
+    let mut tree = made_up::made_up_tree();
+    let lock_regs = adt::Node::new("lock-regs").with(
+        adt::Node::new("amcc")
+            .u32("AAPL,phandle", 0x72)
+            .with(adt::Node::new("amcc-ctrr-a").u32("AAPL,phandle", 0x71)),
+    );
+    let chosen = tree.root.at_mut("/chosen").unwrap();
+    *chosen = chosen.clone().with(lock_regs);
+    let boot = boot_with_tree(dir.path(), &tree, false);
     let mut machine = Running::start(dir.path(), boot, "apple-m1");
     let log = machine.wait_for_any(&[
         "macos test kernel: end\n",
@@ -425,6 +435,27 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
     assert_eq!(memory_map["DeviceTree"], (REGION, tree_size));
     assert_eq!(memory_map["preoslog"], (0, 0));
     assert_eq!(memory_map.len(), 6, "{memory_map:?}");
+    // V3p (card #2684): the lock-regs nodes as the reading fills them,
+    // the phandle kept, and the lock block where they point: plane 1's
+    // lower limit kept what was written before the lock and dropped the
+    // write after it, and the cache status reads the value of the fill.
+    let amcc = printed(&log, "amcc");
+    assert_eq!(get(&amcc, "aperture-count"), (4, 1));
+    assert_eq!(get(&amcc, "aperture-phys-addr"), (8, 0x2_0000_0000));
+    assert_eq!(get(&amcc, "plane-count"), (4, 4));
+    assert_eq!(get(&amcc, "plane-stride"), (4, 0x4_0000));
+    assert_eq!(get(&amcc, "cache-status-reg-value"), (4, 0));
+    assert_eq!(get(&amcc, "AAPL,phandle"), (4, 0x72));
+    assert_eq!(amcc.len(), 12, "{amcc:?}");
+    let ctrr = printed(&log, "amcc-ctrr-a");
+    assert_eq!(get(&ctrr, "lower-limit-reg-offset"), (4, 0x680));
+    assert_eq!(get(&ctrr, "lock-reg-offset"), (4, 0x68c));
+    assert_eq!(get(&ctrr, "lock-reg-value"), (4, 1));
+    assert_eq!(get(&ctrr, "page-size-shift"), (4, 14));
+    assert_eq!(ctrr.len(), 12, "{ctrr:?}");
+    assert_eq!(values["amcc_lower"], 0x111);
+    assert_eq!(values["amcc_lock"], 1);
+    assert_eq!(values["amcc_cache"], 0);
     // HM2.
     let hv_log = std::fs::read_to_string(&machine.hv_log).unwrap();
     assert!(
