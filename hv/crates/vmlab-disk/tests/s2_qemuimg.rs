@@ -1109,6 +1109,36 @@ fn s2_ops_rebase() {
     );
     qemu_check(&overlay);
 
+    // Like `qemu-img rebase -u`, an unsafe rebase needs no old backing
+    // file: an overlay naming one that is gone is rebound all the same.
+    let orphan = dir.join("orphan.qcow2");
+    ops::create_linked_clone(&base, &orphan).unwrap();
+    ops::rebase_unsafe(&orphan, "gone.qcow2", Some("qcow2")).unwrap();
+    let theirs_orphan = dir.join("theirs-orphan.qcow2");
+    std::fs::copy(&orphan, &theirs_orphan).unwrap();
+    ops::rebase_unsafe(&orphan, "base.qcow2", Some("qcow2")).unwrap();
+    qemu_img(&[
+        "rebase",
+        "-u",
+        "-F",
+        "qcow2",
+        "-b",
+        "base.qcow2",
+        &theirs_orphan.to_string_lossy(),
+    ]);
+    for image in [&orphan, &theirs_orphan] {
+        assert_eq!(
+            ops::info(image).unwrap().backing_file.as_deref(),
+            Some("base.qcow2")
+        );
+        assert!(
+            read_all(image, Format::Qcow2)[..4096]
+                .iter()
+                .all(|&b| b == 0x41)
+        );
+        qemu_check(image);
+    }
+
     // Safe rebase onto a different base keeps the visible content.
     let base2 = dir.join("base2.qcow2");
     std::fs::copy(&base, &base2).unwrap();

@@ -65,6 +65,12 @@ pub struct WorktreeConfig {
     /// The offline snapshot the newest generation was frozen at. It is the
     /// freeze point every lab of the family can restore (§21.3).
     pub snapshot: String,
+    /// The family's base came from another machine's export
+    /// (`docs/plans/worktree-base-export/DESIGN.md` D7, #2690): its guests
+    /// carry that lab's identities, so the main lab refuses a `connect {}`
+    /// peer as a worktree lab does (Q5, O5b). A later freeze keeps it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub imported: bool,
 }
 
 impl WorktreeConfig {
@@ -338,6 +344,7 @@ mod tests {
         let c = WorktreeConfig {
             generation: 2,
             snapshot: "base".into(),
+            imported: false,
         };
         c.save(tmp.path()).unwrap();
         assert_eq!(WorktreeConfig::load(tmp.path()).unwrap(), Some(c));
