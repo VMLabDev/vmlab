@@ -873,6 +873,9 @@ impl LabRuntime {
         targets: &[String],
         output: Option<&crate::scripting::OutputSink>,
     ) -> Result<()> {
+        // Not a download: a store template the store lacked at build time
+        // may be there now (#2712).
+        self.bind_store_templates(targets)?;
         // Cheap common case: nothing pending anywhere.
         if self.pulls.lock_recover().nothing_pending() {
             return Ok(());
@@ -1061,28 +1064,76 @@ impl LabRuntime {
             let resolved = version
                 .select(vm_cfg.template.variant(), Purpose::Lab)
                 .with_context(|| format!("vm \"{vm_name}\""))?;
-            let resolved_vm =
-                crate::qemu::resolve_vm(vm_cfg, Some(&resolved.meta), &self.profiles)?;
             // kind-aware: binding a downloaded template needs the concrete
             // type that holds one. Not a decision — this path only ever runs
             // for a machine whose artefact is a template.
-            self.vm(vm_name)?.set_template(super::vm::TemplateParts {
-                resolved: resolved_vm,
-                backing: Some(resolved.disk_path.clone()),
-                disk_size: None,
-                first_boot: resolved.meta.first_boot(),
-                agent_version: resolved.meta.agent_version.clone(),
-                logins: resolved.meta.logins.clone(),
-                variant: resolved.variant.clone(),
-                template_vars: crate::template::store::template_vars(&resolved.dir, &resolved.meta),
-                template_m1n1: crate::template::store::template_m1n1(&resolved.dir, &resolved.meta),
-                template_macos: crate::template::store::template_macos(
-                    &resolved.dir,
-                    &resolved.meta,
-                ),
-            });
+            self.vm(vm_name)?
+                .set_template(self.template_parts(vm_cfg, &resolved)?);
         }
         Ok(())
+    }
+
+    /// Bind its store template into each VM among `targets` (empty: every
+    /// VM) that was built while the store held none of it (#2712), or
+    /// refuse naming the template when the store still holds none.
+    fn bind_store_templates(&self, targets: &[String]) -> Result<()> {
+        let vms = self.machines.read().expect("machine set lock").vms();
+        let store = TemplateStore::new(crate::paths::template_store_dir());
+        for (name, vm) in vms {
+            if !targets.is_empty() && !targets.contains(&name) {
+                continue;
+            }
+            // A store template's VM is bound when its backing disk is set.
+            if vm.template().backing.is_some() {
+                continue;
+            }
+            let Some(from) = self
+                .machines
+                .read()
+                .expect("machine set lock")
+                .built_from(&name)
+            else {
+                continue;
+            };
+            let Some(vm_cfg) = from.lab.vms.iter().find(|v| v.name == name) else {
+                continue;
+            };
+            if !matches!(
+                vm_cfg.template,
+                crate::config::model::TemplateRef::Store { .. }
+            ) {
+                continue;
+            }
+            if machine_build::store_template_absent(vm_cfg, &store) {
+                return Err(machine_build::missing_store_template(vm_cfg));
+            }
+            let resolved = machine_build::local_template(vm_cfg, &store)
+                .with_context(|| format!("vm \"{name}\""))?
+                .context("a store template resolves to a disk")?;
+            vm.set_template(self.template_parts(vm_cfg, &resolved)?);
+            tracing::info!("{name}: bound template {} from the store", vm_cfg.template);
+        }
+        Ok(())
+    }
+
+    /// A VM's template-derived parts from the template it now resolves to.
+    fn template_parts(
+        &self,
+        vm_cfg: &crate::config::model::Vm,
+        resolved: &crate::template::store::ResolvedTemplate,
+    ) -> Result<super::vm::TemplateParts> {
+        Ok(super::vm::TemplateParts {
+            resolved: crate::qemu::resolve_vm(vm_cfg, Some(&resolved.meta), &self.profiles)?,
+            backing: Some(resolved.disk_path.clone()),
+            disk_size: None,
+            first_boot: resolved.meta.first_boot(),
+            agent_version: resolved.meta.agent_version.clone(),
+            logins: resolved.meta.logins.clone(),
+            variant: resolved.variant.clone(),
+            template_vars: crate::template::store::template_vars(&resolved.dir, &resolved.meta),
+            template_m1n1: crate::template::store::template_m1n1(&resolved.dir, &resolved.meta),
+            template_macos: crate::template::store::template_macos(&resolved.dir, &resolved.meta),
+        })
     }
 
     /// Pull one container image, pin its digest into the lab state, and bind
@@ -10947,7 +10998,7 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
             name: "tiny".into(),
             arch: "x86_64".into(),
             version: "1.0".into(),
-            profile: Some("linux".into()),
+            profile: Some("linux-generic".into()),
             cpus: Some(1),
             memory: Some(256 << 20),
             disk: Some(crate::freeze::base::testing::VM_DISK),
@@ -10995,6 +11046,100 @@ lab "l" {
             arch: "x86_64".into(),
             kvm: true,
         }
+    }
+
+    const MISSING_TEMPLATE_HELPER: &str = "VMLAB_TEST_MISSING_TEMPLATE_ROOT";
+
+    /// #2712: the lab daemon of a lab whose VM names a store template the
+    /// store lacks still starts, so `worktree import` reaches K5 and names
+    /// the template and the remedy; the VM's start refuses naming it too,
+    /// and binds it once the store holds it. The runtime reads the real
+    /// store path, so the body runs in a child with its own XDG dirs.
+    #[test]
+    fn a_lab_whose_store_template_is_missing_starts_and_its_import_names_it() {
+        let scratch = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "labd::lab::tests::missing_template_helper",
+                "--include-ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(MISSING_TEMPLATE_HELPER, scratch.path())
+            .env("XDG_RUNTIME_DIR", scratch.path().join("run"))
+            .env("XDG_STATE_HOME", scratch.path().join("state"))
+            .env("XDG_DATA_HOME", scratch.path().join("data"))
+            .env("XDG_CONFIG_HOME", scratch.path().join("config"))
+            .env("XDG_CACHE_HOME", scratch.path().join("cache"))
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && out.contains("1 passed"),
+            "helper failed:\n{out}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore = "subprocess helper for a_lab_whose_store_template_is_missing_starts_and_its_import_names_it"]
+    fn missing_template_helper() {
+        let Some(scratch) = std::env::var_os(MISSING_TEMPLATE_HELPER) else {
+            return;
+        };
+        let scratch = PathBuf::from(scratch).canonicalize().unwrap();
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            // The archive's template lives in a store of its own; the
+            // lab's store, under XDG_DATA_HOME, starts empty.
+            let elsewhere = scratch.join("elsewhere");
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            let (_, template, sha) = import_env(&elsewhere);
+            let archive =
+                crate::freeze::base::testing::Base::new(&elsewhere, Some((&template, &sha)))
+                    .write(&elsewhere);
+            let root = scratch.join("lab");
+            std::fs::create_dir_all(&root).unwrap();
+            // A container built for real needs its hardware.
+            let source = IMPORT_LAB.replace(
+                "image = \"registry.example/web:1\"",
+                "image = \"registry.example/web:1\"\n    profile = \"container\"",
+            );
+            let config =
+                crate::config::load_lab_source(&source, "<test>", &root).expect("lab source");
+            let (tx, _rx) = tokio::sync::broadcast::channel(64);
+            let events = Arc::new(super::super::events::EventLog::new("l", tx).unwrap());
+            let lab = LabRuntime::build(config, events, &ProfileSet::shipped().unwrap())
+                .await
+                .expect("the daemon starts without the template");
+
+            let err = lab.worktree_import(&archive).await.unwrap_err();
+            let text = format!("{err:#}");
+            assert!(
+                text.contains("x86_64/tiny@1.0") && text.contains("vmlab template import"),
+                "{text}"
+            );
+            assert!(
+                crate::freeze::WorktreeConfig::load(&lab.lab_local)
+                    .unwrap()
+                    .is_none()
+            );
+
+            let err = lab.ensure_pulled(&["dc".into()], None).await.unwrap_err();
+            let text = format!("{err:#}");
+            assert!(
+                text.contains("x86_64/tiny@1.0") && text.contains("vmlab template import"),
+                "{text}"
+            );
+            assert!(lab.vm("dc").unwrap().template().backing.is_none());
+
+            let (_, installed, _) = import_env(&crate::paths::data_dir());
+            lab.ensure_pulled(&["dc".into()], None).await.unwrap();
+            assert_eq!(
+                lab.vm("dc").unwrap().template().backing.as_deref(),
+                Some(installed.as_path())
+            );
+        });
     }
 
     #[tokio::test]
