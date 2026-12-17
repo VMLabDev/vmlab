@@ -2768,16 +2768,10 @@ impl super::machine::Machine for VmInstance {
 
     fn required_binaries(&self) -> Vec<String> {
         let t = self.template();
-        let mut needed: Vec<String> = crate::template::qimg::backend()
-            .required_binary()
-            .map(str::to_string)
-            .into_iter()
-            .collect();
-        needed.push(self.emulator().emulator_binary(&t.resolved.arch));
-        if t.resolved.tpm {
-            needed.push("swtpm".to_string());
-        }
-        needed
+        super::machine::boot_binaries(
+            self.emulator().emulator_binary(&t.resolved.arch),
+            t.resolved.tpm,
+        )
     }
 
     async fn state(&self) -> PowerState {

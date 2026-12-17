@@ -1,0 +1,359 @@
+//! Offline prerequisite checks. Never start a daemon, pull an image or boot a guest.
+
+use std::path::Path;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use super::validate::HostContext;
+use crate::config::{self, model::TemplateRef};
+use crate::labd::hypervisor::vmlab_hv;
+use crate::labd::playbook_vars::{SECRET_VAR_FILE_SINCE, SecretVarFile, secret_var_file_by_version};
+use crate::labd::{self, playbook};
+use crate::profiles::GuestOs;
+use crate::{paths, qemu};
+
+const MIB: u64 = 1 << 20;
+const GIB: u64 = 1 << 30;
+
+#[derive(Default)]
+struct Report {
+    lines: Vec<String>,
+    failed: bool,
+}
+
+impl Report {
+    fn check(&mut self, ok: bool, name: &str, fix: &str) {
+        self.failed |= !ok;
+        let line = if ok {
+            format!("ok: {name}")
+        } else {
+            format!("missing: {name} — {fix}")
+        };
+        self.lines.push(line.replace(['\r', '\n'], " "));
+    }
+
+    fn warn(&mut self, message: &str) {
+        self.failed = true;
+        self.lines.push(format!("warning: {message}"));
+    }
+
+    fn finish(self) -> ExitCode {
+        for line in self.lines {
+            println!("{line}");
+        }
+        ExitCode::from(u8::from(self.failed))
+    }
+}
+
+#[derive(Default)]
+struct Needs {
+    memory: u64,
+    disk: u64,
+    tpm: bool,
+    nested: bool,
+}
+
+impl Needs {
+    fn lab(file: &config::LabFile, profiles: &crate::profiles::ProfileSet, store: &crate::template::TemplateStore, dir: &Path, report: &mut Report) -> Self {
+        let mut needs = Self::default();
+        let lab = &file.lab;
+        let guest = |report: &mut Report, name: &str, os, arch: &str| {
+            if playbook::needs_binary(lab, name) {
+                let binary = playbook::weave_binary(dir, os, arch);
+                report.check(
+                    binary.is_ok(),
+                    &format!("{name} config-weave guest binary"),
+                    &binary.err().map(|e| e.to_string()).unwrap_or_default(),
+                );
+            }
+        };
+        for vm in &lab.vms {
+            let local = labd::local_template(vm, store).ok().flatten();
+            if vm.template != TemplateRef::Scratch {
+                let fix = match &vm.template {
+                    TemplateRef::Registry { .. } => format!("run vmlab pull {}", vm.name),
+                    _ => "run vmlab template import <archive> or build the template locally".into(),
+                };
+                report.check(
+                    local.is_some(),
+                    &format!("{} template {}", vm.name, vm.template),
+                    &fix,
+                );
+            }
+            let meta = local.as_ref().map(|t| &t.meta);
+            let disk = vm.disk.or_else(|| meta.and_then(|m| m.disk));
+            if disk.is_none() {
+                report.warn(&format!("{} disk size unknown — restore the template or set scratch disk size", vm.name));
+            }
+            needs.disk = needs.disk.saturating_add(disk.unwrap_or_default());
+            for extra in &vm.extra_disks {
+                needs.disk = needs.disk.saturating_add(extra.size.unwrap_or_default());
+            }
+            needs.nested |= vm.nested;
+            match qemu::resolve_vm(vm, meta, profiles) {
+                Ok(hw) => {
+                    needs.tpm |= hw.tpm;
+                    needs.memory = needs.memory.saturating_add(hw.memory);
+                    guest(report, &vm.name, hw.guest_os, &hw.arch);
+                }
+                Err(_) => {
+                    needs.memory = needs.memory.saturating_add(vm.memory.unwrap_or_default());
+                    report.warn(&format!("{} hardware unresolved — restore its template and run vmlab validate", vm.name));
+                }
+            }
+        }
+        for container in &lab.containers {
+            needs.disk = needs.disk.saturating_add(labd::container::SCRATCH_SIZE);
+            match qemu::resolve_container(container, std::env::consts::ARCH, profiles) {
+                Ok(hw) => {
+                    needs.memory = needs.memory.saturating_add(hw.memory);
+                    guest(report, &container.name, GuestOs::Linux, &hw.arch);
+                }
+                Err(_) => report.warn(&format!("{} hardware unresolved — run vmlab validate", container.name)),
+            }
+        }
+        needs
+    }
+}
+
+fn capacity(report: &mut Report, name: &str, available: Option<u64>, need: u64, fix: &str) {
+    let Some(bytes) = available else {
+        report.warn(&format!("cannot measure {name} — {fix}"));
+        return;
+    };
+    report.check(
+        bytes >= need,
+        &format!("{name} {} MiB available, {} MiB required", bytes / MIB, need.div_ceil(MIB)),
+        fix,
+    );
+}
+
+fn memory(meminfo: &str) -> Option<u64> {
+    meminfo.lines().find_map(|line| {
+        line.strip_prefix("MemAvailable:")?
+            .split_whitespace()
+            .next()?
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1024)
+    })
+}
+
+fn disk(path: &Path) -> Option<u64> {
+    let parent = path.ancestors().find(|p| p.exists())?;
+    let stat = nix::sys::statvfs::statvfs(parent).ok()?;
+    stat.blocks_available().checked_mul(stat.fragment_size())
+}
+
+#[derive(Debug, PartialEq)]
+enum Platform {
+    Linux,
+    Wsl1,
+    Wsl2,
+    Unsupported,
+}
+
+fn platform(os: &str, arch: &str, release: &str) -> Platform {
+    let release = release.to_ascii_lowercase();
+    if os != "linux" || arch != "x86_64" {
+        Platform::Unsupported
+    } else if release.contains("wsl2") || release.contains("microsoft-standard") {
+        Platform::Wsl2
+    } else if release.contains("microsoft") || release.contains("wsl") {
+        Platform::Wsl1
+    } else {
+        Platform::Linux
+    }
+}
+
+fn virtualization(report: &mut Report, host: Platform, device: bool, access: bool, nested: bool) {
+    match host {
+        Platform::Linux => report.check(true, "Linux x86_64", ""),
+        Platform::Unsupported => report.check(false, "Linux x86_64", "use Linux x86_64 or WSL2"),
+        Platform::Wsl1 => report.check(false, "WSL2 (found WSL1)", "run wsl --set-version <distro> 2 in PowerShell"),
+        Platform::Wsl2 => {
+            report.check(true, "Linux x86_64 on WSL2", "");
+            report.check(nested, "WSL2 nested virtualization", "set nestedVirtualization=true under [wsl2] in %UserProfile%\\.wslconfig, run wsl --shutdown and retry vmlab-hv --probe");
+        }
+    }
+    report.check(
+        device && access,
+        "/dev/kvm read/write",
+        if device {
+            "run sudo usermod -aG kvm $USER and log in again"
+        } else {
+            "enable hardware virtualization and load kvm_intel or kvm_amd with sudo modprobe"
+        },
+    );
+}
+
+fn weave(report: &mut Report, version: &str) {
+    let (major, minor, patch) = SECRET_VAR_FILE_SINCE;
+    report.check(
+        secret_var_file_by_version(version) == Some(SecretVarFile::Supported),
+        &format!("config-weave >= {major}.{minor}.{patch}"),
+        "install the matching release with just install in the config-weave repository",
+    );
+}
+
+fn binaries(report: &mut Report, hv: &str, tpm: bool, found: impl Fn(&str) -> bool) {
+    for bin in labd::machine::boot_binaries(hv.to_owned(), tpm) {
+        let fix = match bin.as_str() {
+            "swtpm" => "run sudo apt install swtpm",
+            "qemu-img" => "run sudo apt install qemu-utils",
+            _ => "install the matching vmlab-hv bundle and add bin/ to PATH or set host.vmlab_hv",
+        };
+        report.check(found(&bin), &bin, fix);
+    }
+}
+
+async fn version(dir: &Path) -> String {
+    let binary = playbook::weave_binary(dir, GuestOs::Linux, "x86_64")
+        .unwrap_or_else(|_| "config-weave".into());
+    let mut command = tokio::process::Command::new(binary);
+    command.arg("version").kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(10), command.output()).await {
+        Ok(Ok(out)) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ => String::new(),
+    }
+}
+
+pub(super) fn run() -> ExitCode {
+    let mut report = Report::default();
+    let Ok(cwd) = std::env::current_dir() else {
+        report.check(false, "working directory", "change to a readable directory");
+        return report.finish();
+    };
+    let root = paths::find_lab_root(&cwd).ok();
+    let ctx = HostContext::at(root.as_deref().unwrap_or(&cwd)).ok();
+    report.check(ctx.is_some(), "host configuration, profiles and state", "check ~/.config/vmlab and run vmlab validate");
+    let dir = playbook::default_bin_dir(ctx.as_ref().and_then(|c| c.host.config_weave_bin_dir.as_deref()));
+    let mut needs = Needs { memory: 2 * GIB, disk: 10 * GIB, ..Needs::default() };
+    let mut storage = cwd;
+    if let Some(root) = root {
+        storage = paths::lab_local_dir(&root);
+        if let (Ok(mut file), Some(ctx)) = (config::load_lab_root(&root), &ctx) {
+            let valid = config::validate(&file, ctx).is_empty() && crate::instance::apply(&mut file, &root).is_ok();
+            report.check(valid, "lab validation", "run vmlab validate for details");
+            needs = Needs::lab(&file, &ctx.profiles, &ctx.store, &dir, &mut report);
+        } else {
+            report.check(false, "lab configuration", "run vmlab validate and fix the reported errors");
+        }
+    }
+    let hv = ctx.as_ref().and_then(|c| c.host.vmlab_hv.as_deref()).unwrap_or(Path::new(vmlab_hv::BINARY));
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let host = platform(std::env::consts::OS, std::env::consts::ARCH, &release);
+    let Ok(rt) = super::lab::rt() else {
+        report.check(false, "probe runtime", "check process limits with ulimit -a");
+        return report.finish();
+    };
+    let nested = host == Platform::Wsl2 && rt.block_on(vmlab_hv::tsc::probe_host(hv)).ok()
+        .and_then(|out| serde_json::from_slice::<vmlab_hv_proto::host::HostFacts>(&out).ok())
+        .is_some_and(|facts| facts.kvm);
+    virtualization(&mut report, host, Path::new("/dev/kvm").exists(), qemu::cmdline::kvm_available(), nested);
+    if needs.nested && let Some(problem) = qemu::cmdline::host_nested_problem() {
+        report.warn(&problem);
+    }
+    let mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| memory(&s));
+    capacity(&mut report, "RAM", mem, needs.memory, "free memory or increase the WSL2 memory limit");
+    capacity(&mut report, "disk", disk(&storage), needs.disk, "free space on the lab filesystem (df -h)");
+    binaries(&mut report, &hv.to_string_lossy(), needs.tpm, qemu::process::binary_on_path);
+    weave(&mut report, &rt.block_on(version(&dir)));
+    report.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linux_wsl_and_kvm() {
+        for (release, expected) in [
+            ("6.1", Platform::Linux),
+            ("4.4.0-19041-Microsoft", Platform::Wsl1),
+            ("5.4.72-microsoft-standard", Platform::Wsl2),
+            ("6.6.87.2-microsoft-standard-WSL2", Platform::Wsl2),
+        ] {
+            assert_eq!(platform("linux", "x86_64", release), expected);
+        }
+        assert_eq!(platform("macos", "x86_64", ""), Platform::Unsupported);
+        for (host, device, access, nested, ok) in [
+            (Platform::Linux, true, true, false, true),
+            (Platform::Linux, true, false, false, false),
+            (Platform::Linux, false, false, false, false),
+            (Platform::Unsupported, true, true, true, false),
+            (Platform::Wsl1, true, true, true, false),
+            (Platform::Wsl2, true, true, false, false),
+            (Platform::Wsl2, true, true, true, true),
+        ] {
+            let mut r = Report::default();
+            virtualization(&mut r, host, device, access, nested);
+            assert_eq!(!r.failed, ok, "{:?}", r.lines);
+        }
+    }
+
+    #[test]
+    fn available_resources_and_exit() {
+        assert_eq!(memory("MemTotal: 4096 kB\nMemAvailable: 1024 kB"), Some(MIB));
+        assert_eq!(memory("MemFree: 1 kB"), None);
+        for resource in ["RAM", "disk"] {
+            for available in [Some(GIB), Some(GIB - 1), None] {
+                let mut r = Report::default();
+                capacity(&mut r, resource, available, GIB, "free space");
+                assert_eq!(r.finish() == ExitCode::SUCCESS, available == Some(GIB));
+            }
+        }
+    }
+
+    #[test]
+    fn tools_and_version() {
+        for (version, ok) in [("", false), ("unknown", false), ("config-weave 0.11.0", false), ("config-weave 0.12.2-alpha", true)] {
+            let mut r = Report::default();
+            weave(&mut r, version);
+            assert_eq!(!r.failed, ok);
+        }
+        let mut r = Report::default();
+        binaries(&mut r, "/custom/hv", false, |b| b != "swtpm");
+        assert!(!r.failed);
+        binaries(&mut r, "/custom/hv", true, |_| false);
+        assert!(r.lines.iter().any(|l| l.starts_with("missing: /custom/hv")));
+        assert!(r.lines.iter().any(|l| l.starts_with("missing: swtpm")));
+    }
+
+    #[test]
+    fn offline_lab_resolves_inheritance_and_names_each_missing_template() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crate::template::TemplateStore::new(tmp.path().join("store"));
+        let stage = tempfile::tempdir_in(tmp.path()).unwrap();
+        std::fs::write(stage.path().join("disk.qcow2"), []).unwrap();
+        let mut meta = crate::template::TemplateMeta::from_wcl(
+            r#"template_meta "base" {
+                arch = "x86_64" version = "1" profile = "linux-modern"
+                created = "2026-11-03T00:00:00Z"
+            }"#, "test",
+        ).unwrap();
+        meta.disk = Some(8 * GIB);
+        meta.memory = Some(GIB);
+        meta.tpm = Some(true);
+        store.install(stage.path(), &meta, false).unwrap();
+        let file = config::load_lab_source(
+            r#"import <vmlab.wcl>
+            lab "test" {
+                vm "one" { template = "x86_64/base@1" }
+                vm "two" { template = "x86_64/other" memory = 1GiB }
+                vm "three" { template = "x86_64/base@2" memory = 1GiB }
+                vm "four" { template = "scratch" arch = "x86_64" profile = "linux-modern" memory = 1GiB disk = 1GiB }
+            }"#, "test", tmp.path(),
+        ).unwrap();
+        let mut report = Report::default();
+        let needs = Needs::lab(&file, &crate::profiles::ProfileSet::shipped().unwrap(), &store, tmp.path(), &mut report);
+        assert_eq!(needs.memory, 4 * GIB);
+        assert_eq!(needs.disk, 9 * GIB);
+        assert!(needs.tpm);
+        let lines = report.lines.join("\n");
+        assert!(lines.contains("ok: one template x86_64/base@1"), "{lines}");
+        assert!(lines.contains("missing: two template x86_64/other"));
+        assert!(lines.contains("missing: three template x86_64/base@2"));
+        assert!(!lines.contains("template scratch"));
+    }
+}
