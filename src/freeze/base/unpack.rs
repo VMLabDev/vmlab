@@ -234,6 +234,7 @@ pub fn unpack(
         remaining: &remaining,
     });
     let mut budget = manifest.unpacked_bytes.min(MAX_ARCHIVE_BYTES);
+    let bundles = manifest.bundles();
     let mut files = BTreeMap::new();
     let mut seen = BTreeSet::new();
     let mut digests = None;
@@ -268,7 +269,15 @@ pub fn unpack(
             continue;
         }
         let parts: Vec<&str> = path.split('/').collect();
-        let Some(allowed) = allowed(&parts, manifest) else {
+        let allowed = if bundles.contains_key(&path) {
+            Some(Allowed::File {
+                limit: MAX_ENTRY_BYTES,
+                sparse: false,
+            })
+        } else {
+            allowed(&parts, manifest)
+        };
+        let Some(allowed) = allowed else {
             return Err(damaged(format!(
                 "{path} is no entry of a worktree base of this manifest"
             )));
@@ -332,6 +341,9 @@ pub fn unpack(
         files.insert(path, size);
     }
     let digests = digests.ok_or_else(|| damaged(format!("it ends without {DIGESTS_FILE}")))?;
+    for name in bundles.keys() {
+        ensure!(files.contains_key(name), "missing bundled template {name}");
+    }
     Ok(Unpacked {
         files,
         digests,

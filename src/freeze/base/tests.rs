@@ -18,6 +18,7 @@ fn manifest() -> BaseManifest {
         commit: Some("0123456789abcdef0123456789abcdef01234567".into()),
         snapshot: "base".into(),
         unpacked_bytes: 3 << 30,
+        with_templates: false,
         machines: vec![
             BaseMachine {
                 name: "dc".into(),

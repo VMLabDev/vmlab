@@ -2,9 +2,9 @@ page guide_worktrees {
   title = "Worktree labs"
   chapter_header "Worktree labs" {
     kicker       = "The guide · how-to"
-    reading_time = "11 min read"
-    updated      = "2026-10-29"
-    version      = "vmlab 0.35"
+    reading_time = "13 min read"
+    updated      = "2026-12-17"
+    version      = "vmlab vnext"
   }
 
   p <<DOC
@@ -33,6 +33,7 @@ page guide_worktrees {
     li "reaching each lab's fixed ports, which a port slot shifts,"
     li "resetting any lab of the family to the freeze point,"
     li "freezing again after the main lab moves on,"
+    li "taking the provisioned lab to another host,"
     li "thawing the freeze back into the main lab."
   }
 
@@ -270,6 +271,85 @@ GENERATION  SNAPSHOT     MACHINES       WORKTREES
 SRC
   }
 
+  h2 "Take a frozen base to another host"
+
+  p <<DOC
+    To skip provisioning on a second host, export the **newest freeze
+    point** from the main checkout. The lab and its worktrees can keep
+    running. Changes since the freeze stay behind, along with all earlier
+    snapshots and generations. To include newer changes, follow “Freeze
+    again” first.
+  DOC
+
+  callout "Protect the archive like a guest disk" {
+    kind = :error
+    body = "Guest disks, TPM state and named volumes can contain passwords and private keys. Export warns you and creates a mode 0600 file. The file is unencrypted. Keep it outside the repository, transfer it over an encrypted channel and import only from a trusted source."
+  }
+
+  p <<DOC
+    On the first host, choose a new filename. Leave space beside it for
+    both the archive and a temporary copy of the converted disks. For
+    example, with `builder2` as the second host, copy the file over SSH.
+    vmlab has no registry push or pull for a worktree base.
+  DOC
+
+  code sh { source = <<'SRC'
+cd ~/src/app
+vmlab worktree export ~/app-base.tar.zst
+scp ~/app-base.tar.zst builder2:
+SRC
+  }
+
+  p <<DOC
+    Each VM's primary disk carries only changes over its template.
+    Install the **exact same template bytes**, including any variant, on
+    the second host. For published templates, use `vmlab template pull`.
+    For a local build, use [vmlab template export](cmd_template)
+    on the first host, copy that file separately and run
+    `vmlab template import` on the second. Rebuilding the same recipe can change the
+    bytes and fail the hash check. Container image layers also stay behind.
+    Make sure the second host can pull any missing image by digest on `up`.
+  DOC
+
+  p <<DOC
+    On the second host, use a fresh main checkout of the same commit.
+    The destination lab must be stopped, with no machine disks, no freeze
+    and no existing named volume that the archive would replace. Leave
+    room for the unpacked files as well as the archive.
+  DOC
+
+  code sh { source = <<'SRC'
+cd ~/src/app
+vmlab worktree import ~/app-base.tar.zst
+vmlab worktree status
+vmlab up
+SRC
+  }
+
+  p <<DOC
+    Import leaves the main lab stopped at the freeze point. Look for
+    `1 (newest, imported)` even if you exported generation 2. Linked
+    worktrees now clone from it as usual. Dev machines re-seed from the
+    local checkout. The second host assigns its own port slots and pins
+    its own TSC frequency on first start where requested.
+  DOC
+
+  p <<DOC
+    If import reports differences, check the commit it names, the machine
+    kinds, template or image references and disk sizes. Correct all the
+    reported differences and retry. A single mismatch rejects the whole
+    import. Extra machines declared only in this checkout build on `up`.
+  DOC
+
+  p <<DOC
+    Both hosts now have the same guest identities, including MACs, Windows
+    SIDs and domain memberships. Remove any global segment's `connect {}`
+    peer before starting the imported lab or `up` will refuse. This rule
+    survives another freeze and ends at thaw. Keep the two copies apart
+    even then. Both can reach the same external services, and a different
+    CPU can affect licences or sealed keys.
+  DOC
+
   h2 "Thaw"
 
   p "Thawing folds the freeze back into the main lab's disks and unlocks its earlier snapshots. Destroy every worktree lab first, then thaw in the main checkout with the lab stopped:"
@@ -298,7 +378,7 @@ SRC
     li "Nothing in vmlab opens a frozen file read-write."
   }
 
-  callout "A freeze is not portable" {
+  callout "Do not move the frozen directory" {
     kind = :error
     body = "Worktree overlays name the frozen files by absolute path. Moving or renaming the main checkout's directory, or its `VMLAB_WORK_DIR`, breaks every worktree lab built on it. Destroy the worktree labs and thaw first."
   }
@@ -306,15 +386,13 @@ SRC
   p <<DOC
     A freeze needs the main lab stopped; there is no live freeze. A lab run
     with `--instance` or `VMLAB_INSTANCE` in an ordinary directory is not a
-    worktree lab and keeps the ordinary instance rules. To share a
-    provisioned machine across hosts, build a [template](guide_templates)
-    from it instead.
+    worktree lab and keeps the ordinary instance rules.
   DOC
 
   h2 "See also"
 
   list {
-    li "[vmlab worktree](cmd_worktree): the freeze, thaw and status verbs, what they copy, their output and refusals."
+    li "[vmlab worktree](cmd_worktree) lists all five verbs, their output and refusals."
     li "[vmlab port](cmd_port): the host port a forward is bound on, shifted or not."
     li "[vmlab snapshot](cmd_snapshot): how the freeze point and locked snapshots restore."
     li "[Networking](guide_networking): worktree isolation beside the NAT, forwards and global segments it changes."

@@ -992,6 +992,7 @@ vocabulary! {
         )]
         WorktreeExport = "worktree.export" {
             archive: std::path::PathBuf,
+            #[serde(default, skip_serializing_if = "std::ops::Not::not")] with_templates: bool,
         },
         /// Install the base from the absolute path `archive` as generation 1 in an empty main lab.
         #[one_way(
@@ -1414,6 +1415,9 @@ mod tests {
 
     #[test]
     fn worktree_archives_round_trip_by_path() {
+        let args = json!({"archive": "/tmp/base.tar.zst", "with_templates": true});
+        let request = LabRequest::from_wire("worktree.export", args.clone()).unwrap();
+        assert_eq!(request.to_wire(), ("worktree.export", args));
         for cmd in ["worktree.export", "worktree.import"] {
             let args = json!({"archive": "/tmp/base.tar.zst"});
             let request = LabRequest::from_wire(cmd, args.clone()).unwrap();
