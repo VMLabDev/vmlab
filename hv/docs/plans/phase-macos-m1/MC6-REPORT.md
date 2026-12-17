@@ -214,7 +214,12 @@ rows; they are not a row that a machine runs by default.
 
 ## F5 step 2 after the work
 
-F5_NOTE
+After the last run and the bench, at the commit `b13a6ec73` in the card's
+checkout: `git status --porcelain` was empty and `just ci::apple-assets`
+passed (38 tests). No `vmlab-hv` of the work folder runs, and the bench's
+worktrees are removed. The extracted files, the runs and the tools stay
+under `/home/vmlab/src/stc/b2695`. The result of `just ci::check` on the
+card's last commit is in the card's report.
 
 ## Questions for the operator
 
