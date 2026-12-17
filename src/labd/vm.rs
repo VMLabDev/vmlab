@@ -3077,6 +3077,20 @@ impl super::machine::Machine for VmInstance {
         }
     }
 
+    async fn usb_take_deleted(&self) -> Vec<crate::usb::Attachment> {
+        let mut attached = self.usb.lock().await;
+        if attached.is_empty() {
+            return Vec::new();
+        }
+        let Ok(hotplug) = self.capability(|c| c.hotplug()).await else {
+            return Vec::new();
+        };
+        attached
+            .extract_if(.., |(a, _)| hotplug.deleted(&a.qdev_id))
+            .map(|(a, _)| a)
+            .collect()
+    }
+
     async fn usb_attached(&self) -> Vec<crate::usb::Attachment> {
         self.usb
             .lock()

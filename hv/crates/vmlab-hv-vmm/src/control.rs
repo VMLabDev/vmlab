@@ -409,7 +409,7 @@ pub fn serve_with_network(
     if vm.shared().has_optical() {
         capabilities.push(Capability::Media);
     }
-    let server: Server<_> = Server::with_fds(
+    let server: Server<_> = Server::with_hotplug(
         env!("CARGO_PKG_VERSION"),
         capabilities,
         move |command, fds| match weak.upgrade() {

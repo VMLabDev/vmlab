@@ -3413,6 +3413,10 @@ controller, `usbx`, which QEMU adds in the same slot and hangs the tablet on
 too. `vmlab usb attach` and `detach` (§5.2.1) are vmlab-hv's `device_add` and
 `device_del` with QEMU's `usb-host` arguments, and a detach completes when
 vmlab-hv reports `device_deleted` for the device, as QEMU's `DEVICE_DELETED`.
+The two-second unplug watch also removes devices vmlab-hv reports deleted
+on its own and emits `usb.detached` with `reason = "unplugged"` even when
+sysfs still lists the same device. Host USB commands use a separate control
+connection so lifecycle commands can proceed during host claims and releases.
 Queued transfers cannot reach a disabled root port or a replacement device
 on a reused port. An xHCI controller reset clears the USB input devices'
 configuration and queued reports. Host USB completions distinguish endpoint

@@ -5772,6 +5772,7 @@ mod tests {
         usb: Option<std::sync::Mutex<Vec<(crate::usb::Attachment, std::fs::File)>>>,
         /// The hypervisor refuses each detach and keeps the device.
         usb_detach_fails: AtomicBool,
+        usb_deleted: AtomicBool,
         /// A display whose VNC socket is a fake RFB server, for the console
         /// recording tests (§11.1); `None` is a machine with no display.
         display: Option<Arc<FakeDisplayHost>>,
@@ -5961,6 +5962,7 @@ mod tests {
                 snapshot_cleanup_failure: false,
                 snapshot_missing: false,
                 usb_detach_fails: AtomicBool::new(false),
+                usb_deleted: AtomicBool::new(false),
                 clock: crate::config::model::Clock::Host,
                 boot_ids: std::sync::Mutex::new(Vec::new()),
                 usb: None,
@@ -6482,6 +6484,13 @@ mod tests {
             };
             self.note(&format!("usb_detach:{}", gone.device.port)).await;
             Ok(gone)
+        }
+        async fn usb_take_deleted(&self) -> Vec<crate::usb::Attachment> {
+            if self.usb_deleted.swap(false, Ordering::SeqCst) {
+                let mut attached = self.usb.as_ref().unwrap().lock().unwrap();
+                return attached.drain(..).map(|(a, _)| a).collect();
+            }
+            Vec::new()
         }
         async fn usb_attached(&self) -> Vec<crate::usb::Attachment> {
             self.usb
@@ -10015,6 +10024,25 @@ lab "t" { vm "a" { template = "x86_64/t" } }"#,
         let gone = lab.usb_detach("b", None).await.unwrap();
         assert_eq!(gone[0].device.port, "1-10");
         assert!(lab.usb_attached(None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn hypervisor_deletion_frees_an_unchanged_sysfs_device_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lab, _sys, a) = usb_lab(dir.path());
+        let held = lab.usb_attach("a", "port:1-9", false).await.unwrap();
+        let mut events = lab.events.subscribe();
+        a.usb_detach_fails.store(true, Ordering::SeqCst);
+        a.usb_deleted.store(true, Ordering::SeqCst);
+        assert!(!lab.usb_sweep().await);
+        assert!(a.usb_attached().await.is_empty());
+        let ev = events.try_recv().unwrap();
+        assert_eq!(ev.event, "usb.detached");
+        assert_eq!(ev.data["reason"], "unplugged");
+        assert_eq!(ev.data["qdev_id"], held.qdev_id);
+        assert!(!lab.usb_sweep().await);
+        assert!(events.try_recv().is_err());
+        lab.usb_attach("a", "port:1-9", false).await.unwrap();
     }
 
     /// A device unplugged from the host while a VM holds it leaves the
