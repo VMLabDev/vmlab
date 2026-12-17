@@ -1075,3 +1075,233 @@ module, the kinds). T1 at `91f1406`: `docs/fw/boot.md` and
 `docs/fw/macho-boot-protocol.md` (the region's name). T2, m1n1 v1.9.9:
 `tools/apple_regs.json` (no entry for the register of the next stop).
 Nothing was copied.
+
+# MC6e: the register `S3_6_C15_C11_1` is `TPIDR_GL2`, and the next stop (MC6d Q9)
+
+The report of card #2711. MC6d's next stop was a write of the vendor
+register `S3_6_C15_C11_1` at EL2 in the guarded level, a register with no
+row. This card finds what the public texts say of it, gives the model the
+register, and boots the 13.5 image past it on a scratch build. Every
+*measured* fact is from helios on 2026-12-18, as the account vmlab, by
+the checklist F5, in the work folder `b2711`, with the boot set and the
+description of MC6.
+
+By V6 and MD10 this section holds names, encodings, counts, offsets and
+lines of the kernel's own output. It holds no value that the kernel
+wrote. No Apple binary was disassembled or changed (MD2, MD3).
+
+**The scratch build.** As in MC6c and MC6d: a detached worktree of this
+card's commit `7644d910c` under `b2711/src` with the one change E4 of
+MC6c, used for `BNCH` of 48 bytes of zeros in
+`/chosen/manifest-properties`. It was never pushed and is removed. The
+diff is kept as `b2711/scratch.diff` (24 lines). Q8 is still the
+operator's.
+
+## The result in short
+
+- **E1. A public text names the register.** m1n1 v1.9.9,
+  `proxyclient/m1n1/apple_regs.json` (T2): the encoding is `TPIDR_GL2`,
+  "Software Thread ID Register (GL2)", 64 bits. MC6d wrote that m1n1's
+  list has no entry. That was wrong: it names the path
+  `tools/apple_regs.json`, which v1.9.9 does not have.
+- **E2. The register is the core's, not a row of `rows.rs`.** It is the
+  thread pointer of GL2, one word of the bank of the guarded level that
+  the core has had since `asahi:Z18` (`vmlab_hv_tcg_aarch64::gxf`). The
+  card asked for a row in `rows.rs`. A stored row there would be a second
+  copy of a word that `genter`, `gexit` and the other names of the bank
+  already use, so the name went into the core. The machine's stop mode
+  never sees it (`gxf::owns`).
+- **E3. The write passes.** On the scratch build, with the stop mode on,
+  the run does not stop at the register. The kernel goes on to the line
+  of the read-only region and writes the eight registers of the region
+  lock for the first time.
+- **E4. The next stop is a panic of the kernel:** `ppl_dispatch: failed
+  due to bad arguments/state`, at about 3.6 s of kernel time, 22 ms after
+  the line of the read-only region. The stop mode stopped nowhere. It
+  needs a card of its own (Q10).
+
+## What the public texts say
+
+| Text | What it has |
+|---|---|
+| T2, m1n1 v1.9.9, `proxyclient/m1n1/apple_regs.json` (291 entries) | `TPIDR_GL2` at op1 6, CRn 15, CRm 11, op2 1. The same group has `VBAR_GL2`, `SPSR_GL2`, `ASPSR_GL2`, `ESR_GL2`, `ELR_GL2` and `FAR_GL2` at op2 2 to 7, and `GXF_ENTRY_EL2` and `GXF_PABENTRY_EL2` at CRm 12, op2 0 and 1. The names of GL1 are at CRm 10 with the same op2, and the `_GL12` names at CRm 9. The list has `TPIDR_GL1` and `TPIDR_GL2` and no `TPIDR_GL12`. It gives a name and a width, no reset value and no rule. |
+| T2, `src/cpu_regs.h` | Names CRm 9 and 10 of the group (the `_GL12` and `_GL1` names) and nothing at CRm 11. |
+| T2, `src/gxf.c`, `src/gxf_asm.S` | m1n1 at EL2 sets up GL2 through the `_GL1` names and never uses a `_GL2` name or a thread pointer of a guarded level. |
+| T2, `proxyclient/m1n1/hv/__init__.py` | The hypervisor's table of names that it redirects from `_EL1` to `_EL12` has the vector base, the saved PSTATE, ASPSR, the syndrome and the return address of GL1. It has no thread pointer. |
+| T1 at `91f1406b`, "SPRR and GXF", "System Registers", "System Register Dumps" | The seven names of GL1 at CRm 10. Nothing at CRm 11 of op1 6. The page of dumps does not list the register: it was read with GXF off. |
+| T3, `osfmk/arm64/proc_reg.h` of `xnu-8796.141.3`, `xnu-10063.101.15` and `xnu-11417.101.15` | No name of GXF, SPRR or a guarded level, and no encoding of the group. |
+| T3, `osfmk/arm64/exception_asm.h` of `xnu-8796.141.3` | Names without encodings: a "kernel mode" set of six registers with the suffix `_GL11` (return address, fault address, syndrome, saved PSTATE, vector base, thread pointer) and a "guarded mode" set that is the `_EL1` names. No code of the published source uses them. |
+| T4, Linux (`arch/arm64/include/asm/apple_m1_pmu.h` of the Asahi tree) | No register of GXF. Linux does not use the guarded levels. |
+
+By the register method (P2 step 2 and 3): the name is public, and its
+meaning is the one of its family, a word of the bank of a guarded level
+that the guest stores and reads. No text gives a reset value, the levels
+at which the name is defined, or a side effect.
+
+## The register in the model
+
+`TPIDR_GL2` reaches the thread pointer of GL2, `Gxf::banks[1].tpidr`.
+
+| Property | Value | By |
+|---|---|---|
+| Encoding | op0 3, op1 6, CRn 15, CRm 11, op2 1 | T2 (E) |
+| Storage | the thread pointer of the bank of GL2, kept on a write and read back | T2 for the name, the family for the rule (E) |
+| Levels | EL2, on either side of GXF. Undefined at EL1 and EL0 | Ours (D). The trace shows EL2 guarded. A name of EL2 has no meaning at EL1, as `_EL12` names have none there |
+| Condition | GXF on, as every word of the bank | Ours (D), the rule of `asahi:Z18` for the bank |
+| Reset | 0 | Ours (D). No text gives one. The stop mode does not stop at a read of it |
+| Snapshot | in the state of GXF already (`Gxf::words`): no new word | |
+
+**Assumptions, each ours.**
+
+- **A1.** At EL2 the name `TPIDR_GL1` reaches the same word. That is
+  the rule of `asahi:Z18` for every `_GL1` name, and this card did not
+  change it. On the chip the two may be apart: the list has no
+  `TPIDR_GL12`, m1n1's hypervisor redirects no thread pointer, and the
+  kernel, which reaches the other words of GL2 through names that the
+  model already had, uses the `_GL2` name for this one. No guest of ours
+  writes `TPIDR_GL1` at EL2, so the trace cannot say.
+- **A2.** The other eight names of the group that the list has
+  (`VBAR_GL2` to `FAR_GL2`, `GXF_ENTRY_EL2`, `GXF_PABENTRY_EL2`) are not
+  in the model. No guest touched one (`asahi:D7`), and the stop mode
+  stops at the first that a guest does.
+- **A3.** The row models the hardware as far as a text names it. It
+  turns no check of the guest off (ST5): the guest writes a value and
+  the model keeps it.
+
+Tests: `the_names_reach_the_registers_of_the_level_under_their_conditions`
+in `vmlab-hv-tcg-aarch64/src/gxf.rs` (reset 0, a write kept at EL2 on
+both sides, apart from GL1's word, undefined at EL1 and EL0 and with GXF
+off, one of the core's names), and
+`tpidr_gl2_keeps_a_write_of_the_guarded_level_of_el2_and_is_no_stop` in
+`vmlab-hv-vmm/src/apple/cpu/tests.rs`: an image of our own at EL2 on each
+core type of `apple-m1` with the machine's hooks and the stop mode on,
+which enters GL2, writes the register, reads it there and again after
+`gexit`, and stops at nothing.
+
+## The scratch runs
+
+| Run | Build | Stop mode | Result |
+|---|---|---|---|
+| d1 | `7644d910c` with E4, `BNCH` of 48 zeros | on | 75 s. No stop line. The kernel panics at 3.622 s of kernel time |
+| d2 | the same | off | 75 s. The same panic, at 3.459 s |
+
+The kernel log of run d1 after the three trust cache lines of MC6d, with
+the two addresses left out:
+
+```
+[3.599597]: CTRR (MMU) Begin: <address> End: <address>, setting lockdown
+[3.670536]: MACH Reboot
+```
+
+vmlab-hv's own log of run d1 has 56 lines of a first access of an Apple
+register by core 0 and no line of a stop. The ten after
+`S3_4_C15_C12_5`, the last one of MC6d: `CTRR_A_LWR_EL1` and
+`CTRR_A_UPR_EL1` written, `CTRR_A_CTL_EL1` read and written,
+`CTRR_B_CTL_EL1`, `CTRR_A_LWR_EL2` and `CTRR_A_UPR_EL2` written,
+`ACC_CTRR_A_CTL_EL2` read and written, `ACC_CTRR_B_CTL_EL2` written. All
+are rows of the page of dumps, stored with no behaviour (`asahi:A4`). The
+core's registers, `TPIDR_GL2` among them, have no such line: the machine
+does not see them. That the write passed is shown by the missing stop
+with the stop mode on and by the log that goes on.
+
+## The next stop: a PPL call that the kernel refuses
+
+```
+panic(cpu 0 caller <address>): ppl_dispatch: failed due to bad arguments/state
+```
+
+- **When.** `mach_absolute_time` is 3.622 s in run d1 and 3.459 s in run
+  d2. In run d1 the line of the read-only region is at 3.600 s and the
+  kernel's reboot line at 3.671 s.
+- **Where.** The caller is `Kernel text exec base + 0x177644` in both
+  runs. The thread is a kernel thread of the kernel task (pid 0, tid
+  101) with 12 frames. The task has 17 threads. The panic lists 17
+  loaded kexts (10 at the panic of MC6b). The last started is
+  `com.apple.AppleSystemPolicy`, 44 ms before the panic. Only core 0
+  runs.
+- **By T3** (`osfmk/arm64/machine_routines.c`, `machine_lockdown`): the
+  kernel finishes the protections of its image, locks the PPL down, and
+  then locks the read-only region, where the `CTRR` line and the eight
+  registers belong. So the kernel has passed the start of IOKit and is in
+  or just past `machine_lockdown`.
+- **By T3** (`osfmk/arm64/locore.s`): the panic's text is the one of a
+  PPL call that was refused. The entry code of the PPL refuses a call
+  when the number of the request is not below the count of requests,
+  when the state of the PPL of this CPU is not the one that the caller
+  claims (kernel, dispatch, exception), or on one more comparison whose
+  operands the published source leaves out (an `#error` line stands in
+  their place). Which of these fails here was not measured. Earlier
+  work of the PPL passed, as far as the log says: the kernel prints
+  `initialized PPL provisioning profile data` and loads the trust
+  cache.
+- **One oddity.** In run d1 the panic prints the caller, and the same
+  address as frame 8 of the backtrace, with the bits 63 to 47 as 0. In
+  run d2 both have the upper bits of a kernel address. The other eleven
+  frames have them in both runs. Not explained.
+- **The stop mode stopped nowhere.** In vmlab-hv's log the ten lines of
+  the region lock registers are the last before the panic's trap, with
+  no access without a device between them. After the trap the panic
+  code reads addresses of the tree's node `/arm-io/pmgr` that no device
+  decodes.
+
+This is a question of the CPU model again (HM4, P3, P4): the first PPL
+call after the lock of the read-only region fails, or a call whose state
+our model got wrong. Candidates that a trace can tell apart: the region
+lock registers and `SPR_LOCKDOWN_EL2`, which the model stores with no
+behaviour, the SPRR permissions that the entry code may compare, and the
+state that an exception taken inside the guarded level leaves (marked D
+in `asahi:Z18`). The guest trace of MC6b can name the refusing
+comparison without a disassembly: it shows the loads and the registers
+read before the branch.
+
+## The rows (HM4)
+
+One register is new, and it is the core's: `TPIDR_GL2`, mark E for its
+name and encoding (T2) and D for its levels, its condition and its reset
+value. No new row of `rows.rs` or `trace_rows.rs`, and no new TR part.
+`gxf::REGISTERS` has 25 names.
+
+## F5 step 2, and the handling of the files
+
+Before the work: `git status --porcelain` of the card's checkout was
+empty and `just ci::apple-assets` passed (38 tests). After the last run
+the scratch worktree and its build are removed, and no `vmlab-hv` of the
+work folder runs. The same two checks after the work are in the card's
+report beside `just ci::check`. The four files of the boot set (mode
+0400, in a folder of mode 0700), the two runs, the tools and the scratch
+diff stay under `/home/vmlab/src/stc/b2711`.
+
+What left helios: vmlab-hv's own log lines, the names of the kernel's
+panic text and log quoted above with every address left out, counts,
+offsets against the kernel's own base, and kernel times. The lines of
+the panic text that hold a version, a UUID or an identity were left out
+by the tool before it printed.
+
+## Questions for the operator (MC6e)
+
+- **Q8** stays open. Every step past the kext's start is still reachable
+  only with `BNCH` filled on a scratch build.
+- **Q9** is answered: the register is `TPIDR_GL2`, and the model has it.
+- **Q10. The refused PPL call.** A card that runs the guest trace of
+  MC6b at the panic's caller, names the comparison that refuses the
+  call, and looks up what the public texts say of the registers it
+  reads (the region lock, `SPR_LOCKDOWN_EL2`, the SPRR permissions).
+  Size M. If the comparison needs a value that no public text gives,
+  that is ST1.
+- **Q11. `TPIDR_GL1` at EL2 (A1).** Whether it should stay the same word
+  as `TPIDR_GL2`. No guest needs an answer today. It can wait for a
+  trace that shows a guest using both.
+
+## Sources read (MC6e)
+
+T2, m1n1 v1.9.9, for facts only: `proxyclient/m1n1/apple_regs.json`,
+`src/cpu_regs.h`, `src/gxf.c`, `src/gxf_asm.S`,
+`proxyclient/m1n1/hv/__init__.py` (the table of redirected names). T1 at
+`91f1406b`: `docs/hw/cpu/sprr-gxf.md`, `system-registers.md`,
+`system-register-dumps.md`. T3: `osfmk/arm64/proc_reg.h` of three tags
+(no name of the group), and of `xnu-8796.141.3`
+`osfmk/arm64/exception_asm.h`, `osfmk/arm64/locore.s` (the entry of the
+PPL and its panic), `osfmk/arm64/machine_routines.c`
+(`machine_lockdown`) and `osfmk/arm/pmap/pmap.c` (`pmap_lockdown_ppl`).
+T4: `arch/arm64/include/asm/apple_m1_pmu.h` of the Asahi Linux tree.
+Nothing was copied.
