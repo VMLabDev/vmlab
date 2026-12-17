@@ -481,9 +481,8 @@ mod tests {
         assert_eq!(c, "/c");
         // Succeeds only once the service runs.
         assert!(
-            script.starts_with(
-                "sc query LanmanWorkstation | findstr /c:RUNNING >nul && exit /b 0 "
-            ),
+            script
+                .starts_with("sc query LanmanWorkstation | findstr /c:RUNNING >nul && exit /b 0 "),
             "{script}"
         );
         // A disabled service never starts: refused at once, not retried.
@@ -553,7 +552,9 @@ mod tests {
     fn windows_folder_path_links_through_the_encoded_script() {
         let cmds = windows_mount_cmds(gw(), "data", "C:\\mnt\\data", "u", "p");
         let [client, credential, auth, link] = cmds.as_slice() else {
-            panic!("expected the SMB client wait, credential registration, authentication and link check");
+            panic!(
+                "expected the SMB client wait, credential registration, authentication and link check"
+            );
         };
         assert_eq!(client, &windows_smb_client_cmd());
         assert_eq!(credential.program, "cmdkey");

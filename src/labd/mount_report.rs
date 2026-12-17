@@ -429,7 +429,10 @@ mod tests {
             Duration::from_secs(3),
             "exited 2: System error 53 has occurred.\r\n\r\nThe network path was not found.\r\n",
         );
-        assert!(!r.mounting_without_fault(), "an unreachable gateway is a fault");
+        assert!(
+            !r.mounting_without_fault(),
+            "an unreachable gateway is a fault"
+        );
         r.mounted("data");
         assert!(!r.mounting_without_fault(), "nothing is left to wait for");
     }
