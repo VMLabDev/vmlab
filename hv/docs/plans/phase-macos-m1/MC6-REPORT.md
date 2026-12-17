@@ -2527,3 +2527,335 @@ return while guarded: T1's page "SPRR and GXF" and T2's `src/gxf.c` and
 `src/gxf_asm.S`, as `gxf.rs` lists them, which have no `ERET` in a
 guarded level. No text outside the design's list was read. Nothing was
 copied.
+
+# MC6j: the watchdog's clock is `fixed-frequency` of the boot CPU, not the table of `/arm-io` (MC6i Q16), and the next stop is a register of the memory controller (Q17)
+
+The report of card #2726. It traces what the watchdog's driver reads for
+its clock speed, finds the value in the public texts, fills it in the
+boot stage's tree, boots the real build past the watchdog's panic, and
+traces the stop behind it. Every *measured* fact is from helios on
+2026-12-18, as the account vmlab, by the checklist F5, in the work folder
+`b2726`, with the boot set and the description of MC6 (copied on helios
+from `b2723/set`). The base is `next` at `564f33ac9`, which has #2723.
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, reg
+numbers, one clock number of the tree (the card asks for the entry by its
+index), and lines of the kernel's own output with every address left out.
+No Apple binary was disassembled or changed (MD2, MD3), and no word of
+the guest's code was read. The tools cut the path of Apple's build root
+out of every line they print, and print a loaded word only as zero, a
+number below 0x10000, a place of a named region, or one of two numbers of
+our own model (24,000,000, and the pair 125 and 3).
+
+## The result in short
+
+- **F1. The assumption of the card is wrong: the kext does not read
+  `/arm-io` `clock-frequencies`.** `clock-ids` of `/arm-io/wdt` holds one
+  number, 4. By T1 "Clocks" a number below 0x100 names a clock of the
+  CPU's node, and only a number from 0x100 on is an entry of the table of
+  `/arm-io`. The trace agrees: the driver asks for clock 4, a bound of 6
+  is checked, and entry 4 of a table of six 8-byte entries is loaded. It
+  reads 0.
+- **F2. What it is compared with:** the kernel's timebase, the pair
+  numer 125 and denom 3, which is 24 MHz, the rate of our model's counter.
+  The kernel takes 24 MHz as its default where the CPU's node has no
+  `timebase-frequency` (T3).
+- **F3. Why the entry is 0:** the 13.5 kernel reads six frequencies from
+  the node of the running CPU (T3), and the tree file of a restore image
+  has none of the six on any CPU. iBoot adds them.
+- **F4. The value and its source:** entry 4 is `fixed-frequency`, and its
+  value is 24 MHz: the reference clock that T4's `t8103.dtsi` gives the
+  watchdog, the UART and the I2C buses, the rate that T1 gives the
+  watchdog's counter, and the rate of the model's own watchdog and
+  counter. The value is E. That the number 4 is this property is TR.
+- **F5. The fill:** class V3r, `fixed-frequency` of 8 bytes on the CPU
+  that boots, and no other frequency. `/arm-io` `clock-frequencies` stays
+  zeros. Four tests on made-up trees, and the seam test.
+- **F6. The real build passes the watchdog's check.** With the fill,
+  entry 4 reads 24,000,000 (run t3), `AppleARMWatchdogTimer` starts, and
+  no run has the watchdog's panic.
+- **F7. The next stop is the assertion of Q17,** in every run:
+  `"Assert failed: pDSIDLimits_T8103[dsidGroup] != 0"`, line 4083 of the
+  file of `AppleT8103MemCacheController`, caller `Kernel text exec base +
+  0x170004c`, at 5.460 s, 6.000 s and 9.225 s of kernel time in three
+  runs.
+- **F8. Its zero is a register of ours, not a property:** the last new
+  access before the panic is a read of the memory controller at
+  `0x2_0000_a010`, offset 0xa010 of plane 0, which the model reads as 0
+  because no property of `/chosen/lock-regs` and no public text names it.
+  The method of this card does not fix it (Q18).
+- **F9. A panic now restarts the machine.** With a working watchdog
+  driver the kernel's panic path ends in the watchdog, and the machine
+  resets and boots again. A run must be paused before that reset, or the
+  panic text is gone.
+
+## The trace of the watchdog's check
+
+Run t1 is the base build with the block trigger of MC6b at the call of
+the panic (`at=__TEXT_EXEC+0x9bfda4,span=0x80`). The last blocks before
+the call, as offsets against `__TEXT_EXEC`, with what each loads:
+
+| Block | Loads | What |
+|---|---|---|
+| `+0x9bb56c` | 3 | the driver's code. It calls the lookup |
+| `+0x976e74` | 1 of 4 bytes: 1 | the number of clock numbers of the device |
+| `+0x976e84` | 5, one of 4 bytes: **4** | the clock number, from an object of the heap: `clock-ids` of `/arm-io/wdt` as the registry holds it. A call through a table of `__DATA_CONST` follows |
+| `+0x976398` | 1 of 4 bytes: 0 | |
+| `+0x9763d0` | 1 of 4 bytes: **6** | the bound of the table |
+| `+0x9763dc` | 2 of 8 bytes: an address of the heap, then **0** | the table's address and its entry 4, at offset 0x20 of six entries of 8 bytes |
+| `+0x9bb5a4` | 0 | back in the driver |
+| `+0x1921e4` | 1 of 8 bytes from `__DATA+0x10008`: **numer 125, denom 3** | a kernel function that copies the timebase to the caller. 1 store |
+| `+0x9bb5b0` | 1 of 8 bytes: the same pair | the driver reads it |
+| `+0x9bc370`, `+0x9bfd60` | 0 | to the call of the panic at `+0x9bfda4` |
+
+So the clock speed is entry 4 of a table of six clocks, which holds 0,
+and the absolute time is the timebase of 125 over 3 nanoseconds per
+count: 24,000,000 counts per second. 0 is not 24,000,000, and the panic
+text says so.
+
+The tree of the same run (names, sizes, counts, and whether bytes are
+zero):
+
+- `/arm-io/wdt` `clock-ids`: 4 bytes, one number, 4.
+- 29 nodes have `clock-ids`, with 30 different numbers. One number is
+  below 0x100: the 4. Seven nodes name it: `wdt`, `uart0`, `uart2` and
+  `i2c0` to `i2c3`. The largest number is entry 130 of the table of
+  `/arm-io`.
+- `/arm-io` has `clock-frequencies` of 384 bytes, all zero, and no
+  `clock-frequencies-regs` and no `clock-frequencies-nclk`, which m1n1
+  reads on a tree that iBoot filled (T2).
+- `/cpus/cpu0` has 23 properties and none of `timebase-frequency`,
+  `bus-frequency`, `memory-frequency`, `peripheral-frequency`,
+  `fixed-frequency` and `clock-frequency`. No CPU has one.
+
+Run t2 has the trigger at the lookup itself (`at=__TEXT_EXEC+0x9763dc`,
+40 matches allowed). It matches twice, both with the number 4 against
+the bound 6. No lookup of another number below 0x100 ran before the
+stop.
+
+## What the public texts say
+
+| Text | What it says |
+|---|---|
+| T1 "Clocks" | `clock-ids` are clocks with a frequency. Numbers from 0x100 on are entries of `clock-frequencies` of `/arm-io`. Lower numbers, "probably only 6 or so", are clocks given in the `cpu0` node, such as `bus-frequency`, and "for now all seem to be set to 24 MHz". The clocks are set up by iBoot |
+| T1 "Watchdog Timer (WDT)" | the watchdog's counter is a 32-bit timer at 24 MHz |
+| T2 `proxyclient/m1n1/adt.py`, `hw/nco.py`, `tools/dump_pmgr.py` | `clock-frequencies` is a list of 32-bit numbers, entry `clock-ids` less 256. Beside it a filled tree has `clock-frequencies-regs`, whose top byte is a kind (one kind is a fixed rate, the others name a register), and `clock-frequencies-nclk` |
+| T3 `pexpert/arm/pe_identify_machine.c` | the kernel reads `timebase-frequency`, `bus-frequency`, `memory-frequency`, `peripheral-frequency`, `fixed-frequency` and `clock-frequency` from the CPU node whose `state` is `running`, each in 4 or 8 bytes. The timebase is 24 MHz where the property is absent, and the others are 0 |
+| T3 `pexpert/pexpert/pexpert.h` | the record of those rates has five 64-bit rates in the order bus, CPU, peripheral, memory, fixed: the fixed one is the fifth, number 4 from 0 |
+| T3 `pexpert/arm/pe_serial.c` | the kernel's own UART driver takes its clock from the fixed frequency. In the tree the UARTs name clock 4 |
+| T4 `t8103.dtsi` | one fixed reference clock of 24 MHz, `clkref`. It is the clock of `watchdog@23d2b0000`, of the I2C buses and of the UART |
+
+The number 4 is `fixed-frequency` by three things that agree: the users
+of clock 4 in the tree are the users of the 24 MHz reference in T4, the
+kernel's UART driver takes the fixed frequency (T3), and the fixed rate
+is the fifth of the record (T3). None of them is a statement of the
+driver's table, so the mapping is marked TR, and run t3 holds it: with
+the property, entry 4 reads 24,000,000.
+
+What the texts name beyond this, and what stays unfilled:
+
+- **The five other frequencies of the CPU's node.** T1 says they "seem"
+  to be 24 MHz. No stop reads them, the kernel's default of the timebase
+  is already the model's rate, and "seem" is no source for the bus, the
+  memory, the peripheral and the CPU clock. Not filled.
+- **The table of `/arm-io`.** T1 and T2 give its form and not its values.
+  T2 reads the values from a tree that iBoot filled, and the kinds from
+  `clock-frequencies-regs`, which the file of a restore image lacks. No
+  guest was seen reading an entry. Not filled. A driver that reads an
+  entry will stop on a 0, and the value will then be the kind of V3p
+  unless T4 names the clock.
+
+## The change
+
+- `vmlab-hv-vmm/src/apple/macos_tree.rs`: the row V3r, `/cpus/*`
+  `fixed-frequency`, with `Source::FixedFrequency`, which writes on the
+  CPU that boots and on no other. `FIXED_FREQUENCY` is
+  `wdt::FREQUENCY`, 24,000,000, with the sources and the marks in its
+  comment: the value E, the mapping TR, the size D (8 bytes where the
+  tree lacks the property, the tree's size where it has it in 4).
+- `DESIGN.md` V3: the row V3r.
+- Tests on made-up trees, `macos_tree/tests.rs`:
+  `the_cpu_that_boots_gets_the_fixed_clock_of_24_mhz_and_no_other_frequency`
+  (the value against the watchdog's and the counter's rate, the boot CPU
+  only, none of the five other names, `/arm-io` `clock-frequencies` and
+  the watchdog's `clock-ids` untouched, the tree written and read back),
+  `the_fixed_clock_follows_the_cpu_that_boots_and_the_size_of_the_tree`,
+  `the_table_has_one_row_of_a_clock_and_it_is_the_fixed_one`, and the
+  class list of `every_row_of_the_table_is_a_class_of_v3`.
+- The S1 seam, `s1_apple_macos.rs`: the test kernel prints
+  `fixed-frequency` of `cpu0` as 8 bytes of 24,000,000, and `cpu1` has
+  none.
+
+It turns no check off (ST5): it says what the machine's reference clock
+is, and the watchdog's driver then runs its check and passes it.
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs, on the real
+build of the named commit with no scratch change. This card has no
+scratch build. "Paused at the trap" means that the tool pauses the
+machine 0.25 s or 0.3 s of host time after vmlab-hv logs the panic's
+undefined instruction (`STOPON` of `b2726/tools/boot.py`).
+
+| Run | Build | Stop mode | Trace | Result |
+|---|---|---|---|---|
+| r1 | `564f33ac9` (next) | on | none | the watchdog's panic at 5.953 s, caller `+0x9bfda8`, 191 threads, 116 kexts |
+| t1 | `564f33ac9` | on | `at=__TEXT_EXEC+0x9bfda4,span=0x80` | the path to the panic, above |
+| t2 | `564f33ac9` | on | `at=__TEXT_EXEC+0x9763dc,count=40` | 2 lookups, both of clock 4 |
+| r2 | `73207a251` (the fill) | on | none | no watchdog panic. Run for 80 s of host time: 6 boots, 5 resets by the watchdog, the panic text of the last boot is the assertion of F7 |
+| r3 | `73207a251` | on | none, paused at the trap | the assertion at 9.225 s, 210 threads |
+| t3 | `73207a251` | on | `at=__TEXT_EXEC+0x9bb5a4` | the lookup of clock 4 loads 24,000,000 |
+| t4 | `73207a251` | on | `at=__TEXT_EXEC+0x1700048,span=0x80` | the block that the trigger names is the assertion's own cold path. Its loads are not in the rings |
+| t6 | `73207a251` | on | `class=0` | the blocks before the assertion, below |
+| r4 | `73207a251` | on | none, paused at the trap, the memory controller's log on | the assertion at 6.000 s, 194 threads. The accesses of F8 |
+| r5 | `73207a251` | off | none, paused at the trap | the assertion at 5.460 s, 185 threads, the last started kext `com.apple.driver.AppleARMWatchdogTimer` |
+
+A run t5 with a narrower span matched nothing and was stopped. The
+commits after `73207a251` change tests and documents only.
+
+The count of kexts in a panic text that was paused at the trap is not
+given: the pause cuts the list.
+
+## The next stop: a register of the memory controller
+
+The panic of runs r3 to r5: `"Assert failed: pDSIDLimits_T8103[dsidGroup]
+!= 0"`, line 4083 of the file of `AppleT8103MemCacheController`, cpu 0,
+caller `Kernel text exec base + 0x170004c`, pid 0. It is the stop of
+MC6i Q17, now on the real build and in every run. The kernel time
+differs with the order in which the kernel's threads start the drivers:
+5.460 s, 6.000 s, 9.225 s. The kernel log of run r3 has 438 lines from
+the SIO HMAC lines on, against 207 in run r1.
+
+**The trace (t6).** The trigger is the panic's own trap. The block at
+`+0x1700014` makes three stores and calls the panic: it is the cold path
+of the assertion and loads nothing. The blocks before it:
+
+| Block | Loads | What |
+|---|---|---|
+| `+0x16f3f58` to `+0x16f4030` | 4, one of 4 bytes from `__DATA+0x1a51e0` | the kext's function. It takes a lock or a count of its data |
+| `+0x16f07a4` | 2, one of 1 byte from `__DATA+0x14eb78` | a helper that reads one word |
+| `+0x16f0828` | 3, the first **of 4 bytes: 0**, from an address in no region | the word |
+| `+0x16f403c` | 0, 1 store to `__DATA+0x1a51e0` | the lock or count given back |
+| `+0x16f4150` | 0 | to the cold path |
+
+So the value that the assertion tests is a word of 4 bytes that a helper
+loads from an address outside the kernel's image, and it is 0.
+
+**The address (r4).** With the log of the memory controller's block on,
+the last access that vmlab-hv logs for the first time before the panic's
+trap is: the guest reads the lock block at offset **0xa010**, which no
+property of `/chosen/lock-regs` names. It is `0x2_0000_a010`, in plane 0
+of the planes (`reg` 1 of `/arm-io/mcc`, whose three entries are the
+global block at `0x2_0010_0000`, the planes at `0x2_0000_0000` and the
+DCS block at `0x2_0020_0000`, by T2's `src/mcc.c`). The model reads 0
+there: it makes up no register that the reading of V3p does not name.
+That this read is the helper's load is an inference from the order of
+the two logs, not a match of addresses: the trace has the guest's
+virtual address and the device's log the offset.
+
+**Does the method of this card fix it? No.**
+
+- It is a register of ours and no property of the tree. `/arm-io/mcc`
+  has 8 properties, none with `dsid` in its name, and no property of the
+  tree has. Nothing here is a missing fill of V3.
+- No text of the design's list names the offset. T2's `src/mcc.c` has
+  the planes, their stride, the cache enable and status registers and
+  the TZ registers at 0x6a0 to 0x6a8, and no register at 0xa010. T1 has
+  no page of the memory controller's cache. T3 does not have the kext.
+- So the value is one that only the chip gives: the kind of ST1 and of
+  V3p. It is Q18.
+
+Run r3 has 20 more first accesses with no device than run r1 (29
+against 9): 8 of `/arm-io/error-handler`, at +0xdc4 of 8 blocks 0x40000
+apart from `0x2_0020_0000` on, in the DCS block of the memory
+controller, 6 of `/arm-io/event-log-handler`, 4 of `/arm-io/pmp`, and
+one each of `/arm-io/aop-spmi1` and `/arm-io/nub-spmi1`. Each reads 0
+and the boot goes on. They come before the read of 0xa010 and none is
+the assertion's word.
+
+## The rows (HM4)
+
+No new register and no new row of `M1_ROWS`.
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| `fixed-frequency` is 24 MHz | E | T4, T1 and the model's counter agree |
+| Clock number 4 of the tree is `fixed-frequency` | TR | a driver of clock 4 that reads another rate. The watchdog reads 24,000,000 |
+| 8 bytes where the tree lacks the property | D | a reader of the CPU node's property that takes 4 bytes only. The kernel takes both (T3) |
+| The property on the CPU that boots only | E | T3: the kernel reads the running CPU's node |
+
+## Risks
+
+- **R1. A panic restarts the machine (F9).** vmlab-hv logs `the watchdog
+  bit: the machine resets`, the kernel is loaded again, and the panic
+  region is empty after it. The tools of `b2726` pause at the panic's
+  trap. A later card must do the same, or read the panic text before the
+  reset.
+- **R2. The kernel's clock does not start at 0 after such a reset:** the
+  kernel times of the sixth boot of run r2 start at 44 s. Times of this
+  report are from first boots.
+- **R3. The UART's divider.** The kernel's UART driver computes its
+  divider from the fixed frequency (T3). It was computed from 0 before.
+  The runs do not show an effect: the serial log of the description is
+  empty (0 bytes) in the runs before the fill and after it.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty at
+its start, and `just ci::apple-assets` passed there before the work
+(exit 0). Both are checked again after the last run, with the result in
+the card's report beside `just ci::check`. After the last run the
+worktree `b2726/src` and its build are removed and no `vmlab-hv` of the
+work folder runs. The four files of the boot set (mode 0400, in a folder
+of mode 0700), the runs, and the tools stay under
+`/home/vmlab/src/stc/b2726`.
+
+What left helios: offsets against `__TEXT_EXEC`, `__DATA` and
+`__DATA_CONST`, the counts and sizes of loads and stores, whether a
+loaded word is zero, a number below 0x10000, 24,000,000 or the pair 125
+and 3, the clock number 4 and the counts of the nodes that name clock
+numbers with the names of the seven that name 4, the property names and
+sizes of `/cpus/cpu0` and `/arm-io/mcc`, the `reg` numbers of
+`/arm-io/mcc`, whether the clock properties are all zero, vmlab-hv's own
+log lines (the first access of an offset or of a page with no device,
+the node names of HM2, the SEP's one message), counts, kext names, kernel
+times, and the lines of the kernel's log and panic texts quoted above
+with every address and the path of Apple's build root left out. No other
+value of a register, of a property or of the guest's memory left helios,
+and no string of an Apple file. vmlab-hv's log line of the panic's trap
+holds the word of the undefined instruction that the kernel traps with,
+which MC6b's document already describes: it is the one word of guest
+code that a tool of this card printed, and no tool decoded it.
+
+## Questions for the operator (MC6j)
+
+- **Q16** is answered: the watchdog's clock is `fixed-frequency` of the
+  boot CPU, filled from public texts. The table of `/arm-io` is not
+  read.
+- **Q17** is answered as far as the trace goes: the assertion is the
+  next stop of the real build, and its zero is the register of Q18.
+- **Q18. The memory controller's register at offset 0xa010 of plane 0.**
+  The 13.5 kernel's `AppleT8103MemCacheController` reads it and asserts
+  that it is not 0. No public text of the design's list names it. The
+  options:
+  - **O1.** A card that traces what the kext does with the word and with
+    the registers beside it (which offsets it reads, in which order,
+    what it writes back), as MC6g did for the SEP, and then asks for a
+    reading.
+  - **O2.** A reading of a real M1: the value of the register, as V3p
+    took the lock block's layout from one. The operator's, by ST1.
+  - **O3.** A value of ours marked TR that is not 0. It is a guess of a
+    limit that the kext then uses, and no trace says what a wrong limit
+    does.
+  Recommended: O1, then O2 with the offsets that O1 finds.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6j)
+
+T1 at `91f1406`: "Clocks" and "Watchdog Timer (WDT)". T2, m1n1 v1.9.9:
+`proxyclient/m1n1/adt.py`, `proxyclient/m1n1/hw/nco.py`,
+`proxyclient/tools/dump_pmgr.py`, `src/mcc.c`. T3, `xnu-8796.141.3`:
+`pexpert/arm/pe_identify_machine.c`, `pexpert/pexpert/pexpert.h`,
+`pexpert/arm/pe_serial.c`. T4: `arch/arm64/boot/dts/apple/t8103.dtsi` of
+Linux v6.12. No text outside the design's list was read. Nothing was
+copied.
