@@ -848,6 +848,7 @@ vm "dev01" {
 
 - **No guest driver burden.** Windows speaks SMB natively — nothing extra in template builds. Linux needs only `cifs-utils` (kernel CIFS is ubiquitous).
 - **`windows-legacy` works** instead of being excluded — SMB2 covers Windows 7/2008R2-era guests, and **SMB1 (NT1/CIFS) is supported for guests that predate SMB2** (XP/2003-era). Setting `smb1 = true` allows that share to accept SMB1 and permits NTLMv1 only on NT1 sessions. LM-only clients cannot authenticate because the generated 24-character password has no LM hash. SMB1 is off by default and conflicts with `transport = "virtiofs"`.
+- Signing is mandatory for every SMB session on a machine, including NT1 sessions, unless all its SMB shares set `smb1 = true`. Only then is signing optional.
 - **Zero device state in the snapshot** — pure network traffic; a restored VM's SMB sessions are stale TCP that the guest's SMB client transparently re-establishes; mounts persist.
 
 Share contents are outside snapshot scope on both transports (§7.3).
@@ -896,6 +897,8 @@ retry window. Update the agent and run `up` again.
 
 1. **Embedded minimal SMB server in the daemon** — the design goal: SMB2 (negotiate/session(NTLMv2)/tree/create/read/write/query-directory/close + signing) plus the **SMB1/NT1 dialect for `smb1` shares** — a second, older protocol surface (different framing, NTLMv1 auth) that materially enlarges this component; no oplocks, no DFS. Self-contained, no dependencies.
 2. **Bundled `smbd` as an interim backend** — the daemon generates config, runs Samba unprivileged on a localhost high port, and the switch proxies the segment gateway's port 445 to it. On startup and recovery the daemon searches for free loopback ports from 14450 through 65535, then from 1025 through 14449. Samba still ships an SMB1 server behind explicit configuration (`server min protocol`), so this backend covers `smb1` shares from day one. Cost: a Samba dependency (a documented host package) — **⚠ verify at implementation** that the bundled/target Samba build retains NT1 support, since distros increasingly trim it.
+
+For strategy 2, the daemon verifies through Linux procfs that the foreground `smbd` child holds the TCP listener on the selected `127.0.0.1` port before reporting readiness. If verification fails or the listener is still missing after ten seconds, the daemon stops and reaps the child and fails that port attempt.
 
 The PRD permits shipping 2 first and replacing with 1 later — including a hybrid where the embedded server handles SMB2 shares and `smb1` shares route to smbd; the user surface must not change between strategies.
 

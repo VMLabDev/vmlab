@@ -343,8 +343,8 @@ No proving test, or not a fault by itself.
   that kept the old servers because a machine was running, a
   newly added VM got an empty SMB plan and its shares could disappear
   from the report when the guest became ready.
-- N16. F8 stays as the first pass left it (partially fixed): the readiness
-  probe accepts any listener on the port. Not repeated here.
+- N16. Fixed in card #2677 with F8. Startup requires the foreground child
+  to hold the loopback listener and fails on timeout.
 - N17. **Fixed in #2664.** On helios with Samba 4.25.1,
   `smb1_refuses_oem_password_change` in `src/smb/server.rs` sent
   `net rap password` over NT1 to a live server. The client failed and
