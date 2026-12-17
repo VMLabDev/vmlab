@@ -526,7 +526,7 @@ Three limits on these numbers:
 | C5 | L | Built by #2690. `worktree.import` in the lab daemon: the bounded unpack, K8, the header checks and the rebind, the install as generation 1, and the main lab built from the freeze, as one step list with undos | C2 |
 | C6 | S | The CLI verbs `vmlab worktree export` and `import`, the protocol vocabulary, `docs/protocol.md`, and `worktree status` naming an imported generation | C4, C5 |
 | C7 | S | PRD §21.8, an amendment to ADR-0019, and the manual chapter on worktree labs | C6 |
-| C8 | M | An e2e scenario: export in one lab directory, import in a second directory with its own store, `up`, then a linked worktree clones from the imported base | C6 |
+| C8 | M | #2693. The `worktree_base` e2e scenario exports a frozen VM, checks K5 in an empty second store, transfers the template, imports the base and boots the main lab and a linked clone from generation 1 (D7) | C6 |
 | C9 | M | Optional, only with O1b of Q1: `export --with-templates` puts each template's archive into the base archive, and the import installs them first through the store | C6 |
 
 ## Questions for the operator
