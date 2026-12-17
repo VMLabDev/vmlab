@@ -19,7 +19,7 @@ use std::os::windows::io::FromRawHandle;
 use std::sync::Arc;
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0,
+    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
 };
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
@@ -251,44 +251,6 @@ pub fn spawn_piped(logon: Option<&MintedLogon>, spec: ProcessSpec) -> std::io::R
             code
         }),
     })
-}
-
-/// Run one command line as `session` and wait up to `timeout_ms` for it,
-/// inheriting nothing and discarding its output.
-///
-/// The share-credential injection is the only caller. It takes a command
-/// line rather than an argv because that is what it builds from the `Run`
-/// value the SMB mount plan wrote. The wait is bounded because it happens
-/// while the logon cache is locked: a command that hung would wedge every
-/// later attach, and a share that cannot be authenticated must not stop a
-/// developer attaching.
-pub fn run_and_wait(logon: &MintedLogon, cmdline: &str, timeout_ms: u32) -> std::io::Result<i32> {
-    let env = env_block(logon, &[])?;
-    let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-    let guard = spawn_lock();
-    let pi = create_as_user(
-        logon,
-        cmdline,
-        &env,
-        logon.home.as_deref(),
-        &si,
-        CREATE_NO_WINDOW,
-    )?;
-    drop(guard);
-    // SAFETY: live process handle, killed if it outstays the timeout.
-    unsafe {
-        if WaitForSingleObject(pi.0, timeout_ms) != WAIT_OBJECT_0 {
-            TerminateProcess(pi.0, 1);
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "timed out",
-            ));
-        }
-        let mut code: u32 = 127;
-        GetExitCodeProcess(pi.0, &mut code);
-        Ok(code as i32)
-    }
 }
 
 /// `CreateProcessAsUserW` with the seam's shared flags, handing back the

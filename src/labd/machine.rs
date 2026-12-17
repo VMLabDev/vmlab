@@ -815,7 +815,7 @@ pub trait Machine: Send + Sync + 'static {
     async fn usb_attach(
         &self,
         plan: &crate::usb::AttachPlan,
-        reservation: std::fs::File,
+        reservation: super::usb::Reservation,
     ) -> Result<crate::usb::Attachment> {
         let _ = (plan, reservation);
         bail!(crate::usb::container_refusal(self.name()))
