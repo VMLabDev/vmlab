@@ -480,6 +480,10 @@ pub async fn start_build(
         let step_sup = sup.clone();
         let (step_lab, step_arch, step_template) = (lab.clone(), arch.clone(), template.clone());
         let on_event: crate::template::build::BuildEvent = Arc::new(move |ev| {
+            if ev.event == "template.built" {
+                step_sup.emit(ev);
+                return;
+            }
             let payload = json!({
                 "template": step_template,
                 "arch": step_arch,
