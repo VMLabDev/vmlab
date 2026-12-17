@@ -117,7 +117,7 @@ are limited to 1 MiB and 256 TRBs per TD. Invalid DMA or cyclic Link walks
 halt the controller with USBSTS.HCE, recoverable through HCRST.
 
 Optional streams are not advertised. Isochronous TDs are carried for
-passthrough backends (`transfer_iso`, isochronous IN only); USB hubs are
+passthrough backends (`transfer_iso`, IN and OUT). USB hubs are
 outside the built-in tablet path, and unsupported endpoint contexts and
 commands return errors. Host passthrough lives in `usb/host` (next
 section).
@@ -135,16 +135,19 @@ Transfers are asynchronous usbdevfs URBs behind the polled seam: a guest
 TD is submitted as a bulk, interrupt, isochronous or control URB and
 `Nak`ed; the machine's 1 ms poll reaps completions and the retry returns
 the result. Each completion is recorded before the next reap, so a later
-ioctl error leaves earlier results available. An isochronous IN TD uses
-one usbdevfs packet descriptor for its entire service interval.
+ioctl error leaves earlier results available. OUT retries poll the backend
+without reading the guest payload again. Each isochronous IN or OUT TD uses
+one usbdevfs packet descriptor for its entire service interval. xHCI queues
+up to 16 intervals per endpoint, with a 64 KiB limit per additional TD.
+It retires completions in guest order, including errors, without halting
+the isochronous endpoint.
 Standard requests that belong to the host side —
 SET_ADDRESS, SET_CONFIGURATION, SET_INTERFACE, CLEAR_FEATURE(ENDPOINT_HALT)
 and GET_DESCRIPTOR(Configuration) — are intercepted: configuration and
 interface requests reconfigure and re-claim the device, and the
 configuration descriptor is served from the cached tree with unclaimed
 interfaces rewritten to vendor-specific so guest drivers leave them
-alone. Streams and isochronous OUT are not supported, matching the lift
-source.
+alone. Streams are unsupported.
 
 usbdevfs has no asynchronous form of SETCONFIGURATION, SETINTERFACE,
 CLEAR_HALT or the interface claim, and each waits for the device or for a

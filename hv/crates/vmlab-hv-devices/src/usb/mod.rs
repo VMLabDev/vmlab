@@ -95,6 +95,11 @@ pub trait UsbDevice: Snapshot {
     fn reset(&mut self);
     fn control(&mut self, setup: SetupPacket, data: &[u8]) -> UsbTransfer;
     fn transfer(&mut self, endpoint: u8, data: &[u8], max_length: usize) -> UsbTransfer;
+    /// Poll an already submitted OUT request without fetching its payload
+    /// again. None means the controller must supply data for a new request.
+    fn poll_out(&mut self, _endpoint: u8) -> Option<UsbTransfer> {
+        None
+    }
     /// Isochronous transfer: as `transfer`, for one TD, which is the data of
     /// one service interval: up to three packets on a high-bandwidth
     /// high-speed endpoint and more on SuperSpeed. `packet_size` is the
@@ -109,6 +114,15 @@ pub trait UsbDevice: Snapshot {
     ) -> UsbTransfer {
         let _ = packet_size;
         self.transfer(endpoint, data, max_length)
+    }
+    /// Number of consecutive iso TDs already accepted, including the head.
+    /// Zero disables lookahead for synchronous backends.
+    fn iso_depth(&self, _endpoint: u8) -> usize {
+        0
+    }
+    /// Append one more service interval without collecting the head.
+    fn queue_iso(&mut self, _endpoint: u8, _data: &[u8], _length: usize) -> bool {
+        false
     }
     /// The guest stops this endpoint with a transfer in flight (Stop
     /// Endpoint). A transfer that has finished already is handed over here,

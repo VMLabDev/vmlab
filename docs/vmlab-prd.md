@@ -434,6 +434,8 @@ A running VM can be handed a USB device plugged into the host, and given it back
 
 If polling a passed-through device fails, the VM can still collect transfer results the host already reaped.
 
+USB passthrough supports isochronous IN and OUT. The controller can queue multiple service intervals per poll and reports their results in guest order.
+
 **The controller is opt-in.** `usb = true` (VM block > profile; default false) boots the VM with a `qemu-xhci` controller carrying the fixed id `usbx`, and every passed-through device hot-plugs onto its bus, `usbx.0`. On `q35`/`pc` it sits beside the controllers `-usb` adds; on `virt`, which already has an xHCI for its tablet, that controller gains the id instead of a second being added. It is opt-in because it changes the VM's hardware: an online snapshot taken without it no longer restores, and on q35 QEMU places the `usb-tablet` on the new xHCI rather than where it was.
 
 **The host listing.** vmlab reads `/sys/bus/usb/devices`: per device its vendor and product ids, manufacturer and product strings, serial, negotiated speed, bus and device number, port path (`<bus>-<port>[.<port>...]`) and interface classes. Root hubs and hubs (class 09) are hidden. Holders are not tracked by the supervisor: its `usb.list` asks every running lab daemon what its machines hold (`machine.usb_attached`, all machines when none is named) and lists each device with the `lab/vm` holding it. A lab that does not answer within a few seconds is left out, and its devices list as free.

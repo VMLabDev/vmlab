@@ -29,7 +29,7 @@ pub mod types;
 #[cfg(test)]
 pub mod fake;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -62,7 +62,7 @@ struct EndpointInfo {
 
 /// What one in-flight or completed transfer means to the guest.
 enum Pending {
-    InFlight,
+    InFlight(usize),
     Done(UsbTransfer),
 }
 
@@ -218,10 +218,10 @@ pub struct HostUsbDevice {
     endpoints: HashMap<u8, EndpointInfo>,
     /// Per-endpoint transfer state, keyed by USB endpoint address
     /// (0 for the control endpoint).
-    pending: HashMap<u8, Pending>,
+    pending: HashMap<u8, VecDeque<Pending>>,
     /// Endpoints whose in-flight work was dropped; their cancelled
     /// completions are discarded rather than delivered.
-    discarded: HashSet<u8>,
+    discarded: HashMap<u8, usize>,
     /// Read once at the open; the xHCI asks for it under its lock.
     speed: UsbSpeed,
     /// bConfigurationValue of the active configuration: read from the
@@ -307,7 +307,7 @@ impl HostUsbDevice {
             attached: false,
             endpoints: HashMap::new(),
             pending: HashMap::new(),
-            discarded: HashSet::new(),
+            discarded: HashMap::new(),
             speed,
             active_config,
             opened_config: active_config,
@@ -427,7 +427,8 @@ impl HostUsbDevice {
             }
         };
         if !running.abandoned {
-            self.pending.insert(0, Pending::Done(outcome));
+            self.pending
+                .insert(0, VecDeque::from([Pending::Done(outcome)]));
         }
         for endpoint in std::mem::take(&mut self.deferred_discards) {
             self.device.discard_endpoint(endpoint);
@@ -444,7 +445,13 @@ impl HostUsbDevice {
         while let Ok(Some(transfer)) = self.device.poll_transfer() {
             let endpoint = transfer.endpoint();
             match transfer.status() {
-                _ if self.discarded.remove(&endpoint) => {}
+                _ if self.discarded.contains_key(&endpoint) => {
+                    let count = self.discarded.get_mut(&endpoint).unwrap();
+                    *count -= 1;
+                    if *count == 0 {
+                        self.discarded.remove(&endpoint);
+                    }
+                }
                 status => {
                     let outcome = match status {
                         TransferStatus::Completed => {
@@ -468,32 +475,53 @@ impl HostUsbDevice {
                         | TransferStatus::NoDevice
                         | TransferStatus::Error => UsbTransfer::TransactionError,
                     };
-                    self.pending.insert(endpoint, Pending::Done(outcome));
+                    // Reaps may arrive out of order. Only retire the head TD.
+                    if let Some(entry) = self.pending.get_mut(&endpoint).and_then(|queue| {
+                        queue
+                            .iter_mut()
+                            .find(|p| matches!(p, Pending::InFlight(tag) if *tag == transfer.tag()))
+                    }) {
+                        *entry = Pending::Done(outcome);
+                    }
                 }
             }
         }
     }
 
-    /// Start a transfer unless one is already in flight; `Nak` keeps the
+    /// Append a transfer in guest order. `Nak` keeps the
     /// guest's TD queued until a retry finds the completion.
     fn start(&mut self, endpoint: u8, transfer: Transfer) -> UsbTransfer {
-        if self.discarded.contains(&endpoint) {
+        if self.discarded.contains_key(&endpoint) {
             return UsbTransfer::Nak;
         }
         match self.device.submit_transfer(transfer) {
-            Ok(()) => {
-                self.pending.insert(endpoint, Pending::InFlight);
+            Ok(tag) => {
+                self.pending
+                    .entry(endpoint)
+                    .or_default()
+                    .push_back(Pending::InFlight(tag));
                 UsbTransfer::Nak
             }
             Err(_) => UsbTransfer::Stall,
         }
     }
 
+    fn ready(&self, endpoint: u8) -> bool {
+        matches!(
+            self.pending.get(&endpoint).and_then(VecDeque::front),
+            Some(Pending::Done(_))
+        )
+    }
+
     fn take_pending(&mut self, endpoint: u8) -> UsbTransfer {
-        match self.pending.remove(&endpoint) {
-            Some(Pending::Done(outcome)) => outcome,
-            _ => UsbTransfer::Nak,
+        let queue = self.pending.get_mut(&endpoint).unwrap();
+        let Some(Pending::Done(outcome)) = queue.pop_front() else {
+            unreachable!("checked ready before retiring a TD");
+        };
+        if queue.is_empty() {
+            self.pending.remove(&endpoint);
         }
+        outcome
     }
 
     /// Claims every interface of `config_descriptor`, detaching whatever
@@ -843,7 +871,7 @@ impl UsbDevice for HostUsbDevice {
         }
         // Before the interception: the retry of a request that became a
         // job must find the job's answer, not start the job again.
-        if matches!(self.pending.get(&0), Some(Pending::Done(_))) {
+        if self.ready(0) {
             return self.take_pending(0);
         }
         if let Some(outcome) = self.intercept_control(&setup) {
@@ -879,12 +907,24 @@ impl UsbDevice for HostUsbDevice {
         }
     }
 
+    fn poll_out(&mut self, endpoint: u8) -> Option<UsbTransfer> {
+        self.reap();
+        if self.job.is_some() || self.discarded.contains_key(&endpoint) {
+            return Some(UsbTransfer::Nak);
+        }
+        match self.pending.get(&endpoint)?.front()? {
+            Pending::Done(_) => Some(self.take_pending(endpoint)),
+            Pending::InFlight(_) if self.device.is_lost() => Some(UsbTransfer::TransactionError),
+            Pending::InFlight(_) => Some(UsbTransfer::Nak),
+        }
+    }
+
     fn transfer(&mut self, endpoint: u8, data: &[u8], max_length: usize) -> UsbTransfer {
         self.reap();
         if self.job.is_some() {
             return UsbTransfer::Nak;
         }
-        if matches!(self.pending.get(&endpoint), Some(Pending::Done(_))) {
+        if self.ready(endpoint) {
             return self.take_pending(endpoint);
         }
         if self.device.is_lost() {
@@ -925,7 +965,7 @@ impl UsbDevice for HostUsbDevice {
         if self.job.is_some() {
             return UsbTransfer::Nak;
         }
-        if matches!(self.pending.get(&endpoint), Some(Pending::Done(_))) {
+        if self.ready(endpoint) {
             return self.take_pending(endpoint);
         }
         if self.device.is_lost() {
@@ -940,20 +980,43 @@ impl UsbDevice for HostUsbDevice {
         if info.ty != EndpointType::Isochronous {
             return self.transfer(endpoint, data, max_length);
         }
-        // The lift source does not support isochronous OUT passthrough.
-        if endpoint & 0x80 == 0 {
-            return UsbTransfer::Stall;
+        if self.discarded.contains_key(&endpoint) || self.queue_iso(endpoint, data, max_length) {
+            UsbTransfer::Nak
+        } else {
+            UsbTransfer::TransactionError
+        }
+    }
+
+    fn iso_depth(&self, endpoint: u8) -> usize {
+        if self.job.is_some()
+            || !self
+                .endpoints
+                .get(&endpoint)
+                .is_some_and(|e| e.ty == EndpointType::Isochronous)
+        {
+            return 0;
+        }
+        self.pending.get(&endpoint).map_or(0, VecDeque::len)
+    }
+
+    fn queue_iso(&mut self, endpoint: u8, data: &[u8], max_length: usize) -> bool {
+        if self.job.is_some() || self.discarded.contains_key(&endpoint) || self.device.is_lost() {
+            return false;
         }
         // One usbdevfs packet descriptor is one service interval, and so is
         // one TD: a descriptor of Max Packet Size would have the host ask a
         // high-bandwidth endpoint for one transaction where it sends three.
         let Ok(interval) = u32::try_from(max_length) else {
-            return UsbTransfer::Stall;
+            return false;
         };
-        let buffer = vec![0; max_length];
+        let buffer = if endpoint & 0x80 == 0 {
+            data.to_vec()
+        } else {
+            vec![0; max_length]
+        };
         match Transfer::new_isochronous(endpoint, buffer, interval) {
-            Ok(transfer) => self.start(endpoint, transfer),
-            Err(_) => UsbTransfer::Stall,
+            Ok(transfer) => self.start(endpoint, transfer) == UsbTransfer::Nak,
+            Err(_) => false,
         }
     }
 
@@ -962,7 +1025,7 @@ impl UsbDevice for HostUsbDevice {
         // until a reap. Its data left the device (IN) or reached it (OUT),
         // so it is collected before the endpoint's work is dropped.
         self.reap();
-        if matches!(self.pending.get(&endpoint), Some(Pending::Done(_))) {
+        if self.ready(endpoint) {
             return self.take_pending(endpoint);
         }
         self.endpoint_dropped(endpoint);
@@ -975,8 +1038,15 @@ impl UsbDevice for HostUsbDevice {
         {
             running.abandoned = true;
         }
-        if matches!(self.pending.remove(&endpoint), Some(Pending::InFlight)) {
-            self.discarded.insert(endpoint);
+        let outstanding = self
+            .pending
+            .remove(&endpoint)
+            .into_iter()
+            .flatten()
+            .filter(|p| matches!(p, Pending::InFlight(_)))
+            .count();
+        if outstanding != 0 {
+            self.discarded.insert(endpoint, outstanding);
             if self.job.is_some() {
                 // DISCARDURB would wait for the job in the kernel.
                 self.deferred_discards.insert(endpoint);
