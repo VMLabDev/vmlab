@@ -81,9 +81,11 @@ installs IVSHMEM, creates or updates the persistent root display device, and
 checks that the device starts. Console selection persists the indirect monitor
 as the sole active display so Windows can put sign-in there too. The
 `VMLabDisplayConsole` LocalSystem service maintains that selection after boot,
-console-session changes, and host mode requests. Its worker runs in the console
-session, attaches to the input desktop, and changes the display configuration
-only when the active topology or preferred geometry differs.
+console-session changes, and host mode requests. Both initial activation and
+the watcher use the signed-in console user's token and environment on the
+default desktop. If nobody is signed in, installation completes and the
+service waits for sign-in to activate the monitor. The worker changes the
+display configuration only when the active topology or preferred geometry differs.
 
 The IVSHMEM binary is from upstream virtio-win 0.1-161, driver version
 100.76.104.16100. Its archive hash is in `dependencies.json`. The standard

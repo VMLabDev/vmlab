@@ -381,6 +381,7 @@ async fn qemu_identity_migrates_once_and_keeps_its_snapshots() {
                 frozen_in: None,
                 freeze_point: None,
                 hypervisor: HypervisorKind::Qemu,
+                machine_digest: None,
             },
         );
     }
@@ -2915,6 +2916,7 @@ async fn lab_at_a_freeze_point(
             frozen_in: None,
             freeze_point: Some(1),
             hypervisor: machine.hypervisor(),
+            machine_digest: None,
         },
     );
     state.save(&local).unwrap();
@@ -3213,6 +3215,63 @@ async fn a_capture_vmlab_hv_refuses_leaves_no_pending_entry() {
     let said = format!("{error:#}");
     assert!(said.contains("already exists"), "{said}");
     assert!(!said.contains("pending intent retained"), "{said}");
+    machine.stop(true).await.expect("stop");
+}
+
+/// Review snapshots N3: an online capture records the digest of the
+/// description the machine runs under, and `vmlab snapshot list` names the
+/// snapshot unrestorable once the machine was started with another one,
+/// because vmlab-hv refuses that load (D32). Neither the hypervisor nor
+/// anything else in the record changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn snapshot_list_names_an_online_snapshot_of_another_description() {
+    use crate::config::hypervisor::HypervisorKind;
+
+    let dirs = Dirs::new();
+    let (machine, _hv) = vm(
+        &dirs,
+        LINUX_VM,
+        on_vmlab_hv(Script {
+            capabilities: Capabilities {
+                snapshots: true,
+                ..Capabilities::default()
+            },
+            ..Script::healthy()
+        }),
+    );
+    let (cbs, _observed) = callbacks();
+    start_vm(&machine, cbs).await.expect("start");
+    // What the real adapter writes beside `machine.json` at the start; the
+    // fake adapter spawns no description.
+    let digest_file = machine
+        .dirs
+        .control_sock(HypervisorKind::Vmlab)
+        .with_file_name("machine.digest");
+    let (taken, other) = ("a".repeat(64), "b".repeat(64));
+    std::fs::write(&digest_file, &taken).unwrap();
+    let lab = lab_of_the_vm(&dirs, &machine);
+
+    assert!(
+        lab.snapshot(machine.name(), "s")
+            .await
+            .expect("online capture")
+    );
+    let local = crate::paths::lab_local_dir(&dirs.root);
+    let state = super::state::LabState::load(&local).unwrap();
+    let record = &state.machines[machine.name()].snapshots["s"];
+    assert_eq!(record.machine_digest.as_deref(), Some(taken.as_str()));
+    let listed = listed_snapshots(&lab, machine.name()).await;
+    assert!(listed[0]["unrestorable"].is_null(), "{listed:?}");
+
+    std::fs::write(digest_file, other).unwrap();
+    let listed = listed_snapshots(&lab, machine.name()).await;
+    let why = listed[0]["unrestorable"]
+        .as_str()
+        .expect("named unrestorable");
+    assert!(
+        why.contains("\"s\"") && why.contains("another machine description"),
+        "{why}"
+    );
     machine.stop(true).await.expect("stop");
 }
 
@@ -3643,7 +3702,11 @@ async fn a_missing_capability_is_refused_as_not_running() {
             .await
             .expect_err("no snapshots"),
     );
-    refused(m.usb_attach(&usb_plan()).await.expect_err("no hot-plug"));
+    refused(
+        m.usb_attach(&usb_plan(), tempfile::tempfile().unwrap())
+            .await
+            .expect_err("no hot-plug"),
+    );
     refused(m.eject_cdrom().await.expect_err("no media"));
     let display = m.clone().display().expect("a VM reports a display");
     let shot = dirs.root.join("shot.png");
@@ -3690,7 +3753,10 @@ async fn a_reported_capability_is_used() {
     assert_eq!(vm.state().await, PowerState::Running);
 
     let plan = usb_plan();
-    let held = m.usb_attach(&plan).await.expect("attach");
+    let held = m
+        .usb_attach(&plan, tempfile::tempfile().unwrap())
+        .await
+        .expect("attach");
     assert_eq!(m.usb_attached().await, vec![held.clone()]);
     m.usb_detach(&held.qdev_id).await.expect("detach");
     assert!(m.usb_attached().await.is_empty());
@@ -4009,7 +4075,10 @@ async fn a_forced_stop_detaches_usb_devices_before_the_kill() {
     let (cbs, mut observed) = callbacks();
     start_vm(&vm, cbs).await.expect("start");
     let m: Arc<dyn Machine> = vm.clone();
-    let held = m.usb_attach(&usb_plan()).await.expect("attach");
+    let held = m
+        .usb_attach(&usb_plan(), tempfile::tempfile().unwrap())
+        .await
+        .expect("attach");
 
     m.stop(true).await.expect("forced stop");
 
@@ -4050,7 +4119,10 @@ async fn a_stop_that_ends_at_the_kill_detaches_usb_devices_first() {
     let (cbs, mut observed) = callbacks();
     start_vm(&vm, cbs).await.expect("start");
     let m: Arc<dyn Machine> = vm.clone();
-    let held = m.usb_attach(&usb_plan()).await.expect("attach");
+    let held = m
+        .usb_attach(&usb_plan(), tempfile::tempfile().unwrap())
+        .await
+        .expect("attach");
 
     m.stop(false).await.expect("graceful stop");
 
@@ -4087,7 +4159,10 @@ async fn a_forced_stop_kills_a_hypervisor_that_never_answers_the_detach() {
     let (cbs, mut observed) = callbacks();
     start_vm(&vm, cbs).await.expect("start");
     let m: Arc<dyn Machine> = vm.clone();
-    let held = m.usb_attach(&usb_plan()).await.expect("attach");
+    let held = m
+        .usb_attach(&usb_plan(), tempfile::tempfile().unwrap())
+        .await
+        .expect("attach");
 
     m.stop(true).await.expect("forced stop");
 
@@ -4123,7 +4198,7 @@ async fn a_forced_stop_kills_behind_an_attach_that_never_returns() {
     let m: Arc<dyn Machine> = vm.clone();
     let plan = usb_plan();
     let attach_call = format!("attach {}", plan.device.qdev_id());
-    let attach = m.usb_attach(&plan);
+    let attach = m.usb_attach(&plan, tempfile::tempfile().unwrap());
     tokio::pin!(attach);
     tokio::select! {
         biased;
@@ -4160,7 +4235,10 @@ async fn a_stop_that_ends_before_the_kill_leaves_the_detach_to_the_hypervisor() 
     let (cbs, mut observed) = callbacks();
     start_vm(&vm, cbs).await.expect("start");
     let m: Arc<dyn Machine> = vm.clone();
-    let held = m.usb_attach(&usb_plan()).await.expect("attach");
+    let held = m
+        .usb_attach(&usb_plan(), tempfile::tempfile().unwrap())
+        .await
+        .expect("attach");
 
     m.stop(false).await.expect("graceful stop");
 
@@ -4191,7 +4269,10 @@ async fn a_failed_detach_keeps_the_attachment() {
     let (cbs, _observed) = callbacks();
     start_vm(&vm, cbs).await.expect("start");
     let m: Arc<dyn Machine> = vm.clone();
-    let held = m.usb_attach(&usb_plan()).await.expect("attach");
+    let held = m
+        .usb_attach(&usb_plan(), tempfile::tempfile().unwrap())
+        .await
+        .expect("attach");
 
     let e = format!(
         "{:#}",

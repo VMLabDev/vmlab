@@ -508,16 +508,12 @@ hostile guest or peer, wrong result, cosmetic.
 
 These have no proving test, or are not faults against the specification.
 
-- N1. `hostport` is not used by vmlab-hv. `vmm/control.rs:187-200` passes
-  only the bus and the address to the opener, and `vmm/vm.rs:444-450` stores
-  the port without a check. PRD §5.2.1 says the attach is pinned by bus, port
-  and address. The address alone is unique until the kernel reuses device
-  numbers (after 127 plug-ins on the bus), so a wrong device needs a replug
-  race across that wrap. No test without a real bus.
-- N2. Two labs can pass the "already attached" check at the same time. The
-  lock `UsbHost::op` (`src/labd/usb.rs:43`) is per lab. With F1 fixed the
-  kernel refuses the second claim, so this is only a second, less clear error
-  message.
+- N1. Fixed in #2623. The opener checks bus, address and the full port
+  path on the opened descriptor before claiming interfaces. The fake
+  usbdevfs test rejects a reused address on another hub port.
+- N2. Fixed in #2623. Each lab takes an exclusive lock on the device node
+  before hot-plug and keeps it with the VM attachment. Two fake labs with
+  no supervisor exercise contention, failed detach and release.
 - N3. Fixed in #2460. Attach, detach, restore release and the unplug sweep
   take `UsbHost::op` before selecting devices and hold it through event
   publication (`src/labd/usb.rs`).

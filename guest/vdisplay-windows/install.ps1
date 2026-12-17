@@ -42,8 +42,13 @@ $deadline = (Get-Date).AddSeconds(30)
 do {
     $display = Get-PnpDevice -PresentOnly -Class Display | Where-Object FriendlyName -EQ 'VMLab shared-memory display'
     if ($display -and $display.Status -eq 'OK') {
-        & (Join-Path $PSScriptRoot 'install.exe') --activate-console
-        if ($LASTEXITCODE -ne 0) { throw "Activating the indirect console failed: $LASTEXITCODE" }
+        # Only LocalSystem can query the console user's token. The service retries at sign-in.
+        $activated = $false
+        if ($identity.IsSystem) {
+            & (Join-Path $PSScriptRoot 'install.exe') --activate-console
+            if ($LASTEXITCODE -notin @(0, 1312)) { throw "Activating the indirect console failed: $LASTEXITCODE" }
+            $activated = $LASTEXITCODE -eq 0
+        }
         $console = Get-Service -Name VMLabDisplayConsole -ErrorAction SilentlyContinue
         if ($console) { Stop-Service VMLabDisplayConsole }
         $serviceRoot = Join-Path $env:ProgramFiles 'VMLab\Display'
@@ -61,7 +66,8 @@ do {
                 -DisplayName 'VMLab virtual display console' | Out-Null
         }
         Start-Service VMLabDisplayConsole
-        Write-Output 'VMLab display device started and selected for the console.'
+        if ($activated) { Write-Output 'VMLab display device started and selected for the console.' }
+        else { Write-Output 'VMLab display device started. The service selects it when a console user is signed in.' }
         exit 0
     }
     Start-Sleep -Seconds 1

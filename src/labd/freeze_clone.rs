@@ -596,6 +596,7 @@ mod tests {
             freeze_point,
             frozen_in,
             hypervisor: Default::default(),
+            machine_digest: None,
         }
     }
 

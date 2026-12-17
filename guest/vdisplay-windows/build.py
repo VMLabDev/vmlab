@@ -138,7 +138,7 @@ def main():
         *["/imsvc" + str(path) for path in includes], SOURCE / "install.cpp", "/Fo" + str(work / "install.obj"))
     run(linker, "/machine:x64", "/subsystem:console,10.0", "/Brepro", "/dynamicbase", "/nxcompat",
         "/out:" + str(output / "install.exe"), "/libpath:" + str(crt_lib), "/libpath:" + str(ucrt_lib),
-        work / "install.obj", *[library(sdk_lib, name + ".lib") for name in ["kernel32", "setupapi", "newdev", "uuid", "user32", "advapi32"]])
+        work / "install.obj", *[library(sdk_lib, name + ".lib") for name in ["kernel32", "setupapi", "newdev", "uuid", "user32", "advapi32", "userenv", "wtsapi32"]])
     for name in ["vmlab-display.inf", "sign.ps1", "install.ps1", "LICENSE-Microsoft.txt", "LICENSE-IVSHMEM.txt"]:
         shutil.copyfile(SOURCE / name, output / name)
     (output / "ivshmem").mkdir(exist_ok=True)

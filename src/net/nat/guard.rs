@@ -29,7 +29,7 @@
 //! The one exception is the lab's own host services, the TCP ports a gateway
 //! `redirect` rewrites onto `127.0.0.1` ([`crate::labd::netservices`]): the
 //! lab's `smbd` behind gateway:445 above all. Those stay reachable on
-//! `127.0.0.1` exactly, by TCP, and nothing else on the host does.
+//! `127.0.0.1` exactly, by TCP from the assigned NIC only.
 //!
 //! The NAT engine is IPv4 only, so `::1` and the host's IPv6 addresses are
 //! never a NAT destination to begin with.
@@ -67,7 +67,7 @@ pub fn is_host_address(dst: Ipv4Addr, host_addrs: &HashSet<Ipv4Addr>) -> bool {
 
 /// Whether worktree isolation refuses a new flow. A failed address read
 /// leaves no destination known safe except an exposed service.
-/// `exposed` are the lab's own host services, TCP ports on `127.0.0.1`.
+/// `exposed` pairs each guest NIC with its TCP service on `127.0.0.1`.
 pub fn refuses(
     dst: Ipv4Addr,
     kind: FlowKind,
@@ -176,12 +176,13 @@ impl HostGuard {
             return false;
         }
         let addresses = self.addresses();
-        let refused = refuses(
-            dst,
-            kind,
-            addresses.as_deref(),
-            &self.exposed.lock_recover(),
-        ) && !self.grant.as_ref().is_some_and(|grant| grant(dst, kind));
+        let exposed = self.exposed.lock_recover();
+        // A broad declared redirect must not widen a machine's TCP grant.
+        let reserved = dst == Ipv4Addr::LOCALHOST
+            && matches!(kind, FlowKind::Tcp { port, .. } if exposed.iter().any(|&(_, p)| p == port));
+        let refused = refuses(dst, kind, addresses.as_deref(), &exposed);
+        drop(exposed);
+        let refused = refused && (reserved || !self.grant.as_ref().is_some_and(|g| g(dst, kind)));
         if refused {
             tracing::debug!(%dst, ?kind, "nat: host guard refused a flow");
         }

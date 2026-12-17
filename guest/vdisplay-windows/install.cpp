@@ -1,6 +1,9 @@
 #define UNICODE
 #define _UNICODE
 #include <windows.h>
+#include <sddl.h>
+#include <userenv.h>
+#include <wtsapi32.h>
 #include <setupapi.h>
 #include <newdev.h>
 #include <stdio.h>
@@ -21,17 +24,6 @@ static void activation_error(const wchar_t* operation, DWORD error) {
 }
 
 static DWORD activate_display() {
-    HDESK previous = GetThreadDesktop(GetCurrentThreadId());
-    HDESK input = OpenInputDesktop(0, FALSE, GENERIC_ALL);
-    if (!input) { DWORD error = GetLastError(); activation_error(L"OpenInputDesktop", error); return error; }
-    if (!SetThreadDesktop(input)) {
-        DWORD error = GetLastError(); CloseDesktop(input); activation_error(L"SetThreadDesktop", error); return error;
-    }
-    struct RestoreDesktop {
-        HDESK previous;
-        HDESK input;
-        ~RestoreDesktop() { SetThreadDesktop(previous); CloseDesktop(input); }
-    } restore = {previous, input};
     UINT32 path_count = 0, mode_count = 0;
     LONG result = GetDisplayConfigBufferSizes(QDC_ALL_PATHS, &path_count, &mode_count);
     if (result != ERROR_SUCCESS) { activation_error(L"GetDisplayConfigBufferSizes", DWORD(result)); return DWORD(result); }
@@ -101,28 +93,29 @@ static DWORD activate_display() {
 static DWORD start_console(const wchar_t* arguments, HANDLE& child) {
     DWORD session = WTSGetActiveConsoleSessionId();
     if (session == 0xffffffff) return ERROR_NO_SUCH_LOGON_SESSION;
-    HANDLE source = nullptr, token = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &source)) {
-        DWORD error = GetLastError(); fputs("Opening the installer process token failed.\n", stderr); return error;
-    }
-    BOOL duplicated = DuplicateTokenEx(source, MAXIMUM_ALLOWED, nullptr, SecurityImpersonation, TokenPrimary, &token);
-    DWORD error = duplicated ? ERROR_SUCCESS : GetLastError();
-    CloseHandle(source);
-    if (!duplicated) { fputs("Duplicating the installer token failed.\n", stderr); return error; }
-    if (!SetTokenInformation(token, TokenSessionId, &session, sizeof(session))) {
-        error = GetLastError(); fputs("Assigning the console session to the token failed.\n", stderr); CloseHandle(token); return error;
-    }
     wchar_t image[32768], command[32768];
-    if (!GetModuleFileNameW(nullptr, image, ARRAYSIZE(image))) { error = GetLastError(); CloseHandle(token); return error; }
-    if (swprintf_s(command, L"\"%s\" %s", image, arguments) < 0) { CloseHandle(token); return ERROR_BUFFER_OVERFLOW; }
+    if (!GetModuleFileNameW(nullptr, image, ARRAYSIZE(image))) return GetLastError();
+    if (swprintf_s(command, L"\"%s\" %s", image, arguments) < 0) return ERROR_BUFFER_OVERFLOW;
+    HANDLE token = nullptr;
+    if (!WTSQueryUserToken(session, &token)) {
+        DWORD error = GetLastError();
+        return error == ERROR_NO_TOKEN ? ERROR_NO_SUCH_LOGON_SESSION : error;
+    }
+    void* environment = nullptr;
+    if (!CreateEnvironmentBlock(&environment, token, FALSE)) {
+        DWORD error = GetLastError();
+        CloseHandle(token);
+        return error;
+    }
     STARTUPINFOW startup = {};
     startup.cb = sizeof(startup);
     wchar_t desktop[] = L"winsta0\\default";
     startup.lpDesktop = desktop;
     PROCESS_INFORMATION process = {};
     BOOL created = CreateProcessAsUserW(token, image, command, nullptr, nullptr, FALSE,
-        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, nullptr, nullptr, &startup, &process);
-    error = created ? ERROR_SUCCESS : GetLastError();
+        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT, environment, nullptr, &startup, &process);
+    DWORD error = created ? ERROR_SUCCESS : GetLastError();
+    DestroyEnvironmentBlock(environment);
     CloseHandle(token);
     if (!created) { fputs("Starting the console activation process failed.\n", stderr); return error; }
     CloseHandle(process.hThread);
@@ -155,12 +148,27 @@ static void WINAPI service_control(DWORD control) {
     }
 }
 
+static HANDLE create_stop_event(const wchar_t* name) {
+    // SYSTEM signals the event. Interactive users may only wait on it.
+    SECURITY_ATTRIBUTES attrs = {sizeof(attrs), nullptr, FALSE};
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            L"D:P(A;;GA;;;SY)(A;;0x00100000;;;IU)", SDDL_REVISION_1,
+            &attrs.lpSecurityDescriptor, nullptr)) return nullptr;
+    HANDLE event = CreateEventW(&attrs, TRUE, FALSE, name);
+    DWORD error = GetLastError();
+    LocalFree(attrs.lpSecurityDescriptor);
+    if (event && error != ERROR_ALREADY_EXISTS) return event;
+    if (event) CloseHandle(event);
+    SetLastError(error);
+    return nullptr;
+}
+
 static void WINAPI service_main(DWORD, wchar_t**) {
     service_handle = RegisterServiceCtrlHandlerW(L"VMLabDisplayConsole", service_control);
     if (!service_handle) return;
     wchar_t event_name[96];
     swprintf_s(event_name, L"Global\\VMLabDisplayStop-%lu", GetCurrentProcessId());
-    service_stop = CreateEventW(nullptr, TRUE, FALSE, event_name);
+    service_stop = create_stop_event(event_name);
     if (!service_stop) {
         service_status.dwCurrentState = SERVICE_STOPPED;
         service_status.dwWin32ExitCode = GetLastError();
@@ -231,7 +239,8 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && wcscmp(argv[1], L"--activate") == 0) return int(activate_display());
     if (argc == 2 && wcscmp(argv[1], L"--activate-console") == 0) {
         DWORD result = activate_console();
-        if (result) fprintf(stderr, "Activating the indirect console display failed: %lu\n", result);
+        if (result && result != ERROR_NO_SUCH_LOGON_SESSION)
+            fprintf(stderr, "Activating the indirect console display failed: %lu\n", result);
         return int(result);
     }
     if (argc != 3 || wcscmp(argv[1], L"--virtual-display-enabled") != 0) {
