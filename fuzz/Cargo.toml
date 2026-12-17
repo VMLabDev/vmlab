@@ -33,6 +33,10 @@ vmm-sys-util = "0.15"
 # The UART (`device_state`) binds its socket listener through nix.
 nix = { version = "0.31", features = ["fs", "socket", "user"] }
 vmlab-disk = { path = "../hv/crates/vmlab-disk" }
+# The device targets of #2638 (`xhci`, `uhci`, `e1000`, `virtio_gpu`) call
+# their bodies through the crate, which `vmlab` already links: virtio-gpu
+# cannot be compiled apart from its renderer.
+vmlab-hv-devices = { path = "../hv/crates/vmlab-hv-devices" }
 vmlab-hv-proto = { path = "../hv/crates/vmlab-hv-proto" }
 # The FUSE server and the passthrough file system of virtio-fs (`fuse`) are
 # compiled by their paths from `vmlab-hv-devices`, which links virglrenderer;
@@ -253,6 +257,34 @@ bench = false
 [[bin]]
 name = "nat_tcp"
 path = "fuzz_targets/nat_tcp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xhci"
+path = "fuzz_targets/xhci.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "uhci"
+path = "fuzz_targets/uhci.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "e1000"
+path = "fuzz_targets/e1000.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "virtio_gpu"
+path = "fuzz_targets/virtio_gpu.rs"
 test = false
 doc = false
 bench = false
