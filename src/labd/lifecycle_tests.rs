@@ -3703,7 +3703,7 @@ async fn a_missing_capability_is_refused_as_not_running() {
             .expect_err("no snapshots"),
     );
     refused(
-        m.usb_attach(&usb_plan(), tempfile::tempfile().unwrap())
+        m.usb_attach(&usb_plan(), unshared())
             .await
             .expect_err("no hot-plug"),
     );
@@ -3753,10 +3753,7 @@ async fn a_reported_capability_is_used() {
     assert_eq!(vm.state().await, PowerState::Running);
 
     let plan = usb_plan();
-    let held = m
-        .usb_attach(&plan, tempfile::tempfile().unwrap())
-        .await
-        .expect("attach");
+    let held = m.usb_attach(&plan, unshared()).await.expect("attach");
     assert_eq!(m.usb_attached().await, vec![held.clone()]);
     m.usb_detach(&held.qdev_id).await.expect("detach");
     assert!(m.usb_attached().await.is_empty());
@@ -4075,10 +4072,7 @@ async fn a_forced_stop_detaches_usb_devices_before_the_kill() {
     let (cbs, mut observed) = callbacks();
     start_vm(&vm, cbs).await.expect("start");
     let m: Arc<dyn Machine> = vm.clone();
-    let held = m
-        .usb_attach(&usb_plan(), tempfile::tempfile().unwrap())
-        .await
-        .expect("attach");
+    let held = m.usb_attach(&usb_plan(), unshared()).await.expect("attach");
 
     m.stop(true).await.expect("forced stop");
 
@@ -4119,10 +4113,7 @@ async fn a_stop_that_ends_at_the_kill_detaches_usb_devices_first() {
     let (cbs, mut observed) = callbacks();
     start_vm(&vm, cbs).await.expect("start");
     let m: Arc<dyn Machine> = vm.clone();
-    let held = m
-        .usb_attach(&usb_plan(), tempfile::tempfile().unwrap())
-        .await
-        .expect("attach");
+    let held = m.usb_attach(&usb_plan(), unshared()).await.expect("attach");
 
     m.stop(false).await.expect("graceful stop");
 
@@ -4159,10 +4150,7 @@ async fn a_forced_stop_kills_a_hypervisor_that_never_answers_the_detach() {
     let (cbs, mut observed) = callbacks();
     start_vm(&vm, cbs).await.expect("start");
     let m: Arc<dyn Machine> = vm.clone();
-    let held = m
-        .usb_attach(&usb_plan(), tempfile::tempfile().unwrap())
-        .await
-        .expect("attach");
+    let held = m.usb_attach(&usb_plan(), unshared()).await.expect("attach");
 
     m.stop(true).await.expect("forced stop");
 
@@ -4198,7 +4186,7 @@ async fn a_forced_stop_kills_behind_an_attach_that_never_returns() {
     let m: Arc<dyn Machine> = vm.clone();
     let plan = usb_plan();
     let attach_call = format!("attach {}", plan.device.qdev_id());
-    let attach = m.usb_attach(&plan, tempfile::tempfile().unwrap());
+    let attach = m.usb_attach(&plan, unshared());
     tokio::pin!(attach);
     tokio::select! {
         biased;
@@ -4235,10 +4223,7 @@ async fn a_stop_that_ends_before_the_kill_leaves_the_detach_to_the_hypervisor() 
     let (cbs, mut observed) = callbacks();
     start_vm(&vm, cbs).await.expect("start");
     let m: Arc<dyn Machine> = vm.clone();
-    let held = m
-        .usb_attach(&usb_plan(), tempfile::tempfile().unwrap())
-        .await
-        .expect("attach");
+    let held = m.usb_attach(&usb_plan(), unshared()).await.expect("attach");
 
     m.stop(false).await.expect("graceful stop");
 
@@ -4269,10 +4254,7 @@ async fn a_failed_detach_keeps_the_attachment() {
     let (cbs, _observed) = callbacks();
     start_vm(&vm, cbs).await.expect("start");
     let m: Arc<dyn Machine> = vm.clone();
-    let held = m
-        .usb_attach(&usb_plan(), tempfile::tempfile().unwrap())
-        .await
-        .expect("attach");
+    let held = m.usb_attach(&usb_plan(), unshared()).await.expect("attach");
 
     let e = format!(
         "{:#}",
@@ -4306,6 +4288,11 @@ async fn a_failed_detach_keeps_the_attachment() {
 const USB_VM: &str = r#"vm "dc01" { template = "scratch" arch = "x86_64" profile = "linux-generic" disk = 10GiB usb = true }"#;
 
 /// A host USB device the hot-plug tests attach: an ordinary flash drive.
+/// A reservation that locks nothing: these tests drive the machine alone.
+fn unshared() -> crate::labd::usb::Reservation {
+    crate::labd::usb::Reservation::unshared(tempfile::tempfile().unwrap())
+}
+
 fn usb_plan() -> crate::usb::AttachPlan {
     let device = crate::usb::HostDevice {
         port: "3-2".into(),
