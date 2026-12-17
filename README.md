@@ -22,15 +22,29 @@ requirements; it is the source of truth for design and scope.
 
 ## Install
 
+On x86_64 Linux, including **WSL2**, run this in your Linux shell as the
+user who will run vmlab. Put `cosign` v2.6.1 on your PATH first so the
+installer can verify the vmlab release signature.
+
 ```sh
 curl -fsSL https://vmlab.io/install.sh | sh -s -- --pre   # vmlab is pre-release only for now
 ```
 
-This drops `vmlab` into `~/.local/bin` and the guest assets — the container
-micro-VM kernel/initramfs and every in-guest agent build, from the same
-release, checksum-verified — into `~/.local/share/vmlab/guest`. `--no-guest`
-skips the guest assets and `--guest-dir <dir>` puts them elsewhere; `--help`
-lists the rest. Or build from source (see [Building](#building)).
+**To update vmlab and [config-weave][config-weave] together**, rerun the
+same command. It leaves matching config-weave binaries in place. Add
+`~/.local/bin` to your PATH and check with `vmlab --version` and
+`config-weave version`. The tools have separate version numbers.
+
+The installer puts both commands in `~/.local/bin`. Under `$XDG_DATA_HOME`
+(default `~/.local/share`), it installs the kernel, initramfs and agents in
+`vmlab/guest` and the pinned Linux and Windows x86_64 playbook binaries in
+`config-weave/bin`. On WSL2, the Linux command runs inside your distro.
+vmlab copies the Windows executable to Windows guests. If you set
+`config_weave_bin_dir` or `VMLAB_CONFIG_WEAVE_DIR`, vmlab looks there instead.
+
+`--no-guest` skips both guest assets and config-weave. `--guest-dir <dir>`
+relocates only the vmlab guest assets. See `--help` for other options or
+[Building](#building) to build from source.
 
 New modern x86_64 KVM VMs use vmlab-hv. Install its bundle from the same
 release as the CLI. Set `VERSION` to that release's version without the `v`:
@@ -52,8 +66,8 @@ The Windows 3D driver lives under guest/win3d/ and has separate win3d-v* release
 Its `README` lists the host graphics and audio libraries still required.
 Alternatively, set `host { vmlab_hv = "/absolute/path/to/bin/vmlab-hv" }`
 in `~/.config/vmlab/config.wcl`, after `import <vmlab-host.wcl>`.
-The viewer is discovered beside that launcher. The installer above installs
-the CLI and guest assets only; download this hypervisor bundle separately.
+The viewer is discovered beside that launcher. Download the hypervisor
+bundle separately on each update.
 
 ## Architecture
 
