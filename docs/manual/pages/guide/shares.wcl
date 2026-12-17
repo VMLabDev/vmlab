@@ -243,6 +243,13 @@ SRC
   DOC
 
   p <<DOC
+    On Windows the first step of every share waits for the guest's SMB
+    client, the Workstation service, to run. Until it does `net use` fails
+    with system error 67, and after a first boot that can last minutes. A
+    disabled Workstation service is refused at once, naming it.
+  DOC
+
+  p <<DOC
     For a machine no step waited on, [vmlab up](cmd_up) waits for the mount
     steps before it says the lab is up, for at most 30 seconds once
     everything else is done. A share that
@@ -250,14 +257,18 @@ SRC
     share and the reason. A share whose step is still failing when the wait
     runs out is printed the same way with its attempt count and last error,
     and keeps being retried. A guest that is not ready yet is said to be
-    still mounting, without a warning. None of these changes the exit status.
+    still mounting, without a warning. A share mounting without a fault at
+    the end of the 30 seconds, its step in flight or waiting for Windows' SMB
+    client, holds `up` until that machine's mount steps end, so it is
+    reported mounted or with its reason. None of these changes the exit
+    status.
   DOC
 
   list {
     li "**Linux, virtiofs:** `mkdir -p <guest_path>`, then `mount -t virtiofs <tag> <guest_path>`."
     li "**Linux, SMB:** `mkdir -p <guest_path>`, then `mount -t cifs //<gateway>/<share> <guest_path>` with the generated credential."
     li "**macOS, SMB:** `mkdir -p <guest_path>`, then `/sbin/mount_smbfs -N //<user>:<password>@<gateway>/<share> <guest_path>`, adding `-o rdonly` for a read-only share. `mount_smbfs` takes the generated credential only in the URL, so it is percent-encoded there. macOS has no virtiofs client: a share declared `transport = \"virtiofs\"` on a macOS guest is reported unmountable, naming SMB as the transport to use, and an `auto` share always rides SMB."
-    li "**Windows:** the credential is stored once per lab with `cmdkey`. A drive-letter target such as `S:` is mapped with `net use`. A folder-path target becomes a directory symbolic link to the UNC path with `mklink /D`, because a junction cannot target a UNC path. Each `up` keeps a link that already points at the current gateway and replaces one that points at the same share through an old gateway, for example after the machine moved to a segment with another subnet. If the folder path holds anything else, such as a real folder, vmlab leaves it untouched and reports the share as `share.unmountable`."
+    li "**Windows:** the step waits for the SMB client (the Workstation service) to run, then the credential is stored once per lab with `cmdkey`. A drive-letter target such as `S:` is mapped with `net use`. A folder-path target becomes a directory symbolic link to the UNC path with `mklink /D`, because a junction cannot target a UNC path. Each `up` keeps a link that already points at the current gateway and replaces one that points at the same share through an old gateway, for example after the machine moved to a segment with another subnet. If the folder path holds anything else, such as a real folder, vmlab leaves it untouched and reports the share as `share.unmountable`."
   }
 
   p <<DOC

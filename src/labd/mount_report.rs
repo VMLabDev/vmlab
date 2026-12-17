@@ -200,6 +200,24 @@ impl MountReport {
         }
     }
 
+    /// Whether a share is still on its way with nothing wrong yet: the guest
+    /// is ready and the share's step has not failed, or has failed only
+    /// because Windows' SMB client has not started. `up` waits for such a
+    /// share rather than returning with it unmounted (#2300). A share whose
+    /// guest is not ready yet, or whose step failed for another reason, is
+    /// not one: `up` reports those when its hold runs out.
+    pub fn mounting_without_fault(&self) -> bool {
+        let inner = self.lock();
+        inner.ready
+            && inner.shares.values().any(|state| match state {
+                ShareState::Mounting { last: None, .. } => true,
+                ShareState::Mounting {
+                    last: Some(err), ..
+                } => is_windows_smb_warm_up(err),
+                _ => false,
+            })
+    }
+
     /// Claim the printing of this report: true the first time only.
     pub fn take_report(&self) -> bool {
         !self.reported.swap(true, Ordering::SeqCst)
@@ -286,8 +304,15 @@ pub fn window_text(window: Duration) -> String {
 /// share that mounts moments later. Error 53 ("The network path was not
 /// found") is not included: an unreachable gateway reports that, and it is a
 /// real fault.
+///
+/// The mount's first step now waits for the client itself and says
+/// [`crate::smb::mount::CLIENT_NOT_RUNNING`] until it runs, so a guest that
+/// is starting up is named as such; error 67 stays here for the mapping that
+/// follows, which can still race the redirector for a moment.
 fn is_windows_smb_warm_up(err: &str) -> bool {
-    err.contains("System error 67") || err.contains("network name cannot be found")
+    err.contains(crate::smb::mount::CLIENT_NOT_RUNNING)
+        || err.contains("System error 67")
+        || err.contains("network name cannot be found")
 }
 
 #[cfg(test)]
@@ -380,6 +405,36 @@ mod tests {
         assert!(media.starts_with("WARNING: \"win\""), "{media}");
         assert!(!repo.starts_with("WARNING"), "{repo}");
         assert!(repo.contains("SMB client is still starting"), "{repo}");
+    }
+
+    /// What `up` waits past its hold for (#2300): a share whose step is in
+    /// flight or waiting on Windows' SMB client. Not a guest that is not
+    /// ready, and not a share whose step failed for another reason.
+    #[test]
+    fn only_a_share_mounting_without_a_fault_is_waited_for() {
+        let r = report(&["data"]);
+        assert!(!r.mounting_without_fault(), "the guest is not ready");
+        r.ready();
+        assert!(r.mounting_without_fault(), "the first attempt is in flight");
+        r.attempt_failed(
+            Some("data"),
+            0,
+            Duration::from_secs(1),
+            &format!("exited 1: {}", crate::smb::mount::CLIENT_NOT_RUNNING),
+        );
+        assert!(r.mounting_without_fault(), "the SMB client is starting");
+        r.attempt_failed(
+            Some("data"),
+            1,
+            Duration::from_secs(3),
+            "exited 2: System error 53 has occurred.\r\n\r\nThe network path was not found.\r\n",
+        );
+        assert!(
+            !r.mounting_without_fault(),
+            "an unreachable gateway is a fault"
+        );
+        r.mounted("data");
+        assert!(!r.mounting_without_fault(), "nothing is left to wait for");
     }
 
     /// Mounting that has not failed yet is said, without a warning.
