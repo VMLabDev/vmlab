@@ -260,9 +260,7 @@ impl AmccLock {
         };
         self.trace(offset, false);
         match register {
-            Register::CacheStatus => {
-                self.layout.cache_status.value & self.layout.cache_status.mask
-            }
+            Register::CacheStatus => self.layout.cache_status.value & self.layout.cache_status.mask,
             _ => self.peek(offset),
         }
     }

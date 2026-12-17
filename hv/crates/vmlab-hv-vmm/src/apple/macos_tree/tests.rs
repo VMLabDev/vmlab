@@ -305,7 +305,10 @@ fn the_lock_regs_of_the_memory_controller_are_filled_from_the_reading() {
         ("broadcast-reg-offset", word(M1.broadcast.offset as u32)),
         ("broadcast-reg-mask", word(M1.broadcast.mask)),
         ("broadcast-reg-value", word(M1.broadcast.value)),
-        ("cache-status-reg-offset", word(M1.cache_status.offset as u32)),
+        (
+            "cache-status-reg-offset",
+            word(M1.cache_status.offset as u32),
+        ),
         ("cache-status-reg-mask", word(M1.cache_status.mask)),
         ("cache-status-reg-value", word(M1.cache_status.value)),
     ];
@@ -343,9 +346,7 @@ fn the_lock_regs_of_the_memory_controller_are_filled_from_the_reading() {
     // The layout is the block the machine places: one aperture, the
     // planes inside it.
     assert_eq!(M1.aperture_count, 1);
-    assert!(
-        u64::from(M1.plane_count) * u64::from(M1.plane_stride) <= u64::from(M1.aperture_size)
-    );
+    assert!(u64::from(M1.plane_count) * u64::from(M1.plane_stride) <= u64::from(M1.aperture_size));
     assert!(M1.broadcast.offset < u64::from(M1.aperture_size));
     // The filled tree is written and read back by the boot stage's form.
     let bytes = adt::encode(out).unwrap();
@@ -373,8 +374,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     let classes: BTreeSet<&str> = FILLS.iter().map(|fill| fill.code).collect();
     // V3h, V3k and V3m are the zeros of a template that no row names.
     let expected: BTreeSet<&str> = [
-        "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o",
-        "V3p",
+        "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
     ]
     .into_iter()
     .collect();
