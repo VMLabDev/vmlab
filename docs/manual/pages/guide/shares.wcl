@@ -180,6 +180,9 @@ SRC
     replaces `creds`, the next credential load removes the unfinished
     `.creds.tmp` file and reuses any valid `creds`. The gateway sends a machine's
     connections to port 445 to its own server, told by its NIC address.
+    At startup vmlab uses Linux procfs to verify that the machine's own
+    `smbd` listens on the selected loopback port. If it cannot verify the
+    listener within ten seconds, it stops that child and tries another port.
     The user name is the same for every machine. The servers answer no RPC
     pipe, so a guest cannot change the password, and `net view` against the
     gateway lists nothing: a share is reached by its name.
