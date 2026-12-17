@@ -924,6 +924,13 @@ mod p2 {
             }
             let unknown: Vec<String> = cpu.unknown.iter().map(ToString::to_string).collect();
             assert!(unknown.is_empty(), "{unknown:?}");
+            // The counts of card MC6 (MR5): each `genter` came back through
+            // a `gexit`, and each change of the guarded level under SPRR
+            // flushed the TLB, whose entries hold the rights of one level.
+            assert!(cpu.gxf_entries > 0, "the image enters GL1");
+            assert_eq!(cpu.gxf_exits, cpu.gxf_entries);
+            assert_eq!(cpu.gxf_flushes, cpu.gxf_entries + cpu.gxf_exits);
+            assert!(cpu.tlb_flushes() >= cpu.gxf_flushes);
             let stored = (cpu.state.x(10) - OUT) as usize / 8;
             let bytes = cpu.memory.bytes();
             let at = (OUT - BASE) as usize;
