@@ -1,4 +1,7 @@
-//! `vmlab-hv --machine <machine.json> --control <control.sock> [--paused]`
+//! `vmlab-hv --machine <machine.json> --control <control.sock> [--paused] [--trace <spec>]`
+//!
+//! `--trace` turns on the guest trace of an emulated aarch64 machine for a
+//! debug run (`vmlab_hv_vmm::guest_trace`, `hv/docs/guest-trace.md`).
 //!
 //! One process per machine. Exit status: 0 on guest-initiated or requested
 //! clean shutdown (S5, guest reset, `quit`). Other outcomes and reports are
@@ -13,7 +16,7 @@ use vmlab_hv_vmm::{VmHandle, builder, control, diagnostics, vm::ExitReason};
 
 use crate::devices::DeviceSet;
 
-const USAGE: &str = "usage: vmlab-hv --machine <machine.json> --control <control.sock> [--paused]\n       vmlab-hv --probe";
+const USAGE: &str = "usage: vmlab-hv --machine <machine.json> --control <control.sock> [--paused] [--trace <spec>]\n       vmlab-hv --probe";
 
 enum Invocation {
     Run(Args),
@@ -24,6 +27,8 @@ struct Args {
     machine: PathBuf,
     control: PathBuf,
     paused: bool,
+    /// The guest trace of a debug run.
+    trace: Option<vmlab_hv_vmm::guest_trace::Spec>,
 }
 
 fn parse_args(argv: impl Iterator<Item = String>) -> Result<Invocation, String> {
@@ -31,6 +36,7 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Invocation, String> 
     let mut control = None;
     let mut paused = false;
     let mut probe = false;
+    let mut trace = None;
     let mut argv = argv;
     while let Some(arg) = argv.next() {
         match arg.as_str() {
@@ -38,6 +44,11 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Invocation, String> 
             "--control" => control = Some(next_value(&mut argv, &arg)?),
             "--paused" => paused = true,
             "--probe" => probe = true,
+            "--trace" => {
+                let spec = next_value(&mut argv, &arg)?;
+                let spec = spec.to_string_lossy();
+                trace = Some(spec.parse().map_err(|e| format!("--trace {spec:?}: {e}"))?);
+            }
             "--help" | "-h" => {
                 println!("{USAGE}");
                 log::info!("process exit: help; exit_code=0");
@@ -47,7 +58,7 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Invocation, String> 
         }
     }
     if probe {
-        if machine.is_some() || control.is_some() || paused {
+        if machine.is_some() || control.is_some() || paused || trace.is_some() {
             return Err("--probe cannot be combined with machine arguments".into());
         }
         return Ok(Invocation::Probe);
@@ -56,6 +67,7 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Invocation, String> 
         machine: machine.ok_or("missing --machine")?,
         control: control.ok_or("missing --control")?,
         paused,
+        trace,
     }))
 }
 
@@ -92,6 +104,24 @@ mod args_tests {
             ]),
             Ok(Invocation::Run(Args { paused: true, .. }))
         ));
+        let Ok(Invocation::Run(args)) = parse(&[
+            "--machine",
+            "machine.json",
+            "--control",
+            "control.sock",
+            "--trace",
+            "class=0x25,far=0",
+        ]) else {
+            panic!("--trace is refused");
+        };
+        assert_eq!(args.trace.unwrap().class, Some(0x25));
+        for args in [
+            vec!["--machine", "m", "--control", "c", "--trace"],
+            vec!["--machine", "m", "--control", "c", "--trace", "speed=1"],
+            vec!["--probe", "--trace", "class=0x25"],
+        ] {
+            assert!(parse(&args).is_err(), "{args:?}");
+        }
     }
 }
 
@@ -210,6 +240,11 @@ fn main() -> ExitCode {
             return ExitCode::from(ProcessExitReason::StartupError.exit_code());
         }
     };
+
+    if let Some(spec) = &args.trace {
+        log::info!("the guest trace is on: {spec:?}");
+        vmlab_hv_vmm::guest_trace::set_spec(spec.clone());
+    }
 
     let (reason, errors) = match run(desc, args) {
         Ok(reason) => (reason.process_reason(), reason.error_chain()),

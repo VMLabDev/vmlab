@@ -222,6 +222,35 @@ pub fn stage(
     })
 }
 
+/// The regions of the guest trace (card MC6b): each segment of the
+/// kernel collection `kc` at the virtual address that `stage` gives it, by
+/// the segment's name, so that a trace names its addresses as offsets that
+/// do not move with the slide.
+pub fn trace_regions(kc: &macho::Image, stage: &Stage) -> Vec<vmlab_hv_tcg_aarch64::trace::Region> {
+    let Some(&(_, image_at, _)) = stage.memory_map.iter().find(|(name, ..)| *name == KERNEL) else {
+        return Vec::new();
+    };
+    let base = kc.base();
+    let virtual_of = |vmaddr: u64| {
+        stage
+            .args
+            .virt_base
+            .wrapping_add(image_at + (vmaddr - base) - stage.args.phys_base)
+    };
+    kc.segments
+        .iter()
+        .filter(|segment| segment.vmsize > 0)
+        .map(|segment| {
+            let start = virtual_of(segment.vmaddr);
+            vmlab_hv_tcg_aarch64::trace::Region {
+                name: segment.name.clone(),
+                start,
+                end: start.wrapping_add(segment.vmsize),
+            }
+        })
+        .collect()
+}
+
 /// A slide from the host's random source: a multiple of [`BLOCK`] below
 /// [`SLIDES`] of them. Without a random source the slide is 0, with a
 /// warning.

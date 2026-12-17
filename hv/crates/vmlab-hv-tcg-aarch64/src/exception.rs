@@ -214,7 +214,7 @@ impl Exception {
     }
 
     /// What the exception at `pc` writes to FAR_EL1, when it writes it.
-    fn far(self, pc: u64) -> Option<u64> {
+    pub(crate) fn far(self, pc: u64) -> Option<u64> {
         match self {
             Self::InstructionAbort(_) | Self::PcAlignment => Some(pc),
             Self::DataAbort { address, .. } | Self::Stage2Abort { address, .. } => Some(address),

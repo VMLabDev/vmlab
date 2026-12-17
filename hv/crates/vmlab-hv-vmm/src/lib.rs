@@ -18,6 +18,7 @@ mod display;
 pub mod e820;
 pub mod error;
 pub mod factory;
+pub mod guest_trace;
 mod gpu;
 pub mod host;
 pub mod hyperv;
