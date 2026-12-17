@@ -2769,6 +2769,7 @@ dependencies = [
  "vmlab",
  "vmlab-disk",
  "vmlab-hv-agx",
+ "vmlab-hv-devices",
  "vmlab-hv-proto",
  "vmm-sys-util",
 ]

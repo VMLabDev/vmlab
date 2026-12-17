@@ -8,6 +8,8 @@
 mod attached;
 pub mod dwc2;
 pub mod dwc3;
+#[cfg(any(test, fuzzing))]
+pub mod fuzzing;
 mod host;
 mod hub;
 mod keyboard;

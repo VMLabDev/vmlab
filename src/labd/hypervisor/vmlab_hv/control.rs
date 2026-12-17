@@ -1091,6 +1091,12 @@ mod tests {
         display.show(16, 9, crate::hvdisplay::fake::pattern(16, 9), vec![]);
         display.placeholder();
         input.pointer_to(4, 2).await.unwrap();
+        // The server's input queue merges a pointer move into one the guest
+        // has not taken yet, so let the first reach the sink before the next.
+        eventually("the first pointer move", || {
+            display.inputs.lock().unwrap().len() >= 7
+        })
+        .await;
         // A match from the earlier capture retains its centre after resize.
         input
             .pointer_in_frame(4, 2, img.width(), img.height())
