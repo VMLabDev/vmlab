@@ -52,6 +52,7 @@ struct Shared<H> {
     hv_version: String,
     capabilities: Vec<Capability>,
     handler: Mutex<H>,
+    hotplug: Option<Mutex<HotplugHandler>>,
     fd_handler: Option<Mutex<FdHandler>>,
     /// One write half per live connection; entries are pruned when the
     /// connection that owns them has gone away.
@@ -59,12 +60,13 @@ struct Shared<H> {
 }
 
 type FdHandler = Box<dyn FnMut(Command, Vec<OwnedFd>) -> Outcome + Send + 'static>;
+type HotplugHandler = Box<dyn Fn(Command) -> Outcome + Send + 'static>;
 
 impl<H: FnMut(Command) -> Outcome + Send + 'static> Server<H> {
     /// Build a server that introduces itself as `hv_version` advertising
     /// `capabilities` and answers commands with `handler`.
     pub fn new(hv_version: impl Into<String>, capabilities: Vec<Capability>, handler: H) -> Self {
-        Self::with_handlers(hv_version, capabilities, handler, None)
+        Self::with_handlers(hv_version, capabilities, handler, None, None)
     }
 
     fn with_handlers(
@@ -72,6 +74,7 @@ impl<H: FnMut(Command) -> Outcome + Send + 'static> Server<H> {
         capabilities: Vec<Capability>,
         handler: H,
         fd_handler: Option<FdHandler>,
+        hotplug: Option<HotplugHandler>,
     ) -> Self {
         Self {
             shared: Arc::new(Shared {
@@ -80,6 +83,7 @@ impl<H: FnMut(Command) -> Outcome + Send + 'static> Server<H> {
                 hv_version: hv_version.into(),
                 capabilities,
                 handler: Mutex::new(handler),
+                hotplug: hotplug.map(Mutex::new),
                 fd_handler: fd_handler.map(Mutex::new),
                 writers: Mutex::new(Vec::new()),
             }),
@@ -130,6 +134,28 @@ impl<H: FnMut(Command) -> Outcome + Send + 'static> Server<H> {
 }
 
 impl Server<fn(Command) -> Outcome> {
+    /// Keep device changes ordered with each other while allowing lifecycle
+    /// commands on other connections during a blocking host claim or release.
+    pub fn with_hotplug<H>(
+        hv_version: impl Into<String>,
+        capabilities: Vec<Capability>,
+        handler: H,
+    ) -> Server<impl FnMut(Command) -> Outcome + Send + 'static>
+    where
+        H: Fn(Command, Vec<OwnedFd>) -> Outcome + Send + Sync + 'static,
+    {
+        let handler = Arc::new(handler);
+        let plain = handler.clone();
+        let devices = handler.clone();
+        Server::with_handlers(
+            hv_version,
+            capabilities,
+            move |command| plain(command, Vec::new()),
+            Some(Box::new(move |command, fds| handler(command, fds))),
+            Some(Box::new(move |command| devices(command, Vec::new()))),
+        )
+    }
+
     /// Build a server whose handler owns each request's passed descriptors.
     /// Requests without rights reach the same handler with an empty vector.
     pub fn with_fds<H: FnMut(Command, Vec<OwnedFd>) -> Outcome + Send + 'static>(
@@ -146,6 +172,7 @@ impl Server<fn(Command) -> Outcome> {
             Some(Box::new(move |command, fds| {
                 (*lock(&handler))(command, fds)
             })),
+            None,
         )
     }
 }
@@ -200,6 +227,24 @@ fn serve_connection<H: FnMut(Command) -> Outcome>(
     let mut phase = Phase::AwaitingHello;
     // EOF means the peer closed; nothing to answer.
     while let Some((msg, fds)) = crate::fd::read_client_msg(&stream)? {
+        // Only established, descriptor-free device requests may bypass
+        // the operation lock. Shutdown still waits for a Quit reply.
+        if phase == Phase::Established
+            && fds.is_empty()
+            && let Some(handler) = &shared.hotplug
+            && let ClientMsg::Request {
+                id,
+                command: command @ (Command::DeviceAdd { .. } | Command::DeviceDel { .. }),
+            } = msg
+        {
+            let handler = lock(handler);
+            if shared.closed.load(Ordering::SeqCst) {
+                break;
+            }
+            let outcome = handler(command);
+            write_to(&writer, &ServerMsg::Reply { id, outcome })?;
+            continue;
+        }
         let _operation = lock(&shared.operation);
         if shared.closed.load(Ordering::SeqCst) {
             break;
@@ -376,6 +421,7 @@ mod tests {
                 status: Some(RunState::Running),
             }),
             fd_handler: None,
+            hotplug: None,
             writers: Mutex::new(Vec::new()),
         }
     }

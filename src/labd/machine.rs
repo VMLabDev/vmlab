@@ -812,6 +812,11 @@ pub trait Machine: Send + Sync + 'static {
         bail!(crate::usb::container_refusal(self.name()))
     }
 
+    /// Remove tracked attachments already returned by the hypervisor.
+    async fn usb_take_deleted(&self) -> Vec<crate::usb::Attachment> {
+        Vec::new()
+    }
+
     /// The host devices this machine holds now. Runtime only: a stop clears
     /// them.
     async fn usb_attached(&self) -> Vec<crate::usb::Attachment> {
