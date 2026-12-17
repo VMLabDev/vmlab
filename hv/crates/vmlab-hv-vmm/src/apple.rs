@@ -170,6 +170,7 @@
 pub mod cpu;
 pub mod kernel_collection;
 pub mod macos_tree;
+pub mod nvram;
 pub mod pcie;
 pub mod pmu;
 mod rows;
