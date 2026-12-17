@@ -5605,6 +5605,12 @@ pub struct Cpu<M> {
     /// exit (J14).
     pub joins: u64,
     pub side_exits: u64,
+    /// The guest trace (`crate::trace`, card MC6b), while it is on.
+    trace: Option<Box<crate::trace::Trace>>,
+    /// The switches of chaining and superblocks that the trace turned off,
+    /// to turn back on with it: `sites`, `jumps`, `serve`, `terminal` and
+    /// `superblocks`.
+    traced: Option<[bool; 5]>,
 }
 
 /// The most side exits of a superblock: each is a jump that can be linked,
@@ -5727,6 +5733,8 @@ impl<M: Memory> Cpu<M> {
             shape_buffers: ShapeBuffers::default(),
             translator: Translator::default(),
             superblocks: superblocks_from_environment(),
+            trace: None,
+            traced: None,
             joins: 0,
             side_exits: 0,
         };
@@ -5957,6 +5965,65 @@ impl<M: Memory> Cpu<M> {
             .unwrap_or_default()
     }
 
+    /// Turn the guest trace on with `trace`, or off with `None` (card
+    /// MC6b, `crate::trace`). On: the CPU keeps its accesses, and runs one
+    /// block per dispatch, under the JIT without chaining and superblocks,
+    /// so that every block start is seen. The blocks translated before are
+    /// dropped. Off: the switches are as they were, and the log of
+    /// accesses is off.
+    pub fn set_trace(&mut self, trace: Option<crate::trace::Trace>) -> std::io::Result<()> {
+        match trace {
+            Some(trace) => {
+                if self.traced.is_none() {
+                    self.traced = Some([
+                        self.chaining.sites,
+                        self.chaining.jumps,
+                        self.chaining.serve,
+                        self.chaining.terminal,
+                        self.superblocks,
+                    ]);
+                }
+                self.chaining.serve = false;
+                self.chaining.terminal = false;
+                self.superblocks = false;
+                self.set_chaining(false)?;
+                self.side.log = Some(Vec::new());
+                self.trace = Some(Box::new(trace));
+            }
+            None => {
+                self.trace = None;
+                self.side.log = None;
+                if let Some([sites, jumps, serve, terminal, superblocks]) = self.traced.take() {
+                    self.set_chaining(sites || jumps)?;
+                    self.chaining.sites = sites;
+                    self.chaining.jumps = jumps;
+                    self.chaining.serve = serve;
+                    self.chaining.terminal = terminal;
+                    self.superblocks = superblocks;
+                }
+            }
+        }
+        let state = self.state.clone();
+        let (irq, fiq) = (self.irq, self.fiq);
+        self.replace_state(state);
+        (self.irq, self.fiq) = (irq, fiq);
+        Ok(())
+    }
+
+    /// The guest trace, while it is on.
+    pub fn trace(&self) -> Option<&crate::trace::Trace> {
+        self.trace.as_deref()
+    }
+
+    /// The lines that the guest trace wrote since the last call, for the
+    /// log of the run.
+    pub fn take_trace_reports(&mut self) -> Vec<String> {
+        self.trace
+            .as_mut()
+            .map(|trace| trace.take_reports())
+            .unwrap_or_default()
+    }
+
     /// Take the event of `WFE` when one is pending, and clear the event
     /// register (card #1607): `SEV` or `SEVL` of this CPU, `SEV` of
     /// another, the exclusive mark of this CPU gone, which the store of
@@ -6147,7 +6214,21 @@ impl<M: Memory> Cpu<M> {
             }),
             other => other,
         };
+        let from = self.state.context.el;
         exception::enter(&mut self.state, cause, pc);
+        if let Some(trace) = &mut self.trace
+            && let Cause::Exception(exception) = cause
+        {
+            let to = self.state.context.el;
+            trace.taken(
+                exception.syndrome_to(from, to),
+                exception.far(pc),
+                pc,
+                (from, to),
+                &self.state,
+                self.side.log.as_mut(),
+            );
+        }
         self.side.mmu.set_pan(self.state.pan);
         // An entry can change the regime (E6 of phase asahi).
         if self.state.has_el2() {
@@ -7072,6 +7153,9 @@ impl<M: Memory> Cpu<M> {
             return Err(host("the block cache lost a block"));
         };
         let block: *mut Compiled = &mut **block;
+        if let Some(trace) = &mut self.trace {
+            trace.block(pc, &self.state, self.side.log.as_mut());
+        }
         let terminal = self.terminal_run();
         // SAFETY: the block is in its cache and nothing else refers to it.
         // The blocks that compiled code chains to are alive: a dropped one
@@ -7322,6 +7406,9 @@ impl<M: Memory> Cpu<M> {
                 && u64::from(block.instructions) <= left
             {
                 let block: *mut Compiled = &mut **block;
+                if let Some(trace) = &mut self.trace {
+                    trace.block(self.state.pc(), &self.state, self.side.log.as_mut());
+                }
                 let terminal = self.terminal_run();
                 // SAFETY: the block is in its cache and nothing else refers
                 // to it. The CPU unlinks every block before it drops one.

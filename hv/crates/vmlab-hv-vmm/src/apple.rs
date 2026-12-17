@@ -170,6 +170,7 @@
 pub mod cpu;
 pub mod kernel_collection;
 pub mod macos_tree;
+pub mod nvram;
 pub mod pcie;
 pub mod pmu;
 mod rows;
@@ -2382,6 +2383,7 @@ fn kernel_collection_images(
     for (name, address, size) in &stage.memory_map {
         log::info!("apple: memory-map {name} at {address:#x}, {size:#x} bytes");
     }
+    crate::guest_trace::set_regions(kernel_collection::trace_regions(&kc.image, &stage));
     Ok((
         Images {
             loads: stage.loads,

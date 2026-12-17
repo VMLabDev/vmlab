@@ -419,3 +419,35 @@ fn a_user_tree_is_checked_filled_and_laid_out() {
         .to_string();
     assert!(error.contains("the device tree"), "{error}");
 }
+
+/// The regions of the guest trace (card MC6b) are the segments at the
+/// virtual addresses that the slide gives them: the entry, a physical
+/// address, is the first byte of `__TEXT_EXEC` in the kernel's view.
+#[test]
+fn the_trace_regions_are_the_segments_at_their_slid_addresses() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let file = testing::kernel_collection(LINK, &program(), 2);
+    let kc = boot_set::kernel_collection(&file).unwrap();
+    for slide in [0, 5 * BLOCK] {
+        let stage = stage(
+            &kc.image,
+            &[],
+            &[],
+            &super::super::tree(&desc),
+            RAM,
+            "",
+            slide,
+        )
+        .unwrap();
+        let regions = super::trace_regions(&kc.image, &stage);
+        let names: Vec<&str> = regions.iter().map(|region| region.name.as_str()).collect();
+        assert_eq!(names, ["__TEXT", "__TEXT_EXEC", "__DATA"]);
+        let virtual_of = |phys: u64| stage.args.virt_base + (phys - stage.args.phys_base);
+        assert_eq!(regions[1].start, virtual_of(stage.entry));
+        assert_eq!(regions[1].end - regions[1].start, PAGE);
+        assert_eq!(regions[0].end, regions[1].start);
+        assert_eq!(regions[2].start, regions[1].end);
+        assert_eq!(regions[2].end - regions[2].start, 2 * PAGE);
+    }
+}
