@@ -21,9 +21,18 @@ use tokio_util::sync::CancellationToken;
 /// default) or `qemu-img`.
 pub const TOOL_ENV: &str = "VMLAB_IMAGE_TOOL";
 
+/// Relative backing name in a worktree base archive (D4).
+pub const EXPORT_BACKING: &str = "template.qcow2";
+
 /// Failures from an image operation.
 #[derive(Debug, thiserror::Error)]
 pub enum ImageError {
+    #[error("cannot stage frozen disk at {path}: {source}")]
+    Stage {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("cannot run qemu-img (is QEMU installed?): {0}")]
     Spawn(#[source] std::io::Error),
     #[error("{command} failed ({status}): {stderr}")]
@@ -113,6 +122,40 @@ pub trait ImageTool: Send + Sync {
     /// Convert any image (a raw FAT volume, a qcow2 chain) to a standalone
     /// qcow2.
     fn convert_to_qcow2(&self, src: &Path, dest: &Path) -> Result<()>;
+    /// Copy the current layer onto its immediate backing, omitting snapshots.
+    fn convert_layer(&self, src: &Path, backing: &Path, dest: &Path) -> Result<()>;
+    /// Export the active view of a frozen disk (D3). Supply the template disk
+    /// to rebind on import, or None for standalone container scratch. Stage
+    /// beside the archive and never replace an existing file, even on aliasing.
+    fn collapse_frozen(&self, src: &Path, template: Option<&Path>, dest: &Path) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let stage = |source| ImageError::Stage {
+            path: dest.to_owned(),
+            source,
+        };
+        let dir = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(dest.parent().unwrap_or(Path::new(".")))
+            .map_err(stage)?;
+        let disk = dir.path().join("disk.qcow2");
+        if let Some(template) = template {
+            let template = canonical_backing(template)?;
+            if self.image_info(src)?.full_backing_file.as_ref() == Some(&template) {
+                self.convert_layer(src, &template, &disk)?;
+            } else {
+                // convert -B copies only the top layer. A fresh clone sees
+                // every generation and safe rebase retains their net changes.
+                self.create_linked_clone(src, &disk)?;
+                self.rebase_safe(&disk, &template)?;
+            }
+            self.rebase_unsafe(&disk, EXPORT_BACKING)?;
+        } else {
+            self.convert_to_qcow2(src, &disk)?;
+        }
+        std::fs::set_permissions(&disk, std::fs::Permissions::from_mode(0o600)).map_err(stage)?;
+        std::fs::hard_link(&disk, dest).map_err(stage)
+    }
     /// Create a qcow2-internal snapshot on a powered-off image (PRD §7.3).
     fn snapshot_create(&self, path: &Path, name: &str) -> Result<()>;
     /// Apply (revert to) a qcow2-internal snapshot.
@@ -465,6 +508,14 @@ impl ImageTool for QemuImg {
         Ok(())
     }
 
+    fn convert_layer(&self, src: &Path, backing: &Path, dest: &Path) -> Result<()> {
+        let (src, backing, dest) = (path_str(src), path_str(backing), path_str(dest));
+        Self::run(&[
+            "convert", "-f", "qcow2", "-O", "qcow2", "-B", &backing, "-F", "qcow2", &src, &dest,
+        ])?;
+        Ok(())
+    }
+
     fn snapshot_create(&self, path: &Path, name: &str) -> Result<()> {
         Self::run(&["snapshot", "-c", name, &path_str(path)])?;
         Ok(())
@@ -579,6 +630,11 @@ impl ImageTool for VmlabDisk {
 
     fn convert_to_qcow2(&self, src: &Path, dest: &Path) -> Result<()> {
         let r = vmlab_disk::ops::convert(src, dest, None, None, None);
+        disk("convert", src, r)
+    }
+
+    fn convert_layer(&self, src: &Path, backing: &Path, dest: &Path) -> Result<()> {
+        let r = vmlab_disk::ops::convert(src, dest, None, Some(backing), Some("qcow2"));
         disk("convert", src, r)
     }
 
@@ -861,6 +917,73 @@ mod tests {
         assert_eq!(image_info(&raw).await.unwrap().virtual_size, 1 << 20);
     }
     on_both_tools!(async convert_flattens);
+
+    fn paint(path: &Path, offset: u64, len: usize, value: u8) {
+        let mut disk = vmlab_disk::open(path, vmlab_disk::Format::Qcow2, false).unwrap();
+        disk.write_at(offset, &vec![value; len]).unwrap();
+        disk.flush().unwrap();
+    }
+
+    fn guest_view(path: &Path) -> Vec<u8> {
+        let mut disk = vmlab_disk::open(path, vmlab_disk::Format::Qcow2, true).unwrap();
+        let mut bytes = vec![0; disk.size() as usize];
+        disk.read_at(0, &mut bytes).unwrap();
+        bytes
+    }
+
+    fn collapse_frozen_chain() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let t = tool();
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("sealed.qcow2");
+        let first = dir.path().join("first.qcow2");
+        let second = dir.path().join("second.qcow2");
+        t.create_blank(&base, 4 << 20).unwrap();
+        paint(&base, 0, 4 << 20, 1);
+        t.create_linked_clone(&base, &first).unwrap();
+        paint(&first, 0, 2 << 16, 2);
+        t.snapshot_create(&first, "old").unwrap();
+        paint(&first, 0, 512, 3);
+        t.create_linked_clone(&first, &second).unwrap();
+        t.snapshot_create(&second, "before").unwrap();
+        paint(&second, 1 << 16, 1 << 16, 0);
+        paint(&second, 3 << 16, 512, 4);
+
+        for src in [&first, &second] {
+            std::fs::set_permissions(src, std::fs::Permissions::from_mode(0o444)).unwrap();
+            let original = std::fs::read(src).unwrap();
+            let expected = guest_view(src);
+            let staging = tempfile::tempdir_in(dir.path()).unwrap();
+            let out = staging.path().join("disk0.qcow2");
+            t.collapse_frozen(src, Some(&base), &out).unwrap();
+            let info = t.image_info(&out).unwrap();
+            assert_eq!(info.backing_file.as_deref(), Some(Path::new(EXPORT_BACKING)));
+            assert!(info.snapshots.is_empty());
+            assert!(info.actual_size < info.virtual_size);
+            assert_eq!(out.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            std::os::unix::fs::symlink(&base, staging.path().join(EXPORT_BACKING)).unwrap();
+            assert!(guest_view(&out) == expected);
+            assert!(std::fs::read(src).unwrap() == original);
+        }
+    }
+    on_both_tools!(collapse_frozen_chain);
+
+    fn collapse_frozen_scratch() {
+        let t = tool();
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("scratch.qcow2");
+        let out = dir.path().join("export.qcow2");
+        t.create_blank(&src, 1 << 20).unwrap();
+        t.snapshot_create(&src, "old").unwrap();
+        paint(&src, 512, 512, 5);
+        t.collapse_frozen(&src, None, &out).unwrap();
+        let info = t.image_info(&out).unwrap();
+        assert!(info.backing_file.is_none());
+        assert!(info.snapshots.is_empty());
+        assert!(guest_view(&out) == guest_view(&src));
+    }
+    on_both_tools!(collapse_frozen_scratch);
 
     /// A raw source with a partial last sector converts to the same disk
     /// under both tools: the size rounded up to a whole sector (review

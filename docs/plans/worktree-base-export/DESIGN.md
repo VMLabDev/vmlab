@@ -137,9 +137,13 @@ three things in one pass:
   leaves the machine, and no guest RAM of an online snapshot does;
 - it gives the import one link to rebind.
 
-The freeze already has this kind of conversion (`qemu-img convert ... -B`,
-`src/template/qimg.rs:493`). The export needs the same without the internal
-snapshot argument. The new file is written to a temporary directory beside the
+For C3 (#2688), `ImageTool::collapse_frozen` uses `convert -B` without a
+snapshot argument when the template directly backs the frozen disk. That
+conversion copies only the top layer in vmlab-disk. For longer chains both
+tools create an empty overlay on the freeze point and safely rebase it onto
+the selected template disk to preserve changes from earlier generations.
+Both paths then replace the backing name with `template.qcow2` (D4).
+The new file is written to a temporary directory beside the
 archive, so an export needs free space of about the size of the base on top of
 the archive. The export never changes a frozen file.
 
