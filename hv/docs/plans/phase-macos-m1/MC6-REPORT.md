@@ -2338,7 +2338,7 @@ The last blocks before the fault, as offsets against `__TEXT_EXEC`:
 | 6 | `+0x7900` to `+0x7948` | 3 loads and 2 stores, then into the enter stub of MC6f past its head |
 | 9 | `+0x7ed4` to `+0x7f0c` | the enter stub, no access. The last block ends in `genter` |
 | 12 | `+0x7e8000` to `+0x7e8094` | the guarded entry, 2 loads and 1 store |
-| 9 | `+0x7edb18` to `+0x7edba8`, with `+0x11fd0` and `+0x11ff4` between | a guarded function that the entry jumps to. Its last block makes 48 loads from kernel addresses and no store: 45 of 16 bytes and 3 of 8 bytes |
+| 10 | `+0x7edb18` to `+0x7edba8`, with `+0x11fd0` and `+0x11ff4` between | a guarded function that the entry jumps to. Its last block makes 48 loads from kernel addresses and no store: 45 of 16 bytes and 3 of 8 bytes |
 | 1 | `+0xc2c` | the second block of the zeroing loop, entered from the block of 48 loads, not from the loop's head |
 | 1 | `+0xc28` | the store of the loop faults: the register that holds its address holds a small number |
 
@@ -2431,7 +2431,7 @@ Run r2, stop mode on:
   97 kexts listed. Run r3, stop mode off: the same text and caller at
   5.422 s, 99 kexts.
 - Between `Finished SIO HMAC invalidation.` and the panic the kernel
-  logs 110 lines and more: the power management root domain, the
+  logs about 110 lines: the power management root domain, the
   graphics family, `AppleCredentialManager`, the BSD copyright, `MAC
   Framework successfully initialized`, the buffer headers, two lines of
   AMFI, and the first lines of drivers.
