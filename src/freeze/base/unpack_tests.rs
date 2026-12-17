@@ -238,16 +238,23 @@ fn the_staged_machines_pass_and_the_vm_disk_is_rebound() {
 #[test]
 fn every_staged_difference_is_listed() {
     let mut f = fixture();
-    // The VM disk names no backing, the container's another size, the VM's
-    // record keeps a second snapshot, and its source is another template.
+    // The VM disk names no backing, the container's another size, the
+    // container's record keeps a second snapshot, and the VM's source is
+    // another template.
     let blank = crate::freeze::base::testing::blank_qcow2(&f.dir, VM_DISK);
     *f.base.file_mut("dc/disk0.qcow2") = blank;
     f.base.manifest.machines[1].disks[0].virtual_size += 512;
-    let mut record = crate::freeze::base::testing::reduced(1, None);
+    let mut record = crate::freeze::base::testing::reduced(
+        2,
+        Some((
+            crate::freeze::base::testing::IMAGE,
+            crate::freeze::base::testing::IMAGE_DIGEST,
+        )),
+    );
     let mut extra = record.snapshots["base"].clone();
     extra.freeze_point = None;
     record.snapshots.insert("later".into(), extra);
-    *f.base.file_mut("dc/state.json") = serde_json::to_vec(&record).unwrap();
+    *f.base.file_mut("web/state.json") = serde_json::to_vec(&record).unwrap();
     *f.base.file_mut("dc/clone-source") = b"x86_64/other@1\n".to_vec();
     f.base.manifest.unpacked_bytes = f.base.payload_bytes();
     let (staging, _) = f.unpack().unwrap();
@@ -255,7 +262,7 @@ fn every_staged_difference_is_listed() {
     for want in [
         "vm \"dc\": disk0.qcow2 must name the backing file \"template.qcow2\" and names none",
         "container \"web\": scratch.qcow2: its virtual size is",
-        "is not the record of the freeze point \"base\" alone",
+        "container \"web\": its state.json is not the record of the freeze point \"base\" alone",
         "its clone-source is not the source",
     ] {
         assert!(why.contains(want), "{want}: {why}");
