@@ -10,9 +10,32 @@
 
 use std::net::Ipv4Addr;
 
-/// Build a Linux `mount -t cifs` invocation for a share.
-///
-/// The helper reads the password from stdin via PASSWD_FD.
+/// The exit code the Linux mount step refuses with: the guest has neither
+/// `mount.cifs` nor the vmlab agent's own mount, so another attempt cannot
+/// mount anything.
+pub const NO_CIFS_HELPER_EXIT: i32 = 127;
+
+/// Where the bootstrap installer puts the Linux agent
+/// (`src/template/bootstrap/install.sh`).
+pub const LINUX_AGENT: &str = "/usr/local/lib/vmlab/vmlab-agent";
+
+/// The Linux mount step's script. The password arrives on stdin and never
+/// on an argv: `mount.cifs` reads it on `PASSWD_FD`, and a guest without
+/// cifs-utils (busybox or util-linux `mount` take it only in `-o`) has the
+/// agent pass it to mount(2) itself (`vmlab-agent --smb-mount`).
+const LINUX_MOUNT_SCRIPT: &str = r#"set -eu
+if command -v mount.cifs >/dev/null 2>&1; then
+    PASSWD_FD=3 exec mount.cifs "$@" 3<&0
+fi
+agent=/usr/local/lib/vmlab/vmlab-agent
+if [ ! -x "$agent" ]; then
+    echo "the guest has no mount.cifs and no $agent: install cifs-utils" >&2
+    exit 127
+fi
+exec "$agent" --smb-mount "$@""#;
+
+/// Build a Linux CIFS mount invocation for a share: [`LINUX_MOUNT_SCRIPT`]
+/// with the arguments of `mount.cifs`. The password goes on the step's stdin.
 /// `vers` is `1.0` for smb1 (NT1/CIFS) guests, else `3.0` (the modern SMB2/3
 /// dialect every supported guest negotiates).
 ///
@@ -37,7 +60,7 @@ pub fn linux_mount_cmd(
     }
     let args = vec![
         "-c".to_string(),
-        r#"set -eu; PASSWD_FD=3 exec mount.cifs "$@" 3<&0"#.into(),
+        LINUX_MOUNT_SCRIPT.into(),
         "mount".into(),
         format!("//{gateway}/{share}"),
         guest_path.to_string(),
@@ -335,6 +358,61 @@ mod tests {
         assert!(joined.contains("vers=3.0"));
         assert!(joined.contains("username=u,vers="));
         assert!(joined.contains(",ro"));
+        assert!(!joined.contains("password"));
+    }
+
+    /// The script, run by `/bin/sh` with `path` as PATH and `pw` on stdin.
+    fn run_linux_script(path: &std::path::Path, pw: &str) -> std::process::Output {
+        use std::io::Write;
+        let (prog, args) = linux_mount_cmd(gw(), "src", "/mnt/src", "u", false, false);
+        let mut child = std::process::Command::new(prog)
+            .args(&args)
+            .env("PATH", path)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(pw.as_bytes()).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    /// With cifs-utils, `mount.cifs` gets the mount's arguments and reads
+    /// the password on `PASSWD_FD`.
+    #[test]
+    fn linux_script_hands_mount_cifs_the_password_on_a_descriptor() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("mount.cifs");
+        std::fs::write(
+            &helper,
+            "#!/bin/sh\nprintf '%s|' \"$PASSWD_FD\" \"$@\"\ncat <&3\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // `cat` and `printf` from the host, beside the fake helper.
+        let path = format!("{}:/usr/bin:/bin", dir.path().display());
+        let out = run_linux_script(std::path::Path::new(&path), "secret");
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "3|//10.0.0.1/src|/mnt/src|-o|username=u,vers=3.0|secret"
+        );
+    }
+
+    /// Without cifs-utils the agent mounts, from the path the bootstrap
+    /// installer gives it; with neither, the step refuses by name.
+    #[test]
+    fn linux_script_without_any_helper_refuses_naming_cifs_utils() {
+        assert!(LINUX_MOUNT_SCRIPT.contains(&format!("agent={LINUX_AGENT}\n")));
+        assert!(LINUX_MOUNT_SCRIPT.contains(r#"exec "$agent" --smb-mount "$@""#));
+        if std::path::Path::new(LINUX_AGENT).exists() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let out = run_linux_script(dir.path(), "secret");
+        assert_eq!(out.status.code(), Some(NO_CIFS_HELPER_EXIT), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("install cifs-utils"));
     }
 
     #[test]
