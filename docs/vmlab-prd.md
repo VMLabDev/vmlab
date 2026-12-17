@@ -888,7 +888,7 @@ password. Only SMB is affected.
 
 The PRD permits shipping 2 first and replacing with 1 later — including a hybrid where the embedded server handles SMB2 shares and `smb1` shares route to smbd; the user surface must not change between strategies.
 
-**XP-era caveat, stated honestly:** XP/2003-era guests carry the legacy agent over COM1 (§7.4), which serves `exec` and `set_time` and no file session, so vmlab's agent-driven mounting applies to them through an exec'd `net use X: \\<gateway>\<share> /user:...` rather than through the file session a modern guest gets; the mount step is the same one the provision script would type. DOS guests have no SMB client worth automating, and stay screen-driven for whatever their template does with the network. The docs should include the XP mount as a worked example.
+**XP-era mounts.** The `windows-xp` and `windows-legacy` profiles require a free drive letter (`X:` or `X:\`) for each SMB share. Validation rejects folder targets. XP/2003-era guests carry the legacy agent over COM1 (§7.4), which runs `net use X: \\<gateway>\<share> /user:...` through `exec`. DOS guests have no SMB client worth automating, and stay screen-driven for whatever their template does with the network.
 
 **Constraints, stated plainly:**
 

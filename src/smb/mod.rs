@@ -427,8 +427,11 @@ impl LabSmb {
                     });
                 }
                 OsHint::WindowsXp => {
-                    // XP always maps to a drive letter; `guest` is expected to
-                    // be `X:` for these guests.
+                    // A template's profile may only be known after validation.
+                    if !mount::is_drive_letter(guest) {
+                        tracing::warn!(%vm, %share, "XP-era SMB mapping requires a drive letter");
+                        continue;
+                    }
                     let (command, args) =
                         mount::xp_net_use_cmd(gw, share, guest, &creds.username, &creds.password);
                     steps.push(MountStep {
@@ -760,6 +763,23 @@ mod tests {
                 "{os_hint:?} plan must place only the executable in argv[0]"
             );
         }
+    }
+
+    #[test]
+    fn xp_mount_plan_rejects_folders_and_normalizes_drive_roots() {
+        let vms = vec![(
+            "xp".to_string(),
+            Ipv4Addr::new(10, 0, 1, 1),
+            vec![
+                share("folder", r"C:\share", false, true),
+                share("drive", "z:\\", false, true),
+            ],
+        )];
+        let lab = LabSmb::plan(tempfile::tempdir().unwrap().path(), &vms).unwrap();
+        let steps = lab.mount_plan("xp", OsHint::WindowsXp);
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0].share.as_deref(), Some("drive"));
+        assert_eq!(steps[0].args[1], "z:");
     }
 
     #[test]
