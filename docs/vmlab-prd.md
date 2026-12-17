@@ -3270,6 +3270,11 @@ I/O, the command's data length (DTL) limits the whole transfer when the size
 code N is zero. Otherwise each requested unit counts as `128 << min(N, 7)`
 bytes. A short write preserves the remaining bytes of the image sector.
 
+On q35 with secure OVMF, the VMM reserves 64 MiB at the top of low RAM
+for TSEG. Enabling TSEG always selects that extended size. Online restore
+refuses an incompatible enabled size or SMRAM visibility flags that disagree
+with the saved chipset controls.
+
 **Refusals.** Validation (§5.1), and the lab daemon again before it builds a
 machine and before each start, refuse a machine on vmlab-hv that it cannot run
 yet, naming the machine, the reason and the phase that brings it. A VM runs
