@@ -3193,9 +3193,9 @@ impl super::machine::Machine for VmInstance {
             vm_name,
             &plan,
             &report,
-            |argv, timeout| async move {
+            |argv, stdin, timeout| async move {
                 agent
-                    .exec(argv, vec![], None, None, timeout, None)
+                    .exec(argv, vec![], None, stdin, timeout, None)
                     .await
                     .map(|r| super::mount_retry::Exited {
                         exit_code: r.exit_code,

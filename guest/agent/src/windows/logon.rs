@@ -23,7 +23,7 @@
 //! 4. **The linked token** where the account has one, for `elevated`.
 //!
 //! And one thing rides along: the lab's share credential is written into
-//! every logon before anything spawns (see [`inject_share_credential`]).
+//! every logon before anything spawns (see [`super::smb::connect_logon`]).
 
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -39,14 +39,13 @@ use windows_sys::Win32::Security::{
     TOKEN_ALL_ACCESS, TOKEN_ELEVATION_TYPE, TOKEN_LINKED_TOKEN, TOKEN_PRIVILEGES, TOKEN_QUERY,
     TokenElevationType, TokenLinkedToken, TokenPrimary,
 };
-use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows_sys::Win32::UI::Shell::{
     GetUserProfileDirectoryW, LoadUserProfileW, PROFILEINFOW, UnloadUserProfile,
 };
 
 use super::port::wide;
-use crate::logon::{Held, LogonCache, share_session_command};
+use crate::logon::{Held, LogonCache};
 use crate::spawn::{Adopted, Adopter, Identity};
 
 /// `TokenElevationType` values: the account has no split token, this token
@@ -199,7 +198,7 @@ fn mint(logon: &Logon) -> std::io::Result<MintedLogon> {
         home: profile_dir(token),
     };
     // Before anything else is spawned in this logon — §7.5's correction.
-    inject_share_credential(&minted);
+    super::smb::connect_logon(minted.token());
     Ok(minted)
 }
 
@@ -386,90 +385,6 @@ fn profile_dir(token: HANDLE) -> Option<String> {
         }
         let mut buf = vec![0u16; len as usize];
         if GetUserProfileDirectoryW(token, buf.as_mut_ptr(), &mut len) == 0 {
-            return None;
-        }
-        let s = String::from_utf16_lossy(&buf)
-            .trim_end_matches('\0')
-            .to_string();
-        (!s.is_empty()).then_some(s)
-    }
-}
-
-// ---- §7.5's correction ----------------------------------------------------
-
-/// Where the SMB mount plan records the lab's share credential.
-const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-const RUN_VALUE: &str = "vmlab-shares";
-
-/// Write the lab's share credential into a freshly minted logon.
-///
-/// **A correction to §7.5, not an addition.** The agent's own mounts run as
-/// SYSTEM and land in the global DOS-device namespace, so every session
-/// *sees* the drive letters and folder symlinks while each logon
-/// authenticates separately. The existing fix is an `HKLM\…\Run` hook that
-/// stores a `cmdkey` credential — and a minted logon never fires one, because
-/// a `Run` key needs a desktop session and `NETWORK_CLEARTEXT` +
-/// `CreateProcessAsUserW` is not that. Without this an attached developer
-/// lands in exactly the documented failure: the share is visible and opening
-/// it says the password is wrong.
-///
-/// Nor can the hook's command be run here as it stands: a network logon has
-/// no credential store, and `cmdkey` fails in one ("Credentials cannot be
-/// saved from this logon session"). The credential is instead turned into an
-/// SMB session bound to this logon (see
-/// [`share_session_command`](crate::logon::share_session_command)).
-///
-/// The credential is read back out of that same `Run` value rather than
-/// carried on the wire: the mount plan rewrites it on every mount, so a
-/// rotated credential heals here with no host plumbing, and a restored
-/// snapshot needs no re-send. A machine with no SMB share has no value and
-/// nothing to do — virtiofs mounts through a service-owned global device
-/// with no credential.
-///
-/// Best-effort by design: a share that cannot be authenticated must not stop
-/// a developer attaching. The failure it prevents is visible; the failure it
-/// would cause is total.
-fn inject_share_credential(logon: &MintedLogon) {
-    let Some(command) = run_key_value().and_then(|v| share_session_command(&v)) else {
-        return;
-    };
-    let _ = super::proc::run_and_wait(logon, &command, INJECT_TIMEOUT_MS);
-}
-
-/// How long the credential injection may take before it is abandoned. It is
-/// one SMB session setup against the lab's own gateway, so anything near
-/// this is a hang rather than slowness — and the attach must not wait on it.
-const INJECT_TIMEOUT_MS: u32 = 15_000;
-
-fn run_key_value() -> Option<String> {
-    let key = wide(RUN_KEY);
-    let val = wide(RUN_VALUE);
-    let mut len: u32 = 0;
-    // SAFETY: size query then fetch into a matching wide buffer.
-    unsafe {
-        if RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            key.as_ptr(),
-            val.as_ptr(),
-            RRF_RT_REG_SZ,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            &mut len,
-        ) != ERROR_SUCCESS
-        {
-            return None;
-        }
-        let mut buf = vec![0u16; (len as usize).div_ceil(2)];
-        if RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            key.as_ptr(),
-            val.as_ptr(),
-            RRF_RT_REG_SZ,
-            std::ptr::null_mut(),
-            buf.as_mut_ptr() as *mut _,
-            &mut len,
-        ) != ERROR_SUCCESS
-        {
             return None;
         }
         let s = String::from_utf16_lossy(&buf)

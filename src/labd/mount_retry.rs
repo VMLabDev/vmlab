@@ -116,7 +116,7 @@ pub async fn run_plan<E, F>(
     mut exec: E,
     mut unmountable: impl FnMut(serde_json::Value),
 ) where
-    E: FnMut(Vec<String>, Duration) -> F,
+    E: FnMut(Vec<String>, Option<Vec<u8>>, Duration) -> F,
     F: Future<Output = anyhow::Result<Exited>>,
 {
     let mut given_up: Vec<&str> = Vec::new();
@@ -129,7 +129,7 @@ pub async fn run_plan<E, F>(
         let outcome = run_step(
             &plan.retry,
             step.refused_exit,
-            |timeout| exec(argv.clone(), timeout),
+            |timeout| exec(argv.clone(), step.stdin(), timeout),
             |attempt, elapsed, err| {
                 let err = &step.scrub(err);
                 tracing::debug!("{vm_name}: mount attempt {attempt} ({elapsed:?}): {err}");
@@ -176,6 +176,14 @@ pub async fn run_plan<E, F>(
         report.gave_up(step.share.as_deref(), &reason);
         if let Some(share) = step.share.as_deref() {
             given_up.push(share);
+        } else if step.secret.is_some() {
+            // No Windows mapping may proceed with stale gateway credentials.
+            for pending in &plan.steps[i + 1..] {
+                if let Some(share) = pending.share.as_deref() {
+                    report.gave_up(Some(share), &reason);
+                }
+            }
+            break;
         }
     }
 }
@@ -230,7 +238,7 @@ mod tests {
             "win",
             &plan(vec![net_use("c_repo", Some(85))]),
             &report,
-            |_argv, _timeout| {
+            |_argv, _stdin, _timeout| {
                 *calls.lock().unwrap() += 1;
                 async move {
                     // A failing `net use` still takes a moment.
@@ -275,7 +283,7 @@ mod tests {
             "win",
             &plan(vec![net_use("c_repo", None)]),
             &report,
-            |_argv, timeout| {
+            |_argv, _stdin, timeout| {
                 timeouts.lock().unwrap().push(timeout);
                 async move {
                     tokio::time::sleep(timeout).await;
@@ -332,7 +340,7 @@ mod tests {
             "web",
             &plan(vec![step]),
             &report,
-            |argv, timeout| async move {
+            |argv, _stdin, timeout| async move {
                 tokio::time::sleep(timeout).await;
                 // The text of `VmAgent::exec`'s timeout error.
                 Err(anyhow::anyhow!(
@@ -389,7 +397,7 @@ mod tests {
             "win",
             &plan(vec![net_use("c_repo", Some(85)), net_use("c_repo", None)]),
             &report,
-            |_argv, _timeout| {
+            |_argv, _stdin, _timeout| {
                 *calls.lock().unwrap() += 1;
                 async {
                     Ok(Exited {

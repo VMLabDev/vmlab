@@ -6240,7 +6240,7 @@ mod tests {
                     &self.name,
                     &plan,
                     &report,
-                    |_argv, _timeout| {
+                    |_argv, _stdin, _timeout| {
                         calls.fetch_add(1, Ordering::SeqCst);
                         async {
                             Ok(super::super::mount_retry::Exited {

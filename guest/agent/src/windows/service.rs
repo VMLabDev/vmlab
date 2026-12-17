@@ -13,7 +13,8 @@ use windows_sys::Win32::System::EventLog::{
     DeregisterEventSource, EVENTLOG_ERROR_TYPE, RegisterEventSourceW, ReportEventW,
 };
 use windows_sys::Win32::System::Services::{
-    RegisterServiceCtrlHandlerW, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING,
+    RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_CONTROL_SESSIONCHANGE,
+    SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING,
     SERVICE_STATUS, SERVICE_STATUS_HANDLE, SERVICE_STOP_PENDING, SERVICE_STOPPED,
     SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW,
 };
@@ -114,7 +115,11 @@ fn set_status(state: u32) {
         let status = SERVICE_STATUS {
             dwServiceType: SERVICE_WIN32_OWN_PROCESS,
             dwCurrentState: report.state,
-            dwControlsAccepted: report.controls_accepted,
+            dwControlsAccepted: if state == SERVICE_RUNNING {
+                report.controls_accepted | SERVICE_ACCEPT_SESSIONCHANGE
+            } else {
+                report.controls_accepted
+            },
             dwWin32ExitCode: report.exit_code,
             dwServiceSpecificExitCode: 0,
             dwCheckPoint: report.checkpoint,
@@ -125,7 +130,19 @@ fn set_status(state: u32) {
     }
 }
 
-unsafe extern "system" fn handler(control: u32) {
+unsafe extern "system" fn handler(
+    control: u32,
+    event: u32,
+    data: *mut core::ffi::c_void,
+    _context: *mut core::ffi::c_void,
+) -> u32 {
+    use windows_sys::Win32::System::RemoteDesktop::WTSSESSION_NOTIFICATION;
+    const WTS_SESSION_LOGON: u32 = 5;
+    if control == SERVICE_CONTROL_SESSIONCHANGE && event == WTS_SESSION_LOGON && !data.is_null() {
+        // SAFETY: SCM provides this notification only for the callback's duration.
+        let session = unsafe { (*data.cast::<WTSSESSION_NOTIFICATION>()).dwSessionId };
+        std::thread::spawn(move || super::smb::connect_session(session));
+    }
     if (control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN)
         && !STOPPING.swap(true, Ordering::SeqCst)
     {
@@ -134,6 +151,7 @@ unsafe extern "system" fn handler(control: u32) {
         set_status(SERVICE_STOP_PENDING);
         std::thread::spawn(stop);
     }
+    0
 }
 
 /// The rest of an ordered stop: `STOPPED` is the last thing the SCM hears,
@@ -147,7 +165,9 @@ fn stop() {
 
 unsafe extern "system" fn service_main(_argc: u32, _argv: *mut *mut u16) {
     // SAFETY: registering our handler for our service name.
-    let handle = unsafe { RegisterServiceCtrlHandlerW(wide(SERVICE_NAME).as_ptr(), Some(handler)) };
+    let handle = unsafe {
+        RegisterServiceCtrlHandlerExW(wide(SERVICE_NAME).as_ptr(), Some(handler), std::ptr::null())
+    };
     if handle.is_null() {
         return;
     }
