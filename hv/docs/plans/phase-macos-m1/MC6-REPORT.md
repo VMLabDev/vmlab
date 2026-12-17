@@ -1538,7 +1538,7 @@ addresses left out:
 ## The next stop: a panic of AppleSEPManager
 
 ```
-panic(cpu 0 caller <address>): "REQUIRE fail: rom_endpoint == response.endpoint @ void invalidate_hmac_command_seprom():298:<path>/AppleSEPManager/SEPHibernation/InvalidateHmac.cpp: " @InvalidateHmac.cpp:2
+panic(cpu 0 caller <address>): "REQUIRE fail: rom_endpoint == response.endpoint @ void invalidate_hmac_command_seprom():298:<path>/AppleSEPManager/SEPHibernation/InvalidateHmac.cpp: " @InvalidateHmac.cpp:298
 ```
 
 The path of the build root in the text is left out.
