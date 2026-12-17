@@ -232,6 +232,25 @@ impl MachineDescription {
         Some(format!("{}: KSM has no effect because {reason}", self.name))
     }
 
+    /// SHA-256 of the serialised description: the identity an online
+    /// snapshot is bound to, which a load refuses to cross (D32). vmlab-hv
+    /// writes it into each snapshot, and vmlab records it beside the
+    /// snapshot so `vmlab snapshot list` can name the mismatch before a
+    /// restore is tried. Field order is fixed by the struct, so the
+    /// serialisation is deterministic for a given build.
+    pub fn snapshot_digest(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut desc = self.redacted();
+        // How late ticks are delivered is no part of the machine a snapshot
+        // holds: KVM keeps it outside the PIT state, and a snapshot taken
+        // before a profile changed it restores under the new policy.
+        desc.pit_ticks = Default::default();
+        // Host page merging changes no guest-visible state.
+        desc.ksm = false;
+        let bytes = serde_json::to_vec(&desc).unwrap_or_default();
+        Sha256::digest(&bytes).into()
+    }
+
     pub fn redacted(&self) -> Self {
         let mut description = self.clone();
         if let Some(smc) = &mut description.applesmc {
