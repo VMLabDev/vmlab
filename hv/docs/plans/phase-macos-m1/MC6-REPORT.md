@@ -2859,3 +2859,328 @@ T1 at `91f1406`: "Clocks" and "Watchdog Timer (WDT)". T2, m1n1 v1.9.9:
 `pexpert/arm/pe_serial.c`. T4: `arch/arm64/boot/dts/apple/t8103.dtsi` of
 Linux v6.12. No text outside the design's list was read. Nothing was
 copied.
+
+# MC6k: the zero of the DSID limits assertion is the register at +0xa010 of plane 0, matched by address (MC6j Q18)
+
+The report of card #2728. It measures and fills nothing: no code of the
+model changed, and the operator's answer to Q5 (the limit registers of the
+lock block stay 0) stands. It matches the word that the assertion of MC6j
+F7 tests to its source by address, records what the kext reads of the
+memory controller before it, says how the group and the offset are
+formed, and writes down what the public texts say. Every *measured* fact
+is from helios on 2026-12-18, as the account vmlab, by the checklist F5,
+in the work folder `b2728`, with the boot set and the description of MC6
+(copied on helios from `b2726/set`) and the release build of `next` at
+`971b3ce13`, which has #2726.
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, reg
+numbers, whether a loaded word is zero, numbers below 0x10000 that a
+register holds, and the kernel's own panic line with every address left
+out. No Apple binary was disassembled or changed (MD2, MD3), and no word
+of the guest's code was read.
+
+## The result in short
+
+- **F1. The asserted word is the register at offset 0xa010 of plane 0 of
+  the memory controller, `0x2_0000_a010`, and the match is by address.**
+  The helper's load of 4 bytes, three blocks before the assertion's cold
+  path, is at a virtual address that the paused machine's own MMU places
+  at `0x2_0000_a010`. The model answers 0 there. The inference of MC6j F8
+  is now a measurement.
+- **F2. It is `reg` 1 of `/arm-io/mcc`** (the planes, by T2), plane 0.
+  The source is a register. No property of the tree is loaded between
+  the entry of the asserting function and the load.
+- **F3. `dsidGroup` is 4.** The asserting function is entered once in the
+  boot, with 4 in its second argument register. The block before the call
+  loads a 4 from a cell of the kernel collection's data
+  (`__DATA+0x19a4e4`), and no code stores to that cell during the boot:
+  the group is a constant of the image.
+- **F4. The offset 0xa010 is computed by the kext's code,** in one block
+  that loads no table. It fits a table of 32-bit words at +0xa000 of the
+  plane with the group as its index (0xa000 + 4 × 4). That formula rests
+  on one sample and is an inference.
+- **F5. Of the planes the kext reads this one word and nothing else.**
+  The kext's read helper runs 17 times in the whole boot: 16 reads of the
+  DCS block and this one. The device's own log of the boot has no other
+  offset of the planes besides the CTRR registers of MS1b.
+- **F6. The 16 reads before it are the two registers that T2 names
+  `DRAMCFG0` and `DRAMCFG1`,** at +0xdc4 and +0xdbc of 8 DCS blocks
+  0x40000 apart. No device answers there: each reads 0, and the kext goes
+  on.
+- **F7. No text of the design's list names +0xa010 or gives a value for
+  it.** T2 and T4 name another set of DSID registers of the same planes,
+  at +0x14000, which the camera's firmware is told about. No text says
+  what a DSID limit is.
+- **F8. So Q18 is a value that only the chip gives** (ST1). The options
+  are below, and the recommended one is a reading of the J293 Mac.
+
+## The method: the physical place of a traced address
+
+The guest trace of MC6b records virtual addresses, and the model's log
+records offsets. MC6j could set the two side by side only by their order.
+This card closes the gap with what vmlab-hv already has, and changes no
+code:
+
+1. The trace writes its rings at the block trigger.
+2. The tool pauses the machine a moment after the line `end of the
+   trace` (or after the panic's trap) while the kernel's page tables are
+   as the traced code used them.
+3. For each 16 KiB page that a load or a store of the rings names
+   outside the kernel collection, and for each register of a trigger
+   that holds a kernel address, the tool asks the debug protocol for one
+   byte at that virtual address on the vCPU that trapped
+   (`read_memory` with the space `virtual`). vmlab-hv translates with the
+   vCPU's own MMU. RAM answers with a byte, which the tool drops. A page
+   of a device answers with the error `<physical> is not guest RAM or
+   firmware ROM`, and that error is the physical address.
+
+The page map stays in the run (`pages.json`). The tools print a place of
+the memory controller as plane and offset, global block or DCS block, by
+the three `reg` entries of `/arm-io/mcc` (MC6j). `hv/docs/guest-trace.md`
+has the method under "The physical place of an address".
+
+## The trace
+
+**Run m1: the load.** The trigger is the assertion's cold path
+(`at=__TEXT_EXEC+0x1700014`), with rings of 30,000 blocks, 200,000 loads
+and 40,000 stores. The page map has 244 pages: 235 of RAM and 9 of a
+device, which are plane 0 and 8 pages of the DCS block. The rings hold 17
+loads from a device page and no store to one:
+
+| Blocks before the cold path | Block | Access | Place | Value |
+|---|---|---|---|---|
+| 11,645 to 11,579 | `+0x16f0828` | 16 loads of 4 bytes | DCS +0xdc4, then +0xdbc, of each of the 8 blocks at DCS +0, +0x40000, to +0x1c0000 | 0 |
+| 3 | `+0x16f0828` | 1 load of 4 bytes | **plane 0 +0xa010** | **0** |
+
+The last blocks, with what the page map adds to MC6j's table of run t6:
+
+| Block | Loads | What |
+|---|---|---|
+| `+0x16f4764` | 2: 4 bytes from `__DATA+0x19a4e4`, **4**. 8 bytes from the heap | the caller. The 4 is the group |
+| `+0x16f4794` | 1 of 8 bytes from `__DATA_CONST+0x4b1e30` | the call |
+| `+0x16f3f58` | 0, 5 stores of 16 bytes | the asserting function's entry |
+| `+0x16f3fec` | 1 of 4 bytes from the heap, not 0 and not below 0x10000 | a field of the kext's object |
+| `+0x16f4000` | 1 of 8 bytes from the heap: a kernel address | a field of the kext's object |
+| `+0x16f400c` | 1 of 4 bytes from `__DATA+0x1a51e0`: 0. 1 store | the lock or count. The offset is made here |
+| `+0x16f4030` | 1 of 8 bytes from the heap: a kernel address | the base of the mapping |
+| `+0x16f07a4` | 2: `__DATA_CONST+0x4b1510`, then 1 byte from `__DATA+0x14eb78` | the read helper |
+| `+0x16f0828` | 3, the first of 4 bytes: **0, from plane 0 +0xa010** | the register |
+| `+0x16f403c` | 0, 1 store of 0 to `__DATA+0x1a51e0` | the lock or count given back |
+| `+0x16f4150` | 0 | to the cold path at `+0x1700014` |
+
+**Run m2: every run of the read helper.** The trigger is the helper's
+loading block (`at=__TEXT_EXEC+0x16f0828`, 400 matches allowed for each
+vCPU). It matches 17 times, all on vCPU 0. At each match the register x1
+holds the address to read, and the page map places it:
+
+| Matches | Reached from | Place of the address in x1 |
+|---|---|---|
+| 8 | `+0x16effb8` | DCS +0xdc4 of block 0 to block 7 |
+| 8 | `+0x16effcc` | DCS +0xdbc of the same block, right after |
+| 1 | `+0x16f4030` | plane 0 +0xa010 |
+
+So the caller hands the helper a whole address, and the helper reads 4
+bytes. The 16 reads come from code at `+0x16eff98` to `+0x16f0000`, which
+shares the helper. The model's log names those addresses with the tree's
+node `/arm-io/error-handler` (HM2), and the last line of the kernel's log
+in run t6 of MC6j is the start of `AppleT8101PlatformErrorHandler`.
+
+**Run m3: the group and the offset.** The trigger covers the five blocks
+of the asserting function before the helper
+(`at=__TEXT_EXEC+0x16f4030,span=0xd8`), with a watch on five cells of the
+data. Each block matches once: the function runs once before the stop.
+
+| Before the block | Registers that hold a number below 0x10000 (of those that change) |
+|---|---|
+| `+0x16f3f58` (the entry) | x1 is **4** |
+| `+0x16f3fec`, `+0x16f4000`, `+0x16f400c` | x1 is 4, x20 is 4. x22 is 0 |
+| `+0x16f4030` | x20 is 4, x21 is 4, **x22 is 0xa010** |
+
+The watch has one line: the store of 0 to `__DATA+0x1a51e0` at
+`+0x16f403c`. The cells `__DATA+0x19a4e4`, `+0x19a4e8`, `+0x19a4ec` and
+`+0x19a4f4`, which the caller's path loads, get no store in the boot.
+
+**How the index is formed, in order:**
+
+1. The group, 4, is a constant of the image's data
+   (`__DATA+0x19a4e4`), loaded by the caller and passed as the second
+   argument. That the argument is that load is an inference from the two
+   being next to each other and equal.
+2. The function keeps the group in x20 and x21 and makes the offset
+   0xa010 in the block at `+0x16f400c`, whose only load is the lock or
+   count. No table of the data and no property gives the offset.
+3. The address is the base of a mapping that the kext's object holds,
+   plus the offset. Its physical place is `reg` 1 of `/arm-io/mcc`,
+   plane 0.
+4. The word is tested against 0, and the name in the panic's text is
+   `pDSIDLimits_T8103[dsidGroup]`.
+
+**Every access of the memory controller in the boot** (run m4, no trace,
+the model's own log, which names each offset of the lock block at its
+first read and its first write, and each address with no device):
+
+| Order | Place | Access | By | The model answers |
+|---|---|---|---|---|
+| 1 | planes 0 to 3, +0x680 and +0x684 (the CTRR limits) | 8 reads | the kernel (MS1b), not the helper | 0 (Q5) |
+| 2 | planes 3 to 0, +0x688 and +0x68c (enable and lock) | 8 writes | the kernel (MS1b) | keeps them |
+| 3 | DCS blocks 0 to 7, +0xdc4 and +0xdbc | 16 reads of 4 bytes | the helper | 0, no device |
+| 4 | plane 0, +0xa010 | 1 read of 4 bytes | the helper, the kext | 0, no register |
+
+No access of the global block, of the cache enable and status registers
+(+0x1c00, +0x1c04) or of the TZ registers (+0x6a0 to +0x6a8) is in the
+log. The rings of run m1 hold no store to a page of a device, and the
+lock block's log has no write besides those of row 2.
+
+## What the public texts say
+
+| Text | What it says |
+|---|---|
+| T1, the whole documentation at `91f1406b` | no page of the memory controller, of its cache or of a DSID. One line of "AGX" says that a part of the GPU's initialisation data points at registers of the MCC |
+| T2 `src/mcc.c` | the T8103: `reg` 0 is the global block, `reg` 1 the planes, `reg` 2 the DCS block. 4 planes 0x40000 apart. The DCS blocks are 0x40000 apart and their count is the property `dcs_num_channels`. In a plane: the cache enable at +0x1c00 and the cache status at +0x1c04, with a count of data ways in bits 14 to 10 and of tag ways in bits 9 to 5, 16 ways. Four TZ regions of three registers each from +0x6a0, 0x10 apart. In a DCS block: `DRAMCFG0` at +0xdc4 and `DRAMCFG1` at +0xdbc, each with a default value and a fast value that m1n1 can write. No register at +0xa010 and no DSID |
+| T2 `proxyclient/m1n1/fw/isp/isp_cmd.py`, `isp_opcodes.py`, `isp_vid.py` | the camera's firmware takes a command that sets "DSID clear register" bases: four bases, at +0x14000 of each of the four planes, each with a range of 0x1000. It is sent when the camera starts |
+| T4, the Asahi kernel's camera driver (`drivers/media/platform/apple/isp/isp-drv.c`, `isp-cmd.c`, `isp-drv.h`, branch `asahi`) | the same four bases and ranges for the T8103, with a DSID count of 4 for the T8103 and of 1 for the other chips |
+| T4, the drivers | neither Linux v6.12 nor the branch `asahi` has a driver of the memory controller or of its cache under `drivers/soc/apple`, `drivers/memory`, `drivers/cache` or `drivers/edac`. `t8103.dtsi` of v6.12 has no node of it |
+| T3 `pexpert/arm/pe_init.c`, `osfmk/arm/model_dep.c` | some targets have a memory cache, an L3. A panic calls the registered platform panic actions, one of which turns the memory cache off |
+| T3 `osfmk/kern/ecc.h` | the record of an ECC event of the memory controller names an AMCC, a plane, a bank, a way and an index of the memory cache |
+| T3, the whole tag | no DSID and no file of the kext |
+
+So the texts agree with the trace on the layout (F2, F6) and are silent
+on the word:
+
+- **The planes have DSID registers.** T2 and T4 name one set, the clear
+  registers at +0x14000 of each plane. The asserted word is at +0xa010.
+  They are not the same register, and no text ties them.
+- **No text says what a DSID is,** what a DSID limit counts, how many
+  groups there are, or what iBoot writes. T4's DSID count of 4 for the
+  T8103 and the group 4 of the trace are both the number 4, and nothing
+  says that they are the same thing.
+- **The two DCS registers do have public values.** T2 gives a default
+  and a fast value for `DRAMCFG0` and `DRAMCFG1`. The kext reads them as
+  0 here and goes on, so no stop needs them, and this card fills
+  nothing.
+
+## The options
+
+Q5 was: the CTRR limits of the lock block read 0, and its answer O1 was
+to keep 0 "until a trace shows a check that depends on them". The
+asserted word is another register of the same block. The CTRR limits are
+still read as 0 and still pass.
+
+- **O1. A reading of the J293 Mac** (the operator's step, ST1): the words
+  of the planes from +0xa000 to +0xa0fc, in all four planes, as iBoot
+  leaves them, and with them the two DCS registers of F6 as a check of
+  the method against T2's defaults. The range costs nothing more than
+  the one word and covers the groups beside group 4. A card then adds
+  the registers to the lock block's model as rows of a reading, as V3p
+  did for the layout. *Q5:* this is the "ask again" of its answer, for a
+  register that the answer did not name. It leaves the CTRR limits at 0.
+- **O2. A value of ours from a text.** Not open: no text gives a value
+  (F7). A number that is only not 0 would be made up, the kext uses the
+  word as a limit, and no trace says what a wrong limit does. *Q5:* it
+  is Q5's O2, which was not chosen, for another register.
+- **O3. Stop here.** The real build stops at this assertion in every
+  run. *Q5:* nothing changes.
+- **O4. A scratch answer on helios, never committed,** as MC6g did for
+  the SEP: a scratch build whose lock block answers a word that is not 0
+  at plane 0 +0xa010, to trace what the kext does with it, which other
+  groups it reads and where the next stop is. It gives the list of
+  registers for one visit to the Mac. *Q5:* the model of the repo stays
+  as it is. It needs the operator's word, because this card was told to
+  fill nothing.
+
+**Recommended: O1,** with the range. The trace has said what it can
+without an answer, the texts are read, and the value is the chip's. O4
+before O1 is worth its card only if a visit to the Mac is costly: the
+range of O1 most likely covers what O4 would find in the planes.
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs and the stop
+mode on, on the release build of `971b3ce13` with no scratch change.
+
+| Run | Trace | Pause | Result |
+|---|---|---|---|
+| m1 | `at=__TEXT_EXEC+0x1700014,blocks=30000,loads=200000,stores=40000` | 0.5 s after `end of the trace` | 244 pages mapped. The table of run m1 above. The panic's first line is the assertion |
+| m2 | `at=__TEXT_EXEC+0x16f0828,count=400,blocks=12,loads=24,stores=4` | 0.3 s after the panic's trap | 17 matches on vCPU 0. The panic's first line is the assertion |
+| m3 | `at=__TEXT_EXEC+0x16f4030,span=0xd8,count=40,blocks=12,loads=24,stores=4` and five `watch` | at the end of the run | 5 matches, 1 watch line |
+| m4 | none | 0.3 s after the panic's trap | the assertion at 6.574 s, cpu 0, caller `Kernel text exec base + 0x170004c`, 186 threads |
+
+Two earlier tries of m1 are not counted. Their rings were longer than
+the 64 MiB of the log hold (MC6c). In the first the lines of the rings
+were cut. In the second the cut log lacked the line that the tool waits
+for, the pause came at the end of the run, and the page map of that late
+state placed no page of a device. The rings of m1 are sized below the
+limit for that reason. In run m3 the pause also came at the end of the
+run and its page map was not used: its facts are registers and watch
+lines.
+
+## The rows (HM4)
+
+No new register, no new row of `M1_ROWS`, no change of the model.
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The asserted word is plane 0 +0xa010 | measured (T8) | nothing short of a fault of the model's MMU: the address is translated by the vCPU that made the load |
+| The group is 4 and comes from `__DATA+0x19a4e4` | the 4 measured, the cell an inference | a trace of the argument's register between the load and the call |
+| The offset is 0xa000 + 4 × group | an inference from one sample | a second group. The kext asks for one before the stop |
+| The 16 reads are `DRAMCFG0` and `DRAMCFG1` | the offsets measured, the names T2's | T2 |
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty at
+its start, and `just ci::apple-assets` passed there before the work
+(exit 0, 38 tests). Both are checked again after the last run, with the
+result in the card's report beside `just ci::check`. After the last run
+the build under `b2728/target` is removed and no `vmlab-hv` of the work
+folder runs. The four files of the boot set (mode 0400, in a folder of
+mode 0700), the runs with their page maps, and the tools stay under
+`/home/vmlab/src/stc/b2728`.
+
+The tools are those of `b2726` and three new ones: `mboot.py` (the boot
+of `boot.py` with the page map), `mcc.py` and `mcc2.py` (the device
+accesses of the rings and the registers of each match, as places). They
+print a place, a size, a count, whether a value is 0, and a register's
+number where it is below 0x10000.
+
+What left helios: offsets against `__TEXT_EXEC`, `__DATA` and
+`__DATA_CONST`, counts and sizes of loads and stores, whether a loaded
+word is zero, numbers below 0x10000 of registers and loads (among them
+the group 4 and the offset 0xa010), the places of the memory controller
+above, counts of mapped pages, vmlab-hv's own log lines (the first
+access of an offset of the lock block and of an address with no device,
+the node names of HM2, the SEP's one message), kernel times, thread
+counts, and the panic's first line with every address and the path of
+Apple's build root left out. One listing of the model's log showed the
+eight writes of the kernel to the enable and lock registers with their
+value: it is the value 1 of the reading that `amcc::M1` holds in the
+repo, and no other written value was printed. No other value of a
+register, of a property or of the guest's memory left helios, and no
+string of an Apple file. The page maps hold virtual addresses of the
+guest and stay in the runs.
+
+## Questions for the operator (MC6k)
+
+- **Q18** is answered as far as a trace and the texts go: the word is
+  the register at +0xa010 of plane 0, the group is 4, and no text gives
+  its value.
+- **Q19. The value of the DSID limits register.** O1 to O4 above.
+  Recommended: O1, a reading of the planes from +0xa000 to +0xa0fc on
+  the J293 Mac.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+Other work seen and not done: the two DCS registers of F6 have public
+values in T2 and read 0 in the model with no device behind them.
+
+## Sources read (MC6k)
+
+T1 at `91f1406b`: a search of the whole documentation for the memory
+controller, its cache and DSID, and the line of "AGX". T2, m1n1 v1.9.9:
+`src/mcc.c`, `proxyclient/m1n1/fw/isp/isp_cmd.py`, `isp_opcodes.py` and
+`isp_vid.py`, and a search of the whole tree. T3, `xnu-8796.141.3`: a
+search of the whole tag, `pexpert/arm/pe_init.c`,
+`osfmk/arm/model_dep.c`, `osfmk/kern/ecc.h`. T4: the directory listings
+named above of Linux v6.12 and of the branch `asahi` of the Asahi
+kernel as it was on 2026-12-18, `arch/arm64/boot/dts/apple/t8103.dtsi`
+of v6.12, and `drivers/media/platform/apple/isp/isp-drv.c`, `isp-cmd.c`
+and `isp-drv.h` of the branch `asahi`. No text outside the design's list
+was read. Nothing was copied.
