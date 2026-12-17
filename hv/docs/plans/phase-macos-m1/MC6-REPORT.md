@@ -2765,9 +2765,13 @@ virtual address and the device's log the offset.
 - So the value is one that only the chip gives: the kind of ST1 and of
   V3p. It is Q18.
 
-The 8 reads of `0x2_002x_0dc4` (`/arm-io/error-handler`, in the DCS
-block) that MC6i counted as "8 more accesses with no device" come before
-it and are not the assertion's word.
+Run r3 has 20 more first accesses with no device than run r1 (29
+against 9): 8 of `/arm-io/error-handler`, at +0xdc4 of 8 blocks 0x40000
+apart from `0x2_0020_0000` on, in the DCS block of the memory
+controller, 6 of `/arm-io/event-log-handler`, 4 of `/arm-io/pmp`, and
+one each of `/arm-io/aop-spmi1` and `/arm-io/nub-spmi1`. Each reads 0
+and the boot goes on. They come before the read of 0xa010 and none is
+the assertion's word.
 
 ## The rows (HM4)
 
@@ -2792,7 +2796,8 @@ No new register and no new row of `M1_ROWS`.
   report are from first boots.
 - **R3. The UART's divider.** The kernel's UART driver computes its
   divider from the fixed frequency (T3). It was computed from 0 before.
-  The console of the runs prints as before.
+  The runs do not show an effect: the serial log of the description is
+  empty (0 bytes) in the runs before the fill and after it.
 
 ## F5 step 2, and the handling of the files
 
