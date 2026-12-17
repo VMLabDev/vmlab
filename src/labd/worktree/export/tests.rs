@@ -6,7 +6,10 @@ use super::*;
 use crate::labd::state::SnapshotRecord;
 
 fn config() -> WorktreeConfig {
-    WorktreeConfig { generation: 2, snapshot: "base".into() }
+    WorktreeConfig {
+        generation: 2,
+        snapshot: "base".into(),
+    }
 }
 
 fn machine(local: &Path, name: &str, container: bool) -> Result<PathBuf> {
@@ -21,15 +24,18 @@ fn machine(local: &Path, name: &str, container: bool) -> Result<PathBuf> {
         fs::write(dir.join("clone-source"), "x86_64/demo\n")?;
     }
     for snapshot in ["old", "base"] {
-        record.snapshots.insert(snapshot.into(), SnapshotRecord {
-            online: false,
-            taken_at: chrono::Utc::now(),
-            image_digest: record.image_digest.clone(),
-            freeze_point: Some(2),
-            frozen_in: None,
-            hypervisor: Default::default(),
-            machine_digest: None,
-        });
+        record.snapshots.insert(
+            snapshot.into(),
+            SnapshotRecord {
+                online: false,
+                taken_at: chrono::Utc::now(),
+                image_digest: record.image_digest.clone(),
+                freeze_point: Some(2),
+                frozen_in: None,
+                hypervisor: Default::default(),
+                machine_digest: None,
+            },
+        );
     }
     fs::write(dir.join(MACHINE_STATE_FILE), serde_json::to_vec(&record)?)?;
     Ok(dir)
@@ -38,13 +44,16 @@ fn machine(local: &Path, name: &str, container: bool) -> Result<PathBuf> {
 fn template(store: &TemplateStore) -> Result<PathBuf> {
     let dir = store.root().join("x86_64/demo/1");
     fs::create_dir_all(&dir)?;
-    fs::write(dir.join(crate::template::META_FILE), r#"import <vmlab-meta.wcl>
+    fs::write(
+        dir.join(crate::template::META_FILE),
+        r#"import <vmlab-meta.wcl>
 template_meta "demo" {
   arch = "x86_64"
   version = "1"
   created = "2026-12-17T00:00:00Z"
 }
-"#)?;
+"#,
+    )?;
     let disk = dir.join(store::DISK_FILE);
     qimg::tool().create_blank(&disk, 2 << 20)?;
     Ok(disk)
@@ -70,7 +79,13 @@ fn exports_only_the_committed_freeze_point() -> Result<()> {
     tool.create_blank(&vm.join("disk-data.qcow2"), 1 << 20)?;
     machine(local, "app", true)?;
     fs::create_dir(vm.join("tpm-state"))?;
-    for name in ["tsc-hz", "log", "tpm-state/empty", "OVMF_VARS.fd", "firstboot.done"] {
+    for name in [
+        "tsc-hz",
+        "log",
+        "tpm-state/empty",
+        "OVMF_VARS.fd",
+        "firstboot.done",
+    ] {
         fs::write(vm.join(name), [])?;
     }
     let volume = freeze::volumes_dir(local, 2).join("data");
@@ -100,7 +115,10 @@ fn exports_only_the_committed_freeze_point() -> Result<()> {
     assert_eq!(order.first().unwrap(), base::MANIFEST_FILE);
     assert_eq!(order.last().unwrap(), base::DIGESTS_FILE);
     let manifest = BaseManifest::parse(&files[base::MANIFEST_FILE])?;
-    assert_eq!(manifest.unpacked_bytes, files.values().map(|v| v.len() as u64).sum::<u64>());
+    assert_eq!(
+        manifest.unpacked_bytes,
+        files.values().map(|v| v.len() as u64).sum::<u64>()
+    );
     let digests = base::Digests::parse(&files.remove(base::DIGESTS_FILE).unwrap())?;
     assert_eq!(digests.entries().count(), files.len());
     for (name, data) in &files {
@@ -108,8 +126,19 @@ fn exports_only_the_committed_freeze_point() -> Result<()> {
         assert_eq!(entry.size, data.len() as u64);
         assert!(entry.sha256 == hex::encode(Sha256::digest(data)));
     }
-    assert!(order.iter().any(|s| s.trim_end_matches('/') == "volumes/data/empty"));
-    for name in ["volumes/data/file", "vm/tpm-state/empty", "vm/OVMF_VARS.fd", "vm/firstboot.done", "vm/disk-data.qcow2", "app/scratch.qcow2"] {
+    assert!(
+        order
+            .iter()
+            .any(|s| s.trim_end_matches('/') == "volumes/data/empty")
+    );
+    for name in [
+        "volumes/data/file",
+        "vm/tpm-state/empty",
+        "vm/OVMF_VARS.fd",
+        "vm/firstboot.done",
+        "vm/disk-data.qcow2",
+        "app/scratch.qcow2",
+    ] {
         assert!(files.contains_key(name));
     }
     assert!(!files.contains_key("vm/tsc-hz") && !files.contains_key("vm/log"));
@@ -118,8 +147,13 @@ fn exports_only_the_committed_freeze_point() -> Result<()> {
     assert_eq!(state.snapshots["base"].freeze_point, Some(1));
     let vm = manifest.machine("vm").unwrap();
     assert_eq!(vm.disks[0].virtual_size, 2 << 20);
-    assert!(matches!(&vm.backing, Backing::Template(t) if t.reference == "x86_64/demo@1" && t.disks == [store::sha256_file(&disk)?]));
-    assert!(matches!(manifest.machine("app").unwrap().backing, Backing::Image(_)));
+    assert!(
+        matches!(&vm.backing, Backing::Template(t) if t.reference == "x86_64/demo@1" && t.disks == [store::sha256_file(&disk)?])
+    );
+    assert!(matches!(
+        manifest.machine("app").unwrap().backing,
+        Backing::Image(_)
+    ));
     let exported = local.join("delta.qcow2");
     fs::write(&exported, &files["vm/disk0.qcow2"])?;
     assert!(store::qcow2_backing_file(&exported)?.as_deref() == Some(qimg::EXPORT_BACKING));
@@ -130,12 +164,22 @@ fn exports_only_the_committed_freeze_point() -> Result<()> {
 fn refuses_unfrozen_and_linked_checkouts() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path();
-    assert!(selected(root, root).unwrap_err().to_string().contains("not frozen"));
+    assert!(
+        selected(root, root)
+            .unwrap_err()
+            .to_string()
+            .contains("not frozen")
+    );
     config().save(root)?;
     let git = root.join("main/.git/worktrees/wt");
     fs::create_dir_all(&git)?;
     fs::write(root.join(".git"), format!("gitdir: {}\n", git.display()))?;
-    assert!(selected(root, root).unwrap_err().to_string().contains("linked git worktree"));
+    assert!(
+        selected(root, root)
+            .unwrap_err()
+            .to_string()
+            .contains("linked git worktree")
+    );
     Ok(())
 }
 
@@ -148,7 +192,14 @@ fn refuses_apple_derived_and_unbacked_vms_before_writing() -> Result<()> {
     fs::write(disk.with_file_name(store::APPLE_DERIVED_FILE), [])?;
     let vm = machine(local, "vm", false)?;
     qimg::tool().create_linked_clone(&disk, &vm.join(VM_PRIMARY_DISK))?;
-    let refusal = || format!("{:#}", Plan::read(local, config(), "lab".into(), &store).err().unwrap());
+    let refusal = || {
+        format!(
+            "{:#}",
+            Plan::read(local, config(), "lab".into(), &store)
+                .err()
+                .unwrap()
+        )
+    };
     assert!(refusal().contains("apple-derived"));
     let scratch = machine(local, "blank", false)?;
     qimg::tool().create_blank(&scratch.join(VM_PRIMARY_DISK), 1 << 20)?;

@@ -20,7 +20,11 @@ fn size(source: &Source) -> Result<u64> {
 }
 
 fn placeholder(name: &str, size: u64) -> DigestEntry {
-    DigestEntry { path: name.into(), sha256: "0".repeat(64), size }
+    DigestEntry {
+        path: name.into(),
+        sha256: "0".repeat(64),
+        size,
+    }
 }
 
 fn measure(plan: &mut Plan) -> Result<(Vec<u8>, Digests)> {
@@ -29,7 +33,9 @@ fn measure(plan: &mut Plan) -> Result<(Vec<u8>, Digests)> {
     for (name, source) in &plan.entries {
         if !matches!(source, Source::Directory) {
             let len = size(source)?;
-            payload = payload.checked_add(len).ok_or_else(|| anyhow::anyhow!("archive too large"))?;
+            payload = payload
+                .checked_add(len)
+                .ok_or_else(|| anyhow::anyhow!("archive too large"))?;
             digests.insert(placeholder(name, len));
         }
     }
@@ -38,7 +44,8 @@ fn measure(plan: &mut Plan) -> Result<(Vec<u8>, Digests)> {
         let manifest = plan.manifest.to_json();
         digests.insert(placeholder(MANIFEST_FILE, manifest.len() as u64));
         let index = digests.to_json();
-        let total = payload.checked_add((manifest.len() + index.len()) as u64)
+        let total = payload
+            .checked_add((manifest.len() + index.len()) as u64)
             .ok_or_else(|| anyhow::anyhow!("archive too large"))?;
         if total == plan.manifest.unpacked_bytes {
             BaseManifest::parse(&manifest)?;
@@ -84,17 +91,34 @@ fn append(
     };
     let size = entry.size;
     header.set_size(size);
-    let mut reader = HashingReader { inner: input, hash: Sha256::new(), bytes: 0 };
+    let mut reader = HashingReader {
+        inner: input,
+        hash: Sha256::new(),
+        bytes: 0,
+    };
     tar.append_data(&mut header, name, &mut reader)?;
-    ensure!(reader.bytes == size, "frozen file changed size during export");
-    digests.insert(DigestEntry { path: name.into(), sha256: hex::encode(reader.hash.finalize()), size });
+    ensure!(
+        reader.bytes == size,
+        "frozen file changed size during export"
+    );
+    digests.insert(DigestEntry {
+        path: name.into(),
+        sha256: hex::encode(reader.hash.finalize()),
+        size,
+    });
     Ok(())
 }
 
 pub(super) fn write(mut plan: Plan, file: &File) -> Result<()> {
     let (manifest, mut digests) = measure(&mut plan)?;
     let mut tar = tar::Builder::new(zstd::Encoder::new(file, 3)?);
-    append(&mut tar, &mut digests, MANIFEST_FILE, manifest.as_slice(), 0o600)?;
+    append(
+        &mut tar,
+        &mut digests,
+        MANIFEST_FILE,
+        manifest.as_slice(),
+        0o600,
+    )?;
     for (name, source) in plan.entries {
         match source {
             Source::File(path) => {
@@ -103,7 +127,9 @@ pub(super) fn write(mut plan: Plan, file: &File) -> Result<()> {
                 let mode = input.metadata()?.permissions().mode() & 0o777;
                 append(&mut tar, &mut digests, &name, input, mode)?;
             }
-            Source::Record(bytes) => append(&mut tar, &mut digests, &name, bytes.as_slice(), 0o600)?,
+            Source::Record(bytes) => {
+                append(&mut tar, &mut digests, &name, bytes.as_slice(), 0o600)?
+            }
             Source::Directory => append(&mut tar, &mut digests, &name, io::empty(), 0o700)?,
             Source::Disk(..) => unreachable!("disks staged before streaming"),
         }
