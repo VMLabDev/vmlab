@@ -1634,3 +1634,183 @@ Guarded Exception Levels (GXF)" by the author of T1's page. It says that
 the PPL entry verifies the SPRR permissions and that the kernel's guarded
 start code changes the EL1 permissions before a lockdown, which agrees
 with the trace. Nothing was copied.
+
+# MC6h: the boot stage fills `BNCH` alone (Q8 = O2), and the real build reaches the SEP stop
+
+The report of card #2721. The operator answered Q8 on 2026-12-17 with O2
+in the narrowed form of MC6c: `BNCH` alone. This card builds that answer
+and boots the real build, with no scratch change, for the first time past
+the start of AppleImage4. Every fact is *measured* on helios on
+2026-12-17/18, as the account vmlab, by the checklist F5, in the work
+folder `b2721`, with the boot set and the description of MC6.
+
+By V6 and MD10 this section holds node and property names, sizes, counts,
+offsets and lines of the kernel's own output with every address left out.
+It holds no value of a property of the user's tree. The one value named
+is ours: 48 bytes of zeros. No Apple binary was disassembled or changed
+(MD2, MD3). The runs stay on helios under `/home/vmlab/src/stc/b2721`
+(F4, C2).
+
+## The result in short
+
+- **Q8 is answered and built.** The boot stage writes one property of the
+  boot manifest: `BNCH` in `/chosen/manifest-properties`, 48 bytes of
+  ours, mark TR (`DESIGN.md` V3q). It writes no property of the local
+  policy and no other manifest property.
+- **The real build passes 3.30 s.** The pushed commit of the card's
+  branch, built with no scratch change, goes past the start of
+  AppleImage4 in both runs.
+- **It reaches the stop that MC6f recorded,** the panic of
+  AppleSEPManager after `SIO HMAC invalidation config = 0`, with the same
+  text and the same caller offset. Nothing new stops the boot between the
+  kext's start and that panic.
+- **Q12 (the SEP) is the next question.** It no longer needs a scratch
+  build.
+
+## The change
+
+`macos_tree::FILLS` gains one row, class V3q: node
+`/chosen/manifest-properties`, property `BNCH`, written where the tree
+has the node, from `Source::BootNonceHash`. The value is the constant
+`macos_tree::BOOT_NONCE_HASH`: 48 bytes of zeros, the size of a SHA-384
+digest and of `/chosen` `boot-manifest-hash`.
+
+**Why zeros, and not a digest of a nonce of ours.** MC6c suggested to
+derive the value from a nonce of ours, so that zeros are not read as a
+wildcard. This card does not do that, for three reasons. The boot stage
+holds no boot nonce: `/chosen` `boot-objects-nonce` has no source (V3f,
+pending MC11), and the answer to Q8 allows no second property. A digest
+of a made-up nonce would look like the record of a verification, and our
+stage verified no manifest. And every stop past the kext (MC6d, MC6e,
+MC6f) was measured with zeros, so the real build is the build that was
+measured. The constant's comment says this. The value is no wildcard by
+what was measured: the kext stores it as the shadow that a manifest's
+nonce is validated against (MC6c F3, T3), and no manifest that Apple
+signed carries a nonce that hashes to it.
+
+**The tests** (made-up trees only, F1), in `macos_tree/tests.rs`:
+
+- `the_boot_nonce_hash_is_the_one_manifest_property_that_the_fills_write`:
+  on a made-up tree with the five nodes of MC6c (`manifest-properties`
+  and `manifest-object-properties` with placeholder slots,
+  `boot-object-manifests`, `secure-boot-hashes`, `asmb`), the filled tree
+  has `BNCH` with the 48 bytes. It is the only property that the fills add
+  under those five nodes. No property whose name starts with `lp-`, and
+  no `love`, is anywhere in the filled tree. The fills make no node, and
+  a tree without the node gets no `BNCH`.
+- `the_table_names_no_policy_property_and_one_manifest_property`: by the
+  table alone, one row names a manifest or policy node, it is `BNCH`, and
+  no row names `lp-smb0`, `lp-smb1`, `lp-spih` or `love`.
+- `every_row_of_the_table_is_a_class_of_v3` now lists V3q.
+
+`DESIGN.md` records the decision at V3 (the row V3q and the paragraph
+"V3q, the decision"), with the date, the operator and the constraints.
+
+## The runs
+
+Two boots, r1 and r2, of the 13.5 boot set (the four files of MC6) on a
+release build of the card's commit `99f60b5b3`, in a detached worktree
+under `b2721/src` with an empty `git status --porcelain`. Eight cores,
+8 GiB, the stop mode on, `-v serial=3`, no guest trace, 90 s of host time
+each. Both ended by the tool's pause and quit, exit 0.
+
+**The filled tree, read back from the guest's RAM** (names, sizes and
+whether the bytes are all zero, by `b2721/tools/tree.py`):
+
+| Node | Properties | Of four letters | `lp-*` or `love` |
+|---|---|---|---|
+| `/chosen/manifest-properties` | 53: the 50 slots as zeros, `name`, `AAPL,phandle`, and one new | `BNCH`, 48 bytes, all zero | none |
+| `/chosen/manifest-object-properties` | 52: the 50 slots as zeros, `name`, `AAPL,phandle` | none | none |
+| `/chosen/boot-object-manifests` | 2 | none | none |
+| `/chosen/secure-boot-hashes` | 2 | none | none |
+| `/chosen/asmb` | 2 | none | none |
+
+So the real tree holds what the tests demand of the made-up one.
+
+**The stop.** Both runs end in the panic of MC6f:
+
+```
+panic(cpu 0 caller <address>): "REQUIRE fail: rom_endpoint == response.endpoint @ void invalidate_hmac_command_seprom():298:<path>/AppleSEPManager/SEPHibernation/InvalidateHmac.cpp: " @InvalidateHmac.cpp:298
+```
+
+The path of the build root in the text is left out.
+
+| | r1 | r2 | MC6f (scratch, e1 and e2) |
+|---|---|---|---|
+| `mach_absolute_time` of the panic | 3.715 s | 3.522 s | 3.525 s, 3.517 s |
+| Caller | `Kernel text exec base + 0x2a79604` | the same | the same |
+| Thread | pid 0, tid 101 | the same | the same |
+| Loaded kexts in the panic | 17 | 17 | 17 |
+| Last started kext | `com.apple.AppleSystemPolicy` | the same | the same |
+| Lines of the panic text | 96 | 96 | |
+| Reads that no device decodes, in the log of vmlab-hv | 10 | 10 | 1 and then 9 |
+| Stop lines of the stop mode | 0 | 0 | 0 |
+
+The kernel's log of run r1 before the panic:
+
+```
+[    3.673524]: initialized PPL provisioning profile data
+[    3.674950]: attempting to load 1 external trust cache modules
+[    3.676598]: loaded external trust cache module: 0
+[    3.677827]: completed loading external trust cache modules
+[    3.686838]: CTRR (MMU) Begin: <address> End: <address>, setting lockdown
+[    3.688043]: Beginning SIO HMAC invalidation...
+[    3.688419]: SIO HMAC invalidation config = 0
+[    3.767796]: MACH Reboot
+```
+
+The times of r1 are about 0.19 s later than those of r2 and of MC6f. The
+order of the lines, the caller and the counts are the same. The kernel's
+clock follows the model's counter and the load of helios, which ran a
+`just ci::check` at the same time, so the difference is not looked into.
+
+The stop of the real build before this card, at 3.30 s on the missing
+`BNCH`, is gone. Between the start of AppleImage4 and the panic the real
+build passes, with no scratch change, each step that MC6d, MC6e and MC6f
+measured on scratch builds: the trust cache table (one module loaded),
+`TPIDR_GL2`, the guarded write of `SPRR_PERM_EL1`, and the lock of the
+read-only region.
+
+Not measured here: the nodes of the ten reads with no device were not
+named again (MC6f names them: one of `/arm-io/sep`, nine of
+`/arm-io/pmgr` by the panic code), and the runs had no guest trace.
+
+## The rows (HM4)
+
+No new register and no new device row. One value of the tree is new and
+is marked TR: `BNCH` of V3q. It rests on the trace of MC6c (the kext
+demands the name, reads 48 bytes, compares nothing at its start). What
+may show it wrong: a later evaluation of a manifest against the shadow
+(MS4, B4), which is expected to fail by ST3 with any value of ours.
+
+## F5 step 2, and the handling of the files
+
+Before the work: `git status --porcelain` of the card's checkout was
+empty and `just ci::apple-assets` passed (38 tests). After the last run
+the worktree `b2721/src` and its build are removed, and no `vmlab-hv` of
+the work folder runs. The same two checks after the work are in the
+card's report beside `just ci::check`. The four files of the boot set
+(mode 0400, in a folder of mode 0700, copied on helios from `b2715/set`),
+the two runs and the tools stay under `/home/vmlab/src/stc/b2721`.
+
+What left helios: counts and sizes of properties with their names and
+whether the bytes of `BNCH` are all zero (a value of ours), the first
+line of the panic with the address and the path of Apple's build root
+cut, the kernel version line of the panic text, the eight log lines
+above with addresses cut, kernel times, the caller as an offset, and
+counts. The tools of the work folder cut a build root path before they
+print (`run.sh`, `sum.py`), as those of `b2715` do. No value of the
+user's tree and no string of an Apple file left helios.
+
+## Questions for the operator (MC6h)
+
+- **Q8** is answered (O2, `BNCH` alone) and done.
+- **Q12 (the SEP)** is the next stop of the real build, as MC6f states
+  it. Its first card can now run on the real build.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6h)
+
+None new. The names and sizes are those of MC6c, by T3
+(`EXTERNAL_HEADERS/img4/nonce.h`, `bsd/kern/code_signing/ppl.c`) and the
+trace. Nothing was copied.
