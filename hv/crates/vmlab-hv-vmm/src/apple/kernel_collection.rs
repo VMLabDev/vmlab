@@ -8,7 +8,7 @@
 //! | Part | Memory map name | Size in the map |
 //! |---|---|---|
 //! | The device tree | `DeviceTree` | its bytes, rounded to a page |
-//! | The static trust cache, right after the tree | `TrustCache` | its bytes |
+//! | The trust cache region, right after the tree: the table of its modules, then the static trust cache as module 0 | `TrustCache` | its bytes |
 //! | The kernel collection, from its lowest segment to the end of its highest | `Kernel-mach_header` | 0 |
 //! | The SEP firmware | `SEPFW` | its bytes |
 //! | The boot arguments | `BootArgs` | one page |
@@ -25,6 +25,12 @@
 //! `top_of_kernel_data`. The trust cache starts where the tree's size in
 //! the boot arguments ends: the published kernel requires that of a trust
 //! cache below its image, on a chip that locks its read-only region (T3).
+//! The region is the one of `vmlab_hv_firmware::apple::trust_cache` (card
+//! MC6d): the kernel reads a count of modules and their offsets at its
+//! start, as iBoot writes them, and the stage puts that table in front of
+//! the one module it has. With no trust cache the region has the length
+//! 0 and a page of zeros of its own, because the kernel reads a count at
+//! the address of an empty region too and stops on one that is not 0.
 //! Each entry of `/chosen/memory-map` is two 64-bit words, the physical
 //! address and the size, as the kernel reads the trust cache's (T3) and
 //! m1n1 writes every one (T2). `Kernel-mach_header` has the size 0, as
@@ -63,6 +69,7 @@
 use vmlab_hv_firmware::apple::adt::{self, Node};
 use vmlab_hv_firmware::apple::boot_args::{self, BootArgs};
 use vmlab_hv_firmware::apple::macho;
+use vmlab_hv_firmware::apple::trust_cache;
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::gxf;
 
@@ -119,14 +126,15 @@ fn set_memory_map(root: &mut Node, entries: &[(&str, u64, u64)]) -> Result<(), S
     Ok(())
 }
 
-/// Lay out a boot of the kernel collection `kc` with the trust cache
-/// `trust_cache`, the SEP firmware `sep_firmware` and the tree `tree`, in
+/// Lay out a boot of the kernel collection `kc` with the static trust
+/// cache module `static_trust_cache` (empty for none), the SEP firmware
+/// `sep_firmware` and the tree `tree`, in
 /// RAM of `ram` bytes, with the command line `cmdline` and the slide
 /// `slide`.
 #[allow(clippy::too_many_arguments)]
 pub fn stage(
     kc: &macho::Image,
-    trust_cache: &[u8],
+    static_trust_cache: &[u8],
     sep_firmware: &[u8],
     tree: &Node,
     ram: u64,
@@ -149,11 +157,20 @@ pub fn stage(
     set_memory_map(&mut filled, &zeros)?;
     let tree_room = (adt::encode(&filled)?.len() as u64).next_multiple_of(PAGE);
 
+    // The trust cache region: the table, then the static module.
+    let trust_cache = if static_trust_cache.is_empty() {
+        Vec::new()
+    } else {
+        trust_cache::region(&[static_trust_cache])?
+    };
+    // An empty region keeps a page: its first word is the count 0.
+    let trust_cache_room = (trust_cache.len() as u64).max(1).next_multiple_of(PAGE);
+
     let base = kc.base();
     let span = kc.end() - base;
     let tree_at = REGION;
     let trust_cache_at = tree_at + tree_room;
-    let image_at = (trust_cache_at + trust_cache.len() as u64).next_multiple_of(PAGE);
+    let image_at = trust_cache_at + trust_cache_room;
     let sep_at = (image_at + span).next_multiple_of(PAGE);
     let boot_args_at = (sep_at + sep_firmware.len() as u64).next_multiple_of(PAGE);
     let top = boot_args_at + PAGE;
@@ -202,7 +219,7 @@ pub fn stage(
     };
     let mut loads = vec![(tree_at, tree_bytes)];
     if !trust_cache.is_empty() {
-        loads.push((trust_cache_at, trust_cache.to_vec()));
+        loads.push((trust_cache_at, trust_cache));
     }
     for segment in &kc.segments {
         if !segment.bytes.is_empty() {

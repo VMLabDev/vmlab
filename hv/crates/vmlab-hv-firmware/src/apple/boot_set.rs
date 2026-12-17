@@ -9,8 +9,9 @@
 //! reads it: it puts the file's bytes in the region that the memory map
 //! names `SEPFW`, as iBoot puts its own there (M8). Whether the kernel
 //! expects the container or what is inside it is a question of MC9. The
-//! trust cache's payload is loaded as the container holds it; the form
-//! that the kernel reads in the region is MC11's (B1, MN19).
+//! trust cache's payload is one module, taken as the container holds it;
+//! the stage puts the table that the kernel reads in front of it
+//! (`trust_cache`, card MC6d).
 //!
 //! The device tree is the user's tree file of the J274 (phase macos-m1,
 //! V1, card MC4): an Image4 payload of the type `dtre` (*from memory*,
@@ -69,7 +70,8 @@ pub fn kernel_collection_within(file: &[u8], limit: usize) -> Result<KernelColle
     })
 }
 
-/// The bytes of the static trust cache region, from the trust cache file.
+/// The static trust cache module, from the trust cache file: module 0 of
+/// the trust cache region.
 pub fn trust_cache(file: &[u8]) -> Result<Vec<u8>, String> {
     let unwrapped = im4p::unwrap(file, MAX_TRUST_CACHE)?;
     if unwrapped.bytes.len() > MAX_TRUST_CACHE {

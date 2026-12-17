@@ -52,6 +52,9 @@ const LINK: u64 = 0xffff_fe00_0700_4000;
 const PAGE: u64 = 0x4000;
 const CMDLINE: &str = "-v serial=3 debug=0x14e";
 const TRUST_CACHE: &[u8] = b"a made-up static trust cache: no byte of an Apple file";
+/// The trust cache region: the table of one module (a count and an offset,
+/// card MC6d) and the module.
+const TRUST_REGION: u64 = 8 + TRUST_CACHE.len() as u64;
 const MEMORY: u64 = 8 << 30;
 
 /// The SEP firmware: made-up bytes.
@@ -262,9 +265,9 @@ fn the_test_kernel_finds_the_boot_arguments_the_level_and_the_memory_map_of_l2()
     let trust_at = REGION + tree_size;
     assert_eq!(
         memory_map["TrustCache"],
-        (trust_at, TRUST_CACHE.len() as u64)
+        (trust_at, TRUST_REGION)
     );
-    let image_at = (trust_at + TRUST_CACHE.len() as u64).next_multiple_of(PAGE);
+    let image_at = (trust_at + TRUST_REGION).next_multiple_of(PAGE);
     assert_eq!(memory_map["Kernel-mach_header"], (image_at, 0));
     // The collection: a header page, a text page, two pages of zeros.
     let sep_at = image_at + 4 * PAGE;
