@@ -995,7 +995,10 @@ mod tests {
         let change = Command::new("net")
             .args(["-s", "/dev/null", "-S", "127.0.0.1", "-p"])
             .arg(server.listen_port().to_string())
-            .args(["--option=client min protocol=NT1", "--option=client max protocol=NT1"])
+            .args([
+                "--option=client min protocol=NT1",
+                "--option=client max protocol=NT1",
+            ])
             .arg("-U")
             .arg(&account.username)
             .env("PASSWD", &account.password)
@@ -1007,11 +1010,12 @@ mod tests {
             .output()
             .expect("run net rap password");
         assert!(!change.status.success(), "OEM password change succeeded");
-        let log = std::fs::read_to_string(server.config.log_path()).unwrap();
-        assert!(
-            log.contains("api_SamOEMChangePassword: could not connect to samr"),
-            "missing server-side RAP refusal"
-        );
+        let refused = startup_logs(&server.config).iter().any(|(path, _)| {
+            std::fs::read_to_string(path).is_ok_and(|log| {
+                log.contains("api_SamOEMChangePassword: could not connect to samr")
+            })
+        });
+        assert!(refused, "missing server-side RAP refusal: {}", String::from_utf8_lossy(&change.stderr).replace(&account.password, "***").replace(&replacement.password, "***"));
         assert!(list(), "original NT1 login failed after RAP request");
 
         // The refusal happens before the password policy is evaluated.
