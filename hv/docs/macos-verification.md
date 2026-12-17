@@ -205,9 +205,9 @@ replaced on 2026-11-23 by a fixed table: a machine with `msr_policy=macos`
 gets the MSRs in `macos-msrs.md` answered by vmlab-hv, and every other
 unknown MSR raises #GP as it does for any other guest. Invalid and filtered
 MSRs retain fault semantics. Only machines requesting `msr_policy=macos`
-enable userspace unknown-MSR exits. Indices are logged once per machine
-process. Snapshot load unions the saved log set with indices already seen, so
-rewind and reset do not duplicate messages.
+enable userspace unknown-MSR exits. Reset preserves the logged indices.
+Snapshot load replaces them with the saved set, so indices first seen
+after capture can be logged again.
 
 The successful P1 runs with host MSR ignoring disabled observed these
 indices, and they are the table:
@@ -237,7 +237,7 @@ passed with the named CPU model. It changes the destination TSC frequency
 and verifies rejection before RAM changes. With the original frequency
 restored, it sets `IA32_TSC` to `1 << 60` and loads the snapshot. The test
 verifies rollback of that synthetic jump, restoration of CPUID and the
-pinned frequency, and preservation of the union of logged MSR indices.
+pinned frequency, and exact restoration of the saved MSR log set.
 
 No host reboot has been performed. The owner explicitly deferred that
 measurement on 2026-11-01 to an owner-coordinated reboot because the owner
