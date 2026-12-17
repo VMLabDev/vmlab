@@ -7,7 +7,9 @@ use std::time::Duration;
 use super::validate::HostContext;
 use crate::config::{self, model::TemplateRef};
 use crate::labd::hypervisor::vmlab_hv;
-use crate::labd::playbook_vars::{SECRET_VAR_FILE_SINCE, SecretVarFile, secret_var_file_by_version};
+use crate::labd::playbook_vars::{
+    SECRET_VAR_FILE_SINCE, SecretVarFile, secret_var_file_by_version,
+};
 use crate::labd::{self, playbook};
 use crate::profiles::GuestOs;
 use crate::{paths, qemu};
@@ -54,7 +56,13 @@ struct Needs {
 }
 
 impl Needs {
-    fn lab(file: &config::LabFile, profiles: &crate::profiles::ProfileSet, store: &crate::template::TemplateStore, dir: &Path, report: &mut Report) -> Self {
+    fn lab(
+        file: &config::LabFile,
+        profiles: &crate::profiles::ProfileSet,
+        store: &crate::template::TemplateStore,
+        dir: &Path,
+        report: &mut Report,
+    ) -> Self {
         let mut needs = Self::default();
         let lab = &file.lab;
         let guest = |report: &mut Report, name: &str, os, arch: &str| {
@@ -83,7 +91,10 @@ impl Needs {
             let meta = local.as_ref().map(|t| &t.meta);
             let disk = vm.disk.or_else(|| meta.and_then(|m| m.disk));
             if disk.is_none() {
-                report.warn(&format!("{} disk size unknown — restore the template or set scratch disk size", vm.name));
+                report.warn(&format!(
+                    "{} disk size unknown — restore the template or set scratch disk size",
+                    vm.name
+                ));
             }
             needs.disk = needs.disk.saturating_add(disk.unwrap_or_default());
             for extra in &vm.extra_disks {
@@ -98,7 +109,10 @@ impl Needs {
                 }
                 Err(_) => {
                     needs.memory = needs.memory.saturating_add(vm.memory.unwrap_or_default());
-                    report.warn(&format!("{} hardware unresolved — restore its template and run vmlab validate", vm.name));
+                    report.warn(&format!(
+                        "{} hardware unresolved — restore its template and run vmlab validate",
+                        vm.name
+                    ));
                 }
             }
         }
@@ -109,7 +123,10 @@ impl Needs {
                     needs.memory = needs.memory.saturating_add(hw.memory);
                     guest(report, &container.name, GuestOs::Linux, &hw.arch);
                 }
-                Err(_) => report.warn(&format!("{} hardware unresolved — run vmlab validate", container.name)),
+                Err(_) => report.warn(&format!(
+                    "{} hardware unresolved — run vmlab validate",
+                    container.name
+                )),
             }
         }
         needs
@@ -123,7 +140,11 @@ fn capacity(report: &mut Report, name: &str, available: Option<u64>, need: u64, 
     };
     report.check(
         bytes >= need,
-        &format!("{name} {} MiB available, {} MiB required", bytes / MIB, need.div_ceil(MIB)),
+        &format!(
+            "{name} {} MiB available, {} MiB required",
+            bytes / MIB,
+            need.div_ceil(MIB)
+        ),
         fix,
     );
 }
@@ -170,7 +191,11 @@ fn virtualization(report: &mut Report, host: Platform, device: bool, access: boo
     match host {
         Platform::Linux => report.check(true, "Linux x86_64", ""),
         Platform::Unsupported => report.check(false, "Linux x86_64", "use Linux x86_64 or WSL2"),
-        Platform::Wsl1 => report.check(false, "WSL2 (found WSL1)", "run wsl --set-version <distro> 2 in PowerShell"),
+        Platform::Wsl1 => report.check(
+            false,
+            "WSL2 (found WSL1)",
+            "run wsl --set-version <distro> 2 in PowerShell",
+        ),
         Platform::Wsl2 => {
             report.check(true, "Linux x86_64 on WSL2", "");
             report.check(nested, "WSL2 nested virtualization", "set nestedVirtualization=true under [wsl2] in %UserProfile%\\.wslconfig, run wsl --shutdown and retry vmlab-hv --probe");
@@ -226,38 +251,91 @@ pub(super) fn run() -> ExitCode {
     };
     let root = paths::find_lab_root(&cwd).ok();
     let ctx = HostContext::at(root.as_deref().unwrap_or(&cwd)).ok();
-    report.check(ctx.is_some(), "host configuration, profiles and state", "check ~/.config/vmlab and run vmlab validate");
-    let dir = playbook::default_bin_dir(ctx.as_ref().and_then(|c| c.host.config_weave_bin_dir.as_deref()));
-    let mut needs = Needs { memory: 2 * GIB, disk: 10 * GIB, ..Needs::default() };
+    report.check(
+        ctx.is_some(),
+        "host configuration, profiles and state",
+        "check ~/.config/vmlab and run vmlab validate",
+    );
+    let dir = playbook::default_bin_dir(
+        ctx.as_ref()
+            .and_then(|c| c.host.config_weave_bin_dir.as_deref()),
+    );
+    let mut needs = Needs {
+        memory: 2 * GIB,
+        disk: 10 * GIB,
+        ..Needs::default()
+    };
     let mut storage = cwd;
     if let Some(root) = root {
         storage = paths::lab_local_dir(&root);
         if let (Ok(mut file), Some(ctx)) = (config::load_lab_root(&root), &ctx) {
-            let valid = config::validate(&file, ctx).is_empty() && crate::instance::apply(&mut file, &root).is_ok();
+            let valid = config::validate(&file, ctx).is_empty()
+                && crate::instance::apply(&mut file, &root).is_ok();
             report.check(valid, "lab validation", "run vmlab validate for details");
             needs = Needs::lab(&file, &ctx.profiles, &ctx.store, &dir, &mut report);
         } else {
-            report.check(false, "lab configuration", "run vmlab validate and fix the reported errors");
+            report.check(
+                false,
+                "lab configuration",
+                "run vmlab validate and fix the reported errors",
+            );
         }
     }
-    let hv = ctx.as_ref().and_then(|c| c.host.vmlab_hv.as_deref()).unwrap_or(Path::new(vmlab_hv::BINARY));
+    let hv = ctx
+        .as_ref()
+        .and_then(|c| c.host.vmlab_hv.as_deref())
+        .unwrap_or(Path::new(vmlab_hv::BINARY));
     let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     let host = platform(std::env::consts::OS, std::env::consts::ARCH, &release);
     let Ok(rt) = super::lab::rt() else {
-        report.check(false, "probe runtime", "check process limits with ulimit -a");
+        report.check(
+            false,
+            "probe runtime",
+            "check process limits with ulimit -a",
+        );
         return report.finish();
     };
-    let nested = host == Platform::Wsl2 && rt.block_on(vmlab_hv::tsc::probe_host(hv)).ok()
-        .and_then(|out| serde_json::from_slice::<vmlab_hv_proto::host::HostFacts>(&out).ok())
-        .is_some_and(|facts| facts.kvm);
-    virtualization(&mut report, host, Path::new("/dev/kvm").exists(), qemu::cmdline::kvm_available(), nested);
-    if needs.nested && let Some(problem) = qemu::cmdline::host_nested_problem() {
+    let nested = host == Platform::Wsl2
+        && rt
+            .block_on(vmlab_hv::tsc::probe_host(hv))
+            .ok()
+            .and_then(|out| serde_json::from_slice::<vmlab_hv_proto::host::HostFacts>(&out).ok())
+            .is_some_and(|facts| facts.kvm);
+    virtualization(
+        &mut report,
+        host,
+        Path::new("/dev/kvm").exists(),
+        qemu::cmdline::kvm_available(),
+        nested,
+    );
+    if needs.nested
+        && let Some(problem) = qemu::cmdline::host_nested_problem()
+    {
         report.warn(&problem);
     }
-    let mem = std::fs::read_to_string("/proc/meminfo").ok().and_then(|s| memory(&s));
-    capacity(&mut report, "RAM", mem, needs.memory, "free memory or increase the WSL2 memory limit");
-    capacity(&mut report, "disk", disk(&storage), needs.disk, "free space on the lab filesystem (df -h)");
-    binaries(&mut report, &hv.to_string_lossy(), needs.tpm, qemu::process::binary_on_path);
+    let mem = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| memory(&s));
+    capacity(
+        &mut report,
+        "RAM",
+        mem,
+        needs.memory,
+        "free memory or increase the WSL2 memory limit",
+    );
+    capacity(
+        &mut report,
+        "disk",
+        disk(&storage),
+        needs.disk,
+        "free space on the lab filesystem (df -h)",
+    );
+    binaries(
+        &mut report,
+        &hv.to_string_lossy(),
+        needs.tpm,
+        qemu::process::binary_on_path,
+    );
     weave(&mut report, &rt.block_on(version(&dir)));
     report.finish()
 }
@@ -294,7 +372,10 @@ mod tests {
 
     #[test]
     fn available_resources_and_exit() {
-        assert_eq!(memory("MemTotal: 4096 kB\nMemAvailable: 1024 kB"), Some(MIB));
+        assert_eq!(
+            memory("MemTotal: 4096 kB\nMemAvailable: 1024 kB"),
+            Some(MIB)
+        );
         assert_eq!(memory("MemFree: 1 kB"), None);
         for resource in ["RAM", "disk"] {
             for available in [Some(GIB), Some(GIB - 1), None] {
@@ -307,7 +388,12 @@ mod tests {
 
     #[test]
     fn tools_and_version() {
-        for (version, ok) in [("", false), ("unknown", false), ("config-weave 0.11.0", false), ("config-weave 0.12.2-alpha", true)] {
+        for (version, ok) in [
+            ("", false),
+            ("unknown", false),
+            ("config-weave 0.11.0", false),
+            ("config-weave 0.12.2-alpha", true),
+        ] {
             let mut r = Report::default();
             weave(&mut r, version);
             assert_eq!(!r.failed, ok);
@@ -330,8 +416,10 @@ mod tests {
             r#"template_meta "base" {
                 arch = "x86_64" version = "1" profile = "linux-modern"
                 created = "2026-11-03T00:00:00Z"
-            }"#, "test",
-        ).unwrap();
+            }"#,
+            "test",
+        )
+        .unwrap();
         meta.disk = Some(8 * GIB);
         meta.memory = Some(GIB);
         meta.tpm = Some(true);
@@ -346,7 +434,13 @@ mod tests {
             }"#, "test", tmp.path(),
         ).unwrap();
         let mut report = Report::default();
-        let needs = Needs::lab(&file, &crate::profiles::ProfileSet::shipped().unwrap(), &store, tmp.path(), &mut report);
+        let needs = Needs::lab(
+            &file,
+            &crate::profiles::ProfileSet::shipped().unwrap(),
+            &store,
+            tmp.path(),
+            &mut report,
+        );
         assert_eq!(needs.memory, 4 * GIB);
         assert_eq!(needs.disk, 9 * GIB);
         assert!(needs.tpm);

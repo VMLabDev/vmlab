@@ -98,10 +98,19 @@ pub(crate) fn local_template(
             version,
             variant,
         } => store
-            .resolve(arch, name, version.as_deref(), variant.as_ref(), Purpose::Lab)
+            .resolve(
+                arch,
+                name,
+                version.as_deref(),
+                variant.as_ref(),
+                Purpose::Lab,
+            )
             .map(Some),
         TemplateRef::Registry { reference, variant } => {
-            let arch = vm.arch.as_deref().context("registry template needs an explicit arch")?;
+            let arch = vm
+                .arch
+                .as_deref()
+                .context("registry template needs an explicit arch")?;
             crate::oci::cached_registry_template(reference, arch, store)?
                 .filter(|v| crate::oci::client::VariantWant::of(variant.as_ref()).held_by(&v.meta))
                 .map(|v| v.select(variant.as_ref(), Purpose::Lab))
@@ -117,8 +126,8 @@ pub(super) async fn build_vm(
     vm_cfg: &Vm,
     state: &mut LabState,
 ) -> Result<(Arc<VmInstance>, Option<PullJob>)> {
-    let local = local_template(vm_cfg, cx.store)
-        .with_context(|| format!("vm \"{}\"", vm_cfg.name))?;
+    let local =
+        local_template(vm_cfg, cx.store).with_context(|| format!("vm \"{}\"", vm_cfg.name))?;
     let mut pending = None;
     let (backing, meta, variant, disk_size, (template_vars, template_m1n1, template_macos)) =
         if let Some(resolved) = local {
@@ -127,12 +136,21 @@ pub(super) async fn build_vm(
                 crate::template::store::template_m1n1(&resolved.dir, &resolved.meta),
                 crate::template::store::template_macos(&resolved.dir, &resolved.meta),
             );
-            (Some(resolved.disk_path), Some(resolved.meta), resolved.variant, None, assets)
+            (
+                Some(resolved.disk_path),
+                Some(resolved.meta),
+                resolved.variant,
+                None,
+                assets,
+            )
         } else {
             if let TemplateRef::Registry { reference, .. } = &vm_cfg.template {
                 pending = Some(PullJob::Template {
                     reference: reference.clone(),
-                    arch: vm_cfg.arch.clone().context("registry template needs an explicit arch")?,
+                    arch: vm_cfg
+                        .arch
+                        .clone()
+                        .context("registry template needs an explicit arch")?,
                 });
             }
             (None, None, None, vm_cfg.disk, (None, None, None))
