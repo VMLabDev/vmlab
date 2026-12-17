@@ -324,6 +324,7 @@ inputs up to 1 MiB.
 | R19 | `uhci` | cca6fece | 1818 s | 665 761 | 1277 | 914 files, 3.7 MiB | 0, 0, 0 |
 | R20 | `e1000` | cca6fece | 1833 s | 102 225 | 2023 | 940 files, 3.7 MiB | 0, 0, 0 |
 | R21 | `virtio_gpu` | cca6fece | 1821 s | 1 390 644 | 2558 | 1212 files, 16 MiB | 0, 0, 0 |
+| R22 | `worktree_base` | 20e9b494e | 1815 s | 154 245 296 | 4515 | 4571 files, 18 MiB | 0, 0, 0 |
 
 R5 ran on 2026-12-16 with the same command and `FUZZ_TARGETS=fuse`, so
 inside the bwrap sandbox of `scripts/fuzz.sh`, in a user scope with
@@ -416,6 +417,16 @@ load: each input builds the controller (the xHCI with its 64 slots of 31
 endpoints, the e1000 with its socket pair) and a guest-memory image, and the
 xHCI's poll walks every endpoint.
 
+R22 ran on 2026-12-17 with the same command and `FUZZ_TARGETS=worktree_base`,
+from a copy of the branch checkout in a user unit with `MemoryMax=24G`,
+beside a `just ci::check` for its first 18 minutes. A smoke run of 60 s
+without fork came first (2 980 384 inputs, 3760 edges). Neither found a
+crash, a hang, an out-of-memory or a breach of the oracle, so the manifest
+parser, the digests parser and the checks K1 to K7 of #2687 needed no fix.
+Its coverage still grew in its last minutes (4506 edges at 1649 s, 4515 at
+1815 s), so a longer run can reach more. It is a fast target, about 43 000
+inputs a second over two workers.
+
 R3 does not count for the config blob: the checked-in `template-config` seed
 lacked the required `created` field, so R3 very likely had no input that parsed as a config
 blob, and `TemplateConfig::vars` and `into_meta` were not reached in any
@@ -464,12 +475,15 @@ removes:
 /home/vmlab/src/stc/fuzz-corpus/card-2638/smoke.log
 /home/vmlab/src/stc/fuzz-corpus/card-2638/run-r18-r19.log
 /home/vmlab/src/stc/fuzz-corpus/card-2638/run-r20-r21.log
+/home/vmlab/src/stc/fuzz-corpus/card-2687/worktree_base/
+/home/vmlab/src/stc/fuzz-corpus/card-2687/smoke.log
+/home/vmlab/src/stc/fuzz-corpus/card-2687/run-r22.log
 ```
 
 To continue a run from a kept corpus, copy it to
 `$CARGO_TARGET_DIR/fuzz-runs/<target>/corpus/` before `just fuzz`. They are
 not in the repository: 84 MiB in about 20 000 files up to card #2594, and
-25 MiB in 5438 files of #2612, and 27 MiB in 4052 files of #2638. The checked-in seeds are the
+25 MiB in 5438 files of #2612, and 27 MiB in 4052 files of #2638, and 18 MiB in 4571 files of #2687. The checked-in seeds are the
 hand-written ones under `fuzz/corpus/` and
 `guest/agent-legacy/fuzz/corpus/`, and those `scripts/fuzz-seeds.py`
 generates.
