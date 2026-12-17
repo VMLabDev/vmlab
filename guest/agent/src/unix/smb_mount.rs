@@ -39,7 +39,10 @@ pub fn plan(args: &[String], password: &str) -> Result<Mount, String> {
     }
     let unc = source
         .strip_prefix("//")
-        .filter(|rest| rest.split_once('/').is_some_and(|(h, s)| !h.is_empty() && !s.is_empty()))
+        .filter(|rest| {
+            rest.split_once('/')
+                .is_some_and(|(h, s)| !h.is_empty() && !s.is_empty())
+        })
         .ok_or_else(|| format!("{source:?} is not //<host>/<share>"))?;
     let host = unc.split('/').next().unwrap_or_default();
     let mut readonly = false;
@@ -57,7 +60,9 @@ pub fn plan(args: &[String], password: &str) -> Result<Mount, String> {
         }
     }
     data.push(format!("unc=\\\\{}", unc.replace('/', "\\")));
-    if !data.iter().any(|o| o.starts_with("ip=") || o.starts_with("addr="))
+    if !data
+        .iter()
+        .any(|o| o.starts_with("ip=") || o.starts_with("addr="))
         && host.parse::<IpAddr>().is_ok()
     {
         data.push(format!("ip={host}"));
