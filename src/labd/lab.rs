@@ -488,6 +488,13 @@ struct ShareMounts {
 /// mount (§7.5). A task still running at the deadline keeps running; what it
 /// has not settled yet is said as still being tried. A machine whose report
 /// a provision or playbook already waited for and printed is not repeated.
+///
+/// Past the hold `up` goes on waiting for a machine while one of its shares
+/// is mounting without a fault ([`MountReport::mounting_without_fault`]):
+/// Windows' SMB client still starting, or a step in flight that has not
+/// failed. Its retry window bounds that wait, and when it ends the share is
+/// mounted or named with its reason, never left unmounted with no word
+/// (#2300).
 async fn report_share_mounts(
     mounts: Vec<ShareMounts>,
     hold: Duration,
@@ -498,12 +505,35 @@ async fn report_share_mounts(
         if !m.report.take_report() {
             continue;
         }
-        let finished = tokio::time::timeout_at(deadline, &mut m.task).await.is_ok();
+        let mut finished = tokio::time::timeout_at(deadline, &mut m.task).await.is_ok();
+        if !finished && m.report.mounting_without_fault() {
+            output(format!(
+                "\"{}\": waiting for its shares to mount; a Windows guest's SMB client can \
+                 take minutes to start after its first boot\n",
+                m.machine
+            ));
+            while m.report.mounting_without_fault() {
+                if tokio::time::timeout(MOUNT_PROGRESS_POLL, &mut m.task)
+                    .await
+                    .is_ok()
+                {
+                    finished = true;
+                    break;
+                }
+            }
+            if finished && m.report.lines(&m.machine, true).is_empty() {
+                output(format!("\"{}\": shares mounted\n", m.machine));
+            }
+        }
         for line in m.report.lines(&m.machine, finished) {
             output(line);
         }
     }
 }
+
+/// How often `up`, waiting past its hold for a share mounting without a
+/// fault, looks again at whether one has turned up.
+const MOUNT_PROGRESS_POLL: Duration = Duration::from_secs(1);
 
 /// The error a cancelled download fails with. A distinct type so the pull
 /// paths can tell a cancellation from a transport failure and report the
@@ -9677,6 +9707,82 @@ lab "t" {
         assert!(
             !said.load(std::sync::atomic::Ordering::Relaxed),
             "all mounted says nothing"
+        );
+    }
+
+    /// A machine whose share is waiting for Windows' SMB client at the end of
+    /// the hold, under a task that ends after `after` with `end` done to the
+    /// report, reported by `up`: what it printed and how long it took.
+    async fn report_past_a_warm_up(
+        after: Duration,
+        end: impl FnOnce(&MountReport) + Send + 'static,
+    ) -> (Vec<String>, Duration) {
+        let report = Arc::new(MountReport::default());
+        report.planned(
+            ["data"],
+            &[],
+            crate::smb::steps::RetryPolicy::MOUNT.deadline,
+        );
+        report.ready();
+        let task = {
+            let report = Arc::clone(&report);
+            tokio::spawn(async move {
+                report.attempt_failed(
+                    Some("data"),
+                    0,
+                    Duration::ZERO,
+                    &format!("exited 1: {}", crate::smb::mount::CLIENT_NOT_RUNNING),
+                );
+                tokio::time::sleep(after).await;
+                end(&report);
+            })
+        };
+        let mounts = vec![ShareMounts {
+            machine: "win".into(),
+            report,
+            task,
+        }];
+        let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink: crate::scripting::OutputSink = {
+            let lines = Arc::clone(&lines);
+            Arc::new(move |l| lines.lock().unwrap().push(l))
+        };
+        let started = tokio::time::Instant::now();
+        report_share_mounts(mounts, MOUNT_REPORT_HOLD, &sink).await;
+        let lines = lines.lock().unwrap().clone();
+        (lines, started.elapsed())
+    }
+
+    /// #2300: on a first boot Windows' SMB client can start minutes after
+    /// the guest is ready, past `up`'s hold. `up` waits for the share rather
+    /// than returning with it unmounted and a later failure said nowhere but
+    /// the log.
+    #[tokio::test(start_paused = true)]
+    async fn up_waits_past_its_hold_for_a_windows_smb_client_to_start() {
+        let after = Duration::from_secs(150);
+        let (lines, took) = report_past_a_warm_up(after, |r| r.mounted("data")).await;
+        assert!(took >= after, "returned after {took:?}, before the mount");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].contains("\"win\": waiting for its shares to mount"));
+        assert_eq!(lines[1], "\"win\": shares mounted\n");
+    }
+
+    /// And when the share never mounts, `up` ends naming it and the reason.
+    #[tokio::test(start_paused = true)]
+    async fn up_names_a_share_that_gave_up_after_its_wait_for_the_smb_client() {
+        let after = Duration::from_secs(300);
+        let reason = format!(
+            "`cmd` still failing after 5m00s of retries (31 attempts): {}",
+            crate::smb::mount::CLIENT_NOT_RUNNING
+        );
+        let gave_up = reason.clone();
+        let (lines, took) =
+            report_past_a_warm_up(after, move |r| r.gave_up(Some("data"), &gave_up)).await;
+        assert!(took >= after, "returned after {took:?}, before the give-up");
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(
+            lines[1],
+            format!("WARNING: \"win\": share \"data\" will not mount: {reason}\n")
         );
     }
 
