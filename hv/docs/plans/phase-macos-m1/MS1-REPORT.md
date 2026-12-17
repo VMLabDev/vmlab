@@ -535,9 +535,10 @@ has the same code of vmlab-hv.
 
 ### F5 step 2 after the work
 
-After the last run, at the commit `bba9987b1` in `co/card-2684`: `git
-status --porcelain` was empty, and `just ci::apple-assets` passed (38
-tests). No `vmlab-hv` of the work folder runs. The extracted files, the
+After the last run, at the commit `760da5527` in `co/card-2684` (the
+boot's code with rustfmt applied): `git status --porcelain` was empty, and
+`just ci::apple-assets` passed (38 tests), alone and inside `just
+ci::check`, which exited 0. No `vmlab-hv` of the work folder runs. The extracted files, the
 traces, the scripts and the scratch clone stay on helios under
 `/home/vmlab/src/stc/b2684`.
 
