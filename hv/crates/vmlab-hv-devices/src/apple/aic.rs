@@ -394,6 +394,11 @@ impl BusDevice for AicRegisters {
         {
             *byte = *value;
         }
+        log::trace!(
+            "aic: read +{offset:#x} {} bytes {:#x}",
+            data.len(),
+            u32::from_le_bytes(value)
+        );
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) {
@@ -401,6 +406,11 @@ impl BusDevice for AicRegisters {
         for (value, byte) in value.iter_mut().zip(data) {
             *value = *byte;
         }
+        log::trace!(
+            "aic: write +{offset:#x} {} bytes {:#x}",
+            data.len(),
+            u32::from_le_bytes(value)
+        );
         self.0.lock().write_register(
             crate::gic::current_cpu(),
             offset & !3,
