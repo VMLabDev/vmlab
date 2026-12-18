@@ -6675,8 +6675,9 @@ branch plus hooks, built to `b2778/target-s` on helios. Folders under
 ## Sources read (MC6z)
 
 - XNU `xnu-8796.141.3`: `bsd/kern/bsd_init.c`, `bsd/kern/kern_exec.c`,
-  `iokit/bsddev/IOKitBSDInit.cpp`, `bsd/kern/syscalls.master`,
-  `osfmk/kern/syscall_sw.c`.
+  `iokit/bsddev/IOKitBSDInit.cpp`. The call numbers of Y10 are those of
+  `bsd/kern/syscalls.master` and `osfmk/kern/syscall_sw.c`, named from
+  memory and not read again in this card.
 - m1n1: `proxyclient/m1n1/hw/spmi1.py`, `hw/aes.py`, `src/pcie.c`.
 - Asahi Linux: the SPMI page of the documentation,
   `drivers/spmi/spmi-apple-controller.c`.
