@@ -92,6 +92,11 @@
 //! below the carveouts and leaves the DARTs translating through
 //! ([`DisplayMemory`]). The ADT names both DARTs (`dart-dcp`,
 //! `dart-disp0`), and m1n1 locks the second.
+//! The second display coprocessor of the T8103 (phase macos-m1, card YC3 of
+//! MC16, YD7) is on the map too: `dcpext` at `dcp@271c00000` on AIC IRQs
+//! 466 to 469, `dart-dcpext` and `dart-dispext0` on AIC IRQ 481, a second
+//! instance of the same model with no display connected and no mode
+//! (`Asc::dcp_without_display`). The ADT of ours does not name them.
 //! Card Z29 names the DCP to m1n1 as a real J274 does (I12): `/arm-io/dcp`
 //! with its ASC and a first child for RTKit, the stream of `dart-dcp` in
 //! its child `mapper-dcp`, and `/arm-io/disp0` with `external`. m1n1 then
@@ -490,6 +495,13 @@ pub mod map {
     pub const DCP_DART: u64 = 0x2_3130_c000;
     pub const DISP0_DART: u64 = 0x2_3130_4000;
     pub const DISP_DART_IRQ: usize = 445;
+    /// The second display coprocessor (phase macos-m1, card YC3 of MC16,
+    /// YD7): `dcp@271c00000` of the fork's `t8103.dtsi` (W5), named
+    /// `dcpext` in the ADT, with its mailbox at +0x8000 on AIC IRQs 466 to
+    /// 469. It serves the type C ports, and no display is connected. Its
+    /// two DARTs are those of the external display below.
+    pub const DCPEXT: u64 = 0x2_71c0_0000;
+    pub const DCPEXT_IRQ: usize = 466;
     /// The two DARTs of the external display (card #2757, MC6v):
     /// `dart-dispext0` and `dart-dcpext` of the J274's tree, on one AIC
     /// interrupt. The addresses are the first `reg` of the two nodes, and
@@ -2573,6 +2585,13 @@ pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
         ),
         node("/arm-io/dart-dcp".into(), &[(0, map::DCP_DART)], &[]),
         node("/arm-io/dart-disp0".into(), &[(0, map::DISP0_DART)], &[]),
+        // The DARTs of the second display coprocessor (card YC3).
+        node("/arm-io/dart-dcpext".into(), &[(0, map::DCPEXT_DART)], &[]),
+        node(
+            "/arm-io/dart-dispext0".into(),
+            &[(0, map::DISPEXT0_DART)],
+            &[],
+        ),
         // The PCIe host's ECAM and core block (`pcie.c`: `config_idx` 0 and
         // `rc_idx` 1 of the T8103).
         node(
@@ -2914,6 +2933,13 @@ fn display_parts(
             device: "dart",
             reason: format!("the display's DART: {e}"),
         })?;
+    // The DMA of the second DCP: stream 0 of `dart-dcpext` (card YC3).
+    let second = darts[2]
+        .window(0)
+        .map_err(|e| VmmError::DeviceUnavailable {
+            device: "dart",
+            reason: format!("the second DCP's DART: {e}"),
+        })?;
     let surfaces: vmlab_hv_devices::apple::iomfb::DmaRead =
         Arc::new(move |iova, bytes: &mut [u8]| {
             use vm_memory::{Bytes, GuestAddress};
@@ -2958,7 +2984,48 @@ fn display_parts(
         map::DISP0_DART,
         memory.tables
     );
+    // The second display coprocessor (card YC3): the same model with no
+    // display connected, after the first among the files.
+    second_dcp(aic, second, place, files)?;
     Ok((dcp, surfaces))
+}
+
+/// The second display coprocessor (phase macos-m1, card YC3 of MC16, YD7):
+/// `dcpext` behind its ASC mailbox, a second instance of the DCP's model
+/// with no display connected, its DMA through `window`, stream 0 of
+/// `dart-dcpext`. Its two DARTs are placed with the first pair
+/// (`display_parts`, card #2757). Our own ADT of the m1n1 path does not
+/// name the coprocessor, so m1n1 and Linux find it only through a tree
+/// that does.
+fn second_dcp(
+    aic: &Arc<Mutex<Aic>>,
+    window: vmlab_hv_devices::GuestMemory,
+    place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
+    files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
+) -> Result<(), VmmError> {
+    let reader = window.clone();
+    let dma: vmlab_hv_devices::apple::rtkit::Dma = Arc::new(move |iova, bytes: &[u8]| {
+        use vm_memory::{Bytes, GuestAddress};
+        window.write_slice(bytes, GuestAddress(iova)).is_ok()
+    });
+    let read: vmlab_hv_devices::apple::iomfb::DmaRead = Arc::new(move |iova, bytes: &mut [u8]| {
+        use vm_memory::{Bytes, GuestAddress};
+        reader.read_slice(bytes, GuestAddress(iova)).is_ok()
+    });
+    let mut dcpext = Asc::dcp_without_display(format!("apple/dcpext@{:x}", map::DCPEXT), dma, read);
+    dcpext.mailbox().set_irqs(std::array::from_fn(|n| {
+        Aic::irq_line(aic, map::DCPEXT_IRQ + n)
+    }));
+    let dcpext = Arc::new(Mutex::new(dcpext));
+    place(map::DCPEXT, asc::SIZE, dcpext.clone())?;
+    files.push(dcpext);
+    log::info!(
+        "apple: the second DCP at {:#x}, its DARTs at {:#x} and {:#x}, no display connected",
+        map::DCPEXT,
+        map::DCPEXT_DART,
+        map::DISPEXT0_DART
+    );
+    Ok(())
 }
 
 /// The DWC3 host of a type C port (card Z14): the front end, its xHCI

@@ -95,6 +95,17 @@
 //! swap. The display applies the last one to the blended frame
 //! (`scanout::apply_matrix`), and keeps it, as it keeps its mode, over a
 //! new conversation and in the snapshot.
+//!
+//! A DCP with no display (phase macos-m1, card YC3 of MC16, YD7): the
+//! second coprocessor of the T8103, `dcpext`, whose display `dispext0` is
+//! a type C port with nothing in it ([`Iomfb::without_display`]). It is
+//! the same model with one fact changed, and every difference is ours
+//! (mark D), because no text records a real firmware with no display: the
+//! boot is `D120` alone, with no dictionary of modes and no hotplug; `A412`
+//! names no mode and returns 1; a swap request is refused with status 1,
+//! keeps no scene and owes no `D589`; and the display shows nothing.
+//! Linux's driver counts a connector connected from its modes, so it finds
+//! this one disconnected (`res_is_main_display`).
 
 pub mod dict;
 pub mod scanout;
@@ -582,6 +593,8 @@ pub struct Iomfb {
     write: Dma,
     name: String,
     scanout: Scanout,
+    /// A display is connected. Not state: the machine says it once.
+    connected: bool,
     /// The tags whose warning is already in the log: a length that is not
     /// the table's, or a call with no answer of ours. One line for each
     /// tag, since a swap comes 60 times a second.
@@ -598,8 +611,26 @@ impl Iomfb {
             write,
             name: name.into(),
             scanout: Scanout::default(),
+            connected: true,
             noted: BTreeSet::new(),
         }
+    }
+
+    /// The same with no display connected (card YC3): no mode, no hotplug
+    /// and no scene, as the module's text says.
+    pub fn without_display(mut self) -> Self {
+        self.connected = false;
+        self
+    }
+
+    /// Whether a display is connected.
+    pub fn connected(&self) -> bool {
+        self.connected
+    }
+
+    /// The modes of the display: none when no display is connected.
+    pub fn modes(&self) -> &'static [Mode] {
+        if self.connected { &MODES } else { &[] }
     }
 
     /// The scene on the display, which the swaps change.
@@ -607,7 +638,8 @@ impl Iomfb {
         self.scanout.clone()
     }
 
-    /// The display's mode.
+    /// The display's mode. With no display connected it is the preferred
+    /// mode, which nothing reads: no swap is owed and nothing is shown.
     pub fn mode(&self) -> &'static Mode {
         self.state.mode.and_then(mode).unwrap_or_else(preferred)
     }
@@ -623,9 +655,11 @@ impl Iomfb {
     }
 
     /// What the display shows: the scene, or black at the mode's size
-    /// while it is off.
+    /// while it is off. Nothing with no display connected.
     fn publish(&self) {
-        let shown = if self.state.off {
+        let shown = if !self.connected {
+            None
+        } else if self.state.off {
             let mode = self.mode();
             Some(Scene::new(mode.horizontal.active, mode.vertical.active))
         } else {
@@ -918,11 +952,15 @@ impl Iomfb {
         match call {
             Call::StartSignal => {
                 pending.push_back(Outgoing::new(Callback::Boot1, Vec::new(), 1));
-                for (key, value) in [
-                    ("DisplayAttributes", display_attributes()),
-                    ("TimingElements", timing_elements(&MODES)),
-                ] {
-                    pending.extend(transfer(key, &dict::serialize(&value)));
+                // The dictionaries are the display's: with none connected
+                // the boot is `D120` alone (card YC3, mark D).
+                if self.connected {
+                    for (key, value) in [
+                        ("DisplayAttributes", display_attributes()),
+                        ("TimingElements", timing_elements(&MODES)),
+                    ] {
+                        pending.extend(transfer(key, &dict::serialize(&value)));
+                    }
                 }
             }
             Call::GetColorRemapMode => {
@@ -937,7 +975,7 @@ impl Iomfb {
                 let timing = input
                     .get(4..8)
                     .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-                let ret = match timing.and_then(mode) {
+                let ret = match timing.filter(|_| self.connected).and_then(mode) {
                     Some(mode) => {
                         self.set_mode(mode);
                         0u32
@@ -965,6 +1003,16 @@ impl Iomfb {
                 // The status follows the two outputs of 13.5: 0 for a swap
                 // the model shows, 1 for a request it cannot read.
                 let accepted = match Swap::parse(input) {
+                    Some(swap) if !self.connected => {
+                        // No display: nothing is shown and no `D589` is
+                        // owed (card YC3, mark D).
+                        log::warn!(
+                            "{}: swap {} with no display connected is refused",
+                            self.name,
+                            swap.id
+                        );
+                        false
+                    }
                     Some(swap) => {
                         let mode = self.mode();
                         let scene = self.state.scene.get_or_insert_with(|| {
@@ -1163,11 +1211,15 @@ impl Iomfb {
             let tag = tag_of(frame.tag);
             log::debug!("{}: ack {tag} {}", self.name, table::name(&tag));
             if tag == V13_5.call_tag(Call::StartSignal) {
-                log::info!(
-                    "{}: booted, {} modes of a display of ours",
-                    self.name,
-                    MODES.len()
-                );
+                if self.connected {
+                    log::info!(
+                        "{}: booted, {} modes of a display of ours",
+                        self.name,
+                        MODES.len()
+                    );
+                } else {
+                    log::info!("{}: booted, no display connected", self.name);
+                }
             }
             rtkit.send_app(
                 ENDPOINT,

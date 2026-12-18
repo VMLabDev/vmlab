@@ -39,11 +39,21 @@ const RXBUF: u64 = 0x28_0000;
 const EDID_BUF_SIZE: u64 = 8 + 0x8000;
 
 fn dcp(memory: &Memory) -> Asc {
-    dcp_with(memory, &[])
+    dcp_of(memory, true, &[])
 }
 
 /// The DCP with the endpoints of `unserved` beside its four (card YC4).
-fn dcp_with(memory: &Memory, unserved: &[AppleDcpEndpoint]) -> Asc {
+fn dcp_listed(memory: &Memory, unserved: &[AppleDcpEndpoint]) -> Asc {
+    dcp_of(memory, true, unserved)
+}
+
+/// The DCP, or the second DCP with no display connected (card YC3).
+fn dcp_with(memory: &Memory, display: bool) -> Asc {
+    dcp_of(memory, display, &[])
+}
+
+/// The DCP with the endpoints of `unserved`, or the second DCP.
+fn dcp_of(memory: &Memory, display: bool, unserved: &[AppleDcpEndpoint]) -> Asc {
     let write = {
         let memory = memory.clone();
         Arc::new(move |iova: u64, bytes: &[u8]| {
@@ -66,7 +76,11 @@ fn dcp_with(memory: &Memory, unserved: &[AppleDcpEndpoint]) -> Asc {
             true
         })
     };
-    Asc::dcp_with("apple/dcp", write, read, unserved)
+    if display {
+        Asc::dcp_with("apple/dcp", write, read, unserved)
+    } else {
+        Asc::dcp_without_display("apple/dcpext", write, read)
+    }
 }
 
 fn send(asc: &mut Asc, ep: u8, msg: u64) {
@@ -208,17 +222,26 @@ struct Ap {
 
 impl Ap {
     fn new() -> Self {
+        Self::with(true)
+    }
+
+    /// The AP of the second DCP, which has no display (card YC3).
+    fn without_display() -> Self {
+        Self::with(false)
+    }
+
+    fn with(display: bool) -> Self {
         let memory: Memory = Arc::new(Mutex::new(vec![0; 0x30_0000]));
-        let mut asc = dcp(&memory);
+        let mut asc = dcp_with(&memory, display);
         boot_rtkit(&mut asc);
         Self { asc, memory }
     }
 
     /// The AP of a DCP with the endpoints of `unserved` (card YC4), each
     /// started beside the four.
-    fn with(unserved: &[AppleDcpEndpoint]) -> Self {
+    fn listed(unserved: &[AppleDcpEndpoint]) -> Self {
         let memory: Memory = Arc::new(Mutex::new(vec![0; 0x30_0000]));
-        let mut asc = dcp_with(&memory, unserved);
+        let mut asc = dcp_listed(&memory, unserved);
         let mut apps = DCP_ENDPOINTS.to_vec();
         apps.extend(unserved.iter().map(|ep| ep.number()));
         boot_rtkit_with(&mut asc, &apps);
@@ -1118,7 +1141,7 @@ fn the_map_holds_the_four_endpoints_unless_the_description_lists_more() {
         AppleDcpEndpoint::Test,
         AppleDcpEndpoint::Hdcp,
     ];
-    let mut asc = dcp_with(&memory, &listed);
+    let mut asc = dcp_listed(&memory, &listed);
     assert_eq!(
         boot_rtkit_with(&mut asc, &DCP_ENDPOINTS),
         [0x20, 0x21, 0x23, 0x28, 0x2b, 0x37]
@@ -1128,7 +1151,7 @@ fn the_map_holds_the_four_endpoints_unless_the_description_lists_more() {
     assert!(asc.afk(Service::Unserved(AppleDcpEndpoint::Av)).is_none());
 
     // All of them: the 15 endpoints that m1n1's tracer names for a DCP.
-    let mut asc = dcp_with(&memory, &AppleDcpEndpoint::ALL);
+    let mut asc = dcp_listed(&memory, &AppleDcpEndpoint::ALL);
     let mapped = boot_rtkit_with(&mut asc, &DCP_ENDPOINTS);
     assert_eq!(mapped.len(), 15);
     assert_eq!(
@@ -1140,7 +1163,7 @@ fn the_map_holds_the_four_endpoints_unless_the_description_lists_more() {
 
 #[test]
 fn each_listed_endpoint_starts_announces_its_service_and_refuses_every_command() {
-    let mut ap = Ap::with(&AppleDcpEndpoint::ALL);
+    let mut ap = Ap::listed(&AppleDcpEndpoint::ALL);
     for endpoint in AppleDcpEndpoint::ALL {
         let ep = endpoint.number();
         // `afk_start`: INIT to START_ACK, then the announce on channel 0.
@@ -1206,7 +1229,7 @@ fn each_listed_endpoint_starts_announces_its_service_and_refuses_every_command()
 #[test]
 fn a_listed_endpoint_goes_on_through_the_ring_wrap_and_starts_again_after_a_shutdown() {
     let endpoint = AppleDcpEndpoint::Dptxport;
-    let mut ap = Ap::with(&[endpoint]);
+    let mut ap = Ap::listed(&[endpoint]);
     let mut e = ap.start(endpoint.number());
     // More commands than either ring holds: both wrap.
     for n in 0..400u16 {
@@ -1232,7 +1255,7 @@ fn a_listed_endpoint_goes_on_through_the_ring_wrap_and_starts_again_after_a_shut
 #[test]
 fn a_snapshot_keeps_each_listed_endpoint_by_its_number() {
     let listed = [AppleDcpEndpoint::Dpavctrl, AppleDcpEndpoint::Remotealloc];
-    let mut ap = Ap::with(&listed);
+    let mut ap = Ap::listed(&listed);
     let mut dpav = ap.start(DPAV_ENDPOINT);
     let mut last = ap.start(AppleDcpEndpoint::Remotealloc.number());
     for _ in 0..3 {
@@ -1241,7 +1264,7 @@ fn a_snapshot_keeps_each_listed_endpoint_by_its_number() {
     let section = ap.asc.save_state().unwrap();
 
     // A new DCP of the same description answers on the same rings.
-    let mut asc = dcp_with(&ap.memory, &listed);
+    let mut asc = dcp_listed(&ap.memory, &listed);
     asc.restore_state(&section).unwrap();
     let started = |asc: &Asc, endpoint| asc.afk(Service::Unserved(endpoint)).unwrap().started();
     assert!(started(&asc, AppleDcpEndpoint::Remotealloc));
@@ -1252,7 +1275,7 @@ fn a_snapshot_keeps_each_listed_endpoint_by_its_number() {
 
     // A DCP with more endpoints takes the section: each state goes to the
     // endpoint of its number, and the others are at their reset state.
-    let mut asc = dcp_with(&ap.memory, &AppleDcpEndpoint::ALL);
+    let mut asc = dcp_listed(&ap.memory, &AppleDcpEndpoint::ALL);
     asc.restore_state(&section).unwrap();
     for endpoint in AppleDcpEndpoint::ALL {
         assert_eq!(
@@ -1266,11 +1289,11 @@ fn a_snapshot_keeps_each_listed_endpoint_by_its_number() {
     // A DCP without an endpoint of the section refuses it: the section is
     // of a machine with another description.
     for unserved in [&[][..], &[AppleDcpEndpoint::Remotealloc][..]] {
-        let mut asc = dcp_with(&ap.memory, unserved);
+        let mut asc = dcp_listed(&ap.memory, unserved);
         assert!(asc.restore_state(&section).is_err());
     }
     // So does one of as many endpoints, one of them another.
-    let mut asc = dcp_with(
+    let mut asc = dcp_listed(
         &ap.memory,
         &[AppleDcpEndpoint::Dpavctrl, AppleDcpEndpoint::Hdcp],
     );
@@ -1283,7 +1306,7 @@ fn a_snapshot_keeps_each_listed_endpoint_by_its_number() {
     let mut old: serde_json::Value =
         serde_json::from_slice(&plain.asc.save_state().unwrap()).unwrap();
     old.as_object_mut().unwrap().remove("afk_endpoints");
-    let mut asc = dcp_with(&plain.memory, &AppleDcpEndpoint::ALL);
+    let mut asc = dcp_listed(&plain.memory, &AppleDcpEndpoint::ALL);
     asc.restore_state(&serde_json::to_vec(&old).unwrap())
         .unwrap();
     assert!(asc.afk(Service::DpAv).unwrap().started());
@@ -1296,4 +1319,64 @@ fn a_snapshot_keeps_each_listed_endpoint_by_its_number() {
     // A reset forgets the rings of every endpoint.
     ap.asc.reset().unwrap();
     assert!(!started(&ap.asc, AppleDcpEndpoint::Remotealloc));
+}
+
+/// P3 of card YC3 (phase macos-m1, MC16, YD7): the AFK endpoints of the
+/// second DCP start and announce their services as the first's do, and
+/// say that no display is connected: the DP-AV service has no EDID, and
+/// `disp0-service` reports no hotplug, no timing mode and no colour mode,
+/// and refuses a mode set, a surface and a swap.
+#[test]
+fn the_second_dcp_announces_its_services_and_reports_no_display() {
+    let mut ap = Ap::without_display();
+    let system = ap.start(SYSTEM_ENDPOINT);
+    assert_eq!(
+        system.services,
+        vec![(CHANNEL, SYSTEM_NAME.to_owned(), None, None)]
+    );
+    let mut dpav = ap.start(DPAV_ENDPOINT);
+    assert_eq!(dpav.services.len(), 1);
+    assert_eq!(dpav.services[0].2.as_deref(), Some(DPAV_NAME));
+    // `dcpavserv_copy_edid` gets the EPIC error, twice: the ring goes on.
+    assert_eq!(ap.copy_edid(&mut dpav), Err("retcode"));
+    assert_eq!(ap.copy_edid(&mut dpav), Err("retcode"));
+
+    let mut iboot = ap.start(disp0::ENDPOINT);
+    assert_eq!(
+        iboot.services,
+        vec![(CHANNEL, disp0::NAME.to_owned(), None, None)]
+    );
+    assert_eq!(ap.iboot(&mut iboot, disp0::SET_POWER, &[1]), (0, vec![]));
+    let (code, hpd) = ap.iboot(&mut iboot, disp0::GET_HPD, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(hpd[0], 0, "not connected");
+    assert_eq!(u32_at(&hpd, 4), 0, "timing_cnt");
+    assert_eq!(u32_at(&hpd, 8), 0, "color_cnt");
+    let (code, timings) = ap.iboot(&mut iboot, disp0::GET_TIMING_MODES, &[]);
+    assert_eq!((code, timings), (0, 0u32.to_le_bytes().to_vec()));
+    let (code, colors) = ap.iboot(&mut iboot, disp0::GET_COLOR_MODES, &[]);
+    assert_eq!((code, colors), (0, 0u32.to_le_bytes().to_vec()));
+
+    // A mode of the first DCP's display, a surface and a swap: refused.
+    let mut set = vec![0u8; 2 * disp0::MODE_SIZE];
+    let mode = &MODES[0];
+    for (n, value) in [1, mode.horizontal.active, mode.vertical.active, 60 << 16]
+        .into_iter()
+        .enumerate()
+    {
+        set[n * 4..n * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    for (op, input) in [
+        (disp0::SET_MODE, set),
+        (disp0::SET_SURFACE, vec![0; disp0::LAYER_SIZE]),
+        (disp0::SWAP_BEGIN, vec![]),
+        (disp0::SWAP_END, vec![]),
+    ] {
+        assert_eq!(
+            ap.iboot(&mut iboot, op, &input).0,
+            disp0::UNSUPPORTED,
+            "operation {op}"
+        );
+    }
+    assert!(ap.asc.scanout().unwrap().lock().is_none());
 }
