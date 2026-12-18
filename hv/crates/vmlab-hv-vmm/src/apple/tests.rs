@@ -3306,6 +3306,125 @@ fn the_dcp_waits_for_run_on_its_mailbox_behind_aic_irqs_427_to_430() {
     assert_eq!(read32(map::DCP + asc::CPU_CTRL), 0);
 }
 
+/// Card YC3 of phase macos-m1 (MC16, YD7): the second display coprocessor
+/// is on the bus at `dcp@271c00000`, its CPU stopped until the driver sets
+/// `RUN`; then its HELLO is in the mailbox and recv-not-empty, the fourth
+/// of AIC IRQs 466 to 469, is high, and the first DCP's lines have not
+/// moved. Its two DARTs answer at their addresses with no stream
+/// translating, on AIC IRQ 481. A reset stops the CPU again, a snapshot
+/// keeps the three, and a snapshot from before the card resets them.
+#[test]
+fn the_second_dcp_waits_for_run_on_its_mailbox_behind_aic_irqs_466_to_469() {
+    use vmlab_hv_devices::apple::rtkit::*;
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let shared = &assembled.shared;
+    let bus = shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let hw =
+        |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    let levels = |first: usize| (0..4).map(|n| hw(first + n)).collect::<Vec<_>>();
+    assert_eq!(levels(map::DCPEXT_IRQ), [1, 0, 1, 0]);
+    assert_ne!(
+        read32(map::DCPEXT + asc::CPU_STATUS) & asc::CPU_STATUS_STOPPED,
+        0
+    );
+    let ctrl = read32(map::DCPEXT + asc::CPU_CTRL);
+    bus.write(
+        map::DCPEXT + asc::CPU_CTRL,
+        &(ctrl | asc::CPU_CTRL_START).to_le_bytes(),
+    );
+    assert_eq!(
+        levels(map::DCPEXT_IRQ),
+        [1, 0, 0, 1],
+        "recv-not-empty: the HELLO"
+    );
+    assert_eq!(levels(map::DCP_IRQ), [1, 0, 1, 0], "the first DCP sleeps");
+    assert_eq!(read32(map::DCP + asc::CPU_CTRL), 0);
+    let mbox = map::DCPEXT + asc::MAILBOX;
+    assert_eq!(
+        (
+            bus_read64(bus, mbox + mailbox::I2A_RECV0),
+            bus_read64(bus, mbox + mailbox::I2A_RECV1) as u8
+        ),
+        (with_kind(MGMT_HELLO, 11 | (12 << 16)), EP_MGMT)
+    );
+    // The two DARTs: 16K pages, no stream of the boot stage, no fault.
+    for base in [map::DCPEXT_DART, map::DISPEXT0_DART] {
+        assert_eq!(
+            read32(base + dart::reg::PARAMS1) >> dart::PARAMS1_PAGE_SHIFT,
+            dart::PAGE_SHIFT
+        );
+        assert_eq!(read32(base + dart::reg::STREAMS_ENABLE), 0);
+        assert_eq!(read32(base + dart::reg::TTBR), 0);
+        assert_eq!(read32(base + dart::reg::CONFIG) & dart::CONFIG_LOCK, 0);
+    }
+    assert_eq!(hw(map::DISPEXT_DART_IRQ), 0);
+    // A guest programs a stream of `dart-dispext0`, and a reset clears it.
+    bus.write(
+        map::DISPEXT0_DART + dart::reg::TCR,
+        &dart::TCR_TRANSLATE.to_le_bytes(),
+    );
+    assert_eq!(
+        read32(map::DISPEXT0_DART + dart::reg::TCR),
+        dart::TCR_TRANSLATE
+    );
+    let registry = shared.snapshot_registry().unwrap();
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    let ours = [
+        "apple/dcpext@271c00000",
+        "apple/dart@27130c000",
+        "apple/dart@271304000",
+    ];
+    for name in ours {
+        assert_eq!(
+            names.iter().filter(|n| **n == name).count(),
+            1,
+            "{name} in {names:?}"
+        );
+    }
+    assembled.reset().unwrap();
+    assert_eq!(read32(map::DCPEXT + asc::CPU_CTRL), 0);
+    assert_eq!(levels(map::DCPEXT_IRQ), [1, 0, 1, 0]);
+    assert_eq!(read32(map::DISPEXT0_DART + dart::reg::TCR), 0);
+    // The snapshot restores the running coprocessor.
+    let mut saved = crate::snapshot::SavedSections::default();
+    for (name, bytes) in &sections {
+        saved.insert(name.clone(), bytes.clone());
+    }
+    for node in &registry.nodes {
+        node.restore(&saved).unwrap();
+    }
+    assert_ne!(
+        read32(map::DCPEXT + asc::CPU_CTRL) & asc::CPU_CTRL_START,
+        0
+    );
+    assert_eq!(
+        read32(map::DISPEXT0_DART + dart::reg::TCR),
+        dart::TCR_TRANSLATE
+    );
+    // A snapshot from before card YC3 lacks the sections: they reset.
+    let mut saved = crate::snapshot::SavedSections::default();
+    for (name, bytes) in sections {
+        if !ours.contains(&name.as_str()) {
+            saved.insert(name, bytes);
+        }
+    }
+    for node in &registry.nodes {
+        node.restore(&saved).unwrap();
+    }
+    assert_eq!(read32(map::DCPEXT + asc::CPU_CTRL), 0);
+    assert_eq!(read32(map::DISPEXT0_DART + dart::reg::TCR), 0);
+}
+
 /// Card GZ2: a description with the M1's GPU, `gpu = "agx"` on the boot
 /// framebuffer with a render node (opened by no card before GZ5).
 fn with_agx(dir: &Path) -> MachineDescription {

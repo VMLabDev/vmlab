@@ -888,6 +888,8 @@ fn the_map_has_every_modelled_device_at_a_fixed_address() {
         "/arm-io/smc",
         "/arm-io/dart-dcp",
         "/arm-io/dart-disp0",
+        "/arm-io/dart-dcpext",
+        "/arm-io/dart-dispext0",
         "/arm-io/i2c4",
         "/arm-io/atc-phy0",
         "/arm-io/atc-phy1",

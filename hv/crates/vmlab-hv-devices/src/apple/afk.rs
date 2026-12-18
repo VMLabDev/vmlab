@@ -471,7 +471,8 @@ impl Afk {
                         Err(code) => code,
                     }
                 } else {
-                    self.command(subtype, rxbuf, rxlen, txbuf, txlen)
+                    let display = iomfb.is_none_or(|iomfb| iomfb.connected());
+                    self.command(subtype, rxbuf, rxlen, txbuf, txlen, display)
                 };
                 reply[..4].copy_from_slice(&retcode.to_le_bytes());
                 self.post(rtkit, TYPE_REPLY, CAT_REPLY, subtype, tag, &reply);
@@ -485,8 +486,18 @@ impl Afk {
     }
 
     /// The AP's command: its return code. The DCP reads `txbuf` and writes
-    /// its answer into `rxbuf`, both buffers of the AP's.
-    fn command(&self, subtype: u16, rxbuf: u64, rxlen: u32, txbuf: u64, txlen: u32) -> u32 {
+    /// its answer into `rxbuf`, both buffers of the AP's. `display` is
+    /// whether the DCP has a display connected: without one the DP-AV
+    /// service has no EDID to give (card YC3).
+    fn command(
+        &self,
+        subtype: u16,
+        rxbuf: u64,
+        rxlen: u32,
+        txbuf: u64,
+        txlen: u32,
+        display: bool,
+    ) -> u32 {
         match self.service {
             Service::System => {
                 // The system service takes every property it is given.
@@ -511,7 +522,7 @@ impl Afk {
                     log::warn!("{}: the call at {txbuf:#x} reads nothing", self.name);
                     return UNSUPPORTED;
                 }
-                match self.service_call(&call) {
+                match self.service_call(&call, display) {
                     Some(answer) if answer.len() <= rxlen as usize => {
                         if (self.write)(rxbuf, &answer) {
                             0
@@ -578,8 +589,9 @@ impl Afk {
     }
 
     /// A service call of the DP-AV service: the header of the call with
-    /// the answer's length, and the answer.
-    fn service_call(&self, call: &[u8]) -> Option<Vec<u8>> {
+    /// the answer's length, and the answer. With no `display` connected
+    /// there is no EDID, and the call is not served (card YC3, mark D).
+    fn service_call(&self, call: &[u8], display: bool) -> Option<Vec<u8>> {
         let group = u16_at(call, 2);
         let command = u32_at(call, 4);
         let data_len = u32_at(call, 8) as usize;
@@ -594,6 +606,10 @@ impl Afk {
                 "{}: the service call {group}/{command} is not served",
                 self.name
             );
+            return None;
+        }
+        if !display {
+            log::info!("{}: no display connected, no EDID", self.name);
             return None;
         }
         let max_size = u64_at(data, 0);

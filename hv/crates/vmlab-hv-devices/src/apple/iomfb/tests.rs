@@ -29,6 +29,11 @@ type Memory = Arc<Mutex<Vec<u8>>>;
 const SHMEM: u64 = 0x10_0000;
 
 fn dcp(memory: &Memory) -> Asc {
+    dcp_with(memory, true)
+}
+
+/// The DCP, or the second DCP with no display connected (card YC3).
+fn dcp_with(memory: &Memory, display: bool) -> Asc {
     let write = {
         let memory = memory.clone();
         Arc::new(move |iova: u64, bytes: &[u8]| {
@@ -51,7 +56,11 @@ fn dcp(memory: &Memory) -> Asc {
             true
         })
     };
-    Asc::dcp("apple/dcp", write, read)
+    if display {
+        Asc::dcp("apple/dcp", write, read)
+    } else {
+        Asc::dcp_without_display("apple/dcpext", write, read)
+    }
 }
 
 fn send(asc: &mut Asc, ep: u8, msg: u64) {
@@ -156,8 +165,17 @@ struct Ap {
 
 impl Ap {
     fn new() -> Self {
+        Self::with(true)
+    }
+
+    /// The AP of the second DCP, which has no display (card YC3).
+    fn without_display() -> Self {
+        Self::with(false)
+    }
+
+    fn with(display: bool) -> Self {
         let memory: Memory = Arc::new(Mutex::new(vec![0; 0x20_0000]));
-        let mut asc = dcp(&memory);
+        let mut asc = dcp_with(&memory, display);
         boot_rtkit(&mut asc);
         Self {
             asc,
@@ -1431,4 +1449,122 @@ fn the_colour_matrix_of_a_422_applies_to_both_planes_blended() {
     assert_eq!(ap.asc.iomfb().unwrap().matrix(), None);
     // A request of another size.
     assert_eq!(ap.call("A422", &[0; 12], 4), 1u32.to_le_bytes());
+}
+
+/// P3 of card YC3 (phase macos-m1, MC16, YD7): the second DCP, `dcpext`,
+/// is the same coprocessor with no display. Its RTKit boots by the same
+/// script, with the same endpoints, and names itself in its system log.
+#[test]
+fn the_second_dcp_boots_its_rtkit_by_the_script_of_the_first() {
+    let memory: Memory = Arc::new(Mutex::new(vec![0; 0x20_0000]));
+    let mut asc = dcp_with(&memory, false);
+    assert!(!asc.running());
+    boot_rtkit(&mut asc);
+    assert!(asc.running());
+    assert_eq!(asc.rtkit().ap_power(), PWR_ON);
+    for ep in DCP_ENDPOINTS {
+        assert!(asc.rtkit().is_started(ep), "endpoint {ep:#x}");
+    }
+    // The line of the coprocessor in the AP's system log buffer names the
+    // second DCP, so a kernel log tells the two apart.
+    let log = memory.lock().unwrap()[0x4000..0x10000].to_vec();
+    let line = b"the second DCP is on";
+    assert!(
+        log.windows(line.len()).any(|w| w == line),
+        "the system log names the second DCP"
+    );
+    let iomfb = asc.iomfb().unwrap();
+    assert!(!iomfb.connected());
+    assert!(iomfb.modes().is_empty());
+    assert!(asc.scanout().unwrap().lock().is_none());
+}
+
+/// P3 of card YC3: the IOMFB boot of the second DCP as a script. `A401`
+/// is `D120` with its six nested calls and then the ack: no dictionary of
+/// modes (`D126` to `D128`) and no hotplug. The calls after the boot are
+/// answered as on the first DCP. A mode set names no mode, a swap is
+/// refused and owes no `D589`, and the display shows nothing, on or off.
+/// A snapshot keeps the conversation.
+#[test]
+fn the_second_dcp_boots_iomfb_with_no_mode_and_no_hotplug() {
+    let mut ap = Ap::without_display();
+    ap.set_shmem();
+    assert_eq!(ap.asc.iomfb().unwrap().shmem(), Some(SHMEM));
+
+    ap.push("A401", &[], 4);
+    let message = ap.answer();
+    let d120 = ap.callback(message);
+    assert_eq!(d120.out, 0x60000 + HEADER, "D120 opens the callback region");
+    boot_1(&mut ap, &d120);
+    // The next message is the ack of `A401`: no transfer comes first.
+    let message = ap.answer();
+    assert_eq!(ap.ack_of(message, "A401"), vec![0; 4]);
+    assert_eq!(ap.depth(CONTEXT_CMD), 0);
+    assert_eq!(ap.depth(CONTEXT_CB), 0);
+    assert_eq!(ap.asc.iomfb().unwrap().depth(), 0);
+    assert_eq!(poll(&mut ap.asc), vec![], "nothing follows the boot");
+
+    let remap = ap.call("A426", &[6, 0, 0, 0, 0, 0, 0, 0], 8);
+    assert_eq!(remap, [6, 0, 0, 0, 0, 0, 0, 0]);
+    ap.call("A449", &0u32.to_le_bytes(), 4);
+    ap.call("A456", &[], 0);
+    let main = ap.call("A411", &[], 4);
+    assert_eq!(main, 0u32.to_le_bytes(), "is_main_display: 0");
+    assert_eq!(
+        ap.script,
+        [
+            "A401", "D120", "A373", "A445", "A029", "A466", "A000", "A463", "A426", "A449", "A456",
+            "A411"
+        ],
+        "D120 is the one callback of the boot"
+    );
+
+    // `A412` with a mode of the first DCP's display: no mode here.
+    let mut mode = COLOR_MODE.to_le_bytes().to_vec();
+    mode.extend(MODES[0].id.to_le_bytes());
+    assert_eq!(ap.call("A412", &mode, 4), 1u32.to_le_bytes());
+
+    // A swap: `A407` gives its ID, `A408` refuses the request.
+    let start = ap.call(
+        "A407",
+        &[0; scanout::START_SIZE],
+        scanout::START_SIZE as u32,
+    );
+    let request = scanout::Swap {
+        id: u32::from_le_bytes(start[..4].try_into().unwrap()),
+        mask: scanout::SET_BACKGROUND | 0x7,
+        background: 0xff00_0000,
+        layers: [None; scanout::SURFACES],
+        clear: false,
+    };
+    let out = ap.call("A408", &request.encode(), 12);
+    assert_eq!(
+        u32::from_le_bytes(out[5..9].try_into().unwrap()),
+        1,
+        "the swap is refused"
+    );
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
+    let scanout = ap.asc.scanout().unwrap();
+    assert!(scanout.lock().is_none());
+    // No vertical blank brings a `D589` or a hotplug.
+    for blank in 1..=4 {
+        ap.asc.tick(blank * 20_000_000);
+        assert_eq!(poll(&mut ap.asc), vec![]);
+    }
+
+    // The power calls are answered, and off shows no black frame either.
+    set_power_state(&mut ap, false);
+    assert!(scanout.lock().is_none());
+    set_power_state(&mut ap, true);
+    assert!(scanout.lock().is_none());
+
+    // A snapshot goes into a second DCP of the same kind and the
+    // conversation goes on.
+    let state = ap.asc.save_state().unwrap();
+    let mut restored = dcp_with(&ap.memory, false);
+    restored.restore_state(&state).unwrap();
+    ap.asc = restored;
+    assert_eq!(ap.asc.iomfb().unwrap().shmem(), Some(SHMEM));
+    assert_eq!(ap.call("A411", &[], 4), 0u32.to_le_bytes());
+    assert!(ap.asc.scanout().unwrap().lock().is_none());
 }

@@ -182,7 +182,14 @@ pub fn serve(iomfb: &mut Iomfb, tx: &[u8], name: &str) -> Result<Vec<u8>, u32> {
     let len = (u32_at(tx, 4) as usize).clamp(REQUEST_HEADER, tx.len());
     let input = &tx[REQUEST_HEADER..len];
     let mut output = Vec::new();
+    let modes = iomfb.modes();
     match op {
+        // With no display connected (card YC3, mark D) nothing can be
+        // set or shown: the power and the three questions stay.
+        SET_MODE | SET_SURFACE | SWAP_BEGIN | SWAP_SET_LAYER | SWAP_END if !iomfb.connected() => {
+            log::warn!("{name}: operation {op} with no display connected is refused");
+            return Err(UNSUPPORTED);
+        }
         SET_POWER => {
             // The display has no power state of its own (mark D): the
             // mode and the scene stay.
@@ -190,16 +197,21 @@ pub fn serve(iomfb: &mut Iomfb, tx: &[u8], name: &str) -> Result<Vec<u8>, u32> {
             log::info!("{name}: power {}", if on { "on" } else { "off" });
         }
         GET_HPD => {
-            // Connected, with the modes of IOMFB and one colour mode.
-            output.extend_from_slice(&[1, 0, 0, 0]);
-            output.extend_from_slice(&(MODES.len() as u32).to_le_bytes());
-            output.extend_from_slice(&1u32.to_le_bytes());
+            // Connected, with the modes of IOMFB and one colour mode; or
+            // not connected, with no mode of either kind (card YC3).
+            let connected = iomfb.connected();
+            output.extend_from_slice(&[u8::from(connected), 0, 0, 0]);
+            output.extend_from_slice(&(modes.len() as u32).to_le_bytes());
+            output.extend_from_slice(&u32::from(connected).to_le_bytes());
         }
         GET_TIMING_MODES => {
-            output.extend_from_slice(&(MODES.len() as u32).to_le_bytes());
-            for mode in &MODES {
+            output.extend_from_slice(&(modes.len() as u32).to_le_bytes());
+            for mode in modes {
                 output.extend_from_slice(&timing(mode));
             }
+        }
+        GET_COLOR_MODES if !iomfb.connected() => {
+            output.extend_from_slice(&0u32.to_le_bytes());
         }
         GET_COLOR_MODES => {
             output.extend_from_slice(&1u32.to_le_bytes());

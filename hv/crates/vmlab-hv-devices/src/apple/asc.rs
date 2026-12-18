@@ -190,8 +190,25 @@ impl Asc {
     /// endpoint `0x37` (card Z25) and AFK on the other three of
     /// [`DCP_ENDPOINTS`] (cards Z28 and Z29).
     pub fn dcp(id: impl Into<String>, dma: Dma, read: DmaRead) -> Self {
-        let id = id.into();
+        Self::dcp_labelled(id.into(), dma, read, "the DCP", true)
+    }
+
+    /// The second DCP of the T8103, `dcpext` (phase macos-m1, card YC3 of
+    /// MC16, YD7): the same coprocessor with no display connected, so its
+    /// IOMFB boots with no mode and no hotplug, its `disp0-service`
+    /// reports no display and its DP-AV service has no EDID
+    /// ([`Iomfb::without_display`]).
+    pub fn dcp_without_display(id: impl Into<String>, dma: Dma, read: DmaRead) -> Self {
+        Self::dcp_labelled(id.into(), dma, read, "the second DCP", false)
+    }
+
+    fn dcp_labelled(id: String, dma: Dma, read: DmaRead, label: &str, display: bool) -> Self {
         let iomfb = Iomfb::new(format!("{id}: IOMFB"), read.clone(), dma.clone());
+        let iomfb = if display {
+            iomfb
+        } else {
+            iomfb.without_display()
+        };
         // Disp0 last: a section of two endpoints restores the first two.
         let afk = [
             (Service::System, "system"),
@@ -208,7 +225,7 @@ impl Asc {
             )
         })
         .collect();
-        let rtkit = Rtkit::new(id.clone(), &DCP_ENDPOINTS, dma).labelled("the DCP");
+        let rtkit = Rtkit::new(id.clone(), &DCP_ENDPOINTS, dma).labelled(label);
         Self {
             function: Function::Dcp(Box::new(iomfb)),
             afk,
