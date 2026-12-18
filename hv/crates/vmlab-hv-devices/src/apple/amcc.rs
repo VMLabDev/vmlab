@@ -40,6 +40,36 @@
 //!   registers are 32 bits wide (the masks of the reading), and an access
 //!   of 8 bytes is two registers, low first.
 //! - Snapshot and reset: the stored registers, in one section.
+//!
+//! **The two DRAM configuration registers of the DCS blocks** (card #2736,
+//! MC6n). The memory controller has a third range, the DCS blocks, which is
+//! outside the aperture of the lock block: `reg` 2 of `/arm-io/mcc`. The
+//! 13.5 kext of the memory cache reads two registers of each of its 8
+//! blocks, 16 reads of 4 bytes, and writes none (the trace of MC6k, F6).
+//! [`M1_DCS`] and [`DramCfg`] answer those 16 reads and nothing else.
+//!
+//! - *Source of the names, the offsets, the stride and the values:* m1n1
+//!   v1.9.9 (T2), `src/mcc.c`: for the T8103 the DCS blocks are 0x40000
+//!   apart from `reg` 2 of `/arm-io/mcc` on, `DRAMCFG0` is at +0xdc4 and
+//!   `DRAMCFG1` at +0xdbc, and each has a default value and a fast value.
+//!   The model answers the default values. Facts only, nothing copied.
+//! - *Source of the base and the count:* the trace of MC6k places the 16
+//!   reads in 8 blocks from `0x2_0020_0000` on. T2 takes the count from the
+//!   tree's `dcs_num_channels` and gives no number.
+//! - *Mark: TR.* T2 defines the values and no code of the tag reads or
+//!   writes the registers, so no text says that a real M1 holds the default
+//!   after iBoot, in each of the 8 blocks, or that the registers are
+//!   read-only. The model answers the same pair in every block. A reading
+//!   of the J293 Mac (`mccplanes.py --dcs`, `M1N1-SETUP.md`) checks it.
+//! - *A write is dropped,* as it was when no device decoded the address,
+//!   and the first one is logged: no trace has a write, and the fast values
+//!   say that the real registers can be written.
+//! - *Only these two words of a block are decoded.* Every other address of
+//!   the DCS blocks stays with no device: it reads 0, drops a write and is
+//!   logged by the machine with the tree's node (HM2). So each register is
+//!   a device of 4 bytes on the bus. An access that starts in the word and
+//!   runs past it reads 0 in the bytes past it.
+//! - No state: nothing to snapshot or to reset.
 
 use std::collections::BTreeSet;
 
@@ -125,6 +155,114 @@ pub const M1: Layout = Layout {
     },
     page_size_shift: 14,
 };
+
+/// The DRAM configuration registers of the DCS blocks, as far as the
+/// model has them (card #2736): where the blocks are, and the two registers
+/// of each block with the value that each reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DcsLayout {
+    /// The address of block 0: `reg` 2 of `/arm-io/mcc`.
+    pub phys_addr: u64,
+    pub block_count: u32,
+    pub block_stride: u32,
+    /// `DRAMCFG0`: its offset in a block and the value it reads. The mask
+    /// is the whole word.
+    pub dramcfg0: Field,
+    /// `DRAMCFG1`.
+    pub dramcfg1: Field,
+}
+
+/// The DCS blocks of the T8103: the base and the count from the trace of
+/// MC6k, the stride, the offsets and the default values from m1n1 v1.9.9
+/// (T2, `src/mcc.c`). TR: see the module's text.
+pub const M1_DCS: DcsLayout = DcsLayout {
+    phys_addr: 0x2_0020_0000,
+    block_count: 8,
+    block_stride: 0x4_0000,
+    dramcfg0: Field {
+        offset: 0xdc4,
+        mask: 0xffff_ffff,
+        value: 0x0813_057f,
+    },
+    dramcfg1: Field {
+        offset: 0xdbc,
+        mask: 0xffff_ffff,
+        value: 0x0180_0180,
+    },
+};
+
+impl DcsLayout {
+    /// The two registers of every block, in the order of the blocks: the
+    /// address of each on the bus and its device. The size of each is
+    /// [`DramCfg::SIZE`].
+    pub fn registers(&self) -> Vec<(u64, DramCfg)> {
+        let mut registers = Vec::new();
+        for block in 0..self.block_count {
+            let base = self.phys_addr + u64::from(block) * u64::from(self.block_stride);
+            for (name, field) in [("DRAMCFG0", self.dramcfg0), ("DRAMCFG1", self.dramcfg1)] {
+                registers.push((
+                    base + field.offset,
+                    DramCfg {
+                        name,
+                        block,
+                        offset: field.offset,
+                        value: field.value & field.mask,
+                        seen: [false; 2],
+                    },
+                ));
+            }
+        }
+        registers
+    }
+}
+
+/// One DRAM configuration register of one DCS block (card #2736): a word
+/// that reads its value and drops a write (TR).
+pub struct DramCfg {
+    name: &'static str,
+    block: u32,
+    offset: u64,
+    value: u32,
+    /// Whether the first read and the first write were logged.
+    seen: [bool; 2],
+}
+
+impl DramCfg {
+    /// The size of the register on the bus.
+    pub const SIZE: u64 = 4;
+
+    fn trace(&mut self, write: bool) {
+        if !std::mem::replace(&mut self.seen[usize::from(write)], true) {
+            log::info!(
+                "apple: the guest {} {} of the memory controller's DCS block {} (offset \
+                 {:#x}) first{}",
+                if write { "writes" } else { "reads" },
+                self.name,
+                self.block,
+                self.offset,
+                if write { ": dropped" } else { "" }
+            );
+        }
+    }
+}
+
+impl BusDevice for DramCfg {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        self.trace(false);
+        let word = self.value.to_le_bytes();
+        for (index, byte) in data.iter_mut().enumerate() {
+            *byte = usize::try_from(offset)
+                .ok()
+                .and_then(|offset| word.get(offset.checked_add(index)?))
+                .copied()
+                .unwrap_or(0);
+        }
+    }
+
+    fn write(&mut self, _offset: u64, _data: &[u8]) {
+        self.trace(true);
+    }
+}
 
 /// The CTRR registers of a plane, in the order of [`Plane`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
