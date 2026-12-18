@@ -159,8 +159,12 @@ fn a_read_raises_mrf_at_the_count_of_the_receive_threshold_as_macos_waits_for_it
     assert!(!line.0.load(Ordering::SeqCst));
     i2c.write_register(IMASK, 1 << 23 | SMSTA_MTN | SMSTA_MRF | 1 << 6);
     assert!(line.0.load(Ordering::SeqCst), "MRF under the mask");
+    // After the interrupt the kernel reads the count of the receive FIFO
+    // and expects the bytes it asked for.
+    assert_eq!(i2c.read_register(MCNT), 5 << MCNT_RX_SHIFT);
     // Below the count the bit is clear: the driver takes a byte.
     assert_eq!(i2c.read_register(MRXFIFO), 1);
+    assert_eq!(i2c.read_register(MCNT), 4 << MCNT_RX_SHIFT);
     assert_eq!(i2c.read_register(SMSTA) & SMSTA_MRF, 0);
     assert!(!line.0.load(Ordering::SeqCst));
 

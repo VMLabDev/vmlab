@@ -44,6 +44,12 @@
 //!   count of 0, the reset value, while it holds [`RX_DEPTH`] bytes. The
 //!   register keeps what is written. Linux and m1n1 never write it and
 //!   never look at `MRF`.
+//! - The counts (+0x08, `MCNT` of m1n1's `i2c.py`; card #2768): bits 15:8
+//!   are the bytes in the receive FIFO. After the interrupt of `MRF` the
+//!   13.5 kernel reads the register and panics when the count is below
+//!   what it asked for ("RxFIFO doesn't have enough bytes", a trace; mark
+//!   TR). The transmit count in bits 7:0 reads 0: an entry runs when it is
+//!   written.
 //! - The revision (+0x28) reads 0 (mark D): no open text gives the value
 //!   of the T8103's block. Linux sets the enable bit for a revision from 6
 //!   on, and m1n1 never sets it, so the model needs no enable bit.
@@ -62,6 +68,9 @@ pub const SIZE: u64 = 0x4000;
 /// The registers.
 pub const MTXFIFO: u64 = 0x00;
 pub const MRXFIFO: u64 = 0x04;
+/// The counts of the FIFOs: the receive FIFO's bytes in bits 15:8.
+pub const MCNT: u64 = 0x08;
+pub const MCNT_RX_SHIFT: u32 = 8;
 pub const XFSTA: u64 = 0x0c;
 pub const SMSTA: u64 = 0x14;
 pub const IMASK: u64 = 0x18;
@@ -248,6 +257,7 @@ impl I2cController {
                 Some(byte) => u32::from(byte),
                 None => MRXFIFO_EMPTY,
             },
+            MCNT => (self.state.rx.len().min(0xff) as u32) << MCNT_RX_SHIFT,
             SMSTA => self.status(),
             IMASK => self.state.imask,
             CTL => self.state.ctl,
