@@ -173,6 +173,11 @@
 //! read the default values of m1n1 v1.9.9 (TR). Nothing else of the DCS
 //! blocks is decoded.
 //!
+//! Card #2730 (phase macos-m1, MC6l) adds no device: the lock block
+//! answers, in each plane, the words from +0xa000 to +0xa0fc as a real M1
+//! holds them after iBoot (`amcc::M1_PLANE_WORDS`, TR), among them the
+//! word of the 13.5 kext's DSID limits assertion.
+//!
 //! Card #2723 (phase macos-m1, MC6i, Q14 = O1) places the SEP's block
 //! (`vmlab_hv_devices::apple::sep`) at the first range of `/arm-io/sep`:
 //! the mailbox and a boot ROM endpoint that answers one request. V4 checks

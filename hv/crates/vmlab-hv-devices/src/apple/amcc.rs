@@ -35,7 +35,8 @@
 //! - The broadcast register keeps what is written (TR), and changes
 //!   nothing else: no trace shows what a write of it does.
 //! - Any other offset reads 0, drops a write, and its first access is
-//!   logged: no register is made up beyond what the reading names.
+//!   logged: no register is made up beyond what the readings name (the
+//!   words of card #2730 are below).
 //! - An access is to the 32-bit register that holds its first byte; the
 //!   registers are 32 bits wide (the masks of the reading), and an access
 //!   of 8 bytes is two registers, low first.
@@ -70,12 +71,135 @@
 //!   a device of 4 bytes on the bus. An access that starts in the word and
 //!   runs past it reads 0 in the bytes past it.
 //! - No state: nothing to snapshot or to reset.
+//!
+//! **The words of each plane from +0xa000 to +0xa0fc** (card #2730, MC6l).
+//! The 13.5 kext of the memory cache asserts that the word at +0xa010 of
+//! plane 0 is not 0 (its `pDSIDLimits_T8103[dsidGroup]`, MC6k: matched by
+//! address, 4 bytes). [`M1_PLANE_WORDS`] holds the 64 words of that range,
+//! and every plane of [`M1`] reads them.
+//!
+//! - *Source:* the reading of a real M1 (MacBookPro17,1, board J293) on
+//!   2026-12-18: m1n1 v1.9.9 with the screen page of card #2737
+//!   (`VMLAB_SCREEN=1`, MC6o) read the range of all four planes right
+//!   after iBoot and printed it on the Mac's screen, the operator took a
+//!   photo of the page, and the overseer transcribed it. So the words are
+//!   as iBoot leaves them for the stub (boot firmware 13.5 under the 26.6
+//!   system firmware, MR2 of `M1N1-SETUP.md`), before any kext runs. All
+//!   four planes read the same. Register values only, no identity value.
+//! - *Mark: TR.* No public text names these registers or gives a value.
+//!   The kext's name says that they are limits of DSID groups, with the
+//!   group's word at 0xa000 + 4 x group (one sample, MC6k). The values
+//!   passed through a photo and a transcription by hand.
+//! - *Only the offsets of the read range are filled.* The reading's last
+//!   32 words (+0xa080 to +0xa0fc) are 0, and the model answers them as
+//!   read words, not as unknown ones. Past +0xa0fc nothing is added.
+//! - *A write is dropped* and the first one of each word is logged (TR):
+//!   no trace has a write, and no text says whether the registers can be
+//!   written. No state: nothing to snapshot or to reset.
+//! - The CTRR limits are not part of the range and stay 0 at reset (Q5).
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
+
+/// Words of each plane that read a fixed value (card #2730): the offset of
+/// the first one in a plane, and the 32-bit words from there on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlaneWords {
+    pub offset: u64,
+    pub words: &'static [u32],
+}
+
+impl PlaneWords {
+    /// The word at the aligned offset `at` of a plane, if it is one of
+    /// these.
+    fn word(&self, at: u64) -> Option<u32> {
+        let index = at.checked_sub(self.offset)? / 4;
+        self.words.get(usize::try_from(index).ok()?).copied()
+    }
+}
+
+/// The words of each plane of the M1's memory controller from +0xa000 to
+/// +0xa0fc, as iBoot leaves them: the reading of a real M1 (J293) with
+/// m1n1 v1.9.9 and the screen page of card #2737, from the operator's
+/// photo, 2026-12-18. The same in all four planes. The word at +0xa010 is
+/// the one that the 13.5 kext asserts on (MC6k). TR: see the module's text.
+pub const M1_PLANE_WORDS: PlaneWords = PlaneWords {
+    offset: 0xa000,
+    words: &[
+        // +0xa000
+        0x0001_0040,
+        0x002b_0020,
+        0x0001_0040,
+        0x0001_0020,
+        0x0002_0040,
+        0x0001_0040,
+        0x0001_0020,
+        0x0001_0010,
+        // +0xa020
+        0x0003_0008,
+        0x0040_0040,
+        0x0003_0040,
+        0x0001_0040,
+        0x0001_0020,
+        0x0001_0040,
+        0x0001_0020,
+        0x0001_0040,
+        // +0xa040
+        0x0001_0040,
+        0x0040_0040,
+        0x0040_0040,
+        0x0040_0040,
+        0x0040_0040,
+        0x0040_0040,
+        0x0040_0040,
+        0x0040_0040,
+        // +0xa060
+        0x0040_0040,
+        0x0040_0040,
+        0x0040_0040,
+        0x0040_0040,
+        0x0040_0040,
+        0x0040_0040,
+        0x0040_0040,
+        0x0040_0040,
+        // +0xa080 to +0xa0fc: read as 0.
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ],
+};
 
 /// A register as the tree describes it: its offset in a plane (or in the
 /// aperture, for the broadcast register), its mask, and the value the
@@ -114,6 +238,9 @@ pub struct Layout {
     pub lock: Field,
     /// `page-size-shift`: the limits count pages of this size.
     pub page_size_shift: u32,
+    /// Words of each plane that read a fixed value and drop a write (card
+    /// #2730). No property of the tree describes them.
+    pub plane_words: PlaneWords,
 }
 
 /// The reading of a real M1 (J293, macOS 26.6 25G72, `ioreg`, 2026-12-17).
@@ -154,6 +281,7 @@ pub const M1: Layout = Layout {
         value: 0x1,
     },
     page_size_shift: 14,
+    plane_words: M1_PLANE_WORDS,
 };
 
 /// The DRAM configuration registers of the DCS blocks, as far as the
@@ -279,6 +407,8 @@ enum Register {
     Ctrr(usize, Ctrr),
     CacheStatus,
     Broadcast,
+    /// A word of [`Layout::plane_words`], with its value.
+    PlaneWord(u32),
 }
 
 /// The CTRR registers of one plane.
@@ -358,7 +488,10 @@ impl AmccLock {
         if let Some((_, reg)) = ctrr.iter().find(|(offset, _)| *offset == at) {
             return Some(Register::Ctrr(plane, *reg));
         }
-        (at == layout.cache_status.offset).then_some(Register::CacheStatus)
+        if at == layout.cache_status.offset {
+            return Some(Register::CacheStatus);
+        }
+        layout.plane_words.word(at).map(Register::PlaneWord)
     }
 
     fn slot(plane: &mut Plane, reg: Ctrr) -> &mut u32 {
@@ -399,6 +532,7 @@ impl AmccLock {
         self.trace(offset, false);
         match register {
             Register::CacheStatus => self.layout.cache_status.value & self.layout.cache_status.mask,
+            Register::PlaneWord(value) => value,
             _ => self.peek(offset),
         }
     }
@@ -412,7 +546,7 @@ impl AmccLock {
         log::debug!("apple: memory controller lock block {offset:#x} <- {value:#x}");
         match register {
             Register::Broadcast => self.state.broadcast = value,
-            Register::CacheStatus => {}
+            Register::CacheStatus | Register::PlaneWord(_) => {}
             Register::Ctrr(plane, reg) => {
                 if self.is_locked(&self.state.planes[plane]) {
                     log::info!(
@@ -470,6 +604,7 @@ impl AmccLock {
                 let mut plane = self.state.planes[plane];
                 *Self::slot(&mut plane, reg)
             }
+            Some(Register::PlaneWord(value)) => value,
             Some(Register::CacheStatus) | None => 0,
         }
     }
