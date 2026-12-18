@@ -202,6 +202,41 @@ fn pit_ticks_defaults_to_replay_and_names_discard() {
     assert!(serde_json::from_value::<MachineDescription>(json).is_err());
 }
 
+/// The EPIC endpoints of the display coprocessor (phase macos-m1, card
+/// YC4): off the wire when empty, so a description written before the field
+/// means what it meant, and each endpoint by the name of m1n1's tracer.
+#[test]
+fn apple_dcp_endpoints_stay_off_the_wire_when_empty_and_go_by_name() {
+    use vmlab_hv_proto::machine::AppleDcpEndpoint;
+    let mut machine = sample_machine();
+    let json = serde_json::to_value(&machine).unwrap();
+    assert!(json.get("apple_dcp_endpoints").is_none());
+    let parsed: MachineDescription = serde_json::from_value(json.clone()).unwrap();
+    assert!(parsed.apple_dcp_endpoints.is_empty());
+
+    machine.apple_dcp_endpoints = AppleDcpEndpoint::ALL.to_vec();
+    let json = serde_json::to_value(&machine).unwrap();
+    let names: Vec<&str> = AppleDcpEndpoint::ALL.iter().map(|ep| ep.name()).collect();
+    assert_eq!(json["apple_dcp_endpoints"], serde_json::json!(names));
+    let parsed: MachineDescription = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!(parsed, machine);
+    // The numbers rise, none is one the model serves, and no two agree.
+    let numbers: Vec<u8> = AppleDcpEndpoint::ALL.iter().map(|ep| ep.number()).collect();
+    assert!(numbers.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(
+        numbers
+            .iter()
+            .all(|n| ![0x20, 0x23, 0x28, 0x37].contains(n))
+    );
+
+    // An endpoint the model serves itself, and a name of no endpoint.
+    for name in ["system", "disp0", "dpavserv", "iomfb", "dcp"] {
+        let mut json = json.clone();
+        json["apple_dcp_endpoints"] = serde_json::json!([name]);
+        assert!(serde_json::from_value::<MachineDescription>(json).is_err());
+    }
+}
+
 fn sample_machine() -> MachineDescription {
     MachineDescription {
         virtual_display: None,
@@ -224,6 +259,7 @@ fn sample_machine() -> MachineDescription {
         pit_ticks: Default::default(),
         floppy: None,
         balloon: None,
+        apple_dcp_endpoints: Vec::new(),
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,

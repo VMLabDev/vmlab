@@ -134,6 +134,97 @@ pub struct MachineDescription {
     /// pc, microvm) takes one, and none with VFIO passthrough.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balloon: Option<Balloon>,
+    /// The EPIC endpoints of the display coprocessor that are announced
+    /// beside the four it serves (phase macos-m1, card YC4). Each one is in
+    /// the coprocessor's endpoint map, starts AFK, announces its service
+    /// and answers every command with the EPIC error. Empty, the default:
+    /// the map holds the four alone. Only an `apple` machine takes it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub apple_dcp_endpoints: Vec<AppleDcpEndpoint>,
+}
+
+/// An EPIC endpoint of the display coprocessor of an Apple machine that the
+/// model has no service for (phase macos-m1, YD2 of the section "MC16" of
+/// its design). The names are those that m1n1's tracer of the coprocessor
+/// gives the endpoints (m1n1 v1.9.9, `proxyclient/hv/trace_dcp.py`). The
+/// endpoints `system`, `disp0`, `dpavserv` and `iomfb` are not here: the
+/// model serves them on every machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppleDcpEndpoint {
+    /// Endpoint `0x21`.
+    Test,
+    /// Endpoint `0x22`.
+    Dcpexpert,
+    /// Endpoint `0x24`.
+    Dpavctrl,
+    /// Endpoint `0x25`.
+    DcpavPower,
+    /// Endpoint `0x26`.
+    Dpsac,
+    /// Endpoint `0x27`.
+    Dpdev,
+    /// Endpoint `0x29`.
+    Av,
+    /// Endpoint `0x2a`.
+    Dptxport,
+    /// Endpoint `0x2b`.
+    Hdcp,
+    /// Endpoint `0x2c`.
+    CbApToDcpService,
+    /// Endpoint `0x2d`.
+    Remotealloc,
+}
+
+impl AppleDcpEndpoint {
+    /// Every endpoint, in the order of their numbers.
+    pub const ALL: [Self; 11] = [
+        Self::Test,
+        Self::Dcpexpert,
+        Self::Dpavctrl,
+        Self::DcpavPower,
+        Self::Dpsac,
+        Self::Dpdev,
+        Self::Av,
+        Self::Dptxport,
+        Self::Hdcp,
+        Self::CbApToDcpService,
+        Self::Remotealloc,
+    ];
+
+    /// The number of the endpoint.
+    pub fn number(self) -> u8 {
+        match self {
+            Self::Test => 0x21,
+            Self::Dcpexpert => 0x22,
+            Self::Dpavctrl => 0x24,
+            Self::DcpavPower => 0x25,
+            Self::Dpsac => 0x26,
+            Self::Dpdev => 0x27,
+            Self::Av => 0x29,
+            Self::Dptxport => 0x2a,
+            Self::Hdcp => 0x2b,
+            Self::CbApToDcpService => 0x2c,
+            Self::Remotealloc => 0x2d,
+        }
+    }
+
+    /// The name of the endpoint, as the description spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Test => "test",
+            Self::Dcpexpert => "dcpexpert",
+            Self::Dpavctrl => "dpavctrl",
+            Self::DcpavPower => "dcpav-power",
+            Self::Dpsac => "dpsac",
+            Self::Dpdev => "dpdev",
+            Self::Av => "av",
+            Self::Dptxport => "dptxport",
+            Self::Hdcp => "hdcp",
+            Self::CbApToDcpService => "cb-ap-to-dcp-service",
+            Self::Remotealloc => "remotealloc",
+        }
+    }
 }
 
 /// The virtio-balloon of a machine.

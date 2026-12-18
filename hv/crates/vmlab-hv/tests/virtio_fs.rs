@@ -308,6 +308,7 @@ fn machine(dir: &Dir, share: &Path, initrd: &Path, read_only: bool) -> MachineDe
         pit_ticks: Default::default(),
         floppy: None,
         balloon: None,
+        apple_dcp_endpoints: Vec::new(),
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,
