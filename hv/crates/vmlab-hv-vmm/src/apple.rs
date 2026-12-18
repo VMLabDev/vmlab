@@ -173,6 +173,12 @@
 //! read the default values of m1n1 v1.9.9 (TR). Nothing else of the DCS
 //! blocks is decoded.
 //!
+//! Card #2738 (phase macos-m1, MC6p) places the two other SPMI
+//! controllers of the M1, `nub-spmi1` and `aop-spmi1` of the ADT, with no
+//! slave, and gives each of the three its AIC line, the second interrupt
+//! of its node (`spmi.rs`, TR). V4 checks the three nodes. A debug log
+//! (`Peripherals::touched`) names the first access to each device page.
+//!
 //! Card #2730 (phase macos-m1, MC6l) adds no device: the lock block
 //! answers, in each plane, the words from +0xa000 to +0xa0fc as a real M1
 //! holds them after iBoot and keeps a write of one (`amcc::M1_PLANE_WORDS`, TR), among them the

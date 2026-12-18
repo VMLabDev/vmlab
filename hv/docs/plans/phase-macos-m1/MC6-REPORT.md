@@ -3904,3 +3904,275 @@ guest writes left helios, and no string of an Apple file.
 this repo, and the code of the model (`amcc.rs`, `wdt.rs`). The reading
 came by the card's hand-off. No text of T1 to T3 was read for this part,
 and none outside the design's list.
+
+# MC6p: the SPMI controllers `nub-spmi1` and `aop-spmi1` answer, the "Rsp queue" loop is gone, and the kernel sends no SPMI command and unmasks no line of the AIC (Q22 = O1)
+
+The report of card #2738. Q22 was answered as a technical order: O1, the
+two SPMI controllers, first. This card traces what the kernel does with
+them, models the controller's registers from the public texts, and boots
+the 13.5 image on the real build. Every *measured* fact is from helios on
+2026-12-18, as the account vmlab, by the checklist F5, in the work folder
+`b2738`, with the boot set and the description of MC6 (copied on helios
+from `b2730/set`).
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, times,
+bit numbers, numbers of `reg` and `interrupts` of the tree, and lines
+that the kernel printed with every address masked. No value that the
+guest writes is named. No Apple binary was disassembled or changed (MD2,
+MD3).
+
+## The result in short
+
+- **F1. The loop is gone.** With a controller at the first `reg` of
+  `nub-spmi1` and of `aop-spmi1` that says its receive FIFO is empty, no
+  run has a "Rsp queue" line: 0 of 805 lines of the kernel's log in the
+  first 64.8 s (run r2). Each of the three controllers prints its "Start"
+  line and nothing after it.
+- **F2. Why it looped** (*est.*, from the fields of T1). With no device
+  the status read 0. In the status, bit 24 set means the receive FIFO is
+  empty and bits 23 to 16 are its count. A status of 0 says "not empty,
+  0 words", and the kext printed that count for as long as the FIFO was
+  not empty.
+- **F3. The kext does one thing with each controller.** It reads the
+  status, +0x00 of the first `reg`, once, as 4 bytes. It writes nothing:
+  no command, no word of the interrupt areas, not the action register.
+  It accesses neither of the two other `reg` entries of the node. This
+  holds for all three controllers, `nub-spmi` included, up to the reset.
+  So no slave is addressed, and the trace names no register of a PMU.
+- **F4. The RTC still does not show up.** The kernel prints that line at
+  64.156 s of its log (r2), then starts the BSD part as before.
+- **F5. The next stop is the one of MC6l F6: the watchdog resets the
+  machine.** The kernel writes the watchdog once, 4 writes (+0x10, +0x14,
+  +0x1c, +0x10) at 6.080 s of host time, and never again. The set expires
+  at 66.080 s and the machine resets (r1). The last line of the kernel's
+  log before it is at 64.762 s (r2). There is no panic.
+- **F6. vCPUs 1 to 7 still execute nothing** (r2, at 65 s of host time:
+  vCPU 0 about 15.9 thousand million instructions, the others 0).
+- **F7. The kernel unmasks no line of the AIC.** Its interrupt
+  controller driver accesses the AIC in 27 ms (6.115 s to 6.142 s of host
+  time in r1): it reads +0x0000 and +0x0004, masks the IPIs of CPU 0
+  through its view (+0x5024), writes all 896 target words, sets all 28
+  mask words, reads and writes +0x0010 (bits 20, 21 and 22), and last
+  writes +0x6000 (bits 6, 7 and 31). The model has no register at +0x0000
+  and none at +0x6000, and neither T1 nor T2 names one there. After that
+  the kernel does not access the AIC again before the reset: no write of
+  a mask-clear word in 66 s. So no driver has enabled an interrupt, among
+  them the AIC lines of the three SPMI controllers.
+- **F8. Which devices of the model the kernel uses in the 66 s** (the
+  new first-access log, r1): the nodes `uart0`, `dockchannel-uart`,
+  `error-handler`, `pmp`, `sep`, `nub-gpio`, `smc-gpio`, `aop-gpio`,
+  `aic`, `wdt` and the three SPMI controllers. The last new one is
+  `smc-gpio` at 8.790 s. The SMC's coprocessor block is not accessed.
+
+## The trace
+
+The method is the register method on the model's own log, with three new
+log lines that hold no Apple content (see "The change"): every access of
+an SPMI controller, every access of the AIC, and the first read and the
+first write of each page of a device with the tree's node that names it.
+The guest trace of MC6b was not needed: the question was which registers
+are accessed, and no exception is involved.
+
+The nodes (HM2, run m1 of `b2730`):
+
+| Node | `reg` 0, the registers | `reg` 1 | `reg` 2 | Second interrupt | Children, with the slave id of `reg` |
+|---|---|---|---|---|---|
+| `nub-spmi` | `0x3d0d9300`, 0x100 | `0x3d0d8e00`, 0x100 | `0x3d0d8400`, 0x78 | `0x157` (343) | `spmi-pmu` (`hw-name` `sera`, slave 0xf), `btm` (slave 0xf) |
+| `nub-spmi1` | `0x3d0e1300`, 0x100 | `0x3d0e0e00`, 0x100 | `0x3d0e0400`, 0x78 | `0x161` (353) | `spmi-simetra` (slave 0xf) |
+| `aop-spmi1` | `0x4a829300`, 0x100 | `0x4a828e00`, 0x100 | `0x4a828400`, 0x78 | `0x13f` (319) | `stockholm-spmi` (slave 0xc) |
+
+Each node is `spmi,gen1` and an interrupt controller. `interrupts` has 27
+entries and `interrupt-parent` three: the first entry's parent is the
+node itself, the second's is the AIC, and the parent of the other 25
+(`#num-fault-irqs`) is the node itself. The node of the RTC is
+`spmi-pmu`: it has the properties `info-rtc`, `info-rtc_alarm_*` and
+`info-clock_offset`. Its `function-external_standby` names the node
+`/arm-io/smc/iop-smc-nub/smc-pmu`, and its `function-suspend_helper`
+names `/arm-io/pmgr`.
+
+What the kext does, by run r1 (80 s, two boots: the counts are twice
+those of one boot):
+
+| Controller | Accesses | First at (host time) |
+|---|---|---|
+| `nub-spmi` | 2 reads of +0x00, 4 bytes: empty, counts 0 | 6.428 s |
+| `nub-spmi1` | the same | 8.006 s |
+| `aop-spmi1` | the same | 8.741 s |
+
+No access with no device falls in the pages of the three nodes, so the
+`reg` entries 1 and 2 are not accessed. The kernel's "Start" lines of the
+three controllers are at 5.752 s, 7.784 s and 7.804 s of its log (r2).
+
+What the kext waits for is not in the trace: after the one read it does
+nothing with the controller. Two facts limit the answer. The slaves'
+drivers send no command, so they have not started or they wait for
+something before their first command. And no line of the AIC is unmasked
+(F7), so a driver that waits for an interrupt, or for the interrupt
+controller to take its registration, cannot go on. Which of the two holds
+for the SPMI drivers is *not measured*: it needs the reason why the
+interrupt controller driver stops after its write of +0x6000.
+
+## What the public texts say
+
+| Source | What it says |
+|---|---|
+| T1, the Asahi documentation at `91f1406b`, page "SPMI" | The first of the 3 areas of the ADT holds the registers: the status at +0x00, the push of the transmit FIFO at +0x04, the pull of the receive FIFO at +0x08, the mask area from +0x20, the flag area from +0x60, `CONFIG1` at +0xa0, the action register at +0xa4, the cursors and the peek registers from +0xb0 to +0xbc. `spmi,gen1` is the M1's. A batch is a command or a reply word and 0 to 16 data bytes in words of 4. The fields of a command (opcode, slave, the notify bit 15, the parameter) and of a reply (opcode as sent on the bus, slave, acknowledge, one parity bit for each byte). The basic forms carry the register and the value in the parameter. Each FIFO holds 64 words, with a count, an empty bit and a full bit in the status. Bit 0 of the action register clears both FIFOs. 256 lines of the bus and the lines of the controller: notify (bit 0), the read failures (bits 6 and 11), the acknowledge failure (bit 7), and the fail line (bit 27) after a read of the empty receive FIFO, which no write clears. A masked line still triggers. Of the AIC lines of the node only the second is of interest. |
+| T1, page "Apple Interrupt Controller (AIC)" | The registers that the model has. Nothing at +0x0000 and nothing at +0x6000. |
+| T2, m1n1 v1.9.9, `src/spmi.c` | The first generation's three registers and their masks, the opcodes, the order of a command: status, command, data words, a wait for the receive FIFO, the reply. |
+| T2, `proxyclient/m1n1/hw/spmi1.py`, `spmi.py`, `trace/spmi.py` | The same registers with their fields, the names of the controller's lines, the full bits, the basic forms with the value in the parameter. |
+| T2, `src/aic_regs.h` | The AIC's register names. None at +0x0000 of a version 1 AIC and none at +0x6000. |
+| T4, the Asahi fork of Linux at `asahi-7.3.4-2`, `drivers/spmi/spmi-apple-controller.c` | The mask area at +0x20 and the flag area at +0x60 with 256 lines of the bus and 32 of the controller, line 256 after a command with bit 15, a write of 1 to clear a flag, the flush of the FIFOs at +0xa4 bit 0, polling when the node has no interrupt. |
+| T4, `Documentation/devicetree/bindings/spmi/apple,spmi.yaml`, the node `spmi@23d0d9300` of `t8103.dtsi` | One `reg`, one optional interrupt. The Linux tree gives the M1's controller no interrupt and the PMIC at slave 0xf. |
+
+The texts give no register of the slaves `simetra` and `stockholm`. The
+PMU registers that the kernel needs at this point are none: it sends no
+command (F3). The registers of the `sera` PMIC that Linux uses are in the
+model since card Z12.
+
+## The change
+
+- **The controller** (`vmlab-hv-devices/src/apple/spmi.rs`, mark TR with
+  the sources in the module text). New: the mask and the flag areas (9
+  words each) with the controller's five named lines and an AIC line
+  that is high while a line is unmasked and triggered. The notify line
+  after a command with bit 15. The failure lines when no slave answers.
+  The fail line after a read of the empty reply register. The action
+  register's clear of the FIFOs. The full bit of the status. The basic
+  register forms now take the register and the value from the parameter
+  and need no data word, as T1, T2 and T4 say (the model of card Z12
+  waited for a data word after a register write, which no guest sent).
+  A read that no slave answers has its data words, as T1 says, with no
+  parity bit.
+- **Three controllers.** `nub-spmi` keeps the PMIC at slave 0xf and gets
+  its AIC line, 343. `nub-spmi1` (`0x2_3d0e_1300`, line 353) and
+  `aop-spmi1` (`0x2_4a82_9300`, line 319) are new, with no slave: a
+  command gets a reply with no acknowledge and no parity bit, the failure
+  line triggers, and the first command to each slave is logged. V4 checks
+  the three nodes of the user's tree: `reg` 0 and the second interrupt.
+- **Not built** (D7, no guest accesses them): `CONFIG1`, the cursors and
+  the peek registers, the two other `reg` entries of the node, a slave of
+  `nub-spmi1` or `aop-spmi1`. A register with no model reads 0, drops a
+  write, and its first access is logged.
+- **Three debug logs**, off unless their target is turned on:
+  `vmlab_hv_devices::apple::spmi` and `vmlab_hv_devices::apple::aic` at
+  trace give a line for each access, the AIC at debug a line for each
+  write that unmasks lines, and `vmlab_hv_vmm::apple::touch` at debug
+  gives the first read and the first write of each page of a device, with
+  the tree's node (`hv/docs/guest-trace.md`).
+- **Tests.** `spmi/tests.rs`, on made-up commands: 9 new tests (a
+  controller with no slave, the acknowledge failure, the notify line, the
+  words of the bus lines, the fail line up to a reset, the action
+  register, the basic forms, the full bit, a snapshot with the areas and
+  one from before them). The test of an absent slave of card Z12 now
+  expects the data word. `apple/tests.rs`: the three controllers on the
+  machine's bus, each raising and lowering its AIC line, in the map that
+  V4 checks, as sections of a snapshot, masked again by a reset. The
+  made-up tree has the three nodes.
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs and the stop
+mode on, paused after the given host time. No run reached the panic's
+trap. p1 to p3: the release build of `3b4f543bf` (the first model). p5,
+p6 and p7: builds of `19ef3144d`, `229ae7c55` and `cb60ff1d0`, which add
+the debug logs. r1 and r2: the build of `7324bd2f7`, the card's last
+code. The commits after it change texts only.
+
+| Run | Pause | Result |
+|---|---|---|
+| p1 | 20 s | each controller: one read of the status, nothing else. No access with no device in their pages. 4 writes of the watchdog |
+| p2 | 12 s, the ring dumped | 513 lines to 11.628 s, no "Rsp queue" line. "Start" of `aop-spmi1`, `nub-spmi1`, `nub-spmi` at 9.198 s, 9.271 s, 9.289 s |
+| p3 | 66 s, the ring dumped | 779 lines to 65.794 s, no "Rsp queue" line. The RTC line at 65.409 s, then the BSD lines. vCPU 1 to 7 at 0 instructions |
+| p4 | 14 s, every device module of the model at debug | lines of the DockChannel and the SEP only |
+| p5 | 30 s, the first-access log | the nodes of F8. The last new one at 7.871 s |
+| p6 | 30 s, the AIC's unmask log | no line unmasked |
+| p7 | 20 s, the AIC's accesses | the accesses of F7 from 6.521 s to 6.611 s, none after |
+| r1 | 80 s, all logs | F3, F5, F7, F8. The reset at 66.080 s. The second boot does the same from 74.2 s on |
+| r2 | 65 s, the ring dumped | 805 lines to 64.762 s, no "Rsp queue" line. The RTC line at 64.156 s. vCPU 1 to 7 at 0 instructions. 4 writes of the watchdog |
+
+The times of the kernel's lines are its own time stamps, the others are
+host time from the first line of vmlab-hv's log.
+
+## The rows (HM4)
+
+No new row of `M1_ROWS`. The device parts:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The registers of a `spmi,gen1` controller: status, command, reply, the mask and flag areas, the action register | TR: T1, T2, T4. T1 is written from the third generation and says the older ones seem to be compatible | a trace of a command of macOS, or a text of the first generation |
+| The AIC line is the second interrupt of the node | TR: T1 | a kext that takes another entry |
+| Every bit of a mask word keeps what is written | D | a kext that reads a mask back |
+| A read that no slave answers has data words of 0 | D for the bytes, TR for the count | a trace of a real bus |
+| `nub-spmi1` and `aop-spmi1` have no slave | D: no text of the slaves | a driver of a slave that needs an answer |
+
+## Risks
+
+- **R1. The slaves that do not answer.** When the kernel does send
+  commands, the drivers of `spmi-simetra` and `stockholm-spmi` get no
+  acknowledge. A real Mac mini has the first. What its driver then does
+  is not known.
+- **R2. The changed basic forms and the data words of an unanswered
+  read** change what card Z12 built. The Asahi Linux guest uses the
+  extended forms on a slave that answers, and the tests of Z12 pass.
+- **R3. The check of V4 now names three more nodes.** A tree of another
+  machine whose SPMI nodes differ is refused by name. The J274 tree
+  passes.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work. Both are checked again
+after the last commit, with the result in the card's report beside `just
+ci::check`. After the last run the build under `b2738/target` is removed
+and no `vmlab-hv` of the work folder runs. The four files of the boot set
+(mode 0400, in a folder of mode 0700), the runs with their dumps of the
+kernel's log ring, and the tools stay under `/home/vmlab/src/stc/b2738`.
+
+The tools are those of `b2730` and six new ones: `spmi.py` (the SPMI
+controllers' accesses by offset and size, the commands by the fields of
+the public format, the bit numbers written to an interrupt area),
+`acc.py` (a device's accesses by offset and size, with bit numbers on
+request), `tg.py` (vmlab-hv's own log lines by target), `ring3.py` (the
+kernel's own log lines in a dump of its log ring: every hex number and
+every run of 6 or more hex digits masked, the path of Apple's build root
+cut), `irq.py` and `fn.py` (the interrupt cells of a node, and the node
+that a `function-` property names).
+
+What left helios: the places, counts, times and bit numbers above,
+vmlab-hv's own log lines, the names of nodes and properties of the tree
+with the numbers of `reg` and `interrupts`, and about 200 lines of the
+kernel's own log with addresses masked and paths cut. Three of those
+lines hold the date and time at which a kext was built, and one the
+version of the file system kext. `rest.py` of `b2730` printed 4 lines of
+the watchdog's log with the values written, which are the kernel's
+timeout and control words of MC6l F6 and no identity value. They are in
+no file of the repo. No string of an Apple file left helios.
+
+## Questions for the operator (MC6p)
+
+- **Q23. The next step.** O1 is done as far as the trace reaches: the
+  controllers answer and the kernel does not use them yet. Before O2 (who
+  pings the watchdog) and O3 (the vCPUs that never start), F7 is the
+  earliest thing that differs from a working boot.
+  - O1. The AIC first: find from the texts and a trace what the kernel's
+    interrupt controller driver does at +0x0000 and +0x6000 and why no
+    line is unmasked after it. Recommended: a kernel in which no driver
+    has an interrupt explains the wait for the RTC, and may explain O2
+    and O3.
+  - O2. The watchdog as Q22 O2 has it.
+  - O3. The vCPUs as Q22 O3 has it.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6p)
+
+`MC6-REPORT.md` (MC6l, second part) and `DESIGN.md` of this repo, the
+code of the model (`spmi.rs`, `pmic.rs`, `aic.rs`, `apple.rs`). T1 at
+`91f1406b`: the pages "SPMI" and "Apple Interrupt Controller (AIC)". T2,
+m1n1 v1.9.9: `src/spmi.c`, `src/aic_regs.h`,
+`proxyclient/m1n1/hw/spmi1.py`, `proxyclient/m1n1/hw/spmi.py` and
+`proxyclient/m1n1/trace/spmi.py`. T4, the Asahi fork of Linux at
+`asahi-7.3.4-2`: `drivers/spmi/spmi-apple-controller.c`,
+`Documentation/devicetree/bindings/spmi/apple,spmi.yaml` and the SPMI
+node of `arch/arm64/boot/dts/apple/t8103.dtsi`. The Asahi documentation
+of the PMU and the RTC was not read: no command reaches a slave. No text
+outside the design's list and the card's.

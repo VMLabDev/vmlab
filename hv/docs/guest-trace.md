@@ -175,3 +175,20 @@ are per vCPU. The lines go to the log of vmlab-hv, which stops at 64 MiB:
 that is about 400,000 lines, so rings that are longer in sum are cut at
 their end, where the newest accesses are (card MC6c). A `DC ZVA` is in the store ring as stores of 16 bytes of
 zeros.
+
+## Which devices a guest uses
+
+The trace above is for a stop that touches no device. For the opposite
+question, which devices an Apple guest uses and when, the apple machine
+has three log targets (card #2738, MC6p). They are off by default, hold
+no word of the guest's code, and are turned on in `VMLAB_HV_LOG`:
+
+| Target and level | A line for |
+|---|---|
+| `vmlab_hv_vmm::apple::touch=debug` | the first read and the first write of each 16 KiB page that a device of the machine decodes, with the address and the node of the user's tree that names it |
+| `vmlab_hv_devices::apple::aic=debug` | each write of the AIC that unmasks lines, with the line numbers |
+| `vmlab_hv_devices::apple::aic=trace`, `vmlab_hv_devices::apple::spmi=trace` | each access of the AIC or of an SPMI controller: offset, size and value |
+
+An access that no device decodes is logged at `info` without them
+(`vmlab_hv_vmm::apple`), once for each page. The values in the lines of
+an Apple guest stay on the build host, as for the trace.
