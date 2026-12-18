@@ -177,11 +177,16 @@ restore exceeds the 75-second command bound. See
 
 ### F6. Investigate Server 2016 exec after agent readiness
 
-Pin `x86_64/windows-server-2016@14393.0.0` and allow up to 300 seconds
-for `vmlab up --wait`. It exceeded the original 150-second boot bound
+On 2026-12-18, card #2729 verified the current pin
+`x86_64/windows-server-2016@14393.0.1` (agent build `d16ab66e`) on helios.
+The `vm.legacy.server2016` check passed on vmlab-hv. Both after agent
+readiness and after online snapshot restore, `cmd /c ver` reported
+Windows 10.0.14393. Allow up to 300 seconds for agent readiness.
+
+The original matrix image exceeded the 150-second boot bound
 and reached agent readiness on the retry. The first
 `vmlab exec guest -- cmd /c ver` timed out. Snapshot create and restore
 exited 0 and the second exec exited 137.
 See `evidence/windows-server-2016/{verify,boot-retry}-boot.log`.
 
-Card #87 did not reproduce F6 on 2026-11-18. The `vm.legacy.server2016` end-to-end check passed on vmlab-hv and QEMU with the pinned template, covering `cmd /c ver` after agent readiness and after online snapshot restore.
+Card #87 did not reproduce F6 on 2026-11-18. The `vm.legacy.server2016` end-to-end check passed on vmlab-hv and QEMU with the original matrix image, covering `cmd /c ver` after agent readiness and after online snapshot restore.

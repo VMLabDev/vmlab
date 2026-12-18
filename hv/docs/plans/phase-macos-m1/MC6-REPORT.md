@@ -3309,3 +3309,365 @@ DESIGN.md. The CTRR limits stay 0 (Q5).
 No text was read for this card besides the report's own earlier
 sections. What O1 says of m1n1's installation is from T1 and T2 as read
 for earlier cards, and was not read again or tried.
+
+# MC6m: m1n1 for the J293 Mac and its proxy host are prepared up to the operator's steps (Q20 = O1)
+
+The report of card #2732. It changes no code and reads no register. The
+operator's answer to Q20 is O1: m1n1 on a boot volume of its own on the
+Mac, with a permissive policy for that volume only, as a proxy over the
+USB-C cable to zeus, so that the reading of Q19 = O1 (the planes from
++0xa000 to +0xa0fc) runs from zeus. The method, the state of both
+machines, the operator's steps and the undo are in `M1N1-SETUP.md`, and
+its codes (`MP`, `MZ`, `MA`, `MC`, `S`, `MR`, `D`) are used here. Every fact
+is *measured* on 2026-12-18 over the connections `m1` and `zeus`.
+
+## The result in short
+
+- **F1. Both sides are prepared without root, and nothing of the Mac's
+  disk is changed.** On m1 the folder `~/m1n1-stub` holds the Asahi
+  installer v0.9.2 with m1n1 v1.9.9 as its boot object and a script that
+  starts it. On zeus the folder `~/m1n1-2732` holds m1n1 v1.9.9 built
+  from the tag (the build names itself `v1.9.9`, the same SHA-256 on both
+  machines), its proxy client, and the read script `mccplanes.py`.
+- **F2. The first step that changes the Mac is S1, the installer's
+  first step, and the operator runs it** (D2, mail 1840). It needs root
+  and comes before the Recovery step (S4). Root on m1 was allowed to the
+  factory, and the first pass of this card wrote that a password blocked
+  S1: that was wrong. The note that asked the factory to run S1 was
+  withdrawn before it was done.
+- **F3. The Mac has no free space outside the macOS container, and the
+  volume `Ventura` cannot be the stub** (MA1, MA2). The stub needs a
+  container of its own, and that needs a shrink of the macOS container by
+  3.4 GB of its 448.7 GB of free space. The overseer allowed the shrink
+  (D1, mail 1834): verify the container first, record the map before and
+  after, and stop on a failure with no forced retry. S1 carries these
+  conditions, and the map before is in the worklog of the card.
+- **F4. The read script is tested as far as it goes without the Mac:**
+  it refuses a missing device and a device that it may not open, and
+  m1n1's client starts and times out on a port that nobody answers. A
+  read through a running m1n1 is not tested.
+- **F5. On zeus the proxy's serial ports need one command as root** (S6):
+  the account is not in the group that owns serial ports.
+- **F6. The reading needs no visit, and the way back to macOS 26.6 does**
+  (MA4): the power button, once, after the reading (S8).
+
+- **F7. The cable stays on port 1 of the Mac, and no port change is
+  needed** (MC1 to MC4). m1n1 v1.9.9 offers its proxy on every USB-C port
+  of the Mac, as a USB 2.0 device. The attached cable's CC wires work,
+  and its data wires show only when m1n1 runs. If zeus then sees no
+  device, the sure cable is USB-C to USB-A with data wires, into a USB-A
+  port of zeus.
+
+## The operator's steps
+
+S1 to S8 of `M1N1-SETUP.md`, in short: S1, as root in macOS 26.6, `sudo
+diskutil verifyVolume disk3` and then `sudo
+~/m1n1-stub/stub-install.sh` with the answers listed there (expert mode,
+resize `disk0s2` to `491GB`, install `Tethered boot (m1n1, for
+development)` as `m1n1 proxy` with the boot firmware 13.5). S2 to S5, at
+the Mac: one long press of the power button, `m1n1 proxy`, and the
+installer's second step, which runs `bputil -nc` for the stub's volume
+group and `kmutil configure-boot` for `/Volumes/m1n1 proxy`. S6: the
+cable stays on port 1, and `sudo setfacl -m u:wil:rw /dev/ttyACM0 /dev/ttyACM1` on zeus.
+S7: the reading from zeus. S8: back to macOS 26.6 by the startup options.
+
+## Risks
+
+MR1 to MR5 of `M1N1-SETUP.md`. The one that bears on the reading is MR2:
+m1n1 reads the state that iBoot leaves for a boot object that is not a
+kernel, under a permissive policy with the kernel's CTRR off, with the
+boot firmware of macOS 13.5. Zeros in the range would not say that a
+booted macOS has zeros there.
+
+## The rows (HM4)
+
+No new register, no new row of `M1_ROWS`, no change of the model.
+
+## The handling of the files
+
+No Apple file was downloaded, opened or handled. The installer of S1
+downloads parts of the macOS 13.5 restore image from Apple to the Mac's
+own disk, and none of it leaves the Mac. What left m1 and zeus: names
+and sizes of partitions and volumes, versions, the hash of our own m1n1
+build, and the output of our own script's refusals. MR4 names the one
+listing that showed identifiers in the worker's session.
+
+## Questions for the operator (MC6m)
+
+- Nothing of this card is open: the shrink is allowed (D1), and the
+  operator runs S1 (D2).
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6m)
+
+T2, m1n1 v1.9.9, and the Asahi installer at `0259acb983e7` (MIT, not in
+the design's list): the files that `M1N1-SETUP.md` names. Nothing was
+copied but the two command lines of S4.
+
+# MC6n: the DCS registers `DRAMCFG0` and `DRAMCFG1` answer m1n1's default values, and the boot stops where it did (MC6k F6)
+
+The report of card #2736. It models the two registers of MC6k F6 and
+nothing else of the memory controller. The register of the DSID limits
+(Q19) is not touched: its value waits for the reading of the J293 Mac
+(card #2730). Every *measured* fact is from helios on 2026-12-18, as the
+account vmlab, by the checklist F5, in the work folder `b2736`, with the
+boot set and the description of MC6 (copied on helios from `b2728/set`)
+and the release build of the card's commit `206e44491`.
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, whether
+a loaded word is zero, and the kernel's own panic line with every address
+left out. The two values that it names are m1n1's own constants (T2,
+MIT), and no value of the guest. No Apple binary was disassembled or
+changed (MD2, MD3), and no word of the guest's code was read.
+
+## The result in short
+
+- **F1. The model answers the 16 reads.** `DRAMCFG0` at +0xdc4 and
+  `DRAMCFG1` at +0xdbc of each of the 8 DCS blocks read the default
+  values of m1n1 v1.9.9, marked TR
+  (`vmlab_hv_devices::apple::amcc::M1_DCS`, row H9 of `DESIGN.md`).
+- **F2. The kext reads them as before.** In every run: `DRAMCFG0`, then
+  `DRAMCFG1`, of block 0 to block 7, 16 reads of 4 bytes on vCPU 0, from
+  the same two callers as in MC6k, each now not 0. It writes neither
+  register.
+- **F3. Nothing else changes before the assertion, and the boot stops at
+  it.** The read helper still runs 17 times, the 17th read is plane 0
+  +0xa010, it is 0, and the panic is the DSID limits assertion of MC6j
+  F7 in all five runs. No new offset of the memory controller is
+  accessed.
+- **F4. T2 does not say that the registers are read-only, and no code of
+  the tag uses them.** MC6k wrote "a default value and a fast value that
+  m1n1 can write". The tag v1.9.9 only defines the four values: no
+  function of it reads or writes either register. So that a real M1
+  holds the default values after iBoot is an inference from the name
+  "default", and the mark is TR.
+
+## What the texts say of the DCS blocks of the T8103
+
+| Fact | Value | Source |
+|---|---|---|
+| The base | `reg` 2 of `/arm-io/mcc`. T2 reads it from the tree and gives no number. `0x2_0020_0000` is the place of the traced reads | T2 `src/mcc.c` (`mcc_init_t8103`), MC6j and MC6k (the trace) |
+| The stride | 0x40000 | T2 `src/mcc.c` (`T8103_DCS_STRIDE`) |
+| The count | the tree's property `dcs_num_channels`. T2 gives no number for the T8103. 8 is the count of blocks that the kext reads | T2 `src/mcc.c`, MC6k (the trace) |
+| `DRAMCFG0` | +0xdc4, default `0x0813057f`, fast `0x133` | T2 `src/mcc.c` (`T8103_DCC_DRAMCFG0` and its two values) |
+| `DRAMCFG1` | +0xdbc, default `0x01800180`, fast `0x55555340` | T2 `src/mcc.c` (`T8103_DCC_DRAMCFG1` and its two values) |
+| Read-only or not | not said. The fast values suggest that the registers can be written. No code of the tag writes or reads them | T2, a search of the whole tag |
+| The same pair in each block | not said | |
+
+T2's `src/startup.c` uses `dcs_num_channels` for another chip (the T8012),
+as a count of memory channels. T1 at `91f1406b` has no page of the memory
+controller (MC6k). T3 has no file of the kext (MC6k). No other text was
+needed, and none outside the design's list was read.
+
+## The change
+
+- **The registers.** `amcc::M1_DCS` is the layout: the base, 8 blocks,
+  the stride, and the two registers with T2's default values.
+  `amcc::DramCfg` is one register: it reads its value, drops a write as
+  the address did with no device, and logs its first read and its first
+  write. It has no state, so nothing is snapshotted or reset.
+- **Only the two words of each block are decoded.** The machine places
+  16 devices of 4 bytes (`apple.rs`). Every other address of the DCS
+  blocks stays with no device: it reads 0, drops a write, and the machine
+  logs it with the tree's node (HM2). The 16 are placed after the devices
+  that a guest uses often, because the bus searches in the order of
+  placement.
+- **The rows.** H9 of `DESIGN.md`, and the module text of `amcc.rs`, name
+  the source and the mark.
+- **Tests** (`amcc/tests.rs`): each block's two registers at their
+  addresses on a made-up layout. A write is dropped, and an access past
+  the word reads 0 there. The 16 reads of `M1_DCS` give T2's values at
+  the 16 addresses of the trace, before and after a write.
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs and the stop
+mode on, on the release build of `206e44491`, paused after the panic's
+trap (MC6j F8).
+
+| Run | Trace | Result |
+|---|---|---|
+| n1 | none | the assertion at 4.837 s, cpu 0, caller `Kernel text exec base + 0x170004c`, 85 threads. 16 first reads of the DCS registers, in the order `DRAMCFG0`, `DRAMCFG1` of block 0 to 7. No write. 9 first accesses with no device, none in the memory controller's ranges |
+| n2 | `at=__TEXT_EXEC+0x16f0828,count=400,blocks=12,loads=24,stores=4` | 17 matches, all on vCPU 0: 8 from `+0x16effb8` with DCS +0xdc4 of block 0 to 7, 8 from `+0x16effcc` with DCS +0xdbc, 1 from `+0x16f4030` with plane 0 +0xa010. The loads of the DCS registers that the rings hold (14 of the 16) are not 0. The panic's first line is the assertion |
+| n3 | `at=__TEXT_EXEC+0x1700014,blocks=30000,loads=200000,stores=40000` | 261 pages mapped, 9 of a device. 17 loads from a device page and no store to one: the 16 DCS loads at `+0x16f0828`, not 0, from 18,639 to 18,573 blocks before the cold path, and plane 0 +0xa010, 0, 3 blocks before it |
+| n4 | as n3 | 188 pages mapped, 9 of a device. The same 17 loads, the DCS loads from 11,828 to 11,762 blocks before the cold path. The panic's first line is the assertion |
+| n5 | none | the assertion at 7.886 s, 205 threads. The same 16 first reads, no write. 20 first accesses with no device, none in the memory controller's ranges |
+
+What the runs say against MC6k:
+
+- **The reads.** The same 16 addresses, the same order, the same two
+  callers, the same helper, vCPU 0. The only difference is the value.
+- **Between the reads and the assertion.** The 16 loads span 66 blocks in
+  n3 and in n4, as in run m1 of MC6k (11,645 to 11,579): the code that
+  reads them takes the same path with the values as with 0. The distance
+  from the last DCS load to the cold path differs between n3 and n4 on
+  the same build (18,573 and 11,762, against 11,579 in m1), so it varies
+  from run to run and says nothing of the values. No store to a device
+  page is in the rings, the helper runs 17 times and not more, and the
+  device's log has no first access of the memory controller that MC6k
+  did not have.
+- **The stop.** The assertion of MC6j F7, in every run, on cpu 0, from
+  the same caller. The kernel time (4.837 s and 7.886 s) and the count of
+  threads vary with the order in which the kernel's threads start the
+  drivers, as MC6j saw (5.460 s to 9.225 s).
+- **The first accesses with no device.** Run m4 of MC6k had 27, 8 of them
+  the pages of the DCS blocks. Those 8 are gone, as they have a device
+  now. n5 has 20 and n1 has 9, with the earlier stop.
+
+## The rows (HM4)
+
+No new row of `M1_ROWS`. One device part:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| `DRAMCFG0` and `DRAMCFG1` read T2's default values in each of the 8 blocks | TR: the offsets and the count measured, the names and the values T2's, that a real M1 holds them an inference | the reading of the J293 Mac with `mccplanes.py --dcs` (`M1N1-SETUP.md`), which reads these 16 words |
+| A write of them is dropped | TR: no trace has a write | a trace with a write. The device logs the first one |
+
+## Risks
+
+- **R1. The values may not be what iBoot leaves.** If the real words
+  differ, a later check of the kext or of the error handler could take
+  another path than on a Mac. No such check is seen up to the assertion.
+  The reading at the visit to the Mac settles it.
+- **R2. The reading under m1n1 has the limit of MR2** (`M1N1-SETUP.md`):
+  it is the state for a boot object that is not a kernel.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty at
+its start, and `just ci::apple-assets` passed there before the work
+(exit 0, 38 tests, at `e76bb60d1`). Both are checked again after the last
+commit, with the result in the card's report beside `just ci::check`.
+After the last run the build under `b2736/target` is removed and no
+`vmlab-hv` of the work folder runs. The four files of the boot set (mode
+0400, in a folder of mode 0700), the runs with their page maps, and the
+tools stay under `/home/vmlab/src/stc/b2736`.
+
+The tools are those of `b2728` and one new one: `dcs.py` (of the model's
+log: the lines of the DCS registers by name and block, and the count of
+first accesses with no device by range). They print a place, a size, a
+count, and whether a value is 0.
+
+What left helios: offsets against `__TEXT_EXEC`, counts and sizes of
+loads, whether a loaded word is zero, numbers below 0x10000 of registers
+at the helper's matches, the places of the memory controller above,
+counts of mapped pages, vmlab-hv's own log lines (the first read of each
+DCS register, the first access of plane 0 +0xa010, the SEP's one
+message), kernel times, thread counts, the name of the last started
+kext, and the panic's first line with every address and the path of
+Apple's build root left out. No value of a register, of a property or of
+the guest's memory left helios, and no string of an Apple file. The page
+maps hold virtual addresses of the guest and stay in the runs.
+
+## Questions for the operator (MC6n)
+
+- Nothing new. **Q19** stays as MC6k and MC6m leave it: the reading of
+  the J293 Mac, which with `--dcs` also checks the two values of this
+  card.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6n)
+
+T2, m1n1 v1.9.9: `src/mcc.c`, the lines of `src/startup.c` that use
+`dcs_num_channels`, and a search of the whole tag for the two register
+names and for the DCS fields. `MC6-REPORT.md` (MC6j, MC6k, MC6m) and
+`M1N1-SETUP.md` of this repo. No text outside the design's list was read.
+Nothing was copied but the six numbers of the table above.
+
+# MC6o: m1n1's proxy USB does not show on the J293 Mac, the texts do not name the cause, and the reading goes over the Mac's screen
+
+The report of card #2737. It changes no code of vmlab and reads no
+register of the Mac: the Mac is in m1n1 with no ssh, and the worker had
+no lease of zeus. The facts of the Mac's screen and of zeus are the
+operator's (mail 1846). The method, the sources and the operator's steps
+are in `M1N1-SETUP.md`, section "The USB fault, and the reading on the
+screen", and its codes (`U`, `K`, `P`, `V`, `MR`) are used here.
+
+## The result in short
+
+- **F1. The cause is not named by any text, and no newer m1n1 is a
+  fix** (U3 to U8). m1n1 v1.9.9 sets up both ports, asks the port
+  controller only for its power state 0 and never for a data role, and
+  its screen line `USBn: initialized` shows that the USB controller of
+  the SoC runs. From the tag to the main branch (121 commits, v2.0.0 and
+  v2.0.1) nothing of that path changes. No m1n1 issue and no Asahi page
+  names a USB fault with the system firmware of 26.x, and the tag's own
+  firmware table has 26.6. The card's two leads (a known fault with the
+  newer system firmware, a fixed release) are not in the texts.
+- **F2. What is left is on the Mac between the USB controller and the
+  connector:** the port controller's power state, what it sees on the
+  cable, its USB 2.0 switch, and the PHY (K1 to K5). Only a reading on
+  the Mac decides, and the texts cannot.
+- **F3. The fallback is one page on the Mac's screen, and it also reads
+  the cause** (P1 to P3). A patch of ours to m1n1 v1.9.9,
+  `hv/scripts/m1n1-screen/vmlab-screen-page.patch`, build option
+  `VMLAB_SCREEN=1`: the state of both port controllers before and after
+  `usb_init()`, three registers of each USB controller and PHY, the 256
+  words +0xa000 to +0xa0fc of the four planes and the 16 DCS words, each
+  under the exception guard, 42 lines of at most 91 columns, no write,
+  no identity value. m1n1 then runs its proxy as before.
+- **F4. It is built on helios and proven in the model, not built on
+  zeus and not run on a Mac** (P4, P5). `m1n1.bin`, 3,866,624 bytes,
+  SHA-256 `3598a840`, in `/home/vmlab/src/stc/b2737`. In the Apple M1
+  machine of vmlab-hv the page prints its 42 lines, the port
+  controllers go from the power state 3 to 0, the planes read 0 and the
+  DCS words read the values of row H9. The commands for zeus are in P5,
+  and are not needed (Q21 = O1).
+- **F5. The operator's steps are V1 to V9:** one start of macOS 26.6 by
+  the startup options without `Always Use`, the factory copies the boot
+  object, one visit to the stub's Recovery with one `kmutil
+  configure-boot` command, a reboot, and one photo of the screen, which
+  may be sent as an image because the page holds offsets and register
+  values only. A second photo with the cable in the other port helps
+  the cause.
+- **F6. V1 and V2 are done, by the overseer and not by this card**
+  (mail 1855). The Mac is in macOS 26.6 again. The build of F4, SHA-256
+  `3598a840e4a50cfa10329ac2c4d46fa7388454fa8ba309e73b7dda8e61ce20f4`,
+  is on the Mac at `/Users/Shared/m1n1-screen.bin` and at the root of
+  the volume `m1n1 proxy - Data`, both hashes checked. The stub's
+  System volume is read-only from macOS, so V5 names the copy on the
+  stub's Data volume. FileVault is off. The overseer gives the operator
+  V3 to V9, and the photo goes into card #2730.
+
+## The rows (HM4)
+
+No new register, no new row of `M1_ROWS`, no change of the model. The
+page is the check of row H9's two DCS values and gives the word of Q19
+(plane 0 +0xa010) with the 255 words around it.
+
+## Risks
+
+MR6 to MR9 of `M1N1-SETUP.md`. The page build has not run on a Mac
+(MR6), and the reading keeps the limit of MR2: it is the state for a
+boot object that is not a kernel.
+
+## The handling of the files
+
+No Apple file was downloaded, opened or handled, and no Apple binary
+was disassembled. The folder `/home/vmlab/src/stc/b2737` on helios holds
+the source archive of m1n1 v1.9.9, its patched tree and build, a cargo
+target folder of the model run, and the logs. No `vmlab-hv` of the card
+runs. Nothing of the Mac was read by this card, so no value of it is in
+the repo, the card or the session.
+
+## Questions for the operator (MC6o)
+
+- **Q21. Who builds and copies the boot object. Decided: O1** (the
+  overseer, mail 1855, see F6). O1: the factory
+  copies the helios build of F4 to the Mac in V2 (helios and m1 are
+  both connections of the factory). O2: a worker with a lease of zeus
+  builds it there first with the commands of P5, as the card asked.
+  Recommended: O1. The two builds come from the same source and patch,
+  and the build of helios is the one that ran in the model.
+- **Q19** stays as MC6k and MC6m leave it: the photo of V7 answers it.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6o)
+
+The list of `M1N1-SETUP.md`, "Sources", for card #2737: m1n1 v1.9.9 to
+`1c6e5d89`, three m1n1 issues, the Asahi documentation at `91f1406`,
+two files of the Asahi installer, and the register numbers and bit
+positions of the Linux driver of the port controller. The card allowed
+these beside the design's list. Nothing was copied but one command
+line, and the patch holds the context lines of m1n1 that its hunks
+need.
