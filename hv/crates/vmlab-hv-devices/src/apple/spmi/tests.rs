@@ -608,10 +608,7 @@ fn the_second_queue_of_a_controller_says_that_it_is_empty() {
     let mut queue = SecondQueue;
     let mut word = [0u8; 4];
     queue.read(STATUS, &mut word);
-    assert_eq!(
-        u32::from_le_bytes(word),
-        STATUS_RX_EMPTY | STATUS_TX_EMPTY
-    );
+    assert_eq!(u32::from_le_bytes(word), STATUS_RX_EMPTY | STATUS_TX_EMPTY);
     // The loop of a guest that drains the queue: no turn.
     let mut turns = 0;
     while queue.read_register(STATUS) & STATUS_RX_EMPTY == 0 && turns < 8 {

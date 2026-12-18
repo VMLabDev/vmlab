@@ -1198,10 +1198,7 @@ fn the_broadcom_function_is_behind_port_2_with_no_cable_when_no_nic_is_described
             at + pcie::reg::PORT_APPCLK as u64,
             pcie::reg::PORT_APPCLK_EN,
         );
-        write32(
-            at + pcie::reg::PORT_PERST as u64,
-            pcie::reg::PORT_PERST_OFF,
-        );
+        write32(at + pcie::reg::PORT_PERST as u64, pcie::reg::PORT_PERST_OFF);
         write32(
             at + pcie::reg::PORT_LTSSMCTL as u64,
             pcie::reg::PORT_LTSSMCTL_START,

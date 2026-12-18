@@ -1870,10 +1870,7 @@ fn an_xhci_is_behind_port_1_of_the_pcie_host_and_an_idle_port_has_an_empty_trace
             at + pcie::reg::PORT_APPCLK as u64,
             pcie::reg::PORT_APPCLK_EN,
         );
-        write32(
-            at + pcie::reg::PORT_PERST as u64,
-            pcie::reg::PORT_PERST_OFF,
-        );
+        write32(at + pcie::reg::PORT_PERST as u64, pcie::reg::PORT_PERST_OFF);
         write32(
             at + pcie::reg::PORT_LTSSMCTL as u64,
             pcie::reg::PORT_LTSSMCTL_START,
