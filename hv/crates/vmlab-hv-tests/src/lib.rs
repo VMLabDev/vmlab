@@ -472,6 +472,7 @@ pub fn launch(spec: &MachineSpec, assets: &Assets) -> Guest {
         },
         cpu: Default::default(),
         gic: None,
+        dcp_callbacks: Vec::new(),
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,

@@ -119,6 +119,227 @@ and `a_wayland_desktop_on_the_dcp` (Z30, `just asahi-z30`). Z24 to Z29
 ran on the built inputs of the gate (`asahi-g1.sh`), and Z30 was built in
 the work folder.
 
+## YC2. The callbacks a display firmware leads with (card #2771)
+
+The row YC2: the model can make the callbacks of YD4 a, b, c and h, and a
+list in the machine description says which and in what order. No boot of
+macOS was needed and none was made. Every fact marked *measured* is from
+helios on 2026-12-19, as the account vmlab, in the checkout
+`co/card-2771` at `b5807dff9` and the work folder `b2771`.
+
+### What was built
+
+- **Y2B1. 31 more callbacks.** The model made 5 (`D120`, `D126`, `D127`,
+  `D128`, `D589`). It can now make 36, each under T2's tag and name
+  (`V13_5.callbacks` of `apple/iomfb.rs`, the packets in
+  `apple/iomfb/lead.rs`):
+
+  | Group of YD4 | Callbacks | New |
+  |---|---|---|
+  | a, the services | `D108` to `D113`, `D100`, `D206`, `D207` | 9 |
+  | b, the boot and the power | `D000`, `D001`, `D002`, `D121`, `D122`, `D574`, `D577`, and `D120` | 7 |
+  | c, what is published | `D552`, `D561`, `D563`, `D565`, `D567`, `D102`, `D104`, `D107`, `D413`, `D414`, `D415`, `D404`, `D406`, `D300`, and the transfer `D126` to `D128` | 14 |
+  | h, hotplug | `D576` | 1 |
+  | f, the end of a swap | `D589` | 0 |
+
+- **Y2B2. The list.** `dcp_callbacks` of the machine description
+  (`vmlab-hv-proto`, `MachineDescription`): the tags of the callbacks, in
+  the order in which the model makes them inside `A401`. Empty is the
+  default and stays off the wire, so the description and the snapshot
+  digest of a machine from before the card are what they were. Validation
+  refuses, by name, a tag the model cannot make, a tag named twice, and a
+  transfer that is not `D126`, `D127`, `D128` side by side. A machine
+  that is not `apple` refuses the setting. The list is the machine's and
+  not the snapshot's: a snapshot is restored against the same list, as
+  against the rest of the description. Both coprocessors take the same
+  list.
+- **Y2B3. The default is today's.** With no list the model makes the 5
+  callbacks with the packets it always sent, byte for byte: the seams of
+  `asahi:` below ran with no test changed.
+- **Y2B4. When each is made.** Every callback of the list is made once
+  inside `A401`, at its place in the list, as `D120` always was. Five
+  belong to an event:
+
+  | Callback | When |
+  |---|---|
+  | `D001` did_power_on_signal | Inside `A401` when the display is on, and after every `A472` that turns it on |
+  | `D002` will_power_off_signal | After every `A472` that turns it off |
+  | `D577` powerstate_notify | Inside `A401` and after every `A472`, with the power |
+  | `D563` setProperty_int | Inside `A401` and after every `A412` that names a mode, with the timing mode ID |
+  | `D589` swap_complete_ap_gated | At a vertical blank, for a swap. A list without it completes no swap |
+
+  The callbacks of an event follow the ack of their call, one at a time
+  on the asynchronous context, where `D589` goes. A snapshot keeps the
+  ones that wait, and a new conversation drops them.
+- **Y2B5. With no display** (the second DCP of YC3) groups c and h are
+  not made: no dictionary, no property and no hotplug. The services, the
+  boot and the power are made as on the first.
+- **Y2B6. The log.** A machine with a list says so once for each
+  coprocessor ("leads with 36 callbacks" and the tags). Each ack of a
+  callback is a debug line with the tag, T2's name and the first bytes of
+  what the AP answered. A callback that an open client answers with true
+  warns when the answer is false.
+
+### What each packet carries
+
+The layouts are T2's (`ipc.py` at 13.5): a key is 0x40 bytes with a
+terminator, a dictionary is 0x1000 bytes of the `0xd3` format, the object
+of a service property is a four-character code with its bytes reversed,
+and a pointer argument adds one byte, after all the arguments, that says
+whether it is null. Each side is padded to four bytes.
+
+| Callbacks | The input | Mark |
+|---|---|---|
+| `D000`, `D001`, `D002`, `D100`, `D108` to `D113`, `D121`, `D122`, `D206`, `D207` | Nothing | from T2 |
+| `D574` powerUpDART | One bool: true | D |
+| `D577` powerstate_notify | Two bools: the power, and false | D |
+| `D576` hotPlug_notify_gated | The number 1, connected, and the block of 0x4c bytes as zeros | D: no text describes the block |
+| `D563` setProperty_int | The key `DPTimingModeId` and the timing mode ID | from T2's experiment, which waits for it |
+| `D552`, `D561` setProperty_dict | The key `DisplayAttributes` and the dictionary that `D126` to `D128` carry under that key | D |
+| `D413` sr_setProperty_dict | The object `IOMF`, then as `D552` | D |
+| `D565`, `D415`, `D104` | The key `vmlab,connected` and true (`D415` behind the object) | D |
+| `D102`, `D414`, `D404`, `D406` | The key `vmlab,modes` and the count of modes (the last three behind the object) | D |
+| `D567` setProperty_str | The key `vmlab,display` and the string `vmlab` | D |
+| `D107` removeProperty | The key `vmlab,removed` | D |
+| `D300` pr_publish | Property 0 with the value 0 | D |
+
+One key of group c is a firmware's: `DPTimingModeId`. No text names
+another, so the others are ours, and a key of ours starts with `vmlab,`
+so that nothing reads it as a fact of a firmware. The record of YC5 has
+the names that replace them.
+
+### Findings
+
+- **Y2F1. Linux has a handler for all 36** (T4, the table of
+  `iomfb_v13_3.c`) and checks no length (`dcpep_handle_cb` of `iomfb.c`
+  says so in a comment). Two handlers call back before they ack: `D100`
+  makes `A374` and `D206` makes `A131`, both answered by the model.
+- **Y2F2. The five lengths of Y1F5 are decided.** A list is a firmware's
+  side of the conversation, so with a list every callback has T2's
+  lengths, the five of today too: `D120`, `D126`, `D127` and `D128` an
+  output of four bytes, `D589` an input of 0x6f0. With no list they keep
+  Linux's (one byte, 0x6d7). The seams ran under both.
+- **Y2F3. Every packet is well formed against Linux** (*measured*). With
+  the full list on, the desktop of `asahi:Z30` and the six seams of Z24
+  to Z29 pass, Linux names no callback unknown, no callback that an open
+  client answers with true came back false, and no call of Linux had a
+  length that is not the table's.
+- **Y2F4. A callback inside `A472` hangs Linux after an unbind**
+  (*measured*). The first build made the power's callbacks inside the
+  call, before its ack. With the full list the seam of Z27 then hung in
+  1 run of 2: Linux's `iomfb_shutdown` sends `A472` and tears RTKit down
+  without waiting, the callback inside stays unanswered, the ack of
+  `A472` never comes, and after the bind Linux reports "unexpected busy
+  command channel" and swaps nothing. So the callbacks of an event are
+  made after the ack (Y2B4). T4's one sentence on the order agrees: the
+  firmware issues its hotplug callbacks "after" the calls that set the
+  power. T2's experiment polls between its mode set and its look at the
+  property. With the change the seam of Z27 passed 6 runs of 6 with the
+  full list on.
+- **Y2F5. The first hotplug changes nothing for Linux.** `D576` inside
+  `A401` makes Linux log `cb_hotplug() connected:1`. It then counts the
+  connector connected from the modes, as before.
+
+### The proof
+
+P3, as scripts through the coprocessor's registers
+(`apple/iomfb/tests/lead_tests.rs` of `vmlab-hv-devices`). The AP's side
+answers each callback as Linux's handler of 13.5 does.
+
+| Test | What it holds |
+|---|---|
+| `a_list_names_the_callbacks_of_the_model_and_their_order` | No list is the 5 of today. The full list is the model's 36, each once. The count of each group. The three refusals by name |
+| `the_packets_of_the_card_have_t2s_layouts` | For each of the 31: the bytes of the arguments, a byte for each pointer and the padding give the table's lengths on both sides |
+| `linux_answers_every_callback_of_the_full_list` | `A401` makes the 37 packets of the full list in its order with T2's lengths, `A374` nested in `D100`, `A131` in `D206`, the six calls in `D120`. The content of each packet. Then the calls after the boot, a mode set and its `D563`, power off and on with their signals, and a `D589` of 0x6f0 bytes |
+| `the_list_says_which_callbacks_and_in_what_order` | A list of three makes those three in its order, and the other way round. No `D589` in the list: no swap is completed and none is owed. The five as a list have T2's lengths, and with no list today's |
+| `the_second_dcp_leads_with_the_services_and_the_boot_alone` | Y2B5 |
+| `a_boot_with_the_display_off_makes_no_power_on_signal` | A new conversation on a display that is off: no `D001`, and `D577` says off |
+| `the_callbacks_of_an_event_follow_the_ack_one_at_a_time` | Y2B4 and Y2F4: the call is acked at once, its callbacks wait behind an unacked `D589` and behind each other, a snapshot keeps them, a new conversation drops them |
+| `a_snapshot_inside_the_lead_finishes_it_after_a_restore` | A snapshot inside `D100` restores into a DCP with the same list, which makes the rest in order |
+| `dcp_callbacks_names_callbacks_of_the_model_on_an_apple_machine_alone` (`vmlab-hv-vmm`, `apple`) | Y2B2: the machine with the full list assembles, the refusals, another machine's refusal, the digest, the wire without a list |
+| `dcp_callbacks_default_to_none_and_keep_their_order` (`vmlab-hv-proto`, `wire`) | The field on the wire |
+
+`cargo test -p vmlab-hv-devices --lib apple::` gave 735 passed, 0 failed,
+1 ignored at `b5807dff9`.
+
+### Seam: the fork's Linux with the full list on
+
+The full list of the seam is the 36 tags in an order of ours
+(`DCP_FULL_LIST` of `s1_apple.rs`): the services, the boot and the power,
+the dictionaries, hotplug, what is published, then the two that only an
+event makes.
+
+**The desktop of `asahi:Z30`** (`just asahi-z30`, built in the work
+folder, 2 passed and none skipped):
+
+| Test | List | Result |
+|---|---|---|
+| `a_wayland_desktop_on_the_dcp_flips_both_planes_through_the_matrix_once_for_each_d589` | none, unchanged | 240 page flips, 240 `D589`, 240 swaps, 16.9 ms a flip |
+| `a_wayland_desktop_on_the_dcp_with_every_callback_a_firmware_leads_with` | the full list | 240 page flips, 240 `D589`, 240 swaps, 16.7 ms a flip, and the screenshot as before |
+
+The second is the proof of the row. Linux boots to the desktop, sets
+1280x720, and the compositor flips both planes 240 times. The acks in
+the DCP's log, by callback: 1 each for the services, `D121`, `D122`,
+`D574`, `D120`, `D000`, `D576` and thirteen of the published ones, 2 each
+for
+`D001`, `D577`, `D563`, `D126`, `D127` and `D128`, and 245 for `D589`.
+`D002` has none there: the desktop never powers the display off.
+
+**`D002` under Linux** is in the seam of Z27, run once more with the
+DCP's debug log kept: power off by DPMS, by the unbind and by
+`iomfb_shutdown`. Acks: `D002` 3, `D001` 4, `D577` 8, `D563` 5, `D576` 2
+(one for each bind). 23 callbacks went out on the asynchronous context.
+No answer of false and no length that disagrees.
+
+**The boots of `asahi:` pass unchanged, and with the full list.** On a
+release build of `b5807dff9`, with the inputs of the cache of
+`ci::hv-gate`, each seam of `s1_apple` 1 passed and none skipped, one at
+a time. No test was changed for the first column. The second has
+`VMLAB_HV_TEST_APPLE_DCP_CALLBACKS=full`, which gives every machine of
+these tests the full list.
+
+| Seam | Row | No list | The full list |
+|---|---|---|---|
+| `the_dcp_binds` | Z24 | passed | passed |
+| `the_dcp_boots_iomfb` | Z25 | passed | passed |
+| `the_dcp_sets_the_mode` | Z26 | passed | passed |
+| `dpms_and_an_unbind` | Z27 | passed | passed, 6 runs of 6 |
+| `the_dcp_serves_afk` | Z28 | passed | passed |
+| `m1n1_sets_the_mode_through_the_dcp` | Z29 | passed | passed |
+
+### Open
+
+- **Y2O1. The order and the time of each callback are ours.** No text
+  records a firmware's order before and inside the boot (YU4). The list
+  lets YC7 try orders without a change of code, and YC5 records the real
+  one. What the list cannot move is Y2B4: the five callbacks of an event,
+  and the context they go out on.
+- **Y2O2. The published keys and values are ours** but one. YC5 records
+  the names, and YU2 and YU3 say which Apple's driver needs.
+- **Y2O3. The block of `D576`** is zeros. YU7 asks whether Apple's
+  driver needs it to count the display connected.
+- **Y2O4. Hotplug is made at the boot alone.** The display of the model
+  never goes away, so there is no later `D576`. T4 says a firmware of a
+  machine with a panel makes one after each call that sets the power.
+- **Y2O5. Groups d, e, f and g are not built**: what the firmware asks
+  for, the memory, the other completions and the default framebuffer.
+  They are not in this row. A list that names one of them is refused by
+  name.
+- **Y2O6. vmlab cannot set the list yet.** `dcp_callbacks` is a field of
+  vmlab-hv's machine description, and vmlab's own description of a
+  `j274` machine leaves it empty. YC7 sets it by hand on its boots.
+
+### Sources read
+
+T2, m1n1 v1.9.9 (MIT): `proxyclient/m1n1/fw/dcp/ipc.py` (the layout of
+each callback at 13.5), `manager.py` (what an open client answers),
+`proxyclient/experiments/dcp.py` (the property it waits for) and
+`fw/common.py` (the key, the code and the dictionary as fields). T4 at
+`asahi-7.3.4-2`: `drivers/gpu/drm/apple/iomfb_v13_3.c` (the handler of
+each tag), `iomfb_template.c` (the handlers, the hotplug, the shutdown)
+and `iomfb.c` (the dispatch of a callback, the busy check of a flush).
+The model: `apple/iomfb.rs`, `iomfb/table.rs`. No Apple file was opened.
+
 ## YC3. The second display coprocessor (card #2762)
 
 The row YC3: `dcpext`, `dispext0` and their two DARTs on the map as a

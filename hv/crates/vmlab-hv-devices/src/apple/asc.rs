@@ -222,6 +222,16 @@ impl Asc {
         Self::dcp_labelled(id.into(), dma, read, "the second DCP", false, &[])
     }
 
+    /// The DCP making the callbacks of `lead` on IOMFB (phase macos-m1,
+    /// card YC2 of MC16): the list of the machine description. Another
+    /// coprocessor is as it was.
+    pub fn leading_with(mut self, lead: crate::apple::iomfb::lead::Lead) -> Self {
+        if let Function::Dcp(iomfb) = &mut self.function {
+            iomfb.set_lead(lead);
+        }
+        self
+    }
+
     fn dcp_labelled(
         id: String,
         dma: Dma,
