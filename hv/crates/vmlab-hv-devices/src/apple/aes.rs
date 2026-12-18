@@ -125,11 +125,11 @@ pub type DmaRead = Arc<dyn Fn(u64, &mut [u8]) -> bool + Send + Sync>;
 pub type DmaWrite = Arc<dyn Fn(u64, &[u8]) -> bool + Send + Sync>;
 
 /// The key of the hardware that SET_KEY selects with `select`, 32 bytes
-/// **of ours**: a text of ours, with the selector in the last byte. It is
-/// the key of no Mac.
+/// **of ours**: a text of ours, with the selector in the first byte, so
+/// that the keys differ at every length. It is the key of no Mac.
 pub fn hardware_key(select: u32) -> [u8; 32] {
-    let mut key = *b"vmlab-hv apple aes hardware key ";
-    key[31] = select as u8;
+    let mut key = *b" vmlab-hv apple aes hardware key";
+    key[0] = select as u8;
     key
 }
 
