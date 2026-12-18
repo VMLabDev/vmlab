@@ -274,20 +274,10 @@ z7) bootargs="earlycon console=ttySAC0,115200 root=/dev/vda rootfstype=ext4 rw r
 z11) bootargs="earlycon console=ttySAC0,115200 root=/dev/nvme0n1p1 rootfstype=ext4 rw rootwait init=/init" ;;
 esac
 
-# fetch <url> <file> <sha256>
-fetch() {
-	if ! echo "$3  $2" | sha256sum -c --status 2>/dev/null; then
-		curl -sSfL -o "$2.part" "$1"
-		if ! echo "$3  $2.part" | sha256sum -c --status; then
-			echo "asahi-linux: the sha256 of $1 is not the pinned one" >&2
-			rm -f -- "$2.part"
-			exit 1
-		fi
-		mv -- "$2.part" "$2"
-	fi
-}
+# shellcheck source=hv/scripts/asahi-fetch.sh
+source "$here/scripts/asahi-fetch.sh"
 
-fetch "$linux_url" "$dir/$linux_tar" "$linux_sum"
+asahi_fetch "$linux_url" "$dir/$linux_tar" "$linux_sum" || exit 1
 for arch in x86_64 aarch64; do
 	# Share the guest pins and verified APK cache across all Asahi stages.
 	apk=$(source "$here/../guest/build-asset.sh" && fetch_busybox "$arch")
