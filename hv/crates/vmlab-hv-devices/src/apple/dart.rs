@@ -13,7 +13,7 @@
 //!
 //! | Offset | Register |
 //! |---|---|
-//! | `0x000` | PARAMS1: the page shift in bits 27 to 24 (14, a 16K page) |
+//! | `0x000` | PARAMS1: the page shift in bits 27 to 24 (14, a 16K page); bit 31, access region protection, on the DARTs that have it (card #2757, TR: the bit that the macOS 13.5 kernel compares with the tree's `dart-options`, found by a search over the register's bits, in no source read) |
 //! | `0x004` | PARAMS2: bit 0, bypass supported |
 //! | `0x020` | STREAM_COMMAND: bit 20 invalidates the TLB of the selected streams, bit 2 busy |
 //! | `0x034` | STREAM_SELECT: a bit for each of the 16 streams |
@@ -119,6 +119,7 @@ pub mod reg {
 }
 
 pub const PARAMS1_PAGE_SHIFT: u32 = 24;
+pub const PARAMS1_ACCESS_REGION_PROTECTION: u32 = 1 << 31;
 pub const PARAMS2_BYPASS: u32 = 1 << 0;
 pub const COMMAND_BUSY: u32 = 1 << 2;
 pub const COMMAND_INVALIDATE: u32 = 1 << 20;
@@ -227,6 +228,8 @@ pub struct Dart {
     /// Guest RAM, where the tables are and what a page maps.
     ram: GuestMemory,
     bypass: bool,
+    /// Whether PARAMS1 says access region protection (card #2757).
+    access_region_protection: bool,
     config: u32,
     enabled: u32,
     select: u32,
@@ -265,6 +268,7 @@ impl Dart {
             name: name.into(),
             ram,
             bypass,
+            access_region_protection: false,
             config: 0,
             enabled: 0,
             select: 0,
@@ -278,6 +282,14 @@ impl Dart {
             windows: Vec::new(),
             boot: Vec::new(),
         }
+    }
+
+    /// A DART whose PARAMS1 says access region protection (card #2757):
+    /// the macOS 13.5 kernel panics when the bit and the tree's
+    /// `dart-options` of the node disagree, and the tree asks for it on the
+    /// DARTs of the PCIe ports. The model protects no region.
+    pub fn set_access_region_protection(&mut self) {
+        self.access_region_protection = true;
     }
 
     /// The streams that the boot stage leaves translating (card Z24, I9):
@@ -436,7 +448,14 @@ impl Dart {
 
     pub fn read_register(&self, offset: u64) -> u32 {
         match offset {
-            reg::PARAMS1 => PAGE_SHIFT << PARAMS1_PAGE_SHIFT,
+            reg::PARAMS1 => {
+                let protection = if self.access_region_protection {
+                    PARAMS1_ACCESS_REGION_PROTECTION
+                } else {
+                    0
+                };
+                PAGE_SHIFT << PARAMS1_PAGE_SHIFT | protection
+            }
             reg::PARAMS2 => {
                 if self.bypass {
                     PARAMS2_BYPASS

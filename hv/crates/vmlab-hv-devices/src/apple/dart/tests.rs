@@ -668,3 +668,24 @@ fn the_remap_registers_map_each_stream_to_itself_at_reset() {
         .unwrap();
     assert_eq!(rig.read(reg::REMAP), reset[0]);
 }
+
+/// Card #2757: PARAMS1 of a DART with access region protection, which the
+/// macOS 13.5 kernel compares with the tree's `dart-options` (TR).
+#[test]
+fn params1_says_access_region_protection_only_on_a_dart_that_has_it() {
+    let mut rig = Rig::new(true);
+    let page = PAGE_SHIFT << PARAMS1_PAGE_SHIFT;
+    assert_eq!(rig.read(reg::PARAMS1), page);
+    rig.dart.set_access_region_protection();
+    assert_eq!(
+        rig.read(reg::PARAMS1),
+        page | PARAMS1_ACCESS_REGION_PROTECTION
+    );
+    // The register is read-only, and a reset keeps what the DART is.
+    rig.write(reg::PARAMS1, 0);
+    rig.dart.reset().unwrap();
+    assert_eq!(
+        rig.read(reg::PARAMS1),
+        page | PARAMS1_ACCESS_REGION_PROTECTION
+    );
+}

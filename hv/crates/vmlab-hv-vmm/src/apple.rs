@@ -2968,6 +2968,10 @@ fn apcie_host(
                 true,
             );
             dart.set_irq(Aic::irq_line(aic, map::APCIE_DART_IRQ[port]));
+            // The tree asks for access region protection on the DART of
+            // each port, and the 13.5 kernel checks PARAMS1 for it (card
+            // #2757).
+            dart.set_access_region_protection();
             dart
         })
         .collect();
