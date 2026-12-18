@@ -1012,9 +1012,16 @@ fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
         assert!(name.starts_with("dart-"), "{name}");
         assert!(irq < vmlab_hv_devices::apple::aic::IRQS, "{name}");
         for base in bases {
+            // Access region protection on the DARTs of the two type C
+            // PCIe hosts (card #2768).
+            let protection = if map::IDLE_DART_PROTECTED.contains(&name) {
+                dart::PARAMS1_ACCESS_REGION_PROTECTION
+            } else {
+                0
+            };
             assert_eq!(
                 read32(base + dart::reg::PARAMS1),
-                dart::PAGE_SHIFT << dart::PARAMS1_PAGE_SHIFT,
+                dart::PAGE_SHIFT << dart::PARAMS1_PAGE_SHIFT | protection,
                 "{name}"
             );
             // The slices of the address filter, on the first block of the
@@ -1035,6 +1042,12 @@ fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
             assert_eq!(read32(base + dart::reg::TCR), dart::TCR_TRANSLATE);
             blocks.push(*base);
         }
+    }
+    for name in map::IDLE_DART_PROTECTED {
+        assert!(
+            map::IDLE_DARTS.iter().any(|(node, _, _)| *node == name),
+            "{name}"
+        );
     }
     for (name, slices) in map::IDLE_DART_FILTER_SLICES {
         assert!(slices > 0, "{name}");
