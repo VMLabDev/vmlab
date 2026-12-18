@@ -237,7 +237,7 @@ def run(h):
                     "agent readiness, the usual screen by OCR, PNG capture, exec, disk write/read and stop")
 
     feature = "vm.legacy.server2016"
-    if template_ready(feature, "x86_64/windows-server-2016/14393.0.0"):
+    if template_ready(feature, "x86_64/windows-server-2016/14393.0.1"):
         with h.lab("server2016") as lab:
             h.check(feature, lambda: exercise_server2016(h, lab),
                     "cmd /c ver after agent readiness and online restore")
