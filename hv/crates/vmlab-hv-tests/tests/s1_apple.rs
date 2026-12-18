@@ -333,7 +333,7 @@ impl Running {
         if desc.get("dcp_callbacks").is_none()
             && std::env::var("VMLAB_HV_TEST_APPLE_DCP_CALLBACKS").as_deref() == Ok("full")
         {
-            desc["dcp_callbacks"] = serde_json::json!(DCP_FULL_LIST);
+            desc["dcp_callbacks"] = serde_json::json!(DCP_FULL_LIST.as_slice());
         }
         let machine = dir.join("machine.json");
         std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
