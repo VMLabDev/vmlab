@@ -240,6 +240,8 @@ pub struct Dart {
     /// The streams that the boot stage left translating, with their TTBR
     /// 0 (card Z24).
     boot: Vec<(usize, u32)>,
+    /// The streams that STREAMS_ENABLE says at every power-on (card MC6y).
+    boot_enabled: u32,
 }
 
 /// The registers in a snapshot.
@@ -281,7 +283,21 @@ impl Dart {
             })),
             windows: Vec::new(),
             boot: Vec::new(),
+            boot_enabled: 0,
         }
+    }
+
+    /// The streams of `mask` are enabled in STREAMS_ENABLE at every
+    /// power-on, from now on (card MC6y, stop Y2). The macOS 13.5 kernel
+    /// never writes that register of a DART it sets up itself: it gives a
+    /// stream its tables and sets translate in the stream's TCR, and the
+    /// master behind the stream then reaches memory. So the register says
+    /// the stream before the kernel runs (*inferred* from that; Linux
+    /// writes every stream there itself, W4). The TCR still decides: an
+    /// enabled stream with a TCR of 0 reaches nothing.
+    pub fn set_streams_enabled_at_power_on(&mut self, mask: u32) {
+        self.boot_enabled = mask & ((1 << STREAMS) - 1);
+        self.power_on();
     }
 
     /// A DART whose PARAMS1 says access region protection (card #2757):
@@ -547,7 +563,7 @@ impl Dart {
 
     fn power_on(&mut self) {
         self.config = 0;
-        self.enabled = 0;
+        self.enabled = self.boot_enabled;
         self.select = 0;
         self.remap = remap_at_reset();
         self.streams = [Stream::default(); STREAMS];

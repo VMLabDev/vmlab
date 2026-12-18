@@ -631,6 +631,42 @@ fn the_boot_streams_translate_at_every_power_on_and_the_lock_is_the_softwares() 
     );
 }
 
+/// Card MC6y (stop Y2): a stream that STREAMS_ENABLE says from power-on
+/// translates as soon as the software gives it tables and sets translate
+/// in its TCR, with no write of STREAMS_ENABLE. Its TCR still decides, a
+/// reset gives the same state back, and the software can clear the bit.
+#[test]
+fn a_stream_enabled_at_power_on_translates_once_its_tcr_says_translate() {
+    let mut rig = Rig::new(true);
+    rig.ram
+        .write_obj(0x0c0f_fee5u32, GuestAddress(DATA))
+        .unwrap();
+    rig.map(IOVA, DATA, 0);
+    assert_eq!(rig.read(reg::STREAMS_ENABLE), 0);
+    rig.dart.set_streams_enabled_at_power_on(0b1001);
+    assert_eq!(rig.read(reg::STREAMS_ENABLE), 0b1001);
+    assert_eq!(rig.read(reg::TCR), 0);
+    assert_eq!(rig.window_read(IOVA), 0, "enabled, but its TCR is 0");
+
+    rig.write(reg::TTBR, ttbr(L1));
+    rig.write(reg::TCR, TCR_TRANSLATE);
+    rig.invalidate(0b1);
+    assert_eq!(rig.window_read(IOVA), 0x0c0f_fee5);
+    // A stream that the register does not say stays off with the same
+    // tables and TCR.
+    rig.write(reg::TTBR + 16, ttbr(L1));
+    rig.write(reg::TCR + 4, TCR_TRANSLATE);
+    assert!(rig.dart.translate(1, IOVA, false).is_err());
+    assert_eq!(rig.dart.translate(3, IOVA, false), Err(Fault::NoTtbr));
+
+    rig.dart.reset().unwrap();
+    assert_eq!(rig.read(reg::STREAMS_ENABLE), 0b1001);
+    assert_eq!(rig.read(reg::TCR), 0);
+    assert_eq!(rig.window_read(IOVA), 0);
+    rig.write(reg::STREAMS_ENABLE, 0);
+    assert_eq!(rig.read(reg::STREAMS_ENABLE), 0);
+}
+
 /// Card #2757 (MC6v): the four REMAP registers map each stream to itself
 /// at reset, keep a write until the lock, and a reset and a snapshot
 /// carry them.

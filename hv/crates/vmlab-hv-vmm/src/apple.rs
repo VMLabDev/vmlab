@@ -3745,6 +3745,10 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             // The AES accelerator's DMA is a stream of `dart-sio` (card
             // MC6y): its window, before the DART goes on the bus.
             if name == map::AES_DART {
+                // The kernel sets the stream's tables and TCR and never
+                // STREAMS_ENABLE (stop Y2): the stream is enabled there
+                // from power-on.
+                dart.set_streams_enabled_at_power_on(1 << map::AES_STREAM);
                 aes_window = Some(dart.window(map::AES_STREAM).map_err(|e| {
                     VmmError::DeviceUnavailable {
                         device: "dart",

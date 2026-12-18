@@ -3822,10 +3822,12 @@ fn the_aes_accelerator_encrypts_through_its_stream_of_dart_sio_and_raises_its_in
     write32(map::AES + aes::IRQ_STATUS, aes::IRQ_FLAG);
     assert_eq!(hw(), 0);
 
-    // With the stream's tables the result is in RAM.
+    // With the stream's tables and its TCR the result is in RAM: the
+    // stream is enabled in STREAMS_ENABLE from power-on (stop Y2), which
+    // the 13.5 kernel never writes.
+    assert_eq!(read32(dart_base + dart::reg::STREAMS_ENABLE), 1 << stream);
     write32(dart_base + dart::reg::TTBR + 16 * stream, dart::ttbr(l1));
     write32(dart_base + dart::reg::TCR + 4 * stream, dart::TCR_TRANSLATE);
-    write32(dart_base + dart::reg::STREAMS_ENABLE, 1 << stream);
     write32(dart_base + dart::reg::STREAM_SELECT, 1 << stream);
     write32(
         dart_base + dart::reg::STREAM_COMMAND,
@@ -3844,4 +3846,7 @@ fn the_aes_accelerator_encrypts_through_its_stream_of_dart_sio_and_raises_its_in
     assert_eq!(hw(), 0);
     assert_eq!(read32(map::AES + aes::IRQ_ENABLE), 0);
     assert_eq!(read32(map::AES + aes::CONTROL), 0);
+    // The DART is at power-on: the stream enabled, its TCR 0.
+    assert_eq!(read32(dart_base + dart::reg::STREAMS_ENABLE), 1 << stream);
+    assert_eq!(read32(dart_base + dart::reg::TCR + 4 * stream), 0);
 }
