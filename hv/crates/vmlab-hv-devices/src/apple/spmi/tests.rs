@@ -145,7 +145,10 @@ fn an_absent_slave_does_not_acknowledge() {
     );
     spmi.write_register(CMD, pack(OPC_EXT_READL, 3, pmic::BOOT_STAGE, 1));
     assert_eq!(spmi.read_register(REPLY) >> 15, 0, "no parity, no ack");
-    assert_ne!(spmi.read_register(STATUS) & STATUS_RX_EMPTY, 0, "no data");
+    // The data word of the read is there all the same (T1), and reads 0.
+    assert_eq!((spmi.read_register(STATUS) >> 16) & 0xff, 1);
+    assert_eq!(spmi.read_register(REPLY), 0);
+    assert_ne!(spmi.read_register(STATUS) & STATUS_RX_EMPTY, 0);
     // m1n1's wakeup is acknowledged by the PMIC.
     spmi.write_register(
         CMD,

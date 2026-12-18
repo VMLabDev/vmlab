@@ -389,6 +389,16 @@ pub mod map {
     /// The SPMI controller with the PMIC on its bus, `spmi@23d0d9300`
     /// (card Z12, N14).
     pub const SPMI: u64 = 0x2_3d0d_9300;
+    /// The two other SPMI controllers of the M1, `nub-spmi1` and
+    /// `aop-spmi1` of the ADT, with no slave that answers (card #2738,
+    /// MC6p): the first `reg` of each node (HM2).
+    pub const NUB_SPMI1: u64 = 0x2_3d0e_1300;
+    pub const AOP_SPMI1: u64 = 0x2_4a82_9300;
+    /// The AIC line of each controller: the second entry of `interrupts`
+    /// of its node (T1, the SPMI page; HM2 for the numbers).
+    pub const SPMI_IRQ: usize = 343;
+    pub const NUB_SPMI1_IRQ: usize = 353;
+    pub const AOP_SPMI1_IRQ: usize = 319;
     /// The SMC (card Z12, N15): its ASC, `smc@23e400000`, with its
     /// mailbox at +0x8000 (`mbox@23e408000`) on AIC IRQs 400 to 403, and
     /// its SRAM, the second `reg` of the SMC's node in our own tree (a
@@ -2218,9 +2228,8 @@ pub fn dockchannel_log(serial_log: &std::path::Path) -> std::path::PathBuf {
 ///   tree's node has three entries and none is the SRAM (MC2, D2);
 /// - the interrupts of the USB, PCIe and DART nodes: their order in the ADT
 ///   is in no open text, and the Linux tree gives each controller one;
-/// - the SPMI controller and the clock and pin blocks: m1n1 reads no node of
-///   them, and W4 gives addresses inside blocks whose ADT base no open text
-///   fixes;
+/// - the clock and pin blocks: m1n1 reads no node of them, and W4 gives
+///   addresses inside blocks whose ADT base no open text fixes;
 /// - the CPU implementation registers: vmlab-hv's own addresses (MC7, H4);
 /// - the virtio-mmio transports and the test devices: vmlab-hv's own, in no
 ///   real tree.
@@ -2255,6 +2264,23 @@ pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
         node("/arm-io/sep".into(), &[(0, map::SEP)], &[]),
         node("/arm-io/pmgr".into(), &[(0, map::PMGR)], &[]),
         node("/arm-io/wdt".into(), &[(0, map::WDT)], &[(0, map::WDT_IRQ)]),
+        // The three SPMI controllers (card #2738, MC6p): the registers at
+        // the first `reg`, the AIC line at the second of `interrupts` (T1).
+        node(
+            "/arm-io/nub-spmi".into(),
+            &[(0, map::SPMI)],
+            &[(1, map::SPMI_IRQ)],
+        ),
+        node(
+            "/arm-io/nub-spmi1".into(),
+            &[(0, map::NUB_SPMI1)],
+            &[(1, map::NUB_SPMI1_IRQ)],
+        ),
+        node(
+            "/arm-io/aop-spmi1".into(),
+            &[(0, map::AOP_SPMI1)],
+            &[(1, map::AOP_SPMI1_IRQ)],
+        ),
         node("/arm-io/dart-dcp".into(), &[(0, map::DCP_DART)], &[]),
         node("/arm-io/dart-disp0".into(), &[(0, map::DISP0_DART)], &[]),
         // The PCIe host's ECAM and core block (`pcie.c`: `config_idx` 0 and
@@ -3315,12 +3341,23 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // Its buffers and its shared buffer are in its SRAM.
     let pmic = Arc::new(Mutex::new(Pmic::new("apple/pmic", pmic::host_clock())));
     files.push(pmic.clone());
-    let spmi = Arc::new(Mutex::new(SpmiController::new(
-        format!("apple/spmi@{:x}", map::SPMI),
-        pmic.clone(),
-    )));
+    let mut spmi = SpmiController::new(format!("apple/spmi@{:x}", map::SPMI), pmic.clone());
+    spmi.set_irq(Aic::irq_line(&aic, map::SPMI_IRQ));
+    let spmi = Arc::new(Mutex::new(spmi));
     place(map::SPMI, spmi::SIZE, spmi.clone())?;
     files.push(spmi);
+    // The two other SPMI controllers (card #2738, MC6p): no open text
+    // describes a register of a slave of theirs, so none answers.
+    for (at, irq) in [
+        (map::NUB_SPMI1, map::NUB_SPMI1_IRQ),
+        (map::AOP_SPMI1, map::AOP_SPMI1_IRQ),
+    ] {
+        let mut spmi = SpmiController::without_slaves(format!("apple/spmi@{at:x}"));
+        spmi.set_irq(Aic::irq_line(&aic, irq));
+        let spmi = Arc::new(Mutex::new(spmi));
+        place(at, spmi::SIZE, spmi.clone())?;
+        files.push(spmi);
+    }
     let sram = Sram::default();
     let window = Arc::new(Mutex::new(SramWindow::new(
         format!("apple/smc-sram@{:x}", map::SMC_SRAM),

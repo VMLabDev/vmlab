@@ -46,7 +46,7 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::apple::pmic::Pmic;
-use crate::{BusDevice, DeviceError, Resettable, Snapshot};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the block (`reg` of the Linux node).
 pub const SIZE: u64 = 0x100;
@@ -60,11 +60,41 @@ pub const REPLY: u64 = 0x08;
 pub const STATUS_RX_EMPTY: u32 = 1 << 24;
 pub const STATUS_TX_EMPTY: u32 = 1 << 8;
 
-/// The words the receive FIFO holds (mark D).
+/// The words the receive FIFO holds (T1, "FIFOs").
 pub const RX_DEPTH: usize = 64;
 
-/// The fields of a command and a reply.
-pub const CMD_ACTIVE: u32 = 1 << 15;
+/// The interrupt areas (T1, "Interrupts"): a word of the mask area has a
+/// bit set for each line that reaches the AIC, a word of the flag area has
+/// a bit set for each line that triggered, and a write of 1 clears a flag.
+/// Words 0 to 7 are the 256 lines of the bus's participants, word
+/// [`CONTROLLER_WORD`] the lines of the controller.
+pub const IRQ_MASK: u64 = 0x20;
+pub const IRQ_FLAG: u64 = 0x60;
+pub const IRQ_WORDS: usize = 9;
+pub const CONTROLLER_WORD: usize = 8;
+
+/// The lines of the controller, bits of word [`CONTROLLER_WORD`].
+/// A command with [`CMD_NOTIFY`] completed and its reply is in the receive
+/// FIFO.
+pub const IRQ_NOTIFY: u32 = 1 << 0;
+/// A read completed with parity failures: both lines trigger.
+pub const IRQ_READ_FAIL_1: u32 = 1 << 6;
+pub const IRQ_READ_FAIL_2: u32 = 1 << 11;
+/// A command that is no read completed and the slave did not acknowledge.
+pub const IRQ_ACK_FAIL: u32 = 1 << 7;
+/// A read of the reply register while the receive FIFO is empty. A write
+/// does not clear it, only a reset.
+pub const IRQ_FAIL: u32 = 1 << 27;
+
+/// The action register: a write of bit 0 clears both FIFOs.
+pub const ACTION1: u64 = 0xa4;
+pub const ACTION1_CLEAR_FIFOS: u32 = 1 << 0;
+
+/// The fields of a command and a reply. Bit 15 of a command is the notify
+/// flag of T1, which m1n1's C code calls the active bit and sets in every
+/// command.
+pub const CMD_NOTIFY: u32 = 1 << 15;
+pub const CMD_ACTIVE: u32 = CMD_NOTIFY;
 pub const REPLY_ACK: u32 = 1 << 15;
 
 /// The opcodes, with the count of bytes in their low bits where they have
@@ -119,27 +149,78 @@ struct Pending {
 struct State {
     pending: Option<Pending>,
     rx: VecDeque<u32>,
+    /// The mask and the flag areas. A snapshot from before card #2738 has
+    /// none: all lines masked, none triggered.
+    #[serde(default)]
+    mask: [u32; IRQ_WORDS],
+    #[serde(default)]
+    flag: [u32; IRQ_WORDS],
 }
 
-/// The SPMI controller with the PMIC on its bus.
+/// The SPMI controller, with the PMIC on its bus or with no slave.
 pub struct SpmiController {
     state: State,
-    pmic: Arc<Mutex<Pmic>>,
+    pmic: Option<Arc<Mutex<Pmic>>>,
+    irq: Option<Arc<dyn IrqLine>>,
+    /// The level the interrupt line was last given.
+    level: bool,
     id: String,
     /// Whether a dropped reply was logged.
     overflowed: bool,
+    /// The registers with no model whose first access was logged.
+    logged: std::collections::BTreeSet<(u64, bool)>,
 }
 
 impl SpmiController {
     /// The controller with `pmic` at its slave address, with the key `id`
     /// for its snapshot section.
     pub fn new(id: impl Into<String>, pmic: Arc<Mutex<Pmic>>) -> Self {
+        Self::build(id.into(), Some(pmic))
+    }
+
+    /// A controller whose bus has no slave that answers: every command
+    /// gets a reply with no acknowledge and no parity bit.
+    pub fn without_slaves(id: impl Into<String>) -> Self {
+        Self::build(id.into(), None)
+    }
+
+    fn build(id: String, pmic: Option<Arc<Mutex<Pmic>>>) -> Self {
         Self {
             state: State::default(),
             pmic,
-            id: id.into(),
+            irq: None,
+            level: false,
+            id,
             overflowed: false,
+            logged: Default::default(),
         }
+    }
+
+    /// The line of the AIC that the controller drives: the second entry of
+    /// `interrupts` of its node of the ADT (T1).
+    pub fn set_irq(&mut self, irq: Arc<dyn IrqLine>) {
+        self.irq = Some(irq);
+    }
+
+    /// The line is high while a line is both unmasked and triggered.
+    fn update_irq(&mut self) {
+        let level = self
+            .state
+            .mask
+            .iter()
+            .zip(&self.state.flag)
+            .any(|(mask, flag)| mask & flag != 0);
+        if let Some(irq) = &self.irq
+            && level != self.level
+        {
+            irq.set_level(level);
+        }
+        self.level = level;
+    }
+
+    fn trigger(&mut self, lines: u32) {
+        self.state.flag[CONTROLLER_WORD] |= lines;
+        self.update_irq();
     }
 
     fn status(&self) -> u32 {
@@ -175,28 +256,49 @@ impl SpmiController {
         let opcode = pending.command as u8;
         let slave = ((pending.command >> 8) & 0x7f) as u8;
         let register = (pending.command >> 16) as u16;
-        let present = slave == crate::apple::pmic::SID;
+        let pmic = self
+            .pmic
+            .clone()
+            .filter(|_| slave == crate::apple::pmic::SID);
         let mut reply = u32::from(opcode) | (u32::from(slave) << 8);
         let mut data = Vec::new();
-        match decode(opcode) {
-            Op::Write(len) if present => {
+        let mut lines = 0;
+        let op = decode(opcode);
+        match (op, &pmic) {
+            (Op::Write(len), Some(pmic)) => {
                 // A register write carries its address in the command.
-                self.pmic.lock().write(register, &pending.data[..len]);
+                pmic.lock().write(register, &pending.data[..len]);
                 reply |= REPLY_ACK;
             }
-            Op::Read(len) if present => {
-                data = self.pmic.lock().read(register, len);
+            (Op::Read(len), Some(pmic)) => {
+                data = pmic.lock().read(register, len);
                 reply |= ((1u32 << len) - 1) << 16;
             }
-            Op::Control if present => reply |= REPLY_ACK,
-            Op::Unknown => {
+            (Op::Control, Some(_)) => reply |= REPLY_ACK,
+            (Op::Unknown, _) => {
                 log::warn!("{}: an unknown opcode {opcode:#x}", self.id);
             }
-            _ => log::warn!(
-                "{}: opcode {opcode:#x} to slave {slave:#x}, which is absent",
-                self.id
-            ),
+            // No slave answers. A read still has its data words (T1: the
+            // count follows the opcode), with no parity bit; their bytes
+            // are 0 here (mark D).
+            (Op::Read(len), None) => {
+                data = vec![0; len];
+                lines |= IRQ_READ_FAIL_1 | IRQ_READ_FAIL_2;
+            }
+            (Op::Write(_) | Op::Control, None) => lines |= IRQ_ACK_FAIL,
         }
+        log::debug!(
+            "{}: command: opcode {opcode:#x} slave {slave:#x} parameter {register:#x} notify {} \
+             data bytes {}: {}",
+            self.id,
+            pending.command & CMD_NOTIFY != 0,
+            pending.data.len(),
+            match (op, pmic.is_some()) {
+                (Op::Unknown, _) => "the opcode is unknown",
+                (_, true) => "the slave answers",
+                (_, false) => "no slave answers",
+            }
+        );
         let words = 1 + data.len().div_ceil(4);
         if self.state.rx.len() + words > RX_DEPTH {
             if !self.overflowed {
@@ -211,19 +313,83 @@ impl SpmiController {
             bytes[..word.len()].copy_from_slice(word);
             self.state.rx.push_back(u32::from_le_bytes(bytes));
         }
+        if pending.command & CMD_NOTIFY != 0 {
+            lines |= IRQ_NOTIFY;
+        }
+        if lines != 0 {
+            self.trigger(lines);
+        }
+    }
+
+    /// The index of the word of an interrupt area at `offset`, if it is one.
+    fn irq_word(offset: u64, base: u64) -> Option<usize> {
+        let index = offset.checked_sub(base)? / 4;
+        (index < IRQ_WORDS as u64).then_some(index as usize)
+    }
+
+    /// The first access of each kind to a register with no model is logged.
+    fn unknown(&mut self, offset: u64, write: bool) {
+        if self.logged.insert((offset, write)) {
+            log::info!(
+                "{}: the guest {} +{offset:#x}, a register with no model: it reads 0 and a \
+                 write is dropped",
+                self.id,
+                if write { "writes" } else { "reads" }
+            );
+        }
     }
 
     pub fn read_register(&mut self, offset: u64) -> u32 {
+        if let Some(index) = Self::irq_word(offset, IRQ_MASK) {
+            return self.state.mask[index];
+        }
+        if let Some(index) = Self::irq_word(offset, IRQ_FLAG) {
+            return self.state.flag[index];
+        }
         match offset {
             STATUS => self.status(),
-            REPLY => self.state.rx.pop_front().unwrap_or_default(),
-            _ => 0,
+            REPLY => match self.state.rx.pop_front() {
+                Some(word) => word,
+                None => {
+                    if self.state.flag[CONTROLLER_WORD] & IRQ_FAIL == 0 {
+                        log::warn!(
+                            "{}: the guest reads the reply register while the receive FIFO \
+                             is empty: the fail line triggers",
+                            self.id
+                        );
+                    }
+                    self.trigger(IRQ_FAIL);
+                    0
+                }
+            },
+            _ => {
+                self.unknown(offset, false);
+                0
+            }
         }
     }
 
     pub fn write_register(&mut self, offset: u64, value: u32) {
-        if offset == CMD {
+        if let Some(index) = Self::irq_word(offset, IRQ_MASK) {
+            self.state.mask[index] = value;
+            self.update_irq();
+        } else if let Some(index) = Self::irq_word(offset, IRQ_FLAG) {
+            // A write of 1 clears a flag, but not the fail line's.
+            let keep = if index == CONTROLLER_WORD { IRQ_FAIL } else { 0 };
+            self.state.flag[index] &= !value | keep;
+            self.update_irq();
+        } else if offset == CMD {
             self.command(value);
+        } else if offset == ACTION1 {
+            if value & ACTION1_CLEAR_FIFOS != 0 {
+                self.state.pending = None;
+                self.state.rx.clear();
+            }
+            if value & !ACTION1_CLEAR_FIFOS != 0 {
+                self.unknown(offset, true);
+            }
+        } else {
+            self.unknown(offset, true);
         }
     }
 }
@@ -239,6 +405,12 @@ impl BusDevice for SpmiController {
         {
             *byte = *value;
         }
+        log::trace!(
+            "{}: read +{offset:#x} {} bytes {:#x}",
+            self.id,
+            data.len(),
+            u32::from_le_bytes(value)
+        );
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) {
@@ -246,14 +418,18 @@ impl BusDevice for SpmiController {
         for (value, byte) in value.iter_mut().zip(data) {
             *value = *byte;
         }
-        self.write_register(offset & !3, u32::from_le_bytes(value));
+        let value = u32::from_le_bytes(value);
+        log::trace!("{}: write +{offset:#x} {} bytes {value:#x}", self.id, data.len());
+        self.write_register(offset & !3, value);
     }
 }
 
-/// A reset empties the FIFOs. The PMIC is a section of its own.
+/// A reset empties the FIFOs, masks every line and clears every flag. The
+/// PMIC is a section of its own.
 impl Resettable for SpmiController {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.state = State::default();
+        self.update_irq();
         Ok(())
     }
 }
@@ -271,6 +447,7 @@ impl Snapshot for SpmiController {
         let mut state: State = super::load_json(&self.id, state)?;
         state.rx.truncate(RX_DEPTH);
         self.state = state;
+        self.update_irq();
         Ok(())
     }
 }
