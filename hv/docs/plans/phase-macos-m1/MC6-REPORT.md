@@ -3845,7 +3845,7 @@ No new row of `M1_ROWS`. One device part:
 - **R1. A typing mistake in the transcription** would not show in any
   test: the tests hold the same words. The kext accepts all 14 words
   that it reads.
-- **R2. The 221 words with no register read 0.** The kext reads 147 of
+- **R2. The 221 words with no register read 0.** The kext reads 145 of
   them. If a real M1 holds values there, the kext may take another path
   than on a Mac. No check of them is seen in 60 s.
 - **R3. The second start after the reset** runs with the words as the
