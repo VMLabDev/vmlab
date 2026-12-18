@@ -3184,3 +3184,97 @@ kernel as it was on 2026-12-18, `arch/arm64/boot/dts/apple/t8103.dtsi`
 of v6.12, and `drivers/media/platform/apple/isp/isp-drv.c`, `isp-cmd.c`
 and `isp-drv.h` of the branch `asahi`. No text outside the design's list
 was read. Nothing was copied.
+
+# MC6m: m1n1 for the J293 Mac and its proxy host are prepared up to the operator's steps (Q20 = O1)
+
+The report of card #2732. It changes no code and reads no register. The
+operator's answer to Q20 is O1: m1n1 on a boot volume of its own on the
+Mac, with a permissive policy for that volume only, as a proxy over the
+USB-C cable to zeus, so that the reading of Q19 = O1 (the planes from
++0xa000 to +0xa0fc) runs from zeus. The method, the state of both
+machines, the operator's steps and the undo are in `M1N1-SETUP.md`, and
+its codes (`MP`, `MZ`, `MA`, `MC`, `S`, `MR`, `D`) are used here. Every fact
+is *measured* on 2026-12-18 over the connections `m1` and `zeus`.
+
+## The result in short
+
+- **F1. Both sides are prepared without root, and nothing of the Mac's
+  disk is changed.** On m1 the folder `~/m1n1-stub` holds the Asahi
+  installer v0.9.2 with m1n1 v1.9.9 as its boot object and a script that
+  starts it. On zeus the folder `~/m1n1-2732` holds m1n1 v1.9.9 built
+  from the tag (the build names itself `v1.9.9`, the same SHA-256 on both
+  machines), its proxy client, and the read script `mccplanes.py`.
+- **F2. The first step that changes the Mac is S1, the installer's
+  first step, and the operator runs it** (D2, mail 1840). It needs root
+  and comes before the Recovery step (S4). Root on m1 was allowed to the
+  factory, and the first pass of this card wrote that a password blocked
+  S1: that was wrong. The note that asked the factory to run S1 was
+  withdrawn before it was done.
+- **F3. The Mac has no free space outside the macOS container, and the
+  volume `Ventura` cannot be the stub** (MA1, MA2). The stub needs a
+  container of its own, and that needs a shrink of the macOS container by
+  3.4 GB of its 448.7 GB of free space. The overseer allowed the shrink
+  (D1, mail 1834): verify the container first, record the map before and
+  after, and stop on a failure with no forced retry. S1 carries these
+  conditions, and the map before is in the worklog of the card.
+- **F4. The read script is tested as far as it goes without the Mac:**
+  it refuses a missing device and a device that it may not open, and
+  m1n1's client starts and times out on a port that nobody answers. A
+  read through a running m1n1 is not tested.
+- **F5. On zeus the proxy's serial ports need one command as root** (S6):
+  the account is not in the group that owns serial ports.
+- **F6. The reading needs no visit, and the way back to macOS 26.6 does**
+  (MA4): the power button, once, after the reading (S8).
+
+- **F7. The cable stays on port 1 of the Mac, and no port change is
+  needed** (MC1 to MC4). m1n1 v1.9.9 offers its proxy on every USB-C port
+  of the Mac, as a USB 2.0 device. The attached cable's CC wires work,
+  and its data wires show only when m1n1 runs. If zeus then sees no
+  device, the sure cable is USB-C to USB-A with data wires, into a USB-A
+  port of zeus.
+
+## The operator's steps
+
+S1 to S8 of `M1N1-SETUP.md`, in short: S1, as root in macOS 26.6, `sudo
+diskutil verifyVolume disk3` and then `sudo
+~/m1n1-stub/stub-install.sh` with the answers listed there (expert mode,
+resize `disk0s2` to `491GB`, install `Tethered boot (m1n1, for
+development)` as `m1n1 proxy` with the boot firmware 13.5). S2 to S5, at
+the Mac: one long press of the power button, `m1n1 proxy`, and the
+installer's second step, which runs `bputil -nc` for the stub's volume
+group and `kmutil configure-boot` for `/Volumes/m1n1 proxy`. S6: the
+cable stays on port 1, and `sudo setfacl -m u:wil:rw /dev/ttyACM0 /dev/ttyACM1` on zeus.
+S7: the reading from zeus. S8: back to macOS 26.6 by the startup options.
+
+## Risks
+
+MR1 to MR5 of `M1N1-SETUP.md`. The one that bears on the reading is MR2:
+m1n1 reads the state that iBoot leaves for a boot object that is not a
+kernel, under a permissive policy with the kernel's CTRR off, with the
+boot firmware of macOS 13.5. Zeros in the range would not say that a
+booted macOS has zeros there.
+
+## The rows (HM4)
+
+No new register, no new row of `M1_ROWS`, no change of the model.
+
+## The handling of the files
+
+No Apple file was downloaded, opened or handled. The installer of S1
+downloads parts of the macOS 13.5 restore image from Apple to the Mac's
+own disk, and none of it leaves the Mac. What left m1 and zeus: names
+and sizes of partitions and volumes, versions, the hash of our own m1n1
+build, and the output of our own script's refusals. MR4 names the one
+listing that showed identifiers in the worker's session.
+
+## Questions for the operator (MC6m)
+
+- Nothing of this card is open: the shrink is allowed (D1), and the
+  operator runs S1 (D2).
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6m)
+
+T2, m1n1 v1.9.9, and the Asahi installer at `0259acb983e7` (MIT, not in
+the design's list): the files that `M1N1-SETUP.md` names. Nothing was
+copied but the two command lines of S4.
