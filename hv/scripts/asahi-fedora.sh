@@ -37,13 +37,12 @@
 # `install.sh --root` installs it: the binary at
 # /usr/local/lib/vmlab/vmlab-agent and the unit vmlab-agent.service, enabled,
 # the bootstrap's riscv64 drop-in that gives systemd's device jobs
-# five minutes (90-vmlab-device-timeout.conf), a modprobe rule to load
-# apple_dart before dwc3_apple, and a drop-in that keeps
+# five minutes (90-vmlab-device-timeout.conf), and a drop-in that keeps
 # the image's initial-setup on the serial console and off the agent's port
 # (10-vmlab-agent-port.conf, card #1519), all labelled as the image's
 # SELinux policy labels them. It is written with
-# guestfish (libguestfs) into a copy of root.img; the package's root.img is
-# not written.
+# guestfish (libguestfs) into a copy of root.img. A copy of boot.img
+# tells dracut to load apple_dart before udev probes the USB controllers.
 #
 # With the fork's tree of the stage gz2 of asahi-linux.sh given as well
 # (gz22's is the same), it also writes fedora-gpu.macho: the same Mach-O
@@ -106,16 +105,19 @@ if [ ! -f "$pkg/.done" ]; then
 	touch "$pkg/.done"
 fi
 
-# The root with the agent, in a copy of root.img.
+# The boot and root partitions with the agent.
+boot=$pkg/boot.img
 root=$pkg/root.img
 if [ -n "$agent" ]; then
 	command -v guestfish >/dev/null || { echo "asahi-fedora: guestfish (libguestfs) is missing" >&2; exit 1; }
 	[ -f "$agent" ] || { echo "asahi-fedora: no agent at $agent" >&2; exit 1; }
 	agent_sum=$( { sha256sum < "$agent"; sha256sum < "$0"; } | sha256sum | cut -d' ' -f1)
 	root=$dir/root-agent.img
-	if [ "$(cat "$dir/root-agent.sum" 2>/dev/null)" != "$agent_sum" ]; then
+	boot=$dir/boot-agent.img
+	if [ ! -s "$boot" ] || [ "$(cat "$dir/root-agent.sum" 2>/dev/null)" != "$agent_sum" ]; then
 		rm -f -- "$root" "$dir/root-agent.sum"
 		cp --sparse=always -- "$pkg/root.img" "$root.part"
+		cp --sparse=always -- "$pkg/boot.img" "$boot.part"
 		unit=$dir/vmlab-agent.service
 		cat > "$unit" <<-'EOF'
 		[Unit]
@@ -149,10 +151,6 @@ if [ -n "$agent" ]; then
 		DefaultTimeoutStartSec=5min
 		EOF
 		etc_t=system_u:object_r:etc_t:s0
-		# Concurrent udev probes can bind DWC3 while its DART is still
-		# registering, triggering a late IOMMU probe warning (#2741).
-		modprobe=/etc/modprobe.d/90-vmlab-dwc3.conf
-		modules_conf_t=system_u:object_r:modules_conf_t:s0
 		# The image's first-boot setup (initial-setup, text mode) runs on
 		# every tty in /sys/class/tty, the agent's port ttySAC2 among them:
 		# it reads the host's bytes there and writes its menu into the
@@ -169,8 +167,17 @@ if [ -n "$agent" ]; then
 		StandardOutput=tty
 		TTYPath=/dev/ttySAC0
 		EOF
-		LIBGUESTFS_BACKEND=direct guestfish -a "$root.part" >&2 <<-EOF
+		# DWC3 can bind while apple_dart is registering, before switch-root
+		# (#2741). Set rd.driver.pre in the pinned image's single boot entry.
+		export bls_entry=$dir/fedora.conf
+		LIBGUESTFS_BACKEND=direct guestfish -a "$root.part" -a "$boot.part" >&2 <<-EOF
 		run
+		mount /dev/sdb /
+		glob download /loader/entries/*.conf "$bls_entry"
+		!sed -i '/^options /s/$/ rd.driver.pre=apple_dart/' "\$bls_entry"
+		!grep -q '^options .* rd.driver.pre=apple_dart$' "\$bls_entry"
+		glob upload "$bls_entry" /loader/entries/*.conf
+		umount-all
 		mount btrfsvol:/dev/sda/root /
 		mkdir-p /usr/local/lib/vmlab
 		upload "$agent" /usr/local/lib/vmlab/vmlab-agent
@@ -187,11 +194,6 @@ if [ -n "$agent" ]; then
 		chmod 0644 /etc/systemd/system.conf.d/90-vmlab-device-timeout.conf
 		setxattr security.selinux $etc_t ${#etc_t} /etc/systemd/system.conf.d
 		setxattr security.selinux $etc_t ${#etc_t} /etc/systemd/system.conf.d/90-vmlab-device-timeout.conf
-		mkdir-p /etc/modprobe.d
-		write $modprobe "softdep dwc3_apple pre: apple_dart\n"
-		chmod 0644 $modprobe
-		setxattr security.selinux $modules_conf_t ${#modules_conf_t} /etc/modprobe.d
-		setxattr security.selinux $modules_conf_t ${#modules_conf_t} $modprobe
 		mkdir-p /etc/systemd/system/initial-setup.service.d
 		upload "$setup" /etc/systemd/system/initial-setup.service.d/10-vmlab-agent-port.conf
 		chmod 0644 /etc/systemd/system/initial-setup.service.d/10-vmlab-agent-port.conf
@@ -200,6 +202,7 @@ if [ -n "$agent" ]; then
 		umount-all
 		EOF
 		mv -- "$root.part" "$root"
+		mv -- "$boot.part" "$boot"
 		echo "$agent_sum" > "$dir/root-agent.sum"
 	fi
 fi
@@ -215,7 +218,7 @@ if [ ! -s "$esp" ]; then
 fi
 
 # The disk.
-boot_blocks=$(( $(stat -c %s "$pkg/boot.img") / block ))
+boot_blocks=$(( $(stat -c %s "$boot") / block ))
 root_blocks=$(( $(stat -c %s "$root") / block + (1 << 30) / block ))
 esp_blocks=$((esp_bytes / block))
 first=256
@@ -231,7 +234,7 @@ EOF
 at=$first
 dd if="$esp" of="$disk.part" bs="$block" seek="$at" conv=notrunc,sparse status=none
 at=$((at + esp_blocks))
-dd if="$pkg/boot.img" of="$disk.part" bs="$block" seek="$at" conv=notrunc,sparse status=none
+dd if="$boot" of="$disk.part" bs="$block" seek="$at" conv=notrunc,sparse status=none
 at=$((at + boot_blocks))
 dd if="$root" of="$disk.part" bs="$block" seek="$at" conv=notrunc,sparse status=none
 mv -- "$disk.part" "$disk"
