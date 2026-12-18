@@ -52,6 +52,16 @@
 //! ([`IBOOT_IO_RANGES`]). The names, the sizes, the counts and the
 //! attributes are read on the J293, and every address is our machine's
 //! (`apple::IbootMemory`).
+//! The rows of V3w and V3x (GPU YC2 of MC17, card #2765) are what iBoot
+//! leaves for the GPU: on `/arm-io/sgx` the base and the size of the five
+//! regions of the `GUAT` entries ([`GPU_REGIONS`]), two regions that are
+//! empty, the firmware's own address space and the page number of the
+//! context table, and on `/arm-io/gfx-asc` the two segments of the
+//! coprocessor's firmware (`segment-names`, `segment-ranges`). The 13.5
+//! file of the J274 has none of these names. The names, the sizes and
+//! which region is which entry are read on the J293, and every address is
+//! our machine's. No Apple firmware runs (KX2): the segments name memory
+//! of zeros.
 //!
 //! **The check (V4)** runs on the filled tree, so that a property that
 //! iBoot fills is checked as the fills leave it (MC2, D1). It compares
@@ -86,7 +96,10 @@
 //! the watchdog, the UART and the I2C buses, and the operating points of
 //! the two CPU clusters); T2, `proxyclient/m1n1/adt.py`, `src/kboot_gpu.c`
 //! and `proxyclient/experiments/cpu_pstates.py` (the form of a table of
-//! operating points and the frequencies of the clusters).
+//! operating points and the frequencies of the clusters), `src/adt.h`
+//! (`struct adt_segment_ranges`), `proxyclient/m1n1/agx/__init__.py` and
+//! `proxyclient/m1n1/hw/uat.py` (what the regions of `sgx` are); T1, the
+//! Asahi page "AGX" (the firmware's address space).
 //! Read for
 //! facts, nothing copied. No Apple file and no user's tree was read: the
 //! tests use made-up trees only (F1).
@@ -192,6 +205,19 @@ pub enum Source {
     /// V3v: the tree's own `pmap-io-ranges` and after it each entry of
     /// [`Inputs::io_ranges`] whose address the tree does not name yet.
     IoRanges,
+    /// V3w: the address of the region of [`Inputs::gpu_regions`] at this
+    /// index, a 64-bit integer.
+    GpuRegionBase(usize),
+    /// V3w: the size of that region, a 64-bit integer.
+    GpuRegionSize(usize),
+    /// V3w: the page number of the context table, the first region of
+    /// [`Inputs::gpu_regions`]: its address in 16K pages, a 32-bit
+    /// integer.
+    ContextTablePage,
+    /// V3x: [`SEGMENT_NAMES`].
+    SegmentNames,
+    /// V3x: the two entries of `segment-ranges`, [`segment_ranges`].
+    SegmentRanges,
 }
 
 /// One row of the fills.
@@ -666,7 +692,133 @@ pub const FILLS: &[Fill] = &[
         IfPresent,
         Source::IoRanges,
     ),
+    // V3w: the GPU's regions on `/arm-io/sgx` (GPU YC2 of MC17, card
+    // #2765). The 13.5 file of the J274 has `sgx` with none of these
+    // names: iBoot adds them. **Read on the J293** (the tree of a
+    // MacBookPro17,1 after iBoot, `ioreg -p IODeviceTree`): the names,
+    // the size of 8 bytes of each, and that the five regions are the five
+    // `GUAT` entries of `pmap-io-ranges` in the order of [`GPU_REGIONS`],
+    // of 1, 16, 1, 1 and 69 pages. T2 (`proxyclient/m1n1/hw/uat.py`,
+    // `src/kboot_gpu.c`) gives the meaning of three: `gpu-region` is the
+    // table of the contexts, `gfx-shared-region` the tables of the
+    // kernel's half, `gfx-handoff` the handoff structure. The addresses
+    // are ours ([`Inputs::gpu_regions`]). A row writes only where the
+    // tree has the node.
+    gpu("gpu-region-base", Source::GpuRegionBase(0)),
+    gpu("gpu-region-size", Source::GpuRegionSize(0)),
+    gpu("gfx-shared-region-base", Source::GpuRegionBase(1)),
+    gpu("gfx-shared-region-size", Source::GpuRegionSize(1)),
+    gpu("gfx-shared-l2-region-base", Source::GpuRegionBase(2)),
+    gpu("gfx-shared-l2-region-size", Source::GpuRegionSize(2)),
+    gpu("gfx-handoff-base", Source::GpuRegionBase(3)),
+    gpu("gfx-handoff-size", Source::GpuRegionSize(3)),
+    gpu("gfx-data-base", Source::GpuRegionBase(4)),
+    gpu("gfx-data-size", Source::GpuRegionSize(4)),
+    // Two regions that the J293 holds as a base and a size of 0 (read on
+    // the J293).
+    gpu("gfx-data-shared-ro-base", Source::Reading64(0)),
+    gpu("gfx-data-shared-ro-size", Source::Reading64(0)),
+    gpu("gfx-data-shared-rw-base", Source::Reading64(0)),
+    gpu("gfx-data-shared-rw-size", Source::Reading64(0)),
+    // The firmware's own half of the GPU's address space: T1 ("AGX") and
+    // T2 (`proxyclient/m1n1/agx/__init__.py`), the same on the J293.
+    gpu(
+        "rtkit-private-vm-region-base",
+        Source::Reading64(FIRMWARE_VM_BASE),
+    ),
+    gpu(
+        "rtkit-private-vm-region-size",
+        Source::Reading64(FIRMWARE_VM_SIZE),
+    ),
+    // The page number of the context table (read on the J293: the
+    // address of `gpu-region` in 16K pages, 4 bytes; T1 "AGX" names the
+    // property beside a register of the coprocessor).
+    gpu(CONTEXT_TABLE_PAGE_NAME, Source::ContextTablePage),
+    // V3x: the segments of the GPU coprocessor's firmware on
+    // `/arm-io/gfx-asc` (GPU YC2, card #2765). The 13.5 file has the
+    // node with neither name: iBoot adds them when it loads the firmware.
+    // The form of an entry is T2's `struct adt_segment_ranges`
+    // (`src/adt.h`). **Read on the J293**: two segments of 19 and 69
+    // pages, the second the region `gfx-data`, each at the same physical
+    // and remapped address, at the start of the firmware's address space
+    // one after the other, the last word 1 and 0. No Apple firmware runs
+    // (KX2, ST6): both are memory of ours, zeros.
+    row(
+        "V3x",
+        GPU_ASC,
+        SEGMENT_NAMES_NAME,
+        Always,
+        Source::SegmentNames,
+    ),
+    row(
+        "V3x",
+        GPU_ASC,
+        SEGMENT_RANGES_NAME,
+        Always,
+        Source::SegmentRanges,
+    ),
 ];
+
+/// The node of the GPU (V3w).
+pub const SGX: &str = "/arm-io/sgx";
+/// The node of the GPU's coprocessor (V3x).
+pub const GPU_ASC: &str = "/arm-io/gfx-asc";
+
+/// A row of V3w on `/arm-io/sgx`.
+const fn gpu(property: &'static str, source: Source) -> Fill {
+    row("V3w", SGX, property, Always, source)
+}
+
+/// The five regions of the GPU that V3w names by `<name>-base` and
+/// `<name>-size`, in the order of the `GUAT` entries of
+/// [`IBOOT_IO_RANGES`] (read on the J293): the table of the contexts, the
+/// tables of the kernel's half, a second-level table, the handoff
+/// structure and the data segment of the coprocessor's firmware.
+pub const GPU_REGIONS: [&str; 5] = [
+    "gpu-region",
+    "gfx-shared-region",
+    "gfx-shared-l2-region",
+    "gfx-handoff",
+    "gfx-data",
+];
+/// The start of the firmware's half of the GPU's address space, **E**:
+/// T1 ("AGX": the private region of the coprocessor, which lines up with
+/// this property) and T2 (`proxyclient/m1n1/agx/__init__.py`).
+pub const FIRMWARE_VM_BASE: u64 = 0xffff_ff80_0000_0000;
+/// Its size, **E**: the kernel's half starts right after it (T2), at the
+/// address that T1 gives. The J293 holds the same.
+pub const FIRMWARE_VM_SIZE: u64 = 0x20_0000_0000;
+/// The property of the context table's page number (V3w).
+pub const CONTEXT_TABLE_PAGE_NAME: &str = "ttbat-phys-addr-base";
+/// `segment-names` and `segment-ranges` of an ASC's node (T2,
+/// `src/kboot.c`).
+pub const SEGMENT_NAMES_NAME: &str = "segment-names";
+pub const SEGMENT_RANGES_NAME: &str = "segment-ranges";
+/// The names of the two segments of V3x, as a Mach-O names its code and
+/// its data (read on the J293).
+pub const SEGMENT_NAMES: &str = "__TEXT;__DATA";
+/// The size of an entry of `segment-ranges` (T2, `struct
+/// adt_segment_ranges`): the physical address, the address in the
+/// coprocessor's space, the remapped address, the size and a last word.
+pub const SEGMENT_RANGE_SIZE: usize = 32;
+
+/// `segment-ranges` of V3x: the code segment at `code` and the data
+/// segment at `data`, each an address and a size, one after the other
+/// from [`FIRMWARE_VM_BASE`] on, the last word 1 for the code and 0 for
+/// the data (read on the J293). `None`: a size past 32 bits.
+pub fn segment_ranges(code: (u64, u64), data: (u64, u64)) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(2 * SEGMENT_RANGE_SIZE);
+    let mut iova = FIRMWARE_VM_BASE;
+    for ((address, size), last) in [(code, 1u32), (data, 0)] {
+        bytes.extend(address.to_le_bytes());
+        bytes.extend(iova.to_le_bytes());
+        bytes.extend(address.to_le_bytes());
+        bytes.extend(u32::try_from(size).ok()?.to_le_bytes());
+        bytes.extend(last.to_le_bytes());
+        iova = iova.checked_add(size)?;
+    }
+    Some(bytes)
+}
 
 /// A row of V3u.
 const fn dart(node: &'static str, property: &'static str, source: Source) -> Fill {
@@ -1009,6 +1161,12 @@ pub struct Inputs<'a> {
     pub pt_regions: &'a [PtRegion],
     /// The entries that the boot stage adds to `pmap-io-ranges` (V3v).
     pub io_ranges: &'a [IoRange],
+    /// The GPU's regions, each its address and its size, in the order of
+    /// [`GPU_REGIONS`] (V3w).
+    pub gpu_regions: &'a [(u64, u64)],
+    /// The first segment of the GPU coprocessor's firmware: its address
+    /// and its size (V3x).
+    pub gpu_firmware: (u64, u64),
     /// Fills a buffer from the random source: the host's at a boot, a fixed
     /// pattern under test.
     pub seed: fn(&mut [u8]),
@@ -1237,6 +1395,21 @@ fn value(
             }
             bytes
         }
+        Source::GpuRegionBase(index) => inputs.gpu_regions.get(index)?.0.to_le_bytes().to_vec(),
+        Source::GpuRegionSize(index) => inputs.gpu_regions.get(index)?.1.to_le_bytes().to_vec(),
+        Source::ContextTablePage => {
+            let (table, _) = inputs.gpu_regions.first()?;
+            u32::try_from(table >> 14).ok()?.to_le_bytes().to_vec()
+        }
+        Source::SegmentNames => {
+            // The names are written with the ranges or not at all.
+            inputs.gpu_regions.get(GPU_REGIONS.len() - 1)?;
+            cstring(SEGMENT_NAMES)
+        }
+        Source::SegmentRanges => segment_ranges(
+            inputs.gpu_firmware,
+            *inputs.gpu_regions.get(GPU_REGIONS.len() - 1)?,
+        )?,
     })
 }
 
@@ -1644,6 +1817,32 @@ pub mod testing {
             ],
             &[],
         )
+    }
+
+    /// The made-up tree with the GPU's two nodes as the file of a restore
+    /// image has them (GPU YC2, card #2765): `sgx` and `gfx-asc` at the
+    /// machine's addresses with a second made-up `reg` entry each, the
+    /// mailbox's four interrupts in an order of ours, a made-up value of
+    /// the GPU's control loops, and none of the names that V3w and V3x
+    /// write.
+    pub fn with_gpu(mut tree: Foreign) -> Foreign {
+        let irqs: Vec<u32> = [1, 0, 3, 2]
+            .iter()
+            .map(|n| (map::GPU_MBOX_IRQ + n) as u32)
+            .collect();
+        let arm_io = tree.root.at_mut("/arm-io").expect("the made-up /arm-io");
+        *arm_io = arm_io
+            .clone()
+            .with(
+                device_regs("sgx", &[map::SGX, 0x2_04d0_0000], &[0x50, 0x51])
+                    .u32("gpu-made-up-gain", 7),
+            )
+            .with(device_regs(
+                "gfx-asc",
+                &[map::GPU_ASC, 0x2_0605_0000],
+                &irqs,
+            ));
+        tree
     }
 
     /// The tree.
