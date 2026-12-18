@@ -1449,7 +1449,12 @@ fn the_whole_table_is_t2s_53_calls_and_74_callbacks() {
         assert!(method.tag.starts_with(['A', 'D']), "{}", method.tag);
         assert!(method.tag[1..].bytes().all(|b| b.is_ascii_digit()));
         assert!(!method.name.is_empty());
-        assert_eq!((method.input % 4, method.output % 4), (0, 0), "{}", method.tag);
+        assert_eq!(
+            (method.input % 4, method.output % 4),
+            (0, 0),
+            "{}",
+            method.tag
+        );
         assert_eq!(table::method(method.tag), Some(method));
         assert_eq!(table::name(method.tag), method.name);
     }
@@ -1635,10 +1640,7 @@ fn a_length_that_disagrees_and_a_call_with_no_answer_are_noted_once() {
     }
     assert_eq!(ap.call("A999", &[], 4), vec![0; 4]);
     assert_eq!(ap.call("D111", &[], 4), vec![0; 4]);
-    assert_eq!(
-        noted(&ap),
-        ["A035", "A442 lengths", "A446", "A999", "D111"]
-    );
+    assert_eq!(noted(&ap), ["A035", "A442 lengths", "A446", "A999", "D111"]);
     // Every call that the table names is answered with an output of the
     // length it was given.
     for method in table::METHODS.iter().filter(|m| m.is_call()) {
@@ -1648,7 +1650,11 @@ fn a_length_that_disagrees_and_a_call_with_no_answer_are_noted_once() {
         let out = t2_call(&mut ap, method.tag, &vec![0; method.input as usize]);
         assert_eq!(out.len(), method.output as usize, "{}", method.tag);
     }
-    assert!(!noted(&ap).iter().any(|note| note.ends_with("lengths") && note != "A442 lengths"));
+    assert!(
+        !noted(&ap)
+            .iter()
+            .any(|note| note.ends_with("lengths") && note != "A442 lengths")
+    );
     ap.set_shmem();
     assert!(noted(&ap).is_empty());
 }
