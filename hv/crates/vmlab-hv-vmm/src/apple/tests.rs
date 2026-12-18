@@ -1977,6 +1977,79 @@ fn the_ans2_boots_on_its_mailbox_behind_the_aic_and_comes_back_from_its_sections
     );
 }
 
+/// Card #2738 (phase macos-m1, MC6p): the three SPMI controllers of the
+/// M1 are in the map where V4 checks the nodes `nub-spmi`, `nub-spmi1` and
+/// `aop-spmi1`, each drives the AIC line of its node's second interrupt,
+/// and the two that have no slave answer a made-up command with no
+/// acknowledge. All three are sections of a snapshot.
+#[test]
+fn the_three_spmi_controllers_are_in_the_map_and_drive_their_aic_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path());
+    let expects = model_map(&desc);
+    let assembled = assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let bus = shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let write32 = |address: u64, value: u32| bus.write(address, &value.to_le_bytes());
+    let hw =
+        |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    let controller_mask = spmi::IRQ_MASK + 4 * spmi::CONTROLLER_WORD as u64;
+    let controller_flag = spmi::IRQ_FLAG + 4 * spmi::CONTROLLER_WORD as u64;
+    for (path, at, irq, slave) in [
+        ("/arm-io/nub-spmi", map::SPMI, map::SPMI_IRQ, true),
+        ("/arm-io/nub-spmi1", map::NUB_SPMI1, map::NUB_SPMI1_IRQ, false),
+        ("/arm-io/aop-spmi1", map::AOP_SPMI1, map::AOP_SPMI1_IRQ, false),
+    ] {
+        let expect = expects
+            .iter()
+            .find(|expect| expect.path == path)
+            .expect("V4 checks the node");
+        assert_eq!(expect.regs, [(0, at)], "{path}");
+        assert_eq!(expect.interrupts, [(1, irq as u32)], "{path}");
+        assert_eq!(
+            read32(at + spmi::STATUS),
+            spmi::STATUS_RX_EMPTY | spmi::STATUS_TX_EMPTY,
+            "{path}"
+        );
+        // A made-up wakeup of slave 0xf with the notify bit.
+        assert_eq!(hw(irq), 0, "{path}");
+        write32(at + controller_mask, spmi::IRQ_NOTIFY);
+        write32(
+            at + spmi::CMD,
+            u32::from(spmi::OPC_WAKEUP) | u32::from(pmic::SID) << 8 | spmi::CMD_NOTIFY,
+        );
+        assert_eq!(hw(irq), 1, "{path}");
+        let reply = read32(at + spmi::REPLY);
+        assert_eq!(reply & spmi::REPLY_ACK != 0, slave, "{path}");
+        let failed = read32(at + controller_flag) & spmi::IRQ_ACK_FAIL != 0;
+        assert_eq!(failed, !slave, "{path}");
+        write32(at + controller_flag, spmi::IRQ_NOTIFY);
+        assert_eq!(hw(irq), 0, "{path}");
+    }
+    let registry = shared.snapshot_registry().unwrap();
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    for name in [
+        "apple/spmi@23d0d9300",
+        "apple/spmi@23d0e1300",
+        "apple/spmi@24a829300",
+    ] {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    // A reset of the machine masks the lines again.
+    write32(map::NUB_SPMI1 + controller_mask, spmi::IRQ_NOTIFY);
+    assembled.reset().unwrap();
+    assert_eq!(read32(map::NUB_SPMI1 + controller_mask), 0);
+}
+
 /// Card Z12: the PMIC on the SPMI bus and the SMC behind its mailbox, where
 /// the Linux tree has them. Linux's commands for a PMIC cell reach the
 /// PMIC; the SMC wakes on AIC IRQs 400 to 403, answers `INITIALIZE` with
