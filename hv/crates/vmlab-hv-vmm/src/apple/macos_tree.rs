@@ -39,6 +39,11 @@
 //! The rows of V3s (card #2739) are the board and the two halves of the
 //! chip revision on `/arm-io/pmgr`, three names that the 13.5 kext of the
 //! power manager demands and the file lacks, with the tree's own values.
+//! The rows of V3t (card #2744) are four tables of operating points on
+//! `/arm-io/pmgr` that the same kext demands and the file lacks,
+//! [`VOLTAGE_STATES`]: the frequencies of the two CPU clusters from T4,
+//! voltages of ours, and one empty entry for each of the two tables that
+//! no public text describes.
 //!
 //! **The check (V4)** runs on the filled tree, so that a property that
 //! iBoot fills is checked as the fills leave it (MC2, D1). It compares
@@ -70,7 +75,10 @@
 //! six frequencies of the running CPU's node, and the UART's clock as the
 //! fixed one); T1, the Asahi pages "Clocks" and "Watchdog Timer (WDT)";
 //! T4, Linux's `t8103.dtsi` (the reference clock of 24 MHz as the clock of
-//! the watchdog, the UART and the I2C buses).
+//! the watchdog, the UART and the I2C buses, and the operating points of
+//! the two CPU clusters); T2, `proxyclient/m1n1/adt.py`, `src/kboot_gpu.c`
+//! and `proxyclient/experiments/cpu_pstates.py` (the form of a table of
+//! operating points and the frequencies of the clusters).
 //! Read for
 //! facts, nothing copied. No Apple file and no user's tree was read: the
 //! tests use made-up trees only (F1).
@@ -158,6 +166,9 @@ pub enum Source {
     /// `chip-revision`, as a 32-bit integer: the high four bits of its low
     /// byte (`true`, the major revision) or the low four (the minor).
     TunableRevision(bool),
+    /// V3t: one table of [`VOLTAGE_STATES`], by its index there, where the
+    /// tree lacks the property. A table that the tree has stays.
+    VoltageStates(usize),
 }
 
 /// One row of the fills.
@@ -555,7 +566,121 @@ pub const FILLS: &[Fill] = &[
         Always,
         Source::TunableRevision(false),
     ),
+    // V3t: the tables of operating points that the 13.5 kext of the power
+    // manager demands (card #2744, MC6r). `ApplePMGR::initDriver` panics
+    // with "voltage-states<n> not found" for 1, 5, 8 and 11 in turn (a
+    // trace). The file of a restore image has the tables 0, 2 and 9 and
+    // none of these four: iBoot adds them. The content is
+    // [`VOLTAGE_STATES`]. A table that the user's tree has stays.
+    row(
+        "V3t",
+        "/arm-io/pmgr",
+        VOLTAGE_STATES[0].name,
+        Always,
+        Source::VoltageStates(0),
+    ),
+    row(
+        "V3t",
+        "/arm-io/pmgr",
+        VOLTAGE_STATES[1].name,
+        Always,
+        Source::VoltageStates(1),
+    ),
+    row(
+        "V3t",
+        "/arm-io/pmgr",
+        VOLTAGE_STATES[2].name,
+        Always,
+        Source::VoltageStates(2),
+    ),
+    row(
+        "V3t",
+        "/arm-io/pmgr",
+        VOLTAGE_STATES[3].name,
+        Always,
+        Source::VoltageStates(3),
+    ),
 ];
+
+/// One table of operating points of V3t: the property of `/arm-io/pmgr`
+/// and the frequency of each entry in MHz.
+#[derive(Clone, Copy, Debug)]
+pub struct VoltageStates {
+    pub name: &'static str,
+    /// The frequency of each entry in MHz, lowest first. A frequency of 0
+    /// is an entry of two zero words: no operating point.
+    pub mhz: &'static [u32],
+}
+
+/// The tables of operating points of V3t on the node of the power manager,
+/// in the order in which the 13.5 kext asks for them.
+///
+/// **The form** of a table is a list of entries of two 32-bit words, a
+/// frequency in Hz and then a voltage in mV. It is **E** for the pair and
+/// the units and **TR** for the property: T2, m1n1 v1.9.9, reads every
+/// `voltage-states*` as a list of 32-bit integers
+/// (`proxyclient/m1n1/adt.py`) and an entry of the tree's operating points
+/// as `struct perf_state { u32 freq; u32 volt; }`, with the frequency in Hz
+/// and the voltage in mV (`src/kboot_gpu.c`). The trace of card #2744: the
+/// kext takes tables of that form, reads the second word of the first
+/// entry, and then the first word of every entry, 8 bytes apart. A table
+/// of no entry makes it fault, so each table has at least one.
+///
+/// **The frequencies of the tables 1 and 5** are **E**: the operating
+/// points of the E cluster and of the P cluster of T4, Linux's
+/// `t8103.dtsi` (`opp-table-0` and `opp-table-1`, `opp-hz`), which m1n1's
+/// `proxyclient/experiments/cpu_pstates.py` lists too. That table 1 is the
+/// E cluster and table 5 the P cluster is **D**: no listed text says it,
+/// and the order of the kext's requests is the only hint.
+///
+/// **The voltages** are **D, ours**: [`voltage_of_ours`], a rule made for
+/// this model. No listed text gives a voltage of a CPU operating point,
+/// and a voltage of a real chip is a calibration of that chip, which this
+/// model does not carry (V6, MD10). The emulated CPU has no voltage, and
+/// the trace shows the kext takes these values (and zeros as well).
+///
+/// **The tables 8 and 11** are **D**: one entry of two zero words each. No
+/// listed text says which domain they belong to or what they hold. The
+/// kext demands that they exist and takes this entry.
+pub const VOLTAGE_STATES: [VoltageStates; 4] = [
+    VoltageStates {
+        name: "voltage-states1",
+        mhz: &[600, 972, 1332, 1704, 2064],
+    },
+    VoltageStates {
+        name: "voltage-states5",
+        mhz: &[
+            600, 828, 1056, 1284, 1500, 1728, 1956, 2184, 2388, 2592, 2772, 2988, 3096, 3144, 3204,
+        ],
+    },
+    VoltageStates {
+        name: "voltage-states8",
+        mhz: &[0],
+    },
+    VoltageStates {
+        name: "voltage-states11",
+        mhz: &[0],
+    },
+];
+
+/// The voltage in mV that V3t writes beside a frequency in MHz: 500 mV and
+/// 1 mV for every 8 MHz, rounded down, and 0 for no operating point. A
+/// rule of ours (mark D): it rises with the frequency and is the value of
+/// no chip.
+pub const fn voltage_of_ours(mhz: u32) -> u32 {
+    if mhz == 0 { 0 } else { 500 + mhz / 8 }
+}
+
+/// The bytes of a table of V3t: for each entry the frequency in Hz and the
+/// voltage of [`voltage_of_ours`] in mV, as 32-bit integers.
+pub fn voltage_states(table: &VoltageStates) -> Vec<u8> {
+    table
+        .mhz
+        .iter()
+        .flat_map(|mhz| [mhz * 1_000_000, voltage_of_ours(*mhz)])
+        .flat_map(u32::to_le_bytes)
+        .collect()
+}
 
 /// The three properties of V3s on the node of the power manager.
 pub const TUNABLE_BOARD_NAME: &str = "tunableh-board-id";
@@ -827,6 +952,12 @@ fn value(
             let revision = word(root.at("/arm-io")?.property("chip-revision")?)?;
             let half = if major { revision >> 4 } else { revision } & 0xf;
             half.to_le_bytes().to_vec()
+        }
+        Source::VoltageStates(index) => {
+            if existing.is_some() {
+                return None;
+            }
+            voltage_states(VOLTAGE_STATES.get(index)?)
         }
     })
 }
