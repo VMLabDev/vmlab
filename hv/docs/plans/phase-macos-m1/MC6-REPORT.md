@@ -4359,9 +4359,10 @@ meaning and keeps the tree's mask.
   under its mask, a write of a register of plane 0 goes to the same
   register of every plane, a locked plane's CTRR registers left out. A
   snapshot keeps the enables, and one from before restores the layout's
-  value. 3 new tests on the made-up layout and on the M1's, and the test
-  of the cache status of card #2684 no longer expects a write of it to
-  be dropped.
+  value. 3 new tests on the made-up layout and on the M1's. The test of
+  the cache status of card #2684 no longer expects a write of it to be
+  dropped, and the test kernel of F1 (`s1_apple_macos.rs`), which writes
+  that register, now reads the ways it wrote.
 - **V3s** (`vmlab-hv-vmm/src/apple/macos_tree.rs`, mark TR): three rows
   on `/arm-io/pmgr`: `tunableh-board-id` is `/chosen` `board-id`, and
   `tunableh-major-rev` and `tunableh-minor-rev` are the high and the low
@@ -4378,8 +4379,9 @@ Each run is one boot of the description of MC6 with 8 CPUs and the stop
 mode on. a1 and the trace runs pm1, pm2 and ds1 to ds7: the release
 build of `d66a4ccdd` and `8a901ac7f` (next, and the trace keys). b1:
 `ad0ea30c4` (the enable). b2, pn1, pn2: `2167c5428` (the broadcast). b3:
-`7c6b02033` (V3s). r1 and r2: `e037c3588`, the card's last code. The
-commits after it change texts only.
+`7c6b02033` (V3s). r1 and r2: `e037c3588`, the last code of the model.
+The commits after it change texts, the formatting of two lines, and the
+expectation of one test.
 
 | Run | What | Result |
 |---|---|---|
