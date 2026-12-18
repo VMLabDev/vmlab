@@ -6588,7 +6588,7 @@ runs. Y5 and Y4 are of the real build.
 | Y2 | panic of the DART driver: "dart-sio: DART(DART) error: SID 1 TTBR invalid exception on read", `AppleT8020DART.cpp:1439` | 64.4 to 65.4 s | the stream enabled from power-on, and the DMA through the tables as they are | `a8b79a92a`, `8a155ecf1` |
 | Y3 (open, the last stop of the scratch build) | a wait: no panic, no line of launchd, the last new driver lines at 113 s | to 299 s | none | |
 | W3 (of MC6x) | panic of the DART driver of `dart-apciec<n>`: the count of stream ids of the tree differs from the hardware's | 26.1 s in MC6x | V3y: `sid-count` as 16 (TR) | `9f36f6376` |
-| Y5 | panic of the DART driver of `dart-apciec1`: `AppleT8020DART.cpp:903: REQUIRE failed`, after the log line "Invalid DSID group 65535" | 4.4 s | V3y: `sids` as the node's own `sids-a0` | `74c43c46a` |
+| Y5 | panic of the DART driver of `dart-apciec1`: `AppleT8020DART.cpp:903: REQUIRE failed`, after a log line of the driver that names an invalid group of stream ids | 4.4 s | V3y: `sids` as the node's own `sids-a0` | `74c43c46a` |
 | Y4 (open, the stop of the real build) | the second watchdog set expires and the machine resets, 2.6 s after "BSD root: md0" | 67.3 s | none here: a PMU that answers on SPMI (card #2755), or a decision | |
 
 State at Y3 (run `ae3`): the root `md0` mounted at 67.1 s, 84 lines of
