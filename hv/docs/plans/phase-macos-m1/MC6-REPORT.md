@@ -4829,3 +4829,317 @@ Asahi kernel's `arch/arm64/boot/dts/apple/t8103.dtsi` (the copy on
 helios, linux-asahi 7.3.4-2): the tables of operating points. No page of
 T1 was opened: helios has no copy, and no web text was read. No text
 outside the design's list and the card's was read.
+
+# MC6s: the word that the power manager's driver searches is found, every CPU starts at the entry page, and the next stop is the lock check of the display's DARTs (MC6r Q26, Q27)
+
+The report of card #2754, under the chain rule: fix each stop in the
+branch, one commit with a test for each fix, and record the last stop.
+Every *measured* fact is from helios on 2026-12-18, as the account vmlab,
+by the checklist F5, in the work folder `b2754`, with the boot set and
+the description of MC6 (copied on helios from `b2744/set`). The facts
+"read on the J293" are from the MacBookPro17,1 of the operator over ssh,
+under macOS, with `ioreg -p IODeviceTree` and `ioreg -l` as a plain user.
+
+**The base.** MC6r (card #2744, pull request 2386) was not in `next` when
+this card started, so the branch merges its tip `bb0cc44f2` after
+`origin/next`. The assumption is that #2744 lands as it is.
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, times,
+bit and field numbers, names of properties and of kernel classes, the
+first line of a panic with every address masked, and values of ours. No
+voltage and no identity value of the J293 is here or in the code. No
+Apple binary was disassembled or changed (MD2, MD3).
+
+## The result in short
+
+- **F1. Why the driver called the stub (Q26).** The function of F8 of
+  MC6r does not walk a word in "passes of a loop". It searches for a
+  number. Its caller gives it the E cluster and a number, 0 and then 1
+  and so on. For a number that is not 0 it walks the 16 fields of 4 bits
+  of the word at +0x206a8 of the cluster and returns at the first field
+  that holds the number. When no field does, it walks the word at
+  +0x206e0 the same way, and when that has none either it calls
+  `getTunedDVMRWeightType`, which asserts on the T8103. MC6r tried words
+  of zeros, of one field, and of 16 equal fields. None holds every number
+  that the driver asks for. A word whose fields hold 0 to 6 passes, in
+  either word, and one with 0 to 5 does not (runs sa, sb, sc). So the
+  driver asks for the numbers up to 6.
+- **F2. Fix 1.** The word at +0x206a8 of each cluster's block holds a
+  field for every number at reset: field n holds n
+  (`regfile::CPUFREQ_WEIGHTS_RESET`, mark D, a value of ours). The value
+  of a real M1 is *not read*: macOS gives no access to the word. For the
+  P cluster the driver walks four words (+0x206a8, +0x206b0, +0x206e0
+  and one more) and has no stub behind them.
+- **F3. Stop 2: the CPUs started at address 0.** With fix 1 the driver's
+  start ends, and the kernel starts CPUs through the CPU start block
+  from 9.6 s of its log. It writes no reset address first, the first
+  word of each CPU's implementation registers held 0 for every CPU but
+  the first, and so each started CPU ran at address 0. The log went
+  quiet near 10 s, the watchdog was never pinged, and its reset came 60
+  s after its start (run m1 of this card, the second boot's lines from
+  67.7 s).
+- **F4. Fix 2.** Under a kernel collection every CPU holds the page of
+  the entry, locked, as its reset address (TR, and E: m1n1's hypervisor
+  answers a guest's read of that word of every CPU so). Under m1n1 the
+  model is as before.
+- **F5. With both fixes** the kernel prints `cpu_start()` for all 8 CPUs
+  and "online" for the 7 it started (first at 8.80 to 9.22 s), and
+  unmasks 27 to 49 lines of the AIC before the next stop.
+- **F6. The form of the four tables (Q27).** Read on the J293: the
+  tables 1 and 5 hold a period (65 536 000 divided by the MHz) and a
+  voltage, not a frequency in Hz. Table 8 has 12 entries of a frequency
+  in Hz and a word of all ones. Table 11 has 3 entries of the number 1
+  and a voltage. V3t now writes that form, with the frequencies of T4
+  for the clusters, the 12 frequencies of table 8 as read, and voltages
+  of our rule. The stop of MC6r did not depend on the form (runs x1, x2).
+- **F7. The next stop, stop 3: a panic of the DART code of the kernel**,
+  at 9.46 to 9.90 s of the kernel's log, with no reset: `t8020dart`
+  (`dart-disp0` in runs m3 and m4, `dart-dispext0` in run m6), "Can't
+  ignore lock validation", line 463. It needs a design (Q28).
+
+## The stops
+
+| Stop | What | Where | Kernel log time | AIC lines unmasked | vCPUs that ran | Watchdog | Fix |
+|---|---|---|---|---|---|---|---|
+| 1 | panic, `AppleT8103PMGR::getTunedDVMRWeightType`, line 355 | the power manager's driver, the search of F1 | 7.87 to 7.94 s (MC6r) | 0 | 1 of 8 | 5 writes, no ping | `3d37774db` |
+| 2 | no panic: every started CPU runs at address 0, the log goes quiet near 10 s | the kernel's CPU start, after the driver became usable | reset 60 s after the watchdog's start | 0 | 5 of 8, none usefully | 5 writes, no ping, it bites | `bb5d3cb7c` |
+| 3 | panic, `t8020dart`, "Can't ignore lock validation", line 463, for `dart-disp0` or `dart-dispext0` | the kernel's DART code, while the display's DARTs start | 9.46 s (m3), 9.64 s (m6), a trap at 9.90 s before the text was written (m5) | 27 (m3), 35 (m6), 49 (m5) | 8 of 8 | 5 writes in the start, then the panic path's writes; no ping seen in the 1.5 s between | none: Q28 |
+
+**The questions of the card after each stop.** After fix 1: the driver's
+start ends (the SMP code, which waits for the service `IOPMGR`, starts
+CPUs), so it is the service. The secondary vCPUs start, at a wrong
+address. No AIC line is unmasked. The watchdog is not pinged. After fix
+2: all 8 vCPUs run kernel code, 27 to 49 AIC lines are unmasked, and the
+boot stops 0.4 to 1.1 s later at stop 3, too early to say whether the
+watchdog would be pinged.
+
+## The trace
+
+**The method** is MC6q's and MC6r's (the block trigger, the registers by
+class, the scratch hooks of `b2744`), with three new tools: `blk.py`
+(the blocks before a trigger with the place, the size and the class of
+each load and store), `st.py` (the loads and stores of chosen cells) and
+`eq.py` (whether a property of our filled tree equals bytes read on the
+J293: equal, differs, or absent, and no value).
+
+**Stop 1** (the runs r1 to r3 and the series sa, sb, sc on the scratch
+build of `bb0cc44f2`). The function at `__TEXT_EXEC`+0x17bfe3c is
+entered twice before the panic, from one loop of its caller at
++0x1493a5c, with the third argument 0 and then 1. With 0 it reads
++0x206a8 and returns at once. With 1 and a word of zeros it walks 16
+fields (blocks +0x17bff88 and +0x17bff78), then reads +0x206e0 and walks
+again, then calls the stub. With a word whose field 1 holds 1 it returns
+after two blocks of the walk. The same code serves the P cluster
+earlier, 10 calls of four words each, on another branch of a switch.
+The series, one boot each, with the word at +0x206a8 of the E cluster
+(the fields are named from bit 0):
+
+| Word | Result |
+|---|---|
+| zeros; one field of 1, 2, 5, 6, 9 or 15; the field at bits 4 or 60; 16 fields of 1 | the panic of stop 1 |
+| fields 0 to 2, 0 to 3, 0 to 4, 0 to 5 hold their own number, the rest 0 | the panic of stop 1 |
+| fields 0 to 6 hold their own number | no panic |
+| fields 0 to 7, and 0 to 15, hold their own number; the same with the fields 0 and 1 swapped | no panic |
+| field n holds 15 less n | no panic |
+| zeros, and +0x206e0 with field n holding 15 less n | no panic |
+
+**Stop 2** (runs m1 and m2 on the release build of `3d37774db`).
+vmlab-hv's own lines: "the CPU start block starts CPU n at 0x0" for five
+CPUs, and a read of address 0. The kernel's lines: `cpu_start() cpu:`
+for 0, 1, 2, 7, 3 and 5, and no "online".
+
+**Stop 3** (runs t2 and t3 on the scratch build with a hook that keeps
+the watchdog from resetting a slow trace run). The DART takes no
+register access before the panic (run m4, with the new access log of the
+DART at the level trace: 0 lines). The blocks before the panic copy ten
+1-byte flags of the DART's object, three of them 1, into a second
+record. The deciding blocks then load one flag that is 1, one that is 0,
+and one cell of the kernel's constant data (`__DATA_CONST`+0x16df24, 4
+bytes) that is 0, and panic. That cell takes one store in the whole
+boot, of 0, from early code. So the check is made of the tree's
+properties alone.
+
+**What the J293 has on the display's DARTs that our tree lacks** (names
+and sizes; `eq.py` gives `page-size`, `sids`, `vm-size`, `vm-base`,
+`bypass`, `bypass-address`, `diag-config`, `dart-options` and `instance`
+of `dart-disp0` as equal):
+
+| Node | Properties that iBoot adds |
+|---|---|
+| `dart-disp0`, `dart-dispext0` | `pt-region-0`, `pt-region-4`, `l2-tt-0`, `l2-tt-4` (16 bytes each), `dart-id` (4), `dart-tunables-instance-0` (456), `smmu-tunables-instance-0` (24) |
+| `dart-dcp`, `dart-dcpext` | `pt-region-0`, `l2-tt-0`, `dart-id` |
+| other DARTs | `dart-id` only |
+| `/defaults` | `pmap-io-ranges` is 3048 bytes there and 2376 in our tree |
+
+**Scratch runs with the two properties** (x5 to x8, never committed):
+`pt-region-<n>` as the start and the end of the two tables that the boot
+stage writes for a stream, and `l2-tt-<n>` as that start and a count.
+With them on `dart-disp0` the panic of stop 3 is gone and another stop
+follows, a different one in each run: a kernel data abort at 10.07 s
+with 48 AIC lines unmasked (x6), "pmap_validate_iommu_regs: iommu
+register address does not correspond to I/O memory" at 8.86 s (x7), a
+kernel data abort at 9.89 s (x8), and with the properties on `dart-dcp`
+too a "REQUIRE failed" of `IODART.cpp`, line 502, for `dart-dcp` (x5).
+So the properties are read and they change the path, and the values of
+these runs are not yet right.
+
+## What the public texts say
+
+| Source | What it says |
+|---|---|
+| T2, m1n1 v1.9.9, `proxyclient/m1n1/hv/__init__.py` | For a guest, a read of the first word of each CPU's `cpu-impl-reg` answers the page of the entry with bit 0, and a guest's secondary CPU starts at the page of the entry. Where the registers are unlocked it writes that page into the word of every CPU that does not run. |
+| T2, `proxyclient/experiments/cpu_pstates.py`, `src/cpufreq.c` | `CLUSTER_DVMR` at +0x206b8. Nothing at +0x206a8, +0x206b0 or +0x206e0. |
+| T2, `src/dart.c` (`dart_setup_pt_region`), `src/dcp.c` | `pt-region-<n>` of a DART's node is two 64-bit words, the start and the end of a region of at most 64 tables of 16K that iBoot keeps for stream n. The first table "may or may not" be the first-level table. m1n1 makes sure that the two second-level tables from the DART's `vm-base` on exist in the region and writes `l2-tt-<n>` as the region's start and the number 2. It does this for the stream of the DCP in `dart-dcp` and for stream 0 of `dart-disp0`. |
+| T2, `src/dart.c`, `src/kboot.c` | Bit 15 of the configuration register locks a DART. m1n1 locks `dart-disp0` itself before Linux, because iBoot does not. |
+
+No listed text describes `dart-id`, the two tunables, the flags that the
+panic of stop 3 reads, or `pmap-io-ranges`.
+
+## The change
+
+- **Fix 1** (`vmlab-hv-devices/src/apple/regfile.rs`): `CPUFREQ_WEIGHTS`
+  and `CPUFREQ_WEIGHTS_RESET`. The word is set when the block is made and
+  at a reset, keeps what is written, and a snapshot carries it. Test:
+  `the_word_of_the_weights_holds_every_number_a_field_can_at_reset`.
+- **Fix 2** (`vmlab-hv-vmm/src/apple.rs`): `rvbar_cpus`, all CPUs under a
+  kernel collection and the first one under m1n1. Test:
+  `every_cpu_holds_the_reset_address_and_a_started_cpu_runs_from_it`
+  (`kernel_collection/tests.rs`). The test of the m1n1 path is unchanged
+  and passes.
+- **V3t** (`vmlab-hv-vmm/src/apple/macos_tree.rs`): `VoltageForm`, the
+  tables in the form of F6. The two tests of V3t follow.
+- **A debug aid** (`vmlab-hv-devices/src/apple/dart.rs`): each register
+  access of a DART at the log level trace, as the SPMI controllers and
+  the watchdog have.
+- `DESIGN.md`: the rows V3t and H4.
+- **Not built** (D7): the `-sram` tables, the three other words of the P
+  cluster, anything for stop 3.
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs and the stop
+mode on.
+
+| Run | Build | What | Result |
+|---|---|---|---|
+| x1, x2 | scratch of `bb0cc44f2` | the tables in the J293's form, then with the two `-sram` tables | the panic of stop 1 |
+| r1 | scratch | the registers at the entries of the function | two entries, the argument 0 and then 1 |
+| r2 | scratch | the registers at the end of each walk | 40 walks of the P cluster first, four words each |
+| x3 | scratch | both words with 16 different fields | no panic, the kernel's log to 59.7 s |
+| sa1 to sa13, sb1 to sb12, sc1 to sc4 | scratch | one word in each | the table of stop 1 |
+| r3 | scratch | the caller's loop with a word that passes | the short walk |
+| m1, m2 | release of `3d37774db` | 120 s and 62 s | stop 2 |
+| m3 | release of `bb5d3cb7c` | to the panic | stop 3, `dart-disp0`, 9.46 s |
+| m4 | release of `3c3d34439` | the DART's access log | stop 3, 0 accesses |
+| t1 | release | the trace at the caller of stop 3 | the watchdog bit before the stop (a trace run is slow) |
+| t2, t3 | scratch with the watchdog hook | the same, then with the stores | the flags and the cell of stop 3 |
+| x5 to x8 | scratch | `pt-region` and `l2-tt` | four other stops |
+| m5, m6 | release of `81a90495f` | to the panic | stop 3: a trap at 9.90 s (m5), `dart-dispext0` at 9.64 s (m6) |
+
+## The next stop
+
+- **What:** a panic. `t8020dart` (`dart-disp0` or `dart-dispext0`),
+  "Can't ignore lock validation", line 463.
+- **Where:** the kernel's DART code, from the properties of the DART's
+  node, before any register of the DART is read.
+- **The boot time of the kernel's log:** 9.46 s (m3), 9.64 s (m6).
+- **The lines of the AIC that the kernel unmasks:** 27 (m3), 35 (m6).
+- **vCPUs that run:** 8 of 8. The kernel reports 7 started CPUs online.
+- **The watchdog:** 5 writes in its driver's start, then the writes of
+  the panic path. No ping in between.
+- **`IOPMGR`:** the power manager's driver is the service.
+
+## The rows (HM4)
+
+No new row of `M1_ROWS`.
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The word at +0x206a8 of a cluster holds field n = n at reset | D, ours | a reading of the word on the J293 by m1n1 |
+| The same word in the P cluster | D | the same reading; the driver takes zeros there too |
+| Every CPU's reset address is the page of the entry, locked, under a kernel collection | TR, E (T2) | a kernel that writes the word itself, or one that expects another page |
+| The form and the counts of the tables 1, 5, 8 and 11 | read on the J293 | a tree of a J274 after iBoot |
+| The 12 frequencies of table 8 | read on the J293 | the same tree |
+| The voltages of the tables 1, 5 and 11 | D, ours | a consumer that needs a real voltage |
+
+## Risks
+
+- **R1. The word of the weights is a value of ours.** The driver maps
+  each number to the place of its field, so a real M1 may give other
+  places than ours. What it then writes with them is not traced.
+- **R2. The P cluster finds its numbers now.** Before this card it found
+  none and went on. Both paths end without a stop here.
+- **R3. Stop 3 moves with the timing.** With 8 CPUs the order of the
+  kexts' starts differs between runs, and so does the DART that panics
+  first.
+- **R4. The base.** The branch holds the commits of #2744.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work (38 tests). Both are
+checked again after the last commit, with the result in the card's
+report beside `just ci::check`. After the last run the builds under
+`b2754/target` and the scratch copy `b2754/src` are removed and no
+`vmlab-hv` of the work folder runs. The four files of the boot set (mode
+0400, in a folder of mode 0700), the runs and the tools stay under
+`/home/vmlab/src/stc/b2754`.
+
+What left helios: the places, counts, times, offsets and classes above,
+values of ours, names of properties and classes, first lines of panics
+with addresses masked, numbers below 4096 that a register or a loaded
+cell holds, vmlab-hv's own log lines, and kernel log lines with numbers
+masked. What left the J293: names and sizes of the properties of
+`/arm-io/pmgr` and of the DART nodes, the words of the tables
+`voltage-states*` and of 12 small properties of `/arm-io/pmgr`, and the
+words of 12 properties of `dart-disp0` (addresses of its page tables,
+masks, no identity value). Of these only the form, the counts and the
+frequencies of the tables are in the repo.
+
+Four slips of the output rule, none in a file of the repo. `ring3.py`
+printed one kernel line with a component's version and build date and
+one with a kext's compile date (the tool masks hex numbers and paths,
+not dates). `pl.py` printed the first line of the panic of run x5 with
+its build path, with the build root's id partly masked. `klast.py`
+printed about 25 kernel lines of run x3 with numbers masked, more than
+needed. After the first two, the lines with a version, a build or a
+compile date were filtered out, and paths were cut with a second filter.
+The tools `ring3.py` and `pl.py` need a filter for dates and for paths
+of every root before their next use.
+
+## Questions for the operator (MC6s)
+
+- **Q28. The display's DARTs under the kernel's lock check (stop 3).**
+  The fix is larger than one value: iBoot hands the display's four
+  DARTs over with page tables in a region that it names in the tree, and
+  the kernel checks them.
+  - O1. A design card, then a build card. The design names what the
+    boot stage must leave for each of the four DARTs: `pt-region-<n>`
+    and `l2-tt-<n>` for the streams it translates, the layout of the
+    tables in the display memory of card Z24 (a first-level table and
+    the two second-level tables from `vm-base` on, which changes the
+    layout that the m1n1 path shares), `dart-id`, and the entries of
+    `/defaults` `pmap-io-ranges` that the J293 has and our tree lacks.
+    It reads T2's `src/dart.c` and the J293's tree. Recommended.
+  - O2. Go on in a chain card with scratch runs until the properties
+    pass, and write down what worked. Faster if two properties are
+    enough, and four scratch runs here say that they are not.
+- **Q29. The word of the weights on a real M1.** A reading of +0x206a8,
+  +0x206b0 and +0x206e0 of both clusters on the J293 by m1n1 (the proxy
+  of `M1N1-SETUP.md`) would replace the value of ours. Not urgent: the
+  driver takes ours.
+- **Q25** (the board and the chip revision) stays open.
+
+## Sources read (MC6s)
+
+`MC6-REPORT.md` (MC6q, MC6r) and `DESIGN.md` of this repo,
+`hv/docs/guest-trace.md`, the code of the model (`regfile.rs`,
+`dart.rs`, `wdt.rs`, `apple.rs`, `macos_tree.rs`,
+`kernel_collection.rs`). T2, m1n1 v1.9.9 (the copy on helios):
+`proxyclient/experiments/cpu_pstates.py`, `src/cpufreq.c`,
+`proxyclient/m1n1/hv/__init__.py`, `src/dart.c`, `src/dcp.c`,
+`src/kboot.c`, and a search of the tree for the names of the DART
+properties. The J293 over ssh: `ioreg -p IODeviceTree` of `/arm-io/pmgr`
+and of the DART nodes, `ioreg -l` for the power manager's object (it has
+no `DVFMStates` under macOS 26.6). No page of T1 or T3 was opened, and
+no text outside the design's list and the card's.

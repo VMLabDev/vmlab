@@ -1028,7 +1028,9 @@ fn the_power_managers_node_gets_the_four_tables_of_operating_points() {
     // a voltage in mV of our rule.
     assert_eq!(
         words(property(out, "/arm-io/pmgr", "voltage-states1")),
-        [109_226, 575, 67_423, 621, 49_201, 666, 38_460, 713, 31_751, 758]
+        [
+            109_226, 575, 67_423, 621, 49_201, 666, 38_460, 713, 31_751, 758
+        ]
     );
     // The P cluster: fifteen, from 600 MHz to 3204 MHz.
     let p = words(property(out, "/arm-io/pmgr", "voltage-states5"));
