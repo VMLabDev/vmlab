@@ -2770,8 +2770,7 @@ fn second_display_parts(
         use vm_memory::{Bytes, GuestAddress};
         reader.read_slice(bytes, GuestAddress(iova)).is_ok()
     });
-    let mut dcpext =
-        Asc::dcp_without_display(format!("apple/dcpext@{:x}", map::DCPEXT), dma, read);
+    let mut dcpext = Asc::dcp_without_display(format!("apple/dcpext@{:x}", map::DCPEXT), dma, read);
     dcpext.mailbox().set_irqs(std::array::from_fn(|n| {
         Aic::irq_line(aic, map::DCPEXT_IRQ + n)
     }));

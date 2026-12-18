@@ -3403,10 +3403,7 @@ fn the_second_dcp_waits_for_run_on_its_mailbox_behind_aic_irqs_466_to_469() {
     for node in &registry.nodes {
         node.restore(&saved).unwrap();
     }
-    assert_ne!(
-        read32(map::DCPEXT + asc::CPU_CTRL) & asc::CPU_CTRL_START,
-        0
-    );
+    assert_ne!(read32(map::DCPEXT + asc::CPU_CTRL) & asc::CPU_CTRL_START, 0);
     assert_eq!(
         read32(map::DISPEXT0_DART + dart::reg::TCR),
         dart::TCR_TRANSLATE
