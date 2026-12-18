@@ -33,8 +33,12 @@
 //!   `cache-status-reg-value` under its mask at reset, the state the
 //!   kernel waits for before it locks, and keeps what is written under
 //!   that mask (TR; the cache enable below).
-//! - The broadcast register keeps what is written (TR), and changes
-//!   nothing else: no trace shows what a write of it does.
+//! - The broadcast register keeps what is written (TR). While it holds
+//!   its value under its mask, a write of a register of plane 0 is a
+//!   write of the same register of every plane (TR, card #2739: the 13.5
+//!   kext of the memory cache sets the bit, writes one register of plane
+//!   0, clears the bit, and then reads the result in the other planes).
+//!   A write of another plane goes to that plane only.
 //! - Any other offset reads 0, drops a write, and its first access is
 //!   logged: no register is made up beyond what the readings name (the
 //!   words of card #2730 are below).
@@ -60,7 +64,9 @@
 //! - *What the model does:* the enable register keeps the ways written
 //!   under the mask of the tree's property, and [`CacheCounts`] reads that
 //!   count in both fields at once: the model has no cache and nothing to
-//!   wait for. A write of the counts is dropped.
+//!   wait for. A write of the counts is dropped. The kext writes the
+//!   enable of plane 0 under the broadcast and then reads the counts of
+//!   each plane.
 //! - *Mark: TR.* The fields are T2's, and the kext's own use of them is
 //!   one trace. That a real M1 reaches the counts, and how fast, is T2's
 //!   loop and no measurement of ours.
@@ -617,24 +623,51 @@ impl AmccLock {
         };
         self.trace(offset, true);
         log::debug!("apple: memory controller lock block {offset:#x} <- {value:#x}");
-        match register {
-            Register::Broadcast => self.state.broadcast = value,
-            Register::CacheStatus(plane) => {
-                self.state.cache[plane] = value & self.layout.cache_status.mask;
+        let planes = self.layout.plane_count as usize;
+        // Under the broadcast, a write of plane 0 is a write of the same
+        // register of every plane.
+        let (plane, targets) = match register {
+            Register::Broadcast => {
+                self.state.broadcast = value;
+                return;
             }
-            Register::CacheCounts(_) => {}
-            Register::PlaneWord(plane, index) => self.state.plane_words[plane][index] = value,
-            Register::Ctrr(plane, reg) => {
-                if self.is_locked(&self.state.planes[plane]) {
-                    log::info!(
-                        "apple: the guest writes the CTRR register at offset {offset:#x} of a \
-                         locked plane of the memory controller: dropped"
-                    );
-                    return;
+            Register::CacheCounts(_) => return,
+            Register::CacheStatus(plane)
+            | Register::PlaneWord(plane, _)
+            | Register::Ctrr(plane, _) => {
+                if plane == 0 && self.broadcasts() {
+                    (plane, 0..planes)
+                } else {
+                    (plane, plane..plane + 1)
                 }
-                *Self::slot(&mut self.state.planes[plane], reg) = value;
+            }
+        };
+        for target in targets {
+            match register {
+                Register::CacheStatus(_) => {
+                    self.state.cache[target] = value & self.layout.cache_status.mask;
+                }
+                Register::PlaneWord(_, index) => self.state.plane_words[target][index] = value,
+                Register::Ctrr(_, reg) => {
+                    if self.is_locked(&self.state.planes[target]) {
+                        let at = offset + (target - plane) as u64 * u64::from(self.layout.plane_stride);
+                        log::info!(
+                            "apple: the guest writes the CTRR register at offset {at:#x} of a \
+                             locked plane of the memory controller: dropped"
+                        );
+                        continue;
+                    }
+                    *Self::slot(&mut self.state.planes[target], reg) = value;
+                }
+                Register::Broadcast | Register::CacheCounts(_) => {}
             }
         }
+    }
+
+    /// Whether the broadcast register holds its value under its mask.
+    fn broadcasts(&self) -> bool {
+        let field = &self.layout.broadcast;
+        field.mask != 0 && self.state.broadcast & field.mask == field.value & field.mask
     }
 }
 
