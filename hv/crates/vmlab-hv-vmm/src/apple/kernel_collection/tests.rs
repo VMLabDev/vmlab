@@ -55,6 +55,7 @@ fn files(dir: &Path) -> super::super::BootSet<'static> {
         trust_cache: leak("trust-cache"),
         sep_firmware: leak("sep-firmware"),
         device_tree: None,
+        root_ramdisk: None,
     }
 }
 
@@ -87,6 +88,7 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
             &kc.image,
             &trust,
             &sep,
+            &[],
             &super::super::tree(&desc),
             RAM,
             "-v",
@@ -149,6 +151,8 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
             framebuffer_base(RAM).unwrap()
         );
         assert_eq!(args.mem_size_actual, RAM);
+        // No RAM disk: the command line is the description's.
+        assert_eq!(args.cmdline, "-v");
         assert_eq!(load(&stage, args_at), args.encode().unwrap().as_slice());
 
         // The tree, read back: its memory map is the layout, each entry
@@ -173,13 +177,259 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
     }
 }
 
+/// A made-up disk image of `len` bytes: no byte of an Apple file.
+fn disk_image(len: usize) -> Vec<u8> {
+    (0..len).map(|at| (at % 241) as u8 ^ 0x3c).collect()
+}
+
+/// Card MC6u, B6a: a RAM disk root is one more region between the SEP
+/// firmware and the boot arguments, below `top_of_kernel_data`, named
+/// `RAMDisk` in the memory map, with `rd=md0` on the command line and the
+/// trust cache that the stage was handed as module 0.
+#[test]
+fn a_ramdisk_root_is_a_region_with_its_entry_its_argument_and_its_trust_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let file = testing::kernel_collection(LINK, &program(), 2);
+    let kc = boot_set::kernel_collection(&file).unwrap();
+    // The trust cache of the RAM disk, of another version than the one of
+    // the system volume in the test above.
+    let trust = testing::trust_cache_module(1, 3);
+    let sep = vec![0x5e; 0x5000];
+    // Whole units of the kernel, and not whole pages.
+    let disk = disk_image(5 * boot_set::RAMDISK_UNIT);
+    let tree = super::super::tree(&desc);
+    let stage = stage(&kc.image, &trust, &sep, &disk, &tree, RAM, "-v", BLOCK).unwrap();
+    let names: Vec<&str> = stage.memory_map.iter().map(|(name, ..)| *name).collect();
+    assert_eq!(
+        names,
+        [
+            DEVICE_TREE,
+            TRUST_CACHE,
+            KERNEL,
+            SEP_FIRMWARE,
+            RAMDISK,
+            BOOT_ARGS
+        ]
+    );
+    let (_, trust_at, trust_size) = stage.memory_map[1];
+    let (_, image_at, _) = stage.memory_map[2];
+    let (_, sep_at, sep_size) = stage.memory_map[3];
+    let (_, disk_at, disk_size) = stage.memory_map[4];
+    let (_, args_at, _) = stage.memory_map[5];
+
+    // The region: on a page after the SEP firmware, the image whole, the
+    // size in the map the image's and not the pages'.
+    assert_eq!(disk_at, (sep_at + sep_size).next_multiple_of(PAGE));
+    assert_eq!(disk_size, disk.len() as u64);
+    assert_eq!(disk_at % boot_set::RAMDISK_UNIT as u64, 0);
+    assert_eq!(disk_size % boot_set::RAMDISK_UNIT as u64, 0);
+    assert_eq!(load(&stage, disk_at), disk.as_slice());
+    // The kernel reaches it through the mapping of what lies between its
+    // image and `top_of_kernel_data`.
+    let image_end = image_at + (kc.image.end() - kc.image.base());
+    assert!(disk_at >= image_end);
+    assert_eq!(args_at, (disk_at + disk_size).next_multiple_of(PAGE));
+    assert_eq!(stage.args.top_of_kernel_data, args_at + PAGE);
+    assert!(disk_at + disk_size <= stage.args.top_of_kernel_data);
+    // No load overlaps another.
+    let mut spans: Vec<(u64, u64)> = stage
+        .loads
+        .iter()
+        .map(|(at, bytes)| (*at, at + bytes.len() as u64))
+        .collect();
+    spans.sort_unstable();
+    assert!(spans.windows(2).all(|pair| pair[0].1 <= pair[1].0));
+
+    // The entry of the memory map, read back from the tree: two 64-bit
+    // words, the address and the size.
+    let bytes = load(&stage, REGION);
+    let root = (8..=bytes.len())
+        .rev()
+        .step_by(4)
+        .find_map(|end| adt::decode(&bytes[..end]).ok())
+        .expect("the tree reads back");
+    let map_node = root.at("chosen/memory-map").expect("/chosen/memory-map");
+    let mut value = disk_at.to_le_bytes().to_vec();
+    value.extend(disk_size.to_le_bytes());
+    assert_eq!(map_node.property(RAMDISK), Some(value.as_slice()));
+    assert_eq!(map_node.properties.len(), 7);
+
+    // The boot arguments ask for the root `md0`, in RAM as in the value.
+    assert_eq!(stage.args.cmdline, "-v rd=md0");
+    let args = load(&stage, args_at);
+    assert_eq!(args, stage.args.encode().unwrap().as_slice());
+    assert!(args.windows(10).any(|window| window == b"-v rd=md0\0"));
+
+    // The trust cache that matches: module 0 of the region is the one the
+    // stage was handed with the RAM disk.
+    let loaded = load(&stage, trust_at);
+    let modules = trust_cache::modules(loaded, trust_size as usize).unwrap();
+    assert_eq!(modules.len(), 1);
+    assert_eq!(&loaded[modules[0].clone()], trust.as_slice());
+
+    // The same boot with no RAM disk: no region, no entry, no argument.
+    let plain = super::stage(&kc.image, &trust, &sep, &[], &tree, RAM, "-v", BLOCK).unwrap();
+    assert!(plain.memory_map.iter().all(|(name, ..)| *name != RAMDISK));
+    assert_eq!(plain.args.cmdline, "-v");
+    assert_eq!(plain.loads.len() + 1, stage.loads.len());
+    let (_, plain_args_at, _) = plain.memory_map[4];
+    assert_eq!(plain_args_at, disk_at);
+
+    // A RAM disk past the RAM is refused by the layout.
+    let huge = vec![0; 64 << 20];
+    let error = super::stage(&kc.image, &trust, &sep, &huge, &tree, 64 << 20, "", 0).unwrap_err();
+    assert!(error.contains("past the panic region"), "{error}");
+    // A command line that names another root is refused.
+    let error =
+        super::stage(&kc.image, &trust, &sep, &disk, &tree, RAM, "rd=disk0", 0).unwrap_err();
+    assert!(error.contains("rd=disk0"), "{error}");
+}
+
+#[test]
+fn the_command_line_of_a_ramdisk_root_names_md0_once() {
+    assert_eq!(ramdisk_cmdline("").unwrap(), "rd=md0");
+    assert_eq!(ramdisk_cmdline("  ").unwrap(), "rd=md0");
+    assert_eq!(ramdisk_cmdline("-v").unwrap(), "-v rd=md0");
+    assert_eq!(
+        ramdisk_cmdline("-v debug=0x8 ").unwrap(),
+        "-v debug=0x8 rd=md0"
+    );
+    // Named already: kept as it is.
+    assert_eq!(ramdisk_cmdline("rd=md0 -v").unwrap(), "rd=md0 -v");
+    // An argument that only ends in `rd=` is another argument.
+    assert_eq!(ramdisk_cmdline("guard=md1").unwrap(), "guard=md1 rd=md0");
+    for other in ["rd=md1", "-v rd=disk0s1", "rd="] {
+        let error = ramdisk_cmdline(other).unwrap_err();
+        assert!(error.contains("a RAM disk root is rd=md0"), "{error}");
+    }
+}
+
+/// Card MC6u: the setting of the description. With `root_ramdisk` the
+/// boot stage unwraps the image and its trust cache and loads them; the
+/// trust cache of the system volume is not loaded. Without it, the
+/// default, nothing of a RAM disk is loaded.
+#[test]
+fn the_description_chooses_the_ramdisk_root() {
+    use vmlab_hv_proto::machine::AppleRootRamDisk;
+    let dir = tempfile::tempdir().unwrap();
+    let plain = description(dir.path(), "apple-m1");
+    let disk = disk_image(2 * boot_set::RAMDISK_UNIT);
+    let its_trust = testing::trust_cache_module(1, 2);
+    let image = dir.path().join("ramdisk");
+    let trust_path = dir.path().join("ramdisk-trust");
+    // The image packed, the trust cache not: both are unwrapped (L2a).
+    std::fs::write(
+        &image,
+        testing::im4p("rdsk", &testing::lzfse_raw(&disk), None),
+    )
+    .unwrap();
+    std::fs::write(&trust_path, testing::im4p("rtsc", &its_trust, None)).unwrap();
+
+    // The default: the key is absent from the description, and so is the
+    // RAM disk from the boot.
+    let Boot::AppleKernelCollection { root_ramdisk, .. } = &plain.boot else {
+        unreachable!()
+    };
+    assert_eq!(*root_ramdisk, None);
+    let written = serde_json::to_value(&plain).unwrap();
+    assert!(written["boot"].get("root_ramdisk").is_none());
+    let system_region = trust_cache::region(&[b"made up"]).unwrap();
+    let root_region = trust_cache::region(&[&its_trust]).unwrap();
+    let holds = |images: &crate::virt::Images, bytes: &[u8]| {
+        images.loads.iter().any(|(_, load)| load == bytes)
+    };
+    let (images, ..) =
+        super::super::kernel_collection_images(&plain, files(dir.path()), "-v", 0, zeros).unwrap();
+    assert!(holds(&images, &system_region));
+    assert!(!holds(&images, &disk) && !holds(&images, &root_region));
+
+    // The setting, as the description's JSON names it.
+    let mut written = written;
+    written["boot"]["root_ramdisk"] = serde_json::json!({
+        "image": image, "trust_cache": trust_path,
+    });
+    let chosen: MachineDescription = serde_json::from_value(written).unwrap();
+    let Boot::AppleKernelCollection { root_ramdisk, .. } = &chosen.boot else {
+        unreachable!()
+    };
+    assert_eq!(
+        *root_ramdisk,
+        Some(AppleRootRamDisk {
+            image: image.clone(),
+            trust_cache: trust_path.clone(),
+        })
+    );
+    super::super::validate(&chosen).unwrap();
+    let mut set = files(dir.path());
+    let leak = |path: &Path| -> &'static Path { Box::leak(path.to_path_buf().into_boxed_path()) };
+    set.root_ramdisk = Some((leak(&image), leak(&trust_path)));
+    let (images, ..) =
+        super::super::kernel_collection_images(&chosen, set, "-v", 0, zeros).unwrap();
+    assert!(holds(&images, &disk));
+    assert!(holds(&images, &root_region));
+    assert!(!holds(&images, &system_region));
+    // The whole machine takes the description.
+    super::super::assemble(&chosen).unwrap();
+
+    // What validation refuses of the setting.
+    let refused = |change: &dyn Fn(&mut AppleRootRamDisk, &mut String), words: &str| {
+        let mut desc = chosen.clone();
+        let Boot::AppleKernelCollection {
+            root_ramdisk: Some(root),
+            cmdline,
+            ..
+        } = &mut desc.boot
+        else {
+            unreachable!()
+        };
+        change(root, cmdline);
+        let error = super::super::validate(&desc).unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+    };
+    refused(
+        &|root, _| root.image = dir.path().join("absent"),
+        "root_ramdisk image",
+    );
+    refused(
+        &|root, _| root.trust_cache = dir.path().join("absent"),
+        "root_ramdisk trust_cache",
+    );
+    refused(&|_, cmdline| *cmdline = "rd=disk0".into(), "rd=disk0");
+    // The argument counts against the command line's length.
+    refused(
+        &|_, cmdline| *cmdline = "x".repeat(boot_args::CMDLINE_LEN - 4),
+        "at most 607 bytes",
+    );
+
+    // An image that the kernel would cut is refused at the load by the
+    // setting's name.
+    std::fs::write(&image, testing::im4p("rdsk", &disk[..100], None)).unwrap();
+    let error = super::super::kernel_collection_images(&chosen, set, "-v", 0, zeros)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(error.contains("root_ramdisk image"), "{error}");
+    assert!(error.contains("not a multiple"), "{error}");
+}
+
 #[test]
 fn no_trust_cache_is_an_empty_region_over_a_page_of_zeros() {
     let dir = tempfile::tempdir().unwrap();
     let desc = description(dir.path(), "apple-m1");
     let file = testing::kernel_collection(LINK, &program(), 2);
     let kc = boot_set::kernel_collection(&file).unwrap();
-    let stage = stage(&kc.image, &[], &[], &super::super::tree(&desc), RAM, "", 0).unwrap();
+    let stage = stage(
+        &kc.image,
+        &[],
+        &[],
+        &[],
+        &super::super::tree(&desc),
+        RAM,
+        "",
+        0,
+    )
+    .unwrap();
     let (_, trust_at, trust_size) = stage.memory_map[1];
     let (_, image_at, _) = stage.memory_map[2];
     assert_eq!(trust_size, 0);
@@ -203,14 +453,14 @@ fn a_slide_off_its_steps_and_a_set_past_ram_are_refused() {
     let kc = boot_set::kernel_collection(&file).unwrap();
     let tree = super::super::tree(&desc);
     for slide in [PAGE, BLOCK + 1, SLIDES * BLOCK] {
-        let error = stage(&kc.image, &[], &[], &tree, RAM, "", slide).unwrap_err();
+        let error = stage(&kc.image, &[], &[], &[], &tree, RAM, "", slide).unwrap_err();
         assert!(error.contains("not a multiple"), "{error}");
     }
     let huge = vec![0; 64 << 20];
-    let error = stage(&kc.image, &huge, &[], &tree, 64 << 20, "", 0).unwrap_err();
+    let error = stage(&kc.image, &huge, &[], &[], &tree, 64 << 20, "", 0).unwrap_err();
     assert!(error.contains("past the panic region"), "{error}");
     let long = "x".repeat(boot_args::CMDLINE_LEN);
-    assert!(stage(&kc.image, &[], &[], &tree, RAM, &long, 0).is_err());
+    assert!(stage(&kc.image, &[], &[], &[], &tree, RAM, &long, 0).is_err());
 }
 
 #[test]
@@ -511,6 +761,7 @@ fn the_trace_regions_are_the_segments_at_their_slid_addresses() {
     for slide in [0, 5 * BLOCK] {
         let stage = stage(
             &kc.image,
+            &[],
             &[],
             &[],
             &super::super::tree(&desc),

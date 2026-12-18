@@ -13,6 +13,14 @@
 //! the stage puts the table that the kernel reads in front of it
 //! (`trust_cache`, card MC6d).
 //!
+//! The RAM disk of a RAM disk root (B6a, card MC6u) is the disk image of
+//! the restore image's installer system: unwrapped, and loaded as the
+//! container holds it. The published kernel makes a memory device from the
+//! region in units of 4096 bytes (T3, `IOFindBSDRoot`), so [`ramdisk`]
+//! refuses an image that is no multiple of that: the kernel would cut its
+//! end. Its trust cache is read by [`trust_cache`], as the one of the
+//! system volume is.
+//!
 //! The device tree is the user's tree file of the J274 (phase macos-m1,
 //! V1, card MC4): an Image4 payload of the type `dtre` (*from memory*,
 //! MU4), or the tree itself, read by [`adt::decode_foreign`] with the
@@ -25,6 +33,11 @@ use super::{adt, im4p, macho};
 
 /// The most bytes that a trust cache's payload may hold.
 pub const MAX_TRUST_CACHE: usize = 64 << 20;
+/// The most bytes that a RAM disk may hold, unwrapped.
+pub const MAX_RAMDISK: usize = 1 << 30;
+/// The unit in which the kernel counts a RAM disk (T3: the base and the
+/// size of the memory device are shifted right by 12).
+pub const RAMDISK_UNIT: usize = 1 << 12;
 /// The most bytes that a SEP firmware file may hold.
 pub const MAX_SEP_FIRMWARE: usize = 64 << 20;
 /// The most bytes that the user's tree may hold, unwrapped: the room of the
@@ -83,6 +96,31 @@ pub fn trust_cache(file: &[u8]) -> Result<Vec<u8>, String> {
     Ok(unwrapped.bytes)
 }
 
+/// The bytes of the `RAMDisk` region, from the RAM disk file: the payload
+/// of an `IM4P`, packed or not.
+pub fn ramdisk(file: &[u8]) -> Result<Vec<u8>, String> {
+    ramdisk_within(file, MAX_RAMDISK)
+}
+
+/// [`ramdisk`], with a payload of at most `limit` bytes.
+pub fn ramdisk_within(file: &[u8], limit: usize) -> Result<Vec<u8>, String> {
+    let bytes = im4p::unwrap(file, limit)?.bytes;
+    if bytes.len() > limit {
+        return Err(format!(
+            "the RAM disk holds {:#x} bytes, more than {limit:#x}",
+            bytes.len()
+        ));
+    }
+    if bytes.is_empty() || !bytes.len().is_multiple_of(RAMDISK_UNIT) {
+        return Err(format!(
+            "the RAM disk holds {:#x} bytes, not a multiple of {RAMDISK_UNIT:#x} above 0: the \
+             kernel counts it in units of that size",
+            bytes.len()
+        ));
+    }
+    Ok(bytes)
+}
+
 /// The bytes of the `SEPFW` region: the file as it is.
 pub fn sep_firmware(file: &[u8]) -> Result<Vec<u8>, String> {
     if file.len() > MAX_SEP_FIRMWARE {
@@ -109,3 +147,6 @@ pub fn device_tree(file: &[u8]) -> Result<adt::Foreign, String> {
     }
     adt::decode_foreign(&bytes).map_err(|e| format!("the device tree: {e}"))
 }
+
+#[cfg(test)]
+mod tests;

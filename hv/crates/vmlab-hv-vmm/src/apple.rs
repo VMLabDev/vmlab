@@ -1336,7 +1336,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                      the m1n1 Mach-O, and the boot stage makes the ADT (B3, V4)",
                 ));
             }
-            (vec![("kernel", kernel)], cmdline)
+            (vec![("kernel", kernel)], cmdline.clone())
         }
         // The macOS boot set (phase macos-m1, L2): the machine of MD1 is
         // the `apple-m1` CPU, which starts at EL2 with E2H (LE2) and has
@@ -1346,6 +1346,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             trust_cache,
             sep_firmware,
             device_tree,
+            root_ramdisk,
             cmdline,
             ..
         } => {
@@ -1363,6 +1364,15 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             if let Some(tree) = device_tree {
                 files.push(("device_tree", tree));
             }
+            // A RAM disk root (B6a) adds its argument to the command line.
+            let cmdline = match root_ramdisk {
+                Some(root) => {
+                    files.push(("root_ramdisk image", &root.image));
+                    files.push(("root_ramdisk trust_cache", &root.trust_cache));
+                    kernel_collection::ramdisk_cmdline(cmdline).map_err(invalid)?
+                }
+                None => cmdline.clone(),
+            };
             (files, cmdline)
         }
         _ => {
@@ -2192,6 +2202,7 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
             trust_cache,
             sep_firmware,
             device_tree,
+            root_ramdisk,
             cmdline,
             ..
         } => kernel_collection_images(
@@ -2201,6 +2212,9 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
                 trust_cache,
                 sep_firmware,
                 device_tree: device_tree.as_deref(),
+                root_ramdisk: root_ramdisk
+                    .as_ref()
+                    .map(|root| (root.image.as_path(), root.trust_cache.as_path())),
             },
             cmdline,
             kernel_collection::random_slide(),
@@ -2221,6 +2235,9 @@ struct BootSet<'a> {
     /// The user's tree file; without it the boot stage hands the kernel the
     /// tree of the m1n1 path.
     device_tree: Option<&'a std::path::Path>,
+    /// The RAM disk of a RAM disk root and its trust cache (B6a); without
+    /// it the boot stage loads no RAM disk.
+    root_ramdisk: Option<(&'a std::path::Path, &'a std::path::Path)>,
 }
 
 /// Fill `bytes` from the host's random source. Without one the bytes stay
@@ -2407,6 +2424,7 @@ fn kernel_collection_images(
         trust_cache,
         sep_firmware,
         device_tree,
+        root_ramdisk,
     } = files;
     let read = |name: &str,
                 path: &std::path::Path,
@@ -2418,12 +2436,35 @@ fn kernel_collection_images(
     let file = read_boot_file("kernelcache", kernelcache, MAX_MACHO)?;
     let kc = boot_set::kernel_collection(&file)
         .map_err(|e| invalid(format!("kernelcache {}: {e}", kernelcache.display())))?;
-    let trust = read(
-        "trust_cache",
-        trust_cache,
-        boot_set::MAX_TRUST_CACHE as u64,
-        boot_set::trust_cache,
-    )?;
+    // The trust cache region holds the trust cache of the root (B1): with
+    // a RAM disk root the one of the RAM disk, and the one of the system
+    // volume is not loaded.
+    let (ramdisk, trust) = match root_ramdisk {
+        Some((image, its_trust_cache)) => (
+            // The file's container adds a few bytes to the image.
+            read(
+                "root_ramdisk image",
+                image,
+                boot_set::MAX_RAMDISK as u64 + 4096,
+                boot_set::ramdisk,
+            )?,
+            read(
+                "root_ramdisk trust_cache",
+                its_trust_cache,
+                boot_set::MAX_TRUST_CACHE as u64,
+                boot_set::trust_cache,
+            )?,
+        ),
+        None => (
+            Vec::new(),
+            read(
+                "trust_cache",
+                trust_cache,
+                boot_set::MAX_TRUST_CACHE as u64,
+                boot_set::trust_cache,
+            )?,
+        ),
+    };
     let sep = read(
         "sep_firmware",
         sep_firmware,
@@ -2454,6 +2495,7 @@ fn kernel_collection_images(
         &kc.image,
         &trust,
         &sep,
+        &ramdisk,
         &adt,
         desc.memory_mib << 20,
         cmdline,

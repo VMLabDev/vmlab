@@ -84,6 +84,10 @@ pub fn one(data: &[u8]) {
             if let Ok(unwrapped) = im4p::unwrap(body, LIMIT) {
                 assert!(unwrapped.bytes.len() <= LIMIT.max(body.len()));
             }
+            if let Ok(bytes) = boot_set::ramdisk_within(body, LIMIT) {
+                assert!(!bytes.is_empty() && bytes.len() <= LIMIT);
+                assert!(bytes.len().is_multiple_of(boot_set::RAMDISK_UNIT));
+            }
         }
         Mode::Stream => {
             if let Ok(bytes) = lzfse::decode(body, LIMIT) {

@@ -11,11 +11,12 @@
 //! | The trust cache region, right after the tree: the table of its modules, then the static trust cache as module 0 | `TrustCache` | its bytes |
 //! | The kernel collection, from its lowest segment to the end of its highest | `Kernel-mach_header` | 0 |
 //! | The SEP firmware | `SEPFW` | its bytes |
+//! | The RAM disk of a RAM disk root, when the boot names one | `RAMDisk` | its bytes |
 //! | The boot arguments | `BootArgs` | one page |
 //!
 //! The tree is the user's tree file of the J274 when the boot names one,
 //! checked and filled by `macos_tree` (card MC4), else the tree that the
-//! machine makes for m1n1. The layout sets the five entries of the memory
+//! machine makes for m1n1. The layout sets its entries of the memory
 //! map in their places and keeps the tree's others.
 //!
 //! `top_of_kernel_data` is the end of the boot arguments' page. The order
@@ -35,6 +36,24 @@
 //! address and the size, as the kernel reads the trust cache's (T3) and
 //! m1n1 writes every one (T2). `Kernel-mach_header` has the size 0, as
 //! m1n1 writes it.
+//!
+//! **The RAM disk root (B6a, B1, card MC6u).** A boot that names a RAM
+//! disk gets three things, and a boot that names none gets none of them.
+//! The image is one more region, after the SEP firmware and below
+//! `top_of_kernel_data`: the published kernel maps what lies between the
+//! end of its image and `top_of_kernel_data` for the tree, a RAM disk and
+//! the boot arguments, and it reaches the RAM disk through the static
+//! mapping of that range (T3, `arm_vm_init.c` and `IOFindBSDRoot`). The
+//! entry `RAMDisk` of the memory map names it, two 64-bit words like the
+//! others: the kernel makes the memory device `md0` from it, counted in
+//! units of 4096 bytes, so the region starts on a page and
+//! `boot_set::ramdisk` takes only an image of whole units. The command
+//! line carries [`ROOT_RAMDISK`], `rd=md0` ([`ramdisk_cmdline`]): the
+//! kernel takes `md0` as its root only when `rd` is `md` and one digit,
+//! and it stops when that device was not made. And the caller hands the
+//! stage the trust cache of the RAM disk as module 0 in place of the one
+//! of the system volume (B1: the trust cache of the root). m1n1's loader
+//! loads no RAM disk (T2), so the place after the SEP firmware is ours.
 //!
 //! **The boot arguments (L2e)** are those of `asahi:V1`: revision 2 with a
 //! command line of 608 bytes, as the published kernel's structure has them
@@ -63,7 +82,8 @@
 //! from its outer header); T3, the XNU source of macOS 13.5
 //! (`xnu-8796.141.3`), read for facts only, which are in factory memory:
 //! the boot arguments' revision and command line, the trust cache's place
-//! and its memory map entry, the 32 MiB blocks of the first page tables.
+//! and its memory map entry, the 32 MiB blocks of the first page tables,
+//! the RAM disk's memory map entry, its units and the `rd` argument.
 //! Nothing copied. No Apple file was read.
 
 use vmlab_hv_firmware::apple::adt::{self, Node};
@@ -91,7 +111,31 @@ pub const DEVICE_TREE: &str = "DeviceTree";
 pub const TRUST_CACHE: &str = "TrustCache";
 pub const KERNEL: &str = "Kernel-mach_header";
 pub const SEP_FIRMWARE: &str = "SEPFW";
+pub const RAMDISK: &str = "RAMDisk";
 pub const BOOT_ARGS: &str = "BootArgs";
+
+/// The argument of the command line that makes the kernel take the first
+/// memory device, the one of the `RAMDisk` region, as its root (T3).
+pub const ROOT_RAMDISK: &str = "rd=md0";
+
+/// The command line of a boot with a RAM disk root, from the command line
+/// `cmdline` of the description: with [`ROOT_RAMDISK`] added when it names
+/// no `rd`. An `rd` of another value is refused: the kernel would look for
+/// that root and leave the RAM disk alone.
+pub fn ramdisk_cmdline(cmdline: &str) -> Result<String, String> {
+    let wanted = ROOT_RAMDISK.strip_prefix("rd=").expect("an rd argument");
+    let named = cmdline
+        .split_whitespace()
+        .find_map(|argument| argument.strip_prefix("rd="));
+    match named {
+        Some(root) if root == wanted => Ok(cmdline.to_string()),
+        Some(root) => Err(format!(
+            "the command line names the root rd={root}, and a RAM disk root is {ROOT_RAMDISK}"
+        )),
+        None if cmdline.trim().is_empty() => Ok(ROOT_RAMDISK.to_string()),
+        None => Ok(format!("{} {ROOT_RAMDISK}", cmdline.trim_end())),
+    }
+}
 
 /// What the boot stage writes into RAM, and where the CPU starts.
 #[derive(Debug)]
@@ -128,14 +172,17 @@ fn set_memory_map(root: &mut Node, entries: &[(&str, u64, u64)]) -> Result<(), S
 
 /// Lay out a boot of the kernel collection `kc` with the static trust
 /// cache module `static_trust_cache` (empty for none), the SEP firmware
-/// `sep_firmware` and the tree `tree`, in
+/// `sep_firmware`, the RAM disk `ramdisk` of a RAM disk root (empty for
+/// none) and the tree `tree`, in
 /// RAM of `ram` bytes, with the command line `cmdline` and the slide
-/// `slide`.
+/// `slide`. With a RAM disk, `static_trust_cache` is the trust cache of
+/// that disk, and the command line gets [`ROOT_RAMDISK`].
 #[allow(clippy::too_many_arguments)]
 pub fn stage(
     kc: &macho::Image,
     static_trust_cache: &[u8],
     sep_firmware: &[u8],
+    ramdisk: &[u8],
     tree: &Node,
     ram: u64,
     cmdline: &str,
@@ -151,9 +198,22 @@ pub fn stage(
     let panic = panic_base(ram).ok_or("RAM has no room for the panic region")?;
     // The tree's size does not depend on the values of its memory map: lay
     // it out with zeros first, then with the addresses.
-    let names = [DEVICE_TREE, TRUST_CACHE, KERNEL, SEP_FIRMWARE, BOOT_ARGS];
+    let cmdline = if ramdisk.is_empty() {
+        cmdline.to_string()
+    } else {
+        ramdisk_cmdline(cmdline)?
+    };
+    // The tree names a RAM disk only when the boot has one.
+    let names = [
+        Some(DEVICE_TREE),
+        Some(TRUST_CACHE),
+        Some(KERNEL),
+        Some(SEP_FIRMWARE),
+        (!ramdisk.is_empty()).then_some(RAMDISK),
+        Some(BOOT_ARGS),
+    ];
     let mut filled = tree.clone();
-    let zeros: Vec<(&str, u64, u64)> = names.iter().map(|name| (*name, 0, 0)).collect();
+    let zeros: Vec<(&str, u64, u64)> = names.iter().flatten().map(|name| (*name, 0, 0)).collect();
     set_memory_map(&mut filled, &zeros)?;
     let tree_room = (adt::encode(&filled)?.len() as u64).next_multiple_of(PAGE);
 
@@ -172,20 +232,24 @@ pub fn stage(
     let trust_cache_at = tree_at + tree_room;
     let image_at = trust_cache_at + trust_cache_room;
     let sep_at = (image_at + span).next_multiple_of(PAGE);
-    let boot_args_at = (sep_at + sep_firmware.len() as u64).next_multiple_of(PAGE);
+    let ramdisk_at = (sep_at + sep_firmware.len() as u64).next_multiple_of(PAGE);
+    let boot_args_at = (ramdisk_at + ramdisk.len() as u64).next_multiple_of(PAGE);
     let top = boot_args_at + PAGE;
     if top > panic {
         return Err(format!(
             "the boot set needs RAM up to {top:#x}, past the panic region at {panic:#x}"
         ));
     }
-    let memory_map = vec![
+    let mut memory_map = vec![
         (DEVICE_TREE, tree_at, tree_room),
         (TRUST_CACHE, trust_cache_at, trust_cache.len() as u64),
         (KERNEL, image_at, 0),
         (SEP_FIRMWARE, sep_at, sep_firmware.len() as u64),
-        (BOOT_ARGS, boot_args_at, PAGE),
     ];
+    if !ramdisk.is_empty() {
+        memory_map.push((RAMDISK, ramdisk_at, ramdisk.len() as u64));
+    }
+    memory_map.push((BOOT_ARGS, boot_args_at, PAGE));
     set_memory_map(&mut filled, &memory_map)?;
     let mut tree_bytes = adt::encode(&filled)?;
     if tree_bytes.len() as u64 > tree_room {
@@ -213,7 +277,7 @@ pub fn stage(
         machine_type: 0,
         devtree: virt_base + (tree_at - phys_base),
         devtree_size: tree_size,
-        cmdline: cmdline.to_string(),
+        cmdline,
         boot_flags: 0,
         mem_size_actual: ram,
     };
@@ -228,6 +292,9 @@ pub fn stage(
     }
     if !sep_firmware.is_empty() {
         loads.push((sep_at, sep_firmware.to_vec()));
+    }
+    if !ramdisk.is_empty() {
+        loads.push((ramdisk_at, ramdisk.to_vec()));
     }
     loads.push((boot_args_at, args.encode()?));
     Ok(Stage {
