@@ -688,6 +688,7 @@ mod tests {
         assert_eq!(
             vm.child_kinds().collect::<Vec<_>>(),
             [
+                "root_ramdisk",
                 "gpu",
                 "nic",
                 "disk",
