@@ -1823,6 +1823,9 @@ impl Virt {
             return true;
         }
         if shared.mmio_bus().covers(address) {
+            if let Some(apple) = &self.apple {
+                apple.touched(address, false);
+            }
             shared.mmio_bus().read(address, data);
             return true;
         }
@@ -1849,6 +1852,9 @@ impl Virt {
             return true;
         }
         if shared.mmio_bus().covers(address) {
+            if let Some(apple) = &self.apple {
+                apple.touched(address, true);
+            }
             shared.mmio_bus().write(address, data);
             return true;
         }

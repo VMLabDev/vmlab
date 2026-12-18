@@ -1189,6 +1189,19 @@ pub mod testing {
             .with(device("sep", map::SEP, &[]))
             .with(device("pmgr", map::PMGR, &[]))
             .with(device("wdt", map::WDT, &[map::WDT_IRQ as u32]))
+            // An SPMI controller's AIC line is its second interrupt: the
+            // first is a line of its own (a made-up number).
+            .with(device("nub-spmi", map::SPMI, &[0x40, map::SPMI_IRQ as u32]))
+            .with(device(
+                "nub-spmi1",
+                map::NUB_SPMI1,
+                &[0x40, map::NUB_SPMI1_IRQ as u32],
+            ))
+            .with(device(
+                "aop-spmi1",
+                map::AOP_SPMI1,
+                &[0x40, map::AOP_SPMI1_IRQ as u32],
+            ))
             .with(device("dart-dcp", map::DCP_DART, &[]))
             .with(device("dart-disp0", map::DISP0_DART, &[]));
         for index in 0..map::I2C_COUNT {

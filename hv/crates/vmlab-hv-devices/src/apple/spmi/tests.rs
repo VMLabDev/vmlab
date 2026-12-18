@@ -145,7 +145,10 @@ fn an_absent_slave_does_not_acknowledge() {
     );
     spmi.write_register(CMD, pack(OPC_EXT_READL, 3, pmic::BOOT_STAGE, 1));
     assert_eq!(spmi.read_register(REPLY) >> 15, 0, "no parity, no ack");
-    assert_ne!(spmi.read_register(STATUS) & STATUS_RX_EMPTY, 0, "no data");
+    // The data word of the read is there all the same (T1), and reads 0.
+    assert_eq!((spmi.read_register(STATUS) >> 16) & 0xff, 1);
+    assert_eq!(spmi.read_register(REPLY), 0);
+    assert_ne!(spmi.read_register(STATUS) & STATUS_RX_EMPTY, 0);
     // m1n1's wakeup is acknowledged by the PMIC.
     spmi.write_register(
         CMD,
@@ -205,4 +208,249 @@ fn the_receive_fifo_holds_its_depth_and_drops_what_does_not_fit_whole() {
     let (mut restored, _) = controller();
     restored.restore_state(&saved).unwrap();
     assert_eq!((restored.read_register(STATUS) >> 16) & 0xff, 63);
+}
+
+// Card #2738 (phase macos-m1, MC6p): the interrupt areas, the action
+// register, the basic register forms and a controller with no slave, on
+// made-up commands.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// An interrupt line that keeps its level.
+#[derive(Default)]
+struct Line(AtomicBool);
+
+impl IrqLine for Line {
+    fn set_level(&self, high: bool) {
+        self.0.store(high, Ordering::SeqCst);
+    }
+}
+
+fn with_line(mut spmi: SpmiController) -> (SpmiController, Arc<Line>) {
+    let line = Arc::new(Line::default());
+    spmi.set_irq(line.clone());
+    (spmi, line)
+}
+
+const CONTROLLER_MASK: u64 = IRQ_MASK + 4 * CONTROLLER_WORD as u64;
+const CONTROLLER_FLAG: u64 = IRQ_FLAG + 4 * CONTROLLER_WORD as u64;
+
+#[test]
+fn a_controller_with_no_slave_answers_a_read_with_no_parity_and_its_data_words() {
+    let (mut spmi, line) = with_line(SpmiController::without_slaves("apple/spmi"));
+    assert_eq!(
+        spmi.read_register(STATUS),
+        STATUS_RX_EMPTY | STATUS_TX_EMPTY
+    );
+    // A made-up read of 6 bytes from slave 0xf: a reply word and two data
+    // words, with no parity bit and no acknowledge.
+    let (reply, data) = read(&mut spmi, OPC_EXT_READL, 0xf, 0x1234, 6);
+    assert_eq!(reply, u32::from(OPC_EXT_READL | 5) | 0xf << 8);
+    assert_eq!(data, [0; 6]);
+    assert_ne!(spmi.read_register(STATUS) & STATUS_RX_EMPTY, 0);
+    // Both read failure lines and the notify line triggered. All lines
+    // are masked at reset: the AIC line is low.
+    assert_eq!(
+        spmi.read_register(CONTROLLER_FLAG),
+        IRQ_NOTIFY | IRQ_READ_FAIL_1 | IRQ_READ_FAIL_2
+    );
+    assert!(!line.0.load(Ordering::SeqCst));
+    // Unmasking one of them raises the line, and a write of 1 to each
+    // flag lowers it.
+    spmi.write_register(CONTROLLER_MASK, IRQ_READ_FAIL_1);
+    assert_eq!(spmi.read_register(CONTROLLER_MASK), IRQ_READ_FAIL_1);
+    assert!(line.0.load(Ordering::SeqCst));
+    spmi.write_register(CONTROLLER_FLAG, IRQ_NOTIFY);
+    assert!(line.0.load(Ordering::SeqCst), "another flag");
+    spmi.write_register(CONTROLLER_FLAG, IRQ_READ_FAIL_1);
+    assert!(!line.0.load(Ordering::SeqCst));
+    assert_eq!(spmi.read_register(CONTROLLER_FLAG), IRQ_READ_FAIL_2);
+}
+
+#[test]
+fn a_command_that_no_slave_acknowledges_triggers_the_ack_failure_line() {
+    let (mut spmi, line) = with_line(SpmiController::without_slaves("apple/spmi"));
+    spmi.write_register(CONTROLLER_MASK, IRQ_ACK_FAIL);
+    let reply = write(&mut spmi, OPC_EXT_WRITEL, 0xc, 0x4321, &[1, 2, 3]);
+    assert_eq!(reply, u32::from(OPC_EXT_WRITEL | 2) | 0xc << 8);
+    assert_eq!(
+        spmi.read_register(CONTROLLER_FLAG),
+        IRQ_NOTIFY | IRQ_ACK_FAIL
+    );
+    assert!(line.0.load(Ordering::SeqCst));
+    spmi.write_register(CONTROLLER_FLAG, u32::MAX);
+    assert!(!line.0.load(Ordering::SeqCst));
+    // A wakeup with no notify bit: the failure line alone.
+    spmi.write_register(CMD, u32::from(OPC_WAKEUP) | 0xc << 8);
+    assert_eq!(spmi.read_register(REPLY) & REPLY_ACK, 0);
+    assert_eq!(spmi.read_register(CONTROLLER_FLAG), IRQ_ACK_FAIL);
+}
+
+#[test]
+fn the_notify_line_triggers_for_a_command_with_the_notify_bit_only() {
+    let (spmi, pmic) = controller();
+    let (mut spmi, line) = with_line(spmi);
+    spmi.write_register(CONTROLLER_MASK, IRQ_NOTIFY);
+    // No notify bit: the reply is there, the line is not.
+    spmi.write_register(
+        CMD,
+        u32::from(OPC_EXT_READL) | u32::from(pmic::SID) << 8 | u32::from(pmic::SOCD) << 16,
+    );
+    assert_eq!((spmi.read_register(STATUS) >> 16) & 0xff, 2);
+    assert_eq!(spmi.read_register(CONTROLLER_FLAG), 0);
+    assert!(!line.0.load(Ordering::SeqCst));
+    // With it: the line is high until the flag is cleared, whatever is
+    // read from the FIFO.
+    spmi.write_register(CMD, pack(OPC_EXT_READL, pmic::SID, pmic::SOCD, 1));
+    assert_eq!(spmi.read_register(CONTROLLER_FLAG), IRQ_NOTIFY);
+    assert!(line.0.load(Ordering::SeqCst));
+    for _ in 0..4 {
+        spmi.read_register(REPLY);
+    }
+    assert!(line.0.load(Ordering::SeqCst));
+    spmi.write_register(CONTROLLER_FLAG, IRQ_NOTIFY);
+    assert!(!line.0.load(Ordering::SeqCst));
+    // A slave that answers triggers no failure line.
+    write(&mut spmi, OPC_EXT_WRITEL, pmic::SID, pmic::SOCD, &[7]);
+    assert_eq!(spmi.read_register(CONTROLLER_FLAG), IRQ_NOTIFY);
+    assert_eq!(pmic.lock().register(pmic::SOCD), 7);
+}
+
+#[test]
+fn the_words_of_the_bus_lines_keep_their_mask_and_no_participant_triggers_one() {
+    let (mut spmi, line) = with_line(SpmiController::without_slaves("apple/spmi"));
+    for word in 0..CONTROLLER_WORD as u64 {
+        spmi.write_register(IRQ_MASK + 4 * word, 0x8000_0001 + word as u32);
+    }
+    for word in 0..CONTROLLER_WORD as u64 {
+        assert_eq!(
+            spmi.read_register(IRQ_MASK + 4 * word),
+            0x8000_0001 + word as u32
+        );
+        assert_eq!(spmi.read_register(IRQ_FLAG + 4 * word), 0);
+    }
+    assert!(!line.0.load(Ordering::SeqCst));
+    // The words after the controller's are no register of the model.
+    spmi.write_register(CONTROLLER_MASK + 4, u32::MAX);
+    assert_eq!(spmi.read_register(CONTROLLER_MASK + 4), 0);
+    assert_eq!(spmi.read_register(CONTROLLER_FLAG + 4), 0);
+    assert_eq!(spmi.read_register(0xa0), 0);
+}
+
+#[test]
+fn a_read_of_the_empty_reply_register_triggers_the_fail_line_until_a_reset() {
+    let (mut spmi, line) = with_line(SpmiController::without_slaves("apple/spmi"));
+    spmi.write_register(CONTROLLER_MASK, IRQ_FAIL);
+    assert_eq!(spmi.read_register(REPLY), 0);
+    assert_eq!(spmi.read_register(CONTROLLER_FLAG), IRQ_FAIL);
+    assert!(line.0.load(Ordering::SeqCst));
+    // A write of 1 does not clear it.
+    spmi.write_register(CONTROLLER_FLAG, u32::MAX);
+    assert_eq!(spmi.read_register(CONTROLLER_FLAG), IRQ_FAIL);
+    assert!(line.0.load(Ordering::SeqCst));
+    spmi.reset().unwrap();
+    assert_eq!(spmi.read_register(CONTROLLER_FLAG), 0);
+    assert_eq!(spmi.read_register(CONTROLLER_MASK), 0);
+    assert!(!line.0.load(Ordering::SeqCst));
+}
+
+#[test]
+fn the_action_register_clears_the_fifos_and_a_command_that_waits_for_its_data() {
+    let (mut spmi, pmic) = controller();
+    spmi.write_register(CMD, pack(OPC_EXT_READL, pmic::SID, pmic::RTC_OFFSET, 6));
+    spmi.write_register(CMD, pack(OPC_EXT_WRITEL, pmic::SID, pmic::SOCD, 8));
+    spmi.write_register(CMD, 0x0403_0201);
+    assert_eq!((spmi.read_register(STATUS) >> 16) & 0xff, 3);
+    spmi.write_register(ACTION1, ACTION1_CLEAR_FIFOS);
+    assert_eq!(
+        spmi.read_register(STATUS),
+        STATUS_RX_EMPTY | STATUS_TX_EMPTY
+    );
+    assert_eq!(spmi.read_register(ACTION1), 0);
+    // The next word is a command, not the rest of the write's data.
+    spmi.write_register(CMD, pack(OPC_EXT_READL, pmic::SID, pmic::SOCD, 1));
+    assert_eq!(
+        spmi.read_register(REPLY) & 0xff,
+        u32::from(OPC_EXT_READL),
+        "a reply of the read"
+    );
+    assert_eq!(pmic.lock().register(pmic::SOCD), 0);
+    // The flags stay: the action clears the FIFOs only.
+    assert_eq!(spmi.read_register(CONTROLLER_FLAG), IRQ_NOTIFY);
+}
+
+#[test]
+fn the_basic_forms_take_the_register_and_the_value_from_the_parameter() {
+    let (mut spmi, pmic) = controller();
+    let basic = |opcode: u8, parameter: u16| {
+        u32::from(opcode) | u32::from(pmic::SID) << 8 | CMD_NOTIFY | u32::from(parameter) << 16
+    };
+    // A register write of 0x5a to register 0x1e: no data word follows, and
+    // the reply has the register in the opcode.
+    spmi.write_register(CMD, basic(OPC_WRITE, 0x5a1e));
+    assert_eq!(
+        spmi.read_register(REPLY),
+        u32::from(OPC_WRITE | 0x1e) | u32::from(pmic::SID) << 8 | REPLY_ACK
+    );
+    assert_eq!(pmic.lock().register(0x1e), 0x5a);
+    // The opcode's own low bits do not count.
+    spmi.write_register(CMD, basic(OPC_READ | 0x03, 0x001e));
+    assert_eq!(
+        spmi.read_register(REPLY),
+        u32::from(OPC_READ | 0x1e) | u32::from(pmic::SID) << 8 | 1 << 16
+    );
+    assert_eq!(spmi.read_register(REPLY), 0x5a);
+    // The zero write: 7 bits to register 0.
+    spmi.write_register(CMD, basic(OPC_ZERO_WRITE, 0x7b00));
+    assert_eq!(
+        spmi.read_register(REPLY),
+        u32::from(OPC_ZERO_WRITE | 0x7b) | u32::from(pmic::SID) << 8 | REPLY_ACK
+    );
+    assert_eq!(pmic.lock().register(0), 0x7b);
+    assert_ne!(spmi.read_register(STATUS) & STATUS_RX_EMPTY, 0);
+}
+
+#[test]
+fn the_status_says_when_the_receive_fifo_is_full() {
+    let (mut spmi, _) = controller();
+    // 21 replies of 3 words and one of 1 word: 64 words.
+    for _ in 0..21 {
+        spmi.write_register(CMD, pack(OPC_EXT_READL, pmic::SID, pmic::RTC_OFFSET, 8));
+    }
+    assert_eq!(spmi.read_register(STATUS) & STATUS_RX_FULL, 0);
+    spmi.write_register(
+        CMD,
+        u32::from(OPC_WAKEUP) | u32::from(pmic::SID) << 8 | CMD_NOTIFY,
+    );
+    assert_eq!(
+        spmi.read_register(STATUS),
+        STATUS_RX_FULL | STATUS_TX_EMPTY | (RX_DEPTH as u32) << 16
+    );
+    spmi.read_register(REPLY);
+    assert_eq!(spmi.read_register(STATUS) & STATUS_RX_FULL, 0);
+}
+
+#[test]
+fn a_snapshot_keeps_the_interrupt_areas_and_one_from_before_them_restores() {
+    let (mut spmi, _) = with_line(SpmiController::without_slaves("apple/spmi"));
+    spmi.write_register(IRQ_MASK + 4, 0x10);
+    spmi.write_register(CONTROLLER_MASK, IRQ_ACK_FAIL);
+    spmi.write_register(CMD, u32::from(OPC_SLEEP) | 0x3 << 8);
+    let saved = spmi.save_state().unwrap();
+    let (mut restored, line) = with_line(SpmiController::without_slaves("apple/spmi"));
+    restored.restore_state(&saved).unwrap();
+    assert_eq!(restored.read_register(IRQ_MASK + 4), 0x10);
+    assert_eq!(restored.read_register(CONTROLLER_MASK), IRQ_ACK_FAIL);
+    assert_eq!(restored.read_register(CONTROLLER_FLAG), IRQ_ACK_FAIL);
+    assert!(line.0.load(Ordering::SeqCst), "the line follows the state");
+    assert_eq!((restored.read_register(STATUS) >> 16) & 0xff, 1);
+    // The state of a snapshot from before card #2738 has no interrupt
+    // areas: every line masked, none triggered.
+    restored
+        .restore_state(br#"{"pending":null,"rx":[5]}"#)
+        .unwrap();
+    assert_eq!(restored.read_register(CONTROLLER_MASK), 0);
+    assert_eq!(restored.read_register(CONTROLLER_FLAG), 0);
+    assert!(!line.0.load(Ordering::SeqCst));
+    assert_eq!(restored.read_register(REPLY), 5);
 }
