@@ -3486,7 +3486,8 @@ screen", and its codes (`U`, `K`, `P`, `V`, `MR`) are used here.
   SHA-256 `3598a840`, in `/home/vmlab/src/stc/b2737`. In the Apple M1
   machine of vmlab-hv the page prints its 42 lines, the port
   controllers go from the power state 3 to 0, the planes read 0 and the
-  DCS words read the values of row H9. The commands for zeus are in P5.
+  DCS words read the values of row H9. The commands for zeus are in P5,
+  and are not needed (Q21 = O1).
 - **F5. The operator's steps are V1 to V9:** one start of macOS 26.6 by
   the startup options without `Always Use`, the factory copies the boot
   object, one visit to the stub's Recovery with one `kmutil
@@ -3494,6 +3495,14 @@ screen", and its codes (`U`, `K`, `P`, `V`, `MR`) are used here.
   may be sent as an image because the page holds offsets and register
   values only. A second photo with the cable in the other port helps
   the cause.
+- **F6. V1 and V2 are done, by the overseer and not by this card**
+  (mail 1855). The Mac is in macOS 26.6 again. The build of F4, SHA-256
+  `3598a840e4a50cfa10329ac2c4d46fa7388454fa8ba309e73b7dda8e61ce20f4`,
+  is on the Mac at `/Users/Shared/m1n1-screen.bin` and at the root of
+  the volume `m1n1 proxy - Data`, both hashes checked. The stub's
+  System volume is read-only from macOS, so V5 names the copy on the
+  stub's Data volume. FileVault is off. The overseer gives the operator
+  V3 to V9, and the photo goes into card #2730.
 
 ## The rows (HM4)
 
@@ -3518,7 +3527,8 @@ the repo, the card or the session.
 
 ## Questions for the operator (MC6o)
 
-- **Q21. Who builds and copies the boot object.** O1: the factory
+- **Q21. Who builds and copies the boot object. Decided: O1** (the
+  overseer, mail 1855, see F6). O1: the factory
   copies the helios build of F4 to the Mac in V2 (helios and m1 are
   both connections of the factory). O2: a worker with a lease of zeus
   builds it there first with the commands of P5, as the card asked.

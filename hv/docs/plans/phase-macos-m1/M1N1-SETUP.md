@@ -44,7 +44,8 @@ Mac, and no byte of an Apple file.
 - **After S5 (card #2737):** m1n1 runs on the Mac, and its USB device
   does not show on zeus. The cause is not named by the texts. The
   reading goes over the Mac's screen: "The USB fault, and the reading on
-  the screen", with the steps V1 to V9.
+  the screen", with the steps V1 to V9. V1 and V2 are done: the page
+  build is on the Mac (Q21 = O1). V3 to V9 are the operator's.
 
 ## What the Mac has (MP)
 
@@ -372,8 +373,9 @@ of the cause, why no newer m1n1 is the fix, and how the reading of card
 fact of the fault), `K` (a candidate cause), `P` (a fact of the screen
 page) and `V` (a step of the next visit). The facts of the Mac's screen
 and of zeus are the operator's (mail 1846, through the overseer). This
-card did not use m1 or zeus: the Mac is in m1n1 and has no ssh, and the
-worker had no lease of zeus.
+card did not use m1 or zeus: in its first pass the Mac was in m1n1 with
+no ssh, and the worker had no lease of zeus. The Mac was then started
+into macOS 26.6 again, and the overseer did V2 (mail 1855).
 
 ### What was seen (U)
 
@@ -549,37 +551,37 @@ value.
   ```
 
   (*not run*. The two variables name the toolchain of MZ2, whose folder
-  names are an assumption.) Either build serves. Its SHA-256 goes into
-  the worklog of the card that copies it.
+  names are an assumption.) **Decided, Q21 = O1** (the overseer, mail
+  1855): the build of helios is the boot object, and the build on zeus
+  is not needed.
 
 ### The steps of the next visit (V)
 
-The Mac sits in m1n1 with no network, so the new boot object needs one
-start of macOS 26.6 to reach the Mac, and then one visit to the stub's
-Recovery. Nothing here changes the startup disk: the stub stays it.
+The Mac sat in m1n1 with no network, so the new boot object needed one
+start of macOS 26.6 to reach the Mac (V1 and V2, done), and now needs one
+visit to the stub's Recovery (V3 to V9, the operator's, which the
+overseer gives them). Nothing here changes the startup disk: the stub
+stays it. The photo of V7 goes into card #2730.
 
-- **V1. Start macOS 26.6 once** (the operator). Hold the power button 10
+- **V1. Start macOS 26.6 once** (the operator). **Done.** Hold the power button 10
   seconds until the Mac is off. Press and hold it until `Loading startup
   options`. Select `Macintosh HD` and click `Continue`. Do not hold
   Option and do not click `Always Use`: the stub must stay the startup
   disk for V4. Log in. Tell the leader.
-- **V2. Copy the boot object** (the factory, over the connection `m1`,
-  as root, which the overseer allowed for #2732). Copy `m1n1.bin` of P5
-  to `/Users/vmlab/m1n1-stub/m1n1-screen.bin` and check its SHA-256.
-  Then put it on the stub's System volume, beside the boot object of S4:
+- **V2. Copy the boot object** (the factory). **Done** by the overseer
+  (mail 1855, Q21 = O1), not by this card. `m1n1.bin` of P5, the build
+  of helios, SHA-256
+  `3598a840e4a50cfa10329ac2c4d46fa7388454fa8ba309e73b7dda8e61ce20f4`,
+  is on the Mac in two places, each with its hash checked:
 
-  ```
-  sudo diskutil mount "m1n1 proxy"
-  sudo mount -u -w "/Volumes/m1n1 proxy"
-  sudo cp /Users/vmlab/m1n1-stub/m1n1-screen.bin \
-      "/Volumes/m1n1 proxy/Finish Installation.app/Contents/Resources/boot-screen.bin"
-  ```
+  1. `/Users/Shared/m1n1-screen.bin`, on the Data volume of macOS 26.6.
+  2. `m1n1-screen.bin` at the root of the volume `m1n1 proxy - Data`,
+     the stub's Data volume.
 
-  (*not tested*: the installer wrote that folder from macOS at S1, and
-  its second step makes the volume writable with the same `mount`
-  command.) If the copy fails, the operator copies
-  `m1n1-screen.bin` to a USB stick in the Finder instead, and V5 names
-  the stick's path.
+  The stub's System volume `m1n1 proxy` is read-only from macOS, so the
+  copy beside the boot object of S4, which the first text of this step
+  planned with `mount -u -w`, was not made. FileVault is off, so both
+  copies can be read from Recovery without a volume password.
 - **V3. Shut the Mac down** (the operator): Apple menu, Shut Down. Wait
   25 seconds after the screen goes dark. Leave the charger on, and plug
   the cable to zeus into the port nearest the hinge.
@@ -590,14 +592,21 @@ Recovery. Nothing here changes the startup disk: the stub stays it.
 - **V5. Name the new boot object.** In Terminal:
 
   ```
-  cd "/Volumes/m1n1 proxy/Finish Installation.app/Contents/Resources"
-  kmutil configure-boot -c boot-screen.bin --raw --entry-point 2048 \
-      --lowest-virtual-address 0 -v "/Volumes/m1n1 proxy"
+  diskutil mount "m1n1 proxy - Data"
+  kmutil configure-boot -c "/Volumes/m1n1 proxy - Data/m1n1-screen.bin" \
+      --raw --entry-point 2048 --lowest-virtual-address 0 \
+      -v "/Volumes/m1n1 proxy"
   ```
 
-  If the folder is not there, run `diskutil mount "m1n1 proxy"` first.
-  With the stick of V2, the `-c` argument is
-  `/Volumes/<the stick>/m1n1-screen.bin`. Give the name and the password
+  (*not tested*: the path under which Recovery mounts the stub's Data
+  volume is an assumption. `diskutil mount` prints it, and `ls
+  /Volumes` shows it.) If the file is not there, the second copy of V2
+  is on the Data volume of macOS 26.6: `ls /Volumes` names it (`Data`
+  or `Macintosh HD - Data`), and the `-c` argument is
+  `/Volumes/<that name>/Users/Shared/m1n1-screen.bin`. If the volume
+  `m1n1 proxy` is not under `/Volumes`, run `diskutil mount "m1n1
+  proxy"` first.
+  Give the name and the password
   when it asks. It is the command of S4 with another file, for the stub
   only. If `kmutil` says that this is not the paired recoveryOS or not
   1TR, shut down and do V4 again in one long press. If that fails
@@ -632,8 +641,9 @@ Recovery. Nothing here changes the startup disk: the stub stays it.
 
 - **MR6. The page build has not run on a Mac.** It ran in the model
   (P4). If the Mac shows no page, m1n1's text, or a black screen, V1
-  brings macOS 26.6 back, and the boot object of S4 (`boot.bin`, in the
-  same folder) can be named again with the command of V5.
+  brings macOS 26.6 back, and the boot object of S4 (`boot.bin`, in
+  `/Volumes/m1n1 proxy/Finish Installation.app/Contents/Resources`) can
+  be named again with the command of S4.
 - **MR7. The reading has the limit of MR2:** it is the state that iBoot
   leaves for a boot object that is not a kernel.
 - **MR8. The two reads of the port controllers add I2C traffic before
