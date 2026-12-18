@@ -798,6 +798,17 @@ pub fn gpu_regions(ram: u64) -> Option<agx::Regions> {
     })
 }
 
+/// The GPU's UAT regions of the machine `desc` in RAM of `ram` bytes: under
+/// a macOS kernel collection the regions that the boot stage keeps for
+/// that kernel ([`IbootMemory`], GPU YC2, card #2765), which the fills of
+/// V3w name in the user's tree, and else those of [`gpu_regions`].
+pub fn agx_regions(desc: &MachineDescription, ram: u64) -> Option<agx::Regions> {
+    match desc.boot {
+        Boot::AppleKernelCollection { .. } => Some(IbootMemory::of(ram)?.agx_regions()),
+        _ => gpu_regions(ram),
+    }
+}
+
 /// The GPU's operating points in the ADT's `perf-states` (GF2): each a
 /// frequency in Hz and a voltage in mV, of vmlab-hv's own (V3). m1n1 needs
 /// seven in one table on the T8103 and writes them into the Linux tree's
@@ -976,6 +987,12 @@ pub const TABLE_REGIONS: [(u64, &str, usize, u64); 6] = [
 /// The pages of the entry `SMKD` of `pmap-io-ranges` (read on the J293).
 pub const SMKD_PAGES: u64 = 16;
 
+/// The pages of the first segment of the GPU coprocessor's firmware, as
+/// `segment-ranges` of `/arm-io/gfx-asc` names it (GPU YC2, card #2765;
+/// read on the J293). No Apple firmware runs (KX2), so the region is
+/// reserved and zeros.
+pub const GPU_FIRMWARE_PAGES: u64 = 19;
+
 /// What the boot stage of a macOS kernel collection keeps below the panic
 /// region, outside `mem_size`, where iBoot keeps what it hands to the
 /// kernel by name (card #2757, MC6v): a value (ADR-0003). From its base
@@ -989,7 +1006,10 @@ pub const SMKD_PAGES: u64 = 16;
 ///   the J274's tree, points at the second page, a table of pages. The
 ///   two are the tables that `l2-tt-<n>` counts. The rest of a region is
 ///   free tables, zeros;
-/// - the five regions of the entries `GUAT`, zeros.
+/// - the five regions of the entries `GUAT`, zeros: the GPU's regions
+///   that the fills of V3w name on `/arm-io/sgx` (GPU YC2, card #2765);
+/// - the region of the first segment of the GPU coprocessor's firmware
+///   (V3x), zeros and in no entry of `pmap-io-ranges`, as on the J293.
 ///
 /// The sizes and the order of the entries are read on the J293. Every
 /// address is ours.
@@ -1004,6 +1024,9 @@ pub struct IbootMemory {
     /// The regions of the GPU, in the order of the entries: address, size
     /// and attributes.
     pub gpu: Vec<(u64, u64, u32)>,
+    /// The first segment of the GPU coprocessor's firmware: its address
+    /// and its size (V3x).
+    pub gpu_firmware: (u64, u64),
 }
 
 impl IbootMemory {
@@ -1017,8 +1040,10 @@ impl IbootMemory {
                 _ => None,
             });
         let table_pages: u64 = TABLE_REGIONS.iter().map(|(.., pages)| pages).sum();
-        let pages =
-            SMKD_PAGES + table_pages + gpu_pages.clone().map(|(pages, _)| pages).sum::<u64>();
+        let pages = SMKD_PAGES
+            + table_pages
+            + gpu_pages.clone().map(|(pages, _)| pages).sum::<u64>()
+            + GPU_FIRMWARE_PAGES;
         let base = panic_base(ram)?.checked_sub(pages * PAGE)?;
         if base < map::RAM {
             return None;
@@ -1038,12 +1063,43 @@ impl IbootMemory {
         let gpu = gpu_pages
             .map(|(pages, wimg)| (take(pages), pages * PAGE, wimg))
             .collect();
+        let gpu_firmware = (take(GPU_FIRMWARE_PAGES), GPU_FIRMWARE_PAGES * PAGE);
         Some(Self {
             base,
             smkd,
             regions,
             gpu,
+            gpu_firmware,
         })
+    }
+
+    /// The GPU's regions as the fills of V3w name them on `/arm-io/sgx`:
+    /// the address and the size of each, in the order of
+    /// [`macos_tree::GPU_REGIONS`], which is the order of the `GUAT`
+    /// entries.
+    pub fn gpu_regions(&self) -> Vec<(u64, u64)> {
+        self.gpu
+            .iter()
+            .map(|(address, size, _)| (*address, *size))
+            .collect()
+    }
+
+    /// The three UAT regions that the GPU's model reads (GF2), where a
+    /// macOS kernel finds them: the handoff, the kernel's tables and the
+    /// context table, by their places in [`macos_tree::GPU_REGIONS`].
+    pub fn agx_regions(&self) -> agx::Regions {
+        let at = |name: &str| {
+            let index = macos_tree::GPU_REGIONS
+                .iter()
+                .position(|region| *region == name)
+                .expect("a region of the table");
+            self.gpu[index].0
+        };
+        agx::Regions {
+            handoff: at("gfx-handoff"),
+            pagetables: at("gfx-shared-region"),
+            ttbs: at("gpu-region"),
+        }
     }
 
     /// The regions as the fills of V3u name them on the DARTs' nodes.
@@ -2247,7 +2303,7 @@ pub fn tree(desc: &MachineDescription) -> Node {
         arm_io
     };
     // The GPU of card GZ2, with its regions below the display memory.
-    let arm_io = match gpu_regions(ram).filter(|_| has_agx(desc)) {
+    let arm_io = match agx_regions(desc, ram).filter(|_| has_agx(desc)) {
         Some(regions) => arm_io.with(sgx_node(regions)),
         None => arm_io,
     };
@@ -2792,6 +2848,7 @@ fn user_tree(
     let iboot = IbootMemory::of(ram)
         .ok_or_else(|| failed("RAM has no room for the boot stage's regions".into()))?;
     let (pt_regions, io_ranges) = (iboot.pt_regions(), iboot.io_ranges());
+    let gpu_regions = iboot.gpu_regions();
     let inputs = macos_tree::Inputs {
         ram_base: map::RAM,
         ram_size: ram,
@@ -2802,6 +2859,8 @@ fn user_tree(
         panic_region: (panic, PANIC_SIZE),
         pt_regions: &pt_regions,
         io_ranges: &io_ranges,
+        gpu_regions: &gpu_regions,
+        gpu_firmware: iboot.gpu_firmware,
         seed,
     };
     let filled = macos_tree::fill(&foreign, &inputs).map_err(failed)?;
@@ -3727,7 +3786,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let mut gpu_asc = None;
     let mut gpu_watch = None;
     if has_agx(desc) {
-        let regions = gpu_regions(ram_size)
+        // Under a macOS kernel collection the regions are the boot
+        // stage's own for that kernel (GPU YC2, card #2765).
+        let regions = agx_regions(desc, ram_size)
             .ok_or_else(|| invalid("RAM has no room for the GPU's regions"))?;
         let id = format!("apple/agx@{:x}", map::GPU_ASC);
         // The host renderer of GZ5 on the render node of the host pick

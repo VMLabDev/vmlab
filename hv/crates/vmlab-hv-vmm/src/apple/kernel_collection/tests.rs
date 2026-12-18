@@ -820,7 +820,32 @@ fn the_display_darts_hold_the_tables_that_the_tree_names() {
         assert_eq!((*address, *size), (at, pages * PAGE));
         at += size;
     }
+    // The first segment of the GPU coprocessor's firmware (V3x), 19 pages
+    // read on the J293, and in no entry of `pmap-io-ranges`.
+    assert_eq!(iboot.gpu_firmware, (at, 19 * PAGE));
+    at += iboot.gpu_firmware.1;
+    assert!(
+        iboot
+            .io_ranges()
+            .iter()
+            .all(|range| range.address + range.length <= iboot.gpu_firmware.0)
+    );
     assert_eq!(at, panic);
+    // The three regions that the GPU's model reads are the tree's
+    // `gfx-handoff`, `gfx-shared-region` and `gpu-region` (V3w).
+    let regions = iboot.agx_regions();
+    assert_eq!(
+        (regions.ttbs, regions.pagetables, regions.handoff),
+        (iboot.gpu[0].0, iboot.gpu[1].0, iboot.gpu[3].0)
+    );
+    assert_eq!(
+        iboot.gpu_regions(),
+        iboot
+            .gpu
+            .iter()
+            .map(|(address, size, _)| (*address, *size))
+            .collect::<Vec<_>>()
+    );
 
     // The tree: a made-up one with the four DARTs and two entries of its
     // own in `pmap-io-ranges`.
