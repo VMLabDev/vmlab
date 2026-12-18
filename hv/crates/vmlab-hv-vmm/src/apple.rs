@@ -485,6 +485,17 @@ pub mod map {
     pub const DCP_DART: u64 = 0x2_3130_c000;
     pub const DISP0_DART: u64 = 0x2_3130_4000;
     pub const DISP_DART_IRQ: usize = 445;
+    /// The two DARTs of the external display (card #2757, MC6v):
+    /// `dart-dispext0` and `dart-dcpext` of the J274's tree, on one AIC
+    /// interrupt. The addresses are the first `reg` of the two nodes, and
+    /// the interrupt is **read on the J293** (`interrupts` of both nodes).
+    pub const DISPEXT0_DART: u64 = 0x2_7130_4000;
+    pub const DCPEXT_DART: u64 = 0x2_7130_c000;
+    pub const DISPEXT_DART_IRQ: usize = 481;
+    /// The page of a CPU's block that the entry `CPMU` of
+    /// `pmap-io-ranges` names, below the CPU's implementation registers
+    /// (read on the J293).
+    pub const CPU_PMU_BELOW_IMPL: u64 = 0x2_0000;
 }
 
 /// The power states of `pmgr` that the ADT's power manager tables name for
@@ -899,6 +910,181 @@ impl DisplayMemory {
             loads.push((l2, second));
         }
         loads
+    }
+}
+
+/// The streams of the display's four DARTs for which iBoot keeps a region
+/// of page tables, as a macOS kernel finds them (card #2757, MC6v): the
+/// DART, the path of its node, the stream and the pages of the region.
+/// **Read on the J293** (`pt-region-<n>` of the four nodes): which node
+/// has which stream, and 10 pages for a stream 0 and 2 for a stream 4.
+/// The order is the order of the six `CARV` entries of the J293's
+/// `pmap-io-ranges`.
+pub const TABLE_REGIONS: [(u64, &str, usize, u64); 6] = [
+    (map::DCP_DART, "/arm-io/dart-dcp", 0, 10),
+    (map::DISP0_DART, "/arm-io/dart-disp0", 0, 10),
+    (map::DISP0_DART, "/arm-io/dart-disp0", 4, 2),
+    (map::DCPEXT_DART, "/arm-io/dart-dcpext", 0, 10),
+    (map::DISPEXT0_DART, "/arm-io/dart-dispext0", 0, 10),
+    (map::DISPEXT0_DART, "/arm-io/dart-dispext0", 4, 2),
+];
+
+/// The pages of the entry `SMKD` of `pmap-io-ranges` (read on the J293).
+pub const SMKD_PAGES: u64 = 16;
+
+/// What the boot stage of a macOS kernel collection keeps below the panic
+/// region, outside `mem_size`, where iBoot keeps what it hands to the
+/// kernel by name (card #2757, MC6v): a value (ADR-0003). From its base
+/// up:
+///
+/// - the region of the entry `SMKD`, zeros;
+/// - the six regions of page tables. The first page of a region is the
+///   table that TTBR 0 of its stream points at (mark TR: the 13.5 kernel
+///   reads TTBR 0 of a stream and panics when it is not the address of
+///   `l2-tt-<n>`), and its entry for the DART's `vm-base`, which is 0 in
+///   the J274's tree, points at the second page, a table of pages. The
+///   two are the tables that `l2-tt-<n>` counts. The rest of a region is
+///   free tables, zeros;
+/// - the five regions of the entries `GUAT`, zeros.
+///
+/// The sizes and the order of the entries are read on the J293. Every
+/// address is ours.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IbootMemory {
+    /// The first byte the boot stage keeps: the end of `mem_size`.
+    pub base: u64,
+    /// The region of `SMKD`: its address and its size.
+    pub smkd: (u64, u64),
+    /// The region of each stream: its first address and its last plus one.
+    pub regions: [(u64, u64); TABLE_REGIONS.len()],
+    /// The regions of the GPU, in the order of the entries: address, size
+    /// and attributes.
+    pub gpu: Vec<(u64, u64, u32)>,
+}
+
+impl IbootMemory {
+    /// The layout in RAM of `ram` bytes, below its panic region.
+    pub fn of(ram: u64) -> Option<Self> {
+        use macos_tree::IbootRange;
+        let gpu_pages = macos_tree::IBOOT_IO_RANGES
+            .iter()
+            .filter_map(|(_, kind)| match kind {
+                IbootRange::Gpu(pages, wimg) => Some((*pages, *wimg)),
+                _ => None,
+            });
+        let table_pages: u64 = TABLE_REGIONS.iter().map(|(.., pages)| pages).sum();
+        let pages =
+            SMKD_PAGES + table_pages + gpu_pages.clone().map(|(pages, _)| pages).sum::<u64>();
+        let base = panic_base(ram)?.checked_sub(pages * PAGE)?;
+        if base < map::RAM {
+            return None;
+        }
+        let mut at = base;
+        let mut take = |pages: u64| {
+            let start = at;
+            at += pages * PAGE;
+            start
+        };
+        let smkd = (take(SMKD_PAGES), SMKD_PAGES * PAGE);
+        let regions = std::array::from_fn(|n| {
+            let pages = TABLE_REGIONS[n].3;
+            let start = take(pages);
+            (start, start + pages * PAGE)
+        });
+        let gpu = gpu_pages
+            .map(|(pages, wimg)| (take(pages), pages * PAGE, wimg))
+            .collect();
+        Some(Self {
+            base,
+            smkd,
+            regions,
+            gpu,
+        })
+    }
+
+    /// The regions as the fills of V3u name them on the DARTs' nodes.
+    pub fn pt_regions(&self) -> Vec<macos_tree::PtRegion> {
+        TABLE_REGIONS
+            .iter()
+            .zip(&self.regions)
+            .map(
+                |((_, node, stream, _), (start, end))| macos_tree::PtRegion {
+                    node,
+                    stream: *stream as u32,
+                    start: *start,
+                    end: *end,
+                },
+            )
+            .collect()
+    }
+
+    /// The 28 entries that the fills of V3v add to `pmap-io-ranges`, in
+    /// the order of [`macos_tree::IBOOT_IO_RANGES`], with our addresses.
+    pub fn io_ranges(&self) -> Vec<macos_tree::IoRange> {
+        use macos_tree::{IbootRange, IoRange, io_range};
+        let (mut reset, mut pmu, mut gpu) = (0, 0, self.gpu.iter());
+        macos_tree::IBOOT_IO_RANGES
+            .iter()
+            .map(|(signature, kind)| {
+                let (address, length, wimg) = match kind {
+                    IbootRange::ResetVector => {
+                        reset += 1;
+                        (cpu_impl(reset - 1), PAGE, io_range::DEVICE)
+                    }
+                    IbootRange::CpuPmu => {
+                        pmu += 1;
+                        (
+                            cpu_impl(pmu - 1) - map::CPU_PMU_BELOW_IMPL,
+                            PAGE,
+                            io_range::DEVICE,
+                        )
+                    }
+                    IbootRange::Smkd => (self.smkd.0, self.smkd.1, io_range::SMKD),
+                    IbootRange::DisplayTables(n) => {
+                        let (start, end) = self.regions[*n];
+                        // The DCP's streams have the plain attribute, the
+                        // display's streams the display's.
+                        let wimg = match TABLE_REGIONS[*n].0 {
+                            map::DCP_DART | map::DCPEXT_DART => io_range::CARVEOUT,
+                            _ => io_range::CARVEOUT_DISPLAY,
+                        };
+                        (start, end - start, wimg)
+                    }
+                    IbootRange::Gpu(..) => *gpu.next().expect("a region for each GUAT entry"),
+                };
+                IoRange {
+                    address,
+                    length,
+                    wimg,
+                    signature: **signature,
+                }
+            })
+            .collect()
+    }
+
+    /// The TTBR 0 that the boot stage leaves in each stream of the DART
+    /// at `dart`: the first table of the stream's region.
+    pub fn boot_streams(&self, dart: u64) -> Vec<(usize, u32)> {
+        TABLE_REGIONS
+            .iter()
+            .zip(&self.regions)
+            .filter(|((base, ..), _)| *base == dart)
+            .map(|((_, _, stream, _), (start, _))| (*stream, dart::ttbr(*start)))
+            .collect()
+    }
+
+    /// The memory as the boot stage writes it at every power-on: zeros
+    /// from the base to the panic region, and in the first table of each
+    /// region the entry of bus address 0, which points at the region's
+    /// second table.
+    pub fn loads(&self, ram: u64) -> Vec<(u64, Vec<u8>)> {
+        let end = panic_base(ram).expect("the layout has a panic region");
+        let mut bytes = vec![0u8; (end - self.base) as usize];
+        for (start, _) in &self.regions {
+            let table = (start - self.base) as usize;
+            bytes[table..table + 8].copy_from_slice(&dart::pte(start + PAGE).to_le_bytes());
+        }
+        vec![(self.base, bytes)]
     }
 }
 
@@ -2552,6 +2738,9 @@ fn user_tree(
         .ok_or_else(|| failed("RAM has no room for the framebuffer".into()))?;
     let panic =
         panic_base(ram).ok_or_else(|| failed("RAM has no room for the panic region".into()))?;
+    let iboot = IbootMemory::of(ram)
+        .ok_or_else(|| failed("RAM has no room for the boot stage's regions".into()))?;
+    let (pt_regions, io_ranges) = (iboot.pt_regions(), iboot.io_ranges());
     let inputs = macos_tree::Inputs {
         ram_base: map::RAM,
         ram_size: ram,
@@ -2560,6 +2749,8 @@ fn user_tree(
         ethernet0: ethernet_nic(desc).and_then(|nic| parse_mac(&nic.mac).ok()),
         framebuffer: (framebuffer, FB_SIZE),
         panic_region: (panic, PANIC_SIZE),
+        pt_regions: &pt_regions,
+        io_ranges: &io_ranges,
         seed,
     };
     let filled = macos_tree::fill(&foreign, &inputs).map_err(failed)?;
@@ -2613,34 +2804,54 @@ pub fn build(desc: &MachineDescription, paused: bool) -> Result<Vm, VmmError> {
 /// of `dcp_dart` (card Z24, I4, I9). The DCP comes back with a reader of
 /// stream 0 of `disp0_dart`, through which the display reads the surfaces
 /// of its swaps (card Z26).
+///
+/// The two DARTs of the external display are beside them on their own
+/// shared interrupt (card #2757, MC6v). With `iboot`, the boot of a macOS
+/// kernel collection, all four translate the streams of [`TABLE_REGIONS`]
+/// through the tables of [`IbootMemory`] from power-on. Without it the
+/// external pair translates nothing: the m1n1 path's tree does not name
+/// it.
 fn display_parts(
     ram: &GuestRam,
     aic: &Arc<Mutex<Aic>>,
     ram_size: u64,
+    iboot: Option<&IbootMemory>,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
 ) -> Result<(Arc<Mutex<Asc>>, vmlab_hv_devices::apple::iomfb::DmaRead), VmmError> {
     let memory = DisplayMemory::of(ram_size)
         .ok_or_else(|| invalid("RAM has no room for the display memory"))?;
-    let shared = Arc::new(SharedLine {
-        line: Aic::irq_line(aic, map::DISP_DART_IRQ),
-        high: Mutex::new(0),
-    });
-    let mut darts = [map::DCP_DART, map::DISP0_DART]
+    let shared = |irq: usize| {
+        Arc::new(SharedLine {
+            line: Aic::irq_line(aic, irq),
+            high: Mutex::new(0),
+        })
+    };
+    let lines = [shared(map::DISP_DART_IRQ), shared(map::DISPEXT_DART_IRQ)];
+    const DARTS: [u64; 4] = [
+        map::DCP_DART,
+        map::DISP0_DART,
+        map::DCPEXT_DART,
+        map::DISPEXT0_DART,
+    ];
+    let mut darts = DARTS
         .into_iter()
         .enumerate()
         .map(|(n, base)| {
             let mut dart = Dart::new(format!("apple/dart@{base:x}"), ram.device_mem.clone(), true);
             dart.set_irq(Arc::new(SharedInput {
-                shared: shared.clone(),
-                bit: 1 << n,
+                shared: lines[n / 2].clone(),
+                bit: 1 << (n % 2),
             }));
-            let streams: Vec<(usize, u32)> = DISPLAY_STREAMS
-                .iter()
-                .enumerate()
-                .filter(|(_, (dart, _))| *dart == base)
-                .map(|(stream, (_, sid))| (*sid, dart::ttbr(memory.l1(stream))))
-                .collect();
+            let streams: Vec<(usize, u32)> = match iboot {
+                Some(iboot) => iboot.boot_streams(base),
+                None => DISPLAY_STREAMS
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (dart, _))| *dart == base)
+                    .map(|(stream, (_, sid))| (*sid, dart::ttbr(memory.l1(stream))))
+                    .collect(),
+            };
             dart.set_boot_streams(&streams);
             dart
         })
@@ -2662,10 +2873,7 @@ fn display_parts(
             use vm_memory::{Bytes, GuestAddress};
             surfaces.read_slice(bytes, GuestAddress(iova)).is_ok()
         });
-    for (base, dart) in [map::DCP_DART, map::DISP0_DART]
-        .into_iter()
-        .zip(darts.drain(..))
-    {
+    for (base, dart) in DARTS.into_iter().zip(darts.drain(..)) {
         let dart = Arc::new(Mutex::new(dart));
         place(base, dart::SIZE, dart.clone())?;
         files.push(dart);
@@ -3288,7 +3496,23 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // the DCP among the files, so that a restore has the tables when the
     // coprocessor writes again.
     let mut display_files = Vec::new();
-    let (dcp, surfaces) = display_parts(&ram, &aic, ram_size, &mut place, &mut display_files)?;
+    // Under a macOS kernel collection the four DARTs hold what iBoot
+    // leaves for that kernel (card #2757, MC6v).
+    let iboot = match desc.boot {
+        Boot::AppleKernelCollection { .. } => Some(
+            IbootMemory::of(ram_size)
+                .ok_or_else(|| invalid("RAM has no room for the boot stage's regions"))?,
+        ),
+        _ => None,
+    };
+    let (dcp, surfaces) = display_parts(
+        &ram,
+        &aic,
+        ram_size,
+        iboot.as_ref(),
+        &mut place,
+        &mut display_files,
+    )?;
 
     // The CPU implementation registers of each CPU (H8). The reset address
     // of every CPU is the page of the entry, locked (B5, card #2755).

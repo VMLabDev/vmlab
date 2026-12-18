@@ -145,9 +145,14 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
         assert_eq!(args.devtree, args.virt_base + (REGION - map::RAM));
         assert_eq!(u64::from(args.devtree_size), tree_size);
         assert_eq!(args.top_of_kernel_data, args_at + PAGE);
-        assert_eq!(args.mem_size, panic_base(RAM).unwrap() - map::RAM);
+        // `mem_size` ends where the boot stage's regions start, below the
+        // panic region (card #2757).
+        let panic_base = crate::apple::panic_base(RAM).unwrap();
+        let kept = crate::apple::IbootMemory::of(RAM).unwrap().base;
+        assert_eq!(args.mem_size, kept - map::RAM);
+        assert!(kept < panic_base);
         assert_eq!(
-            panic_base(RAM).unwrap() + crate::apple::PANIC_SIZE,
+            panic_base + crate::apple::PANIC_SIZE,
             framebuffer_base(RAM).unwrap()
         );
         assert_eq!(args.mem_size_actual, RAM);
@@ -279,7 +284,7 @@ fn a_ramdisk_root_is_a_region_with_its_entry_its_argument_and_its_trust_cache() 
     // A RAM disk past the RAM is refused by the layout.
     let huge = vec![0; 64 << 20];
     let error = super::stage(&kc.image, &trust, &sep, &huge, &tree, 64 << 20, "", 0).unwrap_err();
-    assert!(error.contains("past the panic region"), "{error}");
+    assert!(error.contains("past the boot stage's regions"), "{error}");
     // A command line that names another root is refused.
     let error =
         super::stage(&kc.image, &trust, &sep, &disk, &tree, RAM, "rd=disk0", 0).unwrap_err();
@@ -458,7 +463,7 @@ fn a_slide_off_its_steps_and_a_set_past_ram_are_refused() {
     }
     let huge = vec![0; 64 << 20];
     let error = stage(&kc.image, &huge, &[], &[], &tree, 64 << 20, "", 0).unwrap_err();
-    assert!(error.contains("past the panic region"), "{error}");
+    assert!(error.contains("past the boot stage's regions"), "{error}");
     let long = "x".repeat(boot_args::CMDLINE_LEN);
     assert!(stage(&kc.image, &[], &[], &[], &tree, RAM, &long, 0).is_err());
 }
@@ -780,4 +785,207 @@ fn the_trace_regions_are_the_segments_at_their_slid_addresses() {
         assert_eq!(regions[2].start, regions[1].end);
         assert_eq!(regions[2].end - regions[2].start, 2 * PAGE);
     }
+}
+
+/// Card #2757 (MC6v): what iBoot leaves for the display's four DARTs. The
+/// boot stage keeps its regions outside `mem_size` and writes the tables,
+/// the tree names each region on its DART's node and all 28 entries in
+/// `pmap-io-ranges`, none of them inside the memory that the kernel
+/// manages (T3, `pmap_data.c`), and each DART holds the first table of a
+/// stream's region in TTBR 0, translating and not locked.
+#[test]
+fn the_display_darts_hold_the_tables_that_the_tree_names() {
+    use super::super::macos_tree::{self, IO_RANGE_SIZE, testing as tree};
+    use super::super::{IbootMemory, TABLE_REGIONS, cpu_impl, panic_base};
+    use vm_memory::{Bytes, GuestAddress};
+    use vmlab_hv_devices::apple::dart;
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path(), "apple-m1");
+    let iboot = IbootMemory::of(RAM).unwrap();
+    let panic = panic_base(RAM).unwrap();
+
+    // The layout: page-aligned regions that follow each other from the
+    // base to the panic region, with the sizes read on the J293.
+    assert_eq!(iboot.smkd, (iboot.base, 16 * PAGE));
+    let mut at = iboot.base + 16 * PAGE;
+    for ((_, _, _, pages), (start, end)) in TABLE_REGIONS.iter().zip(&iboot.regions) {
+        assert_eq!((*start, *end), (at, at + pages * PAGE));
+        at = *end;
+    }
+    assert_eq!(
+        TABLE_REGIONS.map(|(.., pages)| pages),
+        [10, 10, 2, 10, 10, 2]
+    );
+    for ((address, size, _), pages) in iboot.gpu.iter().zip([1, 16, 1, 1, 69]) {
+        assert_eq!((*address, *size), (at, pages * PAGE));
+        at += size;
+    }
+    assert_eq!(at, panic);
+
+    // The tree: a made-up one with the four DARTs and two entries of its
+    // own in `pmap-io-ranges`.
+    let mut foreign = tree::made_up_tree();
+    let arm_io = foreign.root.at_mut("/arm-io").unwrap();
+    for (name, base) in [
+        ("dart-dispext0", map::DISPEXT0_DART),
+        ("dart-dcpext", map::DCPEXT_DART),
+    ] {
+        arm_io.children.push(tree::device(name, base, &[]));
+    }
+    let own = [0x5au8; 2 * IO_RANGE_SIZE];
+    foreign
+        .root
+        .at_mut("/defaults")
+        .unwrap()
+        .set(macos_tree::IO_RANGES_NAME, own.to_vec());
+    let path = dir.path().join("device-tree");
+    let bytes = adt::encode_foreign(&foreign).unwrap();
+    std::fs::write(&path, testing::im4p("dtre", &bytes, None)).unwrap();
+    let mut set = files(dir.path());
+    set.device_tree = Some(Box::leak(path.clone().into_boxed_path()));
+    let (images, ..) = super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
+    let (_, bytes) = images
+        .loads
+        .iter()
+        .find(|(at, _)| *at == REGION)
+        .expect("the tree at the start of the layout");
+    let out = adt::decode_foreign(bytes).unwrap().root;
+    let pair = |node: &str, name: &str| {
+        let value = out
+            .at(node)
+            .unwrap_or_else(|| panic!("no {node}"))
+            .property(name)
+            .unwrap_or_else(|| panic!("no {node} {name}"));
+        (
+            u64::from_le_bytes(value[..8].try_into().unwrap()),
+            u64::from_le_bytes(value[8..].try_into().unwrap()),
+        )
+    };
+    for ((_, node, stream, _), (start, end)) in TABLE_REGIONS.iter().zip(&iboot.regions) {
+        assert_eq!(pair(node, &format!("pt-region-{stream}")), (*start, *end));
+        assert_eq!(pair(node, &format!("l2-tt-{stream}")), (*start, 2));
+    }
+    let ranges = out
+        .at("/defaults")
+        .unwrap()
+        .property(macos_tree::IO_RANGES_NAME)
+        .unwrap();
+    assert_eq!(ranges.len(), (2 + 28) * IO_RANGE_SIZE);
+    assert_eq!(ranges[..own.len()], own);
+    let entries: Vec<(u64, u64, u32, [u8; 4])> = ranges[own.len()..]
+        .chunks(IO_RANGE_SIZE)
+        .map(|entry| {
+            let mut signature: [u8; 4] = entry[20..].try_into().unwrap();
+            signature.reverse();
+            (
+                u64::from_le_bytes(entry[..8].try_into().unwrap()),
+                u64::from_le_bytes(entry[8..16].try_into().unwrap()),
+                u32::from_le_bytes(entry[16..20].try_into().unwrap()),
+                signature,
+            )
+        })
+        .collect();
+    for (id, entry) in entries[..8].iter().enumerate() {
+        assert_eq!(*entry, (cpu_impl(id), PAGE, 0x4007, *b"RVBR"));
+    }
+    for (id, entry) in entries[8..16].iter().enumerate() {
+        assert_eq!(*entry, (cpu_impl(id) - 0x2_0000, PAGE, 0x4007, *b"CPMU"));
+    }
+    assert_eq!(
+        entries[16],
+        (iboot.smkd.0, iboot.smkd.1, 0x0c00_0000, *b"SMKD")
+    );
+    let attributes = [0x6000_4002u32, 0x6000_4016, 0x6000_4016];
+    for (n, entry) in entries[17..23].iter().enumerate() {
+        let (start, end) = iboot.regions[n];
+        assert_eq!(*entry, (start, end - start, attributes[n % 3], *b"CARV"));
+    }
+    for (entry, (address, size, wimg)) in entries[23..].iter().zip(&iboot.gpu) {
+        assert_eq!(*entry, (*address, *size, *wimg, *b"GUAT"));
+    }
+
+    // The kernel's rule for an entry (T3, `pmap_compute_io_rgns`): page
+    // aligned, and not inside the memory from `phys_base` to its end.
+    let file = testing::kernel_collection(LINK, &program(), 2);
+    let kc = boot_set::kernel_collection(&file).unwrap();
+    let stage = stage(&kc.image, &[], &[], &[], &out, RAM, "", 0).unwrap();
+    let managed = stage.args.phys_base..stage.args.phys_base + stage.args.mem_size;
+    assert_eq!(managed.end, iboot.base);
+    assert!(stage.args.top_of_kernel_data <= iboot.base);
+    for (address, length, ..) in &entries {
+        assert_eq!((address % PAGE, length % PAGE), (0, 0));
+        assert!(
+            *address >= managed.end || address + length <= managed.start,
+            "{address:#x}"
+        );
+    }
+
+    // The machine after the boot stage.
+    if let Boot::AppleKernelCollection { device_tree, .. } = &mut desc.boot {
+        *device_tree = Some(path);
+    }
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let ram64 = |address: u64| -> u64 {
+        assembled
+            .ram
+            .device_mem
+            .read_obj(GuestAddress(address))
+            .unwrap()
+    };
+    for ((base, _, stream, pages), (start, end)) in TABLE_REGIONS.iter().zip(&iboot.regions) {
+        let sid = *stream as u64;
+        assert_ne!(read32(base + dart::reg::STREAMS_ENABLE) & (1 << sid), 0);
+        assert_eq!(read32(base + dart::reg::TCR + 4 * sid), dart::TCR_TRANSLATE);
+        assert_eq!(
+            read32(base + dart::reg::TTBR + 16 * sid),
+            dart::ttbr(*start),
+            "TTBR 0 is the address of l2-tt"
+        );
+        assert_eq!(read32(base + dart::reg::CONFIG) & dart::CONFIG_LOCK, 0);
+        // The first table points at the second for bus address 0, and
+        // every other entry of the region is 0.
+        assert_eq!(ram64(*start), dart::pte(start + PAGE));
+        let mut region = vec![0u8; (pages * PAGE) as usize];
+        assembled
+            .ram
+            .device_mem
+            .read_slice(&mut region, GuestAddress(*start))
+            .unwrap();
+        assert!(region[8..].iter().all(|byte| *byte == 0));
+        assert_eq!(*end, start + pages * PAGE);
+        // A device behind the stream reaches nothing yet.
+        let mut probe = dart::Dart::new("probe", assembled.ram.device_mem.clone(), true);
+        probe.set_boot_streams(&[(*stream, dart::ttbr(*start))]);
+        assert_eq!(probe.translate(*stream, 0, false), Err(dart::Fault::NoPte));
+        assert_eq!(
+            probe.translate(*stream, 64 << 20, false),
+            Err(dart::Fault::NoPmd)
+        );
+    }
+    // A stream with no region translates nothing.
+    assert_eq!(read32(map::DCP_DART + dart::reg::TCR + 4 * 4), 0);
+    assert_eq!(read32(map::DCPEXT_DART + dart::reg::TTBR + 16 * 4), 0);
+
+    // A reset writes the tables again.
+    assembled
+        .ram
+        .device_mem
+        .write_obj(0xdead_beefu64, GuestAddress(iboot.regions[1].0))
+        .unwrap();
+    bus.write(map::DISP0_DART + dart::reg::TTBR, &0u32.to_le_bytes());
+    assembled.reset().unwrap();
+    assert_eq!(
+        ram64(iboot.regions[1].0),
+        dart::pte(iboot.regions[1].0 + PAGE)
+    );
+    assert_eq!(
+        read32(map::DISP0_DART + dart::reg::TTBR),
+        dart::ttbr(iboot.regions[1].0)
+    );
 }
