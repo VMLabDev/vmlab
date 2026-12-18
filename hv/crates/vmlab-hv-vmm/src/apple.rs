@@ -224,9 +224,9 @@ use vmlab_hv_devices::apple::atcphy::{self, AtcCore, Pipehandler};
 use vmlab_hv_devices::apple::bootfb::{self, BootFramebuffer};
 use vmlab_hv_devices::apple::cd321x::Cd321x;
 use vmlab_hv_devices::apple::dart::{self, Dart};
-use vmlab_hv_devices::apple::iomfb::lead::Lead;
 use vmlab_hv_devices::apple::dockchannel::{self, DockChannelUart};
 use vmlab_hv_devices::apple::i2c::{self, I2cController};
+use vmlab_hv_devices::apple::iomfb::lead::Lead;
 use vmlab_hv_devices::apple::pinctrl::{self, Pinctrl};
 use vmlab_hv_devices::apple::pmgr::{self, PowerManager};
 use vmlab_hv_devices::apple::pmic::{self, Pmic};
@@ -2950,7 +2950,8 @@ fn display_parts(
         use vm_memory::{Bytes, GuestAddress};
         reader.read_slice(bytes, GuestAddress(iova)).is_ok()
     });
-    let mut dcp = Asc::dcp(format!("apple/dcp@{:x}", map::DCP), dma, read).leading_with(lead.clone());
+    let mut dcp =
+        Asc::dcp(format!("apple/dcp@{:x}", map::DCP), dma, read).leading_with(lead.clone());
     dcp.mailbox().set_irqs(std::array::from_fn(|n| {
         Aic::irq_line(aic, map::DCP_IRQ + n)
     }));

@@ -1507,7 +1507,10 @@ impl Iomfb {
             .then(|| self.read_at(at, u64::from(callback.out_len)))
             .flatten()
             .unwrap_or_default();
-        if out.first() == Some(&0) && V13_5.callback(&callback.tag).is_some_and(lead::answers_true)
+        if out.first() == Some(&0)
+            && V13_5
+                .callback(&callback.tag)
+                .is_some_and(lead::answers_true)
         {
             log::warn!("{}: the AP answers {} with false", self.name, callback.tag);
         }

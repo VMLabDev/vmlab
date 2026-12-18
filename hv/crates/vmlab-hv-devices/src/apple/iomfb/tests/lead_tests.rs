@@ -242,7 +242,11 @@ fn the_packets_of_the_card_have_t2s_layouts() {
         ("D565", key + 4 + 1, 1),
         ("D567", key + key, 1),
         ("D574", 1, 4),
-        ("D576", 4 + lead::HOTPLUG_BLOCK as u32 + 1, lead::HOTPLUG_BLOCK as u32),
+        (
+            "D576",
+            4 + lead::HOTPLUG_BLOCK as u32 + 1,
+            lead::HOTPLUG_BLOCK as u32,
+        ),
         ("D577", 2, 0),
     ];
     let padded = |n: u32| n.div_ceil(4) * 4;
@@ -534,7 +538,11 @@ fn the_second_dcp_leads_with_the_services_and_the_boot_alone() {
     has_t2s_lengths(&boot);
     for got in &boot {
         let group = lead::group(V13_5.callback(&got.tag).unwrap());
-        assert!(matches!(group, Group::Services | Group::Boot), "{}", got.tag);
+        assert!(
+            matches!(group, Group::Services | Group::Boot),
+            "{}",
+            got.tag
+        );
     }
     let (published, out) = run(&mut ap, "A412", &mode_set(MODES[0].id), 4);
     assert!(published.is_empty());

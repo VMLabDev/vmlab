@@ -85,8 +85,14 @@ pub fn group(callback: Callback) -> Group {
         | CreateNvramService
         | MatchPmuService2
         | MatchBacklightService => Group::Services,
-        DidBootSignal | DidPowerOnSignal | WillPowerOffSignal | Boot1 | IsDarkBoot
-        | IsWakingFromHibernate | PowerUpDart | PowerstateNotify => Group::Boot,
+        DidBootSignal
+        | DidPowerOnSignal
+        | WillPowerOffSignal
+        | Boot1
+        | IsDarkBoot
+        | IsWakingFromHibernate
+        | PowerUpDart
+        | PowerstateNotify => Group::Boot,
         PropStart | PropChunk | PropEnd | SetNumberProperty | SetBooleanProperty
         | RemoveProperty | PrPublish | SrSetUintProp | SetFxProp | SrSetPropertyDict
         | SrSetPropertyInt | SrSetPropertyBool | SetPropertyDict0 | SetPropertyDict
@@ -180,11 +186,7 @@ impl Lead {
             }
             callbacks.push(callback);
         }
-        let transfer = [
-            Callback::PropStart,
-            Callback::PropChunk,
-            Callback::PropEnd,
-        ];
+        let transfer = [Callback::PropStart, Callback::PropChunk, Callback::PropEnd];
         let named = transfer
             .iter()
             .filter(|part| callbacks.contains(part))
@@ -301,12 +303,9 @@ pub fn packet(callback: Callback, facts: Facts) -> Option<Outgoing> {
         RemoveProperty => key(KEY_REMOVED),
         // The property's ID and its value (mark D: property 0 with 0).
         PrPublish => vec![0; 8],
-        SrSetUintProp | SetFxProp => [
-            object,
-            key(KEY_MODES),
-            facts.modes.to_le_bytes().to_vec(),
-        ]
-        .concat(),
+        SrSetUintProp | SetFxProp => {
+            [object, key(KEY_MODES), facts.modes.to_le_bytes().to_vec()].concat()
+        }
         SrSetPropertyDict => [object, key(KEY_ATTRIBUTES), attributes()].concat(),
         SrSetPropertyInt => [
             object,
