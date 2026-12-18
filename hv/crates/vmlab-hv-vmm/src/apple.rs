@@ -372,6 +372,11 @@ pub mod map {
     pub const I2C_STRIDE: u64 = 0x4000;
     pub const I2C_COUNT: usize = 5;
     pub const I2C_IRQ: usize = 627;
+    /// The two pins of `pinctrl_ap` of each I2C bus (W4, `t8103.dtsi`,
+    /// `i2c0_pins` to `i2c4_pins`): lines with a pull-up, which the macOS
+    /// 13.5 driver reads as pins before its first transfer (card #2757, TR).
+    pub const I2C_PINS: [[u32; 2]; I2C_COUNT] =
+        [[192, 188], [201, 199], [163, 162], [73, 72], [135, 134]];
     /// The port controllers of the two type C ports on the first I2C bus,
     /// `usb-pd@38` and `usb-pd@3f` of `t8103-jxxx.dtsi`.
     pub const HPM: [u8; 2] = [0x38, 0x3f];
@@ -3391,6 +3396,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             .collect(),
         format!("apple/pinctrl@{ap:x}"),
     )));
+    for pin in map::I2C_PINS.iter().flatten() {
+        pinctrl_ap.lock().pull_up(*pin);
+    }
     place(ap, ap_size, pinctrl_ap.clone())?;
     files.push(pinctrl_ap.clone());
     for (base, size) in map::PINCTRL[1..]
