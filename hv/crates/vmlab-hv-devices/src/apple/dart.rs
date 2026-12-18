@@ -14,7 +14,7 @@
 //! | Offset | Register |
 //! |---|---|
 //! | `0x000` | PARAMS1: the page shift in bits 27 to 24 (14, a 16K page); bit 31, access region protection, on the DARTs that have it (card #2757, TR: the bit that the macOS 13.5 kernel compares with the tree's `dart-options`, found by a search over the register's bits, in no source read) |
-//! | `0x004` | PARAMS2: bit 0, bypass supported |
+//! | `0x004` | PARAMS2: bit 0, bypass supported; bits 15 to 8, the count of slices of the address filter (the DAPF), on the DARTs that have one (card #2768: the place of `NUM_APFS` in the register with the bypass bit of the T8110's DART in m1n1's `proxyclient/m1n1/hw/dart8110.py`, confirmed for this DART by a run: the macOS 13.5 kernel panics when the tree's `filter-data-instance-0` has more entries than this count; mark TR) |
 //! | `0x020` | STREAM_COMMAND: bit 20 invalidates the TLB of the selected streams, bit 2 busy |
 //! | `0x034` | STREAM_SELECT: a bit for each of the 16 streams |
 //! | `0x040` | ERROR: bit 31 the flag, bits 27 to 24 the stream, bits 11 to 0 the code; a write of 1 clears |
@@ -121,6 +121,7 @@ pub mod reg {
 pub const PARAMS1_PAGE_SHIFT: u32 = 24;
 pub const PARAMS1_ACCESS_REGION_PROTECTION: u32 = 1 << 31;
 pub const PARAMS2_BYPASS: u32 = 1 << 0;
+pub const PARAMS2_FILTER_SLICES_SHIFT: u32 = 8;
 pub const COMMAND_BUSY: u32 = 1 << 2;
 pub const COMMAND_INVALIDATE: u32 = 1 << 20;
 pub const ERROR_FLAG: u32 = 1 << 31;
@@ -230,6 +231,8 @@ pub struct Dart {
     bypass: bool,
     /// Whether PARAMS1 says access region protection (card #2757).
     access_region_protection: bool,
+    /// The slices of the address filter that PARAMS2 says (card #2768).
+    filter_slices: u8,
     config: u32,
     enabled: u32,
     select: u32,
@@ -269,6 +272,7 @@ impl Dart {
             ram,
             bypass,
             access_region_protection: false,
+            filter_slices: 0,
             config: 0,
             enabled: 0,
             select: 0,
@@ -290,6 +294,14 @@ impl Dart {
     /// DARTs of the PCIe ports. The model protects no region.
     pub fn set_access_region_protection(&mut self) {
         self.access_region_protection = true;
+    }
+
+    /// A DART with an address filter of `slices` slices in PARAMS2 (card
+    /// #2768): the macOS 13.5 kernel panics when the tree's filter data of
+    /// the node has more entries than the count ("Invalid APF slice
+    /// count"). The model filters nothing (mark D).
+    pub fn set_filter_slices(&mut self, slices: u8) {
+        self.filter_slices = slices;
     }
 
     /// The streams that the boot stage leaves translating (card Z24, I9):
@@ -457,11 +469,8 @@ impl Dart {
                 PAGE_SHIFT << PARAMS1_PAGE_SHIFT | protection
             }
             reg::PARAMS2 => {
-                if self.bypass {
-                    PARAMS2_BYPASS
-                } else {
-                    0
-                }
+                let bypass = if self.bypass { PARAMS2_BYPASS } else { 0 };
+                bypass | u32::from(self.filter_slices) << PARAMS2_FILTER_SLICES_SHIFT
             }
             // The command completes at once: busy reads 0.
             reg::STREAM_COMMAND => 0,
