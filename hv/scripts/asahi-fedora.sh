@@ -152,6 +152,7 @@ if [ -n "$agent" ]; then
 		# Concurrent udev probes can bind DWC3 while its DART is still
 		# registering, triggering a late IOMMU probe warning (#2741).
 		modprobe=/etc/modprobe.d/90-vmlab-dwc3.conf
+		modules_conf_t=system_u:object_r:modules_conf_t:s0
 		# The image's first-boot setup (initial-setup, text mode) runs on
 		# every tty in /sys/class/tty, the agent's port ttySAC2 among them:
 		# it reads the host's bytes there and writes its menu into the
@@ -189,7 +190,8 @@ if [ -n "$agent" ]; then
 		mkdir-p /etc/modprobe.d
 		write $modprobe "softdep dwc3_apple pre: apple_dart\n"
 		chmod 0644 $modprobe
-		setxattr security.selinux $etc_t ${#etc_t} $modprobe
+		setxattr security.selinux $modules_conf_t ${#modules_conf_t} /etc/modprobe.d
+		setxattr security.selinux $modules_conf_t ${#modules_conf_t} $modprobe
 		mkdir-p /etc/systemd/system/initial-setup.service.d
 		upload "$setup" /etc/systemd/system/initial-setup.service.d/10-vmlab-agent-port.conf
 		chmod 0644 /etc/systemd/system/initial-setup.service.d/10-vmlab-agent-port.conf
