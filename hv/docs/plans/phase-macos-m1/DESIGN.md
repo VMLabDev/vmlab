@@ -15,7 +15,8 @@ downloaded, opened or handled to write it.
 
 The codes of this document (`T`, `M`, `L`, `V`, `P`, `H`, `K`, `E`, `B`,
 `Y`, `A`, `F`, `MS`, `DP`, `ST`, `MN`, `MR`, `MU`, `MC`, `MQ`, `AM`, and
-`TD`, `BD`, `AW`, `BR` of the addition of MC10) are stable. `S1` to `S12`
+`TD`, `BD`, `AW`, `BR` of the addition of MC10, and `YT`, `YH`, `YA`,
+`YS`, `YC`, `YR`, `YU`, `YP`, `YL`, `YQ` of the addition of MC17) are stable. `S1` to `S12`
 are the questions of the card, and each has a section.
 `G1` to `G11` are the gaps of thread 2 as the card names them: G1 kernel
 entry, G2 CPU, G3 platform devices, G4 coprocessors, G5 the SEP, G6 trust
@@ -668,7 +669,9 @@ Outside the first goal line (MD5). Sized, not carded.
   command stream feature that `gs1:` left for later, and shaders from
   Apple's compiler, for which the oracle of `gs1:GD5` (Mesa's compiler)
   makes no test input. Size: two phases (*est.*). MD6 holds for it when it
-  is designed.
+  is designed. MC17 sized it again against the model as built: about 27
+  units in the cards YC1 to YC11 ("MC17. The GPU under Apple's driver and
+  the window server, on paper").
 - **Y4. Headless.** MS5 has no display coprocessor and no GPU. What the
   window server does without them, and whether the rest of the system
   stays up while it fails, is MU16.
@@ -1659,6 +1662,395 @@ APFS partition (`template::build`,
   comparison of BD4. Hold MC12b to MC12d until MS4 has reported MU21 and
   the operator has answered MQ7, MQ14 and MQ15.
 
+## MC17. The GPU under Apple's driver and the window server, on paper (card #2760)
+
+The addition of card MC17 to S7 (Y3). It is a paper spike: no model code,
+and no Apple file was downloaded, opened or handled. The design planned
+MC17 after MC15. The operator's answer Q29 = O2 puts the login window
+inside the goal and moves the spike forward, so it works from the texts
+and from `gs1:` as built, with no trace of MS5 or MS6: today's boot stops
+before MS2 (`MC6-REPORT.md`, MC6s). What only a trace can settle is YU1 to
+YU12. The addition of card MC16 (#2759, the display) was not in `next`
+when this was written, so the two were not compared. YC9 and YP3 are
+where they meet.
+
+The codes: `YT` is a text that was read, `YH` what the model has, `YA`
+what Apple's driver and the window server ask beyond it, `YS` a line where
+this addition stops, `YC` a card, `YR` a risk, `YU` an unknown, `YP` a
+step of the shortest path, `YL` what that path leaves out, `YQ` a question
+for the operator. *Measured* here was counted in the sandbox of the card
+on 2026-12-18, in the texts of YT1 to YT5, with the commands of "How to
+read again".
+
+**The result in four sentences.** The firmware interface of `gs1:` is the
+interface of 13.5 on the G13, the same version as MD1, so its tables of
+layouts hold under Apple's driver and only the messages that the open
+driver never sends are missing (YA2 to YA6). The part that no text sizes
+is the shaders of Apple's compiler (YA9), and reading them stops at MD2
+(YS1). MS7 to the login window is about 27 units (*est.*, 21 to 35) in 11
+cards, against the "two phases" of Y3. It cannot start before Apple's GPU
+driver attaches, and it cannot end before MS5 and a part of MS6.
+
+### The texts of MC17
+
+- **YT1.** `gs1:` (`../phase-asahi/GS1-GPU.md` with GS2 and GS3), the
+  reports `GZ1-REPORT.md` to `GZ31-REPORT.md` by their titles and
+  summaries, and the model: `hv/crates/vmlab-hv-devices/src/apple/agx.rs`,
+  the module documentation of `agx/queue.rs`, `agx/initdata.rs` and
+  `agx/uat.rs`, and `hv/crates/vmlab-hv-agx/src/lib.rs`.
+- **YT2.** T2, m1n1 v1.9.9: `proxyclient/m1n1/fw/agx/` (the structures of
+  the firmware interface, 4,741 lines), `proxyclient/m1n1/agx/` (m1n1's
+  own driver), `proxyclient/m1n1/trace/agx.py` (the tracer of a guest
+  under the m1n1 hypervisor, 1,530 lines) and `src/kboot_gpu.c`. These
+  files come from traces of Apple's driver, so they are the one public
+  text that names what Apple's driver sends and the open driver does not.
+- **YT3.** T1 at `91f1406b`: "AGX" (`hw/soc/agx.md`) and "AGX driver
+  notes" (`sw/agx-driver-notes.md`).
+- **YT4.** T4, the open kernel driver at the pin of `gs1:GW1`
+  (`asahi-7.3.4-2`): `fw/channels.rs`, `fw/microseq.rs`,
+  `fw/workqueue.rs`. Mesa was not read again: its facts are `gs1:GF11` to
+  `gs1:GF16`.
+- **YT5.** The device tree of the J293 Mac `m1`, over the connection
+  `m1`, as its running system shows it: the nodes `sgx` and `gfx-asc`, by
+  property name and length. No value left the Mac. That Mac runs a later
+  macOS than 13.5 and is not the J274, so the names are a guide and not
+  the tree of MD1 (YU2).
+
+A text that would help and was not read: Mesa's notes on what Apple's
+compiler emits and Mesa's does not. No card may read Apple's driver or
+compiler (MD2).
+
+### What the model has (YH)
+
+The operator's note on the card asks to start here. Everything below is
+built and merged, and each row is proven under the open driver and Mesa.
+
+- **YH1. The firmware interface** (`gs1:GP-a`, GZ2 to GZ4). The `sgx`
+  block with the nine registers the open driver reads. The ASC with RTKit
+  (`asahi:Z8`), the magic number and the two-party lock of the handoff,
+  the endpoints 0x20 and 0x21. The init data, read through the kernel
+  half of the UAT: the rings, the stamps and the buffer manager's control
+  pointers, by one table of offsets for G13 at 13.5. The pipe channels in
+  their four priority groups, the work queues, five of the six command
+  kinds, the microsequence with ten operations, stamps, timestamps and
+  the `Flag` event. The error conversation: `Fault`, `Timeout`,
+  `ChannelError`, `RecoverChannel`, `DestroyContext`. The flush requests
+  of the firmware control channel. The power domain going off and on.
+- **YH2. Memory** (`gs1:GD4`, GZ1, GZ5, GZ10b). The 64 contexts of the
+  UAT with bounded walkers, guest RAM imported into host Vulkan, the
+  address table a shader reads through, the write log of changed pages.
+- **YH3. The command stream** (`gs1:GP-b`, GZ7, GZ14, GZ18, GZ23 to
+  GZ27). The 84 structures that Mesa knows, the VDM and CDM walks with
+  links and indirect draws, the PPP state, textures in the three layouts
+  with mipmaps, layers, cubes, 3D and the compressed form, textures by
+  descriptor in memory, the sparse reader, occlusion queries, layered,
+  multisampled and spilled render targets.
+- **YH4. The shaders** (`gs1:GP-c`, GZ6, GZ8, GZ9, GZ10c, GZ14b to
+  GZ19e). The translator `vmlab-hv-agx`: Mesa's table of 136
+  instructions, control flow in the forms Mesa writes, arithmetic, the
+  GPU's own instructions, memory, kernels with atomics, barriers and
+  subgroups. Its oracle is Mesa's compiler (`gs1:GD5`).
+- **YH5. The host and the frame** (`gs1:GP-d`, GZ5, GZ11, GZ29). A Vulkan
+  1.3 device on the picked render node, lavapipe in the gate, and the
+  write-back of every stored attachment to guest RAM in its guest layout.
+  The display model of `asahi:Z23` to `asahi:Z30` reads a swapped surface
+  from guest RAM, so a picture of the GPU model reaches the screen with
+  no link between the two models.
+- **YH6. The vmlab side** (GZ12). `gpu {}` on an `apple-m1` machine of the
+  `asahi` profile, `GpuMode::Agx`.
+
+In the estimate of `gs1:` this is about 94 units. It is the reason MS7 is
+not two phases.
+
+### What Apple's driver and the window server ask beyond it (YA)
+
+"Answers" says what the model of today does with it.
+
+- **YA1. The tree.** For Linux the `sgx` node is ours and m1n1 reads five
+  of its properties and three regions (`gs1:GF2`). For macOS the tree is
+  the user's file (V1). On the J293 the node has 71 properties
+  (*measured*, YT5): 17 that name a region by base and size, 33 values of
+  the control loops (`gpu-*`), and 21 others, among them two interrupt
+  properties of 20 bytes each and the operating points in 56 bytes.
+  `gfx-asc` has 15, with the ranges of the firmware's segments in 64
+  bytes. iBoot fills the region bases and
+  the segment ranges, so they are rows of V3 that no card has written.
+  The model uses three of the eight regions. *Answers:* no. The node for
+  macOS does not exist in the boot stage.
+- **YA2. The start of the coprocessor.** iBoot loads the GPU firmware
+  and the kernel starts it. No Apple firmware runs (KX2, ST6), so the
+  segment ranges point at memory of ours and the model stays the
+  firmware. Apple's RTKit client is MN14: it starts more system
+  endpoints than Linux does and may put the coprocessor to sleep when the
+  GPU idles (YT3 says macOS does this on laptops). m1n1's own driver
+  writes one register of `sgx` at its start that the Linux driver never
+  touches (YT2). *Answers:* the RTKit of `asahi:Z8` and the nine
+  registers. Every other access is a line of the loud log (YU3).
+- **YA3. The init data in full.** Apple's driver writes all of it: the
+  power and thermal tables, the list of I/O mappings, the calibration
+  blocks. The model reads the rings and little else, and needs no more to
+  run a job. The other direction is open: the firmware writes status,
+  statistics and fields of the shared blocks, and Apple's driver may read
+  one and wait on it (YU4). *Answers:* the fields the open driver reads.
+- **YA4. Device control.** 13.5 has 27 kinds (`gs1:GF7`). The open driver
+  sends four. YT2 names seven more that Apple's driver sends: two register
+  writes, the configuration and the stop of the performance counters, the
+  idle timestamp, and two with no meaning. *Answers:* the model takes every
+  kind off the ring, acts on three, and logs the rest by number
+  (`gs1:GD8`). Whether Apple's driver waits for an effect of one is YU4.
+- **YA5. Statistics, firmware log and trace.** YT2 names ten statistics
+  messages: power on and off, the power state, utilisation, temperature.
+  The open driver logs them and needs none (`gs1:GX1`). Apple's driver
+  feeds its power state machine and the system's energy reports from
+  them. *Answers:* the model sends none (YU5).
+- **YA6. Commands and operations.** The sixth command kind is the blit
+  (`RunBlitter`, with a start and a finalize operation of its own). The
+  open driver never queues it, YT3 lists it as not reverse engineered,
+  and the tracer of YT2 has no reader for it. YT2 names 23 operation
+  codes of the microsequence against the ten the model runs. The other
+  13: the blit pair, reads and writes of 32 and 64 bits, two arithmetic
+  operations, a doorbell, complete, abort, a profile capture and a
+  no-operation. YT3 says
+  that the sequence is "usually" the five steps the model knows.
+  *Answers:* the model refuses a blit and an unknown operation by name,
+  and the job ends in `ChannelError`. A window server that blits gets no
+  picture (YU6).
+- **YA7. The tiler.** Apple's driver gives the firmware the buffer
+  manager and waits to be asked for more. The model renders at once and
+  never asks (`gs1:GX3`). *Answers:* yes. Apple's driver may size its
+  buffers from counters the firmware leaves, which the model does not
+  write (YU4).
+- **YA8. The command stream of Apple's Metal driver.** The 84 structures
+  are what Mesa learned from that driver's output, and Mesa's table is
+  not said to be complete. Known gaps: the GPU's own tessellation words
+  (`gs1:GX10`) and every field Mesa leaves as unknown. *Answers:* the
+  words Mesa writes. Another word ends the job by name (YU7).
+- **YA9. Shaders of Apple's compiler.** Four differences, none sized by a
+  text. Instructions: Mesa's 136 are the ones Mesa emits or has named, and
+  five it names without a meaning (`gs1:GX6`). Control flow: the
+  translator recovers structure from the forms Mesa's compiler writes,
+  and another compiler writes other forms. The helper program and the
+  scratch memory of a shader core (`gs1:GX6`, `gs1:GX11`): the model
+  never starts it. Conventions that are Mesa's and not the chip's, such
+  as the zero page at a fixed address (`gs1:GF14`). *Answers:* unknown
+  until the first shader arrives (YU8). `gs1:GD5` gives no test input,
+  and YC5 and YC6 say what replaces it.
+- **YA10. Compute.** The model runs compute jobs and kernels (GS2). What
+  Apple's driver adds is the preemption of a long kernel with its saved
+  state (`gs1:GX11`, an open item of YT3). *Answers:* the kernels, not
+  the preemption. Whether the login window dispatches a kernel at all is
+  YU9.
+- **YA11. The surface the window server shows.** It renders into a
+  surface that the display coprocessor scans out. The model writes a
+  stored attachment back in its guest layout, except a compressed one,
+  which it keeps as a host image and writes in a form of its own
+  (`gs1:GD6`). If the scanned surface is compressed, the display model
+  cannot read it from guest RAM, and the two models need the link of
+  `gs1:GP-d` "later". *Answers:* for an uncompressed surface (YU10).
+- **YA12. Power and time.** `ps_gfx` moves under Apple's power manager
+  driver (MN10), and the model drops its state when it goes off (GZ4).
+  Timestamps are host time (`gs1:GX4`). A job has a deadline of 10 s of
+  host time, and a frame of the window server on the emulator with
+  lavapipe may pass it (`gs1:GR4`). *Answers:* yes, with YR5.
+- **YA13. The window server itself.** It needs two kernel drivers: the
+  framebuffer driver over the display coprocessor (MS6) and the GPU's
+  driver. Y3 says *from memory* that it has no software path. On the
+  board of MD1, a Mac mini, a window server runs with no monitor
+  attached (*from memory*), which matters for YP3. *Answers:* MU16 and
+  YU1 measure it.
+
+### Where this addition stops
+
+- **YS1. A shader of Apple's is an Apple program.** The shaders of the
+  window server are compiled in the guest by Apple's compiler from
+  Apple's shader libraries. The translator decodes them to run them, as
+  the CPU core decodes the kernel. To find why one is translated wrongly,
+  somebody has to read its decoded instructions, and that is the
+  disassembly MD2 forbids. So the method of YC6 is: the translator
+  reports an instruction it refuses as its encoding, its offset and a
+  count, as ST1 reports a register, and never lists a program. A wrong
+  picture from a shader that decodes fully is found with shaders of our
+  own (YC5), and where those do not reproduce it the card goes back to
+  the operator (YQ1).
+- **YS2. The output of Apple's compiler for a shader of ours.** It is not
+  a file of the restore image, and it is made by an Apple program. This
+  addition treats it as C2 treats an Apple file: it stays on helios, and
+  CI tests the same encodings written by our own table (YQ2).
+- **YS3. KX1 holds.** A message with no public meaning gets the error of
+  the protocol. If the driver does not go on with it, that is ST2.
+
+### The cards of MS7
+
+Every card keeps the rules of "Cards" above, MD6 and `gs1:GR9` for the
+host GPU. "Manual" is the checklist F5 on helios with the operator's
+file. P3 is a device test with the conversation as a script of made-up
+bytes. Sizes are *est.*
+
+| Card | Title | What to do | Proof | Size | After | Mark |
+|---|---|---|---|---|---|---|
+| YC1 | macos-m1: the window server with no GPU (manual) | MU16 and YU1, on the boot of MS5: with no `sgx` node and with one that nothing answers. What the window server does, whether the system stays up, whether a frame is swapped. No feature code. | A report with process names, counts and the stops. | S | MC15 | TR |
+| YC2 | macos-m1: the GPU's nodes in the user's tree | YA1, YU2: the names and lengths of `sgx` and `gfx-asc` in the tree of 13.5, the fills of V3 for the regions and the segment ranges, the check of V4 against the map, `GpuMode::Agx` on the macOS path. | F1 for the fills with a made-up tree. Seam: the test kernel of MC3 reads them. The Linux boots of `gs1:` pass unchanged. | S | MC4 | E |
+| YC3 | macos-m1: Apple's GPU driver attaches (manual) | YA2 to YA5: the start of the coprocessor, RTKit under Apple's client for this coprocessor (MN14), the handoff, the init message. Rows by P2 for `sgx`, KX1 for each message. YU3 to YU5. | The trace shows `Initialize` taken and the driver's entry in the guest's registry, by name. A report: registers and messages by kind and count. | M | YC2, the boot reaching the driver (YU11) | E, TR |
+| YC4 | macos-m1: the firmware conversation that YC3 found | The device control kinds, statistics and status fields that the driver waits for, the idle power off with the restart of the coprocessor, the operations of YA6 that a job carries. Only what the trace shows (`asahi:D7`). | P3 for each. Fuzz targets for each new reader (`gs1:GR8`). | M | YC3 | TR |
+| YC5 | macos-m1: a first frame from a program of ours (manual) | A Metal test program of ours, run by `vmlab exec` in the guest: a clear, then a triangle, read back in the guest. *From memory*: the system's scripting bridge reaches Metal and compiles a shader from source with no developer tools (YU12). YU7 and YU8 for our own shaders. | The pixels read back are the colours, at points away from edges (`gs1:GX5`). A report: stream words and instruction encodings refused, by count. | M | YC4, MC15 | E |
+| YC6 | macos-m1: the translator under Apple's compiler | YA9 by the method of YS1: the refused encodings, the control flow forms, the helper program if a shader needs it. The corpus is the code of YC5's programs, kept on helios (YS2). | In CI: each new encoding and form, written by our table, through the executor of `vmlab-hv-agx`. Manual: the programs of YC5 extended to textures, blending and a render to texture match their pictures on the host. | L, the widest estimate: 6 to 12 units | YC5 | TR |
+| YC7 | macos-m1: the blit command | YA6, if YU6 says the path needs it: the command, its two operations, and the blit as a draw of ours on the host. The structures are in YT2 only. | P3. Manual: a blit of YC5's program arrives. | M | YC5 | TR |
+| YC8 | macos-m1: the stream words of Apple's driver | YA8: each word the trace of YC5 and YC10 names, into the table of `gs1:GP-b`. | A test per structure. P3 with a made-up stream. | M | YC5 | TR |
+| YC9 | macos-m1: the surface to the display | YA11, YU10: the format and layout of the surface the window server swaps, and the link of `gs1:GP-d` if it is compressed. With the cards of MC16. | P3 for the layout. Seam: a surface of made-up content reaches the frame source. | M | YC5, MS6 | E, TR |
+| YC10 | macos-m1 MS7: the login window (manual) | What the window server still misses, by the traces. YU9. The deadline of YA12 set from a measured frame. | The checklist F5 to a screenshot of the native frame protocol that shows the login window. The picture stays on helios. `MS7-REPORT.md` with sizes, counts and times. | M | YC6 to YC9, MS6 | E |
+| YC11 | vmlab: a `gpu {}` on a macOS M1 machine | Declare, validate, the refusals (no snapshot, MD6), the manual and the PRD. | Unit tests of validation and of each refusal. | S | YC10, MC14 | E |
+
+**The size.** YC1, YC2 and YC11 are S, YC6 is L, the other seven are M:
+26.5 units (*est.*). The range is 21 units, if the login window needs no
+blit, no new stream word and few new instructions, to 35, if YC6 is two L
+and YC9 needs the link. By part: the tree and the firmware interface 6,
+the shaders 8.5, the stream and the blit 5, the frame 2.5, the proof and
+the vmlab side 4.5. ST2 and YS1 can stop it at YC3 and at YC6, and no
+paper rules either out.
+
+**Against the guess of Y3.** Y3 said two phases. It counted the model of
+`gs1:` as work still to do under Apple's driver. That model is built, and
+it is at the firmware version of MD1, so the firmware interface is the
+small part. MS7 is one stage of about the size of GS3 (25.5 units).
+
+**What can start, and when.** YC1 waits for MS5. YC2 can start now: it
+needs the names of the user's tree, which MQ2 allows, and no boot. YC3
+waits for a boot in which the kernel starts the GPU's driver (YU11), at
+the latest MS5. YC5 needs user space, so MS5. YC9 and YC10 need MS6 or
+the part of it that YP3 names. Nothing of YC4, YC6, YC7 and YC8 is built
+ahead of its trace (`asahi:D7`).
+
+**Named and not carded**, outside the path to the login window: Metal
+compute with preemption (L). The GPU's own tessellator and what a Metal
+application emits that the window server does not (L or more). Statistics
+that make the guest's energy tools show real values (S to M). Snapshots
+of a machine with this GPU between jobs (`gs1:GQ3`, M): not on the path,
+and YR4 is the reason to decide it early.
+
+### Risks
+
+- **YR1. The path stops at YS1.** A shader of the window server is
+  translated wrongly, a shader of ours does not reproduce it, and nobody
+  may read the shader. The mitigation is the order: YC5 and YC6 run our
+  own programs over the instruction kinds first, so a fault is likely
+  seen there.
+- **YR2. The driver waits for the firmware** (ST2): a status field, a
+  statistics message or an effect of a device control message with no
+  public meaning. YC3 is early and small for this reason.
+- **YR3. MD6 under C2.** MD6 names OpenGL as the first proof, a software
+  Vulkan as the CI gate and a host GPU as the manual check. No macOS boot
+  is a CI step (S9), so for MS7 the gate proves made-up bytes only, and
+  the first proof is the Metal program of YC5. Every picture of macOS is
+  a manual check on helios under `gs1:GR9`.
+- **YR4. No snapshot** (MD6). MR4 cuts the cost of a try with a snapshot
+  at the last good point. With the GPU on, each try is a whole boot.
+  Mitigation: a snapshot taken before the driver attaches, or `gs1:GQ3`.
+- **YR5. Speed.** The window server draws every frame through the
+  translator and the host renderer, on the emulator. A job past 10 s gets
+  `Timeout`, and Apple's driver has timeouts of its own that no text
+  gives. A host GPU in place of lavapipe is the first answer.
+- **YR6. The oracle is weaker than `gs1:GD5`.** Mesa's compiler runs on
+  the host and checks every instruction against a second path. Apple's
+  compiler runs only in the guest, behind every stage before it. A wrong
+  instruction shows as a wrong pixel late (`gs1:GR2`, MR2).
+- **YR7. The tree of the J293 is not the tree of MD1** (YT5). A property
+  that YA1 counts may be absent in 13.5, or another may be there. YC2
+  reads the right tree first.
+- **YR8. A worker prints a shader or a picture** (MR7). The code of a
+  shader and a screenshot of macOS stay on helios. Reports carry
+  encodings, counts and sizes.
+
+### Unknowns, and the trace that settles each
+
+"TG1" is the loud log of the `sgx` block and the messages of the GPU's
+mailbox and rings, by kind and count, on a boot with the model on (T8).
+"TG2" is the model's log of jobs: commands by kind, operations by code,
+stream words by structure, refused instructions by encoding. Neither
+lists a program.
+
+- **YU1.** Whether the window server draws the login window with no GPU
+  driver bound, and what it does with a driver that fails to start. The
+  boot of MS5 with and without the `sgx` node (YC1). If it draws, MS7 is
+  not on the way to the login window, and MS6 alone is.
+- **YU2.** The properties of `sgx` and `gfx-asc` in the tree of 13.5 for
+  the J274. The read of MC2, by name (YC2).
+- **YU3.** Which registers of `sgx` Apple's driver reads and writes, and
+  whether it takes the interrupts of the node. TG1 (YC3).
+- **YU4.** Which device control kinds Apple's driver sends at the start
+  and when idle, and whether it waits on anything the firmware writes
+  into shared memory. TG1 (YC3).
+- **YU5.** Whether the driver needs a statistics message to leave a
+  power state. TG1 with the GPU left idle (YC3).
+- **YU6.** Whether the window server's frame holds a blit, and which
+  operations a job of Apple's driver carries beyond the ten. TG2 (YC5,
+  YC10).
+- **YU7.** Which stream words Apple's driver writes that the table
+  lacks. TG2 (YC5, YC10).
+- **YU8.** How many instruction encodings and control flow forms of
+  Apple's compiler the translator refuses, for our shaders and for the
+  window server's. TG2 (YC5, YC10).
+- **YU9.** Whether the login window dispatches a compute kernel. TG2
+  (YC10).
+- **YU10.** The format, the layout and the compression of the surface
+  the window server swaps. The trace of MS6 at the display coprocessor's
+  swap, with TG2 for the job that stores it (YC9).
+- **YU11.** At which stage the kernel starts the GPU's driver: from the
+  kernel collection before the root, or only after user space loads it.
+  The serial output and TG1 of the first boot past MS2 with the node in
+  the tree.
+- **YU12.** Whether a program with no developer tools can reach Metal in
+  the guest and compile a shader from source. One command on the boot of
+  MS5, or on the Mac `m1` before that (YC5).
+
+A real Mac under the m1n1 hypervisor would answer YU3 to YU7 without our
+model (MQ9). The Mac `m1` is not at 13.5 and its USB link does not work
+(`M1N1-SETUP.md`), so this addition does not depend on it.
+
+### The shortest path to a window server that draws the login window
+
+- **YP1.** YC1 first. It is one manual card, and by YU1 it may show that
+  the path is MS6 and not MS7.
+- **YP2.** YC2, YC3, YC4, YC5 in a row, then YC6 with YC7 and YC8 beside
+  it as their traces ask. The firmware interface in full is not on the
+  path: only the kinds Apple's driver sends before and during a frame.
+- **YP3.** The display. The path needs the framebuffer driver to attach
+  and the window server to start, which is less than the picture of MS6.
+  If a Mac mini with no monitor runs its window server (YA13), the login
+  window can be proven before MS6 ends, by a screen capture taken in the
+  guest and kept on helios. That is a proof of the window server and not
+  of the screen. The pass line of MS7 stays the screenshot of YC10.
+- **YP4.** YC9 and YC10 close it. YC11 is after the proof.
+
+**What the path leaves out.**
+
+- **YL1.** Power, thermal and performance control beyond the messages
+  the driver waits for (`gs1:GX1`).
+- **YL2.** The tiler, partial renders and scheduling (`gs1:GX2`,
+  `gs1:GX3`).
+- **YL3.** Compute preemption and the helper program, unless YU8 or YU9
+  ask for them.
+- **YL4.** Every Metal feature the window server does not use: the GPU's
+  tessellator, sparse textures, the performance counters.
+- **YL5.** A second firmware version and another chip (`gs1:GX8`).
+- **YL6.** Exact pixels (`gs1:GX5`), and speed beyond a frame that
+  passes the timeouts.
+- **YL7.** Snapshots (MD6) and the link of the two models for an
+  uncompressed surface.
+
+### Questions of MC17 for the operator
+
+- **YQ1. The rule of YS1.** May a card read the decoded instructions of
+  a shader that Apple's compiler made from Apple's shader source, to
+  find a fault of the translator? Recommended: no, as MD2 says. The
+  translator reports encodings, and a fault is searched with shaders of
+  our own.
+- **YQ2. The output of Apple's compiler for our own shaders** (YS2). May
+  it be read as text, and may it be committed as test input?
+  Recommended: read, yes, on helios, since the program is ours. Commit,
+  no: CI writes the encodings from our table.
+- **YQ3. File YC1 and YC2 now?** Both are S, YC1 may remove MS7 from the
+  path (YU1), and YC2 needs no boot. Recommended: yes.
+
 ## How to read again
 
 ```sh
@@ -1689,4 +2081,23 @@ grep -n 'verifies the seal\|bound to the device\|spih\|only by the hardware UID'
 grep -n 'spih\|verifies the seal' aps2022.txt                  # no spih
 grep -n 'Encrypted at rest\|root_hash' docs/docs/platform/stock-partition-layout.md
 # T3 for BD3, BD8 and B6a: the commands are in factory memory, entry 648.
+
+# MC17. m1n1 and docs are the clones above. The open driver at the pin of
+# gs1:GW1, three files:
+for f in fw/channels.rs fw/microseq.rs fw/workqueue.rs; do
+  curl -sSO "https://raw.githubusercontent.com/AsahiLinux/linux/asahi-7.3.4-2/drivers/gpu/drm/asahi/$f"
+done
+# YT2, YA4 to YA6
+cat m1n1/proxyclient/m1n1/fw/agx/*.py | wc -l; wc -l m1n1/proxyclient/m1n1/trace/agx.py
+grep -c '^class DC_' m1n1/proxyclient/m1n1/fw/agx/channels.py        # 11, one of them a catch-all
+grep -c '^class StatsMsg_' m1n1/proxyclient/m1n1/fw/agx/channels.py  # 10
+grep -o '"magic" / Const(0x[0-9a-f]*' m1n1/proxyclient/m1n1/fw/agx/microsequence.py | sort -u | wc -l  # 23
+grep -ci blit m1n1/proxyclient/m1n1/trace/agx.py                     # 0
+grep -n 'enum OpCode' -A 11 microseq.rs; grep -n 'enum CommandType' -A 7 workqueue.rs
+grep -n 'blit\|preemption\|runtime-PM' docs/docs/sw/agx-driver-notes.md
+grep -n 'four groups\|usually used' docs/docs/hw/soc/agx.md
+# YT5: on the Mac m1, the registry's view of the two nodes. A filter on
+# the Mac prints each property's name and the length of its value, and
+# nothing else leaves the Mac.
+#   ioreg -p IODeviceTree -r -n sgx -d 1 -w0 | <name and length of each line>
 ```
