@@ -549,8 +549,12 @@ pub mod map {
     /// The idle DARTs whose PARAMS1 says access region protection (card
     /// #2768, MC6w): the tree's `dart-options` of the two asks for it, as
     /// on the DARTs of the PCIe ports (card #2757), and the 13.5 kernel
-    /// compares the two.
-    pub const IDLE_DART_PROTECTED: [&str; 2] = ["dart-apciec0", "dart-apciec1"];
+    /// compares the two. Card #2775 adds `dart-acio0` and `dart-acio1`,
+    /// whose `dart-options` has the same bit (bit 1 of the word, by the
+    /// DARTs that the kernel has compared so far), as have the two DARTs
+    /// of each type C port's USB controller.
+    pub const IDLE_DART_PROTECTED: [&str; 4] =
+        ["dart-apciec0", "dart-apciec1", "dart-acio0", "dart-acio1"];
     /// The idle DARTs with an address filter (card #2768, MC6w): the name
     /// of the node and the count of slices that PARAMS2 of its first block
     /// says. The count is the entries of `filter-data-instance-0` of the
@@ -3327,6 +3331,10 @@ fn usb_port(
             shared: shared.clone(),
             bit: 1 << n,
         }));
+        // The tree's `dart-options` of `dart-usb<n>` asks for access
+        // region protection, and the 13.5 kernel of macOS compares
+        // PARAMS1 with it (card #2775, as card #2757 for the PCIe ports).
+        dart.set_access_region_protection();
         dart
     });
     let window = darts[0].window(DWC3_STREAM).map_err(unavailable("dart"))?;

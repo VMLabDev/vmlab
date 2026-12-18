@@ -1140,3 +1140,27 @@ fn each_type_c_pcie_host_has_an_idle_root_port_with_a_pci_express_capability() {
     assembled.reset().unwrap();
     assert_eq!(read32(map::IDLE_PCIEC[0].2 + 0x804), 0);
 }
+
+/// Card #2775 (MC6x): PARAMS1 of the two DARTs of each type C port's USB
+/// controller says access region protection, which the tree's
+/// `dart-options` of `dart-usb<n>` asks for and the 13.5 kernel compares.
+#[test]
+fn the_darts_of_each_usb_controller_say_access_region_protection() {
+    use vmlab_hv_devices::apple::dart;
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    for base in map::DWC3_DART.into_iter().chain(map::DWC3_DART_1) {
+        assert_eq!(
+            read32(base + dart::reg::PARAMS1),
+            dart::PAGE_SHIFT << dart::PARAMS1_PAGE_SHIFT | dart::PARAMS1_ACCESS_REGION_PROTECTION,
+            "{base:#x}"
+        );
+    }
+}
