@@ -6000,6 +6000,519 @@ the XNU source, for facts only: `osfmk/arm/pmap/pmap_data.c` and
 `pmap_data.h` (`pmap_compute_io_rgns`). The tree of the J293 by
 `ioreg -p IODeviceTree`. Nothing was copied.
 
+# MC6w: the I2C read that macOS waits for, the root port of the type C PCIe hosts, the slice count of the DART of the video encoder (MC6v S7), and the next stop: 64 streams in the DARTs of the type C PCIe hosts
+
+Card #2768, on `next` with #2754, #2755, #2756 and #2757 in it. The card
+fixes stop 7 of MC6v and, by the operator's chain rule, each next stop in
+the same branch: one commit with a test for each fix.
+
+**This section is carried by card #2775 (MC6x).** The branch of #2768 was
+not merged: one of its commits held, in a test, numbers that the kernel
+wrote to a device. The fixes are written again on a branch from `next`,
+with numbers of ours in every test, and the commits named below are the
+commits of that branch. The runs, the times and the builds are those of
+#2768 (its commits `834163484` to `7110605cd`, which are in no merged
+branch). MC6x, the next section, goes on from W3.
+
+Every *measured* fact is from helios on 2026-12-18, as the account vmlab,
+by the checklist F5, in the work folder `b2768`, with the boot set of MC6
+(copied on helios from `b2757/set`). The values "read on the J293" are
+from a MacBookPro17,1 under macOS, as the user, with no root, by `ioreg`:
+the tree after iBoot (`-p IODeviceTree`) and the registry entry of one
+PCI bridge.
+
+By V6 and MD10 this section holds names, sizes, counts, offsets, times
+and lines of the kernel's own output. No Apple binary was disassembled or
+changed (MD2, MD3). No setting turns a check of the guest off (ST5): each
+fix gives the kernel what a real machine gives it.
+
+## The result in short
+
+- **F1. The baseline with the PMU of MC6t.** `next` as it was stops where
+  MC6v stopped, at 64.7 s. The SPMI timeouts did not go: 53 lines. The
+  time to stop 7 did not shrink.
+- **F2. The 50 s wait of MC6v was not SPMI.** It was 25 timeouts of the
+  I2C controller `i2c0`, one each 2.1 s: the kernel waited for an
+  interrupt that the model never raised. Fixed (W0). The boot now gets to
+  the same drivers in 26 s.
+- **F3. Five fixes**, the table below, each with its commit: W0 and W1
+  (I2C), W2 (the PCIe hosts of the type C ports), S7 (the slice count,
+  stop 7 of MC6v) and W4 (the protection bit of two more DARTs).
+- **F4. The last stop of the branch is W3**: a panic of the DART driver
+  for `dart-apciec0` or `dart-apciec1`, "Invalid SID count for AF_ID 0:
+  EDT config: 64, Hardware config: 16", `AppleT8020DART.cpp:2529`, at 26.5
+  to 26.7 s, with 65 lines of the AIC unmasked. Not fixed: what the kernel
+  takes the count of the hardware from is not found. See "W3".
+- **F5. S7 and W4 lie behind W3.** They are fixed and tested, and seen to
+  pass in scratch runs that got past W3 with the tree changed (never
+  committed). On the committed build the kernel does not reach them.
+- **F6. Behind S7, in the scratch runs: W5**, "t8020dart (dart-ave,
+  instance 0): DART lock (-1) != APF lock (0)", `t8020dart.c:1567`, at
+  66.6 s, 71 lines. Not fixed.
+- **F7. Stop 6 of MC6v (the bus check of `i2c2`) did not show** in any of
+  about 120 boots of this card.
+- **F8. The kernel does not reach `IOFindBSDRoot`.** With the RAM disk
+  root of #2756 the boot is the same. MS4 is not reached.
+
+## The stops
+
+Times are the kernel's own log times. "Lines" is the count of distinct
+AIC lines unmasked at the stop. At each stop all 8 vCPUs had started, 4 of
+them past a few million instructions, and the kernel had written the
+watchdog five times, all before 9 s.
+
+| Stop | What and where | Time | Lines | Fix | Commit |
+|---|---|---|---|---|---|
+| W0 (a wait) | "i2c0:_runInterruptMode: Command gate timeout!", 25 lines, one each 2.1 s | 12.1 to 63.9 s | 66 | The receive threshold at +0x2c and `MRF` | `606486b8d` |
+| W1 | "i2c0::_runInterruptMode RxFIFO doesn't have enough bytes ... for device hpmBusManager", `AppleS5L8940XI2C.cpp:451` | 13.5 to 14.1 s | 55 to 62 | `MCNT` at +0x08 has the count of the receive FIFO | `606486b8d` |
+| W2 | "AppleT8103PCIeCPort::_initializeRootComplex():811: REQUIRE failed: _expressCapOffset != 0", `AppleT8103PCIeCPort.cpp:811` | 26.0 to 28.0 s | 65 | An idle root port at the ECAM of `apciec0` and `apciec1` (the design below) | `059c62f7f` |
+| W3 (open, the last stop) | "dart-apciec<n>[0]: Invalid SID count for AF_ID 0: EDT config: 64, Hardware config: 16", `AppleT8020DART.cpp:2529` | 26.5 to 35.6 s | 65 | none | |
+| W4 (behind W3) | "dart-apciec0[0]: access region protection is incorrectly configured", `AppleT8020DART.cpp:2538` | 26.9 s | 65 | PARAMS1 bit 31 on the two DARTs, as stop 5 of MC6v | `13be92884` |
+| S7 (behind W3; stop 7 of MC6v) | "dart-ave[0]: Invalid APF slice count: configured 0x1 max 0", `AppleT8020DART.cpp:2547` | 64.7 to 65.1 s | 66 to 71 | The count of slices in PARAMS2, bits 15 to 8 | `0395a55e2` |
+| W5 (open, behind S7) | "t8020dart (dart-ave, instance 0): DART lock (-1) != APF lock (0)", `t8020dart.c:1567` | 66.6 s | 71 | none | |
+
+## The fixes
+
+- **W0, the I2C read.** From the model's own access log: before a read
+  the kernel writes the count of bytes it asks for into a field of the
+  register at +0x2c, and then masks in the interrupt of `MRF` ("master
+  receive FIFO full" of m1n1's `hw/i2c.py`) and not of `XEN`, the end of
+  the transfer that Linux and m1n1 wait for. The model never set `MRF`.
+  Now `MRF` is set while the receive FIFO holds the count of +0x2c (the
+  FIFO's depth while the count is 0). No text read names +0x2c: mark TR.
+  A transfer with no read was never affected: there the kernel masks in
+  `XEN`.
+- **W1, the count.** After that interrupt the kernel reads +0x08 (`MCNT`
+  of m1n1's `hw/i2c.py`) and panics when the receive count is below what
+  it asked for. The model read 0. Now bits 15 to 8 are the bytes in the
+  receive FIFO.
+- **W2, the design: an idle root port.** The 13.5 kernel starts a driver
+  for the PCIe host of each type C port (`apciec0`, `apciec1`, the hosts
+  of PCIe over Thunderbolt). It writes about 90 words of the port's
+  register block, reads back three, and reads the status word of the root
+  port through the ECAM. With no device there the word was 0: no
+  capability list. The machine has no Thunderbolt, so each host is one
+  root port whose link never comes up (`apple/pciec.rs`):
+  - the ECAM (the node's first `reg`, 256 MiB): bus 0, device 0, function
+    0 is the root port, every other address reads all ones;
+  - the root port's configuration space, **read on the J293**: 106b:1010,
+    revision 0, a PCI-to-PCI bridge, the capabilities at 0x40 (power
+    management), 0x50 (MSI), 0x70 (PCI Express) and 0x100 (advanced error
+    reporting), and the capability words of the registry entry. The
+    control words keep a write. Every status word reads 0;
+  - the port's register block (the node's third `reg`, 32 KiB): stored
+    words, with the word of events at 0x100 reading 0 (mark D).
+  The J293's port also has a precision time capability and a vendor
+  capability, which the model lacks (mark D).
+- **S7, the slice count.** The 13.5 tree gives `dart-ave` a
+  `filter-data-instance-0` of 24 bytes, one entry of the form of m1n1's
+  `src/dapf.c` (the DAPF, the DART's address filter). `dart-aop` has 9
+  entries and `dart-ane` 3. The kernel compares the count with a maximum
+  it reads from PARAMS2. m1n1's `hw/dart8110.py` names `NUM_APFS` in bits
+  15 to 8 of the register that also holds the bypass bit 0 of the T8110's
+  DART. A scratch run confirmed the same place for this DART: with 1
+  there the check passes, without it the panic. The first block of each
+  of the three nodes now says the count of its tree's entries (ours: the
+  least that the kernel accepts; the maximum of a real DART is in no
+  text). The model filters nothing (mark D).
+- **W4.** `dart-options` of `dart-apciec0` and `dart-apciec1` is the same
+  word as on the DARTs of the PCIe ports, and the kernel makes the same
+  comparison as in stop 5 of MC6v. PARAMS1 bit 31 on the two.
+
+## W3: what is known, and what is not
+
+The tree of 13.5 gives `dart-apciec0` and `dart-apciec1` a `sid-count` of
+64 and `sids` of 8 bytes, and beside them `sid-count-a0` of 16 and
+`sids-a0` of 4 bytes. Before the panic the kernel reads two registers of
+the DART, once each: +0x0 (PARAMS1) and +0x8.
+
+- **The low 16 bits of +0x8 are what the panic prints as "AF_ID".** A
+  scratch build that ors bits into the register shows them in the text.
+- **No bit of the two registers changes "Hardware config: 16".** 42
+  single bits of PARAMS1 (all but the page shift) and of +0x8, each
+  alone, the values 1 to 15 of +0x8, all ones in each, and all ones in
+  both: every run that left a panic text says 16.
+- **Not the chip revision of the tree.** `/arm-io` `chip-revision` is 0 in
+  our filled tree and 0x11 on the J293. With 0x11 written in a scratch
+  run the panic is the same. (The fills leave the word as the 13.5 file
+  has it. Whether iBoot fills it is not checked further: the kernel got
+  past the power manager with both values.)
+- **Not the `-a0` properties.** The J293's two nodes have `sid-count` 64
+  and no `-a0` property. With the two removed in a scratch run the panic
+  is the same.
+- **With the tree's own values of `-a0` in place of the plain ones**
+  (`sid-count` 16, `sids` of 4 bytes) in a scratch run the check passes,
+  and the kernel goes on to W4. With `sid-count` 16 and `sids` of 8 bytes
+  it panics at 5.9 s ("AppleT8020DART.cpp:903: REQUIRE failed").
+- **Linux (the source W4).** `drivers/iommu/apple-dart.c` has a second
+  form of the T8020 DART for these two, `apple,t8103-usb4-dart`: 64
+  streams, TTBRs from 0x400. Linux picks it by the compatible of its own
+  tree and reads nothing of the DART to tell the two forms apart. The
+  patch that added it says: used for the two USB4/Thunderbolt PCIe
+  controllers, 64 streams instead of 16, a slightly different MMIO
+  layout.
+
+So the kernel holds this DART for one of 16 streams, by something that is
+neither a single bit of the two registers nor the two tree values tried.
+The likely place is the value of +0x8 as a whole (an identifier that a
+table of the driver maps to a count), which a search cannot find: 65536
+values, 50 s each. A reading of +0x8 of `dart-apciec0` on a real M1 would
+settle it (Q33). The model's DART also has the layout of 16 streams only:
+with 64, the TTBRs move to 0x400 (Linux), which is a change of
+`dart.rs` for the card that fixes W3.
+
+## Other findings
+
+- **The SPMI timeouts** (R3 of MC6v) are still there: 14 lines by 26 s,
+  and 54 in a scratch run to 66 s, one each 2 s, from both controllers.
+  The reads are extended reads of slave 0xf that get no acknowledge on
+  the second controller, which has no slave in the model, and reads that
+  the kernel counts as failed on the first. They no longer hold the boot
+  for 50 s (that was I2C), and from 27 s to 65 s they are the only lines
+  of the log: the kernel still waits about 40 s there before it starts
+  the video encoder. Not fixed in this card.
+- **A boot under load can panic for time.** With 22 boots at once on
+  helios, 4 of them ended in "Non-monotonic time" (`sched_prim.c:2975`)
+  and one in a spinlock timeout, between 21 s and 45 s. With 8 at once,
+  none. It says that the guest's clock and its CPUs' progress can part
+  under a starved host. Not this card's.
+- **The panic text is not always in the panic region** (as MC6v noted):
+  the dump must wait about 12 s of host time after the trap.
+
+## The rows (HM4)
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| `MRF` at the count of +0x2c, bits 15 to 8 | TR | a transfer whose count the kernel writes elsewhere: a gate timeout again |
+| `MCNT` bits 15 to 8, the receive count | E (m1n1's names), TR | none seen |
+| The root port of `apciec<n>`: identity and capabilities | read on the J293 (macOS 26 there, 13.5 here) | a driver that asks for the two capabilities the model lacks |
+| The port block of `apciec<n>` as stored words, events 0 | D | a driver that waits for a bit of the block: a wait behind W3 |
+| PARAMS2 bits 15 to 8, the slices | E (the T8110's place), TR | none seen |
+| The counts 9, 1 and 3 of slices | ours (the tree's counts) | a kernel that expects the real maximum |
+| PARAMS1 bit 31 on `dart-apciec<n>` | TR (MC6v), by the tree's `dart-options` | none seen |
+
+## Risks
+
+- **R1. The committed build stops earlier in kernel time than before**
+  (26 s, was 64.8 s). It is further in the chain: the 50 s were a wait.
+  But S7, the stop that the card names, is fixed only as far as scratch
+  runs show, behind a tree that no commit has.
+- **R2. W3 may need more than a value**: the 64-stream layout of the DART
+  (the TTBRs at 0x400) is not in the model.
+- **R3. `MRF` is new for every guest.** Linux and m1n1 never write +0x2c
+  and never mask `MRF` in. The seam tests of the I2C buses (the port
+  controllers under Linux) are in `just ci::hv-gate`, which this card did
+  not run whole.
+- **R4. The idle root ports are on the bus under every boot of the
+  machine**, also Linux. The Linux tree of the J274 has no node for the
+  two hosts. The PCIe scenario of the hv gate passed (below).
+
+## The runs
+
+All on helios, in `b2768`, the 13.5 boot set, 8 GiB, 8 vCPUs, paused at
+the panic trap. The scratch copy has hooks that are in no commit:
+properties of the filled tree, bits ored into DART register reads, a log
+of each access that no device decodes in a range, and the watchdog's
+reset off.
+
+| Run | Build | Result |
+|---|---|---|
+| `n1` | `next` (`c656a434b`) | the panic path at 64.7 s, 66 lines, 53 SPMI timeouts, 25 gate timeouts of `i2c0` |
+| `s1`, `s2` | scratch, `MRF` | W1 at 13.5 and 14.1 s, no gate timeout |
+| `s3`, `s4`, `s5` | scratch, `MCNT` | W2 at 26.0 to 28.0 s |
+| `s6` | scratch, the idle root ports | W3 at 35.6 s |
+| `a`, `b`, `c`, `d`, `e`, `f`, `sa` to `sg` (about 80 boots) | scratch, bits of the two registers | "Hardware config: 16" in every text |
+| `g1`, `g2` | scratch, `sid-count` 16 alone | the panic of line 903 at 5.9 and 7.4 s |
+| `g3` | scratch, the tree's `-a0` values | W4 at 26.9 s |
+| `g5`, `g6` | scratch, `chip-revision` 0x11 | W3 |
+| `h1` to `h3` | scratch, no `-a0` property | W3 |
+| `i3` | scratch, the `-a0` values, bit 31 | S7 at 65.1 s, 71 lines |
+| `i1` | the same, 1 slice | W5 at 66.6 s |
+| `j2`, `k2` | the same, the APF lock register reading 1 | W5 with "APF lock (1)" |
+| `z3` | scratch of the last fix of #2768, the watchdog hook alone | W3 at 26.7 s, 65 lines |
+| `z4` | the same, the RAM disk root of #2756 | W3 at 26.5 s, the memory map names `RAMDisk`, no line of a root |
+| `z1`, `z2` | the release build of the same commit, without and with the RAM disk | the trap at the same place, 65 lines; the watchdog resets the machine, no text |
+
+The traces (`t1` to `t4`) with the guest trace on were of no use: under
+the trace the guest is slower by a factor of about 5, the order of its
+drivers changes, and it does not reach W3.
+
+**The PCIe scenario of the hv gate** (MC6v changed PARAMS1 of the PCIe
+ports' DARTs, and this card puts two more devices near them): `cargo test
+-p vmlab-hv-tests --test s1_apple
+linux_gets_a_lease_and_moves_100_mib_each_way_through_the_broadcom_function_on_the_pcie_host
+-- --exact` on the last fix of #2768, with the gate's Linux image of row Z21: 1
+passed, exit 0.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work (38 tests). Both are
+checked again after the last commit, with the result in the card's
+report beside `just ci::check`. After the runs the scratch copy and the
+builds under `b2768` are removed, and no `vmlab-hv` of the work folder
+runs. The four files of the boot set (mode 0400, in a folder of mode
+0700), the runs with their dumps and the tools stay under
+`/home/vmlab/src/stc/b2768`. The runs with the RAM disk read it and its
+trust cache in place from `b2756/set`.
+
+What left helios: vmlab-hv's own log lines, counts and times of the
+runs, the first line of each panic with its addresses masked and its
+build path cut, lines of the kernel's log through the filter, the names
+and sizes of tree properties, reg numbers, and the access log of the
+model's I2C controllers and DARTs. What left the J293: names, sizes and
+counts of tree properties, reg numbers, and the PCI words of one bridge.
+No root was used on either machine.
+
+**Three slips, said plainly.**
+
+- **D1.** The log filter of `b2757` did not drop a line with a build
+  time: two kernel log lines with the time and day of a build were
+  printed into the agent's session (twice, the second time through a
+  filter that was repaired wrongly). The filter of `b2768`
+  (`tools/ring3.py`) now drops them. Nothing of it is in a commit, the
+  worklog or this report.
+- **D2.** A `grep` on the J293 that was meant for `chip-id` also matched
+  the unique chip identifier of that Mac, and its value was printed into
+  the agent's session once. It is in no commit, no worklog entry, no file
+  on helios and not in this report. The later readings name each
+  property exactly.
+- **D3.** The access log of the I2C controllers and the readings of DART
+  nodes on the J293 printed values that the guest writes and words of
+  tree properties (filter and tunable words) into the agent's session.
+  The first commit of W0 on the branch of #2768 held, in its test, a
+  register number, a count and a mask as the kernel wrote them. That
+  branch is not merged for this reason (card #2775 carries the fixes with
+  numbers of ours). One worklog entry of card #2768 names the bits of
+  that mask.
+
+## Questions for the operator (MC6w)
+
+- **Q33. A reading of one register of a real M1.** What +0x8 of
+  `dart-apciec0` reads on real hardware would likely settle W3. macOS
+  gives a user no way to read it. m1n1 on the J293 could (one `read32`
+  with the DART's power domain on). Recommended: allow that reading, or a
+  reading of the same word from a public m1n1 trace if one is found.
+- **Q34. The next card.** Recommended: W3 with Q33's value and the
+  64-stream layout of `dart.rs`, then W5 (the lock of `dart-ave` against
+  the lock of its address filter), then the chain again. The SPMI
+  timeouts as a card of their own: they cost each boot about 40 s.
+
+## Sources read (MC6w)
+
+`DESIGN.md` and `MC6-REPORT.md` (MC6t, MC6u, MC6v) of this repo, the code
+of the models (`i2c.rs`, `dart.rs`, `pcie.rs`, `apple.rs`,
+`macos_tree.rs`). T2, m1n1 v1.9.9: `src/dart.c`, `src/dapf.c` (the form
+of the filter data and the DARTs that have one),
+`proxyclient/m1n1/hw/dart8020.py`, `hw/dart8110.py` (`NUM_APFS`, the
+names of the parameter registers), `hw/i2c.py` (`MCNT`, `MRF`). W4, Linux
+v6.18: `drivers/iommu/apple-dart.c` (the two forms of the T8020 DART),
+and the patch series "Apple M1 USB4/Thunderbolt DART support" (the commit
+message of its DART patch). The PCI Express base specification, for the type 1 header and
+the capabilities. The tree and the registry of the J293 by `ioreg`.
+Nothing was copied.
+
+# MC6x: the fixes of MC6w on a clean branch, the lock and protection bits of the DARTs (W5 to W8), the kernel at its root search, and W3 still open
+
+Card #2775, branch `card-2775`, from `next` at `e242932ee`. The section
+MC6w above is the report of card #2768, carried here with the commits of
+this branch. This section is what #2775 adds. No value that the guest
+wrote to a device is in a commit, a test or this text: the tests use
+numbers of ours, and a fact about a write is given as a bit name or as a
+count.
+
+## The result in short
+
+- **X1. The four fixes of #2768 are written again**, with tests on made-up
+  numbers: the I2C receive threshold (`606486b8d`), the idle root port of
+  the two type C PCIe hosts (`059c62f7f`), the slice count in PARAMS2
+  (`0395a55e2`), PARAMS1 bit 31 on `dart-apciec0` and `dart-apciec1`
+  (`13be92884`). No commit of `card-2768` is merged or picked.
+- **X2. W3 is open.** The committed build stops at W3 at 26.1 s of kernel
+  time, as on #2768. The J293 was read: its tree gives no value that
+  moves the check, and about 500 more values of the two registers that
+  the kernel reads leave "Hardware config: 16". What was excluded is in
+  "W3" below.
+- **X3. Four stops behind W3 are fixed**, W5 to W8, each in one commit
+  with a test. They were found on scratch builds that pass W3 with the
+  tree's own `-a0` values, which is not a fix and is not committed. The
+  committed build does not reach them until W3 is fixed.
+- **X4. On the scratch build the kernel reaches `IOFindBSDRoot`** at 65 to
+  73 s of kernel time, with no panic up to 420 s. It logs its wait on the
+  default root match (an `IOMedia` with the content `Apple_HFS`).
+- **X5. With the RAM disk root of #2756** the kernel makes the memory
+  device and then waits on the same default match: it does not take
+  `rd=md0`. MS4, the first user process, is not reached.
+- **X6. The PCIe scenario of the hv gate** on this branch, at `b7aa16ef0`,
+  with KVM: passed, 1 test, 128.9 s. A Linux guest gets its lease and
+  moves 100 MiB each way with PARAMS1 bit 31 set.
+
+## The stops
+
+Times are of the kernel's clock. "Scratch" is a build with hooks that are
+never committed: tree properties replaced at the start, the watchdog's
+reset off.
+
+| Stop | The panic or state, the place, the time | Cause | Fix | Commit |
+|---|---|---|---|---|
+| W3 | `dart-apciec<n>`: "Invalid SID count", EDT 64, hardware 16. `AppleT8020DART.cpp` line 2529, 26.1 s | not found | open | none |
+| W5 | `dart-ave`, instance 0: the DART lock and the APF lock differ. Line 1567, 67 to 74 s | the kernel takes a DART for locked unless PARAMS2 says that CONFIG has a lock | PARAMS2 bit 1 on a DART of a node with an address filter | `a77dbf883` |
+| W6 | `dart-ave`: "DART instance 1 inconsistent lock state". Line 2244, 65.2 s | the second DART of the node did not say the bit | the bit on every DART block of such a node | `a77dbf883` |
+| W7 | `dart-ave`: "inconsistent DART/SMMU lock state". Line 2252, 64.9 s | the SMMU block of the node read 0 in its first word | an idle SMMU block that reads bit 21 in its first word | `312856c7a` |
+| W8 | `dart-usb0`: access region protection, EDT 1, hardware 0. Line 2538, 73.0 s | `dart-options` bit 1 of the node, PARAMS1 bit 31 clear | PARAMS1 bit 31 on the DARTs of the two USB controllers and on `dart-acio0`, `dart-acio1` | `018de4df9` |
+| R1 | no panic. The wait of `IOFindBSDRoot` on the default match, from 65 to 73 s. With the RAM disk: the memory device is made, the wait is the same | the kernel has no `rd` variable although the command line carries `rd=md0` | open | none |
+
+After W8, on the scratch build, up to 420 s: 84 AIC lines unmasked, 4
+vCPUs busy and 4 parked, the watchdog served. About 47 SPMI timeouts, one
+each 2 s from 21 s, hold the start of the PMU driver until 114.4 s. The
+last lines of work are at 126 s, after them only lines of the time sync.
+On the committed build at W3: 65 AIC lines, 8 vCPUs started, 5 writes of
+the watchdog before 9 s.
+
+## The fixes
+
+- **W5 and W6: the lock of CONFIG.** Bit 1 of PARAMS2 is where m1n1's
+  `hw/dart8110.py` names `SUPPORT_REG_LOCK` in the same word of the later
+  DART (mark TR). Found by a sweep of the bits of PARAMS2 on a scratch
+  build: with the bit the kernel compares the lock bit of CONFIG, which
+  the model keeps, with the lock of the address filter, and both are
+  clear. `Dart::set_lock`. The machine sets it on every block of
+  `dart-aop`, `dart-ave` and `dart-ane`, the nodes of
+  `IDLE_DART_FILTER_SLICES`. Test:
+  `params2_says_the_lock_of_config_only_on_a_dart_that_is_told_so`.
+- **W7: the SMMU block.** The `instance` property of `dart-ave` names
+  three blocks: two DARTs and one SMMU, at the third `reg` entry (read on
+  the J293, the same in our tree). The kernel reads its first word and
+  compares one bit with the lock state of the DARTs. Bit 21 is ours, found
+  by a sweep of the 32 bits (mark D). `dart::IdleSmmu`: the first word
+  reads the bit, everything else reads 0, no write is kept.
+  `map::IDLE_SMMU`. Test:
+  `an_idle_smmu_reads_its_state_word_and_keeps_no_write`.
+- **W8: access region protection where the tree asks for it.**
+  `dart-options` has bit 1 on `dart-usb0`, `dart-usb1`, `dart-acio0` and
+  `dart-acio1` as on the PCIe DARTs (read on the J293, the same in our
+  tree). PARAMS1 bit 31 on them. Test:
+  `the_darts_of_each_usb_controller_say_access_region_protection`. The
+  bit changes what a Linux guest reads in PARAMS1 of the USB DARTs: Linux
+  reads the page shift and the bypass bit only (`apple-dart.c`), and the
+  PCIe scenario above passes.
+- **The fourth `reg` block of `dart-ave`** holds the registers of the
+  address filter's slice. No device decodes it. The kernel writes six
+  words there and reads none, so the block needs no model for the boot.
+
+## W3
+
+Added to "W3: what is known, and what is not" of MC6w:
+
+- **The J293.** `dart-apciec0` has one `reg` block of 16K, `sid-count` 64,
+  `sids` of 8 bytes and no `-a0` property. It has two properties that our
+  tree lacks: `protection-granularity` (4 bytes) and
+  `dart-tunables-instance-0` (72 bytes, three entries). A scratch run with
+  both added to the two nodes stops at W3 as before. The registry of the
+  J293 holds no register value of a DART.
+- **The registers.** Before the panic the kernel reads +0x0 and then +0x8
+  of the DART, and nothing that no device decodes. It reads +0x8 only on
+  the failing path. All 32 single bits of +0x8, all single bits of
+  PARAMS1 but the page shift, the adjacent pairs of PARAMS1, the runs of
+  3, 4 and 6 bits and the pattern of two bits one apart in PARAMS1 at
+  each place below the page shift, and about 400 values of the low 16
+  bits of +0x8 (0 to 0xe3 and the grid of a high byte 1 to 11 with a low
+  byte 0 to 15): every text says 16.
+- **m1n1's register names** (`hw/dart8110.py`, `hw/dart8020.py`) give the
+  T8020 DART no field of a stream count. So the "hardware" count of the
+  text may be a constant that the driver picks from something else than a
+  register of the DART.
+- **Not tried:** the 64 stream layout of Linux's `apple,t8103-usb4-dart`
+  as a model (TTBRs from 0x400). The kernel reads no register of it
+  before the check, so the layout alone cannot move the check. A traced
+  boot did not reach the two DARTs in 800 s of host time: the order of
+  the drivers changes under the trace.
+
+## R1: the root
+
+`IOFindBSDRoot` of the open source (`iokit/bsddev/IOKitBSDInit.cpp`,
+`xnu-8796.141.3`) reads the boot argument `rd`, makes a memory device from
+the `RAMDisk` entry of the memory map, takes that device as the root when
+`rd` is `md` and one digit, and else waits on a match: by name when `rd`
+is something else, the default (`Apple_HFS`) when `rd` is empty.
+
+Five runs with `root_ramdisk`, with `rd=md0` added by the model and also
+given first on the command line: the kernel logs the memory device, and 2
+to 3 ms later the wait on the default match. That is the path of an empty
+`rd`. A run with `cpus=2` on the command line has 4 vCPUs busy as without
+it. So the kernel seems to take no word of our command line at this
+point. The layout of the boot arguments (revision 2, 608 bytes of command
+line) agrees with the open `boot.h` and with m1n1's `tgtypes.py`. The
+cause is not found. The next step is a trace with a `read` trigger on the
+command line of the boot arguments, to see whether the kernel loads it.
+
+## The rows (HM4)
+
+| Row | Mark | A wrong value shows as |
+|---|---|---|
+| PARAMS2 bit 1 is the lock of CONFIG on the T8020 DART | TR for the place (m1n1 names it on the later DART), D for the T8020 | W5 again, or a driver that locks CONFIG and finds it not locked |
+| The bit on `dart-aop` and `dart-ane` too | D, by the address filter of the node | a lock panic of that node |
+| The first word of the SMMU block, bit 21 | D, one sweep | W7 again, or a later check of the SMMU |
+| PARAMS1 bit 31 on the USB and `acio` DARTs | D, from `dart-options` bit 1 | W8 again on the node |
+
+## Risks
+
+- **R-a.** W5 to W8 are reached on scratch builds only. The fix of W3 may
+  change what follows it.
+- **R-b.** The SMMU block is one word of ours. A driver that uses the
+  SMMU, and not only checks it, needs a model.
+- **R-c.** The two bits of W5 and W8 are found by sweeps, not read on
+  hardware. A real T8020 DART may say more bits in the same words.
+
+## The runs
+
+All on helios, in the work folder `b2775`, 8 GiB, stop mode on.
+
+| Run | Build | Result |
+|---|---|---|
+| `a1` | the carried fixes, the watchdog hook | W3 at 26.1 s, 65 AIC lines |
+| about 40 batches of 6 to 14 boots | scratch, bits and values of the two registers | "Hardware config: 16" in every text |
+| `p1`, `p2` | scratch, the two properties of the J293 | W3 |
+| `tw1` to `tw3` | scratch, traced | the two DARTs not reached |
+| `kb` runs | scratch, the `-a0` values, bit sweeps | W5, W6, W7 found and passed |
+| the runs after W8 | scratch, the `-a0` values | no panic to 420 s, the root wait |
+| `q2`, `r1`, `r2`, `s1`, `s2` | the same, the RAM disk root | the memory device, the default wait |
+| `u1` | the same, `cpus=2` | 4 vCPUs busy |
+
+## F5 step 2, and the handling of the files
+
+`just ci::apple-assets` before the work: exit 0, 38 tests, and `git status
+--porcelain` empty. After the work, on `b7aa16ef0`, the last commit with code: exit 0, 38
+tests, `git status --porcelain` empty. The boot set and the RAM
+disk stayed on helios, in folders of mode 0700. Three slips, none in a
+commit, the worklog or this text:
+
+- **S1.** The tool that lists DART accesses printed register values that
+  the guest wrote to `dart-apciec0` into the session, one time.
+- **S2.** `ioreg` on the J293 printed property words of DART nodes
+  (`dart-options`, `sids`, `vm-reserve`, `instance`, `reg`, the tunables)
+  into the session. The card allows these readings. None is an identity
+  value.
+- **S3.** A tail of the kernel log printed IPv6 link-local addresses that
+  come from the model's own MAC addresses.
+
+## Questions for the operator (MC6x)
+
+- **Q1.** W3 needs a fact that neither the J293's registry nor a sweep
+  gives. A read of the DART's registers on the J293 needs m1n1's proxy on
+  that Mac, or a kernel extension. Is one of them allowed?
+- **Q2.** R1: may the next card trace the kernel's loads of the command
+  line (addresses and values of our own bytes only)?
+
+## Sources read (MC6x)
+
+- XNU `xnu-8796.141.3`: `iokit/bsddev/IOKitBSDInit.cpp`,
+  `pexpert/gen/bootargs.c`, `pexpert/pexpert/arm64/boot.h`,
+  `osfmk/arm/arm_init.c` (T3).
+- m1n1: `proxyclient/m1n1/hw/dart8110.py`, `hw/dart8020.py`,
+  `tgtypes.py`, `hv/__init__.py`.
+- The device tree of the J293, by `ioreg -p IODeviceTree`.
+
 # MC6y: the kernel read an empty command line because the boot stage wrote it at m1n1's place; with it at +108 the kernel takes `rd=md0` and mounts the RAM disk, and the next stops are the AES accelerator (built) and a wait before the first user process (MC6x Q2)
 
 Card #2776. Base: `next`. The fixes are on this branch. The root step was

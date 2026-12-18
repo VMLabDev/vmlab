@@ -1042,12 +1042,39 @@ fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
         assert!(name.starts_with("dart-"), "{name}");
         assert!(irq < vmlab_hv_devices::apple::aic::IRQS, "{name}");
         for base in bases {
+            // Access region protection on the DARTs of the two type C
+            // PCIe hosts (card #2768).
+            let protection = if map::IDLE_DART_PROTECTED.contains(&name) {
+                dart::PARAMS1_ACCESS_REGION_PROTECTION
+            } else {
+                0
+            };
             assert_eq!(
                 read32(base + dart::reg::PARAMS1),
-                dart::PAGE_SHIFT << dart::PARAMS1_PAGE_SHIFT,
+                dart::PAGE_SHIFT << dart::PARAMS1_PAGE_SHIFT | protection,
                 "{name}"
             );
-            assert_eq!(read32(base + dart::reg::PARAMS2), dart::PARAMS2_BYPASS);
+            // The slices of the address filter, on the first block of the
+            // three nodes whose tree has filter data (card #2768).
+            let slices = map::IDLE_DART_FILTER_SLICES
+                .iter()
+                .find(|(node, _)| *node == name && *base == bases[0])
+                .map_or(0, |(_, slices)| u32::from(*slices));
+            // The lock of CONFIG, on every block of those nodes (card
+            // #2775).
+            let lock = if map::IDLE_DART_FILTER_SLICES
+                .iter()
+                .any(|(node, _)| *node == name)
+            {
+                dart::PARAMS2_LOCK
+            } else {
+                0
+            };
+            assert_eq!(
+                read32(base + dart::reg::PARAMS2),
+                dart::PARAMS2_BYPASS | lock | slices << dart::PARAMS2_FILTER_SLICES_SHIFT,
+                "{name}"
+            );
             // No stream enabled, but the one of the AES accelerator behind
             // `dart-sio` (card MC6y); its TCR is 0 like the others.
             let enabled = if name == map::AES_DART {
@@ -1063,6 +1090,30 @@ fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
             blocks.push(*base);
         }
     }
+    for name in map::IDLE_DART_PROTECTED {
+        assert!(
+            map::IDLE_DARTS.iter().any(|(node, _, _)| *node == name),
+            "{name}"
+        );
+    }
+    for (name, slices) in map::IDLE_DART_FILTER_SLICES {
+        assert!(slices > 0, "{name}");
+        assert!(
+            map::IDLE_DARTS.iter().any(|(node, _, _)| *node == name),
+            "{name}"
+        );
+    }
+    // The SMMU block of a node says its state word (card #2775), and is
+    // none of the node's DART blocks.
+    for (name, base) in map::IDLE_SMMU {
+        assert_eq!(read32(base), dart::SMMU_STATE, "{name}");
+        assert_eq!(read32(base + 0x20), 0, "{name}");
+        assert!(!blocks.contains(&base), "{name}");
+        assert!(
+            map::IDLE_DARTS.iter().any(|(node, _, _)| *node == name),
+            "{name}"
+        );
+    }
     // 14 nodes with 17 register blocks of the kind `DART`, each its own.
     assert_eq!(blocks.len(), 17);
     blocks.sort_unstable();
@@ -1071,4 +1122,57 @@ fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
     // A reset is a power-on of each.
     assembled.reset().unwrap();
     assert_eq!(read32(map::IDLE_DARTS[7].1[0] + dart::reg::TCR), 0);
+}
+
+/// Card #2768 (MC6w): the PCIe host of each type C port has its root port
+/// at the ECAM of the tree's node, with a PCI Express capability, and its
+/// port block keeps a word. The 13.5 kernel panics without the capability.
+#[test]
+fn each_type_c_pcie_host_has_an_idle_root_port_with_a_pci_express_capability() {
+    use super::super::pciec;
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    for (name, ecam, port) in map::IDLE_PCIEC {
+        assert_eq!(read32(ecam), pciec::ROOT_PORT_ID, "{name}");
+        assert_ne!(read32(ecam + 4) & 1 << 20, 0, "{name}: a capability list");
+        assert_eq!(read32(ecam + pciec::PCIE_CAP as u64) & 0xff, 0x10, "{name}");
+        // No function behind the port.
+        assert_eq!(read32(ecam + 0x10_0000), u32::MAX, "{name}");
+        bus.write(port + 0x804, &0x3cu32.to_le_bytes());
+        assert_eq!(read32(port + 0x804), 0x3c, "{name}");
+    }
+    // A reset clears what the guest wrote.
+    assembled.reset().unwrap();
+    assert_eq!(read32(map::IDLE_PCIEC[0].2 + 0x804), 0);
+}
+
+/// Card #2775 (MC6x): PARAMS1 of the two DARTs of each type C port's USB
+/// controller says access region protection, which the tree's
+/// `dart-options` of `dart-usb<n>` asks for and the 13.5 kernel compares.
+#[test]
+fn the_darts_of_each_usb_controller_say_access_region_protection() {
+    use vmlab_hv_devices::apple::dart;
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    for base in map::DWC3_DART.into_iter().chain(map::DWC3_DART_1) {
+        assert_eq!(
+            read32(base + dart::reg::PARAMS1),
+            dart::PAGE_SHIFT << dart::PARAMS1_PAGE_SHIFT | dart::PARAMS1_ACCESS_REGION_PROTECTION,
+            "{base:#x}"
+        );
+    }
 }
