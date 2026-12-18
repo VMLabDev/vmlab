@@ -184,3 +184,39 @@ fn a_snapshot_keeps_the_registers_and_levels_and_a_reset_keeps_the_levels() {
     );
     assert_eq!(other.read(pin_register(PIN)) & DATA, 0);
 }
+
+/// Card #2757: the lines of an idle I2C bus. The macOS 13.5 driver takes
+/// each pin as an input and reads its data bit before its first transfer,
+/// and then drives the clock as an output (TR).
+#[test]
+fn a_pulled_up_pin_reads_high_as_an_input_and_its_register_as_an_output() {
+    let rig = Rig::new();
+    const SDA: u32 = 72;
+    const SCL: u32 = 73;
+    rig.pinctrl.lock().pull_up(SDA);
+    rig.pinctrl.lock().pull_up(SCL);
+    let read = |pin: u32| {
+        let mut bytes = [0; 4];
+        rig.pinctrl.lock().read(pin_register(pin), &mut bytes);
+        u32::from_le_bytes(bytes)
+    };
+    let write = |pin: u32, value: u32| {
+        rig.pinctrl
+            .lock()
+            .write(pin_register(pin), &value.to_le_bytes());
+    };
+    // An input: the level of the line, with the rest as written.
+    write(SDA, INPUT_ENABLE);
+    assert_eq!(read(SDA), INPUT_ENABLE | DATA);
+    // An output that drives low reads what was written, and the line is
+    // high again when the pin is an input.
+    write(SCL, INPUT_ENABLE | MODE_OUT << MODE_SHIFT);
+    assert_eq!(read(SCL), INPUT_ENABLE | MODE_OUT << MODE_SHIFT);
+    write(SCL, INPUT_ENABLE);
+    assert_eq!(read(SCL), INPUT_ENABLE | DATA);
+    // A pin beside them that nothing drives keeps what is written.
+    write(SCL + 1, INPUT_ENABLE);
+    assert_eq!(read(SCL + 1), INPUT_ENABLE);
+    // No interrupt comes of it.
+    assert!(rig.groups.iter().all(|line| !line.0.load(Ordering::SeqCst)));
+}
