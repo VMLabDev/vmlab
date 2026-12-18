@@ -2937,6 +2937,7 @@ pub fn build(desc: &MachineDescription, paused: bool) -> Result<Vm, VmmError> {
 /// through the tables of [`IbootMemory`] from power-on. Without it the
 /// external pair translates nothing: the m1n1 path's tree does not name
 /// it.
+#[allow(clippy::too_many_arguments)]
 fn display_parts(
     ram: &GuestRam,
     aic: &Arc<Mutex<Aic>>,
