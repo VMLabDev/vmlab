@@ -113,6 +113,8 @@
 //! CPU start block of the power manager, and the machine starts it there
 //! at its next poll. The reset address of the first CPU is the page of the
 //! entry, locked, as iBoot leaves it (B5).
+//! Under a macOS kernel collection every CPU holds that reset address:
+//! the 13.5 kernel writes none (card #2754).
 //!
 //! The watchdog runs with 120 seconds when the boot hands over (W1), and
 //! its bite resets the machine: the boot stage runs again.
@@ -995,6 +997,10 @@ pub struct Peripherals {
     pub(crate) cores: Arc<Cores>,
     /// The reset address of the first CPU, locked (B5).
     boot_rvbar: u64,
+    /// How many CPUs hold that reset address when the boot hands over:
+    /// the first one under m1n1, which writes the others itself, and every
+    /// CPU under a macOS kernel collection (card #2754, MC6s).
+    rvbar_cpus: usize,
     /// The end of RAM: from `map::ARM_IO` to it the M1 decodes devices,
     /// and outside that range nothing (card Z22, N29).
     ram_end: u64,
@@ -1118,7 +1124,7 @@ impl Peripherals {
         for (id, block) in self.cpu_impl.iter().enumerate() {
             let mut block = block.lock();
             block.reset().map_err(device)?;
-            if id == 0 {
+            if id < self.rvbar_cpus {
                 block.write_u64(0, self.boot_rvbar);
             }
         }
@@ -3239,11 +3245,23 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
 
     // The CPU implementation registers of each CPU (H8). The first CPU's
     // reset address is the page of the entry, locked (B5).
+    // The 13.5 kernel writes no reset address before it starts a CPU: it
+    // takes the one iBoot left. So under a kernel collection every CPU
+    // holds the page of the entry, locked (TR: a trace, card #2754, where
+    // each CPU started at 0; E: T2, m1n1 v1.9.9,
+    // `proxyclient/m1n1/hv/__init__.py`, which answers a guest's read of
+    // each CPU's first implementation register with the page of the entry
+    // and bit 0, and starts a guest's secondary CPU there).
     let boot_rvbar = (images.entry & RVBAR_ADDRESS) | RVBAR_LOCK;
+    let rvbar_cpus = if matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
+        cpus
+    } else {
+        1
+    };
     let mut cpu_impls = Vec::with_capacity(cpus);
     for id in 0..cpus {
         let mut block = RegisterFile::named(map::CPU_IMPL_SIZE, format!("apple/cpu-impl{id}"));
-        if id == 0 {
+        if id < rvbar_cpus {
             block.write_u64(0, boot_rvbar);
         }
         let block = Arc::new(Mutex::new(block));
@@ -3705,6 +3723,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             typec,
             cores: cores.clone(),
             boot_rvbar,
+            rvbar_cpus,
             ram_end: map::RAM + (desc.memory_mib << 20),
             node_names,
         }),
