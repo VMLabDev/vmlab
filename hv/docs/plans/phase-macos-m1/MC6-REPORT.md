@@ -6865,7 +6865,7 @@ T2, m1n1: `src/xnuboot.h` (its structure), `proxyclient/m1n1/hw/aes.py`
 the two Python files say GPL-2.0-or-later in their headers, and were
 read for facts only. FIPS 197 and NIST SP 800-38A. Nothing was copied.
 
-# MC6z: the SPMI controller word, four stops behind it (Y4 to Y8), the cause of the wait after the root mount (Y3, Y9: the AES barrier register, not committed here), and launchd started on the scratch build (MS4), where it dies (Y10)
+# MC6z: the SPMI controller word, four stops behind it (Y4 to Y8), the wait after the root mount (Y3) fixed by the barrier register of the AES accelerator (Y9), and launchd started on the committed build (MS4), where it dies (Y10)
 
 Card #2778, branch `card-2778`, from `next` at `3ceb93c03`. No value that
 the guest wrote to a device, and no string or byte of an Apple file, is in
@@ -6876,25 +6876,25 @@ source beside them.
 
 ## The result in short
 
-- **Z1. Five stops are fixed**, each in one commit with a test: Y4
+- **Z1. Six stops are fixed**, each in one commit with a test: Y4
   (`6f668483b`), Y5 (`b64408172`), Y6 (`0285adb9e`), Y7 (`6fc210c22`), Y8
-  (`6def60c62`). The table is in "The stops".
-- **Z2. The wait of Y3 has its cause**, stop Y9: after the barrier
-  interrupt of the AES accelerator the kernel reads +0x30 of that block,
-  and goes on only when it reads the low bits of the BARRIER command that
-  raised the interrupt. The bootstrap thread waits behind that operation.
-  The AES model is in card #2776, which is not in `next`, so the fix is
-  **not a commit of this branch**. It is the design in "Y9" below, tested
-  as a scratch hook.
-- **Z3. MS4 is reached on the scratch build**, not on the committed build.
-  With the fixes of this branch, the tree of #2776, the scratch pass of W3
-  and the scratch register of Y9, the kernel prints the line of
-  `load_init_program` at about 9.6 s of kernel time and starts pid 1,
-  launchd, which returns to EL0.
-- **Z4. Stop Y10 is open**: launchd dies by signal 4 and the kernel panics
-  (`initproc failed to start`) at about 9.9 s. What is known is in "Y10".
-- **Z5. The committed build still stops at W3** at 26 s (MC6x X2). Y4 to
-  Y8 are proven by unit tests and by scratch runs only.
+  (`6def60c62`), Y9 (`5eecda778`). The table is in "The stops".
+- **Z2. The wait of Y3 is fixed by Y9**: after the barrier interrupt of
+  the AES accelerator the kernel reads +0x30 of that block, and goes on
+  only when it reads the bits of the BARRIER command that raised the
+  interrupt. The bootstrap thread waited behind that operation. The AES
+  model came into this branch with the merge of `next` (#2776), and the
+  register is built in it.
+- **Z3. MS4 is reached on the committed build.** Commit `5eecda778`, built
+  with no hook, RAM disk root (run `r3`): the kernel prints the line of
+  `load_init_program` for launchd at about 9.6 s of kernel time and starts
+  pid 1, launchd. A build with the logging hooks shows its returns to EL0.
+- **Z4. Stop Y10 is open**, behind MS4: launchd dies by signal 4 and the
+  kernel panics (`initproc failed to start`) at about 10.2 s. What is
+  known is in "Y10".
+- **Z5. W3 does not stop this boot.** With the RAM disk root the kernel
+  reaches launchd before the 26 s at which the committed build stopped at
+  W3 (MC6x X2). W3 itself is unchanged.
 
 ## The stops
 
@@ -6909,10 +6909,10 @@ vCPUs, emulated.
 | Y7 | 9.0 s | panic: link training timeout of port 1 (the port of the tree's xHCI node) | the link of a port that the tree gives a device stays down | an xHCI with no device behind port 1 (`map::APCIE_XHCI_PORT`) |
 | Y8 | 9.2 s | the same panic for port 2 (the port of the tree's Ethernet node) when the description has no NIC | as Y7 | under a kernel collection the Broadcom function is behind port 2 with no cable |
 | Y3 | 9.65 s | the root is mounted, then no line of launchd and no return to EL0 in 60 s, every vCPU idle | Y9 | Y9 |
-| Y9 | about 9 s | the AES driver acks the barrier interrupt, reads +0x30 once and never writes again | the model has no register at +0x30 | design below, in the file of #2776 |
-| Y10 | 9.9 s | pid 1 dies by signal 4, panic | open | open |
+| Y9 | about 9 s | the AES driver acks the barrier interrupt, reads +0x30 once and never writes again | the model had no register at +0x30 | `aes::BARRIER_TAG`: the bits of the last BARRIER with the interrupt bit, below that bit |
+| Y10 | 10.2 s | pid 1 dies by signal 4, panic | open | open |
 
-## Y9: the barrier register of the AES accelerator (design)
+## Y9: the barrier register of the AES accelerator
 
 *Measured* on the scratch build with a hook that prints the offset of each
 access and the opcode of each command, no value:
@@ -6930,17 +6930,12 @@ access and the opcode of each command, no value:
 - With the register latched per barrier (below), the driver ran 24
   operations in 60 s and the bootstrap thread went on to launchd.
 
-The change, for the branch that has `apple/aes.rs` (#2776 or the card
-after its merge):
-
-1. `pub const BARRIER_TAG: u64 = 0x30;` and a field `barrier_tag: u32` in
-   the state (it is in the snapshot, and a reset clears it).
-2. In `command`, `OP_BARRIER` with `BARRIER_IRQ`: `barrier_tag = first &
-   (BARRIER_IRQ - 1)` before `FLAG` is set.
-3. `read_register(BARRIER_TAG)` gives `barrier_tag`.
-4. A test with a number of ours as the low bits: two barriers, the
-   register reads the bits of the last one that had the interrupt bit, and
-   a barrier without the bit leaves it.
+The change (`5eecda778`, `apple/aes.rs`): the state has `barrier_tag`,
+which a BARRIER with `BARRIER_IRQ` sets to its bits below that bit
+(`BARRIER_TAG_BITS`) and which `BARRIER_TAG` (+0x30) reads. A reset clears
+it, a snapshot keeps it, and a snapshot from before the register restores
+with 0. The test uses tags of ours. The first proof was a scratch hook on
+the tree of #2776. The proof of the commit is run `r3`.
 
 The width of the field is *inferred*: every bit below the interrupt bit.
 m1n1 (`hw/aes.py`) names the interrupt bit of BARRIER and no register at
@@ -6978,9 +6973,8 @@ or a result of one of the calls above.
 
 ## Risks
 
-- **R1.** #2776 is not in `next`. A merge of it with this branch can
-  conflict in `apple.rs` near `apcie_host` and the idle DARTs, and at the
-  end of this file.
+- **R1.** `next` with #2776 is merged into this branch (`cf7a4270f`). The
+  one conflict was the end of this file, and both sections are kept.
 - **R2.** The SPMI notify line: the Asahi Linux driver
   (`spmi-apple-controller.c`) and the public pages describe a later
   generation with other lines. A Linux guest whose tree gives the
@@ -7005,21 +6999,26 @@ Each one stayed in the session of this card. None is in a commit.
 
 ## The runs
 
-Scratch tree: `origin/card-2776` (`795ab127c`) plus the diff of this
-branch plus hooks, built to `b2778/target-s` on helios. Folders under
+Scratch tree up to `z5`: `origin/card-2776` (`795ab127c`) plus the diff
+of this branch plus hooks, built to `b2778/target-s` on helios. From `r1`
+on: the commit of this branch. Folders under
 `b2778/runs`.
 
 - `y1` to `y13`, `s*`, `sl0` to `sl31`: Y4 to Y8 and the sweep of Y6.
   `y13`: the RAM dump (removed at the end of the card).
 - `z1`, `z2`: the AES accesses, 40 s and 30 s, no return to EL0.
 - `z31`, `z3100`, `z3101`: three values at +0x30.
-- `z4`: the latched register, 60 s: launchd, then the panic of Y10.
+- `z4`: the latched register as a hook, 60 s: launchd, then the panic of
+  Y10.
 - `z5`: the exceptions from EL0.
+- `r1`: `5eecda778` with the logging hooks and the scratch pass of W3,
+  30 s: launchd, Y10.
+- `r2`: the same without the scratch pass of W3, 40 s: launchd, Y10.
+- `r3`: `5eecda778` with no hook, 40 s: launchd, Y10. The run of Z3.
 
 ## Questions for the operator (MC6z)
 
-- **Q1.** Y9 belongs to the AES model of #2776. Shall it go into #2776
-  before its merge, or into the next card after the merge?
+- **Q1.** Answered by the merge of #2776: Y9 is built in this branch.
 - **Q2.** Y10: may the next card read which check of the loader fails, by
   the loader's public source (dyld is open source) and the calls it makes,
   with no decode of the binary?
