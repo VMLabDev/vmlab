@@ -15,29 +15,75 @@
 //! word, then the data read) and the node of `t8103.dtsi`. Read for facts,
 //! nothing copied.
 //!
+//! Card #2738 (phase macos-m1, MC6p) adds what macOS's kernel needs of the
+//! M1's three controllers, `nub-spmi`, `nub-spmi1` and `aop-spmi1` of the
+//! ADT (`spmi,gen1`), each with these registers at the first `reg` of its
+//! node. Sources (mark TR): T1, the Asahi documentation at `91f1406b`, the
+//! page "SPMI" (the register list, the batches of words in the two FIFOs,
+//! the fields of a command and a reply, the basic and the extended
+//! register forms, the FIFOs of 64 words with the empty and the full bit,
+//! the action register, the interrupt areas and the lines of the
+//! controller, and that the second interrupt of the node is the AIC line
+//! of interest); T2, m1n1 v1.9.9, `proxyclient/m1n1/hw/spmi1.py` and
+//! `spmi.py` (the same registers and fields for the first generation, the
+//! names of the controller's lines) and `proxyclient/m1n1/trace/spmi.py`;
+//! T4, the Asahi fork of Linux at `asahi-7.3.4-2`,
+//! `drivers/spmi/spmi-apple-controller.c` (the mask area at +0x20, the
+//! flag area at +0x60, 256 lines of the bus and 32 of the controller, line
+//! 256 after a command with bit 15, the flush of the FIFOs at +0xa4) and
+//! the binding `apple,spmi.yaml` (one `reg`, one optional interrupt). Read
+//! for facts, nothing copied.
+//!
 //! What the model does:
 //!
 //! - A write of the command register starts a command, or gives the next
-//!   word of data of the command that waits for its data. A write takes
-//!   one data byte for a register write, the count in the opcode for the
-//!   extended writes (1 to 16, or 1 to 8 for the long form), and none for
-//!   the rest. The command runs when it has its data: the transmit FIFO is
-//!   always empty.
+//!   word of data of the command that waits for its data. An extended
+//!   write takes the count of bytes in its opcode (1 to 16, or 1 to 8 for
+//!   the long form) as words of four bytes after it. Every other command
+//!   has no data: a register write, a register read and the zero write
+//!   carry the register (5 bits) and the value in the parameter, bits
+//!   31:16 of the command, and the opcode of their reply has those in its
+//!   low bits (T1). The command runs when it has its data: the transmit
+//!   FIFO is always empty.
 //! - The reply goes into the receive FIFO: one word with the opcode and the
 //!   slave, then the bytes read, four to a word. A slave that is present
 //!   acknowledges a command that reads nothing and sets one parity bit for
 //!   each byte that it reads (mark D: the parity is no value of the bus
-//!   here, only the mask that m1n1 checks). A slave that is absent answers
-//!   nothing but the reply word, with no acknowledge.
-//! - The receive FIFO holds [`RX_DEPTH`] words (mark D: no text this card
-//!   read gives the depth; the longest reply is 5 words and both drivers
-//!   read each reply before the next command). A reply that does not fit
-//!   whole is dropped and logged once: the command still runs.
-//! - A read of the reply register takes the next word, or reads 0.
+//!   here, only the mask that m1n1 checks). When no slave answers, the
+//!   reply has no acknowledge and no parity bit, a read still has its data
+//!   words (T1: their count follows the opcode; mark D: they are 0), and
+//!   the first command to each such slave is logged.
+//! - The receive FIFO holds [`RX_DEPTH`] words (T1), and the status has its
+//!   count, the empty bit and the full bit. A reply that does not fit
+//!   whole is dropped and logged once: the command still runs (mark D: T1
+//!   says the real controller keeps the command in the transmit FIFO until
+//!   the reply fits; both open drivers read each reply before the next
+//!   command).
+//! - A read of the reply register takes the next word. With the FIFO empty
+//!   it reads 0 and triggers the fail line, which no write clears.
 //! - The commands that change the power state of a slave (reset, sleep,
-//!   shutdown, wakeup) and the zero write are acknowledged and do nothing
-//!   (mark D: no guest of this card sends them to the PMIC).
-//! - The controller has no interrupt: neither driver waits for one.
+//!   shutdown, wakeup) are acknowledged and do nothing (mark D: no guest
+//!   of this card sends them to the PMIC).
+//! - The interrupt areas: nine words of masks at +0x20 and nine of flags at
+//!   +0x60. Words 0 to 7 are the lines of the bus's participants, which
+//!   keep their mask and which no slave of the model triggers. Word 8 is
+//!   the controller's: notify (bit 0) after a command with bit 15 whose
+//!   reply is in the FIFO, the two read failure lines (bits 6 and 11)
+//!   after a read with a parity failure, the acknowledge failure line
+//!   (bit 7) after another command that no slave acknowledged, and the
+//!   fail line (bit 27). A write of 1 clears a flag, a masked line still
+//!   triggers, and the AIC line is high while a line is both unmasked and
+//!   triggered. Mark D: every bit of a mask word keeps what is written
+//!   (T1 lists the bits that can be set for the third generation only).
+//! - A write of bit 0 of the action register at +0xa4 empties both FIFOs.
+//! - `CONFIG1`, the cursors and the peek registers of T1 (+0xa0, +0xb0 to
+//!   +0xbc), the words of the areas after the ninth, and the two other
+//!   `reg` entries of the ADT's node have no model: no guest of this card
+//!   accesses them (D7). A register with no model reads 0 and drops a
+//!   write, and the first access of each kind is logged.
+//! - The first controller has the PMIC at slave 0xf. The two others have
+//!   no slave: no text this card read describes a register of the slaves
+//!   that the ADT names on them.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -57,6 +103,7 @@ pub const CMD: u64 = 0x04;
 pub const REPLY: u64 = 0x08;
 
 /// The bits of the status.
+pub const STATUS_RX_FULL: u32 = 1 << 25;
 pub const STATUS_RX_EMPTY: u32 = 1 << 24;
 pub const STATUS_TX_EMPTY: u32 = 1 << 8;
 
@@ -111,6 +158,10 @@ pub const OPC_WRITE: u8 = 0x40;
 pub const OPC_READ: u8 = 0x60;
 pub const OPC_ZERO_WRITE: u8 = 0x80;
 
+/// The key of a slave in the set of logged places, above every register
+/// offset.
+const NO_SLAVE: u64 = 1 << 32;
+
 /// What a command does, decoded from its opcode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Op {
@@ -118,7 +169,7 @@ enum Op {
     Write(usize),
     /// Read this many bytes from the register on.
     Read(usize),
-    /// Reset, sleep, shutdown, wakeup or the zero write: acknowledged.
+    /// Reset, sleep, shutdown or wakeup: acknowledged.
     Control,
     /// An opcode that the bus does not define.
     Unknown,
@@ -133,8 +184,20 @@ fn decode(opcode: u8) -> Op {
         0x38..=0x3f => Op::Read(usize::from(opcode & 0x7) + 1),
         0x40..=0x5f => Op::Write(1),
         0x60..=0x7f => Op::Read(1),
-        0x80..=0xff => Op::Control,
+        // The zero write: one byte to register 0.
+        0x80..=0xff => Op::Write(1),
         _ => Op::Unknown,
+    }
+}
+
+/// The count of data bytes that follow a command in the transmit FIFO: the
+/// extended writes have them, the basic forms carry their value in the
+/// parameter (T1, "Basic register access").
+fn data_after(opcode: u8) -> usize {
+    match opcode {
+        0x00..=0x0f => usize::from(opcode & 0xf) + 1,
+        0x30..=0x37 => usize::from(opcode & 0x7) + 1,
+        _ => 0,
     }
 }
 
@@ -167,7 +230,8 @@ pub struct SpmiController {
     id: String,
     /// Whether a dropped reply was logged.
     overflowed: bool,
-    /// The registers with no model whose first access was logged.
+    /// The registers with no model whose first read or write was logged,
+    /// and the slaves that do not answer whose first command was.
     logged: std::collections::BTreeSet<(u64, bool)>,
 }
 
@@ -228,6 +292,9 @@ impl SpmiController {
         if self.state.rx.is_empty() {
             status |= STATUS_RX_EMPTY;
         }
+        if self.state.rx.len() == RX_DEPTH {
+            status |= STATUS_RX_FULL;
+        }
         status
     }
 
@@ -242,10 +309,7 @@ impl SpmiController {
                 data: Vec::new(),
             },
         };
-        let opcode = pending.command as u8;
-        if let Op::Write(len) = decode(opcode)
-            && pending.data.len() < len
-        {
+        if pending.data.len() < data_after(pending.command as u8) {
             self.state.pending = Some(pending);
             return;
         }
@@ -253,9 +317,30 @@ impl SpmiController {
     }
 
     fn run(&mut self, pending: Pending) {
-        let opcode = pending.command as u8;
         let slave = ((pending.command >> 8) & 0x7f) as u8;
-        let register = (pending.command >> 16) as u16;
+        let parameter = (pending.command >> 16) as u16;
+        // The basic forms take the register and the value from the
+        // parameter, and the opcode that goes on the bus, which the reply
+        // carries, has them in its low bits (T1).
+        let (opcode, register, written) = match pending.command as u8 {
+            0x40..=0x5f => {
+                let register = parameter as u8 & 0x1f;
+                (
+                    OPC_WRITE | register,
+                    u16::from(register),
+                    vec![(parameter >> 8) as u8],
+                )
+            }
+            0x60..=0x7f => {
+                let register = parameter as u8 & 0x1f;
+                (OPC_READ | register, u16::from(register), Vec::new())
+            }
+            0x80..=0xff => {
+                let value = (parameter >> 8) as u8 & 0x7f;
+                (OPC_ZERO_WRITE | value, 0, vec![value])
+            }
+            opcode => (opcode, parameter, pending.data.clone()),
+        };
         let pmic = self
             .pmic
             .clone()
@@ -267,7 +352,7 @@ impl SpmiController {
         match (op, &pmic) {
             (Op::Write(len), Some(pmic)) => {
                 // A register write carries its address in the command.
-                pmic.lock().write(register, &pending.data[..len]);
+                pmic.lock().write(register, &written[..len]);
                 reply |= REPLY_ACK;
             }
             (Op::Read(len), Some(pmic)) => {
@@ -287,8 +372,15 @@ impl SpmiController {
             }
             (Op::Write(_) | Op::Control, None) => lines |= IRQ_ACK_FAIL,
         }
+        if pmic.is_none() && self.logged.insert((NO_SLAVE + u64::from(slave), true)) {
+            log::info!(
+                "{}: a command to slave {slave:#x}, which no slave of the model answers: \
+                 the reply has no acknowledge and no parity bit",
+                self.id
+            );
+        }
         log::debug!(
-            "{}: command: opcode {opcode:#x} slave {slave:#x} parameter {register:#x} notify {} \
+            "{}: command: opcode {opcode:#x} slave {slave:#x} parameter {parameter:#x} notify {} \
              data bytes {}: {}",
             self.id,
             pending.command & CMD_NOTIFY != 0,
