@@ -1821,7 +1821,10 @@ fn the_darts_of_the_pcie_controllers_get_the_stream_id_count_of_the_kernel() {
         property(out, "/arm-io/dart-other", "sid-count"),
         40u32.to_le_bytes()
     );
-    assert_eq!(property(out, "/arm-io/dart-other", "sids"), [PLACEHOLDER; 8]);
+    assert_eq!(
+        property(out, "/arm-io/dart-other", "sids"),
+        [PLACEHOLDER; 8]
+    );
     let rows: Vec<_> = filled
         .written
         .iter()

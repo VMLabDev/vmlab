@@ -6516,10 +6516,14 @@ commit, the worklog or this text:
 # MC6y: the kernel read an empty command line because the boot stage wrote it at m1n1's place; with it at +108 the kernel takes `rd=md0` and mounts the RAM disk, and the next stops are the AES accelerator (built) and a wait before the first user process (MC6x Q2)
 
 Card #2776. Base: `next`. The fixes are on this branch. The root step was
-run on a scratch build only: the code of card #2775 (the tree of its
+run first on a scratch build: the code of card #2775 (the tree of its
 branch at `c5ee376b0`, taken with `git archive` into `b2776` on helios)
 plus this branch's diff, with the scratch hooks of #2775 that pass its
-open stop W3. Nothing of #2775 is merged, picked or committed here.
+open stop W3. After #2775 came into `next` it was merged from there, and
+on the leader's order the boot stage passes W3 itself (V3y, F7 below).
+The last runs are of the **real build** of this branch, with no scratch
+hook: it reaches "BSD root: md0" and the watchdog resets it at 67.3 s
+(Y4).
 
 By V6 and MD10 this section holds names, sizes, counts, offsets, times
 and lines of the kernel's own output. No Apple binary was disassembled or
@@ -6553,20 +6557,39 @@ changed (MD2, MD3). No setting turns a check of the guest off (ST5).
   container on `md0` and mounts the volume `md0s1`.
 - **F5. Two more stops fixed**, Y1 and Y2 below: the AES accelerator,
   which had no model, and its DMA through `dart-sio`.
-- **F6. MS4 is not reached.** After Y2 the kernel has no panic up to
-  299 s of its own time and logs no line of launchd. It waits: stop Y3,
-  open.
+- **F6. MS4 is not reached.** After Y2 the kernel of the scratch build
+  has no panic up to 299 s of its own time and logs no line of launchd.
+  It waits: stop Y3, open.
+- **F7. The real build passes W3** (the leader's order of 2026-12-18,
+  `9f36f6376` and `74c43c46a`). The fills have a new class, V3y: on
+  `/arm-io/dart-apciec0` and `/arm-io/dart-apciec1` the boot stage
+  writes `sid-count` as 16 (`macos_tree::STREAM_ID_COUNT`), the count
+  that the kernel's panic of W3 names as the hardware's, a value of ours
+  marked TR until the J293 is read (the leader's Q36). With the count
+  alone the driver stopped on a check of its own (Y5), so V3y also
+  writes `sids` as the node's own `sids-a0`: the file has the list in
+  the form of that count there, beside a `sid-count-a0` that is 16 on
+  both nodes (checked on helios as a yes or no). No byte of the list is
+  in the repo.
+- **F8. The real build reaches the root step.** With no scratch hook it
+  logs "BSD root: md0, major 3, minor 0" at 64.67 s and APFS starts on
+  the container of `md0`. At 67.3 s the watchdog resets the machine
+  (Y4). That is the stop of the real build now.
 
 ## The stops
 
-Times are the kernel's own log times. All runs are scratch runs.
+Times are the kernel's own log times. The runs of Y1 to Y3 are scratch
+runs. Y5 and Y4 are of the real build.
 
 | Stop | What and where | Time | Fix | Commit |
 |---|---|---|---|---|
 | The command line | no word taken: `rd=md0` and `cpus=2` without effect (MC6x) | 65 to 73 s | the command line at +108 | `38e2afe77` |
 | Y1 | panic in `kernel_task` (pid 0): `AppleS8000AESAccelerator::_enableAES: DPA has not been seeded!`, `AppleS8000AES.cpp:400`, 5 s after the root is mounted | 69.6 s | a model of the AES accelerator (the design below) | `1c707fdce`, `0590e8083` |
 | Y2 | panic of the DART driver: "dart-sio: DART(DART) error: SID 1 TTBR invalid exception on read", `AppleT8020DART.cpp:1439` | 64.4 to 65.4 s | the stream enabled from power-on, and the DMA through the tables as they are | `a8b79a92a`, `8a155ecf1` |
-| Y3 (open, the last stop) | a wait: no panic, no line of launchd, the last new driver lines at 113 s | to 299 s | none | |
+| Y3 (open, the last stop of the scratch build) | a wait: no panic, no line of launchd, the last new driver lines at 113 s | to 299 s | none | |
+| W3 (of MC6x) | panic of the DART driver of `dart-apciec<n>`: the count of stream ids of the tree differs from the hardware's | 26.1 s in MC6x | V3y: `sid-count` as 16 (TR) | `9f36f6376` |
+| Y5 | panic of the DART driver of `dart-apciec1`: `AppleT8020DART.cpp:903: REQUIRE failed`, after the log line "Invalid DSID group 65535" | 4.4 s | V3y: `sids` as the node's own `sids-a0` | `74c43c46a` |
+| Y4 (open, the stop of the real build) | the second watchdog set expires and the machine resets, 2.6 s after "BSD root: md0" | 67.3 s | none here: a PMU that answers on SPMI (card #2755), or a decision | |
 
 State at Y3 (run `ae3`): the root `md0` mounted at 67.1 s, 84 lines of
 the AIC unmasked as in MC6x, vCPU 0 busy (46 G instructions), vCPUs 1 to
@@ -6580,9 +6603,11 @@ userspace").
 second watchdog set to 60 s at 6.4 s of the machine's counter and does
 not write it again until its watchdog driver starts at 113 s. The set
 expires at 66.4 s with `RESET_EN`. The scratch build has the reset
-turned off to read panics (the hook of #2775, in no commit). A committed
-build that gets this far resets the machine at 66.4 s, about when the
-root is mounted. The time between is the wait on the SPMI timeouts
+turned off to read panics (the hook of #2775, in no commit). The real
+build shows it (run `rb2`): the kernel sets the alarm at 7.3 s, the set
+expires at 67.3 s, the machine resets, and the second boot runs without
+a panic to 129.6 s, inside the SPMI waits. No change of the watchdog
+is made here: an alarm that the guest set must fire (ST5). The time between is the wait on the SPMI timeouts
 (about 47 of 2 s each, from 21 s to 114 s, MC6v R3 and MC6x): with the
 PMU answering the driver would start early and serve the watchdog.
 
@@ -6710,6 +6735,10 @@ left by the boot stage and already enabled).
 - `the_aes_accelerator_encrypts_through_its_stream_of_dart_sio_and_raises_its_interrupt`
   (`apple/tests.rs`): the assembled machine, tables in RAM, no
   invalidation, no write of STREAMS_ENABLE, the AIC line.
+- `the_darts_of_the_pcie_controllers_get_the_stream_id_count_of_the_kernel`
+  (`macos_tree/tests.rs`): V3y on a made-up tree, the count and the
+  list on the two nodes, a DART of another name untouched, a node
+  without `sids-a0`, a node without the two properties.
 
 Every number in the tests is ours or a vector of a public standard. At
 the tip the tests use other slots, keys, lengths and modes than the
@@ -6741,15 +6770,16 @@ kind of finding that blocked #2775.
   known. If a later step compares it with something a real Mac made
   (a wrapped key in a file of the restore image, the SEP), the guest
   will refuse there. No such refusal is seen up to 299 s.
-- **R2. The committed build does not reach any of this.** W3 of #2775
-  is open, so `next` plus this branch stops at 26 s as before. The
-  fixes here are proven by unit tests and by scratch runs.
-- **R3. A merge with the successor of #2775** will conflict in one
-  place: both change the loop over the idle DARTs in `apple.rs`. The
-  two changes are independent (lines of this card around the creation
-  of the `Arc`).
-- **R4. The watchdog (Y4)** resets a committed build at 66.4 s once it
-  gets that far.
+- **R2. The real build stops at the watchdog** (Y4), 2.6 s after "BSD
+  root: md0". Y1 and Y2 lie after that time (69.6 s and later in the
+  scratch runs), so their fixes are proven by unit tests and by scratch
+  runs only, not yet by a run of the real build.
+- **R3. The count of V3y is ours** (TR). If the J293 reading shows
+  another count, or a register that gives the kernel the count of the
+  file, the rows go and the DART model changes. Until then the two
+  DARTs of the PCIe controllers say 16 streams where the file says
+  more. Both are DARTs of controllers that the machine does not have.
+- **R4. The watchdog (Y4)** resets the real build at 67.3 s.
 - **R5. A snapshot** of an apple machine from before this card has no
   section of the AES. The device is among the nodes that a restore
   takes as new.
@@ -6772,6 +6802,9 @@ card, a log of the writes in a range to a file on helios.
 | `wl1` | the same, the write log | the six commands, by name |
 | `ae1`, `ae2` | scratch with the AES model, then with the stream enabled | Y2 at 64.4 and 65.4 s |
 | `ae3` | scratch with the DMA through the tables, 300 s | no panic to 299 s, the AES command ran, Y3 |
+| `rb1` | the real build at `9f36f6376` (`sid-count` alone), RAM disk root | no W3 text, Y5 at 4.4 s |
+| `rb2` | the real build at `74c43c46a` (V3y whole), RAM disk root, 130 s | no panic, the watchdog resets the machine at 67.3 s (Y4), the second boot to 129.6 s |
+| `rb3` | the same, 67 s | "BSD root: md0, major 3, minor 0" at 64.67 s, APFS called for the root, no panic, no reset yet |
 
 ## F5 step 2, and the handling of the files
 
@@ -6786,7 +6819,7 @@ under `b2776` are removed, and no `vmlab-hv` of the work folder runs.
 What left helios: vmlab-hv's own log lines, counts and times, the first
 line of each panic with its addresses masked and its build path cut, and
 lines of the kernel's log through the filter of #2775 (addresses masked,
-a line with a date or a version dropped). Four slips, none in a commit,
+a line with a date or a version dropped). Five slips, none in a commit,
 the worklog or this report:
 
 - **S1.** Lines of the kernel's log of the APFS mount carried the name
@@ -6802,13 +6835,19 @@ the worklog or this report:
   interrupt numbers, phandles, option words) beside the names and
   sizes.
 
+- **S5.** A look at the watchdog's lines of vmlab-hv's own log, to see
+  the reset of `rb2`, printed four of its trace lines, with the values
+  that the kernel wrote to three registers of the watchdog.
+
 ## Questions for the operator (MC6y)
 
 - **Q37. The next card.** Recommended: one card for Y3, by the guest
   trace on vCPU 0 during the wait (what it loads and which devices it
   polls after 113 s), together with Y4: the SPMI wait that lets the
-  watchdog expire at 66.4 s. Both need the code of #2775 in `next`
-  first, or the same scratch method.
+  watchdog expire at 67.3 s. Y4 comes first: it is the stop of the real
+  build. Recommended for Y4: the PMU on SPMI (card #2755), so that the
+  kernel's watchdog driver starts before the alarm, and no change of the
+  watchdog.
 - **Q38. The keys of the hardware.** The model's are ours (R1). If a
   step of the restore system needs a result that only a real Mac's keys
   give, that is a design question of its own. Nothing asks for it yet.
