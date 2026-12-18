@@ -81,6 +81,23 @@ pub(super) fn recognize(image: &Image) -> String {
     String::from_utf8(result.stdout).unwrap()
 }
 
+fn has_seabios_banner(text: &str) -> bool {
+    // Tesseract can read the VGA font's O as 0 or 0O before Linux starts.
+    text.to_ascii_lowercase()
+        .lines()
+        .any(|line| line.contains("seabi") && line.contains("(version"))
+}
+
+#[test]
+fn seabios_banner_tolerates_vga_ocr_errors() {
+    for name in ["SeaBIOS", "SeaBI0S", "SeaBI0OS"] {
+        assert!(has_seabios_banner(&format!("{name} (version 1.17.0)")));
+    }
+    assert!(!has_seabios_banner(""));
+    assert!(!has_seabios_banner("Linux (version 6.8)"));
+    assert!(!has_seabios_banner("SeaBI\nLinux (version 6.8)"));
+}
+
 pub(super) fn screenshot(path: &Path) -> Image {
     let client = Client::connect(
         path,
@@ -378,7 +395,7 @@ impl Observer {
         let samples = self.state.0.lock().unwrap().images.firmware.clone();
         let text: Vec<_> = samples.iter().map(recognize).collect();
         assert!(
-            text.iter().any(|t| t.to_lowercase().contains("seabios")),
+            text.iter().any(|t| has_seabios_banner(t)),
             "firmware OCR: {text:?}"
         );
         eprintln!("P3 recognized SeaBIOS in native frame pixels");
