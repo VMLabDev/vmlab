@@ -3,6 +3,17 @@
 //! structure with natural alignment, and its second revision, whose command
 //! line is 608 bytes. m1n1 takes the revision from this structure for any
 //! firmware version string past iBoot 5539, which ours is.
+//!
+//! **Two places of the command line.** m1n1's structure holds the command
+//! line in a union with 64-bit words, so C aligns it to 8: m1n1 reads it at
+//! +112 ([`BootArgs::encode`]). The published kernel's structure (T3,
+//! `pexpert/pexpert/arm64/boot.h` of `xnu-8796.141.3`, read for the layout
+//! only) has it as an array of bytes right after the 32-bit length of the
+//! tree, with no padding: the kernel reads it at +108
+//! ([`BootArgs::encode_for_kernel`], card MC6y). The 608 bytes end at +716
+//! there, and the 64-bit flags after them are 8-aligned, so every other
+//! field is at the same place in both. A kernel handed m1n1's layout reads
+//! four bytes of zeros first, which is an empty command line.
 
 /// The revision that the boot stage writes, and the length of its command
 /// line with the NUL.
@@ -19,7 +30,11 @@ const VIDEO: usize = 40;
 const MACHINE_TYPE: usize = 88;
 const DEVTREE: usize = 96;
 const DEVTREE_SIZE: usize = 104;
+/// The command line where m1n1 reads it: 8-aligned.
 const CMDLINE: usize = 112;
+/// The command line where the published kernel reads it: right after the
+/// length of the tree.
+const CMDLINE_KERNEL: usize = DEVTREE_SIZE + 4;
 const BOOT_FLAGS: usize = CMDLINE + CMDLINE_LEN;
 const MEM_SIZE_ACTUAL: usize = BOOT_FLAGS + 8;
 /// The size of the structure.
@@ -60,9 +75,20 @@ pub struct BootArgs {
 }
 
 impl BootArgs {
-    /// The bytes of the structure. Fails on a command line that does not
-    /// fit with its NUL.
+    /// The bytes of the structure as m1n1 reads it. Fails on a command
+    /// line that does not fit with its NUL.
     pub fn encode(&self) -> Result<Vec<u8>, String> {
+        self.encode_with(CMDLINE)
+    }
+
+    /// The bytes of the structure as the published kernel reads it: the
+    /// command line right after the length of the tree (card MC6y). The
+    /// last byte of its 608 is then the NUL, as in the other layout.
+    pub fn encode_for_kernel(&self) -> Result<Vec<u8>, String> {
+        self.encode_with(CMDLINE_KERNEL)
+    }
+
+    fn encode_with(&self, cmdline_at: usize) -> Result<Vec<u8>, String> {
         if self.cmdline.len() >= CMDLINE_LEN || self.cmdline.contains('\0') {
             return Err(format!(
                 "the command line of the boot arguments is at most {} bytes with no NUL",
@@ -94,7 +120,7 @@ impl BootArgs {
         put(MACHINE_TYPE, &self.machine_type.to_le_bytes());
         put(DEVTREE, &self.devtree.to_le_bytes());
         put(DEVTREE_SIZE, &self.devtree_size.to_le_bytes());
-        put(CMDLINE, self.cmdline.as_bytes());
+        put(cmdline_at, self.cmdline.as_bytes());
         put(BOOT_FLAGS, &self.boot_flags.to_le_bytes());
         put(MEM_SIZE_ACTUAL, &self.mem_size_actual.to_le_bytes());
         Ok(out)
@@ -149,6 +175,41 @@ mod tests {
         assert_eq!(&bytes[112..118], b"debug\0");
         assert_eq!(u64_at(&bytes, 720), 8);
         assert_eq!(u64_at(&bytes, 728), args.mem_size_actual);
+    }
+
+    /// Card MC6y: the kernel's command line starts right after the length
+    /// of the tree, and every other field is where m1n1's layout has it.
+    #[test]
+    fn the_kernel_reads_the_command_line_right_after_the_length_of_the_tree() {
+        let args = BootArgs {
+            virt_base: 0xffff_fe00_0000_0000,
+            phys_base: 0x8_0000_0000,
+            devtree_size: 0x5678,
+            cmdline: "one=1 two".into(),
+            boot_flags: 9,
+            mem_size_actual: 0x3_0000_0000,
+            ..BootArgs::default()
+        };
+        let kernel = args.encode_for_kernel().unwrap();
+        let m1n1 = args.encode().unwrap();
+        assert_eq!(kernel.len(), m1n1.len());
+        assert_eq!(&kernel[104..108], &0x5678u32.to_le_bytes());
+        assert_eq!(&kernel[108..118], b"one=1 two\0");
+        // m1n1's layout has zeros there: an empty command line to a kernel.
+        assert_eq!(&m1n1[108..112], &[0; 4]);
+        assert_eq!(&m1n1[112..122], b"one=1 two\0");
+        // The fields before and after the command line agree.
+        assert_eq!(kernel[..108], m1n1[..108]);
+        assert_eq!(kernel[720..], m1n1[720..]);
+        assert_eq!(u64_at(&kernel, 720), 9);
+        // The longest command line ends with its NUL before the padding.
+        let long = BootArgs {
+            cmdline: "y".repeat(CMDLINE_LEN - 1),
+            ..BootArgs::default()
+        };
+        let bytes = long.encode_for_kernel().unwrap();
+        assert_eq!(bytes[108 + CMDLINE_LEN - 2], b'y');
+        assert_eq!(&bytes[108 + CMDLINE_LEN - 1..720], &[0; 5]);
     }
 
     #[test]
