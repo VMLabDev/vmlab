@@ -291,7 +291,10 @@ fn the_command_line_of_a_ramdisk_root_names_md0_once() {
     assert_eq!(ramdisk_cmdline("").unwrap(), "rd=md0");
     assert_eq!(ramdisk_cmdline("  ").unwrap(), "rd=md0");
     assert_eq!(ramdisk_cmdline("-v").unwrap(), "-v rd=md0");
-    assert_eq!(ramdisk_cmdline("-v debug=0x8 ").unwrap(), "-v debug=0x8 rd=md0");
+    assert_eq!(
+        ramdisk_cmdline("-v debug=0x8 ").unwrap(),
+        "-v debug=0x8 rd=md0"
+    );
     // Named already: kept as it is.
     assert_eq!(ramdisk_cmdline("rd=md0 -v").unwrap(), "rd=md0 -v");
     // An argument that only ends in `rd=` is another argument.
