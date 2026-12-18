@@ -214,6 +214,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+use vmlab_hv_devices::apple::aes::{self, Aes};
 use vmlab_hv_devices::apple::agx::vulkan::{Node as RenderNode, VulkanRenderer};
 use vmlab_hv_devices::apple::agx::{self, Firmware, Sgx};
 use vmlab_hv_devices::apple::aic::{self, Aic, AicRegisters};
@@ -304,6 +305,14 @@ pub mod map {
     pub const PMGR_MINI: u64 = 0x2_3d28_0000;
     /// The watchdog, `watchdog@23d2b0000`.
     pub const WDT: u64 = 0x2_3d2b_0000;
+    /// The AES accelerator (card MC6y): the first `reg` of `/arm-io/aes`
+    /// and its `interrupts` in the tree of the J274 (no open tree has the
+    /// node), its DART, and its stream there, the `reg` of the tree's
+    /// node `mapper-aes`.
+    pub const AES: u64 = 0x2_3500_c000;
+    pub const AES_IRQ: usize = 625;
+    pub const AES_DART: &str = "dart-sio";
+    pub const AES_STREAM: usize = 1;
     /// The frequency control of the E and the P cluster, from the base that
     /// m1n1 uses (`src/cpufreq.c`); Linux's nodes are 0x20000 above.
     pub const CPUFREQ: [u64; 2] = [0x2_10e0_0000, 0x2_11e0_0000];
@@ -3717,6 +3726,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // kernel starts a driver for every DART of the tree and panics when
     // one does not answer with the tree's page size. Each is a DART at
     // reset, which translates nothing.
+    let mut aes_window = None;
     for (name, blocks, irq) in map::IDLE_DARTS {
         let line = Arc::new(SharedLine {
             line: Aic::irq_line(&aic, irq),
@@ -3732,11 +3742,42 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 shared: line.clone(),
                 bit: 1 << n,
             }));
+            // The AES accelerator's DMA is a stream of `dart-sio` (card
+            // MC6y): its window, before the DART goes on the bus.
+            if name == map::AES_DART {
+                aes_window = Some(dart.window(map::AES_STREAM).map_err(|e| {
+                    VmmError::DeviceUnavailable {
+                        device: "dart",
+                        reason: format!("the AES accelerator's DART: {e}"),
+                    }
+                })?);
+            }
             let dart = Arc::new(Mutex::new(dart));
             place(*base, dart::SIZE, dart.clone())?;
             display_files.push(dart);
         }
     }
+
+    // The AES accelerator (card MC6y, stop Y1), after its DART among the
+    // files: the 13.5 kernel encrypts a block with it right after it
+    // mounts its root, and waits for its interrupt.
+    let aes_window = aes_window.expect("dart-sio is one of the idle DARTs");
+    let (aes_read, aes_write) = (aes_window.clone(), aes_window);
+    let mut aes = Aes::new(
+        format!("apple/aes@{:x}", map::AES),
+        Arc::new(move |iova, bytes: &mut [u8]| {
+            use vm_memory::{Bytes, GuestAddress};
+            aes_read.read_slice(bytes, GuestAddress(iova)).is_ok()
+        }),
+        Arc::new(move |iova, bytes: &[u8]| {
+            use vm_memory::{Bytes, GuestAddress};
+            aes_write.write_slice(bytes, GuestAddress(iova)).is_ok()
+        }),
+    );
+    aes.set_irq(Aic::irq_line(&aic, map::AES_IRQ));
+    let aes = Arc::new(Mutex::new(aes));
+    place(map::AES, aes::SIZE, aes.clone())?;
+    display_files.push(aes);
 
     // The CPU implementation registers of each CPU (H8). The reset address
     // of every CPU is the page of the entry, locked (B5, card #2755).

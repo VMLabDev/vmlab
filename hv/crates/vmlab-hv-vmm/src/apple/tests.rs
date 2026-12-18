@@ -3746,3 +3746,105 @@ fn the_gpu_answers_at_sgx_and_its_asc_writes_the_handoff_on_run() {
     bus.read(map::SGX + agx::regs::ID_VERSION, &mut word);
     assert_ne!(u32::from_le_bytes(word), agx::ID_VERSION, "no sgx decodes");
 }
+
+/// Card MC6y (stop Y1): the AES accelerator at the first `reg` of the
+/// tree's `aes`, its DMA through stream 1 of `dart-sio`, and its barrier
+/// on the AIC interrupt of the node. Keys, addresses and lengths of ours.
+#[test]
+fn the_aes_accelerator_encrypts_through_its_stream_of_dart_sio_and_raises_its_interrupt() {
+    use vm_memory::{Bytes, GuestAddress};
+    use vmlab_hv_devices::apple::aes::{self, cipher};
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let write32 = |address: u64, value: u32| bus.write(address, &value.to_le_bytes());
+    let ram = &assembled.ram.mem;
+    let irq = map::AES_IRQ;
+    let hw = || read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    let (dart_base, _) = map::IDLE_DARTS
+        .iter()
+        .find_map(|(name, blocks, irq)| (*name == map::AES_DART).then_some((blocks[0], irq)))
+        .expect("the DART of the AES accelerator");
+    let stream = map::AES_STREAM as u64;
+
+    // The status says seeded, and nothing is pending.
+    assert_eq!(read32(map::AES + aes::STATUS), aes::STATUS_SEEDED);
+    assert_eq!(hw(), 0);
+
+    // Bus page 3 of the stream is one page of RAM.
+    let (l1, l2, page) = (
+        map::RAM + 0x30_0000,
+        map::RAM + 0x30_4000,
+        map::RAM + 0x30_8000,
+    );
+    let (source, destination) = (0xc040u32, 0xc100u32);
+    let plain = *b"sixteen of ours.";
+    ram.write_slice(&(l2 | dart::PTE_VALID).to_le_bytes(), GuestAddress(l1))
+        .unwrap();
+    ram.write_slice(&dart::pte(page).to_le_bytes(), GuestAddress(l2 + 3 * 8))
+        .unwrap();
+    ram.write_slice(&plain, GuestAddress(page + 0x40)).unwrap();
+    let result = || {
+        let mut bytes = [0u8; 16];
+        ram.read_slice(&mut bytes, GuestAddress(page + 0x100))
+            .unwrap();
+        bytes
+    };
+    // One block under the first key of the hardware, AES-128 in ECB, and
+    // a barrier with its interrupt.
+    let command = || {
+        for word in [
+            (aes::OP_SET_KEY << aes::OPCODE_SHIFT)
+                | (aes::SELECT_UID << aes::KEY_SELECT_SHIFT)
+                | aes::KEY_ENCRYPT,
+            (aes::OP_CRYPT << aes::OPCODE_SHIFT) | 16,
+            0,
+            source,
+            destination,
+            (aes::OP_BARRIER << aes::OPCODE_SHIFT) | aes::BARRIER_IRQ,
+        ] {
+            write32(map::AES + aes::CMD_FIFO, word);
+        }
+    };
+    write32(map::AES + aes::IRQ_ENABLE, aes::IRQ_FLAG);
+    write32(map::AES + aes::CONTROL, aes::CONTROL_START);
+
+    // The stream is off: the device reaches nothing of RAM, and the
+    // barrier still comes.
+    command();
+    assert_eq!(result(), [0; 16]);
+    assert_eq!(hw(), 1);
+    write32(map::AES + aes::IRQ_STATUS, aes::IRQ_FLAG);
+    assert_eq!(hw(), 0);
+
+    // With the stream's tables the result is in RAM.
+    write32(dart_base + dart::reg::TTBR + 16 * stream, dart::ttbr(l1));
+    write32(
+        dart_base + dart::reg::TCR + 4 * stream,
+        dart::TCR_TRANSLATE,
+    );
+    write32(dart_base + dart::reg::STREAMS_ENABLE, 1 << stream);
+    write32(dart_base + dart::reg::STREAM_SELECT, 1 << stream);
+    write32(
+        dart_base + dart::reg::STREAM_COMMAND,
+        dart::COMMAND_INVALIDATE,
+    );
+    command();
+    let mut expected = plain;
+    cipher::Key::new(&aes::hardware_key(aes::SELECT_UID)[..16])
+        .unwrap()
+        .encrypt_block(&mut expected);
+    assert_eq!(result(), expected);
+    assert_eq!(hw(), 1);
+
+    // A reset of the machine clears the device and its line.
+    assembled.reset().unwrap();
+    assert_eq!(hw(), 0);
+    assert_eq!(read32(map::AES + aes::IRQ_ENABLE), 0);
+    assert_eq!(read32(map::AES + aes::CONTROL), 0);
+}
