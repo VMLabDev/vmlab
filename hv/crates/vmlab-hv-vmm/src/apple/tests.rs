@@ -3783,26 +3783,26 @@ fn the_aes_accelerator_encrypts_through_its_stream_of_dart_sio_and_raises_its_in
         map::RAM + 0x30_8000,
     );
     let (source, destination) = (0xc040u32, 0xc100u32);
-    let plain = *b"sixteen of ours.";
+    let plain = *b"two blocks of ours: 32 bytes ok.";
     ram.write_slice(&(l2 | dart::PTE_VALID).to_le_bytes(), GuestAddress(l1))
         .unwrap();
     ram.write_slice(&dart::pte(page).to_le_bytes(), GuestAddress(l2 + 3 * 8))
         .unwrap();
     ram.write_slice(&plain, GuestAddress(page + 0x40)).unwrap();
     let result = || {
-        let mut bytes = [0u8; 16];
+        let mut bytes = [0u8; 32];
         ram.read_slice(&mut bytes, GuestAddress(page + 0x100))
             .unwrap();
         bytes
     };
-    // One block under the first key of the hardware, AES-128 in ECB, and
+    // Two blocks under the first key of the hardware, AES-128 in ECB, and
     // a barrier with its interrupt.
     let command = || {
         for word in [
             (aes::OP_SET_KEY << aes::OPCODE_SHIFT)
                 | (aes::SELECT_UID << aes::KEY_SELECT_SHIFT)
                 | aes::KEY_ENCRYPT,
-            (aes::OP_CRYPT << aes::OPCODE_SHIFT) | 16,
+            (aes::OP_CRYPT << aes::OPCODE_SHIFT) | 32,
             0,
             source,
             destination,
@@ -3817,7 +3817,7 @@ fn the_aes_accelerator_encrypts_through_its_stream_of_dart_sio_and_raises_its_in
     // The stream is off: the device reaches nothing of RAM, and the
     // barrier still comes.
     command();
-    assert_eq!(result(), [0; 16]);
+    assert_eq!(result(), [0; 32]);
     assert_eq!(hw(), 1);
     write32(map::AES + aes::IRQ_STATUS, aes::IRQ_FLAG);
     assert_eq!(hw(), 0);
@@ -3836,9 +3836,13 @@ fn the_aes_accelerator_encrypts_through_its_stream_of_dart_sio_and_raises_its_in
     write32(dart_base + dart::reg::TCR + 4 * stream, dart::TCR_TRANSLATE);
     command();
     let mut expected = plain;
-    cipher::Key::new(&aes::hardware_key(aes::SELECT_UID)[..16])
-        .unwrap()
-        .encrypt_block(&mut expected);
+    cipher::crypt(
+        &cipher::Key::new(&aes::hardware_key(aes::SELECT_UID)[..16]).unwrap(),
+        cipher::Mode::Ecb,
+        true,
+        &mut [0; 16],
+        &mut expected,
+    );
     assert_eq!(result(), expected);
     assert_eq!(hw(), 1);
 

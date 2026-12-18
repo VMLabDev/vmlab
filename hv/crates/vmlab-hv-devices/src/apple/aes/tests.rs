@@ -215,24 +215,28 @@ fn a_software_key_encrypts_in_cbc_and_get_iv_writes_the_next_iv() {
 #[test]
 fn a_hardware_key_is_a_key_of_ours_by_its_selector() {
     let mut bench = bench();
-    let plain = *b"a block of ours!";
+    let plain = *b"two blocks of ours, thirty-two b";
     let at = 0x80usize;
     bench.aes.write_register(CONTROL, CONTROL_START);
     let mut results = Vec::new();
     for select in [SELECT_UID, SELECT_GID0, SELECT_GID1] {
-        bench.memory.lock()[at..at + 16].copy_from_slice(&plain);
-        // AES-192 in ECB, in place.
+        bench.memory.lock()[at..at + 32].copy_from_slice(&plain);
+        // AES-192 in ECB over two blocks, in place.
         bench.push(&[set_key(1, select, 1, true, 0)]);
-        bench.push(&[crypt(1, 0, 16), 0, at as u32, at as u32]);
-        let result = bench.memory.lock()[at..at + 16].to_vec();
+        bench.push(&[crypt(1, 0, 32), 0, at as u32, at as u32]);
+        let result = bench.memory.lock()[at..at + 32].to_vec();
         let mut expected = plain;
-        Key::new(&hardware_key(select)[..24])
-            .unwrap()
-            .encrypt_block(&mut expected);
+        cipher::crypt(
+            &Key::new(&hardware_key(select)[..24]).unwrap(),
+            Mode::Ecb,
+            true,
+            &mut [0; 16],
+            &mut expected,
+        );
         assert_eq!(result, expected);
         bench.push(&[set_key(1, select, 1, false, 0)]);
-        bench.push(&[crypt(1, 0, 16), 0, at as u32, at as u32]);
-        assert_eq!(bench.memory.lock()[at..at + 16], plain);
+        bench.push(&[crypt(1, 0, 32), 0, at as u32, at as u32]);
+        assert_eq!(bench.memory.lock()[at..at + 32], plain);
         results.push(result);
     }
     assert_ne!(results[0], results[1]);
@@ -315,9 +319,9 @@ fn the_model_refuses_what_it_does_not_have() {
     bench.aes.write_register(IRQ_STATUS, u32::MAX);
 
     // No key in slot 0 and none in slot 1.
-    bench.push(&[crypt(0, 0, 16), 0, at as u32, at as u32]);
+    bench.push(&[crypt(0, 0, 48), 0, at as u32, at as u32]);
     assert_eq!(bench.aes.read_register(IRQ_STATUS), IRQ_KEY0_EMPTY);
-    bench.push(&[crypt(1, 0, 16), 0, at as u32, at as u32]);
+    bench.push(&[crypt(1, 0, 48), 0, at as u32, at as u32]);
     assert_eq!(
         bench.aes.read_register(IRQ_STATUS),
         IRQ_KEY0_EMPTY | IRQ_KEY1_EMPTY
@@ -327,11 +331,11 @@ fn the_model_refuses_what_it_does_not_have() {
     // A key selector past the three keys of the hardware leaves the slot
     // empty, and so does the mode 3.
     bench.push(&[set_key(0, 5, 0, true, 0)]);
-    bench.push(&[crypt(0, 0, 16), 0, at as u32, at as u32]);
+    bench.push(&[crypt(0, 0, 48), 0, at as u32, at as u32]);
     assert_eq!(bench.aes.read_register(IRQ_STATUS), IRQ_KEY0_EMPTY);
     bench.aes.write_register(IRQ_STATUS, u32::MAX);
     bench.push(&[set_key(0, SELECT_UID, 0, true, 3)]);
-    bench.push(&[crypt(0, 0, 16), 0, at as u32, at as u32]);
+    bench.push(&[crypt(0, 0, 48), 0, at as u32, at as u32]);
     assert_eq!(bench.aes.read_register(IRQ_STATUS), IRQ_KEY0_EMPTY);
     bench.aes.write_register(IRQ_STATUS, u32::MAX);
 
@@ -339,13 +343,13 @@ fn the_model_refuses_what_it_does_not_have() {
     bench.push(&[crypt(0, 0, 24), 0, at as u32, at as u32]);
     assert_eq!(bench.aes.read_register(IRQ_STATUS), IRQ_UNKNOWN_COMMAND);
     bench.aes.write_register(IRQ_STATUS, u32::MAX);
-    bench.push(&[crypt(0, 0, 16), 1, at as u32, at as u32]);
+    bench.push(&[crypt(0, 0, 48), 1, at as u32, at as u32]);
     assert_eq!(bench.aes.read_register(IRQ_STATUS), IRQ_UNKNOWN_COMMAND);
     assert!(bench.memory.lock().iter().all(|byte| *byte == 0));
 
     // An address outside the memory writes nothing and sets nothing.
     bench.aes.write_register(IRQ_STATUS, u32::MAX);
-    bench.push(&[crypt(0, 0, 16), 0, MEMORY as u32, at as u32]);
+    bench.push(&[crypt(0, 0, 48), 0, MEMORY as u32, at as u32]);
     assert_eq!(bench.aes.read_register(IRQ_STATUS), 0);
     assert!(bench.memory.lock().iter().all(|byte| *byte == 0));
 }
@@ -360,7 +364,7 @@ fn a_reset_clears_the_device_and_a_snapshot_restores_it() {
     bench.aes.write_register(UNNAMED_20, 0x55);
     bench.push(&[set_key(1, SELECT_GID0, 2, true, 2)]);
     bench.push(&[
-        (OP_SET_IV << OPCODE_SHIFT) | (1 << IV_SLOT_SHIFT),
+        (OP_SET_IV << OPCODE_SHIFT) | (3 << IV_SLOT_SHIFT),
         9,
         8,
         7,
@@ -368,7 +372,7 @@ fn a_reset_clears_the_device_and_a_snapshot_restores_it() {
     ]);
     bench.push(&[(OP_BARRIER << OPCODE_SHIFT) | BARRIER_IRQ]);
     // Half a command stays in the FIFO.
-    bench.push(&[crypt(1, 1, 16), 0]);
+    bench.push(&[crypt(1, 3, 32), 0]);
     assert!(bench.high());
     let saved = bench.aes.save_state().unwrap();
 
@@ -386,7 +390,7 @@ fn a_reset_clears_the_device_and_a_snapshot_restores_it() {
     // The rest of the command runs with the restored key and counter.
     let at = 0x300usize;
     bench.push(&[at as u32, at as u32]);
-    let mut expected = [0u8; 16];
+    let mut expected = [0u8; 32];
     let mut counter = [0u8; 16];
     counter[..4].copy_from_slice(&9u32.to_be_bytes());
     counter[4..8].copy_from_slice(&8u32.to_be_bytes());
@@ -399,7 +403,7 @@ fn a_reset_clears_the_device_and_a_snapshot_restores_it() {
         &mut counter,
         &mut expected,
     );
-    assert_eq!(bench.memory.lock()[at..at + 16], expected);
+    assert_eq!(bench.memory.lock()[at..at + 32], expected);
 
     Resettable::reset(&mut bench.aes).unwrap();
     assert!(!bench.high());
