@@ -343,6 +343,16 @@ impl Aic {
                 if let Some(mask) = self.state.mask.get_mut(word(MASK_CLR)) {
                     *mask &= !value;
                 }
+                // A debug aid of a trace run (card #2738): which lines a
+                // guest's drivers take.
+                if log::log_enabled!(log::Level::Debug) {
+                    let first = 32 * word(MASK_CLR);
+                    let lines: Vec<usize> = (0..32)
+                        .filter(|bit| value >> bit & 1 != 0)
+                        .map(|bit| first + bit)
+                        .collect();
+                    log::debug!("aic: the guest unmasks the lines {lines:?}");
+                }
             }
             CPU_VIEW..0x5400 => {
                 let target = ((offset - CPU_VIEW) / CPU_VIEW_STRIDE) as usize;
