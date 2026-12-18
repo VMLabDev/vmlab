@@ -35,6 +35,15 @@
 //! - The control (+0x1c): bit 10 empties the receive FIFO and bit 9 the
 //!   transmit FIFO, which also drops the transfer under way; both read 0.
 //!   The enable, the unjam bit and the clock divider are stored.
+//! - The receive threshold (+0x2c, card #2768, MC6w; mark TR, in no text
+//!   read): before a read the macOS 13.5 kernel writes the count of bytes
+//!   it asks for into bits 15:8 of this register, and then waits for the
+//!   interrupt of `MRF` (bit 20 of the status, "master receive FIFO full"
+//!   in m1n1's `proxyclient/m1n1/hw/i2c.py`) and not of `XEN`. So `MRF` is
+//!   set while the receive FIFO holds at least that count of bytes; with a
+//!   count of 0, the reset value, while it holds [`RX_DEPTH`] bytes. The
+//!   register keeps what is written. Linux and m1n1 never write it and
+//!   never look at `MRF`.
 //! - The revision (+0x28) reads 0 (mark D): no open text gives the value
 //!   of the T8103's block. Linux sets the enable bit for a revision from 6
 //!   on, and m1n1 never sets it, so the model needs no enable bit.
@@ -58,6 +67,9 @@ pub const SMSTA: u64 = 0x14;
 pub const IMASK: u64 = 0x18;
 pub const CTL: u64 = 0x1c;
 pub const REV: u64 = 0x28;
+/// The receive threshold (card #2768): the count in bits 15:8.
+pub const RXTHRESHOLD: u64 = 0x2c;
+pub const RXTHRESHOLD_COUNT_SHIFT: u32 = 8;
 
 /// The bits of a transmit FIFO entry.
 pub const MTXFIFO_READ: u32 = 1 << 10;
@@ -70,6 +82,7 @@ pub const MRXFIFO_EMPTY: u32 = 1 << 8;
 pub const SMSTA_XIP: u32 = 1 << 28;
 pub const SMSTA_XEN: u32 = 1 << 27;
 pub const SMSTA_MTN: u32 = 1 << 21;
+pub const SMSTA_MRF: u32 = 1 << 20;
 pub const SMSTA_MRNE: u32 = 1 << 19;
 pub const SMSTA_MTE: u32 = 1 << 16;
 
@@ -112,6 +125,9 @@ struct State {
     sticky: u32,
     imask: u32,
     ctl: u32,
+    /// Absent in a snapshot from before card #2768: the reset value.
+    #[serde(default)]
+    rx_threshold: u32,
     transfer: Option<Transfer>,
 }
 
@@ -160,6 +176,13 @@ impl I2cController {
         let mut status = self.state.sticky | SMSTA_MTE;
         if !self.state.rx.is_empty() {
             status |= SMSTA_MRNE;
+        }
+        let full = match (self.state.rx_threshold >> RXTHRESHOLD_COUNT_SHIFT) & 0xff {
+            0 => RX_DEPTH,
+            count => count as usize,
+        };
+        if self.state.rx.len() >= full {
+            status |= SMSTA_MRF;
         }
         status
     }
@@ -228,6 +251,7 @@ impl I2cController {
             SMSTA => self.status(),
             IMASK => self.state.imask,
             CTL => self.state.ctl,
+            RXTHRESHOLD => self.state.rx_threshold,
             _ => 0,
         };
         self.update();
@@ -239,6 +263,7 @@ impl I2cController {
             MTXFIFO => self.transmit(value),
             SMSTA => self.state.sticky &= !value,
             IMASK => self.state.imask = value,
+            RXTHRESHOLD => self.state.rx_threshold = value,
             CTL => {
                 if value & CTL_MRR != 0 {
                     self.state.rx.clear();
