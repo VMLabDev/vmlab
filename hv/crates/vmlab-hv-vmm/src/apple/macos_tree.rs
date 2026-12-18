@@ -62,6 +62,11 @@
 //! which region is which entry are read on the J293, and every address is
 //! our machine's. No Apple firmware runs (KX2): the segments name memory
 //! of zeros.
+//! The rows of V3y (MC6y, card #2776) write the count of stream ids,
+//! `sid-count`, on the DARTs of the two PCIe controllers that the machine
+//! does not have (`dart-apciec0`, `dart-apciec1`) as [`STREAM_ID_COUNT`],
+//! a value of ours marked TR: the 13.5 kernel panics where the count of
+//! the tree differs from the count that it takes from the DART.
 //!
 //! **The check (V4)** runs on the filled tree, so that a property that
 //! iBoot fills is checked as the fills leave it (MC2, D1). It compares
@@ -218,6 +223,8 @@ pub enum Source {
     SegmentNames,
     /// V3x: the two entries of `segment-ranges`, [`segment_ranges`].
     SegmentRanges,
+    /// V3y: [`STREAM_ID_COUNT`], a 32-bit integer.
+    StreamIdCount,
 }
 
 /// One row of the fills.
@@ -757,7 +764,37 @@ pub const FILLS: &[Fill] = &[
         Always,
         Source::SegmentRanges,
     ),
+    // V3y: the count of stream ids of the DARTs of the two PCIe
+    // controllers that the machine does not have (MC6y, card #2776).
+    // The 13.5 kernel's DART driver compares `sid-count` of the node with
+    // a count that it takes from the DART and panics where the two differ
+    // (W3 of MC6x). Card #2775 found no register of our DART model that
+    // changes the kernel's count, so the tree says the kernel's count.
+    // Ours, marked TR, until the J293 is read. `sids` and the two `-a0`
+    // properties stay as the file has them.
+    row(
+        "V3y",
+        "/arm-io/dart-apciec0",
+        STREAM_ID_COUNT_NAME,
+        IfPresent,
+        Source::StreamIdCount,
+    ),
+    row(
+        "V3y",
+        "/arm-io/dart-apciec1",
+        STREAM_ID_COUNT_NAME,
+        IfPresent,
+        Source::StreamIdCount,
+    ),
 ];
+
+/// The property of a DART's count of stream ids (V3y).
+pub const STREAM_ID_COUNT_NAME: &str = "sid-count";
+/// The count of stream ids that V3y writes: the count that the 13.5
+/// kernel's DART driver names as the hardware's in its panic (W3 of
+/// MC6x, "Hardware config"). Ours, marked TR: no reading of a real M1
+/// stands behind it yet.
+pub const STREAM_ID_COUNT: u32 = 16;
 
 /// The node of the GPU (V3w).
 pub const SGX: &str = "/arm-io/sgx";
@@ -1406,6 +1443,7 @@ fn value(
             inputs.gpu_regions.get(GPU_REGIONS.len() - 1)?;
             cstring(SEGMENT_NAMES)
         }
+        Source::StreamIdCount => STREAM_ID_COUNT.to_le_bytes().to_vec(),
         Source::SegmentRanges => segment_ranges(
             inputs.gpu_firmware,
             *inputs.gpu_regions.get(GPU_REGIONS.len() - 1)?,

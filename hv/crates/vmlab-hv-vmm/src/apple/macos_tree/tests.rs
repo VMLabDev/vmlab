@@ -602,7 +602,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     // V3h, V3k and V3m are the zeros of a template that no row names.
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
-        "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x",
+        "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x", "V3y",
     ]
     .into_iter()
     .collect();
@@ -1771,4 +1771,86 @@ fn the_gpus_nodes_are_checked_against_the_map_where_the_machine_has_the_gpu() {
         &machine(),
     )
     .unwrap();
+}
+
+/// V3y: the count of stream ids of the DARTs of the two PCIe controllers
+/// is the count that the 13.5 kernel takes from the DART (W3 of MC6x),
+/// [`STREAM_ID_COUNT`]. The counts and the bytes of the made-up nodes
+/// below are ours: 40 and 24 are not the counts of an Apple tree.
+#[test]
+fn the_darts_of_the_pcie_controllers_get_the_stream_id_count_of_the_kernel() {
+    // The made-up tree has neither node: no row of V3y writes.
+    let filled = fill(&made_up_tree(), &inputs()).unwrap();
+    assert!(!filled.written.iter().any(|(_, _, code)| *code == "V3y"));
+
+    // A tree with both nodes, one more DART with a count, and a node of
+    // the first DART that lacks the count.
+    let mut tree = made_up_tree();
+    {
+        let arm_io = tree.root.at_mut("/arm-io").unwrap();
+        let dart = |name: &str, count: u32| {
+            let mut node = Node::new(name);
+            node.set("sid-count", count.to_le_bytes().to_vec());
+            node.set("sids", vec![PLACEHOLDER; 8]);
+            node.set("sid-count-a0", 24u32.to_le_bytes().to_vec());
+            node.set("sids-a0", vec![PLACEHOLDER; 4]);
+            node
+        };
+        arm_io.children.push(dart("dart-apciec0", 40));
+        arm_io.children.push(dart("dart-apciec1", 40));
+        arm_io.children.push(dart("dart-other", 40));
+    }
+    let filled = fill(&tree, &inputs()).unwrap();
+    let out = &filled.tree;
+    for path in ["/arm-io/dart-apciec0", "/arm-io/dart-apciec1"] {
+        assert_eq!(
+            property(out, path, "sid-count"),
+            STREAM_ID_COUNT.to_le_bytes()
+        );
+        // The other three properties stay as the file has them.
+        assert_eq!(property(out, path, "sids"), [PLACEHOLDER; 8]);
+        assert_eq!(property(out, path, "sid-count-a0"), 24u32.to_le_bytes());
+        assert_eq!(property(out, path, "sids-a0"), [PLACEHOLDER; 4]);
+    }
+    // A DART of another name keeps its count.
+    assert_eq!(
+        property(out, "/arm-io/dart-other", "sid-count"),
+        40u32.to_le_bytes()
+    );
+    let rows: Vec<_> = filled
+        .written
+        .iter()
+        .filter(|(_, _, code)| *code == "V3y")
+        .map(|(at, name, _)| (at.as_str(), name.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("/arm-io/dart-apciec0", STREAM_ID_COUNT_NAME),
+            ("/arm-io/dart-apciec1", STREAM_ID_COUNT_NAME),
+        ]
+    );
+
+    // A node that lacks the count gets none: the row adds no property.
+    let mut bare = made_up_tree();
+    bare.root
+        .at_mut("/arm-io")
+        .unwrap()
+        .children
+        .push(Node::new("dart-apciec0"));
+    let filled = fill(&bare, &inputs()).unwrap();
+    assert!(!filled.written.iter().any(|(_, _, code)| *code == "V3y"));
+    assert!(filled
+        .tree
+        .at("/arm-io/dart-apciec0")
+        .unwrap()
+        .property("sid-count")
+        .is_none());
+
+    // By the table itself: two rows, the same property and source.
+    let rows: Vec<&Fill> = FILLS.iter().filter(|fill| fill.code == "V3y").collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows
+        .iter()
+        .all(|fill| fill.property == STREAM_ID_COUNT_NAME && fill.presence == IfPresent));
 }
