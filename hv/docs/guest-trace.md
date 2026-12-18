@@ -128,6 +128,25 @@ the value.
 `hv/docs/plans/phase-macos-m1/MC6-REPORT.md`, section MC6b, is a worked
 case.
 
+## The physical place of an address
+
+The trace has virtual addresses, and a device's log has offsets. To tie a
+load to a register, pause the machine while the page tables are as the
+traced code used them (right after `end of the trace`, or after the
+exception), and ask the control protocol's debug request `read_memory`
+for one byte at the virtual address, with the space `virtual` and the
+vCPU that wrote the rings. vmlab-hv translates with that vCPU's MMU. An
+address of RAM answers with the byte. An address of a device answers with
+the error `<physical> is not guest RAM or firmware ROM`, and the number
+in it is the physical address. One request for each page of the rings is
+enough: the offset in the page is the same on both sides. A tool that
+waits for a line of the log to pause must keep the rings below the log's
+limit of 64 MiB (the limits at the end of this document), or the line
+never comes.
+
+`MC6-REPORT.md`, section MC6k, is a worked case: the load that an
+assertion tests is placed at one register of the memory controller.
+
 ## The cost
 
 Off, the trace costs a test of an `Option` for each block that the run
