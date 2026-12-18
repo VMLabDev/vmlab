@@ -5082,6 +5082,16 @@ the release build of `78af5a408` (the code of this card), in `b2755`.
 So no stop is earlier than on `next`. The kernel sends no SPMI command
 and writes no start word before the panic, as before.
 
+Two tests of the seam S1 with the real m1n1 v1.9.9 and Linux, which the
+merge bar leaves out (they need the inputs of `hv/scripts/asahi-g1.sh`),
+were run once on the same commit with the inputs of the gate's cache on
+helios, because the CPU blocks moved under them:
+`m1n1_starts_the_cpus_and_takes_a_fast_ipi_and_a_timer_fiq_through_its_proxy`
+and
+`linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_comes_back`.
+Both pass (2 passed, 0 failed, 88.7 s): m1n1 finds each block by the tree
+and starts the 7 other CPUs as before.
+
 Two things the run adds:
 
 - **The tree of the boot set has the J293's numbers.** In the filled tree
