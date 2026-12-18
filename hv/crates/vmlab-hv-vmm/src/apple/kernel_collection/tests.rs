@@ -158,7 +158,10 @@ fn the_parts_follow_each_other_and_the_tree_names_each() {
         assert_eq!(args.mem_size_actual, RAM);
         // No RAM disk: the command line is the description's.
         assert_eq!(args.cmdline, "-v");
-        assert_eq!(load(&stage, args_at), args.encode().unwrap().as_slice());
+        // In the kernel's layout: the command line at +108 (MC6y).
+        let bytes = load(&stage, args_at);
+        assert_eq!(bytes, args.encode_for_kernel().unwrap().as_slice());
+        assert_eq!(&bytes[108..111], b"-v\0");
 
         // The tree, read back: its memory map is the layout, each entry
         // two 64-bit words.
@@ -263,8 +266,10 @@ fn a_ramdisk_root_is_a_region_with_its_entry_its_argument_and_its_trust_cache() 
     // The boot arguments ask for the root `md0`, in RAM as in the value.
     assert_eq!(stage.args.cmdline, "-v rd=md0");
     let args = load(&stage, args_at);
-    assert_eq!(args, stage.args.encode().unwrap().as_slice());
-    assert!(args.windows(10).any(|window| window == b"-v rd=md0\0"));
+    assert_eq!(args, stage.args.encode_for_kernel().unwrap().as_slice());
+    // Where the kernel reads its command line: right after the length of
+    // the tree, not at m1n1's 8-aligned place (MC6y).
+    assert_eq!(&args[108..118], b"-v rd=md0\0");
 
     // The trust cache that matches: module 0 of the region is the one the
     // stage was handed with the RAM disk.
@@ -1070,7 +1075,14 @@ fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
                 dart::PARAMS2_BYPASS | lock | slices << dart::PARAMS2_FILTER_SLICES_SHIFT,
                 "{name}"
             );
-            assert_eq!(read32(base + dart::reg::STREAMS_ENABLE), 0, "{name}");
+            // No stream enabled, but the one of the AES accelerator behind
+            // `dart-sio` (card MC6y); its TCR is 0 like the others.
+            let enabled = if name == map::AES_DART {
+                1 << map::AES_STREAM
+            } else {
+                0
+            };
+            assert_eq!(read32(base + dart::reg::STREAMS_ENABLE), enabled, "{name}");
             assert_eq!(read32(base + dart::reg::CONFIG), 0, "{name}");
             assert_eq!(read32(base + dart::reg::TTBR), 0, "{name}");
             bus.write(base + dart::reg::TCR, &dart::TCR_TRANSLATE.to_le_bytes());

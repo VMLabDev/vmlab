@@ -246,6 +246,8 @@ pub struct Dart {
     /// The streams that the boot stage left translating, with their TTBR
     /// 0 (card Z24).
     boot: Vec<(usize, u32)>,
+    /// The streams that STREAMS_ENABLE says at every power-on (card MC6y).
+    boot_enabled: u32,
 }
 
 /// The registers in a snapshot.
@@ -289,7 +291,21 @@ impl Dart {
             })),
             windows: Vec::new(),
             boot: Vec::new(),
+            boot_enabled: 0,
         }
+    }
+
+    /// The streams of `mask` are enabled in STREAMS_ENABLE at every
+    /// power-on, from now on (card MC6y, stop Y2). The macOS 13.5 kernel
+    /// never writes that register of a DART it sets up itself: it gives a
+    /// stream its tables and sets translate in the stream's TCR, and the
+    /// master behind the stream then reaches memory. So the register says
+    /// the stream before the kernel runs (*inferred* from that; Linux
+    /// writes every stream there itself, W4). The TCR still decides: an
+    /// enabled stream with a TCR of 0 reaches nothing.
+    pub fn set_streams_enabled_at_power_on(&mut self, mask: u32) {
+        self.boot_enabled = mask & ((1 << STREAMS) - 1);
+        self.power_on();
     }
 
     /// A DART whose PARAMS1 says access region protection (card #2757):
@@ -353,6 +369,57 @@ impl Dart {
         let memory = window.memory();
         self.windows.push((stream, window));
         Ok(memory)
+    }
+
+    /// A read by the device behind `stream` of `bytes.len()` bytes at bus
+    /// address `iova`, through the registers and the tables as they are
+    /// now (card MC6y, stop Y2). A window serves the TLB of the last
+    /// invalidation, which is what Linux keeps current: it invalidates
+    /// after it maps. The macOS 13.5 kernel maps a page and invalidates
+    /// nothing, as the hardware allows, because a TLB holds no entry for a
+    /// page that was not mapped and walks the tables for it. A device
+    /// behind such a stream reads and writes with these two. `false`: a
+    /// page did not translate, the fault is in the error register, and
+    /// nothing more was read.
+    pub fn dma_read(&self, stream: usize, iova: u64, bytes: &mut [u8]) -> bool {
+        let mut done = 0;
+        while done < bytes.len() {
+            let at = iova + done as u64;
+            let count = (bytes.len() - done).min((PAGE - at % PAGE) as usize);
+            let chunk = &mut bytes[done..done + count];
+            match self.translate(stream, at, false) {
+                Ok(address) if self.ram.read_slice(chunk, GuestAddress(address)).is_ok() => {}
+                Ok(_) => return false,
+                Err(fault) => {
+                    self.errors.lock().report(stream, at, fault);
+                    return false;
+                }
+            }
+            done += count;
+        }
+        true
+    }
+
+    /// A write by the device behind `stream`, as [`Dart::dma_read`] reads.
+    /// A page that does not translate takes nothing; the pages before it
+    /// are written.
+    pub fn dma_write(&self, stream: usize, iova: u64, bytes: &[u8]) -> bool {
+        let mut done = 0;
+        while done < bytes.len() {
+            let at = iova + done as u64;
+            let count = (bytes.len() - done).min((PAGE - at % PAGE) as usize);
+            let chunk = &bytes[done..done + count];
+            match self.translate(stream, at, true) {
+                Ok(address) if self.ram.write_slice(chunk, GuestAddress(address)).is_ok() => {}
+                Ok(_) => return false,
+                Err(fault) => {
+                    self.errors.lock().report(stream, at, fault);
+                    return false;
+                }
+            }
+            done += count;
+        }
+        true
     }
 
     /// The translation of a device access of `stream` at bus address
@@ -571,7 +638,7 @@ impl Dart {
 
     fn power_on(&mut self) {
         self.config = 0;
-        self.enabled = 0;
+        self.enabled = self.boot_enabled;
         self.select = 0;
         self.remap = remap_at_reset();
         self.streams = [Stream::default(); STREAMS];

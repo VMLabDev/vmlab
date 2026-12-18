@@ -32,6 +32,7 @@
 //! device tree `t8103.dtsi` for the addresses and interrupt numbers. Nothing
 //! of them is copied. Each file names what it follows.
 
+pub mod aes;
 pub mod afk;
 pub mod agx;
 pub mod aic;
