@@ -45,13 +45,13 @@
 //! the write that sends it. While its CPU is stopped A2I fills up.
 
 use crate::apple::afk::{Afk, AfkState, Service};
-use vmlab_hv_proto::machine::AppleDcpEndpoint;
 use crate::apple::agx::{self, Firmware, FirmwareState};
 use crate::apple::iomfb::{self, DmaRead, Iomfb, IomfbState};
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
 use crate::apple::rtkit::{Buffers, Dma, Rtkit, RtkitState};
 use crate::apple::smc::{self, Smc, SmcState};
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
+use vmlab_hv_proto::machine::AppleDcpEndpoint;
 
 /// The size of the block: the ASC's registers, then the mailbox at
 /// +0x8000.

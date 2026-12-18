@@ -3348,10 +3348,7 @@ fn the_dcp_maps_the_endpoints_that_the_description_lists() {
             assert_eq!(bus_read64(bus, mbox + mailbox::I2A_RECV1) as u8, EP_MGMT);
             msg
         };
-        bus.write(
-            map::DCP + asc::CPU_CTRL,
-            &asc::CPU_CTRL_START.to_le_bytes(),
-        );
+        bus.write(map::DCP + asc::CPU_CTRL, &asc::CPU_CTRL_START.to_le_bytes());
         assert_eq!(recv(), with_kind(MGMT_HELLO, 11 | (12 << 16)));
         send(with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
         let system = recv();

@@ -223,7 +223,11 @@ fn apple_dcp_endpoints_stay_off_the_wire_when_empty_and_go_by_name() {
     // The numbers rise, none is one the model serves, and no two agree.
     let numbers: Vec<u8> = AppleDcpEndpoint::ALL.iter().map(|ep| ep.number()).collect();
     assert!(numbers.windows(2).all(|pair| pair[0] < pair[1]));
-    assert!(numbers.iter().all(|n| ![0x20, 0x23, 0x28, 0x37].contains(n)));
+    assert!(
+        numbers
+            .iter()
+            .all(|n| ![0x20, 0x23, 0x28, 0x37].contains(n))
+    );
 
     // An endpoint the model serves itself, and a name of no endpoint.
     for name in ["system", "disp0", "dpavserv", "iomfb", "dcp"] {
