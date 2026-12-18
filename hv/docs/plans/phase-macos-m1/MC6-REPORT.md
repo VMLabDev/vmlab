@@ -4578,7 +4578,7 @@ changed (MD2, MD3).
   cluster for the first time.** With V3t it reads the names
   `energy-counters` and `clocks`, makes the names `ECPU0` to `ECPU3` and
   `PCPU0` to `PCPU3`, reads two 32-bit words of `reg` 5 of `/arm-io/apcie`
-  (+0x70 and +0x74 of the page at 0x23d2bc000, inside `reg` 1 of
+  (+0x70 and +0x74 of that page, which lies at +0x3c000 of `reg` 1 of
   `/arm-io/pmgr`), and reads five 64-bit words of the E cluster's block,
   +0x70028 and then every 0x20 to +0x700a8. T2 (`src/cpufreq.c`) has the
   table of p-states of the T8103 at +0x70000 of a cluster with entries of
@@ -4604,7 +4604,7 @@ changed (MD2, MD3).
 - **F9. What does not change the stop** (scratch runs, each to the same
   panic): the two words +0x206a8 and +0x206e0 as zeros, all ones and ten
   other bit patterns, alone and together. The five p-state words as all
-  ones. The two words of the page at 0x23d2bc000 as five patterns. The
+  ones. The two words of `reg` 5 of `/arm-io/apcie` as five patterns. The
   board 0x22 and the revisions 1.1, 1.0, 0.1 and 2.0 in the three
   properties of V3s. Table 1 with 1, 2, 3, 4 and 6 entries, with other
   frequencies, with other voltages and with voltages of 0. Table 5 with 3
@@ -4660,7 +4660,7 @@ The device loads before it, by the block less the trigger's:
 
 | Blocks | Loads |
 |---|---|
-| -7626, -7609 | 4 bytes each at +0x70 and +0x74 of the page at 0x23d2bc000 |
+| -7626, -7609 | 4 bytes each at +0x70 and +0x74 of `reg` 5 of `/arm-io/apcie` |
 | -6063 to -1020 | 8 bytes each at +0x70028, +0x70048, +0x70068, +0x70088 and +0x700a8 of the E cluster, about 1230 blocks apart, with the names `StateID`, `Frequency`, `Voltage` and `MaxDVMRWeight` between them |
 | -726, -548 | the name `DVFMStates` |
 | -425 | 8 bytes at +0x206a8 of the E cluster, then a path of general kernel code |
@@ -4682,7 +4682,7 @@ the pass register still holds 1 and then 2.
 | T4, Linux's `t8103.dtsi` (Asahi kernel) | `opp-table-0`, the E cluster: 600, 972, 1332, 1704 and 2064 MHz, levels 1 to 5. `opp-table-1`, the P cluster: 600, 828, 1056, 1284, 1500, 1728, 1956, 2184, 2388, 2592, 2772, 2988, 3096, 3144 and 3204 MHz, levels 1 to 15. A latency and a power for each. No voltage of a CPU point. The GPU's table has voltages. |
 | T2, `proxyclient/experiments/cpu_pstates.py` | The same two lists of frequencies. `CLUSTER_PSTATE` at +0x20020 and `CLUSTER_DVMR` at +0x206b8 of a cluster's block, with bit 63 set for both clusters and bits 32 and 31 for the P cluster. |
 | T2, `src/cpufreq.c` | The blocks of the two clusters of the T8103. The p-state table at +0x70000 with entries of 0x20 bytes, two 64-bit words each. Nothing at +0x206a8 or +0x206e0. |
-| T4, `t8103.dtsi` and the tree | The page at 0x23d2bc000 is `reg` 5 of `/arm-io/apcie` and `reg` 2 of `/arm-io/atc-phy0` in the tree. The copy of the Linux tree on helios has no node for it. |
+| T4, `t8103.dtsi` and the tree | The page that the driver reads two words of is `reg` 5 of `/arm-io/apcie` and `reg` 2 of `/arm-io/atc-phy0` in the tree. The copy of the Linux tree on helios has no node for it. |
 
 No listed text says which domain a table number names, what the tables 8
 and 11 hold, or what a voltage of a CPU point is.
@@ -4697,7 +4697,8 @@ and 11 hold, or what a voltage of a CPU point is.
   the made-up tree and on the tables themselves, and the test of the
   classes names V3t. `DESIGN.md` has the row.
 - **Not built** (D7): the six `-sram` names (F4), any register of a CPU
-  cluster beyond what the block already keeps, the page at 0x23d2bc000.
+  cluster beyond what the block already keeps, the page of `reg` 5 of
+  `/arm-io/apcie`.
 
 ## The runs
 
