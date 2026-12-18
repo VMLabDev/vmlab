@@ -4176,3 +4176,350 @@ m1n1 v1.9.9: `src/spmi.c`, `src/aic_regs.h`,
 node of `arch/arm64/boot/dts/apple/t8103.dtsi`. The Asahi documentation
 of the PMU and the RTC was not read: no command reaches a slave. No text
 outside the design's list and the card's.
+
+# MC6q: the kext of the memory cache never ended its start, so the power manager's driver, the other CPUs and every interrupt waited. Fixed. The next stop is a panic of the power manager's driver: `voltage-states1` (Q22 O2 and O3)
+
+The report of card #2739. Q23 was answered as a technical order: the AIC
+first, then the other vCPUs (O3) and the watchdog (O2), as one card. Every
+*measured* fact is from helios on 2026-12-18, as the account vmlab, by the
+checklist F5, in the work folder `b2739`, with the boot set and the
+description of MC6 (copied on helios from `b2738/set`).
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, times,
+bit numbers, numbers of `reg` of the tree, names of properties and of
+kernel classes, and lines that the kernel printed with every address and
+every number masked. No value that the guest writes is named. No Apple
+binary was disassembled or changed (MD2, MD3).
+
+## The result in short
+
+- **F1. One cause for F6 and F7 of MC6p.** The 13.5 kext of the memory
+  cache (`AppleT8103MemCacheController`, the driver of `/arm-io/mcc`)
+  never came back from its start. It sets bit 0 of the memory
+  controller's broadcast register, writes the register at +0x1c00 of
+  plane 0 once (bit 4), clears the broadcast bit, and then reads +0x1c04
+  of plane 0 again and again. The model had no register at +0x1c04, so it
+  read 0 for ever: 1384 reads in the last 118 thousand blocks of one
+  trace window, with no end.
+- **F2. Who waited for it.** The power manager's driver
+  (`AppleT8103PMGR`) prints its start line, reads 113 names, the last of
+  them `function-mcc_ctrl` of `/arm-io/pmgr` (8 bytes: the node of the
+  memory controller and a function), and then does nothing more: it
+  waits for the driver that offers that function. It had not accessed one
+  register of the power manager in 66 s.
+- **F3. Why vCPUs 1 to 7 never start (O3).** T3,
+  `iokit/Kernel/arm/AppleARMSMP.cpp`: the kernel thread `cpu_boot_thread`
+  waits for the interrupt controller to register with the CPU's pass-through
+  controller, then for a service of the class `IOPMGR`, and only then
+  registers and starts each CPU through it. The power manager's driver
+  never became a service (F2), so no CPU was started. Nothing of the CPU
+  start block of the model is involved: the kernel never wrote it.
+- **F4. Why the kernel unmasks no AIC line** is *not measured* directly.
+  What is measured: the AIC's driver ends its own start (two log lines,
+  then the accesses of MC6p F7 in 27 ms), and its last write, +0x6000,
+  is to a place that no listed text names (T1's page, T2's
+  `aic_regs.h`, T4's driver). The kernel's line right before it counts
+  "Shared Timestamps". The model needs nothing there: the write is
+  dropped and nothing reads it back. *est.*: the drivers that would
+  enable a line wait for the power manager (their clocks and power
+  domains), as the CPUs do. A boot past the power manager's start will
+  show it.
+- **F5. The fix.** Three parts of the model, all marked TR (see "The
+  change"): the enable of the memory cache and the counts of its ways
+  (T2), the broadcast write (the trace), and three properties on the
+  power manager's node (the trace). With the first two the kext of the
+  memory cache ends its start and the power manager's driver goes on.
+- **F6. The next stop: a panic of the power manager's driver**, at 9.02 s
+  of the kernel's log (run r1, 9.07 s of host time), with no reset:
+  `ApplePMGR::initDriver`, line 1261, "voltage-states1 not found". The
+  node `/arm-io/pmgr` of the restore image's tree has `voltage-states0`
+  (24 bytes), `voltage-states2` (32) and `voltage-states9` (8), and no
+  `voltage-states1`: iBoot writes it. Its content is the table of
+  voltages of a performance domain, which is a calibration of one chip.
+  No listed text gives its values for the T8103 (Q24).
+- **F7. At the next stop:** the kernel has unmasked 0 lines of the AIC,
+  vCPU 0 has run about 3.0 thousand million instructions and vCPUs 1 to 7
+  none, the kernel has not accessed the power manager's registers, and
+  the watchdog has 5 writes (the 4 of MC6p F5 and one of +0x0c right
+  after them), all from the watchdog driver's start.
+- **F8. The watchdog (O2)** is not settled, and the report says why. In
+  the 60 s before the reset of MC6p the kernel's timers ran (its waits
+  ended at 25 s, 45 s and 64 s of its log) and nothing wrote the watchdog
+  a second time, so no kernel timer pings it in that state. T3 has the
+  open base class (`IOWatchDogTimer.cpp`): it is set from a property that
+  a client writes, and it has no timer of its own. The driver of the M1
+  (`AppleARMWatchdogTimer`) is closed. Whether a kernel thread or a user
+  process pings it is *not measured*: the new stop comes 0.9 s after the
+  watchdog is armed, 59 s before it would expire. The reset of MC6p F5
+  was a consequence of F1: the boot stood still for 60 s.
+
+## The trace
+
+**The method.** The register method could not answer "what does a driver
+wait for": the driver touches no register while it waits. The guest
+trace of MC6b got two keys (see "The change"): `read=<place>` matches a
+load of a place, and `after=<n>` writes the rings n blocks after the
+match. A line that the kernel prints gives the place: the text of its
+format is searched in the guest's memory through the MMU of vCPU 0, and
+its place in a segment of the kernel collection is the same in every
+run. The load ring after the match then holds what the kernel read. A
+tool on helios puts the loaded bytes together by address and prints only
+texts of name characters that end at a zero byte: the names of
+properties, classes and bundles that the kernel reads. No instruction is
+read or decoded.
+
+**The power manager's driver** (run pm2: `read` on the format of
+"ApplePMGR: Starting", `after=150000`, 250000 loads). After the match
+the kernel reads 113 names in 44602 blocks: its own class name, then
+about 100 property names of `/arm-io/pmgr` in the order of the driver's
+text (`cpu-apsc`, `soc-tvm`, ... `die-count`, `perf-counter-version`),
+and last `function-mcc_ctrl`. In the 105 thousand blocks that follow, no
+name of the driver and no device access (0 loads from a device page).
+
+**The memory cache's kext** (runs ds2 to ds7: `read` on the format of
+"Invalid DSID group", a line that this kext prints, with `after` from
+30000 to 500000). Before the line it reads its class name and the names
+`mcache-pmp`, `pmp_ptd_reg_idx`, `disable-mcc`, `dcs-enable-thermal-loop`
+and `config-data`. Its accesses, by the device pages of the trace:
+
+| Blocks from the line | Accesses |
+|---|---|
+| -21760 to -21694 | 16 loads: `DRAMCFG0` and `DRAMCFG1` of the 8 DCS blocks (MC6n) |
+| -6272 to -1282 | 14 words of plane 0 from +0xa004 to +0xa040, each read once and written once, each write between two writes of +0x10000c (the broadcast) and of +0x100014 |
+| 0 | the line "Invalid DSID group" (the kext goes on after it) |
+| +271101 to +276054 | 1454 loads of 8 bytes at `reg` 3, 4, 8 and others of `/arm-io/pmp` (the kext reads `mcache-pmp`), and of +0x584 of `reg` 2 of `/arm-io/mcc` |
+| +381782 to the end of the window (+500000) | 1384 loads of 4 bytes of +0x1c04 of plane 0, one after the other |
+
+The order of the writes around the last row, by the model's own log of a
+boot with no trace (run m1): the broadcast with bit 0, a write of
++0x10010, the broadcast with no bit, the broadcast with bit 0, +0x1c00
+with bit 4, the broadcast with no bit. The broadcast register is written
+32 times in the kext's start, always as a pair around one write of plane
+0. The lockdown of the CTRR registers at 3.4 s (XNU, not the kext)
+writes each plane by itself, with no broadcast.
+
+**After the first fix** (run b1: the enable and the counts, no
+broadcast). The kext reads +0x1c04 of plane 0 once and then +0x41c04, of
+plane 1, where the counts were still 0, and stays there. So it expects
+the write of plane 0 under the broadcast to reach each plane. With the
+broadcast (run b2) it reads +0x1c04 of the four planes, once each, and
+ends its start.
+
+**The power manager's driver, past its wait** (run b2). It panics at
+7.87 s of the kernel's log: `AppleT8103PMGR::initDriver`, line 397,
+"REQUIRE failed: data". The trace at the block that calls `panic` (run
+pn2, `at` on the caller): the driver looks up `/chosen`, reads its
+`chip-id`, makes a new symbol of the name `tunableh-board-id` and looks
+it up in a table of 68 entries, which is the size of the registry entry
+of `/arm-io/pmgr` (67 properties in the tree) and not of `/chosen` (84).
+The name is in no node of the restore image's tree. The kernel's text
+holds two more names of the form, `tunableh-major-rev` and
+`tunableh-minor-rev`, beside the symbols of a library `tunableh` in its
+link table (`tunableh_init`, `tunableh_apply` and 20 more): the kernel's
+own table of register settings, chosen by chip, board and revision. With
+the three properties on the node (run b3) line 397 passes, which
+confirms the node, and the driver reaches F6.
+
+## What the public texts say
+
+| Source | What it says |
+|---|---|
+| T1 at `91f1406b`, page "Apple Interrupt Controller (AIC)" | The registers the model has, the counter at +0x8020 and +0x8028, "TODO" for the per-core offsets. Nothing at +0x0000 and nothing at +0x6000. |
+| T1, page "Symmetric Multiprocessing (SMP)" | The CPU start block at +0x54000 of the power manager on the M1, the system word at +0x4 and the cluster words from +0x8, the reset vector at `cpu-impl-reg`. The model has all of it (card Z2). |
+| T1, page "Watchdog Timer (WDT)" | The counter, the alarm and the control of the reset set at +0x10, +0x14 and +0x1c, and a second set at +0x0, +0x4 and +0xc that reboots into recovery. |
+| T1, page "ADT" | No name of F6 or of V3s. |
+| T2, m1n1 v1.9.9, `src/aic_regs.h` | No register at +0x6000 of a version 1 AIC. |
+| T2, `src/mcc.c`, `mcc_enable_cache` | For the T8103: `PLANE_CACHE_ENABLE` is +0x1c00 of a plane and takes the count of ways, 16. `PLANE_CACHE_STATUS` is +0x1c04, with the count of data ways in bits 14 to 10 and of tag ways in bits 9 to 5. m1n1 writes the enable of each plane and waits at most 10 ms until both counts are 16. |
+| T2, `proxyclient/m1n1/adt.py` | `voltage-states*` is a list of 32-bit integers. No value. |
+| T3, `iokit/Kernel/arm/AppleARMSMP.cpp` | `cpu_boot_thread`: waits for the platform expert, makes the pass-through controller, waits for its child controller (the AIC), waits for a service `IOPMGR`, then registers and starts each CPU with `PE_cpu_start`, which calls the power manager's `enableCPUCore`. |
+| T3, `iokit/Kernel/PassthruInterruptController.cpp`, `IOPlatformExpert.cpp` (`lookUpInterruptController`) | The AIC registers with the pass-through controller, and a driver that registers an interrupt sleeps until the controller of that name is registered. |
+| T3, `iokit/Families/IOSystemManagement/IOWatchDogTimer.cpp` | The open base class of a watchdog: set from a property, set to 0 at stop and at sleep, no timer of its own. |
+
+The tree gives the memory controller's lock block the name
+`cache-status-reg-offset` for +0x1c00 (card #2684). T2 calls that word
+the enable and the next one the status. The model follows T2 for the
+meaning and keeps the tree's mask.
+
+## The change
+
+- **The guest trace** (`vmlab-hv-tcg-aarch64/src/trace.rs`,
+  `hv/docs/guest-trace.md`): the key `read=<place>`, a load that covers
+  the place, and the key `after=<n>`, which writes the rings n blocks
+  after a match of `at` or `read`. With `read`, as with `at`, an
+  exception writes only when the spec gives a part of the exception
+  trigger. 2 new tests on the made-up guest, with the interpreter and the
+  JIT, and the spec test.
+- **The memory controller's lock block**
+  (`vmlab-hv-devices/src/apple/amcc.rs`, mark TR, sources in the module
+  text). The register of `cache-status-reg-offset` now keeps the ways
+  written under the tree's mask, in each plane, and reads the tree's
+  value at reset as before. The word `CacheCounts` (+0x1c04 on the M1)
+  reads that count in the fields of the data ways and of the tag ways at
+  once, and drops a write. While the broadcast register holds its value
+  under its mask, a write of a register of plane 0 goes to the same
+  register of every plane, a locked plane's CTRR registers left out. A
+  snapshot keeps the enables, and one from before restores the layout's
+  value. 3 new tests on the made-up layout and on the M1's, and the test
+  of the cache status of card #2684 no longer expects a write of it to
+  be dropped.
+- **V3s** (`vmlab-hv-vmm/src/apple/macos_tree.rs`, mark TR): three rows
+  on `/arm-io/pmgr`: `tunableh-board-id` is `/chosen` `board-id`, and
+  `tunableh-major-rev` and `tunableh-minor-rev` are the high and the low
+  four bits of the low byte of `/arm-io` `chip-revision`, 4 bytes each,
+  as the fills leave those two. One new test on the made-up tree.
+  `DESIGN.md` has the row, and H9 has the memory cache.
+- **Not built** (D7): a register of the AIC at +0x0000 or +0x6000,
+  `voltage-states1` (Q24), any register of the pages of `/arm-io/pmp`
+  that the memory cache's kext reads (they read 0, and the kext goes on).
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs and the stop
+mode on. a1 and the trace runs pm1, pm2 and ds1 to ds7: the release
+build of `d66a4ccdd` and `8a901ac7f` (next, and the trace keys). b1:
+`ad0ea30c4` (the enable). b2, pn1, pn2: `2167c5428` (the broadcast). b3:
+`7c6b02033` (V3s). r1 and r2: `e037c3588`, the card's last code. The
+commits after it change texts only.
+
+| Run | What | Result |
+|---|---|---|
+| a1 | 30 s, the logs of MC6p | as MC6p r1: no line unmasked, 4 writes of the watchdog |
+| pm2 | the trace after the power manager's start line | F2 |
+| ds2, ds4 to ds7 | the trace around the line of the memory cache's kext | F1, the table above |
+| m1 | 25 s, every write of the lock block | the order of the broadcast and the enable. The enable written once, at 5.306 s |
+| b1 | 40 s | the kext reads the counts of plane 1 and stays. No panic. 653 lines of the kernel's log to 39.571 s |
+| b2 | to the panic | the panic of line 397 at 7.870 s of the kernel's log |
+| pn2 | the trace at the caller of that panic | the name `tunableh-board-id`, looked up in 68 entries |
+| b3 | to the panic | the panic of line 1261 at 7.509 s of the kernel's log |
+| r1 | to the panic | F6 and F7. The start line of the power manager at 7.906 s, the line of the memory cache's kext at 8.303 s, the last line at 9.018 s, the trap at 9.067 s of host time. 488 lines |
+| r2 | to the panic | the same panic. The last line at 7.706 s, the trap at 7.981 s of host time. 456 lines |
+
+The trace slows the guest: the start line of the power manager comes
+after about 64 s of host time with it, and after about 7 s without. The
+order of the two drivers' starts differs between runs (in r1 the power
+manager's driver starts first and waits 0.4 s for the kext).
+
+## The next stop
+
+- **What:** a panic. `ApplePMGR::initDriver`, line 1261,
+  "voltage-states1 not found".
+- **Where:** the power manager's driver, after the three properties of
+  V3s, before its first access of a register.
+- **The boot time of the kernel's log:** 9.018 s (r1), 7.706 s (r2).
+- **The lines of the AIC that the kernel unmasks:** none.
+- **vCPUs that run:** 1 of 8.
+- **The watchdog:** written 5 times in the driver's start, not pinged.
+  The stop is 0.9 s after the first write.
+
+## The rows (HM4)
+
+No new row of `M1_ROWS`. The parts:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The enable at +0x1c00 keeps the ways, the counts at +0x1c04 follow at once | TR: T2 for the registers and fields, one trace for the kext's use | a reading of a real M1 before and after the enable, or a kext that needs a delay |
+| Under the broadcast a write of plane 0 goes to every plane | TR: one trace and the name of the tree's property | a kext that reads a plane word of plane 1 to 3 back and expects another value |
+| A write of another plane under the broadcast stays in that plane | D | a trace with such a write |
+| V3s: the three names on `/arm-io/pmgr` | TR: one trace | a tree of a real M1 after iBoot |
+| V3s: 4 bytes each, the board of `/chosen`, the halves of `chip-revision` | D for the size and the halves, TR for the board | the same tree. A kext that reads more than 4 bytes |
+
+## Risks
+
+- **R1. The three properties of V3s are zeros today.** The restore
+  image's tree holds zeros in `/chosen` `board-id` and in `/arm-io`
+  `chip-revision`: iBoot fills them, and V3d keeps what the tree has. So
+  the kernel chooses its register settings for board 0 and revision 0.
+  What it then writes to the power manager is not known yet (Q25).
+- **R2. "Invalid DSID group".** The memory cache's kext prints the line
+  once, right after its 14 writes of the plane words, and goes on. Which
+  of the words it means is not traced. The words are the reading of a
+  real M1 (MC6l).
+- **R3. The pages of `/arm-io/pmp`.** The kext reads about 1450 words
+  there, and the model answers 0 for most of them. It goes on.
+- **R4. The cache status of card #2684 changed.** A write of +0x1c00 is
+  now kept. The lockdown of XNU reads it before any write, and that read
+  is as before.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work (38 tests). Both are
+checked again after the last commit, with the result in the card's
+report beside `just ci::check`. After the last run the build under
+`b2739/target` is removed and no `vmlab-hv` of the work folder runs. The
+four files of the boot set (mode 0400, in a folder of mode 0700), the
+runs with their traces and dumps, and the tools stay under
+`/home/vmlab/src/stc/b2739`.
+
+The tools are those of `b2738` and these new ones: `ring4.py` (as
+`ring3.py`, and every digit and every date masked), `names.py` and
+`win.py` (the names that a trace's loads hold, as described above),
+`dev.py` (the device accesses of a trace by physical address, no value),
+`who.py` and `props.py` (the nodes of the tree with a `reg` that holds
+an address, or with a property of a name), `amcc.py` and `sumq.py` (the
+model's own log lines of the memory controller, the AIC, the watchdog
+and the vCPUs, bit numbers only), `caller.py` (the caller of a panic as
+a place of the trace), and two additions to `mboot.py`: a search of a
+text through the MMU that prints the place only, and one that prints
+the name around a hit when it is a name.
+
+What left helios: the places, counts, times and bit numbers above,
+vmlab-hv's own log lines, names of nodes and properties of the tree
+with sizes and the numbers of `reg`, names that the kernel reads
+(properties, classes, bundle identifiers, the symbols of the `tunableh`
+library), the first line of the two panics, and about 900 lines of the
+kernel's own log with addresses masked and paths cut. Three slips, none
+in a file of the repo: the first 330 of those lines were printed before
+the tool masked dates, with every digit masked but the name of a month
+left in 4 lines. One print of a panic's first line held the caller's
+address of that run, a slid kernel address. One listing of the model's
+own first-access lines was about 250 lines long where a count by page
+was enough. No string of an Apple file other than the names above left
+helios, and no identity or calibration value.
+
+## Questions for the operator (MC6q)
+
+- **Q24. `voltage-states1`.** iBoot writes it on `/arm-io/pmgr`, and the
+  restore image's tree lacks it. The kext builds the names by number, so
+  more than one table is likely asked for (*est.*).
+  - O1. A trace card first: write a table of our own, marked D, of the
+    form of the three that the tree has, learn from the trace which
+    numbers the driver asks for, the size of each and how it reads them,
+    and report before any value is chosen. Recommended: it costs one
+    card and tells what the values must satisfy.
+  - O2. Read the tables of the J293 Mac with m1n1 (`M1N1-SETUP.md`). They
+    are calibration values of one chip, so MD10 keeps them out of a
+    report, and a decision is needed on whether they may be constants of
+    the model.
+  - O3. Build the tables from the frequencies of T4's `t8103.dtsi` with
+    voltages of our own. This needs the form of O1 first.
+- **Q25. The board and the chip revision.** The file holds zeros in
+  `/chosen` `board-id` and `/arm-io` `chip-revision` (R1).
+  - O1. Leave them until a stop names them. Recommended only together
+    with Q24 O1, whose trace will show what the settings library does
+    with a board of 0.
+  - O2. A row that writes the J274's board and a chip revision of a real
+    M1 from a public text, if one gives them.
+- **Q23** is answered by this card: the AIC needs nothing, the cause was
+  the memory cache.
+- **O2 of Q22** (who pings the watchdog) stays open (F8): it needs a boot
+  past the power manager's start.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6q)
+
+`MC6-REPORT.md` (MC6p) and `DESIGN.md` of this repo, `hv/docs/guest-trace.md`,
+the code of the model (`aic.rs`, `amcc.rs`, `pmgr.rs`, `wdt.rs`,
+`apple.rs`, `macos_tree.rs`, the trace of `vmlab-hv-tcg-aarch64`). T1 at
+`91f1406b`: the pages "Apple Interrupt Controller (AIC)", "Symmetric
+Multiprocessing (SMP)", "Watchdog Timer (WDT)" and "ADT". T2, m1n1
+v1.9.9: `src/aic_regs.h`, `src/mcc.c`, and a search of the tree for
+three names. T3, XNU `xnu-8796.141.3`:
+`iokit/Kernel/arm/AppleARMSMP.cpp`,
+`iokit/Kernel/PassthruInterruptController.cpp`,
+`iokit/Kernel/IOPlatformExpert.cpp` (`lookUpInterruptController`) and
+`iokit/Families/IOSystemManagement/IOWatchDogTimer.cpp`. The Asahi Linux
+driver `irq-apple-aic.c` (T4) was not opened: T1 and T2 give the same
+register list. One web search for the name `tunableh-board-id` was
+refused by the model's safeguards and was not repeated, so no text
+outside the design's list and the card's was read.
