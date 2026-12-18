@@ -27,6 +27,9 @@
 //!   sets none and leaves a pending bit as it is.
 //! - The parent interrupt of a group is high while a pending bit of the
 //!   group is set.
+//! - The two pins of an I2C bus ([`Pinctrl::pull_up`], card #2757) are
+//!   such lines with no source: the bus is idle, and the macOS 13.5 driver
+//!   reads its lines as pins before its first transfer (TR).
 //! - The levels of the pins are of the devices that drive them: a reset
 //!   clears the registers and keeps the levels.
 
@@ -134,6 +137,14 @@ impl Pinctrl {
         })
     }
 
+    /// A pin on a line with a pull-up that no device of the machine pulls
+    /// low, as the two lines of an idle I2C bus (card #2757): its data bit
+    /// reads 1 while the pin is not an output.
+    pub fn pull_up(&mut self, pin: u32) {
+        self.wires.low.entry(pin).or_insert(0);
+        self.wires.level.entry(pin).or_insert(true);
+    }
+
     /// The level of `pin`: low while a source pulls it.
     pub fn level(&self, pin: u32) -> bool {
         self.wires.level(pin)
@@ -220,9 +231,11 @@ impl BusDevice for Pinctrl {
                 *byte &= !(DATA as u8);
             }
         }
+        log::trace!("{}: read +{offset:#x} {:x?}", self.id, data);
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) {
+        log::trace!("{}: write +{offset:#x} {:x?}", self.id, data);
         if self.in_pending(offset) {
             // A one clears the pending bit.
             let mut bytes = vec![0; data.len()];

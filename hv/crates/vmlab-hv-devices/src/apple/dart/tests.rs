@@ -630,3 +630,62 @@ fn the_boot_streams_translate_at_every_power_on_and_the_lock_is_the_softwares() 
         )
     );
 }
+
+/// Card #2757 (MC6v): the four REMAP registers map each stream to itself
+/// at reset, keep a write until the lock, and a reset and a snapshot
+/// carry them.
+#[test]
+fn the_remap_registers_map_each_stream_to_itself_at_reset() {
+    let mut rig = Rig::new(true);
+    let reset = [0x0302_0100, 0x0706_0504, 0x0b0a_0908, 0x0f0e_0d0c];
+    for (n, value) in reset.into_iter().enumerate() {
+        assert_eq!(remap_reset(n), value);
+        assert_eq!(rig.read(reg::REMAP + 4 * n as u64), value, "REMAP {n}");
+    }
+    // The register after the last is none of them.
+    assert_eq!(rig.read(reg::REMAP + 4 * REMAPS as u64), 0);
+
+    rig.write(reg::REMAP, 0x0302_0105);
+    assert_eq!(rig.read(reg::REMAP), 0x0302_0105);
+    assert_eq!(rig.read(reg::REMAP + 4), reset[1]);
+    let saved = rig.dart.save_state().unwrap();
+
+    // The lock holds the registers, as it holds the TCRs and the TTBRs.
+    rig.write(reg::CONFIG, CONFIG_LOCK);
+    rig.write(reg::REMAP, 0);
+    assert_eq!(rig.read(reg::REMAP), 0x0302_0105);
+
+    rig.dart.reset().unwrap();
+    assert_eq!(rig.read(reg::REMAP), reset[0]);
+    rig.dart.restore_state(&saved).unwrap();
+    assert_eq!(rig.read(reg::REMAP), 0x0302_0105);
+
+    // A snapshot from before the registers restores the reset values.
+    let mut old: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    old.as_object_mut().unwrap().remove("remap").unwrap();
+    rig.dart
+        .restore_state(&serde_json::to_vec(&old).unwrap())
+        .unwrap();
+    assert_eq!(rig.read(reg::REMAP), reset[0]);
+}
+
+/// Card #2757: PARAMS1 of a DART with access region protection, which the
+/// macOS 13.5 kernel compares with the tree's `dart-options` (TR).
+#[test]
+fn params1_says_access_region_protection_only_on_a_dart_that_has_it() {
+    let mut rig = Rig::new(true);
+    let page = PAGE_SHIFT << PARAMS1_PAGE_SHIFT;
+    assert_eq!(rig.read(reg::PARAMS1), page);
+    rig.dart.set_access_region_protection();
+    assert_eq!(
+        rig.read(reg::PARAMS1),
+        page | PARAMS1_ACCESS_REGION_PROTECTION
+    );
+    // The register is read-only, and a reset keeps what the DART is.
+    rig.write(reg::PARAMS1, 0);
+    rig.dart.reset().unwrap();
+    assert_eq!(
+        rig.read(reg::PARAMS1),
+        page | PARAMS1_ACCESS_REGION_PROTECTION
+    );
+}
