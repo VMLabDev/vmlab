@@ -47,6 +47,19 @@
 //! The model answers every call of the table, with zeros where nothing
 //! else is said; a call outside the table too, with a warning.
 //!
+//! The whole table (phase macos-m1, card YC1 of MC16). `table.rs` holds
+//! every call and callback that T2 names at 13.5, 53 and 74, each with its
+//! name and its lengths. The log names every call by it, and a call whose
+//! lengths are not the table's is logged, once for each tag, and answered
+//! all the same. The model's own table above (`V13_5`) is the calls it has
+//! an answer for, each of them in the whole table under the same tag. A
+//! call that the whole table names and the model has no answer for gets
+//! zeros and one warning with its name. The getters that Apple's driver
+//! may read the display back with answer from the mode: `A442`, `A443`,
+//! `A444` and `A414` its size, `A413` its power. `A419` returns 2 with the
+//! table as it came, and `A410` returns 0, as T2's experiment sees them on
+//! an external display.
+//!
 //! The mode set and the swaps of 13.5 (card Z26, I6 steps 4 and 5, I13).
 //! `A412` names a timing mode of ours (`MODES`): the display takes its
 //! size. `A407` answers a swap ID of the model's, and `A408` names up to
@@ -85,8 +98,9 @@
 
 pub mod dict;
 pub mod scanout;
+pub mod table;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use crate::apple::rtkit::{Dma, Rtkit};
@@ -136,6 +150,21 @@ pub const CHUNK: usize = 0x1000;
 pub const KEY: usize = 0x40;
 /// The size of `io_user_client`, which `A467` names and answers.
 pub const ABORT_CLIENT: usize = 16;
+/// The size of the gamma table that `A419` carries in and out, with its
+/// return after it (T2).
+pub const GAMMA_TABLE: usize = 0xc0c;
+/// What `A419` returns on T2's real firmware, for a panel and for an
+/// external display alike: T2's experiment asserts it and gives it no name.
+pub const GAMMA_TABLE_RET: u32 = 2;
+
+/// `bytes` into `output` at `at`, as far as the output the AP gave room
+/// for reaches.
+fn put(output: &mut [u8], at: usize, bytes: &[u8]) {
+    if let Some(room) = output.get_mut(at..) {
+        let n = room.len().min(bytes.len());
+        room[..n].copy_from_slice(&bytes[..n]);
+    }
+}
 
 /// Where the AP writes a packet of `context`.
 pub fn tx_offset(context: u8) -> Option<u64> {
@@ -213,6 +242,17 @@ pub enum Call {
     FlushSupportsPower,
     AbortSwapsDcp,
     SetPowerState,
+    /// The getters that Linux does not call (card YC1 of macos-m1).
+    GetDfbInfo,
+    GetDfbCompressionInfo,
+    GetSystemType,
+    GetDigitalOutState,
+    GetDisplayArea,
+    GetGammaTable,
+    DisplayWidth,
+    DisplayHeight,
+    GetDisplaySize,
+    IsKeepOnScreen,
 }
 
 /// The callbacks the model makes.
@@ -264,8 +304,11 @@ pub const V13_5: Table = Table {
     calls: &[
         ("A000", Call::LateInitSignal),
         ("A029", Call::SetupVideoLimits),
+        ("A037", Call::GetDfbInfo),
+        ("A038", Call::GetDfbCompressionInfo),
         ("A131", Call::PmuServiceMatched),
         ("A132", Call::BacklightServiceMatched),
+        ("A353", Call::GetSystemType),
         ("A373", Call::SetCreateDfb),
         ("A374", Call::ViSetTemperatureHint),
         ("A401", Call::StartSignal),
@@ -274,9 +317,15 @@ pub const V13_5: Table = Table {
         ("A410", Call::SetDisplayDevice),
         ("A411", Call::IsMainDisplay),
         ("A412", Call::SetDigitalOutMode),
+        ("A413", Call::GetDigitalOutState),
+        ("A414", Call::GetDisplayArea),
+        ("A419", Call::GetGammaTable),
         ("A422", Call::SetMatrix),
         ("A426", Call::GetColorRemapMode),
         ("A441", Call::SetParameterDcp),
+        ("A442", Call::DisplayWidth),
+        ("A443", Call::DisplayHeight),
+        ("A444", Call::GetDisplaySize),
         ("A445", Call::CreateDefaultFb),
         ("A449", Call::EnableDisableVideoPowerSavings),
         ("A456", Call::FirstClientOpen),
@@ -285,6 +334,7 @@ pub const V13_5: Table = Table {
         ("A466", Call::FlushSupportsPower),
         ("A467", Call::AbortSwapsDcp),
         ("A472", Call::SetPowerState),
+        ("A473", Call::IsKeepOnScreen),
     ],
     callbacks: &[
         ("D120", Callback::Boot1),
@@ -532,6 +582,10 @@ pub struct Iomfb {
     write: Dma,
     name: String,
     scanout: Scanout,
+    /// The tags whose warning is already in the log: a length that is not
+    /// the table's, or a call with no answer of ours. One line for each
+    /// tag, since a swap comes 60 times a second.
+    noted: BTreeSet<String>,
 }
 
 impl Iomfb {
@@ -544,6 +598,7 @@ impl Iomfb {
             write,
             name: name.into(),
             scanout: Scanout::default(),
+            noted: BTreeSet::new(),
         }
     }
 
@@ -653,6 +708,14 @@ impl Iomfb {
         self.state.matrix.as_ref()
     }
 
+    /// What the model warned of, one entry for each tag: `<tag> lengths`
+    /// for a call whose lengths are not the table's (card YC1), and the
+    /// tag alone for a call that got zeros because the model has no answer
+    /// for it.
+    pub fn noted(&self) -> impl Iterator<Item = &str> {
+        self.noted.iter().map(String::as_str)
+    }
+
     /// The bus address of the shared memory, once the AP gave it.
     pub fn shmem(&self) -> Option<u64> {
         self.state.shmem
@@ -665,6 +728,7 @@ impl Iomfb {
 
     pub fn reset(&mut self) {
         self.state = IomfbState::default();
+        self.noted.clear();
         self.publish();
     }
 
@@ -727,6 +791,7 @@ impl Iomfb {
                     matrix: self.state.matrix,
                     ..IomfbState::default()
                 };
+                self.noted.clear();
                 rtkit.send_app(ENDPOINT, TYPE_INITIALIZED);
             }
             TYPE_MSG if self.state.shmem.is_none() => {
@@ -809,15 +874,47 @@ impl Iomfb {
     fn answer(&mut self, tag: &str, input: &[u8], out_len: usize) -> (Vec<u8>, VecDeque<Outgoing>) {
         let mut output = vec![0; out_len];
         let mut pending = VecDeque::new();
-        let Some(call) = V13_5.call(tag) else {
+        // The whole table of 13.5 (card YC1): every call is logged with
+        // its name and its lengths, and lengths that are not T2's are
+        // logged once for each tag. The answer does not depend on it.
+        let method = table::method(tag).filter(|method| method.is_call());
+        log::debug!(
+            "{}: {tag} {} in {:#x} out {out_len:#x}",
+            self.name,
+            method.map_or("?", |method| method.name),
+            input.len()
+        );
+        if let Some(method) = method
+            && !method.agrees(input.len() as u64, out_len as u64)
+            && self.noted.insert(format!("{tag} lengths"))
+        {
             log::warn!(
-                "{}: {tag} is no call of {}: zeros",
+                "{}: {tag} {}: lengths in {:#x} out {out_len:#x}, the table of {} has in {:#x} out {:#x}",
                 self.name,
-                V13_5.version
+                method.name,
+                input.len(),
+                V13_5.version,
+                method.input,
+                method.output
             );
+        }
+        let Some(call) = V13_5.call(tag) else {
+            if self.noted.insert(tag.to_owned()) {
+                match method {
+                    Some(method) => log::warn!(
+                        "{}: {tag} {} has no answer of ours: zeros",
+                        self.name,
+                        method.name
+                    ),
+                    None => log::warn!(
+                        "{}: {tag} is no call of {}: zeros",
+                        self.name,
+                        V13_5.version
+                    ),
+                }
+            }
             return (output, pending);
         };
-        log::debug!("{}: {tag} {call:?}", self.name);
         match call {
             Call::StartSignal => {
                 pending.push_back(Outgoing::new(Callback::Boot1, Vec::new(), 1));
@@ -957,8 +1054,54 @@ impl Iomfb {
                 let client = input.len().min(out_len).min(ABORT_CLIENT);
                 output[..client].copy_from_slice(&input[..client]);
             }
-            // `A411` answers 0, an external display, and the rest zeros:
-            // `A410`, `A441` and `A457` of DPMS among them (card Z27).
+            // The getters of the display's size (card YC1, MC16 YD3): the
+            // mode's active size, which is the scene's. `A442` and `A443`
+            // return it, and `A444` writes the width and the height.
+            Call::DisplayWidth => {
+                put(&mut output, 0, &self.mode().horizontal.active.to_le_bytes());
+            }
+            Call::DisplayHeight => {
+                put(&mut output, 0, &self.mode().vertical.active.to_le_bytes());
+            }
+            Call::GetDisplaySize => {
+                let mode = self.mode();
+                put(&mut output, 0, &mode.horizontal.active.to_le_bytes());
+                put(&mut output, 4, &mode.vertical.active.to_le_bytes());
+            }
+            Call::GetDisplayArea => {
+                // Eight bytes that T2 lays out as one number and names
+                // `DisplayArea`, then a return of 0. Mark D: the width in
+                // the low half and the height in the high half. No text
+                // gives the layout, and YU6's trace is to check it.
+                let mode = self.mode();
+                put(&mut output, 0, &mode.horizontal.active.to_le_bytes());
+                put(&mut output, 4, &mode.vertical.active.to_le_bytes());
+            }
+            Call::GetDigitalOutState => {
+                // One number and a return of 0. Mark D: 1 while the
+                // display is on, 0 while the last `A472` has it off. No
+                // text gives the values.
+                put(&mut output, 0, &u32::from(self.powered()).to_le_bytes());
+            }
+            Call::GetGammaTable => {
+                // The table as it came, and the return that T2's
+                // experiment asserts of a real firmware.
+                put(&mut output, 0, &input[..input.len().min(GAMMA_TABLE)]);
+                put(&mut output, GAMMA_TABLE, &GAMMA_TABLE_RET.to_le_bytes());
+            }
+            // Zeros, said on purpose (mark D). `A410` returns 0 for an
+            // external display, which the display of ours is (`A411`
+            // answers 0 too): T2's experiment asserts 0 there and 2 for a
+            // panel. No text gives a value of `A353` get_system_type or
+            // the meaning of `A473` isKeepOnScreen, and the model has no
+            // default framebuffer surface for `A037` and `A038` to
+            // describe (`A445` makes none). The rest are `A441` and `A457`
+            // of DPMS among others (card Z27).
+            Call::SetDisplayDevice
+            | Call::GetSystemType
+            | Call::IsKeepOnScreen
+            | Call::GetDfbInfo
+            | Call::GetDfbCompressionInfo => {}
             _ => {}
         }
         (output, pending)
@@ -989,10 +1132,13 @@ impl Iomfb {
                     false,
                 );
                 log::debug!(
-                    "{}: callback {} at {:#x}",
+                    "{}: callback {} {} at {:#x} in {:#x} out {:#x}",
                     self.name,
                     callback.tag,
-                    callback.offset
+                    table::name(&callback.tag),
+                    callback.offset,
+                    callback.input.len(),
+                    callback.out_len
                 );
                 frame.waiting = Some(callback);
                 let base = channel_offset(CONTEXT_CB).unwrap();
@@ -1015,7 +1161,7 @@ impl Iomfb {
                 self.write_at(at, &packet);
             }
             let tag = tag_of(frame.tag);
-            log::debug!("{}: ack {tag}", self.name);
+            log::debug!("{}: ack {tag} {}", self.name, table::name(&tag));
             if tag == V13_5.call_tag(Call::StartSignal) {
                 log::info!(
                     "{}: booted, {} modes of a display of ours",

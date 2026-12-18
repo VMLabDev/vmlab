@@ -1432,3 +1432,223 @@ fn the_colour_matrix_of_a_422_applies_to_both_planes_blended() {
     // A request of another size.
     assert_eq!(ap.call("A422", &[0; 12], 4), 1u32.to_le_bytes());
 }
+
+/// Card YC1 of macos-m1 (MC16): the whole table of 13.5 as T2 has it. 53
+/// calls and 74 callbacks, each tag once and in order, each side of a
+/// packet a multiple of four bytes as T2 pads it, and the sums of T2's
+/// sizes, which a row changed by hand would break.
+#[test]
+fn the_whole_table_is_t2s_53_calls_and_74_callbacks() {
+    use table::{CALLBACKS, CALLS, METHODS, Object};
+    let calls: Vec<_> = METHODS.iter().filter(|m| m.is_call()).collect();
+    let callbacks: Vec<_> = METHODS.iter().filter(|m| !m.is_call()).collect();
+    assert_eq!((calls.len(), callbacks.len()), (CALLS, CALLBACKS));
+    assert!(METHODS.windows(2).all(|w| w[0].tag < w[1].tag));
+    for method in &METHODS {
+        assert_eq!(method.tag.len(), 4, "{}", method.tag);
+        assert!(method.tag.starts_with(['A', 'D']), "{}", method.tag);
+        assert!(method.tag[1..].bytes().all(|b| b.is_ascii_digit()));
+        assert!(!method.name.is_empty());
+        assert_eq!((method.input % 4, method.output % 4), (0, 0), "{}", method.tag);
+        assert_eq!(table::method(method.tag), Some(method));
+        assert_eq!(table::name(method.tag), method.name);
+    }
+    let sum = |methods: &[&table::Method]| {
+        methods
+            .iter()
+            .fold((0, 0), |(i, o), m| (i + m.input, o + m.output))
+    };
+    assert_eq!(sum(&calls), (14848, 7616));
+    assert_eq!(sum(&callbacks), (19936, 1032));
+    // The seven objects of the firmware, and how many methods each owns.
+    let owned = |object: Object| METHODS.iter().filter(|m| m.object == object).count();
+    assert_eq!(
+        [
+            owned(Object::UpPipeAp),
+            owned(Object::UnifiedPipeline2),
+            owned(Object::UpPipe2),
+            owned(Object::Framebuffer),
+            owned(Object::ServiceRelay),
+            owned(Object::PropRelay),
+            owned(Object::MemDescRelay),
+        ]
+        .iter()
+        .sum::<usize>(),
+        CALLS + CALLBACKS
+    );
+    assert_eq!(table::method("A999"), None);
+    assert_eq!(table::name("A999"), "?");
+}
+
+/// The model's own table lies inside the whole one: every call it answers
+/// and every callback it makes is there under the same tag, and where the
+/// model's layouts have a size, it is T2's. The five places where the
+/// model's callbacks are Linux's size and not T2's are named here, so that
+/// a change of either shows (`MS6-REPORT.md`, YC1).
+#[test]
+fn the_models_table_lies_inside_the_whole_one_with_t2s_sizes() {
+    for (tag, call) in V13_5.calls {
+        let method = table::method(tag).unwrap_or_else(|| panic!("{tag} {call:?}"));
+        assert!(method.is_call());
+    }
+    for (tag, callback) in V13_5.callbacks {
+        let method = table::method(tag).unwrap_or_else(|| panic!("{tag} {callback:?}"));
+        assert!(!method.is_call());
+    }
+    let size = |tag: &str| {
+        let method = table::method(tag).unwrap();
+        (method.input as usize, method.output as usize)
+    };
+    assert_eq!(size("A408").0, scanout::SUBMIT_SIZE);
+    assert_eq!(size("A407"), (scanout::START_SIZE, scanout::START_RET + 4));
+    assert_eq!(size("A422").0, scanout::SET_MATRIX_SIZE);
+    assert_eq!(size("A467"), (ABORT_CLIENT + 4, ABORT_CLIENT + 4));
+    assert_eq!(size("A419"), (GAMMA_TABLE + 4, GAMMA_TABLE + 4));
+    assert_eq!(size("D126").0, 4);
+    assert_eq!(size("D127").0, CHUNK + 8);
+    assert_eq!(size("D128").0, KEY);
+    // The model's callbacks have an output of one byte, as Linux reads
+    // it, where T2 pads to four, and its `D589` is Linux's record.
+    for tag in ["D120", "D126", "D127", "D128"] {
+        assert_eq!(size(tag).1, 4, "{tag}");
+    }
+    assert_eq!(size("D589"), (0x6f0, 0));
+    assert_eq!(scanout::COMPLETE_SIZE, 0x6d7);
+}
+
+/// A call with T2's lengths: its input, and an output of the table's
+/// length.
+fn t2_call(ap: &mut Ap, tag: &str, input: &[u8]) -> Vec<u8> {
+    let method = table::method(tag).unwrap();
+    assert_eq!(input.len(), method.input as usize, "{tag}'s input");
+    ap.call(tag, input, method.output)
+}
+
+fn le32(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+/// The getters of the display's size answer from the mode: the preferred
+/// mode before a mode set, then the mode of `A412`. `A442` and `A443`
+/// return the width and the height, `A444` writes both, and `A414` both
+/// and a return of 0. None of them warns.
+#[test]
+fn the_getters_of_the_size_answer_from_the_mode() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    let sizes = |ap: &mut Ap| {
+        let width = le32(&t2_call(ap, "A442", &[]), 0);
+        let height = le32(&t2_call(ap, "A443", &[]), 0);
+        let size = t2_call(ap, "A444", &[0; 4]);
+        assert_eq!((le32(&size, 0), le32(&size, 4)), (width, height));
+        let area = t2_call(ap, "A414", &[0; 12]);
+        assert_eq!((le32(&area, 0), le32(&area, 4)), (width, height));
+        assert_eq!(le32(&area, 8), 0, "A414's return");
+        (width, height)
+    };
+    assert_eq!(sizes(&mut ap), (1024, 768));
+    let mut request = COLOR_MODE.to_le_bytes().to_vec();
+    request.extend_from_slice(&3u32.to_le_bytes());
+    assert_eq!(le32(&t2_call(&mut ap, "A412", &request), 0), 0);
+    assert_eq!(sizes(&mut ap), (1920, 1080));
+    assert_eq!(ap.asc.iomfb().unwrap().noted().count(), 0);
+}
+
+/// `A413` says whether the display is on: 1 before any `A472` and after
+/// one with 1, 0 after one with 0, each with a return of 0.
+#[test]
+fn the_digital_out_state_follows_the_power() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    let state = |ap: &mut Ap| {
+        let out = t2_call(ap, "A413", &[0; 8]);
+        assert_eq!(le32(&out, 4), 0, "A413's return");
+        le32(&out, 0)
+    };
+    assert_eq!(state(&mut ap), 1);
+    set_power_state(&mut ap, false);
+    assert_eq!(state(&mut ap), 0);
+    set_power_state(&mut ap, true);
+    assert_eq!(state(&mut ap), 1);
+}
+
+/// The return codes of T2's experiment for an external display: `A410`
+/// returns 0 for the device it names, and `A419` returns 2 after the gamma
+/// table, which comes back as it went.
+#[test]
+fn a410_returns_0_and_a419_returns_2_for_an_external_display() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    assert_eq!(le32(&t2_call(&mut ap, "A411", &[]), 0), 0, "external");
+    assert_eq!(le32(&t2_call(&mut ap, "A410", &2u32.to_le_bytes()), 0), 0);
+    let mut table: Vec<u8> = (0..GAMMA_TABLE).map(|n| n as u8).collect();
+    let sent = table.clone();
+    table.extend_from_slice(&[0; 4]);
+    let out = t2_call(&mut ap, "A419", &table);
+    assert_eq!(out[..GAMMA_TABLE], sent[..]);
+    assert_eq!(le32(&out, GAMMA_TABLE), GAMMA_TABLE_RET);
+    assert_eq!(GAMMA_TABLE_RET, 2);
+    // An output shorter than the table's has no room for the return, and
+    // the call is answered all the same.
+    assert_eq!(ap.call("A419", &[], 4), vec![0; 4]);
+}
+
+/// The getters with no fact behind them answer zeros on purpose and with
+/// no warning: the system type, keep-on-screen, and the default
+/// framebuffer that the model does not have.
+#[test]
+fn the_getters_with_no_fact_answer_zeros_without_a_warning() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    for tag in ["A353", "A473", "A037", "A038"] {
+        let method = table::method(tag).unwrap();
+        let out = t2_call(&mut ap, tag, &vec![0xff; method.input as usize]);
+        assert_eq!(out, vec![0; method.output as usize], "{tag}");
+    }
+    assert_eq!(ap.asc.iomfb().unwrap().noted().count(), 0);
+}
+
+/// What the log is told, one line for each tag. A call with T2's lengths
+/// says nothing. A call whose lengths are not the table's is noted and
+/// answered as before. A call that the table names and the model has no
+/// answer for gets zeros and its note, and so does a tag outside the
+/// table. A callback's tag is no call. A new conversation starts the notes
+/// again.
+#[test]
+fn a_length_that_disagrees_and_a_call_with_no_answer_are_noted_once() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    let noted = |ap: &Ap| -> Vec<String> {
+        let iomfb = ap.asc.iomfb().unwrap();
+        iomfb.noted().map(str::to_owned).collect()
+    };
+    assert_eq!(le32(&t2_call(&mut ap, "A442", &[]), 0), 1024);
+    assert!(noted(&ap).is_empty());
+    // One byte of output where the table has four: the width's low byte.
+    assert_eq!(ap.call("A442", &[], 1), vec![0]);
+    assert_eq!(ap.call("A442", &[0; 4], 4), 1024u32.to_le_bytes());
+    assert_eq!(noted(&ap), ["A442 lengths"]);
+    // Named by T2, no answer of ours: twice, one note.
+    for _ in 0..2 {
+        assert_eq!(t2_call(&mut ap, "A446", &[]), Vec::<u8>::new());
+        assert_eq!(t2_call(&mut ap, "A035", &[]), vec![0; 4]);
+    }
+    assert_eq!(ap.call("A999", &[], 4), vec![0; 4]);
+    assert_eq!(ap.call("D111", &[], 4), vec![0; 4]);
+    assert_eq!(
+        noted(&ap),
+        ["A035", "A442 lengths", "A446", "A999", "D111"]
+    );
+    // Every call that the table names is answered with an output of the
+    // length it was given.
+    for method in table::METHODS.iter().filter(|m| m.is_call()) {
+        if matches!(method.tag, "A401" | "A407" | "A408") {
+            continue;
+        }
+        let out = t2_call(&mut ap, method.tag, &vec![0; method.input as usize]);
+        assert_eq!(out.len(), method.output as usize, "{}", method.tag);
+    }
+    assert!(!noted(&ap).iter().any(|note| note.ends_with("lengths") && note != "A442 lengths"));
+    ap.set_shmem();
+    assert!(noted(&ap).is_empty());
+}
