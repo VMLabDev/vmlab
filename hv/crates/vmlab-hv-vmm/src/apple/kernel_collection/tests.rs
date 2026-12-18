@@ -1091,6 +1091,17 @@ fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
             "{name}"
         );
     }
+    // The SMMU block of a node says its state word (card #2775), and is
+    // none of the node's DART blocks.
+    for (name, base) in map::IDLE_SMMU {
+        assert_eq!(read32(base), dart::SMMU_STATE, "{name}");
+        assert_eq!(read32(base + 0x20), 0, "{name}");
+        assert!(!blocks.contains(&base), "{name}");
+        assert!(
+            map::IDLE_DARTS.iter().any(|(node, _, _)| *node == name),
+            "{name}"
+        );
+    }
     // 14 nodes with 17 register blocks of the kind `DART`, each its own.
     assert_eq!(blocks.len(), 17);
     blocks.sort_unstable();

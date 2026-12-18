@@ -740,3 +740,27 @@ fn params2_says_the_lock_of_config_only_on_a_dart_that_is_told_so() {
     rig.dart.set_lock();
     assert_eq!(rig.read(reg::PARAMS2), PARAMS2_LOCK);
 }
+
+/// Card #2775: the first word of an SMMU block says the state that the
+/// macOS 13.5 kernel compares with the lock of the node's DARTs, and the
+/// block keeps no write.
+#[test]
+fn an_idle_smmu_reads_its_state_word_and_keeps_no_write() {
+    let mut smmu = IdleSmmu;
+    let mut word = [0u8; 4];
+    smmu.read(0, &mut word);
+    assert_eq!(u32::from_le_bytes(word), SMMU_STATE);
+    smmu.write(0, &0u32.to_le_bytes());
+    smmu.write(0x20, &0x5a5a_0001u32.to_le_bytes());
+    smmu.read(0, &mut word);
+    assert_eq!(u32::from_le_bytes(word), SMMU_STATE);
+    smmu.read(0x20, &mut word);
+    assert_eq!(u32::from_le_bytes(word), 0);
+    // A byte of the word, and a read of 8 bytes.
+    let mut byte = [0u8; 1];
+    smmu.read(2, &mut byte);
+    assert_eq!(byte[0], (SMMU_STATE >> 16) as u8);
+    let mut wide = [0xffu8; 8];
+    smmu.read(0, &mut wide);
+    assert_eq!(u64::from_le_bytes(wide), u64::from(SMMU_STATE));
+}

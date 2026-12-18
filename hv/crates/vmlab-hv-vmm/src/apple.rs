@@ -559,6 +559,12 @@ pub mod map {
     /// maximum of the real DART is in no text read (ours).
     pub const IDLE_DART_FILTER_SLICES: [(&str, u8); 3] =
         [("dart-aop", 9), ("dart-ave", 1), ("dart-ane", 3)];
+    /// The register block of the kind `SMMU` of a node of idle DARTs that
+    /// the 13.5 kernel reads (card #2775, MC6x): the name of the node and
+    /// the block, the third `reg` of `dart-ave`. **Read on the J293**
+    /// (`reg` and `instance` of the node); the 13.5 file of the J274 has
+    /// the same.
+    pub const IDLE_SMMU: [(&str, u64); 1] = [("dart-ave", 0x2_6702_0000)];
     /// The page of a CPU's block that the entry `CPMU` of
     /// `pmap-io-ranges` names, below the CPU's implementation registers
     /// (read on the J293).
@@ -3776,6 +3782,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             place(*base, dart::SIZE, dart.clone())?;
             display_files.push(dart);
         }
+    }
+
+    // The SMMU block beside the DARTs of the video encoder (card #2775):
+    // the 13.5 kernel reads its first word for a lock state.
+    for (_, base) in map::IDLE_SMMU {
+        place(base, dart::SIZE, Arc::new(Mutex::new(dart::IdleSmmu)))?;
     }
 
     // The root port of each type C port's PCIe host, with nothing behind

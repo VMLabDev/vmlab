@@ -733,5 +733,33 @@ impl Snapshot for Dart {
     }
 }
 
+/// The first word of an SMMU block (card #2775): bit 21.
+pub const SMMU_STATE: u32 = 1 << 21;
+
+/// The register block of the kind `SMMU` beside the DARTs of a node (card
+/// #2775, MC6x; `instance` of `dart-ave` names it after its two DARTs),
+/// with nothing behind it. No text read describes the block. The macOS
+/// 13.5 kernel reads its first word before it starts the DARTs of the
+/// node, takes a lock state of the SMMU from it, and panics when that
+/// differs from the lock of the DARTs ("inconsistent DART/SMMU lock
+/// state"). With bit 21 set the kernel holds the two for equal while the
+/// DARTs are not locked: found by a search over the word's bits (mark TR);
+/// what the bit is called is not known, and the other bits read 0 (mark
+/// D). Every other word reads 0 and a write is lost, as before the block
+/// had a model.
+pub struct IdleSmmu;
+
+impl BusDevice for IdleSmmu {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        let word = if offset & !3 == 0 { SMMU_STATE } else { 0 };
+        let within = (offset & 3) as usize;
+        for (index, byte) in data.iter_mut().enumerate() {
+            *byte = word.to_le_bytes().get(within + index).copied().unwrap_or(0);
+        }
+    }
+
+    fn write(&mut self, _offset: u64, _data: &[u8]) {}
+}
+
 #[cfg(test)]
 mod tests;
