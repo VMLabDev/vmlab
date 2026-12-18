@@ -79,10 +79,7 @@ impl Key {
             _ => return None,
         };
         let rounds = words + 6;
-        let mut schedule: Vec<[u8; 4]> = key
-            .chunks_exact(4)
-            .map(|word| [word[0], word[1], word[2], word[3]])
-            .collect();
+        let mut schedule: Vec<[u8; 4]> = key.as_chunks::<4>().0.to_vec();
         let mut rcon = 1u8;
         for index in words..4 * (rounds + 1) {
             let mut word = schedule[index - 1];
@@ -103,7 +100,9 @@ impl Key {
             ]);
         }
         let round_keys = schedule
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .map(|words| {
                 let mut round_key = [0u8; BLOCK];
                 for (column, word) in words.iter().enumerate() {
@@ -135,8 +134,8 @@ impl Key {
                 }
             }
             if round != last {
-                for column in next.chunks_exact_mut(4) {
-                    let [a, b, c, d] = [column[0], column[1], column[2], column[3]];
+                for column in next.as_chunks_mut::<4>().0 {
+                    let [a, b, c, d] = *column;
                     column[0] = mul(a, 2) ^ mul(b, 3) ^ c ^ d;
                     column[1] = a ^ mul(b, 2) ^ mul(c, 3) ^ d;
                     column[2] = a ^ b ^ mul(c, 2) ^ mul(d, 3);
@@ -163,8 +162,8 @@ impl Key {
             }
             Self::add(&mut next, &self.round_keys[round]);
             if round != 0 {
-                for column in next.chunks_exact_mut(4) {
-                    let [a, b, c, d] = [column[0], column[1], column[2], column[3]];
+                for column in next.as_chunks_mut::<4>().0 {
+                    let [a, b, c, d] = *column;
                     column[0] = mul(a, 14) ^ mul(b, 11) ^ mul(c, 13) ^ mul(d, 9);
                     column[1] = mul(a, 9) ^ mul(b, 14) ^ mul(c, 11) ^ mul(d, 13);
                     column[2] = mul(a, 13) ^ mul(b, 9) ^ mul(c, 14) ^ mul(d, 11);
@@ -190,8 +189,7 @@ pub enum Mode {
 /// `encrypt` does not matter there.
 pub fn crypt(key: &Key, mode: Mode, encrypt: bool, iv: &mut [u8; BLOCK], data: &mut [u8]) {
     debug_assert!(data.len().is_multiple_of(BLOCK));
-    for chunk in data.chunks_exact_mut(BLOCK) {
-        let block: &mut [u8; BLOCK] = chunk.try_into().expect("a whole block");
+    for block in data.as_chunks_mut::<BLOCK>().0 {
         match (mode, encrypt) {
             (Mode::Ecb, true) => key.encrypt_block(block),
             (Mode::Ecb, false) => key.decrypt_block(block),
