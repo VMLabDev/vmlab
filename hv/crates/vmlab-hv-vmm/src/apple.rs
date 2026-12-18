@@ -1590,6 +1590,19 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         )));
     }
     validate_display(desc)?;
+    // The endpoints of the DCP beside its four (phase macos-m1, card YC4):
+    // each at most once.
+    let mut listed = std::collections::BTreeSet::new();
+    if let Some(twice) = desc
+        .apple_dcp_endpoints
+        .iter()
+        .find(|endpoint| !listed.insert(**endpoint))
+    {
+        return Err(invalid(format!(
+            "apple_dcp_endpoints names the endpoint `{}` twice",
+            twice.name()
+        )));
+    }
     if cpu::Model::named(desc.cpu_model.as_deref()).is_none() {
         return Err(invalid(
             "cpu_model of an apple machine is vmlab-v8.0, the default, or apple-m1",
@@ -2926,6 +2939,7 @@ fn display_parts(
     aic: &Arc<Mutex<Aic>>,
     ram_size: u64,
     iboot: Option<&IbootMemory>,
+    unserved: &[vmlab_hv_proto::machine::AppleDcpEndpoint],
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
 ) -> Result<(Arc<Mutex<Asc>>, vmlab_hv_devices::apple::iomfb::DmaRead), VmmError> {
@@ -3005,7 +3019,17 @@ fn display_parts(
         use vm_memory::{Bytes, GuestAddress};
         reader.read_slice(bytes, GuestAddress(iova)).is_ok()
     });
-    let mut dcp = Asc::dcp(format!("apple/dcp@{:x}", map::DCP), dma, read);
+    // The endpoints that the description lists beside the four are in the
+    // DCP's map and refuse every command (phase macos-m1, card YC4).
+    let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved);
+    if !unserved.is_empty() {
+        let names: Vec<&str> = unserved.iter().map(|endpoint| endpoint.name()).collect();
+        log::info!(
+            "apple: the DCP announces {} EPIC endpoints it has no service for: {}",
+            names.len(),
+            names.join(", ")
+        );
+    }
     dcp.mailbox().set_irqs(std::array::from_fn(|n| {
         Aic::irq_line(aic, map::DCP_IRQ + n)
     }));
@@ -3675,6 +3699,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         &aic,
         ram_size,
         iboot.as_ref(),
+        &desc.apple_dcp_endpoints,
         &mut place,
         &mut display_files,
     )?;

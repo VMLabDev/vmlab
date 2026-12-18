@@ -483,6 +483,7 @@ pub fn launch(spec: &MachineSpec, assets: &Assets) -> Guest {
         pit_ticks: Default::default(),
         floppy: None,
         balloon: None,
+        apple_dcp_endpoints: Vec::new(),
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,
