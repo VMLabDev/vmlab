@@ -3824,10 +3824,7 @@ fn the_aes_accelerator_encrypts_through_its_stream_of_dart_sio_and_raises_its_in
 
     // With the stream's tables the result is in RAM.
     write32(dart_base + dart::reg::TTBR + 16 * stream, dart::ttbr(l1));
-    write32(
-        dart_base + dart::reg::TCR + 4 * stream,
-        dart::TCR_TRANSLATE,
-    );
+    write32(dart_base + dart::reg::TCR + 4 * stream, dart::TCR_TRANSLATE);
     write32(dart_base + dart::reg::STREAMS_ENABLE, 1 << stream);
     write32(dart_base + dart::reg::STREAM_SELECT, 1 << stream);
     write32(

@@ -250,7 +250,9 @@ fn a_barrier_with_its_interrupt_bit_raises_the_line_until_it_is_cleared() {
     bench.push(&[(OP_BARRIER << OPCODE_SHIFT) | BARRIER_IRQ]);
     assert_eq!(bench.aes.read_register(IRQ_STATUS), IRQ_FLAG);
     assert!(!bench.high(), "not enabled yet");
-    bench.aes.write_register(IRQ_ENABLE, IRQ_FLAG | IRQ_UNKNOWN_COMMAND);
+    bench
+        .aes
+        .write_register(IRQ_ENABLE, IRQ_FLAG | IRQ_UNKNOWN_COMMAND);
     assert_eq!(
         bench.aes.read_register(IRQ_ENABLE),
         IRQ_FLAG | IRQ_UNKNOWN_COMMAND
@@ -355,7 +357,13 @@ fn a_reset_clears_the_device_and_a_snapshot_restores_it() {
     bench.aes.write_register(IRQ_ENABLE, IRQ_FLAG);
     bench.aes.write_register(UNNAMED_20, 0x55);
     bench.push(&[set_key(1, SELECT_GID0, 2, true, 2)]);
-    bench.push(&[(OP_SET_IV << OPCODE_SHIFT) | (1 << IV_SLOT_SHIFT), 9, 8, 7, 6]);
+    bench.push(&[
+        (OP_SET_IV << OPCODE_SHIFT) | (1 << IV_SLOT_SHIFT),
+        9,
+        8,
+        7,
+        6,
+    ]);
     bench.push(&[(OP_BARRIER << OPCODE_SHIFT) | BARRIER_IRQ]);
     // Half a command stays in the FIFO.
     bench.push(&[crypt(1, 1, 16), 0]);
