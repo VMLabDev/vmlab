@@ -62,10 +62,11 @@ e2e-unit-test:
 	python3 -m unittest discover -s e2e -p 'test_*.py'
 	python3 -m unittest discover -s hv/docs/plans/apps-console/measure/c8-c11 -p 'test_drive.py'
 
-# Test the Asahi proxy transport with fake peers
+# Test the Asahi proxy transport with fake peers, and the reuse of a pinned download across the Asahi stages
 [group('ci')]
 asahi-proxy-test:
 	python3 -m unittest discover -s hv/scripts -p 'test_asahi_proxy_p4.py'
+	python3 -m unittest discover -s hv/scripts -p 'test_asahi_fetch.py'
 
 # The excluded TAP helper and patched wscript dependencies are not swept by host tests
 [group('ci')]
