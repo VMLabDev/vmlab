@@ -626,6 +626,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
     let qemu_args = r.string_list("qemu_args");
     let hypervisor = r.keyword("hypervisor", HypervisorKind::NAMES).unspan();
     let dev = extract_dev(&mut r);
+    let mut root_ramdisk = None;
     let mut gpu = None;
     let mut nics = Vec::new();
     let mut extra_disks = Vec::new();
@@ -637,6 +638,14 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
     for child in r.children() {
         match child.kind() {
             "nic" => nics.push(extract_nic(&child, r.issues())),
+            "root_ramdisk" => {
+                let mut c = Reader::new(&child, r.issues());
+                let image = c.required_path("image").unspan();
+                let trust_cache = c.required_path("trust_cache").unspan();
+                if let (Some(image), Some(trust_cache)) = (image, trust_cache) {
+                    root_ramdisk = Some(RootRamDisk { image, trust_cache });
+                }
+            }
             "gpu" => gpu = extract_gpu(&child, r.issues()),
             "disk" => {
                 if let Some(d) = extract_disk_block(&child, r.issues()) {
@@ -703,6 +712,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
         accel,
         board,
         m1n1,
+        root_ramdisk,
         firmware,
         firmware_network_stack,
         firmware_debug,

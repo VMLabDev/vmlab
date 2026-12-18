@@ -4525,3 +4525,1253 @@ driver `irq-apple-aic.c` (T4) was not opened: T1 and T2 give the same
 register list. One web search for the name `tunableh-board-id` was
 refused by the model's safeguards and was not repeated, so no text
 outside the design's list and the card's was read.
+
+# MC6r: four tables of operating points on `/arm-io/pmgr` from public texts, and the next stop: the power manager's driver calls a function that the T8103 does not have (MC6q Q24)
+
+The report of card #2744. Q24 was answered as a technical order: first a
+trace, then a table of our own from public texts, with no value of a real
+chip. Every *measured* fact is from helios on 2026-12-18, as the account
+vmlab, by the checklist F5, in the work folder `b2744`, with the boot set
+and the description of MC6 (copied on helios from `b2739/set`).
+
+**The base.** MC6q (card #2739, pull request 2382) was not in `next` when
+this card started. This card needs its fixes, so the branch merges its tip
+`b49ce46a47` after `origin/next`. The assumption is that #2739 lands as it
+is.
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, times,
+bit numbers, numbers of `reg` of the tree, names of properties and of
+kernel classes, the first line of a panic with every address masked, and
+values of our own made-up tables. No value that the guest writes is
+named, and no value of an Apple file. No Apple binary was disassembled or
+changed (MD2, MD3).
+
+## The result in short
+
+- **F1. The driver demands four tables, not one.** `ApplePMGR::initDriver`
+  panics at line 1261 with "voltage-states<n> not found" for `1`, then
+  `5`, then `8`, then `11`, each time the one before is there (runs e1,
+  e2, e4, e5 on a scratch build). The file of the restore image has
+  `voltage-states0` (24 bytes), `voltage-states2` (32) and
+  `voltage-states9` (8) and none of the four.
+- **F2. The form.** A table is a list of entries of two 32-bit words. The
+  driver takes entries of a frequency in Hz and a voltage in mV, the form
+  of T2's `struct perf_state`. For each table it reads the second word of
+  the first entry and then the first word of every entry, 8 bytes apart:
+  twice for the tables 1 and 5, once for 8 and 11. It reads no other
+  second word before the next stop, and it stores nothing into a table.
+  A table of 0 bytes ends in a kernel data abort.
+- **F3. What the three tables of the file hold** (classes of the words
+  only): every second word is 0, and the first words are 0 and numbers
+  below 4 that rise. They are placeholders, with no frequency and no
+  voltage: iBoot fills them too.
+- **F4. The names it also asks for.** For 0, 1, 2, 5, 8 and 11 the driver
+  makes the name `voltage-states<n>-sram`. The tree has none of them, and
+  the driver goes on.
+- **F5. The change: V3t.** The fills write the four tables where the tree
+  lacks them (`macos_tree::VOLTAGE_STATES`). Tables 1 and 5 hold the 5 and
+  the 15 operating points of the E and the P cluster of Linux's
+  `t8103.dtsi` (mark E), with voltages of our own rule (mark D, the value
+  of no chip). Tables 8 and 11 hold one entry of zeros each (mark D). See
+  "The change" and "The rows".
+- **F6. The driver gets past `initDriver`'s tables and reads the CPU
+  cluster for the first time.** With V3t it reads the names
+  `energy-counters` and `clocks`, makes the names `ECPU0` to `ECPU3` and
+  `PCPU0` to `PCPU3`, reads two 32-bit words of `reg` 5 of `/arm-io/apcie`
+  (+0x70 and +0x74 of that page, which lies at +0x3c000 of `reg` 1 of
+  `/arm-io/pmgr`), and reads five 64-bit words of the E cluster's block,
+  +0x70028 and then every 0x20 to +0x700a8. T2 (`src/cpufreq.c`) has the
+  table of p-states of the T8103 at +0x70000 of a cluster with entries of
+  0x20 bytes, so these are the second words of the p-states 1 to 5. From
+  them it builds a property `DVFMStates` with five entries of `StateID`,
+  `Frequency`, `Voltage` and `MaxDVMRWeight`.
+- **F7. The next stop: a panic of the power manager's driver**, at 7.93 s
+  (run m1) and 7.87 s (run m2) of the kernel's log, with no reset:
+  `AppleT8103PMGR::getTunedDVMRWeightType(UInt32, UInt8)`, line 355,
+  "ASSERT failed: 0". The function's first block calls `panic`: the block
+  ring shows the caller's block, then one block of the function, which
+  ends in the call. So on the T8103 this function is a stub that always
+  asserts, and the real question is why the base class calls it.
+- **F8. Where the call comes from.** The caller (the base class, blocks at
+  `__TEXT_EXEC`+0x17bfe8c to +0x17bffcc) runs a loop. Each pass reads one
+  64-bit word of the E cluster, walks it in 16 steps, and then decides.
+  Pass 1 reads +0x206a8 and goes on. Pass 2 reads +0x206e0 and calls the
+  stub. At the deciding block the registers of the two passes differ in
+  one register only, which holds 1 in pass 1 and 2 in pass 2: the pass
+  number. T2 names +0x206b8 of a cluster `CLUSTER_DVMR`
+  (`proxyclient/experiments/cpu_pstates.py`), between the two. No listed
+  text names +0x206a8 or +0x206e0.
+- **F9. What does not change the stop** (scratch runs, each to the same
+  panic): the two words +0x206a8 and +0x206e0 as zeros, all ones and ten
+  other bit patterns, alone and together. The five p-state words as all
+  ones. The two words of `reg` 5 of `/arm-io/apcie` as five patterns. The
+  board 0x22 and the revisions 1.1, 1.0, 0.1 and 2.0 in the three
+  properties of V3s. Table 1 with 1, 2, 3, 4 and 6 entries, with other
+  frequencies, with other voltages and with voltages of 0. Table 5 with 3
+  entries. So the pass number decides, and not a value that this card
+  could change. Why a real M1 does not reach pass 2 is *not measured*
+  (Q26).
+- **F10. At the next stop:** the kernel has unmasked 0 lines of the AIC.
+  vCPU 0 has run about 3.1 thousand million instructions (m1) and vCPUs 1
+  to 7 none. The watchdog has 5 writes, all from its driver's start, the
+  last 0.3 s (m1) and 0.1 s (m2) before the stop. The driver is no
+  `IOPMGR` service yet, so O2 and O3 of Q22 stay as MC6q leaves them.
+
+## The trace
+
+**The method** is MC6q's: the load trigger of the guest trace on the
+place of a text that the kernel reads, and the block trigger on the
+caller of a panic. New here: a scratch build, kept on helios and never
+committed, with three hooks read from the environment: properties written
+into the filled tree, words of a CPU cluster's block that read a given
+value while the block holds 0, and words of an address that no device
+decodes. With them a table of made-up words, each one different, is put
+on the node, and a tool finds the loads whose value is one of those words
+(`vsread.py`, `vsuse.py`). It prints the table, the index of the word,
+the size of the load and the block, which are all ours. A second tool
+gives the registers at a trigger by class (zero, a number below 65, one
+of our words, a kernel address, other) and names the registers that
+differ between two triggers (`regs2.py`).
+
+**The tables** (run u3: `read` on the third of four places of the text
+"voltage-states" in `__PRELINK_TEXT`, `after=60000`, 230000 loads, 120000
+stores). The names after the trigger, by block: `voltage-states0-sram`
+(+420), `voltage-states1-sram` (+6817), `voltage-states2-sram` (+12329),
+`voltage-states5-sram` (+15512), `voltage-states8-sram` (+23387),
+`voltage-states11-sram` (+26777), then `energy-counters` (+29739),
+`ECPU0` to `PCPU3` (+31623 to +38503) and `clocks` (+43598). The loads
+inside our tables:
+
+| Table | Blocks from the trigger | Loads of 4 bytes, by offset in the table |
+|---|---|---|
+| 1 (10 words) | +7527 to +7774 | 4, then 0, 8, 16, 24, 32, then 0, 8, 16, 24, 32 again |
+| 5 (30 words) | +16236 on | 4, then 0 to 112 in steps of 8, twice |
+| 8 (6 words) | +24109 to +24324 | 4, then 0, 8, 16 |
+| 11 (6 words) | +27509 to +27736 | 4, then 0, 8, 16 |
+
+No store into a table. No store or later load of the trace holds a plain
+function of one of our frequencies (the word itself, divided by 1000 or
+by 1000000) in more than a chance hit. So what the driver makes of a
+frequency before the next stop is *not measured*.
+
+**The stop** (runs t2 and t3: `at` on the caller of the panic,
+`__TEXT_EXEC`+0x1828624 with a span of 0x80, 30000 loads, 3000 blocks).
+The device loads before it, by the block less the trigger's:
+
+| Blocks | Loads |
+|---|---|
+| -7626, -7609 | 4 bytes each at +0x70 and +0x74 of `reg` 5 of `/arm-io/apcie` |
+| -6063 to -1020 | 8 bytes each at +0x70028, +0x70048, +0x70068, +0x70088 and +0x700a8 of the E cluster, about 1230 blocks apart, with the names `StateID`, `Frequency`, `Voltage` and `MaxDVMRWeight` between them |
+| -726, -548 | the name `DVFMStates` |
+| -425 | 8 bytes at +0x206a8 of the E cluster, then a path of general kernel code |
+| -105 | 8 bytes at +0x206a8 again, then 16 passes of two blocks, then the deciding blocks, and the loop goes on |
+| -38 | 8 bytes at +0x206e0, then the same 16 passes and the same deciding blocks, then the call |
+| 0 | the block at `__TEXT_EXEC`+0x18285e4, which calls `panic` |
+
+The deciding blocks load nothing: they work on registers. With both
+words as all ones (run r7) four registers at the deciding block change
+with the value (one holds 15, the largest of 16 fields of 4 bits), and
+the pass register still holds 1 and then 2.
+
+## What the public texts say
+
+| Source | What it says |
+|---|---|
+| T2, m1n1 v1.9.9, `proxyclient/m1n1/adt.py` | `voltage-states*` of the power manager's node is a list of 32-bit integers. No value. |
+| T2, `src/kboot_gpu.c` | An entry of the tree's operating points is `struct perf_state { u32 freq; u32 volt; }`: m1n1 divides the frequency by 1000000 for MHz and the voltage by 1000 for volts. It reads `perf-states` of the GPU's node, not a table of the power manager. |
+| T4, Linux's `t8103.dtsi` (Asahi kernel) | `opp-table-0`, the E cluster: 600, 972, 1332, 1704 and 2064 MHz, levels 1 to 5. `opp-table-1`, the P cluster: 600, 828, 1056, 1284, 1500, 1728, 1956, 2184, 2388, 2592, 2772, 2988, 3096, 3144 and 3204 MHz, levels 1 to 15. A latency and a power for each. No voltage of a CPU point. The GPU's table has voltages. |
+| T2, `proxyclient/experiments/cpu_pstates.py` | The same two lists of frequencies. `CLUSTER_PSTATE` at +0x20020 and `CLUSTER_DVMR` at +0x206b8 of a cluster's block, with bit 63 set for both clusters and bits 32 and 31 for the P cluster. |
+| T2, `src/cpufreq.c` | The blocks of the two clusters of the T8103. The p-state table at +0x70000 with entries of 0x20 bytes, two 64-bit words each. Nothing at +0x206a8 or +0x206e0. |
+| T4, `t8103.dtsi` and the tree | The page that the driver reads two words of is `reg` 5 of `/arm-io/apcie` and `reg` 2 of `/arm-io/atc-phy0` in the tree. The copy of the Linux tree on helios has no node for it. |
+
+No listed text says which domain a table number names, what the tables 8
+and 11 hold, or what a voltage of a CPU point is.
+
+## The change
+
+- **V3t** (`vmlab-hv-vmm/src/apple/macos_tree.rs`): four rows on
+  `/arm-io/pmgr` and the constant `VOLTAGE_STATES`, with the sources and
+  the marks in its text. A row writes its table only where the tree lacks
+  it, so a tree that has one keeps it. The voltage is the rule
+  `voltage_of_ours`: 500 mV and 1 mV for every 8 MHz. Two new tests on
+  the made-up tree and on the tables themselves, and the test of the
+  classes names V3t. `DESIGN.md` has the row.
+- **Not built** (D7): the six `-sram` names (F4), any register of a CPU
+  cluster beyond what the block already keeps, the page of `reg` 5 of
+  `/arm-io/apcie`.
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs and the stop
+mode on. r0: the release build of `c6d943751` (next and MC6q). The runs
+e, t, u, v, x, y, z, w, f, c, d and r5 to r9: the scratch build of the
+same commit with the hooks. m1 and m2: the release build of `8d83c4441`,
+the commit of V3t, with no hook.
+
+| Run | What | Result |
+|---|---|---|
+| r0 | to the panic | the panic of MC6q F6, the last line at 6.873 s |
+| e1, e2, e4, e5 | made-up tables added one by one | F1, then the panic of F7 |
+| v1 to v4 | the load trigger on each of the four places of the text | places 3 and 4 match, places 1 and 2 are not read in 280 s |
+| u3 | the trace after place 3 | F2, F4, the table of the loads |
+| t2, t3 | the trace at the caller of the new panic | F6, F7, F8 |
+| x1 to x7, z1 to z12, f1 to f5, w1 to w4, y1 to y4, d1, d2 | one input changed in each | F9 |
+| r5 to r9, d3 | the registers at the deciding block, two or three triggers | F8, F9 |
+| c1 to c4 | the tables of V3t as scratch properties, and three variants | c1 and zero voltages reach F7. Empty tables 8 and 11: a kernel data abort. No table 11: the panic of line 1261 |
+| m1 | the real build, to the panic | F7. The start line of the power manager at 7.935 s, the last line at 7.935 s, the trap at 8.303 s of host time. 506 lines |
+| m2 | the real build, to the panic | the same panic. The start line at 7.204 s, the last line at 7.870 s, the trap at 8.09 s of host time. 411 lines |
+
+## The next stop
+
+- **What:** a panic. `AppleT8103PMGR::getTunedDVMRWeightType(UInt32,
+  UInt8)`, line 355, "ASSERT failed: 0".
+- **Where:** the power manager's driver, after it built `DVFMStates` for
+  the E cluster, in the second pass of a loop over words of that cluster
+  (+0x206a8, then +0x206e0).
+- **The boot time of the kernel's log:** 7.935 s (m1), 7.870 s (m2).
+- **The lines of the AIC that the kernel unmasks:** none.
+- **vCPUs that run:** 1 of 8.
+- **The watchdog:** written 5 times in the driver's start, not pinged.
+
+## The rows (HM4)
+
+No new row of `M1_ROWS`. The parts of V3t:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The four names on `/arm-io/pmgr` | TR: four panics of one trace | a tree of a real M1 after iBoot |
+| An entry is a frequency in Hz and a voltage in mV | E for the pair and the units (T2), TR for these properties | the same tree, or a consumer that divides the first word by another unit |
+| The frequencies of the tables 1 and 5 | E: T4 and T2 | none known |
+| Table 1 is the E cluster and table 5 the P cluster | D | the same tree: 5 entries in one and 15 in the other |
+| The voltages | D, ours | a consumer that needs a real voltage (a power estimate, a limit) |
+| The tables 8 and 11: one entry of zeros | D | the same tree, or a consumer that divides by a word of them |
+| No `-sram` table | D7 | a stop that names one |
+
+## Risks
+
+- **R1. The tables 8 and 11 are zeros.** The driver reads their first
+  words. What it does with a frequency of 0 after the next stop is not
+  known.
+- **R2. The voltages are not real.** A kext that estimates power or
+  checks a voltage against a rail gets numbers of ours. The emulated CPU
+  has no voltage, so nothing in the model depends on them.
+- **R3. The p-state words of a cluster read 0.** The driver builds
+  `DVFMStates` from them (F6), so its five entries hold zeros today. This
+  may be what leads to F7, and F9 could not show it either way.
+- **R4. The base.** The branch holds the commits of #2739. If that card
+  changes in review, this branch needs the new tip.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work (38 tests). Both are
+checked again after the last commit, with the result in the card's
+report beside `just ci::check`. After the last run the builds under
+`b2744/target` and the scratch copy `b2744/src` are removed and no
+`vmlab-hv` of the work folder runs. The four files of the boot set (mode
+0400, in a folder of mode 0700), the runs with their traces and dumps,
+and the tools stay under `/home/vmlab/src/stc/b2744`.
+
+The tools are those of `b2739` and these new ones: `vsform.py` (the form
+of a table of the tree by classes of its words), `tabs.py` (the scratch
+tables), `vsread.py` and `vsuse.py` (the loads of our made-up words),
+`lastloads.py` (the last loads before a trigger by class), `regs2.py`
+(the registers at a trigger by class), `pl.py` (the first line of a
+panic, masked), and the three scratch hooks.
+
+What left helios: the places, counts, times, offsets and classes above,
+our own made-up values, names of properties and classes that the kernel
+reads, the first line of the two panics with addresses masked, numbers
+below 65 that a register holds at a trigger (a pass number, counts),
+about 20 lines of the kernel's own log with every number masked, and
+vmlab-hv's own log lines. Two slips, none in a file of the repo. The
+tool `panic.py` of `b2739` was run once without a limit and printed the
+whole panic text of run e1 into the session, 111 lines: the kernel's
+version line with its build date, three identifiers of the boot, slid
+kernel addresses, and the names and versions of the loaded kexts. After
+it `pl.py` was used. The first run of `vsform.py` printed the classes of
+24 properties and not only of the voltage tables: classes, no value. No
+string of an Apple file other than these left helios, and no identity or
+calibration value.
+
+## Questions for the operator (MC6r)
+
+- **Q26. Why the driver calls `getTunedDVMRWeightType` on the T8103.**
+  The function always asserts there (F7), and no value this card could
+  change avoids the call (F9).
+  - O1. A trace card: follow the loop of F8 from its start. Find where
+    its count of passes comes from (a property of the tree that iBoot
+    fills, a word of the cluster, or the p-state words that read 0), with
+    the block trigger on the loop's first block and the register tool.
+    Recommended: it costs one card and stays inside the texts.
+  - O2. A reading on the J293 Mac under MD10: the words +0x206a8, +0x206b8
+    and +0x206e0 of both clusters and the second words of the p-states,
+    as bit positions and field widths only, and which properties of
+    `/arm-io/pmgr` iBoot adds or changes (names and sizes).
+  - O3. Both: O1 first, O2 for what O1 cannot name.
+- **Q27. The tables 8 and 11.** Their domain and content are not known
+  (R1). The reading of O2 would give their sizes. Until a stop names
+  them they stay one entry of zeros.
+- **Q25** (the board and the chip revision) stays open: the board 0x22
+  and four revisions change nothing at this stop (F9).
+- **O2 and O3 of Q22** stay open as MC6q leaves them: the driver is no
+  service yet.
+
+## Sources read (MC6r)
+
+`MC6-REPORT.md` (MC6q) and `DESIGN.md` of this repo, `hv/docs/guest-trace.md`,
+the code of the model (`macos_tree.rs`, `regfile.rs`, `pmgr.rs`,
+`apple.rs`, `virt.rs`). T2, m1n1 v1.9.9 (the copy on helios):
+`proxyclient/m1n1/adt.py`, `src/kboot_gpu.c`, `src/cpufreq.c`,
+`proxyclient/experiments/cpu_pstates.py`, `proxyclient/hv/trace_pmgr.py`,
+and a search of the tree for the names of the tables and of DVMR. T4, the
+Asahi kernel's `arch/arm64/boot/dts/apple/t8103.dtsi` (the copy on
+helios, linux-asahi 7.3.4-2): the tables of operating points. No page of
+T1 was opened: helios has no copy, and no web text was read. No text
+outside the design's list and the card's was read.
+
+# MC6s: the word that the power manager's driver searches is found, every CPU starts at the entry page, and the next stop is the lock check of the display's DARTs (MC6r Q26, Q27)
+
+The report of card #2754, under the chain rule: fix each stop in the
+branch, one commit with a test for each fix, and record the last stop.
+Every *measured* fact is from helios on 2026-12-18, as the account vmlab,
+by the checklist F5, in the work folder `b2754`, with the boot set and
+the description of MC6 (copied on helios from `b2744/set`). The facts
+"read on the J293" are from the MacBookPro17,1 of the operator over ssh,
+under macOS, with `ioreg -p IODeviceTree` and `ioreg -l` as a plain user.
+
+**The base.** MC6r (card #2744, pull request 2386) was not in `next` when
+this card started, so the branch merges its tip `bb0cc44f2` after
+`origin/next`. The assumption is that #2744 lands as it is.
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, times,
+bit and field numbers, names of properties and of kernel classes, the
+first line of a panic with every address masked, and values of ours. No
+voltage and no identity value of the J293 is here or in the code. No
+Apple binary was disassembled or changed (MD2, MD3).
+
+## The result in short
+
+- **F1. Why the driver called the stub (Q26).** The function of F8 of
+  MC6r does not walk a word in "passes of a loop". It searches for a
+  number. Its caller gives it the E cluster and a number, 0 and then 1
+  and so on. For a number that is not 0 it walks the 16 fields of 4 bits
+  of the word at +0x206a8 of the cluster and returns at the first field
+  that holds the number. When no field does, it walks the word at
+  +0x206e0 the same way, and when that has none either it calls
+  `getTunedDVMRWeightType`, which asserts on the T8103. MC6r tried words
+  of zeros, of one field, and of 16 equal fields. None holds every number
+  that the driver asks for. A word whose fields hold 0 to 6 passes, in
+  either word, and one with 0 to 5 does not (runs sa, sb, sc). So the
+  driver asks for the numbers up to 6.
+- **F2. Fix 1.** The word at +0x206a8 of each cluster's block holds a
+  field for every number at reset: field n holds n
+  (`regfile::CPUFREQ_WEIGHTS_RESET`, mark D, a value of ours). The value
+  of a real M1 is *not read*: macOS gives no access to the word. For the
+  P cluster the driver walks four words (+0x206a8, +0x206b0, +0x206e0
+  and one more) and has no stub behind them.
+- **F3. Stop 2: the CPUs started at address 0.** With fix 1 the driver's
+  start ends, and the kernel starts CPUs through the CPU start block
+  from 9.6 s of its log. It writes no reset address first, the first
+  word of each CPU's implementation registers held 0 for every CPU but
+  the first, and so each started CPU ran at address 0. The log went
+  quiet near 10 s, the watchdog was never pinged, and its reset came 60
+  s after its start (run m1 of this card, the second boot's lines from
+  67.7 s).
+- **F4. Fix 2.** Under a kernel collection every CPU holds the page of
+  the entry, locked, as its reset address (TR, and E: m1n1's hypervisor
+  answers a guest's read of that word of every CPU so). Card #2755
+  (MC6t) gives it to every CPU under m1n1 too, and the merged code is
+  that card's.
+- **F5. With both fixes** the kernel prints `cpu_start()` for all 8 CPUs
+  and "online" for the 7 it started (first at 8.80 to 9.22 s), and
+  unmasks 27 to 49 lines of the AIC before the next stop.
+- **F6. The form of the four tables (Q27).** Read on the J293: the
+  tables 1 and 5 hold a period (65 536 000 divided by the MHz) and a
+  voltage, not a frequency in Hz. Table 8 has 12 entries of a frequency
+  in Hz and a word of all ones. Table 11 has 3 entries of the number 1
+  and a voltage. V3t now writes that form, with the frequencies of T4
+  for the clusters, the 12 frequencies of table 8 as read, and voltages
+  of our rule. The stop of MC6r did not depend on the form (runs x1, x2).
+- **F7. The next stop, stop 3: a panic of the DART code of the kernel**,
+  at 9.46 to 9.90 s of the kernel's log, with no reset: `t8020dart`
+  (`dart-disp0` in runs m3 and m4, `dart-dispext0` in run m6), "Can't
+  ignore lock validation", line 463. It needs a design (Q29).
+
+## The stops
+
+| Stop | What | Where | Kernel log time | AIC lines unmasked | vCPUs that ran | Watchdog | Fix |
+|---|---|---|---|---|---|---|---|
+| 1 | panic, `AppleT8103PMGR::getTunedDVMRWeightType`, line 355 | the power manager's driver, the search of F1 | 7.87 to 7.94 s (MC6r) | 0 | 1 of 8 | 5 writes, no ping | `3d37774db` |
+| 2 | no panic: every started CPU runs at address 0, the log goes quiet near 10 s | the kernel's CPU start, after the driver became usable | reset 60 s after the watchdog's start | 0 | 5 of 8, none usefully | 5 writes, no ping, it bites | `bb5d3cb7c` |
+| 3 | panic, `t8020dart`, "Can't ignore lock validation", line 463, for `dart-disp0` or `dart-dispext0` | the kernel's DART code, while the display's DARTs start | 9.46 s (m3), 9.64 s (m6), a trap at 9.90 s before the text was written (m5) | 27 (m3), 35 (m6), 49 (m5) | 8 of 8 | 5 writes in the start, then the panic path's writes; no ping seen in the 1.5 s between | none: Q29 |
+
+**The questions of the card after each stop.** After fix 1: the driver's
+start ends (the SMP code, which waits for the service `IOPMGR`, starts
+CPUs), so it is the service. The secondary vCPUs start, at a wrong
+address. No AIC line is unmasked. The watchdog is not pinged. After fix
+2: all 8 vCPUs run kernel code, 27 to 49 AIC lines are unmasked, and the
+boot stops 0.4 to 1.1 s later at stop 3, too early to say whether the
+watchdog would be pinged.
+
+## The trace
+
+**The method** is MC6q's and MC6r's (the block trigger, the registers by
+class, the scratch hooks of `b2744`), with three new tools: `blk.py`
+(the blocks before a trigger with the place, the size and the class of
+each load and store), `st.py` (the loads and stores of chosen cells) and
+`eq.py` (whether a property of our filled tree equals bytes read on the
+J293: equal, differs, or absent, and no value).
+
+**Stop 1** (the runs r1 to r3 and the series sa, sb, sc on the scratch
+build of `bb0cc44f2`). The function at `__TEXT_EXEC`+0x17bfe3c is
+entered twice before the panic, from one loop of its caller at
++0x1493a5c, with the third argument 0 and then 1. With 0 it reads
++0x206a8 and returns at once. With 1 and a word of zeros it walks 16
+fields (blocks +0x17bff88 and +0x17bff78), then reads +0x206e0 and walks
+again, then calls the stub. With a word whose field 1 holds 1 it returns
+after two blocks of the walk. The same code serves the P cluster
+earlier, 10 calls of four words each, on another branch of a switch.
+The series, one boot each, with the word at +0x206a8 of the E cluster
+(the fields are named from bit 0):
+
+| Word | Result |
+|---|---|
+| zeros; one field of 1, 2, 5, 6, 9 or 15; the field at bits 4 or 60; 16 fields of 1 | the panic of stop 1 |
+| fields 0 to 2, 0 to 3, 0 to 4, 0 to 5 hold their own number, the rest 0 | the panic of stop 1 |
+| fields 0 to 6 hold their own number | no panic |
+| fields 0 to 7, and 0 to 15, hold their own number; the same with the fields 0 and 1 swapped | no panic |
+| field n holds 15 less n | no panic |
+| zeros, and +0x206e0 with field n holding 15 less n | no panic |
+
+**Stop 2** (runs m1 and m2 on the release build of `3d37774db`).
+vmlab-hv's own lines: "the CPU start block starts CPU n at 0x0" for five
+CPUs, and a read of address 0. The kernel's lines: `cpu_start() cpu:`
+for 0, 1, 2, 7, 3 and 5, and no "online".
+
+**Stop 3** (runs t2 and t3 on the scratch build with a hook that keeps
+the watchdog from resetting a slow trace run). The DART takes no
+register access before the panic (run m4, with the new access log of the
+DART at the level trace: 0 lines). The blocks before the panic copy ten
+1-byte flags of the DART's object, three of them 1, into a second
+record. The deciding blocks then load one flag that is 1, one that is 0,
+and one cell of the kernel's constant data (`__DATA_CONST`+0x16df24, 4
+bytes) that is 0, and panic. That cell takes one store in the whole
+boot, of 0, from early code. So the check is made of the tree's
+properties alone.
+
+**What the J293 has on the display's DARTs that our tree lacks** (names
+and sizes; `eq.py` gives `page-size`, `sids`, `vm-size`, `vm-base`,
+`bypass`, `bypass-address`, `diag-config`, `dart-options` and `instance`
+of `dart-disp0` as equal):
+
+| Node | Properties that iBoot adds |
+|---|---|
+| `dart-disp0`, `dart-dispext0` | `pt-region-0`, `pt-region-4`, `l2-tt-0`, `l2-tt-4` (16 bytes each), `dart-id` (4), `dart-tunables-instance-0` (456), `smmu-tunables-instance-0` (24) |
+| `dart-dcp`, `dart-dcpext` | `pt-region-0`, `l2-tt-0`, `dart-id` |
+| other DARTs | `dart-id` only |
+| `/defaults` | `pmap-io-ranges` is 3048 bytes there and 2376 in our tree |
+
+**Scratch runs with the two properties** (x5 to x8, never committed):
+`pt-region-<n>` as the start and the end of the two tables that the boot
+stage writes for a stream, and `l2-tt-<n>` as that start and a count.
+With them on `dart-disp0` the panic of stop 3 is gone and another stop
+follows, a different one in each run: a kernel data abort at 10.07 s
+with 48 AIC lines unmasked (x6), "pmap_validate_iommu_regs: iommu
+register address does not correspond to I/O memory" at 8.86 s (x7), a
+kernel data abort at 9.89 s (x8), and with the properties on `dart-dcp`
+too a "REQUIRE failed" of `IODART.cpp`, line 502, for `dart-dcp` (x5).
+So the properties are read and they change the path, and the values of
+these runs are not yet right.
+
+## What the public texts say
+
+| Source | What it says |
+|---|---|
+| T2, m1n1 v1.9.9, `proxyclient/m1n1/hv/__init__.py` | For a guest, a read of the first word of each CPU's `cpu-impl-reg` answers the page of the entry with bit 0, and a guest's secondary CPU starts at the page of the entry. Where the registers are unlocked it writes that page into the word of every CPU that does not run. |
+| T2, `proxyclient/experiments/cpu_pstates.py`, `src/cpufreq.c` | `CLUSTER_DVMR` at +0x206b8. Nothing at +0x206a8, +0x206b0 or +0x206e0. |
+| T2, `src/dart.c` (`dart_setup_pt_region`), `src/dcp.c` | `pt-region-<n>` of a DART's node is two 64-bit words, the start and the end of a region of at most 64 tables of 16K that iBoot keeps for stream n. The first table "may or may not" be the first-level table. m1n1 makes sure that the two second-level tables from the DART's `vm-base` on exist in the region and writes `l2-tt-<n>` as the region's start and the number 2. It does this for the stream of the DCP in `dart-dcp` and for stream 0 of `dart-disp0`. |
+| T2, `src/dart.c`, `src/kboot.c` | Bit 15 of the configuration register locks a DART. m1n1 locks `dart-disp0` itself before Linux, because iBoot does not. |
+
+No listed text describes `dart-id`, the two tunables, the flags that the
+panic of stop 3 reads, or `pmap-io-ranges`.
+
+## The change
+
+- **Fix 1** (`vmlab-hv-devices/src/apple/regfile.rs`): `CPUFREQ_WEIGHTS`
+  and `CPUFREQ_WEIGHTS_RESET`. The word is set when the block is made and
+  at a reset, keeps what is written, and a snapshot carries it. Test:
+  `the_word_of_the_weights_holds_every_number_a_field_can_at_reset`.
+- **Fix 2** (`vmlab-hv-vmm/src/apple.rs`): every CPU holds the reset
+  address under a kernel collection. Test:
+  `every_cpu_holds_the_reset_address_and_a_started_cpu_runs_from_it`
+  (`kernel_collection/tests.rs`). **After the merge of `next`:** card
+  #2755 (MC6t) landed the same fix for every boot kind, m1n1 too, and
+  the merged code is that card's. This card's `rvbar_cpus` is gone, and
+  its test stays.
+- **V3t** (`vmlab-hv-vmm/src/apple/macos_tree.rs`): `VoltageForm`, the
+  tables in the form of F6. The two tests of V3t follow.
+- **A debug aid** (`vmlab-hv-devices/src/apple/dart.rs`): each register
+  access of a DART at the log level trace, as the SPMI controllers and
+  the watchdog have.
+- `DESIGN.md`: the rows V3t and H4.
+- **Not built** (D7): the `-sram` tables, the three other words of the P
+  cluster, anything for stop 3.
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs and the stop
+mode on.
+
+| Run | Build | What | Result |
+|---|---|---|---|
+| x1, x2 | scratch of `bb0cc44f2` | the tables in the J293's form, then with the two `-sram` tables | the panic of stop 1 |
+| r1 | scratch | the registers at the entries of the function | two entries, the argument 0 and then 1 |
+| r2 | scratch | the registers at the end of each walk | 40 walks of the P cluster first, four words each |
+| x3 | scratch | both words with 16 different fields | no panic, the kernel's log to 59.7 s |
+| sa1 to sa13, sb1 to sb12, sc1 to sc4 | scratch | one word in each | the table of stop 1 |
+| r3 | scratch | the caller's loop with a word that passes | the short walk |
+| m1, m2 | release of `3d37774db` | 120 s and 62 s | stop 2 |
+| m3 | release of `bb5d3cb7c` | to the panic | stop 3, `dart-disp0`, 9.46 s |
+| m4 | release of `3c3d34439` | the DART's access log | stop 3, 0 accesses |
+| t1 | release | the trace at the caller of stop 3 | the watchdog bit before the stop (a trace run is slow) |
+| t2, t3 | scratch with the watchdog hook | the same, then with the stores | the flags and the cell of stop 3 |
+| x5 to x8 | scratch | `pt-region` and `l2-tt` | four other stops |
+| m5, m6 | release of `81a90495f` | to the panic | stop 3: a trap at 9.90 s (m5), `dart-dispext0` at 9.64 s (m6) |
+
+## The next stop
+
+- **What:** a panic. `t8020dart` (`dart-disp0` or `dart-dispext0`),
+  "Can't ignore lock validation", line 463.
+- **Where:** the kernel's DART code, from the properties of the DART's
+  node, before any register of the DART is read.
+- **The boot time of the kernel's log:** 9.46 s (m3), 9.64 s (m6).
+- **The lines of the AIC that the kernel unmasks:** 27 (m3), 35 (m6).
+- **vCPUs that run:** 8 of 8. The kernel reports 7 started CPUs online.
+- **The watchdog:** 5 writes in its driver's start, then the writes of
+  the panic path. No ping in between.
+- **`IOPMGR`:** the power manager's driver is the service.
+
+## The rows (HM4)
+
+No new row of `M1_ROWS`.
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The word at +0x206a8 of a cluster holds field n = n at reset | D, ours | a reading of the word on the J293 by m1n1 |
+| The same word in the P cluster | D | the same reading; the driver takes zeros there too |
+| Every CPU's reset address is the page of the entry, locked, under a kernel collection | TR, E (T2) | a kernel that writes the word itself, or one that expects another page |
+| The form and the counts of the tables 1, 5, 8 and 11 | read on the J293 | a tree of a J274 after iBoot |
+| The 12 frequencies of table 8 | read on the J293 | the same tree |
+| The voltages of the tables 1, 5 and 11 | D, ours | a consumer that needs a real voltage |
+
+## Risks
+
+- **R1. The word of the weights is a value of ours.** The driver maps
+  each number to the place of its field, so a real M1 may give other
+  places than ours. What it then writes with them is not traced.
+- **R2. The P cluster finds its numbers now.** Before this card it found
+  none and went on. Both paths end without a stop here.
+- **R3. Stop 3 moves with the timing.** With 8 CPUs the order of the
+  kexts' starts differs between runs, and so does the DART that panics
+  first.
+- **R4. The base.** The branch holds the commits of #2744.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work (38 tests). Both are
+checked again after the last commit, with the result in the card's
+report beside `just ci::check`. After the last run the builds under
+`b2754/target` and the scratch copy `b2754/src` are removed and no
+`vmlab-hv` of the work folder runs. The four files of the boot set (mode
+0400, in a folder of mode 0700), the runs and the tools stay under
+`/home/vmlab/src/stc/b2754`.
+
+What left helios: the places, counts, times, offsets and classes above,
+values of ours, names of properties and classes, first lines of panics
+with addresses masked, numbers below 4096 that a register or a loaded
+cell holds, vmlab-hv's own log lines, and kernel log lines with numbers
+masked. What left the J293: names and sizes of the properties of
+`/arm-io/pmgr` and of the DART nodes, the words of the tables
+`voltage-states*` and of 12 small properties of `/arm-io/pmgr`, and the
+words of 12 properties of `dart-disp0` (addresses of its page tables,
+masks, no identity value). Of these only the form, the counts and the
+frequencies of the tables are in the repo.
+
+Four slips of the output rule, none in a file of the repo. `ring3.py`
+printed one kernel line with a component's version and build date and
+one with a kext's compile date (the tool masks hex numbers and paths,
+not dates). `pl.py` printed the first line of the panic of run x5 with
+its build path, with the build root's id partly masked. `klast.py`
+printed about 25 kernel lines of run x3 with numbers masked, more than
+needed. After the first two, the lines with a version, a build or a
+compile date were filtered out, and paths were cut with a second filter.
+The tools `ring3.py` and `pl.py` need a filter for dates and for paths
+of every root before their next use.
+
+## Questions for the operator (MC6s)
+
+- **Q29. The display's DARTs under the kernel's lock check (stop 3).**
+  The fix is larger than one value: iBoot hands the display's four
+  DARTs over with page tables in a region that it names in the tree, and
+  the kernel checks them.
+  - O1. A design card, then a build card. The design names what the
+    boot stage must leave for each of the four DARTs: `pt-region-<n>`
+    and `l2-tt-<n>` for the streams it translates, the layout of the
+    tables in the display memory of card Z24 (a first-level table and
+    the two second-level tables from `vm-base` on, which changes the
+    layout that the m1n1 path shares), `dart-id`, and the entries of
+    `/defaults` `pmap-io-ranges` that the J293 has and our tree lacks.
+    It reads T2's `src/dart.c` and the J293's tree. Recommended.
+  - O2. Go on in a chain card with scratch runs until the properties
+    pass, and write down what worked. Faster if two properties are
+    enough, and four scratch runs here say that they are not.
+- **Q30. The word of the weights on a real M1.** A reading of +0x206a8,
+  +0x206b0 and +0x206e0 of both clusters on the J293 by m1n1 (the proxy
+  of `M1N1-SETUP.md`) would replace the value of ours. Not urgent: the
+  driver takes ours.
+- **Q25** (the board and the chip revision) stays open.
+
+## Sources read (MC6s)
+
+`MC6-REPORT.md` (MC6q, MC6r) and `DESIGN.md` of this repo,
+`hv/docs/guest-trace.md`, the code of the model (`regfile.rs`,
+`dart.rs`, `wdt.rs`, `apple.rs`, `macos_tree.rs`,
+`kernel_collection.rs`). T2, m1n1 v1.9.9 (the copy on helios):
+`proxyclient/experiments/cpu_pstates.py`, `src/cpufreq.c`,
+`proxyclient/m1n1/hv/__init__.py`, `src/dart.c`, `src/dcp.c`,
+`src/kboot.c`, and a search of the tree for the names of the DART
+properties. The J293 over ssh: `ioreg -p IODeviceTree` of `/arm-io/pmgr`
+and of the DART nodes, `ioreg -l` for the power manager's object (it has
+no `DVFMStates` under macOS 26.6). No page of T1 or T3 was opened, and
+no text outside the design's list and the card's.
+
+# MC6t: the PMU answers on SPMI with the RTC at the registers the tree names, the CPU blocks are where a real M1 has them, and every CPU has its reset address. Ready for when the kernel reaches them (beside #2754)
+
+The report of card #2755. The operator ordered a second card beside #2754
+(the chain of the power manager's driver) on the two next known blockers:
+the RTC that does not show up (MC6l F7, MC6p F2 and F3) and the vCPUs 1 to
+7 that never run (MC6l F8, MC6q F3). The kernel reaches neither today: it
+stops in the power manager's driver first. So this card has no trace of
+the kernel at the two places. It compares the model with the public texts
+and with a reading of the J293's device tree, fixes what differs, and
+tests on made-up commands and made-up code.
+
+Every *measured* fact is from 2026-12-18. The readings of the J293 are
+from the Mac `m1` over ssh, with `ioreg -p IODeviceTree` as a user, no
+root: names of nodes and properties, `reg` numbers, register numbers and
+sizes. The boot is from helios, as the account vmlab, by the checklist
+F5, in the work folder `b2755`, with the boot set and the description of
+MC6 (copied on helios from `b2744/set`).
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, times,
+register numbers and numbers of `reg` of the tree. No serial number, no
+identity or calibration value, no value that the guest writes. No Apple
+binary was disassembled or changed (MD2, MD3).
+
+## The result in short
+
+- **F1. The PMU is slave 0xf of `nub-spmi`, and the tree names its RTC
+  registers.** The node `/arm-io/nub-spmi/spmi-pmu` (`pmu,spmi`,
+  `pmu,sera`, `is-primary`) has `reg` slave 0xf, which is the slave of
+  Linux's `pmic@f` and of the model's PMIC. Its `info-` properties give
+  the RTC: the counter, the alarm, the alarm's control with its enable
+  bit, the event, the interrupt mask and the clock offset (the table
+  below). The offset is where Linux has its cell `rtc_offset`, 6 bytes.
+- **F2. No public text describes the RTC's registers on the bus.** Linux
+  reads the counter through the SMC (the key `CLKM`, 48 bits at 32768 Hz)
+  and only the offset from the PMIC. m1n1 uses one register of the PMU,
+  the error counts at +2 of `info-leg_scrpad`. The Asahi documentation
+  has no page of the PMU. So the places are the tree's, read on the J293,
+  and what the registers do is mark D.
+- **F3. The model before this card gave the kernel no clock on SPMI.** A
+  read of the counter's registers gave 0: the PMIC kept bytes and the
+  counter existed for the SMC only. Now the 6 registers at `info-rtc`
+  read the RTC counter, the same value as `CLKM`.
+- **F4. The start of a CPU: the order and the offsets already matched
+  m1n1.** `smp_start_cpu` writes the reset address into the first word of
+  the CPU's implementation registers (64 bits), then bit `4 * cluster +
+  core` into the system word at +0x4 of the CPU start block (`pmgr` reg 0
+  +0x54000), then bit `core` into the cluster's start word at +0x8 + 4 *
+  cluster. The model had all three. Two things differed, F5 and F6.
+- **F5. The CPU blocks were at addresses of our own.** The model had the
+  cores of a cluster 0x1_0000 apart, 0x1000 each, and wrote that into the
+  tree it makes for m1n1. On the J293 `cpu-impl-reg` has the cores
+  0x10_0000 apart, 0x1_0000 each. The kernel of macOS takes the property
+  from the user's tree, so its accesses for the CPUs 1 to 3 and 5 to 7
+  would have gone to no device: the reset address would have read 0.
+  Fixed: the blocks are where the J293 has them.
+- **F6. Only the first CPU had a reset address.** The open source of the
+  kernel writes none: it says that iBoot computes the reset vector from
+  the entry point as its page (T3, `osfmk/arm64/start.s`). m1n1 expects
+  the same of a chip whose registers are locked, and writes the address
+  itself on the M1. The model gave the page of the entry to the first CPU
+  only, so a CPU that the kernel starts with the start words alone would
+  have run from address 0. Fixed: the boot stage and a reset give it to
+  every CPU.
+- **F7. The boot shows no new earlier stop.** See "The runs".
+
+## The readings on the J293
+
+Values of ours, read on the J293 (`ioreg -p IODeviceTree`, 2026-12-18).
+
+`/arm-io/nub-spmi`: `reg` 0 `0x3d0d9300` (0x100), `reg` 1 `0x3d0d8e00`
+(0x100), `reg` 2 `0x3d0d8400` (0x78), as MC6p has them from the file of
+the restore image. Two children, both `reg` slave 0xf: `spmi-pmu` and
+`btm`.
+
+`/arm-io/nub-spmi/spmi-pmu`, 82 properties. The ones that name a
+register:
+
+| Property | Register | Size | The model |
+|---|---|---|---|
+| `info-rtc_alarm_ctrl` | 0xd000 | | `pmic::RTC_ALARM_CTRL`, kept |
+| `info-rtc_alarm_ctrl_en_mask` | bit 6 (0x40) | | `pmic::RTC_ALARM_ENABLE` |
+| `info-pm_setting` | 0xd001 | | the Linux cell `pm_setting`, kept |
+| `info-rtc` | 0xd002 | | `pmic::RTC_COUNTER`: the counter, 6 registers |
+| `info-rtc_alarm_offset` | 0xd008 | | `pmic::RTC_ALARM`, 4 registers, kept |
+| `info-rtc_alarm_event` | 0xd00c | | `pmic::RTC_ALARM_EVENT`, kept |
+| `info-rtc_irq_mask_offset` | 0xd00e | | `pmic::RTC_IRQ_MASK`, kept |
+| `info-rtc_alarm_mask`, `info-rtc_alarm_monitor_mask` | bit 0 each | | no model: bits of the event and of the mask, by their names |
+| `info-clock_offset` | 0xd100 | 6 | the Linux cell `rtc_offset`, kept |
+| `info-rtc_scrpad` | 0xd100 | | the same place |
+| `info-leg_scrpad` | 0x9f00 | | `pmic::LEG_SCRPAD`: the Linux cells of the boot stage are at +1, +2, +3 and +0xf |
+| `info-scrpad` | 0xa000 | 0x1000 | `pmic::SCRPAD`, kept |
+| `info-scrpad_socd` | 0xab00 | 0x400 | the Linux cell `socd` |
+| `info-fault_shadow` | 0xa47b | 0x10 | inside `info-scrpad`. Linux's `t8103.dtsi` has its cell at 0xa67b |
+| `info-fault_log` | 0xd200 | 4 | `pmic::FAULT_LOG`, kept |
+
+The other properties: 29 `info-fault_name-<n>` (names of faults), 16
+`ptmu-region-<n>-data`, `info-id`, `info-has_slpsmc`, `info-has_phra`,
+`has-fw`, `upo-shutdown-delay`, the two `function-` properties of MC6p,
+and the interrupt properties. Their values were not read, except the
+fault names, which the first listing printed (29 short names of fault
+kinds, in no file of the repo).
+
+`/cpus`: the children `cpu0` to `cpu7`. Read of `cpu0`, `cpu1` and `cpu4`:
+
+| Property | `cpu0` | `cpu1` | `cpu4` |
+|---|---|---|---|
+| `reg` | 0x0 | 0x1 | 0x100 |
+| `cpu-id` | 0 | 1 | 4 |
+| `cluster-id`, `cluster-type` | 0, E | 0, E | 1, P |
+| `state` | running | waiting | waiting |
+| `cpu-impl-reg` | `0x2_1005_0000`, 0x1_0000 | `0x2_1015_0000`, 0x1_0000 | `0x2_1105_0000`, 0x1_0000 |
+| `coresight-reg` | `0x2_1001_0000`, 0x4_0000 | `0x2_1011_0000`, 0x4_0000 | `0x2_1101_0000`, 0x4_0000 |
+| `cpu-uttdbg-reg` | `0x2_1004_0000`, 0x1_0000 | `0x2_1014_0000`, 0x1_0000 | `0x2_1104_0000`, 0x1_0000 |
+| `cpm-impl-reg` (of the cluster) | `0x2_10e4_0000`, 0x1_0000 | the same | `0x2_11e4_0000`, 0x1_0000 |
+| `acc-impl-reg` (of the cluster) | `0x2_10f0_0000`, 0x5_0000 | the same | `0x2_11f0_0000`, 0x5_0000 |
+| `function-enable_core` | `/arm-io/pmgr`, `Core`, bit 0 | `/arm-io/pmgr`, `Core`, bit 1 | `/arm-io/pmgr`, `Core`, bit 4 |
+| `function-cpu_idle` | `/arm-io/pmgr`, `cpuI` | the same | the same |
+
+The third cell of `function-enable_core` is the bit `4 * cluster + core`,
+which is what m1n1 writes into the system word of the CPU start block.
+`reg` 0 of `/arm-io/pmgr` on the J293 is `0x2_3b70_0000` with the size
+0x8_c000, so the CPU start block at +0x54000 is inside it.
+
+## What the public texts say
+
+| Text | What it gives |
+|---|---|
+| T4, the Asahi fork of Linux at `asahi-7.3.4-2`, the node `pmic@f` of `arch/arm64/boot/dts/apple/t8103.dtsi` | The PMIC at slave 0xf of `spmi@23d0d9300`, `apple,sera-pmic` and `apple,spmi-nvmem`, and its cells: the boot stage (0x9f01), the boot error and panic counts (0x9f02), the boot error stage (0x9f03), the shutdown flag (0x9f0f bit 3), the fault shadow (0xa67b, 0x10), `socd` (0xab00, 0x400), `pm_setting` (0xd001), `rtc_offset` (0xd100, 6). The node `rtc` (`apple,smc-rtc`) under the SMC takes the cell `rtc_offset`. |
+| T4, `drivers/rtc/rtc-macsmc.c` | The counter is the SMC's key `CLKM`: 6 bytes, 48 bits, 32768 Hz. The time is the sum of the counter and the offset, sign-extended from 48 bits and shifted right by 15. A set of the clock writes the offset. No alarm in this driver. |
+| T4, `drivers/nvmem/apple-spmi-nvmem.c`, the binding `apple,spmi-nvmem.yaml` | The registers of the PMIC are bytes at 16-bit addresses, read and written by the extended long forms of SPMI. |
+| T4, `drivers/power/reset/macsmc-reboot.c` | The meaning of the boot stage and of the shutdown flag (in the model since phase asahi). |
+| T2, m1n1 v1.9.9, `proxyclient/m1n1/hw/pmu.py` | The primary PMU is the child of an SPMI node with `pmu,spmi` and `is-primary`. Its slave is `reg` 0. The error counts are the register at +2 of `info-leg_scrpad`. Nothing of the RTC. |
+| T2, `src/smp.c` | The start of a CPU (F4). The chip decides the offset of the CPU start block, 0x54000 for the T8103. The block of a CPU is `cpu-impl-reg` of its node. Its fields of `reg`: the core in bits 7:0, the cluster in 10:8, the die in 14:11. Bits 47:12 of the first word are the reset address and bit 0 the lock. A stop writes bit `4 * cluster + core` into the word at +0x0, and then the low byte of the word at +0x100 of the CPU's block reads 0. |
+| T3, the XNU source of macOS 13.5, `osfmk/arm64/start.s` | The reset vector is the page of the kernel's entry, and iBoot computes it from the entry point alone. A started CPU finds its own data there by its affinity. |
+| T3, `osfmk/arm64/machine_routines.c`, `osfmk/arm/cpu_common.c` | The kernel reads `cpu-impl-reg`, `coresight-reg` and `cpu-uttdbg-reg` of each CPU's node and `acc-impl-reg` and `cpm-impl-reg` of each cluster, and maps them. After it asked a CPU to stop it reads a state field of a status register in the CPU's block until it is 0. The start itself is a call of the platform expert, whose code is not open. |
+| T1, the Asahi documentation at `91f1406b` | No page of the PMU or of the RTC, and none of the CPU start beside what m1n1 does. |
+| Linux, `arch/arm64/kernel/smp_spin_table.c` | Linux on the M1 does not start a CPU by the registers: m1n1 starts each one and leaves it in a spin table. So T4 has no second text of the start. |
+
+## The change
+
+- **The PMU's RTC** (`vmlab-hv-devices/src/apple/pmic.rs`, mark D on the
+  places' behaviour, the places themselves read on the J293):
+  - The 6 registers from 0xd002 read the RTC counter, the lowest byte
+    first: the host's time at 32768 Hz since the model's epoch, the value
+    that the SMC gives as `CLKM`. With the 6 bytes of the offset at 0xd100
+    they are the host's time, as `rtc-macsmc.c` computes it. A read of the
+    first register takes the counter. A read of one of the other five
+    gives a byte of the value last taken, so a driver that reads from the
+    lowest register on, in one command or in six, gets one value.
+  - A write of the counter is acknowledged, dropped and logged. A guest
+    sets its clock by the offset, which is kept, also across a reset and a
+    snapshot.
+  - The alarm's control, the alarm, the event and the interrupt mask keep
+    what is written. The alarm never fires: no text gives its unit, and no
+    slave of the model triggers a line of the bus.
+  - A register that no text and no property of the tree names reads 0 and
+    drops a write, as a register of the controller with no model does. The
+    slave acknowledges, and a read has its parity bits. The first read and
+    the first write of each such register are logged, up to 64 lines.
+    Before, every register kept what was written. The 32 registers of the
+    bus's basic forms still do.
+  - The areas that keep their bytes: 0x9f00 to 0x9f0f, 0xa000 to 0xafff,
+    0xd000 to 0xd00c without the counter, 0xd00e, 0xd100 to 0xd105, 0xd200
+    to 0xd203.
+- **The controller** (`spmi.rs`): a command reaches the PMIC through
+  `Pmic::bus_read` and `Pmic::bus_write`. Nothing else changed.
+- **The CPU blocks** (`vmlab-hv-vmm/src/apple.rs`, `map::CPU_IMPL_STRIDE`
+  and `map::CPU_IMPL_SIZE`): 0x10_0000 apart and 0x1_0000 each, read on
+  the J293. The tree that vmlab-hv writes for m1n1 names the same
+  addresses, so m1n1 finds them as before.
+- **The reset address**: the boot stage and a reset write the page of the
+  entry with the lock bit into the first word of every CPU's block. The
+  word still keeps a write whatever the lock bit says (mark D), which
+  m1n1 needs on the M1.
+- **Not changed:** `pmgr.rs` and the rows of `macos_tree.rs`, which are
+  #2754's. The CPU start block already matched m1n1.
+
+## The tests
+
+On made-up commands and made-up code, no Apple file.
+
+| Test | What it shows |
+|---|---|
+| `spmi::tests::the_pmu_gives_the_rtc_counter_and_keeps_the_offset_on_made_up_commands` | An extended read of the 6 registers of the counter and of the offset gives the time of the clock. Six reads of one byte give the same bytes. A write of the offset is kept and moves the time. A write of the counter is acknowledged and changes nothing. |
+| `spmi::tests::the_pmu_keeps_the_alarm_registers_and_answers_zero_where_no_text_describes_one` | The alarm's registers keep a write, the event reads 0. A register with no description is acknowledged, reads 0 with a parity bit for each byte and drops a write. No line of the bus triggers. |
+| `pmic::tests::the_counter_registers_read_the_rtc_counter_and_drop_a_write` | The counter's bytes and the offset give the clock's second, and the counter goes on with the host. |
+| `pmic::tests::the_bytes_of_the_counter_read_one_after_the_other_are_of_one_value` | Six reads while the clock moves give the bytes of one value, and a read of the first register takes a new one. |
+| `pmic::tests::the_alarm_registers_and_the_offset_keep_what_the_bus_writes` | The alarm and the offset, across a reset and a snapshot. |
+| `pmic::tests::a_register_with_no_description_reads_zero_and_drops_a_write` | Eight registers outside the areas and nine inside them, a read across the end of an area, and more registers than the log's limit. |
+| `apple::tests::p2_z22::made_up_code_starts_cpu_1_as_m1n1_does_and_it_runs_from_the_address_given` | Code of our own on the first CPU does m1n1's three writes in m1n1's order. The machine starts CPU 1 at its next poll at the address given, at EL2, and CPU 1 runs its own code there: it writes its `MPIDR_EL1` into a flag in RAM, as m1n1's started CPU sets its flag, and reaches its `WFI`. |
+| `apple::tests::every_cpu_has_its_block_where_the_j293_names_it_with_the_entry_page_as_reset_address` | The 8 blocks at the J293's addresses, each with the page of the entry and the lock bit, each 0x1_0000 long. A CPU started by the two start words alone, with no write of the reset address, is at the page of the entry. A reset gives the address again. |
+
+The older test of the start block now expects the reset address in a
+started CPU's block after a reset, not 0.
+
+## What is ready for when the kernel reaches them
+
+- **The RTC.** A driver that reads the counter at `info-rtc` and the
+  offset at `info-clock_offset` by SPMI commands to slave 0xf of
+  `nub-spmi` gets the host's time, and a write of the offset is kept.
+  The controller's AIC line and its notify line work since MC6p.
+- **The start of a CPU.** A guest that starts a CPU by the two words of
+  the CPU start block gets it at the reset address of its block, which
+  is the page of the kernel's entry unless the guest wrote another. The
+  blocks are where the user's tree names them.
+
+What is not known until a trace of the kernel shows it:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The 6 registers at `info-rtc` are the 48-bit counter of 32768 Hz, the lowest byte first | D: the place and the 6 bytes to the alarm are the tree's, the form is the SMC key's (T4) | the kernel's clock is wrong by a factor or a byte order, or the driver rejects the time |
+| A read of the first register latches the counter | D | a driver that reads the highest byte first gets bytes of two values |
+| A write of the counter is dropped | D | a driver that sets the clock by the counter reads the old time back |
+| The alarm never fires, the event reads what was written | D | a driver that waits for the alarm |
+| The 16 registers from `info-leg_scrpad` on | D: the tree gives no size | a logged access of 0x9f10 or above |
+| A register with no description reads 0 and drops a write | D | a logged access followed by a stop |
+| `btm`, the second child at slave 0xf, has no register of its own | D: no text | a logged access by its driver |
+| The kernel starts a CPU by the two start words, through `function-enable_core` of `/arm-io/pmgr` | D: the third cell of the property is m1n1's bit of the system word, the code is not open | a CPU that never starts, with no write of a start word in the log |
+| Every CPU's reset address is the page of the entry, with the lock bit | E for the address (T3), D for the lock bit of a waiting CPU | a reading of the 8 words on the J293 right after iBoot (`M1N1-SETUP.md`) |
+| The word at +0x100 of a CPU's block reads 0, also while the CPU runs | D: T2 and T3 say that 0 is "off" | a guest that waits for a running state there |
+| `coresight-reg`, `cpu-uttdbg-reg`, `acc-impl-reg` and `cpm-impl-reg` have no device | `asahi:T3`: they read 0 and drop a write | a stop after a logged first access of their pages |
+
+## Risks
+
+- **R1. The behaviour of the RTC's registers is a guess from two facts**:
+  where the tree puts them, and how the SMC gives the same counter. The
+  table above names what a trace must confirm.
+- **R2. A PMIC register outside the described areas no longer keeps a
+  write.** Linux uses its cells only, which are all inside. A snapshot
+  from before this card that holds such a register restores, and the
+  register reads 0 on the bus.
+- **R3. The CPU blocks moved.** A snapshot of an Apple machine from
+  before this card restores each block by its name, at the new address.
+  A guest that kept the old addresses from the tree it read before the
+  snapshot would miss them: m1n1 and Linux use them at the start of a CPU
+  only.
+- **R4. `apple.rs` is a shared file with #2754.** The change there is
+  two constants with their comment, the two places that write the reset
+  address, and the module's text.
+
+## The runs
+
+One boot of the description of MC6 with 8 CPUs and the stop mode on, on
+the release build of `78af5a408` (the code of this card), in `b2755`.
+
+| Run | What | Result |
+|---|---|---|
+| t1 | the real build, to the panic | The panic of MC6r's next stop: `AppleT8103PMGR::getTunedDVMRWeightType`, line 355. The last line of the kernel's log at 7.827 s, 509 lines (MC6r: 7.935 s and 7.870 s, 506 and 411 lines). The trap at 8.2 s of host time. vCPU 1 to 7 at 0 instructions. No line of the AIC unmasked. The watchdog written 5 times |
+
+So no stop is earlier than on `next`. The kernel sends no SPMI command
+and writes no start word before the panic, as before.
+
+Two tests of the seam S1 with the real m1n1 v1.9.9 and Linux, which the
+merge bar leaves out (they need the inputs of `hv/scripts/asahi-g1.sh`),
+were run once on the same commit with the inputs of the gate's cache on
+helios, because the CPU blocks moved under them:
+`m1n1_starts_the_cpus_and_takes_a_fast_ipi_and_a_timer_fiq_through_its_proxy`
+and
+`linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_comes_back`.
+Both pass (2 passed, 0 failed, 88.7 s): m1n1 finds each block by the tree
+and starts the 7 other CPUs as before.
+
+Two things the run adds:
+
+- **The tree of the boot set has the J293's numbers.** In the filled tree
+  of the run (`t6.py`, register numbers only), `cpu-impl-reg` of `cpu0` to
+  `cpu7` is `0x2_1005_0000`, `0x2_1015_0000`, `0x2_1025_0000`,
+  `0x2_1035_0000`, `0x2_1105_0000`, `0x2_1115_0000`, `0x2_1125_0000` and
+  `0x2_1135_0000`, each 0x1_0000 long, and `reg` is 0x0 to 0x3 and 0x100
+  to 0x103. The 15 register properties of `spmi-pmu` in the table above
+  have the same numbers as on the J293, and `function-enable_core` of a
+  CPU names `/arm-io/pmgr` with the code `Core`. So the model's CPU blocks
+  are now where this tree names them.
+- **After the panic the kernel reads a word of each CPU's debug block.**
+  8 reads, one for each CPU, of +0x90 of `cpu-uttdbg-reg`: `0x2_1004_0090`,
+  `0x2_1014_0090` and so on, 0x10_0000 apart in a cluster. No device
+  decodes them (they read 0). It shows that the kernel takes the blocks of
+  a CPU from the tree, at the distance that F5 fixes for `cpu-impl-reg`.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work on helios (38 tests). Both
+are checked again after the last commit, with the result in the card's
+report beside `just ci::check`. After the run the builds under
+`b2755/target` and `b2755/target-test` are removed and no `vmlab-hv` of
+the work folder runs. The four files of the boot set (mode 0400, in a
+folder of mode 0700), the run with its dump, and the tools stay under
+`/home/vmlab/src/stc/b2755`.
+
+The tools are those of `b2744` and one new one: `t6.py` (the register
+numbers of the CPU nodes and of `spmi-pmu` in the filled tree of a run).
+
+What left helios: the register numbers and sizes above, the counts and
+times of the run, vmlab-hv's own log lines, the first line of the panic
+with its address masked, and the names of nodes, properties and function
+codes. What left the J293: the names and numbers of "The readings on the
+J293", and the 29 fault names. No serial number, ECID, MAC, UUID or other
+identity value was read or printed, and none is in a file of the repo.
+
+## Questions for the operator (MC6t)
+
+- **Q28. A reading of the J293 right after iBoot** (m1n1, the screen page
+  of card #2737, MD10) would settle two marks D of this card with
+  register values and no identity value: the first word of the 8 CPU
+  blocks (the reset address and the lock bit of a waiting CPU), and the
+  word at +0x100 of the first CPU's block while it runs. Recommended with
+  the next reading that another card orders, not as a card of its own.
+- The questions of MC6r stay as they are: they are #2754's.
+
+## Sources read (MC6t)
+
+`MC6-REPORT.md` (MC6l, MC6p, MC6q, MC6r) and `DESIGN.md` of this repo, the
+code of the model (`spmi.rs`, `pmic.rs`, `pmgr.rs`, `regfile.rs`,
+`apple.rs`, `virt.rs`, `macos_tree.rs`). T2, m1n1 v1.9.9: `src/smp.c`,
+`proxyclient/m1n1/hw/pmu.py`, and a search of the tree for the PMU, the
+RTC and SPMI. T1 at `91f1406b`: a search for the PMU and the RTC, no page
+found. T4, the Asahi fork of Linux at `asahi-7.3.4-2`:
+`drivers/rtc/rtc-macsmc.c`, `drivers/nvmem/apple-spmi-nvmem.c`,
+`drivers/power/reset/macsmc-reboot.c`, the bindings
+`nvmem/apple,spmi-nvmem.yaml` and `rtc/apple,smc-rtc.yaml`, the nodes
+`spmi@23d0d9300` and `rtc` of `arch/arm64/boot/dts/apple/t8103.dtsi`, and
+`arch/arm64/kernel/smp_spin_table.c`. T3, the XNU source at
+`xnu-8796.141.3`: `osfmk/arm64/start.s`, `osfmk/arm64/machine_routines.c`,
+`osfmk/arm64/cpu.c`, `osfmk/arm/cpu_common.c`. The J293's device tree by
+`ioreg`. No text outside the design's list and the card's.
+
+# MC6u: the boot stage loads the restore RAM disk as root when the boot set names one (B6a, MN19), ready for when the kernel asks for its root (beside #2754)
+
+The report of card #2756. The operator ordered a second macOS card
+beside #2754 on the next known blocker. When #2754 gets the kernel past
+the power manager and what follows, the kernel will look for its root
+device. The boot stage loaded no RAM disk, and no disk is composed for
+the model yet (B6b). This card makes the RAM disk root of B6a something
+that a boot can choose, tests it on made-up files, and boots the 13.5
+image with and without it. The kernel does not reach its root today, so
+this card has no trace of the kernel at that step.
+
+Every *measured* fact is from helios on 2026-12-18, as the account vmlab,
+by the checklist F5, in the work folder `b2756`, with the boot set and
+the description of MC6 (copied on helios from `b2755/set`) and two more
+files of the same restore image.
+
+By V6 and MD10 this section holds names, sizes, counts, offsets, times
+and lines of the kernel's own output. No Apple binary was disassembled or
+changed (MD2, MD3). What the kernel does with a RAM disk is from the open
+XNU source (T3) alone.
+
+## The result in short
+
+- **F1. What the kernel needs for a RAM disk root is three things**, all
+  from T3: a region of RAM between the end of its image and
+  `top_of_kernel_data`, the entry `RAMDisk` of `/chosen/memory-map` that
+  names it, and `rd=md0` on the command line. The table below.
+- **F2. The trust cache of a RAM disk root is the RAM disk's own**, as
+  module 0 of the trust cache region, in place of the one of the system
+  volume (B1). The restore image names it beside the RAM disk.
+- **F3. The 13.5 restore image boots its RAM disk with the files that the
+  boot set already has.** For the J274 the manifest names the same kernel
+  file, device tree and SEP firmware for a restore boot as for a normal
+  one (*measured*, by the names of the manifest's keys). Only the RAM
+  disk and its trust cache are new.
+- **F4. The setting.** `root_ramdisk` of the boot `apple_kernel_collection`
+  in vmlab-hv's machine description, with the two files `image` and
+  `trust_cache`. Without it, the default, the boot is the one of before
+  this card: no region, no entry, no argument, the trust cache of the
+  system volume.
+- **F5. The two boots.** Without the setting the 13.5 boot stops where it
+  stops on `next`. With it the region is in RAM and equal to the image,
+  the tree names it, the boot arguments carry `rd=md0`, the kernel loads
+  the RAM disk's trust cache as module 0, and the boot stops at the same
+  place. See "The runs".
+- **F6. With the current branch of #2754 the boot gets further, and still
+  not to the root.** See "The scratch runs".
+
+## What the boot stage must place
+
+By T3 (`xnu-8796.141.3`), read for facts only.
+
+| Part | What the kernel does | What the stage places |
+|---|---|---|
+| The region | `IOFindBSDRoot` (`iokit/bsddev/IOKitBSDInit.cpp`) makes one memory device from the entry, once. It turns the physical address into a virtual one with the kernel's static mapping. `arm_vm_init.c` maps what lies between the end of the kernel image and `top_of_kernel_data` readable and writable, and names it in two comments: the device tree, a RAM disk if present, the boot arguments | The image after the SEP firmware and before the boot arguments, on a 16K page, below `top_of_kernel_data` |
+| The entry | The property `RAMDisk` of `/chosen/memory-map`: two words of pointer size, the physical address and the size. The kernel shifts both right by 12: the device is counted in units of 4096 bytes, with sectors of 512 bytes. A size above 2^32 units is a stop | `RAMDisk`, two 64-bit words like the other entries, the size the image's. An image that is no multiple of 4096 bytes above 0 is refused: the kernel would cut its end |
+| The boot arguments | `rd` (or `rootdev` when there is no `rd`) must be `md` and one hexadecimal digit, three characters. The kernel then takes that memory device as its root. When the device was not made, it stops: "specified root memory device ... has not been configured". The first device made is `md0` | `rd=md0` on the command line, added when the description's command line names no `rd`. A command line with another `rd` is refused |
+| The trust cache | `load_static_trust_cache` (MC6d, K1 to K6): module 0 of the region is the static trust cache, and its loader is not published (MU13) | The trust cache of the RAM disk as module 0, behind the table of MC6d. The one of the system volume is not loaded |
+
+Three more facts of T3 that the design asked about:
+
+- **The root on a RAM disk skips the seal.** `bsd_init.c` asks the file
+  system of the root to authenticate it only when `rd` does not start
+  with `md0` (BD3, as the design says).
+- **The kernel checks nothing of the image itself at this step.** The
+  open code makes the device and hands it to the mount of the root. What
+  the file system of the root checks of the image is in its driver, which
+  is not published.
+- **Without `rd=md0` the entry is harmless.** The kernel makes the memory
+  device and then looks for its root as it would without one.
+
+**What iBoot does, by the public texts.** T1 ("Apple Silicon Boot Flow",
+`docs/fw/boot.md`) names the memory map and the trust cache and says
+nothing of a RAM disk. T2: m1n1's loader (`proxyclient/m1n1/hv/__init__.py`)
+loads no RAM disk and writes no `RAMDisk` entry. So the place of the
+region, after the SEP firmware, is ours, inside the range that T3 names.
+Where iBoot puts it is not in a text we have read.
+
+## The files of 13.5 (*measured*: names, sizes, counts)
+
+The manifest of the restore image, the entry of the J274 with the
+behaviour "Erase", by the names of its keys:
+
+| Key of the manifest | File | What it is |
+|---|---|---|
+| `RestoreRamDisk` | `096-63036-083.dmg`, 165,675,035 bytes | An Image4 payload of the type `rdsk`. Its payload is 165,675,008 bytes (`0x9e00000`, 158 MiB, a multiple of 4096), not packed, and starts as an APFS container starts: no partition table, no disk image wrapper |
+| `RestoreTrustCache` | `Firmware/096-63036-083.dmg.trustcache`, 9,507 bytes | An Image4 payload of the type `rtsc`. Its payload of 9,484 bytes is exactly one module of version 1: the header of 24 bytes and 430 entries of 22 bytes |
+| `RestoreKernelCache`, `RestoreDeviceTree`, `RestoreSEP` | the same three files as `KernelCache`, `DeviceTree` and `SEP` | The boot set of MC6 |
+
+The entry with the behaviour "Update" names another RAM disk of the same
+size and a trust cache of its own (`096-63048-082.dmg`). This card uses
+the one of "Erase". The image also holds a recovery system
+(`022-15462-082.dmg`, with `Ap,BaseSystemTrustCache`), which is a disk
+image of 1.8 GB and not the RAM disk of B6a.
+
+So the trust cache region of a RAM disk boot is the table of 8 bytes and
+that module: 9,492 bytes (`0x2514`).
+
+## The change
+
+- **The description** (`vmlab-hv-proto`, `machine.rs`): the boot
+  `apple_kernel_collection` takes `root_ramdisk`, a record of `image` and
+  `trust_cache`. It is absent by default and is not written when absent,
+  so a description of before this card reads and writes as before.
+- **The reader** (`vmlab_hv_firmware::apple::boot_set::ramdisk`): the
+  payload of the container, packed with LZFSE or not (L2a), at most 1
+  GiB, a multiple of 4096 bytes above 0. A pure function of its bytes
+  (ADR-0003). The fuzz body of the boot set runs it on hostile input.
+- **The stage** (`kernel_collection::stage`): one more input, the RAM
+  disk, empty for none. With one: the region, the entry `RAMDisk`, and
+  the command line of `ramdisk_cmdline`. With none, each value of the
+  layout is the one of before.
+- **The loader** (`apple.rs`): with the setting it reads the image and
+  the RAM disk's trust cache and hands the stage that trust cache.
+  Validation names a missing file by `root_ramdisk image` or
+  `root_ramdisk trust_cache`, refuses a command line with another `rd`,
+  and counts the added argument against the command line's 607 bytes.
+- **The main crate** (`src/labd/hypervisor/vmlab_hv/describe.rs`): the
+  two places that write the boot name `root_ramdisk: None`. vmlab offers
+  no way to set it yet: a lab's `macos-m1` machine boots as before.
+
+**The shared files with #2754.** `/chosen` and `macos_tree.rs` are not
+touched: the entry is written by the stage's own memory map code, which
+already wrote the five others. `apple.rs` gets the setting in validation
+and in the loader of the boot set, about 50 lines, none near the reset
+address or the power manager. `kernel_collection/tests.rs` gets tests
+that #2754's branch merges with by itself (see "The scratch runs").
+
+Tests, on made-up files with no byte of an Apple file:
+
+- 3 in `vmlab-hv-firmware/src/apple/boot_set/tests.rs`: the image is the
+  payload of its container, packed or not. An image that the kernel
+  would cut, and a file that is no container, are refused. An image past
+  the limit is refused.
+- 3 in `vmlab-hv-vmm/src/apple/kernel_collection/tests.rs`. The region:
+  on a page after the SEP firmware, whole, below `top_of_kernel_data`,
+  over no other load. The entry, read back from the tree: two 64-bit
+  words. The boot arguments, in the value and in the bytes loaded:
+  `-v rd=md0`. The trust cache that matches: module 0 of the region is
+  the module handed with the RAM disk. The same boot with no RAM disk
+  has no region, no entry and no argument. The command line: added once,
+  kept when named, refused with another root. The setting: the default
+  loads the trust cache of the system volume and nothing of a RAM disk;
+  with it the image and its trust cache are loaded and the one of the
+  system volume is not; the machine assembles; each refusal of
+  validation.
+- The test of the layout without a RAM disk now also holds the command
+  line as the description gave it.
+
+## The runs
+
+Boots of the description of MC6 with 8 CPUs, 8 GiB and the stop mode on,
+on the release build of `c7ed4e6c7` (the code of this card), in `b2756`.
+
+| Run | Setting | Result |
+|---|---|---|
+| a1 | none, as today | The panic of MC6r's next stop: `AppleT8103PMGR::getTunedDVMRWeightType`, line 355. The trap at 8.9 s of host time. 456 lines of the kernel's log, the last at 8.756 s. vCPU 1 to 7 at 0 instructions. The memory map: 5 entries, `TrustCache` of `0x505b8` bytes, the boot arguments at `0x80723c000` |
+| a2 | none | The same panic. 523 lines, the last at 12.375 s (helios was building at the time) |
+| r1 | `root_ramdisk` | The same panic. The trap at 9.2 s. 504 lines, the last at 8.778 s. vCPU 1 to 7 at 0 instructions |
+| r2 | `root_ramdisk` | The same panic. 510 lines, the last at 9.000 s. The checks of the region below |
+
+So the boot of today has no new earlier stop (MC6t's run t1: the same
+panic, 509 lines, 7.827 s), and the boot with the RAM disk stops at the
+same place as the boot without.
+
+vmlab-hv's own log of r1 and r2:
+
+```
+apple: memory-map DeviceTree at 0x801000000, 0x48000 bytes
+apple: memory-map TrustCache at 0x801048000, 0x2514 bytes
+apple: memory-map Kernel-mach_header at 0x80104c000, 0x0 bytes
+apple: memory-map SEPFW at 0x806c04000, 0x5e48ee bytes
+apple: memory-map RAMDisk at 0x8071ec000, 0x9e00000 bytes
+apple: memory-map BootArgs at 0x810fec000, 0x4000 bytes
+```
+
+What r2 checked in the guest's RAM at the stop, through the debug
+interface:
+
+- The first, the middle and the last MiB of the region at `0x8071ec000`
+  equal the same parts of the image's payload, by digest.
+- The command line in the boot arguments' page is `-v serial=3 rd=md0`.
+- The kernel's log has the three trust cache lines of MC6d, once each:
+  `attempting to load 1 external trust cache modules`, `loaded external
+  trust cache module: 0`, `completed loading external trust cache
+  modules`. So the unpublished loader of K6 takes the RAM disk's module
+  of version 1 as module 0, as it took the system volume's of version 2.
+  Whether it checks more than the format stays MU13.
+- No line of the kernel's log names `md0` or a root. The kernel does not
+  reach `IOFindBSDRoot` before the panic.
+
+The kernel image moved down by `0x50000` in the runs with the RAM disk,
+because the trust cache region is smaller, and the kernel's first free
+page moved up by 158 MiB. Neither changed where the boot stops.
+
+## The scratch runs: with the current branch of #2754
+
+The card allows one try, never committed: a detached worktree under
+`b2756/src` of this card's commit `c7ed4e6c7` with the branch of #2754
+merged in (`81a90495f`), built once and removed. One file did not merge
+by itself, `apple.rs`, at the reset address of the CPUs: that conflict is
+between #2754 and #2755 (MC6t), which is in `next`, and not with this
+card. The scratch build took #2754's side there, with one line fixed by
+hand. The diff of that line is kept as `b2756/scratch.diff` (13 lines).
+
+| Run | Setting | Result |
+|---|---|---|
+| s1 | none | Past the power manager. A panic of the DART's driver on CPU 3, `t8020dart`, "Can't ignore lock validation", for `dart-disp0`. 570 lines of the kernel's log, the last at 11.334 s. The other CPUs run. 49 lines of the AIC unmasked |
+| s2 | `root_ramdisk` | The same panic, for `dart-dispext0`. 571 lines, the last at 10.975 s. 50 lines unmasked. The memory map as in r1 and r2. The three trust cache lines, once each |
+
+So with #2754's work the kernel gets about 60 lines further and stops in
+the DART's driver, with or without the RAM disk. No line of its log names
+`md0` or a root: **the root step is not reached yet**, and how far it
+gets cannot be recorded today. The RAM disk changes nothing before it.
+
+## The rows (HM4)
+
+No new register row and no new TR part: this card adds no device. The
+facts of the region, the entry and the argument are T3. Ours in it:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The region lies after the SEP firmware, before the boot arguments | ours, inside the range T3 names | a kernel that expects the RAM disk at a place relative to another region: a stop at the mount with the device made |
+| The entry's size is the image's, not rounded to a 16K page | T3: the kernel counts 4096-byte units | a device that is shorter or longer than the container expects |
+| The trust cache of the RAM disk replaces the one of the system volume | B1, and the manifest's own pairing of the two files | a program of the RAM disk that the kernel refuses to run, or a later step that expects the system volume's module too |
+| `rd=md0` alone is added | T3 | the installer system expects more arguments of a restore boot, which no text we have read lists |
+
+## Risks
+
+- **R1. The mount is not tested.** Everything up to the entry is tested
+  and measured. Whether the 13.5 kernel mounts this image as its root is
+  open until a boot reaches `IOFindBSDRoot`. The image is a bare APFS
+  container, and the kext that mounts it is not published.
+- **R2. The installer system is not a normal system** (B6a). Its first
+  process expects a restore: a host on USB (B6c). MS4's pass line is the
+  first user process, not a usable system. What that process does next
+  is for MS4 to report (MU21 too).
+- **R3. `apple.rs` is shared with #2754.** This card's lines there merge
+  with #2754's branch by themselves (the scratch build). The conflict in
+  that file that #2754 will meet is with MC6t, not with this card.
+- **R4. RAM.** The RAM disk costs its size in guest RAM, 158 MiB for
+  13.5, and one copy of it in vmlab-hv while the stage runs. A machine
+  whose RAM cannot hold the boot set and the RAM disk below the panic
+  region is refused by the layout, by name.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work (38 tests). Both are
+checked again after the last commit, with the result in the card's
+report beside `just ci::check`. After the runs the scratch worktree and
+the builds under `b2756` are removed, and no `vmlab-hv` of the work
+folder runs. The six files of the boot set (the four of MC6, the RAM
+disk and its trust cache, mode 0400, in a folder of mode 0700), the runs
+with their dumps, the tools and the scratch diff stay under
+`/home/vmlab/src/stc/b2756`. The two new files were taken from the
+restore image in `/home/vmlab/apple-assets` on helios and went nowhere
+else.
+
+The tools are those of `b2755` and two additions: `klines.py` (the three
+trust cache lines of the kernel's log, taken only when a line is exactly
+one of the three forms with its printed number and holds no `%`, and
+counts of lines that name a memory device or a root) and a check in
+`mboot.py` that compares three parts of the region in the guest's RAM
+with the image by digest and prints the command line of the boot
+arguments, which is ours.
+
+What left helios: the names of the manifest's keys and of the files, the
+sizes and counts above, vmlab-hv's own log lines, the counts and times
+of the runs, the first line of each panic with its address masked, the
+three trust cache lines that MC6d quoted, and three results of a digest
+comparison. No byte, string or listing of the RAM disk or of its trust
+cache was printed. No identity value was read.
+
+## Questions for the operator (MC6u)
+
+- **Q29. Where the setting is offered.** It is in vmlab-hv's machine
+  description only. A lab's `macos-m1` machine cannot choose it: the
+  template's boot set (`template/macos.rs`) takes four files, not six.
+  Recommended: leave it so until a boot reaches the root step, then let
+  MC11 (MS4) decide whether the template build takes the two files or
+  the composed disk of B6b comes first.
+- **Q30. The order of #2754 and this card on `next`.** They merge with
+  each other without a conflict. No decision is needed. It is named
+  because the card asked to say what is shared.
+
+## Sources read (MC6u)
+
+`DESIGN.md` (S6 B1 and B6a, L2, V3a, MS4, MN19, BD3) and `MC6-REPORT.md`
+(MC6d, MC6t) of this repo, the code of the boot stage
+(`kernel_collection.rs`, `boot_set.rs`, `im4p.rs`, `trust_cache.rs`,
+`apple.rs`). T3, the XNU source at `xnu-8796.141.3`, for facts only:
+`iokit/bsddev/IOKitBSDInit.cpp` (`IOFindBSDRoot`, `IORamDiskBSDRoot`),
+`bsd/dev/memdev.c` (`mdevadd`, `mdevlookup`), `bsd/kern/bsd_init.c`
+(`bsd_rooted_ramdisk` and the root's authentication),
+`osfmk/arm64/arm_vm_init.c` (the range between the kernel image and
+`top_of_kernel_data`) and `bsd/kern/kern_trustcache.c`. T2, m1n1:
+`proxyclient/m1n1/hv/__init__.py` (no RAM disk in its loader). T1:
+`docs/fw/boot.md` as MC6d cites it (nothing of a RAM disk). The manifest
+of the 13.5 restore image on helios, by the names of its keys and files.
+Nothing was copied.

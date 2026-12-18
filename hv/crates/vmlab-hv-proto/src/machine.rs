@@ -387,6 +387,22 @@ pub enum Accel {
     Tcg,
 }
 
+/// The RAM disk that a macOS kernel collection takes as its root (phase
+/// macos-m1, B6a, B1): the disk image of the restore image's installer
+/// system, with the trust cache of that image. The boot stage unwraps both
+/// (L2a), loads the image as the region that `/chosen/memory-map` names
+/// `RAMDisk`, puts this trust cache in the trust cache region in place of
+/// `trust_cache`, and asks the kernel for the root `md0` on the command
+/// line (`rd=md0`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppleRootRamDisk {
+    /// The disk image: an Image4 payload, not packed or packed with LZFSE.
+    pub image: PathBuf,
+    /// The static trust cache of that image: an Image4 payload.
+    pub trust_cache: PathBuf,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Boot {
@@ -435,6 +451,10 @@ pub enum Boot {
         /// is vmlab-hv's own, with a line that names the access.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         stop_at_unknown: bool,
+        /// The root as a RAM disk (phase macos-m1, B6a). Without it, the
+        /// default, the boot stage loads no RAM disk.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root_ramdisk: Option<AppleRootRamDisk>,
         /// The command line of the boot arguments.
         #[serde(default)]
         cmdline: String,

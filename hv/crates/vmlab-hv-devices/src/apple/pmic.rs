@@ -29,6 +29,46 @@
 //!   keeps, and the counter goes on with the host's time across a
 //!   restore. Where the real counter starts and what offset a new machine
 //!   has: mark D.
+//!
+//! Card #2755 (phase macos-m1, MC6t) adds the PMU as the tree of macOS
+//! names it: `/arm-io/nub-spmi/spmi-pmu`, compatible `pmu,spmi` and
+//! `pmu,sera`, `reg` slave 0xf, the same slave. Its `info-` properties
+//! name registers, and their values here are values of ours, read on the
+//! J293: `info-rtc` ([`RTC_COUNTER`]), `info-rtc_alarm_ctrl`
+//! ([`RTC_ALARM_CTRL`]) with `info-rtc_alarm_ctrl_en_mask`
+//! ([`RTC_ALARM_ENABLE`]), `info-rtc_alarm_offset` ([`RTC_ALARM`]),
+//! `info-rtc_alarm_event` ([`RTC_ALARM_EVENT`]),
+//! `info-rtc_irq_mask_offset` ([`RTC_IRQ_MASK`]), `info-pm_setting`
+//! ([`PM_SETTING`], the place of the Linux cell), `info-clock_offset` and
+//! `info-rtc_scrpad` ([`RTC_OFFSET`] and [`RTC_BYTES`], the place and the
+//! size of the Linux cell), `info-leg_scrpad` ([`LEG_SCRPAD`], one below
+//! the Linux cell of the boot stage, and m1n1's `hw/pmu.py` clears the
+//! error counts at +2 of it, the Linux cell [`PANIC_COUNT`]),
+//! `info-scrpad` ([`SCRPAD`]), `info-scrpad_socd` (the Linux cell
+//! [`SOCD`]) and `info-fault_log` ([`FAULT_LOG`]). No public text
+//! describes the RTC's registers on the bus: Linux reads the counter
+//! through the SMC. So what they do here is mark D, and to be checked
+//! against a trace of the kernel's driver when it reaches them:
+//!
+//! - The registers of the counter read the RTC counter, the same 48 bits
+//!   at 32768 Hz that the SMC gives as `CLKM`, the lowest byte first: the
+//!   6 registers lie between `info-rtc` and `info-rtc_alarm_offset`, and
+//!   the sum with the 6 bytes of the offset is the time, as
+//!   `rtc-macsmc.c` has it. A read of the first register takes the
+//!   counter, and a read of another of the 6 gives a byte of the value
+//!   last taken, so a driver that reads them from the lowest on, in one
+//!   command or byte by byte, gets one value. A write of the counter is
+//!   dropped: a guest sets its clock by the offset, which is kept.
+//! - The alarm's registers (the control, the 4 bytes of the alarm, the
+//!   event, the interrupt mask) keep what is written. The alarm never
+//!   fires: no text gives its unit or what the event register holds, and
+//!   no slave of the model triggers a line of the bus.
+//! - A register that no text and no property of the tree names
+//!   ([`described`]; the 32 registers of the bus's basic forms count as
+//!   named and keep what is written) reads 0 and drops a write, as a
+//!   register of the controller with no model does, and the slave still
+//!   acknowledges. The first read and the first write of each such
+//!   register are logged, up to [`LOG_LIMIT`] lines.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -54,6 +94,63 @@ pub const SOCD: u16 = 0xab00;
 pub const PM_SETTING: u16 = 0xd001;
 pub const RTC_OFFSET: u16 = 0xd100;
 pub const RTC_BYTES: usize = 6;
+
+// The registers that the `info-` properties of `spmi-pmu` name (card
+// #2755): values of ours, read on the J293.
+
+/// `info-leg_scrpad`. The tree gives no size: the model takes the 16
+/// registers that the Linux cells span (mark D).
+pub const LEG_SCRPAD: u16 = 0x9f00;
+pub const LEG_SCRPAD_SIZE: u16 = 0x10;
+/// `info-scrpad`, with its size. The cells of the fault shadow and of
+/// [`SOCD`] are inside it.
+pub const SCRPAD: u16 = 0xa000;
+pub const SCRPAD_SIZE: u16 = 0x1000;
+/// `info-rtc_alarm_ctrl`, and the enable bit of
+/// `info-rtc_alarm_ctrl_en_mask`.
+pub const RTC_ALARM_CTRL: u16 = 0xd000;
+pub const RTC_ALARM_ENABLE: u8 = 0x40;
+/// `info-rtc`: the first of the [`RTC_BYTES`] registers of the counter.
+pub const RTC_COUNTER: u16 = 0xd002;
+/// `info-rtc_alarm_offset`: the alarm, up to the event register.
+pub const RTC_ALARM: u16 = 0xd008;
+pub const RTC_ALARM_BYTES: usize = 4;
+/// `info-rtc_alarm_event`.
+pub const RTC_ALARM_EVENT: u16 = 0xd00c;
+/// `info-rtc_irq_mask_offset`.
+pub const RTC_IRQ_MASK: u16 = 0xd00e;
+/// `info-fault_log`, with its size.
+pub const FAULT_LOG: u16 = 0xd200;
+pub const FAULT_LOG_SIZE: u16 = 4;
+
+/// The registers that the basic forms of the bus address (a register
+/// write, a register read, the zero write: 5 bits of address). They keep
+/// what is written, as before card #2755: the bus defines them for every
+/// slave, and no text says what the PMU has there (mark D).
+pub const BASIC_REGISTERS: u16 = 0x20;
+
+/// The most lines that the accesses of registers with no description log.
+pub const LOG_LIMIT: usize = 64;
+
+/// Whether a text or a property of the tree names the register at
+/// `address`: the cells of the Linux node, the registers and areas of the
+/// `info-` properties above, and the [`BASIC_REGISTERS`].
+pub fn described(address: u16) -> bool {
+    let within = |base: u16, size: u16| (base..base + size).contains(&address);
+    within(0, BASIC_REGISTERS)
+        || within(LEG_SCRPAD, LEG_SCRPAD_SIZE)
+        || within(SCRPAD, SCRPAD_SIZE)
+        || within(RTC_ALARM_CTRL, RTC_ALARM_EVENT - RTC_ALARM_CTRL + 1)
+        || address == RTC_IRQ_MASK
+        || within(RTC_OFFSET, RTC_BYTES as u16)
+        || within(FAULT_LOG, FAULT_LOG_SIZE)
+}
+
+/// Which of the counter's registers `address` is, if it is one.
+fn counter_byte(address: u16) -> Option<usize> {
+    let byte = usize::from(address.checked_sub(RTC_COUNTER)?);
+    (byte < RTC_BYTES).then_some(byte)
+}
 
 /// The boot stages of `macsmc-reboot.c`.
 pub const BOOT_STAGE_SHUTDOWN: u8 = 0x00;
@@ -90,6 +187,11 @@ pub struct Pmic {
     state: State,
     clock: Clock,
     id: String,
+    /// The counter as the last read from its first register took it.
+    latched: Option<u64>,
+    /// The registers with no description whose first read or write was
+    /// logged.
+    logged: std::collections::BTreeSet<(u16, bool)>,
 }
 
 impl Pmic {
@@ -100,6 +202,8 @@ impl Pmic {
             state: State::default(),
             clock,
             id: id.into(),
+            latched: None,
+            logged: Default::default(),
         };
         let offset = (RTC_EPOCH << RTC_SEC_SHIFT).to_le_bytes();
         pmic.write(RTC_OFFSET, &offset[..RTC_BYTES]);
@@ -133,6 +237,80 @@ impl Pmic {
                 self.state.registers.insert(at, *byte);
             }
         }
+    }
+
+    /// The first accesses of registers with no description are logged, up
+    /// to [`LOG_LIMIT`] lines.
+    fn undescribed(&mut self, address: u16, write: bool) {
+        if self.logged.len() < LOG_LIMIT && self.logged.insert((address, write)) {
+            log::info!(
+                "{}: the guest {} the register {address:#x}, which no text describes: it \
+                 reads 0 and a write is dropped{}",
+                self.id,
+                if write { "writes" } else { "reads" },
+                if self.logged.len() == LOG_LIMIT {
+                    ". Further registers are not logged"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
+
+    /// A read of `len` registers from `address` on by a command of the
+    /// bus: the counter's registers give the RTC counter, a register with
+    /// a description what it holds, and any other 0.
+    pub fn bus_read(&mut self, address: u16, len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|n| {
+                let at = address.wrapping_add(n as u16);
+                if let Some(byte) = counter_byte(at) {
+                    // A read of the first register, or one with nothing
+                    // latched, takes the counter.
+                    let counter = match self.latched {
+                        Some(counter) if byte != 0 => counter,
+                        _ => self.rtc_counter(),
+                    };
+                    self.latched = Some(counter);
+                    counter.to_le_bytes()[byte]
+                } else if described(at) {
+                    self.register(at)
+                } else {
+                    self.undescribed(at, false);
+                    0
+                }
+            })
+            .collect()
+    }
+
+    /// A write of `bytes` from `address` on by a command of the bus: a
+    /// register with a description keeps its byte, the counter's registers
+    /// and any other drop it.
+    pub fn bus_write(&mut self, address: u16, bytes: &[u8]) {
+        for (n, byte) in bytes.iter().enumerate() {
+            let at = address.wrapping_add(n as u16);
+            if counter_byte(at).is_some() {
+                if self.logged.insert((at, true)) {
+                    log::info!(
+                        "{}: the guest writes the RTC counter's register {at:#x}: the write \
+                         is dropped, the clock is set by the offset",
+                        self.id
+                    );
+                }
+            } else if described(at) {
+                self.write(at, &[*byte]);
+            } else {
+                self.undescribed(at, true);
+            }
+        }
+    }
+
+    /// The alarm, as the guest left it: whether its enable bit is set, and
+    /// the bytes of the alarm register.
+    pub fn rtc_alarm(&self) -> (bool, [u8; RTC_ALARM_BYTES]) {
+        let mut alarm = [0; RTC_ALARM_BYTES];
+        alarm.copy_from_slice(&self.read(RTC_ALARM, RTC_ALARM_BYTES));
+        (self.register(RTC_ALARM_CTRL) & RTC_ALARM_ENABLE != 0, alarm)
     }
 
     /// The boot stage of vmlab-hv starts the machine.

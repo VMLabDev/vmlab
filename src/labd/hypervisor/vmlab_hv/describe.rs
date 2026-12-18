@@ -13,8 +13,9 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use vmlab_hv_proto::MachineDescription;
+use vmlab_hv_proto::machine::AppleRootRamDisk;
 use vmlab_hv_proto::machine::{
     Accel, AppleSmc, Arch, Audio, AudioDevice, Boot, ComPort, CpuPolicy, Disk, DiskBus, DiskFormat,
     Display, DisplayDevice, FirmwareKind, FsShare, FwCfgFile, FwCfgSource, GpuMode, HyperV,
@@ -347,6 +348,12 @@ pub(crate) fn vm(
     roms: &HostRoms,
 ) -> Result<MachineDescription> {
     let name = &resolved.name;
+    if resolved.root_ramdisk.is_some()
+        && (paths.macos_boot.is_none()
+            || !crate::config::model::is_macos_m1(resolved.board, resolved.profile.as_deref()))
+    {
+        bail!("vm \"{name}\": root_ramdisk requires a macos-m1 template with a boot set");
+    }
     if let Some(board) = resolved.board {
         return board_machine(lab, resolved, board, paths, accel);
     }
@@ -1373,12 +1380,42 @@ fn macos_boot(
             names.join(", ")
         );
     }
+    let root_ramdisk = if let Some(root) = &resolved.root_ramdisk {
+        let dir = set
+            .kernelcache
+            .parent()
+            .context("missing macOS boot set directory")?
+            .canonicalize()
+            .with_context(|| format!("vm \"{name}\": cannot resolve the boot set directory"))?;
+        let file = |field: &str, path: &Path| -> Result<PathBuf> {
+            let label = format!("vm \"{name}\": root_ramdisk {field} {}", path.display());
+            let target = dir
+                .join(path)
+                .canonicalize()
+                .with_context(|| format!("{label} cannot be resolved in {}", dir.display()))?;
+            if path.is_absolute() || !target.starts_with(&dir) {
+                bail!("{label} must be inside the boot set directory");
+            }
+            if !target.is_file() {
+                bail!("{label} is not a regular file");
+            }
+            std::fs::File::open(&target).with_context(|| format!("{label} is not readable"))?;
+            Ok(target)
+        };
+        Some(AppleRootRamDisk {
+            image: file("image", &root.image)?,
+            trust_cache: file("trust_cache", &root.trust_cache)?,
+        })
+    } else {
+        None
+    };
     Ok(Boot::AppleKernelCollection {
         kernelcache: set.kernelcache.clone(),
         trust_cache: set.trust_cache.clone(),
         sep_firmware: set.sep_firmware.clone(),
         device_tree: Some(set.device_tree.clone()),
         stop_at_unknown: false,
+        root_ramdisk,
         cmdline: String::new(),
     })
 }
@@ -2370,6 +2407,47 @@ mod tests {
         }
     }
 
+    #[test]
+    fn root_ramdisk_files_must_be_readable_inside_the_template_boot_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let boot = dir.path().join("boot");
+        std::fs::create_dir(&boot).unwrap();
+        let set = crate::template::macos::BootSet::in_dir(&boot);
+        for file in set.missing() {
+            std::fs::write(file, b"made up").unwrap();
+        }
+        let r = aarch64(
+            r#"profile = "macos-m1" board = "j274"
+               root_ramdisk { image = "test.img" trust_cache = "test.cache" }"#,
+        );
+        let paths = VmPaths {
+            macos_boot: Some(set),
+            ..vm_paths()
+        };
+        let describe = || vm("l", &r, &paths, QemuAccel::Tcg, &roms());
+        let image = boot.join("test.img");
+        let trust_cache = boot.join("test.cache");
+        let err = describe().unwrap_err().to_string();
+        assert!(err.contains("root_ramdisk image"), "{err}");
+        std::fs::write(&image, b"fake disk").unwrap();
+        std::fs::create_dir(&trust_cache).unwrap();
+        let err = describe().unwrap_err().to_string();
+        assert!(err.contains("root_ramdisk trust_cache"), "{err}");
+        std::fs::remove_dir(&trust_cache).unwrap();
+
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, b"outside").unwrap();
+        std::os::unix::fs::symlink(&outside, &trust_cache).unwrap();
+        let err = describe().unwrap_err().to_string();
+        assert!(err.contains("inside the boot set"), "{err}");
+        std::fs::remove_file(&trust_cache).unwrap();
+        std::fs::write(&trust_cache, b"fake cache").unwrap();
+        let Boot::AppleKernelCollection { root_ramdisk, .. } = describe().unwrap().boot else {
+            panic!("expected a kernel collection")
+        };
+        assert_eq!(root_ramdisk, Some(AppleRootRamDisk { image, trust_cache }));
+    }
+
     /// Phase macos-m1, A1, A5, A6, A7: a j274 VM on the `macos-m1` profile
     /// boots the macOS boot set of its template through vmlab-hv's boot
     /// stage, on eight cores and 8 GiB, the agent on the second serial port.
@@ -2404,6 +2482,7 @@ mod tests {
                 sep_firmware: set.sep_firmware.clone(),
                 device_tree: Some(set.device_tree.clone()),
                 stop_at_unknown: false,
+                root_ramdisk: None,
                 cmdline: String::new(),
             }
         );

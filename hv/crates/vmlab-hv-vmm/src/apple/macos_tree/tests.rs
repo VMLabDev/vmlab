@@ -549,7 +549,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     // V3h, V3k and V3m are the zeros of a template that no row names.
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
-        "V3q", "V3r", "V3s",
+        "V3q", "V3r", "V3s", "V3t",
     ]
     .into_iter()
     .collect();
@@ -998,6 +998,161 @@ fn the_power_managers_node_gets_the_board_and_the_halves_of_the_chip_revision() 
     let rows: Vec<&Fill> = FILLS.iter().filter(|fill| fill.code == "V3s").collect();
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().all(|fill| fill.node == "/arm-io/pmgr"));
+}
+
+/// The 32-bit words of a property.
+fn words(bytes: &[u8]) -> Vec<u32> {
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|word| u32::from_le_bytes(*word))
+        .collect()
+}
+
+#[test]
+fn the_power_managers_node_gets_the_four_tables_of_operating_points() {
+    // V3t (card #2744). A made-up tree with a power manager that has none
+    // of the four tables, as the file of a restore image.
+    let mut tree = made_up_tree();
+    {
+        let arm_io = tree.root.at_mut("/arm-io").unwrap();
+        if arm_io.at("pmgr").is_none() {
+            arm_io.children.push(Node::new("pmgr"));
+        }
+    }
+    let filled = fill(&tree, &inputs()).unwrap();
+    let out = &filled.tree;
+    // The E cluster: the five operating points of Linux's `t8103.dtsi`,
+    // each a period (65 536 000 by the MHz, the form read on the J293) and
+    // a voltage in mV of our rule.
+    assert_eq!(
+        words(property(out, "/arm-io/pmgr", "voltage-states1")),
+        [
+            109_226, 575, 67_423, 621, 49_201, 666, 38_460, 713, 31_751, 758
+        ]
+    );
+    // The P cluster: fifteen, from 600 MHz to 3204 MHz.
+    let p = words(property(out, "/arm-io/pmgr", "voltage-states5"));
+    assert_eq!(p.len(), 30);
+    assert_eq!(p[..4], [109_226, 575, 79_149, 603]);
+    assert_eq!(p[28..], [20_454, 900]);
+    // Table 8: twelve frequencies in Hz, each with a word of all ones.
+    let t8 = words(property(out, "/arm-io/pmgr", "voltage-states8"));
+    assert_eq!(t8.len(), 24);
+    assert_eq!(t8[..4], [432_000_000, u32::MAX, 492_000_000, u32::MAX]);
+    assert_eq!(t8[22..], [1_464_000_000, u32::MAX]);
+    // Table 11: three entries of the number 1 and a voltage of ours.
+    assert_eq!(
+        words(property(out, "/arm-io/pmgr", "voltage-states11")),
+        [1, 600, 1, 700, 1, 800]
+    );
+    let rows: Vec<_> = filled
+        .written
+        .iter()
+        .filter(|(_, _, code)| *code == "V3t")
+        .map(|(at, name, _)| (at.as_str(), name.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("/arm-io/pmgr", "voltage-states1"),
+            ("/arm-io/pmgr", "voltage-states5"),
+            ("/arm-io/pmgr", "voltage-states8"),
+            ("/arm-io/pmgr", "voltage-states11"),
+        ]
+    );
+
+    // A table that the user's tree has stays as it is, and the three
+    // others are written.
+    let mut own = tree.clone();
+    own.root
+        .at_mut("/arm-io/pmgr")
+        .unwrap()
+        .set("voltage-states5", vec![7; 16]);
+    let filled = fill(&own, &inputs()).unwrap();
+    assert_eq!(
+        property(&filled.tree, "/arm-io/pmgr", "voltage-states5"),
+        [7; 16]
+    );
+    assert_eq!(
+        filled
+            .written
+            .iter()
+            .filter(|(_, _, code)| *code == "V3t")
+            .count(),
+        3
+    );
+
+    // A tree with no power manager gets no table, on any node.
+    let mut none = made_up_tree();
+    none.root
+        .at_mut("/arm-io")
+        .unwrap()
+        .children
+        .retain(|node| node.name() != Some("pmgr"));
+    let filled = fill(&none, &inputs()).unwrap();
+    assert!(!filled.written.iter().any(|(_, _, code)| *code == "V3t"));
+}
+
+#[test]
+fn every_table_of_operating_points_has_the_form_that_the_kext_takes() {
+    // By the tables themselves (cards #2744 and #2754): entries of two
+    // words in the table's form, at least one entry, and the frequencies
+    // and the voltages rising.
+    assert_eq!(
+        VOLTAGE_STATES.map(|table| (table.name, table.form, table.mhz.len())),
+        [
+            ("voltage-states1", VoltageForm::Period, 5),
+            ("voltage-states5", VoltageForm::Period, 15),
+            ("voltage-states8", VoltageForm::Hertz, 12),
+            ("voltage-states11", VoltageForm::Level, 3),
+        ]
+    );
+    for table in &VOLTAGE_STATES {
+        let words = words(&voltage_states(table));
+        assert_eq!(words.len(), 2 * table.mhz.len(), "{}", table.name);
+        assert!(!words.is_empty(), "{}: a table of no entry", table.name);
+        assert!(table.mhz.windows(2).all(|pair| pair[0] < pair[1]));
+        for (entry, mhz) in words.chunks(2).zip(table.mhz) {
+            match table.form {
+                VoltageForm::Period => {
+                    // The period times the frequency is 65 536 000, less
+                    // what the division drops.
+                    let product = u64::from(entry[0]) * u64::from(*mhz);
+                    assert!(product <= 65_536_000 && 65_536_000 - product < u64::from(*mhz));
+                    assert_eq!(entry[1], voltage_of_ours(*mhz));
+                }
+                VoltageForm::Hertz => {
+                    assert_eq!(u64::from(entry[0]), u64::from(*mhz) * 1_000_000);
+                    assert_eq!(entry[1], u32::MAX);
+                }
+                VoltageForm::Level => {
+                    assert_eq!(entry[0], 1);
+                    assert_eq!(entry[1], voltage_of_ours(*mhz));
+                }
+            }
+        }
+        if table.form != VoltageForm::Hertz {
+            let volts: Vec<u32> = words.chunks(2).map(|entry| entry[1]).collect();
+            assert!(volts.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(volts.iter().all(|volt| (500..1000).contains(volt)));
+        }
+    }
+    // The clusters: both from 600 MHz (T4, `t8103.dtsi`).
+    assert_eq!(VOLTAGE_STATES[0].mhz[0], VOLTAGE_STATES[1].mhz[0]);
+    assert_eq!(period_of(600), 109_226);
+    // The rule of the voltages: ours.
+    assert_eq!(voltage_of_ours(600), 575);
+    assert_eq!(voltage_of_ours(3204), 900);
+    // One row for each table, all on the power manager's node.
+    let rows: Vec<&Fill> = FILLS.iter().filter(|fill| fill.code == "V3t").collect();
+    assert_eq!(rows.len(), VOLTAGE_STATES.len());
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(row.node, "/arm-io/pmgr");
+        assert_eq!(row.property, VOLTAGE_STATES[index].name);
+        assert_eq!(row.source, Source::VoltageStates(index));
+    }
 }
 
 #[test]

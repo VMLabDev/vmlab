@@ -454,3 +454,112 @@ fn a_snapshot_keeps_the_interrupt_areas_and_one_from_before_them_restores() {
     assert!(!line.0.load(Ordering::SeqCst));
     assert_eq!(restored.read_register(REPLY), 5);
 }
+
+/// Card #2755 (MC6t): the PMU's RTC on made-up commands. The counter at
+/// the registers that the tree of macOS names (`info-rtc`) and the offset
+/// (`info-clock_offset`) are the time of the controller's clock, a write
+/// of the offset is kept and moves the time, and a write of the counter is
+/// acknowledged and dropped.
+#[test]
+fn the_pmu_gives_the_rtc_counter_and_keeps_the_offset_on_made_up_commands() {
+    let (mut spmi, pmic) = controller();
+    let word = |bytes: &[u8]| {
+        let mut wide = [0u8; 8];
+        wide[..bytes.len()].copy_from_slice(bytes);
+        u64::from_le_bytes(wide)
+    };
+    let mask = (1u64 << 48) - 1;
+    // One extended read of the 6 registers, with a parity bit for each.
+    let (reply, counter) = read(&mut spmi, OPC_EXT_READL, pmic::SID, pmic::RTC_COUNTER, 6);
+    assert_eq!(reply >> 16, 0b11_1111);
+    assert_eq!(word(&counter), pmic.lock().rtc_counter());
+    let (_, offset) = read(&mut spmi, OPC_EXT_READL, pmic::SID, pmic::RTC_OFFSET, 6);
+    let seconds = |counter: &[u8], offset: &[u8]| {
+        ((word(counter).wrapping_add(word(offset))) & mask) >> pmic::RTC_SEC_SHIFT
+    };
+    assert_eq!(seconds(&counter, &offset), 1_800_000_000);
+    // The same bytes one register at a time, by the extended read of one
+    // byte.
+    let bytes: Vec<u8> = (0..6)
+        .flat_map(|n| read(&mut spmi, OPC_EXT_READ, pmic::SID, pmic::RTC_COUNTER + n, 1).1)
+        .collect();
+    assert_eq!(bytes, counter);
+    // The guest sets its clock a day forward: the offset, 6 bytes in two
+    // words of data.
+    let ahead = (word(&offset) + (86_400 << pmic::RTC_SEC_SHIFT)) & mask;
+    let reply = write(
+        &mut spmi,
+        OPC_EXT_WRITEL,
+        pmic::SID,
+        pmic::RTC_OFFSET,
+        &ahead.to_le_bytes()[..6],
+    );
+    assert_ne!(reply & REPLY_ACK, 0);
+    let (_, kept) = read(&mut spmi, OPC_EXT_READL, pmic::SID, pmic::RTC_OFFSET, 6);
+    assert_eq!(word(&kept), ahead);
+    assert_eq!(seconds(&counter, &kept), 1_800_086_400);
+    assert_eq!(pmic.lock().rtc_seconds(), 1_800_086_400);
+    // A write of the counter is acknowledged and changes nothing.
+    let reply = write(
+        &mut spmi,
+        OPC_EXT_WRITEL,
+        pmic::SID,
+        pmic::RTC_COUNTER,
+        &[0xff; 6],
+    );
+    assert_ne!(reply & REPLY_ACK, 0);
+    let (_, after) = read(&mut spmi, OPC_EXT_READL, pmic::SID, pmic::RTC_COUNTER, 6);
+    assert_eq!(after, counter);
+}
+
+/// The alarm's registers keep what a command writes, and a register of the
+/// PMU that no text describes is acknowledged, reads 0 with its parity bit
+/// and drops a write.
+#[test]
+fn the_pmu_keeps_the_alarm_registers_and_answers_zero_where_no_text_describes_one() {
+    let (spmi, pmic) = controller();
+    let (mut spmi, line) = with_line(spmi);
+    let spmi = &mut spmi;
+    write(
+        spmi,
+        OPC_EXT_WRITEL,
+        pmic::SID,
+        pmic::RTC_ALARM,
+        &[9, 8, 7, 6],
+    );
+    write(
+        spmi,
+        OPC_EXT_WRITEL,
+        pmic::SID,
+        pmic::RTC_ALARM_CTRL,
+        &[pmic::RTC_ALARM_ENABLE],
+    );
+    write(spmi, OPC_EXT_WRITEL, pmic::SID, pmic::RTC_IRQ_MASK, &[1]);
+    assert_eq!(pmic.lock().rtc_alarm(), (true, [9, 8, 7, 6]));
+    let (_, alarm) = read(spmi, OPC_EXT_READL, pmic::SID, pmic::RTC_ALARM, 4);
+    assert_eq!(alarm, vec![9, 8, 7, 6]);
+    let (_, mask) = read(spmi, OPC_EXT_READL, pmic::SID, pmic::RTC_IRQ_MASK, 1);
+    assert_eq!(mask, vec![1]);
+    let (_, event) = read(spmi, OPC_EXT_READL, pmic::SID, pmic::RTC_ALARM_EVENT, 1);
+    assert_eq!(event, vec![0], "the alarm never fires");
+    // A register with no description.
+    let reply = write(spmi, OPC_EXT_WRITEL, pmic::SID, 0x1234, &[0x77, 0x88]);
+    assert_ne!(reply & REPLY_ACK, 0, "the slave is there");
+    let (reply, data) = read(spmi, OPC_EXT_READL, pmic::SID, 0x1234, 2);
+    assert_eq!(reply >> 16, 0b11, "a parity bit for each byte");
+    assert_eq!(data, vec![0, 0]);
+    // No line of the bus's participants triggers, and no failure line of
+    // the controller: the commands had the notify bit only.
+    for index in 0..IRQ_WORDS {
+        let flags = spmi.read_register(IRQ_FLAG + 4 * index as u64);
+        assert_eq!(
+            flags,
+            if index == CONTROLLER_WORD {
+                IRQ_NOTIFY
+            } else {
+                0
+            }
+        );
+    }
+    assert!(!line.0.load(Ordering::SeqCst), "every line is masked");
+}
