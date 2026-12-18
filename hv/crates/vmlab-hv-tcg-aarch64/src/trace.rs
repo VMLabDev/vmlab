@@ -116,6 +116,13 @@ pub struct Spec {
     pub count: u32,
     /// Addresses whose stores each give a line.
     pub watch: Vec<Place>,
+    /// The third trigger (card #2739): a load that covers this place. It
+    /// finds the code that reads a known cell or a known text, where no
+    /// code address is known yet.
+    pub read: Option<Place>,
+    /// With `at` or `read`: the rings are written this many blocks after
+    /// the match, so they hold what the guest did after it.
+    pub after: u64,
 }
 
 impl Default for Spec {
@@ -132,6 +139,8 @@ impl Default for Spec {
             span: 0,
             count: 1,
             watch: Vec::new(),
+            read: None,
+            after: 0,
         }
     }
 }
@@ -143,8 +152,9 @@ impl std::str::FromStr for Spec {
     type Err = String;
 
     /// `key=value` pairs separated by commas: `blocks`, `loads`, `stores`,
-    /// `class`, `far`, `far_below`, `pc`, `at`, `span`, `count` and `watch`
-    /// (more than once). A place is a number, or `<region>+<offset>`.
+    /// `class`, `far`, `far_below`, `pc`, `at`, `span`, `count`, `read`,
+    /// `after` and `watch` (more than once). A place is a number, or
+    /// `<region>+<offset>`.
     fn from_str(text: &str) -> Result<Self, String> {
         let mut spec = Self::default();
         for part in text
@@ -181,6 +191,8 @@ impl std::str::FromStr for Spec {
                         .map_err(|_| format!("the count {value:?} is too large"))?;
                 }
                 "watch" => spec.watch.push(Place::parse(value)?),
+                "read" => spec.read = Some(Place::parse(value)?),
+                "after" => spec.after = number(value)?,
                 other => return Err(format!("the trace has no key {other:?}")),
             }
         }
@@ -210,6 +222,9 @@ pub struct Trace {
     at: u64,
     written: u32,
     watch_lines: u32,
+    /// A match of `at` or `read` whose rings are not written yet: its
+    /// head and the blocks that still have to start before they are.
+    pending: Option<(String, u64)>,
     /// The lines that the owner of the CPU writes to its log, in order.
     pub reports: Vec<String>,
 }
@@ -236,6 +251,7 @@ impl Trace {
             at: 0,
             written: 0,
             watch_lines: 0,
+            pending: None,
             reports: Vec::new(),
         }
     }
@@ -282,6 +298,20 @@ impl Trace {
         self.block += 1;
         self.at = pc;
         push(&mut self.blocks, self.spec.blocks, (self.block, pc));
+        if let Some((head, left)) = self.pending.take() {
+            if left > 1 {
+                self.pending = Some((head, left - 1));
+            } else {
+                let regions = self.regions();
+                let head = format!(
+                    "{head}, written before block #{} at {}",
+                    self.block,
+                    name_in(&regions, pc),
+                );
+                self.write(head, &regions, state);
+            }
+            return;
+        }
         if self.written >= self.spec.count {
             return;
         }
@@ -304,17 +334,38 @@ impl Trace {
             name_in(&regions, pc),
             state.context.el,
         );
-        self.write(head, &regions, state);
+        if self.spec.after > 0 {
+            self.pending = Some((head, self.spec.after));
+        } else {
+            self.write(head, &regions, state);
+        }
+    }
+
+    /// A load of the block that just ended covers the place of `read`: the
+    /// match is kept, and the next block that starts writes the rings, or
+    /// the block `after` blocks later.
+    fn read_matches(&mut self, regions: &[Region], access: &Access) {
+        self.written += 1;
+        let head = format!(
+            "trace {} of {}: block #{} at {} loads {} bytes at {}",
+            self.written,
+            self.spec.count,
+            self.block,
+            name_in(regions, self.at),
+            access.bytes,
+            name_in(regions, access.address),
+        );
+        self.pending = Some((head, self.spec.after.max(1)));
     }
 
     /// Whether the spec has the exception trigger: a part of it, or no
     /// block trigger.
     fn on_exceptions(&self) -> bool {
-        self.spec.at.is_none()
-            || self.spec.class.is_some()
+        self.spec.class.is_some()
             || self.spec.far.is_some()
             || self.spec.far_below.is_some()
             || self.spec.pc.is_some()
+            || (self.spec.at.is_none() && self.spec.read.is_none())
     }
 
     /// Move the accesses of `log` into the rings.
@@ -325,11 +376,16 @@ impl Trace {
         if log.is_empty() {
             return;
         }
-        let regions = if self.spec.watch.is_empty() {
+        let regions = if self.spec.watch.is_empty() && self.spec.read.is_none() {
             Vec::new()
         } else {
             self.regions()
         };
+        let read = self
+            .spec
+            .read
+            .as_ref()
+            .and_then(|place| place.resolve(&regions));
         let watched: Vec<u64> = self
             .spec
             .watch
@@ -360,6 +416,13 @@ impl Trace {
                 push(&mut self.stores, self.spec.stores, kept);
             } else {
                 push(&mut self.loads, self.spec.loads, kept);
+                if read.is_some_and(|address| {
+                    address.wrapping_sub(access.address) < u64::from(access.bytes)
+                }) && self.pending.is_none()
+                    && self.written < self.spec.count
+                {
+                    self.read_matches(&regions, &access);
+                }
             }
         }
     }

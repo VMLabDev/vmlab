@@ -153,7 +153,7 @@ _start:
     mov w10, #0x333
     str w10, [x9, #0x680]             // dropped: the plane is locked
     mov w10, #0x1f
-    str w10, [x9, #0x1c00]            // dropped: the cache status
+    str w10, [x9, #0x1c00]            // kept under the mask: the cache enable
     adr x0, s_amcc_lower
     ldr w1, [x9, #0x680]
     bl field

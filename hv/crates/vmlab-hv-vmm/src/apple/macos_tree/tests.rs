@@ -549,7 +549,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     // V3h, V3k and V3m are the zeros of a template that no row names.
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
-        "V3q", "V3r",
+        "V3q", "V3r", "V3s",
     ]
     .into_iter()
     .collect();
@@ -919,6 +919,86 @@ const CPU_FREQUENCIES: [&str; 6] = [
     "fixed-frequency",
     "clock-frequency",
 ];
+
+#[test]
+fn the_power_managers_node_gets_the_board_and_the_halves_of_the_chip_revision() {
+    // V3s (card #2739). A made-up tree with a power manager, a board in
+    // `/chosen` and a chip revision of our own in `/arm-io`.
+    let mut tree = made_up_tree();
+    {
+        let arm_io = tree.root.at_mut("/arm-io").unwrap();
+        arm_io.set("chip-revision", 0xb7u32.to_le_bytes().to_vec());
+        if arm_io.at("pmgr").is_none() {
+            arm_io.children.push(Node::new("pmgr"));
+        }
+    }
+    let filled = fill(&tree, &inputs()).unwrap();
+    let out = &filled.tree;
+    assert_eq!(
+        property(out, "/arm-io/pmgr", "tunableh-board-id"),
+        BOARD_ID.to_le_bytes()
+    );
+    assert_eq!(
+        property(out, "/arm-io/pmgr", "tunableh-major-rev"),
+        0xbu32.to_le_bytes()
+    );
+    assert_eq!(
+        property(out, "/arm-io/pmgr", "tunableh-minor-rev"),
+        0x7u32.to_le_bytes()
+    );
+    let rows: Vec<_> = filled
+        .written
+        .iter()
+        .filter(|(_, _, code)| *code == "V3s")
+        .map(|(at, name, _)| (at.as_str(), name.as_str()))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("/arm-io/pmgr", TUNABLE_BOARD_NAME),
+            ("/arm-io/pmgr", TUNABLE_MAJOR_NAME),
+            ("/arm-io/pmgr", TUNABLE_MINOR_NAME),
+        ]
+    );
+    // The board in `/chosen` and the revision in `/arm-io` stay as they
+    // were: the rows copy them and change neither.
+    assert_eq!(property(out, "/chosen", "board-id"), BOARD_ID.to_le_bytes());
+    assert_eq!(
+        property(out, "/arm-io", "chip-revision"),
+        0xb7u32.to_le_bytes()
+    );
+
+    // A tree with no chip revision gets the board alone, and a tree with
+    // no power manager gets none of the three, on any node.
+    let mut bare = made_up_tree();
+    {
+        let arm_io = bare.root.at_mut("/arm-io").unwrap();
+        arm_io
+            .properties
+            .retain(|(name, _)| name != "chip-revision");
+        if arm_io.at("pmgr").is_none() {
+            arm_io.children.push(Node::new("pmgr"));
+        }
+    }
+    let filled = fill(&bare, &inputs()).unwrap();
+    let pmgr = filled.tree.at("/arm-io/pmgr").unwrap();
+    assert!(pmgr.property(TUNABLE_BOARD_NAME).is_some());
+    assert!(pmgr.property(TUNABLE_MAJOR_NAME).is_none());
+    assert!(pmgr.property(TUNABLE_MINOR_NAME).is_none());
+    let mut none = made_up_tree();
+    none.root
+        .at_mut("/arm-io")
+        .unwrap()
+        .children
+        .retain(|node| node.name() != Some("pmgr"));
+    let filled = fill(&none, &inputs()).unwrap();
+    assert!(!filled.written.iter().any(|(_, _, code)| *code == "V3s"));
+
+    // By the table itself: three rows, all on the power manager's node.
+    let rows: Vec<&Fill> = FILLS.iter().filter(|fill| fill.code == "V3s").collect();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|fill| fill.node == "/arm-io/pmgr"));
+}
 
 #[test]
 fn the_cpu_that_boots_gets_the_fixed_clock_of_24_mhz_and_no_other_frequency() {
