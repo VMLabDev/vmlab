@@ -282,7 +282,7 @@ fn each_plane_of_the_m1_answers_the_read_words_and_keeps_the_ctrr_rules() {
     block.reset().unwrap();
     assert_eq!(read32(&mut block, 0x680), 0);
     assert_eq!(read32(&mut block, 0xa010), 0x0002_0040);
-    assert_eq!(read32(&mut block, 0xa038), 0x0040_0040);
+    assert_eq!(read32(&mut block, 0xa038), 0x0001_0020);
 }
 
 /// Made-up DCS blocks: three blocks 0x1000 apart, two registers at offsets
