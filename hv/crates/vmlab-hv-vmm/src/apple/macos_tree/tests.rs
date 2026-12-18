@@ -1840,17 +1840,20 @@ fn the_darts_of_the_pcie_controllers_get_the_stream_id_count_of_the_kernel() {
         .push(Node::new("dart-apciec0"));
     let filled = fill(&bare, &inputs()).unwrap();
     assert!(!filled.written.iter().any(|(_, _, code)| *code == "V3y"));
-    assert!(filled
-        .tree
-        .at("/arm-io/dart-apciec0")
-        .unwrap()
-        .property("sid-count")
-        .is_none());
+    assert!(
+        filled
+            .tree
+            .at("/arm-io/dart-apciec0")
+            .unwrap()
+            .property("sid-count")
+            .is_none()
+    );
 
     // By the table itself: two rows, the same property and source.
     let rows: Vec<&Fill> = FILLS.iter().filter(|fill| fill.code == "V3y").collect();
     assert_eq!(rows.len(), 2);
-    assert!(rows
-        .iter()
-        .all(|fill| fill.property == STREAM_ID_COUNT_NAME && fill.presence == IfPresent));
+    assert!(
+        rows.iter()
+            .all(|fill| fill.property == STREAM_ID_COUNT_NAME && fill.presence == IfPresent)
+    );
 }

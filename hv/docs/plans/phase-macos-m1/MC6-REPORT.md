@@ -6669,7 +6669,7 @@ The model (`vmlab-hv-devices`, `apple/aes.rs`, with `aes/cipher.rs`):
 Two things about `dart-sio` came out of Y2, both from the order of the
 kernel's accesses (offsets and flags only):
 
-- The kernel writes the TTBRs of streams 0, 1, 2 and 15 as 0,
+- The kernel clears the TTBRs of streams 0, 1, 2 and 15,
   invalidates all streams, sets translate in the TCRs of streams 0 to
   2, then writes a valid TTBR 0 for stream 1. It **never writes
   STREAMS_ENABLE** (+0xfc). Our DART translates a stream only when that
@@ -6804,12 +6804,12 @@ the worklog or this report:
 
 ## Questions for the operator (MC6y)
 
-- **Q35. The next card.** Recommended: one card for Y3, by the guest
+- **Q37. The next card.** Recommended: one card for Y3, by the guest
   trace on vCPU 0 during the wait (what it loads and which devices it
   polls after 113 s), together with Y4: the SPMI wait that lets the
   watchdog expire at 66.4 s. Both need the code of #2775 in `next`
   first, or the same scratch method.
-- **Q36. The keys of the hardware.** The model's are ours (R1). If a
+- **Q38. The keys of the hardware.** The model's are ours (R1). If a
   step of the restore system needs a result that only a real Mac's keys
   give, that is a design question of its own. Nothing asks for it yet.
 
