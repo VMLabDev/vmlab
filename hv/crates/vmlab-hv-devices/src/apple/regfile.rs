@@ -145,11 +145,22 @@ pub const CPUFREQ_CMD_SET: u64 = 1 << 25;
 pub const CPUFREQ_CMD_APSC_BUSY: u64 = 1 << 7;
 /// The p-state of the first field of the command.
 const CPUFREQ_CMD_PS1: u64 = 0x1f;
+/// The first word that the 13.5 kext of the power manager searches for a
+/// weight: 16 fields of 4 bits (card #2754, MC6s, a trace). No listed text
+/// names the word. m1n1's `CLUSTER_DVMR` is at +0x206b8, 0x10 above it.
+pub const CPUFREQ_WEIGHTS: u64 = 0x2_06a8;
+/// What [`CPUFREQ_WEIGHTS`] reads at reset: field n holds n. A value of
+/// ours (mark D), the value of no chip. The kext looks for the field
+/// that holds each of the numbers 0 to 6 and asserts when the E cluster
+/// has none, so the least that passes is the fields 0 to 6 in any place.
+pub const CPUFREQ_WEIGHTS_RESET: u64 = 0xfedc_ba98_7654_3210;
 
 /// One cluster's frequency control: a register file where a command with
 /// `SET` takes effect at once. The status then reads the new p-state as
 /// both its current and its target p-state, and no busy bit is ever set.
-/// The frequency of the emulated CPU does not change (H9).
+/// The frequency of the emulated CPU does not change (H9). At reset the
+/// word of the weights holds [`CPUFREQ_WEIGHTS_RESET`], and it keeps what
+/// is written.
 pub struct Cpufreq {
     file: RegisterFile,
 }
@@ -162,16 +173,17 @@ impl Default for Cpufreq {
 
 impl Cpufreq {
     pub fn new() -> Self {
-        Self {
-            file: RegisterFile::new(CPUFREQ_SIZE),
-        }
+        Self::at_reset(RegisterFile::new(CPUFREQ_SIZE))
     }
 
     /// The same, with the key of its snapshot section (card Z5).
     pub fn named(id: impl Into<String>) -> Self {
-        Self {
-            file: RegisterFile::named(CPUFREQ_SIZE, id),
-        }
+        Self::at_reset(RegisterFile::named(CPUFREQ_SIZE, id))
+    }
+
+    fn at_reset(mut file: RegisterFile) -> Self {
+        file.write_u64(CPUFREQ_WEIGHTS, CPUFREQ_WEIGHTS_RESET);
+        Self { file }
     }
 }
 
@@ -200,7 +212,9 @@ impl BusDevice for Cpufreq {
 
 impl Resettable for Cpufreq {
     fn reset(&mut self) -> Result<(), DeviceError> {
-        self.file.reset()
+        self.file.reset()?;
+        self.file.write_u64(CPUFREQ_WEIGHTS, CPUFREQ_WEIGHTS_RESET);
+        Ok(())
     }
 }
 

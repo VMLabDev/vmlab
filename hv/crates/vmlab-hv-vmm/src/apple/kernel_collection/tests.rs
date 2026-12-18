@@ -552,6 +552,50 @@ fn the_first_cpu_starts_at_the_entry_with_the_entry_state() {
     assert_eq!(state.pc() % PAGE, 0);
 }
 
+/// Card #2754 (MC6s): the kernel writes no reset address, so each CPU
+/// holds the page of the entry, locked, and the CPU start block starts a
+/// CPU there. A reset of the machine brings the addresses back.
+#[test]
+fn every_cpu_holds_the_reset_address_and_a_started_cpu_runs_from_it() {
+    use super::super::{cpu_impl, map};
+    use crate::vcpu::VcpuBackend;
+    use vmlab_hv_devices::apple::pmgr;
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path(), "apple-m1");
+    desc.vcpus = 6;
+    let assembled = super::super::assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let bus = shared.mmio_bus();
+    let read = |id: usize| {
+        let mut word = [0; 8];
+        bus.read(cpu_impl(id), &mut word);
+        u64::from_le_bytes(word)
+    };
+    let boot = read(0);
+    assert_eq!(boot & 1, 1, "locked");
+    assert_ne!(boot & !1, 0);
+    assert_eq!(boot & 0xfff & !1, 0, "a page");
+    for id in 1..6 {
+        assert_eq!(read(id), boot, "CPU {id}");
+    }
+    assert!(!virt.powered(5));
+    bus.write(
+        map::PMGR + pmgr::CPU_START + pmgr::START_CLUSTER + 4,
+        &(1u32 << 1).to_le_bytes(),
+    );
+    virt.poll(shared).unwrap();
+    assert!(virt.powered(5));
+    let crate::vcpu::VcpuState::Aarch64(state) = assembled.vcpus[5].lock().state().unwrap() else {
+        panic!("no aarch64 CPU");
+    };
+    assert_eq!(state.pc(), boot & !1);
+    bus.write(cpu_impl(5), &0u64.to_le_bytes());
+    assembled.reset().unwrap();
+    assert!(!virt.powered(5));
+    assert_eq!(read(5), boot);
+}
+
 #[test]
 fn dockchannel_socket_input_raises_the_made_up_trees_aic_line() {
     use super::super::macos_tree::testing::made_up_tree;
