@@ -2460,6 +2460,24 @@ fn macos_vm_issues(vm: &Vm, meta: Option<&TemplateMeta>) -> Vec<String> {
     let profile = effective_profile_name(vm, meta);
     let board = vm.board.or(meta.and_then(|m| m.board));
     let mut why = Vec::new();
+    if let Some(root) = &vm.root_ramdisk {
+        if !is_macos_m1(board, profile.as_deref()) {
+            why.push(format!(
+                "vm \"{name}\": root_ramdisk requires the macos-m1 profile on board j274"
+            ));
+        }
+        for (field, path) in [("image", &root.image), ("trust_cache", &root.trust_cache)] {
+            use std::path::Component;
+            if path.file_name().is_none()
+                || path.is_absolute()
+                || path.components().any(|part| part == Component::ParentDir)
+            {
+                why.push(format!(
+                    "vm \"{name}\": root_ramdisk {field} must name a file relative to the boot set directory without `..`"
+                ));
+            }
+        }
+    }
     if profile.as_deref() != Some(MACOS_M1_PROFILE) {
         return why;
     }
@@ -6619,6 +6637,42 @@ lab "l" {
         assert!(!es.iter().any(|e| e.contains("m1n1")), "{es:#?}");
     }
 
+    #[test]
+    fn root_ramdisk_requires_two_relative_files_on_macos_m1() {
+        for (fields, error) in [
+            (r#"image = "test.img""#, "trust_cache"),
+            (r#"trust_cache = "test.cache""#, "image"),
+            (r#"image = "" trust_cache = "test.cache""#, "root_ramdisk image"),
+            (
+                r#"image = "/test.img" trust_cache = "test.cache""#,
+                "root_ramdisk image",
+            ),
+            (
+                r#"image = "test.img" trust_cache = "../test.cache""#,
+                "root_ramdisk trust_cache",
+            ),
+        ] {
+            assert_any_err(
+                &format!(
+                    r#"import <vmlab.wcl>
+lab "l" {{
+  vm "mac" {{ template = "aarch64/macos" arch = "aarch64" board = "j274"
+    profile = "macos-m1" root_ramdisk {{ {fields} }}
+  }}
+}}"#
+                ),
+                error,
+            );
+        }
+        assert_err(
+            r#"import <vmlab.wcl>
+lab "l" { vm "other" { template = "x86_64/t"
+  root_ramdisk { image = "test.img" trust_cache = "test.cache" }
+} }"#,
+            "root_ramdisk requires",
+        );
+    }
+
     /// Phase macos-m1, A1 and A7: a VM on the `macos-m1` profile is macOS on
     /// the Apple M1 machine. It clones a local template and names no m1n1
     /// and no `gpu {}`; the profile needs the board; a registry template
@@ -6637,6 +6691,11 @@ lab "l" {
             )
         };
         let es = vm("aarch64/macos", "");
+        assert!(es.is_empty(), "{es:#?}");
+        let es = vm(
+            "aarch64/macos",
+            r#"root_ramdisk { image = "test.img" trust_cache = "test.cache" }"#,
+        );
         assert!(es.is_empty(), "{es:#?}");
         let es = vm("aarch64/macos", &format!(r#"m1n1 = "{}""#, m1n1.display()));
         assert!(

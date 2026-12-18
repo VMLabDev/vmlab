@@ -456,6 +456,13 @@ impl std::fmt::Display for TemplateRef {
     }
 }
 
+/// VM-selected files relative to the installed macOS boot set.
+#[derive(Debug, Clone)]
+pub struct RootRamDisk {
+    pub image: PathBuf,
+    pub trust_cache: PathBuf,
+}
+
 #[derive(Debug, Clone)]
 pub struct Vm {
     pub name: String,
@@ -520,6 +527,7 @@ pub struct Vm {
     /// `board = "j274"` machine loads (phase asahi B3, card Z15), relative
     /// to the lab root; required there and refused on every other machine.
     pub m1n1: Option<PathBuf>,
+    pub root_ramdisk: Option<RootRamDisk>,
     pub firmware: Option<Firmware>,
     /// Use edk2's native HTTP/PXE stack instead of the default external iPXE ROM.
     pub firmware_network_stack: bool,
