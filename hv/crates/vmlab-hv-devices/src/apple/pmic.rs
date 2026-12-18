@@ -309,10 +309,7 @@ impl Pmic {
     pub fn rtc_alarm(&self) -> (bool, [u8; RTC_ALARM_BYTES]) {
         let mut alarm = [0; RTC_ALARM_BYTES];
         alarm.copy_from_slice(&self.read(RTC_ALARM, RTC_ALARM_BYTES));
-        (
-            self.register(RTC_ALARM_CTRL) & RTC_ALARM_ENABLE != 0,
-            alarm,
-        )
+        (self.register(RTC_ALARM_CTRL) & RTC_ALARM_ENABLE != 0, alarm)
     }
 
     /// The boot stage of vmlab-hv starts the machine.

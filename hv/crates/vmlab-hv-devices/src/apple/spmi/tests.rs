@@ -520,7 +520,13 @@ fn the_pmu_keeps_the_alarm_registers_and_answers_zero_where_no_text_describes_on
     let (spmi, pmic) = controller();
     let (mut spmi, line) = with_line(spmi);
     let spmi = &mut spmi;
-    write(spmi, OPC_EXT_WRITEL, pmic::SID, pmic::RTC_ALARM, &[9, 8, 7, 6]);
+    write(
+        spmi,
+        OPC_EXT_WRITEL,
+        pmic::SID,
+        pmic::RTC_ALARM,
+        &[9, 8, 7, 6],
+    );
     write(
         spmi,
         OPC_EXT_WRITEL,

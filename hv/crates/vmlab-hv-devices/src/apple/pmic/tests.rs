@@ -166,7 +166,9 @@ fn the_alarm_registers_and_the_offset_keep_what_the_bus_writes() {
 fn a_register_with_no_description_reads_zero_and_drops_a_write() {
     let (clock, _) = clock(NOW);
     let mut pmic = Pmic::new("apple/pmic", clock);
-    for address in [0x0020u16, 0x9eff, 0x9f10, 0xb000, 0xd00d, 0xd00f, 0xd106, 0xd204] {
+    for address in [
+        0x0020u16, 0x9eff, 0x9f10, 0xb000, 0xd00d, 0xd00f, 0xd106, 0xd204,
+    ] {
         assert!(!described(address), "{address:#x}");
         pmic.bus_write(address, &[0xa5]);
         assert_eq!(pmic.bus_read(address, 1), vec![0], "{address:#x}");
@@ -189,10 +191,7 @@ fn a_register_with_no_description_reads_zero_and_drops_a_write() {
     }
     // A read across the end of an area: the bytes inside it, then 0.
     pmic.bus_write(RTC_OFFSET, &[1, 2, 3, 4, 5, 6, 7, 8]);
-    assert_eq!(
-        pmic.bus_read(RTC_OFFSET, 8),
-        vec![1, 2, 3, 4, 5, 6, 0, 0]
-    );
+    assert_eq!(pmic.bus_read(RTC_OFFSET, 8), vec![1, 2, 3, 4, 5, 6, 0, 0]);
     // More registers than the log's limit change nothing of the answer.
     for address in 0x100..0x100 + 2 * LOG_LIMIT as u16 {
         assert_eq!(pmic.bus_read(address, 1), vec![0]);
