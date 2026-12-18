@@ -64,10 +64,11 @@
 //! - The commands that change the power state of a slave (reset, sleep,
 //!   shutdown, wakeup) are acknowledged and do nothing (mark D: no guest
 //!   of this card sends them to the PMIC).
-//! - The interrupt areas: nine words of masks at +0x20 and nine of flags at
-//!   +0x60. Words 0 to 7 are the lines of the bus's participants, which
-//!   keep their mask and which no slave of the model triggers. Word 8 is
-//!   the controller's: notify (bit 0) after a command with bit 15 whose
+//! - The interrupt areas: seven words of masks at +0x20 and seven of flags
+//!   at +0x60. Words 0 to 5 are the lines of the bus's participants, which
+//!   keep their mask and which no slave of the model triggers. Word 6 is
+//!   the controller's (card #2778: where the ADT of the M1 has its lines,
+//!   see [`CONTROLLER_LINE`]): notify (bit 0) after a command with bit 15 whose
 //!   reply is in the FIFO, the two read failure lines (bits 6 and 11)
 //!   after a read with a parity failure, the acknowledge failure line
 //!   (bit 7) after another command that no slave acknowledged, and the
@@ -77,7 +78,7 @@
 //!   (T1 lists the bits that can be set for the third generation only).
 //! - A write of bit 0 of the action register at +0xa4 empties both FIFOs.
 //! - `CONFIG1`, the cursors and the peek registers of T1 (+0xa0, +0xb0 to
-//!   +0xbc), the words of the areas after the ninth, and the two other
+//!   +0xbc), the words of the areas after the seventh, and the two other
 //!   `reg` entries of the ADT's node have no model: no guest of this card
 //!   accesses them (D7). A register with no model reads 0 and drops a
 //!   write, and the first access of each kind is logged.
@@ -120,12 +121,30 @@ pub const RX_DEPTH: usize = 64;
 /// The interrupt areas (T1, "Interrupts"): a word of the mask area has a
 /// bit set for each line that reaches the AIC, a word of the flag area has
 /// a bit set for each line that triggered, and a write of 1 clears a flag.
-/// Words 0 to 7 are the 256 lines of the bus's participants, word
-/// [`CONTROLLER_WORD`] the lines of the controller.
+/// The words before [`CONTROLLER_WORD`] are the lines of the bus's
+/// participants, word [`CONTROLLER_WORD`] the lines of the controller.
+///
+/// Card #2778 (phase macos-m1, MC6z): on the first generation the
+/// controller's word is the seventh, not the ninth of T1 and T2, which
+/// describe a later generation. Source (mark TR): the ADT of the M1. Each
+/// of its three controllers is its own interrupt parent, and the entries
+/// of its `interrupts` that have itself as their parent are the line
+/// [`CONTROLLER_LINE`] and lines of the 31 after it, the first of them the
+/// first entry (read in the J274's tree and in the J293's registry). So
+/// the lines of the controller start at 192: six words of bus lines, then
+/// the controller's. The kernel of macOS unmasks its lines there and
+/// waits for the notify line after each command: with the word at the
+/// ninth place each command ran into the kernel's timeout of two seconds.
 pub const IRQ_MASK: u64 = 0x20;
 pub const IRQ_FLAG: u64 = 0x60;
-pub const IRQ_WORDS: usize = 9;
-pub const CONTROLLER_WORD: usize = 8;
+/// The first line of the controller in the numbers of its own interrupt
+/// domain, as the ADT names it.
+pub const CONTROLLER_LINE: usize = 192;
+pub const CONTROLLER_WORD: usize = CONTROLLER_LINE / 32;
+pub const IRQ_WORDS: usize = CONTROLLER_WORD + 1;
+/// The words that the state keeps for each area: a snapshot from before
+/// card #2778 has nine.
+const STATE_WORDS: usize = 9;
 
 /// The lines of the controller, bits of word [`CONTROLLER_WORD`].
 /// A command with [`CMD_NOTIFY`] completed and its reply is in the receive
@@ -222,9 +241,9 @@ struct State {
     /// The mask and the flag areas. A snapshot from before card #2738 has
     /// none: all lines masked, none triggered.
     #[serde(default)]
-    mask: [u32; IRQ_WORDS],
+    mask: [u32; STATE_WORDS],
     #[serde(default)]
-    flag: [u32; IRQ_WORDS],
+    flag: [u32; STATE_WORDS],
 }
 
 /// The SPMI controller, with the PMIC on its bus or with no slave.
@@ -553,10 +572,56 @@ impl Snapshot for SpmiController {
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
         let mut state: State = super::load_json(&self.id, state)?;
         state.rx.truncate(RX_DEPTH);
+        // A snapshot from before card #2778 had the controller's lines in
+        // the ninth word: nothing waits on them there now, so the words
+        // past the controller's are dropped.
+        state.mask[IRQ_WORDS..].fill(0);
+        state.flag[IRQ_WORDS..].fill(0);
         self.state = state;
         self.update_irq();
         Ok(())
     }
+}
+
+/// The size of the second `reg` block of a controller's node in the ADT.
+pub const QUEUE2_SIZE: u64 = 0x100;
+
+/// The second `reg` block of an SPMI controller's node in the ADT of the
+/// M1 (card #2778, phase macos-m1, MC6z): a second queue of the
+/// controller, which holds nothing here.
+///
+/// No public text describes the block. What is known (mark D, inferred):
+/// the node's `queue-depth` has two words, one for each queue. After a
+/// command that no slave acknowledged, the kernel of macOS reads +0x0 and
+/// +0x8 of the block in turn for as long as bit 24 of +0x0 is clear: the
+/// status and the reply register of the first block, [`STATUS`] and
+/// [`REPLY`], with [`STATUS_RX_EMPTY`]. With no device there both read 0,
+/// and the kernel's thread never left the loop.
+///
+/// The model: the status says that both FIFOs are empty, every other
+/// register reads 0, and a write is dropped. It has no state.
+#[derive(Default)]
+pub struct SecondQueue;
+
+impl SecondQueue {
+    pub fn read_register(&self, offset: u64) -> u32 {
+        match offset {
+            STATUS => STATUS_RX_EMPTY | STATUS_TX_EMPTY,
+            _ => 0,
+        }
+    }
+}
+
+impl BusDevice for SecondQueue {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        let value = self.read_register(offset & !3).to_le_bytes();
+        let from = (offset & 3) as usize;
+        for (index, byte) in data.iter_mut().enumerate() {
+            *byte = value.get(from + index).copied().unwrap_or(0);
+        }
+    }
+
+    fn write(&mut self, _offset: u64, _data: &[u8]) {}
 }
 
 #[cfg(test)]

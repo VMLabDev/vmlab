@@ -579,6 +579,52 @@ pub enum Block {
     Port(usize),
 }
 
+/// The size of a port's LTSSM block: its `reg` entry in the ADT of the M1.
+pub const LTSSM_SIZE: u64 = 0x1000;
+/// The status of the LTSSM debug tracer of a port, in its LTSSM block.
+pub const LTSSM_TRACER_STATUS: u64 = 0x30;
+/// The bit of the status that says the tracer is done.
+pub const LTSSM_TRACER_DONE: u32 = 1 << 12;
+
+/// The LTSSM block of a port (card #2778, phase macos-m1, MC6z): the
+/// second of the port's `reg` entries in the ADT, which m1n1 names
+/// `port_ltssm_base` and writes on the T602x only (W2, `src/pcie.c`).
+///
+/// No public text describes a register of it on the M1. What is known
+/// (mark D, inferred from runs of the kernel of macOS 13.5): when a port's
+/// link does not come up in the kernel's time, its driver takes the
+/// "LTSSM debug tracer" of the port, and first reads +0x30 of this block
+/// until the word says that the tracer is done. A sweep of the 32 single
+/// bits found the bit: with bit 12 alone the kernel says that the tracer
+/// is empty and goes on; with each other bit alone, and with 0, its
+/// thread never leaves the loop.
+///
+/// The model: the tracer is done and holds no entry. Every other register
+/// reads 0, and a write is dropped. It has no state.
+#[derive(Default)]
+pub struct Ltssm;
+
+impl Ltssm {
+    pub fn read_register(&self, offset: u64) -> u32 {
+        match offset {
+            LTSSM_TRACER_STATUS => LTSSM_TRACER_DONE,
+            _ => 0,
+        }
+    }
+}
+
+impl BusDevice for Ltssm {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        let value = self.read_register(offset & !3).to_le_bytes();
+        let from = (offset & 3) as usize;
+        for (index, byte) in data.iter_mut().enumerate() {
+            *byte = value.get(from + index).copied().unwrap_or(0);
+        }
+    }
+
+    fn write(&mut self, _offset: u64, _data: &[u8]) {}
+}
+
 /// One block of the host, as a bus device.
 pub struct Region {
     pub host: Arc<Mutex<ApplePcie>>,

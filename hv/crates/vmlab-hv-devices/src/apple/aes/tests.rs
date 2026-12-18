@@ -269,6 +269,39 @@ fn a_barrier_with_its_interrupt_bit_raises_the_line_until_it_is_cleared() {
     assert!(!bench.high());
 }
 
+/// Card MC6z, stop Y9: the register at +0x30 reads the bits below the
+/// interrupt bit of the last BARRIER that raised the interrupt. A BARRIER
+/// without the bit leaves it, a reset clears it, and a snapshot keeps it.
+/// The tags are numbers of ours.
+#[test]
+fn the_barrier_register_reads_the_bits_of_the_last_barrier_with_the_interrupt() {
+    let (first, second, silent) = (0x0012_3456, 0x0065_4321, 0x0000_0777);
+    let barrier = |bits: u32| (OP_BARRIER << OPCODE_SHIFT) | bits;
+    let mut bench = bench();
+    bench.aes.write_register(CONTROL, CONTROL_START);
+    assert_eq!(bench.aes.read_register(BARRIER_TAG), 0);
+    bench.push(&[barrier(silent)]);
+    assert_eq!(bench.aes.read_register(BARRIER_TAG), 0);
+    bench.push(&[barrier(BARRIER_IRQ | first)]);
+    assert_eq!(bench.aes.read_register(IRQ_STATUS), IRQ_FLAG);
+    assert_eq!(bench.aes.read_register(BARRIER_TAG), first);
+    // The ack of the interrupt and a BARRIER without the bit leave it.
+    bench.aes.write_register(IRQ_STATUS, IRQ_FLAG);
+    bench.push(&[barrier(silent)]);
+    assert_eq!(bench.aes.read_register(BARRIER_TAG), first);
+    bench.push(&[barrier(BARRIER_IRQ | second)]);
+    assert_eq!(bench.aes.read_register(BARRIER_TAG), second);
+    // A write of the register changes nothing.
+    bench.aes.write_register(BARRIER_TAG, silent);
+    assert_eq!(bench.aes.read_register(BARRIER_TAG), second);
+
+    let saved = bench.aes.save_state().unwrap();
+    bench.aes.write_register(CONTROL, CONTROL_RESET);
+    assert_eq!(bench.aes.read_register(BARRIER_TAG), 0);
+    bench.aes.restore_state(&saved).unwrap();
+    assert_eq!(bench.aes.read_register(BARRIER_TAG), second);
+}
+
 /// The FIFO holds its words while the device is stopped, says its level,
 /// and runs them at the start. CLEAR_FIFO drops them.
 #[test]

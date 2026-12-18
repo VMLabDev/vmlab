@@ -1844,6 +1844,78 @@ fn one_bcm57762_nic_is_the_broadcom_function_behind_port_2_of_the_pcie_host() {
     }
 }
 
+/// Card #2778 (phase macos-m1, MC6z): an xHCI with no device is behind
+/// port 1 of the PCIe host, where the ADT of a J274 names `pcie-xhci`, so
+/// the link of that port comes up when a guest starts it, and the function
+/// answers on the bus that the root port names, with the model's own IDs
+/// and the class of an xHCI. Port 0 has nothing behind it: its link stays
+/// down, and the debug tracer of its LTSSM block says that it is done and
+/// empty. The xHCI is a section of a snapshot.
+#[test]
+fn an_xhci_is_behind_port_1_of_the_pcie_host_and_an_idle_port_has_an_empty_tracer() {
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let shared = &assembled.shared;
+    let bus = shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let write32 = |address: u64, value: u32| bus.write(address, &value.to_le_bytes());
+    let ecam = |bus: u64, reg: u64| map::APCIE_CONFIG + (bus << 20) + reg;
+    let start = |port: usize| {
+        let at = map::APCIE_PORT[port];
+        write32(
+            at + pcie::reg::PORT_APPCLK as u64,
+            pcie::reg::PORT_APPCLK_EN,
+        );
+        write32(at + pcie::reg::PORT_PERST as u64, pcie::reg::PORT_PERST_OFF);
+        write32(
+            at + pcie::reg::PORT_LTSSMCTL as u64,
+            pcie::reg::PORT_LTSSMCTL_START,
+        );
+        read32(at + pcie::reg::PORT_LINKSTS as u64) & pcie::reg::PORT_LINKSTS_UP != 0
+    };
+    assert_eq!(map::APCIE_XHCI_PORT, 1);
+    // A made-up bus number for what is behind root port 1.
+    write32(ecam(0, (1 << 15) + 0x18), 5 << 16 | 5 << 8);
+    assert_eq!(read32(ecam(5, 0)), u32::MAX, "no link yet");
+    assert!(start(1), "the link of port 1");
+    assert_eq!(read32(ecam(5, 0)), PCIE_XHCI.id);
+    assert_eq!(read32(ecam(5, 8)) >> 8, 0x0c_0330, "the class of an xHCI");
+    assert!(!start(0), "nothing is behind port 0");
+    assert!(
+        !start(map::APCIE_ETHERNET_PORT),
+        "m1n1 and no NIC: nothing is behind port 2"
+    );
+    for port in 0..pcie::PORTS {
+        assert_eq!(
+            read32(map::APCIE_LTSSM[port] + pcie::LTSSM_TRACER_STATUS),
+            pcie::LTSSM_TRACER_DONE,
+            "port {port}"
+        );
+    }
+    let registry = shared.snapshot_registry().unwrap();
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    assert_eq!(
+        sections
+            .iter()
+            .filter(|(name, _)| name == "apple/pcie-xhci")
+            .count(),
+        1
+    );
+    // A reset of the machine takes the link down again.
+    assembled.reset().unwrap();
+    assert_eq!(
+        read32(map::APCIE_PORT[1] + pcie::reg::PORT_LINKSTS as u64) & pcie::reg::PORT_LINKSTS_UP,
+        0
+    );
+}
+
 /// Card Z11: a description with the ANS2's disk.
 fn with_ans(dir: &Path) -> MachineDescription {
     let mut desc = description(dir);
@@ -2113,7 +2185,7 @@ fn the_three_spmi_controllers_are_in_the_map_and_drive_their_aic_lines() {
         |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
     let controller_mask = spmi::IRQ_MASK + 4 * spmi::CONTROLLER_WORD as u64;
     let controller_flag = spmi::IRQ_FLAG + 4 * spmi::CONTROLLER_WORD as u64;
-    for (path, at, irq, slave) in [
+    for (index, (path, at, irq, slave)) in [
         ("/arm-io/nub-spmi", map::SPMI, map::SPMI_IRQ, true),
         (
             "/arm-io/nub-spmi1",
@@ -2127,12 +2199,24 @@ fn the_three_spmi_controllers_are_in_the_map_and_drive_their_aic_lines() {
             map::AOP_SPMI1_IRQ,
             false,
         ),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let expect = expects
             .iter()
             .find(|expect| expect.path == path)
             .expect("V4 checks the node");
-        assert_eq!(expect.regs, [(0, at)], "{path}");
+        // Card #2778 (MC6z): the second `reg` is the second queue, which
+        // says that it holds nothing.
+        let queue2 = map::SPMI_QUEUE2[index];
+        assert_eq!(expect.regs, [(0, at), (1, queue2)], "{path}");
+        assert_eq!(
+            read32(queue2 + spmi::STATUS),
+            spmi::STATUS_RX_EMPTY | spmi::STATUS_TX_EMPTY,
+            "{path}"
+        );
+        assert_eq!(read32(queue2 + spmi::REPLY), 0, "{path}");
         assert_eq!(expect.interrupts, [(1, irq as u32)], "{path}");
         assert_eq!(
             read32(at + spmi::STATUS),
