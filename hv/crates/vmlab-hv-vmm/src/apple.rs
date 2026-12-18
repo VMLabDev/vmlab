@@ -492,6 +492,33 @@ pub mod map {
     pub const DISPEXT0_DART: u64 = 0x2_7130_4000;
     pub const DCPEXT_DART: u64 = 0x2_7130_c000;
     pub const DISPEXT_DART_IRQ: usize = 481;
+    /// The DARTs of the T8103 whose master this machine does not have
+    /// (card #2757, MC6v): the name of the node, each register block of the
+    /// kind `DART` in its `reg`, and its AIC interrupt. **Read on the
+    /// J293** (`reg`, `instance` and `interrupts` of each DART's node, the
+    /// tree of the same chip): the 13.5 file of the J274 has the same
+    /// nodes, and lacks the J293's `dart-dispdfr`, which is not here. A
+    /// block of the kind `SMMU` or `DAPF` has no model.
+    pub const IDLE_DARTS: [(&str, &[u64], usize); 14] = [
+        ("dart-apciec0", &[0x3_a100_8000], 771),
+        ("dart-acio0", &[0x3_81a8_0000], 810),
+        ("dart-apciec1", &[0x5_2100_8000], 851),
+        ("dart-acio1", &[0x5_01a8_0000], 890),
+        ("dart-aop", &[0x2_4a80_8000], 300),
+        ("dart-pmp", &[0x2_3b30_0000], 515),
+        ("dart-sep", &[0x2_412c_0000], 259),
+        ("dart-sio", &[0x2_3500_4000], 635),
+        ("dart-scaler", &[0x2_6320_0000], 600),
+        ("dart-jpeg0", &[0x2_6500_4000], 592),
+        ("dart-jpeg1", &[0x2_6500_c000], 595),
+        ("dart-ave", &[0x2_6704_0000, 0x2_6703_0000], 557),
+        ("dart-avd", &[0x2_6901_0000], 547),
+        (
+            "dart-ane",
+            &[0x2_6b80_0000, 0x2_6b81_0000, 0x2_6b82_0000],
+            417,
+        ),
+    ];
     /// The page of a CPU's block that the entry `CPMU` of
     /// `pmap-io-ranges` names, below the CPU's implementation registers
     /// (read on the J293).
@@ -3513,6 +3540,31 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         &mut place,
         &mut display_files,
     )?;
+
+    // The DARTs with no master behind them (card #2757, MC6v): the 13.5
+    // kernel starts a driver for every DART of the tree and panics when
+    // one does not answer with the tree's page size. Each is a DART at
+    // reset, which translates nothing.
+    for (name, blocks, irq) in map::IDLE_DARTS {
+        let line = Arc::new(SharedLine {
+            line: Aic::irq_line(&aic, irq),
+            high: Mutex::new(0),
+        });
+        for (n, base) in blocks.iter().enumerate() {
+            let mut dart = Dart::new(
+                format!("apple/{name}@{base:x}"),
+                ram.device_mem.clone(),
+                true,
+            );
+            dart.set_irq(Arc::new(SharedInput {
+                shared: line.clone(),
+                bit: 1 << n,
+            }));
+            let dart = Arc::new(Mutex::new(dart));
+            place(*base, dart::SIZE, dart.clone())?;
+            display_files.push(dart);
+        }
+    }
 
     // The CPU implementation registers of each CPU (H8). The reset address
     // of every CPU is the page of the entry, locked (B5, card #2755).

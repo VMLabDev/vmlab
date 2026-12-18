@@ -989,3 +989,49 @@ fn the_display_darts_hold_the_tables_that_the_tree_names() {
         dart::ttbr(iboot.regions[1].0)
     );
 }
+
+/// Card #2757 (MC6v): the 13.5 kernel starts a driver for every DART of
+/// the tree and panics when one does not answer with the tree's page
+/// size. Each DART with no master behind it is a DART at reset: the 16K
+/// page, bypass supported, no stream enabled, and registers that keep a
+/// write.
+#[test]
+fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
+    use vmlab_hv_devices::apple::dart;
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let mut blocks = Vec::new();
+    for (name, bases, irq) in map::IDLE_DARTS {
+        assert!(name.starts_with("dart-"), "{name}");
+        assert!(irq < vmlab_hv_devices::apple::aic::IRQS, "{name}");
+        for base in bases {
+            assert_eq!(
+                read32(base + dart::reg::PARAMS1),
+                dart::PAGE_SHIFT << dart::PARAMS1_PAGE_SHIFT,
+                "{name}"
+            );
+            assert_eq!(read32(base + dart::reg::PARAMS2), dart::PARAMS2_BYPASS);
+            assert_eq!(read32(base + dart::reg::STREAMS_ENABLE), 0, "{name}");
+            assert_eq!(read32(base + dart::reg::CONFIG), 0, "{name}");
+            assert_eq!(read32(base + dart::reg::TTBR), 0, "{name}");
+            bus.write(base + dart::reg::TCR, &dart::TCR_TRANSLATE.to_le_bytes());
+            assert_eq!(read32(base + dart::reg::TCR), dart::TCR_TRANSLATE);
+            blocks.push(*base);
+        }
+    }
+    // 14 nodes with 17 register blocks of the kind `DART`, each its own.
+    assert_eq!(blocks.len(), 17);
+    blocks.sort_unstable();
+    blocks.dedup();
+    assert_eq!(blocks.len(), 17);
+    // A reset is a power-on of each.
+    assembled.reset().unwrap();
+    assert_eq!(read32(map::IDLE_DARTS[7].1[0] + dart::reg::TCR), 0);
+}
