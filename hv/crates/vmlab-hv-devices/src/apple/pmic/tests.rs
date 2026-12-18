@@ -78,3 +78,122 @@ fn a_snapshot_keeps_the_registers_and_the_counter_goes_on_with_the_host() {
         3600 << RTC_SEC_SHIFT
     );
 }
+
+/// Card #2755 (MC6t): the registers that `info-rtc` of the tree of macOS
+/// names read the counter that the SMC gives, the lowest byte first, and
+/// with the offset they are the host's time.
+#[test]
+fn the_counter_registers_read_the_rtc_counter_and_drop_a_write() {
+    let (clock, now) = clock(NOW);
+    let mut pmic = Pmic::new("apple/pmic", clock);
+    let counter = pmic.rtc_counter();
+    let bytes = pmic.bus_read(RTC_COUNTER, RTC_BYTES);
+    assert_eq!(bytes, counter.to_le_bytes()[..RTC_BYTES]);
+    let mut sum = [0u8; 8];
+    sum[..RTC_BYTES].copy_from_slice(&bytes);
+    let offset = pmic.bus_read(RTC_OFFSET, RTC_BYTES);
+    let mut wide = [0u8; 8];
+    wide[..RTC_BYTES].copy_from_slice(&offset);
+    let time = u64::from_le_bytes(sum).wrapping_add(u64::from_le_bytes(wide)) & ((1 << 48) - 1);
+    assert_eq!(time >> RTC_SEC_SHIFT, NOW.as_secs());
+    // A write of the counter is dropped: it goes on with the host.
+    pmic.bus_write(RTC_COUNTER, &[0xff; RTC_BYTES]);
+    *now.lock().unwrap() = NOW + Duration::from_secs(2);
+    assert_eq!(
+        pmic.bus_read(RTC_COUNTER, RTC_BYTES),
+        (counter + (2 << RTC_SEC_SHIFT)).to_le_bytes()[..RTC_BYTES]
+    );
+    assert_eq!(pmic.read(RTC_COUNTER, RTC_BYTES), vec![0; RTC_BYTES]);
+}
+
+/// A driver that reads the counter byte by byte from the lowest gets the
+/// bytes of one value, though the host's time moves between the reads.
+#[test]
+fn the_bytes_of_the_counter_read_one_after_the_other_are_of_one_value() {
+    let (clock, now) = clock(NOW);
+    let mut pmic = Pmic::new("apple/pmic", clock);
+    let counter = pmic.rtc_counter();
+    let mut bytes = Vec::new();
+    for n in 0..RTC_BYTES as u16 {
+        bytes.extend(pmic.bus_read(RTC_COUNTER + n, 1));
+        // 3 seconds: the second byte of the counter changes by 0x80 each
+        // second, so a byte taken now would differ.
+        *now.lock().unwrap() += Duration::from_secs(3);
+    }
+    assert_eq!(bytes, counter.to_le_bytes()[..RTC_BYTES]);
+    // The next read of the first register takes the counter anew, also in
+    // a read that begins below it.
+    let block = pmic.bus_read(RTC_ALARM_CTRL, 8);
+    assert_eq!(
+        block[2..],
+        (counter + (18 << RTC_SEC_SHIFT)).to_le_bytes()[..RTC_BYTES]
+    );
+}
+
+#[test]
+fn the_alarm_registers_and_the_offset_keep_what_the_bus_writes() {
+    let (clock, _) = clock(NOW);
+    let mut pmic = Pmic::new("apple/pmic", clock);
+    assert_eq!(pmic.rtc_alarm(), (false, [0; RTC_ALARM_BYTES]));
+    pmic.bus_write(RTC_ALARM, &[1, 2, 3, 4]);
+    pmic.bus_write(RTC_ALARM_CTRL, &[RTC_ALARM_ENABLE | 1]);
+    pmic.bus_write(RTC_ALARM_EVENT, &[0x01]);
+    pmic.bus_write(RTC_IRQ_MASK, &[0x01]);
+    assert_eq!(pmic.rtc_alarm(), (true, [1, 2, 3, 4]));
+    assert_eq!(pmic.bus_read(RTC_ALARM_CTRL, 1), vec![RTC_ALARM_ENABLE | 1]);
+    assert_eq!(pmic.bus_read(RTC_ALARM, 4), vec![1, 2, 3, 4]);
+    assert_eq!(pmic.bus_read(RTC_ALARM_EVENT, 1), vec![1]);
+    assert_eq!(pmic.bus_read(RTC_IRQ_MASK, 1), vec![1]);
+    // The offset: a guest sets its clock an hour back, and a snapshot and
+    // a reset keep it.
+    let target = NOW.as_secs() - 3600;
+    let offset = (target << RTC_SEC_SHIFT).wrapping_sub(pmic.rtc_counter()) & ((1 << 48) - 1);
+    pmic.bus_write(RTC_OFFSET, &offset.to_le_bytes()[..RTC_BYTES]);
+    assert_eq!(pmic.rtc_seconds(), target as i64);
+    let saved = pmic.save_state().unwrap();
+    pmic.reset().unwrap();
+    assert_eq!(pmic.rtc_offset(), offset);
+    let (clock, _) = self::clock(NOW);
+    let mut restored = Pmic::new("apple/pmic", clock);
+    restored.restore_state(&saved).unwrap();
+    assert_eq!(restored.rtc_offset(), offset);
+    assert_eq!(restored.rtc_alarm(), (true, [1, 2, 3, 4]));
+}
+
+/// A register that no text and no property of the tree names reads 0 and
+/// drops a write, and the areas that the tree names keep their bytes.
+#[test]
+fn a_register_with_no_description_reads_zero_and_drops_a_write() {
+    let (clock, _) = clock(NOW);
+    let mut pmic = Pmic::new("apple/pmic", clock);
+    for address in [
+        0x0020u16, 0x9eff, 0x9f10, 0xb000, 0xd00d, 0xd00f, 0xd106, 0xd204,
+    ] {
+        assert!(!described(address), "{address:#x}");
+        pmic.bus_write(address, &[0xa5]);
+        assert_eq!(pmic.bus_read(address, 1), vec![0], "{address:#x}");
+        assert_eq!(pmic.register(address), 0, "{address:#x}");
+    }
+    for address in [
+        LEG_SCRPAD,
+        BOOT_STAGE,
+        SHUTDOWN_FLAG,
+        SCRPAD,
+        FAULT_SHADOW,
+        SOCD + 0x3ff,
+        SCRPAD + SCRPAD_SIZE - 1,
+        PM_SETTING,
+        FAULT_LOG + 3,
+    ] {
+        assert!(described(address), "{address:#x}");
+        pmic.bus_write(address, &[0xa5]);
+        assert_eq!(pmic.bus_read(address, 1), vec![0xa5], "{address:#x}");
+    }
+    // A read across the end of an area: the bytes inside it, then 0.
+    pmic.bus_write(RTC_OFFSET, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(pmic.bus_read(RTC_OFFSET, 8), vec![1, 2, 3, 4, 5, 6, 0, 0]);
+    // More registers than the log's limit change nothing of the answer.
+    for address in 0x100..0x100 + 2 * LOG_LIMIT as u16 {
+        assert_eq!(pmic.bus_read(address, 1), vec![0]);
+    }
+}

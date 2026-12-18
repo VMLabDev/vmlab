@@ -397,7 +397,64 @@ fn the_cpu_start_block_starts_a_cpu_at_the_reset_address_in_its_implementation_r
     assembled.reset().unwrap();
     assert!(virt.powered(0) && !virt.powered(5));
     assert_eq!(bus_read64(bus, cpu_impl(0)), boot_rvbar_of(&assembled));
-    assert_eq!(bus_read64(bus, cpu_impl(5)), 0);
+    assert_eq!(bus_read64(bus, cpu_impl(5)), boot_rvbar_of(&assembled));
+}
+
+/// Card #2755 (MC6t): the blocks of the CPU implementation registers are
+/// where `cpu-impl-reg` of a real M1 names them (read on the J293): the
+/// cores of a cluster 0x10_0000 apart, 0x1_0000 each. The boot stage gives
+/// every CPU the page of the entry as its reset address, locked, so a
+/// guest that writes no reset address (the kernel of macOS: T3 says iBoot
+/// sets it) starts a CPU there with the two start words alone.
+#[test]
+fn every_cpu_has_its_block_where_the_j293_names_it_with_the_entry_page_as_reset_address() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.vcpus = 8;
+    let assembled = assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let bus = shared.mmio_bus();
+    let boot = (map::IMAGE + 0x4000) | 1;
+    for (id, address) in [
+        0x2_1005_0000u64,
+        0x2_1015_0000,
+        0x2_1025_0000,
+        0x2_1035_0000,
+        0x2_1105_0000,
+        0x2_1115_0000,
+        0x2_1125_0000,
+        0x2_1135_0000,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(cpu_impl(id), address);
+        assert_eq!(bus_read64(bus, address), boot, "CPU {id}");
+        // The last word of the block keeps a write.
+        bus.write(address + 0xfff8, &0x55u64.to_le_bytes());
+        assert_eq!(bus_read64(bus, address + 0xfff8), 0x55);
+    }
+    // The system start word, then the start word of the cluster, and no
+    // write of the reset address: CPU 6 is core 2 of cluster 1.
+    bus.write(
+        map::PMGR + pmgr::CPU_START + pmgr::START_SYSTEM,
+        &(1u32 << 6).to_le_bytes(),
+    );
+    bus.write(
+        map::PMGR + pmgr::CPU_START + pmgr::START_CLUSTER + 4,
+        &(1u32 << 2).to_le_bytes(),
+    );
+    virt.poll(shared).unwrap();
+    assert!(virt.powered(6));
+    let crate::vcpu::VcpuState::Aarch64(state) = assembled.vcpus[6].lock().state().unwrap() else {
+        panic!("no aarch64 CPU");
+    };
+    assert_eq!(state.pc(), map::IMAGE + 0x4000);
+    // A reset gives every CPU the reset address again.
+    bus.write(cpu_impl(6), &(map::IMAGE + 0x8000).to_le_bytes());
+    assembled.reset().unwrap();
+    assert_eq!(bus_read64(bus, cpu_impl(6)), boot);
 }
 
 #[test]
@@ -2883,6 +2940,117 @@ mod p2_z22 {
             "after the WFI"
         );
         assert_eq!(state.x(5), 0x1234, "the state is kept");
+    }
+
+    /// `movk xd, #imm, lsl #shift`
+    fn movk(rd: u32, imm: u16, shift: u32) -> u32 {
+        0xf280_0000 | (shift / 16) << 21 | u32::from(imm) << 5 | rd
+    }
+
+    /// The instructions that load `value` into `xd`.
+    fn load(rd: u32, value: u64) -> Vec<u32> {
+        let mut words = vec![movz(rd, value as u16, 0)];
+        for shift in [16, 32, 48] {
+            let part = (value >> shift) as u16;
+            if part != 0 {
+                words.push(movk(rd, part, shift));
+            }
+        }
+        words
+    }
+
+    /// Card #2755 (MC6t): made-up code on the first CPU starts CPU 1 the
+    /// way m1n1's `smp_start_cpu` does (`src/smp.c`), and CPU 1 runs from
+    /// the address given. The order: a 64-bit write of the reset address
+    /// into the first word of the CPU's implementation registers (the
+    /// address of `cpu-impl-reg`), a 32-bit write of bit `4 * cluster +
+    /// core` into the system word at +0x4 of the CPU start block, and a
+    /// 32-bit write of bit `core` into the start word of the cluster at
+    /// +0x8 + 4 * cluster. Then m1n1 waits for a flag that the started CPU
+    /// sets in RAM: here the code of CPU 1 writes its `MPIDR_EL1` there.
+    #[test]
+    fn made_up_code_starts_cpu_1_as_m1n1_does_and_it_runs_from_the_address_given() {
+        const SECONDARY: u64 = CODE + 0x1000;
+        /// The flag, in the data segment of the image.
+        const FLAG: u64 = map::IMAGE + 0x8000 + 0x100;
+        const STR_X1_X0: u32 = 0xf900_0001; // str x1, [x0]
+        const STR_W1_X0_4: u32 = 0xb900_0401; // str w1, [x0, #4]
+        const STR_W1_X0_8: u32 = 0xb900_0801; // str w1, [x0, #8]
+        let mut first = load(0, cpu_impl(1));
+        first.extend(load(1, SECONDARY));
+        first.push(STR_X1_X0);
+        first.extend(load(0, map::PMGR + pmgr::CPU_START));
+        first.extend([movz(1, 1 << 1, 0), STR_W1_X0_4, STR_W1_X0_8, WFI, LOOP]);
+        let mut second = load(0, FLAG);
+        second.extend([
+            mrs(1, encoding(3, 0, 0, 0, 5)), // MPIDR_EL1
+            STR_X1_X0,
+            movz(5, 0x5678, 0),
+            WFI,
+            LOOP,
+        ]);
+        let mut words = vec![0u32; 0x2000 / 4];
+        words[..first.len()].copy_from_slice(&first);
+        words[0x1000 / 4..0x1000 / 4 + second.len()].copy_from_slice(&second);
+        let code: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let dir = tempfile::tempdir().unwrap();
+        let mut desc = description(dir.path());
+        std::fs::write(dir.path().join("m1n1.macho"), macho(&code)).unwrap();
+        desc.cpu_model = Some("apple-m1".into());
+        desc.vcpus = 2;
+        let assembled = assemble(&desc).unwrap();
+        let shared = &assembled.shared;
+        let virt = shared.virt.get().unwrap();
+        let flag = || {
+            let mut flag = [0u8; 8];
+            assembled
+                .ram
+                .mem
+                .read_slice(&mut flag, vm_memory::GuestAddress(FLAG))
+                .unwrap();
+            u64::from_le_bytes(flag)
+        };
+
+        // The first CPU does the three writes and waits.
+        let state = run_to_wfi(&assembled, 64);
+        assert_eq!(state.pc(), CODE + (first.len() as u64 - 1) * 4);
+        let bus = shared.mmio_bus();
+        assert_eq!(bus_read64(bus, cpu_impl(1)), SECONDARY, "no lock bit");
+        let word = |offset: u64| {
+            let mut word = [0u8; 4];
+            bus.read(map::PMGR + pmgr::CPU_START + offset, &mut word);
+            u32::from_le_bytes(word)
+        };
+        assert_eq!(word(pmgr::START_SYSTEM), 1 << 1);
+        assert_eq!(word(pmgr::START_CLUSTER), 1 << 1);
+        assert!(!virt.powered(1), "the machine starts it at its poll");
+        assert_eq!(flag(), 0);
+
+        // The machine starts CPU 1 at its next poll, at the address given.
+        virt.poll(shared).unwrap();
+        assert!(virt.powered(1));
+        let mut vcpu = assembled.vcpus[1].lock();
+        let crate::vcpu::VcpuState::Aarch64(start) = vcpu.state().unwrap() else {
+            panic!("no aarch64 CPU");
+        };
+        assert_eq!(start.pc(), SECONDARY);
+        assert_eq!(start.context.el, 2);
+        // And CPU 1 runs its code from there, to its WFI.
+        let state = (0..64)
+            .find_map(|_| match vcpu.run(true) {
+                Exit::Halt => {
+                    let crate::vcpu::VcpuState::Aarch64(state) = vcpu.state().unwrap() else {
+                        panic!("no aarch64 CPU");
+                    };
+                    Some(*state)
+                }
+                Exit::Again => None,
+                other => panic!("CPU 1 stopped: {other:?}"),
+            })
+            .expect("CPU 1 did not reach its WFI");
+        assert_eq!(state.pc(), SECONDARY + (second.len() as u64 - 1) * 4);
+        assert_eq!(state.x(5), 0x5678);
+        assert_eq!(flag() & 0xff_ffff, 1, "core 1 of cluster 0 set the flag");
     }
 
     /// P2 of card MC5 (phase macos-m1): the rows that rest on a trace of
