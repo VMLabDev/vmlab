@@ -65,10 +65,10 @@
 //!   no slave of the model triggers a line of the bus.
 //! - A register that no text and no property of the tree names
 //!   ([`described`]; the 32 registers of the bus's basic forms count as
-//!   named and keep what is written) reads 0 and drops a write, as a register of the
-//!   controller with no model does, and the slave still acknowledges. The
-//!   first read and the first write of each such register are logged, up
-//!   to [`LOG_LIMIT`] lines.
+//!   named and keep what is written) reads 0 and drops a write, as a
+//!   register of the controller with no model does, and the slave still
+//!   acknowledges. The first read and the first write of each such
+//!   register are logged, up to [`LOG_LIMIT`] lines.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -95,8 +95,9 @@ pub const PM_SETTING: u16 = 0xd001;
 pub const RTC_OFFSET: u16 = 0xd100;
 pub const RTC_BYTES: usize = 6;
 
-/// The registers that the `info-` properties of `spmi-pmu` name (card
-/// #2755): values of ours, read on the J293.
+// The registers that the `info-` properties of `spmi-pmu` name (card
+// #2755): values of ours, read on the J293.
+
 /// `info-leg_scrpad`. The tree gives no size: the model takes the 16
 /// registers that the Linux cells span (mark D).
 pub const LEG_SCRPAD: u16 = 0x9f00;

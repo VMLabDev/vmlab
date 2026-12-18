@@ -113,13 +113,13 @@
 //! CPU start block of the power manager, and the machine starts it there
 //! at its next poll. The reset address of every CPU is the page of the
 //! entry, locked, as iBoot leaves it (B5). Card #2755 (MC6t) gives it to
-//! the other CPUs too: the open source of macOS's kernel writes no reset address and
-//! says that iBoot computes the reset vector from the entry point
-//! as its page (T3, `osfmk/arm64/start.s`), and m1n1 expects the same of a
-//! chip whose registers are locked (`src/smp.c`). Whether a real M1 has
-//! the lock bit set for a CPU that waits is mark D: the model keeps a
-//! write of the word whatever the bit says, which is what m1n1 needs of
-//! the M1, where it writes each reset address itself.
+//! the other CPUs too: the open source of macOS's kernel writes no reset
+//! address and says that iBoot computes the reset vector from the entry
+//! point as its page (T3, `osfmk/arm64/start.s`), and m1n1 expects the
+//! same of a chip whose registers are locked (`src/smp.c`). Whether a
+//! real M1 has the lock bit set for a CPU that waits is mark D: the model
+//! keeps a write of the word whatever the bit says, which is what m1n1
+//! needs of the M1, where it writes each reset address itself.
 //!
 //! The watchdog runs with 120 seconds when the boot hands over (W1), and
 //! its bite resets the machine: the boot stage runs again.
