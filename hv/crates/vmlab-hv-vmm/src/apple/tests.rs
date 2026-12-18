@@ -2002,8 +2002,18 @@ fn the_three_spmi_controllers_are_in_the_map_and_drive_their_aic_lines() {
     let controller_flag = spmi::IRQ_FLAG + 4 * spmi::CONTROLLER_WORD as u64;
     for (path, at, irq, slave) in [
         ("/arm-io/nub-spmi", map::SPMI, map::SPMI_IRQ, true),
-        ("/arm-io/nub-spmi1", map::NUB_SPMI1, map::NUB_SPMI1_IRQ, false),
-        ("/arm-io/aop-spmi1", map::AOP_SPMI1, map::AOP_SPMI1_IRQ, false),
+        (
+            "/arm-io/nub-spmi1",
+            map::NUB_SPMI1,
+            map::NUB_SPMI1_IRQ,
+            false,
+        ),
+        (
+            "/arm-io/aop-spmi1",
+            map::AOP_SPMI1,
+            map::AOP_SPMI1_IRQ,
+            false,
+        ),
     ] {
         let expect = expects
             .iter()

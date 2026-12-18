@@ -467,7 +467,11 @@ impl SpmiController {
             self.update_irq();
         } else if let Some(index) = Self::irq_word(offset, IRQ_FLAG) {
             // A write of 1 clears a flag, but not the fail line's.
-            let keep = if index == CONTROLLER_WORD { IRQ_FAIL } else { 0 };
+            let keep = if index == CONTROLLER_WORD {
+                IRQ_FAIL
+            } else {
+                0
+            };
             self.state.flag[index] &= !value | keep;
             self.update_irq();
         } else if offset == CMD {
@@ -511,7 +515,11 @@ impl BusDevice for SpmiController {
             *value = *byte;
         }
         let value = u32::from_le_bytes(value);
-        log::trace!("{}: write +{offset:#x} {} bytes {value:#x}", self.id, data.len());
+        log::trace!(
+            "{}: write +{offset:#x} {} bytes {value:#x}",
+            self.id,
+            data.len()
+        );
         self.write_register(offset & !3, value);
     }
 }

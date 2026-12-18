@@ -1191,11 +1191,7 @@ pub mod testing {
             .with(device("wdt", map::WDT, &[map::WDT_IRQ as u32]))
             // An SPMI controller's AIC line is its second interrupt: the
             // first is a line of its own (a made-up number).
-            .with(device(
-                "nub-spmi",
-                map::SPMI,
-                &[0x40, map::SPMI_IRQ as u32],
-            ))
+            .with(device("nub-spmi", map::SPMI, &[0x40, map::SPMI_IRQ as u32]))
             .with(device(
                 "nub-spmi1",
                 map::NUB_SPMI1,
