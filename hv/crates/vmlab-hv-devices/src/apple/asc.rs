@@ -45,6 +45,7 @@
 //! the write that sends it. While its CPU is stopped A2I fills up.
 
 use crate::apple::afk::{Afk, AfkState, Service};
+use vmlab_hv_proto::machine::AppleDcpEndpoint;
 use crate::apple::agx::{self, Firmware, FirmwareState};
 use crate::apple::iomfb::{self, DmaRead, Iomfb, IomfbState};
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
@@ -93,6 +94,12 @@ struct State {
     /// none, and one from before card Z29 has two.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     afk: Vec<AfkState>,
+    /// The endpoint of each entry of `afk` (phase macos-m1, card YC4),
+    /// since the description says which endpoints a DCP has. A section
+    /// from before has none: its entries are the first endpoints of the
+    /// coprocessor, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    afk_endpoints: Vec<u8>,
 }
 
 /// What the coprocessor does on its application endpoints.
@@ -188,27 +195,42 @@ impl Asc {
     /// reading guest memory through `read`, with the key `id` for its
     /// snapshot section. Its CPU is stopped. It serves IOMFB on its
     /// endpoint `0x37` (card Z25) and AFK on the other three of
-    /// [`DCP_ENDPOINTS`] (cards Z28 and Z29).
+    /// [`DCP_ENDPOINTS`] (cards Z28 and Z29), and has no other endpoint.
     pub fn dcp(id: impl Into<String>, dma: Dma, read: DmaRead) -> Self {
+        Self::dcp_with(id, dma, read, &[])
+    }
+
+    /// The DCP of [`Asc::dcp`] with the endpoints of `unserved` beside its
+    /// four (phase macos-m1, card YC4): each is in the endpoint map and
+    /// serves AFK, announces its service and refuses every command. The
+    /// order of `unserved` and an endpoint named twice change nothing.
+    pub fn dcp_with(
+        id: impl Into<String>,
+        dma: Dma,
+        read: DmaRead,
+        unserved: &[AppleDcpEndpoint],
+    ) -> Self {
         let id = id.into();
         let iomfb = Iomfb::new(format!("{id}: IOMFB"), read.clone(), dma.clone());
-        // Disp0 last: a section of two endpoints restores the first two.
-        let afk = [
-            (Service::System, "system"),
-            (Service::DpAv, "DP-AV"),
-            (Service::Disp0, "disp0"),
-        ]
-        .into_iter()
-        .map(|(service, name)| {
-            Afk::new(
-                service,
-                format!("{id}: AFK {name}"),
-                read.clone(),
-                dma.clone(),
-            )
-        })
-        .collect();
-        let rtkit = Rtkit::new(id.clone(), &DCP_ENDPOINTS, dma).labelled("the DCP");
+        let unserved: std::collections::BTreeSet<AppleDcpEndpoint> =
+            unserved.iter().copied().collect();
+        // Disp0 last of the three: a section of two endpoints restores the
+        // first two. The endpoints of the description follow, by number.
+        let afk: Vec<Afk> = [Service::System, Service::DpAv, Service::Disp0]
+            .into_iter()
+            .chain(unserved.into_iter().map(Service::Unserved))
+            .map(|service| {
+                Afk::new(
+                    service,
+                    format!("{id}: AFK {}", service.label()),
+                    read.clone(),
+                    dma.clone(),
+                )
+            })
+            .collect();
+        let mut endpoints = DCP_ENDPOINTS.to_vec();
+        endpoints.extend(afk[3..].iter().map(Afk::endpoint));
+        let rtkit = Rtkit::new(id.clone(), &endpoints, dma).labelled("the DCP");
         Self {
             function: Function::Dcp(Box::new(iomfb)),
             afk,
@@ -523,6 +545,7 @@ impl Snapshot for Asc {
                     _ => None,
                 },
                 afk: self.afk.iter().map(Afk::save).collect(),
+                afk_endpoints: self.afk.iter().map(Afk::endpoint).collect(),
             },
         )
     }
@@ -540,6 +563,28 @@ impl Snapshot for Asc {
                 state.afk.len(),
                 self.afk.len()
             )));
+        }
+        // A section that names its endpoints (card YC4) restores each by
+        // its number, and one the coprocessor lacks is another machine's.
+        if !state.afk_endpoints.is_empty() {
+            if state.afk_endpoints.len() != state.afk.len() {
+                return Err(DeviceError::State(format!(
+                    "{}: the section names {} AFK endpoints and holds {}",
+                    self.id,
+                    state.afk_endpoints.len(),
+                    state.afk.len()
+                )));
+            }
+            if let Some(ep) = state
+                .afk_endpoints
+                .iter()
+                .find(|ep| !self.afk.iter().any(|afk| afk.endpoint() == **ep))
+            {
+                return Err(DeviceError::State(format!(
+                    "{}: the section has the AFK endpoint {ep:#x}, the coprocessor has not",
+                    self.id
+                )));
+            }
         }
         self.cpu_ctrl = state.cpu_ctrl;
         self.mailbox.restore(state.mailbox);
@@ -561,9 +606,17 @@ impl Snapshot for Asc {
                 )));
             }
         }
-        let mut saved = state.afk.into_iter();
-        for afk in &mut self.afk {
-            afk.restore(saved.next().unwrap_or_default());
+        if state.afk_endpoints.is_empty() {
+            let mut saved = state.afk.into_iter();
+            for afk in &mut self.afk {
+                afk.restore(saved.next().unwrap_or_default());
+            }
+        } else {
+            let mut saved: std::collections::BTreeMap<u8, AfkState> =
+                state.afk_endpoints.into_iter().zip(state.afk).collect();
+            for afk in &mut self.afk {
+                afk.restore(saved.remove(&afk.endpoint()).unwrap_or_default());
+            }
         }
         Ok(())
     }
