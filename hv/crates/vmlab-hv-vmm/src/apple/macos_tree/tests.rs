@@ -7,7 +7,7 @@ use vmlab_hv_firmware::apple::adt::{self, Foreign, Node};
 use vmlab_hv_proto::machine::MachineDescription;
 
 use super::testing::{
-    ABSENT, BOARD_ID, PLACEHOLDER, SMC_REGS, UART0_PHANDLE, device, io, made_up_tree,
+    ABSENT, BOARD_ID, PLACEHOLDER, SMC_REGS, UART0_PHANDLE, device, io, made_up_tree, with_gpu,
 };
 use super::*;
 use crate::apple::{CHIP_ID, FIRMWARE_VERSION, TARGET_TYPE, map};
@@ -34,9 +34,22 @@ fn inputs() -> Inputs<'static> {
         panic_region: PANIC_REGION,
         pt_regions: &PT_REGIONS,
         io_ranges: &IO_RANGES,
+        gpu_regions: &GPU_MEMORY,
+        gpu_firmware: GPU_FIRMWARE,
         seed,
     }
 }
+
+/// Five regions of made-up addresses for the GPU, of 1, 16, 1, 1 and 69
+/// pages, and a made-up code segment of 19 pages.
+const GPU_MEMORY: [(u64, u64); 5] = [
+    (0x8_7100_0000, 0x4000),
+    (0x8_7100_4000, 0x4_0000),
+    (0x8_7104_4000, 0x4000),
+    (0x8_7104_8000, 0x4000),
+    (0x8_7104_c000, 0x11_4000),
+];
+const GPU_FIRMWARE: (u64, u64) = (0x8_7116_0000, 0x4_c000);
 
 /// Two regions of made-up addresses on one DART and one on another.
 const PT_REGIONS: [PtRegion; 3] = [
@@ -589,7 +602,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     // V3h, V3k and V3m are the zeros of a template that no row names.
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
-        "V3q", "V3r", "V3s", "V3t", "V3u", "V3v",
+        "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x",
     ]
     .into_iter()
     .collect();
@@ -1516,4 +1529,250 @@ fn the_table_of_the_boot_stages_io_ranges_has_the_counts_of_the_j293() {
         })
         .collect();
     assert_eq!(tables, [0, 1, 2, 3, 4, 5]);
+}
+
+/// A description of the machine with the M1's GPU on the macOS path.
+fn description_with_agx() -> MachineDescription {
+    let mut desc = description(false);
+    desc.display = Some(
+        serde_json::from_value(serde_json::json!({
+            "device": "apple-boot-fb", "gpu": "agx", "render_device": "software",
+            "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
+        }))
+        .unwrap(),
+    );
+    desc
+}
+
+/// GPU YC2 (card #2765), V3w and V3x: the GPU's node gets the base and
+/// the size of its five regions, the two empty regions, the firmware's
+/// address space and the page number of the context table, and its
+/// coprocessor's node the two segments. What the file has stays.
+#[test]
+fn the_gpus_nodes_get_their_regions_and_the_firmwares_segments() {
+    let tree = with_gpu(made_up_tree());
+    let filled = fill(&tree, &inputs()).unwrap();
+    let quad = |name: &str| pair_of(property(&filled.tree, SGX, name));
+    fn pair_of(bytes: &[u8]) -> u64 {
+        u64::from_le_bytes(bytes.try_into().expect("8 bytes"))
+    }
+    for (index, name) in GPU_REGIONS.iter().enumerate() {
+        assert_eq!(quad(&format!("{name}-base")), GPU_MEMORY[index].0, "{name}");
+        assert_eq!(quad(&format!("{name}-size")), GPU_MEMORY[index].1, "{name}");
+    }
+    for name in ["gfx-data-shared-ro", "gfx-data-shared-rw"] {
+        assert_eq!(quad(&format!("{name}-base")), 0);
+        assert_eq!(quad(&format!("{name}-size")), 0);
+    }
+    // The firmware's half of the address space ends where the kernel's
+    // starts (T1, T2).
+    assert_eq!(quad("rtkit-private-vm-region-base"), 0xffff_ff80_0000_0000);
+    assert_eq!(
+        quad("rtkit-private-vm-region-base").wrapping_add(quad("rtkit-private-vm-region-size")),
+        0xffff_ffa0_0000_0000
+    );
+    // The context table's address in 16K pages, 4 bytes.
+    assert_eq!(
+        property(&filled.tree, SGX, CONTEXT_TABLE_PAGE_NAME),
+        ((GPU_MEMORY[0].0 >> 14) as u32).to_le_bytes()
+    );
+    // What the file has stays: the made-up value, `reg`, `interrupts`.
+    let before = tree.root.at(SGX).unwrap();
+    for name in ["gpu-made-up-gain", "reg", "interrupts"] {
+        assert_eq!(
+            property(&filled.tree, SGX, name),
+            before.property(name).unwrap()
+        );
+    }
+    assert_eq!(
+        filled.tree.at(SGX).unwrap().properties.len(),
+        before.properties.len() + 17
+    );
+
+    // The segments: 32 bytes each, the code and then the data.
+    assert_eq!(
+        property(&filled.tree, GPU_ASC, SEGMENT_NAMES_NAME),
+        b"__TEXT;__DATA\0"
+    );
+    let ranges = property(&filled.tree, GPU_ASC, SEGMENT_RANGES_NAME);
+    assert_eq!(ranges.len(), 2 * SEGMENT_RANGE_SIZE);
+    let entry = |n: usize| {
+        let bytes = &ranges[n * SEGMENT_RANGE_SIZE..][..SEGMENT_RANGE_SIZE];
+        (
+            pair_of(&bytes[..8]),
+            pair_of(&bytes[8..16]),
+            pair_of(&bytes[16..24]),
+            u32::from_le_bytes(bytes[24..28].try_into().unwrap()),
+            u32::from_le_bytes(bytes[28..].try_into().unwrap()),
+        )
+    };
+    let (code, data) = (GPU_FIRMWARE, GPU_MEMORY[4]);
+    assert_eq!(
+        entry(0),
+        (code.0, FIRMWARE_VM_BASE, code.0, code.1 as u32, 1)
+    );
+    assert_eq!(
+        entry(1),
+        (
+            data.0,
+            FIRMWARE_VM_BASE + code.1,
+            data.0,
+            data.1 as u32,
+            0
+        )
+    );
+    // The data segment is the region `gfx-data`.
+    assert_eq!(GPU_REGIONS[4], "gfx-data");
+    let before = tree.root.at(GPU_ASC).unwrap();
+    assert_eq!(
+        filled.tree.at(GPU_ASC).unwrap().properties.len(),
+        before.properties.len() + 2
+    );
+
+    let count = |code: &str| {
+        filled
+            .written
+            .iter()
+            .filter(|(_, _, class)| *class == code)
+            .count()
+    };
+    assert_eq!((count("V3w"), count("V3x")), (17, 2));
+
+    // A value that the tree already holds is replaced: the addresses are
+    // the machine's, never the file's.
+    let mut held = with_gpu(made_up_tree());
+    let sgx = held.root.at_mut(SGX).unwrap();
+    sgx.set("gfx-handoff-base", 0x1234_5678u64.to_le_bytes().to_vec());
+    let filled = fill(&held, &inputs()).unwrap();
+    assert_eq!(
+        pair_of(property(&filled.tree, SGX, "gfx-handoff-base")),
+        GPU_MEMORY[3].0
+    );
+
+    // A tree without the two nodes gets neither, and no row adds a node.
+    let filled = fill(&made_up_tree(), &inputs()).unwrap();
+    assert!(filled.tree.at(SGX).is_none());
+    assert!(filled.tree.at(GPU_ASC).is_none());
+    assert!(
+        filled
+            .written
+            .iter()
+            .all(|(_, _, class)| *class != "V3w" && *class != "V3x")
+    );
+
+    // A machine that gives no regions writes none of the rows.
+    let none = Inputs {
+        gpu_regions: &[],
+        ..inputs()
+    };
+    let filled = fill(&tree, &none).unwrap();
+    for name in ["gpu-region-base", "gfx-data-size", CONTEXT_TABLE_PAGE_NAME] {
+        assert!(filled.tree.at(SGX).unwrap().property(name).is_none());
+    }
+    assert!(
+        filled
+            .tree
+            .at(GPU_ASC)
+            .unwrap()
+            .property(SEGMENT_RANGES_NAME)
+            .is_none()
+    );
+    assert!(
+        filled
+            .tree
+            .at(GPU_ASC)
+            .unwrap()
+            .property(SEGMENT_NAMES_NAME)
+            .is_none()
+    );
+}
+
+/// The rows of V3w name the five regions in the order of the `GUAT`
+/// entries, and no row writes what GPU YC2 leaves to a trace: the
+/// operating points and the flag `gptbat-ready`.
+#[test]
+fn the_table_names_the_gpus_regions_in_the_order_of_the_io_ranges() {
+    let guat = IBOOT_IO_RANGES
+        .iter()
+        .filter(|(_, kind)| matches!(kind, IbootRange::Gpu(..)))
+        .count();
+    assert_eq!(guat, GPU_REGIONS.len());
+    for (index, name) in GPU_REGIONS.iter().enumerate() {
+        let source = |suffix: &str| {
+            let property = format!("{name}-{suffix}");
+            FILLS
+                .iter()
+                .find(|fill| fill.node == SGX && fill.property == property)
+                .unwrap_or_else(|| panic!("no row for {property}"))
+                .source
+        };
+        assert_eq!(source("base"), Source::GpuRegionBase(index));
+        assert_eq!(source("size"), Source::GpuRegionSize(index));
+    }
+    for fill in FILLS.iter().filter(|fill| fill.node == SGX) {
+        assert_eq!(fill.code, "V3w");
+        assert!(
+            !fill.property.starts_with("perf-state") && fill.property != "gptbat-ready",
+            "{fill:?}"
+        );
+    }
+    // A size past 32 bits has no entry of `segment-ranges`.
+    assert!(segment_ranges((0x8_0000_0000, 1 << 32), (0x8_1000_0000, 0x4000)).is_none());
+}
+
+/// V4 on the macOS path with `gpu = "agx"`: the map holds the GPU's two
+/// nodes, a tree that has them at the machine's addresses passes, and
+/// one that moves the GPU or lacks an interrupt of its mailbox is refused
+/// by name. Without the GPU in the description neither is checked.
+#[test]
+fn the_gpus_nodes_are_checked_against_the_map_where_the_machine_has_the_gpu() {
+    let desc = description_with_agx();
+    assert!(crate::apple::has_agx(&desc));
+    let map_with = crate::apple::model_map(&desc);
+    let tree = with_gpu(made_up_tree());
+    let filled = fill(&tree, &inputs()).unwrap();
+    let missing = check(&filled.tree, &map_with, &machine()).unwrap();
+    assert!(
+        !missing.iter().any(|node| node == SGX || node == GPU_ASC),
+        "{missing:?}"
+    );
+    // A tree without the nodes is not refused: they are named as missing.
+    let missing = check(&made_up_tree().root, &map_with, &machine()).unwrap();
+    assert!(missing.iter().any(|node| node == SGX));
+    assert!(missing.iter().any(|node| node == GPU_ASC));
+
+    // The GPU moved, and the mailbox without its first interrupt.
+    let mut moved = made_up_tree();
+    let irqs: Vec<u32> = (1..4).map(|n| (map::GPU_MBOX_IRQ + n) as u32).collect();
+    let arm_io = moved.root.at_mut("/arm-io").unwrap();
+    *arm_io = arm_io
+        .clone()
+        .with(device("sgx", map::SGX + 0x10_0000, &[]))
+        .with(device("gfx-asc", map::GPU_ASC, &irqs));
+    let error = check(&moved.root, &map_with, &machine()).unwrap_err();
+    assert!(
+        error.contains(&format!("/arm-io/sgx reg 0 is not at {:#x}", map::SGX)),
+        "{error}"
+    );
+    assert!(
+        error.contains(&format!(
+            "/arm-io/gfx-asc has no interrupt {}",
+            map::GPU_MBOX_IRQ
+        )),
+        "{error}"
+    );
+    // The tree's value is in no message (V6).
+    assert!(
+        !error.contains(&format!("{:x}", map::SGX + 0x10_0000)),
+        "{error}"
+    );
+
+    // Without the GPU the machine has no device there, and V4 does not
+    // look.
+    check(
+        &moved.root,
+        &crate::apple::model_map(&description(false)),
+        &machine(),
+    )
+    .unwrap();
 }
