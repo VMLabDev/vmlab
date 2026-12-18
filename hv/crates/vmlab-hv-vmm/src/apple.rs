@@ -3726,7 +3726,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // kernel starts a driver for every DART of the tree and panics when
     // one does not answer with the tree's page size. Each is a DART at
     // reset, which translates nothing.
-    let mut aes_window = None;
+    let mut aes_dart = None;
     for (name, blocks, irq) in map::IDLE_DARTS {
         let line = Arc::new(SharedLine {
             line: Aic::irq_line(&aic, irq),
@@ -3743,20 +3743,16 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 bit: 1 << n,
             }));
             // The AES accelerator's DMA is a stream of `dart-sio` (card
-            // MC6y): its window, before the DART goes on the bus.
+            // MC6y). The kernel sets the stream's tables and TCR and never
+            // STREAMS_ENABLE (stop Y2): the stream is enabled there from
+            // power-on.
             if name == map::AES_DART {
-                // The kernel sets the stream's tables and TCR and never
-                // STREAMS_ENABLE (stop Y2): the stream is enabled there
-                // from power-on.
                 dart.set_streams_enabled_at_power_on(1 << map::AES_STREAM);
-                aes_window = Some(dart.window(map::AES_STREAM).map_err(|e| {
-                    VmmError::DeviceUnavailable {
-                        device: "dart",
-                        reason: format!("the AES accelerator's DART: {e}"),
-                    }
-                })?);
             }
             let dart = Arc::new(Mutex::new(dart));
+            if name == map::AES_DART {
+                aes_dart = Some(dart.clone());
+            }
             place(*base, dart::SIZE, dart.clone())?;
             display_files.push(dart);
         }
@@ -3765,17 +3761,17 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // The AES accelerator (card MC6y, stop Y1), after its DART among the
     // files: the 13.5 kernel encrypts a block with it right after it
     // mounts its root, and waits for its interrupt.
-    let aes_window = aes_window.expect("dart-sio is one of the idle DARTs");
-    let (aes_read, aes_write) = (aes_window.clone(), aes_window);
+    // It reads and writes through the tables as they are at each access:
+    // the kernel maps its buffers and invalidates nothing (stop Y2).
+    let aes_dart = aes_dart.expect("dart-sio is one of the idle DARTs");
+    let (aes_read, aes_write) = (aes_dart.clone(), aes_dart);
     let mut aes = Aes::new(
         format!("apple/aes@{:x}", map::AES),
         Arc::new(move |iova, bytes: &mut [u8]| {
-            use vm_memory::{Bytes, GuestAddress};
-            aes_read.read_slice(bytes, GuestAddress(iova)).is_ok()
+            aes_read.lock().dma_read(map::AES_STREAM, iova, bytes)
         }),
         Arc::new(move |iova, bytes: &[u8]| {
-            use vm_memory::{Bytes, GuestAddress};
-            aes_write.write_slice(bytes, GuestAddress(iova)).is_ok()
+            aes_write.lock().dma_write(map::AES_STREAM, iova, bytes)
         }),
     );
     aes.set_irq(Aic::irq_line(&aic, map::AES_IRQ));

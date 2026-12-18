@@ -3822,17 +3822,18 @@ fn the_aes_accelerator_encrypts_through_its_stream_of_dart_sio_and_raises_its_in
     write32(map::AES + aes::IRQ_STATUS, aes::IRQ_FLAG);
     assert_eq!(hw(), 0);
 
-    // With the stream's tables and its TCR the result is in RAM: the
-    // stream is enabled in STREAMS_ENABLE from power-on (stop Y2), which
-    // the 13.5 kernel never writes.
+    // The read that did not translate is in the DART's error register.
+    let error = read32(dart_base + dart::reg::ERROR);
+    assert_ne!(error & dart::ERROR_FLAG, 0);
+    write32(dart_base + dart::reg::ERROR, error);
+
+    // With the stream's tables and its TCR the result is in RAM, with no
+    // invalidation and no write of STREAMS_ENABLE, as the 13.5 kernel
+    // does it (stop Y2): the stream is enabled from power-on, and the
+    // device goes through the tables as they are.
     assert_eq!(read32(dart_base + dart::reg::STREAMS_ENABLE), 1 << stream);
     write32(dart_base + dart::reg::TTBR + 16 * stream, dart::ttbr(l1));
     write32(dart_base + dart::reg::TCR + 4 * stream, dart::TCR_TRANSLATE);
-    write32(dart_base + dart::reg::STREAM_SELECT, 1 << stream);
-    write32(
-        dart_base + dart::reg::STREAM_COMMAND,
-        dart::COMMAND_INVALIDATE,
-    );
     command();
     let mut expected = plain;
     cipher::Key::new(&aes::hardware_key(aes::SELECT_UID)[..16])

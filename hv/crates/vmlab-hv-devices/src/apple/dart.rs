@@ -345,6 +345,57 @@ impl Dart {
         Ok(memory)
     }
 
+    /// A read by the device behind `stream` of `bytes.len()` bytes at bus
+    /// address `iova`, through the registers and the tables as they are
+    /// now (card MC6y, stop Y2). A window serves the TLB of the last
+    /// invalidation, which is what Linux keeps current: it invalidates
+    /// after it maps. The macOS 13.5 kernel maps a page and invalidates
+    /// nothing, as the hardware allows, because a TLB holds no entry for a
+    /// page that was not mapped and walks the tables for it. A device
+    /// behind such a stream reads and writes with these two. `false`: a
+    /// page did not translate, the fault is in the error register, and
+    /// nothing more was read.
+    pub fn dma_read(&self, stream: usize, iova: u64, bytes: &mut [u8]) -> bool {
+        let mut done = 0;
+        while done < bytes.len() {
+            let at = iova + done as u64;
+            let count = (bytes.len() - done).min((PAGE - at % PAGE) as usize);
+            let chunk = &mut bytes[done..done + count];
+            match self.translate(stream, at, false) {
+                Ok(address) if self.ram.read_slice(chunk, GuestAddress(address)).is_ok() => {}
+                Ok(_) => return false,
+                Err(fault) => {
+                    self.errors.lock().report(stream, at, fault);
+                    return false;
+                }
+            }
+            done += count;
+        }
+        true
+    }
+
+    /// A write by the device behind `stream`, as [`Dart::dma_read`] reads.
+    /// A page that does not translate takes nothing; the pages before it
+    /// are written.
+    pub fn dma_write(&self, stream: usize, iova: u64, bytes: &[u8]) -> bool {
+        let mut done = 0;
+        while done < bytes.len() {
+            let at = iova + done as u64;
+            let count = (bytes.len() - done).min((PAGE - at % PAGE) as usize);
+            let chunk = &bytes[done..done + count];
+            match self.translate(stream, at, true) {
+                Ok(address) if self.ram.write_slice(chunk, GuestAddress(address)).is_ok() => {}
+                Ok(_) => return false,
+                Err(fault) => {
+                    self.errors.lock().report(stream, at, fault);
+                    return false;
+                }
+            }
+            done += count;
+        }
+        true
+    }
+
     /// The translation of a device access of `stream` at bus address
     /// `iova`, from the registers and the tables now (not the TLB).
     pub fn translate(&self, stream: usize, iova: u64, write: bool) -> Result<u64, Fault> {
