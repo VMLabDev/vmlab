@@ -1882,7 +1882,9 @@ pub mod testing {
                 &[0x40, map::AOP_SPMI1_IRQ as u32],
             ))
             .with(device("dart-dcp", map::DCP_DART, &[]))
-            .with(device("dart-disp0", map::DISP0_DART, &[]));
+            .with(device("dart-disp0", map::DISP0_DART, &[]))
+            .with(device("dart-dcpext", map::DCPEXT_DART, &[]))
+            .with(device("dart-dispext0", map::DISPEXT0_DART, &[]));
         for index in 0..map::I2C_COUNT {
             arm_io = arm_io.with(device(
                 &format!("i2c{index}"),
