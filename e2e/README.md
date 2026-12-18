@@ -84,7 +84,7 @@ x86/freedos-1.3@1.3.0
 x86/windows-98-se@4.10.2222.5
 x86_64/windows-7@7600.0.1
 x86_64/templeos@5.03.2
-x86_64/windows-server-2016@14393.0.0
+x86_64/windows-server-2016@14393.0.1
 ```
 
 If a template is missing, its check reports the missing reference as a failure
