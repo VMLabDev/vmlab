@@ -224,6 +224,88 @@ fn a_block_that_starts_at_a_place_writes_the_rings_without_an_exception() {
 }
 
 #[test]
+fn a_load_of_a_place_writes_the_rings_at_the_next_block() {
+    let mut reports = Vec::new();
+    // The cell itself, and a byte inside the 8 that the load covers.
+    for spec in ["read=data+0x0,blocks=8", "read=data+0x7,blocks=8"] {
+        for jit in [false, true] {
+            let mut cpu = guest(jit, spec);
+            assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+            reports.push(cpu.take_trace_reports());
+        }
+    }
+    for report in &reports {
+        assert_eq!(report, &reports[0]);
+    }
+    let report = &reports[0];
+    assert_eq!(
+        report[0],
+        "trace 1 of 1: block #4 at text+0xc loads 8 bytes at data+0x0, written before block #5 at 0x40001200"
+    );
+    let rest: Vec<&str> = report[9..].iter().map(String::as_str).collect();
+    assert_eq!(
+        rest,
+        [
+            "the last 5 blocks, oldest first",
+            "block #1 at text+0x0",
+            "block #2 at text+0x4",
+            "block #3 at text+0x4",
+            "block #4 at text+0xc",
+            "block #5 at 0x40001200",
+            "the last 1 loads, oldest first",
+            "load block #4 [data+0x0] 8 bytes 0x0",
+            "the last 1 stores, oldest first",
+            "store block #4 [data+0x0] 8 bytes 0x0",
+            "end of the trace",
+        ]
+    );
+    // A place that no load covers, and a place in an unknown region:
+    // nothing, and the data abort writes nothing either, because the spec
+    // has a trigger of its own and no part of the exception trigger.
+    for spec in ["read=data+0x8", "read=nowhere+0x0"] {
+        for jit in [false, true] {
+            let mut cpu = guest(jit, spec);
+            assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+            assert!(cpu.take_trace_reports().is_empty(), "{spec}, jit {jit}");
+        }
+    }
+}
+
+#[test]
+fn after_delays_the_rings_by_blocks() {
+    let mut reports = Vec::new();
+    for jit in [false, true] {
+        let mut cpu = guest(jit, "at=text+0x4,after=2,blocks=8");
+        assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+        reports.push(cpu.take_trace_reports());
+    }
+    assert_eq!(reports[0], reports[1]);
+    let report = &reports[0];
+    assert_eq!(
+        report[0],
+        "trace 1 of 1: block #2 starts at text+0x4 at EL1, written before block #4 at text+0xc"
+    );
+    let rest: Vec<&str> = report[9..].iter().map(String::as_str).collect();
+    assert_eq!(
+        rest,
+        [
+            "the last 4 blocks, oldest first",
+            "block #1 at text+0x0",
+            "block #2 at text+0x4",
+            "block #3 at text+0x4",
+            "block #4 at text+0xc",
+            "the last 0 loads, oldest first",
+            "the last 0 stores, oldest first",
+            "end of the trace",
+        ]
+    );
+    // A delay that the run does not reach writes nothing.
+    let mut cpu = guest(true, "at=text+0x4,after=100");
+    assert!(matches!(cpu.run(1000), Stop::Hypercall { .. }));
+    assert!(cpu.take_trace_reports().is_empty());
+}
+
+#[test]
 fn the_rings_keep_the_last_of_each_kind() {
     let mut cpu = guest(true, "blocks=2,loads=0,stores=1");
     cpu.run(1000);
@@ -268,6 +350,10 @@ fn the_spec_parses_its_keys_and_refuses_others() {
     assert_eq!(bound.far_below, Some(0x4000));
     assert_eq!(spec.pc, Some(Place::In("__TEXT_EXEC".into(), 0x719f8c)));
     assert_eq!(spec.count, 2);
+    assert_eq!((spec.read.clone(), spec.after), (None, 0));
+    let later: Spec = "read=__TEXT+0x20,after=0x10".parse().unwrap();
+    assert_eq!(later.read, Some(Place::In("__TEXT".into(), 0x20)));
+    assert_eq!(later.after, 16);
     assert_eq!(
         spec.watch,
         vec![Place::In("__DATA".into(), 0x10), Place::At(0x1000)]

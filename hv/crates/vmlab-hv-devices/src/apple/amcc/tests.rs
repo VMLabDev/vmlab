@@ -21,6 +21,11 @@ const LAYOUT: Layout = Layout {
         mask: 0x0f,
         value: 0x5,
     },
+    cache_counts: CacheCounts {
+        offset: 0x204,
+        data_shift: 12,
+        tag_shift: 4,
+    },
     lower_limit: Field {
         offset: 0x100,
         mask: 0xffff,
@@ -119,12 +124,113 @@ fn the_cache_status_reads_its_value_and_the_broadcast_register_is_stored() {
     let mut block = AmccLock::new(LAYOUT);
     for plane in 0..3u64 {
         assert_eq!(read32(&mut block, plane * 0x1000 + 0x200), 0x5);
-        write32(&mut block, plane * 0x1000 + 0x200, 0xf);
-        assert_eq!(read32(&mut block, plane * 0x1000 + 0x200), 0x5);
     }
     assert_eq!(read32(&mut block, 0x3008), 0);
     write32(&mut block, 0x3008, 0x2);
     assert_eq!(read32(&mut block, 0x3008), 0x2);
+}
+
+/// Card #2739: the enable keeps the ways written under its mask, in each
+/// plane by itself, and the counts follow it in both fields at once.
+#[test]
+fn the_cache_counts_follow_the_ways_written_to_the_enable() {
+    let mut block = AmccLock::new(LAYOUT);
+    // At reset the counts are those of the layout's value.
+    assert_eq!(read32(&mut block, 0x204), 0x5 << 12 | 0x5 << 4);
+    write32(&mut block, 0x1200, 0xffff_fff9);
+    assert_eq!(read32(&mut block, 0x1200), 0x9);
+    assert_eq!(read32(&mut block, 0x1204), 0x9 << 12 | 0x9 << 4);
+    // The other planes keep theirs.
+    assert_eq!(read32(&mut block, 0x200), 0x5);
+    assert_eq!(read32(&mut block, 0x2204), 0x5 << 12 | 0x5 << 4);
+    // A write of the counts is dropped.
+    write32(&mut block, 0x1204, 0);
+    assert_eq!(read32(&mut block, 0x1204), 0x9 << 12 | 0x9 << 4);
+    // Ways of 0 turn the cache off again.
+    write32(&mut block, 0x1200, 0);
+    assert_eq!(read32(&mut block, 0x1204), 0);
+    // An access of 8 bytes is the enable and the counts, low first.
+    write32(&mut block, 0x200, 0x3);
+    let mut both = [0u8; 8];
+    block.read(0x200, &mut both);
+    assert_eq!(u64::from_le_bytes(both), (0x3 << 12 | 0x3 << 4) << 32 | 0x3);
+    // A snapshot keeps the enable, one from before the card restores the
+    // layout's value, and a reset gives it back.
+    write32(&mut block, 0x2200, 0x7);
+    let saved = block.save_state().unwrap();
+    let mut restored = AmccLock::new(LAYOUT);
+    restored.restore_state(&saved).unwrap();
+    assert_eq!(read32(&mut restored, 0x2204), 0x7 << 12 | 0x7 << 4);
+    let mut old: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+    old.as_object_mut().unwrap().remove("cache").unwrap();
+    restored
+        .restore_state(&serde_json::to_vec(&old).unwrap())
+        .unwrap();
+    assert_eq!(read32(&mut restored, 0x2200), 0x5);
+    block.reset().unwrap();
+    assert_eq!(read32(&mut block, 0x2204), 0x5 << 12 | 0x5 << 4);
+}
+
+/// Card #2739: while the broadcast register holds its value, a write of
+/// plane 0 goes to every plane, and a write of another plane to that one.
+#[test]
+fn under_the_broadcast_a_write_of_plane_zero_goes_to_every_plane() {
+    let mut block = AmccLock::new(LAYOUT);
+    // Not yet: the bit of the value is not set (0x1 is outside it).
+    write32(&mut block, 0x3008, 0x1);
+    write32(&mut block, 0x200, 0x9);
+    assert_eq!(read32(&mut block, 0x1200), 0x5);
+    write32(&mut block, 0x3008, 0x2);
+    // The cache enable, a plane word and a CTRR register.
+    write32(&mut block, 0x200, 0x3);
+    write32(&mut block, 0x804, 0x7777_0007);
+    write32(&mut block, 0x100, 0x44);
+    for plane in 0..3u64 {
+        let base = plane * 0x1000;
+        assert_eq!(read32(&mut block, base + 0x200), 0x3, "plane {plane}");
+        assert_eq!(read32(&mut block, base + 0x204), 0x3 << 12 | 0x3 << 4);
+        assert_eq!(read32(&mut block, base + 0x804), 0x7777_0007);
+        assert_eq!(read32(&mut block, base + 0x100), 0x44);
+    }
+    // A write of plane 1 under the broadcast stays in plane 1.
+    write32(&mut block, 0x1804, 0x1);
+    assert_eq!(read32(&mut block, 0x804), 0x7777_0007);
+    assert_eq!(read32(&mut block, 0x1804), 0x1);
+    assert_eq!(read32(&mut block, 0x2804), 0x7777_0007);
+    // A locked plane keeps its CTRR registers under the broadcast too.
+    write32(&mut block, 0x110c, 0x4);
+    write32(&mut block, 0x100, 0x55);
+    assert_eq!(read32(&mut block, 0x100), 0x55);
+    assert_eq!(read32(&mut block, 0x1100), 0x44);
+    assert_eq!(read32(&mut block, 0x2100), 0x55);
+    // With the bit clear again a write is of one plane.
+    write32(&mut block, 0x3008, 0);
+    write32(&mut block, 0x200, 0x1);
+    assert_eq!(read32(&mut block, 0x200), 0x1);
+    assert_eq!(read32(&mut block, 0x1200), 0x3);
+}
+
+/// The enable of the M1 as the 13.5 kext uses it (the trace of MC6q): 16
+/// ways written to plane 0, and the counts of m1n1's `mcc_enable_cache`.
+#[test]
+fn the_m1_reads_sixteen_data_and_tag_ways_after_the_enable() {
+    let mut block = AmccLock::new(M1);
+    for plane in 0..4u64 {
+        let base = plane * 0x4_0000;
+        assert_eq!(read32(&mut block, base + 0x1c00), 0);
+        assert_eq!(read32(&mut block, base + 0x1c04), 0);
+    }
+    // The kext's order: the broadcast bit, the enable of plane 0, the bit
+    // clear, then the counts of each plane.
+    write32(&mut block, 0x10_000c, 1);
+    write32(&mut block, 0x1c00, 16);
+    write32(&mut block, 0x10_000c, 0);
+    for plane in 0..4u64 {
+        let base = plane * 0x4_0000;
+        assert_eq!(read32(&mut block, base + 0x1c00), 16);
+        // T2: (status & (0x7c00 | 0x3e0)) == (16 << 10 | 16 << 5).
+        assert_eq!(read32(&mut block, base + 0x1c04) & 0x7fe0, 0x4200);
+    }
 }
 
 #[test]
