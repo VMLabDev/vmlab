@@ -1164,3 +1164,52 @@ fn the_darts_of_each_usb_controller_say_access_region_protection() {
         );
     }
 }
+
+/// Card #2778 (MC6z): under a kernel collection the Broadcom function is
+/// behind port 2 of the PCIe host with no cable when the description has
+/// no bcm57762 NIC, so the link of the port comes up when the kernel
+/// starts it: the ADT names the function, and the kernel of macOS panics
+/// when that link stays down. A machine that boots m1n1 keeps the port
+/// empty, as before (`apple::tests`, the test of the xHCI behind port 1).
+#[test]
+fn the_broadcom_function_is_behind_port_2_with_no_cable_when_no_nic_is_described() {
+    use super::super::pcie;
+    use vmlab_hv_devices::nic::tg3;
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    assert!(desc.nics.is_empty());
+    let link_and_id = |desc: &MachineDescription| {
+        let assembled = super::super::assemble(desc).unwrap();
+        let bus = assembled.shared.mmio_bus();
+        let read32 = |address: u64| {
+            let mut word = [0u8; 4];
+            bus.read(address, &mut word);
+            u32::from_le_bytes(word)
+        };
+        let write32 = |address: u64, value: u32| bus.write(address, &value.to_le_bytes());
+        let port = map::APCIE_ETHERNET_PORT;
+        let at = map::APCIE_PORT[port];
+        // A made-up bus number for what is behind the root port.
+        write32(
+            map::APCIE_CONFIG + ((port as u64) << 15) + 0x18,
+            6 << 16 | 6 << 8,
+        );
+        write32(
+            at + pcie::reg::PORT_APPCLK as u64,
+            pcie::reg::PORT_APPCLK_EN,
+        );
+        write32(
+            at + pcie::reg::PORT_PERST as u64,
+            pcie::reg::PORT_PERST_OFF,
+        );
+        write32(
+            at + pcie::reg::PORT_LTSSMCTL as u64,
+            pcie::reg::PORT_LTSSMCTL_START,
+        );
+        (
+            read32(at + pcie::reg::PORT_LINKSTS as u64) & pcie::reg::PORT_LINKSTS_UP != 0,
+            read32(map::APCIE_CONFIG + (6 << 20)),
+        )
+    };
+    assert_eq!(link_and_id(&desc), (true, tg3::VENDOR_DEVICE));
+}

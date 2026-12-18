@@ -3146,6 +3146,11 @@ struct UsbPort {
     darts: [Arc<Mutex<Dart>>; 2],
 }
 
+/// The MAC address of the Broadcom function that a kernel collection gets
+/// when the description has no bcm57762 NIC (card #2778, MC6z): made up,
+/// locally administered.
+pub const UNPLUGGED_ETHERNET_MAC: &str = "52:54:00:57:76:02";
+
 /// The identity of the xHCI behind port 1 of the PCIe host (card #2778,
 /// MC6z): the model's own xHCI with its own IDs (qemu-xhci's, mark D), as
 /// a PCI Express endpoint behind a link. The controller of a real J274 is
@@ -3169,10 +3174,17 @@ pub const PCIE_XHCI: PciIdentity = PciIdentity {
 /// stream [`pcie::FUNCTION_SID`] of the port's DART. It is returned: the
 /// machine polls it, and a snapshot from before this card has no section
 /// of it.
+///
+/// With `unplugged_ethernet` and no NIC in the description, the Broadcom
+/// function is behind port 2 all the same, with no cable (the same card):
+/// the ADT of a J274 names it (`lan-1gb`), and the kernel of macOS panics
+/// when the link of that port does not come up, as for port 1. A Linux
+/// guest finds its port empty as before.
 fn apcie_host(
     ram: &GuestRam,
     aic: &Arc<Mutex<Aic>>,
     ethernet: Option<&Nic>,
+    unplugged_ethernet: bool,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
 ) -> Result<Arc<Mutex<XhciController>>, VmmError> {
@@ -3208,37 +3220,54 @@ fn apcie_host(
         .map(|_| Arc::new(Mutex::new(PciRoot::virt(0))))
         .collect();
     let mut function = None;
-    if let Some(nic) = ethernet {
-        let NicAttachment::Stream { socket } = &nic.attachment else {
-            return Err(invalid(
-                "the bcm57762 NIC of an apple machine is on a switch socket",
-            ));
-        };
+    // The function's MAC address and, with a NIC of the description, the
+    // switch socket of its cable.
+    let ethernet = match ethernet {
+        Some(nic) => {
+            let NicAttachment::Stream { socket } = &nic.attachment else {
+                return Err(invalid(
+                    "the bcm57762 NIC of an apple machine is on a switch socket",
+                ));
+            };
+            Some((nic.mac.clone(), Some(socket.clone())))
+        }
+        None if unplugged_ethernet => Some((UNPLUGGED_ETHERNET_MAC.to_string(), None)),
+        None => None,
+    };
+    if let Some((mac, socket)) = ethernet {
         let port = map::APCIE_ETHERNET_PORT;
         let memory = darts[port]
             .window(pcie::FUNCTION_SID as usize)
             .map_err(unavailable)?;
         let tg3 = Tg3::new(
-            format!("apple/bcm57762-{}", nic.mac),
-            parse_mac(&nic.mac)?,
+            format!("apple/bcm57762-{mac}"),
+            parse_mac(&mac)?,
             memory,
             irqs[port].intx(0),
             irqs[port].clone(),
         )
         .map_err(|e| VmmError::DeviceUnavailable {
             device: "nic",
-            reason: format!("nic {}: the Broadcom function: {e}", nic.mac),
+            reason: format!("nic {mac}: the Broadcom function: {e}"),
         })?;
         let tg3 = Arc::new(Mutex::new(tg3));
-        Tg3::start(&tg3, socket.clone());
+        match socket {
+            Some(socket) => {
+                Tg3::start(&tg3, socket);
+                log::info!(
+                    "apple: the Broadcom function of nic {mac} behind port {port} of the PCIe \
+                     host"
+                );
+            }
+            None => log::info!(
+                "apple: the Broadcom function behind port {port} of the PCIe host, with no \
+                 cable: the description has no bcm57762 NIC"
+            ),
+        }
         roots[port]
             .lock()
             .add_device_at(0, 0, tg3.clone())
             .map_err(VmmError::Other)?;
-        log::info!(
-            "apple: the Broadcom function of nic {} behind port {port} of the PCIe host",
-            nic.mac
-        );
         function = Some(tg3);
     }
     let xhci = {
@@ -3781,7 +3810,17 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // that a restore has the tables before the function reads its rings.
     let ethernet = ethernet_nic(desc);
     let mut pcie_files = Vec::new();
-    let pcie_xhci = apcie_host(&ram, &aic, ethernet, &mut place, &mut pcie_files)?;
+    // Under a macOS kernel collection the Broadcom function is there with
+    // or without a NIC of the description (card #2778, MC6z).
+    let unplugged_ethernet = matches!(desc.boot, Boot::AppleKernelCollection { .. });
+    let pcie_xhci = apcie_host(
+        &ram,
+        &aic,
+        ethernet,
+        unplugged_ethernet,
+        &mut place,
+        &mut pcie_files,
+    )?;
 
     // The display's two DARTs and its coprocessor (card Z24, I9): the
     // DARTs translate the streams of the boot stage's tables from power-on,
