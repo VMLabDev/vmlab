@@ -148,6 +148,13 @@ pub enum Source {
     /// The fixed clock of V3r: [`FIXED_FREQUENCY`], on the CPU that boots
     /// and on no other.
     FixedFrequency,
+    /// V3s: the board of the tree, `/chosen` `board-id` as the fills leave
+    /// it, as a 32-bit integer.
+    TunableBoard,
+    /// V3s: one half of the chip revision of the tree, `/arm-io`
+    /// `chip-revision`, as a 32-bit integer: the high four bits of its low
+    /// byte (`true`, the major revision) or the low four (the minor).
+    TunableRevision(bool),
 }
 
 /// One row of the fills.
@@ -512,7 +519,45 @@ pub const FILLS: &[Fill] = &[
         Always,
         Source::FixedFrequency,
     ),
+    // V3s: the board and the chip revision for the kernel's table of
+    // register settings (card #2739, MC6q). The 13.5 kext of the power
+    // manager reads `/chosen` `chip-id` and then asks its own node for
+    // `tunableh-board-id`, and panics when it is absent (a trace:
+    // `AppleT8103PMGR::initDriver`, "REQUIRE failed: data"). The kernel
+    // holds two more names of the same form, `tunableh-major-rev` and
+    // `tunableh-minor-rev`. The file of a restore image has none of the
+    // three: iBoot adds them. The values are the tree's own: the board of
+    // `/chosen` `board-id` and the two halves of `/arm-io`
+    // `chip-revision`, as the fills leave them. Mark TR: the names and the
+    // node are one trace, the size of 4 bytes and the halves are ours, and
+    // no public text names the properties.
+    row(
+        "V3s",
+        "/arm-io/pmgr",
+        TUNABLE_BOARD_NAME,
+        Always,
+        Source::TunableBoard,
+    ),
+    row(
+        "V3s",
+        "/arm-io/pmgr",
+        TUNABLE_MAJOR_NAME,
+        Always,
+        Source::TunableRevision(true),
+    ),
+    row(
+        "V3s",
+        "/arm-io/pmgr",
+        TUNABLE_MINOR_NAME,
+        Always,
+        Source::TunableRevision(false),
+    ),
 ];
+
+/// The three properties of V3s on the node of the power manager.
+pub const TUNABLE_BOARD_NAME: &str = "tunableh-board-id";
+pub const TUNABLE_MAJOR_NAME: &str = "tunableh-major-rev";
+pub const TUNABLE_MINOR_NAME: &str = "tunableh-minor-rev";
 
 /// The property of the fixed clock on a CPU's node (T3,
 /// `pexpert/arm/pe_identify_machine.c`).
@@ -771,7 +816,21 @@ fn value(
             }
             integer(existing, FIXED_FREQUENCY, 8)
         }
+        Source::TunableBoard => {
+            let board = root.at("/chosen")?.property("board-id")?;
+            word(board)?.to_le_bytes().to_vec()
+        }
+        Source::TunableRevision(major) => {
+            let revision = word(root.at("/arm-io")?.property("chip-revision")?)?;
+            let half = if major { revision >> 4 } else { revision } & 0xf;
+            half.to_le_bytes().to_vec()
+        }
     })
+}
+
+/// The first four bytes of a property as a 32-bit integer.
+fn word(bytes: &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?))
 }
 
 /// Fill the user's tree `tree` by [`FILLS`] with the machine's `inputs`.
