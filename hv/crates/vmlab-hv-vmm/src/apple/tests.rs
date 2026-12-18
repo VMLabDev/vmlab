@@ -2113,7 +2113,7 @@ fn the_three_spmi_controllers_are_in_the_map_and_drive_their_aic_lines() {
         |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
     let controller_mask = spmi::IRQ_MASK + 4 * spmi::CONTROLLER_WORD as u64;
     let controller_flag = spmi::IRQ_FLAG + 4 * spmi::CONTROLLER_WORD as u64;
-    for (path, at, irq, slave) in [
+    for (index, (path, at, irq, slave)) in [
         ("/arm-io/nub-spmi", map::SPMI, map::SPMI_IRQ, true),
         (
             "/arm-io/nub-spmi1",
@@ -2127,12 +2127,24 @@ fn the_three_spmi_controllers_are_in_the_map_and_drive_their_aic_lines() {
             map::AOP_SPMI1_IRQ,
             false,
         ),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let expect = expects
             .iter()
             .find(|expect| expect.path == path)
             .expect("V4 checks the node");
-        assert_eq!(expect.regs, [(0, at)], "{path}");
+        // Card #2778 (MC6z): the second `reg` is the second queue, which
+        // says that it holds nothing.
+        let queue2 = map::SPMI_QUEUE2[index];
+        assert_eq!(expect.regs, [(0, at), (1, queue2)], "{path}");
+        assert_eq!(
+            read32(queue2 + spmi::STATUS),
+            spmi::STATUS_RX_EMPTY | spmi::STATUS_TX_EMPTY,
+            "{path}"
+        );
+        assert_eq!(read32(queue2 + spmi::REPLY), 0, "{path}");
         assert_eq!(expect.interrupts, [(1, irq as u32)], "{path}");
         assert_eq!(
             read32(at + spmi::STATUS),

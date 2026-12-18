@@ -583,5 +583,46 @@ impl Snapshot for SpmiController {
     }
 }
 
+/// The size of the second `reg` block of a controller's node in the ADT.
+pub const QUEUE2_SIZE: u64 = 0x100;
+
+/// The second `reg` block of an SPMI controller's node in the ADT of the
+/// M1 (card #2778, phase macos-m1, MC6z): a second queue of the
+/// controller, which holds nothing here.
+///
+/// No public text describes the block. What is known (mark D, inferred):
+/// the node's `queue-depth` has two words, one for each queue. After a
+/// command that no slave acknowledged, the kernel of macOS reads +0x0 and
+/// +0x8 of the block in turn for as long as bit 24 of +0x0 is clear: the
+/// status and the reply register of the first block, [`STATUS`] and
+/// [`REPLY`], with [`STATUS_RX_EMPTY`]. With no device there both read 0,
+/// and the kernel's thread never left the loop.
+///
+/// The model: the status says that both FIFOs are empty, every other
+/// register reads 0, and a write is dropped. It has no state.
+#[derive(Default)]
+pub struct SecondQueue;
+
+impl SecondQueue {
+    pub fn read_register(&self, offset: u64) -> u32 {
+        match offset {
+            STATUS => STATUS_RX_EMPTY | STATUS_TX_EMPTY,
+            _ => 0,
+        }
+    }
+}
+
+impl BusDevice for SecondQueue {
+    fn read(&mut self, offset: u64, data: &mut [u8]) {
+        let value = self.read_register(offset & !3).to_le_bytes();
+        let from = (offset & 3) as usize;
+        for (index, byte) in data.iter_mut().enumerate() {
+            *byte = value.get(from + index).copied().unwrap_or(0);
+        }
+    }
+
+    fn write(&mut self, _offset: u64, _data: &[u8]) {}
+}
+
 #[cfg(test)]
 mod tests;

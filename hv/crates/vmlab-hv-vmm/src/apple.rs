@@ -424,6 +424,10 @@ pub mod map {
     /// MC6p): the first `reg` of each node (HM2).
     pub const NUB_SPMI1: u64 = 0x2_3d0e_1300;
     pub const AOP_SPMI1: u64 = 0x2_4a82_9300;
+    /// The second `reg` block of each of the three nodes, in the order
+    /// `nub-spmi`, `nub-spmi1`, `aop-spmi1` (card #2778, MC6z; HM2): a
+    /// second queue that holds nothing (`spmi::SecondQueue`).
+    pub const SPMI_QUEUE2: [u64; 3] = [0x2_3d0d_8e00, 0x2_3d0e_0e00, 0x2_4a82_8e00];
     /// The AIC line of each controller: the second entry of `interrupts`
     /// of its node (T1, the SPMI page; HM2 for the numbers).
     pub const SPMI_IRQ: usize = 343;
@@ -2659,19 +2663,20 @@ pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
         node("/arm-io/wdt".into(), &[(0, map::WDT)], &[(0, map::WDT_IRQ)]),
         // The three SPMI controllers (card #2738, MC6p): the registers at
         // the first `reg`, the AIC line at the second of `interrupts` (T1).
+        // The second queue at the second `reg` (card #2778, MC6z).
         node(
             "/arm-io/nub-spmi".into(),
-            &[(0, map::SPMI)],
+            &[(0, map::SPMI), (1, map::SPMI_QUEUE2[0])],
             &[(1, map::SPMI_IRQ)],
         ),
         node(
             "/arm-io/nub-spmi1".into(),
-            &[(0, map::NUB_SPMI1)],
+            &[(0, map::NUB_SPMI1), (1, map::SPMI_QUEUE2[1])],
             &[(1, map::NUB_SPMI1_IRQ)],
         ),
         node(
             "/arm-io/aop-spmi1".into(),
-            &[(0, map::AOP_SPMI1)],
+            &[(0, map::AOP_SPMI1), (1, map::SPMI_QUEUE2[2])],
             &[(1, map::AOP_SPMI1_IRQ)],
         ),
         node("/arm-io/dart-dcp".into(), &[(0, map::DCP_DART)], &[]),
@@ -3970,6 +3975,15 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         let spmi = Arc::new(Mutex::new(spmi));
         place(at, spmi::SIZE, spmi.clone())?;
         files.push(spmi);
+    }
+    // The second queue of each of the three (card #2778, MC6z): it holds
+    // nothing, and says so.
+    for at in map::SPMI_QUEUE2 {
+        place(
+            at,
+            spmi::QUEUE2_SIZE,
+            Arc::new(Mutex::new(spmi::SecondQueue)),
+        )?;
     }
     let sram = Sram::default();
     let window = Arc::new(Mutex::new(SramWindow::new(

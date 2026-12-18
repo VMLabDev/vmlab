@@ -597,3 +597,39 @@ fn the_pmu_keeps_the_alarm_registers_and_answers_zero_where_no_text_describes_on
     }
     assert!(!line.0.load(Ordering::SeqCst), "every line is masked");
 }
+
+/// Card #2778 (MC6z): the second `reg` block of a controller's node is a
+/// queue that holds nothing: its status says that both FIFOs are empty, so
+/// a guest that takes replies from it while the receive FIFO is not empty
+/// stops at once. Every other register reads 0 and a write changes
+/// nothing.
+#[test]
+fn the_second_queue_of_a_controller_says_that_it_is_empty() {
+    let mut queue = SecondQueue;
+    let mut word = [0u8; 4];
+    queue.read(STATUS, &mut word);
+    assert_eq!(
+        u32::from_le_bytes(word),
+        STATUS_RX_EMPTY | STATUS_TX_EMPTY
+    );
+    // The loop of a guest that drains the queue: no turn.
+    let mut turns = 0;
+    while queue.read_register(STATUS) & STATUS_RX_EMPTY == 0 && turns < 8 {
+        queue.read_register(REPLY);
+        turns += 1;
+    }
+    assert_eq!(turns, 0);
+    queue.write(STATUS, &0u32.to_le_bytes());
+    queue.write(CMD, &0x1234_5678u32.to_le_bytes());
+    assert_eq!(
+        queue.read_register(STATUS),
+        STATUS_RX_EMPTY | STATUS_TX_EMPTY
+    );
+    for offset in [CMD, REPLY, IRQ_MASK, ACTION1, QUEUE2_SIZE - 4] {
+        assert_eq!(queue.read_register(offset), 0, "{offset:#x}");
+    }
+    // A read of one byte of the status takes that byte.
+    let mut byte = [0u8; 1];
+    queue.read(STATUS + 3, &mut byte);
+    assert_eq!(byte[0], (STATUS_RX_EMPTY >> 24) as u8);
+}
