@@ -1379,6 +1379,7 @@ fn macos_boot(
         sep_firmware: set.sep_firmware.clone(),
         device_tree: Some(set.device_tree.clone()),
         stop_at_unknown: false,
+        root_ramdisk: None,
         cmdline: String::new(),
     })
 }
@@ -2404,6 +2405,7 @@ mod tests {
                 sep_firmware: set.sep_firmware.clone(),
                 device_tree: Some(set.device_tree.clone()),
                 stop_at_unknown: false,
+                root_ramdisk: None,
                 cmdline: String::new(),
             }
         );
