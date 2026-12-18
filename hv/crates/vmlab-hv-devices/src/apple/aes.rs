@@ -5,8 +5,7 @@
 //!
 //! The 13.5 kernel reaches it right after it mounts its root: its driver
 //! waits for the status to say that the hardware is seeded, then encrypts
-//! one block with a key of the hardware and waits for the interrupt of a
-//! barrier. With no device here the status reads 0 and the kernel stops.
+//! with a key of the hardware and waits for the interrupt of a barrier. With no device here the status reads 0 and the kernel stops.
 //!
 //! Sources: T2, m1n1 (`proxyclient/m1n1/hw/aes.py`, read for the facts of
 //! the registers and of the command words, nothing copied): CONTROL at

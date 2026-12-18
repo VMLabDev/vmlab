@@ -6121,7 +6121,7 @@ commit and not here):
 - Then it writes +0x1c, +0x20 and +0x08 once each, and 14 words to
   +0x200. Grouped by the opcodes of m1n1's `hw/aes.py` they are six
   commands: SET_KEY of a key of the hardware with no key words, SET_IV
-  with four words, CRYPT of one block with three words (an upper word
+  with four words, CRYPT with three words (an upper word
   that is 0, a source, a destination), BARRIER, GET_IV with one word,
   and BARRIER with the interrupt bit. The word after GET_IV is a bus
   address two pages from the source.
@@ -6198,9 +6198,16 @@ left by the boot stage and already enabled).
   (`apple/tests.rs`): the assembled machine, tables in RAM, no
   invalidation, no write of STREAMS_ENABLE, the AIC line.
 
-Every number in the tests is ours or a vector of a public standard. The
-tests use other slots, keys, lengths and modes than the kernel's
-command.
+Every number in the tests is ours or a vector of a public standard. At
+the tip the tests use other slots, keys, lengths and modes than the
+kernel's command. **One commit of the history does not** (`1c707fdce`,
+the first commit of the AES tests): a CRYPT word and a SET_IV word of
+its snapshot test have the same slot and length fields as words of the
+kernel's command. They were written from the model's design and not
+copied from the trace, the fields are small enumerations (two key slots,
+four IV slots, the least length), and `638cc62d3` changed them; the
+commit is pushed and stays in the history. For the leader: this is the
+kind of finding that blocked #2775.
 
 ## The rows (HM4)
 
@@ -6216,8 +6223,8 @@ command.
 
 ## Risks
 
-- **R1. Keys of ours.** The kernel's first command encrypts one block
-  with a key of the hardware. What it does with the result is not
+- **R1. Keys of ours.** The kernel's first command encrypts with a
+  key of the hardware. What it does with the result is not
   known. If a later step compares it with something a real Mac made
   (a wrapped key in a file of the restore image, the SEP), the guest
   will refuse there. No such refusal is seen up to 299 s.
