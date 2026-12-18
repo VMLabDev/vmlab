@@ -111,10 +111,15 @@
 //! stage. The other vCPUs start off, at the same level: m1n1 writes each one's reset
 //! address into its CPU implementation registers and starts it through the
 //! CPU start block of the power manager, and the machine starts it there
-//! at its next poll. The reset address of the first CPU is the page of the
-//! entry, locked, as iBoot leaves it (B5).
-//! Under a macOS kernel collection every CPU holds that reset address:
-//! the 13.5 kernel writes none (card #2754).
+//! at its next poll. The reset address of every CPU is the page of the
+//! entry, locked, as iBoot leaves it (B5). Card #2755 (MC6t) gives it to
+//! the other CPUs too: the open source of macOS's kernel writes no reset
+//! address and says that iBoot computes the reset vector from the entry
+//! point as its page (T3, `osfmk/arm64/start.s`), and m1n1 expects the
+//! same of a chip whose registers are locked (`src/smp.c`). Whether a
+//! real M1 has the lock bit set for a CPU that waits is mark D: the model
+//! keeps a write of the word whatever the bit says, which is what m1n1
+//! needs of the M1, where it writes each reset address itself.
 //!
 //! The watchdog runs with 120 seconds when the boot hands over (W1), and
 //! its bite resets the machine: the boot stage runs again.
@@ -314,12 +319,17 @@ pub mod map {
         (0x2_3e82_0000, 0x4000),
         (0x2_4a82_0000, 0x4000),
     ];
-    /// The CPU implementation registers of core 0 of each cluster, and the
-    /// distance between the cores: vmlab-hv's own addresses (V3 source 4),
-    /// which the ADT names in `cpu-impl-reg`.
+    /// The CPU implementation registers of core 0 of each cluster, the
+    /// distance between the cores and the size of a block, which the ADT
+    /// names in `cpu-impl-reg`. Card #2755 (MC6t): the distance and the
+    /// size are values of ours, read on the J293 (`cpu-impl-reg` of
+    /// `/cpus/cpu0`, `cpu1` and `cpu4`): the kernel of macOS reads the
+    /// property from the user's tree, so a core's block is where a real M1
+    /// has it. Before, the cores were 0x1_0000 apart, which only the tree
+    /// that vmlab-hv writes for m1n1 named.
     pub const CPU_IMPL: [u64; 2] = [0x2_1005_0000, 0x2_1105_0000];
-    pub const CPU_IMPL_STRIDE: u64 = 0x1_0000;
-    pub const CPU_IMPL_SIZE: u64 = 0x1000;
+    pub const CPU_IMPL_STRIDE: u64 = 0x10_0000;
+    pub const CPU_IMPL_SIZE: u64 = 0x1_0000;
     /// The interrupts of the AIC (the Linux tree).
     pub const UART0_IRQ: usize = 605;
     pub const UART2_IRQ: usize = 607;
@@ -995,12 +1005,9 @@ pub struct Peripherals {
     /// the control socket unplugs and plugs (card #1555).
     typec: Vec<TypecPort>,
     pub(crate) cores: Arc<Cores>,
-    /// The reset address of the first CPU, locked (B5).
+    /// The reset address that the boot stage gives every CPU, locked (B5,
+    /// card #2755).
     boot_rvbar: u64,
-    /// How many CPUs hold that reset address when the boot hands over:
-    /// the first one under m1n1, which writes the others itself, and every
-    /// CPU under a macOS kernel collection (card #2754, MC6s).
-    rvbar_cpus: usize,
     /// The end of RAM: from `map::ARM_IO` to it the M1 decodes devices,
     /// and outside that range nothing (card Z22, N29).
     ram_end: u64,
@@ -1121,12 +1128,10 @@ impl Peripherals {
         {
             file.lock().reset().map_err(device)?;
         }
-        for (id, block) in self.cpu_impl.iter().enumerate() {
+        for block in &self.cpu_impl {
             let mut block = block.lock();
             block.reset().map_err(device)?;
-            if id < self.rvbar_cpus {
-                block.write_u64(0, self.boot_rvbar);
-            }
+            block.write_u64(0, self.boot_rvbar);
         }
         self.cores.reset();
         self.aic.lock().reset().map_err(device)
@@ -3243,27 +3248,13 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let mut display_files = Vec::new();
     let (dcp, surfaces) = display_parts(&ram, &aic, ram_size, &mut place, &mut display_files)?;
 
-    // The CPU implementation registers of each CPU (H8). The first CPU's
-    // reset address is the page of the entry, locked (B5).
-    // The 13.5 kernel writes no reset address before it starts a CPU: it
-    // takes the one iBoot left. So under a kernel collection every CPU
-    // holds the page of the entry, locked (TR: a trace, card #2754, where
-    // each CPU started at 0; E: T2, m1n1 v1.9.9,
-    // `proxyclient/m1n1/hv/__init__.py`, which answers a guest's read of
-    // each CPU's first implementation register with the page of the entry
-    // and bit 0, and starts a guest's secondary CPU there).
+    // The CPU implementation registers of each CPU (H8). The reset address
+    // of every CPU is the page of the entry, locked (B5, card #2755).
     let boot_rvbar = (images.entry & RVBAR_ADDRESS) | RVBAR_LOCK;
-    let rvbar_cpus = if matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
-        cpus
-    } else {
-        1
-    };
     let mut cpu_impls = Vec::with_capacity(cpus);
     for id in 0..cpus {
         let mut block = RegisterFile::named(map::CPU_IMPL_SIZE, format!("apple/cpu-impl{id}"));
-        if id < rvbar_cpus {
-            block.write_u64(0, boot_rvbar);
-        }
+        block.write_u64(0, boot_rvbar);
         let block = Arc::new(Mutex::new(block));
         place(cpu_impl(id), map::CPU_IMPL_SIZE, block.clone())?;
         cpu_impls.push(block);
@@ -3723,7 +3714,6 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             typec,
             cores: cores.clone(),
             boot_rvbar,
-            rvbar_cpus,
             ram_end: map::RAM + (desc.memory_mib << 20),
             node_names,
         }),

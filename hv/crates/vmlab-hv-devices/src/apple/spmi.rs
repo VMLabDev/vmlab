@@ -84,6 +84,13 @@
 //! - The first controller has the PMIC at slave 0xf. The two others have
 //!   no slave: no text this card read describes a register of the slaves
 //!   that the ADT names on them.
+//! - Card #2755 (MC6t): a command reaches the PMIC through its
+//!   [`Pmic::bus_read`] and [`Pmic::bus_write`], which give the RTC
+//!   counter at the registers that the tree of macOS names for it and
+//!   answer a register with no description as the controller answers one
+//!   of its own: 0, a dropped write, the first access logged. `btm`, the
+//!   second child of `nub-spmi` at the same slave 0xf, has no registers of
+//!   its own here: no text describes one.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -352,11 +359,11 @@ impl SpmiController {
         match (op, &pmic) {
             (Op::Write(len), Some(pmic)) => {
                 // A register write carries its address in the command.
-                pmic.lock().write(register, &written[..len]);
+                pmic.lock().bus_write(register, &written[..len]);
                 reply |= REPLY_ACK;
             }
             (Op::Read(len), Some(pmic)) => {
-                data = pmic.lock().read(register, len);
+                data = pmic.lock().bus_read(register, len);
                 reply |= ((1u32 << len) - 1) << 16;
             }
             (Op::Control, Some(_)) => reply |= REPLY_ACK,

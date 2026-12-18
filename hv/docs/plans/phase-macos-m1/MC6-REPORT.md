@@ -4880,8 +4880,9 @@ Apple binary was disassembled or changed (MD2, MD3).
   67.7 s).
 - **F4. Fix 2.** Under a kernel collection every CPU holds the page of
   the entry, locked, as its reset address (TR, and E: m1n1's hypervisor
-  answers a guest's read of that word of every CPU so). Under m1n1 the
-  model is as before.
+  answers a guest's read of that word of every CPU so). Card #2755
+  (MC6t) gives it to every CPU under m1n1 too, and the merged code is
+  that card's.
 - **F5. With both fixes** the kernel prints `cpu_start()` for all 8 CPUs
   and "online" for the 7 it started (first at 8.80 to 9.22 s), and
   unmasks 27 to 49 lines of the AIC before the next stop.
@@ -4895,7 +4896,7 @@ Apple binary was disassembled or changed (MD2, MD3).
 - **F7. The next stop, stop 3: a panic of the DART code of the kernel**,
   at 9.46 to 9.90 s of the kernel's log, with no reset: `t8020dart`
   (`dart-disp0` in runs m3 and m4, `dart-dispext0` in run m6), "Can't
-  ignore lock validation", line 463. It needs a design (Q28).
+  ignore lock validation", line 463. It needs a design (Q29).
 
 ## The stops
 
@@ -4903,7 +4904,7 @@ Apple binary was disassembled or changed (MD2, MD3).
 |---|---|---|---|---|---|---|---|
 | 1 | panic, `AppleT8103PMGR::getTunedDVMRWeightType`, line 355 | the power manager's driver, the search of F1 | 7.87 to 7.94 s (MC6r) | 0 | 1 of 8 | 5 writes, no ping | `3d37774db` |
 | 2 | no panic: every started CPU runs at address 0, the log goes quiet near 10 s | the kernel's CPU start, after the driver became usable | reset 60 s after the watchdog's start | 0 | 5 of 8, none usefully | 5 writes, no ping, it bites | `bb5d3cb7c` |
-| 3 | panic, `t8020dart`, "Can't ignore lock validation", line 463, for `dart-disp0` or `dart-dispext0` | the kernel's DART code, while the display's DARTs start | 9.46 s (m3), 9.64 s (m6), a trap at 9.90 s before the text was written (m5) | 27 (m3), 35 (m6), 49 (m5) | 8 of 8 | 5 writes in the start, then the panic path's writes; no ping seen in the 1.5 s between | none: Q28 |
+| 3 | panic, `t8020dart`, "Can't ignore lock validation", line 463, for `dart-disp0` or `dart-dispext0` | the kernel's DART code, while the display's DARTs start | 9.46 s (m3), 9.64 s (m6), a trap at 9.90 s before the text was written (m5) | 27 (m3), 35 (m6), 49 (m5) | 8 of 8 | 5 writes in the start, then the panic path's writes; no ping seen in the 1.5 s between | none: Q29 |
 
 **The questions of the card after each stop.** After fix 1: the driver's
 start ends (the SMP code, which waits for the service `IOPMGR`, starts
@@ -5001,11 +5002,13 @@ panic of stop 3 reads, or `pmap-io-ranges`.
   and `CPUFREQ_WEIGHTS_RESET`. The word is set when the block is made and
   at a reset, keeps what is written, and a snapshot carries it. Test:
   `the_word_of_the_weights_holds_every_number_a_field_can_at_reset`.
-- **Fix 2** (`vmlab-hv-vmm/src/apple.rs`): `rvbar_cpus`, all CPUs under a
-  kernel collection and the first one under m1n1. Test:
+- **Fix 2** (`vmlab-hv-vmm/src/apple.rs`): every CPU holds the reset
+  address under a kernel collection. Test:
   `every_cpu_holds_the_reset_address_and_a_started_cpu_runs_from_it`
-  (`kernel_collection/tests.rs`). The test of the m1n1 path is unchanged
-  and passes.
+  (`kernel_collection/tests.rs`). **After the merge of `next`:** card
+  #2755 (MC6t) landed the same fix for every boot kind, m1n1 too, and
+  the merged code is that card's. This card's `rvbar_cpus` is gone, and
+  its test stays.
 - **V3t** (`vmlab-hv-vmm/src/apple/macos_tree.rs`): `VoltageForm`, the
   tables in the form of F6. The two tests of V3t follow.
 - **A debug aid** (`vmlab-hv-devices/src/apple/dart.rs`): each register
@@ -5109,7 +5112,7 @@ of every root before their next use.
 
 ## Questions for the operator (MC6s)
 
-- **Q28. The display's DARTs under the kernel's lock check (stop 3).**
+- **Q29. The display's DARTs under the kernel's lock check (stop 3).**
   The fix is larger than one value: iBoot hands the display's four
   DARTs over with page tables in a region that it names in the tree, and
   the kernel checks them.
@@ -5124,7 +5127,7 @@ of every root before their next use.
   - O2. Go on in a chain card with scratch runs until the properties
     pass, and write down what worked. Faster if two properties are
     enough, and four scratch runs here say that they are not.
-- **Q29. The word of the weights on a real M1.** A reading of +0x206a8,
+- **Q30. The word of the weights on a real M1.** A reading of +0x206a8,
   +0x206b0 and +0x206e0 of both clusters on the J293 by m1n1 (the proxy
   of `M1N1-SETUP.md`) would replace the value of ours. Not urgent: the
   driver takes ours.
@@ -5143,3 +5146,330 @@ properties. The J293 over ssh: `ioreg -p IODeviceTree` of `/arm-io/pmgr`
 and of the DART nodes, `ioreg -l` for the power manager's object (it has
 no `DVFMStates` under macOS 26.6). No page of T1 or T3 was opened, and
 no text outside the design's list and the card's.
+
+# MC6t: the PMU answers on SPMI with the RTC at the registers the tree names, the CPU blocks are where a real M1 has them, and every CPU has its reset address. Ready for when the kernel reaches them (beside #2754)
+
+The report of card #2755. The operator ordered a second card beside #2754
+(the chain of the power manager's driver) on the two next known blockers:
+the RTC that does not show up (MC6l F7, MC6p F2 and F3) and the vCPUs 1 to
+7 that never run (MC6l F8, MC6q F3). The kernel reaches neither today: it
+stops in the power manager's driver first. So this card has no trace of
+the kernel at the two places. It compares the model with the public texts
+and with a reading of the J293's device tree, fixes what differs, and
+tests on made-up commands and made-up code.
+
+Every *measured* fact is from 2026-12-18. The readings of the J293 are
+from the Mac `m1` over ssh, with `ioreg -p IODeviceTree` as a user, no
+root: names of nodes and properties, `reg` numbers, register numbers and
+sizes. The boot is from helios, as the account vmlab, by the checklist
+F5, in the work folder `b2755`, with the boot set and the description of
+MC6 (copied on helios from `b2744/set`).
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, times,
+register numbers and numbers of `reg` of the tree. No serial number, no
+identity or calibration value, no value that the guest writes. No Apple
+binary was disassembled or changed (MD2, MD3).
+
+## The result in short
+
+- **F1. The PMU is slave 0xf of `nub-spmi`, and the tree names its RTC
+  registers.** The node `/arm-io/nub-spmi/spmi-pmu` (`pmu,spmi`,
+  `pmu,sera`, `is-primary`) has `reg` slave 0xf, which is the slave of
+  Linux's `pmic@f` and of the model's PMIC. Its `info-` properties give
+  the RTC: the counter, the alarm, the alarm's control with its enable
+  bit, the event, the interrupt mask and the clock offset (the table
+  below). The offset is where Linux has its cell `rtc_offset`, 6 bytes.
+- **F2. No public text describes the RTC's registers on the bus.** Linux
+  reads the counter through the SMC (the key `CLKM`, 48 bits at 32768 Hz)
+  and only the offset from the PMIC. m1n1 uses one register of the PMU,
+  the error counts at +2 of `info-leg_scrpad`. The Asahi documentation
+  has no page of the PMU. So the places are the tree's, read on the J293,
+  and what the registers do is mark D.
+- **F3. The model before this card gave the kernel no clock on SPMI.** A
+  read of the counter's registers gave 0: the PMIC kept bytes and the
+  counter existed for the SMC only. Now the 6 registers at `info-rtc`
+  read the RTC counter, the same value as `CLKM`.
+- **F4. The start of a CPU: the order and the offsets already matched
+  m1n1.** `smp_start_cpu` writes the reset address into the first word of
+  the CPU's implementation registers (64 bits), then bit `4 * cluster +
+  core` into the system word at +0x4 of the CPU start block (`pmgr` reg 0
+  +0x54000), then bit `core` into the cluster's start word at +0x8 + 4 *
+  cluster. The model had all three. Two things differed, F5 and F6.
+- **F5. The CPU blocks were at addresses of our own.** The model had the
+  cores of a cluster 0x1_0000 apart, 0x1000 each, and wrote that into the
+  tree it makes for m1n1. On the J293 `cpu-impl-reg` has the cores
+  0x10_0000 apart, 0x1_0000 each. The kernel of macOS takes the property
+  from the user's tree, so its accesses for the CPUs 1 to 3 and 5 to 7
+  would have gone to no device: the reset address would have read 0.
+  Fixed: the blocks are where the J293 has them.
+- **F6. Only the first CPU had a reset address.** The open source of the
+  kernel writes none: it says that iBoot computes the reset vector from
+  the entry point as its page (T3, `osfmk/arm64/start.s`). m1n1 expects
+  the same of a chip whose registers are locked, and writes the address
+  itself on the M1. The model gave the page of the entry to the first CPU
+  only, so a CPU that the kernel starts with the start words alone would
+  have run from address 0. Fixed: the boot stage and a reset give it to
+  every CPU.
+- **F7. The boot shows no new earlier stop.** See "The runs".
+
+## The readings on the J293
+
+Values of ours, read on the J293 (`ioreg -p IODeviceTree`, 2026-12-18).
+
+`/arm-io/nub-spmi`: `reg` 0 `0x3d0d9300` (0x100), `reg` 1 `0x3d0d8e00`
+(0x100), `reg` 2 `0x3d0d8400` (0x78), as MC6p has them from the file of
+the restore image. Two children, both `reg` slave 0xf: `spmi-pmu` and
+`btm`.
+
+`/arm-io/nub-spmi/spmi-pmu`, 82 properties. The ones that name a
+register:
+
+| Property | Register | Size | The model |
+|---|---|---|---|
+| `info-rtc_alarm_ctrl` | 0xd000 | | `pmic::RTC_ALARM_CTRL`, kept |
+| `info-rtc_alarm_ctrl_en_mask` | bit 6 (0x40) | | `pmic::RTC_ALARM_ENABLE` |
+| `info-pm_setting` | 0xd001 | | the Linux cell `pm_setting`, kept |
+| `info-rtc` | 0xd002 | | `pmic::RTC_COUNTER`: the counter, 6 registers |
+| `info-rtc_alarm_offset` | 0xd008 | | `pmic::RTC_ALARM`, 4 registers, kept |
+| `info-rtc_alarm_event` | 0xd00c | | `pmic::RTC_ALARM_EVENT`, kept |
+| `info-rtc_irq_mask_offset` | 0xd00e | | `pmic::RTC_IRQ_MASK`, kept |
+| `info-rtc_alarm_mask`, `info-rtc_alarm_monitor_mask` | bit 0 each | | no model: bits of the event and of the mask, by their names |
+| `info-clock_offset` | 0xd100 | 6 | the Linux cell `rtc_offset`, kept |
+| `info-rtc_scrpad` | 0xd100 | | the same place |
+| `info-leg_scrpad` | 0x9f00 | | `pmic::LEG_SCRPAD`: the Linux cells of the boot stage are at +1, +2, +3 and +0xf |
+| `info-scrpad` | 0xa000 | 0x1000 | `pmic::SCRPAD`, kept |
+| `info-scrpad_socd` | 0xab00 | 0x400 | the Linux cell `socd` |
+| `info-fault_shadow` | 0xa47b | 0x10 | inside `info-scrpad`. Linux's `t8103.dtsi` has its cell at 0xa67b |
+| `info-fault_log` | 0xd200 | 4 | `pmic::FAULT_LOG`, kept |
+
+The other properties: 29 `info-fault_name-<n>` (names of faults), 16
+`ptmu-region-<n>-data`, `info-id`, `info-has_slpsmc`, `info-has_phra`,
+`has-fw`, `upo-shutdown-delay`, the two `function-` properties of MC6p,
+and the interrupt properties. Their values were not read, except the
+fault names, which the first listing printed (29 short names of fault
+kinds, in no file of the repo).
+
+`/cpus`: the children `cpu0` to `cpu7`. Read of `cpu0`, `cpu1` and `cpu4`:
+
+| Property | `cpu0` | `cpu1` | `cpu4` |
+|---|---|---|---|
+| `reg` | 0x0 | 0x1 | 0x100 |
+| `cpu-id` | 0 | 1 | 4 |
+| `cluster-id`, `cluster-type` | 0, E | 0, E | 1, P |
+| `state` | running | waiting | waiting |
+| `cpu-impl-reg` | `0x2_1005_0000`, 0x1_0000 | `0x2_1015_0000`, 0x1_0000 | `0x2_1105_0000`, 0x1_0000 |
+| `coresight-reg` | `0x2_1001_0000`, 0x4_0000 | `0x2_1011_0000`, 0x4_0000 | `0x2_1101_0000`, 0x4_0000 |
+| `cpu-uttdbg-reg` | `0x2_1004_0000`, 0x1_0000 | `0x2_1014_0000`, 0x1_0000 | `0x2_1104_0000`, 0x1_0000 |
+| `cpm-impl-reg` (of the cluster) | `0x2_10e4_0000`, 0x1_0000 | the same | `0x2_11e4_0000`, 0x1_0000 |
+| `acc-impl-reg` (of the cluster) | `0x2_10f0_0000`, 0x5_0000 | the same | `0x2_11f0_0000`, 0x5_0000 |
+| `function-enable_core` | `/arm-io/pmgr`, `Core`, bit 0 | `/arm-io/pmgr`, `Core`, bit 1 | `/arm-io/pmgr`, `Core`, bit 4 |
+| `function-cpu_idle` | `/arm-io/pmgr`, `cpuI` | the same | the same |
+
+The third cell of `function-enable_core` is the bit `4 * cluster + core`,
+which is what m1n1 writes into the system word of the CPU start block.
+`reg` 0 of `/arm-io/pmgr` on the J293 is `0x2_3b70_0000` with the size
+0x8_c000, so the CPU start block at +0x54000 is inside it.
+
+## What the public texts say
+
+| Text | What it gives |
+|---|---|
+| T4, the Asahi fork of Linux at `asahi-7.3.4-2`, the node `pmic@f` of `arch/arm64/boot/dts/apple/t8103.dtsi` | The PMIC at slave 0xf of `spmi@23d0d9300`, `apple,sera-pmic` and `apple,spmi-nvmem`, and its cells: the boot stage (0x9f01), the boot error and panic counts (0x9f02), the boot error stage (0x9f03), the shutdown flag (0x9f0f bit 3), the fault shadow (0xa67b, 0x10), `socd` (0xab00, 0x400), `pm_setting` (0xd001), `rtc_offset` (0xd100, 6). The node `rtc` (`apple,smc-rtc`) under the SMC takes the cell `rtc_offset`. |
+| T4, `drivers/rtc/rtc-macsmc.c` | The counter is the SMC's key `CLKM`: 6 bytes, 48 bits, 32768 Hz. The time is the sum of the counter and the offset, sign-extended from 48 bits and shifted right by 15. A set of the clock writes the offset. No alarm in this driver. |
+| T4, `drivers/nvmem/apple-spmi-nvmem.c`, the binding `apple,spmi-nvmem.yaml` | The registers of the PMIC are bytes at 16-bit addresses, read and written by the extended long forms of SPMI. |
+| T4, `drivers/power/reset/macsmc-reboot.c` | The meaning of the boot stage and of the shutdown flag (in the model since phase asahi). |
+| T2, m1n1 v1.9.9, `proxyclient/m1n1/hw/pmu.py` | The primary PMU is the child of an SPMI node with `pmu,spmi` and `is-primary`. Its slave is `reg` 0. The error counts are the register at +2 of `info-leg_scrpad`. Nothing of the RTC. |
+| T2, `src/smp.c` | The start of a CPU (F4). The chip decides the offset of the CPU start block, 0x54000 for the T8103. The block of a CPU is `cpu-impl-reg` of its node. Its fields of `reg`: the core in bits 7:0, the cluster in 10:8, the die in 14:11. Bits 47:12 of the first word are the reset address and bit 0 the lock. A stop writes bit `4 * cluster + core` into the word at +0x0, and then the low byte of the word at +0x100 of the CPU's block reads 0. |
+| T3, the XNU source of macOS 13.5, `osfmk/arm64/start.s` | The reset vector is the page of the kernel's entry, and iBoot computes it from the entry point alone. A started CPU finds its own data there by its affinity. |
+| T3, `osfmk/arm64/machine_routines.c`, `osfmk/arm/cpu_common.c` | The kernel reads `cpu-impl-reg`, `coresight-reg` and `cpu-uttdbg-reg` of each CPU's node and `acc-impl-reg` and `cpm-impl-reg` of each cluster, and maps them. After it asked a CPU to stop it reads a state field of a status register in the CPU's block until it is 0. The start itself is a call of the platform expert, whose code is not open. |
+| T1, the Asahi documentation at `91f1406b` | No page of the PMU or of the RTC, and none of the CPU start beside what m1n1 does. |
+| Linux, `arch/arm64/kernel/smp_spin_table.c` | Linux on the M1 does not start a CPU by the registers: m1n1 starts each one and leaves it in a spin table. So T4 has no second text of the start. |
+
+## The change
+
+- **The PMU's RTC** (`vmlab-hv-devices/src/apple/pmic.rs`, mark D on the
+  places' behaviour, the places themselves read on the J293):
+  - The 6 registers from 0xd002 read the RTC counter, the lowest byte
+    first: the host's time at 32768 Hz since the model's epoch, the value
+    that the SMC gives as `CLKM`. With the 6 bytes of the offset at 0xd100
+    they are the host's time, as `rtc-macsmc.c` computes it. A read of the
+    first register takes the counter. A read of one of the other five
+    gives a byte of the value last taken, so a driver that reads from the
+    lowest register on, in one command or in six, gets one value.
+  - A write of the counter is acknowledged, dropped and logged. A guest
+    sets its clock by the offset, which is kept, also across a reset and a
+    snapshot.
+  - The alarm's control, the alarm, the event and the interrupt mask keep
+    what is written. The alarm never fires: no text gives its unit, and no
+    slave of the model triggers a line of the bus.
+  - A register that no text and no property of the tree names reads 0 and
+    drops a write, as a register of the controller with no model does. The
+    slave acknowledges, and a read has its parity bits. The first read and
+    the first write of each such register are logged, up to 64 lines.
+    Before, every register kept what was written. The 32 registers of the
+    bus's basic forms still do.
+  - The areas that keep their bytes: 0x9f00 to 0x9f0f, 0xa000 to 0xafff,
+    0xd000 to 0xd00c without the counter, 0xd00e, 0xd100 to 0xd105, 0xd200
+    to 0xd203.
+- **The controller** (`spmi.rs`): a command reaches the PMIC through
+  `Pmic::bus_read` and `Pmic::bus_write`. Nothing else changed.
+- **The CPU blocks** (`vmlab-hv-vmm/src/apple.rs`, `map::CPU_IMPL_STRIDE`
+  and `map::CPU_IMPL_SIZE`): 0x10_0000 apart and 0x1_0000 each, read on
+  the J293. The tree that vmlab-hv writes for m1n1 names the same
+  addresses, so m1n1 finds them as before.
+- **The reset address**: the boot stage and a reset write the page of the
+  entry with the lock bit into the first word of every CPU's block. The
+  word still keeps a write whatever the lock bit says (mark D), which
+  m1n1 needs on the M1.
+- **Not changed:** `pmgr.rs` and the rows of `macos_tree.rs`, which are
+  #2754's. The CPU start block already matched m1n1.
+
+## The tests
+
+On made-up commands and made-up code, no Apple file.
+
+| Test | What it shows |
+|---|---|
+| `spmi::tests::the_pmu_gives_the_rtc_counter_and_keeps_the_offset_on_made_up_commands` | An extended read of the 6 registers of the counter and of the offset gives the time of the clock. Six reads of one byte give the same bytes. A write of the offset is kept and moves the time. A write of the counter is acknowledged and changes nothing. |
+| `spmi::tests::the_pmu_keeps_the_alarm_registers_and_answers_zero_where_no_text_describes_one` | The alarm's registers keep a write, the event reads 0. A register with no description is acknowledged, reads 0 with a parity bit for each byte and drops a write. No line of the bus triggers. |
+| `pmic::tests::the_counter_registers_read_the_rtc_counter_and_drop_a_write` | The counter's bytes and the offset give the clock's second, and the counter goes on with the host. |
+| `pmic::tests::the_bytes_of_the_counter_read_one_after_the_other_are_of_one_value` | Six reads while the clock moves give the bytes of one value, and a read of the first register takes a new one. |
+| `pmic::tests::the_alarm_registers_and_the_offset_keep_what_the_bus_writes` | The alarm and the offset, across a reset and a snapshot. |
+| `pmic::tests::a_register_with_no_description_reads_zero_and_drops_a_write` | Eight registers outside the areas and nine inside them, a read across the end of an area, and more registers than the log's limit. |
+| `apple::tests::p2_z22::made_up_code_starts_cpu_1_as_m1n1_does_and_it_runs_from_the_address_given` | Code of our own on the first CPU does m1n1's three writes in m1n1's order. The machine starts CPU 1 at its next poll at the address given, at EL2, and CPU 1 runs its own code there: it writes its `MPIDR_EL1` into a flag in RAM, as m1n1's started CPU sets its flag, and reaches its `WFI`. |
+| `apple::tests::every_cpu_has_its_block_where_the_j293_names_it_with_the_entry_page_as_reset_address` | The 8 blocks at the J293's addresses, each with the page of the entry and the lock bit, each 0x1_0000 long. A CPU started by the two start words alone, with no write of the reset address, is at the page of the entry. A reset gives the address again. |
+
+The older test of the start block now expects the reset address in a
+started CPU's block after a reset, not 0.
+
+## What is ready for when the kernel reaches them
+
+- **The RTC.** A driver that reads the counter at `info-rtc` and the
+  offset at `info-clock_offset` by SPMI commands to slave 0xf of
+  `nub-spmi` gets the host's time, and a write of the offset is kept.
+  The controller's AIC line and its notify line work since MC6p.
+- **The start of a CPU.** A guest that starts a CPU by the two words of
+  the CPU start block gets it at the reset address of its block, which
+  is the page of the kernel's entry unless the guest wrote another. The
+  blocks are where the user's tree names them.
+
+What is not known until a trace of the kernel shows it:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The 6 registers at `info-rtc` are the 48-bit counter of 32768 Hz, the lowest byte first | D: the place and the 6 bytes to the alarm are the tree's, the form is the SMC key's (T4) | the kernel's clock is wrong by a factor or a byte order, or the driver rejects the time |
+| A read of the first register latches the counter | D | a driver that reads the highest byte first gets bytes of two values |
+| A write of the counter is dropped | D | a driver that sets the clock by the counter reads the old time back |
+| The alarm never fires, the event reads what was written | D | a driver that waits for the alarm |
+| The 16 registers from `info-leg_scrpad` on | D: the tree gives no size | a logged access of 0x9f10 or above |
+| A register with no description reads 0 and drops a write | D | a logged access followed by a stop |
+| `btm`, the second child at slave 0xf, has no register of its own | D: no text | a logged access by its driver |
+| The kernel starts a CPU by the two start words, through `function-enable_core` of `/arm-io/pmgr` | D: the third cell of the property is m1n1's bit of the system word, the code is not open | a CPU that never starts, with no write of a start word in the log |
+| Every CPU's reset address is the page of the entry, with the lock bit | E for the address (T3), D for the lock bit of a waiting CPU | a reading of the 8 words on the J293 right after iBoot (`M1N1-SETUP.md`) |
+| The word at +0x100 of a CPU's block reads 0, also while the CPU runs | D: T2 and T3 say that 0 is "off" | a guest that waits for a running state there |
+| `coresight-reg`, `cpu-uttdbg-reg`, `acc-impl-reg` and `cpm-impl-reg` have no device | `asahi:T3`: they read 0 and drop a write | a stop after a logged first access of their pages |
+
+## Risks
+
+- **R1. The behaviour of the RTC's registers is a guess from two facts**:
+  where the tree puts them, and how the SMC gives the same counter. The
+  table above names what a trace must confirm.
+- **R2. A PMIC register outside the described areas no longer keeps a
+  write.** Linux uses its cells only, which are all inside. A snapshot
+  from before this card that holds such a register restores, and the
+  register reads 0 on the bus.
+- **R3. The CPU blocks moved.** A snapshot of an Apple machine from
+  before this card restores each block by its name, at the new address.
+  A guest that kept the old addresses from the tree it read before the
+  snapshot would miss them: m1n1 and Linux use them at the start of a CPU
+  only.
+- **R4. `apple.rs` is a shared file with #2754.** The change there is
+  two constants with their comment, the two places that write the reset
+  address, and the module's text.
+
+## The runs
+
+One boot of the description of MC6 with 8 CPUs and the stop mode on, on
+the release build of `78af5a408` (the code of this card), in `b2755`.
+
+| Run | What | Result |
+|---|---|---|
+| t1 | the real build, to the panic | The panic of MC6r's next stop: `AppleT8103PMGR::getTunedDVMRWeightType`, line 355. The last line of the kernel's log at 7.827 s, 509 lines (MC6r: 7.935 s and 7.870 s, 506 and 411 lines). The trap at 8.2 s of host time. vCPU 1 to 7 at 0 instructions. No line of the AIC unmasked. The watchdog written 5 times |
+
+So no stop is earlier than on `next`. The kernel sends no SPMI command
+and writes no start word before the panic, as before.
+
+Two tests of the seam S1 with the real m1n1 v1.9.9 and Linux, which the
+merge bar leaves out (they need the inputs of `hv/scripts/asahi-g1.sh`),
+were run once on the same commit with the inputs of the gate's cache on
+helios, because the CPU blocks moved under them:
+`m1n1_starts_the_cpus_and_takes_a_fast_ipi_and_a_timer_fiq_through_its_proxy`
+and
+`linux_reaches_the_initramfs_shell_at_1_2_and_8_vcpus_and_a_watchdog_reboot_comes_back`.
+Both pass (2 passed, 0 failed, 88.7 s): m1n1 finds each block by the tree
+and starts the 7 other CPUs as before.
+
+Two things the run adds:
+
+- **The tree of the boot set has the J293's numbers.** In the filled tree
+  of the run (`t6.py`, register numbers only), `cpu-impl-reg` of `cpu0` to
+  `cpu7` is `0x2_1005_0000`, `0x2_1015_0000`, `0x2_1025_0000`,
+  `0x2_1035_0000`, `0x2_1105_0000`, `0x2_1115_0000`, `0x2_1125_0000` and
+  `0x2_1135_0000`, each 0x1_0000 long, and `reg` is 0x0 to 0x3 and 0x100
+  to 0x103. The 15 register properties of `spmi-pmu` in the table above
+  have the same numbers as on the J293, and `function-enable_core` of a
+  CPU names `/arm-io/pmgr` with the code `Core`. So the model's CPU blocks
+  are now where this tree names them.
+- **After the panic the kernel reads a word of each CPU's debug block.**
+  8 reads, one for each CPU, of +0x90 of `cpu-uttdbg-reg`: `0x2_1004_0090`,
+  `0x2_1014_0090` and so on, 0x10_0000 apart in a cluster. No device
+  decodes them (they read 0). It shows that the kernel takes the blocks of
+  a CPU from the tree, at the distance that F5 fixes for `cpu-impl-reg`.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work on helios (38 tests). Both
+are checked again after the last commit, with the result in the card's
+report beside `just ci::check`. After the run the builds under
+`b2755/target` and `b2755/target-test` are removed and no `vmlab-hv` of
+the work folder runs. The four files of the boot set (mode 0400, in a
+folder of mode 0700), the run with its dump, and the tools stay under
+`/home/vmlab/src/stc/b2755`.
+
+The tools are those of `b2744` and one new one: `t6.py` (the register
+numbers of the CPU nodes and of `spmi-pmu` in the filled tree of a run).
+
+What left helios: the register numbers and sizes above, the counts and
+times of the run, vmlab-hv's own log lines, the first line of the panic
+with its address masked, and the names of nodes, properties and function
+codes. What left the J293: the names and numbers of "The readings on the
+J293", and the 29 fault names. No serial number, ECID, MAC, UUID or other
+identity value was read or printed, and none is in a file of the repo.
+
+## Questions for the operator (MC6t)
+
+- **Q28. A reading of the J293 right after iBoot** (m1n1, the screen page
+  of card #2737, MD10) would settle two marks D of this card with
+  register values and no identity value: the first word of the 8 CPU
+  blocks (the reset address and the lock bit of a waiting CPU), and the
+  word at +0x100 of the first CPU's block while it runs. Recommended with
+  the next reading that another card orders, not as a card of its own.
+- The questions of MC6r stay as they are: they are #2754's.
+
+## Sources read (MC6t)
+
+`MC6-REPORT.md` (MC6l, MC6p, MC6q, MC6r) and `DESIGN.md` of this repo, the
+code of the model (`spmi.rs`, `pmic.rs`, `pmgr.rs`, `regfile.rs`,
+`apple.rs`, `virt.rs`, `macos_tree.rs`). T2, m1n1 v1.9.9: `src/smp.c`,
+`proxyclient/m1n1/hw/pmu.py`, and a search of the tree for the PMU, the
+RTC and SPMI. T1 at `91f1406b`: a search for the PMU and the RTC, no page
+found. T4, the Asahi fork of Linux at `asahi-7.3.4-2`:
+`drivers/rtc/rtc-macsmc.c`, `drivers/nvmem/apple-spmi-nvmem.c`,
+`drivers/power/reset/macsmc-reboot.c`, the bindings
+`nvmem/apple,spmi-nvmem.yaml` and `rtc/apple,smc-rtc.yaml`, the nodes
+`spmi@23d0d9300` and `rtc` of `arch/arm64/boot/dts/apple/t8103.dtsi`, and
+`arch/arm64/kernel/smp_spin_table.c`. T3, the XNU source at
+`xnu-8796.141.3`: `osfmk/arm64/start.s`, `osfmk/arm64/machine_routines.c`,
+`osfmk/arm64/cpu.c`, `osfmk/arm/cpu_common.c`. The J293's device tree by
+`ioreg`. No text outside the design's list and the card's.
