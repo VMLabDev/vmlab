@@ -322,6 +322,8 @@ type Vm {
   qemu_args: list<utf8>?
   @doc("Hypervisor that runs the VM: `qemu` | `vmlab` (vmlab-hv; q35 VMs supported, legacy pc support in progress in phases 4a-4e, PRD §22); unset = the host config's default for VMs, itself `qemu` unless set")
   @options(["qemu", "vmlab"]) hypervisor: utf8?
+  @doc("On a macos-m1 VM, boot with the installer RAM disk as root (md0). Omit to keep the normal boot set. Both files must be readable inside the local template's boot set directory beside the disk.")
+  @child("root_ramdisk") root_ramdisk: RootRamDisk?
   @doc("GPU acceleration (passthrough / virgl / vulkan)")
   @child("gpu")     gpu: Gpu?
   @doc("Network interfaces; no NICs = air-gapped (shares need ≥1 NIC)")
@@ -525,6 +527,14 @@ type Media {
   from: utf8
   @doc("Volume label for the image")
   label: utf8?
+}
+
+@block("root_ramdisk")
+type RootRamDisk {
+  @doc("Installer disk image relative to the boot set directory")
+  image: utf8
+  @doc("Matching trust cache relative to the boot set directory")
+  trust_cache: utf8
 }
 
 // GPU acceleration.
