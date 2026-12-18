@@ -1,0 +1,388 @@
+vmlab: a screen page for the J293 reading, on m1n1 v1.9.9 (card #2737, MC6o)
+
+A patch of ours to m1n1 at the tag v1.9.9 (commit 809541515659, MIT). It is
+not sent upstream and it is no fix of m1n1: it is the tool of one reading.
+
+Reason. m1n1 v1.9.9 runs on the J293 Mac as the stub "m1n1 proxy", and its
+proxy's USB device does not show on the host (M1N1-SETUP.md, "The USB
+fault"). The texts do not name the cause, and the reading of card #2730
+needs no USB if the Mac's own screen shows it. With `VMLAB_SCREEN=1` m1n1
+prints one page before it runs its proxy:
+
+- the mode, the power state, the status, the power status and the data
+  status of each USB-C port controller, before and after `usb_init()`, and
+  three registers of each USB controller and of its USB 2.0 PHY;
+- the words +0xa000 to +0xa0fc of the four planes of the memory controller
+  and +0xdc4 and +0xdbc of its 8 DCS blocks, each read under the exception
+  guard.
+
+It writes no register, and the page holds offsets and register values only.
+Without `VMLAB_SCREEN=1` the build runs the code of the tag: the new file is
+linked, and nothing calls it.
+
+Apply and build, in a tree of the tag:
+
+    git apply vmlab-screen-page.patch
+    make RELEASE=1 VMLAB_SCREEN=1 USE_CLANG=1
+
+---
+diff --git a/Makefile b/Makefile
+index b3a42043..265c5151 100644
+--- a/Makefile
++++ b/Makefile
+@@ -82,4 +82,8 @@ CARGO_FLAGS :=
+ endif
+ 
++ifeq ($(VMLAB_SCREEN),1)
++CFG += VMLAB_SCREEN
++endif
++
+ ifeq ($(CHAINLOADING),1)
+ CFG += CHAINLOADING
+@@ -187,4 +191,5 @@ OBJECTS := \
+ 	uartproxy.o \
+ 	usb.o usb_dwc3.o \
++	vmlab_screen.o \
+ 	utils.o utils_asm.o \
+ 	vsprintf.o \
+diff --git a/src/fb.c b/src/fb.c
+index 2b85d9a4..d44ff510 100644
+--- a/src/fb.c
++++ b/src/fb.c
+@@ -523,2 +523,14 @@ void fb_reinit(void)
+     fb_display_logo();
+ }
++
++/* vmlab (card #2737): the console over the whole width, on an empty screen. */
++void fb_console_widen(void)
++{
++    if (!console.initialized)
++        return;
++
++    if (fb.height < fb.width)
++        console.cursor.max_col = fb.width / console.font.width - 2 * console.margin.cols;
++    memset32(fb.ptr, 0, fb.size);
++    fb_clear_console();
++}
+diff --git a/src/fb.h b/src/fb.h
+index 08f52f49..662b4230 100644
+--- a/src/fb.h
++++ b/src/fb.h
+@@ -55,4 +55,5 @@ void fb_console_scroll(u32 n);
+ void fb_console_reserve_lines(u32 n);
+ ssize_t fb_console_write(const char *bfr, size_t len);
++void fb_console_widen(void); /* vmlab */
+ 
+ #endif
+diff --git a/src/main.c b/src/main.c
+index 93867de0..b0111b5f 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -29,4 +29,5 @@
+ #include "usb.h"
+ #include "utils.h"
++#include "vmlab_screen.h"
+ #include "wdt.h"
+ #include "xnuboot.h"
+@@ -130,7 +131,13 @@ void run_actions(void)
+ #ifndef BRINGUP
+     if (!usb_up) {
++#ifdef VMLAB_SCREEN
++        vmlab_screen_sample(0);
++#endif
+         usb_init();
+         usb_iodev_init();
+     }
++#ifdef VMLAB_SCREEN
++    vmlab_screen_page();
++#endif
+ #endif
+ 
+diff --git a/src/tps6598x.c b/src/tps6598x.c
+index a585cec5..073c0fb7 100644
+--- a/src/tps6598x.c
++++ b/src/tps6598x.c
+@@ -491,2 +491,8 @@ int tps6598x_enable_debugusb(void)
+     return 0;
+ }
++
++/* vmlab (card #2737): one register read for the screen page. */
++int tps6598x_read(tps6598x_dev_t *dev, u8 reg, u8 *data, size_t len)
++{
++    return tps6598x_read_reg(dev, reg, data, len);
++}
+diff --git a/src/tps6598x.h b/src/tps6598x.h
+index 97a4e565..4bde9d33 100644
+--- a/src/tps6598x.h
++++ b/src/tps6598x.h
+@@ -41,4 +41,5 @@ typedef struct tps6598x_irq_state {
+ int tps6598x_disable_irqs(tps6598x_dev_t *dev, tps6598x_irq_state_t *state);
+ int tps6598x_restore_irqs(tps6598x_dev_t *dev, tps6598x_irq_state_t *state);
++int tps6598x_read(tps6598x_dev_t *dev, u8 reg, u8 *data, size_t len); /* vmlab */
+ 
+ #endif
+diff --git a/src/vmlab_screen.c b/src/vmlab_screen.c
+new file mode 100644
+index 00000000..9f424730
+--- /dev/null
++++ b/src/vmlab_screen.c
+@@ -0,0 +1,243 @@
++/* SPDX-License-Identifier: MIT */
++/*
++ * vmlab (card #2737, phase macos-m1 MC6o). Not part of m1n1.
++ *
++ * One page of text on the Mac's own screen, for a photo, with no USB:
++ *
++ *  - the state of each USB-C port controller (HPM) before and after m1n1's
++ *    usb_init(), and three registers of each USB controller and of its
++ *    USB 2.0 PHY, to say why the proxy's USB device does not show on a host;
++ *  - the words +0xa000 to +0xa0fc of the four planes of the T8103's memory
++ *    controller, and +0xdc4 and +0xdbc of its 8 DCS blocks (card #2730).
++ *
++ * It writes no register. Each word of the memory controller and of the USB
++ * blocks is read under the exception guard, silently, and a word that
++ * faults prints as "--fault-". The page holds offsets and register values
++ * only: no serial number, no ECID, no MAC address, no property of the
++ * device tree.
++ *
++ * The page is 43 lines of at most 81 columns. On the 2560x1600 panel the
++ * widened console has 46 lines of 152 columns.
++ */
++
++#include "vmlab_screen.h"
++#include "adt.h"
++#include "exception.h"
++#include "fb.h"
++#include "soc.h"
++#include "string.h"
++#include "tps6598x.h"
++#include "types.h"
++#include "usb_dwc3_regs.h"
++#include "utils.h"
++
++#define MCC_BASE     0x200000000UL
++#define PLANE_STRIDE 0x40000UL
++#define PLANE_COUNT  4
++#define PLANE_FIRST  0xa000UL
++#define PLANE_WORDS  64
++#define DCS_BASE     0x200200000UL
++#define DCS_STRIDE   0x40000UL
++#define DCS_COUNT    8
++#define DCS_DRAMCFG0 0xdc4UL
++#define DCS_DRAMCFG1 0xdbcUL
++
++/* The host interface registers of the port controller that the page shows. */
++#define HPM_REG_MODE         0x03
++#define HPM_REG_STATUS       0x1a
++#define HPM_REG_POWER_STATE  0x20
++#define HPM_REG_POWER_STATUS 0x3f
++#define HPM_REG_DATA_STATUS  0x5f
++
++#define HPM_MAX 4
++
++struct hpm_sample {
++    bool seen;
++    int n_mode, n_power, n_status, n_pstatus, n_dstatus;
++    u8 mode[4];
++    u8 power;
++    u8 status[4];
++    u8 pstatus[2];
++    u8 dstatus[4];
++};
++
++static struct hpm_sample hpm[2][HPM_MAX];
++
++static bool sample_match(char *hpm_path, void *data)
++{
++    UNUSED(hpm_path);
++    UNUSED(data);
++    return true;
++}
++
++static int sample_one(char *hpm_path, tps6598x_dev_t *tps, void *data)
++{
++    int when = *(int *)data;
++    size_t len = strlen(hpm_path);
++    u32 idx = len ? (u32)(hpm_path[len - 1] - '0') : HPM_MAX;
++
++    if (idx >= HPM_MAX)
++        return HPM_ACTION_CONTINUE;
++
++    struct hpm_sample *s = &hpm[when][idx];
++    s->seen = true;
++    s->n_mode = tps6598x_read(tps, HPM_REG_MODE, s->mode, sizeof(s->mode));
++    s->n_power = tps6598x_read(tps, HPM_REG_POWER_STATE, &s->power, 1);
++    s->n_status = tps6598x_read(tps, HPM_REG_STATUS, s->status, sizeof(s->status));
++    s->n_pstatus = tps6598x_read(tps, HPM_REG_POWER_STATUS, s->pstatus, sizeof(s->pstatus));
++    s->n_dstatus = tps6598x_read(tps, HPM_REG_DATA_STATUS, s->dstatus, sizeof(s->dstatus));
++
++    return HPM_ACTION_CONTINUE;
++}
++
++/* when: 0 before usb_init(), 1 after it. */
++void vmlab_screen_sample(int when)
++{
++    if (chip_id != T8103 || when < 0 || when > 1)
++        return;
++
++    tps6598x_foreach_hpm(sample_match, sample_one, &when);
++}
++
++static bool guarded_read32(u64 addr, u32 *val)
++{
++    enum exc_guard_t save = exc_guard;
++
++    exc_guard = GUARD_SKIP | GUARD_SILENT;
++    exc_count = 0;
++    u32 v = read32(addr);
++    sysop("dsb sy");
++    sysop("isb");
++    udelay(50); /* an SError of the read arrives here */
++    bool ok = exc_count == 0;
++    exc_count = 0;
++    exc_guard = save;
++
++    *val = v;
++    return ok;
++}
++
++static void print_word(u64 addr)
++{
++    u32 v;
++
++    if (guarded_read32(addr, &v))
++        printf(" %08x", v);
++    else
++        printf(" --fault-");
++}
++
++/* Bytes of a little-endian register as one number. "--" for a failed read. */
++static void print_reg(const char *name, const u8 *b, int want, int got)
++{
++    printf(" %s ", name);
++    if (got != want) {
++        for (int i = 0; i < want; i++)
++            printf("--");
++        return;
++    }
++    for (int i = want - 1; i >= 0; i--)
++        printf("%02x", b[i]);
++}
++
++static void print_hpm(void)
++{
++    for (int idx = 0; idx < 2; idx++) {
++        for (int when = 0; when < 2; when++) {
++            struct hpm_sample *s = &hpm[when][idx];
++
++            printf("hpm%d %s:", idx, when ? "after " : "before");
++            if (!s->seen) {
++                printf(" not found\n");
++                continue;
++            }
++            print_reg("mode", s->mode, 4, s->n_mode);
++            print_reg("pwr", &s->power, 1, s->n_power);
++            print_reg("st", s->status, 4, s->n_status);
++            print_reg("ps", s->pstatus, 2, s->n_pstatus);
++            print_reg("ds", s->dstatus, 4, s->n_dstatus);
++            printf("\n");
++        }
++    }
++}
++
++static bool node_reg0(const char *path, u64 *base)
++{
++    int trace[8];
++
++    if (adt_path_offset_trace(adt, path, trace) < 0)
++        return false;
++    return adt_get_reg(adt, trace, "reg", 0, base, NULL) >= 0;
++}
++
++static void print_usb(void)
++{
++    static const char *const drd[2] = {"/arm-io/usb-drd0", "/arm-io/usb-drd1"};
++    static const char *const phy[2] = {"/arm-io/atc-phy0", "/arm-io/atc-phy1"};
++
++    for (int idx = 0; idx < 2; idx++) {
++        u64 base;
++
++        printf("usb%d dsts,dctl,gctl:", idx);
++        if (node_reg0(drd[idx], &base)) {
++            print_word(base + DWC3_DSTS);
++            print_word(base + DWC3_DCTL);
++            print_word(base + DWC3_GCTL);
++        } else {
++            printf(" not found");
++        }
++        printf("  phy +0,+4,+8:");
++        if (node_reg0(phy[idx], &base)) {
++            print_word(base + 0x0);
++            print_word(base + 0x4);
++            print_word(base + 0x8);
++        } else {
++            printf(" not found");
++        }
++        printf("\n");
++    }
++}
++
++static void print_mcc(void)
++{
++    for (u64 plane = 0; plane < PLANE_COUNT; plane++) {
++        for (u64 w = 0; w < PLANE_WORDS; w += 8) {
++            u64 off = PLANE_FIRST + 4 * w;
++
++            printf("p%ld %04lx:", plane, off);
++            for (u64 i = 0; i < 8; i++)
++                print_word(MCC_BASE + plane * PLANE_STRIDE + off + 4 * i);
++            printf("\n");
++        }
++    }
++
++    printf("dcs dc4:");
++    for (u64 blk = 0; blk < DCS_COUNT; blk++)
++        print_word(DCS_BASE + blk * DCS_STRIDE + DCS_DRAMCFG0);
++    printf("\ndcs dbc:");
++    for (u64 blk = 0; blk < DCS_COUNT; blk++)
++        print_word(DCS_BASE + blk * DCS_STRIDE + DCS_DRAMCFG1);
++    printf("\n");
++}
++
++void vmlab_screen_page(void)
++{
++    if (chip_id != T8103) {
++        printf("vmlab: the screen page is for chip 8103 only, this is %x\n", chip_id);
++        return;
++    }
++
++    /* Time for a host on the cable to reset the bus, so that DSTS shows it. */
++    mdelay(3000);
++    vmlab_screen_sample(1);
++
++    /* From here on the screen holds this page only. */
++    fb_console_widen();
++
++    printf("vmlab MC6o screen page 1, chip %x. hpm: mode pwr status powerstatus datastatus\n",
++           chip_id);
++    print_hpm();
++    print_usb();
++    print_mcc();
++    printf("end of page\n");
++}
+diff --git a/src/vmlab_screen.h b/src/vmlab_screen.h
+new file mode 100644
+index 00000000..b5eaa702
+--- /dev/null
++++ b/src/vmlab_screen.h
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: MIT */
++/* vmlab (card #2737): the screen page of the J293 reading. See vmlab_screen.c. */
++
++#ifndef VMLAB_SCREEN_H
++#define VMLAB_SCREEN_H
++
++void vmlab_screen_sample(int when);
++void vmlab_screen_page(void);
++
++#endif
