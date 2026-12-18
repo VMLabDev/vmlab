@@ -16,11 +16,12 @@ controller) then runs from zeus.
 
 The codes of `DESIGN.md` hold. This note adds `MP` (a fact of the Mac),
 `MZ` (a fact of zeus), `MA` (an assumption of the card that is not exact),
-`S` (a step of the operator), `MR` (a risk) and `MQ` (a question).
+`MC` (a fact of the cable and the port), `S` (a step of the operator),
+`MR` (a risk) and `D` (a decision of the overseer, in this note only).
 
 Every fact is *measured* on 2026-12-18 over the connections `m1` and
-`zeus`, unless it is marked *read* (in a source of "Sources") or *not
-tested*. This note holds names, sizes, offsets, versions and hashes of
+`zeus`, unless it is marked *read* (in a source of "Sources"), *inferred*
+or *not tested*. This note holds names, sizes, offsets, versions and hashes of
 our own build. It holds no serial number, ECID, MAC address or UUID of the
 Mac, and no byte of an Apple file.
 
@@ -32,10 +33,14 @@ Mac, and no byte of an Apple file.
 - **Done on zeus, without root:** the folder `~/m1n1-2732` with m1n1
   v1.9.9 built from source, its proxy client, and the read script,
   tested as far as it goes without the Mac.
-- **Not done, and why:** every step that changes the disk of the Mac
-  needs root, and `sudo` on m1 asks for a password. The first such step
-  is S1. The Recovery step is S4. On zeus the serial device of the proxy
-  needs one command as root (S6).
+- **Not done, and why:** the first step that changes the disk of the Mac
+  is S1, the installer's first step, and it needs root. The overseer
+  allowed root on m1 for this card through a factory secret (mail 1828)
+  and the shrink of the macOS container (D1). The first pass of this card
+  did not read those notes and wrote that S1 was blocked on a password:
+  that was wrong. The overseer then decided that the operator runs S1 at
+  the Mac (D2), so the factory did not run it. The Recovery step is S4.
+  On zeus the serial device of the proxy needs one command as root (S6).
 
 ## What the Mac has (MP)
 
@@ -52,8 +57,8 @@ Mac, and no byte of an Apple file.
 - **MP3.** `diskutil` gives the limits of a resize of `disk0s2`: a
   minimum of 49.6 GB, a recommended minimum of 60.3 GB.
 - **MP4.** System Integrity Protection is enabled. `vmlab` is in the
-  group `admin`. `sudo -n` answers that a password is required. A user is
-  logged in at the console.
+  group `admin`. `sudo` takes the password of `vmlab`, which the factory
+  holds as a secret and never shows. A user is logged in at the console.
 - **MP5.** The Mac has no developer tools: `git`, `clang`, `make` and
   `python3` are the stubs that ask to install them. So m1n1 is not built
   on the Mac. Three of our commands ran such a stub (`xcode-select -p`,
@@ -71,9 +76,14 @@ Mac, and no byte of an Apple file.
   switched off (*read*, `src/main.py`).
 - **MA2. "The free space" is inside the macOS container.** There is no
   free space in the partition table (MP1). A container of its own for the
-  stub needs a shrink of the macOS container `disk0s2` by the size of the
-  stub, 2.5 GB. That is the Asahi installer's path, and it is a resize
-  that the card's rule may forbid: MQ1.
+  stub needs a shrink of the macOS container `disk0s2`. That is the Asahi
+  installer's path. The card's text forbids a resize, and the overseer
+  allowed this one: D1. The stub's container is 2.5 GB, and the shrink is
+  3.4 GB (494.4 GB to 491 GB): the installer asks for the new size of
+  the macOS container, and 491 GB is a round size that leaves the 2.5 GB
+  with a margin for the alignment of the resize. The 0.9 GB that the stub
+  does not take stay free in the partition table, and the undo gives
+  all of it back.
 - **MA3. Apple's tools write the stub's policy to the iSC volumes.** The
   card forbids writing them. `bless`, `bputil` and `kmutil` keep every
   volume group's policy there, and no step of ours writes there by
@@ -97,7 +107,7 @@ Mac, and no byte of an Apple file.
    proxy` (System), `m1n1 proxy - Data`, `Preboot` and `Recovery`, fills
    them from the macOS 13.5 restore image that it downloads from Apple,
    puts our m1n1 there as `boot.bin`, and makes the stub the startup
-   disk. Not done: root. S1.
+   disk. Not done: the operator runs it at the Mac (D2). S1.
 4. In the stub's own Recovery, the installer's second step sets the
    permissive policy of the stub and names `boot.bin` as its boot object.
    Not done: the operator's visit. S2 to S5.
@@ -186,15 +196,22 @@ the test of the read loop.
 
 ## The steps of the operator
 
-S1 needs root in macOS 26.6. It runs in Terminal on the Mac, or over
-`ssh -t` from the operator's own terminal while a user is logged in at
-the Mac's screen. The installer needs a terminal and that login, so the
-factory's connection cannot run it. S2 to S5 are at the Mac. Do not copy
-the installer's output into a card or a mail: it shows identity values of
+S1 needs root in macOS 26.6. The operator runs it (D2), in Terminal on
+the Mac, or over `ssh -t` from their own terminal while a user is logged
+in at the Mac's screen. S2 to S5 are at the Mac. Do not copy the
+installer's output into a card or a mail: it shows identity values of
 the Mac.
 
-- **S1. Install the stub.** `sudo ~/m1n1-stub/stub-install.sh`, with
-  these answers:
+- **S1. Install the stub.** First the conditions of D1:
+  `sudo diskutil verifyVolume disk3` must end without an error, and
+  `diskutil list` shows the map before (the map of 2026-12-18 is in the
+  worklog of the card). If the verify reports an error, stop here. Then
+  `sudo ~/m1n1-stub/stub-install.sh`, with the answers below. If the
+  resize fails, stop and report: no second try and no forced resize.
+  After the installer's last question, and before the Enter that shuts
+  the Mac down, `diskutil list` in a second terminal shows the map after:
+  `disk0s2` at 491.0 GB and a new APFS container of 2.5 GB with `m1n1
+  proxy`. The answers:
   1. Enter at the welcome. `Enable expert mode?` `y`.
   2. `Choose what to do`: `r` (resize). The partition: the APFS container
      with `Macintosh HD` (`disk0s2`). `New size`: `491GB`. The installer
@@ -225,16 +242,49 @@ the Mac.
   the Mac down: do S2 again, in one long press.
 - **S5.** Enter at `Press enter to reboot`. The Mac starts m1n1: its logo
   and its text on the screen. Leave it on, on its charger.
-- **S6. The cable and the port.** Connect a USB-C port of the Mac to
-  zeus. On zeus, `ls /dev/ttyACM*` shows two ports. Then, as root, for
-  the time that the device stays connected:
-  `sudo setfacl -m u:wil:rw /dev/ttyACM0 /dev/ttyACM1`.
+- **S6. The cable and the port.** Leave the cable to zeus where it is,
+  on port 1 of the Mac, and the charger on port 2: no port change (MC1,
+  MC2). On zeus, `ls /dev/ttyACM*` shows two ports within some seconds
+  of m1n1's logo. Then, as root, for the time that the device stays
+  connected: `sudo setfacl -m u:wil:rw /dev/ttyACM0 /dev/ttyACM1`. If
+  no port shows on zeus, the cable or the role of zeus's port is the
+  cause (MC3, MC4): use a USB-C to USB-A cable with data wires (USB 2.0
+  is enough, not a charge-only cable), its USB-C end in port 1 of the
+  Mac and its USB-A end in a USB-A port of zeus.
 - **S7.** Tell the leader that m1n1 runs. The reading of #2730 runs from
   zeus with the command of "The read script".
 - **S8. Back to macOS 26.6,** after the reading. Hold the power button 10
   seconds until the Mac is off. Press and hold it again until `Loading
   startup options`. Select `Macintosh HD`, hold Option, and click `Always
   Use`. macOS 26.6 is the startup disk again.
+
+## The cable and the port (MC)
+
+- **MC1. m1n1 offers its proxy on every USB-C port of the Mac.** Its
+  `usb_init` powers up each port controller (`hpm`) of the device tree
+  and brings up the PHY of every `/arm-io/usb-drd<n>`, and
+  `usb_iodev_init` registers a proxy device for each, from index 0 on in
+  a build without `DEBUG_USB`, which ours is (*read*, `src/usb.c`). The
+  J293 has two ports, so port 1 serves the proxy and so does port 2.
+- **MC2. The Mac is a USB 2.0 device there.** m1n1 sets the controller
+  to high speed and its descriptors name USB 2.0 (*read*,
+  `src/usb_dwc3.c`). The proxy needs the two USB 2.0 data wires and the
+  CC wire of the cable, and nothing of USB 3 or Thunderbolt.
+- **MC3. The cable that is attached now: the CC wires work, the data
+  wires are not tested.** The overseer's read-only check (mail 1835)
+  shows the connection active on port 1 of the Mac with the transport CC
+  only, the Mac in the data role host, and nothing new on zeus. Two USB
+  hosts show each other nothing, so this neither proves nor rules out
+  the data wires. Every USB-C to USB-C cable that is not charge-only has
+  them, the 40 Gb/s cable of before included. The proof is S6.
+- **MC4. The data role is the open point of a USB-C to USB-C link**
+  (*inferred*). m1n1 sends its port controller the power-up command and
+  no command that swaps the data role (*read*, `src/tps6598x.c`,
+  `src/usb.c`). If the port of zeus takes the device role against the
+  Mac, as it has now under macOS, zeus has no host on those wires and
+  sees no device. A USB-A port is always a host, which is why the cable
+  of S6's last sentence is the sure one. No new cable is needed before
+  S6 shows that the attached one fails.
 
 ## To start the stub again, and to come back
 
@@ -288,21 +338,31 @@ there is nothing to put back.
 - **MR4. One listing in the worker's session showed identifiers of the
   APFS containers and of the volume group of the Mac** (a filter missed
   them). They are in no file, log, card or report.
+- **MR5. The attached cable may not carry the proxy** (MC3, MC4). S6
+  names the cable that does.
 
-## Questions for the operator (MQ)
+## Decisions of the overseer (D)
 
-- **MQ1. The shrink of the macOS container by 3.4 GB (MA2).** O1: allow
-  it, as S1 does it. O2: no stub, and Q20 = O1 is not done on this Mac.
-  There is no third way that keeps the rule as written (MA1).
-  Recommended: O1.
-- **MQ2. Who runs S1.** O1: the operator, before or at the visit. O2: the
-  operator gives the factory the password of `vmlab`, and S1 still needs
-  a terminal that the connection does not give. Recommended: O1.
+- **D1. The shrink of the macOS container is allowed** (mail 1834, the
+  hand-off document of the card): by the space that the stub needs, with
+  `diskutil apfs resizeContainer` as the Asahi installer runs it. Its
+  conditions: `diskutil verifyVolume` on the container first, the
+  partition map recorded before and after, and on a failure stop and
+  report, with no forced retry. The data of the macOS 26.6 volume is not
+  touched. The empty volume `Ventura` may be deleted if that helps. It
+  does not help (MA1), and it stays. S1 carries the conditions.
+- **D2. The operator runs S1 at the Mac** (mail 1840). The earlier note
+  that asked the factory to run S1 over ssh (mail 1837) is withdrawn, so
+  the installer was not run by the factory, and the verify of D1 is the
+  first line of S1. The map before is in the worklog of the card.
+
+No question is open.
 
 ## Sources
 
 m1n1 v1.9.9 (T2, MIT), read and built: `Makefile`, `src/main.c`,
-`src/mcc.c`, `src/kboot.c`, `src/usb_dwc3.c`, `src/exception.c`,
+`src/mcc.c`, `src/kboot.c`, `src/usb.c`, `src/usb_dwc3.c`,
+`src/tps6598x.c`, `src/iodev.h`, `src/exception.c`,
 `src/proxy.c`, `proxyclient/m1n1/proxy.py`, `proxyutils.py` and
 `setup.py`. The Asahi installer (MIT), a source that the design's list
 does not have, read at `0259acb983e7` of 2026-11-24 and staged as the
