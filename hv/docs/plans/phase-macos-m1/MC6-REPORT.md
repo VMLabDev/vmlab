@@ -5775,3 +5775,228 @@ cache was printed. No identity value was read.
 `docs/fw/boot.md` as MC6d cites it (nothing of a RAM disk). The manifest
 of the 13.5 restore image on helios, by the names of its keys and files.
 Nothing was copied.
+
+# MC6v: what iBoot leaves for the display's DARTs and `pmap-io-ranges`, five stops fixed, and the next stop: a count of slices in the DART of the video encoder (MC6s stop 3, Q29)
+
+Card #2757, on the branch of #2754 (merged, not yet on `next`). The card
+fixes the stop of MC6s (the lock check of `dart-disp0` and
+`dart-dispext0`) and, by the operator's chain rule, each next stop in the
+same branch: one commit with a test for each fix.
+
+Every *measured* fact is from helios on 2026-12-18, as the account vmlab,
+by the checklist F5, in the work folder `b2757`, with the boot set of MC6
+(copied on helios from `b2754/set`). The values "read on the J293" are
+from the tree of a MacBookPro17,1 after iBoot, by `ioreg -p IODeviceTree`
+under macOS, as the user, with no root: forms, counts, sizes, register
+blocks and interrupt numbers only.
+
+By V6 and MD10 this section holds names, sizes, counts, offsets, times
+and lines of the kernel's own output. No Apple binary was disassembled or
+changed (MD2, MD3). No setting turns a check of the guest off (ST5): each
+fix gives the kernel what a real machine gives it.
+
+## The result in short
+
+- **F1. The stop of MC6s is gone.** The kernel checks the four DARTs of
+  the display against the tree and passes: each reads PARAMS2, CONFIG and
+  TTBR 0 of stream 0 (the two `disp` DARTs also of stream 4).
+- **F2. Five stops fixed**, the table below, each with its commit.
+- **F3. The kernel now runs to 64.8 s of its own time** (before: 9.5 s),
+  with 66 lines of the AIC unmasked. It does not reach `IOFindBSDRoot`.
+- **F4. The last stop** is a panic of the DART driver for `dart-ave`:
+  "Invalid APF slice count: configured 0x1 max 0",
+  `AppleT8020DART.cpp:2547`, at 64.8 s, right after the kernel reads
+  PARAMS1 and PARAMS2 of that DART. Not fixed in this card.
+- **F5. One stop is not in every run**: the bus check of `i2c2` (stop 6
+  below). It came in most runs before the fix of stop 5 and in none of
+  the two long runs after it.
+- **F6. With the RAM disk root of #2756** the boot is the same: the
+  kernel stops at F4 before it asks for its root. No line of the log
+  names `md0`, a root or `IOFindBSDRoot`.
+
+## The stops
+
+Times are the kernel's own log times. "Lines" is the count of distinct
+AIC lines unmasked at the stop.
+
+| Stop | What and where | Time | Lines | Fix | Commit |
+|---|---|---|---|---|---|
+| 1 | t8020dart, `dart-disp0` and `dart-dispext0`: "Can't ignore lock validation", line 463. Behind it in scratch runs: `IODART.cpp:469`, and `AppleT8020DART.cpp:2052` "TTBR 0 PA != expected PA" at 9.40 s | 9.46 to 9.64 s | 39 | V3u and V3v, the regions and the DARTs' TTBR 0 (the design below) | `087913b09` |
+| 2 | "dart-sio[0]: page size is incorrectly configured", `AppleT8020DART.cpp:2518` | 9.88 s | 53 | A DART at reset at each of the 14 DART nodes of the tree whose master the machine lacks (18 blocks) | `cf3c765b5` |
+| 3 | t8020dart (`dart-sio`): "Unexpected SID 3..0 remap", `t8020dart.c:1951` | 9.51 to 10.13 s | 53 | The four REMAP registers at 0x80 map each stream to itself at reset (m1n1's register list) | `21af469d1` |
+| 4 | "i2c<n>::_checkBusStatus Bus is still in a bad state", `AppleS5L8940XI2C.cpp:451`, after "_unjamBus ... Bus unjam unsuccessful", for `i2c0` and `i2c3` | 9.3 to 11.4 s | 54 to 58 | The two pins of each I2C bus on `pinctrl_ap` are lines with a pull-up: they read 1 while not an output | `ba273b8ea` |
+| 5 | "dart-apcie0[0]: access region protection is incorrectly configured: EDT config: 0x1, Hardware config: 0x0", `AppleT8020DART.cpp:2538` | 10.5 to 11.05 s | 58 | PARAMS1 bit 31 on the DART of each PCIe port | `638bf2bd4` |
+| 6 (open, not in every run) | "i2c2::_checkBusStatus Bus is still in a bad state ... for device audio-codec-output", `AppleS5L8940XI2C.cpp:451` | 10.8 to 11.4 s | 58 | none | |
+| 7 (open, the last stop) | "dart-ave[0]: Invalid APF slice count: configured 0x1 max 0", `AppleT8020DART.cpp:2547` | 64.8 s | 66 | none | |
+
+At each stop all 8 vCPUs had started. In the long runs 4 of the 8 ran
+more than a few hundred thousand instructions. The scratch runs had the
+watchdog's reset turned off in the scratch build, to read the panic's
+text: the panic path arms the watchdog for 0.25 s. The kernel's own
+pings of the watchdog are four writes at 7.0 s and none after. A panic
+sometimes leaves no text in the panic region (6 bytes): the same stop
+then shows only as the trap. One search of this card counted that as a
+pass and named PARAMS1 bit 12 by mistake. A second search by "the run
+goes on" found bit 31 alone.
+
+Between 12 s and 64 s the log holds only "SPMI multiple command timed
+out" and "AppleDialogSPMIPMU::_readRegs failed" lines of the two SPMI
+controllers. The kernel waits there for about 50 s. This is the model of
+MC6p before MC6t's PMU: #2755 is on its own branch.
+
+## The design: what iBoot leaves for the display's DARTs
+
+The 13.5 kernel takes the display's four DARTs as iBoot left them: it
+does not build their tables, it checks them against the tree.
+
+**Read on the J293.** A display DART's node holds `pt-region-<n>` (16
+bytes: the start and the end of a region of RAM) and `l2-tt-<n>` (the
+region's start and the number 2) for each stream that iBoot set up, and
+every DART node of `/arm-io` holds `dart-id`, its place among the DART
+nodes in tree order from 0. Stream 0 has a region of 10 pages, stream 4
+one of 2 pages. `dart-dcp` and `dart-dcpext` have stream 0, `dart-disp0`
+and `dart-dispext0` streams 0 and 4. `/defaults` `pmap-io-ranges` has 127
+entries of 24 bytes (address, length, a word of flags, a signature of
+four letters). The first 99 are the 99 of the 13.5 file of the J274.
+iBoot adds 28: 8 `RVBR` (the page of each CPU's implementation
+registers), 8 `CPMU` (a page 0x20000 below it), 1 `SMKD` (0x40000 bytes),
+6 `CARV` (the six regions above) and 5 `GUAT` (1, 16, 1, 1 and 69 pages).
+
+**From a trace (TR).** The kernel expects TTBR 0 of a stream to be the
+address in `l2-tt-<n>`, maps 2 pages there and scans the first. So the
+region's first page is the table that TTBR 0 names, and its entry 0
+names the second page.
+
+**From T3** (`osfmk/arm/pmap/pmap_data.c`, `pmap_compute_io_rgns`): an
+entry of `pmap-io-ranges` is page aligned and must lie outside the RAM
+that the kernel manages.
+
+**What the boot stage does** (`apple::IbootMemory`): it takes 154 pages
+below the panic region out of `mem_size`: `SMKD`, the six table regions
+and the five `GUAT` regions. It zeroes them, writes entry 0 of each
+region's first page, sets TTBR 0 of each stream to the region's start at
+every power-on, and leaves CONFIG unlocked (the lock is the kernel's).
+The fills write the properties:
+
+- **V3u.** `pt-region-<n>` and `l2-tt-<n>` on the four nodes, and
+  `dart-id` on each child of `/arm-io` whose `device_type` is `dart`.
+- **V3v.** The 28 entries after the tree's own in `pmap-io-ranges`, each
+  only where the tree does not name the address yet.
+
+The addresses are ours (the layout of this machine). The forms, counts,
+sizes and flag words are read on the J293. The machine has four display
+DARTs now: `dart-dcpext` and `dart-dispext0` at the blocks and the
+interrupt read on the J293.
+
+## The other fixes
+
+- **Stop 2.** The kernel starts a driver for every DART node and demands
+  the tree's page size of each. The 14 nodes without a master get a DART
+  at reset (`map::IDLE_DARTS`), with the blocks and interrupts read on
+  the J293 (the 13.5 file of the J274 has the same nodes, without
+  `dart-dispdfr`).
+- **Stop 3.** REMAP at reset is the identity. Source: m1n1's
+  `hw/dart8020.py` for the registers' place, and the kernel's own message
+  for the values.
+- **Stop 4.** A trace of the pin controller: before its first transfer
+  the driver takes the bus's two pins as inputs and reads their data
+  bits, and when one reads 0 it drives 9 clocks by hand and reads again.
+  An undriven pin read 0. The pins are those of `t8103.dtsi` (W4):
+  `i2c0` 192 and 188, `i2c1` 201 and 199, `i2c2` 163 and 162, `i2c3` 73
+  and 72, `i2c4` 135 and 134. The trace confirms 72 and 73 for `i2c3`.
+- **Stop 5.** No source read names the bit. A search over the bits of
+  PARAMS1 in a scratch build: with bit 31 alone the run goes on, without
+  it the panic. The model protects no region.
+
+## The rows (HM4)
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The form of `pt-region`, `l2-tt`, `dart-id` and the 28 entries | read on the J293 (macOS 26 there, 13.5 here) | a 13.5 kernel that expects another form: a panic of t8020dart or of the pmap at 0 s |
+| TTBR 0 equals the `l2-tt` address, entry 0 names the second page | TR | a display driver that walks the tables and finds them empty: the DCP's first mapping |
+| The 154 pages below the panic region | ours | a kernel that expects a region at a fixed place relative to another |
+| The 14 idle DARTs translate nothing | D, at reset | a driver that maps through one and waits for its master: a wait, not a panic |
+| REMAP identity at reset | E (the place), TR (the values) | none seen |
+| The pins of the I2C buses read 1 as inputs | W4 (the pins), TR | a bus whose pins the 13.5 tree names differently: stop 6 may be this |
+| PARAMS1 bit 31 on the PCIe ports' DARTs | TR, by search | a second meaning of the bit under Linux: the PCIe scenario of phase asahi |
+
+## Risks
+
+- **R1. Stop 6 is open and comes and goes.** `i2c2` reads no pin: it
+  reads SMSTA twice, XFSTA and MCNT, and writes no byte. No value of
+  SMSTA tried in a scratch build clears it (all ones, the low half, bits
+  1 to 4, bits 3 and 4, each alone). What the tree gives `i2c2` against
+  `i2c0` and `i2c3` is not read yet.
+- **R2. PARAMS1 bit 31 changes what Linux reads** on the three PCIe
+  DARTs. `apple-dart.c` reads the page shift of PARAMS1 only (W4), and
+  `just ci::check` passes, but the PCIe scenario of the hv gate has not
+  run on this branch.
+- **R3. The 50 s wait on SPMI** hides how far the kernel gets in a short
+  run. With #2755's PMU on the same branch the times of the stops will
+  move.
+- **R4. `mem_size` is 154 pages smaller** under a macOS kernel
+  collection. A snapshot of such a machine from before this card does
+  not match the layout. No such machine boots yet.
+
+## The runs
+
+All on helios, in `b2757`, the 13.5 boot set, 8 GiB, 8 vCPUs, paused at
+the panic trap. The fixes were found in a scratch copy of the branch
+with hooks that are in no commit (properties, table entries, bits ored
+into PARAMS1 and into I2C register reads, the watchdog's reset off).
+
+| Run | Build | Result |
+|---|---|---|
+| Stop 1 to 3 | scratch, then the commits | as the table of the stops |
+| `i8` | `ba273b8ea` | no unjam line. Stop 5 at 10.5 s |
+| `q2` | scratch, PARAMS1 bit 31 on the PCIe DARTs | no stop in 25 s, log to 24.6 s |
+| `q3` | scratch, bit 12 alone | the stop, at 12.1 s |
+| `j2` | `638bf2bd4` before its last change | stop 6 at 10.8 s |
+| `j3` | `638bf2bd4`, 60 s | no stop, log to 59.7 s, 65 lines |
+| `k1` | `638bf2bd4`, the RAM disk root of #2756, 100 s | stop 7 at 64.8 s, 66 lines, no root line |
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work (38 tests). Both are
+checked again after the last commit, with the result in the card's
+report beside `just ci::check`. After the runs the scratch copies and
+the builds under `b2757` are removed, and no `vmlab-hv` of the work
+folder runs. The four files of the boot set (mode 0400, in a folder of
+mode 0700), the runs with their dumps and the tools stay under
+`/home/vmlab/src/stc/b2757`. Run `k1` read the RAM disk and its trust
+cache in place from `b2756/set`.
+
+What left helios: vmlab-hv's own log lines (register offsets and values
+of our models), counts and times of the runs, the first line of each
+panic with its addresses masked and its build path cut, and lines of the
+kernel's log through a filter that masks addresses and drops a line with
+a date or a version. No byte, string or listing of an Apple file was
+printed. What left the J293: the names, sizes and counts of the
+properties above, the register blocks and interrupt numbers of the DART
+nodes, and the flag words and signatures of `pmap-io-ranges`. No serial,
+ECID, MAC, UUID or other identity value was read, and no root was used.
+
+## Questions for the operator (MC6v)
+
+- **Q31. The next card.** Recommended: one card for stop 7 (the count of
+  slices of `dart-ave`, by the same search over PARAMS1 and PARAMS2 in a
+  scratch build, about one run of 80 s for each step) and stop 6 (read
+  what the tree gives `i2c2`), then the chain again.
+- **Q32. #2755 before the next chain.** The 50 s wait on SPMI costs each
+  run a minute. Recommended: merge #2755 (the PMU on SPMI) with #2754
+  and this card before the next chain runs.
+
+## Sources read (MC6v)
+
+`DESIGN.md` and `MC6-REPORT.md` (MC6s, MC6t, MC6u) of this repo, the code
+of the boot stage and of the models (`apple.rs`, `macos_tree.rs`,
+`kernel_collection.rs`, `dart.rs`, `i2c.rs`, `pinctrl.rs`). T2, m1n1:
+`src/dart.c` (`dart_setup_pt_region`), `src/dcp.c`,
+`proxyclient/m1n1/hw/dart8020.py` (REMAP), `proxyclient/m1n1/hw/i2c.py`
+(the names of the status bits). W4, Linux: `drivers/iommu/apple-dart.c`,
+`drivers/i2c/busses/i2c-pasemi-core.c`,
+`arch/arm64/boot/dts/apple/t8103.dtsi` (the pins of the I2C buses). T3,
+the XNU source, for facts only: `osfmk/arm/pmap/pmap_data.c` and
+`pmap_data.h` (`pmap_compute_io_rgns`). The tree of the J293 by
+`ioreg -p IODeviceTree`. Nothing was copied.
