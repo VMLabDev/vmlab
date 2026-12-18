@@ -4525,3 +4525,307 @@ driver `irq-apple-aic.c` (T4) was not opened: T1 and T2 give the same
 register list. One web search for the name `tunableh-board-id` was
 refused by the model's safeguards and was not repeated, so no text
 outside the design's list and the card's was read.
+
+# MC6r: four tables of operating points on `/arm-io/pmgr` from public texts, and the next stop: the power manager's driver calls a function that the T8103 does not have (MC6q Q24)
+
+The report of card #2744. Q24 was answered as a technical order: first a
+trace, then a table of our own from public texts, with no value of a real
+chip. Every *measured* fact is from helios on 2026-12-18, as the account
+vmlab, by the checklist F5, in the work folder `b2744`, with the boot set
+and the description of MC6 (copied on helios from `b2739/set`).
+
+**The base.** MC6q (card #2739, pull request 2382) was not in `next` when
+this card started. This card needs its fixes, so the branch merges its tip
+`b49ce46a47` after `origin/next`. The assumption is that #2739 lands as it
+is.
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, times,
+bit numbers, numbers of `reg` of the tree, names of properties and of
+kernel classes, the first line of a panic with every address masked, and
+values of our own made-up tables. No value that the guest writes is
+named, and no value of an Apple file. No Apple binary was disassembled or
+changed (MD2, MD3).
+
+## The result in short
+
+- **F1. The driver demands four tables, not one.** `ApplePMGR::initDriver`
+  panics at line 1261 with "voltage-states<n> not found" for `1`, then
+  `5`, then `8`, then `11`, each time the one before is there (runs e1,
+  e2, e4, e5 on a scratch build). The file of the restore image has
+  `voltage-states0` (24 bytes), `voltage-states2` (32) and
+  `voltage-states9` (8) and none of the four.
+- **F2. The form.** A table is a list of entries of two 32-bit words. The
+  driver takes entries of a frequency in Hz and a voltage in mV, the form
+  of T2's `struct perf_state`. For each table it reads the second word of
+  the first entry and then the first word of every entry, 8 bytes apart:
+  twice for the tables 1 and 5, once for 8 and 11. It reads no other
+  second word before the next stop, and it stores nothing into a table.
+  A table of 0 bytes ends in a kernel data abort.
+- **F3. What the three tables of the file hold** (classes of the words
+  only): every second word is 0, and the first words are 0 and numbers
+  below 4 that rise. They are placeholders, with no frequency and no
+  voltage: iBoot fills them too.
+- **F4. The names it also asks for.** For 0, 1, 2, 5, 8 and 11 the driver
+  makes the name `voltage-states<n>-sram`. The tree has none of them, and
+  the driver goes on.
+- **F5. The change: V3t.** The fills write the four tables where the tree
+  lacks them (`macos_tree::VOLTAGE_STATES`). Tables 1 and 5 hold the 5 and
+  the 15 operating points of the E and the P cluster of Linux's
+  `t8103.dtsi` (mark E), with voltages of our own rule (mark D, the value
+  of no chip). Tables 8 and 11 hold one entry of zeros each (mark D). See
+  "The change" and "The rows".
+- **F6. The driver gets past `initDriver`'s tables and reads the CPU
+  cluster for the first time.** With V3t it reads the names
+  `energy-counters` and `clocks`, makes the names `ECPU0` to `ECPU3` and
+  `PCPU0` to `PCPU3`, reads two 32-bit words of `reg` 5 of `/arm-io/apcie`
+  (+0x70 and +0x74 of that page, which lies at +0x3c000 of `reg` 1 of
+  `/arm-io/pmgr`), and reads five 64-bit words of the E cluster's block,
+  +0x70028 and then every 0x20 to +0x700a8. T2 (`src/cpufreq.c`) has the
+  table of p-states of the T8103 at +0x70000 of a cluster with entries of
+  0x20 bytes, so these are the second words of the p-states 1 to 5. From
+  them it builds a property `DVFMStates` with five entries of `StateID`,
+  `Frequency`, `Voltage` and `MaxDVMRWeight`.
+- **F7. The next stop: a panic of the power manager's driver**, at 7.93 s
+  (run m1) and 7.87 s (run m2) of the kernel's log, with no reset:
+  `AppleT8103PMGR::getTunedDVMRWeightType(UInt32, UInt8)`, line 355,
+  "ASSERT failed: 0". The function's first block calls `panic`: the block
+  ring shows the caller's block, then one block of the function, which
+  ends in the call. So on the T8103 this function is a stub that always
+  asserts, and the real question is why the base class calls it.
+- **F8. Where the call comes from.** The caller (the base class, blocks at
+  `__TEXT_EXEC`+0x17bfe8c to +0x17bffcc) runs a loop. Each pass reads one
+  64-bit word of the E cluster, walks it in 16 steps, and then decides.
+  Pass 1 reads +0x206a8 and goes on. Pass 2 reads +0x206e0 and calls the
+  stub. At the deciding block the registers of the two passes differ in
+  one register only, which holds 1 in pass 1 and 2 in pass 2: the pass
+  number. T2 names +0x206b8 of a cluster `CLUSTER_DVMR`
+  (`proxyclient/experiments/cpu_pstates.py`), between the two. No listed
+  text names +0x206a8 or +0x206e0.
+- **F9. What does not change the stop** (scratch runs, each to the same
+  panic): the two words +0x206a8 and +0x206e0 as zeros, all ones and ten
+  other bit patterns, alone and together. The five p-state words as all
+  ones. The two words of `reg` 5 of `/arm-io/apcie` as five patterns. The
+  board 0x22 and the revisions 1.1, 1.0, 0.1 and 2.0 in the three
+  properties of V3s. Table 1 with 1, 2, 3, 4 and 6 entries, with other
+  frequencies, with other voltages and with voltages of 0. Table 5 with 3
+  entries. So the pass number decides, and not a value that this card
+  could change. Why a real M1 does not reach pass 2 is *not measured*
+  (Q26).
+- **F10. At the next stop:** the kernel has unmasked 0 lines of the AIC.
+  vCPU 0 has run about 3.1 thousand million instructions (m1) and vCPUs 1
+  to 7 none. The watchdog has 5 writes, all from its driver's start, the
+  last 0.3 s (m1) and 0.1 s (m2) before the stop. The driver is no
+  `IOPMGR` service yet, so O2 and O3 of Q22 stay as MC6q leaves them.
+
+## The trace
+
+**The method** is MC6q's: the load trigger of the guest trace on the
+place of a text that the kernel reads, and the block trigger on the
+caller of a panic. New here: a scratch build, kept on helios and never
+committed, with three hooks read from the environment: properties written
+into the filled tree, words of a CPU cluster's block that read a given
+value while the block holds 0, and words of an address that no device
+decodes. With them a table of made-up words, each one different, is put
+on the node, and a tool finds the loads whose value is one of those words
+(`vsread.py`, `vsuse.py`). It prints the table, the index of the word,
+the size of the load and the block, which are all ours. A second tool
+gives the registers at a trigger by class (zero, a number below 65, one
+of our words, a kernel address, other) and names the registers that
+differ between two triggers (`regs2.py`).
+
+**The tables** (run u3: `read` on the third of four places of the text
+"voltage-states" in `__PRELINK_TEXT`, `after=60000`, 230000 loads, 120000
+stores). The names after the trigger, by block: `voltage-states0-sram`
+(+420), `voltage-states1-sram` (+6817), `voltage-states2-sram` (+12329),
+`voltage-states5-sram` (+15512), `voltage-states8-sram` (+23387),
+`voltage-states11-sram` (+26777), then `energy-counters` (+29739),
+`ECPU0` to `PCPU3` (+31623 to +38503) and `clocks` (+43598). The loads
+inside our tables:
+
+| Table | Blocks from the trigger | Loads of 4 bytes, by offset in the table |
+|---|---|---|
+| 1 (10 words) | +7527 to +7774 | 4, then 0, 8, 16, 24, 32, then 0, 8, 16, 24, 32 again |
+| 5 (30 words) | +16236 on | 4, then 0 to 112 in steps of 8, twice |
+| 8 (6 words) | +24109 to +24324 | 4, then 0, 8, 16 |
+| 11 (6 words) | +27509 to +27736 | 4, then 0, 8, 16 |
+
+No store into a table. No store or later load of the trace holds a plain
+function of one of our frequencies (the word itself, divided by 1000 or
+by 1000000) in more than a chance hit. So what the driver makes of a
+frequency before the next stop is *not measured*.
+
+**The stop** (runs t2 and t3: `at` on the caller of the panic,
+`__TEXT_EXEC`+0x1828624 with a span of 0x80, 30000 loads, 3000 blocks).
+The device loads before it, by the block less the trigger's:
+
+| Blocks | Loads |
+|---|---|
+| -7626, -7609 | 4 bytes each at +0x70 and +0x74 of `reg` 5 of `/arm-io/apcie` |
+| -6063 to -1020 | 8 bytes each at +0x70028, +0x70048, +0x70068, +0x70088 and +0x700a8 of the E cluster, about 1230 blocks apart, with the names `StateID`, `Frequency`, `Voltage` and `MaxDVMRWeight` between them |
+| -726, -548 | the name `DVFMStates` |
+| -425 | 8 bytes at +0x206a8 of the E cluster, then a path of general kernel code |
+| -105 | 8 bytes at +0x206a8 again, then 16 passes of two blocks, then the deciding blocks, and the loop goes on |
+| -38 | 8 bytes at +0x206e0, then the same 16 passes and the same deciding blocks, then the call |
+| 0 | the block at `__TEXT_EXEC`+0x18285e4, which calls `panic` |
+
+The deciding blocks load nothing: they work on registers. With both
+words as all ones (run r7) four registers at the deciding block change
+with the value (one holds 15, the largest of 16 fields of 4 bits), and
+the pass register still holds 1 and then 2.
+
+## What the public texts say
+
+| Source | What it says |
+|---|---|
+| T2, m1n1 v1.9.9, `proxyclient/m1n1/adt.py` | `voltage-states*` of the power manager's node is a list of 32-bit integers. No value. |
+| T2, `src/kboot_gpu.c` | An entry of the tree's operating points is `struct perf_state { u32 freq; u32 volt; }`: m1n1 divides the frequency by 1000000 for MHz and the voltage by 1000 for volts. It reads `perf-states` of the GPU's node, not a table of the power manager. |
+| T4, Linux's `t8103.dtsi` (Asahi kernel) | `opp-table-0`, the E cluster: 600, 972, 1332, 1704 and 2064 MHz, levels 1 to 5. `opp-table-1`, the P cluster: 600, 828, 1056, 1284, 1500, 1728, 1956, 2184, 2388, 2592, 2772, 2988, 3096, 3144 and 3204 MHz, levels 1 to 15. A latency and a power for each. No voltage of a CPU point. The GPU's table has voltages. |
+| T2, `proxyclient/experiments/cpu_pstates.py` | The same two lists of frequencies. `CLUSTER_PSTATE` at +0x20020 and `CLUSTER_DVMR` at +0x206b8 of a cluster's block, with bit 63 set for both clusters and bits 32 and 31 for the P cluster. |
+| T2, `src/cpufreq.c` | The blocks of the two clusters of the T8103. The p-state table at +0x70000 with entries of 0x20 bytes, two 64-bit words each. Nothing at +0x206a8 or +0x206e0. |
+| T4, `t8103.dtsi` and the tree | The page that the driver reads two words of is `reg` 5 of `/arm-io/apcie` and `reg` 2 of `/arm-io/atc-phy0` in the tree. The copy of the Linux tree on helios has no node for it. |
+
+No listed text says which domain a table number names, what the tables 8
+and 11 hold, or what a voltage of a CPU point is.
+
+## The change
+
+- **V3t** (`vmlab-hv-vmm/src/apple/macos_tree.rs`): four rows on
+  `/arm-io/pmgr` and the constant `VOLTAGE_STATES`, with the sources and
+  the marks in its text. A row writes its table only where the tree lacks
+  it, so a tree that has one keeps it. The voltage is the rule
+  `voltage_of_ours`: 500 mV and 1 mV for every 8 MHz. Two new tests on
+  the made-up tree and on the tables themselves, and the test of the
+  classes names V3t. `DESIGN.md` has the row.
+- **Not built** (D7): the six `-sram` names (F4), any register of a CPU
+  cluster beyond what the block already keeps, the page of `reg` 5 of
+  `/arm-io/apcie`.
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs and the stop
+mode on. r0: the release build of `c6d943751` (next and MC6q). The runs
+e, t, u, v, x, y, z, w, f, c, d and r5 to r9: the scratch build of the
+same commit with the hooks. m1 and m2: the release build of `8d83c4441`,
+the commit of V3t, with no hook.
+
+| Run | What | Result |
+|---|---|---|
+| r0 | to the panic | the panic of MC6q F6, the last line at 6.873 s |
+| e1, e2, e4, e5 | made-up tables added one by one | F1, then the panic of F7 |
+| v1 to v4 | the load trigger on each of the four places of the text | places 3 and 4 match, places 1 and 2 are not read in 280 s |
+| u3 | the trace after place 3 | F2, F4, the table of the loads |
+| t2, t3 | the trace at the caller of the new panic | F6, F7, F8 |
+| x1 to x7, z1 to z12, f1 to f5, w1 to w4, y1 to y4, d1, d2 | one input changed in each | F9 |
+| r5 to r9, d3 | the registers at the deciding block, two or three triggers | F8, F9 |
+| c1 to c4 | the tables of V3t as scratch properties, and three variants | c1 and zero voltages reach F7. Empty tables 8 and 11: a kernel data abort. No table 11: the panic of line 1261 |
+| m1 | the real build, to the panic | F7. The start line of the power manager at 7.935 s, the last line at 7.935 s, the trap at 8.303 s of host time. 506 lines |
+| m2 | the real build, to the panic | the same panic. The start line at 7.204 s, the last line at 7.870 s, the trap at 8.09 s of host time. 411 lines |
+
+## The next stop
+
+- **What:** a panic. `AppleT8103PMGR::getTunedDVMRWeightType(UInt32,
+  UInt8)`, line 355, "ASSERT failed: 0".
+- **Where:** the power manager's driver, after it built `DVFMStates` for
+  the E cluster, in the second pass of a loop over words of that cluster
+  (+0x206a8, then +0x206e0).
+- **The boot time of the kernel's log:** 7.935 s (m1), 7.870 s (m2).
+- **The lines of the AIC that the kernel unmasks:** none.
+- **vCPUs that run:** 1 of 8.
+- **The watchdog:** written 5 times in the driver's start, not pinged.
+
+## The rows (HM4)
+
+No new row of `M1_ROWS`. The parts of V3t:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The four names on `/arm-io/pmgr` | TR: four panics of one trace | a tree of a real M1 after iBoot |
+| An entry is a frequency in Hz and a voltage in mV | E for the pair and the units (T2), TR for these properties | the same tree, or a consumer that divides the first word by another unit |
+| The frequencies of the tables 1 and 5 | E: T4 and T2 | none known |
+| Table 1 is the E cluster and table 5 the P cluster | D | the same tree: 5 entries in one and 15 in the other |
+| The voltages | D, ours | a consumer that needs a real voltage (a power estimate, a limit) |
+| The tables 8 and 11: one entry of zeros | D | the same tree, or a consumer that divides by a word of them |
+| No `-sram` table | D7 | a stop that names one |
+
+## Risks
+
+- **R1. The tables 8 and 11 are zeros.** The driver reads their first
+  words. What it does with a frequency of 0 after the next stop is not
+  known.
+- **R2. The voltages are not real.** A kext that estimates power or
+  checks a voltage against a rail gets numbers of ours. The emulated CPU
+  has no voltage, so nothing in the model depends on them.
+- **R3. The p-state words of a cluster read 0.** The driver builds
+  `DVFMStates` from them (F6), so its five entries hold zeros today. This
+  may be what leads to F7, and F9 could not show it either way.
+- **R4. The base.** The branch holds the commits of #2739. If that card
+  changes in review, this branch needs the new tip.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work (38 tests). Both are
+checked again after the last commit, with the result in the card's
+report beside `just ci::check`. After the last run the builds under
+`b2744/target` and the scratch copy `b2744/src` are removed and no
+`vmlab-hv` of the work folder runs. The four files of the boot set (mode
+0400, in a folder of mode 0700), the runs with their traces and dumps,
+and the tools stay under `/home/vmlab/src/stc/b2744`.
+
+The tools are those of `b2739` and these new ones: `vsform.py` (the form
+of a table of the tree by classes of its words), `tabs.py` (the scratch
+tables), `vsread.py` and `vsuse.py` (the loads of our made-up words),
+`lastloads.py` (the last loads before a trigger by class), `regs2.py`
+(the registers at a trigger by class), `pl.py` (the first line of a
+panic, masked), and the three scratch hooks.
+
+What left helios: the places, counts, times, offsets and classes above,
+our own made-up values, names of properties and classes that the kernel
+reads, the first line of the two panics with addresses masked, numbers
+below 65 that a register holds at a trigger (a pass number, counts),
+about 20 lines of the kernel's own log with every number masked, and
+vmlab-hv's own log lines. Two slips, none in a file of the repo. The
+tool `panic.py` of `b2739` was run once without a limit and printed the
+whole panic text of run e1 into the session, 111 lines: the kernel's
+version line with its build date, three identifiers of the boot, slid
+kernel addresses, and the names and versions of the loaded kexts. After
+it `pl.py` was used. The first run of `vsform.py` printed the classes of
+24 properties and not only of the voltage tables: classes, no value. No
+string of an Apple file other than these left helios, and no identity or
+calibration value.
+
+## Questions for the operator (MC6r)
+
+- **Q26. Why the driver calls `getTunedDVMRWeightType` on the T8103.**
+  The function always asserts there (F7), and no value this card could
+  change avoids the call (F9).
+  - O1. A trace card: follow the loop of F8 from its start. Find where
+    its count of passes comes from (a property of the tree that iBoot
+    fills, a word of the cluster, or the p-state words that read 0), with
+    the block trigger on the loop's first block and the register tool.
+    Recommended: it costs one card and stays inside the texts.
+  - O2. A reading on the J293 Mac under MD10: the words +0x206a8, +0x206b8
+    and +0x206e0 of both clusters and the second words of the p-states,
+    as bit positions and field widths only, and which properties of
+    `/arm-io/pmgr` iBoot adds or changes (names and sizes).
+  - O3. Both: O1 first, O2 for what O1 cannot name.
+- **Q27. The tables 8 and 11.** Their domain and content are not known
+  (R1). The reading of O2 would give their sizes. Until a stop names
+  them they stay one entry of zeros.
+- **Q25** (the board and the chip revision) stays open: the board 0x22
+  and four revisions change nothing at this stop (F9).
+- **O2 and O3 of Q22** stay open as MC6q leaves them: the driver is no
+  service yet.
+
+## Sources read (MC6r)
+
+`MC6-REPORT.md` (MC6q) and `DESIGN.md` of this repo, `hv/docs/guest-trace.md`,
+the code of the model (`macos_tree.rs`, `regfile.rs`, `pmgr.rs`,
+`apple.rs`, `virt.rs`). T2, m1n1 v1.9.9 (the copy on helios):
+`proxyclient/m1n1/adt.py`, `src/kboot_gpu.c`, `src/cpufreq.c`,
+`proxyclient/experiments/cpu_pstates.py`, `proxyclient/hv/trace_pmgr.py`,
+and a search of the tree for the names of the tables and of DVMR. T4, the
+Asahi kernel's `arch/arm64/boot/dts/apple/t8103.dtsi` (the copy on
+helios, linux-asahi 7.3.4-2): the tables of operating points. No page of
+T1 was opened: helios has no copy, and no web text was read. No text
+outside the design's list and the card's was read.
