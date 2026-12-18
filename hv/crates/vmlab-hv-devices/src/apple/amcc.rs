@@ -93,9 +93,14 @@
 //! - *Only the offsets of the read range are filled.* The reading's last
 //!   32 words (+0xa080 to +0xa0fc) are 0, and the model answers them as
 //!   read words, not as unknown ones. Past +0xa0fc nothing is added.
-//! - *A write is dropped* and the first one of each word is logged (TR):
-//!   no trace has a write, and no text says whether the registers can be
-//!   written. No state: nothing to snapshot or to reset.
+//! - *A word keeps what is written* (TR), in its plane only, and a reset
+//!   puts the reading back. The 13.5 kext, once past the assertion, reads
+//!   16 of the words of plane 0 and writes 14 of them, 4 with a value that
+//!   is not the one read (the runs of MC6l), so a model that drops the
+//!   write would answer a later read with a value the kext replaced. No
+//!   trace shows a read after such a write, and no text says what a real
+//!   M1 answers. The words are part of the snapshot. A snapshot from
+//!   before this card has none and restores the reading.
 //! - The CTRR limits are not part of the range and stay 0 at reset (Q5).
 
 use std::collections::BTreeSet;
@@ -104,7 +109,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 
-/// Words of each plane that read a fixed value (card #2730): the offset of
+/// Words of each plane with a value at reset (card #2730): the offset of
 /// the first one in a plane, and the 32-bit words from there on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlaneWords {
@@ -113,11 +118,11 @@ pub struct PlaneWords {
 }
 
 impl PlaneWords {
-    /// The word at the aligned offset `at` of a plane, if it is one of
-    /// these.
-    fn word(&self, at: u64) -> Option<u32> {
-        let index = at.checked_sub(self.offset)? / 4;
-        self.words.get(usize::try_from(index).ok()?).copied()
+    /// The index of the word at the aligned offset `at` of a plane, if it
+    /// is one of these.
+    fn index(&self, at: u64) -> Option<usize> {
+        let index = usize::try_from(at.checked_sub(self.offset)? / 4).ok()?;
+        (index < self.words.len()).then_some(index)
     }
 }
 
@@ -125,7 +130,8 @@ impl PlaneWords {
 /// +0xa0fc, as iBoot leaves them: the reading of a real M1 (J293) with
 /// m1n1 v1.9.9 and the screen page of card #2737, from the operator's
 /// photo, 2026-12-18. The same in all four planes. The word at +0xa010 is
-/// the one that the 13.5 kext asserts on (MC6k). TR: see the module's text.
+/// the one that the 13.5 kext asserts on (MC6k). They are the values at
+/// reset. TR: see the module's text.
 pub const M1_PLANE_WORDS: PlaneWords = PlaneWords {
     offset: 0xa000,
     words: &[
@@ -238,8 +244,8 @@ pub struct Layout {
     pub lock: Field,
     /// `page-size-shift`: the limits count pages of this size.
     pub page_size_shift: u32,
-    /// Words of each plane that read a fixed value and drop a write (card
-    /// #2730). No property of the tree describes them.
+    /// Words of each plane that hold these values at reset and keep what
+    /// is written (card #2730). No property of the tree describes them.
     pub plane_words: PlaneWords,
 }
 
@@ -407,8 +413,8 @@ enum Register {
     Ctrr(usize, Ctrr),
     CacheStatus,
     Broadcast,
-    /// A word of [`Layout::plane_words`], with its value.
-    PlaneWord(u32),
+    /// A word of [`Layout::plane_words`]: the plane and the word's index.
+    PlaneWord(usize, usize),
 }
 
 /// The CTRR registers of one plane.
@@ -424,6 +430,22 @@ struct Plane {
 struct State {
     planes: Vec<Plane>,
     broadcast: u32,
+    /// The words of [`Layout::plane_words`] of each plane. A snapshot from
+    /// before card #2730 has none: it restores the layout's values.
+    #[serde(default)]
+    plane_words: Vec<Vec<u32>>,
+}
+
+impl State {
+    /// The state at reset.
+    fn reset(layout: &Layout) -> Self {
+        let planes = layout.plane_count as usize;
+        Self {
+            planes: vec![Plane::default(); planes],
+            broadcast: 0,
+            plane_words: vec![layout.plane_words.words.to_vec(); planes],
+        }
+    }
 }
 
 /// The lock block of one aperture.
@@ -441,10 +463,7 @@ impl AmccLock {
     pub fn new(layout: Layout) -> Self {
         Self {
             layout,
-            state: State {
-                planes: vec![Plane::default(); layout.plane_count as usize],
-                broadcast: 0,
-            },
+            state: State::reset(&layout),
             unknown: BTreeSet::new(),
             seen: BTreeSet::new(),
             id: format!("apple/amcc@{:x}", layout.aperture_phys_addr),
@@ -491,7 +510,10 @@ impl AmccLock {
         if at == layout.cache_status.offset {
             return Some(Register::CacheStatus);
         }
-        layout.plane_words.word(at).map(Register::PlaneWord)
+        layout
+            .plane_words
+            .index(at)
+            .map(|index| Register::PlaneWord(plane, index))
     }
 
     fn slot(plane: &mut Plane, reg: Ctrr) -> &mut u32 {
@@ -532,7 +554,6 @@ impl AmccLock {
         self.trace(offset, false);
         match register {
             Register::CacheStatus => self.layout.cache_status.value & self.layout.cache_status.mask,
-            Register::PlaneWord(value) => value,
             _ => self.peek(offset),
         }
     }
@@ -546,7 +567,8 @@ impl AmccLock {
         log::debug!("apple: memory controller lock block {offset:#x} <- {value:#x}");
         match register {
             Register::Broadcast => self.state.broadcast = value,
-            Register::CacheStatus | Register::PlaneWord(_) => {}
+            Register::CacheStatus => {}
+            Register::PlaneWord(plane, index) => self.state.plane_words[plane][index] = value,
             Register::Ctrr(plane, reg) => {
                 if self.is_locked(&self.state.planes[plane]) {
                     log::info!(
@@ -604,7 +626,7 @@ impl AmccLock {
                 let mut plane = self.state.planes[plane];
                 *Self::slot(&mut plane, reg)
             }
-            Some(Register::PlaneWord(value)) => value,
+            Some(Register::PlaneWord(plane, index)) => self.state.plane_words[plane][index],
             Some(Register::CacheStatus) | None => 0,
         }
     }
@@ -612,10 +634,7 @@ impl AmccLock {
 
 impl Resettable for AmccLock {
     fn reset(&mut self) -> Result<(), DeviceError> {
-        self.state = State {
-            planes: vec![Plane::default(); self.layout.plane_count as usize],
-            broadcast: 0,
-        };
+        self.state = State::reset(&self.layout);
         Ok(())
     }
 }
@@ -631,7 +650,18 @@ impl Snapshot for AmccLock {
 
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
         let id = self.id.clone();
-        let restored: State = super::load_json(&id, state)?;
+        let mut restored: State = super::load_json(&id, state)?;
+        if restored.plane_words.is_empty() {
+            restored.plane_words = State::reset(&self.layout).plane_words;
+        }
+        let words = self.layout.plane_words.words.len();
+        if restored.plane_words.len() != restored.planes.len()
+            || restored.plane_words.iter().any(|plane| plane.len() != words)
+        {
+            return Err(DeviceError::State(format!(
+                "{id}: the words of the planes do not fit the block's {words} of each plane"
+            )));
+        }
         if restored.planes.len() != self.layout.plane_count as usize {
             return Err(DeviceError::State(format!(
                 "{id}: {} planes, the block has {}",

@@ -160,17 +160,17 @@ fn a_snapshot_keeps_the_registers_and_the_lock() {
 }
 
 #[test]
-fn the_plane_words_read_their_values_in_each_plane_and_drop_a_write() {
+fn the_plane_words_read_their_values_in_each_plane_and_keep_a_write() {
     let mut block = AmccLock::new(LAYOUT);
     for plane in 0..3u64 {
         let base = plane * 0x1000;
         for (index, value) in [0x1111_0001, 0, 0x3333_0003].into_iter().enumerate() {
             let offset = base + 0x800 + 4 * index as u64;
             assert_eq!(read32(&mut block, offset), value, "{offset:#x}");
-            write32(&mut block, offset, 0xffff_ffff);
-            assert_eq!(read32(&mut block, offset), value, "{offset:#x}");
         }
         // The words before and after the range have no register.
+        write32(&mut block, base + 0x7fc, 0xffff_ffff);
+        write32(&mut block, base + 0x80c, 0xffff_ffff);
         assert_eq!(read32(&mut block, base + 0x7fc), 0);
         assert_eq!(read32(&mut block, base + 0x80c), 0);
     }
@@ -183,17 +183,55 @@ fn the_plane_words_read_their_values_in_each_plane_and_drop_a_write() {
     let mut data = [0; 1];
     block.read(0x280b, &mut data);
     assert_eq!(data, [0x33]);
-    // A byte write is dropped too, and a reset keeps the words.
+    // A word keeps what is written, in its plane only.
+    write32(&mut block, 0x1804, 0x2222_0002);
+    assert_eq!(read32(&mut block, 0x1804), 0x2222_0002);
+    assert_eq!(read32(&mut block, 0x0804), 0);
+    assert_eq!(read32(&mut block, 0x2804), 0);
+    // A byte write merges into the word.
     block.write(0x0801, &[0xab]);
-    assert_eq!(read32(&mut block, 0x0800), 0x1111_0001);
-    block.reset().unwrap();
-    assert_eq!(read32(&mut block, 0x0800), 0x1111_0001);
-    // A snapshot holds no word of them: one of a block restores into
-    // another with the same planes.
+    assert_eq!(read32(&mut block, 0x0800), 0x1111_ab01);
+    // The lock of the plane's CTRR registers does not hold these words.
+    write32(&mut block, 0x110c, 0x4);
+    assert!(block.locked(1));
+    write32(&mut block, 0x1808, 0x4444_0004);
+    assert_eq!(read32(&mut block, 0x1808), 0x4444_0004);
+    // A snapshot keeps the written words.
     let saved = block.save_state().unwrap();
     let mut restored = AmccLock::new(LAYOUT);
     restored.restore_state(&saved).unwrap();
+    assert_eq!(read32(&mut restored, 0x0800), 0x1111_ab01);
+    assert_eq!(read32(&mut restored, 0x1804), 0x2222_0002);
+    assert_eq!(read32(&mut restored, 0x1808), 0x4444_0004);
     assert_eq!(read32(&mut restored, 0x2808), 0x3333_0003);
+    // A reset puts the values of the layout back.
+    block.reset().unwrap();
+    assert_eq!(read32(&mut block, 0x0800), 0x1111_0001);
+    assert_eq!(read32(&mut block, 0x1804), 0);
+    assert_eq!(read32(&mut block, 0x1808), 0x3333_0003);
+}
+
+/// A snapshot from before card #2730 has no words of the planes: it
+/// restores the layout's values. One whose words do not fit is refused.
+#[test]
+fn a_snapshot_without_the_plane_words_restores_the_layouts_values() {
+    let plane = r#"{"lower":18,"upper":0,"enable":0,"lock":0}"#;
+    let old = format!(r#"{{"planes":[{plane},{plane},{plane}],"broadcast":2}}"#);
+    let mut block = AmccLock::new(LAYOUT);
+    write32(&mut block, 0x0800, 0x5555_0005);
+    block.restore_state(old.as_bytes()).unwrap();
+    assert_eq!(read32(&mut block, 0x2100), 18);
+    assert_eq!(read32(&mut block, 0x3008), 2);
+    assert_eq!(read32(&mut block, 0x0800), 0x1111_0001);
+    assert_eq!(read32(&mut block, 0x2808), 0x3333_0003);
+    let short = format!(
+        r#"{{"planes":[{plane},{plane},{plane}],"broadcast":0,"plane_words":[[1,2,3],[1,2,3],[1,2]]}}"#
+    );
+    assert!(block.restore_state(short.as_bytes()).is_err());
+    let few = format!(
+        r#"{{"planes":[{plane},{plane},{plane}],"broadcast":0,"plane_words":[[1,2,3],[1,2,3]]}}"#
+    );
+    assert!(block.restore_state(few.as_bytes()).is_err());
 }
 
 /// The reading of card #2730 (the J293 Mac, m1n1's screen page): each of
@@ -224,9 +262,9 @@ fn each_plane_of_the_m1_answers_the_read_words_and_keeps_the_ctrr_rules() {
         // Nothing is filled outside the read range.
         assert_eq!(read32(&mut block, base + 0x9ffc), 0);
         assert_eq!(read32(&mut block, base + 0xa100), 0);
-        // A write of the word of the assertion is dropped.
-        write32(&mut block, base + 0xa010, 0);
-        assert_eq!(read32(&mut block, base + 0xa010), 0x0002_0040);
+        // A word keeps a write, as the kext's writes of plane 0 need.
+        write32(&mut block, base + 0xa038, 0x0040_0020);
+        assert_eq!(read32(&mut block, base + 0xa038), 0x0040_0020);
         // The CTRR limits read 0 at reset (Q5), keep a write, and the
         // lock makes them read-only.
         assert_eq!(read32(&mut block, base + 0x680), 0);
@@ -244,6 +282,7 @@ fn each_plane_of_the_m1_answers_the_read_words_and_keeps_the_ctrr_rules() {
     block.reset().unwrap();
     assert_eq!(read32(&mut block, 0x680), 0);
     assert_eq!(read32(&mut block, 0xa010), 0x0002_0040);
+    assert_eq!(read32(&mut block, 0xa038), 0x0040_0040);
 }
 
 /// Made-up DCS blocks: three blocks 0x1000 apart, two registers at offsets
