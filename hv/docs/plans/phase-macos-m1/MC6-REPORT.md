@@ -5871,7 +5871,7 @@ names the second page.
 entry of `pmap-io-ranges` is page aligned and must lie outside the RAM
 that the kernel manages.
 
-**What the boot stage does** (`apple::IbootMemory`): it takes 154 pages
+**What the boot stage does** (`apple::IbootMemory`): it takes 148 pages
 below the panic region out of `mem_size`: `SMKD`, the six table regions
 and the five `GUAT` regions. It zeroes them, writes entry 0 of each
 region's first page, sets TTBR 0 of each stream to the region's start at
@@ -5914,7 +5914,7 @@ interrupt read on the J293.
 |---|---|---|
 | The form of `pt-region`, `l2-tt`, `dart-id` and the 28 entries | read on the J293 (macOS 26 there, 13.5 here) | a 13.5 kernel that expects another form: a panic of t8020dart or of the pmap at 0 s |
 | TTBR 0 equals the `l2-tt` address, entry 0 names the second page | TR | a display driver that walks the tables and finds them empty: the DCP's first mapping |
-| The 154 pages below the panic region | ours | a kernel that expects a region at a fixed place relative to another |
+| The 148 pages below the panic region | ours | a kernel that expects a region at a fixed place relative to another |
 | The 14 idle DARTs translate nothing | D, at reset | a driver that maps through one and waits for its master: a wait, not a panic |
 | REMAP identity at reset | E (the place), TR (the values) | none seen |
 | The pins of the I2C buses read 1 as inputs | W4 (the pins), TR | a bus whose pins the 13.5 tree names differently: stop 6 may be this |
@@ -5933,7 +5933,7 @@ interrupt read on the J293.
 - **R3. The 50 s wait on SPMI** hides how far the kernel gets in a short
   run. With #2755's PMU on the same branch the times of the stops will
   move.
-- **R4. `mem_size` is 154 pages smaller** under a macOS kernel
+- **R4. `mem_size` is 148 pages smaller** under a macOS kernel
   collection. A snapshot of such a machine from before this card does
   not match the layout. No such machine boots yet.
 
