@@ -16,8 +16,8 @@ downloaded, opened or handled to write it.
 The codes of this document (`T`, `M`, `L`, `V`, `P`, `H`, `K`, `E`, `B`,
 `Y`, `A`, `F`, `MS`, `DP`, `ST`, `MN`, `MR`, `MU`, `MC`, `MQ`, `AM`, and
 `TD`, `BD`, `AW`, `BR` of the addition of MC10, and `YT`, `YH`, `YA`,
-`YS`, `YC`, `YR`, `YU`, `YP`, `YL`, `YQ` of the addition of MC17) are stable. `S1` to `S12`
-are the questions of the card, and each has a section.
+`YS`, `YC`, `YR`, `YU`, `YP`, `YL`, `YQ` of the addition of MC17) are
+stable. `S1` to `S12` are the questions of the card, and each has a section.
 `G1` to `G11` are the gaps of thread 2 as the card names them: G1 kernel
 entry, G2 CPU, G3 platform devices, G4 coprocessors, G5 the SEP, G6 trust
 caches, G7 the disk, G8 display and GPU, G9 the vmlab side, G10 speed, G11
