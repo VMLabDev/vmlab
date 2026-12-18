@@ -455,6 +455,40 @@ fn a_snapshot_keeps_the_interrupt_areas_and_one_from_before_them_restores() {
     assert_eq!(restored.read_register(REPLY), 5);
 }
 
+/// Card #2778 (MC6z): the lines of the controller are where the ADT of the
+/// M1 names them: from line 192 of the controller's own domain, so in the
+/// seventh word of each area (mask +0x38, flag +0x78), not in the ninth of
+/// the later generations. A made-up command with the notify bit raises the
+/// AIC line through that word, and the ninth word is no register.
+#[test]
+fn the_lines_of_the_controller_are_in_the_word_that_the_tree_of_the_m1_names() {
+    assert_eq!(CONTROLLER_LINE, 192);
+    assert_eq!(CONTROLLER_MASK, 0x38);
+    assert_eq!(CONTROLLER_FLAG, 0x78);
+    let (spmi, _) = controller();
+    let (mut spmi, line) = with_line(spmi);
+    // The ninth word, where a later generation has the lines.
+    spmi.write_register(0x40, IRQ_NOTIFY);
+    assert_eq!(spmi.read_register(0x40), 0);
+    spmi.write_register(0x38, IRQ_NOTIFY);
+    spmi.write_register(CMD, pack(OPC_EXT_READL, pmic::SID, pmic::SOCD, 1));
+    assert_eq!(spmi.read_register(0x78), IRQ_NOTIFY);
+    assert_eq!(spmi.read_register(0x80), 0);
+    assert!(line.0.load(Ordering::SeqCst));
+    spmi.write_register(0x78, IRQ_NOTIFY);
+    assert!(!line.0.load(Ordering::SeqCst));
+    // A snapshot from before this card, with the notify line unmasked and
+    // triggered in the ninth word: the words past the controller's are
+    // dropped, and the line is low.
+    spmi.restore_state(
+        br#"{"pending":null,"rx":[],"mask":[0,0,0,0,0,0,0,0,1],"flag":[0,0,0,0,0,0,0,0,1]}"#,
+    )
+    .unwrap();
+    assert!(!line.0.load(Ordering::SeqCst));
+    assert_eq!(spmi.read_register(0x38), 0);
+    assert_eq!(spmi.read_register(0x78), 0);
+}
+
 /// Card #2755 (MC6t): the PMU's RTC on made-up commands. The counter at
 /// the registers that the tree of macOS names (`info-rtc`) and the offset
 /// (`info-clock_offset`) are the time of the controller's clock, a write
