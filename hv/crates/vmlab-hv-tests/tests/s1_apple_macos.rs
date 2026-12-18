@@ -92,14 +92,27 @@ struct Running {
 
 impl Running {
     fn start(dir: &Path, boot: serde_json::Value, cpu_model: &str) -> Self {
+        Self::start_with(dir, boot, cpu_model, None)
+    }
+
+    /// The machine with `display`, when it has one.
+    fn start_with(
+        dir: &Path,
+        boot: serde_json::Value,
+        cpu_model: &str,
+        display: Option<serde_json::Value>,
+    ) -> Self {
         let serial_log = dir.join("serial.log");
-        let desc = serde_json::json!({
+        let mut desc = serde_json::json!({
             "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
             "cpu_model": cpu_model, "vcpus": 1, "memory_mib": MEMORY >> 20,
             "boot": boot,
             "disks": [], "nics": [], "ports": [],
             "serial_log": serial_log,
         });
+        if let Some(display) = display {
+            desc["display"] = display;
+        }
         let machine = dir.join("machine.json");
         std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
         let control_path = dir.join("control.sock");
@@ -245,11 +258,12 @@ fn the_test_kernel_finds_the_boot_arguments_the_level_and_the_memory_map_of_l2()
     assert_eq!(value("phys_base"), map::RAM);
     // The panic region is right below the framebuffer (V3o), and
     // `mem_size` ends at the regions that the boot stage keeps below it
-    // for the display's DARTs (V3u, V3v: 148 pages).
+    // for the display's DARTs (V3u, V3v: 148 pages) and for the first
+    // segment of the GPU coprocessor's firmware (V3x: 19 pages).
     let panic = panic_base(MEMORY).unwrap();
     assert_eq!(panic + PANIC_SIZE, framebuffer_base(MEMORY).unwrap());
     let iboot = IbootMemory::of(MEMORY).unwrap();
-    assert_eq!(iboot.base, panic - 148 * PAGE);
+    assert_eq!(iboot.base, panic - (148 + 19) * PAGE);
     assert_eq!(value("mem_size"), iboot.base - map::RAM);
     assert_eq!(value("mem_size_actual"), MEMORY);
     let virt_base = value("virt_base");
@@ -498,6 +512,154 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
         ),
         "{hv_log}"
     );
+    machine.quit();
+}
+
+/// The display of a machine with the M1's GPU on the software Vulkan of
+/// the gate, which no test here opens: no job runs.
+fn agx_display() -> serde_json::Value {
+    serde_json::json!({
+        "device": "apple-boot-fb", "gpu": "agx", "render_device": "software",
+        "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null,
+    })
+}
+
+/// Seam of GPU YC2 (MC17, card #2765; F1): on the macOS path with `gpu =
+/// "agx"` the test kernel of MC3 reads the GPU's two nodes of a made-up
+/// tree as the boot stage filled them (V3w, V3x): the five regions where
+/// the boot stage keeps them outside `mem_size`, the firmware's address
+/// space, the page number of the context table and the two segments. The
+/// tree passed the check of V4 with the GPU in the map, and the GPU's
+/// model reads its UAT regions where the tree names them.
+#[test]
+fn the_test_kernel_reads_the_gpus_regions_of_the_user_tree() {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-macos-")
+        .tempdir()
+        .unwrap();
+    let tree = made_up::with_gpu(made_up::made_up_tree());
+    let boot = boot_with_tree(dir.path(), &tree, false);
+    let mut machine = Running::start_with(dir.path(), boot, "apple-m1", Some(agx_display()));
+    let log = machine.wait_for_any(&[
+        "macos test kernel: end\n",
+        "macos test kernel: no /chosen/memory-map\n",
+    ]);
+    assert!(
+        log.contains("macos test kernel: end\n"),
+        "{}",
+        machine.diagnostics()
+    );
+    let get = |node: &BTreeMap<String, (u64, u64)>, name: &str| {
+        *node
+            .get(name)
+            .unwrap_or_else(|| panic!("no {name}\n{}", machine.diagnostics()))
+    };
+    let iboot = IbootMemory::of(MEMORY).unwrap();
+    let (values, ..) = fields(&log);
+    let mem_end = map::RAM + values["mem_size"];
+    // V3w: each region by its base and its size, outside `mem_size`, with
+    // the pages read on the J293.
+    let sgx = printed(&log, "sgx");
+    let names = [
+        "gpu-region",
+        "gfx-shared-region",
+        "gfx-shared-l2-region",
+        "gfx-handoff",
+        "gfx-data",
+    ];
+    for ((name, (address, size, _)), pages) in names.iter().zip(&iboot.gpu).zip([1, 16, 1, 1, 69]) {
+        assert_eq!(get(&sgx, &format!("{name}-base")), (8, *address), "{name}");
+        assert_eq!(get(&sgx, &format!("{name}-size")), (8, *size), "{name}");
+        assert_eq!(*size, pages * PAGE);
+        assert!(*address >= mem_end, "{name}");
+    }
+    for name in ["gfx-data-shared-ro", "gfx-data-shared-rw"] {
+        assert_eq!(get(&sgx, &format!("{name}-base")), (8, 0));
+        assert_eq!(get(&sgx, &format!("{name}-size")), (8, 0));
+    }
+    assert_eq!(
+        get(&sgx, "rtkit-private-vm-region-base"),
+        (8, 0xffff_ff80_0000_0000)
+    );
+    assert_eq!(
+        get(&sgx, "rtkit-private-vm-region-size"),
+        (8, 0x20_0000_0000)
+    );
+    assert_eq!(get(&sgx, "ttbat-phys-addr-base"), (4, iboot.gpu[0].0 >> 14));
+    // What the made-up file holds stays, and the fills add 17 names to
+    // its `reg`, `interrupts` and one made-up value.
+    assert_eq!(get(&sgx, "gpu-made-up-gain"), (4, 7));
+    assert_eq!(sgx.len(), 3 + 17, "{sgx:?}");
+    // V3x: two entries of 32 bytes, the first the code segment at its
+    // region of 19 pages, and the two names.
+    let asc = printed(&log, "gfx-asc");
+    assert_eq!(get(&asc, "segment-ranges"), (64, iboot.gpu_firmware.0));
+    assert_eq!(iboot.gpu_firmware.1, 19 * PAGE);
+    assert!(iboot.gpu_firmware.0 >= mem_end);
+    assert_eq!(
+        get(&asc, "segment-names"),
+        (14, u64::from_le_bytes(*b"__TEXT;_"))
+    );
+    assert_eq!(asc.len(), 2 + 2, "{asc:?}");
+    // The machine has the GPU, and its model reads the UAT regions that
+    // the tree names: the handoff is the region `gfx-handoff`.
+    let hv_log = std::fs::read_to_string(&machine.hv_log).unwrap();
+    assert!(
+        hv_log.contains(&format!(
+            "apple: the GPU's ASC at {:#x}, its sgx at {:#x}, its UAT regions at {:#x}",
+            map::GPU_ASC,
+            map::SGX,
+            iboot.gpu[3].0
+        )),
+        "{hv_log}"
+    );
+    machine.quit();
+}
+
+/// Seam of GPU YC2 (V4): with `gpu = "agx"` a user's tree that has the
+/// GPU at another address refuses the boot by the node's name, and the
+/// same tree boots on a machine without the GPU, which has no device
+/// there to disagree with.
+#[test]
+fn a_user_tree_with_the_gpu_moved_is_refused_where_the_machine_has_the_gpu() {
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-macos-")
+        .tempdir()
+        .unwrap();
+    let mut tree = made_up::made_up_tree();
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    *arm_io = arm_io
+        .clone()
+        .with(made_up::device("sgx", map::SGX + 0x10_0000, &[]));
+    let boot = boot_with_tree(dir.path(), &tree, false);
+    let desc = serde_json::json!({
+        "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
+        "cpu_model": "apple-m1", "vcpus": 1, "memory_mib": MEMORY >> 20,
+        "boot": boot.clone(), "display": agx_display(),
+        "disks": [], "nics": [], "ports": [],
+        "serial_log": dir.path().join("serial.log"),
+    });
+    let machine = dir.path().join("machine.json");
+    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+    let output = Command::new(hv_binary())
+        .arg("--machine")
+        .arg(&machine)
+        .arg("--control")
+        .arg(dir.path().join("control.sock"))
+        .output()
+        .expect("run vmlab-hv");
+    assert!(!output.status.success());
+    let text = String::from_utf8_lossy(&output.stderr).into_owned()
+        + &String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains(&format!("/arm-io/sgx reg 0 is not at {:#x}", map::SGX)),
+        "{text}"
+    );
+    assert!(text.contains("macos-m1 V4"), "{text}");
+    // Without the GPU the same tree is not refused: the kernel runs.
+    let mut machine = Running::start(dir.path(), boot, "apple-m1");
+    let log = machine.wait_for_any(&["macos test kernel: end\n"]);
+    assert!(log.contains("macos test kernel: end\n"));
     machine.quit();
 }
 
