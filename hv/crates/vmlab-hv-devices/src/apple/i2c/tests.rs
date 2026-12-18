@@ -152,46 +152,46 @@ fn a_read_raises_mrf_at_the_count_of_the_receive_threshold_as_macos_waits_for_it
     i2c.write_register(MTXFIFO, MTXFIFO_START | 0x38 << 1);
     i2c.write_register(MTXFIFO, MTXFIFO_STOP | 0x52);
     assert_eq!(i2c.read_register(RXTHRESHOLD), 0, "the reset value");
-    i2c.write_register(RXTHRESHOLD, 5 << RXTHRESHOLD_COUNT_SHIFT);
-    assert_eq!(i2c.read_register(RXTHRESHOLD), 5 << RXTHRESHOLD_COUNT_SHIFT);
+    i2c.write_register(RXTHRESHOLD, 7 << RXTHRESHOLD_COUNT_SHIFT);
+    assert_eq!(i2c.read_register(RXTHRESHOLD), 7 << RXTHRESHOLD_COUNT_SHIFT);
     i2c.write_register(MTXFIFO, MTXFIFO_START | 0x38 << 1 | 1);
-    i2c.write_register(MTXFIFO, MTXFIFO_READ | MTXFIFO_STOP | 5);
+    i2c.write_register(MTXFIFO, MTXFIFO_READ | MTXFIFO_STOP | 7);
     assert_ne!(i2c.read_register(SMSTA) & SMSTA_MRF, 0);
     assert!(!line.0.load(Ordering::SeqCst));
     i2c.write_register(IMASK, SMSTA_MTN | SMSTA_MRF);
     assert!(line.0.load(Ordering::SeqCst), "MRF under the mask");
     // After the interrupt the kernel reads the count of the receive FIFO
     // and expects the bytes it asked for.
-    assert_eq!(i2c.read_register(MCNT), 5 << MCNT_RX_SHIFT);
+    assert_eq!(i2c.read_register(MCNT), 7 << MCNT_RX_SHIFT);
     // Below the count the bit is clear: the driver takes a byte.
     assert_eq!(i2c.read_register(MRXFIFO), 1);
-    assert_eq!(i2c.read_register(MCNT), 4 << MCNT_RX_SHIFT);
+    assert_eq!(i2c.read_register(MCNT), 6 << MCNT_RX_SHIFT);
     assert_eq!(i2c.read_register(SMSTA) & SMSTA_MRF, 0);
     assert!(!line.0.load(Ordering::SeqCst));
 
     // A read of fewer bytes than the count does not raise it.
     let (mut i2c, _, _) = controller();
-    i2c.write_register(RXTHRESHOLD, 5 << RXTHRESHOLD_COUNT_SHIFT);
+    i2c.write_register(RXTHRESHOLD, 7 << RXTHRESHOLD_COUNT_SHIFT);
     i2c.write_register(MTXFIFO, MTXFIFO_START | 0x38 << 1 | 1);
-    i2c.write_register(MTXFIFO, MTXFIFO_READ | MTXFIFO_STOP | 4);
+    i2c.write_register(MTXFIFO, MTXFIFO_READ | MTXFIFO_STOP | 6);
     assert_eq!(i2c.read_register(SMSTA) & SMSTA_MRF, 0);
 
     // Without a count (Linux and m1n1 never write one) the bit is the
     // FIFO's depth: a read of a few bytes leaves it clear.
     let (mut i2c, _, _) = controller();
     i2c.write_register(MTXFIFO, MTXFIFO_START | 0x38 << 1 | 1);
-    i2c.write_register(MTXFIFO, MTXFIFO_READ | MTXFIFO_STOP | 5);
+    i2c.write_register(MTXFIFO, MTXFIFO_READ | MTXFIFO_STOP | 7);
     assert_eq!(i2c.read_register(SMSTA) & SMSTA_MRF, 0);
 
     // A snapshot keeps the threshold, and a reset clears it.
     let (mut i2c, _, _) = controller();
-    i2c.write_register(RXTHRESHOLD, 4 << RXTHRESHOLD_COUNT_SHIFT);
+    i2c.write_register(RXTHRESHOLD, 3 << RXTHRESHOLD_COUNT_SHIFT);
     let saved = i2c.save_state().unwrap();
     let (mut other, _, _) = controller();
     other.restore_state(&saved).unwrap();
     assert_eq!(
         other.read_register(RXTHRESHOLD),
-        4 << RXTHRESHOLD_COUNT_SHIFT
+        3 << RXTHRESHOLD_COUNT_SHIFT
     );
     other.reset().unwrap();
     assert_eq!(other.read_register(RXTHRESHOLD), 0);
