@@ -653,6 +653,9 @@ pub const COUNTER_FREQUENCY: u64 = 24_000_000;
 /// A page of the M1: the boot stage aligns what it places to it.
 const PAGE: u64 = 0x4000;
 
+/// The log target of [`Peripherals::touched`].
+const TOUCH: &str = "vmlab_hv_vmm::apple::touch";
+
 /// The framebuffer that the boot stage hands over in the video record of
 /// the boot arguments (B4; card Z17 gives it a scan-out, N23). m1n1 v1.9.9 draws its
 /// logo and its console into it whatever the board, and faults with none
@@ -955,6 +958,9 @@ pub struct Peripherals {
     /// The 16K pages outside RAM and the devices that were accessed: each
     /// is logged once.
     absent: Mutex<BTreeSet<u64>>,
+    /// The pages of devices whose first read or write was logged
+    /// ([`TOUCH`]).
+    touched: Mutex<BTreeSet<(u64, bool)>>,
     aic: Arc<Mutex<Aic>>,
     wdt: Arc<Mutex<Watchdog>>,
     pmgr: Arc<Mutex<PowerManager>>,
@@ -1178,6 +1184,25 @@ impl Peripherals {
             events.starts.push((id, entry));
         }
         events
+    }
+
+    /// A debug aid of a trace run (card #2738, MC6p): with the log target
+    /// [`TOUCH`] at the level debug, the first read and the first write of
+    /// each page that a device of the machine decodes is logged, with the
+    /// node of the user's tree that names the address. It says which
+    /// devices a guest uses, and when, with no value.
+    pub(crate) fn touched(&self, address: u64, write: bool) {
+        if !log::log_enabled!(target: TOUCH, log::Level::Debug) {
+            return;
+        }
+        if self.touched.lock().insert((address & !(PAGE - 1), write)) {
+            log::debug!(
+                target: TOUCH,
+                "apple: the guest first {} a device at {address:#x}, in the tree's node {}",
+                if write { "writes" } else { "reads" },
+                macos_tree::node_of(&self.node_names, address).unwrap_or("of no name")
+            );
+        }
     }
 
     /// An access that no device decodes: it reads 0 and a write is lost,
@@ -3658,6 +3683,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             amcc,
             sep,
             absent: Mutex::new(BTreeSet::new()),
+            touched: Mutex::new(BTreeSet::new()),
             aic,
             wdt,
             pmgr,
