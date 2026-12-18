@@ -29,11 +29,16 @@
 //! - Once a plane's lock register holds the lock value under its mask, the
 //!   four CTRR registers of that plane keep their values and drop a write
 //!   (TR): the lock is one-way until a reset.
-//! - Each plane's cache status reads the value of `cache-status-reg-value`
-//!   under its mask, the state the kernel waits for, and drops a write
-//!   (TR).
-//! - The broadcast register keeps what is written (TR), and changes
-//!   nothing else: no trace shows what a write of it does.
+//! - Each plane's register of `cache-status-reg-offset` reads the value of
+//!   `cache-status-reg-value` under its mask at reset, the state the
+//!   kernel waits for before it locks, and keeps what is written under
+//!   that mask (TR; the cache enable below).
+//! - The broadcast register keeps what is written (TR). While it holds
+//!   its value under its mask, a write of a register of plane 0 is a
+//!   write of the same register of every plane (TR, card #2739: the 13.5
+//!   kext of the memory cache sets the bit, writes one register of plane
+//!   0, clears the bit, and then reads the result in the other planes).
+//!   A write of another plane goes to that plane only.
 //! - Any other offset reads 0, drops a write, and its first access is
 //!   logged: no register is made up beyond what the readings name (the
 //!   words of card #2730 are below).
@@ -41,6 +46,30 @@
 //!   registers are 32 bits wide (the masks of the reading), and an access
 //!   of 8 bytes is two registers, low first.
 //! - Snapshot and reset: the stored registers, in one section.
+//!
+//! **The enable of the memory cache** (card #2739, MC6q). The 13.5 kext of
+//! the memory cache writes the register of `cache-status-reg-offset` of
+//! plane 0 (+0x1c00) once and then reads the word after it (+0x1c04)
+//! without end: with no register there it read 0, the kext's start never
+//! came back, and nothing that waits for that kext went on (the power
+//! manager's driver, and with it the start of the other CPUs and every
+//! interrupt of a device).
+//!
+//! - *Source:* m1n1 v1.9.9 (T2), `src/mcc.c`, `mcc_enable_cache`: for the
+//!   T8103, `PLANE_CACHE_ENABLE` is +0x1c00 of each plane and takes the
+//!   count of ways to enable (16), `PLANE_CACHE_STATUS` is +0x1c04, its
+//!   bits 14 to 10 are the count of data ways and its bits 9 to 5 the count
+//!   of tag ways that are on, and the cache is on once both hold the count
+//!   that was written. T2 waits at most 10 ms for it.
+//! - *What the model does:* the enable register keeps the ways written
+//!   under the mask of the tree's property, and [`CacheCounts`] reads that
+//!   count in both fields at once: the model has no cache and nothing to
+//!   wait for. A write of the counts is dropped. The kext writes the
+//!   enable of plane 0 under the broadcast and then reads the counts of
+//!   each plane.
+//! - *Mark: TR.* The fields are T2's, and the kext's own use of them is
+//!   one trace. That a real M1 reaches the counts, and how fast, is T2's
+//!   loop and no measurement of ours.
 //!
 //! **The two DRAM configuration registers of the DCS blocks** (card #2736,
 //! MC6n). The memory controller has a third range, the DCS blocks, which is
@@ -218,6 +247,18 @@ pub struct Field {
     pub value: u32,
 }
 
+/// The word that says how many ways of a plane's memory cache are on
+/// (card #2739): its offset in a plane and the low bit of its two count
+/// fields. No property of the tree describes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacheCounts {
+    pub offset: u64,
+    /// The count of data ways that are on.
+    pub data_shift: u32,
+    /// The count of tag ways that are on.
+    pub tag_shift: u32,
+}
+
 /// The lock block as `/chosen/lock-regs/amcc` and `amcc-ctrr-a` describe
 /// it: the properties of the two nodes, by name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,8 +274,10 @@ pub struct Layout {
     /// aperture.
     pub broadcast: Field,
     /// `cache-status-reg-offset`, `-mask` and `-value`: an offset in each
-    /// plane.
+    /// plane. The register is the cache's enable: the count of ways.
     pub cache_status: Field,
+    /// The counts of the ways that are on, which follow the enable.
+    pub cache_counts: CacheCounts,
     /// `amcc-ctrr-a`: `lower-limit-reg-offset` and `-mask` (no value).
     pub lower_limit: Field,
     /// `upper-limit-reg-offset` and `-mask` (no value).
@@ -266,6 +309,12 @@ pub const M1: Layout = Layout {
         offset: 0x1c00,
         mask: 0x1f,
         value: 0x0,
+    },
+    // T2: `PLANE_CACHE_STATUS` and the two count fields of the T8103.
+    cache_counts: CacheCounts {
+        offset: 0x1c04,
+        data_shift: 10,
+        tag_shift: 5,
     },
     lower_limit: Field {
         offset: 0x680,
@@ -412,7 +461,10 @@ enum Ctrr {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Register {
     Ctrr(usize, Ctrr),
-    CacheStatus,
+    /// The cache enable of a plane (`cache-status-reg-offset`).
+    CacheStatus(usize),
+    /// The counts of the ways of a plane that are on.
+    CacheCounts(usize),
     Broadcast,
     /// A word of [`Layout::plane_words`]: the plane and the word's index.
     PlaneWord(usize, usize),
@@ -435,6 +487,10 @@ struct State {
     /// before card #2730 has none: it restores the layout's values.
     #[serde(default)]
     plane_words: Vec<Vec<u32>>,
+    /// The cache enable of each plane. A snapshot from before card #2739
+    /// has none: it restores the layout's value.
+    #[serde(default)]
+    cache: Vec<u32>,
 }
 
 impl State {
@@ -445,6 +501,7 @@ impl State {
             planes: vec![Plane::default(); planes],
             broadcast: 0,
             plane_words: vec![layout.plane_words.words.to_vec(); planes],
+            cache: vec![layout.cache_status.value & layout.cache_status.mask; planes],
         }
     }
 }
@@ -509,7 +566,10 @@ impl AmccLock {
             return Some(Register::Ctrr(plane, *reg));
         }
         if at == layout.cache_status.offset {
-            return Some(Register::CacheStatus);
+            return Some(Register::CacheStatus(plane));
+        }
+        if at == layout.cache_counts.offset {
+            return Some(Register::CacheCounts(plane));
         }
         layout
             .plane_words
@@ -548,15 +608,12 @@ impl AmccLock {
 
     /// The 32-bit register at the aligned `offset`.
     fn read_word(&mut self, offset: u64) -> u32 {
-        let Some(register) = self.register(offset) else {
+        if self.register(offset).is_none() {
             self.unknown(offset, false);
             return 0;
-        };
-        self.trace(offset, false);
-        match register {
-            Register::CacheStatus => self.layout.cache_status.value & self.layout.cache_status.mask,
-            _ => self.peek(offset),
         }
+        self.trace(offset, false);
+        self.peek(offset)
     }
 
     fn write_word(&mut self, offset: u64, value: u32) {
@@ -566,21 +623,52 @@ impl AmccLock {
         };
         self.trace(offset, true);
         log::debug!("apple: memory controller lock block {offset:#x} <- {value:#x}");
-        match register {
-            Register::Broadcast => self.state.broadcast = value,
-            Register::CacheStatus => {}
-            Register::PlaneWord(plane, index) => self.state.plane_words[plane][index] = value,
-            Register::Ctrr(plane, reg) => {
-                if self.is_locked(&self.state.planes[plane]) {
-                    log::info!(
-                        "apple: the guest writes the CTRR register at offset {offset:#x} of a \
-                         locked plane of the memory controller: dropped"
-                    );
-                    return;
+        let planes = self.layout.plane_count as usize;
+        // Under the broadcast, a write of plane 0 is a write of the same
+        // register of every plane.
+        let (plane, targets) = match register {
+            Register::Broadcast => {
+                self.state.broadcast = value;
+                return;
+            }
+            Register::CacheCounts(_) => return,
+            Register::CacheStatus(plane)
+            | Register::PlaneWord(plane, _)
+            | Register::Ctrr(plane, _) => {
+                if plane == 0 && self.broadcasts() {
+                    (plane, 0..planes)
+                } else {
+                    (plane, plane..plane + 1)
                 }
-                *Self::slot(&mut self.state.planes[plane], reg) = value;
+            }
+        };
+        for target in targets {
+            match register {
+                Register::CacheStatus(_) => {
+                    self.state.cache[target] = value & self.layout.cache_status.mask;
+                }
+                Register::PlaneWord(_, index) => self.state.plane_words[target][index] = value,
+                Register::Ctrr(_, reg) => {
+                    if self.is_locked(&self.state.planes[target]) {
+                        let at =
+                            offset + (target - plane) as u64 * u64::from(self.layout.plane_stride);
+                        log::info!(
+                            "apple: the guest writes the CTRR register at offset {at:#x} of a \
+                             locked plane of the memory controller: dropped"
+                        );
+                        continue;
+                    }
+                    *Self::slot(&mut self.state.planes[target], reg) = value;
+                }
+                Register::Broadcast | Register::CacheCounts(_) => {}
             }
         }
+    }
+
+    /// Whether the broadcast register holds its value under its mask.
+    fn broadcasts(&self) -> bool {
+        let field = &self.layout.broadcast;
+        field.mask != 0 && self.state.broadcast & field.mask == field.value & field.mask
     }
 }
 
@@ -628,7 +716,13 @@ impl AmccLock {
                 *Self::slot(&mut plane, reg)
             }
             Some(Register::PlaneWord(plane, index)) => self.state.plane_words[plane][index],
-            Some(Register::CacheStatus) | None => 0,
+            Some(Register::CacheStatus(plane)) => self.state.cache[plane],
+            Some(Register::CacheCounts(plane)) => {
+                let ways = self.state.cache[plane];
+                ways << self.layout.cache_counts.data_shift
+                    | ways << self.layout.cache_counts.tag_shift
+            }
+            None => 0,
         }
     }
 }
@@ -654,6 +748,16 @@ impl Snapshot for AmccLock {
         let mut restored: State = super::load_json(&id, state)?;
         if restored.plane_words.is_empty() {
             restored.plane_words = State::reset(&self.layout).plane_words;
+        }
+        if restored.cache.is_empty() {
+            restored.cache = State::reset(&self.layout).cache;
+        }
+        if restored.cache.len() != self.layout.plane_count as usize {
+            return Err(DeviceError::State(format!(
+                "{id}: {} cache enables, the block has {} planes",
+                restored.cache.len(),
+                self.layout.plane_count
+            )));
         }
         let words = self.layout.plane_words.words.len();
         if restored.plane_words.len() != restored.planes.len()

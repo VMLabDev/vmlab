@@ -449,7 +449,8 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
     // V3p (card #2684): the lock-regs nodes as the reading fills them,
     // the phandle kept, and the lock block where they point: plane 1's
     // lower limit kept what was written before the lock and dropped the
-    // write after it, and the cache status reads the value of the fill.
+    // write after it, and the register of the cache status, the enable of
+    // the memory cache, keeps the ways written under its mask (card #2739).
     let amcc = printed(&log, "amcc");
     assert_eq!(get(&amcc, "aperture-count"), (4, 1));
     assert_eq!(get(&amcc, "aperture-phys-addr"), (8, 0x2_0000_0000));
@@ -466,7 +467,7 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
     assert_eq!(ctrr.len(), 12, "{ctrr:?}");
     assert_eq!(values["amcc_lower"], 0x111);
     assert_eq!(values["amcc_lock"], 1);
-    assert_eq!(values["amcc_cache"], 0);
+    assert_eq!(values["amcc_cache"], 0x1f);
     // Card #2723 (Q14 = O1): the SEP's block. The A2I control keeps bit 0
     // beside "empty" (bit 17), the request of type 0x1b to the boot ROM is
     // answered in the write that sends it (the I2A control has no "empty"

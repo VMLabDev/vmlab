@@ -33,6 +33,8 @@ vmlab-hv --machine machine.json --control control.sock --trace <spec>
 | `span` | with `at`: the block may start up to this many bytes before the place | 0 |
 | `count` | how many matches write the rings | 1 |
 | `watch` | a place whose stores each give a line when they happen; may repeat | none |
+| `read` | the load trigger: a load that covers this place | none |
+| `after` | with `at` or `read`: write the rings this many blocks after the match | 0 |
 
 A place is a number (`0`, `0x1000`) or `<region>+<offset>`
 (`__TEXT_EXEC+0x719f8c`). A number takes `0x` and `_`. An unknown key or a
@@ -51,6 +53,17 @@ also gives `class`, `far` or `pc`. (The panic of that kernel does trap
 later, inside `panic`, with an undefined instruction, class `0x00`, and
 not with a `BRK`: `class=0` catches that, a little after the call.)
 
+`read` is for code whose address is not known, where a text or a cell
+that it reads is (card #2739): the format of a line that the kernel
+prints, found in the guest's memory, gives the place, and the load of its
+first byte matches. The rings are written when the next block starts.
+With `after=<n>` they are written n blocks later, so the load ring holds
+what the guest read after the match: the names of the properties that a
+driver asks for after its start line, up to the one it stops at. `after`
+delays the block trigger in the same way. With `read`, as with `at`, an
+exception writes the rings only when the spec gives a part of the
+exception trigger.
+
 Examples:
 
 - `class=0x25,far=0`: the first data abort from the current level at
@@ -61,6 +74,8 @@ Examples:
   store to one cell of the kernel's data.
 - `at=__TEXT_EXEC+0x2a4b1f8,span=0x80,blocks=20000,loads=30000`: the block
   that calls `panic`, from the caller of a panic's text.
+- `read=__PRELINK_TEXT+0x1000,after=150000,blocks=1,loads=250000,stores=0`:
+  what the guest loads in the 150000 blocks after it reads one text.
 
 ## Regions
 
@@ -97,6 +112,11 @@ end of the trace
 A block trigger writes the same lines under the head `trace 1 of 1: block
 #<n> starts at <start> at EL<a>`, with the registers as they are before
 the block runs.
+
+A load trigger writes them under the head `trace 1 of 1: block #<n> at
+<start> loads <bytes> bytes at <address>, written before block #<m> at
+<start>`, with the registers as they are before block m runs. A delayed
+block trigger has the same tail.
 
 A watched place writes `watch: block #<n> at <start> stores <bytes> bytes
 <value> at <address>` at the time of the store, at most 4096 lines in a
