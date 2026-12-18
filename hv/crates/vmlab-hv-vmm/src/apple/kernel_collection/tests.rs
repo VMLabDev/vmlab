@@ -1035,3 +1035,32 @@ fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
     assembled.reset().unwrap();
     assert_eq!(read32(map::IDLE_DARTS[7].1[0] + dart::reg::TCR), 0);
 }
+
+/// Card #2768 (MC6w): the PCIe host of each type C port has its root port
+/// at the ECAM of the tree's node, with a PCI Express capability, and its
+/// port block keeps a word. The 13.5 kernel panics without the capability.
+#[test]
+fn each_type_c_pcie_host_has_an_idle_root_port_with_a_pci_express_capability() {
+    use super::super::pciec;
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    for (name, ecam, port) in map::IDLE_PCIEC {
+        assert_eq!(read32(ecam), pciec::ROOT_PORT_ID, "{name}");
+        assert_ne!(read32(ecam + 4) & 1 << 20, 0, "{name}: a capability list");
+        assert_eq!(read32(ecam + pciec::PCIE_CAP as u64) & 0xff, 0x10, "{name}");
+        // No function behind the port.
+        assert_eq!(read32(ecam + 0x10_0000), u32::MAX, "{name}");
+        bus.write(port + 0x800, &1u32.to_le_bytes());
+        assert_eq!(read32(port + 0x800), 1, "{name}");
+    }
+    // A reset clears what the guest wrote.
+    assembled.reset().unwrap();
+    assert_eq!(read32(map::IDLE_PCIEC[0].2 + 0x800), 0);
+}

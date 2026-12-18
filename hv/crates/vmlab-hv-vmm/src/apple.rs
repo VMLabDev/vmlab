@@ -201,6 +201,7 @@ pub mod kernel_collection;
 pub mod macos_tree;
 pub mod nvram;
 pub mod pcie;
+pub mod pciec;
 pub mod pmu;
 mod rows;
 pub mod trace_rows;
@@ -523,6 +524,14 @@ pub mod map {
             &[0x2_6b80_0000, 0x2_6b81_0000, 0x2_6b82_0000],
             417,
         ),
+    ];
+    /// The PCIe hosts of the two type C ports (card #2768, MC6w): the name
+    /// of the node, its ECAM (the first `reg`) and its port's register
+    /// block (the third). **Read on the J293**; the 13.5 file of the J274
+    /// has the same blocks. Nothing is behind either port.
+    pub const IDLE_PCIEC: [(&str, u64, u64); 2] = [
+        ("apciec0", 0x3_b000_0000, 0x3_a100_0000),
+        ("apciec1", 0x5_3000_0000, 0x5_2100_0000),
     ];
     /// The page of a CPU's block that the entry `CPMU` of
     /// `pmap-io-ranges` names, below the CPU's implementation registers
@@ -3576,6 +3585,27 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             place(*base, dart::SIZE, dart.clone())?;
             display_files.push(dart);
         }
+    }
+
+    // The root port of each type C port's PCIe host, with nothing behind
+    // it (card #2768, MC6w): the 13.5 kernel starts a driver for each and
+    // panics when the root port has no PCI Express capability.
+    for (name, ecam, port) in map::IDLE_PCIEC {
+        let host = Arc::new(Mutex::new(pciec::IdleRootPort::new(name)));
+        for (base, size, block) in [
+            (ecam, pciec::ECAM_SIZE, pciec::Block::Ecam),
+            (port, pciec::PORT_SIZE, pciec::Block::Port),
+        ] {
+            place(
+                base,
+                size,
+                Arc::new(Mutex::new(pciec::Region {
+                    host: host.clone(),
+                    block,
+                })),
+            )?;
+        }
+        display_files.push(host);
     }
 
     // The CPU implementation registers of each CPU (H8). The reset address

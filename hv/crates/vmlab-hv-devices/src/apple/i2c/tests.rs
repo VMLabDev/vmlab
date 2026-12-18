@@ -188,7 +188,10 @@ fn a_read_raises_mrf_at_the_count_of_the_receive_threshold_as_macos_waits_for_it
     let saved = i2c.save_state().unwrap();
     let (mut other, _, _) = controller();
     other.restore_state(&saved).unwrap();
-    assert_eq!(other.read_register(RXTHRESHOLD), 3 << RXTHRESHOLD_COUNT_SHIFT);
+    assert_eq!(
+        other.read_register(RXTHRESHOLD),
+        3 << RXTHRESHOLD_COUNT_SHIFT
+    );
     other.reset().unwrap();
     assert_eq!(other.read_register(RXTHRESHOLD), 0);
 }
