@@ -20,6 +20,7 @@
 //! | `0x040` | ERROR: bit 31 the flag, bits 27 to 24 the stream, bits 11 to 0 the code; a write of 1 clears |
 //! | `0x050`, `0x054` | ERROR_ADDR_LO, ERROR_ADDR_HI: the bus address of the error |
 //! | `0x060` | CONFIG: bit 15 locks the TCRs and the TTBRs until a reset |
+//! | `0x080 + 4 * n` | REMAP n: a byte for each of the streams 4n to 4n+3, the stream that it is mapped to |
 //! | `0x0fc` | STREAMS_ENABLE: a bit for each stream |
 //! | `0x100 + 4 * sid` | TCR: bit 7 translate, bit 8 bypass, bit 12 bypass of the DAPF |
 //! | `0x200 + 16 * sid + 4 * n` | TTBR n of the stream: bit 31 valid, bits 23 to 0 the table address in 4K units |
@@ -62,6 +63,15 @@
 //! machine, enables each such stream with translate and its TTBR 0, as the
 //! boot stage writes its tables into RAM again. The lock stays the
 //! software's to set: m1n1 locks `dart-disp0` itself.
+//!
+//! Card #2757 (MC6v) adds the four REMAP registers (T2, m1n1's
+//! `proxyclient/m1n1/hw/dart8020.py`: `REMAP` at `0x80`, four registers of
+//! four bytes, `MAP0` to `MAP3`). At reset each stream is mapped to
+//! itself: the 13.5 kernel of macOS reads the first register of a DART
+//! and panics when it is not that ("Unexpected SID 3..0 remap", a trace;
+//! mark TR). The registers keep what is written, and the model does not
+//! apply them: a stream translates through its own TCR and TTBRs (mark
+//! D), which is the same thing while each is mapped to itself.
 
 mod window;
 
@@ -102,6 +112,7 @@ pub mod reg {
     pub const ERROR_ADDR_LO: u64 = 0x050;
     pub const ERROR_ADDR_HI: u64 = 0x054;
     pub const CONFIG: u64 = 0x060;
+    pub const REMAP: u64 = 0x080;
     pub const STREAMS_ENABLE: u64 = 0x0fc;
     pub const TCR: u64 = 0x100;
     pub const TTBR: u64 = 0x200;
@@ -119,6 +130,15 @@ pub const TCR_BYPASS: u32 = 1 << 8;
 pub const TCR_BYPASS_DAPF: u32 = 1 << 12;
 pub const TTBR_VALID: u32 = 1 << 31;
 const TTBR_ADDRESS: u32 = 0x00ff_ffff;
+
+/// The REMAP registers: one byte for each stream.
+pub const REMAPS: usize = STREAMS / 4;
+
+/// REMAP register `n` at reset: each of its four streams mapped to itself.
+pub const fn remap_reset(n: usize) -> u32 {
+    let first = 4 * n as u32;
+    first | (first + 1) << 8 | (first + 2) << 16 | (first + 3) << 24
+}
 
 /// The bits of a table entry.
 pub const PTE_VALID: u64 = 1 << 0;
@@ -210,6 +230,7 @@ pub struct Dart {
     config: u32,
     enabled: u32,
     select: u32,
+    remap: [u32; REMAPS],
     streams: [Stream; STREAMS],
     errors: Arc<Mutex<Errors>>,
     windows: Vec<(usize, Window)>,
@@ -224,9 +245,16 @@ struct Saved {
     config: u32,
     enabled: u32,
     select: u32,
+    /// Absent in a snapshot from before card #2757: the reset values.
+    #[serde(default = "remap_at_reset")]
+    remap: [u32; REMAPS],
     streams: Vec<Stream>,
     error: u32,
     address: u64,
+}
+
+fn remap_at_reset() -> [u32; REMAPS] {
+    std::array::from_fn(remap_reset)
 }
 
 impl Dart {
@@ -240,6 +268,7 @@ impl Dart {
             config: 0,
             enabled: 0,
             select: 0,
+            remap: remap_at_reset(),
             streams: [Stream::default(); STREAMS],
             errors: Arc::new(Mutex::new(Errors {
                 error: 0,
@@ -423,6 +452,9 @@ impl Dart {
             reg::ERROR_ADDR_HI => (self.errors.lock().address >> 32) as u32,
             reg::CONFIG => self.config,
             reg::STREAMS_ENABLE => self.enabled,
+            _ if Self::remap_register(offset).is_some() => {
+                self.remap[Self::remap_register(offset).expect("a REMAP register")]
+            }
             _ => match Self::stream_register(offset) {
                 Some((sid, None)) => self.streams[sid].tcr,
                 Some((sid, Some(n))) => self.streams[sid].ttbr[n],
@@ -454,6 +486,10 @@ impl Dart {
                 if self.locked() {
                     return;
                 }
+                if let Some(n) = Self::remap_register(offset) {
+                    self.remap[n] = value;
+                    return;
+                }
                 match Self::stream_register(offset) {
                     Some((sid, None)) => {
                         self.streams[sid].tcr =
@@ -466,6 +502,14 @@ impl Dart {
                 }
             }
         }
+    }
+
+    /// The number of the REMAP register at `offset`.
+    fn remap_register(offset: u64) -> Option<usize> {
+        let remaps = reg::REMAP..reg::REMAP + 4 * REMAPS as u64;
+        remaps
+            .contains(&offset)
+            .then(|| ((offset - reg::REMAP) / 4) as usize)
     }
 
     /// The stream of a TCR (`None`) or of TTBR n (`Some(n)`).
@@ -486,6 +530,7 @@ impl Dart {
         self.config = 0;
         self.enabled = 0;
         self.select = 0;
+        self.remap = remap_at_reset();
         self.streams = [Stream::default(); STREAMS];
         for (sid, ttbr) in self.boot.clone() {
             self.enabled |= 1 << sid;
@@ -613,6 +658,7 @@ impl Snapshot for Dart {
                 config: self.config,
                 enabled: self.enabled,
                 select: self.select,
+                remap: self.remap,
                 streams: self.streams.to_vec(),
                 error: errors.error,
                 address: errors.address,
@@ -631,6 +677,7 @@ impl Snapshot for Dart {
         self.config = saved.config;
         self.enabled = saved.enabled;
         self.select = saved.select;
+        self.remap = saved.remap;
         self.streams = streams;
         {
             let mut errors = self.errors.lock();
