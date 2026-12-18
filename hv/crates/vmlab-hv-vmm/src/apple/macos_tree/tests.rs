@@ -1613,13 +1613,7 @@ fn the_gpus_nodes_get_their_regions_and_the_firmwares_segments() {
     );
     assert_eq!(
         entry(1),
-        (
-            data.0,
-            FIRMWARE_VM_BASE + code.1,
-            data.0,
-            data.1 as u32,
-            0
-        )
+        (data.0, FIRMWARE_VM_BASE + code.1, data.0, data.1 as u32, 0)
     );
     // The data segment is the region `gfx-data`.
     assert_eq!(GPU_REGIONS[4], "gfx-data");
