@@ -39,6 +39,7 @@ pub struct ResolvedVm {
     /// `machine` is `raspi`, there is no firmware, and its disk is the SD
     /// card.
     pub board: Option<Board>,
+    pub root_ramdisk: Option<crate::config::model::RootRamDisk>,
     pub firmware: Option<FirmwareKind>,
     pub secure_boot: bool,
     /// The VM boots the UEFI build that can do secure boot: under
@@ -769,6 +770,7 @@ pub fn resolve_vm(
         memory,
         machine,
         board,
+        root_ramdisk: lab_vm.root_ramdisk.clone(),
         firmware: firmware_choice.firmware,
         secure_boot: firmware_choice.secure_boot,
         secure_boot_firmware: firmware_choice.secure_boot

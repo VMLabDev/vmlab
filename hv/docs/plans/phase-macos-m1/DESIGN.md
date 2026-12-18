@@ -14,8 +14,9 @@ design: it adds no feature code, creates no card, and no Apple file was
 downloaded, opened or handled to write it.
 
 The codes of this document (`T`, `M`, `L`, `V`, `P`, `H`, `K`, `E`, `B`,
-`Y`, `A`, `F`, `MS`, `DP`, `ST`, `MN`, `MR`, `MU`, `MC`, `MQ`, `AM`, and
-`TD`, `BD`, `AW`, `BR` of the addition of MC10) are stable. `S1` to `S12`
+`Y`, `A`, `F`, `MS`, `DP`, `ST`, `MN`, `MR`, `MU`, `MC`, `MQ`, `AM`,
+`TD`, `BD`, `AW`, `BR` of the addition of MC10, and `YD`, `YA`, `YC`, `YU`,
+`YR` of the addition of MC16) are stable. `S1` to `S12`
 are the questions of the card, and each has a section.
 `G1` to `G11` are the gaps of thread 2 as the card names them: G1 kernel
 entry, G2 CPU, G3 platform devices, G4 coprocessors, G5 the SEP, G6 trust
@@ -61,6 +62,16 @@ and G10, is assumed from the order in which the card names them.
 - **MD4.** A reference M1 Mac mini is wanted. Nothing depends on it until it
   exists.
 - **MD5.** The first goal line is MS5, a headless macOS with the vmlab agent.
+  **The operator's answer of 2026-12-18, Q29 = O2** (the question of the
+  overseer, mail 1894, not the Q29 of `MC6-REPORT.md` "MC6u"): the goal is
+  the login window. The stages go in this order: MS4 (the first user process
+  from the RAM disk), MS5 (headless with the vmlab agent on the disk of
+  B6b), MS6 (the display coprocessor under Apple's driver, Y2), then MS7
+  (the GPU phases, Y3) until the window server draws the login window. MS5
+  stays a stage on the way and is no longer where the work ends. Work that
+  does not depend on where the boot stops runs in parallel: the paper spikes
+  MC16 (done, the section "MC16" below) and MC17, and the cards of MS6 that
+  the section marks as free of the boot (YC1 to YC4).
 - **MD6.** The GPU: OpenGL is the first proof, a software Vulkan is the CI
   gate, a host GPU is the manual check, and a machine with this GPU takes no
   snapshot for now (`gs1:GQ1` to `gs1:GQ3`).
@@ -107,7 +118,9 @@ the design stops" (ST1 to ST6) and in the questions for the operator.
   of B6b is about 22 units (AW1 to AW12).
 - **S7.** The display and the GPU are outside the first goal line. The
   desktop of macOS needs the GPU, and Apple's GPU driver sends what
-  `gs1:` does not cover. Sized, not carded.
+  `gs1:` does not cover. Sized, not carded. Since the operator's answer
+  Q29 = O2 both are inside the goal (MD5), and MC16 sizes the display in
+  cards (YC1 to YC9, about 20 units).
 - **S8.** The vmlab side is the size of `asahi:Z15` plus a template that is
   built from the user's file and can never be pushed, and an agent for
   `aarch64-apple-darwin`. Speed is unknown until MS1 counts instructions
@@ -645,7 +658,9 @@ With macOS the other side is Apple's driver.
 
 ## S7. Display and GPU (G8), beyond `asahi:Z23` to `asahi:Z30` and `gs1:`
 
-Outside the first goal line (MD5). Sized, not carded.
+Outside the first goal line of the design, and inside the goal since the
+operator's answer Q29 = O2 (MD5). Y2 is sized in cards by MC16 (the section
+"MC16" below). Y3 is sized, not carded (MC17).
 
 - **Y1. The text of a verbose boot is free.** The kernel draws its console
   into the framebuffer of the video record (M2, M8), which is the frame
@@ -824,6 +839,10 @@ the manual checklist looks for.
 - **MS6. The display.** Y2: a picture from Apple's display driver.
 - **MS7. The desktop.** Y3: the window system on the GPU model.
 
+MS6 and MS7 are inside the goal (MD5, Q29 = O2): the goal is reached when
+the window server draws the login window, which is the pass line of MS7.
+MS6 is sized as the cards YC1 to YC9 of the section "MC16".
+
 ### The feature list
 
 "Mark" is E for a part that macOS exercises, D for a part from
@@ -855,7 +874,7 @@ stage decides.
 | MN21 | The agent for `aarch64-apple-darwin` and its transport (A4, A5) | MS5 | M | E | |
 | MN22 | The vmlab side: declare, the template with its mark, the profile, the refusals, the manual and the PRD (A1 to A7) | MS5 | M | E | MN20 |
 | MN23 | USB under Apple's driver (K4) | after MS5 | M to L | E, TR | |
-| MN24 | The display and the GPU (Y2, Y3) | MS6, MS7 | XL and two phases | E, TR | `asahi:Z30`, `gs1:GZ11` |
+| MN24 | The display and the GPU (Y2, Y3). Inside the goal by MD5 (Q29 = O2). Y2 is about 20 units in the cards YC1 to YC9 of the section "MC16"; Y3 is not carded yet (MC17) | MS6, MS7 | XL (about 20 units, *est.*) and two phases | E, TR | `asahi:Z30`, `gs1:GZ11` |
 
 In sum (*est.*), to MS5 and without MN23 and MN24: about 50 units, a little
 more than `asahi:` to the end of its G2 (45). MN20 is the widest estimate
@@ -1015,7 +1034,7 @@ same time.
 | MC13 | The agent for `aarch64-apple-darwin` | The build target with its signature in `build-agent.sh`, the bundle, the macOS policy for the new architecture. | The cross-build in `ci::check`. The policy tests of `darwin.rs`. | S | none | any |
 | MC14 | vmlab: declare, build and refuse a macOS M1 machine | MN22, and the transport of MN21. The mark of A3. | Unit tests of validation, of the mark and of each refusal with made-up files. A test that skips by F3. | M | MC12 | MC13 |
 | MC15 | macos-m1 MS5: acceptance (manual) | What the boots still miss. MU16. The instruction budgets of A8. | The checklist F5 to `vmlab exec`. `MS5-REPORT.md`. | M | MC11 to MC14 | MC16 |
-| MC16 | macos-m1: the display under Apple's driver, a paper spike | Y2, from the trace of MS5 and T4. Sizes MS6 in cards. | The addition to this document. | S | MC15, `asahi:Z26` | MC17 |
+| MC16 | macos-m1: the display under Apple's driver, a paper spike | Y2, from the trace of MS5 and T4. Sizes MS6 in cards. Done ahead of MC15 by MD5 (Q29 = O2, card #2759), from the texts and the traces of MC6: the section "MC16" below, which names what only a trace of MS5 settles (YU1 to YU10). | The addition to this document. | S | `asahi:Z26` | MC17 |
 | MC17 | macos-m1: the GPU under Apple's driver, a paper spike | Y3, against `gs1:`. Sizes MS7. | The addition to this document. | S | MC15, `gs1:GZ11` | MC16 |
 
 MC1, MC3, MC4, MC10 and MC13 need no Apple file and no answer, and can
@@ -1661,6 +1680,292 @@ APFS partition (`template::build`,
   comparison of BD4. Hold MC12b to MC12d until MS4 has reported MU21 and
   the operator has answered MQ7, MQ14 and MQ15.
 
+## MC16. The display coprocessor under Apple's driver, on paper (card #2759)
+
+The addition of card MC16 to S7 (Y2). It is a paper spike: no model code,
+and no Apple file was opened. The design planned it after MC15, from the
+trace of MS5. The operator's answer Q29 = O2 (MD5) moved it forward, so it
+works from the open texts and from the traces of MC6, and it names what
+only a trace of the booted kernel can settle (YU1 to YU10).
+
+The codes: `YD` is a finding, `YA` a step of the start, `YC` a card of
+MS6, `YU` an unknown, `YR` a change that the result asks of the plan.
+
+### What was read
+
+- **T2, m1n1 v1.9.9**, the Python client (MIT): `proxyclient/m1n1/fw/dcp/`
+  (`ipc.py` 1,070 lines, `manager.py` 319, `dcpep.py` 167),
+  `proxyclient/hv/trace_dcp.py` (1,439) and
+  `proxyclient/experiments/dcp.py` (355). `asahi:Z19` read the C side of
+  m1n1 and not these. Their default version is 13.5 (*measured*: the
+  version key of `constructutils.py`).
+- **T4, `asahi:W5` at `asahi-7.3.4-2`:** `iomfb_v13_3.c` and
+  `iomfb_template.c` again, this time for the callbacks that the driver
+  answers and the model never makes (`asahi:I8`).
+- **T1 at `91f1406`:** "Display Controllers", the one page on the DCP. It
+  gives the routing and the mode limits and nothing of the protocol.
+- **`asahi:` I1 to I14** and the model: `apple/iomfb.rs`, `afk.rs`,
+  `afk/disp0.rs`, `rtkit.rs` of `vmlab-hv-devices`.
+- **The traces of MC6** as `MC6-REPORT.md` holds them (the scratch runs of
+  "MC6u"), and the inventory of `MC2-REPORT.md`.
+- **The tree of the J293** (the Mac `m1`, running macOS over ssh): the
+  nodes `dcp`, `disp0`, `dart-dcp`, `dart-disp0` and the four of the
+  second display, by property names. That tree is the one of the Mac's
+  current system firmware and of a board with a panel. The user's J274
+  tree of 13.5 can differ in both. MC2's inventory on helios is the
+  authority for the J274, and YC6 checks the names there first.
+
+No other text was needed. Nothing is copied: a call is named by its tag
+and by the name T2 gives it.
+
+### The findings
+
+- **YD1. Every text has one side of the conversation, and none has
+  Apple's driver.** T4 and T2's `manager.py` are two clients that satisfy
+  a real firmware. T2's `ipc.py` is a table: the name, the tag at 13.5
+  and the argument layout of 53 calls and 74 callbacks (*measured*, by
+  loading the module), in the seven objects of the firmware that own
+  them (`UPPipeAP_H13P`, `UnifiedPipeline2`, `UPPipe2`,
+  `IOMobileFramebufferAP`, `ServiceRelay`, `PropRelay`, `MemDescRelay`).
+  T2's tracer was written to record Apple's driver against the real
+  firmware, and the text holds its tables and no record. So what Apple's
+  driver sends, and in which order, is in no text (Y2 said so, and it
+  holds after the reading). What the texts give is the full vocabulary,
+  and what a real firmware asks of a client.
+- **YD2. The endpoints.** T2's tracer names 15 application endpoints of a
+  DCP: `0x20` system, `0x21` test, `0x22` dcpexpert, `0x23` disp0,
+  `0x24` dpavctrl, `0x25` dcpav-power, `0x26` dpsac, `0x27` dpdev, `0x28`
+  dpavserv, `0x29` av, `0x2a` dptxport, `0x2b` hdcp, `0x2c`
+  cb-ap-to-dcp-service, `0x2d` remotealloc, `0x37` iomfb. All but `0x37`
+  are EPIC services on AFK. Linux starts three on a J274 (`asahi:I4`) and
+  m1n1 a fourth (`asahi:I12`). The model serves these four: `0x20`,
+  `0x23`, `0x28`, `0x37`. Which of the 15 Apple's driver starts, and
+  whether it goes on when one is not announced, is YU1.
+- **YD3. The calls.** Of T2's 53 calls the model has a handler for 23,
+  and all 23 are in T2's table under the same tag. The other 30 have a
+  name and a layout in T2 and no meaning in T4. The model answers a call
+  outside its table with zeros and a warning. For most of the 30 that is
+  an answer a driver can live with (the debug calls `A446`, `A458`,
+  `A459`, the test call `A102`). For the getters it is a wrong fact:
+  `A442` display_width, `A443` display_height, `A444` get_display_size,
+  `A414` get_display_area, `A413` get_digital_out_state, `A353`
+  get_system_type, `A473` isKeepOnScreen, `A037` get_dfb_info and `A038`
+  get_dfb_compression_info would say that the display has no size and no
+  default framebuffer. T2's experiment, a client that drives a real
+  firmware to a picture, uses seven calls that Linux does not: `A034`
+  update_notify_clients_dcp, `A473`, `A419` get_gamma_table, `A423`
+  set_contrast, `A427` setBrightnessCorrection, `A442` and `A443`. It
+  also checks return codes: `A419` answers 2, and `A410`
+  set_display_device answers 2 for a panel and 0 for an external
+  display.
+- **YD4. The callbacks: `asahi:I8` turned around.** Linux has a handler
+  for 64 of the 74 callbacks at 13.5 (*measured*, the 13.5 table of T4)
+  and answers most with a fixed value. The model makes 5. Under Linux
+  that is free, because Linux waits for none of the others. Apple's
+  driver is the half that the firmware was written with, so each callback
+  the model omits is a step that Apple's driver may wait for. By what the
+  names say, in groups:
+  - **a. The services.** `D108` to `D113` create the provider, product,
+    PMU, framebuffer, backlight and NVRAM services, and `D100`, `D206`,
+    `D207` match the PMU and backlight services, which the AP answers
+    with `A131` and `A132` (the model has both). By its name `D111` is
+    the firmware telling the AP to create the framebuffer service, the
+    object that a window server opens. A firmware that never sends it may
+    leave Apple's driver with no display object at all. This is the most
+    likely first stop, and it is an inference from names (YU2).
+  - **b. The boot and the power.** `D000` did_boot_signal, `D001`
+    did_power_on_signal, `D002` will_power_off_signal, `D120`
+    start_hardware_boot (the model makes it), `D121` is_dark_boot, `D122`
+    is_waking_from_hibernate, `D574` powerUpDART, `D577`
+    powerstate_notify.
+  - **c. What the firmware publishes.** Properties of the framebuffer
+    object (`D552`, `D561`, `D563`, `D565`, `D567`, and `D102`, `D104`,
+    `D107`), properties of a service named by a four-character code
+    (`D413` to `D415`, `D404`, `D406`), `D300` pr_publish, and the mode
+    dictionaries `D126` to `D128` (the model makes these three). A client
+    can depend on such a property: T2's experiment repeats its mode set
+    until the property that carries the timing mode, published by
+    callback, equals the mode it asked for. The model publishes nothing
+    after a mode set.
+  - **d. What the firmware asks for.** `D124` read_edt_data (a key of the
+    tree), `D400` get_property, `D401` sr_get_uint_prop, `D408`
+    sr_getClockFrequency, `D575` get_dot_pitch, `D209`
+    get_calendar_time_ms, `D101`, `D114` get_tiling_state, and the
+    bandwidth: `D3` rt_bandwidth_setup_ap, `D129` allocate_bandwidth,
+    `D6` set_frame_sync_props. T4 notes that the firmware of the T8103
+    crashes at the mode set when one field of the answer to `D3` is not
+    set. That is the firmware's need. A Rust DCP needs no answer, so
+    asking is only worth it if Apple's driver keeps state from having
+    been asked (YU3).
+  - **e. The memory.** `D451` allocate_buffer, `D452` map_physical,
+    `D453` to `D456`, `D201` and `D202` (a mapping in stream 4 of
+    `disp0_dart`), `D411` sr_mapDeviceMemoryWithIndex (a `reg` range of
+    `disp0`, which the 13.5 client also maps for the DCP's DART). As d.
+  - **f. The end of a swap.** `D589` (the model makes it), `D591`
+    swap_complete_intent_gated, `D581` swap_complete_head_of_line, `D592`
+    abort_swap_ap_gated, `D598` find_swap_function_gated, and the idle
+    fence `D578`, `D579`, `D116`. Linux needs `D589` alone. Which ones
+    Apple's swap path waits for is YU7.
+  - **g. The default framebuffer.** `D582` create_default_fb_surface,
+    `D584`, `D588`, `D596` isDFBAllocated, `D597` preserveContents,
+    `D594` setSystemConsoleMode, with the calls `A445`, `A037`, `A038`
+    and `A470` update_dfb. This is by its names the path on which the
+    kernel's console stays on the screen after the driver has taken the
+    display, before any window server (YU8).
+  - **h. Hotplug.** `D576`, which at 13.5 carries a block of 0x4c bytes
+    that no text describes. The model does not send it: Linux counts the
+    display connected from the modes. Apple's driver for a display that
+    is not a panel may need it (YU7).
+- **YD5. Surfaces from the GPU are compressed.** T2's experiment holds a
+  second surface description beside the plain one: two planes, tiled,
+  with compression records, in a format outside the six of `asahi:I7`.
+  The swap layout of 13.5 has the fields for it (`asahi:I3`). The window
+  server's surfaces come from the GPU, so the formats it submits are a
+  matter of MS7 and MC17, not of MS6 (YU9). MS6 therefore needs a pass
+  line that needs no GPU: YR3.
+- **YD6. The tree asks before any message does.** On the J293 the node
+  `dcp` has 22 properties: a `reg` of two ranges, four interrupts,
+  `iommu-parent`, `power-gates`, `clock-gates`, `hdcp-parent`,
+  `hdcp-channels`, `audio`, `iop-version`, `truncate-dvas`, and one
+  child, `iop-dcp-nub`. `disp0` has a `reg` of seven ranges, nine
+  interrupts, two cells of `iommu-parent`, and four references to
+  functions of other nodes: `function-bw_req_interrupt0`,
+  `function-pmu_ram_access`, `function-mcc_dataset` and
+  `function-pcc_update`. So Apple's display driver calls into the
+  drivers of other devices, by name (YU10). Its panel properties
+  (`dot-pitch`, `display-timing-info`, `display-default-color`,
+  `max-scaling-ratio` and five more) are what group d would read on a
+  board with a panel. `dart-disp0` names two streams with a table each
+  (`l2-tt-0`, `l2-tt-4`, `pt-region-0`, `pt-region-4`) and the flags
+  `never-lock`, `ignore-inconsistent-hw-locks`, `allow-pte-remap` and
+  `real-time`. `dart-dcp` names one (`l2-tt-0`, `pt-region-0`) and
+  `remap`. The scratch runs of MC6u stop exactly here: the DART's driver
+  panics on its lock validation for `dart-disp0`, and for `dart-dispext0`
+  in the second run. So the first thing the kernel of 13.5 asks of the
+  display is the state in which iBoot leaves these DARTs, which
+  `asahi:I9` and `asahi:I10` built for m1n1 and Linux and no Apple driver
+  has read yet.
+- **YD7. There is a second display coprocessor.** `dcpext` with
+  `dispext0`, `dart-dcpext` and `dart-dispext0`. On the M1 it serves the
+  USB-C ports (T1), and `dcp` serves the HDMI port of the J274. The model
+  has no `dcpext`: MC2 counts `dispext0,t8103` under "Nothing". Apple's
+  driver will start it as it starts `dcp`. It needs an RTKit that boots
+  and a display that is not connected.
+- **YD8. What the model answers already.** The ASC and RTKit of
+  `asahi:Z24`. IOMFB's transport, the six contexts and the nesting
+  (`asahi:I5`). The boot of `asahi:I6` step 1, with the six nested calls
+  answered in any order. The mode dictionaries. `A411` with 0, an
+  external display, which is right for a J274. The mode set, the swap
+  with four plain surfaces in six formats, `D589` at the blank, the
+  power calls, the colour matrix. AFK with the system service, the EDID
+  on `0x28` and `disp0-service` on `0x23`. The snapshot of all of it.
+  None of it has met Apple's driver: the fill table of the macOS path
+  says at V3l that no display coprocessor runs there yet, and RTKit
+  under Apple's client (K1, MN14) is measured on other coprocessors
+  only.
+
+### The start, in order (*est.*, HM2 decides)
+
+What a model must answer for a first picture. "Has" is built, "new" is a
+card below, "?" is an unknown.
+
+| Code | Step | State |
+|---|---|---|
+| YA1 | The four display DARTs pass the checks of Apple's DART driver, with the tables and the lock state of iBoot (YD6) | new: YC6. The boots of MC6 are at this step today |
+| YA2 | The power and clock gates of `dcp`, `disp0` and the second pair, through the power manager's tables (H3), and the `function-*` providers of `disp0` | the gates by H3, ? for the providers (YU10) |
+| YA3 | The ASC starts and RTKit boots under Apple's client, on both coprocessors | has for `dcp` (unmeasured), new for `dcpext`: YC3 |
+| YA4 | Apple's driver starts endpoints, AFK comes up on each, the services announce themselves | has for `0x20`, `0x23`, `0x28`, new for the others: YC4, ? for the list (YU1) |
+| YA5 | IOMFB: the shared memory, `A401`, then the firmware leads: the boot signals, the service callbacks, `D120` with its nested calls | has for the transport and `D120`, new for groups a and b: YC2, ? for the order (YU4) |
+| YA6 | The display appears: the mode dictionaries, hotplug, the published properties | has for the dictionaries, new for `D576` and group c: YC2 |
+| YA7 | Apple's driver reads the display back: the getters of YD3 | new: YC1 |
+| YA8 | A frame: the default framebuffer path of group g, or a swap | ? (YU8), then YC8 |
+
+### MS6 in cards
+
+Sizes as in the design: S is 1 unit, M 2.5, L 6. "Free" means that the
+card needs no boot of macOS and can start now. Every card keeps the rules
+of "Cards" in S10, and KX1: a message that no text explains gets the
+error answer and a log line.
+
+| Card | Title | What to do | Proof | Size | After | Free |
+|---|---|---|---|---|---|---|
+| YC1 | macos-m1: the whole IOMFB table of 13.5 | T2's 53 calls and 74 callbacks as the model's table: each tag with its name and its sizes, so that a log line names every call and a length that disagrees is logged. The getters of YD3 answered from the mode and the scene. The return codes of `A410` and `A419` for an external display. | P3 for each getter and for the table against T2's sizes. The boots of `asahi:` G3 pass unchanged. | M | none | yes |
+| YC2 | macos-m1: the callbacks a firmware leads with | The model can make the callbacks of YD4 a, b, c and h: the services, the boot signals, the properties, hotplug. A list in the machine description says which and in what order, and the list of today (5 callbacks) stays the default. | P3. Seam: the fork's Linux of `asahi:Z30` boots to its desktop with the full list on, since Linux answers 64 callbacks. That proves each packet well formed against an open client. | M | YC1 | yes |
+| YC3 | macos-m1: the second display coprocessor | `dcpext`, `dispext0` and their two DARTs on the map as a second instance of the same model, with no display connected and no mode. | P3 with the RTKit boot and the IOMFB boot as scripts: no mode, no hotplug. The boots of `asahi:` pass unchanged. | S | none | yes |
+| YC4 | macos-m1: the EPIC endpoints of a DCP | AFK on each endpoint of YD2 that the model lacks: the start, the announce of the service under the name T2 gives, and the EPIC error for every command. Which are announced is a list in the description. | P3 with the AFK conversation of `asahi:Z28` on each. | S | none | yes |
+| YC5 | macos-m1: the order of a real firmware, recorded on the J293 (manual) | T2's `experiments/dcp.py` on the Mac `m1` under m1n1 (`M1N1-SETUP.md`): the callbacks that the real firmware makes, in order, by tag and name, with counts and the names of the published properties. No value is recorded. Needs the operator's answer YR2. | A table in `MS6-REPORT.md`: tags, names, order, counts. | S | YR2 | yes |
+| YC6 | macos-m1: the display DARTs and the tree under Apple's drivers (manual) | YA1, YA2: what the 13.5 DART driver checks of `dart-dcp`, `dart-disp0` and the second pair, the fills of V3l for their tables, the providers of YU10. Check the names of YD6 against the user's J274 tree first. The work of card #2754 may already cover part. | The kernel's log passes the DART driver for the four DARTs and reaches the DCP's ASC. The rows of HM4. | M | the boot of MC6 | no |
+| YC7 | macos-m1: the DCP under Apple's driver (manual) | YA3 to YA7 by HM2: boot, read the mailbox log and the IOMFB tag log, settle YU1 to YU6, turn on what YC2 and YC4 built, answer by KX1. | The kernel's log, and from MS5 on the registry read through `vmlab exec`, show the framebuffer service of `dcp` started. `MS6-REPORT.md` with the list of TR parts. | L | YC1 to YC4, YC6, and MS4 for a look from user space | no |
+| YC8 | macos-m1 MS6: a picture from Apple's driver (manual) | YA8: the path of group g or the first swap, whichever the trace shows, composed into the frame source. YU7, YU8. | The pass line of YR3: a screenshot of a frame that Apple's driver put on the display after the DCP started. | M | YC7 | no |
+| YC9 | macos-m1 MS6: acceptance | The snapshot of the new state, the reset, the manual and PRD §22.9, the profile's refusal of a display where MS6 does not reach. | A snapshot taken after the picture restores it. `just ci::check`. | S | YC8 | no |
+
+**The size.** YC1, YC2, YC6 and YC8 are M, YC7 is L, the other four are S:
+20 units (*est.*), which is XL and inside Y2's estimate. 8 of them
+(YC1 to YC5) are free of the boot. YC7 is the widest: it is where ST2 can
+stop the stage, at a call of Apple's driver that T2 has no name for
+(YU5).
+
+### The unknowns, and the trace that settles each
+
+All are T8: traces of the unmodified guest on our model, kept on helios
+(F4), except YU4.
+
+- **YU1.** Which endpoints Apple's driver starts on `dcp` and `dcpext`,
+  in what order, and whether it goes on when one is absent. The mailbox
+  log of the two ASCs, from the first boot that passes YA1. No user
+  process is needed.
+- **YU2.** Whether Apple's driver makes its framebuffer service only
+  when `D111` asks. The IOMFB tag log with and without the callback, and
+  the kernel's log. From MS5: the registry through `vmlab exec`.
+- **YU3.** Which callbacks of YD4 d and e Apple's driver needs to have
+  been asked. The same log: a wait with no message after the boot, tried
+  with each group on.
+- **YU4.** The order in which a real firmware makes its callbacks before
+  and inside the boot. Not a trace of our model: the record of YC5 on
+  the J293. Without YR2 the order is found by tries in YC7.
+- **YU5.** Calls of Apple's driver that are outside T2's 53 names. The
+  tag log. Each gets KX1's third answer. A stop there is ST2.
+- **YU6.** Whether the lengths that Apple's driver sends agree with T2's
+  layouts at 13.5. The tag log with the input and output lengths, which
+  YC1 makes the model print.
+- **YU7.** Which completion callbacks Apple's swap path waits for, and
+  whether it needs `D576` with its block to count the display connected.
+  The tag log at the mode set and at the first swap.
+- **YU8.** What Apple's driver draws between its start and the window
+  server: the default framebuffer path, a swap of its own, or nothing.
+  The tag log from the DCP's start to the first user process, with the
+  screenshot.
+- **YU9.** The surface formats, the compression and the planes that the
+  window server submits. The swap log of MS7. It belongs to MC17.
+- **YU10.** Whether Apple's display driver stops without the providers
+  of the four `function-*` references of `disp0`, and what it asks of
+  them. The kernel's log at the driver's start, and the loud log of the
+  provider's registers.
+
+### What the result asks of the plan
+
+- **YR1. The order.** By MD5 (Q29 = O2) MS6 follows MS5. YC1 to YC4 do
+  not depend on the boot and can run beside MS4 and MS5. YC6 can start as
+  soon as the boots of MC6 are past the power manager, which they are.
+- **YR2. A question for the operator.** May the callbacks of the real
+  DCP firmware be recorded on the J293 with T2's own experiment (YC5)?
+  MQ9 asked this for traces of macOS on a real machine. This is a
+  smaller thing: an open client and Apple's firmware, no macOS. The
+  record holds tags, names, order and counts, and no value. Recommended:
+  yes, under F4. It is the one cheap source for YU4.
+- **YR3. The pass line of MS6**, which needs no GPU (YD5): after Apple's
+  driver has started the DCP, the model's display shows a frame that this
+  driver put there, by a swap or by the default framebuffer path. The
+  login window is the pass line of MS7.
+- **YR4. The first stop is not in the DCP.** It is the DART driver's
+  check of the display DARTs (YD6), which the boots meet today. If the
+  node of a display device is to be taken out of the tree for MS4 and
+  MS5 (MQ4), MS6 puts it back.
+- **YR5. The risk.** Y2's line holds: the model answers what a text
+  explains. T2 gives a name to every call it knows and a meaning to few.
+  A stage that stops at an unnamed call, or at a named one whose answer
+  no text gives, goes back to the operator (ST2).
+
 ## How to read again
 
 ```sh
@@ -1691,4 +1996,15 @@ grep -n 'verifies the seal\|bound to the device\|spih\|only by the hardware UID'
 grep -n 'spih\|verifies the seal' aps2022.txt                  # no spih
 grep -n 'Encrypted at rest\|root_hash' docs/docs/platform/stock-partition-layout.md
 # T3 for BD3, BD8 and B6a: the commands are in factory memory, entry 648.
+
+# MC16. m1n1 and docs as above, and the files of W5 at asahi-7.3.4-2.
+wc -l m1n1/proxyclient/m1n1/fw/dcp/*.py m1n1/proxyclient/hv/trace_dcp.py \
+  m1n1/proxyclient/experiments/dcp.py
+grep -n 'ENDPOINTS' -A 18 m1n1/proxyclient/hv/trace_dcp.py        # YD2
+# YD1, YD3, YD4: load m1n1.fw.dcp.ipc (uv run --with construct --with
+# pyserial) and count the keys of ALL_METHODS by their first letter: 53, 74.
+grep -c '^\s*\[[0-9]*\] = ' iomfb_v13_3.c                          # 64
+grep -n 'crashes without' iomfb_template.c                        # YD4 d
+# YD6, on the Mac m1, names only (awk drops every value on the Mac):
+#   ioreg -p IODeviceTree -r -n <node> -d 1 -l -w0 | awk '<name only>'
 ```
