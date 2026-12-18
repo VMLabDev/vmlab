@@ -60,8 +60,9 @@
 //! - *Mark: TR.* T2 defines the values and no code of the tag reads or
 //!   writes the registers, so no text says that a real M1 holds the default
 //!   after iBoot, in each of the 8 blocks, or that the registers are
-//!   read-only. The model answers the same pair in every block. A reading
-//!   of the J293 Mac (`mccplanes.py --dcs`, `M1N1-SETUP.md`) checks it.
+//!   read-only. The model answers the same pair in every block. The
+//!   reading of the J293 Mac of card #2730 (m1n1's screen page, below)
+//!   gives these two values in all 8 blocks.
 //! - *A write is dropped,* as it was when no device decoded the address,
 //!   and the first one is logged: no trace has a write, and the fast values
 //!   say that the real registers can be written.
@@ -95,7 +96,7 @@
 //!   read words, not as unknown ones. Past +0xa0fc nothing is added.
 //! - *A word keeps what is written* (TR), in its plane only, and a reset
 //!   puts the reading back. The 13.5 kext, once past the assertion, reads
-//!   16 of the words of plane 0 and writes 14 of them, 4 with a value that
+//!   14 of the words of plane 0 and writes the same 14, 4 with a value that
 //!   is not the one read (the runs of MC6l), so a model that drops the
 //!   write would answer a later read with a value the kext replaced. No
 //!   trace shows a read after such a write, and no text says what a real
@@ -656,7 +657,10 @@ impl Snapshot for AmccLock {
         }
         let words = self.layout.plane_words.words.len();
         if restored.plane_words.len() != restored.planes.len()
-            || restored.plane_words.iter().any(|plane| plane.len() != words)
+            || restored
+                .plane_words
+                .iter()
+                .any(|plane| plane.len() != words)
         {
             return Err(DeviceError::State(format!(
                 "{id}: the words of the planes do not fit the block's {words} of each plane"
