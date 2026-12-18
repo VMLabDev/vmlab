@@ -81,11 +81,10 @@ name.
 
 **Findings.**
 
-- **Y1F4. T2 and T4 agree on the lengths of all 23 calls that Linux
-  makes** (*by reading*: the request and answer types of
-  `iomfb_template.c` and `iomfb.h` against the table). So the boots of
-  `asahi:` G3 are expected to log no disagreement. The run below checks
-  that.
+- **Y1F4. T2 and T4 agree on the lengths of every call that Linux
+  makes** (*measured* on helios on 2026-12-18). Three boots of the fork's
+  Linux (the seams of `asahi:` Z25, Z26 and Z27) with vmlab-hv's own log
+  kept: no warning of a length and no call without an answer.
 - **Y1F5. The model's own callbacks differ from T2 in five lengths.**
   `D120`, `D126`, `D127` and `D128` have an output of one byte, which is
   what Linux reads, where T2 has four after its padding. `D589` has an
@@ -110,4 +109,12 @@ other scripts of the file:
 | `the_getters_with_no_fact_answer_zeros_without_a_warning` | `A353`, `A473`, `A037`, `A038` |
 | `a_length_that_disagrees_and_a_call_with_no_answer_are_noted_once` | Y1F2 and Y1F3, and every call of the table answered with the output length it was given |
 
-The boots of `asahi:` G3 and `just ci::check`: see the card's result.
+**The boots of `asahi:` G3 pass unchanged** (*measured* on helios on
+2026-12-18, in the work folder `b2761`, no test changed). The seven seams
+of `s1_apple` that boot the fork's Linux or m1n1 on the DCP, each 1
+passed and none skipped: `the_dcp_binds` (Z24), `the_dcp_boots_iomfb`
+(Z25), `the_dcp_sets_the_mode` (Z26), `dpms_and_an_unbind` (Z27),
+`the_dcp_serves_afk` (Z28), `m1n1_sets_the_mode_through_the_dcp` (Z29)
+and `a_wayland_desktop_on_the_dcp` (Z30, `just asahi-z30`). Z24 to Z29
+ran on the built inputs of the gate (`asahi-g1.sh`), and Z30 was built in
+the work folder.
