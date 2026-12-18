@@ -6642,7 +6642,10 @@ lab "l" {
         for (fields, error) in [
             (r#"image = "test.img""#, "trust_cache"),
             (r#"trust_cache = "test.cache""#, "image"),
-            (r#"image = "" trust_cache = "test.cache""#, "root_ramdisk image"),
+            (
+                r#"image = "" trust_cache = "test.cache""#,
+                "root_ramdisk image",
+            ),
             (
                 r#"image = "/test.img" trust_cache = "test.cache""#,
                 "root_ramdisk image",
