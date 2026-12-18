@@ -46,32 +46,34 @@ index b3a42043..265c5151 100644
  	utils.o utils_asm.o \
  	vsprintf.o \
 diff --git a/src/fb.c b/src/fb.c
-index 2b85d9a4..d44ff510 100644
+index 2b85d9a4..b85d3e98 100644
 --- a/src/fb.c
 +++ b/src/fb.c
-@@ -523,2 +523,14 @@ void fb_reinit(void)
+@@ -523,2 +523,16 @@ void fb_reinit(void)
      fb_display_logo();
  }
 +
 +/* vmlab (card #2737): the console over the whole width, on an empty screen. */
-+void fb_console_widen(void)
++u32 fb_console_widen(void)
 +{
 +    if (!console.initialized)
-+        return;
++        return 0;
 +
 +    if (fb.height < fb.width)
 +        console.cursor.max_col = fb.width / console.font.width - 2 * console.margin.cols;
 +    memset32(fb.ptr, 0, fb.size);
 +    fb_clear_console();
++
++    return console.cursor.max_col;
 +}
 diff --git a/src/fb.h b/src/fb.h
-index 08f52f49..662b4230 100644
+index 08f52f49..e43793bb 100644
 --- a/src/fb.h
 +++ b/src/fb.h
 @@ -55,4 +55,5 @@ void fb_console_scroll(u32 n);
  void fb_console_reserve_lines(u32 n);
  ssize_t fb_console_write(const char *bfr, size_t len);
-+void fb_console_widen(void); /* vmlab */
++u32 fb_console_widen(void); /* vmlab */
  
  #endif
 diff --git a/src/main.c b/src/main.c
@@ -123,10 +125,10 @@ index 97a4e565..4bde9d33 100644
  #endif
 diff --git a/src/vmlab_screen.c b/src/vmlab_screen.c
 new file mode 100644
-index 00000000..9f424730
+index 00000000..bc8979b4
 --- /dev/null
 +++ b/src/vmlab_screen.c
-@@ -0,0 +1,243 @@
+@@ -0,0 +1,245 @@
 +/* SPDX-License-Identifier: MIT */
 +/*
 + * vmlab (card #2737, phase macos-m1 MC6o). Not part of m1n1.
@@ -145,8 +147,9 @@ index 00000000..9f424730
 + * only: no serial number, no ECID, no MAC address, no property of the
 + * device tree.
 + *
-+ * The page is 43 lines of at most 81 columns. On the 2560x1600 panel the
-+ * widened console has 46 lines of 152 columns.
++ * The page is 42 lines of at most 91 columns, and m1n1 adds one line after
++ * it. On the 2560x1600 panel the widened console has 46 lines of 152
++ * columns. The first line names the count of columns.
 + */
 +
 +#include "vmlab_screen.h"
@@ -361,10 +364,11 @@ index 00000000..9f424730
 +    vmlab_screen_sample(1);
 +
 +    /* From here on the screen holds this page only. */
-+    fb_console_widen();
++    u32 cols = fb_console_widen();
 +
-+    printf("vmlab MC6o screen page 1, chip %x. hpm: mode pwr status powerstatus datastatus\n",
-+           chip_id);
++    printf("vmlab MC6o screen page, chip %x, %d columns. hpm: mode pwr status powerstatus "
++           "datastatus\n",
++           chip_id, cols);
 +    print_hpm();
 +    print_usb();
 +    print_mcc();

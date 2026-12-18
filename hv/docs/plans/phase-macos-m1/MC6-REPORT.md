@@ -3448,3 +3448,91 @@ T2, m1n1 v1.9.9: `src/mcc.c`, the lines of `src/startup.c` that use
 names and for the DCS fields. `MC6-REPORT.md` (MC6j, MC6k, MC6m) and
 `M1N1-SETUP.md` of this repo. No text outside the design's list was read.
 Nothing was copied but the six numbers of the table above.
+
+# MC6o: m1n1's proxy USB does not show on the J293 Mac, the texts do not name the cause, and the reading goes over the Mac's screen
+
+The report of card #2737. It changes no code of vmlab and reads no
+register of the Mac: the Mac is in m1n1 with no ssh, and the worker had
+no lease of zeus. The facts of the Mac's screen and of zeus are the
+operator's (mail 1846). The method, the sources and the operator's steps
+are in `M1N1-SETUP.md`, section "The USB fault, and the reading on the
+screen", and its codes (`U`, `K`, `P`, `V`, `MR`) are used here.
+
+## The result in short
+
+- **F1. The cause is not named by any text, and no newer m1n1 is a
+  fix** (U3 to U8). m1n1 v1.9.9 sets up both ports, asks the port
+  controller only for its power state 0 and never for a data role, and
+  its screen line `USBn: initialized` shows that the USB controller of
+  the SoC runs. From the tag to the main branch (121 commits, v2.0.0 and
+  v2.0.1) nothing of that path changes. No m1n1 issue and no Asahi page
+  names a USB fault with the system firmware of 26.x, and the tag's own
+  firmware table has 26.6. The card's two leads (a known fault with the
+  newer system firmware, a fixed release) are not in the texts.
+- **F2. What is left is on the Mac between the USB controller and the
+  connector:** the port controller's power state, what it sees on the
+  cable, its USB 2.0 switch, and the PHY (K1 to K5). Only a reading on
+  the Mac decides, and the texts cannot.
+- **F3. The fallback is one page on the Mac's screen, and it also reads
+  the cause** (P1 to P3). A patch of ours to m1n1 v1.9.9,
+  `hv/scripts/m1n1-screen/vmlab-screen-page.patch`, build option
+  `VMLAB_SCREEN=1`: the state of both port controllers before and after
+  `usb_init()`, three registers of each USB controller and PHY, the 256
+  words +0xa000 to +0xa0fc of the four planes and the 16 DCS words, each
+  under the exception guard, 42 lines of at most 91 columns, no write,
+  no identity value. m1n1 then runs its proxy as before.
+- **F4. It is built on helios and proven in the model, not built on
+  zeus and not run on a Mac** (P4, P5). `m1n1.bin`, 3,866,624 bytes,
+  SHA-256 `3598a840`, in `/home/vmlab/src/stc/b2737`. In the Apple M1
+  machine of vmlab-hv the page prints its 42 lines, the port
+  controllers go from the power state 3 to 0, the planes read 0 and the
+  DCS words read the values of row H9. The commands for zeus are in P5.
+- **F5. The operator's steps are V1 to V9:** one start of macOS 26.6 by
+  the startup options without `Always Use`, the factory copies the boot
+  object, one visit to the stub's Recovery with one `kmutil
+  configure-boot` command, a reboot, and one photo of the screen, which
+  may be sent as an image because the page holds offsets and register
+  values only. A second photo with the cable in the other port helps
+  the cause.
+
+## The rows (HM4)
+
+No new register, no new row of `M1_ROWS`, no change of the model. The
+page is the check of row H9's two DCS values and gives the word of Q19
+(plane 0 +0xa010) with the 255 words around it.
+
+## Risks
+
+MR6 to MR9 of `M1N1-SETUP.md`. The page build has not run on a Mac
+(MR6), and the reading keeps the limit of MR2: it is the state for a
+boot object that is not a kernel.
+
+## The handling of the files
+
+No Apple file was downloaded, opened or handled, and no Apple binary
+was disassembled. The folder `/home/vmlab/src/stc/b2737` on helios holds
+the source archive of m1n1 v1.9.9, its patched tree and build, a cargo
+target folder of the model run, and the logs. No `vmlab-hv` of the card
+runs. Nothing of the Mac was read by this card, so no value of it is in
+the repo, the card or the session.
+
+## Questions for the operator (MC6o)
+
+- **Q21. Who builds and copies the boot object.** O1: the factory
+  copies the helios build of F4 to the Mac in V2 (helios and m1 are
+  both connections of the factory). O2: a worker with a lease of zeus
+  builds it there first with the commands of P5, as the card asked.
+  Recommended: O1. The two builds come from the same source and patch,
+  and the build of helios is the one that ran in the model.
+- **Q19** stays as MC6k and MC6m leave it: the photo of V7 answers it.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6o)
+
+The list of `M1N1-SETUP.md`, "Sources", for card #2737: m1n1 v1.9.9 to
+`1c6e5d89`, three m1n1 issues, the Asahi documentation at `91f1406`,
+two files of the Asahi installer, and the register numbers and bit
+positions of the Linux driver of the port controller. The card allowed
+these beside the design's list. Nothing was copied but one command
+line, and the patch holds the context lines of m1n1 that its hunks
+need.
