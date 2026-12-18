@@ -41,6 +41,11 @@ Mac, and no byte of an Apple file.
   that was wrong. The overseer then decided that the operator runs S1 at
   the Mac (D2), so the factory did not run it. The Recovery step is S4.
   On zeus the serial device of the proxy needs one command as root (S6).
+- **After S5 (card #2737):** m1n1 runs on the Mac, and its USB device
+  does not show on zeus. The cause is not named by the texts. The
+  reading goes over the Mac's screen: "The USB fault, and the reading on
+  the screen", with the steps V1 to V9. V1 and V2 are done: the page
+  build is on the Mac (Q21 = O1). V3 to V9 are the operator's.
 
 ## What the Mac has (MP)
 
@@ -358,6 +363,297 @@ there is nothing to put back.
 
 No question is open.
 
+## The USB fault, and the reading on the screen (card #2737, MC6o)
+
+S1 to S5 are done: m1n1 v1.9.9 (MZ2) runs on the Mac as the stub `m1n1
+proxy`, with the boot firmware of 13.5 under the system firmware of macOS
+26.6. S6 failed: zeus sees no USB device. This section says what is known
+of the cause, why no newer m1n1 is the fix, and how the reading of card
+#2730 is taken from the Mac's own screen with no USB. Its codes are `U` (a
+fact of the fault), `K` (a candidate cause), `P` (a fact of the screen
+page) and `V` (a step of the next visit). The facts of the Mac's screen
+and of zeus are the operator's (mail 1846, through the overseer). This
+card did not use m1 or zeus: in its first pass the Mac was in m1n1 with
+no ssh, and the worker had no lease of zeus. The Mac was then started
+into macOS 26.6 again, and the overseer did V2 (mail 1855).
+
+### What was seen (U)
+
+- **U1.** The Mac's screen shows `No valid payload found`, `USB0:
+  initialized`, `USB1: initialized`, `Running proxy...` and the display
+  line `Internal display on t8103 or t8112 with Sequoia SFW`.
+- **U2.** zeus sees no connect event at all: with several cables, both
+  ports of the Mac, the Thunderbolt USB-C port and a USB-A port of zeus,
+  and after a reboot of zeus. A USB-A to USB-C data cable was proven with
+  a phone on a USB-A port of zeus (a serial device showed) and then moved
+  to the Mac: nothing. So MC4's "sure cable" fails too, and the fault is
+  on the Mac's side of the cable.
+
+### What the texts say (U)
+
+- **U3. Both ports are set up, and the port and the cable are not the
+  fault.** MC1 and MC2 hold: the tag walks every port controller under
+  the I2C bus (`hpm0`, `hpm1`), brings up the PHY of `usb-drd0` and
+  `usb-drd1`, and registers a proxy device for each (*read*,
+  `src/usb.c`, `src/tps6598x.c`). The Asahi documentation asks for any
+  USB-C cable, or a USB-C to USB-A cable with the A end on the host, on
+  any Thunderbolt port (*read*, T1 `sw/tethered-boot.md`,
+  `sw/m1n1-user-guide.md`). The port of `hpm0` is the DFU port, which is
+  the rear left one on a MacBook (*read*, T1 `platform/dev-quickstart.md`).
+- **U4. m1n1 asks the port controller for power and for nothing else.**
+  For each controller it reads the power state (register 0x20), sends
+  the command `SSPS` with the state 0 when the state is not 0, saves the
+  interrupt mask and clears it. No code of the tag sends a command that
+  sets or swaps the data role. The role is the controller's own choice
+  from the cable. The Linux driver of the same controller has the two
+  swap commands `SWUF` and `SWDF`, for a partner that speaks USB PD
+  (*read*, `drivers/usb/typec/tipd/core.c`).
+- **U5. The line `USBn: initialized` shows that the USB controller of
+  the SoC runs.** m1n1 prints it only after the DWC3 gave its ID, came
+  out of its soft reset, took two device commands and the endpoint
+  configuration, and after m1n1 set its run bit (*read*,
+  `src/usb_dwc3.c`, `usb_dwc3_init`). From then on the controller pulls
+  D+ up, and a host on the wires sees a connect even if nobody handles
+  the events. The PHY bring-up before it writes its registers in full
+  and checks no result: a failure there prints nothing (*read*,
+  `src/usb.c`, `usb_phy_bringup`).
+- **U6. No newer m1n1 changes this path.** From the tag to the main
+  branch at `1c6e5d89` (121 commits, with the tags v2.0.0 and v2.0.1)
+  `src/usb_dwc3.c` changes only in its licence line, the PHY bring-up
+  does not change, and the commands to the port controller do not
+  change. What changes: the debug USB of the DFU port is switched on at
+  run time when the stub's policy has the authenticated root off, the
+  proxy then starts at the second port, and its commit message says that
+  the debug USB makes USB 2.0 unusable on that port (`1a0e81f9`,
+  `7bd12d86`, `5130a9ad`). That is no fix. The main branch is under the
+  GPL v2 since `ce2b8a43`. The tag is MIT.
+- **U7. No issue and no page names this fault.** The issues and pull
+  requests of m1n1 were searched for USB, proxy, ttyACM, tps6598x, hpm,
+  Tahoe and Sequoia. The nearest are #101 of 2021 (the power-up of
+  `hpm1` failed now and then on a MacBook Pro, with no serial device on
+  the host in some boots, and a line `tps6598x_powerup failed` on the
+  console. It was closed as fixed) and #683 (the controllers on SPMI of
+  the M3, fixed in v1.9.9). The tag's table of firmware versions has
+  26.6 (`src/firmware.h`), and no code of the USB path reads the
+  firmware version. The Asahi documentation at `91f1406` has no note on
+  USB with a system firmware version.
+- **U8. So the card's two leads are not there:** the texts have no known
+  fault with the newer system firmware and no release that fixes one.
+
+### The cause: what is known (K)
+
+The cause is not named by the texts. What is known: the USB controller
+runs (U5), both ports are set up (U3), and the host sees no pull-up on
+any cable (U2). What is between them is the PHY's power and the port
+controller: its power state, what it sees on the CC wire, and whether it
+connects the USB 2.0 wires of the connector to the SoC. The port
+controller's firmware comes with the system firmware (*inferred*). Only
+a reading on the Mac says which part it is. The screen page reads it:
+
+| Code | Candidate | What the page shows if it is the cause |
+|---|---|---|
+| K1 | The port controller does not reach the power state 0, or is not in its application mode | `pwr` is not `00` in the line `after`, or `mode` is not `20505041` (the text `APP `) |
+| K2 | The port controller sees no cable, or takes the host role | `st` has bit 0 clear (no plug), or bit 6 set (the data role host) |
+| K3 | The port controller has a connection and does not connect USB 2.0 | `ds` has bit 0 set and bit 4 clear |
+| K4 | The port controller is right and the PHY or the wires are not | `st` and `ds` show a device connection with USB 2.0, and `dsts` shows no link |
+| K5 | The bus works and the fault is on the host after all | `dsts` shows a link: its bits 21 to 18 and 2 to 0 change with the cable |
+
+The bits are those of the Linux driver's header (*read*,
+`drivers/usb/typec/tipd/tps6598x.h`: status bit 0 plug present, bits 3 to
+1 the connection state, bit 5 the power role, bit 6 the data role, bits
+21 and 20 VBUS. Data status bit 0 a data connection, bit 4 USB 2.0, bit 5
+USB 3, bit 7 the data role. Power status bit 0 a connection, bit 1 source
+or sink). In the model of vmlab-hv a port with nothing attached reads
+`st 0010006d`, `ps 0001`, `ds 00000011`, and `pwr` goes from `03` to
+`00` over `usb_init` (P4).
+
+### The fix
+
+No fix is built. A newer m1n1 is not one (U6), and a change of ours to
+the USB path would be a guess before the page is read. The page costs
+one visit, gives the reading of #2730 without USB in the same boot, and
+names the candidate. A fix for K1 to K4, if the reading of a later card
+still needs the proxy, is then a change of a few lines against a known
+value.
+
+### The screen page (P)
+
+- **P1. A patch of ours to m1n1 v1.9.9**, in the repo with its reason:
+  `hv/scripts/m1n1-screen/vmlab-screen-page.patch` (one new file,
+  `src/vmlab_screen.c`, with its header, and 34 lines in six files of
+  the tag). With the
+  build option `VMLAB_SCREEN=1`, m1n1 samples the port controllers
+  before `usb_init()`, runs `usb_init()` and `usb_iodev_init()` as the
+  tag does, waits 3 seconds, samples again, clears the screen, widens
+  its console to the whole screen and prints the page. Then it runs its
+  proxy as before, so the USB device is still offered. Without the
+  option the build runs the code of the tag.
+- **P2. What the page holds**, 42 lines of at most 91 columns, and
+  m1n1's own `Running proxy...` after them. On the panel of 2560 by 1600
+  the widened console has 46 lines of 152 columns, so nothing scrolls
+  (*computed* from `src/fb.c`, not seen on a panel):
+
+  ```
+  vmlab MC6o screen page, chip 8103, 152 columns. hpm: mode pwr status powerstatus datastatus
+  hpm0 before: mode ........ pwr .. st ........ ps .... ds ........
+  hpm0 after : mode ........ pwr .. st ........ ps .... ds ........
+  hpm1 before: (the same)
+  hpm1 after : (the same)
+  usb0 dsts,dctl,gctl: ........ ........ ........  phy +0,+4,+8: ........ ........ ........
+  usb1 dsts,dctl,gctl: (the same)
+  p0 a000: ........ ........ ........ ........ ........ ........ ........ ........
+  (8 lines for each of the planes p0 to p3: +0xa000, +0xa020, to +0xa0e0, 8 words a line)
+  dcs dc4: (8 words: +0xdc4 of the DCS blocks 0 to 7)
+  dcs dbc: (8 words: +0xdbc of the DCS blocks 0 to 7)
+  end of page
+  ```
+
+  A plane's word is at `0x2_0000_0000 + plane × 0x40000 + offset`, a DCS
+  word at `0x2_0020_0000 + block × 0x40000 + offset`: the addresses of
+  `mccplanes.py --dcs`. The `usb` lines are the DWC3's device status,
+  device control and global control, and the first three words of the
+  USB 2.0 PHY.
+- **P3. It writes no register, and it shows no identity value.** Each
+  word of the memory controller, of the DWC3 and of the PHY is read
+  under m1n1's exception guard, silent, with a wait for an SError: a
+  word that faults prints `--fault-`. A register of a port controller
+  that cannot be read prints `--`. The five registers of the port
+  controller are state only. The page prints no property of the device
+  tree, and the screen is cleared before it, so that the photo holds
+  the page and nothing of m1n1's earlier text.
+- **P4. Tested in the model, not on a Mac.** The patched build ran on
+  the Apple M1 machine of vmlab-hv on helios (the test
+  `m1n1_prints_its_banner_and_runs_its_proxy_which_reads_and_writes_memory`
+  of `s1_apple`, 1 passed, with the Mach-O of the patched build): the
+  serial log holds the 42 lines and then `Running proxy...`, the first
+  line says `120 columns` (the model's screen is 1024 wide), `pwr` is
+  `03` before and `00` after, the 256 words of the planes read 0, and
+  the DCS words read `0813057f` and `01800180`, the values of the
+  model's row H9. The text on a screen was not looked at: the console
+  that draws it is the tag's own.
+- **P5. The build.** Built on helios, in
+  `/home/vmlab/src/stc/b2737/m1n1-1.9.9`, from the tag's source archive
+  (sha256 `8a0dc272`, the pin of `hv/scripts/asahi-m1n1.sh`) with the
+  patch: `make RELEASE=1 VMLAB_SCREEN=1 USE_CLANG=1 BUILDSTD=1
+  ARCH=aarch64-linux-gnu-`, clang 23.1.4, the Rust toolchain
+  `nightly-2026-07-21`. `build/m1n1.bin` is 3,866,624 bytes, SHA-256
+  `3598a840e4a50cfa10329ac2c4d46fa7388454fa8ba309e73b7dda8e61ce20f4`.
+  **It is not built on zeus:** the card asks for that, and the worker
+  had no lease of zeus. The same build on zeus, in a new folder beside
+  `~/m1n1-2732`:
+
+  ```
+  mkdir ~/m1n1-2737 && cd ~/m1n1-2737
+  git clone --recursive --branch v1.9.9 https://github.com/AsahiLinux/m1n1.git
+  cd m1n1 && git apply <the repo>/hv/scripts/m1n1-screen/vmlab-screen-page.patch
+  RUSTUP_HOME=~/m1n1-2732/rustup CARGO_HOME=~/m1n1-2732/cargo \
+      make RELEASE=1 VMLAB_SCREEN=1 USE_CLANG=1 TOOLCHAIN=/usr/bin/ LLDDIR=/usr/bin/
+  ```
+
+  (*not run*. The two variables name the toolchain of MZ2, whose folder
+  names are an assumption.) **Decided, Q21 = O1** (the overseer, mail
+  1855): the build of helios is the boot object, and the build on zeus
+  is not needed.
+
+### The steps of the next visit (V)
+
+The Mac sat in m1n1 with no network, so the new boot object needed one
+start of macOS 26.6 to reach the Mac (V1 and V2, done), and now needs one
+visit to the stub's Recovery (V3 to V9, the operator's, which the
+overseer gives them). Nothing here changes the startup disk: the stub
+stays it. The photo of V7 goes into card #2730.
+
+- **V1. Start macOS 26.6 once** (the operator). **Done.** Hold the power button 10
+  seconds until the Mac is off. Press and hold it until `Loading startup
+  options`. Select `Macintosh HD` and click `Continue`. Do not hold
+  Option and do not click `Always Use`: the stub must stay the startup
+  disk for V4. Log in. Tell the leader.
+- **V2. Copy the boot object** (the factory). **Done** by the overseer
+  (mail 1855, Q21 = O1), not by this card. `m1n1.bin` of P5, the build
+  of helios, SHA-256
+  `3598a840e4a50cfa10329ac2c4d46fa7388454fa8ba309e73b7dda8e61ce20f4`,
+  is on the Mac in two places, each with its hash checked:
+
+  1. `/Users/Shared/m1n1-screen.bin`, on the Data volume of macOS 26.6.
+  2. `m1n1-screen.bin` at the root of the volume `m1n1 proxy - Data`,
+     the stub's Data volume.
+
+  The stub's System volume `m1n1 proxy` is read-only from macOS, so the
+  copy beside the boot object of S4, which the first text of this step
+  planned with `mount -u -w`, was not made. FileVault is off, so both
+  copies can be read from Recovery without a volume password.
+- **V3. Shut the Mac down** (the operator): Apple menu, Shut Down. Wait
+  25 seconds after the screen goes dark. Leave the charger on, and plug
+  the cable to zeus into the port nearest the hinge.
+- **V4. Into the stub's Recovery.** Press the power button and hold it
+  until `Loading startup options`. Select `Options` and `Continue`. If
+  it asks for a volume or a user, choose `Macintosh HD` and give the
+  password. Open Utilities, Terminal.
+- **V5. Name the new boot object.** In Terminal:
+
+  ```
+  diskutil mount "m1n1 proxy - Data"
+  kmutil configure-boot -c "/Volumes/m1n1 proxy - Data/m1n1-screen.bin" \
+      --raw --entry-point 2048 --lowest-virtual-address 0 \
+      -v "/Volumes/m1n1 proxy"
+  ```
+
+  (*not tested*: the path under which Recovery mounts the stub's Data
+  volume is an assumption. `diskutil mount` prints it, and `ls
+  /Volumes` shows it.) If the file is not there, the second copy of V2
+  is on the Data volume of macOS 26.6: `ls /Volumes` names it (`Data`
+  or `Macintosh HD - Data`), and the `-c` argument is
+  `/Volumes/<that name>/Users/Shared/m1n1-screen.bin`. If the volume
+  `m1n1 proxy` is not under `/Volumes`, run `diskutil mount "m1n1
+  proxy"` first.
+  Give the name and the password
+  when it asks. It is the command of S4 with another file, for the stub
+  only. If `kmutil` says that this is not the paired recoveryOS or not
+  1TR, shut down and do V4 again in one long press. If that fails
+  twice, the stub is not the startup disk (the Recovery of `Options` is
+  the one of the startup disk: *read*, the installer's `step2.sh`):
+  stop and report. In macOS 26.6, `sudo bless --setBoot --mount
+  "/Volumes/m1n1 proxy"`, the installer's own command, makes the stub
+  the startup disk again.
+- **V6. Start the page.** In Terminal: `reboot`. The Mac starts m1n1.
+  Some seconds after its logo the screen clears and shows the page,
+  white text on black, with `end of page` and `Running proxy...` as its last
+  lines.
+- **V7. The photo.** Take one photo of the whole screen, straight on,
+  with no flash and no reflection, and check on the phone that every
+  digit of the first and the last line can be read. If the page is
+  cut off or wraps, take the photo all the same and say so. The page
+  holds offsets and register values only (P3), so the photo may go into
+  a message: put it into a message to the overseer as an image. The
+  worker of #2730 reads the words from it.
+- **V8. A second photo for the cause, if there is time.** The page
+  shows the state with the cable of V3 in the port nearest the hinge.
+  For the other port: hold the power button 10 seconds until the Mac is
+  off, move the cable to the other port and the charger to the first,
+  press the power button, choose nothing (the stub is the startup
+  disk), and take a photo of the new page. Say which photo is which
+  port, and whether zeus showed a device (`ls /dev/ttyACM*`).
+- **V9. Leave the Mac in m1n1, or go back** to macOS 26.6 with S8. The
+  boot object of the stub stays the page build until a later card
+  names another. The undo is unchanged.
+
+### Risks of the page (MR)
+
+- **MR6. The page build has not run on a Mac.** It ran in the model
+  (P4). If the Mac shows no page, m1n1's text, or a black screen, V1
+  brings macOS 26.6 back, and the boot object of S4 (`boot.bin`, in
+  `/Volumes/m1n1 proxy/Finish Installation.app/Contents/Resources`) can
+  be named again with the command of S4.
+- **MR7. The reading has the limit of MR2:** it is the state that iBoot
+  leaves for a boot object that is not a kernel.
+- **MR8. The two reads of the port controllers add I2C traffic before
+  `usb_init()`.** They are reads of five registers, on the bus that
+  `usb_init()` uses right after. If they changed the fault, V8's cable
+  check on zeus would show it.
+- **MR9. A photo can be misread.** 272 words of 8 digits: the worker of
+  #2730 reads each word twice, and a word that cannot be read is asked
+  for again and not guessed.
+
 ## Sources
 
 m1n1 v1.9.9 (T2, MIT), read and built: `Makefile`, `src/main.c`,
@@ -371,3 +667,20 @@ package v0.9.2: `src/main.py`, `src/stub.py`, `src/osinstall.py`,
 `src/step2/step2.sh`, `scripts/bootstrap-prod.sh`, and
 `installer_data.json` of its data repo. Nothing of either is copied but
 the two command lines of S4. No Apple file was downloaded or opened.
+
+For card #2737 (MC6o), read on 2026-12-18 and allowed by the card beside
+the design's list: m1n1 at the tag v1.9.9 and to the main branch at
+`1c6e5d89` (`src/usb.c`, `src/usb_dwc3.c`, `src/usb_dwc3_regs.h`,
+`src/tps6598x.c`, `src/i2c.c`, `src/main.c`, `src/fb.c`,
+`src/display.c`, `src/exception.c`, `src/proxy.c`, `src/firmware.h`,
+`src/memory.c`, `config.h`, `Makefile`, and the log of the 121 commits
+between them), the m1n1 issues #101, #636 and #683, the Asahi
+documentation at `91f1406` (`sw/tethered-boot.md`,
+`sw/tethered-boot-macos-host.md`, `sw/m1n1-user-guide.md`,
+`platform/dev-quickstart.md`, and a search of all pages for firmware
+versions), the Asahi installer's `src/step2/step2.sh` and `src/stub.py`
+on its main branch (MIT), and the Linux driver of the port controller
+in the Asahi tree (`drivers/usb/typec/tipd/core.c` and `tps6598x.h`,
+GPL-2.0: register numbers, bit positions and command names only).
+Nothing is copied but the command line of V5. The patch holds the lines
+of m1n1 v1.9.9 (MIT) that its hunks need as context.
