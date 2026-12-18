@@ -5808,8 +5808,8 @@ fix gives the kernel what a real machine gives it.
   `AppleT8020DART.cpp:2547`, at 64.8 s, right after the kernel reads
   PARAMS1 and PARAMS2 of that DART. Not fixed in this card.
 - **F5. One stop is not in every run**: the bus check of `i2c2` (stop 6
-  below). It came in most runs before the fix of stop 5 and in none of
-  the two long runs after it.
+  below). After the fix of stop 5 it came in run `j2` and not in the
+  two long runs `j3` and `k1`.
 - **F6. With the RAM disk root of #2756** the boot is the same: the
   kernel stops at F4 before it asks for its root. No line of the log
   names `md0`, a root or `IOFindBSDRoot`.
@@ -5821,9 +5821,9 @@ AIC lines unmasked at the stop.
 
 | Stop | What and where | Time | Lines | Fix | Commit |
 |---|---|---|---|---|---|
-| 1 | t8020dart, `dart-disp0` and `dart-dispext0`: "Can't ignore lock validation", line 463. Behind it in scratch runs: `IODART.cpp:469`, and `AppleT8020DART.cpp:2052` "TTBR 0 PA != expected PA" at 9.40 s | 9.46 to 9.64 s | 39 | V3u and V3v, the regions and the DARTs' TTBR 0 (the design below) | `087913b09` |
+| 1 | t8020dart, `dart-disp0` and `dart-dispext0`: "Can't ignore lock validation", line 463. Behind it in scratch runs: `IODART.cpp:469`, and `AppleT8020DART.cpp:2052` "TTBR 0 PA != expected PA" at 9.40 s | 9.46 to 9.64 s | as MC6s | V3u and V3v, the regions and the DARTs' TTBR 0 (the design below) | `087913b09` |
 | 2 | "dart-sio[0]: page size is incorrectly configured", `AppleT8020DART.cpp:2518` | 9.88 s | 53 | A DART at reset at each of the 14 DART nodes of the tree whose master the machine lacks (18 blocks) | `cf3c765b5` |
-| 3 | t8020dart (`dart-sio`): "Unexpected SID 3..0 remap", `t8020dart.c:1951` | 9.51 to 10.13 s | 53 | The four REMAP registers at 0x80 map each stream to itself at reset (m1n1's register list) | `21af469d1` |
+| 3 | t8020dart (`dart-sio`): "Unexpected SID 3..0 remap", `t8020dart.c:1951` | 9.51 to 10.13 s | not noted | The four REMAP registers at 0x80 map each stream to itself at reset (m1n1's register list) | `21af469d1` |
 | 4 | "i2c<n>::_checkBusStatus Bus is still in a bad state", `AppleS5L8940XI2C.cpp:451`, after "_unjamBus ... Bus unjam unsuccessful", for `i2c0` and `i2c3` | 9.3 to 11.4 s | 54 to 58 | The two pins of each I2C bus on `pinctrl_ap` are lines with a pull-up: they read 1 while not an output | `ba273b8ea` |
 | 5 | "dart-apcie0[0]: access region protection is incorrectly configured: EDT config: 0x1, Hardware config: 0x0", `AppleT8020DART.cpp:2538` | 10.5 to 11.05 s | 58 | PARAMS1 bit 31 on the DART of each PCIe port | `638bf2bd4` |
 | 6 (open, not in every run) | "i2c2::_checkBusStatus Bus is still in a bad state ... for device audio-codec-output", `AppleS5L8940XI2C.cpp:451` | 10.8 to 11.4 s | 58 | none | |
@@ -5833,7 +5833,7 @@ At each stop all 8 vCPUs had started. In the long runs 4 of the 8 ran
 more than a few hundred thousand instructions. The scratch runs had the
 watchdog's reset turned off in the scratch build, to read the panic's
 text: the panic path arms the watchdog for 0.25 s. The kernel's own
-pings of the watchdog are four writes at 7.0 s and none after. A panic
+writes to the watchdog are five at 7.0 s and none after (run `j3`). A panic
 sometimes leaves no text in the panic region (6 bytes): the same stop
 then shows only as the trap. One search of this card counted that as a
 pass and named PARAMS1 bit 12 by mistake. A second search by "the run
@@ -5928,9 +5928,8 @@ interrupt read on the J293.
   1 to 4, bits 3 and 4, each alone). What the tree gives `i2c2` against
   `i2c0` and `i2c3` is not read yet.
 - **R2. PARAMS1 bit 31 changes what Linux reads** on the three PCIe
-  DARTs. `apple-dart.c` reads the page shift of PARAMS1 only (W4), and
-  `just ci::check` passes, but the PCIe scenario of the hv gate has not
-  run on this branch.
+  DARTs. `apple-dart.c` reads the page shift of PARAMS1 only (W4). The
+  PCIe scenario of the hv gate has not run on this branch.
 - **R3. The 50 s wait on SPMI** hides how far the kernel gets in a short
   run. With #2755's PMU on the same branch the times of the stops will
   move.
@@ -5951,7 +5950,7 @@ into PARAMS1 and into I2C register reads, the watchdog's reset off).
 | `i8` | `ba273b8ea` | no unjam line. Stop 5 at 10.5 s |
 | `q2` | scratch, PARAMS1 bit 31 on the PCIe DARTs | no stop in 25 s, log to 24.6 s |
 | `q3` | scratch, bit 12 alone | the stop, at 12.1 s |
-| `j2` | `638bf2bd4` before its last change | stop 6 at 10.8 s |
+| `j2` | `638bf2bd4` | stop 6 at 10.8 s |
 | `j3` | `638bf2bd4`, 60 s | no stop, log to 59.7 s, 65 lines |
 | `k1` | `638bf2bd4`, the RAM disk root of #2756, 100 s | stop 7 at 64.8 s, 66 lines, no root line |
 
