@@ -1675,6 +1675,7 @@ fn a_length_that_disagrees_and_a_call_with_no_answer_are_noted_once() {
     );
     ap.set_shmem();
     assert!(noted(&ap).is_empty());
+}
 
 /// P3 of card YC3 (phase macos-m1, MC16, YD7): the second DCP, `dcpext`,
 /// is the same coprocessor with no display. Its RTKit boots by the same
