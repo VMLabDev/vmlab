@@ -4315,7 +4315,7 @@ of `/arm-io/pmgr` (67 properties in the tree) and not of `/chosen` (84).
 The name is in no node of the restore image's tree. The kernel's text
 holds two more names of the form, `tunableh-major-rev` and
 `tunableh-minor-rev`, beside the symbols of a library `tunableh` in its
-link table (`tunableh_init`, `tunableh_apply` and 20 more): the kernel's
+link table (`tunableh_init`, `tunableh_apply` and 19 more): the kernel's
 own table of register settings, chosen by chip, board and revision. With
 the three properties on the node (run b3) line 397 passes, which
 confirms the node, and the driver reaches F6.
@@ -4467,7 +4467,7 @@ What left helios: the places, counts, times and bit numbers above,
 vmlab-hv's own log lines, names of nodes and properties of the tree
 with sizes and the numbers of `reg`, names that the kernel reads
 (properties, classes, bundle identifiers, the symbols of the `tunableh`
-library), the first line of the two panics, and about 900 lines of the
+library), the first line of the two panics, and about 600 lines of the
 kernel's own log with addresses masked and paths cut. Three slips, none
 in a file of the repo: the first 330 of those lines were printed before
 the tool masked dates, with every digit masked but the name of a month

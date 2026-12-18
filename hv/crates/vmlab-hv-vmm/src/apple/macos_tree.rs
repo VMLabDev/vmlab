@@ -36,6 +36,9 @@
 //! 24 MHz reference, the clock that the watchdog, the UARTs and the I2C
 //! buses of the J274's tree name by the clock number 4, which the file of
 //! a restore image leaves out with the five other frequencies of the node.
+//! The rows of V3s (card #2739) are the board and the two halves of the
+//! chip revision on `/arm-io/pmgr`, three names that the 13.5 kext of the
+//! power manager demands and the file lacks, with the tree's own values.
 //!
 //! **The check (V4)** runs on the filled tree, so that a property that
 //! iBoot fills is checked as the fills leave it (MC2, D1). It compares
