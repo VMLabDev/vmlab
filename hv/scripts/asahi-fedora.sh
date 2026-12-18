@@ -37,7 +37,8 @@
 # `install.sh --root` installs it: the binary at
 # /usr/local/lib/vmlab/vmlab-agent and the unit vmlab-agent.service, enabled,
 # the bootstrap's riscv64 drop-in that gives systemd's device jobs
-# five minutes (90-vmlab-device-timeout.conf), and a drop-in that keeps
+# five minutes (90-vmlab-device-timeout.conf), a modprobe rule to load
+# apple_dart before dwc3_apple, and a drop-in that keeps
 # the image's initial-setup on the serial console and off the agent's port
 # (10-vmlab-agent-port.conf, card #1519), all labelled as the image's
 # SELinux policy labels them. It is written with
@@ -148,6 +149,9 @@ if [ -n "$agent" ]; then
 		DefaultTimeoutStartSec=5min
 		EOF
 		etc_t=system_u:object_r:etc_t:s0
+		# Concurrent udev probes can bind DWC3 while its DART is still
+		# registering, triggering a late IOMMU probe warning (#2741).
+		modprobe=/etc/modprobe.d/90-vmlab-dwc3.conf
 		# The image's first-boot setup (initial-setup, text mode) runs on
 		# every tty in /sys/class/tty, the agent's port ttySAC2 among them:
 		# it reads the host's bytes there and writes its menu into the
@@ -182,6 +186,10 @@ if [ -n "$agent" ]; then
 		chmod 0644 /etc/systemd/system.conf.d/90-vmlab-device-timeout.conf
 		setxattr security.selinux $etc_t ${#etc_t} /etc/systemd/system.conf.d
 		setxattr security.selinux $etc_t ${#etc_t} /etc/systemd/system.conf.d/90-vmlab-device-timeout.conf
+		mkdir-p /etc/modprobe.d
+		write $modprobe "softdep dwc3_apple pre: apple_dart\n"
+		chmod 0644 $modprobe
+		setxattr security.selinux $etc_t ${#etc_t} $modprobe
 		mkdir-p /etc/systemd/system/initial-setup.service.d
 		upload "$setup" /etc/systemd/system/initial-setup.service.d/10-vmlab-agent-port.conf
 		chmod 0644 /etc/systemd/system/initial-setup.service.d/10-vmlab-agent-port.conf
