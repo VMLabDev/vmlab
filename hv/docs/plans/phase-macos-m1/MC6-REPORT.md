@@ -3184,3 +3184,128 @@ kernel as it was on 2026-12-18, `arch/arm64/boot/dts/apple/t8103.dtsi`
 of v6.12, and `drivers/media/platform/apple/isp/isp-drv.c`, `isp-cmd.c`
 and `isp-drv.h` of the branch `asahi`. No text outside the design's list
 was read. Nothing was copied.
+
+# MC6l: macOS on the J293 Mac publishes no word of the planes from +0xa000 to +0xa0fc, nothing is filled (Q19 = O1, step 3)
+
+The report of card #2730. The operator's answer to Q19 is O1: read the
+planes of the memory controller from +0xa000 to +0xa0fc on the real M1
+and fill them. The card allows a reading only by a way that changes no
+boot or security setting of the Mac and needs no step at the Mac, and
+says to stop and change no code if there is none. There is none. No code
+of the model changed, no value was filled, the real build was not booted
+again, and the stop of MC6k stands: the assertion on
+`pDSIDLimits_T8103[dsidGroup]`, on the zero at plane 0 +0xa010.
+
+The Mac is the connection `m1`: MacBookPro17,1, board J293, macOS 26.6
+(25G72), the account `vmlab`, read over ssh on 2026-12-18. Nothing was
+changed on it and nothing was installed.
+
+## The result in short
+
+- **F1. No property of the registry holds the words.** `/arm-io/mcc` has
+  9 properties (`device_type`, `compatible`, `IODeviceMemory`,
+  `dcs_num_channels`, `dramcfg-data`, `config-data`, `reg`,
+  `AAPL,phandle`, `name`). `config-data` is 200 bytes: 5 records of 10
+  words of 4 bytes, and no word of it is an offset of the range.
+  `dramcfg-data` is 8 bytes. The driver's entry
+  (`AppleT8103MemCacheController`) has 19 properties: matching keys, the
+  platform action flags and a report legend, no register.
+- **F2. No property anywhere names a DSID limit.** A search of the
+  property names of the planes `IOService`, `IODeviceTree` and `IOPower`
+  for `dsid`, `amcc`, `limit`, `memcache`, `mcc`, `dcs`, `plane`,
+  `aperture`, `tz` and `ctrr` finds the lock block's properties of V3p,
+  `MemCacheState`, `enablePowerGateDCS`, `dcs-tvm`, `mcc-power-gating`,
+  `mcc-configs`, `function-mcc_ctrl` and `function-mcc_dataset`. None
+  holds a word of a plane. A search of every property's data for the
+  offsets 0xa000 and 0xa010 as 4-byte words finds only three properties
+  of other devices, by chance. `/chosen/lock-regs` has the five nodes of
+  V3p and no new one.
+- **F3. `sysctl` has two names of the controller,** `debug.mcc_debug`
+  and `debug.mcc_clampwaycount`. Neither is a register of the range.
+- **F4. The kernel's log of the boot has no value.** The log names, for
+  each of the four planes, three mappings of
+  `AppleT8101PlatformErrorHandler`: `cntrl`, `debug` and `dsid`. Their
+  addresses are printed as `<private>`. One line of the same kext says
+  that a DSID group 65535 is not valid. No line prints a limit.
+- **F5. No other way is open to the account.** macOS has no device for
+  physical memory. System Integrity Protection is on. `sudo` asks for a
+  password, and root would not help: a read of a register needs code in
+  the kernel or below it. The driver has a user client
+  (`AppleMCCUserClient`). It was not tried: no text of the design's list
+  describes its calls, and finding them would need the disassembly of an
+  Apple binary (MD2).
+- **F6. So the question of the card's step 2, whether the published
+  values are iBoot's, does not arise:** macOS publishes none.
+- **F7. One new fact for the layout, from the log (F4): each plane has a
+  mapping that the kext calls `dsid`.** It agrees with MC6k F1 and F4
+  and gives no offset and no size.
+
+## What a reading needs
+
+Each way below needs a decision of the operator and a step at the Mac.
+
+- **O1. m1n1 on the Mac (T2).** m1n1 is installed as the custom boot
+  object of a boot volume. That needs the volume's security policy set
+  to permissive and the command `kmutil configure-boot`, both from the
+  recovery system started by holding the power button (a step at the
+  Mac, with the owner's password). m1n1 then runs right after iBoot, and
+  its proxy over a USB cable to a second machine reads any register.
+  This reads the words as iBoot leaves them, before any kext runs. It
+  can also read the two DCS registers of MC6k F6 as a check against
+  T2's defaults. The macOS volume of the Mac keeps its own policy if
+  m1n1 gets a volume of its own, which is what the Asahi installer
+  (T1) makes.
+- **O2. Code in the running kernel** (a kernel extension of ours that
+  maps the planes). It needs reduced security and the approval of the
+  extension in the recovery system, so the same kind of step at the Mac,
+  and it changes the policy of the macOS volume itself. It reads the
+  words after the kext has run, which may not be iBoot's state.
+- **O3. A scratch answer on helios, never committed** (O4 of MC6k): a
+  scratch build that answers a word that is not 0 at plane 0 +0xa010, to
+  find which other groups the kext reads and where the next stop is. It
+  needs no Mac and gives no value for the repo.
+- **O4. Stop here** until a Mac can be visited.
+
+**Recommended: O1,** on a volume of its own, with one visit. O3 before
+it is worth a card if the visit is costly, because it gives the full
+list of registers to read in that one visit.
+
+## The handling of what was read
+
+The reading used `ioreg`, `sysctl`, `sw_vers`, `csrutil status`, `id`,
+`nvram boot-args` (empty) and `log show` on the Mac. What came into the
+session: property names, the lengths of property values, the values of
+the 9 properties of `/arm-io/mcc` (register tuning words, no identity
+value), the short values of the `mcc` and `dcs` properties named in F2,
+the two `sysctl` values, and lines of the boot's log. The log search was
+written too wide (it matched `DSID` and `MCC` in any message) and
+returned lines of other subsystems beside the kext's, about 60 lines of
+which were shown. None was copied into the repo, and this report takes
+from them only the four facts of F4. No serial number, ECID, MAC address
+or UUID of the machine was read on purpose or is in this report. No file
+was copied from the Mac.
+
+On helios: `git status --porcelain` of the card's checkout was empty and
+`just ci::apple-assets` passed before the work (exit 0, 38 tests). No
+work folder `b2730` was made, no build of the card ran besides the
+checks, and no VM was started.
+
+## The rows (HM4)
+
+No new register, no new row of `M1_ROWS`, no change of the model or of
+DESIGN.md. The CTRR limits stay 0 (Q5).
+
+## Questions for the operator (MC6l)
+
+- **Q20. How to read the DSID limits, now that macOS does not publish
+  them.** O1 to O4 above. Recommended: O1, m1n1 on a volume of its own
+  on the J293 Mac, with a reading of the planes from +0xa000 to +0xa0fc
+  of all four planes and of the two DCS registers.
+- **Q19** stays answered O1 and not yet carried out.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6l)
+
+No text was read for this card besides the report's own earlier
+sections. What O1 says of m1n1's installation is from T1 and T2 as read
+for earlier cards, and was not read again or tried.
