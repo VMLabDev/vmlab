@@ -297,6 +297,7 @@ fn machine(dir: &Dir, share: &Path, initrd: &Path, read_only: bool) -> MachineDe
         machine: Default::default(),
         cpu: Default::default(),
         gic: None,
+        dcp_callbacks: Vec::new(),
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,

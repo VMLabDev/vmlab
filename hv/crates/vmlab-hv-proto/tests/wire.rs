@@ -248,6 +248,7 @@ fn sample_machine() -> MachineDescription {
         machine: Default::default(),
         cpu: Default::default(),
         gic: None,
+        dcp_callbacks: Vec::new(),
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,
@@ -414,6 +415,27 @@ fn firmware_boot_menu_defaults_off_and_can_be_enabled() {
         }
     ));
     assert_eq!(serde_json::to_value(boot).unwrap()["boot_menu"], true);
+}
+
+/// The DCP's callbacks (phase macos-m1, card YC2): absent is the default
+/// and stays off the wire, and a list is the tags in their order.
+#[test]
+fn dcp_callbacks_default_to_none_and_keep_their_order() {
+    let mut description = sample_machine();
+    let mut value = serde_json::to_value(&description).unwrap();
+    assert!(value.get("dcp_callbacks").is_none());
+    assert!(
+        serde_json::from_value::<MachineDescription>(value.clone())
+            .unwrap()
+            .dcp_callbacks
+            .is_empty()
+    );
+    value["dcp_callbacks"] = serde_json::json!(["D111", "D120", "D000"]);
+    let parsed: MachineDescription = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(parsed.dcp_callbacks, ["D111", "D120", "D000"]);
+    description.dcp_callbacks = parsed.dcp_callbacks.clone();
+    assert_eq!(serde_json::to_value(&description).unwrap(), value);
+    round_trip(&description);
 }
 
 #[test]
