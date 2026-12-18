@@ -64,7 +64,9 @@ _start:
     bl field
     adr x0, s_cmdline
     bl puts
-    add x0, x19, #112
+    // The command line where the published kernel's structure has it:
+    // right after the 32-bit length of the tree at +104 (card MC6y).
+    add x0, x19, #108
     bl puts
     bl newline
     adr x0, s_level
