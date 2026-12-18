@@ -6512,3 +6512,174 @@ commit, the worklog or this text:
 - m1n1: `proxyclient/m1n1/hw/dart8110.py`, `hw/dart8020.py`,
   `tgtypes.py`, `hv/__init__.py`.
 - The device tree of the J293, by `ioreg -p IODeviceTree`.
+
+# MC6z: the SPMI controller word, four stops behind it (Y4 to Y8), the cause of the wait after the root mount (Y3, Y9: the AES barrier register, not committed here), and launchd started on the scratch build (MS4), where it dies (Y10)
+
+Card #2778, branch `card-2778`, from `next` at `3ceb93c03`. No value that
+the guest wrote to a device, and no string or byte of an Apple file, is in
+a commit, a test or this text: the tests use numbers of ours, and a fact
+about a write is given as a bit name, an offset or a count. The structural
+numbers that the tests need (an offset, a bit, a line number) have their
+source beside them.
+
+## The result in short
+
+- **Z1. Five stops are fixed**, each in one commit with a test: Y4
+  (`6f668483b`), Y5 (`b64408172`), Y6 (`0285adb9e`), Y7 (`6fc210c22`), Y8
+  (`6def60c62`). The table is in "The stops".
+- **Z2. The wait of Y3 has its cause**, stop Y9: after the barrier
+  interrupt of the AES accelerator the kernel reads +0x30 of that block,
+  and goes on only when it reads the low bits of the BARRIER command that
+  raised the interrupt. The bootstrap thread waits behind that operation.
+  The AES model is in card #2776, which is not in `next`, so the fix is
+  **not a commit of this branch**. It is the design in "Y9" below, tested
+  as a scratch hook.
+- **Z3. MS4 is reached on the scratch build**, not on the committed build.
+  With the fixes of this branch, the tree of #2776, the scratch pass of W3
+  and the scratch register of Y9, the kernel prints the line of
+  `load_init_program` at about 9.6 s of kernel time and starts pid 1,
+  launchd, which returns to EL0.
+- **Z4. Stop Y10 is open**: launchd dies by signal 4 and the kernel panics
+  (`initproc failed to start`) at about 9.9 s. What is known is in "Y10".
+- **Z5. The committed build still stops at W3** at 26 s (MC6x X2). Y4 to
+  Y8 are proven by unit tests and by scratch runs only.
+
+## The stops
+
+Times are of the kernel's clock on the scratch build, RAM disk root, 8
+vCPUs, emulated.
+
+| Stop | Time | What the kernel does | Cause | Fix |
+|---|---|---|---|---|
+| Y4 | 9.2 s (was 65 s) | every SPMI command runs into its timeout, the watchdog driver starts late and the real build resets at 66 s | the kernel unmasks the controller's lines in the seventh word of the interrupt areas, the model had them in the ninth | `CONTROLLER_LINE = 192` in `apple/spmi.rs`: the `interrupts` of the controller nodes of the J274 tree and of the J293 registry start at line 192 |
+| Y5 | about 9 s | one thread reads +0x0 and +0x8 of the second `reg` block of an SPMI controller in a loop (1.4 M reads each second) | no device at the second block: it is a second queue, and the kernel takes replies while its status does not say "receive FIFO empty" | `spmi::SecondQueue`: the status says both FIFOs empty, writes are dropped |
+| Y6 | about 9 s | after its link timeout a thread reads +0x30 of the LTSSM block of PCIe port 1 in a loop | a sweep of the 32 single bits: bit 12 alone ends the loop, and the kernel then logs that the tracer is empty | `pcie::Ltssm` at the `reg` index 7, 12 and 17 of `apcie` |
+| Y7 | 9.0 s | panic: link training timeout of port 1 (the port of the tree's xHCI node) | the link of a port that the tree gives a device stays down | an xHCI with no device behind port 1 (`map::APCIE_XHCI_PORT`) |
+| Y8 | 9.2 s | the same panic for port 2 (the port of the tree's Ethernet node) when the description has no NIC | as Y7 | under a kernel collection the Broadcom function is behind port 2 with no cable |
+| Y3 | 9.65 s | the root is mounted, then no line of launchd and no return to EL0 in 60 s, every vCPU idle | Y9 | Y9 |
+| Y9 | about 9 s | the AES driver acks the barrier interrupt, reads +0x30 once and never writes again | the model has no register at +0x30 | design below, in the file of #2776 |
+| Y10 | 9.9 s | pid 1 dies by signal 4, panic | open | open |
+
+## Y9: the barrier register of the AES accelerator (design)
+
+*Measured* on the scratch build with a hook that prints the offset of each
+access and the opcode of each command, no value:
+
+- The driver runs one operation: SET_KEY with a key of the hardware,
+  SET_IV, CRYPT of one block, BARRIER, GET_IV, BARRIER with the interrupt
+  bit. The model runs all of it and raises the line.
+- The driver reads the interrupt status, acks `FLAG`, reads +0x30 one
+  time, and then nothing in 30 s.
+- With +0x30 reading the low bits of the BARRIER that raised the
+  interrupt, the driver stops the device and starts its next operation,
+  whose barrier has other low bits. With +0x30 held at the first value the
+  second operation stalls in the same way. With a value that matches no
+  barrier the driver reads +0x30 in a loop.
+- With the register latched per barrier (below), the driver ran 24
+  operations in 60 s and the bootstrap thread went on to launchd.
+
+The change, for the branch that has `apple/aes.rs` (#2776 or the card
+after its merge):
+
+1. `pub const BARRIER_TAG: u64 = 0x30;` and a field `barrier_tag: u32` in
+   the state (it is in the snapshot, and a reset clears it).
+2. In `command`, `OP_BARRIER` with `BARRIER_IRQ`: `barrier_tag = first &
+   (BARRIER_IRQ - 1)` before `FLAG` is set.
+3. `read_register(BARRIER_TAG)` gives `barrier_tag`.
+4. A test with a number of ours as the low bits: two barriers, the
+   register reads the bits of the last one that had the interrupt bit, and
+   a barrier without the bit leaves it.
+
+The width of the field is *inferred*: every bit below the interrupt bit.
+m1n1 (`hw/aes.py`) names the interrupt bit of BARRIER and no register at
++0x30.
+
+How the cause was found: a dump of the guest's RAM at 30 s through the
+emulator's own process, a scan for chains of frame records, each return
+address named by the kext it is in and, in the kernel, by the nearest
+exported symbol. No instruction was read. The bootstrap thread sleeps in
+the platform function that `IOSecureBSDRoot` calls (`SecureRootName`,
+XNU `IOKitBSDInit.cpp`), and the start of the AES driver calls the same
+platform kext, which calls back into the crypto family. A chain of a page
+can hold frames of an earlier call, so the chain alone was no proof. The
+proof is the run with the register.
+
+## Y10: launchd dies
+
+Scratch run with a hook that prints the cause of each exception from EL0
+and the call number in x16 (the public tables of XNU):
+
+- Page faults of the loader's own pages, `mprotect` (74), two Mach traps
+  (-28, -26), `thread_selfid` (372), one machine dependent call,
+  `shared_region_check_np` (294).
+- Then one undefined instruction in the loader's image. The word that the
+  emulator names in its warning is a fixed trap word, so the loader stops
+  on purpose. It is not an instruction that the emulator lacks.
+- No `open` comes before the trap, so the loader did not go on to look
+  for a shared cache file.
+- The kernel logs that `vm_shared_region_start_address` failed for pid 1.
+  The J293 logs the same call for its launchd with a result.
+
+Candidates, not tested: what the kernel gives the process at exec (the
+`apple` strings, the commpage, a CPU capability that the loader checks),
+or a result of one of the calls above.
+
+## Risks
+
+- **R1.** #2776 is not in `next`. A merge of it with this branch can
+  conflict in `apple.rs` near `apcie_host` and the idle DARTs, and at the
+  end of this file.
+- **R2.** The SPMI notify line: the Asahi Linux driver
+  (`spmi-apple-controller.c`) and the public pages describe a later
+  generation with other lines. A Linux guest whose tree gives the
+  controller an interrupt sees line 192 now.
+- **R3.** The xHCI behind port 1 is seen by every guest of the `j274`
+  machine, also Linux. Its IDs are those of QEMU's xHCI (mark D), not of
+  the Mac's part.
+- **R4.** The Broadcom function without a cable has a MAC of ours
+  (`UNPLUGGED_ETHERNET_MAC`) and exists only under a kernel collection.
+
+## Slips in the handling of Apple material
+
+Each one stayed in the session of this card. None is in a commit.
+
+- **S1.** Masked kernel log lines of the guest and some reply words of the
+  model were printed in the session during the SPMI work, with register
+  addresses that the kernel used on the PMU.
+- **S2.** A part of the J293's own boot log around its image verifier was
+  printed with a build date and a version in it.
+- **S3.** Two worklog entries of the card name small values of the AES
+  barrier test.
+
+## The runs
+
+Scratch tree: `origin/card-2776` (`795ab127c`) plus the diff of this
+branch plus hooks, built to `b2778/target-s` on helios. Folders under
+`b2778/runs`.
+
+- `y1` to `y13`, `s*`, `sl0` to `sl31`: Y4 to Y8 and the sweep of Y6.
+  `y13`: the RAM dump (removed at the end of the card).
+- `z1`, `z2`: the AES accesses, 40 s and 30 s, no return to EL0.
+- `z31`, `z3100`, `z3101`: three values at +0x30.
+- `z4`: the latched register, 60 s: launchd, then the panic of Y10.
+- `z5`: the exceptions from EL0.
+
+## Questions for the operator (MC6z)
+
+- **Q1.** Y9 belongs to the AES model of #2776. Shall it go into #2776
+  before its merge, or into the next card after the merge?
+- **Q2.** Y10: may the next card read which check of the loader fails, by
+  the loader's public source (dyld is open source) and the calls it makes,
+  with no decode of the binary?
+
+## Sources read (MC6z)
+
+- XNU `xnu-8796.141.3`: `bsd/kern/bsd_init.c`, `bsd/kern/kern_exec.c`,
+  `iokit/bsddev/IOKitBSDInit.cpp`, `bsd/kern/syscalls.master`,
+  `osfmk/kern/syscall_sw.c`.
+- m1n1: `proxyclient/m1n1/hw/spmi1.py`, `hw/aes.py`, `src/pcie.c`.
+- Asahi Linux: the SPMI page of the documentation,
+  `drivers/spmi/spmi-apple-controller.c`.
+- The J274 device tree of the boot set and the registry of the J293
+  (`ioreg`), for the SPMI `interrupts` and `reg` and the `apcie` `reg`
+  indexes.
