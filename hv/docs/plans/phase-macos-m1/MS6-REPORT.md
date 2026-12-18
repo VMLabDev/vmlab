@@ -280,7 +280,8 @@ folder, 2 passed and none skipped):
 The second is the proof of the row. Linux boots to the desktop, sets
 1280x720, and the compositor flips both planes 240 times. The acks in
 the DCP's log, by callback: 1 each for the services, `D121`, `D122`,
-`D574`, `D120`, `D000`, `D576` and the twelve published ones, 2 each for
+`D574`, `D120`, `D000`, `D576` and thirteen of the published ones, 2 each
+for
 `D001`, `D577`, `D563`, `D126`, `D127` and `D128`, and 245 for `D589`.
 `D002` has none there: the desktop never powers the display off.
 
