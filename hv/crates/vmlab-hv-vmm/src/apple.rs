@@ -3760,12 +3760,17 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             // The address filter of the node, at its first block (card
             // #2768): the 13.5 kernel checks the tree's filter data
             // against the count of slices in PARAMS2.
-            if n == 0
-                && let Some((_, slices)) = map::IDLE_DART_FILTER_SLICES
-                    .iter()
-                    .find(|(node, _)| *node == name)
+            // Each DART of such a node says the lock of CONFIG (card
+            // #2775): the kernel compares it with the lock of the filter,
+            // and wants the DARTs of one node to agree.
+            if let Some((_, slices)) = map::IDLE_DART_FILTER_SLICES
+                .iter()
+                .find(|(node, _)| *node == name)
             {
-                dart.set_filter_slices(*slices);
+                dart.set_lock();
+                if n == 0 {
+                    dart.set_filter_slices(*slices);
+                }
             }
             let dart = Arc::new(Mutex::new(dart));
             place(*base, dart::SIZE, dart.clone())?;

@@ -14,7 +14,7 @@
 //! | Offset | Register |
 //! |---|---|
 //! | `0x000` | PARAMS1: the page shift in bits 27 to 24 (14, a 16K page); bit 31, access region protection, on the DARTs that have it (card #2757, TR: the bit that the macOS 13.5 kernel compares with the tree's `dart-options`, found by a search over the register's bits, in no source read) |
-//! | `0x004` | PARAMS2: bit 0, bypass supported; bits 15 to 8, the count of slices of the address filter (the DAPF), on the DARTs that have one (card #2768: the place of `NUM_APFS` in the register with the bypass bit of the T8110's DART in m1n1's `proxyclient/m1n1/hw/dart8110.py`, confirmed for this DART by a run: the macOS 13.5 kernel panics when the tree's `filter-data-instance-0` has more entries than this count; mark TR) |
+//! | `0x004` | PARAMS2: bit 0, bypass supported; bits 15 to 8, the count of slices of the address filter (the DAPF), on the DARTs that have one (card #2768: the place of `NUM_APFS` in the register with the bypass bit of the T8110's DART in m1n1's `proxyclient/m1n1/hw/dart8110.py`, confirmed for this DART by a run: the macOS 13.5 kernel panics when the tree's `filter-data-instance-0` has more entries than this count; mark TR); bit 1, the DART has the lock of CONFIG, on each DART of a node that has a filter (card #2775, TR: found by a search over the register's bits, in no source read. With the bit the 13.5 kernel reads CONFIG and compares its lock with the lock of the filter, bit 0 of `0x0f0`, `DAPF_LOCK` of m1n1's `hw/dart8020.py`; without it the kernel holds the DART for one with no lock and panics on a DART with a filter, and it panics when the DARTs of one node differ in it. The lock itself is on every DART of the model; which other DARTs of a real T8103 say the bit is not known) |
 //! | `0x020` | STREAM_COMMAND: bit 20 invalidates the TLB of the selected streams, bit 2 busy |
 //! | `0x034` | STREAM_SELECT: a bit for each of the 16 streams |
 //! | `0x040` | ERROR: bit 31 the flag, bits 27 to 24 the stream, bits 11 to 0 the code; a write of 1 clears |
@@ -121,6 +121,7 @@ pub mod reg {
 pub const PARAMS1_PAGE_SHIFT: u32 = 24;
 pub const PARAMS1_ACCESS_REGION_PROTECTION: u32 = 1 << 31;
 pub const PARAMS2_BYPASS: u32 = 1 << 0;
+pub const PARAMS2_LOCK: u32 = 1 << 1;
 pub const PARAMS2_FILTER_SLICES_SHIFT: u32 = 8;
 pub const COMMAND_BUSY: u32 = 1 << 2;
 pub const COMMAND_INVALIDATE: u32 = 1 << 20;
@@ -233,6 +234,8 @@ pub struct Dart {
     access_region_protection: bool,
     /// The slices of the address filter that PARAMS2 says (card #2768).
     filter_slices: u8,
+    /// Whether PARAMS2 says the lock of CONFIG (card #2775).
+    lock: bool,
     config: u32,
     enabled: u32,
     select: u32,
@@ -273,6 +276,7 @@ impl Dart {
             bypass,
             access_region_protection: false,
             filter_slices: 0,
+            lock: false,
             config: 0,
             enabled: 0,
             select: 0,
@@ -302,6 +306,16 @@ impl Dart {
     /// count"). The model filters nothing (mark D).
     pub fn set_filter_slices(&mut self, slices: u8) {
         self.filter_slices = slices;
+    }
+
+    /// A DART whose PARAMS2 says that it has the lock of CONFIG (card
+    /// #2775). On a DART with an address filter the macOS 13.5 kernel
+    /// compares that lock with the lock of the filter (`0x0f0`, which
+    /// reads 0: not locked, as CONFIG at reset), and without the bit it
+    /// panics ("DART lock (-1) != APF lock (0)"). It also wants the same
+    /// of every DART of the node ("inconsistent lock state").
+    pub fn set_lock(&mut self) {
+        self.lock = true;
     }
 
     /// The streams that the boot stage leaves translating (card Z24, I9):
@@ -470,7 +484,8 @@ impl Dart {
             }
             reg::PARAMS2 => {
                 let bypass = if self.bypass { PARAMS2_BYPASS } else { 0 };
-                bypass | u32::from(self.filter_slices) << PARAMS2_FILTER_SLICES_SHIFT
+                let lock = if self.lock { PARAMS2_LOCK } else { 0 };
+                bypass | lock | u32::from(self.filter_slices) << PARAMS2_FILTER_SLICES_SHIFT
             }
             // The command completes at once: busy reads 0.
             reg::STREAM_COMMAND => 0,

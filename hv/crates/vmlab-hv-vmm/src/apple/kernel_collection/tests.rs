@@ -1055,9 +1055,19 @@ fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
                 .iter()
                 .find(|(node, _)| *node == name && *base == bases[0])
                 .map_or(0, |(_, slices)| u32::from(*slices));
+            // The lock of CONFIG, on every block of those nodes (card
+            // #2775).
+            let lock = if map::IDLE_DART_FILTER_SLICES
+                .iter()
+                .any(|(node, _)| *node == name)
+            {
+                dart::PARAMS2_LOCK
+            } else {
+                0
+            };
             assert_eq!(
                 read32(base + dart::reg::PARAMS2),
-                dart::PARAMS2_BYPASS | slices << dart::PARAMS2_FILTER_SLICES_SHIFT,
+                dart::PARAMS2_BYPASS | lock | slices << dart::PARAMS2_FILTER_SLICES_SHIFT,
                 "{name}"
             );
             assert_eq!(read32(base + dart::reg::STREAMS_ENABLE), 0, "{name}");

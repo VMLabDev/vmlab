@@ -714,3 +714,29 @@ fn params2_says_the_slices_of_the_address_filter_only_on_a_dart_that_has_one() {
     rig.dart.set_filter_slices(1);
     assert_eq!(rig.read(reg::PARAMS2), 1 << PARAMS2_FILTER_SLICES_SHIFT);
 }
+
+/// Card #2775: PARAMS2 says the lock of CONFIG on a DART that is told so,
+/// and the two locks that the macOS 13.5 kernel compares on a DART with an
+/// address filter are equal at reset.
+#[test]
+fn params2_says_the_lock_of_config_only_on_a_dart_that_is_told_so() {
+    let mut rig = Rig::new(true);
+    assert_eq!(rig.read(reg::PARAMS2) & PARAMS2_LOCK, 0);
+    rig.dart.set_lock();
+    rig.dart.set_filter_slices(2);
+    let params2 = PARAMS2_BYPASS | PARAMS2_LOCK | 2 << PARAMS2_FILTER_SLICES_SHIFT;
+    assert_eq!(rig.read(reg::PARAMS2), params2);
+    // CONFIG not locked, and the lock of the filter (0xf0) reading 0.
+    assert_eq!(rig.read(reg::CONFIG) & CONFIG_LOCK, 0);
+    assert_eq!(rig.read(0xf0) & 1, 0);
+    // A reset keeps what the DART is, and the lock is the software's.
+    rig.write(reg::CONFIG, CONFIG_LOCK);
+    assert_eq!(rig.read(reg::CONFIG) & CONFIG_LOCK, CONFIG_LOCK);
+    rig.dart.reset().unwrap();
+    assert_eq!(rig.read(reg::PARAMS2), params2);
+    assert_eq!(rig.read(reg::CONFIG) & CONFIG_LOCK, 0);
+    // The bit without a filter and without bypass.
+    let mut rig = Rig::new(false);
+    rig.dart.set_lock();
+    assert_eq!(rig.read(reg::PARAMS2), PARAMS2_LOCK);
+}
