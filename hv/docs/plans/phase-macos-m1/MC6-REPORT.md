@@ -4782,7 +4782,7 @@ What left helios: the places, counts, times, offsets and classes above,
 our own made-up values, names of properties and classes that the kernel
 reads, the first line of the two panics with addresses masked, numbers
 below 65 that a register holds at a trigger (a pass number, counts),
-about 40 lines of the kernel's own log with every number masked, and
+about 20 lines of the kernel's own log with every number masked, and
 vmlab-hv's own log lines. Two slips, none in a file of the repo. The
 tool `panic.py` of `b2739` was run once without a limit and printed the
 whole panic text of run e1 into the session, 111 lines: the kernel's
