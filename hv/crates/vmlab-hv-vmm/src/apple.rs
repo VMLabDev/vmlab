@@ -3235,6 +3235,13 @@ fn apcie_host(
             pcie::PORT_SIZE,
             region(pcie::Block::Port(port)),
         )?;
+        // The port's LTSSM block (card #2778, MC6z): its debug tracer is
+        // done and empty.
+        place(
+            map::APCIE_LTSSM[port],
+            pcie::LTSSM_SIZE,
+            Arc::new(Mutex::new(pcie::Ltssm)),
+        )?;
     }
     place(
         map::APCIE_MMIO64,
