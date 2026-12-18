@@ -5156,3 +5156,305 @@ found. T4, the Asahi fork of Linux at `asahi-7.3.4-2`:
 `xnu-8796.141.3`: `osfmk/arm64/start.s`, `osfmk/arm64/machine_routines.c`,
 `osfmk/arm64/cpu.c`, `osfmk/arm/cpu_common.c`. The J293's device tree by
 `ioreg`. No text outside the design's list and the card's.
+
+# MC6u: the boot stage loads the restore RAM disk as root when the boot set names one (B6a, MN19), ready for when the kernel asks for its root (beside #2754)
+
+The report of card #2756. The operator ordered a second macOS card
+beside #2754 on the next known blocker. When #2754 gets the kernel past
+the power manager and what follows, the kernel will look for its root
+device. The boot stage loaded no RAM disk, and no disk is composed for
+the model yet (B6b). This card makes the RAM disk root of B6a something
+that a boot can choose, tests it on made-up files, and boots the 13.5
+image with and without it. The kernel does not reach its root today, so
+this card has no trace of the kernel at that step.
+
+Every *measured* fact is from helios on 2026-12-18, as the account vmlab,
+by the checklist F5, in the work folder `b2756`, with the boot set and
+the description of MC6 (copied on helios from `b2755/set`) and two more
+files of the same restore image.
+
+By V6 and MD10 this section holds names, sizes, counts, offsets, times
+and lines of the kernel's own output. No Apple binary was disassembled or
+changed (MD2, MD3). What the kernel does with a RAM disk is from the open
+XNU source (T3) alone.
+
+## The result in short
+
+- **F1. What the kernel needs for a RAM disk root is three things**, all
+  from T3: a region of RAM between the end of its image and
+  `top_of_kernel_data`, the entry `RAMDisk` of `/chosen/memory-map` that
+  names it, and `rd=md0` on the command line. The table below.
+- **F2. The trust cache of a RAM disk root is the RAM disk's own**, as
+  module 0 of the trust cache region, in place of the one of the system
+  volume (B1). The restore image names it beside the RAM disk.
+- **F3. The 13.5 restore image boots its RAM disk with the files that the
+  boot set already has.** For the J274 the manifest names the same kernel
+  file, device tree and SEP firmware for a restore boot as for a normal
+  one (*measured*, by the names of the manifest's keys). Only the RAM
+  disk and its trust cache are new.
+- **F4. The setting.** `root_ramdisk` of the boot `apple_kernel_collection`
+  in vmlab-hv's machine description, with the two files `image` and
+  `trust_cache`. Without it, the default, the boot is the one of before
+  this card: no region, no entry, no argument, the trust cache of the
+  system volume.
+- **F5. The two boots.** Without the setting the 13.5 boot stops where it
+  stops on `next`. With it the region is in RAM and equal to the image,
+  the tree names it, the boot arguments carry `rd=md0`, the kernel loads
+  the RAM disk's trust cache as module 0, and the boot stops at the same
+  place. See "The runs".
+- **F6. With the current branch of #2754 the boot gets further, and still
+  not to the root.** See "The scratch runs".
+
+## What the boot stage must place
+
+By T3 (`xnu-8796.141.3`), read for facts only.
+
+| Part | What the kernel does | What the stage places |
+|---|---|---|
+| The region | `IOFindBSDRoot` (`iokit/bsddev/IOKitBSDInit.cpp`) makes one memory device from the entry, once. It turns the physical address into a virtual one with the kernel's static mapping. `arm_vm_init.c` maps what lies between the end of the kernel image and `top_of_kernel_data` readable and writable, and names it in two comments: the device tree, a RAM disk if present, the boot arguments | The image after the SEP firmware and before the boot arguments, on a 16K page, below `top_of_kernel_data` |
+| The entry | The property `RAMDisk` of `/chosen/memory-map`: two words of pointer size, the physical address and the size. The kernel shifts both right by 12: the device is counted in units of 4096 bytes, with sectors of 512 bytes. A size above 2^32 units is a stop | `RAMDisk`, two 64-bit words like the other entries, the size the image's. An image that is no multiple of 4096 bytes above 0 is refused: the kernel would cut its end |
+| The boot arguments | `rd` (or `rootdev` when there is no `rd`) must be `md` and one hexadecimal digit, three characters. The kernel then takes that memory device as its root. When the device was not made, it stops: "specified root memory device ... has not been configured". The first device made is `md0` | `rd=md0` on the command line, added when the description's command line names no `rd`. A command line with another `rd` is refused |
+| The trust cache | `load_static_trust_cache` (MC6d, K1 to K6): module 0 of the region is the static trust cache, and its loader is not published (MU13) | The trust cache of the RAM disk as module 0, behind the table of MC6d. The one of the system volume is not loaded |
+
+Three more facts of T3 that the design asked about:
+
+- **The root on a RAM disk skips the seal.** `bsd_init.c` asks the file
+  system of the root to authenticate it only when `rd` does not start
+  with `md0` (BD3, as the design says).
+- **The kernel checks nothing of the image itself at this step.** The
+  open code makes the device and hands it to the mount of the root. What
+  the file system of the root checks of the image is in its driver, which
+  is not published.
+- **Without `rd=md0` the entry is harmless.** The kernel makes the memory
+  device and then looks for its root as it would without one.
+
+**What iBoot does, by the public texts.** T1 ("Apple Silicon Boot Flow",
+`docs/fw/boot.md`) names the memory map and the trust cache and says
+nothing of a RAM disk. T2: m1n1's loader (`proxyclient/m1n1/hv/__init__.py`)
+loads no RAM disk and writes no `RAMDisk` entry. So the place of the
+region, after the SEP firmware, is ours, inside the range that T3 names.
+Where iBoot puts it is not in a text we have read.
+
+## The files of 13.5 (*measured*: names, sizes, counts)
+
+The manifest of the restore image, the entry of the J274 with the
+behaviour "Erase", by the names of its keys:
+
+| Key of the manifest | File | What it is |
+|---|---|---|
+| `RestoreRamDisk` | `096-63036-083.dmg`, 165,675,035 bytes | An Image4 payload of the type `rdsk`. Its payload is 165,675,008 bytes (`0x9e00000`, 158 MiB, a multiple of 4096), not packed, and starts as an APFS container starts: no partition table, no disk image wrapper |
+| `RestoreTrustCache` | `Firmware/096-63036-083.dmg.trustcache`, 9,507 bytes | An Image4 payload of the type `rtsc`. Its payload of 9,484 bytes is exactly one module of version 1: the header of 24 bytes and 430 entries of 22 bytes |
+| `RestoreKernelCache`, `RestoreDeviceTree`, `RestoreSEP` | the same three files as `KernelCache`, `DeviceTree` and `SEP` | The boot set of MC6 |
+
+The entry with the behaviour "Update" names another RAM disk of the same
+size and a trust cache of its own (`096-63048-082.dmg`). This card uses
+the one of "Erase". The image also holds a recovery system
+(`022-15462-082.dmg`, with `Ap,BaseSystemTrustCache`), which is a disk
+image of 1.8 GB and not the RAM disk of B6a.
+
+So the trust cache region of a RAM disk boot is the table of 8 bytes and
+that module: 9,492 bytes (`0x2514`).
+
+## The change
+
+- **The description** (`vmlab-hv-proto`, `machine.rs`): the boot
+  `apple_kernel_collection` takes `root_ramdisk`, a record of `image` and
+  `trust_cache`. It is absent by default and is not written when absent,
+  so a description of before this card reads and writes as before.
+- **The reader** (`vmlab_hv_firmware::apple::boot_set::ramdisk`): the
+  payload of the container, packed with LZFSE or not (L2a), at most 1
+  GiB, a multiple of 4096 bytes above 0. A pure function of its bytes
+  (ADR-0003). The fuzz body of the boot set runs it on hostile input.
+- **The stage** (`kernel_collection::stage`): one more input, the RAM
+  disk, empty for none. With one: the region, the entry `RAMDisk`, and
+  the command line of `ramdisk_cmdline`. With none, each value of the
+  layout is the one of before.
+- **The loader** (`apple.rs`): with the setting it reads the image and
+  the RAM disk's trust cache and hands the stage that trust cache.
+  Validation names a missing file by `root_ramdisk image` or
+  `root_ramdisk trust_cache`, refuses a command line with another `rd`,
+  and counts the added argument against the command line's 607 bytes.
+- **The main crate** (`src/labd/hypervisor/vmlab_hv/describe.rs`): the
+  two places that write the boot name `root_ramdisk: None`. vmlab offers
+  no way to set it yet: a lab's `macos-m1` machine boots as before.
+
+**The shared files with #2754.** `/chosen` and `macos_tree.rs` are not
+touched: the entry is written by the stage's own memory map code, which
+already wrote the five others. `apple.rs` gets the setting in validation
+and in the loader of the boot set, about 50 lines, none near the reset
+address or the power manager. `kernel_collection/tests.rs` gets tests
+that #2754's branch merges with by itself (see "The scratch runs").
+
+Tests, on made-up files with no byte of an Apple file:
+
+- 3 in `vmlab-hv-firmware/src/apple/boot_set/tests.rs`: the image is the
+  payload of its container, packed or not. An image that the kernel
+  would cut, and a file that is no container, are refused. An image past
+  the limit is refused.
+- 3 in `vmlab-hv-vmm/src/apple/kernel_collection/tests.rs`. The region:
+  on a page after the SEP firmware, whole, below `top_of_kernel_data`,
+  over no other load. The entry, read back from the tree: two 64-bit
+  words. The boot arguments, in the value and in the bytes loaded:
+  `-v rd=md0`. The trust cache that matches: module 0 of the region is
+  the module handed with the RAM disk. The same boot with no RAM disk
+  has no region, no entry and no argument. The command line: added once,
+  kept when named, refused with another root. The setting: the default
+  loads the trust cache of the system volume and nothing of a RAM disk;
+  with it the image and its trust cache are loaded and the one of the
+  system volume is not; the machine assembles; each refusal of
+  validation.
+- The test of the layout without a RAM disk now also holds the command
+  line as the description gave it.
+
+## The runs
+
+Boots of the description of MC6 with 8 CPUs, 8 GiB and the stop mode on,
+on the release build of `c7ed4e6c7` (the code of this card), in `b2756`.
+
+| Run | Setting | Result |
+|---|---|---|
+| a1 | none, as today | The panic of MC6r's next stop: `AppleT8103PMGR::getTunedDVMRWeightType`, line 355. The trap at 8.9 s of host time. 456 lines of the kernel's log, the last at 8.756 s. vCPU 1 to 7 at 0 instructions. The memory map: 5 entries, `TrustCache` of `0x505b8` bytes, the boot arguments at `0x80723c000` |
+| a2 | none | The same panic. 523 lines, the last at 12.375 s (helios was building at the time) |
+| r1 | `root_ramdisk` | The same panic. The trap at 9.2 s. 504 lines, the last at 8.778 s. vCPU 1 to 7 at 0 instructions |
+| r2 | `root_ramdisk` | The same panic. 510 lines, the last at 9.000 s. The checks of the region below |
+
+So the boot of today has no new earlier stop (MC6t's run t1: the same
+panic, 509 lines, 7.827 s), and the boot with the RAM disk stops at the
+same place as the boot without.
+
+vmlab-hv's own log of r1 and r2:
+
+```
+apple: memory-map DeviceTree at 0x801000000, 0x48000 bytes
+apple: memory-map TrustCache at 0x801048000, 0x2514 bytes
+apple: memory-map Kernel-mach_header at 0x80104c000, 0x0 bytes
+apple: memory-map SEPFW at 0x806c04000, 0x5e48ee bytes
+apple: memory-map RAMDisk at 0x8071ec000, 0x9e00000 bytes
+apple: memory-map BootArgs at 0x810fec000, 0x4000 bytes
+```
+
+What r2 checked in the guest's RAM at the stop, through the debug
+interface:
+
+- The first, the middle and the last MiB of the region at `0x8071ec000`
+  equal the same parts of the image's payload, by digest.
+- The command line in the boot arguments' page is `-v serial=3 rd=md0`.
+- The kernel's log has the three trust cache lines of MC6d, once each:
+  `attempting to load 1 external trust cache modules`, `loaded external
+  trust cache module: 0`, `completed loading external trust cache
+  modules`. So the unpublished loader of K6 takes the RAM disk's module
+  of version 1 as module 0, as it took the system volume's of version 2.
+  Whether it checks more than the format stays MU13.
+- No line of the kernel's log names `md0` or a root. The kernel does not
+  reach `IOFindBSDRoot` before the panic.
+
+The kernel image moved down by `0x50000` in the runs with the RAM disk,
+because the trust cache region is smaller, and the kernel's first free
+page moved up by 158 MiB. Neither changed where the boot stops.
+
+## The scratch runs: with the current branch of #2754
+
+The card allows one try, never committed: a detached worktree under
+`b2756/src` of this card's commit `c7ed4e6c7` with the branch of #2754
+merged in (`81a90495f`), built once and removed. One file did not merge
+by itself, `apple.rs`, at the reset address of the CPUs: that conflict is
+between #2754 and #2755 (MC6t), which is in `next`, and not with this
+card. The scratch build took #2754's side there, with one line fixed by
+hand. The diff of that line is kept as `b2756/scratch.diff` (13 lines).
+
+| Run | Setting | Result |
+|---|---|---|
+| s1 | none | Past the power manager. A panic of the DART's driver on CPU 3, `t8020dart`, "Can't ignore lock validation", for `dart-disp0`. 570 lines of the kernel's log, the last at 11.334 s. The other CPUs run. 49 lines of the AIC unmasked |
+| s2 | `root_ramdisk` | The same panic, for `dart-dispext0`. 571 lines, the last at 10.975 s. 50 lines unmasked. The memory map as in r1 and r2. The three trust cache lines, once each |
+
+So with #2754's work the kernel gets about 60 lines further and stops in
+the DART's driver, with or without the RAM disk. No line of its log names
+`md0` or a root: **the root step is not reached yet**, and how far it
+gets cannot be recorded today. The RAM disk changes nothing before it.
+
+## The rows (HM4)
+
+No new register row and no new TR part: this card adds no device. The
+facts of the region, the entry and the argument are T3. Ours in it:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The region lies after the SEP firmware, before the boot arguments | ours, inside the range T3 names | a kernel that expects the RAM disk at a place relative to another region: a stop at the mount with the device made |
+| The entry's size is the image's, not rounded to a 16K page | T3: the kernel counts 4096-byte units | a device that is shorter or longer than the container expects |
+| The trust cache of the RAM disk replaces the one of the system volume | B1, and the manifest's own pairing of the two files | a program of the RAM disk that the kernel refuses to run, or a later step that expects the system volume's module too |
+| `rd=md0` alone is added | T3 | the installer system expects more arguments of a restore boot, which no text we have read lists |
+
+## Risks
+
+- **R1. The mount is not tested.** Everything up to the entry is tested
+  and measured. Whether the 13.5 kernel mounts this image as its root is
+  open until a boot reaches `IOFindBSDRoot`. The image is a bare APFS
+  container, and the kext that mounts it is not published.
+- **R2. The installer system is not a normal system** (B6a). Its first
+  process expects a restore: a host on USB (B6c). MS4's pass line is the
+  first user process, not a usable system. What that process does next
+  is for MS4 to report (MU21 too).
+- **R3. `apple.rs` is shared with #2754.** This card's lines there merge
+  with #2754's branch by themselves (the scratch build). The conflict in
+  that file that #2754 will meet is with MC6t, not with this card.
+- **R4. RAM.** The RAM disk costs its size in guest RAM, 158 MiB for
+  13.5, and one copy of it in vmlab-hv while the stage runs. A machine
+  whose RAM cannot hold the boot set and the RAM disk below the panic
+  region is refused by the layout, by name.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work (38 tests). Both are
+checked again after the last commit, with the result in the card's
+report beside `just ci::check`. After the runs the scratch worktree and
+the builds under `b2756` are removed, and no `vmlab-hv` of the work
+folder runs. The six files of the boot set (the four of MC6, the RAM
+disk and its trust cache, mode 0400, in a folder of mode 0700), the runs
+with their dumps, the tools and the scratch diff stay under
+`/home/vmlab/src/stc/b2756`. The two new files were taken from the
+restore image in `/home/vmlab/apple-assets` on helios and went nowhere
+else.
+
+The tools are those of `b2755` and two additions: `klines.py` (the three
+trust cache lines of the kernel's log, taken only when a line is exactly
+one of the three forms with its printed number and holds no `%`, and
+counts of lines that name a memory device or a root) and a check in
+`mboot.py` that compares three parts of the region in the guest's RAM
+with the image by digest and prints the command line of the boot
+arguments, which is ours.
+
+What left helios: the names of the manifest's keys and of the files, the
+sizes and counts above, vmlab-hv's own log lines, the counts and times
+of the runs, the first line of each panic with its address masked, the
+three trust cache lines that MC6d quoted, and three results of a digest
+comparison. No byte, string or listing of the RAM disk or of its trust
+cache was printed. No identity value was read.
+
+## Questions for the operator (MC6u)
+
+- **Q29. Where the setting is offered.** It is in vmlab-hv's machine
+  description only. A lab's `macos-m1` machine cannot choose it: the
+  template's boot set (`template/macos.rs`) takes four files, not six.
+  Recommended: leave it so until a boot reaches the root step, then let
+  MC11 (MS4) decide whether the template build takes the two files or
+  the composed disk of B6b comes first.
+- **Q30. The order of #2754 and this card on `next`.** They merge with
+  each other without a conflict. No decision is needed. It is named
+  because the card asked to say what is shared.
+
+## Sources read (MC6u)
+
+`DESIGN.md` (S6 B1 and B6a, L2, V3a, MS4, MN19, BD3) and `MC6-REPORT.md`
+(MC6d, MC6t) of this repo, the code of the boot stage
+(`kernel_collection.rs`, `boot_set.rs`, `im4p.rs`, `trust_cache.rs`,
+`apple.rs`). T3, the XNU source at `xnu-8796.141.3`, for facts only:
+`iokit/bsddev/IOKitBSDInit.cpp` (`IOFindBSDRoot`, `IORamDiskBSDRoot`),
+`bsd/dev/memdev.c` (`mdevadd`, `mdevlookup`), `bsd/kern/bsd_init.c`
+(`bsd_rooted_ramdisk` and the root's authentication),
+`osfmk/arm64/arm_vm_init.c` (the range between the kernel image and
+`top_of_kernel_data`) and `bsd/kern/kern_trustcache.c`. T2, m1n1:
+`proxyclient/m1n1/hv/__init__.py` (no RAM disk in its loader). T1:
+`docs/fw/boot.md` as MC6d cites it (nothing of a RAM disk). The manifest
+of the 13.5 restore image on helios, by the names of its keys and files.
+Nothing was copied.
