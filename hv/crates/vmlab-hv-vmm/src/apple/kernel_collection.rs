@@ -57,7 +57,10 @@
 //!
 //! **The boot arguments (L2e)** are those of `asahi:V1`: revision 2 with a
 //! command line of 608 bytes, as the published kernel's structure has them
-//! (T3). `phys_base` is the base of RAM, and `mem_size` runs to the
+//! (T3). The command line is where the kernel's structure has it, right
+//! after the length of the tree (`BootArgs::encode_for_kernel`, card MC6y),
+//! not at the 8-aligned place of m1n1's: a kernel handed that one reads an
+//! empty command line and takes no `rd`. `phys_base` is the base of RAM, and `mem_size` runs to the
 //! panic region right below the framebuffer at the top of RAM (V3o). `virt_base` is
 //! [`KVA_BASE`] plus the slide plus the offset of `phys_base` in a 32 MiB
 //! block, so that a physical address and its virtual address agree in
@@ -301,7 +304,8 @@ pub fn stage(
     if !ramdisk.is_empty() {
         loads.push((ramdisk_at, ramdisk.to_vec()));
     }
-    loads.push((boot_args_at, args.encode()?));
+    // The kernel's layout, not m1n1's: the command line at +108 (MC6y).
+    loads.push((boot_args_at, args.encode_for_kernel()?));
     loads.extend(iboot.loads(ram));
     Ok(Stage {
         loads,
