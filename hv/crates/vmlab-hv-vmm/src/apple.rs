@@ -546,6 +546,11 @@ pub mod map {
         ("apciec0", 0x3_b000_0000, 0x3_a100_0000),
         ("apciec1", 0x5_3000_0000, 0x5_2100_0000),
     ];
+    /// The idle DARTs whose PARAMS1 says access region protection (card
+    /// #2768, MC6w): the tree's `dart-options` of the two asks for it, as
+    /// on the DARTs of the PCIe ports (card #2757), and the 13.5 kernel
+    /// compares the two.
+    pub const IDLE_DART_PROTECTED: [&str; 2] = ["dart-apciec0", "dart-apciec1"];
     /// The idle DARTs with an address filter (card #2768, MC6w): the name
     /// of the node and the count of slices that PARAMS2 of its first block
     /// says. The count is the entries of `filter-data-instance-0` of the
@@ -3749,6 +3754,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 shared: line.clone(),
                 bit: 1 << n,
             }));
+            if map::IDLE_DART_PROTECTED.contains(&name) {
+                dart.set_access_region_protection();
+            }
             // The address filter of the node, at its first block (card
             // #2768): the 13.5 kernel checks the tree's filter data
             // against the count of slices in PARAMS2.
