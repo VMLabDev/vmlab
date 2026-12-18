@@ -42,8 +42,8 @@
 //! The rows of V3t (card #2744) are four tables of operating points on
 //! `/arm-io/pmgr` that the same kext demands and the file lacks,
 //! [`VOLTAGE_STATES`]: the frequencies of the two CPU clusters from T4,
-//! voltages of ours, and one empty entry for each of the two tables that
-//! no public text describes.
+//! voltages of ours, and the form and the counts of the entries as read
+//! on the J293 (card #2754).
 //!
 //! **The check (V4)** runs on the filled tree, so that a property that
 //! iBoot fills is checked as the fills leave it (MC2, D1). It compares
@@ -602,82 +602,115 @@ pub const FILLS: &[Fill] = &[
     ),
 ];
 
-/// One table of operating points of V3t: the property of `/arm-io/pmgr`
-/// and the frequency of each entry in MHz.
+/// One table of operating points of V3t: the property of `/arm-io/pmgr`,
+/// the form of its entries and the frequency of each entry in MHz.
 #[derive(Clone, Copy, Debug)]
 pub struct VoltageStates {
     pub name: &'static str,
-    /// The frequency of each entry in MHz, lowest first. A frequency of 0
-    /// is an entry of two zero words: no operating point.
+    pub form: VoltageForm,
+    /// The frequency of each entry in MHz, lowest first. Under
+    /// [`VoltageForm::Level`] it only gives the voltage of the entry.
     pub mhz: &'static [u32],
+}
+
+/// What the two 32-bit words of an entry of a table of V3t hold. The
+/// forms are read on the J293 (card #2754): the tree of a MacBookPro17,1
+/// after iBoot, by `ioreg -p IODeviceTree` under macOS, as the form and
+/// the count of the entries of each table and the frequencies. No voltage
+/// of that Mac is here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoltageForm {
+    /// The period of the frequency, 65 536 000 divided by the MHz and
+    /// rounded down, and then a voltage in mV: the tables of the two CPU
+    /// clusters.
+    Period,
+    /// The frequency in Hz, and then a word of all ones: table 8.
+    Hertz,
+    /// The number 1, and then a voltage in mV: table 11.
+    Level,
 }
 
 /// The tables of operating points of V3t on the node of the power manager,
 /// in the order in which the 13.5 kext asks for them.
 ///
-/// **The form** of a table is a list of entries of two 32-bit words, a
-/// frequency in Hz and then a voltage in mV. It is **E** for the pair and
-/// the units and **TR** for the property: T2, m1n1 v1.9.9, reads every
-/// `voltage-states*` as a list of 32-bit integers
-/// (`proxyclient/m1n1/adt.py`) and an entry of the tree's operating points
-/// as `struct perf_state { u32 freq; u32 volt; }`, with the frequency in Hz
-/// and the voltage in mV (`src/kboot_gpu.c`). The trace of card #2744: the
-/// kext takes tables of that form, reads the second word of the first
-/// entry, and then the first word of every entry, 8 bytes apart. A table
-/// of no entry makes it fault, so each table has at least one.
+/// **The form** of a table is a list of entries of two 32-bit words
+/// ([`VoltageForm`]), **read on the J293** (card #2754): the tables 1 and
+/// 5 hold a period and a voltage, 5 and 15 entries; table 8 holds 12
+/// frequencies in Hz, each with a word of all ones; table 11 holds 3
+/// entries of the number 1 and a voltage. Card #2744 had taken T2's `struct
+/// perf_state` (a frequency in Hz and a voltage) for all four: the kext
+/// reads the second word of the first entry and the first word of every
+/// entry and accepts either form (a trace), and a table of no entry makes
+/// it fault.
 ///
 /// **The frequencies of the tables 1 and 5** are **E**: the operating
 /// points of the E cluster and of the P cluster of T4, Linux's
 /// `t8103.dtsi` (`opp-table-0` and `opp-table-1`, `opp-hz`), which m1n1's
-/// `proxyclient/experiments/cpu_pstates.py` lists too. That table 1 is the
-/// E cluster and table 5 the P cluster is **D**: no listed text says it,
-/// and the order of the kext's requests is the only hint.
+/// `proxyclient/experiments/cpu_pstates.py` lists too. The periods read on
+/// the J293 are those of the same 5 and 15 frequencies, which also shows
+/// that table 1 is the E cluster and table 5 the P cluster.
+///
+/// **The frequencies of table 8** are **read on the J293**: 12 values
+/// from 432 MHz to 1464 MHz. No listed text says which domain they are.
 ///
 /// **The voltages** are **D, ours**: [`voltage_of_ours`], a rule made for
 /// this model. No listed text gives a voltage of a CPU operating point,
 /// and a voltage of a real chip is a calibration of that chip, which this
 /// model does not carry (V6, MD10). The emulated CPU has no voltage, and
-/// the trace shows the kext takes these values (and zeros as well).
-///
-/// **The tables 8 and 11** are **D**: one entry of two zero words each. No
-/// listed text says which domain they belong to or what they hold. The
-/// kext demands that they exist and takes this entry.
+/// the trace shows the kext takes these values (and zeros as well). For
+/// table 11 the three voltages are those of the rule for 800, 1600 and
+/// 2400 MHz, numbers of ours that name no frequency.
 pub const VOLTAGE_STATES: [VoltageStates; 4] = [
     VoltageStates {
         name: "voltage-states1",
+        form: VoltageForm::Period,
         mhz: &[600, 972, 1332, 1704, 2064],
     },
     VoltageStates {
         name: "voltage-states5",
+        form: VoltageForm::Period,
         mhz: &[
             600, 828, 1056, 1284, 1500, 1728, 1956, 2184, 2388, 2592, 2772, 2988, 3096, 3144, 3204,
         ],
     },
     VoltageStates {
         name: "voltage-states8",
-        mhz: &[0],
+        form: VoltageForm::Hertz,
+        mhz: &[
+            432, 492, 552, 684, 804, 888, 996, 1164, 1236, 1320, 1380, 1464,
+        ],
     },
     VoltageStates {
         name: "voltage-states11",
-        mhz: &[0],
+        form: VoltageForm::Level,
+        mhz: &[800, 1600, 2400],
     },
 ];
 
-/// The voltage in mV that V3t writes beside a frequency in MHz: 500 mV and
-/// 1 mV for every 8 MHz, rounded down, and 0 for no operating point. A
-/// rule of ours (mark D): it rises with the frequency and is the value of
-/// no chip.
-pub const fn voltage_of_ours(mhz: u32) -> u32 {
-    if mhz == 0 { 0 } else { 500 + mhz / 8 }
+/// The period that a table of the form [`VoltageForm::Period`] holds for
+/// a frequency in MHz.
+pub const fn period_of(mhz: u32) -> u32 {
+    65_536_000 / mhz
 }
 
-/// The bytes of a table of V3t: for each entry the frequency in Hz and the
-/// voltage of [`voltage_of_ours`] in mV, as 32-bit integers.
+/// The voltage in mV that V3t writes beside a frequency in MHz: 500 mV and
+/// 1 mV for every 8 MHz, rounded down. A rule of ours (mark D): it rises
+/// with the frequency and is the value of no chip.
+pub const fn voltage_of_ours(mhz: u32) -> u32 {
+    500 + mhz / 8
+}
+
+/// The bytes of a table of V3t: the two 32-bit words of each entry in the
+/// table's form.
 pub fn voltage_states(table: &VoltageStates) -> Vec<u8> {
     table
         .mhz
         .iter()
-        .flat_map(|mhz| [mhz * 1_000_000, voltage_of_ours(*mhz)])
+        .flat_map(|mhz| match table.form {
+            VoltageForm::Period => [period_of(*mhz), voltage_of_ours(*mhz)],
+            VoltageForm::Hertz => [mhz * 1_000_000, u32::MAX],
+            VoltageForm::Level => [1, voltage_of_ours(*mhz)],
+        })
         .flat_map(u32::to_le_bytes)
         .collect()
 }
