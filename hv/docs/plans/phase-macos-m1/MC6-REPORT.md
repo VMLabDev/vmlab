@@ -6136,12 +6136,13 @@ the DART, once each: +0x0 (PARAMS1) and +0x8.
   (`sid-count` 16, `sids` of 4 bytes) in a scratch run the check passes,
   and the kernel goes on to W4. With `sid-count` 16 and `sids` of 8 bytes
   it panics at 5.9 s ("AppleT8020DART.cpp:903: REQUIRE failed").
-- **W4, Linux.** `drivers/iommu/apple-dart.c` has a second form of the
-  T8020 DART for these two, `apple,t8103-usb4-dart`: 64 streams, TTBRs
-  from 0x400. Its author wrote that the PARAMS registers do not tell the
-  two forms apart (the cover letter of the patch series "Apple M1
-  USB4/Thunderbolt DART support"), which is why Linux has a compatible of
-  its own for it.
+- **Linux (the source W4).** `drivers/iommu/apple-dart.c` has a second
+  form of the T8020 DART for these two, `apple,t8103-usb4-dart`: 64
+  streams, TTBRs from 0x400. Linux picks it by the compatible of its own
+  tree and reads nothing of the DART to tell the two forms apart. The
+  patch that added it says: used for the two USB4/Thunderbolt PCIe
+  controllers, 64 streams instead of 16, a slightly different MMIO
+  layout.
 
 So the kernel holds this DART for one of 16 streams, by something that is
 neither a single bit of the two registers nor the two tree values tried.
@@ -6149,7 +6150,7 @@ The likely place is the value of +0x8 as a whole (an identifier that a
 table of the driver maps to a count), which a search cannot find: 65536
 values, 50 s each. A reading of +0x8 of `dart-apciec0` on a real M1 would
 settle it (Q33). The model's DART also has the layout of 16 streams only:
-with 64, the TTBRs move to 0x400 (W4 of the texts), which is a change of
+with 64, the TTBRs move to 0x400 (Linux), which is a change of
 `dart.rs` for the card that fixes W3.
 
 ## Other findings
@@ -6274,6 +6275,7 @@ No root was used on either machine.
   The first commit of W0 (`834163484`) holds, in its test, a register
   number, a count and a mask as the kernel wrote them. The test now uses
   made-up numbers; the earlier commit stays in the history of the branch.
+  One worklog entry of the card names the bits of that mask.
 
 ## Questions for the operator (MC6w)
 
@@ -6296,7 +6298,7 @@ of the filter data and the DARTs that have one),
 `proxyclient/m1n1/hw/dart8020.py`, `hw/dart8110.py` (`NUM_APFS`, the
 names of the parameter registers), `hw/i2c.py` (`MCNT`, `MRF`). W4, Linux
 v6.18: `drivers/iommu/apple-dart.c` (the two forms of the T8020 DART),
-and the cover letter of the patch series "Apple M1 USB4/Thunderbolt DART
-support". The PCI Express base specification, for the type 1 header and
+and the patch series "Apple M1 USB4/Thunderbolt DART support" (the commit
+message of its DART patch). The PCI Express base specification, for the type 1 header and
 the capabilities. The tree and the registry of the J293 by `ioreg`.
 Nothing was copied.
