@@ -3278,3 +3278,173 @@ listing that showed identifiers in the worker's session.
 T2, m1n1 v1.9.9, and the Asahi installer at `0259acb983e7` (MIT, not in
 the design's list): the files that `M1N1-SETUP.md` names. Nothing was
 copied but the two command lines of S4.
+
+# MC6n: the DCS registers `DRAMCFG0` and `DRAMCFG1` answer m1n1's default values, and the boot stops where it did (MC6k F6)
+
+The report of card #2736. It models the two registers of MC6k F6 and
+nothing else of the memory controller. The register of the DSID limits
+(Q19) is not touched: its value waits for the reading of the J293 Mac
+(card #2730). Every *measured* fact is from helios on 2026-12-18, as the
+account vmlab, by the checklist F5, in the work folder `b2736`, with the
+boot set and the description of MC6 (copied on helios from `b2728/set`)
+and the release build of the card's commit `206e44491`.
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, whether
+a loaded word is zero, and the kernel's own panic line with every address
+left out. The two values that it names are m1n1's own constants (T2,
+MIT), and no value of the guest. No Apple binary was disassembled or
+changed (MD2, MD3), and no word of the guest's code was read.
+
+## The result in short
+
+- **F1. The model answers the 16 reads.** `DRAMCFG0` at +0xdc4 and
+  `DRAMCFG1` at +0xdbc of each of the 8 DCS blocks read the default
+  values of m1n1 v1.9.9, marked TR
+  (`vmlab_hv_devices::apple::amcc::M1_DCS`, row H9 of `DESIGN.md`).
+- **F2. The kext reads them as before.** In every run: `DRAMCFG0`, then
+  `DRAMCFG1`, of block 0 to block 7, 16 reads of 4 bytes on vCPU 0, from
+  the same two callers as in MC6k, each now not 0. It writes neither
+  register.
+- **F3. Nothing else changes before the assertion, and the boot stops at
+  it.** The read helper still runs 17 times, the 17th read is plane 0
+  +0xa010, it is 0, and the panic is the DSID limits assertion of MC6j
+  F7 in all five runs. No new offset of the memory controller is
+  accessed.
+- **F4. T2 does not say that the registers are read-only, and no code of
+  the tag uses them.** MC6k wrote "a default value and a fast value that
+  m1n1 can write". The tag v1.9.9 only defines the four values: no
+  function of it reads or writes either register. So that a real M1
+  holds the default values after iBoot is an inference from the name
+  "default", and the mark is TR.
+
+## What the texts say of the DCS blocks of the T8103
+
+| Fact | Value | Source |
+|---|---|---|
+| The base | `reg` 2 of `/arm-io/mcc`. T2 reads it from the tree and gives no number. `0x2_0020_0000` is the place of the traced reads | T2 `src/mcc.c` (`mcc_init_t8103`), MC6j and MC6k (the trace) |
+| The stride | 0x40000 | T2 `src/mcc.c` (`T8103_DCS_STRIDE`) |
+| The count | the tree's property `dcs_num_channels`. T2 gives no number for the T8103. 8 is the count of blocks that the kext reads | T2 `src/mcc.c`, MC6k (the trace) |
+| `DRAMCFG0` | +0xdc4, default `0x0813057f`, fast `0x133` | T2 `src/mcc.c` (`T8103_DCC_DRAMCFG0` and its two values) |
+| `DRAMCFG1` | +0xdbc, default `0x01800180`, fast `0x55555340` | T2 `src/mcc.c` (`T8103_DCC_DRAMCFG1` and its two values) |
+| Read-only or not | not said. The fast values suggest that the registers can be written. No code of the tag writes or reads them | T2, a search of the whole tag |
+| The same pair in each block | not said | |
+
+T2's `src/startup.c` uses `dcs_num_channels` for another chip (the T8012),
+as a count of memory channels. T1 at `91f1406b` has no page of the memory
+controller (MC6k). T3 has no file of the kext (MC6k). No other text was
+needed, and none outside the design's list was read.
+
+## The change
+
+- **The registers.** `amcc::M1_DCS` is the layout: the base, 8 blocks,
+  the stride, and the two registers with T2's default values.
+  `amcc::DramCfg` is one register: it reads its value, drops a write as
+  the address did with no device, and logs its first read and its first
+  write. It has no state, so nothing is snapshotted or reset.
+- **Only the two words of each block are decoded.** The machine places
+  16 devices of 4 bytes (`apple.rs`). Every other address of the DCS
+  blocks stays with no device: it reads 0, drops a write, and the machine
+  logs it with the tree's node (HM2). The 16 are placed after the devices
+  that a guest uses often, because the bus searches in the order of
+  placement.
+- **The rows.** H9 of `DESIGN.md`, and the module text of `amcc.rs`, name
+  the source and the mark.
+- **Tests** (`amcc/tests.rs`): each block's two registers at their
+  addresses on a made-up layout. A write is dropped, and an access past
+  the word reads 0 there. The 16 reads of `M1_DCS` give T2's values at
+  the 16 addresses of the trace, before and after a write.
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs and the stop
+mode on, on the release build of `206e44491`, paused after the panic's
+trap (MC6j F8).
+
+| Run | Trace | Result |
+|---|---|---|
+| n1 | none | the assertion at 4.837 s, cpu 0, caller `Kernel text exec base + 0x170004c`, 85 threads. 16 first reads of the DCS registers, in the order `DRAMCFG0`, `DRAMCFG1` of block 0 to 7. No write. 9 first accesses with no device, none in the memory controller's ranges |
+| n2 | `at=__TEXT_EXEC+0x16f0828,count=400,blocks=12,loads=24,stores=4` | 17 matches, all on vCPU 0: 8 from `+0x16effb8` with DCS +0xdc4 of block 0 to 7, 8 from `+0x16effcc` with DCS +0xdbc, 1 from `+0x16f4030` with plane 0 +0xa010. The loads of the DCS registers that the rings hold (14 of the 16) are not 0. The panic's first line is the assertion |
+| n3 | `at=__TEXT_EXEC+0x1700014,blocks=30000,loads=200000,stores=40000` | 261 pages mapped, 9 of a device. 17 loads from a device page and no store to one: the 16 DCS loads at `+0x16f0828`, not 0, from 18,639 to 18,573 blocks before the cold path, and plane 0 +0xa010, 0, 3 blocks before it |
+| n4 | as n3 | 188 pages mapped, 9 of a device. The same 17 loads, the DCS loads from 11,828 to 11,762 blocks before the cold path. The panic's first line is the assertion |
+| n5 | none | the assertion at 7.886 s, 205 threads. The same 16 first reads, no write. 20 first accesses with no device, none in the memory controller's ranges |
+
+What the runs say against MC6k:
+
+- **The reads.** The same 16 addresses, the same order, the same two
+  callers, the same helper, vCPU 0. The only difference is the value.
+- **Between the reads and the assertion.** The 16 loads span 66 blocks in
+  n3 and in n4, as in run m1 of MC6k (11,645 to 11,579): the code that
+  reads them takes the same path with the values as with 0. The distance
+  from the last DCS load to the cold path differs between n3 and n4 on
+  the same build (18,573 and 11,762, against 11,579 in m1), so it varies
+  from run to run and says nothing of the values. No store to a device
+  page is in the rings, the helper runs 17 times and not more, and the
+  device's log has no first access of the memory controller that MC6k
+  did not have.
+- **The stop.** The assertion of MC6j F7, in every run, on cpu 0, from
+  the same caller. The kernel time (4.837 s and 7.886 s) and the count of
+  threads vary with the order in which the kernel's threads start the
+  drivers, as MC6j saw (5.460 s to 9.225 s).
+- **The first accesses with no device.** Run m4 of MC6k had 27, 8 of them
+  the pages of the DCS blocks. Those 8 are gone, as they have a device
+  now. n5 has 20 and n1 has 9, with the earlier stop.
+
+## The rows (HM4)
+
+No new row of `M1_ROWS`. One device part:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| `DRAMCFG0` and `DRAMCFG1` read T2's default values in each of the 8 blocks | TR: the offsets and the count measured, the names and the values T2's, that a real M1 holds them an inference | the reading of the J293 Mac with `mccplanes.py --dcs` (`M1N1-SETUP.md`), which reads these 16 words |
+| A write of them is dropped | TR: no trace has a write | a trace with a write. The device logs the first one |
+
+## Risks
+
+- **R1. The values may not be what iBoot leaves.** If the real words
+  differ, a later check of the kext or of the error handler could take
+  another path than on a Mac. No such check is seen up to the assertion.
+  The reading at the visit to the Mac settles it.
+- **R2. The reading under m1n1 has the limit of MR2** (`M1N1-SETUP.md`):
+  it is the state for a boot object that is not a kernel.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty at
+its start, and `just ci::apple-assets` passed there before the work
+(exit 0, 38 tests, at `e76bb60d1`). Both are checked again after the last
+commit, with the result in the card's report beside `just ci::check`.
+After the last run the build under `b2736/target` is removed and no
+`vmlab-hv` of the work folder runs. The four files of the boot set (mode
+0400, in a folder of mode 0700), the runs with their page maps, and the
+tools stay under `/home/vmlab/src/stc/b2736`.
+
+The tools are those of `b2728` and one new one: `dcs.py` (of the model's
+log: the lines of the DCS registers by name and block, and the count of
+first accesses with no device by range). They print a place, a size, a
+count, and whether a value is 0.
+
+What left helios: offsets against `__TEXT_EXEC`, counts and sizes of
+loads, whether a loaded word is zero, numbers below 0x10000 of registers
+at the helper's matches, the places of the memory controller above,
+counts of mapped pages, vmlab-hv's own log lines (the first read of each
+DCS register, the first access of plane 0 +0xa010, the SEP's one
+message), kernel times, thread counts, the name of the last started
+kext, and the panic's first line with every address and the path of
+Apple's build root left out. No value of a register, of a property or of
+the guest's memory left helios, and no string of an Apple file. The page
+maps hold virtual addresses of the guest and stay in the runs.
+
+## Questions for the operator (MC6n)
+
+- Nothing new. **Q19** stays as MC6k and MC6m leave it: the reading of
+  the J293 Mac, which with `--dcs` also checks the two values of this
+  card.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6n)
+
+T2, m1n1 v1.9.9: `src/mcc.c`, the lines of `src/startup.c` that use
+`dcs_num_channels`, and a search of the whole tag for the two register
+names and for the DCS fields. `MC6-REPORT.md` (MC6j, MC6k, MC6m) and
+`M1N1-SETUP.md` of this repo. No text outside the design's list was read.
+Nothing was copied but the six numbers of the table above.

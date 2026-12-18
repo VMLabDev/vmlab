@@ -154,3 +154,98 @@ fn a_snapshot_keeps_the_registers_and_the_lock() {
     });
     assert!(other.restore_state(&saved).is_err());
 }
+
+/// Made-up DCS blocks: three blocks 0x1000 apart, two registers at offsets
+/// and with values of our own.
+const DCS: DcsLayout = DcsLayout {
+    phys_addr: 0x3_0010_0000,
+    block_count: 3,
+    block_stride: 0x1000,
+    dramcfg0: Field {
+        offset: 0x1c4,
+        mask: 0xffff_ffff,
+        value: 0x1122_3344,
+    },
+    dramcfg1: Field {
+        offset: 0x1bc,
+        mask: 0xffff_ffff,
+        value: 0x5566_7788,
+    },
+};
+
+fn word(register: &mut DramCfg) -> u32 {
+    let mut data = [0; 4];
+    register.read(0, &mut data);
+    u32::from_le_bytes(data)
+}
+
+#[test]
+fn each_dcs_block_has_its_two_registers_at_their_addresses() {
+    let registers = DCS.registers();
+    let addresses: Vec<u64> = registers.iter().map(|(address, _)| *address).collect();
+    assert_eq!(
+        addresses,
+        [
+            0x3_0010_01c4,
+            0x3_0010_01bc,
+            0x3_0010_11c4,
+            0x3_0010_11bc,
+            0x3_0010_21c4,
+            0x3_0010_21bc,
+        ]
+    );
+    for (index, (_, mut register)) in registers.into_iter().enumerate() {
+        let value = if index % 2 == 0 {
+            0x1122_3344
+        } else {
+            0x5566_7788
+        };
+        assert_eq!(word(&mut register), value);
+    }
+}
+
+#[test]
+fn a_dcs_register_drops_a_write_and_reads_zero_past_its_word() {
+    let (_, mut register) = DCS.registers().remove(0);
+    register.write(0, &0xffff_ffffu32.to_le_bytes());
+    register.write(1, &[0]);
+    assert_eq!(word(&mut register), 0x1122_3344);
+    // Parts of the word, by byte.
+    let mut data = [0xaa; 2];
+    register.read(1, &mut data);
+    assert_eq!(data, [0x33, 0x22]);
+    // An access that runs past the word: zeros there.
+    let mut data = [0xaa; 8];
+    register.read(0, &mut data);
+    assert_eq!(u64::from_le_bytes(data), 0x1122_3344);
+    let mut data = [0xaa; 4];
+    register.read(2, &mut data);
+    assert_eq!(data, [0x22, 0x11, 0, 0]);
+}
+
+/// The 16 reads of the 13.5 kext (MC6k F6): `DRAMCFG0`, then `DRAMCFG1`,
+/// of each of the 8 blocks of the T8103, with the default values of m1n1
+/// v1.9.9 (T2, `src/mcc.c`).
+#[test]
+fn the_sixteen_reads_of_the_m1_give_the_default_values_of_m1n1() {
+    let mut registers = M1_DCS.registers();
+    assert_eq!(registers.len(), 16);
+    for block in 0..8u64 {
+        let base = 0x2_0020_0000 + block * 0x4_0000;
+        let (address, register) = &mut registers[2 * block as usize];
+        assert_eq!(*address, base + 0xdc4);
+        assert_eq!(word(register), 0x0813_057f);
+        let (address, register) = &mut registers[2 * block as usize + 1];
+        assert_eq!(*address, base + 0xdbc);
+        assert_eq!(word(register), 0x0180_0180);
+    }
+    // The blocks are past the lock block's aperture, and end below the
+    // next device range.
+    assert!(M1_DCS.phys_addr >= M1.aperture_phys_addr + u64::from(M1.aperture_size));
+    // A write changes nothing, as with no device there.
+    for (_, register) in &mut registers {
+        register.write(0, &0x133u32.to_le_bytes());
+    }
+    assert_eq!(word(&mut registers[0].1), 0x0813_057f);
+    assert_eq!(word(&mut registers[1].1), 0x0180_0180);
+}

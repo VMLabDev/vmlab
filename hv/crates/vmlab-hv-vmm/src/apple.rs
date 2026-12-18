@@ -167,6 +167,12 @@
 //! that the boot stage writes into `/chosen/lock-regs/amcc` (V3p): the
 //! reading of a real M1. Our own tree of the m1n1 path does not name it.
 //!
+//! Card #2736 (phase macos-m1, MC6n) places the two DRAM configuration
+//! registers of each of the 8 DCS blocks of the memory controller
+//! (`amcc::M1_DCS`, `reg` 2 of `/arm-io/mcc`): 16 words of 4 bytes that
+//! read the default values of m1n1 v1.9.9 (TR). Nothing else of the DCS
+//! blocks is decoded.
+//!
 //! Card #2723 (phase macos-m1, MC6i, Q14 = O1) places the SEP's block
 //! (`vmlab_hv_devices::apple::sep`) at the first range of `/arm-io/sep`:
 //! the mailbox and a boot ROM endpoint that answers one request. V4 checks
@@ -3394,6 +3400,15 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             map::ANS_IRQ
         );
         files.push(nvme);
+    }
+
+    // The two DRAM configuration registers of each DCS block of the memory
+    // controller (card #2736, MC6n): 16 words, with the default values of
+    // m1n1 (TR). The rest of the DCS blocks has no device. They are placed
+    // after the devices that a guest uses often: the bus searches in the
+    // order of placement.
+    for (address, register) in amcc::M1_DCS.registers() {
+        place(address, amcc::DramCfg::SIZE, Arc::new(Mutex::new(register)))?;
     }
 
     let pci_root = Arc::new(Mutex::new(PciRoot::virt(0)));
