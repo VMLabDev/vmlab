@@ -220,6 +220,7 @@ pub(crate) fn container(
         rtc_base,
         floppy: None,
         balloon: None,
+        apple_dcp_endpoints: Vec::new(),
     })
 }
 
@@ -895,6 +896,7 @@ pub(crate) fn vm(
         rtc_base: rtc_base("vm", name, &resolved.rtc_base)?,
         floppy: paths.floppy.clone(),
         balloon,
+        apple_dcp_endpoints: Vec::new(),
     })
 }
 
@@ -1150,6 +1152,7 @@ fn virt(
         rtc_base: rtc_base("vm", name, &resolved.rtc_base)?,
         floppy: None,
         balloon: None,
+        apple_dcp_endpoints: Vec::new(),
     })
 }
 
@@ -1356,6 +1359,7 @@ fn riscv_virt(
         rtc_base: rtc_base("vm", name, &resolved.rtc_base)?,
         floppy: None,
         balloon: None,
+        apple_dcp_endpoints: Vec::new(),
     })
 }
 
@@ -1649,6 +1653,7 @@ fn board_machine(
         rtc_base: None,
         floppy: None,
         balloon: None,
+        apple_dcp_endpoints: Vec::new(),
     })
 }
 

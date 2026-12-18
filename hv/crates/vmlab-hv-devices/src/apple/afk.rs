@@ -6,7 +6,11 @@
 //! (`edid.rs`). Card Z29 adds a third on `0x23`: `disp0-service`, the
 //! display interface that m1n1 speaks before Linux (`disp0.rs`, I12),
 //! held by m1n1's side of AFK (W2, `src/afk.c`), which is the driver's in
-//! every part the model reads.
+//! every part the model reads. Card YC4 of phase macos-m1 adds the other
+//! eleven EPIC endpoints that m1n1's tracer names for a DCP (YD2 of that
+//! phase's design), each when the machine description lists it
+//! ([`Service::Unserved`]): AFK starts, the service is announced, and
+//! every command gets the EPIC error.
 //!
 //! Sources: W5 at `asahi-7.3.4-2`, `drivers/gpu/drm/apple/afk.c` and
 //! `afk.h` (the message types in bits 63 to 48, `GETBUF` and the fields of
@@ -21,8 +25,12 @@
 //! EDID, its request and its answer), `dcp.c` (`dcp_start`: the two
 //! endpoints and their waits of one second each) and `iomfb.c`
 //! (`dcp_get_modes`, which asks for the EDID). Read for facts under D3,
-//! nothing copied. Where the driver does not say what the firmware does,
-//! the choice below is ours (mark D).
+//! nothing copied. For card YC4, T2 of phase macos-m1: m1n1 v1.9.9,
+//! `proxyclient/hv/trace_dcp.py` (the number and the name of each endpoint
+//! of a DCP, the name of the service that the tracer looks for on six of
+//! them, and that it finds a service by the `EPICName` of its announce,
+//! else by the announce's name). Where the driver does not say what the
+//! firmware does, the choice below is ours (mark D).
 //!
 //! The conversation. The AP starts the endpoint and sends `INIT`. The DCP
 //! answers `INIT_ACK` and asks for a buffer with `GETBUF`; the AP answers
@@ -45,6 +53,7 @@ pub mod edid;
 use crate::apple::iomfb::dict::{self, Value};
 use crate::apple::iomfb::{DmaRead, Iomfb};
 use crate::apple::rtkit::{Dma, Rtkit};
+use vmlab_hv_proto::machine::AppleDcpEndpoint;
 
 /// The system endpoint.
 pub const SYSTEM_ENDPOINT: u8 = 0x20;
@@ -174,6 +183,35 @@ pub enum Service {
     DpAv,
     /// m1n1's display interface on `0x23` (card Z29, `disp0.rs`).
     Disp0,
+    /// An endpoint the model has no service for (phase macos-m1, card
+    /// YC4): it starts, announces its service, and answers every command
+    /// with [`UNSUPPORTED`].
+    Unserved(AppleDcpEndpoint),
+}
+
+/// The name of the service that m1n1's tracer looks for on an endpoint
+/// the model does not serve, where it names one. On the others it takes
+/// the service by the name of the endpoint.
+pub fn unserved_service(endpoint: AppleDcpEndpoint) -> Option<&'static str> {
+    match endpoint {
+        AppleDcpEndpoint::Dpavctrl => Some("dcpav-controller-epic"),
+        AppleDcpEndpoint::Dpdev => Some("dcpdp-device-epic"),
+        AppleDcpEndpoint::Av => Some("dcpav-audio-interface-epic"),
+        AppleDcpEndpoint::Dptxport => Some("dcpdptx-port-epic"),
+        AppleDcpEndpoint::Hdcp => Some("dcpdptx-hdcp-auth-session"),
+        AppleDcpEndpoint::Test
+        | AppleDcpEndpoint::Dcpexpert
+        | AppleDcpEndpoint::DcpavPower
+        | AppleDcpEndpoint::Dpsac
+        | AppleDcpEndpoint::CbApToDcpService
+        | AppleDcpEndpoint::Remotealloc => None,
+    }
+}
+
+/// The provider class of an endpoint the model does not serve, which a
+/// client only logs (mark D, as [`DPAV_CLASS`]).
+pub fn unserved_class(endpoint: AppleDcpEndpoint) -> String {
+    format!("vmlab-hv,{}", endpoint.name())
 }
 
 impl Service {
@@ -182,25 +220,44 @@ impl Service {
             Service::System => SYSTEM_ENDPOINT,
             Service::DpAv => DPAV_ENDPOINT,
             Service::Disp0 => disp0::ENDPOINT,
+            Service::Unserved(endpoint) => endpoint.number(),
+        }
+    }
+
+    /// The name of the service in the log.
+    pub fn label(self) -> &'static str {
+        match self {
+            Service::System => "system",
+            Service::DpAv => "DP-AV",
+            Service::Disp0 => "disp0",
+            Service::Unserved(endpoint) => endpoint.name(),
         }
     }
 
     /// The payload of its announce: a name of 32 bytes, and for the DP-AV
     /// service the properties the driver matches it by. m1n1 matches
     /// `disp0-service` by the name when no properties come (mark D: no
-    /// properties).
+    /// properties). An endpoint the model does not serve (card YC4)
+    /// announces the service m1n1's tracer looks for there, with the
+    /// properties it finds it by, at unit 0; where the tracer names no
+    /// service, the name is the endpoint's and no properties come (mark
+    /// D: what the firmware announces there is in no text).
     pub fn announce(self) -> Vec<u8> {
-        let name = match self {
-            Service::System => SYSTEM_NAME,
-            Service::DpAv => DPAV_NAME,
-            Service::Disp0 => disp0::NAME,
+        let (name, class) = match self {
+            Service::System => (SYSTEM_NAME, None),
+            Service::DpAv => (DPAV_NAME, Some(DPAV_CLASS.to_owned())),
+            Service::Disp0 => (disp0::NAME, None),
+            Service::Unserved(endpoint) => match unserved_service(endpoint) {
+                Some(name) => (name, Some(unserved_class(endpoint))),
+                None => (endpoint.name(), None),
+            },
         };
         let mut payload = name.as_bytes().to_vec();
         payload.resize(32, 0);
-        if self == Service::DpAv {
+        if let Some(class) = class {
             payload.extend(dict::serialize(&Value::dict([
-                ("EPICName", Value::String(DPAV_NAME.to_owned())),
-                ("EPICProviderClass", Value::String(DPAV_CLASS.to_owned())),
+                ("EPICName", Value::String(name.to_owned())),
+                ("EPICProviderClass", Value::String(class)),
                 ("EPICUnit", Value::Int(0)),
             ])));
         }
@@ -477,6 +534,24 @@ impl Afk {
                 reply[..4].copy_from_slice(&retcode.to_le_bytes());
                 self.post(rtkit, TYPE_REPLY, CAT_REPLY, subtype, tag, &reply);
             }
+            // A command too short for its two buffers, on an endpoint with
+            // no service of ours (card YC4): the return code alone, so that
+            // every command there has its answer.
+            (TYPE_COMMAND, CAT_COMMAND) if matches!(self.service, Service::Unserved(_)) => {
+                log::info!(
+                    "{}: command {subtype:#x} with {} bytes is not served",
+                    self.name,
+                    payload.len()
+                );
+                self.post(
+                    rtkit,
+                    TYPE_REPLY,
+                    CAT_REPLY,
+                    subtype,
+                    tag,
+                    &UNSUPPORTED.to_le_bytes(),
+                );
+            }
             (TYPE_NOTIFY_ACK, _) => log::debug!("{}: a notify ack {tag:#x}", self.name),
             _ => log::warn!(
                 "{}: an entry of type {kind:#x}, category {category:#x}, sub type {subtype:#x} has no answer",
@@ -505,6 +580,15 @@ impl Afk {
                 0
             }
             Service::Disp0 => UNSUPPORTED,
+            Service::Unserved(_) => {
+                // No command of the endpoint is served (card YC4). Neither
+                // buffer of the AP's is read or written.
+                log::info!(
+                    "{}: command {subtype:#x} of {txlen:#x} bytes into {rxlen:#x} is not served",
+                    self.name
+                );
+                UNSUPPORTED
+            }
             Service::DpAv if subtype != SUBTYPE_STD_SERVICE => {
                 log::warn!("{}: command {subtype:#x} is not served", self.name);
                 UNSUPPORTED

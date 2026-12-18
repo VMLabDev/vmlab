@@ -3362,6 +3362,73 @@ fn the_dcp_waits_for_run_on_its_mailbox_behind_aic_irqs_427_to_430() {
     assert_eq!(read32(map::DCP + asc::CPU_CTRL), 0);
 }
 
+/// Card YC4 of phase macos-m1: the description lists the EPIC endpoints
+/// that the DCP has beside its four. A description without the list is
+/// the DCP of card Z24, a list is checked, and the DCP of the machine has
+/// each listed endpoint in the map it gives the AP.
+#[test]
+fn the_dcp_maps_the_endpoints_that_the_description_lists() {
+    use vmlab_hv_devices::apple::rtkit::*;
+    use vmlab_hv_proto::machine::AppleDcpEndpoint;
+    let dir = tempfile::tempdir().unwrap();
+    let listed = |endpoints: &[AppleDcpEndpoint]| {
+        let mut desc = description(dir.path());
+        desc.apple_dcp_endpoints = endpoints.to_vec();
+        desc
+    };
+    validate(&listed(&AppleDcpEndpoint::ALL)).unwrap();
+    crate::builder::validate(&listed(&AppleDcpEndpoint::ALL)).unwrap();
+    let twice = listed(&[
+        AppleDcpEndpoint::Av,
+        AppleDcpEndpoint::Hdcp,
+        AppleDcpEndpoint::Av,
+    ]);
+    let error = validate(&twice).unwrap_err().to_string();
+    assert!(error.contains("the endpoint `av` twice"), "{error}");
+    let mut other = listed(&[AppleDcpEndpoint::Av]);
+    other.machine = vmlab_hv_proto::machine::Machine::Virt;
+    let error = crate::builder::validate(&other).unwrap_err().to_string();
+    assert!(error.contains("of an apple machine"), "{error}");
+
+    // The endpoints from 0x20 to 0x3f in the map of the machine's DCP.
+    let mapped = |endpoints: &[AppleDcpEndpoint]| {
+        let assembled = assemble(&listed(endpoints)).unwrap();
+        let bus = assembled.shared.mmio_bus();
+        let mbox = map::DCP + asc::MAILBOX;
+        let send = |msg: u64| {
+            bus.write(mbox + mailbox::A2I_SEND0, &msg.to_le_bytes());
+            bus.write(mbox + mailbox::A2I_SEND1, &u64::from(EP_MGMT).to_le_bytes());
+        };
+        let recv = || {
+            let msg = bus_read64(bus, mbox + mailbox::I2A_RECV0);
+            assert_eq!(bus_read64(bus, mbox + mailbox::I2A_RECV1) as u8, EP_MGMT);
+            msg
+        };
+        bus.write(map::DCP + asc::CPU_CTRL, &asc::CPU_CTRL_START.to_le_bytes());
+        assert_eq!(recv(), with_kind(MGMT_HELLO, 11 | (12 << 16)));
+        send(with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
+        let system = recv();
+        assert_eq!((system >> 32) & 7, 0, "the group of the system endpoints");
+        send(with_kind(MGMT_EPMAP, EPMAP_MORE));
+        let group = recv();
+        assert_eq!((group >> 32) & 7, 1, "the group from 0x20");
+        assert_ne!(group & EPMAP_LAST, 0);
+        (0..32u8)
+            .filter(|bit| group & (1 << bit) != 0)
+            .map(|bit| 0x20 + bit)
+            .collect::<Vec<u8>>()
+    };
+    assert_eq!(mapped(&[]), asc::DCP_ENDPOINTS);
+    assert_eq!(
+        mapped(&[AppleDcpEndpoint::Remotealloc, AppleDcpEndpoint::Dcpexpert]),
+        [0x20, 0x22, 0x23, 0x28, 0x2d, 0x37]
+    );
+    assert_eq!(
+        mapped(&AppleDcpEndpoint::ALL),
+        (0x20..=0x2d).chain([0x37]).collect::<Vec<u8>>()
+    );
+}
+
 /// Card YC3 of phase macos-m1 (MC16, YD7): the second display coprocessor
 /// is on the bus at `dcp@271c00000`, its CPU stopped until the driver sets
 /// `RUN`; then its HELLO is in the mailbox and recv-not-empty, the fourth

@@ -33,6 +33,13 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "`dcp_callbacks` is a setting of the apple machine".into(),
         ));
     }
+    if !desc.apple_dcp_endpoints.is_empty() && !matches!(desc.machine, Machine::Apple(_)) {
+        return Err(VmmError::InvalidMachine(
+            "apple_dcp_endpoints names endpoints of the display coprocessor of an apple machine \
+             only"
+                .into(),
+        ));
+    }
     if matches!(desc.machine, Machine::Raspi(_)) {
         return crate::raspi::validate(desc);
     }
@@ -2424,6 +2431,7 @@ mod tests {
             pit_ticks: Default::default(),
             floppy: None,
             balloon: None,
+            apple_dcp_endpoints: Vec::new(),
             serial_log_port: Default::default(),
             hyperv: vec![],
             display: None,

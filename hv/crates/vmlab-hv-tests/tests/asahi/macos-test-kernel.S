@@ -6,7 +6,9 @@
 // MC4) each property of /chosen, /cpus/cpu0, /cpus/cpu1 and /defaults as
 // "<node> <name> <size> <first 8 bytes>", reads 0x2_9000_0000, where the
 // made-up tree of the test names a node and the machine has no device
-// (HM2), then (card #2684, V3p) each property of /chosen/lock-regs/amcc
+// (HM2), then (card #2765, GPU YC2) each property of /arm-io/sgx and
+// /arm-io/gfx-asc as "sgx ..." and "gfx-asc ...", where the tree has
+// them, then (card #2684, V3p) each property of /chosen/lock-regs/amcc
 // and its child amcc-ctrr-a as "amcc ..." and "amcc-ctrr-a ...", and
 // drives the memory controller's lock block in plane 1 at
 // 0x2_0000_0000 + 0x40000: it writes the lower and upper limits, the
@@ -121,6 +123,24 @@ _start:
 4:  movz x9, #0x9000, lsl #16
     movk x9, #0x2, lsl #32            // HM2: no device at 0x2_9000_0000
     ldr w10, [x9]
+    // GPU YC2 (card #2765, V3w and V3x): the GPU's two nodes.
+    bl tree_root
+    adr x1, n_arm_io
+    bl child
+    cbz x0, 8f
+    mov x28, x0
+    adr x1, n_sgx
+    bl child
+    cbz x0, 7f
+    adr x1, n_sgx
+    bl dump
+7:  mov x0, x28
+    adr x1, n_gfx_asc
+    bl child
+    cbz x0, 8f
+    adr x1, n_gfx_asc
+    bl dump
+8:
     // V3p (card #2684): the lock-regs nodes, then the lock block.
     bl tree_root
     adr x1, n_chosen
@@ -477,6 +497,9 @@ n_probe: .asciz "vmlab-p2-probe"
 n_lock_regs: .asciz "lock-regs"
 n_amcc: .asciz "amcc"
 n_ctrr_a: .asciz "amcc-ctrr-a"
+n_arm_io: .asciz "arm-io"
+n_sgx: .asciz "sgx"
+n_gfx_asc: .asciz "gfx-asc"
 s_amcc_lower: .asciz "amcc_lower "
 s_amcc_lock: .asciz "amcc_lock "
 s_amcc_cache: .asciz "amcc_cache "
