@@ -689,3 +689,78 @@ fn params1_says_access_region_protection_only_on_a_dart_that_has_it() {
         page | PARAMS1_ACCESS_REGION_PROTECTION
     );
 }
+
+/// Card #2768: PARAMS2 of a DART with an address filter says the count of
+/// the filter's slices, which the macOS 13.5 kernel compares with the
+/// entries of the tree's filter data (TR).
+#[test]
+fn params2_says_the_slices_of_the_address_filter_only_on_a_dart_that_has_one() {
+    let mut rig = Rig::new(true);
+    assert_eq!(rig.read(reg::PARAMS2), PARAMS2_BYPASS, "no filter");
+    rig.dart.set_filter_slices(9);
+    assert_eq!(
+        rig.read(reg::PARAMS2),
+        PARAMS2_BYPASS | 9 << PARAMS2_FILTER_SLICES_SHIFT
+    );
+    // The register is read-only, and a reset keeps what the DART is.
+    rig.write(reg::PARAMS2, 0);
+    rig.dart.reset().unwrap();
+    assert_eq!(
+        rig.read(reg::PARAMS2),
+        PARAMS2_BYPASS | 9 << PARAMS2_FILTER_SLICES_SHIFT
+    );
+    // Without bypass the count stands alone.
+    let mut rig = Rig::new(false);
+    rig.dart.set_filter_slices(1);
+    assert_eq!(rig.read(reg::PARAMS2), 1 << PARAMS2_FILTER_SLICES_SHIFT);
+}
+
+/// Card #2775: PARAMS2 says the lock of CONFIG on a DART that is told so,
+/// and the two locks that the macOS 13.5 kernel compares on a DART with an
+/// address filter are equal at reset.
+#[test]
+fn params2_says_the_lock_of_config_only_on_a_dart_that_is_told_so() {
+    let mut rig = Rig::new(true);
+    assert_eq!(rig.read(reg::PARAMS2) & PARAMS2_LOCK, 0);
+    rig.dart.set_lock();
+    rig.dart.set_filter_slices(2);
+    let params2 = PARAMS2_BYPASS | PARAMS2_LOCK | 2 << PARAMS2_FILTER_SLICES_SHIFT;
+    assert_eq!(rig.read(reg::PARAMS2), params2);
+    // CONFIG not locked, and the lock of the filter (0xf0) reading 0.
+    assert_eq!(rig.read(reg::CONFIG) & CONFIG_LOCK, 0);
+    assert_eq!(rig.read(0xf0) & 1, 0);
+    // A reset keeps what the DART is, and the lock is the software's.
+    rig.write(reg::CONFIG, CONFIG_LOCK);
+    assert_eq!(rig.read(reg::CONFIG) & CONFIG_LOCK, CONFIG_LOCK);
+    rig.dart.reset().unwrap();
+    assert_eq!(rig.read(reg::PARAMS2), params2);
+    assert_eq!(rig.read(reg::CONFIG) & CONFIG_LOCK, 0);
+    // The bit without a filter and without bypass.
+    let mut rig = Rig::new(false);
+    rig.dart.set_lock();
+    assert_eq!(rig.read(reg::PARAMS2), PARAMS2_LOCK);
+}
+
+/// Card #2775: the first word of an SMMU block says the state that the
+/// macOS 13.5 kernel compares with the lock of the node's DARTs, and the
+/// block keeps no write.
+#[test]
+fn an_idle_smmu_reads_its_state_word_and_keeps_no_write() {
+    let mut smmu = IdleSmmu;
+    let mut word = [0u8; 4];
+    smmu.read(0, &mut word);
+    assert_eq!(u32::from_le_bytes(word), SMMU_STATE);
+    smmu.write(0, &0u32.to_le_bytes());
+    smmu.write(0x20, &0x5a5a_0001u32.to_le_bytes());
+    smmu.read(0, &mut word);
+    assert_eq!(u32::from_le_bytes(word), SMMU_STATE);
+    smmu.read(0x20, &mut word);
+    assert_eq!(u32::from_le_bytes(word), 0);
+    // A byte of the word, and a read of 8 bytes.
+    let mut byte = [0u8; 1];
+    smmu.read(2, &mut byte);
+    assert_eq!(byte[0], (SMMU_STATE >> 16) as u8);
+    let mut wide = [0xffu8; 8];
+    smmu.read(0, &mut wide);
+    assert_eq!(u64::from_le_bytes(wide), u64::from(SMMU_STATE));
+}
