@@ -167,6 +167,23 @@
 //! that the boot stage writes into `/chosen/lock-regs/amcc` (V3p): the
 //! reading of a real M1. Our own tree of the m1n1 path does not name it.
 //!
+//! Card #2736 (phase macos-m1, MC6n) places the two DRAM configuration
+//! registers of each of the 8 DCS blocks of the memory controller
+//! (`amcc::M1_DCS`, `reg` 2 of `/arm-io/mcc`): 16 words of 4 bytes that
+//! read the default values of m1n1 v1.9.9 (TR). Nothing else of the DCS
+//! blocks is decoded.
+//!
+//! Card #2738 (phase macos-m1, MC6p) places the two other SPMI
+//! controllers of the M1, `nub-spmi1` and `aop-spmi1` of the ADT, with no
+//! slave, and gives each of the three its AIC line, the second interrupt
+//! of its node (`spmi.rs`, TR). V4 checks the three nodes. A debug log
+//! (`Peripherals::touched`) names the first access to each device page.
+//!
+//! Card #2730 (phase macos-m1, MC6l) adds no device: the lock block
+//! answers, in each plane, the words from +0xa000 to +0xa0fc as a real M1
+//! holds them after iBoot and keeps a write of one (`amcc::M1_PLANE_WORDS`, TR), among them the
+//! word of the 13.5 kext's DSID limits assertion.
+//!
 //! Card #2723 (phase macos-m1, MC6i, Q14 = O1) places the SEP's block
 //! (`vmlab_hv_devices::apple::sep`) at the first range of `/arm-io/sep`:
 //! the mailbox and a boot ROM endpoint that answers one request. V4 checks
@@ -378,6 +395,16 @@ pub mod map {
     /// The SPMI controller with the PMIC on its bus, `spmi@23d0d9300`
     /// (card Z12, N14).
     pub const SPMI: u64 = 0x2_3d0d_9300;
+    /// The two other SPMI controllers of the M1, `nub-spmi1` and
+    /// `aop-spmi1` of the ADT, with no slave that answers (card #2738,
+    /// MC6p): the first `reg` of each node (HM2).
+    pub const NUB_SPMI1: u64 = 0x2_3d0e_1300;
+    pub const AOP_SPMI1: u64 = 0x2_4a82_9300;
+    /// The AIC line of each controller: the second entry of `interrupts`
+    /// of its node (T1, the SPMI page; HM2 for the numbers).
+    pub const SPMI_IRQ: usize = 343;
+    pub const NUB_SPMI1_IRQ: usize = 353;
+    pub const AOP_SPMI1_IRQ: usize = 319;
     /// The SMC (card Z12, N15): its ASC, `smc@23e400000`, with its
     /// mailbox at +0x8000 (`mbox@23e408000`) on AIC IRQs 400 to 403, and
     /// its SRAM, the second `reg` of the SMC's node in our own tree (a
@@ -631,6 +658,9 @@ pub const COUNTER_FREQUENCY: u64 = 24_000_000;
 
 /// A page of the M1: the boot stage aligns what it places to it.
 const PAGE: u64 = 0x4000;
+
+/// The log target of [`Peripherals::touched`].
+const TOUCH: &str = "vmlab_hv_vmm::apple::touch";
 
 /// The framebuffer that the boot stage hands over in the video record of
 /// the boot arguments (B4; card Z17 gives it a scan-out, N23). m1n1 v1.9.9 draws its
@@ -934,6 +964,9 @@ pub struct Peripherals {
     /// The 16K pages outside RAM and the devices that were accessed: each
     /// is logged once.
     absent: Mutex<BTreeSet<u64>>,
+    /// The pages of devices whose first read or write was logged
+    /// ([`TOUCH`]).
+    touched: Mutex<BTreeSet<(u64, bool)>>,
     aic: Arc<Mutex<Aic>>,
     wdt: Arc<Mutex<Watchdog>>,
     pmgr: Arc<Mutex<PowerManager>>,
@@ -1157,6 +1190,25 @@ impl Peripherals {
             events.starts.push((id, entry));
         }
         events
+    }
+
+    /// A debug aid of a trace run (card #2738, MC6p): with the log target
+    /// [`TOUCH`] at the level debug, the first read and the first write of
+    /// each page that a device of the machine decodes is logged, with the
+    /// node of the user's tree that names the address. It says which
+    /// devices a guest uses, and when, with no value.
+    pub(crate) fn touched(&self, address: u64, write: bool) {
+        if !log::log_enabled!(target: TOUCH, log::Level::Debug) {
+            return;
+        }
+        if self.touched.lock().insert((address & !(PAGE - 1), write)) {
+            log::debug!(
+                target: TOUCH,
+                "apple: the guest first {} a device at {address:#x}, in the tree's node {}",
+                if write { "writes" } else { "reads" },
+                macos_tree::node_of(&self.node_names, address).unwrap_or("of no name")
+            );
+        }
     }
 
     /// An access that no device decodes: it reads 0 and a write is lost,
@@ -2207,9 +2259,8 @@ pub fn dockchannel_log(serial_log: &std::path::Path) -> std::path::PathBuf {
 ///   tree's node has three entries and none is the SRAM (MC2, D2);
 /// - the interrupts of the USB, PCIe and DART nodes: their order in the ADT
 ///   is in no open text, and the Linux tree gives each controller one;
-/// - the SPMI controller and the clock and pin blocks: m1n1 reads no node of
-///   them, and W4 gives addresses inside blocks whose ADT base no open text
-///   fixes;
+/// - the clock and pin blocks: m1n1 reads no node of them, and W4 gives
+///   addresses inside blocks whose ADT base no open text fixes;
 /// - the CPU implementation registers: vmlab-hv's own addresses (MC7, H4);
 /// - the virtio-mmio transports and the test devices: vmlab-hv's own, in no
 ///   real tree.
@@ -2244,6 +2295,23 @@ pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
         node("/arm-io/sep".into(), &[(0, map::SEP)], &[]),
         node("/arm-io/pmgr".into(), &[(0, map::PMGR)], &[]),
         node("/arm-io/wdt".into(), &[(0, map::WDT)], &[(0, map::WDT_IRQ)]),
+        // The three SPMI controllers (card #2738, MC6p): the registers at
+        // the first `reg`, the AIC line at the second of `interrupts` (T1).
+        node(
+            "/arm-io/nub-spmi".into(),
+            &[(0, map::SPMI)],
+            &[(1, map::SPMI_IRQ)],
+        ),
+        node(
+            "/arm-io/nub-spmi1".into(),
+            &[(0, map::NUB_SPMI1)],
+            &[(1, map::NUB_SPMI1_IRQ)],
+        ),
+        node(
+            "/arm-io/aop-spmi1".into(),
+            &[(0, map::AOP_SPMI1)],
+            &[(1, map::AOP_SPMI1_IRQ)],
+        ),
         node("/arm-io/dart-dcp".into(), &[(0, map::DCP_DART)], &[]),
         node("/arm-io/dart-disp0".into(), &[(0, map::DISP0_DART)], &[]),
         // The PCIe host's ECAM and core block (`pcie.c`: `config_idx` 0 and
@@ -3304,12 +3372,23 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // Its buffers and its shared buffer are in its SRAM.
     let pmic = Arc::new(Mutex::new(Pmic::new("apple/pmic", pmic::host_clock())));
     files.push(pmic.clone());
-    let spmi = Arc::new(Mutex::new(SpmiController::new(
-        format!("apple/spmi@{:x}", map::SPMI),
-        pmic.clone(),
-    )));
+    let mut spmi = SpmiController::new(format!("apple/spmi@{:x}", map::SPMI), pmic.clone());
+    spmi.set_irq(Aic::irq_line(&aic, map::SPMI_IRQ));
+    let spmi = Arc::new(Mutex::new(spmi));
     place(map::SPMI, spmi::SIZE, spmi.clone())?;
     files.push(spmi);
+    // The two other SPMI controllers (card #2738, MC6p): no open text
+    // describes a register of a slave of theirs, so none answers.
+    for (at, irq) in [
+        (map::NUB_SPMI1, map::NUB_SPMI1_IRQ),
+        (map::AOP_SPMI1, map::AOP_SPMI1_IRQ),
+    ] {
+        let mut spmi = SpmiController::without_slaves(format!("apple/spmi@{at:x}"));
+        spmi.set_irq(Aic::irq_line(&aic, irq));
+        let spmi = Arc::new(Mutex::new(spmi));
+        place(at, spmi::SIZE, spmi.clone())?;
+        files.push(spmi);
+    }
     let sram = Sram::default();
     let window = Arc::new(Mutex::new(SramWindow::new(
         format!("apple/smc-sram@{:x}", map::SMC_SRAM),
@@ -3394,6 +3473,15 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             map::ANS_IRQ
         );
         files.push(nvme);
+    }
+
+    // The two DRAM configuration registers of each DCS block of the memory
+    // controller (card #2736, MC6n): 16 words, with the default values of
+    // m1n1 (TR). The rest of the DCS blocks has no device. They are placed
+    // after the devices that a guest uses often: the bus searches in the
+    // order of placement.
+    for (address, register) in amcc::M1_DCS.registers() {
+        place(address, amcc::DramCfg::SIZE, Arc::new(Mutex::new(register)))?;
     }
 
     let pci_root = Arc::new(Mutex::new(PciRoot::virt(0)));
@@ -3601,6 +3689,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             amcc,
             sep,
             absent: Mutex::new(BTreeSet::new()),
+            touched: Mutex::new(BTreeSet::new()),
             aic,
             wdt,
             pmgr,

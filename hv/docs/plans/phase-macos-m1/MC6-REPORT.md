@@ -3184,3 +3184,995 @@ kernel as it was on 2026-12-18, `arch/arm64/boot/dts/apple/t8103.dtsi`
 of v6.12, and `drivers/media/platform/apple/isp/isp-drv.c`, `isp-cmd.c`
 and `isp-drv.h` of the branch `asahi`. No text outside the design's list
 was read. Nothing was copied.
+
+# MC6l: macOS on the J293 Mac publishes no word of the planes from +0xa000 to +0xa0fc, nothing is filled (Q19 = O1, step 3)
+
+The report of card #2730. The operator's answer to Q19 is O1: read the
+planes of the memory controller from +0xa000 to +0xa0fc on the real M1
+and fill them. The card allows a reading only by a way that changes no
+boot or security setting of the Mac and needs no step at the Mac, and
+says to stop and change no code if there is none. There is none. No code
+of the model changed, no value was filled, the real build was not booted
+again, and the stop of MC6k stands: the assertion on
+`pDSIDLimits_T8103[dsidGroup]`, on the zero at plane 0 +0xa010.
+
+The Mac is the connection `m1`: MacBookPro17,1, board J293, macOS 26.6
+(25G72), the account `vmlab`, read over ssh on 2026-12-18. Nothing was
+changed on it and nothing was installed.
+
+## The result in short
+
+- **F1. No property of the registry holds the words.** `/arm-io/mcc` has
+  9 properties (`device_type`, `compatible`, `IODeviceMemory`,
+  `dcs_num_channels`, `dramcfg-data`, `config-data`, `reg`,
+  `AAPL,phandle`, `name`). `config-data` is 200 bytes: 5 records of 10
+  words of 4 bytes, and no word of it is an offset of the range.
+  `dramcfg-data` is 8 bytes. The driver's entry
+  (`AppleT8103MemCacheController`) has 19 properties: matching keys, the
+  platform action flags and a report legend, no register.
+- **F2. No property anywhere names a DSID limit.** A search of the
+  property names of the planes `IOService`, `IODeviceTree` and `IOPower`
+  for `dsid`, `amcc`, `limit`, `memcache`, `mcc`, `dcs`, `plane`,
+  `aperture`, `tz` and `ctrr` finds the lock block's properties of V3p,
+  `MemCacheState`, `enablePowerGateDCS`, `dcs-tvm`, `mcc-power-gating`,
+  `mcc-configs`, `function-mcc_ctrl` and `function-mcc_dataset`. None
+  holds a word of a plane. A search of every property's data for the
+  offsets 0xa000 and 0xa010 as 4-byte words finds only three properties
+  of other devices, by chance. `/chosen/lock-regs` has the five nodes of
+  V3p and no new one.
+- **F3. `sysctl` has two names of the controller,** `debug.mcc_debug`
+  and `debug.mcc_clampwaycount`. Neither is a register of the range.
+- **F4. The kernel's log of the boot has no value.** The log names, for
+  each of the four planes, three mappings of
+  `AppleT8101PlatformErrorHandler`: `cntrl`, `debug` and `dsid`. Their
+  addresses are printed as `<private>`. One line of the same kext says
+  that a DSID group 65535 is not valid. No line prints a limit.
+- **F5. No other way is open to the account.** macOS has no device for
+  physical memory. System Integrity Protection is on. `sudo` asks for a
+  password, and root would not help: a read of a register needs code in
+  the kernel or below it. The driver has a user client
+  (`AppleMCCUserClient`). It was not tried: no text of the design's list
+  describes its calls, and finding them would need the disassembly of an
+  Apple binary (MD2).
+- **F6. So the question of the card's step 2, whether the published
+  values are iBoot's, does not arise:** macOS publishes none.
+- **F7. One new fact for the layout, from the log (F4): each plane has a
+  mapping that the kext calls `dsid`.** It agrees with MC6k F1 and F4
+  and gives no offset and no size.
+
+## What a reading needs
+
+Each way below needs a decision of the operator and a step at the Mac.
+
+- **O1. m1n1 on the Mac (T2).** m1n1 is installed as the custom boot
+  object of a boot volume. That needs the volume's security policy set
+  to permissive and the command `kmutil configure-boot`, both from the
+  recovery system started by holding the power button (a step at the
+  Mac, with the owner's password). m1n1 then runs right after iBoot, and
+  its proxy over a USB cable to a second machine reads any register.
+  This reads the words as iBoot leaves them, before any kext runs. It
+  can also read the two DCS registers of MC6k F6 as a check against
+  T2's defaults. The macOS volume of the Mac keeps its own policy if
+  m1n1 gets a volume of its own, which is what the Asahi installer
+  (T1) makes.
+- **O2. Code in the running kernel** (a kernel extension of ours that
+  maps the planes). It needs reduced security and the approval of the
+  extension in the recovery system, so the same kind of step at the Mac,
+  and it changes the policy of the macOS volume itself. It reads the
+  words after the kext has run, which may not be iBoot's state.
+- **O3. A scratch answer on helios, never committed** (O4 of MC6k): a
+  scratch build that answers a word that is not 0 at plane 0 +0xa010, to
+  find which other groups the kext reads and where the next stop is. It
+  needs no Mac and gives no value for the repo.
+- **O4. Stop here** until a Mac can be visited.
+
+**Recommended: O1,** on a volume of its own, with one visit. O3 before
+it is worth a card if the visit is costly, because it gives the full
+list of registers to read in that one visit.
+
+## The handling of what was read
+
+The reading used `ioreg`, `sysctl`, `sw_vers`, `csrutil status`, `id`,
+`nvram boot-args` (empty) and `log show` on the Mac. What came into the
+session: property names, the lengths of property values, the values of
+the 9 properties of `/arm-io/mcc` (register tuning words, no identity
+value), the short values of the `mcc` and `dcs` properties named in F2,
+the two `sysctl` values, and lines of the boot's log. The log search was
+written too wide (it matched `DSID` and `MCC` in any message) and
+returned lines of other subsystems beside the kext's, about 60 lines of
+which were shown. None was copied into the repo, and this report takes
+from them only the four facts of F4. No serial number, ECID, MAC address
+or UUID of the machine was read on purpose or is in this report. No file
+was copied from the Mac.
+
+On helios: `git status --porcelain` of the card's checkout was empty and
+`just ci::apple-assets` passed before the work (exit 0, 38 tests). No
+work folder `b2730` was made, no build of the card ran besides the
+checks, and no VM was started.
+
+## The rows (HM4)
+
+No new register, no new row of `M1_ROWS`, no change of the model or of
+DESIGN.md. The CTRR limits stay 0 (Q5).
+
+## Questions for the operator (MC6l)
+
+- **Q20. How to read the DSID limits, now that macOS does not publish
+  them.** O1 to O4 above. Recommended: O1, m1n1 on a volume of its own
+  on the J293 Mac, with a reading of the planes from +0xa000 to +0xa0fc
+  of all four planes and of the two DCS registers.
+- **Q19** stays answered O1 and not yet carried out.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6l)
+
+No text was read for this card besides the report's own earlier
+sections. What O1 says of m1n1's installation is from T1 and T2 as read
+for earlier cards, and was not read again or tried.
+
+# MC6m: m1n1 for the J293 Mac and its proxy host are prepared up to the operator's steps (Q20 = O1)
+
+The report of card #2732. It changes no code and reads no register. The
+operator's answer to Q20 is O1: m1n1 on a boot volume of its own on the
+Mac, with a permissive policy for that volume only, as a proxy over the
+USB-C cable to zeus, so that the reading of Q19 = O1 (the planes from
++0xa000 to +0xa0fc) runs from zeus. The method, the state of both
+machines, the operator's steps and the undo are in `M1N1-SETUP.md`, and
+its codes (`MP`, `MZ`, `MA`, `MC`, `S`, `MR`, `D`) are used here. Every fact
+is *measured* on 2026-12-18 over the connections `m1` and `zeus`.
+
+## The result in short
+
+- **F1. Both sides are prepared without root, and nothing of the Mac's
+  disk is changed.** On m1 the folder `~/m1n1-stub` holds the Asahi
+  installer v0.9.2 with m1n1 v1.9.9 as its boot object and a script that
+  starts it. On zeus the folder `~/m1n1-2732` holds m1n1 v1.9.9 built
+  from the tag (the build names itself `v1.9.9`, the same SHA-256 on both
+  machines), its proxy client, and the read script `mccplanes.py`.
+- **F2. The first step that changes the Mac is S1, the installer's
+  first step, and the operator runs it** (D2, mail 1840). It needs root
+  and comes before the Recovery step (S4). Root on m1 was allowed to the
+  factory, and the first pass of this card wrote that a password blocked
+  S1: that was wrong. The note that asked the factory to run S1 was
+  withdrawn before it was done.
+- **F3. The Mac has no free space outside the macOS container, and the
+  volume `Ventura` cannot be the stub** (MA1, MA2). The stub needs a
+  container of its own, and that needs a shrink of the macOS container by
+  3.4 GB of its 448.7 GB of free space. The overseer allowed the shrink
+  (D1, mail 1834): verify the container first, record the map before and
+  after, and stop on a failure with no forced retry. S1 carries these
+  conditions, and the map before is in the worklog of the card.
+- **F4. The read script is tested as far as it goes without the Mac:**
+  it refuses a missing device and a device that it may not open, and
+  m1n1's client starts and times out on a port that nobody answers. A
+  read through a running m1n1 is not tested.
+- **F5. On zeus the proxy's serial ports need one command as root** (S6):
+  the account is not in the group that owns serial ports.
+- **F6. The reading needs no visit, and the way back to macOS 26.6 does**
+  (MA4): the power button, once, after the reading (S8).
+
+- **F7. The cable stays on port 1 of the Mac, and no port change is
+  needed** (MC1 to MC4). m1n1 v1.9.9 offers its proxy on every USB-C port
+  of the Mac, as a USB 2.0 device. The attached cable's CC wires work,
+  and its data wires show only when m1n1 runs. If zeus then sees no
+  device, the sure cable is USB-C to USB-A with data wires, into a USB-A
+  port of zeus.
+
+## The operator's steps
+
+S1 to S8 of `M1N1-SETUP.md`, in short: S1, as root in macOS 26.6, `sudo
+diskutil verifyVolume disk3` and then `sudo
+~/m1n1-stub/stub-install.sh` with the answers listed there (expert mode,
+resize `disk0s2` to `491GB`, install `Tethered boot (m1n1, for
+development)` as `m1n1 proxy` with the boot firmware 13.5). S2 to S5, at
+the Mac: one long press of the power button, `m1n1 proxy`, and the
+installer's second step, which runs `bputil -nc` for the stub's volume
+group and `kmutil configure-boot` for `/Volumes/m1n1 proxy`. S6: the
+cable stays on port 1, and `sudo setfacl -m u:wil:rw /dev/ttyACM0 /dev/ttyACM1` on zeus.
+S7: the reading from zeus. S8: back to macOS 26.6 by the startup options.
+
+## Risks
+
+MR1 to MR5 of `M1N1-SETUP.md`. The one that bears on the reading is MR2:
+m1n1 reads the state that iBoot leaves for a boot object that is not a
+kernel, under a permissive policy with the kernel's CTRR off, with the
+boot firmware of macOS 13.5. Zeros in the range would not say that a
+booted macOS has zeros there.
+
+## The rows (HM4)
+
+No new register, no new row of `M1_ROWS`, no change of the model.
+
+## The handling of the files
+
+No Apple file was downloaded, opened or handled. The installer of S1
+downloads parts of the macOS 13.5 restore image from Apple to the Mac's
+own disk, and none of it leaves the Mac. What left m1 and zeus: names
+and sizes of partitions and volumes, versions, the hash of our own m1n1
+build, and the output of our own script's refusals. MR4 names the one
+listing that showed identifiers in the worker's session.
+
+## Questions for the operator (MC6m)
+
+- Nothing of this card is open: the shrink is allowed (D1), and the
+  operator runs S1 (D2).
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6m)
+
+T2, m1n1 v1.9.9, and the Asahi installer at `0259acb983e7` (MIT, not in
+the design's list): the files that `M1N1-SETUP.md` names. Nothing was
+copied but the two command lines of S4.
+
+# MC6n: the DCS registers `DRAMCFG0` and `DRAMCFG1` answer m1n1's default values, and the boot stops where it did (MC6k F6)
+
+The report of card #2736. It models the two registers of MC6k F6 and
+nothing else of the memory controller. The register of the DSID limits
+(Q19) is not touched: its value waits for the reading of the J293 Mac
+(card #2730). Every *measured* fact is from helios on 2026-12-18, as the
+account vmlab, by the checklist F5, in the work folder `b2736`, with the
+boot set and the description of MC6 (copied on helios from `b2728/set`)
+and the release build of the card's commit `206e44491`.
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, whether
+a loaded word is zero, and the kernel's own panic line with every address
+left out. The two values that it names are m1n1's own constants (T2,
+MIT), and no value of the guest. No Apple binary was disassembled or
+changed (MD2, MD3), and no word of the guest's code was read.
+
+## The result in short
+
+- **F1. The model answers the 16 reads.** `DRAMCFG0` at +0xdc4 and
+  `DRAMCFG1` at +0xdbc of each of the 8 DCS blocks read the default
+  values of m1n1 v1.9.9, marked TR
+  (`vmlab_hv_devices::apple::amcc::M1_DCS`, row H9 of `DESIGN.md`).
+- **F2. The kext reads them as before.** In every run: `DRAMCFG0`, then
+  `DRAMCFG1`, of block 0 to block 7, 16 reads of 4 bytes on vCPU 0, from
+  the same two callers as in MC6k, each now not 0. It writes neither
+  register.
+- **F3. Nothing else changes before the assertion, and the boot stops at
+  it.** The read helper still runs 17 times, the 17th read is plane 0
+  +0xa010, it is 0, and the panic is the DSID limits assertion of MC6j
+  F7 in all five runs. No new offset of the memory controller is
+  accessed.
+- **F4. T2 does not say that the registers are read-only, and no code of
+  the tag uses them.** MC6k wrote "a default value and a fast value that
+  m1n1 can write". The tag v1.9.9 only defines the four values: no
+  function of it reads or writes either register. So that a real M1
+  holds the default values after iBoot is an inference from the name
+  "default", and the mark is TR.
+
+## What the texts say of the DCS blocks of the T8103
+
+| Fact | Value | Source |
+|---|---|---|
+| The base | `reg` 2 of `/arm-io/mcc`. T2 reads it from the tree and gives no number. `0x2_0020_0000` is the place of the traced reads | T2 `src/mcc.c` (`mcc_init_t8103`), MC6j and MC6k (the trace) |
+| The stride | 0x40000 | T2 `src/mcc.c` (`T8103_DCS_STRIDE`) |
+| The count | the tree's property `dcs_num_channels`. T2 gives no number for the T8103. 8 is the count of blocks that the kext reads | T2 `src/mcc.c`, MC6k (the trace) |
+| `DRAMCFG0` | +0xdc4, default `0x0813057f`, fast `0x133` | T2 `src/mcc.c` (`T8103_DCC_DRAMCFG0` and its two values) |
+| `DRAMCFG1` | +0xdbc, default `0x01800180`, fast `0x55555340` | T2 `src/mcc.c` (`T8103_DCC_DRAMCFG1` and its two values) |
+| Read-only or not | not said. The fast values suggest that the registers can be written. No code of the tag writes or reads them | T2, a search of the whole tag |
+| The same pair in each block | not said | |
+
+T2's `src/startup.c` uses `dcs_num_channels` for another chip (the T8012),
+as a count of memory channels. T1 at `91f1406b` has no page of the memory
+controller (MC6k). T3 has no file of the kext (MC6k). No other text was
+needed, and none outside the design's list was read.
+
+## The change
+
+- **The registers.** `amcc::M1_DCS` is the layout: the base, 8 blocks,
+  the stride, and the two registers with T2's default values.
+  `amcc::DramCfg` is one register: it reads its value, drops a write as
+  the address did with no device, and logs its first read and its first
+  write. It has no state, so nothing is snapshotted or reset.
+- **Only the two words of each block are decoded.** The machine places
+  16 devices of 4 bytes (`apple.rs`). Every other address of the DCS
+  blocks stays with no device: it reads 0, drops a write, and the machine
+  logs it with the tree's node (HM2). The 16 are placed after the devices
+  that a guest uses often, because the bus searches in the order of
+  placement.
+- **The rows.** H9 of `DESIGN.md`, and the module text of `amcc.rs`, name
+  the source and the mark.
+- **Tests** (`amcc/tests.rs`): each block's two registers at their
+  addresses on a made-up layout. A write is dropped, and an access past
+  the word reads 0 there. The 16 reads of `M1_DCS` give T2's values at
+  the 16 addresses of the trace, before and after a write.
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs and the stop
+mode on, on the release build of `206e44491`, paused after the panic's
+trap (MC6j F8).
+
+| Run | Trace | Result |
+|---|---|---|
+| n1 | none | the assertion at 4.837 s, cpu 0, caller `Kernel text exec base + 0x170004c`, 85 threads. 16 first reads of the DCS registers, in the order `DRAMCFG0`, `DRAMCFG1` of block 0 to 7. No write. 9 first accesses with no device, none in the memory controller's ranges |
+| n2 | `at=__TEXT_EXEC+0x16f0828,count=400,blocks=12,loads=24,stores=4` | 17 matches, all on vCPU 0: 8 from `+0x16effb8` with DCS +0xdc4 of block 0 to 7, 8 from `+0x16effcc` with DCS +0xdbc, 1 from `+0x16f4030` with plane 0 +0xa010. The loads of the DCS registers that the rings hold (14 of the 16) are not 0. The panic's first line is the assertion |
+| n3 | `at=__TEXT_EXEC+0x1700014,blocks=30000,loads=200000,stores=40000` | 261 pages mapped, 9 of a device. 17 loads from a device page and no store to one: the 16 DCS loads at `+0x16f0828`, not 0, from 18,639 to 18,573 blocks before the cold path, and plane 0 +0xa010, 0, 3 blocks before it |
+| n4 | as n3 | 188 pages mapped, 9 of a device. The same 17 loads, the DCS loads from 11,828 to 11,762 blocks before the cold path. The panic's first line is the assertion |
+| n5 | none | the assertion at 7.886 s, 205 threads. The same 16 first reads, no write. 20 first accesses with no device, none in the memory controller's ranges |
+
+What the runs say against MC6k:
+
+- **The reads.** The same 16 addresses, the same order, the same two
+  callers, the same helper, vCPU 0. The only difference is the value.
+- **Between the reads and the assertion.** The 16 loads span 66 blocks in
+  n3 and in n4, as in run m1 of MC6k (11,645 to 11,579): the code that
+  reads them takes the same path with the values as with 0. The distance
+  from the last DCS load to the cold path differs between n3 and n4 on
+  the same build (18,573 and 11,762, against 11,579 in m1), so it varies
+  from run to run and says nothing of the values. No store to a device
+  page is in the rings, the helper runs 17 times and not more, and the
+  device's log has no first access of the memory controller that MC6k
+  did not have.
+- **The stop.** The assertion of MC6j F7, in every run, on cpu 0, from
+  the same caller. The kernel time (4.837 s and 7.886 s) and the count of
+  threads vary with the order in which the kernel's threads start the
+  drivers, as MC6j saw (5.460 s to 9.225 s).
+- **The first accesses with no device.** Run m4 of MC6k had 27, 8 of them
+  the pages of the DCS blocks. Those 8 are gone, as they have a device
+  now. n5 has 20 and n1 has 9, with the earlier stop.
+
+## The rows (HM4)
+
+No new row of `M1_ROWS`. One device part:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| `DRAMCFG0` and `DRAMCFG1` read T2's default values in each of the 8 blocks | TR: the offsets and the count measured, the names and the values T2's, that a real M1 holds them an inference | the reading of the J293 Mac with `mccplanes.py --dcs` (`M1N1-SETUP.md`), which reads these 16 words |
+| A write of them is dropped | TR: no trace has a write | a trace with a write. The device logs the first one |
+
+## Risks
+
+- **R1. The values may not be what iBoot leaves.** If the real words
+  differ, a later check of the kext or of the error handler could take
+  another path than on a Mac. No such check is seen up to the assertion.
+  The reading at the visit to the Mac settles it.
+- **R2. The reading under m1n1 has the limit of MR2** (`M1N1-SETUP.md`):
+  it is the state for a boot object that is not a kernel.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty at
+its start, and `just ci::apple-assets` passed there before the work
+(exit 0, 38 tests, at `e76bb60d1`). Both are checked again after the last
+commit, with the result in the card's report beside `just ci::check`.
+After the last run the build under `b2736/target` is removed and no
+`vmlab-hv` of the work folder runs. The four files of the boot set (mode
+0400, in a folder of mode 0700), the runs with their page maps, and the
+tools stay under `/home/vmlab/src/stc/b2736`.
+
+The tools are those of `b2728` and one new one: `dcs.py` (of the model's
+log: the lines of the DCS registers by name and block, and the count of
+first accesses with no device by range). They print a place, a size, a
+count, and whether a value is 0.
+
+What left helios: offsets against `__TEXT_EXEC`, counts and sizes of
+loads, whether a loaded word is zero, numbers below 0x10000 of registers
+at the helper's matches, the places of the memory controller above,
+counts of mapped pages, vmlab-hv's own log lines (the first read of each
+DCS register, the first access of plane 0 +0xa010, the SEP's one
+message), kernel times, thread counts, the name of the last started
+kext, and the panic's first line with every address and the path of
+Apple's build root left out. No value of a register, of a property or of
+the guest's memory left helios, and no string of an Apple file. The page
+maps hold virtual addresses of the guest and stay in the runs.
+
+## Questions for the operator (MC6n)
+
+- Nothing new. **Q19** stays as MC6k and MC6m leave it: the reading of
+  the J293 Mac, which with `--dcs` also checks the two values of this
+  card.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6n)
+
+T2, m1n1 v1.9.9: `src/mcc.c`, the lines of `src/startup.c` that use
+`dcs_num_channels`, and a search of the whole tag for the two register
+names and for the DCS fields. `MC6-REPORT.md` (MC6j, MC6k, MC6m) and
+`M1N1-SETUP.md` of this repo. No text outside the design's list was read.
+Nothing was copied but the six numbers of the table above.
+
+# MC6o: m1n1's proxy USB does not show on the J293 Mac, the texts do not name the cause, and the reading goes over the Mac's screen
+
+The report of card #2737. It changes no code of vmlab and reads no
+register of the Mac: the Mac is in m1n1 with no ssh, and the worker had
+no lease of zeus. The facts of the Mac's screen and of zeus are the
+operator's (mail 1846). The method, the sources and the operator's steps
+are in `M1N1-SETUP.md`, section "The USB fault, and the reading on the
+screen", and its codes (`U`, `K`, `P`, `V`, `MR`) are used here.
+
+## The result in short
+
+- **F1. The cause is not named by any text, and no newer m1n1 is a
+  fix** (U3 to U8). m1n1 v1.9.9 sets up both ports, asks the port
+  controller only for its power state 0 and never for a data role, and
+  its screen line `USBn: initialized` shows that the USB controller of
+  the SoC runs. From the tag to the main branch (121 commits, v2.0.0 and
+  v2.0.1) nothing of that path changes. No m1n1 issue and no Asahi page
+  names a USB fault with the system firmware of 26.x, and the tag's own
+  firmware table has 26.6. The card's two leads (a known fault with the
+  newer system firmware, a fixed release) are not in the texts.
+- **F2. What is left is on the Mac between the USB controller and the
+  connector:** the port controller's power state, what it sees on the
+  cable, its USB 2.0 switch, and the PHY (K1 to K5). Only a reading on
+  the Mac decides, and the texts cannot.
+- **F3. The fallback is one page on the Mac's screen, and it also reads
+  the cause** (P1 to P3). A patch of ours to m1n1 v1.9.9,
+  `hv/scripts/m1n1-screen/vmlab-screen-page.patch`, build option
+  `VMLAB_SCREEN=1`: the state of both port controllers before and after
+  `usb_init()`, three registers of each USB controller and PHY, the 256
+  words +0xa000 to +0xa0fc of the four planes and the 16 DCS words, each
+  under the exception guard, 42 lines of at most 91 columns, no write,
+  no identity value. m1n1 then runs its proxy as before.
+- **F4. It is built on helios and proven in the model, not built on
+  zeus and not run on a Mac** (P4, P5). `m1n1.bin`, 3,866,624 bytes,
+  SHA-256 `3598a840`, in `/home/vmlab/src/stc/b2737`. In the Apple M1
+  machine of vmlab-hv the page prints its 42 lines, the port
+  controllers go from the power state 3 to 0, the planes read 0 and the
+  DCS words read the values of row H9. The commands for zeus are in P5,
+  and are not needed (Q21 = O1).
+- **F5. The operator's steps are V1 to V9:** one start of macOS 26.6 by
+  the startup options without `Always Use`, the factory copies the boot
+  object, one visit to the stub's Recovery with one `kmutil
+  configure-boot` command, a reboot, and one photo of the screen, which
+  may be sent as an image because the page holds offsets and register
+  values only. A second photo with the cable in the other port helps
+  the cause.
+- **F6. V1 and V2 are done, by the overseer and not by this card**
+  (mail 1855). The Mac is in macOS 26.6 again. The build of F4, SHA-256
+  `3598a840e4a50cfa10329ac2c4d46fa7388454fa8ba309e73b7dda8e61ce20f4`,
+  is on the Mac at `/Users/Shared/m1n1-screen.bin` and at the root of
+  the volume `m1n1 proxy - Data`, both hashes checked. The stub's
+  System volume is read-only from macOS, so V5 names the copy on the
+  stub's Data volume. FileVault is off. The overseer gives the operator
+  V3 to V9, and the photo goes into card #2730.
+
+## The rows (HM4)
+
+No new register, no new row of `M1_ROWS`, no change of the model. The
+page is the check of row H9's two DCS values and gives the word of Q19
+(plane 0 +0xa010) with the 255 words around it.
+
+## Risks
+
+MR6 to MR9 of `M1N1-SETUP.md`. The page build has not run on a Mac
+(MR6), and the reading keeps the limit of MR2: it is the state for a
+boot object that is not a kernel.
+
+## The handling of the files
+
+No Apple file was downloaded, opened or handled, and no Apple binary
+was disassembled. The folder `/home/vmlab/src/stc/b2737` on helios holds
+the source archive of m1n1 v1.9.9, its patched tree and build, a cargo
+target folder of the model run, and the logs. No `vmlab-hv` of the card
+runs. Nothing of the Mac was read by this card, so no value of it is in
+the repo, the card or the session.
+
+## Questions for the operator (MC6o)
+
+- **Q21. Who builds and copies the boot object. Decided: O1** (the
+  overseer, mail 1855, see F6). O1: the factory
+  copies the helios build of F4 to the Mac in V2 (helios and m1 are
+  both connections of the factory). O2: a worker with a lease of zeus
+  builds it there first with the commands of P5, as the card asked.
+  Recommended: O1. The two builds come from the same source and patch,
+  and the build of helios is the one that ran in the model.
+- **Q19** stays as MC6k and MC6m leave it: the photo of V7 answers it.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6o)
+
+The list of `M1N1-SETUP.md`, "Sources", for card #2737: m1n1 v1.9.9 to
+`1c6e5d89`, three m1n1 issues, the Asahi documentation at `91f1406`,
+two files of the Asahi installer, and the register numbers and bit
+positions of the Linux driver of the port controller. The card allowed
+these beside the design's list. Nothing was copied but one command
+line, and the patch holds the context lines of m1n1 that its hunks
+need.
+
+# MC6l, second part: the planes from +0xa000 to +0xa0fc hold the J293 reading, the DSID limits assertion passes, and the boot ends 60 s after the kernel starts the watchdog
+
+The second report of card #2730. The first part (above, before MC6m)
+found no way to read the words under macOS. The reading then came by the
+way of MC6o: m1n1 v1.9.9 with the screen page of card #2737
+(`VMLAB_SCREEN=1`) on the J293 Mac, a photo of the page by the operator
+on 2026-12-18, transcribed by the overseer and handed to this card by
+the leader. This part fills the words, and boots the 13.5 image on the
+real build. Every *measured* fact is from helios on 2026-12-18, as the
+account vmlab, by the checklist F5, in the work folder `b2730`, with the
+boot set and the description of MC6 (copied on helios from `b2736/set`).
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, times,
+bit numbers, and lines that the kernel printed with every address masked.
+The 34 values that it names are the reading of the Mac's registers, which
+the card says to fill: no identity value and no calibration value. No
+value that the guest writes is named. No Apple binary was disassembled or
+changed (MD2, MD3).
+
+## The result in short
+
+- **F1. The words.** All four planes read the same 64 words from +0xa000
+  to +0xa0fc. The first 32 are not 0 (the table below), the last 32
+  (+0xa080 to +0xa0fc) are 0. The word of the assertion, +0xa010, is
+  `0x00020040`.
+- **F2. The two DCS registers of the same page agree with MC6n.** All 8
+  blocks read `0x0813057f` at +0xdc4 and `0x01800180` at +0xdbc: m1n1's
+  default values, which card #2736 filled. Nothing changes there. R1 of
+  MC6n is settled for this Mac.
+- **F3. The model answers the words, and the DSID limits assertion
+  passes.** No run has a panic. The kext reads plane 0 +0xa010 first at
+  5.2 s to 7.0 s of host time and goes on.
+- **F4. The kext writes the words.** Past the assertion it reads 14 of
+  the words of plane 0 (+0xa004 to +0xa014, +0xa01c, +0xa020, +0xa028 to
+  +0xa040) and writes the same 14: 10 with the value read, 4 with
+  another value (+0xa030 differs in bit 5, +0xa038 in bits 5 and 6,
+  +0xa03c and +0xa040 in bit 6). It touches no word of planes 1 to 3 and
+  none from +0xa044 on. So the first version of the change, which
+  dropped a write, was replaced: a word keeps what is written (TR).
+  The runs l1 to l8 are of the first version and m1 to m6 of the second,
+  and they do not differ in what the kernel does.
+- **F5. The kext then accesses 221 words of the lock block that no
+  register answers,** and 3 addresses of the memory controller with no
+  device (the table below). They read 0 and drop a write, and the boot
+  goes on.
+- **F6. The next stop is a reset of the machine by the watchdog, with no
+  panic.** The kernel writes the system watchdog (set 1: +0x10, +0x14,
+  +0x1c, +0x10) once, at 5.40 s of host time in run m6, and never again.
+  The set expires 60.001 s later and the machine resets (65.4 s to
+  69.5 s of host time in five runs). The boot stage then starts the
+  kernel again.
+- **F7. What the kernel does in those 60 s.** Its log runs normally up
+  to 8.4 s. Then `AppleGen1SPMIController` of `aop-spmi1` and of
+  `nub-spmi1` each print one line, "Rsp queue: 0", about 950 times a
+  second in sum, from 16 ms and 17 ms to 34 ms after their "Start" line
+  until the reset. Beside them only the temperature sensor's "sensor
+  off" line and a few lines of the power manager appear, until 64.18 s:
+  there the kernel prints that the RTC did not show up, and starts the
+  BSD part (`mcache`, `mbinit`, `bsd_autoconf`, the interfaces `lo0` and
+  `gif0`). The last line seen is at 65.780 s of the kernel's log, in a
+  run paused at 66 s of host time. The reset follows.
+- **F8. Only vCPU 0 has run.** At 62 s and at 66 s of host time the
+  vCPUs 1 to 7 have executed 0 instructions, and vCPU 0 about 35 to 37
+  thousand million. The kernel's `mcache` line counts 8 CPUs.
+
+## The reading
+
+Source: the J293 Mac (MacBookPro17,1), m1n1 v1.9.9 with the patch of
+card #2737, right after iBoot (boot firmware 13.5 under the 26.6 system
+firmware, MR2 of `M1N1-SETUP.md`), the screen page, the operator's photo
+of 2026-12-18. The aperture is `0x2_0000_0000` and the planes are 0x40000
+apart (V3p). All four planes are the same.
+
+| Offset in a plane | The 8 words from there on |
+|---|---|
+| +0xa000 | `00010040 002b0020 00010040 00010020 00020040 00010040 00010020 00010010` |
+| +0xa020 | `00030008 00400040 00030040 00010040 00010020 00010040 00010020 00010040` |
+| +0xa040 | `00010040 00400040 00400040 00400040 00400040 00400040 00400040 00400040` |
+| +0xa060 | `00400040 00400040 00400040 00400040 00400040 00400040 00400040 00400040` |
+| +0xa080 to +0xa0fc | all 0 |
+
+Limits of the reading: it passed through a photo and a transcription by
+hand, it is of one Mac, and it is the state for a boot object that is
+not a kernel (MR2). The words are those of the 13.5 boot firmware, which
+is the firmware of the image that the model boots.
+
+## The change
+
+- **The words.** `amcc::M1_PLANE_WORDS` holds the 64 words, and
+  `amcc::M1` names them (`Layout::plane_words`). The lock block
+  (`AmccLock`, card #2684) answers them in each of its planes. A word
+  keeps what is written, in its plane only. A reset puts the reading
+  back. The words are part of the block's snapshot, and a snapshot from
+  before this card, which has none, restores the reading.
+- **Nothing outside the range is filled.** +0x9ffc and +0xa100 read 0
+  and are logged as before. The CTRR limits stay 0 at reset (Q5), and
+  the lock of a plane's CTRR registers does not hold these words.
+- **The texts.** The module text of `amcc.rs` and row H9 of `DESIGN.md`
+  name the source, the method and the mark.
+- **Tests** (`amcc/tests.rs`): on a made-up layout, each plane reads its
+  words, keeps a write of one in that plane only, merges a byte write,
+  keeps them over a snapshot, and gets the layout's values back at a
+  reset. A snapshot without the words restores the layout's values, and
+  one whose words do not fit is refused. On `M1`, each of the four
+  planes answers the 64 words of the reading, +0xa010 is not 0, the
+  words outside the range read 0, and the CTRR rules of card #2684 hold
+  beside them.
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs and the stop
+mode on, paused after the given time of host time or at the panic's trap
+(MC6j F8), which no run reached. l1 to l8: the release build of
+`06eeea84b` (a write of a word dropped). m1 to m6: the release build of
+`039141ec4` (a write kept). The card's last commit differs from
+`039141ec4` in comments, texts and the layout of one expression.
+
+| Run | Pause | Result |
+|---|---|---|
+| l1 | 75 s | no panic. The reset at 68.523 s. The second start of the kernel reaches the SEP's request at 72.5 s. The accesses of F4 and F5 |
+| l2 | 62 s | no panic. vCPU 1 to 7 at 0 instructions. The log lines of the SIO HMAC are no longer in RAM (the log's ring has turned) |
+| l3, l4, l5 | 20 s, 12 s, 12 s | the same, with two more search texts: none found, for the same reason |
+| l6 | 12 s, the ring dumped | 1,899 lines from 10.239 s to 11.800 s: 992 of `nub-spmi1`, 894 of `aop-spmi1`, 12 "sensor off" |
+| l7 | | lost: a mistake in my command started it twice. I stopped the one `vmlab-hv` of the work folder that it left |
+| l8 | 9 s, the ring dumped | 855 lines from 0.031 s to 8.798 s. `aop-spmi1`: "Start" at 8.371 s, the first repeated line at 8.387 s. `nub-spmi1`: 8.519 s and 8.536 s |
+| m1 | 75 s | no panic. Plane 0 +0xa010 first read at 5.248 s. The reset at 68.119 s. The same counts of accesses as l1 |
+| m2 | 9 s, the ring dumped | `aop-spmi1`: 8.384 s and 8.401 s. `nub-spmi1`: 8.428 s and 8.462 s. The 14 writes of F4, the same 4 that differ |
+| m3 | 66 s, the ring dumped | 1,888 lines from 64.001 s to 65.780 s: 1,034 of `aop-spmi1`, 790 of `nub-spmi1`, 61 others, among them the RTC line at 64.177 s and the BSD lines after it (F7). vCPU 1 to 7 at 0 instructions |
+| m4 | at the reset's log line | the pause came at 69.52 s, after the reset: the RAM is written again, no log |
+| m5 | 67 s | the reset had come at 66.411 s: no log |
+| m6 | 75 s, the watchdog's writes logged | 4 writes at 5.402 s (+0x10, +0x14, +0x1c, +0x10), no other before the reset. Set 1 expires at 65.403 s. The second start writes the same 4 at 73.975 s |
+
+The times of the rows l6, l8, m2 and m3 are the kernel's own time stamps.
+The other times are host time from the first line of vmlab-hv's log. The
+two differ by about 0.2 s at 66 s.
+
+The first accesses of the memory controller after the assertion (run l1,
+the same in m1 and m2):
+
+| Place | Read or written | Count |
+|---|---|---|
+| Plane 0 +0xa004 to +0xa014, +0xa01c, +0xa020, +0xa028 to +0xa040 | read, then written | 14 words (F4) |
+| Plane 0 +0x1c00 (the cache status of V3p) | written | 1 |
+| Plane 0 +0x1c04 | read | 1, no register |
+| Plane 0 +0x10010 | written | 1, no register |
+| Plane 0 +0x24000 to +0x2400c, +0x25000 to +0x2510c | read | 72 words, no register |
+| Plane 0 +0x24058 to +0x24164 | written | 68 words, no register |
+| Planes 0, 1 and 2, +0x27000 and +0x27004 | written | 2 words each, no register |
+| Planes 0, 1 and 2, +0x27008 to +0x270ac | read | 34, 32 and 6 words, no register. Plane 3 is not reached |
+| The aperture +0x100014 (the word after the broadcast register +0x10000c, which is written 32 times) | written | 1, no register |
+| `0x2_0015_8050`, `0x2_0020_058c`, `0x2_0020_4000` | written, written, read | no device. The machine's log names the tree's nodes `/arm-io/pmp`, `/arm-io/error-handler` and `/arm-io/pmp` |
+
+The first accesses with no device outside the memory controller, after
+the assertion (run m1): `/arm-io/pmp` (3 addresses),
+`/arm-io/event-log-handler` (1), `/arm-io/nub-spmi1` (`0x2_3d0e_1300`, at
+8.815 s), `/arm-io/aop-spmi1` (`0x2_4a82_9300`, at 8.837 s), `/arm-io/pmgr`
+(2) and `/arm-io/mtrtempsensor17` (1, the last one, at 10.277 s). No
+device is accessed for the first time after that.
+
+## The rows (HM4)
+
+No new row of `M1_ROWS`. One device part:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| Each plane holds the 64 words of the reading at reset | TR: read on one real M1, through a photo and by hand, for a boot object that is not a kernel | a second reading (`mccplanes.py`, `M1N1-SETUP.md`), or a reading under a 13.5 kernel |
+| A word keeps what is written, in its plane | TR: the trace has the writes and no read after one | a trace with a read after a write, or a text of the registers |
+
+## Risks
+
+- **R1. A typing mistake in the transcription** would not show in any
+  test: the tests hold the same words. The kext accepts all 14 words
+  that it reads.
+- **R2. The 221 words with no register read 0.** The kext reads 145 of
+  them. If a real M1 holds values there, the kext may take another path
+  than on a Mac. No check of them is seen in 60 s.
+- **R3. The second start after the reset** runs with the words as the
+  reset leaves them (the reading), which is what a real reset through
+  iBoot would give.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work (first part). Both are
+checked again after the last commit, with the result in the card's
+report beside `just ci::check`. After the last run the build under
+`b2730/target` is removed and no `vmlab-hv` of the work folder runs. The
+four files of the boot set (mode 0400, in a folder of mode 0700), the
+runs with their dumps of the kernel's log ring, and the tools stay under
+`/home/vmlab/src/stc/b2730`.
+
+The tools are those of `b2736` and seven new ones: `planes.py` (the first
+accesses of the lock block by plane and offset), `wr.py` (for each write
+of a word: whether it is the value of the reading, else the bit numbers
+that differ), `times.py` and `rest.py` (vmlab-hv's own log lines with
+their times), `wdt.py` (the watchdog's writes: time and offset),
+`ring.py` and `ring2.py` (the kernel's own log lines in a dump of its log
+ring, addresses masked, the path of Apple's build root cut), and a
+`DUMP` option of `mboot.py` that keeps a range of physical memory in the
+run.
+
+What left helios: the places, counts and times above, bit numbers,
+vmlab-hv's own log lines (among them the names of the system registers
+that each core first reads or writes, with no value, and the addresses of
+first accesses with no device), counts of executed instructions, and
+about 150 lines of the kernel's own log with addresses masked. In some of
+them the mask left the digits of a device's physical address of the tree
+after a doubled `0x`. They are in no file of the repo. No value that the
+guest writes left helios, and no string of an Apple file.
+
+## Questions for the operator (MC6l, second part)
+
+- **Q22. What to work on next.** The boot now ends at the watchdog (F6),
+  and three things lie before it.
+  - O1. The two SPMI controllers `nub-spmi1` and `aop-spmi1` (F7): find
+    with a trace what their driver waits for, and model it. The RTC that
+    does not show up at 64.18 s may be behind one of them. Recommended
+    first, because it is the first thing that goes wrong in the log.
+  - O2. The watchdog (F6): find who pings it on a Mac and why nothing
+    does here. If it is a part of the system that starts after the BSD
+    part, the 60 s are used up by the wait of F7, and O1 comes first
+    anyway.
+  - O3. The vCPUs 1 to 7 that never run (F8): find where the kernel
+    starts them and whether it has tried.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6l, second part)
+
+`MC6-REPORT.md` (MC6k, MC6n, MC6o), `M1N1-SETUP.md` and `DESIGN.md` of
+this repo, and the code of the model (`amcc.rs`, `wdt.rs`). The reading
+came by the card's hand-off. No text of T1 to T3 was read for this part,
+and none outside the design's list.
+
+# MC6p: the SPMI controllers `nub-spmi1` and `aop-spmi1` answer, the "Rsp queue" loop is gone, and the kernel sends no SPMI command and unmasks no line of the AIC (Q22 = O1)
+
+The report of card #2738. Q22 was answered as a technical order: O1, the
+two SPMI controllers, first. This card traces what the kernel does with
+them, models the controller's registers from the public texts, and boots
+the 13.5 image on the real build. Every *measured* fact is from helios on
+2026-12-18, as the account vmlab, by the checklist F5, in the work folder
+`b2738`, with the boot set and the description of MC6 (copied on helios
+from `b2730/set`).
+
+By V6 and MD10 this section holds names, offsets, sizes, counts, times,
+bit numbers, numbers of `reg` and `interrupts` of the tree, and lines
+that the kernel printed with every address masked. No value that the
+guest writes is named. No Apple binary was disassembled or changed (MD2,
+MD3).
+
+## The result in short
+
+- **F1. The loop is gone.** With a controller at the first `reg` of
+  `nub-spmi1` and of `aop-spmi1` that says its receive FIFO is empty, no
+  run has a "Rsp queue" line: 0 of 805 lines of the kernel's log in the
+  first 64.8 s (run r2). Each of the three controllers prints its "Start"
+  line and nothing after it.
+- **F2. Why it looped** (*est.*, from the fields of T1). With no device
+  the status read 0. In the status, bit 24 set means the receive FIFO is
+  empty and bits 23 to 16 are its count. A status of 0 says "not empty,
+  0 words", and the kext printed that count for as long as the FIFO was
+  not empty.
+- **F3. The kext does one thing with each controller.** It reads the
+  status, +0x00 of the first `reg`, once, as 4 bytes. It writes nothing:
+  no command, no word of the interrupt areas, not the action register.
+  It accesses neither of the two other `reg` entries of the node. This
+  holds for all three controllers, `nub-spmi` included, up to the reset.
+  So no slave is addressed, and the trace names no register of a PMU.
+- **F4. The RTC still does not show up.** The kernel prints that line at
+  64.156 s of its log (r2), then starts the BSD part as before.
+- **F5. The next stop is the one of MC6l F6: the watchdog resets the
+  machine.** The kernel writes the watchdog once, 4 writes (+0x10, +0x14,
+  +0x1c, +0x10) at 6.080 s of host time, and never again. The set expires
+  at 66.080 s and the machine resets (r1). The last line of the kernel's
+  log before it is at 64.762 s (r2). There is no panic.
+- **F6. vCPUs 1 to 7 still execute nothing** (r2, at 65 s of host time:
+  vCPU 0 about 15.9 thousand million instructions, the others 0).
+- **F7. The kernel unmasks no line of the AIC.** Its interrupt
+  controller driver accesses the AIC in 27 ms (6.115 s to 6.142 s of host
+  time in r1): it reads +0x0000 and +0x0004, masks the IPIs of CPU 0
+  through its view (+0x5024), writes all 896 target words, sets all 28
+  mask words, reads and writes +0x0010 (bits 20, 21 and 22), and last
+  writes +0x6000 (bits 6, 7 and 31). The model has no register at +0x0000
+  and none at +0x6000, and neither T1 nor T2 names one there. After that
+  the kernel does not access the AIC again before the reset: no write of
+  a mask-clear word in 66 s. So no driver has enabled an interrupt, among
+  them the AIC lines of the three SPMI controllers.
+- **F8. Which devices of the model the kernel uses in the 66 s** (the
+  new first-access log, r1): the nodes `uart0`, `dockchannel-uart`,
+  `error-handler`, `pmp`, `sep`, `nub-gpio`, `smc-gpio`, `aop-gpio`,
+  `aic`, `wdt` and the three SPMI controllers. The last new one is
+  `smc-gpio` at 8.790 s. The SMC's coprocessor block is not accessed.
+
+## The trace
+
+The method is the register method on the model's own log, with three new
+log lines that hold no Apple content (see "The change"): every access of
+an SPMI controller, every access of the AIC, and the first read and the
+first write of each page of a device with the tree's node that names it.
+The guest trace of MC6b was not needed: the question was which registers
+are accessed, and no exception is involved.
+
+The nodes (HM2, run m1 of `b2730`):
+
+| Node | `reg` 0, the registers | `reg` 1 | `reg` 2 | Second interrupt | Children, with the slave id of `reg` |
+|---|---|---|---|---|---|
+| `nub-spmi` | `0x3d0d9300`, 0x100 | `0x3d0d8e00`, 0x100 | `0x3d0d8400`, 0x78 | `0x157` (343) | `spmi-pmu` (`hw-name` `sera`, slave 0xf), `btm` (slave 0xf) |
+| `nub-spmi1` | `0x3d0e1300`, 0x100 | `0x3d0e0e00`, 0x100 | `0x3d0e0400`, 0x78 | `0x161` (353) | `spmi-simetra` (slave 0xf) |
+| `aop-spmi1` | `0x4a829300`, 0x100 | `0x4a828e00`, 0x100 | `0x4a828400`, 0x78 | `0x13f` (319) | `stockholm-spmi` (slave 0xc) |
+
+Each node is `spmi,gen1` and an interrupt controller. `interrupts` has 27
+entries and `interrupt-parent` three: the first entry's parent is the
+node itself, the second's is the AIC, and the parent of the other 25
+(`#num-fault-irqs`) is the node itself. The node of the RTC is
+`spmi-pmu`: it has the properties `info-rtc`, `info-rtc_alarm_*` and
+`info-clock_offset`. Its `function-external_standby` names the node
+`/arm-io/smc/iop-smc-nub/smc-pmu`, and its `function-suspend_helper`
+names `/arm-io/pmgr`.
+
+What the kext does, by run r1 (80 s, two boots: the counts are twice
+those of one boot):
+
+| Controller | Accesses | First at (host time) |
+|---|---|---|
+| `nub-spmi` | 2 reads of +0x00, 4 bytes: empty, counts 0 | 6.428 s |
+| `nub-spmi1` | the same | 8.006 s |
+| `aop-spmi1` | the same | 8.741 s |
+
+No access with no device falls in the pages of the three nodes, so the
+`reg` entries 1 and 2 are not accessed. The kernel's "Start" lines of the
+three controllers are at 5.752 s, 7.784 s and 7.804 s of its log (r2).
+
+What the kext waits for is not in the trace: after the one read it does
+nothing with the controller. Two facts limit the answer. The slaves'
+drivers send no command, so they have not started or they wait for
+something before their first command. And no line of the AIC is unmasked
+(F7), so a driver that waits for an interrupt, or for the interrupt
+controller to take its registration, cannot go on. Which of the two holds
+for the SPMI drivers is *not measured*: it needs the reason why the
+interrupt controller driver stops after its write of +0x6000.
+
+## What the public texts say
+
+| Source | What it says |
+|---|---|
+| T1, the Asahi documentation at `91f1406b`, page "SPMI" | The first of the 3 areas of the ADT holds the registers: the status at +0x00, the push of the transmit FIFO at +0x04, the pull of the receive FIFO at +0x08, the mask area from +0x20, the flag area from +0x60, `CONFIG1` at +0xa0, the action register at +0xa4, the cursors and the peek registers from +0xb0 to +0xbc. `spmi,gen1` is the M1's. A batch is a command or a reply word and 0 to 16 data bytes in words of 4. The fields of a command (opcode, slave, the notify bit 15, the parameter) and of a reply (opcode as sent on the bus, slave, acknowledge, one parity bit for each byte). The basic forms carry the register and the value in the parameter. Each FIFO holds 64 words, with a count, an empty bit and a full bit in the status. Bit 0 of the action register clears both FIFOs. 256 lines of the bus and the lines of the controller: notify (bit 0), the read failures (bits 6 and 11), the acknowledge failure (bit 7), and the fail line (bit 27) after a read of the empty receive FIFO, which no write clears. A masked line still triggers. Of the AIC lines of the node only the second is of interest. |
+| T1, page "Apple Interrupt Controller (AIC)" | The registers that the model has. Nothing at +0x0000 and nothing at +0x6000. |
+| T2, m1n1 v1.9.9, `src/spmi.c` | The first generation's three registers and their masks, the opcodes, the order of a command: status, command, data words, a wait for the receive FIFO, the reply. |
+| T2, `proxyclient/m1n1/hw/spmi1.py`, `spmi.py`, `trace/spmi.py` | The same registers with their fields, the names of the controller's lines, the full bits, the basic forms with the value in the parameter. |
+| T2, `src/aic_regs.h` | The AIC's register names. None at +0x0000 of a version 1 AIC and none at +0x6000. |
+| T4, the Asahi fork of Linux at `asahi-7.3.4-2`, `drivers/spmi/spmi-apple-controller.c` | The mask area at +0x20 and the flag area at +0x60 with 256 lines of the bus and 32 of the controller, line 256 after a command with bit 15, a write of 1 to clear a flag, the flush of the FIFOs at +0xa4 bit 0, polling when the node has no interrupt. |
+| T4, `Documentation/devicetree/bindings/spmi/apple,spmi.yaml`, the node `spmi@23d0d9300` of `t8103.dtsi` | One `reg`, one optional interrupt. The Linux tree gives the M1's controller no interrupt and the PMIC at slave 0xf. |
+
+The texts give no register of the slaves `simetra` and `stockholm`. The
+PMU registers that the kernel needs at this point are none: it sends no
+command (F3). The registers of the `sera` PMIC that Linux uses are in the
+model since card Z12.
+
+## The change
+
+- **The controller** (`vmlab-hv-devices/src/apple/spmi.rs`, mark TR with
+  the sources in the module text). New: the mask and the flag areas (9
+  words each) with the controller's five named lines and an AIC line
+  that is high while a line is unmasked and triggered. The notify line
+  after a command with bit 15. The failure lines when no slave answers.
+  The fail line after a read of the empty reply register. The action
+  register's clear of the FIFOs. The full bit of the status. The basic
+  register forms now take the register and the value from the parameter
+  and need no data word, as T1, T2 and T4 say (the model of card Z12
+  waited for a data word after a register write, which no guest sent).
+  A read that no slave answers has its data words, as T1 says, with no
+  parity bit.
+- **Three controllers.** `nub-spmi` keeps the PMIC at slave 0xf and gets
+  its AIC line, 343. `nub-spmi1` (`0x2_3d0e_1300`, line 353) and
+  `aop-spmi1` (`0x2_4a82_9300`, line 319) are new, with no slave: a
+  command gets a reply with no acknowledge and no parity bit, the failure
+  line triggers, and the first command to each slave is logged. V4 checks
+  the three nodes of the user's tree: `reg` 0 and the second interrupt.
+- **Not built** (D7, no guest accesses them): `CONFIG1`, the cursors and
+  the peek registers, the two other `reg` entries of the node, a slave of
+  `nub-spmi1` or `aop-spmi1`. A register with no model reads 0, drops a
+  write, and its first access is logged.
+- **Three debug logs**, off unless their target is turned on:
+  `vmlab_hv_devices::apple::spmi` and `vmlab_hv_devices::apple::aic` at
+  trace give a line for each access, the AIC at debug a line for each
+  write that unmasks lines, and `vmlab_hv_vmm::apple::touch` at debug
+  gives the first read and the first write of each page of a device, with
+  the tree's node (`hv/docs/guest-trace.md`).
+- **Tests.** `spmi/tests.rs`, on made-up commands: 9 new tests (a
+  controller with no slave, the acknowledge failure, the notify line, the
+  words of the bus lines, the fail line up to a reset, the action
+  register, the basic forms, the full bit, a snapshot with the areas and
+  one from before them). The test of an absent slave of card Z12 now
+  expects the data word. `apple/tests.rs`: the three controllers on the
+  machine's bus, each raising and lowering its AIC line, in the map that
+  V4 checks, as sections of a snapshot, masked again by a reset. The
+  made-up tree has the three nodes.
+
+## The runs
+
+Each run is one boot of the description of MC6 with 8 CPUs and the stop
+mode on, paused after the given host time. No run reached the panic's
+trap. p1 to p3: the release build of `3b4f543bf` (the first model). p5,
+p6 and p7: builds of `19ef3144d`, `229ae7c55` and `cb60ff1d0`, which add
+the debug logs. r1 and r2: the build of `7324bd2f7`, the card's last
+code. The commits after it change texts only.
+
+| Run | Pause | Result |
+|---|---|---|
+| p1 | 20 s | each controller: one read of the status, nothing else. No access with no device in their pages. 4 writes of the watchdog |
+| p2 | 12 s, the ring dumped | 513 lines to 11.628 s, no "Rsp queue" line. "Start" of `aop-spmi1`, `nub-spmi1`, `nub-spmi` at 9.198 s, 9.271 s, 9.289 s |
+| p3 | 66 s, the ring dumped | 779 lines to 65.794 s, no "Rsp queue" line. The RTC line at 65.409 s, then the BSD lines. vCPU 1 to 7 at 0 instructions |
+| p4 | 14 s, every device module of the model at debug | lines of the DockChannel and the SEP only |
+| p5 | 30 s, the first-access log | the nodes of F8. The last new one at 7.871 s |
+| p6 | 30 s, the AIC's unmask log | no line unmasked |
+| p7 | 20 s, the AIC's accesses | the accesses of F7 from 6.521 s to 6.611 s, none after |
+| r1 | 80 s, all logs | F3, F5, F7, F8. The reset at 66.080 s. The second boot does the same from 74.2 s on |
+| r2 | 65 s, the ring dumped | 805 lines to 64.762 s, no "Rsp queue" line. The RTC line at 64.156 s. vCPU 1 to 7 at 0 instructions. 4 writes of the watchdog |
+
+The times of the kernel's lines are its own time stamps, the others are
+host time from the first line of vmlab-hv's log.
+
+## The rows (HM4)
+
+No new row of `M1_ROWS`. The device parts:
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The registers of a `spmi,gen1` controller: status, command, reply, the mask and flag areas, the action register | TR: T1, T2, T4. T1 is written from the third generation and says the older ones seem to be compatible | a trace of a command of macOS, or a text of the first generation |
+| The AIC line is the second interrupt of the node | TR: T1 | a kext that takes another entry |
+| Every bit of a mask word keeps what is written | D | a kext that reads a mask back |
+| A read that no slave answers has data words of 0 | D for the bytes, TR for the count | a trace of a real bus |
+| `nub-spmi1` and `aop-spmi1` have no slave | D: no text of the slaves | a driver of a slave that needs an answer |
+
+## Risks
+
+- **R1. The slaves that do not answer.** When the kernel does send
+  commands, the drivers of `spmi-simetra` and `stockholm-spmi` get no
+  acknowledge. A real Mac mini has the first. What its driver then does
+  is not known.
+- **R2. The changed basic forms and the data words of an unanswered
+  read** change what card Z12 built. The Asahi Linux guest uses the
+  extended forms on a slave that answers, and the tests of Z12 pass.
+- **R3. The check of V4 now names three more nodes.** A tree of another
+  machine whose SPMI nodes differ is refused by name. The J274 tree
+  passes.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work. Both are checked again
+after the last commit, with the result in the card's report beside `just
+ci::check`. After the last run the build under `b2738/target` is removed
+and no `vmlab-hv` of the work folder runs. The four files of the boot set
+(mode 0400, in a folder of mode 0700), the runs with their dumps of the
+kernel's log ring, and the tools stay under `/home/vmlab/src/stc/b2738`.
+
+The tools are those of `b2730` and six new ones: `spmi.py` (the SPMI
+controllers' accesses by offset and size, the commands by the fields of
+the public format, the bit numbers written to an interrupt area),
+`acc.py` (a device's accesses by offset and size, with bit numbers on
+request), `tg.py` (vmlab-hv's own log lines by target), `ring3.py` (the
+kernel's own log lines in a dump of its log ring: every hex number and
+every run of 6 or more hex digits masked, the path of Apple's build root
+cut), `irq.py` and `fn.py` (the interrupt cells of a node, and the node
+that a `function-` property names).
+
+What left helios: the places, counts, times and bit numbers above,
+vmlab-hv's own log lines, the names of nodes and properties of the tree
+with the numbers of `reg` and `interrupts`, and about 200 lines of the
+kernel's own log with addresses masked and paths cut. Three of those
+lines hold the date and time at which a kext was built, and one the
+version of the file system kext. `rest.py` of `b2730` printed 4 lines of
+the watchdog's log with the values written, which are the kernel's
+timeout and control words of MC6l F6 and no identity value. They are in
+no file of the repo. No string of an Apple file left helios.
+
+## Questions for the operator (MC6p)
+
+- **Q23. The next step.** O1 is done as far as the trace reaches: the
+  controllers answer and the kernel does not use them yet. Before O2 (who
+  pings the watchdog) and O3 (the vCPUs that never start), F7 is the
+  earliest thing that differs from a working boot.
+  - O1. The AIC first: find from the texts and a trace what the kernel's
+    interrupt controller driver does at +0x0000 and +0x6000 and why no
+    line is unmasked after it. Recommended: a kernel in which no driver
+    has an interrupt explains the wait for the RTC, and may explain O2
+    and O3.
+  - O2. The watchdog as Q22 O2 has it.
+  - O3. The vCPUs as Q22 O3 has it.
+- **Q11** and **Q13** stay open as MC6f leaves them.
+
+## Sources read (MC6p)
+
+`MC6-REPORT.md` (MC6l, second part) and `DESIGN.md` of this repo, the
+code of the model (`spmi.rs`, `pmic.rs`, `aic.rs`, `apple.rs`). T1 at
+`91f1406b`: the pages "SPMI" and "Apple Interrupt Controller (AIC)". T2,
+m1n1 v1.9.9: `src/spmi.c`, `src/aic_regs.h`,
+`proxyclient/m1n1/hw/spmi1.py`, `proxyclient/m1n1/hw/spmi.py` and
+`proxyclient/m1n1/trace/spmi.py`. T4, the Asahi fork of Linux at
+`asahi-7.3.4-2`: `drivers/spmi/spmi-apple-controller.c`,
+`Documentation/devicetree/bindings/spmi/apple,spmi.yaml` and the SPMI
+node of `arch/arm64/boot/dts/apple/t8103.dtsi`. The Asahi documentation
+of the PMU and the RTC was not read: no command reaches a slave. No text
+outside the design's list and the card's.
