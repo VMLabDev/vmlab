@@ -63,8 +63,7 @@
 //!   published loader names that step (dyld, `lsl/Allocator.h`,
 //!   `makeWriteable`, under the kernel's `dyld_hw_tpro`). With the name
 //!   undefined the first program died there. Ours (D): the write takes
-//!   the whole value, and the lock bit of the EL0 permissions does not
-//!   hold against it. On the chip a mask that no open text names limits
+//!   the whole value (the lock bit holds nothing, "The locks" below). On the chip a mask that no open text names limits
 //!   what EL0 changes: W3 found "almost all bits are locked to their
 //!   initial value", and a probe of ours on a J293 changed one bit of
 //!   one field. So a program of the guest can give itself rights here
@@ -76,8 +75,17 @@
 //!   the bits 1, 4 and 5 from EL2, later writes `SPRR_PERM_EL1` in GL2, and
 //!   its PPL entry reads the register there and refuses the call when the
 //!   value is not the one written. That the guarded level also writes past
-//!   the lock of the configuration and of the EL0 permissions is ours (D):
-//!   one rule for the three bits.
+//!   the lock of the configuration is ours (D). The bit 4, which W1 and
+//!   W2 name the lock of the EL0 permissions, is stored and holds nothing
+//!   here: the same kernel shows that a write of `SPRR_PERM_EL0` from the
+//!   normal level takes under it (phase macos-m1, card #2780, mark TR).
+//!   When a thread that made its field read-write at EL0 comes back from
+//!   a wait, the kernel's guarded code has written the register with the
+//!   field read-only, and the kernel then writes the thread's own value
+//!   from EL2, not guarded, with the bits 1, 4 and 5 set. Before the card
+//!   the model dropped that write (D), and the thread's next store took a
+//!   permission fault. What the bit does hold on the chip no open text
+//!   says; it may be the mask of "EL0" above.
 //! - **The return while guarded.** An `ERET` that runs at a guarded level
 //!   returns to ELR of the guarded bank with the PSTATE of its SPSR, and
 //!   the level stays guarded: ASPSR is not read. The kernel of macOS 13.5
@@ -98,9 +106,9 @@
 //! writes, the enable bits, `genter`, `gexit`, the setup of both guarded
 //! levels and the `_EL12` and `_GL12` forms. D for what no guest of the
 //! card does: the lock bits of `SPRR_CONFIG_EL1` (bit 1 makes the register
-//! keep its value; bit 4 does so for the EL0 permissions, bit 5 for those
-//! of EL1 and EL2; each holds against a write from the normal level only,
-//! see "The locks" below), exceptions taken while guarded, `at_as1elx`, and the
+//! keep its value; bit 5 does so for the permissions of EL1 and EL2; each
+//! holds against a write from the normal level only; bit 4 holds nothing,
+//! see "The locks" above), exceptions taken while guarded, `at_as1elx`, and the
 //! levels at which `TPIDR_GL2` is defined, that `TPIDR_GL1` at EL2 reaches
 //! the same word (the list has no `TPIDR_GL12`, and m1n1's hypervisor
 //! redirects no thread pointer, so on the chip the two may be apart; no
@@ -136,8 +144,8 @@ pub mod config {
     pub const EN: u64 = 1;
     /// The register keeps its value against the normal level (D).
     pub const LOCK_CONFIG: u64 = 1 << 1;
-    /// The EL0 permission registers keep their values against the normal
-    /// level (D).
+    /// Named the lock of the EL0 permissions (W1, W2). Stored, and it
+    /// holds nothing here (the module text, "The locks").
     pub const LOCK_PERM_EL0: u64 = 1 << 4;
     /// The EL1 and EL2 permission registers keep their values against the
     /// normal level: a write from the guarded level is kept (macos-m1
@@ -545,13 +553,10 @@ pub fn access(state: &mut State, encoding: u16, write: Option<u64>) -> Option<Op
                 (true, _) => perm::EL20,
                 (false, _) => perm::EL2,
             };
-            let lock = if el0 {
-                config::LOCK_PERM_EL0
-            } else {
-                config::LOCK_PERM_EL1
-            };
+            // The EL0 permissions take a write under their lock bit (the
+            // module text, "The locks").
             if let Some(value) = write
-                && !locked(gxf, lock)
+                && (el0 || !locked(gxf, config::LOCK_PERM_EL1))
             {
                 gxf.perm[at] = value;
             }
@@ -743,8 +748,10 @@ mod tests {
             at(&mut state, 2, SPRR_CONFIG_EL1, Some(0)),
             Some(config::MASK)
         );
+        // The EL0 permissions do not: a write from the normal level takes
+        // under the bit 4 (card #2780).
         assert_eq!(at(&mut state, 2, SPRR_PERM_EL1, Some(5)), Some(0));
-        assert_eq!(at(&mut state, 2, SPRR_PERM_EL0, Some(5)), Some(0));
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL0, Some(4)), Some(4));
         assert_eq!(at(&mut state, 2, SPRR_PERM_EL12, Some(5)), Some(0));
         // The locks hold against the normal level only: the guarded level
         // writes the permissions and the configuration, and the normal
@@ -759,8 +766,8 @@ mod tests {
         );
         state.gxf.guarded = false;
         assert_eq!(at(&mut state, 2, SPRR_PERM_EL1, Some(5)), Some(6));
-        assert_eq!(at(&mut state, 2, SPRR_PERM_EL0, Some(5)), Some(7));
-        assert_eq!(state.gxf.perm, [0, 8, 7, 6]);
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL0, Some(5)), Some(5));
+        assert_eq!(state.gxf.perm, [0, 8, 5, 6]);
         state.gxf.perm = [0; 4];
         state.gxf.sprr_config = config::EN;
         // The names of EL1 reach EL2's at EL2, the _EL12 and _EL02 names
@@ -774,18 +781,18 @@ mod tests {
         assert_eq!(at(&mut state, 1, SPRR_PERM_EL0, None), Some(10));
         assert_eq!(at(&mut state, 1, SPRR_PERM_EL12, None), None);
         // EL0 reaches the permission register of its own level by the one
-        // name, read and write, past the lock of the EL0 permissions: of
+        // name, read and write, under the bit 4 as the kernel does: of
         // EL1&0 without TGE, of EL2&0 with it. No other name, and none
         // with SPRR off. The values are made up.
         assert_eq!(at(&mut state, 0, SPRR_PERM_EL0, None), Some(10));
         state.gxf.sprr_config |= config::LOCK_PERM_EL0;
         assert_eq!(at(&mut state, 0, SPRR_PERM_EL0, Some(11)), Some(11));
-        assert_eq!(at(&mut state, 1, SPRR_PERM_EL0, Some(12)), Some(11), "locked");
+        assert_eq!(at(&mut state, 1, SPRR_PERM_EL0, Some(12)), Some(12));
         state.system.regs[crate::sysreg::reg::HCR_EL2] |= crate::sysreg::HCR_TGE;
         assert_eq!(at(&mut state, 0, SPRR_PERM_EL0, None), Some(20));
         assert_eq!(at(&mut state, 0, SPRR_PERM_EL0, Some(21)), Some(21));
         state.system.regs[crate::sysreg::reg::HCR_EL2] &= !crate::sysreg::HCR_TGE;
-        assert_eq!(state.gxf.perm, [11, 1, 21, 2]);
+        assert_eq!(state.gxf.perm, [12, 1, 21, 2]);
         for other in [SPRR_PERM_EL1, SPRR_PERM_EL02, SPRR_PERM_EL12, SPRR_CONFIG_EL1, GXF_STATUS_EL1] {
             assert_eq!(at(&mut state, 0, other, None), None, "EL0");
         }
