@@ -546,6 +546,14 @@ pub mod map {
         ("apciec0", 0x3_b000_0000, 0x3_a100_0000),
         ("apciec1", 0x5_3000_0000, 0x5_2100_0000),
     ];
+    /// The idle DARTs with an address filter (card #2768, MC6w): the name
+    /// of the node and the count of slices that PARAMS2 of its first block
+    /// says. The count is the entries of `filter-data-instance-0` of the
+    /// node in the 13.5 tree of the J274 (24 bytes each, the form of
+    /// m1n1's `src/dapf.c`), the least that the kernel accepts. The
+    /// maximum of the real DART is in no text read (ours).
+    pub const IDLE_DART_FILTER_SLICES: [(&str, u8); 3] =
+        [("dart-aop", 9), ("dart-ave", 1), ("dart-ane", 3)];
     /// The page of a CPU's block that the entry `CPMU` of
     /// `pmap-io-ranges` names, below the CPU's implementation registers
     /// (read on the J293).
@@ -3741,6 +3749,16 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 shared: line.clone(),
                 bit: 1 << n,
             }));
+            // The address filter of the node, at its first block (card
+            // #2768): the 13.5 kernel checks the tree's filter data
+            // against the count of slices in PARAMS2.
+            if n == 0
+                && let Some((_, slices)) = map::IDLE_DART_FILTER_SLICES
+                    .iter()
+                    .find(|(node, _)| *node == name)
+            {
+                dart.set_filter_slices(*slices);
+            }
             let dart = Arc::new(Mutex::new(dart));
             place(*base, dart::SIZE, dart.clone())?;
             display_files.push(dart);

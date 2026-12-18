@@ -689,3 +689,28 @@ fn params1_says_access_region_protection_only_on_a_dart_that_has_it() {
         page | PARAMS1_ACCESS_REGION_PROTECTION
     );
 }
+
+/// Card #2768: PARAMS2 of a DART with an address filter says the count of
+/// the filter's slices, which the macOS 13.5 kernel compares with the
+/// entries of the tree's filter data (TR).
+#[test]
+fn params2_says_the_slices_of_the_address_filter_only_on_a_dart_that_has_one() {
+    let mut rig = Rig::new(true);
+    assert_eq!(rig.read(reg::PARAMS2), PARAMS2_BYPASS, "no filter");
+    rig.dart.set_filter_slices(9);
+    assert_eq!(
+        rig.read(reg::PARAMS2),
+        PARAMS2_BYPASS | 9 << PARAMS2_FILTER_SLICES_SHIFT
+    );
+    // The register is read-only, and a reset keeps what the DART is.
+    rig.write(reg::PARAMS2, 0);
+    rig.dart.reset().unwrap();
+    assert_eq!(
+        rig.read(reg::PARAMS2),
+        PARAMS2_BYPASS | 9 << PARAMS2_FILTER_SLICES_SHIFT
+    );
+    // Without bypass the count stands alone.
+    let mut rig = Rig::new(false);
+    rig.dart.set_filter_slices(1);
+    assert_eq!(rig.read(reg::PARAMS2), 1 << PARAMS2_FILTER_SLICES_SHIFT);
+}

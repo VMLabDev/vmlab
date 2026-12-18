@@ -1042,7 +1042,17 @@ fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
                 dart::PAGE_SHIFT << dart::PARAMS1_PAGE_SHIFT,
                 "{name}"
             );
-            assert_eq!(read32(base + dart::reg::PARAMS2), dart::PARAMS2_BYPASS);
+            // The slices of the address filter, on the first block of the
+            // three nodes whose tree has filter data (card #2768).
+            let slices = map::IDLE_DART_FILTER_SLICES
+                .iter()
+                .find(|(node, _)| *node == name && *base == bases[0])
+                .map_or(0, |(_, slices)| u32::from(*slices));
+            assert_eq!(
+                read32(base + dart::reg::PARAMS2),
+                dart::PARAMS2_BYPASS | slices << dart::PARAMS2_FILTER_SLICES_SHIFT,
+                "{name}"
+            );
             assert_eq!(read32(base + dart::reg::STREAMS_ENABLE), 0, "{name}");
             assert_eq!(read32(base + dart::reg::CONFIG), 0, "{name}");
             assert_eq!(read32(base + dart::reg::TTBR), 0, "{name}");
@@ -1050,6 +1060,13 @@ fn every_dart_without_a_master_answers_as_a_dart_at_reset() {
             assert_eq!(read32(base + dart::reg::TCR), dart::TCR_TRANSLATE);
             blocks.push(*base);
         }
+    }
+    for (name, slices) in map::IDLE_DART_FILTER_SLICES {
+        assert!(slices > 0, "{name}");
+        assert!(
+            map::IDLE_DARTS.iter().any(|(node, _, _)| *node == name),
+            "{name}"
+        );
     }
     // 14 nodes with 17 register blocks of the kind `DART`, each its own.
     assert_eq!(blocks.len(), 17);
