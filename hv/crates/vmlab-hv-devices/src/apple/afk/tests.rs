@@ -34,6 +34,11 @@ const RXBUF: u64 = 0x28_0000;
 const EDID_BUF_SIZE: u64 = 8 + 0x8000;
 
 fn dcp(memory: &Memory) -> Asc {
+    dcp_with(memory, true)
+}
+
+/// The DCP, or the second DCP with no display connected (card YC3).
+fn dcp_with(memory: &Memory, display: bool) -> Asc {
     let write = {
         let memory = memory.clone();
         Arc::new(move |iova: u64, bytes: &[u8]| {
@@ -56,7 +61,11 @@ fn dcp(memory: &Memory) -> Asc {
             true
         })
     };
-    Asc::dcp("apple/dcp", write, read)
+    if display {
+        Asc::dcp("apple/dcp", write, read)
+    } else {
+        Asc::dcp_without_display("apple/dcpext", write, read)
+    }
 }
 
 fn send(asc: &mut Asc, ep: u8, msg: u64) {
@@ -183,8 +192,17 @@ struct Ap {
 
 impl Ap {
     fn new() -> Self {
+        Self::with(true)
+    }
+
+    /// The AP of the second DCP, which has no display (card YC3).
+    fn without_display() -> Self {
+        Self::with(false)
+    }
+
+    fn with(display: bool) -> Self {
         let memory: Memory = Arc::new(Mutex::new(vec![0; 0x30_0000]));
-        let mut asc = dcp(&memory);
+        let mut asc = dcp_with(&memory, display);
         boot_rtkit(&mut asc);
         Self { asc, memory }
     }
@@ -1027,4 +1045,64 @@ fn a_section_of_two_afk_endpoints_restores_and_a_swap_in_progress_is_kept() {
     assert!(!asc.afk(Service::Disp0).unwrap().started());
     ap.asc = asc;
     assert_eq!(ap.copy_edid(&mut dpav), Ok(edid::edid()));
+}
+
+/// P3 of card YC3 (phase macos-m1, MC16, YD7): the AFK endpoints of the
+/// second DCP start and announce their services as the first's do, and
+/// say that no display is connected: the DP-AV service has no EDID, and
+/// `disp0-service` reports no hotplug, no timing mode and no colour mode,
+/// and refuses a mode set, a surface and a swap.
+#[test]
+fn the_second_dcp_announces_its_services_and_reports_no_display() {
+    let mut ap = Ap::without_display();
+    let system = ap.start(SYSTEM_ENDPOINT);
+    assert_eq!(
+        system.services,
+        vec![(CHANNEL, SYSTEM_NAME.to_owned(), None, None)]
+    );
+    let mut dpav = ap.start(DPAV_ENDPOINT);
+    assert_eq!(dpav.services.len(), 1);
+    assert_eq!(dpav.services[0].2.as_deref(), Some(DPAV_NAME));
+    // `dcpavserv_copy_edid` gets the EPIC error, twice: the ring goes on.
+    assert_eq!(ap.copy_edid(&mut dpav), Err("retcode"));
+    assert_eq!(ap.copy_edid(&mut dpav), Err("retcode"));
+
+    let mut iboot = ap.start(disp0::ENDPOINT);
+    assert_eq!(
+        iboot.services,
+        vec![(CHANNEL, disp0::NAME.to_owned(), None, None)]
+    );
+    assert_eq!(ap.iboot(&mut iboot, disp0::SET_POWER, &[1]), (0, vec![]));
+    let (code, hpd) = ap.iboot(&mut iboot, disp0::GET_HPD, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(hpd[0], 0, "not connected");
+    assert_eq!(u32_at(&hpd, 4), 0, "timing_cnt");
+    assert_eq!(u32_at(&hpd, 8), 0, "color_cnt");
+    let (code, timings) = ap.iboot(&mut iboot, disp0::GET_TIMING_MODES, &[]);
+    assert_eq!((code, timings), (0, 0u32.to_le_bytes().to_vec()));
+    let (code, colors) = ap.iboot(&mut iboot, disp0::GET_COLOR_MODES, &[]);
+    assert_eq!((code, colors), (0, 0u32.to_le_bytes().to_vec()));
+
+    // A mode of the first DCP's display, a surface and a swap: refused.
+    let mut set = vec![0u8; 2 * disp0::MODE_SIZE];
+    let mode = &MODES[0];
+    for (n, value) in [1, mode.horizontal.active, mode.vertical.active, 60 << 16]
+        .into_iter()
+        .enumerate()
+    {
+        set[n * 4..n * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    for (op, input) in [
+        (disp0::SET_MODE, set),
+        (disp0::SET_SURFACE, vec![0; disp0::LAYER_SIZE]),
+        (disp0::SWAP_BEGIN, vec![]),
+        (disp0::SWAP_END, vec![]),
+    ] {
+        assert_eq!(
+            ap.iboot(&mut iboot, op, &input).0,
+            disp0::UNSUPPORTED,
+            "operation {op}"
+        );
+    }
+    assert!(ap.asc.scanout().unwrap().lock().is_none());
 }
