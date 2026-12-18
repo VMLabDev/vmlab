@@ -1024,30 +1024,27 @@ fn the_power_managers_node_gets_the_four_tables_of_operating_points() {
     let filled = fill(&tree, &inputs()).unwrap();
     let out = &filled.tree;
     // The E cluster: the five operating points of Linux's `t8103.dtsi`,
-    // each a frequency in Hz and a voltage in mV of our rule.
+    // each a period (65 536 000 by the MHz, the form read on the J293) and
+    // a voltage in mV of our rule.
     assert_eq!(
         words(property(out, "/arm-io/pmgr", "voltage-states1")),
-        [
-            600_000_000,
-            575,
-            972_000_000,
-            621,
-            1_332_000_000,
-            666,
-            1_704_000_000,
-            713,
-            2_064_000_000,
-            758
-        ]
+        [109_226, 575, 67_423, 621, 49_201, 666, 38_460, 713, 31_751, 758]
     );
     // The P cluster: fifteen, from 600 MHz to 3204 MHz.
     let p = words(property(out, "/arm-io/pmgr", "voltage-states5"));
     assert_eq!(p.len(), 30);
-    assert_eq!(p[..4], [600_000_000, 575, 828_000_000, 603]);
-    assert_eq!(p[28..], [3_204_000_000, 900]);
-    // The two tables of no known content: one entry of zeros each.
-    assert_eq!(property(out, "/arm-io/pmgr", "voltage-states8"), [0; 8]);
-    assert_eq!(property(out, "/arm-io/pmgr", "voltage-states11"), [0; 8]);
+    assert_eq!(p[..4], [109_226, 575, 79_149, 603]);
+    assert_eq!(p[28..], [20_454, 900]);
+    // Table 8: twelve frequencies in Hz, each with a word of all ones.
+    let t8 = words(property(out, "/arm-io/pmgr", "voltage-states8"));
+    assert_eq!(t8.len(), 24);
+    assert_eq!(t8[..4], [432_000_000, u32::MAX, 492_000_000, u32::MAX]);
+    assert_eq!(t8[22..], [1_464_000_000, u32::MAX]);
+    // Table 11: three entries of the number 1 and a voltage of ours.
+    assert_eq!(
+        words(property(out, "/arm-io/pmgr", "voltage-states11")),
+        [1, 600, 1, 700, 1, 800]
+    );
     let rows: Vec<_> = filled
         .written
         .iter()
@@ -1098,44 +1095,52 @@ fn the_power_managers_node_gets_the_four_tables_of_operating_points() {
 
 #[test]
 fn every_table_of_operating_points_has_the_form_that_the_kext_takes() {
-    // By the tables themselves (card #2744): pairs of a frequency in Hz
-    // and a voltage in mV, at least one entry, frequencies and voltages
-    // rising, and every frequency a whole number of MHz that fits 32 bits.
+    // By the tables themselves (cards #2744 and #2754): entries of two
+    // words in the table's form, at least one entry, and the frequencies
+    // and the voltages rising.
     assert_eq!(
-        VOLTAGE_STATES.map(|table| table.name),
+        VOLTAGE_STATES.map(|table| (table.name, table.form, table.mhz.len())),
         [
-            "voltage-states1",
-            "voltage-states5",
-            "voltage-states8",
-            "voltage-states11"
+            ("voltage-states1", VoltageForm::Period, 5),
+            ("voltage-states5", VoltageForm::Period, 15),
+            ("voltage-states8", VoltageForm::Hertz, 12),
+            ("voltage-states11", VoltageForm::Level, 3),
         ]
     );
     for table in &VOLTAGE_STATES {
         let words = words(&voltage_states(table));
         assert_eq!(words.len(), 2 * table.mhz.len(), "{}", table.name);
         assert!(!words.is_empty(), "{}: a table of no entry", table.name);
-        for (entry, mhz) in words.chunks(2).zip(table.mhz) {
-            assert_eq!(u64::from(entry[0]), u64::from(*mhz) * 1_000_000);
-            assert_eq!(entry[1], voltage_of_ours(*mhz));
-        }
         assert!(table.mhz.windows(2).all(|pair| pair[0] < pair[1]));
-        assert!(
-            words
-                .chunks(2)
-                .map(|entry| entry[1])
-                .collect::<Vec<_>>()
-                .windows(2)
-                .all(|pair| pair[0] < pair[1])
-        );
+        for (entry, mhz) in words.chunks(2).zip(table.mhz) {
+            match table.form {
+                VoltageForm::Period => {
+                    // The period times the frequency is 65 536 000, less
+                    // what the division drops.
+                    let product = u64::from(entry[0]) * u64::from(*mhz);
+                    assert!(product <= 65_536_000 && 65_536_000 - product < u64::from(*mhz));
+                    assert_eq!(entry[1], voltage_of_ours(*mhz));
+                }
+                VoltageForm::Hertz => {
+                    assert_eq!(u64::from(entry[0]), u64::from(*mhz) * 1_000_000);
+                    assert_eq!(entry[1], u32::MAX);
+                }
+                VoltageForm::Level => {
+                    assert_eq!(entry[0], 1);
+                    assert_eq!(entry[1], voltage_of_ours(*mhz));
+                }
+            }
+        }
+        if table.form != VoltageForm::Hertz {
+            let volts: Vec<u32> = words.chunks(2).map(|entry| entry[1]).collect();
+            assert!(volts.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(volts.iter().all(|volt| (500..1000).contains(volt)));
+        }
     }
-    // The clusters: 5 points for the E cluster, 15 for the P cluster, both
-    // from 600 MHz (T4, `t8103.dtsi`).
-    assert_eq!(VOLTAGE_STATES[0].mhz.len(), 5);
-    assert_eq!(VOLTAGE_STATES[1].mhz.len(), 15);
+    // The clusters: both from 600 MHz (T4, `t8103.dtsi`).
     assert_eq!(VOLTAGE_STATES[0].mhz[0], VOLTAGE_STATES[1].mhz[0]);
-    // The rule of the voltages: ours, no operating point has none, and no
-    // point of a frequency has a voltage of 0.
-    assert_eq!(voltage_of_ours(0), 0);
+    assert_eq!(period_of(600), 109_226);
+    // The rule of the voltages: ours.
     assert_eq!(voltage_of_ours(600), 575);
     assert_eq!(voltage_of_ours(3204), 900);
     // One row for each table, all on the power manager's node.
