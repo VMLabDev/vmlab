@@ -23,7 +23,7 @@ fn seed(bytes: &mut [u8]) {
     }
 }
 
-fn inputs() -> Inputs {
+fn inputs() -> Inputs<'static> {
     Inputs {
         ram_base: map::RAM,
         ram_size: RAM,
@@ -32,9 +32,49 @@ fn inputs() -> Inputs {
         ethernet0: None,
         framebuffer: FRAMEBUFFER,
         panic_region: PANIC_REGION,
+        pt_regions: &PT_REGIONS,
+        io_ranges: &IO_RANGES,
         seed,
     }
 }
+
+/// Two regions of made-up addresses on one DART and one on another.
+const PT_REGIONS: [PtRegion; 3] = [
+    PtRegion {
+        node: "/arm-io/dart-disp0",
+        stream: 0,
+        start: 0x8_7000_0000,
+        end: 0x8_7002_8000,
+    },
+    PtRegion {
+        node: "/arm-io/dart-disp0",
+        stream: 4,
+        start: 0x8_7002_8000,
+        end: 0x8_7003_0000,
+    },
+    PtRegion {
+        node: "/arm-io/dart-dcp",
+        stream: 0,
+        start: 0x8_7003_0000,
+        end: 0x8_7005_8000,
+    },
+];
+
+/// Two made-up entries for `pmap-io-ranges`.
+const IO_RANGES: [IoRange; 2] = [
+    IoRange {
+        address: 0x2_1005_0000,
+        length: 0x4000,
+        wimg: io_range::DEVICE,
+        signature: *b"RVBR",
+    },
+    IoRange {
+        address: 0x8_7000_0000,
+        length: 0x2_8000,
+        wimg: io_range::CARVEOUT_DISPLAY,
+        signature: *b"CARV",
+    },
+];
 
 fn machine() -> Identity {
     Identity {
@@ -549,7 +589,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     // V3h, V3k and V3m are the zeros of a template that no row names.
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
-        "V3q", "V3r", "V3s", "V3t",
+        "V3q", "V3r", "V3s", "V3t", "V3u", "V3v",
     ]
     .into_iter()
     .collect();
@@ -1275,4 +1315,207 @@ fn the_table_has_one_row_of_a_clock_and_it_is_the_fixed_one() {
         );
         assert!(!fill.property.starts_with("clock-frequencies"), "{fill:?}");
     }
+}
+
+/// A DART's node as the fills of V3u know one: `device_type` is `dart`.
+fn dart_node(name: &str, base: u64) -> Node {
+    device(name, base, &[]).string("device_type", "dart")
+}
+
+/// A made-up tree with three DARTs among the children of `/arm-io` and a
+/// made-up `pmap-io-ranges` of `ranges` in `/defaults`.
+fn tree_with_darts(ranges: Option<&[IoRange]>) -> Foreign {
+    let mut tree = made_up_tree();
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    // The made-up tree's own `dart-dcp` and `dart-disp0` have no
+    // `device_type`: these replace them, with a device between them.
+    arm_io
+        .children
+        .retain(|node| !matches!(node.name(), Some("dart-dcp" | "dart-disp0")));
+    arm_io.children.push(dart_node("dart-other", 0x2_3500_4000));
+    arm_io
+        .children
+        .push(dart_node("dart-disp0", map::DISP0_DART));
+    arm_io
+        .children
+        .push(device("not-a-dart", 0x2_3600_0000, &[]));
+    arm_io.children.push(dart_node("dart-dcp", map::DCP_DART));
+    if let Some(ranges) = ranges {
+        let bytes: Vec<u8> = ranges.iter().flat_map(IoRange::encode).collect();
+        tree.root
+            .at_mut("/defaults")
+            .unwrap()
+            .set(IO_RANGES_NAME, bytes);
+    }
+    tree
+}
+
+fn pair(bytes: &[u8]) -> (u64, u64) {
+    assert_eq!(bytes.len(), 16);
+    (
+        u64::from_le_bytes(bytes[..8].try_into().unwrap()),
+        u64::from_le_bytes(bytes[8..].try_into().unwrap()),
+    )
+}
+
+/// V3u (card #2757): each display DART's node gets the region of page
+/// tables of each of its streams, the two tables at the region's start,
+/// and every DART of `/arm-io` its number in the order of the tree.
+#[test]
+fn the_display_darts_get_their_regions_their_tables_and_their_numbers() {
+    let filled = fill(&tree_with_darts(None), &inputs()).unwrap();
+    let out = &filled.tree;
+    let disp0 = "/arm-io/dart-disp0";
+    assert_eq!(
+        pair(property(out, disp0, "pt-region-0")),
+        (PT_REGIONS[0].start, PT_REGIONS[0].end)
+    );
+    assert_eq!(
+        pair(property(out, disp0, "l2-tt-0")),
+        (PT_REGIONS[0].start, L2_TABLES)
+    );
+    assert_eq!(
+        pair(property(out, disp0, "pt-region-4")),
+        (PT_REGIONS[1].start, PT_REGIONS[1].end)
+    );
+    assert_eq!(
+        pair(property(out, disp0, "l2-tt-4")),
+        (PT_REGIONS[1].start, 2)
+    );
+    let dcp = out.at("/arm-io/dart-dcp").unwrap();
+    assert_eq!(
+        pair(dcp.property("pt-region-0").unwrap()),
+        (PT_REGIONS[2].start, PT_REGIONS[2].end)
+    );
+    assert_eq!(
+        pair(dcp.property("l2-tt-0").unwrap()),
+        (PT_REGIONS[2].start, 2)
+    );
+    // The machine gave no region for stream 4 of the DCP's DART.
+    assert_eq!(dcp.property("pt-region-4"), None);
+    assert_eq!(dcp.property("l2-tt-4"), None);
+
+    // The numbers count the DARTs and skip a node that is none.
+    for (name, id) in [("dart-other", 0u32), ("dart-disp0", 1), ("dart-dcp", 2)] {
+        assert_eq!(
+            property(out, &format!("/arm-io/{name}"), DART_ID_NAME),
+            id.to_le_bytes(),
+            "{name}"
+        );
+    }
+    for name in ["not-a-dart", "uart0", "dart-usb0"] {
+        let node = out.at(&format!("/arm-io/{name}")).unwrap();
+        assert_eq!(node.property(DART_ID_NAME), None, "{name}");
+        assert_eq!(node.property("pt-region-0"), None, "{name}");
+    }
+    for name in [
+        "pt-region-0",
+        "l2-tt-0",
+        "pt-region-4",
+        "l2-tt-4",
+        "dart-id",
+    ] {
+        assert!(
+            filled
+                .written
+                .contains(&(disp0.to_string(), name.to_string(), "V3u")),
+            "{name}"
+        );
+    }
+
+    // A tree whose DART has no node gets no node: the rows write only
+    // where the node is.
+    let mut bare = tree_with_darts(None);
+    bare.root
+        .at_mut("/arm-io")
+        .unwrap()
+        .children
+        .retain(|node| node.name() != Some("dart-dcp"));
+    let filled = fill(&bare, &inputs()).unwrap();
+    assert!(filled.tree.at("/arm-io/dart-dcp").is_none());
+    assert_eq!(
+        property(&filled.tree, disp0, DART_ID_NAME),
+        1u32.to_le_bytes()
+    );
+}
+
+/// V3v (card #2757): the boot stage's entries follow the tree's own in
+/// `pmap-io-ranges`, each in the 24 bytes of T3's `pmap_io_range_t`, and
+/// an address that the tree names already is not added again.
+#[test]
+fn the_io_ranges_get_the_boot_stages_entries_after_the_trees_own() {
+    let own = [
+        IoRange {
+            address: 0x2_3130_4000,
+            length: 0x4000,
+            wimg: io_range::DEVICE,
+            signature: *b"DART",
+        },
+        // The address of the first entry of the machine's.
+        IoRange {
+            address: IO_RANGES[0].address,
+            length: 0x8000,
+            wimg: io_range::DEVICE,
+            signature: *b"MADE",
+        },
+    ];
+    let filled = fill(&tree_with_darts(Some(&own)), &inputs()).unwrap();
+    let bytes = property(&filled.tree, "/defaults", IO_RANGES_NAME);
+    let expected: Vec<u8> = [own[0], own[1], IO_RANGES[1]]
+        .iter()
+        .flat_map(IoRange::encode)
+        .collect();
+    assert_eq!(bytes, expected);
+    // The form of an entry: the address, the length, the attributes, and
+    // the signature as a 32-bit integer.
+    let last = &bytes[2 * IO_RANGE_SIZE..];
+    assert_eq!(last[..8], 0x8_7000_0000u64.to_le_bytes());
+    assert_eq!(last[8..16], 0x2_8000u64.to_le_bytes());
+    assert_eq!(last[16..20], 0x6000_4016u32.to_le_bytes());
+    assert_eq!(&last[20..], b"VRAC");
+    assert!(
+        filled
+            .written
+            .contains(&("/defaults".to_string(), IO_RANGES_NAME.to_string(), "V3v"))
+    );
+
+    // A tree without the property gets none.
+    let filled = fill(&tree_with_darts(None), &inputs()).unwrap();
+    assert_eq!(
+        filled
+            .tree
+            .at("/defaults")
+            .unwrap()
+            .property(IO_RANGES_NAME),
+        None
+    );
+}
+
+/// The 28 entries of V3v as read on the J293: the counts of each
+/// signature, in the tree's order.
+#[test]
+fn the_table_of_the_boot_stages_io_ranges_has_the_counts_of_the_j293() {
+    let signatures: Vec<&[u8; 4]> = IBOOT_IO_RANGES.iter().map(|(name, _)| *name).collect();
+    let runs: Vec<(&[u8; 4], usize)> = signatures
+        .chunk_by(|a, b| a == b)
+        .map(|run| (run[0], run.len()))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            (b"RVBR", 8),
+            (b"CPMU", 8),
+            (b"SMKD", 1),
+            (b"CARV", 6),
+            (b"GUAT", 5)
+        ]
+    );
+    let tables: Vec<usize> = IBOOT_IO_RANGES
+        .iter()
+        .filter_map(|(_, kind)| match kind {
+            IbootRange::DisplayTables(n) => Some(*n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables, [0, 1, 2, 3, 4, 5]);
 }

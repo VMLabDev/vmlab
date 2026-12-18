@@ -130,7 +130,7 @@ checkout `co/card-2762`.
 ### What was built
 
 - **YB1. The map.** The machine `apple` places three more devices
-  (`apple::map`, `second_display_parts` of `vmlab-hv-vmm`). The addresses
+  (`apple::map`, `display_parts` and `second_dcp` of `vmlab-hv-vmm`). The addresses
   and the interrupts are those of T4 (`t8103.dtsi` at `asahi-7.3.4-2`:
   `dcpext`, `dcpext_mbox`, `dcpext_dart`, `dispext0_dart`).
 
@@ -167,10 +167,12 @@ checkout `co/card-2762`.
     a surface and a swap with the EPIC error.
   - The DP-AV service on `0x28` is announced and has no EDID: the copy
     call gets the EPIC error.
-- **YB5. The DARTs hold the state of a power-on.** The boot stage leaves
-  no stream of the second pair translating and writes no table for them.
-  What the DART driver of 13.5 asks of the four display DARTs is YC6
-  (YA1, YD6), where the boots stop today.
+- **YB5. The two DARTs are those of card #2757 (MC6v).** That card
+  landed while this one was open and places `dart-dcpext` and
+  `dart-dispext0` with the first pair, with what iBoot leaves in them
+  under a macOS kernel collection. On the m1n1 path they hold the state of
+  a power-on. This card adds the coprocessor behind them and takes its
+  DMA from stream 0 of `dart-dcpext`.
 - **YB6. Our own ADT is unchanged.** The tree of the m1n1 path does not
   name the four nodes. m1n1 v1.9.9 reads `/arm-io/dcpext` when the Linux
   tree has the alias `dcpext` (`dt_reserve_dcpext_firmware` of

@@ -260,7 +260,13 @@ impl I2cController {
 
 impl BusDevice for I2cController {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
-        let value = self.read_register(offset & !3).to_le_bytes();
+        let word = self.read_register(offset & !3);
+        log::trace!(
+            "{}: read +{offset:#x} {} bytes {word:#x}",
+            self.id,
+            data.len()
+        );
+        let value = word.to_le_bytes();
         for (byte, value) in data
             .iter_mut()
             .zip(value.iter().chain(std::iter::repeat(&0)))
@@ -274,7 +280,13 @@ impl BusDevice for I2cController {
         for (value, byte) in value.iter_mut().zip(data) {
             *value = *byte;
         }
-        self.write_register(offset & !3, u32::from_le_bytes(value));
+        let word = u32::from_le_bytes(value);
+        log::trace!(
+            "{}: write +{offset:#x} {} bytes {word:#x}",
+            self.id,
+            data.len()
+        );
+        self.write_register(offset & !3, word);
     }
 }
 
