@@ -651,9 +651,14 @@ pub struct IomfbState {
     /// The swaps accepted and not yet completed, the oldest first.
     #[serde(default)]
     owed: VecDeque<u32>,
-    /// The `D589` sent and not yet acked.
+    /// The callback sent on the asynchronous context and not yet acked: a
+    /// `D589`, or one of `events`.
     #[serde(default)]
     completing: Option<Outgoing>,
+    /// The callbacks of an event that wait for the asynchronous context
+    /// (card YC2 of macos-m1), the oldest first.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    events: VecDeque<Outgoing>,
     /// The time of the next vertical blank at which a swap completes, in
     /// nanoseconds of the machine's clock.
     #[serde(default)]
@@ -785,15 +790,80 @@ impl Iomfb {
         lead::packet(callback, self.facts())
     }
 
-    /// The callbacks of an event, those of `which` that the list names, in
-    /// the order of the list.
-    fn event_callbacks(&self, which: &[Callback]) -> VecDeque<Outgoing> {
-        self.lead
+    /// An event: its callbacks, those of `which` that the list names in
+    /// the order of the list, wait for the asynchronous context, where
+    /// they follow the ack of the call that is the event (`lead.rs`).
+    fn event(&mut self, which: &[Callback]) {
+        let callbacks: Vec<Outgoing> = self
+            .lead
             .callbacks()
             .iter()
             .filter(|callback| which.contains(callback))
             .filter_map(|callback| self.packet(*callback))
-            .collect()
+            .collect();
+        self.state.events.extend(callbacks);
+    }
+
+    /// The next callback of an event goes out on the asynchronous context,
+    /// once no call is open and the last one there is acked.
+    fn pump(&mut self, rtkit: &mut Rtkit) {
+        if !self.state.frames.is_empty() || self.state.completing.is_some() {
+            return;
+        }
+        let Some(callback) = self.state.events.pop_front() else {
+            return;
+        };
+        self.send_async(rtkit, callback);
+    }
+
+    /// `callback` on the asynchronous context, which holds one packet at a
+    /// time.
+    fn send_async(&mut self, rtkit: &mut Rtkit, callback: Outgoing) {
+        let mut packet = wire_tag(&callback.tag).to_vec();
+        packet.extend_from_slice(&(callback.input.len() as u32).to_le_bytes());
+        packet.extend_from_slice(&callback.out_len.to_le_bytes());
+        packet.extend_from_slice(&callback.input);
+        packet.resize(callback.len() as usize, 0);
+        self.write_at(channel_offset(CONTEXT_ASYNC).unwrap(), &packet);
+        log::debug!(
+            "{}: callback {} {} on the asynchronous context in {:#x} out {:#x}",
+            self.name,
+            callback.tag,
+            table::name(&callback.tag),
+            callback.input.len(),
+            callback.out_len
+        );
+        rtkit.send_app(ENDPOINT, msg(CONTEXT_ASYNC, packet.len() as u32, 0, false));
+        self.state.completing = Some(callback);
+    }
+
+    /// What the AP answered `callback`, whose packet is at `at`: a callback
+    /// that an open client answers with true warns of a false
+    /// (`lead::answers_true`).
+    fn answered(&self, at: u64, callback: &Outgoing) {
+        let out = (callback.out_len > 0)
+            .then(|| {
+                self.read_at(
+                    at + HEADER + callback.input.len() as u64,
+                    u64::from(callback.out_len),
+                )
+            })
+            .flatten()
+            .unwrap_or_default();
+        if out.first() == Some(&0)
+            && V13_5
+                .callback(&callback.tag)
+                .is_some_and(lead::answers_true)
+        {
+            log::warn!("{}: the AP answers {} with false", self.name, callback.tag);
+        }
+        log::debug!(
+            "{}: {} {} acked: {:x?}",
+            self.name,
+            callback.tag,
+            table::name(&callback.tag),
+            &out[..out.len().min(8)]
+        );
     }
 
     /// The same with no display connected (card YC3): no mode, no hotplug
@@ -826,7 +896,13 @@ impl Iomfb {
 
     /// The swaps accepted and not yet completed.
     pub fn owed(&self) -> usize {
-        self.state.owed.len() + usize::from(self.state.completing.is_some())
+        let swap = V13_5.callback_tag(Callback::SwapComplete);
+        let completing = self
+            .state
+            .completing
+            .as_ref()
+            .is_some_and(|callback| callback.tag == swap);
+        self.state.owed.len() + usize::from(completing)
     }
 
     /// Whether the display is on: no `A472` yet, or the last gave 1.
@@ -1072,6 +1148,7 @@ impl Iomfb {
             waiting: None,
         });
         self.advance(rtkit);
+        self.pump(rtkit);
     }
 
     /// How many callbacks are outstanding: each adds to the depth.
@@ -1148,7 +1225,7 @@ impl Iomfb {
                         self.set_mode(mode);
                         // The firmware publishes the timing mode it took
                         // (card YC2, T2's experiment waits for it).
-                        pending = self.event_callbacks(&[Callback::SetPropertyInt]);
+                        self.event(&[Callback::SetPropertyInt]);
                         0u32
                     }
                     None => {
@@ -1262,8 +1339,8 @@ impl Iomfb {
                 }
                 self.state.off = !on;
                 self.publish();
-                // The power's callbacks (card YC2, mark D: inside the call).
-                pending = self.event_callbacks(if on {
+                // The power's callbacks (card YC2), after the call's ack.
+                self.event(if on {
                     &[Callback::DidPowerOnSignal, Callback::PowerstateNotify]
                 } else {
                     &[Callback::WillPowerOffSignal, Callback::PowerstateNotify]
@@ -1461,25 +1538,17 @@ impl Iomfb {
         if self.lead.given() {
             callback = lead::sized(callback);
         }
-        let mut packet = wire_tag(&callback.tag).to_vec();
-        packet.extend_from_slice(&(callback.input.len() as u32).to_le_bytes());
-        packet.extend_from_slice(&callback.out_len.to_le_bytes());
-        packet.extend_from_slice(&callback.input);
-        self.write_at(channel_offset(CONTEXT_ASYNC).unwrap(), &packet);
         log::debug!("{}: swap {id} completes", self.name);
-        rtkit.send_app(ENDPOINT, msg(CONTEXT_ASYNC, packet.len() as u32, 0, false));
-        self.state.completing = Some(callback);
+        self.send_async(rtkit, callback);
     }
 
     fn acked(&mut self, rtkit: &mut Rtkit, context: u8) {
         if context == CONTEXT_ASYNC {
             match self.state.completing.take() {
-                Some(callback) => log::debug!(
-                    "{}: {} {} acked: []",
-                    self.name,
-                    callback.tag,
-                    table::name(&callback.tag)
-                ),
+                Some(callback) => {
+                    self.answered(channel_offset(CONTEXT_ASYNC).unwrap(), &callback);
+                    self.pump(rtkit);
+                }
                 None => log::warn!("{}: an asynchronous ack with nothing sent", self.name),
             }
             return;
@@ -1497,31 +1566,10 @@ impl Iomfb {
             log::warn!("{}: an ack with no callback waiting", self.name);
             return;
         };
-        let at = channel_offset(CONTEXT_CB).unwrap()
-            + u64::from(callback.offset)
-            + HEADER
-            + callback.input.len() as u64;
-        // What the AP answered: a callback that an open client answers
-        // with true warns of a false (`lead::answers_true`).
-        let out = (callback.out_len > 0)
-            .then(|| self.read_at(at, u64::from(callback.out_len)))
-            .flatten()
-            .unwrap_or_default();
-        if out.first() == Some(&0)
-            && V13_5
-                .callback(&callback.tag)
-                .is_some_and(lead::answers_true)
-        {
-            log::warn!("{}: the AP answers {} with false", self.name, callback.tag);
-        }
-        log::debug!(
-            "{}: {} {} acked: {:x?}",
-            self.name,
-            callback.tag,
-            table::name(&callback.tag),
-            &out[..out.len().min(8)]
-        );
+        let at = channel_offset(CONTEXT_CB).unwrap() + u64::from(callback.offset);
+        self.answered(at, &callback);
         self.advance(rtkit);
+        self.pump(rtkit);
     }
 }
 

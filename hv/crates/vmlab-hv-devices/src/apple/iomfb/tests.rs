@@ -13,7 +13,7 @@
 //! changed, with a desktop's two planes. Written again from those facts,
 //! nothing copied.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use super::*;
@@ -165,6 +165,8 @@ struct Ap {
     channels: BTreeMap<u8, Channel>,
     /// Every packet, call and callback, in the order of the wire.
     script: Vec<String>,
+    /// Messages of the DCP that [`Ap::next`] polled and has not given yet.
+    inbox: VecDeque<u64>,
 }
 
 impl Ap {
@@ -191,6 +193,7 @@ impl Ap {
             memory,
             channels: BTreeMap::new(),
             script: Vec::new(),
+            inbox: VecDeque::new(),
         }
     }
 
@@ -210,6 +213,19 @@ impl Ap {
         assert_eq!(got.len(), 1, "one message of the DCP: {got:x?}");
         assert_eq!(got[0].0, ENDPOINT);
         got[0].1
+    }
+
+    /// The next message of the DCP where it may send more than one at once
+    /// (card YC2: the ack of a call and the callback of its event), `None`
+    /// when it has no more.
+    fn next(&mut self) -> Option<u64> {
+        if self.inbox.is_empty() {
+            for (ep, message) in poll(&mut self.asc) {
+                assert_eq!(ep, ENDPOINT);
+                self.inbox.push_back(message);
+            }
+        }
+        self.inbox.pop_front()
     }
 
     /// `iomfb_start_rtkit`: `SET_SHMEM`, answered `INITIALIZED`.

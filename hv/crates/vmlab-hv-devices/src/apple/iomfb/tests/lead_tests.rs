@@ -62,13 +62,45 @@ fn run(ap: &mut Ap, tag: &str, input: &[u8], out_len: u32) -> (Vec<Got>, Vec<u8>
     ap.push(tag, input, out_len);
     let mut callbacks = Vec::new();
     loop {
-        let message = ap.answer();
+        let message = ap.next().expect("a callback or the ack");
         if message & MSG_ACK != 0 {
             return (callbacks, ap.ack_of(message, tag));
         }
         let got = ap.callback(message);
         linux(ap, &got);
         callbacks.push(got);
+    }
+}
+
+/// The callbacks of an event, which follow the ack of its call on the
+/// asynchronous context, one at a time: each read where the DCP wrote it
+/// and answered as Linux's handler does, true where it has an output.
+fn events(ap: &mut Ap) -> Vec<Got> {
+    let mut callbacks = Vec::new();
+    loop {
+        let Some(message) = ap.next() else {
+            return callbacks;
+        };
+        assert!(ap.inbox.is_empty(), "one at a time");
+        assert_eq!(message & 0xf, TYPE_MSG);
+        assert_eq!(message & MSG_ACK, 0);
+        assert_eq!((message >> 8) & 0xf, u64::from(CONTEXT_ASYNC));
+        let at = channel_offset(CONTEXT_ASYNC).unwrap() + ((message >> 16) & 0xffff);
+        let header = ap.peek(at, HEADER as usize);
+        let in_len = u64::from(le32(&header, 4));
+        let out_len = u64::from(le32(&header, 8));
+        assert_eq!(message >> 32, HEADER + in_len + out_len);
+        let out = at + HEADER + in_len;
+        if out_len > 0 {
+            ap.poke(out, &[1]);
+        }
+        callbacks.push(Got {
+            tag: tag_of(header[..4].try_into().unwrap()),
+            input: ap.peek(at + HEADER, in_len as usize),
+            out,
+            out_len,
+        });
+        send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));
     }
 }
 
@@ -419,27 +451,33 @@ fn linux_answers_every_callback_of_the_full_list() {
     ap.call("A456", &[], 0);
     assert_eq!(ap.call("A411", &[], 4), 0u32.to_le_bytes());
 
-    // A mode set publishes the timing mode it took, inside the call.
-    let (published, out) = run(&mut ap, "A412", &mode_set(2), 4);
+    // A mode set publishes the timing mode it took, after its ack.
+    let (inside, out) = run(&mut ap, "A412", &mode_set(2), 4);
     assert_eq!(out, vec![0; 4]);
+    assert!(inside.is_empty(), "nothing inside the call");
+    let published = events(&mut ap);
     assert_eq!(tags(&published), ["D563"]);
     has_t2s_lengths(&published);
     assert_eq!(key_at(&published[0].input, 0), "DPTimingModeId");
     assert_eq!(le32(&published[0].input, KEY), 2);
     assert_eq!(ap.asc.iomfb().unwrap().mode().horizontal.active, 1280);
     // A mode that is not ours publishes nothing and returns 1.
-    let (published, out) = run(&mut ap, "A412", &mode_set(9), 4);
-    assert!(published.is_empty());
+    let (inside, out) = run(&mut ap, "A412", &mode_set(9), 4);
+    assert!(inside.is_empty() && events(&mut ap).is_empty());
     assert_eq!(out, 1u32.to_le_bytes());
 
-    // The power: the signals of each direction, in the order of the list.
-    let (off, out) = run(&mut ap, "A472", &power(false), 8);
+    // The power: the signals of each direction after the call's ack, in
+    // the order of the list.
+    let (inside, out) = run(&mut ap, "A472", &power(false), 8);
     assert_eq!(out, vec![0; 8]);
+    assert!(inside.is_empty(), "nothing inside the call");
+    let off = events(&mut ap);
     assert_eq!(tags(&off), ["D577", "D002"]);
     has_t2s_lengths(&off);
     assert_eq!(off[0].input, [0, 0, 0, 0]);
     assert!(!ap.asc.iomfb().unwrap().powered());
-    let (on, _) = run(&mut ap, "A472", &power(true), 8);
+    assert!(run(&mut ap, "A472", &power(true), 8).0.is_empty());
+    let on = events(&mut ap);
     assert_eq!(tags(&on), ["D001", "D577"]);
     has_t2s_lengths(&on);
     assert_eq!(on[1].input, [1, 0, 0, 0]);
@@ -472,10 +510,11 @@ fn the_list_says_which_callbacks_and_in_what_order() {
             "A401", "D111", "D120", "A373", "A445", "A029", "A466", "A000", "A463", "D000"
         ]
     );
-    // No event callback is in the list: the calls have none inside.
+    // No event callback is in the list: none follows the calls.
     assert!(run(&mut ap, "A412", &mode_set(2), 4).0.is_empty());
     assert!(run(&mut ap, "A472", &power(false), 8).0.is_empty());
     assert!(run(&mut ap, "A472", &power(true), 8).0.is_empty());
+    assert!(events(&mut ap).is_empty());
     assert!(swap_and_blank(&mut ap, 1).is_none(), "no D589 in the list");
     assert_eq!(ap.asc.iomfb().unwrap().owed(), 0, "and no swap is owed");
     ap.asc.tick(10 * FRAME);
@@ -514,6 +553,7 @@ fn the_list_says_which_callbacks_and_in_what_order() {
     assert!(boot.iter().all(|got| got.out_len == 1));
     assert!(run(&mut ap, "A412", &mode_set(2), 4).0.is_empty());
     assert!(run(&mut ap, "A472", &power(true), 8).0.is_empty());
+    assert!(events(&mut ap).is_empty());
     let (_, input) = swap_and_blank(&mut ap, 1).expect("a D589");
     assert_eq!(input.len(), scanout::COMPLETE_SIZE);
 }
@@ -544,17 +584,13 @@ fn the_second_dcp_leads_with_the_services_and_the_boot_alone() {
             got.tag
         );
     }
-    let (published, out) = run(&mut ap, "A412", &mode_set(MODES[0].id), 4);
-    assert!(published.is_empty());
+    let (inside, out) = run(&mut ap, "A412", &mode_set(MODES[0].id), 4);
+    assert!(inside.is_empty() && events(&mut ap).is_empty());
     assert_eq!(out, 1u32.to_le_bytes());
-    assert_eq!(
-        tags(&run(&mut ap, "A472", &power(false), 8).0),
-        ["D577", "D002"]
-    );
-    assert_eq!(
-        tags(&run(&mut ap, "A472", &power(true), 8).0),
-        ["D001", "D577"]
-    );
+    run(&mut ap, "A472", &power(false), 8);
+    assert_eq!(tags(&events(&mut ap)), ["D577", "D002"]);
+    run(&mut ap, "A472", &power(true), 8);
+    assert_eq!(tags(&events(&mut ap)), ["D001", "D577"]);
     assert_eq!(poll(&mut ap.asc), vec![]);
 }
 
@@ -568,7 +604,8 @@ fn a_boot_with_the_display_off_makes_no_power_on_signal() {
     let (boot, _) = run(&mut ap, "A401", &[], 4);
     assert_eq!(tags(&boot), ["D120", "D001", "D577"]);
     assert_eq!(boot[2].input, [1, 0, 0, 0]);
-    let (off, _) = run(&mut ap, "A472", &power(false), 8);
+    run(&mut ap, "A472", &power(false), 8);
+    let off = events(&mut ap);
     assert_eq!(tags(&off), ["D577", "D002"], "the order of the list");
 
     // `SET_SHMEM` again: a new conversation on the same display.
@@ -621,6 +658,82 @@ fn a_snapshot_inside_the_lead_finishes_it_after_a_restore() {
 
     // The list is the machine's and not the snapshot's: a section from a
     // machine with no list restores, and the power's signals still come.
-    let (on, _) = run(&mut ap, "A472", &power(true), 8);
-    assert_eq!(tags(&on), ["D001", "D577"]);
+    run(&mut ap, "A472", &power(true), 8);
+    assert_eq!(tags(&events(&mut ap)), ["D001", "D577"]);
+}
+
+/// The callbacks of an event wait for the asynchronous context, which
+/// holds one packet: behind a `D589` that is not acked, behind each other,
+/// and a call that the AP makes meanwhile is acked first. A call that is
+/// not answered, as the `A472` of Linux's `iomfb_shutdown`, leaves nothing
+/// open: its ack is out before any callback. A snapshot keeps the ones
+/// that wait, and a new conversation drops them.
+#[test]
+fn the_callbacks_of_an_event_follow_the_ack_one_at_a_time() {
+    let list = ["D120", "D001", "D002", "D577", "D563", "D589"];
+    let mut ap = Ap::leading(true, &list);
+    ap.set_shmem();
+    run(&mut ap, "A401", &[], 4);
+
+    // A swap is owed its `D589`, which goes out at the blank and is not
+    // acked yet.
+    swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: scanout::SET_BACKGROUND | 0x7,
+            background: 0xff00_0000,
+            layers: [None; scanout::SURFACES],
+            clear: false,
+        },
+    );
+    ap.asc.tick(FRAME);
+    ap.asc.tick(2 * FRAME);
+    let got = poll(&mut ap.asc);
+    assert_eq!(got.len(), 1);
+    assert_eq!(async_callback(&mut ap, got[0].1).0, "D589");
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 1);
+
+    // Power off and on: both calls are acked at once, and their four
+    // callbacks wait behind the `D589`.
+    ap.push("A472", &power(false), 8);
+    let message = ap.answer();
+    assert_eq!(ap.ack_of(message, "A472"), vec![0; 8]);
+    ap.push("A472", &power(true), 8);
+    let message = ap.answer();
+    ap.ack_of(message, "A472");
+    assert_eq!(ap.asc.iomfb().unwrap().depth(), 0, "no call is open");
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 1);
+
+    // A snapshot keeps them.
+    let saved = ap.asc.save_state().unwrap();
+    let mut fresh = dcp(&ap.memory).leading_with(Lead::parse(&list).unwrap());
+    fresh.restore_state(&saved).unwrap();
+    ap.asc = fresh;
+
+    // The ack of the `D589` lets them out, each after the ack of the last.
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
+    let after = events(&mut ap);
+    assert_eq!(tags(&after), ["D002", "D577", "D001", "D577"]);
+    assert_eq!(after[1].input, [0, 0, 0, 0]);
+    assert_eq!(after[3].input, [1, 0, 0, 0]);
+
+    // A mode set whose callback is never acked, then a new conversation:
+    // nothing of the old one is sent in the new.
+    ap.push("A412", &mode_set(2), 4);
+    let message = ap.next().unwrap();
+    ap.ack_of(message, "A412");
+    let d563 = ap.next().expect("the D563 of the mode set");
+    assert_eq!((d563 >> 8) & 0xf, u64::from(CONTEXT_ASYNC));
+    assert!(ap.next().is_none());
+    ap.push("A472", &power(false), 8);
+    let message = ap.answer();
+    ap.ack_of(message, "A472");
+    assert_eq!(poll(&mut ap.asc), vec![], "the power's wait for the D563");
+    ap.channels.clear();
+    ap.set_shmem();
+    assert_eq!(poll(&mut ap.asc), vec![]);
+    ap.asc.tick(10 * FRAME);
+    assert_eq!(poll(&mut ap.asc), vec![]);
 }

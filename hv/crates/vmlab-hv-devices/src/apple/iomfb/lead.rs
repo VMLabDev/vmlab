@@ -21,15 +21,22 @@
 //! callback has T2's lengths, the five too (`MS6-REPORT.md`, Y2F2).
 //!
 //! When each is made. Most are made once, inside `A401`, at their place in
-//! the list. Five belong to an event and not to the boot (mark D: no text
-//! records when a firmware makes them, YU4):
+//! the list, as `D120` always was. Five belong to an event and not to the
+//! boot. The callbacks of an event are made after the ack of the call that
+//! is the event, one at a time on the asynchronous context, where `D589`
+//! goes (mark D: no text records when a firmware makes them or on which
+//! context, YU4; T4 says of the hotplug that it comes "after" the calls
+//! that set the power, and T2's experiment polls between its mode set and
+//! its look at the property). They are not made inside the call: Linux's
+//! `iomfb_shutdown` sends `A472` and does not wait, so a callback inside
+//! would leave its command channel open for good (`MS6-REPORT.md`, Y2F4).
 //!
 //! - `D001` did_power_on_signal: inside `A401` when the display is on, and
-//!   inside every `A472` that turns it on.
-//! - `D002` will_power_off_signal: inside every `A472` that turns it off.
-//! - `D577` powerstate_notify: inside `A401` and inside every `A472`, with
+//!   after every `A472` that turns it on.
+//! - `D002` will_power_off_signal: after every `A472` that turns it off.
+//! - `D577` powerstate_notify: inside `A401` and after every `A472`, with
 //!   the power.
-//! - `D563` setProperty_int: inside `A401` and inside every `A412` that
+//! - `D563` setProperty_int: inside `A401` and after every `A412` that
 //!   names a mode, with the timing mode ID.
 //! - `D589` swap_complete_ap_gated: at a vertical blank, for a swap. A list
 //!   without it completes no swap.
