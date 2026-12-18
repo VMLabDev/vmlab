@@ -973,7 +973,9 @@ fn the_power_managers_node_gets_the_board_and_the_halves_of_the_chip_revision() 
     let mut bare = made_up_tree();
     {
         let arm_io = bare.root.at_mut("/arm-io").unwrap();
-        arm_io.properties.retain(|(name, _)| name != "chip-revision");
+        arm_io
+            .properties
+            .retain(|(name, _)| name != "chip-revision");
         if arm_io.at("pmgr").is_none() {
             arm_io.children.push(Node::new("pmgr"));
         }

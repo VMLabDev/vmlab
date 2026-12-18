@@ -650,7 +650,8 @@ impl AmccLock {
                 Register::PlaneWord(_, index) => self.state.plane_words[target][index] = value,
                 Register::Ctrr(_, reg) => {
                     if self.is_locked(&self.state.planes[target]) {
-                        let at = offset + (target - plane) as u64 * u64::from(self.layout.plane_stride);
+                        let at =
+                            offset + (target - plane) as u64 * u64::from(self.layout.plane_stride);
                         log::info!(
                             "apple: the guest writes the CTRR register at offset {at:#x} of a \
                              locked plane of the memory controller: dropped"
