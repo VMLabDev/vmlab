@@ -44,6 +44,14 @@
 //! [`VOLTAGE_STATES`]: the frequencies of the two CPU clusters from T4,
 //! voltages of ours, and the form and the counts of the entries as read
 //! on the J293 (card #2754).
+//! The rows of V3u and V3v (card #2757) are what iBoot leaves for the
+//! display's four DARTs: on each DART's node the region of page tables of
+//! each stream that it translates (`pt-region-<n>`), the second-level
+//! tables at its start (`l2-tt-<n>`) and the DART's number (`dart-id`),
+//! and in `/defaults` `pmap-io-ranges` the 28 entries that iBoot adds
+//! ([`IBOOT_IO_RANGES`]). The names, the sizes, the counts and the
+//! attributes are read on the J293, and every address is our machine's
+//! (`apple::IbootMemory`).
 //!
 //! **The check (V4)** runs on the filled tree, so that a property that
 //! iBoot fills is checked as the fills leave it (MC2, D1). It compares
@@ -169,6 +177,21 @@ pub enum Source {
     /// V3t: one table of [`VOLTAGE_STATES`], by its index there, where the
     /// tree lacks the property. A table that the tree has stays.
     VoltageStates(usize),
+    /// V3u: the region of page tables that the boot stage keeps for one
+    /// stream of a display DART, as its first and its last address plus
+    /// one: the region of [`Inputs::pt_regions`] of the row's node and of
+    /// this stream.
+    PtRegion(u32),
+    /// V3u: the second-level tables at the start of that region, as the
+    /// region's first address and their count, [`L2_TABLES`].
+    L2Tables(u32),
+    /// V3u: the number of a DART among the DARTs of `/arm-io`, in the
+    /// order of the tree, from 0. Only on a node whose `device_type` is
+    /// `dart`.
+    DartId,
+    /// V3v: the tree's own `pmap-io-ranges` and after it each entry of
+    /// [`Inputs::io_ranges`] whose address the tree does not name yet.
+    IoRanges,
 }
 
 /// One row of the fills.
@@ -600,7 +623,182 @@ pub const FILLS: &[Fill] = &[
         Always,
         Source::VoltageStates(3),
     ),
+    // V3u: what iBoot leaves on the nodes of the display's four DARTs
+    // (card #2757, MC6v). The file of a restore image has none of these
+    // names, and the 13.5 kernel's DART code panics for `dart-disp0` or
+    // `dart-dispext0` without them ("Can't ignore lock validation", a
+    // trace). **Read on the J293** (the tree of a MacBookPro17,1 after
+    // iBoot, `ioreg -p IODeviceTree`): the names, the sizes, which node
+    // has which stream, the count of pages of each region and the count
+    // 2 of `l2-tt-<n>`. T2, m1n1's `src/dart.c` (`dart_setup_pt_region`),
+    // gives the meaning: `pt-region-<n>` is the first and the last
+    // address plus one of a region of 16K tables that iBoot keeps for
+    // stream n, and `l2-tt-<n>` the region's start and the number of
+    // second-level tables there, which translate from the DART's
+    // `vm-base` on. The addresses are ours ([`Inputs::pt_regions`]).
+    dart("/arm-io/dart-disp0", "pt-region-0", Source::PtRegion(0)),
+    dart("/arm-io/dart-disp0", "l2-tt-0", Source::L2Tables(0)),
+    dart("/arm-io/dart-disp0", "pt-region-4", Source::PtRegion(4)),
+    dart("/arm-io/dart-disp0", "l2-tt-4", Source::L2Tables(4)),
+    dart("/arm-io/dart-dcp", "pt-region-0", Source::PtRegion(0)),
+    dart("/arm-io/dart-dcp", "l2-tt-0", Source::L2Tables(0)),
+    dart("/arm-io/dart-dispext0", "pt-region-0", Source::PtRegion(0)),
+    dart("/arm-io/dart-dispext0", "l2-tt-0", Source::L2Tables(0)),
+    dart("/arm-io/dart-dispext0", "pt-region-4", Source::PtRegion(4)),
+    dart("/arm-io/dart-dispext0", "l2-tt-4", Source::L2Tables(4)),
+    dart("/arm-io/dart-dcpext", "pt-region-0", Source::PtRegion(0)),
+    dart("/arm-io/dart-dcpext", "l2-tt-0", Source::L2Tables(0)),
+    // `dart-id` on every DART of `/arm-io`. Read on the J293: 23 DARTs
+    // hold the numbers 0 to 22 in the order of the tree.
+    dart("/arm-io/*", DART_ID_NAME, Source::DartId),
+    // V3v: the entries that iBoot adds to `/defaults` `pmap-io-ranges`
+    // (card #2757). Read on the J293: the tree after iBoot has 127
+    // entries, the first 99 equal to the 99 of the 13.5 file of the
+    // J274, and then 28 more ([`IBOOT_IO_RANGES`]). T3,
+    // `osfmk/arm/pmap/pmap_data.h` and `pmap_data.c`, gives the form of
+    // an entry and the rule that no entry may lie in the memory that the
+    // kernel manages. The row writes only where the tree has the
+    // property: a tree without it is no tree of this kind.
+    row(
+        "V3v",
+        "/defaults",
+        IO_RANGES_NAME,
+        IfPresent,
+        Source::IoRanges,
+    ),
 ];
+
+/// A row of V3u.
+const fn dart(node: &'static str, property: &'static str, source: Source) -> Fill {
+    row("V3u", node, property, Always, source)
+}
+
+/// `dart-id` of a DART's node (V3u).
+pub const DART_ID_NAME: &str = "dart-id";
+/// The second-level tables that `l2-tt-<n>` names at the start of a
+/// region: 2, read on the J293 for every stream, and the number that
+/// m1n1 writes there (T2, `src/dart.c`).
+pub const L2_TABLES: u64 = 2;
+/// `pmap-io-ranges` of `/defaults` (V3v; T3, `pmap_data.c`).
+pub const IO_RANGES_NAME: &str = "pmap-io-ranges";
+
+/// One region of page tables of a display DART's stream (V3u): the path
+/// of the DART's node, the stream, and the region's first address and its
+/// last plus one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PtRegion {
+    pub node: &'static str,
+    pub stream: u32,
+    pub start: u64,
+    pub end: u64,
+}
+
+/// One entry of `pmap-io-ranges` (T3, `pmap_io_range_t` of
+/// `osfmk/arm/pmap/pmap_data.h`): 24 bytes, the address, the length, the
+/// attributes and a signature of four characters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IoRange {
+    pub address: u64,
+    pub length: u64,
+    pub wimg: u32,
+    /// The signature as it reads, `DART`: the entry holds it as a 32-bit
+    /// integer, so its bytes are in the reverse order.
+    pub signature: [u8; 4],
+}
+
+/// The size of an entry of `pmap-io-ranges`.
+pub const IO_RANGE_SIZE: usize = 24;
+
+impl IoRange {
+    /// The 24 bytes of the entry.
+    pub fn encode(&self) -> [u8; IO_RANGE_SIZE] {
+        let mut bytes = [0; IO_RANGE_SIZE];
+        bytes[..8].copy_from_slice(&self.address.to_le_bytes());
+        bytes[8..16].copy_from_slice(&self.length.to_le_bytes());
+        bytes[16..20].copy_from_slice(&self.wimg.to_le_bytes());
+        bytes[20..].copy_from_slice(&u32::from_be_bytes(self.signature).to_le_bytes());
+        bytes
+    }
+}
+
+/// The attributes of an entry of `pmap-io-ranges`, **read on the J293**
+/// (the 28 entries that iBoot adds), with the names of T3's
+/// `pmap_data.h` for the bits that it names.
+pub mod io_range {
+    /// A page of device registers that the kernel's protected layer owns:
+    /// the attribute of every entry of the 13.5 file, and of the entries
+    /// `RVBR` and `CPMU`.
+    pub const DEVICE: u32 = 0x4007;
+    /// Memory carved out by the boot loader (bit 30) that is kept in the
+    /// hibernation image (bit 29): the tables of a display stream and the
+    /// regions of the GPU.
+    pub const CARVEOUT: u32 = 0x6000_4002;
+    /// The same with the cache attribute of the display's own regions.
+    pub const CARVEOUT_DISPLAY: u32 = 0x6000_4016;
+    /// The attribute of the entry `SMKD`.
+    pub const SMKD: u32 = 0x0c00_0000;
+    /// The attribute of the last entry `GUAT`.
+    pub const PLAIN: u32 = 0x4002;
+}
+
+/// One kind of the entries that iBoot adds to `pmap-io-ranges` (V3v), in
+/// the order of the J293's tree: the signature, the attributes, and what
+/// the entry names. **Read on the J293**: the signatures, the attributes,
+/// the counts, the order and the sizes; every address is our machine's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IbootRange {
+    /// The first page of a CPU's implementation registers, where the
+    /// reset address is: one entry for each of the 8 CPUs.
+    ResetVector,
+    /// The page 0x20000 below it in the same CPU's block: one for each
+    /// CPU.
+    CpuPmu,
+    /// A region of 16 pages of the boot loader's memory.
+    Smkd,
+    /// The region of page tables of a display stream, by its index in
+    /// the six regions.
+    DisplayTables(usize),
+    /// A region of the GPU of this many pages, with these attributes.
+    Gpu(u64, u32),
+}
+
+/// The 28 entries of V3v in the order of the J293's tree: 8 `RVBR`, 8
+/// `CPMU`, 1 `SMKD`, 6 `CARV` (the DCP's, the display's stream 0 and its
+/// stream 4, then the same three of the external display) and 5 `GUAT`
+/// (1, 16, 1, 1 and 69 pages).
+pub const IBOOT_IO_RANGES: [(&[u8; 4], IbootRange); 28] = {
+    use IbootRange::*;
+    [
+        (b"RVBR", ResetVector),
+        (b"RVBR", ResetVector),
+        (b"RVBR", ResetVector),
+        (b"RVBR", ResetVector),
+        (b"RVBR", ResetVector),
+        (b"RVBR", ResetVector),
+        (b"RVBR", ResetVector),
+        (b"RVBR", ResetVector),
+        (b"CPMU", CpuPmu),
+        (b"CPMU", CpuPmu),
+        (b"CPMU", CpuPmu),
+        (b"CPMU", CpuPmu),
+        (b"CPMU", CpuPmu),
+        (b"CPMU", CpuPmu),
+        (b"CPMU", CpuPmu),
+        (b"CPMU", CpuPmu),
+        (b"SMKD", Smkd),
+        (b"CARV", DisplayTables(0)),
+        (b"CARV", DisplayTables(1)),
+        (b"CARV", DisplayTables(2)),
+        (b"CARV", DisplayTables(3)),
+        (b"CARV", DisplayTables(4)),
+        (b"CARV", DisplayTables(5)),
+        (b"GUAT", Gpu(1, io_range::CARVEOUT_DISPLAY)),
+        (b"GUAT", Gpu(16, io_range::CARVEOUT)),
+        (b"GUAT", Gpu(1, io_range::CARVEOUT)),
+        (b"GUAT", Gpu(1, io_range::CARVEOUT_DISPLAY)),
+        (b"GUAT", Gpu(69, io_range::PLAIN)),
+    ]
+};
 
 /// One table of operating points of V3t: the property of `/arm-io/pmgr`,
 /// the form of its entries and the frequency of each entry in MHz.
@@ -795,7 +993,7 @@ const fn ctrr(property: &'static str, source: Source) -> Fill {
 
 /// What the fills read of the machine.
 #[derive(Clone, Copy, Debug)]
-pub struct Inputs {
+pub struct Inputs<'a> {
     pub ram_base: u64,
     pub ram_size: u64,
     /// The machine's chip, for a `chip-id` of zeros (V3d).
@@ -807,6 +1005,10 @@ pub struct Inputs {
     pub framebuffer: (u64, u64),
     /// The panic region's base and size (V3o).
     pub panic_region: (u64, u64),
+    /// The regions of page tables of the display's DARTs (V3u).
+    pub pt_regions: &'a [PtRegion],
+    /// The entries that the boot stage adds to `pmap-io-ranges` (V3v).
+    pub io_ranges: &'a [IoRange],
     /// Fills a buffer from the random source: the host's at a boot, a fixed
     /// pattern under test.
     pub seed: fn(&mut [u8]),
@@ -912,7 +1114,7 @@ fn value(
     root: &Node,
     path: &str,
     existing: Option<&[u8]>,
-    inputs: &Inputs,
+    inputs: &Inputs<'_>,
     boot: Option<&str>,
 ) -> Option<Vec<u8>> {
     Some(match source {
@@ -992,7 +1194,59 @@ fn value(
             }
             voltage_states(VOLTAGE_STATES.get(index)?)
         }
+        Source::PtRegion(stream) => {
+            let region = pt_region(inputs, path, stream)?;
+            [region.start, region.end]
+                .into_iter()
+                .flat_map(u64::to_le_bytes)
+                .collect()
+        }
+        Source::L2Tables(stream) => {
+            let region = pt_region(inputs, path, stream)?;
+            [region.start, L2_TABLES]
+                .into_iter()
+                .flat_map(u64::to_le_bytes)
+                .collect()
+        }
+        Source::DartId => {
+            let (parent, name) = path.rsplit_once('/')?;
+            let is_dart = |node: &Node| {
+                node.property("device_type")
+                    .is_some_and(|kind| kind.split(|byte| *byte == 0).next() == Some(b"dart"))
+            };
+            let parent = root.at(if parent.is_empty() { "/" } else { parent })?;
+            let id = parent
+                .children
+                .iter()
+                .filter(|node| is_dart(node))
+                .position(|node| node.name() == Some(name))?;
+            (id as u32).to_le_bytes().to_vec()
+        }
+        Source::IoRanges => {
+            let mut bytes = existing?.to_vec();
+            let named: BTreeSet<[u8; 8]> = bytes
+                .as_chunks::<IO_RANGE_SIZE>()
+                .0
+                .iter()
+                .map(|entry| *entry.first_chunk().expect("an entry's address"))
+                .collect();
+            for range in inputs.io_ranges {
+                if !named.contains(&range.address.to_le_bytes()) {
+                    bytes.extend(range.encode());
+                }
+            }
+            bytes
+        }
     })
+}
+
+/// The region of [`Inputs::pt_regions`] of the node at `path` and of
+/// `stream`.
+fn pt_region<'a>(inputs: &Inputs<'a>, path: &str, stream: u32) -> Option<&'a PtRegion> {
+    inputs
+        .pt_regions
+        .iter()
+        .find(|region| region.node == path && region.stream == stream)
 }
 
 /// The first four bytes of a property as a 32-bit integer.
@@ -1002,7 +1256,7 @@ fn word(bytes: &[u8]) -> Option<u32> {
 
 /// Fill the user's tree `tree` by [`FILLS`] with the machine's `inputs`.
 /// Fails when the tree has no `/chosen`.
-pub fn fill(tree: &Foreign, inputs: &Inputs) -> Result<Filled, String> {
+pub fn fill(tree: &Foreign, inputs: &Inputs<'_>) -> Result<Filled, String> {
     let mut root = tree.root.clone();
     if root.at("/chosen").is_none() {
         return Err("the device tree has no /chosen".into());

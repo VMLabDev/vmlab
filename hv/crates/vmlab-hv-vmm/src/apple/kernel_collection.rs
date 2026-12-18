@@ -93,7 +93,7 @@ use vmlab_hv_firmware::apple::trust_cache;
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::gxf;
 
-use super::{FB_DEPTH, FB_HEIGHT, FB_STRIDE, FB_WIDTH, PAGE, framebuffer_base, map, panic_base};
+use super::{FB_DEPTH, FB_HEIGHT, FB_STRIDE, FB_WIDTH, IbootMemory, PAGE, framebuffer_base, map};
 
 /// Where the layout starts: 16 MiB into RAM, as the m1n1 hypervisor starts
 /// its guest 16 MiB into its region (T2).
@@ -195,7 +195,6 @@ pub fn stage(
         ));
     }
     let framebuffer = framebuffer_base(ram).ok_or("RAM has no room for the framebuffer")?;
-    let panic = panic_base(ram).ok_or("RAM has no room for the panic region")?;
     // The tree's size does not depend on the values of its memory map: lay
     // it out with zeros first, then with the addresses.
     let cmdline = if ramdisk.is_empty() {
@@ -235,9 +234,15 @@ pub fn stage(
     let ramdisk_at = (sep_at + sep_firmware.len() as u64).next_multiple_of(PAGE);
     let boot_args_at = (ramdisk_at + ramdisk.len() as u64).next_multiple_of(PAGE);
     let top = boot_args_at + PAGE;
-    if top > panic {
+    // What the boot stage keeps for the kernel by name is below the panic
+    // region and outside `mem_size` (card #2757): the kernel refuses an
+    // entry of `pmap-io-ranges` inside the memory it manages (T3,
+    // `pmap_data.c`).
+    let iboot = IbootMemory::of(ram).ok_or("RAM has no room for the boot stage's regions")?;
+    if top > iboot.base {
         return Err(format!(
-            "the boot set needs RAM up to {top:#x}, past the panic region at {panic:#x}"
+            "the boot set needs RAM up to {top:#x}, past the boot stage's regions at {:#x}",
+            iboot.base
         ));
     }
     let mut memory_map = vec![
@@ -264,7 +269,7 @@ pub fn stage(
     let args = BootArgs {
         virt_base,
         phys_base,
-        mem_size: panic - phys_base,
+        mem_size: iboot.base - phys_base,
         top_of_kernel_data: top,
         video: boot_args::Video {
             base: framebuffer,
@@ -297,6 +302,7 @@ pub fn stage(
         loads.push((ramdisk_at, ramdisk.to_vec()));
     }
     loads.push((boot_args_at, args.encode()?));
+    loads.extend(iboot.loads(ram));
     Ok(Stage {
         loads,
         entry: image_at + (kc.entry - base),
