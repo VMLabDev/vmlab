@@ -78,6 +78,62 @@ fn description(dir: &Path) -> MachineDescription {
     .unwrap()
 }
 
+/// The list of the DCP's callbacks (phase macos-m1, card YC2 of MC16): the
+/// apple machine takes tags of its model's callbacks in any order, refuses
+/// a tag the model cannot make, one named twice and a split transfer by
+/// name, another machine refuses the setting, and the list is a part of the
+/// machine that a snapshot is restored against.
+#[test]
+fn dcp_callbacks_names_callbacks_of_the_model_on_an_apple_machine_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = description(dir.path());
+    assert!(good.dcp_callbacks.is_empty());
+    let with = |tags: &[&str]| {
+        let mut desc = good.clone();
+        desc.dcp_callbacks = tags.iter().map(|tag| (*tag).to_owned()).collect();
+        desc
+    };
+    let full = with(&[
+        "D108", "D109", "D110", "D111", "D112", "D113", "D100", "D206", "D207", "D121", "D122",
+        "D574", "D120", "D000", "D001", "D577", "D126", "D127", "D128", "D576", "D552", "D561",
+        "D563", "D565", "D567", "D102", "D104", "D107", "D413", "D414", "D415", "D404", "D406",
+        "D300", "D002", "D589",
+    ]);
+    crate::builder::validate(&full).unwrap();
+    crate::builder::validate(&with(&["D111", "D120"])).unwrap();
+    assemble(&full).unwrap();
+    assert_ne!(
+        crate::builder::machine_digest(&full),
+        crate::builder::machine_digest(&good),
+        "a snapshot of one list does not restore under another"
+    );
+    // No list is absent from the wire: the description of a machine from
+    // before the card is the one it was.
+    let json = serde_json::to_value(&good).unwrap();
+    assert!(json.get("dcp_callbacks").is_none());
+
+    let refused = |tags: &[&str], words: &str| {
+        let error = crate::builder::validate(&with(tags))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("dcp_callbacks") && error.contains(words),
+            "{error}"
+        );
+    };
+    refused(&["D120", "D003"], "`D003` is no callback");
+    refused(&["D120", "D120"], "named twice");
+    refused(&["D126", "D128"], "one transfer");
+
+    let mut virt = with(&["D120"]);
+    virt.machine = Machine::Virt;
+    let error = crate::builder::validate(&virt).unwrap_err().to_string();
+    assert!(
+        error.contains("`dcp_callbacks` is a setting of the apple machine"),
+        "{error}"
+    );
+}
+
 #[test]
 fn a_description_of_the_j274_passes_and_what_the_machine_lacks_is_refused() {
     let dir = tempfile::tempdir().unwrap();

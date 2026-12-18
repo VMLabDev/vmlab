@@ -326,6 +326,15 @@ impl Running {
         for (key, value) in extra.as_object().into_iter().flatten() {
             desc[key] = value.clone();
         }
+        // Card YC2 of macos-m1: with `VMLAB_HV_TEST_APPLE_DCP_CALLBACKS=full`
+        // every machine of these tests has the DCP lead with every callback
+        // of [`DCP_FULL_LIST`], so that each boot of a Linux on the DCP runs
+        // against the full list too.
+        if desc.get("dcp_callbacks").is_none()
+            && std::env::var("VMLAB_HV_TEST_APPLE_DCP_CALLBACKS").as_deref() == Ok("full")
+        {
+            desc["dcp_callbacks"] = serde_json::json!(DCP_FULL_LIST);
+        }
         let machine = dir.join("machine.json");
         std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
         let control_path = dir.join("control.sock");
@@ -4397,6 +4406,68 @@ fn near(got: [u8; 3], want: [u8; 3]) -> bool {
     got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2)
 }
 
+/// Every callback that the DCP's model can make (phase macos-m1, card YC2
+/// of MC16): the services, the boot and the power, the dictionaries and
+/// hotplug, what a firmware publishes, and the end of a swap. The order is
+/// ours (mark D): no text records a firmware's (YU4).
+const DCP_FULL_LIST: [&str; 36] = [
+    "D108", "D109", "D110", "D111", "D112", "D113", "D100", "D206", "D207", "D121", "D122", "D574",
+    "D120", "D000", "D001", "D577", "D126", "D127", "D128", "D576", "D552", "D561", "D563", "D565",
+    "D567", "D102", "D104", "D107", "D413", "D414", "D415", "D404", "D406", "D300", "D002", "D589",
+];
+
+/// How often the AP acked the callback `tag` in `log`, from the DCP's
+/// debug lines.
+fn dcp_acked(log: &str, tag: &str) -> usize {
+    log.lines()
+        .filter(|line| line.contains(&format!(": {tag} ")) && line.contains(" acked: "))
+        .count()
+}
+
+/// The proof of row YC2 of MC16 at the seam (phase macos-m1): the desktop
+/// of row Z30 with the full list on. Linux has a handler for each of the
+/// 36 callbacks, so the boot, the mode set, the 240 page flips and the
+/// screenshot hold with every packet of a firmware's length, and the DCP's
+/// log shows each callback acked: all but `D002`, which belongs to a power
+/// off that this desktop never asks for. Linux names no callback unknown,
+/// and none that an open client answers with true came back false.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires m1n1, the fork kernel and the Wayland userland of Z30 built from their pinned sources (just asahi-z30)"
+)]
+fn a_wayland_desktop_on_the_dcp_with_every_callback_a_firmware_leads_with() {
+    let Some((log, serial)) = desktop_on_the_dcp(Some(&DCP_FULL_LIST)) else {
+        return;
+    };
+    assert!(
+        log.contains("leads with 36 callbacks"),
+        "the list reached the DCP"
+    );
+    let mut counts = Vec::new();
+    for tag in DCP_FULL_LIST {
+        let acked = dcp_acked(&log, tag);
+        counts.push(format!("{tag} {acked}"));
+        if tag != "D002" {
+            assert!(acked >= 1, "{tag} was acked");
+        }
+    }
+    eprintln!("apple YC2: acks by callback: {}", counts.join(", "));
+    assert!(
+        dcp_acked(&log, "D589") >= Z30_FLIPS,
+        "a D589 of a firmware's length for each page flip"
+    );
+    assert!(
+        !serial.contains("received unknown callback"),
+        "Linux knows every callback"
+    );
+    assert!(!log.contains("with false"), "no true came back false");
+    assert!(
+        !log.contains("lengths in"),
+        "every call of Linux has the table's lengths"
+    );
+}
+
 /// The proof of row Z30 at the seam (a desktop on the DCP): the fork of
 /// Z26 with AF_UNIX and the userland of `hv/scripts/asahi-desktop.sh`
 /// (`just asahi-z30` builds it and sets `VMLAB_HV_TEST_APPLE_Z30_LINUX`),
@@ -4419,11 +4490,18 @@ fn near(got: [u8; 3], want: [u8; 3]) -> bool {
     ignore = "requires m1n1, the fork kernel and the Wayland userland of Z30 built from their pinned sources (just asahi-z30)"
 )]
 fn a_wayland_desktop_on_the_dcp_flips_both_planes_through_the_matrix_once_for_each_d589() {
+    desktop_on_the_dcp(None);
+}
+
+/// The desktop of row Z30, with the DCP leading with `callbacks` when they
+/// are given (card YC2 of macos-m1). The log of vmlab-hv and the serial
+/// log, or `None` when the input is not built.
+fn desktop_on_the_dcp(callbacks: Option<&[&str]>) -> Option<(String, String)> {
     let Some(boot) = input("VMLAB_HV_TEST_APPLE_Z30_LINUX") else {
         eprintln!(
             "skipping the desktop on the DCP of apple Z30: set VMLAB_HV_TEST_APPLE_Z30_LINUX (just asahi-z30)"
         );
-        return;
+        return None;
     };
     let dir = tempfile::Builder::new()
         .prefix("hv-s1-apple-z30-")
@@ -4431,10 +4509,13 @@ fn a_wayland_desktop_on_the_dcp_flips_both_planes_through_the_matrix_once_for_ea
         .unwrap();
     let console = dir.path().join("console.sock");
     let none = serde_json::json!([]);
-    let extra = serde_json::json!({
+    let mut extra = serde_json::json!({
         "display": {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0},
                     "rom": null},
     });
+    if let Some(callbacks) = callbacks {
+        extra["dcp_callbacks"] = serde_json::json!(callbacks);
+    }
     let mut machine = Running::start_logged(
         dir.path(),
         &boot,
@@ -4597,7 +4678,9 @@ fn a_wayland_desktop_on_the_dcp_flips_both_planes_through_the_matrix_once_for_ea
     }
     let complaints = hv_complaints(&machine);
     assert!(complaints.is_empty(), "{complaints:#?}");
+    let hv_log = std::fs::read_to_string(&machine.hv_log).unwrap();
     machine.quit();
+    Some((hv_log, log))
 }
 
 /// The proof of row Z28 at the seam, on the input of Z24: the DCP serves

@@ -1040,6 +1040,7 @@ fn real_kernel_boots_and_resets() {
         machine: Default::default(),
         cpu: Default::default(),
         gic: None,
+        dcp_callbacks: Vec::new(),
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,

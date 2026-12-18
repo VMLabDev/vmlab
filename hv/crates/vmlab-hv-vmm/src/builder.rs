@@ -26,6 +26,13 @@ use crate::vm::{Vm, VmShared};
 
 /// Static checks that do not need KVM; each error names what is wrong.
 pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
+    // The DCP is a part of the Apple M1 machine alone (phase macos-m1,
+    // card YC2).
+    if !desc.dcp_callbacks.is_empty() && !matches!(desc.machine, Machine::Apple(_)) {
+        return Err(VmmError::InvalidMachine(
+            "`dcp_callbacks` is a setting of the apple machine".into(),
+        ));
+    }
     if matches!(desc.machine, Machine::Raspi(_)) {
         return crate::raspi::validate(desc);
     }
@@ -2405,6 +2412,7 @@ mod tests {
             machine: Default::default(),
             cpu: Default::default(),
             gic: None,
+            dcp_callbacks: Vec::new(),
             cpu_model: None,
             invtsc: false,
             tsc_khz: None,

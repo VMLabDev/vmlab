@@ -96,6 +96,17 @@
 //! (`scanout::apply_matrix`), and keeps it, as it keeps its mode, over a
 //! new conversation and in the snapshot.
 //!
+//! The callbacks a firmware leads with (phase macos-m1, card YC2 of MC16,
+//! YD4 groups a, b, c and h). The model can make 31 more callbacks: the
+//! services (`D108` to `D113`, `D100`, `D206`, `D207`), the boot and the
+//! power (`D000` to `D002`, `D121`, `D122`, `D574`, `D577`), what a
+//! firmware publishes (`D552`, `D561`, `D563`, `D565`, `D567`, `D102`,
+//! `D104`, `D107`, `D413` to `D415`, `D404`, `D406`, `D300`) and hotplug
+//! (`D576`). The machine names which and in what order
+//! ([`Iomfb::leading_with`]), and with no list the model makes the five
+//! above with the packets it always had. `lead.rs` has the list, the
+//! packets and when each is made.
+//!
 //! A DCP with no display (phase macos-m1, card YC3 of MC16, YD7): the
 //! second coprocessor of the T8103, `dcpext`, whose display `dispext0` is
 //! a type C port with nothing in it ([`Iomfb::without_display`]). It is
@@ -108,6 +119,7 @@
 //! this one disconnected (`res_is_main_display`).
 
 pub mod dict;
+pub mod lead;
 pub mod scanout;
 pub mod table;
 
@@ -116,6 +128,7 @@ use std::sync::Arc;
 
 use crate::apple::rtkit::{Dma, Rtkit};
 use dict::Value;
+use lead::Lead;
 use scanout::{Scene, Swap};
 
 /// The scene on the display, shared with the machine's frame source:
@@ -266,7 +279,9 @@ pub enum Call {
     IsKeepOnScreen,
 }
 
-/// The callbacks the model makes.
+/// The callbacks the model makes: the five of cards Z25 and Z26, and the
+/// ones a firmware leads with (card YC2 of macos-m1, `lead.rs`). The names
+/// are T2's, and `Boot1` the driver's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Callback {
     Boot1,
@@ -274,6 +289,38 @@ pub enum Callback {
     PropChunk,
     PropEnd,
     SwapComplete,
+    DidBootSignal,
+    DidPowerOnSignal,
+    WillPowerOffSignal,
+    MatchPmuService,
+    SetNumberProperty,
+    SetBooleanProperty,
+    RemoveProperty,
+    CreateProviderService,
+    CreateProductService,
+    CreatePmuService,
+    CreateIomfbService,
+    CreateBacklightService,
+    CreateNvramService,
+    IsDarkBoot,
+    IsWakingFromHibernate,
+    MatchPmuService2,
+    MatchBacklightService,
+    PrPublish,
+    SrSetUintProp,
+    SetFxProp,
+    SrSetPropertyDict,
+    SrSetPropertyInt,
+    SrSetPropertyBool,
+    /// `D552`, the first of T2's two `setProperty_dict`.
+    SetPropertyDict0,
+    SetPropertyDict,
+    SetPropertyInt,
+    SetPropertyBool,
+    SetPropertyStr,
+    PowerUpDart,
+    HotPlug,
+    PowerstateNotify,
 }
 
 /// The tags of one version of the firmware interface (I3).
@@ -296,6 +343,14 @@ impl Table {
             .find(|(_, c)| *c == call)
             .map(|(t, _)| *t)
             .expect("every call has a tag")
+    }
+
+    /// The callback of a tag.
+    pub fn callback(&self, tag: &str) -> Option<Callback> {
+        self.callbacks
+            .iter()
+            .find(|(t, _)| *t == tag)
+            .map(|(_, c)| *c)
     }
 
     /// The tag of a callback.
@@ -348,10 +403,41 @@ pub const V13_5: Table = Table {
         ("A473", Call::IsKeepOnScreen),
     ],
     callbacks: &[
+        ("D000", Callback::DidBootSignal),
+        ("D001", Callback::DidPowerOnSignal),
+        ("D002", Callback::WillPowerOffSignal),
+        ("D100", Callback::MatchPmuService),
+        ("D102", Callback::SetNumberProperty),
+        ("D104", Callback::SetBooleanProperty),
+        ("D107", Callback::RemoveProperty),
+        ("D108", Callback::CreateProviderService),
+        ("D109", Callback::CreateProductService),
+        ("D110", Callback::CreatePmuService),
+        ("D111", Callback::CreateIomfbService),
+        ("D112", Callback::CreateBacklightService),
+        ("D113", Callback::CreateNvramService),
         ("D120", Callback::Boot1),
+        ("D121", Callback::IsDarkBoot),
+        ("D122", Callback::IsWakingFromHibernate),
         ("D126", Callback::PropStart),
         ("D127", Callback::PropChunk),
         ("D128", Callback::PropEnd),
+        ("D206", Callback::MatchPmuService2),
+        ("D207", Callback::MatchBacklightService),
+        ("D300", Callback::PrPublish),
+        ("D404", Callback::SrSetUintProp),
+        ("D406", Callback::SetFxProp),
+        ("D413", Callback::SrSetPropertyDict),
+        ("D414", Callback::SrSetPropertyInt),
+        ("D415", Callback::SrSetPropertyBool),
+        ("D552", Callback::SetPropertyDict0),
+        ("D561", Callback::SetPropertyDict),
+        ("D563", Callback::SetPropertyInt),
+        ("D565", Callback::SetPropertyBool),
+        ("D567", Callback::SetPropertyStr),
+        ("D574", Callback::PowerUpDart),
+        ("D576", Callback::HotPlug),
+        ("D577", Callback::PowerstateNotify),
         ("D589", Callback::SwapComplete),
     ],
 };
@@ -599,6 +685,9 @@ pub struct Iomfb {
     /// the table's, or a call with no answer of ours. One line for each
     /// tag, since a swap comes 60 times a second.
     noted: BTreeSet<String>,
+    /// Which callbacks the model makes, and in what order (card YC2). Not
+    /// state: the machine says it once.
+    lead: Lead,
 }
 
 impl Iomfb {
@@ -613,7 +702,98 @@ impl Iomfb {
             scanout: Scanout::default(),
             connected: true,
             noted: BTreeSet::new(),
+            lead: Lead::default(),
         }
+    }
+
+    /// The same making the callbacks of `lead` (card YC2 of macos-m1): the
+    /// list of the machine description.
+    pub fn leading_with(mut self, lead: Lead) -> Self {
+        self.set_lead(lead);
+        self
+    }
+
+    /// The model makes the callbacks of `lead` from now on.
+    pub fn set_lead(&mut self, lead: Lead) {
+        if lead.given() {
+            log::info!(
+                "{}: leads with {} callbacks: {}",
+                self.name,
+                lead.callbacks().len(),
+                lead.tags().join(" ")
+            );
+        }
+        self.lead = lead;
+    }
+
+    /// The callbacks the model makes.
+    pub fn lead(&self) -> &Lead {
+        &self.lead
+    }
+
+    /// What the display is, for the callbacks that say it.
+    fn facts(&self) -> lead::Facts {
+        lead::Facts {
+            on: self.powered(),
+            mode: self.mode().id,
+            modes: self.modes().len() as u32,
+        }
+    }
+
+    /// The callbacks of `A401`, in the order of the list (`lead.rs`).
+    fn boot_callbacks(&self) -> VecDeque<Outgoing> {
+        let mut pending = VecDeque::new();
+        for callback in self.lead.callbacks() {
+            match callback {
+                Callback::Boot1 => pending.push_back(Outgoing::new(Callback::Boot1, Vec::new(), 1)),
+                // The dictionaries are the display's: with none connected
+                // the boot has none (card YC3, mark D).
+                Callback::PropStart if self.connected => {
+                    for (key, value) in [
+                        ("DisplayAttributes", display_attributes()),
+                        ("TimingElements", timing_elements(&MODES)),
+                    ] {
+                        pending.extend(transfer(key, &dict::serialize(&value)));
+                    }
+                }
+                // The rest of the transfer, and the events.
+                Callback::PropStart
+                | Callback::PropChunk
+                | Callback::PropEnd
+                | Callback::SwapComplete
+                | Callback::WillPowerOffSignal => {}
+                Callback::DidPowerOnSignal if !self.powered() => {}
+                callback => pending.extend(self.packet(*callback)),
+            }
+        }
+        if self.lead.given() {
+            pending = pending.into_iter().map(lead::sized).collect();
+        }
+        pending
+    }
+
+    /// The packet of one of the callbacks of card YC2. With no display
+    /// connected nothing says what the display is (groups c and h).
+    fn packet(&self, callback: Callback) -> Option<Outgoing> {
+        let display = matches!(
+            lead::group(callback),
+            lead::Group::Published | lead::Group::Hotplug
+        );
+        if display && !self.connected {
+            return None;
+        }
+        lead::packet(callback, self.facts())
+    }
+
+    /// The callbacks of an event, those of `which` that the list names, in
+    /// the order of the list.
+    fn event_callbacks(&self, which: &[Callback]) -> VecDeque<Outgoing> {
+        self.lead
+            .callbacks()
+            .iter()
+            .filter(|callback| which.contains(callback))
+            .filter_map(|callback| self.packet(*callback))
+            .collect()
     }
 
     /// The same with no display connected (card YC3): no mode, no hotplug
@@ -950,19 +1130,7 @@ impl Iomfb {
             return (output, pending);
         };
         match call {
-            Call::StartSignal => {
-                pending.push_back(Outgoing::new(Callback::Boot1, Vec::new(), 1));
-                // The dictionaries are the display's: with none connected
-                // the boot is `D120` alone (card YC3, mark D).
-                if self.connected {
-                    for (key, value) in [
-                        ("DisplayAttributes", display_attributes()),
-                        ("TimingElements", timing_elements(&MODES)),
-                    ] {
-                        pending.extend(transfer(key, &dict::serialize(&value)));
-                    }
-                }
-            }
+            Call::StartSignal => pending = self.boot_callbacks(),
             Call::GetColorRemapMode => {
                 // The mode asked for, and a return of success.
                 let n = input.len().min(4).min(out_len);
@@ -978,6 +1146,9 @@ impl Iomfb {
                 let ret = match timing.filter(|_| self.connected).and_then(mode) {
                     Some(mode) => {
                         self.set_mode(mode);
+                        // The firmware publishes the timing mode it took
+                        // (card YC2, T2's experiment waits for it).
+                        pending = self.event_callbacks(&[Callback::SetPropertyInt]);
                         0u32
                     }
                     None => {
@@ -1091,6 +1262,12 @@ impl Iomfb {
                 }
                 self.state.off = !on;
                 self.publish();
+                // The power's callbacks (card YC2, mark D: inside the call).
+                pending = self.event_callbacks(if on {
+                    &[Callback::DidPowerOnSignal, Callback::PowerstateNotify]
+                } else {
+                    &[Callback::WillPowerOffSignal, Callback::PowerstateNotify]
+                });
             }
             Call::AbortSwapsDcp => {
                 // The swaps owed complete with no `D589` (mark D), and the
@@ -1256,6 +1433,18 @@ impl Iomfb {
             self.state.blank = None;
             return;
         }
+        // A list without `D589` completes no swap (card YC2): the swaps
+        // owed end here, unsaid.
+        if !self.lead.has(Callback::SwapComplete) {
+            log::debug!(
+                "{}: {} swaps end with no D589: the list has none",
+                self.name,
+                self.state.owed.len()
+            );
+            self.state.owed.clear();
+            self.state.blank = None;
+            return;
+        }
         let frame = self.mode().frame_ns();
         let blank = *self
             .state
@@ -1268,7 +1457,10 @@ impl Iomfb {
         self.state.blank = Some((now / frame + 1) * frame);
         let mut input = vec![0; scanout::COMPLETE_SIZE];
         input[..4].copy_from_slice(&id.to_le_bytes());
-        let callback = Outgoing::new(Callback::SwapComplete, input, 0);
+        let mut callback = Outgoing::new(Callback::SwapComplete, input, 0);
+        if self.lead.given() {
+            callback = lead::sized(callback);
+        }
         let mut packet = wire_tag(&callback.tag).to_vec();
         packet.extend_from_slice(&(callback.input.len() as u32).to_le_bytes());
         packet.extend_from_slice(&callback.out_len.to_le_bytes());
@@ -1281,8 +1473,14 @@ impl Iomfb {
 
     fn acked(&mut self, rtkit: &mut Rtkit, context: u8) {
         if context == CONTEXT_ASYNC {
-            if self.state.completing.take().is_none() {
-                log::warn!("{}: an asynchronous ack with nothing sent", self.name);
+            match self.state.completing.take() {
+                Some(callback) => log::debug!(
+                    "{}: {} {} acked: []",
+                    self.name,
+                    callback.tag,
+                    table::name(&callback.tag)
+                ),
+                None => log::warn!("{}: an asynchronous ack with nothing sent", self.name),
             }
             return;
         }
@@ -1303,13 +1501,23 @@ impl Iomfb {
             + u64::from(callback.offset)
             + HEADER
             + callback.input.len() as u64;
-        if callback.out_len > 0
-            && let Some(out) = self.read_at(at, u64::from(callback.out_len))
-            && out[0] == 0
+        // What the AP answered: a callback that an open client answers
+        // with true warns of a false (`lead::answers_true`).
+        let out = (callback.out_len > 0)
+            .then(|| self.read_at(at, u64::from(callback.out_len)))
+            .flatten()
+            .unwrap_or_default();
+        if out.first() == Some(&0) && V13_5.callback(&callback.tag).is_some_and(lead::answers_true)
         {
             log::warn!("{}: the AP answers {} with false", self.name, callback.tag);
         }
-        log::debug!("{}: {} acked", self.name, callback.tag);
+        log::debug!(
+            "{}: {} {} acked: {:x?}",
+            self.name,
+            callback.tag,
+            table::name(&callback.tag),
+            &out[..out.len().min(8)]
+        );
         self.advance(rtkit);
     }
 }

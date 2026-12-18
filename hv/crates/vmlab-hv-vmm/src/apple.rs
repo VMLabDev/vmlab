@@ -224,6 +224,7 @@ use vmlab_hv_devices::apple::atcphy::{self, AtcCore, Pipehandler};
 use vmlab_hv_devices::apple::bootfb::{self, BootFramebuffer};
 use vmlab_hv_devices::apple::cd321x::Cd321x;
 use vmlab_hv_devices::apple::dart::{self, Dart};
+use vmlab_hv_devices::apple::iomfb::lead::Lead;
 use vmlab_hv_devices::apple::dockchannel::{self, DockChannelUart};
 use vmlab_hv_devices::apple::i2c::{self, I2cController};
 use vmlab_hv_devices::apple::pinctrl::{self, Pinctrl};
@@ -1533,6 +1534,8 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "`{name}` is not a part of the Apple M1 machine yet"
         )));
     }
+    // The callbacks the DCP leads with (phase macos-m1, card YC2 of MC16).
+    Lead::parse(&desc.dcp_callbacks).map_err(|e| invalid(format!("dcp_callbacks: {e}")))?;
     validate_display(desc)?;
     if cpu::Model::named(desc.cpu_model.as_deref()).is_none() {
         return Err(invalid(
@@ -2867,6 +2870,7 @@ fn display_parts(
     aic: &Arc<Mutex<Aic>>,
     ram_size: u64,
     iboot: Option<&IbootMemory>,
+    lead: &Lead,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
 ) -> Result<(Arc<Mutex<Asc>>, vmlab_hv_devices::apple::iomfb::DmaRead), VmmError> {
@@ -2946,7 +2950,7 @@ fn display_parts(
         use vm_memory::{Bytes, GuestAddress};
         reader.read_slice(bytes, GuestAddress(iova)).is_ok()
     });
-    let mut dcp = Asc::dcp(format!("apple/dcp@{:x}", map::DCP), dma, read);
+    let mut dcp = Asc::dcp(format!("apple/dcp@{:x}", map::DCP), dma, read).leading_with(lead.clone());
     dcp.mailbox().set_irqs(std::array::from_fn(|n| {
         Aic::irq_line(aic, map::DCP_IRQ + n)
     }));
@@ -2962,7 +2966,7 @@ fn display_parts(
     );
     // The second display coprocessor (card YC3): the same model with no
     // display connected, after the first among the files.
-    second_dcp(aic, second, place, files)?;
+    second_dcp(aic, second, lead, place, files)?;
     Ok((dcp, surfaces))
 }
 
@@ -2976,6 +2980,7 @@ fn display_parts(
 fn second_dcp(
     aic: &Arc<Mutex<Aic>>,
     window: vmlab_hv_devices::GuestMemory,
+    lead: &Lead,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
 ) -> Result<(), VmmError> {
@@ -2988,7 +2993,8 @@ fn second_dcp(
         use vm_memory::{Bytes, GuestAddress};
         reader.read_slice(bytes, GuestAddress(iova)).is_ok()
     });
-    let mut dcpext = Asc::dcp_without_display(format!("apple/dcpext@{:x}", map::DCPEXT), dma, read);
+    let mut dcpext = Asc::dcp_without_display(format!("apple/dcpext@{:x}", map::DCPEXT), dma, read)
+        .leading_with(lead.clone());
     dcpext.mailbox().set_irqs(std::array::from_fn(|n| {
         Aic::irq_line(aic, map::DCPEXT_IRQ + n)
     }));
@@ -3616,6 +3622,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         &aic,
         ram_size,
         iboot.as_ref(),
+        &Lead::parse(&desc.dcp_callbacks).map_err(|e| invalid(format!("dcp_callbacks: {e}")))?,
         &mut place,
         &mut display_files,
     )?;

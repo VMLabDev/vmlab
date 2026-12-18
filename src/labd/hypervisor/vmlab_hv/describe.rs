@@ -130,6 +130,7 @@ pub(crate) fn container(
         ksm: false,
         machine: Machine::Microvm,
         gic: None,
+        dcp_callbacks: Vec::new(),
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,
@@ -796,6 +797,7 @@ pub(crate) fn vm(
         // vmlab-hv names the macos profile's QEMU CPU string by its base
         // model; every other declared model passes as written.
         gic: None,
+        dcp_callbacks: Vec::new(),
         cpu_model: if macos {
             Some(MACOS_HV_CPU_MODEL.to_string())
         } else {
@@ -1095,6 +1097,7 @@ fn virt(
         // online snapshot is restored against, is the one it always was.
         gic: Some(crate::config::hypervisor::virt_gic(resolved.cpus))
             .filter(|gic| *gic != vmlab_hv_proto::machine::GicVersion::V2),
+        dcp_callbacks: Vec::new(),
         // The CPU model that the VM's `cpu_model` names (phase-aarch64-v8x
         // B3, Q1 O1). The default, `vmlab-v8.0`, stays absent, as it always
         // was, so the description of an existing machine and the digest of
@@ -1309,6 +1312,7 @@ fn riscv_virt(
         ksm: false,
         machine: Machine::Virt,
         gic: None,
+        dcp_callbacks: Vec::new(),
         cpu_model: None,
         invtsc: false,
         tsc_khz: None,
@@ -1587,6 +1591,7 @@ fn board_machine(
         // The M1's own cores, at EL2, where the chip starts its boot stage.
         cpu_model: apple.then(|| "apple-m1".to_string()),
         gic: None,
+        dcp_callbacks: Vec::new(),
         invtsc: false,
         tsc_khz: None,
         vmware_cpuid_freq: false,

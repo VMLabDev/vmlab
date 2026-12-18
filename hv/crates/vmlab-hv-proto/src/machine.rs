@@ -54,6 +54,16 @@ pub struct MachineDescription {
     /// machine refuses it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gic: Option<GicVersion>,
+    /// The callbacks that the display coprocessor of an `apple` machine
+    /// leads with on IOMFB (phase macos-m1, card YC2 of MC16): the tags of
+    /// the callbacks its model makes, as `D111`, in the order in which it
+    /// makes them when the guest's driver starts it. Empty is the default:
+    /// `D120`, `D126`, `D127`, `D128` and `D589`, the five that Linux's
+    /// driver needs, with the packets the model always sent. A list makes
+    /// every packet the length of a real firmware's. Another machine
+    /// refuses it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dcp_callbacks: Vec<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub invtsc: bool,
     /// Per-vCPU KVM TSC frequency, also recorded in online snapshots.

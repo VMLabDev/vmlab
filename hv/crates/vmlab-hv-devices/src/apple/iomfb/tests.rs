@@ -22,6 +22,8 @@ use crate::apple::mailbox;
 use crate::apple::rtkit::*;
 use crate::{BusDevice, Snapshot};
 
+mod lead_tests;
+
 /// The guest memory the DCP's DART shows it: bus addresses from 0.
 type Memory = Arc<Mutex<Vec<u8>>>;
 
@@ -152,6 +154,8 @@ struct Got {
     input: Vec<u8>,
     /// Where its output is, from the start of the shared memory.
     out: u64,
+    /// The length of its output.
+    out_len: u64,
 }
 
 /// The AP's side of IOMFB, as the driver holds it.
@@ -174,8 +178,13 @@ impl Ap {
     }
 
     fn with(display: bool) -> Self {
+        Self::leading(display, &[])
+    }
+
+    /// The AP of a DCP that leads with the callbacks `tags` (card YC2).
+    fn leading(display: bool, tags: &[&str]) -> Self {
         let memory: Memory = Arc::new(Mutex::new(vec![0; 0x20_0000]));
-        let mut asc = dcp_with(&memory, display);
+        let mut asc = dcp_with(&memory, display).leading_with(lead::Lead::parse(tags).unwrap());
         boot_rtkit(&mut asc);
         Self {
             asc,
@@ -285,6 +294,7 @@ impl Ap {
         Got {
             input: self.peek(at + HEADER, in_len as usize),
             out: at + HEADER + in_len,
+            out_len,
             tag,
         }
     }
