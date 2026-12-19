@@ -336,7 +336,8 @@ pub const DECMPFS_MAGIC: u32 = u32::from_le_bytes(*b"fpmc");
 /// The bytes of a compressed file (FB14) from its `com.apple.decmpfs`
 /// attribute `attr` and its resource fork `fork`: the header (magic, kind,
 /// size), then, in the attribute, data stored (kind 1, and kind 9 behind a
-/// marker byte), zlib (3), LZVN (7) or LZFSE (11); or, in the resource fork, LZVN (8) or LZFSE (12) in
+/// marker byte), zlib (3), LZVN (7), LZFSE (11) or LZBITMAP (13); or, in
+/// the resource fork, LZVN (8), LZFSE (12) or LZBITMAP (14) in
 /// chunks of [`DECMPFS_CHUNK`] bytes after a table of their offsets. Each
 /// compressed piece is stored when its first byte says so. The resource
 /// fork of kind 4 and any other kind are refused by number; a size past
@@ -369,8 +370,8 @@ pub fn decompressed(attr: &[u8], fork: Option<&[u8]>, limit: u64) -> Result<Vec<
             }
         },
         3 => piece(3, data, want)?,
-        7 | 11 => piece(kind, data, want)?,
-        8 | 12 => {
+        7 | 11 | 13 => piece(kind, data, want)?,
+        8 | 12 | 14 => {
             let fork = fork.ok_or_else(|| {
                 format!("compressed with decmpfs kind {kind}, and the file has no resource fork")
             })?;
@@ -418,6 +419,9 @@ pub fn decompressed(attr: &[u8], fork: Option<&[u8]>, limit: u64) -> Result<Vec<
     Ok(out)
 }
 
+/// The decmpfs kinds [`decompressed`] reads (FB14).
+pub const DECMPFS_KINDS: [u32; 9] = [1, 3, 7, 8, 9, 11, 12, 13, 14];
+
 /// The bytes of a decmpfs chunk (FB14).
 pub const DECMPFS_CHUNK: usize = 64 << 10;
 
@@ -455,17 +459,21 @@ fn chunk(fork: &[u8], i: usize, from: usize, to: usize) -> Result<&[u8], String>
     Ok(&fork[from..to])
 }
 
-/// One compressed piece of `data` to `want` bytes: zlib (3), LZVN (7) or
-/// LZFSE (11), stored after its first byte when that is 0xff (zlib, LZFSE)
-/// or 0x06 (LZVN). A stored piece of other than `want` bytes is refused,
+/// One compressed piece of `data` to `want` bytes: zlib (3), LZVN (7),
+/// LZFSE (11) or LZBITMAP (13), stored after its first byte when that is
+/// 0xff (zlib, LZFSE) or 0x06 (LZVN), or has its low four bits set
+/// (LZBITMAP). A stored piece of other than `want` bytes is refused,
 /// so a chunk of the resource fork is checked by itself and not only by
 /// the total at the end.
 fn piece(kind: u32, data: &[u8], want: usize) -> Result<Vec<u8>, String> {
-    let stored = match kind {
-        7 => 0x06,
-        _ => 0xff,
+    let stored = match (kind, data.first()) {
+        (7, Some(first)) => *first == 0x06,
+        // The low four bits alone mark a stored LZBITMAP piece.
+        (13, Some(first)) => first & 0x0f == 0x0f,
+        (_, Some(first)) => *first == 0xff,
+        (_, None) => false,
     };
-    if data.first() == Some(&stored) {
+    if stored {
         if data.len() - 1 != want {
             return Err(format!(
                 "a stored piece holds {} bytes, not {want}",
@@ -485,6 +493,7 @@ fn piece(kind: u32, data: &[u8], want: usize) -> Result<Vec<u8>, String> {
             out
         }
         7 => super::super::super::lzfse::lzvn(data, want)?,
+        13 => super::super::super::lzbitmap::decode(data, want)?,
         _ => super::super::super::lzfse::decode(data, want)?,
     };
     if out.len() != want {
