@@ -409,7 +409,8 @@ DP1 may start it for its breakpoints (MQ11).
   logs), or the node removed from the tree in memory. The m1n1 hypervisor
   removes nodes for its own needs (M8). Whether a removal is inside RA2 is
   MQ4. Until the answer the design prefers `asahi:T2` and `asahi:T3`, and
-  removes nothing.
+  removes nothing. Answered on 2026-12-19, MQ4 = O1: a node of a device
+  outside the goal line may go, by the table `macos_tree::REMOVALS`.
 - **V6. What is written about the tree, and where.** Node and property names
   are an interface (`asahi:V3`) and may stand in code and reports. Counts
   may. A value of the user's tree may not be in git or in a report. A fact
@@ -1119,6 +1120,13 @@ operator answers, except where the question itself gates a card.
   Still it is a change of what an Apple file says. Recommended: yes, for
   devices outside the goal line only, each named in a table in the code and
   in the boot log. Until the answer nothing is removed (V5).
+  **The operator's answer of 2026-12-19, MQ4 = O1** (overseer mail 2001,
+  card #2814): the boot stage may remove from the tree in memory a node
+  whose device is outside the goal line. Each one is named in a table in
+  the code and in the boot log. The file on disk is not changed. Form F-e
+  of MC12f (the SEP node without its xART child) may be built this way, if
+  xART is outside the goal line, and the table says why. The table is
+  `macos_tree::REMOVALS` (E6).
 - **MQ5. The rule of ST5.** The tree states the security of a production
   machine, and no value, command line word or variable is used to turn a
   check off. Recommended: confirm. One case to decide now: a command line
@@ -1129,6 +1137,13 @@ operator answers, except where the question itself gates a card.
   `swtpm` is. It is also the part of the machine that the guest trusts to
   check things. Recommended: acceptable in principle, decided for real at
   DP2 with the measurement.
+  **The operator's answer of 2026-12-19, MQ6 = O1** (overseer mail 2001,
+  card #2814): the SEP model keeps its own keys per machine in the machine
+  folder, like the swtpm state. So the model may give the "firmware
+  accepted" reply and serve keys of its own. The formats of key store
+  requests still come from the trace of #2815. A card builds what the open
+  texts name, and stops at the first request whose format no open text
+  gives.
 - **MQ7. If the guest demands a signature for one machine (ST3)?** Nothing
   is built for it. The options then: stop at the stage reached, or the
   operator supplies the identity and the signed files of a Mac the operator
