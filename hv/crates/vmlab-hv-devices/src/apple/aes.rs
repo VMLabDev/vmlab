@@ -30,6 +30,13 @@
 //!   and no operand).
 //! - The kernel writes +0x20 once before it starts the device: the model
 //!   keeps the word and reads it back, and gives it no meaning.
+//! - +0x30 ([`BARRIER_TAG`], card MC6z, stop Y9; m1n1 names no register
+//!   there): after the interrupt of a BARRIER the kernel reads it one
+//!   time, and it goes on only when the register reads the bits of that
+//!   BARRIER below its interrupt bit. With 0 there the driver waits for
+//!   ever, and the thread that boots the system waits behind it. With a
+//!   value of no barrier it reads the register in a loop. The width of
+//!   the field is *inferred*: every bit below the interrupt bit.
 //!
 //! What the model does:
 //!
@@ -46,7 +53,8 @@
 //!   opcode, sets `UNKNOWN_COMMAND`; a slot with no key sets the slot's
 //!   `EMPTY` bit. The word of upper address bits must be 0: a bus address
 //!   of the DART has 32 bits.
-//! - BARRIER with its interrupt bit sets `FLAG`. The line is high while a
+//! - BARRIER with its interrupt bit sets `FLAG` and leaves its lower bits
+//!   in [`BARRIER_TAG`]. The line is high while a
 //!   bit of the status is enabled. A write of 1 clears a status bit.
 
 use std::collections::VecDeque;
@@ -68,6 +76,9 @@ pub const IRQ_ENABLE: u64 = 0x1c;
 /// Written once by the 13.5 kernel before the start; kept, no meaning.
 pub const UNNAMED_20: u64 = 0x20;
 pub const FIFO_STATUS: u64 = 0x24;
+/// The bits below the interrupt bit of the last BARRIER that raised the
+/// interrupt (*measured*, card MC6z).
+pub const BARRIER_TAG: u64 = 0x30;
 pub const CMD_FIFO: u64 = 0x200;
 
 pub const CONTROL_START: u32 = 1 << 0;
@@ -117,6 +128,8 @@ pub const CRYPT_IV_SLOT_SHIFT: u32 = 25;
 pub const CRYPT_LEN: u32 = (1 << 25) - 1;
 /// BARRIER: raise the interrupt.
 pub const BARRIER_IRQ: u32 = 1 << 27;
+/// BARRIER: the bits that [`BARRIER_TAG`] reads after the interrupt.
+pub const BARRIER_TAG_BITS: u32 = BARRIER_IRQ - 1;
 
 /// A read and a write of the device's bus address space: stream 1 of
 /// `dart-sio`. `false`: the address is not mapped.
@@ -145,6 +158,9 @@ struct State {
     irq_status: u32,
     irq_enable: u32,
     unnamed_20: u32,
+    /// Absent in a snapshot from before the register: 0, as at power-on.
+    #[serde(default)]
+    barrier_tag: u32,
     fifo: VecDeque<u32>,
     keys: [Option<Slot>; 2],
     ivs: [[u8; BLOCK]; 4],
@@ -292,6 +308,7 @@ impl Aes {
             }
             OP_BARRIER => {
                 if first & BARRIER_IRQ != 0 {
+                    self.state.barrier_tag = first & BARRIER_TAG_BITS;
                     self.state.irq_status |= IRQ_FLAG;
                 }
                 log::trace!("{}: BARRIER", self.name);
@@ -345,6 +362,7 @@ impl Aes {
             IRQ_STATUS => self.state.irq_status,
             IRQ_ENABLE => self.state.irq_enable,
             UNNAMED_20 => self.state.unnamed_20,
+            BARRIER_TAG => self.state.barrier_tag,
             FIFO_STATUS => {
                 let level = self.state.fifo.len();
                 ((level as u32) << FIFO_LEVEL_SHIFT)

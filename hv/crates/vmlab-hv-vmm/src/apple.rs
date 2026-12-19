@@ -243,7 +243,9 @@ use vmlab_hv_devices::nic::tg3::Tg3;
 use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::usb::dwc3::Dwc3;
 use vmlab_hv_devices::usb::net::{Connection, lan78xx::Lan78xx, smsc95xx::Smsc95xx};
-use vmlab_hv_devices::usb::{Hub, Keyboard, TABLET_PORT, Tablet, UsbDevice, XhciController};
+use vmlab_hv_devices::usb::{
+    Hub, Keyboard, PciIdentity, TABLET_PORT, Tablet, UsbDevice, XhciController,
+};
 use vmlab_hv_devices::virtio::block::Block;
 use vmlab_hv_devices::virtio::mmio::{self, VirtioMmio};
 use vmlab_hv_devices::virtio::net::{Net, NetConfig};
@@ -433,6 +435,10 @@ pub mod map {
     /// MC6p): the first `reg` of each node (HM2).
     pub const NUB_SPMI1: u64 = 0x2_3d0e_1300;
     pub const AOP_SPMI1: u64 = 0x2_4a82_9300;
+    /// The second `reg` block of each of the three nodes, in the order
+    /// `nub-spmi`, `nub-spmi1`, `aop-spmi1` (card #2778, MC6z; HM2): a
+    /// second queue that holds nothing (`spmi::SecondQueue`).
+    pub const SPMI_QUEUE2: [u64; 3] = [0x2_3d0d_8e00, 0x2_3d0e_0e00, 0x2_4a82_8e00];
     /// The AIC line of each controller: the second entry of `interrupts`
     /// of its node (T1, the SPMI page; HM2 for the numbers).
     pub const SPMI_IRQ: usize = 343;
@@ -496,6 +502,10 @@ pub mod map {
     pub const APCIE_MMIO32_PCI: u64 = 0xc000_0000;
     /// The port of the Broadcom function, `port02` of the J274's tree.
     pub const APCIE_ETHERNET_PORT: usize = 2;
+    /// The port with the xHCI of the USB-A sockets behind it (card #2778,
+    /// MC6z): `pci-bridge1` of the ADT has the child `pcie-xhci`, and
+    /// Linux's `t8103-j274.dts` the same at `port01`.
+    pub const APCIE_XHCI_PORT: usize = 1;
     /// The display coprocessor (card Z24, I4): its ASC, `dcp@231c00000` of
     /// the fork's `t8103.dtsi` (W5), with its mailbox at +0x8000
     /// (`mbox@231c08000`) on AIC IRQs 427 to 430.
@@ -2668,19 +2678,20 @@ pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
         node("/arm-io/wdt".into(), &[(0, map::WDT)], &[(0, map::WDT_IRQ)]),
         // The three SPMI controllers (card #2738, MC6p): the registers at
         // the first `reg`, the AIC line at the second of `interrupts` (T1).
+        // The second queue at the second `reg` (card #2778, MC6z).
         node(
             "/arm-io/nub-spmi".into(),
-            &[(0, map::SPMI)],
+            &[(0, map::SPMI), (1, map::SPMI_QUEUE2[0])],
             &[(1, map::SPMI_IRQ)],
         ),
         node(
             "/arm-io/nub-spmi1".into(),
-            &[(0, map::NUB_SPMI1)],
+            &[(0, map::NUB_SPMI1), (1, map::SPMI_QUEUE2[1])],
             &[(1, map::NUB_SPMI1_IRQ)],
         ),
         node(
             "/arm-io/aop-spmi1".into(),
-            &[(0, map::AOP_SPMI1)],
+            &[(0, map::AOP_SPMI1), (1, map::SPMI_QUEUE2[2])],
             &[(1, map::AOP_SPMI1_IRQ)],
         ),
         node("/arm-io/dart-dcp".into(), &[(0, map::DCP_DART)], &[]),
@@ -3144,17 +3155,48 @@ struct UsbPort {
     darts: [Arc<Mutex<Dart>>; 2],
 }
 
+/// The MAC address of the Broadcom function that a kernel collection gets
+/// when the description has no bcm57762 NIC (card #2778, MC6z): made up,
+/// locally administered.
+pub const UNPLUGGED_ETHERNET_MAC: &str = "52:54:00:57:76:02";
+
+/// The identity of the xHCI behind port 1 of the PCIe host (card #2778,
+/// MC6z): the model's own xHCI with its own IDs (qemu-xhci's, mark D), as
+/// a PCI Express endpoint behind a link. The controller of a real J274 is
+/// another one; a guest drives this one by its class code.
+pub const PCIE_XHCI: PciIdentity = PciIdentity {
+    id: 0x000d_1b36,
+    revision: 1,
+    subsystem: 0x1100_1af4,
+    endpoint: true,
+};
+
 /// The PCIe host of card Z21 on the bus: its ECAM, core and port blocks,
 /// its two windows, the AXI block m1n1 names, a DART in front of each port
 /// (stream [`pcie::FUNCTION_SID`] of port 2's is the Broadcom function's
 /// DMA), and the function itself when `ethernet` names one.
+///
+/// Card #2778 (phase macos-m1, MC6z): an xHCI with no device is behind
+/// port 1, where a J274 has the controller of its USB-A sockets. The ADT
+/// names it (`pcie-xhci`), and the kernel of macOS panics when the link of
+/// that port does not come up ("link training timeout"). Its DMA is
+/// stream [`pcie::FUNCTION_SID`] of the port's DART. It is returned: the
+/// machine polls it, and a snapshot from before this card has no section
+/// of it.
+///
+/// With `unplugged_ethernet` and no NIC in the description, the Broadcom
+/// function is behind port 2 all the same, with no cable (the same card):
+/// the ADT of a J274 names it (`lan-1gb`), and the kernel of macOS panics
+/// when the link of that port does not come up, as for port 1. A Linux
+/// guest finds its port empty as before.
 fn apcie_host(
     ram: &GuestRam,
     aic: &Arc<Mutex<Aic>>,
     ethernet: Option<&Nic>,
+    unplugged_ethernet: bool,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
-) -> Result<(), VmmError> {
+) -> Result<Arc<Mutex<XhciController>>, VmmError> {
     let unavailable = |e: vmlab_hv_devices::DeviceError| VmmError::DeviceUnavailable {
         device: "dart",
         reason: format!("the PCIe host: {e}"),
@@ -3187,39 +3229,79 @@ fn apcie_host(
         .map(|_| Arc::new(Mutex::new(PciRoot::virt(0))))
         .collect();
     let mut function = None;
-    if let Some(nic) = ethernet {
-        let NicAttachment::Stream { socket } = &nic.attachment else {
-            return Err(invalid(
-                "the bcm57762 NIC of an apple machine is on a switch socket",
-            ));
-        };
+    // The function's MAC address and, with a NIC of the description, the
+    // switch socket of its cable.
+    let ethernet = match ethernet {
+        Some(nic) => {
+            let NicAttachment::Stream { socket } = &nic.attachment else {
+                return Err(invalid(
+                    "the bcm57762 NIC of an apple machine is on a switch socket",
+                ));
+            };
+            Some((nic.mac.clone(), Some(socket.clone())))
+        }
+        None if unplugged_ethernet => Some((UNPLUGGED_ETHERNET_MAC.to_string(), None)),
+        None => None,
+    };
+    if let Some((mac, socket)) = ethernet {
         let port = map::APCIE_ETHERNET_PORT;
         let memory = darts[port]
             .window(pcie::FUNCTION_SID as usize)
             .map_err(unavailable)?;
         let tg3 = Tg3::new(
-            format!("apple/bcm57762-{}", nic.mac),
-            parse_mac(&nic.mac)?,
+            format!("apple/bcm57762-{mac}"),
+            parse_mac(&mac)?,
             memory,
             irqs[port].intx(0),
             irqs[port].clone(),
         )
         .map_err(|e| VmmError::DeviceUnavailable {
             device: "nic",
-            reason: format!("nic {}: the Broadcom function: {e}", nic.mac),
+            reason: format!("nic {mac}: the Broadcom function: {e}"),
         })?;
         let tg3 = Arc::new(Mutex::new(tg3));
-        Tg3::start(&tg3, socket.clone());
+        match socket {
+            Some(socket) => {
+                Tg3::start(&tg3, socket);
+                log::info!(
+                    "apple: the Broadcom function of nic {mac} behind port {port} of the PCIe \
+                     host"
+                );
+            }
+            None => log::info!(
+                "apple: the Broadcom function behind port {port} of the PCIe host, with no \
+                 cable: the description has no bcm57762 NIC"
+            ),
+        }
         roots[port]
             .lock()
             .add_device_at(0, 0, tg3.clone())
             .map_err(VmmError::Other)?;
-        log::info!(
-            "apple: the Broadcom function of nic {} behind port {port} of the PCIe host",
-            nic.mac
-        );
         function = Some(tg3);
     }
+    let xhci = {
+        let port = map::APCIE_XHCI_PORT;
+        let memory = darts[port]
+            .window(pcie::FUNCTION_SID as usize)
+            .map_err(unavailable)?;
+        let mut xhci = XhciController::new(
+            "apple/pcie-xhci",
+            memory,
+            irqs[port].clone(),
+            Some(irqs[port].intx(0)),
+        );
+        xhci.present_as(PCIE_XHCI);
+        // No device: the tablet and the keyboard of the machine are on the
+        // type C ports.
+        xhci.detach(TABLET_PORT).map_err(unavailable)?;
+        let xhci = Arc::new(Mutex::new(xhci));
+        roots[port]
+            .lock()
+            .add_device_at(0, 0, xhci.clone())
+            .map_err(VmmError::Other)?;
+        log::info!("apple: an xHCI with no device behind port {port} of the PCIe host");
+        xhci
+    };
     let host = Arc::new(Mutex::new(pcie::ApplePcie::new(roots.clone(), irqs)));
     let region = |block| -> Arc<Mutex<dyn BusDevice>> {
         Arc::new(Mutex::new(pcie::Region {
@@ -3238,6 +3320,13 @@ fn apcie_host(
             map::APCIE_PORT[port],
             pcie::PORT_SIZE,
             region(pcie::Block::Port(port)),
+        )?;
+        // The port's LTSSM block (card #2778, MC6z): its debug tracer is
+        // done and empty.
+        place(
+            map::APCIE_LTSSM[port],
+            pcie::LTSSM_SIZE,
+            Arc::new(Mutex::new(pcie::Ltssm)),
         )?;
     }
     place(
@@ -3268,7 +3357,7 @@ fn apcie_host(
     if let Some(tg3) = function {
         files.push(tg3);
     }
-    Ok(())
+    Ok(xhci)
 }
 
 /// The MSI sink of a DWC3's xHCI, which no guest can turn on: the front
@@ -3730,7 +3819,17 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // that a restore has the tables before the function reads its rings.
     let ethernet = ethernet_nic(desc);
     let mut pcie_files = Vec::new();
-    apcie_host(&ram, &aic, ethernet, &mut place, &mut pcie_files)?;
+    // Under a macOS kernel collection the Broadcom function is there with
+    // or without a NIC of the description (card #2778, MC6z).
+    let unplugged_ethernet = matches!(desc.boot, Boot::AppleKernelCollection { .. });
+    let pcie_xhci = apcie_host(
+        &ram,
+        &aic,
+        ethernet,
+        unplugged_ethernet,
+        &mut place,
+        &mut pcie_files,
+    )?;
 
     // The display's two DARTs and its coprocessor (card Z24, I9): the
     // DARTs translate the streams of the boot stage's tables from power-on,
@@ -4012,6 +4111,15 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         place(at, spmi::SIZE, spmi.clone())?;
         files.push(spmi);
     }
+    // The second queue of each of the three (card #2778, MC6z): it holds
+    // nothing, and says so.
+    for at in map::SPMI_QUEUE2 {
+        place(
+            at,
+            spmi::QUEUE2_SIZE,
+            Arc::new(Mutex::new(spmi::SecondQueue)),
+        )?;
+    }
     let sram = Sram::default();
     let window = Arc::new(Mutex::new(SramWindow::new(
         format!("apple/smc-sram@{:x}", map::SMC_SRAM),
@@ -4277,6 +4385,11 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     } else {
         DeviceNode::Resettable
     }));
+    // Snapshots from before card #2778 have no section of the xHCI behind
+    // port 1: it resets. It is among the PCIe files from here on, for a
+    // reset of the machine.
+    nodes.push(DeviceNode::NewResettable(pcie_xhci.clone()));
+    pcie_files.push(pcie_xhci.clone());
     shared.set_snapshot_registry(Arc::new(SnapshotRegistry {
         digest: crate::builder::machine_digest(desc),
         disks,
@@ -4324,7 +4437,11 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             dcp,
             gpu: gpu_asc,
             clock: dcp_clock,
-            xhci: usb.into_iter().map(|port| port.xhci).collect(),
+            xhci: usb
+                .into_iter()
+                .map(|port| port.xhci)
+                .chain([pcie_xhci])
+                .collect(),
             typec,
             cores: cores.clone(),
             boot_rvbar,
