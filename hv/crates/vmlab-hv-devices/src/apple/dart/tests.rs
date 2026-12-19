@@ -753,6 +753,34 @@ fn the_remap_registers_map_each_stream_to_itself_at_reset() {
     assert_eq!(rig.read(reg::REMAP), reset[0]);
 }
 
+/// Card #2804 (YC7 of MC16): a stream that the boot stage leaves mapped
+/// to another one reads so in its byte of the REMAP registers after every
+/// power-on, and the other streams stay mapped to themselves. The stream
+/// numbers are made up: a machine takes them from the `remap` of the
+/// DART's node in the user's tree.
+#[test]
+fn a_boot_remap_is_in_the_remap_registers_at_every_power_on() {
+    let mut rig = Rig::new(true);
+    rig.dart.set_boot_remaps(&[(6, 1), (9, 0)]);
+    assert_eq!(rig.read(reg::REMAP), remap_reset(0));
+    assert_eq!(rig.read(reg::REMAP + 4), 0x0701_0504, "stream 6 to 1");
+    assert_eq!(rig.read(reg::REMAP + 8), 0x0b0a_0008, "stream 9 to 0");
+    assert_eq!(rig.read(reg::REMAP + 12), remap_reset(3));
+
+    // The software may change them, and a reset gives the boot's back.
+    rig.write(reg::REMAP + 4, remap_reset(1));
+    assert_eq!(rig.read(reg::REMAP + 4), remap_reset(1));
+    rig.dart.reset().unwrap();
+    assert_eq!(rig.read(reg::REMAP + 4), 0x0701_0504);
+    assert_eq!(rig.read(reg::REMAP + 8), 0x0b0a_0008);
+
+    // A snapshot carries what the registers hold.
+    let saved = rig.dart.save_state().unwrap();
+    rig.write(reg::REMAP + 8, remap_reset(2));
+    rig.dart.restore_state(&saved).unwrap();
+    assert_eq!(rig.read(reg::REMAP + 8), 0x0b0a_0008);
+}
+
 /// Card #2757: PARAMS1 of a DART with access region protection, which the
 /// macOS 13.5 kernel compares with the tree's `dart-options` (TR).
 #[test]
