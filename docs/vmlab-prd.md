@@ -4178,3 +4178,27 @@ m1n1, U-Boot and Linux.
   VM, and an online snapshot of one, until the state of every coprocessor
   model is in the snapshot. A test that needs the restore image skips,
   naming the manifest path, when it is absent (F3).
+- **The display of a macOS machine (phase macos-m1, MS6, card YC9).** The
+  description's display is the board's boot framebuffer (`apple-boot-fb`),
+  1024 by 768, as on every `j274` machine: the kernel writes its console
+  on it, and `vmlab vm screenshot`, a recording and a viewer show it. The
+  profile names no display device, and a `display` on a `macos-m1` VM, a
+  template or a variant of one is refused by name (MS6): the board has no
+  display device to choose. vmlab-hv's model of the display coprocessor
+  serves Apple's display driver of 13.5 as far as a first picture (the
+  pass line of MS6, `hv/docs/plans/phase-macos-m1/MS6-REPORT.md`): the
+  driver starts the coprocessor, a client sets the mode 1280 by 720 and
+  swaps once, and the frame reaches `display.sock`. That needs three things
+  vmlab does not set on this profile: the callbacks of the description's
+  `dcp_callbacks`, the endpoints of `apple_dcp_endpoints`, and the model of
+  the GPU's coprocessor; and it is measured on the RAM disk of the restore
+  image only, whose restore tool is the client. So a machine on `macos-m1`
+  shows the boot framebuffer and no picture of Apple's driver, and its
+  texts say so. At vmlab-hv's control socket, a snapshot of that machine
+  taken after the picture restores the picture, one taken before it is
+  followed by the mode set and the swap in the restored machine, and a
+  reset puts the boot framebuffer back. A saved emulated aarch64 CPU keeps
+  PSTATE.PAN and UAO from this card on (a restore cleared both before,
+  which the 13.5 kernel answered with a panic within 30 ms). The online
+  snapshot refusal of A7 stays until a machine booted from its template's
+  disk (MS5) has been restored.

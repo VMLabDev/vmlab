@@ -2450,8 +2450,8 @@ fn board_template_refusals(
 /// What a VM on the `macos-m1` profile declares that macOS on the Apple M1
 /// machine cannot have (phase macos-m1, A1 and A7 of
 /// `hv/docs/plans/phase-macos-m1/DESIGN.md`): the profile without the
-/// board; and on that machine an m1n1 Mach-O, a `gpu {}`, a blank disk or a
-/// registry template. The machine boots the macOS boot set its template
+/// board; and on that machine an m1n1 Mach-O, a `gpu {}`, a `display`, a
+/// blank disk or a registry template. The machine boots the macOS boot set its template
 /// carries, and a template made from the user's restore image never
 /// reaches a registry (A3).
 fn macos_vm_issues(vm: &Vm, meta: Option<&TemplateMeta>) -> Vec<String> {
@@ -2501,6 +2501,9 @@ fn macos_vm_issues(vm: &Vm, meta: Option<&TemplateMeta>) -> Vec<String> {
              driver yet — remove the `gpu {{}}` block (phase macos-m1, A7, MS7)"
         ));
     }
+    if let Some(display) = &vm.display {
+        why.push(macos_display_refusal(&format!("vm \"{name}\""), display));
+    }
     match &vm.template {
         TemplateRef::Scratch => why.push(format!(
             "vm \"{name}\": a macOS machine boots the boot set its template carries — clone a \
@@ -2517,10 +2520,26 @@ fn macos_vm_issues(vm: &Vm, meta: Option<&TemplateMeta>) -> Vec<String> {
     why
 }
 
+/// A `display` on a macOS machine of the Apple M1 (phase macos-m1, MS6,
+/// card YC9): the board has one display, its boot framebuffer, which shows
+/// the kernel's console, and no display device to choose. Apple's display
+/// driver puts a picture on it only on the RAM disk of a restore image with
+/// vmlab-hv's two opt-in lists and its GPU model (`MS6-REPORT.md`), none of
+/// which the profile sets: so a declared display is refused, not ignored.
+fn macos_display_refusal(who: &str, display: &str) -> String {
+    use crate::config::model::MACOS_M1_PROFILE;
+    format!(
+        "{who}: display = \"{display}\" — a macOS machine on the Apple M1 has one display, the \
+         board's boot framebuffer with the kernel's console, and the `{MACOS_M1_PROFILE}` \
+         profile does not reach a picture of Apple's display driver; remove `display` (phase \
+         macos-m1, MS6)"
+    )
+}
+
 /// What a template on the `macos-m1` profile declares that the build of
 /// macOS on the Apple M1 machine cannot do (phase macos-m1, A1, A2, A7):
 /// the profile without the board; on that machine an m1n1 Mach-O, a `gpu
-/// {}`, and every source but the user's restore image as a local file (or
+/// {}`, a `display`, and every source but the user's restore image as a local file (or
 /// a local template made from one). vmlab downloads no Apple file (C2).
 fn macos_template_issues(t: &TemplateDef) -> Vec<String> {
     use crate::config::model::{MACOS_M1_PROFILE, is_macos_m1};
@@ -2552,6 +2571,19 @@ fn macos_template_issues(t: &TemplateDef) -> Vec<String> {
             "template \"{name}\": a macOS build on the Apple M1 has no GPU model under Apple's \
              driver yet — remove the `gpu {{}}` block (phase macos-m1, A7, MS7)"
         ));
+    }
+    let displays = std::iter::once((String::new(), &t.display)).chain(
+        t.variants
+            .iter()
+            .map(|v| (format!(" variant \"{}\"", v.name), &v.display)),
+    );
+    for (variant, display) in displays {
+        if let Some(display) = display {
+            why.push(macos_display_refusal(
+                &format!("template \"{name}\"{variant}"),
+                display,
+            ));
+        }
     }
     let image = crate::template::apple_assets::restore_image_path();
     match &t.source {
@@ -6712,6 +6744,13 @@ lab "l" { vm "other" { template = "x86_64/t"
                 .any(|e| e.contains("no GPU model") && e.contains("A7")),
             "{es:#?}"
         );
+        let es = vm("aarch64/macos", r#"display = "virtio-vga""#);
+        assert!(
+            es.iter().any(|e| e.contains("display = \"virtio-vga\"")
+                && e.contains("boot framebuffer")
+                && e.contains("MS6")),
+            "{es:#?}"
+        );
         let es = vm("ghcr.io/someone/macos:13.5", "");
         assert!(
             es.iter()
@@ -6770,6 +6809,12 @@ lab "l" { vm "other" { template = "x86_64/t"
         );
         let es = mac("", &format!(r#"{image} gpu {{ mode = "agx" }}"#));
         assert!(es.iter().any(|e| e.contains("no GPU model")), "{es:#?}");
+        let es = mac(r#"display = "virtio-vga""#, &image);
+        assert!(
+            es.iter()
+                .any(|e| e.contains("boot framebuffer") && e.contains("MS6")),
+            "{es:#?}"
+        );
         let es = mac(
             "",
             r#"source "image" { url = "https://example.invalid/restore.ipsw" sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }"#,
