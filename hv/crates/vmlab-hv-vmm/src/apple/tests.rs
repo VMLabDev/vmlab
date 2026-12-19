@@ -1914,6 +1914,34 @@ fn a_type_c_port_under_macos_holds_its_devices_in_usb2_root_port_1() {
     assert_eq!(connected(&m1n1, 1), 0);
 }
 
+/// A root port of a type C port made for a macOS kernel collection
+/// drives its reset for the time of a root port (MC7e, Y22): after the
+/// write of Port Reset (bit 4 of the port status register, xHCI 5.4.8)
+/// the bit reads 1 and the port is not enabled (bit 1). The m1n1 path
+/// keeps a reset that is complete when the write returns.
+#[test]
+fn a_root_port_under_macos_holds_its_reset_and_the_m1n1_path_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let virt = assembled.shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let both = UsbInput {
+        keyboard: true,
+        tablet: true,
+    };
+    let port = |macos| usb_port(&assembled.ram, &apple.aic, 0, None, both, macos).unwrap();
+    let reset = |parts: &UsbPort, root: u8| {
+        let offset = 0x440 + 16 * (u64::from(root) - 1);
+        // Port power (bit 9) and Port Reset.
+        parts.dwc3.lock().write(offset, &0x210u32.to_le_bytes());
+        let mut word = [0u8; 4];
+        parts.dwc3.lock().read(offset, &mut word);
+        u32::from_le_bytes(word) & 0x12
+    };
+    assert_eq!(reset(&port(true), RootPorts::of(true).hub), 0x10, "runs");
+    assert_eq!(reset(&port(false), INPUT_HUB_ROOT_PORT), 0x02, "complete");
+}
+
 /// Card Z14: the USB NICs of an apple machine, one in each type C port.
 #[test]
 fn a_usb_nic_is_an_adapter_in_a_type_c_port_and_three_are_refused() {

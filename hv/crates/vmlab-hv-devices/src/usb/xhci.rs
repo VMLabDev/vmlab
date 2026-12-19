@@ -1,4 +1,8 @@
-use std::{collections::VecDeque, sync::Arc, time::Instant};
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use crate::{
     BarInfo, BarKind, BusDevice, DeviceError, GuestMemory, IrqLine, MsiMessage, MsiSink, PciDevice,
@@ -178,6 +182,14 @@ pub struct XhciController {
     /// The two root ports of a type C receptacle in place of qemu-xhci's
     /// eight ([`XhciController::as_type_c_host`]), kept across a reset.
     type_c: bool,
+    /// How long a root port holds a reset
+    /// ([`XhciController::set_port_reset_time`]), kept across a reset of
+    /// the controller. Zero completes the reset inside the write.
+    port_reset_time: Duration,
+    /// When the reset of each root port began, while its port register
+    /// has Port Reset set. Runtime only: a port restored with the bit set
+    /// completes its reset at the next poll.
+    port_resets: [Option<Instant>; PORTS],
 }
 
 /// A PCI identity that an xHCI presents in place of qemu-xhci's: the VL805
@@ -224,6 +236,8 @@ impl XhciController {
             identity: None,
             platform: false,
             type_c: false,
+            port_reset_time: Duration::ZERO,
+            port_resets: [None; PORTS],
         };
         this.reset_ports();
         this
@@ -271,6 +285,49 @@ impl XhciController {
     pub fn set_interrupter_lines(&mut self, lines: Vec<Arc<dyn IrqLine>>) {
         assert!(lines.len() < INTERRUPTERS);
         self.lines = lines;
+    }
+
+    /// Hold the reset of a root port for `time` from now on: the write of
+    /// Port Reset leaves the bit set and the port disabled, and the port
+    /// is enabled with its reset change when the time has passed, at a
+    /// poll. A root port drives its reset for 50 ms (USB 2.0 7.1.7.5,
+    /// TDRSTR), and xHCI 4.19.5 keeps Port Reset at 1 until the reset
+    /// has ended. A driver that takes a reset change before that time as a
+    /// reset cut short, and writes the bit again, never leaves a port that
+    /// completes each reset inside the write (phase macos-m1, MC7e).
+    /// Without this call a reset completes inside the write, as
+    /// qemu-xhci's does.
+    pub fn set_port_reset_time(&mut self, time: Duration) {
+        self.port_reset_time = time;
+    }
+
+    /// End the reset of each root port whose time has passed: the port is
+    /// enabled, Port Reset reads 0, and the change that the reset began
+    /// with (a warm reset's or a reset's) is reported.
+    fn finish_port_resets(&mut self) {
+        for p in 0..PORTS {
+            let off = PORT + p * 16;
+            let value = self.get(off);
+            if value & (1 << 4) == 0 {
+                self.port_resets[p] = None;
+                continue;
+            }
+            if self.port_resets[p].is_some_and(|began| began.elapsed() < self.port_reset_time) {
+                continue;
+            }
+            self.port_resets[p] = None;
+            // Bit 31 holds, while the reset runs, that it is a warm one.
+            let change = if value & (1 << 31) != 0 {
+                1 << 19
+            } else {
+                1 << 21
+            };
+            self.set(
+                off,
+                (value & !((15 << 5) | (1 << 4) | (1 << 31))) | 2 | change,
+            );
+            self.port_event(p);
+        }
     }
 
     /// The level line of interrupter `n`.
@@ -808,6 +865,8 @@ impl XhciController {
     /// `POLL_READS` TRBs of the command ring and as many of all the transfer
     /// rings together, and what is left waits for the next call.
     pub fn poll(&mut self) {
+        // A port ends its reset whether the controller runs or not.
+        self.finish_port_resets();
         if !self.running() {
             return;
         }
@@ -1554,6 +1613,11 @@ impl XhciController {
             }
             0x1000 => self.microframe(),
             IMOD => (self.get(IMOD) & 0xffff) | (self.moderation_counter() << 16),
+            // Warm Port Reset reads 0 (xHCI 5.4.8); the register keeps it
+            // while a warm reset runs.
+            x if (PORT..PORT + PORTS * 16).contains(&x) && (x - PORT).is_multiple_of(16) => {
+                self.get(off) & !(1 << 31)
+            }
             _ => self.get(off),
         }
     }
@@ -1579,15 +1643,23 @@ impl XhciController {
                 value |= 1 << 22;
             }
         }
-        if v & ((1 << 4) | (1 << 31)) != 0 && self.devices[p].is_some() {
+        if old & (1 << 4) != 0 {
+            // A reset that runs takes no second one.
+        } else if v & ((1 << 4) | (1 << 31)) != 0 && self.devices[p].is_some() {
             // The devices behind a hub in the port are found through its
             // enabled ports, which its reset turns off: drop first.
             self.drop_port(p + 1);
             if let Some(d) = &mut self.devices[p] {
                 d.reset();
             }
-            value = (value & !((15 << 5) | (1 << 4) | (1 << 31))) | 2;
-            value |= if v & (1 << 31) != 0 { 1 << 19 } else { 1 << 21 };
+            if self.port_reset_time.is_zero() {
+                value = (value & !((15 << 5) | (1 << 4) | (1 << 31))) | 2;
+                value |= if v & (1 << 31) != 0 { 1 << 19 } else { 1 << 21 };
+            } else {
+                // The port is disabled while its reset runs (xHCI 4.19.1.1).
+                value = (value & !(2 | (1 << 31))) | (1 << 4) | (v & (1 << 31));
+                self.port_resets[p] = Some(Instant::now());
+            }
         }
         self.set(off, value);
         if (value & 0xfe0000) & !(old & 0xfe0000) != 0 {
