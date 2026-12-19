@@ -624,6 +624,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
         "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x", "V3y", "V3z", "V3aa", "V3ab",
+        "V3ac", "V3ad",
     ]
     .into_iter()
     .collect();
@@ -1783,10 +1784,11 @@ fn the_gpus_operating_points_replace_the_zeros_of_the_file() {
     };
     let filled = fill(&tree, &bare).unwrap();
     let before = tree.root.at(SGX).unwrap();
-    assert_eq!(filled.tree.at(SGX).unwrap().properties.len(), before.properties.len());
     for name in ["perf-state-count", GPU_STATE_COUNT_NAME, "perf-states"] {
         assert_eq!(property(&filled.tree, SGX, name), before.property(name).unwrap());
     }
+    assert!(filled.tree.at(SGX).unwrap().property("perf-state-table-count").is_none());
+    assert!(filled.written.iter().all(|(_, _, class)| *class != "V3ac"));
 }
 
 /// V3ad (GPU YC4, stop G3): the nub of the GPU's coprocessor says that
