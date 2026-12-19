@@ -1,0 +1,384 @@
+vmlab: the device role of the USB-C ports, on m1n1 v1.9.9 with the screen page (card #2813, MC6p)
+
+A patch of ours to m1n1 at the tag v1.9.9 (commit 809541515659, MIT), on top
+of hv/scripts/m1n1-screen/vmlab-screen-page.patch. It is not sent upstream.
+
+Reason. m1n1 v1.9.9 runs on the J293 Mac and its proxy's USB device does not
+show on a host. The screen page of card #2737 read the data status 0 on both
+USB-C port controllers (HPM): no data connection. m1n1 asks a controller for
+the power state 0 and for nothing else, and brings the USB 2.0 PHY up before
+the controller has a connection. With `VMLAB_USB_ROLE=1` m1n1 does three
+steps for each controller, between `usb_init()` and `usb_iodev_init()`:
+
+1. wait up to 2 s for the plug (status bit 0);
+2. with a plug and no USB 2.0 connection in the device role (data status
+   bits 0, 4 and 7), send the command `SWUF` and wait up to 2 s for that
+   data status;
+3. bring the USB 2.0 PHY of a port with a plug up again.
+
+Sources: `SWUF` and the bits are those of the Linux driver of the controller
+(`drivers/usb/typec/tipd/core.c`, `tps6598x_dr_set()` and
+`cd321x_update_work()`, and `tps6598x.h`). m1n1's own
+`proxyclient/experiments/i2c.py` sends the opposite pair, `SWDF` and `SWSr`.
+The order of step 3 is that of `drivers/usb/dwc3/dwc3-apple.c`. Facts only:
+command names, register numbers and bit positions.
+
+The screen page then shows, in place of the words of the memory controller,
+one line for each controller: the wait, the status and the data status
+before the command, the command and its result, the status and the data
+status after it, and the result of the second PHY bring-up. Without
+`VMLAB_USB_ROLE=1` the build is the build of the screen page patch.
+
+Apply and build, in a tree of the tag:
+
+    git apply vmlab-screen-page.patch
+    git apply vmlab-usb-role.patch
+    make RELEASE=1 VMLAB_SCREEN=1 VMLAB_USB_ROLE=1 USE_CLANG=1
+
+---
+diff --git a/Makefile b/Makefile
+index 265c515..6544d1c 100644
+--- a/Makefile
++++ b/Makefile
+@@ -86,4 +86,8 @@ CFG += VMLAB_SCREEN
+ endif
+ 
++ifeq ($(VMLAB_USB_ROLE),1)
++CFG += VMLAB_USB_ROLE
++endif
++
+ ifeq ($(CHAINLOADING),1)
+ CFG += CHAINLOADING
+@@ -191,5 +195,5 @@ OBJECTS := \
+ 	uartproxy.o \
+ 	usb.o usb_dwc3.o \
+-	vmlab_screen.o \
++	vmlab_screen.o vmlab_usb_role.o \
+ 	utils.o utils_asm.o \
+ 	vsprintf.o \
+diff --git a/src/main.c b/src/main.c
+index b0111b5..f96369d 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -30,4 +30,5 @@
+ #include "utils.h"
+ #include "vmlab_screen.h"
++#include "vmlab_usb_role.h"
+ #include "wdt.h"
+ #include "xnuboot.h"
+@@ -135,4 +136,7 @@ void run_actions(void)
+ #endif
+         usb_init();
++#ifdef VMLAB_USB_ROLE
++        vmlab_usb_role();
++#endif
+         usb_iodev_init();
+     }
+diff --git a/src/tps6598x.c b/src/tps6598x.c
+index 073c0fb..9386660 100644
+--- a/src/tps6598x.c
++++ b/src/tps6598x.c
+@@ -497,2 +497,8 @@ int tps6598x_read(tps6598x_dev_t *dev, u8 reg, u8 *data, size_t len)
+     return tps6598x_read_reg(dev, reg, data, len);
+ }
++
++/* vmlab (card #2813): one register write for the data role. */
++int tps6598x_write(tps6598x_dev_t *dev, u8 reg, const u8 *data, size_t len)
++{
++    return tps6598x_write_reg(dev, reg, data, len);
++}
+diff --git a/src/tps6598x.h b/src/tps6598x.h
+index 4bde9d3..ec533c1 100644
+--- a/src/tps6598x.h
++++ b/src/tps6598x.h
+@@ -42,4 +42,5 @@ int tps6598x_disable_irqs(tps6598x_dev_t *dev, tps6598x_irq_state_t *state);
+ int tps6598x_restore_irqs(tps6598x_dev_t *dev, tps6598x_irq_state_t *state);
+ int tps6598x_read(tps6598x_dev_t *dev, u8 reg, u8 *data, size_t len); /* vmlab */
++int tps6598x_write(tps6598x_dev_t *dev, u8 reg, const u8 *data, size_t len); /* vmlab */
+ 
+ #endif
+diff --git a/src/usb.h b/src/usb.h
+index 1ba859a..913d62f 100644
+--- a/src/usb.h
++++ b/src/usb.h
+@@ -11,4 +11,5 @@ dwc3_dev_t *usb_bringup(u32 idx);
+ 
+ void usb_init(void);
++int usb_phy_bringup(u32 idx); /* vmlab: usb.c defines it and no header named it */
+ void usb_hpm_restore_irqs(bool force);
+ void usb_iodev_init(void);
+diff --git a/src/vmlab_screen.c b/src/vmlab_screen.c
+index bc8979b..deab759 100644
+--- a/src/vmlab_screen.c
++++ b/src/vmlab_screen.c
+@@ -23,4 +23,5 @@
+ 
+ #include "vmlab_screen.h"
++#include "vmlab_usb_role.h"
+ #include "adt.h"
+ #include "exception.h"
+@@ -236,4 +237,13 @@ void vmlab_screen_page(void)
+     u32 cols = fb_console_widen();
+ 
++#ifdef VMLAB_USB_ROLE
++    /* Card #2813: the role lines, and no word of the memory controller. */
++    printf("vmlab MC6p role page, chip %x, %d columns. hpm: mode pwr status powerstatus "
++           "datastatus\n",
++           chip_id, cols);
++    print_hpm();
++    vmlab_usb_role_print();
++    print_usb();
++#else
+     printf("vmlab MC6o screen page, chip %x, %d columns. hpm: mode pwr status powerstatus "
+            "datastatus\n",
+@@ -242,4 +252,5 @@ void vmlab_screen_page(void)
+     print_usb();
+     print_mcc();
++#endif
+     printf("end of page\n");
+ }
+diff --git a/src/vmlab_usb_role.c b/src/vmlab_usb_role.c
+new file mode 100644
+index 0000000..7aa5016
+--- /dev/null
++++ b/src/vmlab_usb_role.c
+@@ -0,0 +1,223 @@
++/* SPDX-License-Identifier: MIT */
++/*
++ * vmlab (card #2813, phase macos-m1 MC6p). Not part of m1n1.
++ *
++ * m1n1 asks each USB-C port controller (HPM) for the power state 0 and for
++ * nothing else, and brings the USB 2.0 PHY up before the controller has a
++ * connection. On the J293 Mac the data status of both controllers then
++ * reads 0 and no host sees the proxy's USB device. This file asks for the
++ * device role, between usb_init() and usb_iodev_init():
++ *
++ *  1. wait up to 2 s for the plug (status bit 0): the controller needs time
++ *     after the power state command of usb_init() to see the cable;
++ *  2. if there is a plug and the data status does not show a USB 2.0
++ *     connection in the device role (bits 0, 4 and 7), send "SWUF", the
++ *     swap to the upstream facing port, and wait up to 2 s for that data
++ *     status;
++ *  3. bring the USB 2.0 PHY of a port with a plug up again, because a
++ *     connection that the controller makes resets what is between the PHY
++ *     and the connector.
++ *
++ * The sources: the bits and "SWUF" are those of the Linux driver of the
++ * controller (drivers/usb/typec/tipd/core.c, tps6598x_dr_set() and
++ * cd321x_update_work(), and tps6598x.h). m1n1's own
++ * proxyclient/experiments/i2c.py sends the opposite pair, "SWDF" and
++ * "SWSr". The order of step 3 is that of drivers/usb/dwc3/dwc3-apple.c,
++ * which brings the PHY up after the controller reports a connection.
++ *
++ * A port with no plug gets no command. The result of each step is kept for
++ * the screen page and printed on the console.
++ */
++
++#include "vmlab_usb_role.h"
++#include "soc.h"
++#include "string.h"
++#include "tps6598x.h"
++#include "types.h"
++#include "usb.h"
++#include "utils.h"
++
++#define HPM_REG_CMD1        0x08
++#define HPM_REG_DATA1       0x09
++#define HPM_REG_STATUS      0x1a
++#define HPM_REG_DATA_STATUS 0x5f
++
++#define HPM_STATUS_PLUG_PRESENT BIT(0)
++
++#define HPM_DATA_STATUS_CONNECTION BIT(0)
++#define HPM_DATA_STATUS_USB2       BIT(4)
++#define HPM_DATA_STATUS_DEVICE     BIT(7)
++#define HPM_DATA_STATUS_USB2_DEVICE                                                                \
++    (HPM_DATA_STATUS_CONNECTION | HPM_DATA_STATUS_USB2 | HPM_DATA_STATUS_DEVICE)
++
++#define HPM_CMD_INVALID 0x444d4321 /* "!CMD" */
++
++/* The answers of role_command() that are not a result of the controller. */
++#define ROLE_RES_NONE    -1 /* no command sent */
++#define ROLE_RES_BUS     -2 /* a register access failed */
++#define ROLE_RES_TIMEOUT -3 /* the command did not end in 1 s */
++#define ROLE_RES_UNKNOWN -4 /* the controller answered "!CMD" */
++
++#define WAIT_STEPS   20
++#define WAIT_STEP_MS 100
++
++#define HPM_MAX 4
++
++struct role_result {
++    bool seen;
++    u8 waited; /* steps of 100 ms until the plug showed */
++    bool plug;
++    int n_st0, n_ds0, n_st1, n_ds1;
++    u8 st0[4], ds0[4], st1[4], ds1[4];
++    int res;
++    int phy; /* the return value of the second PHY bring-up, 1 for none */
++};
++
++static struct role_result role[HPM_MAX];
++
++static u32 le32(const u8 *b)
++{
++    return (u32)b[0] | ((u32)b[1] << 8) | ((u32)b[2] << 16) | ((u32)b[3] << 24);
++}
++
++/*
++ * A command with no input, with the 1 s limit of the Linux driver.
++ * tps6598x_command() of m1n1 has no limit. The result is the low four bits
++ * of the first byte of DATA1: 0 done, 1 timeout, 3 rejected.
++ */
++static int role_command(tps6598x_dev_t *tps, const char *cmd)
++{
++    u8 word[4];
++
++    if (tps6598x_write(tps, HPM_REG_CMD1, (const u8 *)cmd, 4) < 0)
++        return ROLE_RES_BUS;
++
++    for (int ms = 0;; ms++) {
++        if (tps6598x_read(tps, HPM_REG_CMD1, word, 4) != 4)
++            return ROLE_RES_BUS;
++        if (le32(word) == HPM_CMD_INVALID)
++            return ROLE_RES_UNKNOWN;
++        if (le32(word) == 0)
++            break;
++        if (ms >= 1000)
++            return ROLE_RES_TIMEOUT;
++        mdelay(1);
++    }
++
++    if (tps6598x_read(tps, HPM_REG_DATA1, word, 1) != 1)
++        return ROLE_RES_BUS;
++    return word[0] & 0xf;
++}
++
++static bool usb2_device(const u8 *ds, int n)
++{
++    return n == 4 && (le32(ds) & HPM_DATA_STATUS_USB2_DEVICE) == HPM_DATA_STATUS_USB2_DEVICE;
++}
++
++static bool role_match(char *hpm_path, void *data)
++{
++    UNUSED(hpm_path);
++    UNUSED(data);
++    return true;
++}
++
++static int role_one(char *hpm_path, tps6598x_dev_t *tps, void *data)
++{
++    UNUSED(data);
++    size_t len = strlen(hpm_path);
++    u32 idx = len ? (u32)(hpm_path[len - 1] - '0') : HPM_MAX;
++
++    if (idx >= HPM_MAX)
++        return HPM_ACTION_CONTINUE;
++
++    struct role_result *r = &role[idx];
++    r->seen = true;
++    r->res = ROLE_RES_NONE;
++    r->phy = 1;
++
++    /* Step 1: the plug. */
++    for (r->waited = 0;; r->waited++) {
++        r->n_st0 = tps6598x_read(tps, HPM_REG_STATUS, r->st0, 4);
++        r->plug = r->n_st0 == 4 && (le32(r->st0) & HPM_STATUS_PLUG_PRESENT);
++        if (r->plug || r->waited >= WAIT_STEPS)
++            break;
++        mdelay(WAIT_STEP_MS);
++    }
++    r->n_ds0 = tps6598x_read(tps, HPM_REG_DATA_STATUS, r->ds0, 4);
++
++    if (!r->plug) {
++        printf("vmlab: hpm%d has no plug, no command\n", idx);
++        return HPM_ACTION_CONTINUE;
++    }
++
++    /* Step 2: the device role. */
++    if (usb2_device(r->ds0, r->n_ds0)) {
++        printf("vmlab: hpm%d is a USB 2.0 device already, no command\n", idx);
++    } else {
++        r->res = role_command(tps, "SWUF");
++        printf("vmlab: hpm%d SWUF res %d\n", idx, r->res);
++        for (int step = 0; step < WAIT_STEPS; step++) {
++            r->n_ds1 = tps6598x_read(tps, HPM_REG_DATA_STATUS, r->ds1, 4);
++            if (usb2_device(r->ds1, r->n_ds1))
++                break;
++            mdelay(WAIT_STEP_MS);
++        }
++    }
++    r->n_st1 = tps6598x_read(tps, HPM_REG_STATUS, r->st1, 4);
++    r->n_ds1 = tps6598x_read(tps, HPM_REG_DATA_STATUS, r->ds1, 4);
++
++    return HPM_ACTION_CONTINUE;
++}
++
++/* After usb_init() and before usb_iodev_init(). */
++void vmlab_usb_role(void)
++{
++    if (chip_id != T8103)
++        return;
++
++    tps6598x_foreach_hpm(role_match, role_one, NULL);
++
++    /* Step 3: the PHY of each port with a plug, before its USB controller starts. */
++    for (u32 idx = 0; idx < HPM_MAX; idx++) {
++        if (!role[idx].seen || !role[idx].plug)
++            continue;
++        role[idx].phy = usb_phy_bringup(idx);
++        printf("vmlab: usb%d PHY again, %d\n", idx, role[idx].phy);
++    }
++}
++
++static void print_reg32(const char *name, const u8 *b, int got)
++{
++    if (got != 4)
++        printf(" %s --------", name);
++    else
++        printf(" %s %08x", name, le32(b));
++}
++
++/* One line for each controller, for the screen page. */
++void vmlab_usb_role_print(void)
++{
++    for (int idx = 0; idx < 2; idx++) {
++        struct role_result *r = &role[idx];
++
++        printf("hpm%d role  :", idx);
++        if (!r->seen) {
++            printf(" not found\n");
++            continue;
++        }
++        printf(" wait %02d", r->waited);
++        print_reg32("st", r->st0, r->n_st0);
++        print_reg32("ds", r->ds0, r->n_ds0);
++        if (!r->plug) {
++            printf(" no plug, no command\n");
++            continue;
++        }
++        if (r->res == ROLE_RES_NONE)
++            printf(" cmd ---- res -");
++        else
++            printf(" cmd SWUF res %d", r->res);
++        print_reg32("st", r->st1, r->n_st1);
++        print_reg32("ds", r->ds1, r->n_ds1);
++        printf(" phy %d\n", r->phy);
++    }
++}
+diff --git a/src/vmlab_usb_role.h b/src/vmlab_usb_role.h
+new file mode 100644
+index 0000000..701eb79
+--- /dev/null
++++ b/src/vmlab_usb_role.h
+@@ -0,0 +1,10 @@
++/* SPDX-License-Identifier: MIT */
++/* vmlab (card #2813): the data role of the USB-C ports. See vmlab_usb_role.c. */
++
++#ifndef VMLAB_USB_ROLE_H
++#define VMLAB_USB_ROLE_H
++
++void vmlab_usb_role(void);
++void vmlab_usb_role_print(void);
++
++#endif
