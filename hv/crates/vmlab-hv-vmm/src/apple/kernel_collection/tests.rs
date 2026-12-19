@@ -490,6 +490,32 @@ fn the_entry_state_turns_sprr_and_gxf_on() {
     assert_eq!(state.gxf.gxf_config, gxf::GXF_EN);
 }
 
+/// Card MC12g, stop S18: the guest loads the SEP firmware file of the
+/// `iSCPreboot` volume, a whole Image4, into the `SEPFW` region and
+/// panics when the file is larger than the region. So the boot stage puts
+/// the same whole Image4 there, made around the payload file of the boot
+/// set: the region is as large as the file on the disk.
+#[test]
+fn the_sep_firmware_region_holds_the_whole_image4_of_the_payload_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let member = testing::im4p("sepi", &[0x5e; 0x3000], None);
+    std::fs::write(dir.path().join("sep-firmware"), &member).unwrap();
+    let held = boot_set::sep_firmware(&member).unwrap();
+    assert!(held.len() > member.len() && held.ends_with(&member));
+    let (images, ..) =
+        super::super::kernel_collection_images(&desc, files(dir.path()), "-v", 0, zeros).unwrap();
+    assert_eq!(
+        images
+            .loads
+            .iter()
+            .filter(|(_, bytes)| *bytes == held)
+            .count(),
+        1
+    );
+    assert!(images.loads.iter().all(|(_, bytes)| *bytes != member));
+}
+
 #[test]
 fn a_description_of_the_boot_set_is_checked() {
     let dir = tempfile::tempdir().unwrap();

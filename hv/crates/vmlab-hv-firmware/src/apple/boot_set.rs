@@ -6,9 +6,12 @@
 //!
 //! The SEP firmware is encrypted with a key of the chip (M10) and its
 //! container is for the SEP to read, so the stage neither unwraps it nor
-//! reads it: it puts the file's bytes in the region that the memory map
-//! names `SEPFW`, as iBoot puts its own there (M8). Whether the kernel
-//! expects the container or what is inside it is a question of MC9. The
+//! reads its payload: it puts the file in the region that the memory map
+//! names `SEPFW`, as iBoot puts its own there (M8). The file of a
+//! restore image is an Image4 payload, and the stage puts it there as a
+//! whole Image4 with no manifest ([`sep_firmware`]): the form of the file
+//! on the `iSCPreboot` volume, which the guest loads into the same region
+//! (card MC12g, stops S17 and S18, measured by boots). The
 //! trust cache's payload is one module, taken as the container holds it;
 //! the stage puts the table that the kernel reads in front of it
 //! (`trust_cache`, card MC6d).
@@ -121,15 +124,28 @@ pub fn ramdisk_within(file: &[u8], limit: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// The bytes of the `SEPFW` region: the file as it is.
+/// The SEP firmware as the machine holds it, from the file of the boot
+/// set: the bytes of the `SEPFW` region, and the bytes of the file
+/// `SFR/current/sep-firmware.img4` on the `iSCPreboot` volume of a
+/// composed disk (`apfs::write::disk`). Both are the same, since the
+/// guest loads the file into the region and panics when the file is the
+/// larger one (card MC12g, stop S18, a boot).
+///
+/// An Image4 payload (`IM4P`), the form of a restore image's member,
+/// becomes a whole Image4 around it with no manifest ([`im4p::img4`]):
+/// the guest's loader refuses the payload by itself and takes that
+/// (stop S17, boots). No manifest for this machine exists, and the stage
+/// makes none: who reads one is the SEP, and no SEP firmware runs (KX2).
+/// Any other file, a whole Image4 among them, is taken as it is.
 pub fn sep_firmware(file: &[u8]) -> Result<Vec<u8>, String> {
-    if file.len() > MAX_SEP_FIRMWARE {
+    let bytes = im4p::img4(file).unwrap_or_else(|_| file.to_vec());
+    if bytes.len() > MAX_SEP_FIRMWARE {
         return Err(format!(
             "the SEP firmware holds {:#x} bytes, more than {MAX_SEP_FIRMWARE:#x}",
-            file.len()
+            bytes.len()
         ));
     }
-    Ok(file.to_vec())
+    Ok(bytes)
 }
 
 /// The user's tree, from its file: the payload of an `IM4P`, packed or not,

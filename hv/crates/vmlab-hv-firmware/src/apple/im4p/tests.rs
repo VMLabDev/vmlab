@@ -163,3 +163,49 @@ fn every_prefix_is_refused_and_none_panics() {
         assert!(unwrap(&file[..end], MAX_UNPACKED).is_err(), "prefix {end}");
     }
 }
+
+/// Card MC12g, stop S17: the whole Image4 that the composer and the boot
+/// stage make around a payload file. It has the payload's bytes unchanged
+/// after the tag `IMG4`, no manifest, and the reader finds the payload in
+/// it.
+#[test]
+fn an_img4_is_made_around_an_im4p_with_no_manifest() {
+    // An encrypted payload of 300 bytes, as a SEP firmware is: a length
+    // in the long form.
+    let payload: Vec<u8> = (0..300u32).map(|i| (i * 7) as u8).collect();
+    let file = im4p("sepi", &payload, true, None);
+    let whole = img4(&file).unwrap();
+    assert_eq!(whole, der(SEQUENCE, &[ia5("IMG4"), file.clone()].concat()));
+    // The tag and the outer header: 4 bytes of a long length, and 6 of
+    // the string.
+    assert_eq!(whole.len(), file.len() + 4 + 6);
+    let found = parse(&whole).unwrap();
+    assert_eq!(found, parse(&file).unwrap());
+    assert_eq!(found.kind, "sepi");
+    assert!(found.encrypted);
+    assert_eq!(found.payload, payload);
+    // A short one has the short length.
+    let short = im4p("sepi", b"abc", false, None);
+    let whole = img4(&short).unwrap();
+    assert_eq!(whole[1] as usize, whole.len() - 2);
+    assert_eq!(parse(&whole).unwrap().payload, b"abc");
+}
+
+#[test]
+fn an_img4_is_made_around_nothing_but_one_im4p() {
+    let file = im4p("sepi", b"made up", false, None);
+    // A whole Image4 already.
+    let whole = img4(&file).unwrap();
+    let err = img4(&whole).unwrap_err();
+    assert!(err.contains("an IMG4"), "{err}");
+    // Bytes after the payload file.
+    let mut longer = file.clone();
+    longer.extend([0, 0, 0]);
+    let err = img4(&longer).unwrap_err();
+    assert!(err.contains("0x3 bytes after"), "{err}");
+    // No container, a cut one, and one that is no payload inside.
+    assert!(img4(b"made-up bytes").is_err());
+    assert!(img4(&file[..file.len() - 1]).is_err());
+    assert!(img4(&der(SEQUENCE, &[ia5("IM4P"), ia5("sepi")].concat())).is_err());
+    assert!(img4(&[]).is_err());
+}
