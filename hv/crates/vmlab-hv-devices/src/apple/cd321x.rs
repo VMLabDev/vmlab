@@ -54,8 +54,24 @@
 //!   ([`Cd321x::interrupt`]) is an event under its mask, driven on the line
 //!   that the machine gives ([`Cd321x::set_irq`]): pin 106 of the pin
 //!   controller, level low, shared by both controllers (card #1555).
+//! - A port that faces a USB host ([`Cd321x::facing_host`], phase macos-m1
+//!   MC6p, card #2813): the cable of m1n1's proxy. Its status is that of a
+//!   port with a device, the data host at power-on (mark D: a link of two
+//!   dual-role ports, as the J293 Mac has under macOS with a host on a
+//!   USB-C to USB-C cable). `SWUF`, the swap to the upstream facing port
+//!   of W4's `tps6598x_dr_set`, makes it the data device: the status loses
+//!   the data role bit, the data status takes bit 7 (the device role of
+//!   W4's `cd321x_update_work`), and the status and the data status
+//!   updates are raised. `SWDF` swaps back. The first byte of `DATA1` is 0
+//!   after either. On a port that faces no host both stay unknown, as
+//!   before. While the port is the data device its link flag
+//!   ([`Cd321x::device_link`]) is set: the USB 2.0 wires carry the SoC's
+//!   USB controller to the host. The controller keeps the 4CC of each
+//!   command it was sent, the last 64 ([`Cd321x::commands`]), for a test
+//!   of what a boot loader asks.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -99,6 +115,12 @@ pub const STATUS_VBUS_5V: u32 = 1 << 20;
 pub const POWER_STATUS_CONNECTION: u16 = 1 << 0;
 pub const DATA_STATUS_DATA_CONNECTION: u32 = 1 << 0;
 pub const DATA_STATUS_USB2_CONNECTION: u32 = 1 << 4;
+/// The port is the USB device of the connection (W4,
+/// `TPS_DATA_STATUS_USB_DATA_ROLE`).
+pub const DATA_STATUS_USB_DATA_ROLE: u32 = 1 << 7;
+
+/// How many commands the controller keeps for [`Cd321x::commands`].
+pub const COMMAND_LOG: usize = 64;
 
 /// The port information of the system configuration: dual role, data
 /// role swap, as the downstream port.
@@ -142,6 +164,16 @@ struct State {
     /// by a reset. A snapshot of card Z13 has none in its state: a device.
     #[serde(default = "attached")]
     attached: bool,
+    /// Whether what is in the port is a USB host (card #2813): the
+    /// machine's, kept by a reset.
+    #[serde(default)]
+    partner_host: bool,
+    /// Whether a swap made the port the data device.
+    #[serde(default)]
+    device_role: bool,
+    /// The 4CC of each command, the oldest first.
+    #[serde(default)]
+    commands: Vec<[u8; 4]>,
     power_state: u8,
     cmd1: [u8; 4],
     data1: Vec<u8>,
@@ -165,6 +197,9 @@ impl State {
         }
         Self {
             attached,
+            partner_host: false,
+            device_role: false,
+            commands: Vec::new(),
             power_state: POWER_STATE_AT_RESET,
             cmd1: [0; 4],
             data1: vec![0; 64],
@@ -182,6 +217,8 @@ pub struct Cd321x {
     id: String,
     /// The interrupt output: high while an event is pending under its mask.
     irq: Option<Arc<dyn IrqLine>>,
+    /// Set while the port is the data device of a host (card #2813).
+    link: Arc<AtomicBool>,
 }
 
 impl Cd321x {
@@ -191,7 +228,44 @@ impl Cd321x {
             state: State::power_on(true),
             id: id.into(),
             irq: None,
+            link: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    /// The controller of a port with a USB host on its cable (phase
+    /// macos-m1 MC6p, card #2813): a plug, and the port the data host
+    /// until `SWUF`.
+    pub fn facing_host(id: impl Into<String>) -> Self {
+        let mut controller = Self::new(id);
+        controller.state.partner_host = true;
+        controller
+    }
+
+    /// The flag that is set while the port is the data device of a host:
+    /// the USB 2.0 wires then carry the SoC's USB controller to that host.
+    pub fn device_link(&self) -> Arc<AtomicBool> {
+        self.link.clone()
+    }
+
+    /// The 4CC of each command that the controller was sent, the oldest
+    /// first, at most the last [`COMMAND_LOG`].
+    pub fn commands(&self) -> &[[u8; 4]] {
+        &self.state.commands
+    }
+
+    fn update_link(&self) {
+        let state = &self.state;
+        self.link.store(
+            state.attached && state.partner_host && state.device_role,
+            Ordering::SeqCst,
+        );
+    }
+
+    fn raise(&mut self, events: u64) {
+        for (event, raised) in self.state.events.iter_mut().zip(events.to_le_bytes()) {
+            *event |= raised;
+        }
+        self.update_irq();
     }
 
     /// The controller of a port with no device in it at power-on (phase
@@ -223,14 +297,9 @@ impl Cd321x {
             return;
         }
         self.state.attached = attached;
-        for (event, raised) in self
-            .state
-            .events
-            .iter_mut()
-            .zip(EVENTS_OF_PLUG.to_le_bytes())
-        {
-            *event |= raised;
-        }
+        self.state.device_role = false;
+        self.update_link();
+        self.raise(EVENTS_OF_PLUG);
         log::info!(
             "{}: a device is {} the port",
             self.id,
@@ -277,6 +346,10 @@ impl Cd321x {
             INT_EVENT1 => state.events.to_vec(),
             INT_MASK1 => state.mask.to_vec(),
             INT_CLEAR1 => vec![0; IRQ_WIDTH],
+            STATUS if state.attached && state.device_role => (ATTACHED_STATUS
+                & !STATUS_DATAROLE_HOST)
+                .to_le_bytes()
+                .to_vec(),
             STATUS if state.attached => ATTACHED_STATUS.to_le_bytes().to_vec(),
             STATUS => 0u32.to_le_bytes().to_vec(),
             SYSTEM_POWER_STATE => vec![state.power_state],
@@ -284,6 +357,11 @@ impl Cd321x {
             POWER_STATUS if state.attached => POWER_STATUS_CONNECTION.to_le_bytes().to_vec(),
             POWER_STATUS => 0u16.to_le_bytes().to_vec(),
             RX_IDENTITY_SOP => vec![0; 25],
+            DATA_STATUS if state.attached && state.device_role => (DATA_STATUS_DATA_CONNECTION
+                | DATA_STATUS_USB2_CONNECTION
+                | DATA_STATUS_USB_DATA_ROLE)
+                .to_le_bytes()
+                .to_vec(),
             DATA_STATUS if state.attached => (DATA_STATUS_DATA_CONNECTION
                 | DATA_STATUS_USB2_CONNECTION)
                 .to_le_bytes()
@@ -327,11 +405,33 @@ impl Cd321x {
     /// Run a 4CC command.
     fn command(&mut self, command: [u8; 4]) {
         let state = &mut self.state;
+        if state.commands.len() >= COMMAND_LOG {
+            state.commands.remove(0);
+        }
+        state.commands.push(command);
+        log::info!(
+            "{}: the command {}",
+            self.id,
+            String::from_utf8_lossy(&command)
+        );
         match &command {
             b"SSPS" if matches!(state.data1[0], 0 | 3 | 4 | 5) => {
                 state.power_state = state.data1[0];
                 state.data1[0] = 0;
                 state.cmd1 = [0; 4];
+            }
+            b"SWUF" | b"SWDF" if state.attached && state.partner_host => {
+                state.device_role = &command == b"SWUF";
+                state.data1[0] = 0;
+                state.cmd1 = [0; 4];
+                log::info!(
+                    "{}: {}, the port is the data {}",
+                    self.id,
+                    String::from_utf8_lossy(&command),
+                    if state.device_role { "device" } else { "host" }
+                );
+                self.update_link();
+                self.raise(EVENT_STATUS_UPDATE | EVENT_DATA_STATUS_UPDATE);
             }
             _ => {
                 log::info!(
@@ -412,7 +512,10 @@ impl Cd321x {
 
 impl Resettable for Cd321x {
     fn reset(&mut self) -> Result<(), DeviceError> {
+        let partner_host = self.state.partner_host;
         self.state = State::power_on(self.state.attached);
+        self.state.partner_host = partner_host;
+        self.update_link();
         self.update_irq();
         Ok(())
     }
@@ -437,6 +540,7 @@ impl Snapshot for Cd321x {
             )));
         }
         self.state = state;
+        self.update_link();
         self.update_irq();
         Ok(())
     }

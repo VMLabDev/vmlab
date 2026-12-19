@@ -151,6 +151,15 @@ pub struct MachineDescription {
     /// the map holds the four alone. Only an `apple` machine takes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub apple_dcp_endpoints: Vec<AppleDcpEndpoint>,
+    /// The type C port, 0 or 1, that has a USB host on its cable (phase
+    /// macos-m1 MC6p, card #2813): its port controller reports a plug and
+    /// takes the data role swap, its USB controller has a device half,
+    /// and a host inside the model enumerates the gadget that the guest
+    /// runs there. The host is a fake: no USB device of the machine that
+    /// runs vmlab-hv is opened. Absent, the default: no port has one.
+    /// Only an `apple` machine that boots m1n1 takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple_typec_host: Option<u8>,
 }
 
 /// An EPIC endpoint of the display coprocessor of an Apple machine that the

@@ -200,6 +200,8 @@
 //! (`vmlab_hv_devices::apple::sep`) at the first range of `/arm-io/sep`:
 //! the mailbox and a boot ROM endpoint that answers one request. V4 checks
 //! the user's tree against its address. Our own tree does not name it.
+//! Card #2814 (MC12g) wires the node's four interrupts to the mailbox and
+//! loads the SEP firmware into the `SEPFW` region as a whole Image4.
 
 pub mod cpu;
 pub mod kernel_collection;
@@ -213,6 +215,7 @@ pub mod trace_rows;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use parking_lot::Mutex;
 use vmlab_hv_devices::apple::aes::{self, Aes};
@@ -304,6 +307,10 @@ pub mod map {
     /// tree as MC6g measured it on the filled tree (mark TR), and V4
     /// refuses a user's tree that says another.
     pub const SEP: u64 = 0x2_4240_0000;
+    /// The first of the four interrupts of `/arm-io/sep`, 253 to 256 in
+    /// the J274's tree (MC6g, "The node in the filled tree"): the
+    /// mailbox's four (card #2814, mark D).
+    pub const SEP_IRQ: usize = 253;
     /// The two power manager blocks, `power-management@23b700000` (with
     /// the CPU start block at +0x54000) and `power-management@23d280000`.
     pub const PMGR: u64 = 0x2_3b70_0000;
@@ -1839,6 +1846,7 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
         ));
     }
     validate_virtio(desc)?;
+    validate_typec_host(desc)?;
     let com = |port: &vmlab_hv_proto::machine::SerialPort| port.transport.com_port();
     match desc.ports.as_slice() {
         [] => {}
@@ -2022,6 +2030,36 @@ fn typec_occupied(desc: &MachineDescription, port: usize) -> bool {
     }
     usb_nics(desc).nth(port).is_some()
         || (port == 0 && (desc.usb_keyboard || desc.tablet.is_some()))
+}
+
+/// The type C port with a USB host on its cable (phase macos-m1 MC6p, card
+/// #2813), which holds nothing else: no USB network adapter and no hub of
+/// the input devices. Only on the m1n1 path: under a macOS kernel
+/// collection the port is a host port.
+fn validate_typec_host(desc: &MachineDescription) -> Result<(), VmmError> {
+    let Some(port) = desc.apple_typec_host.map(usize::from) else {
+        return Ok(());
+    };
+    if port >= map::DWC3.len() {
+        return Err(invalid(format!(
+            "apple_typec_host is 0 or 1, a type C port of the machine, not {port}"
+        )));
+    }
+    if matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
+        return Err(invalid(
+            "apple_typec_host is for a machine that boots m1n1: under a macOS kernel collection \
+             a type C port is a host port",
+        ));
+    }
+    if usb_nics(desc).nth(port).is_some()
+        || (port == 0 && (desc.usb_keyboard || desc.tablet.is_some()))
+    {
+        return Err(invalid(format!(
+            "type C port {port} has a USB host on its cable (apple_typec_host) and holds no \
+             device: no USB network adapter, and on port 0 no USB keyboard and no tablet"
+        )));
+    }
+    Ok(())
 }
 
 /// The USB network adapter in each type C port (card Z14): the first USB
@@ -2265,7 +2303,8 @@ fn i2c_node() -> Node {
 /// (`src/usb.c`): its blocks in `reg`, and the power state of the port in
 /// `clock-gates`. m1n1 takes the PHY's USB2 block from `atc-phy`'s first
 /// `reg` and the pipe handler from `usb-drd`'s fourth; `dart-usb` has no
-/// `mapper-usb` child, so m1n1 starts no USB gadget on it.
+/// `mapper-usb` child, so m1n1 starts no USB gadget on it. The port with
+/// a USB host on its cable is the exception ([`usb_gadget_dart_node`]).
 fn usb_node(port: usize, kind: &str, blocks: &[(u64, u64)]) -> Node {
     let reg: Vec<u32> = blocks
         .iter()
@@ -2288,6 +2327,26 @@ fn usb_node(port: usize, kind: &str, blocks: &[(u64, u64)]) -> Node {
     } else {
         node
     }
+}
+
+/// `dart-usb<port>` of the type C port with a USB host on its cable (phase
+/// macos-m1 MC6p, card #2813), so that m1n1 starts its USB gadget there
+/// (`usb_dart_init` of `src/usb.c`): the two DARTs of the port in `reg`,
+/// of which m1n1 takes the second, the compatible that its DART code
+/// knows, and the child `mapper-usb<port>` whose `reg` is the stream. The
+/// names are those of m1n1's format strings; the stream is
+/// [`DWC3_MACOS_STREAM`].
+fn usb_gadget_dart_node(port: usize) -> Node {
+    usb_node(
+        port,
+        "dart-usb",
+        &[
+            (map::DWC3_DART[port], map::DART_SIZE),
+            (map::DWC3_DART_1[port], map::DART_SIZE),
+        ],
+    )
+    .string("compatible", "dart,t8020")
+    .with(Node::new(&format!("mapper-usb{port}")).u32("reg", DWC3_MACOS_STREAM as u32))
 }
 
 /// A local tunable of m1n1's form (`struct tunable_local` of
@@ -2506,11 +2565,11 @@ pub fn tree(desc: &MachineDescription) -> Node {
                 "atc-phy",
                 &[(map::USB2PHY[port], map::PHY_BLOCK)],
             ))
-            .with(usb_node(
-                port,
-                "dart-usb",
-                &[(map::DWC3_DART[port], map::DART_SIZE)],
-            ))
+            .with(if desc.apple_typec_host.map(usize::from) == Some(port) {
+                usb_gadget_dart_node(port)
+            } else {
+                usb_node(port, "dart-usb", &[(map::DWC3_DART[port], map::DART_SIZE)])
+            })
             .with(usb_node(
                 port,
                 "usb-drd",
@@ -3254,6 +3313,12 @@ fn user_tree(
         filled.pending.len(),
         filled.zeroed.len()
     );
+    for (node, reason) in &filled.removed {
+        log::info!(
+            "apple: the device tree's node {node} is taken out of the tree in memory, the file \
+             is not changed (MQ4): {reason}"
+        );
+    }
     for (node, name, card) in &filled.pending {
         log::info!("apple: the device tree's {node} {name} stays as the file has it: {card}");
     }
@@ -3793,6 +3858,7 @@ fn usb_port(
     adapter: Option<&Nic>,
     input: UsbInput,
     macos: bool,
+    host_link: Option<Arc<AtomicBool>>,
 ) -> Result<UsbPort, VmmError> {
     let unavailable = |device: &'static str| {
         move |e: vmlab_hv_devices::DeviceError| VmmError::DeviceUnavailable {
@@ -3921,7 +3987,25 @@ fn usb_port(
             .map_err(unavailable("xhci"))?;
     }
     let xhci = Arc::new(Mutex::new(xhci));
-    let dwc3 = Arc::new(Mutex::new(Dwc3::named(xhci.clone(), "apple")));
+    let dwc3 = Dwc3::named(xhci.clone(), "apple");
+    // A USB host on the cable (MC6p, card #2813): the device half, whose
+    // DMA goes through the stream that m1n1 takes for its gadget, the
+    // `reg` of `mapper-usb<n>` on the second DART of the port.
+    let dwc3 = match host_link {
+        Some(link) => {
+            log::info!("apple: a USB host is on the cable of type C port {port}");
+            dwc3.with_device_side(
+                Arc::new(DartBus {
+                    dart: darts[1].clone(),
+                    stream: DWC3_MACOS_STREAM,
+                }),
+                link,
+                format!("apple/usb{port}"),
+            )
+        }
+        None => dwc3,
+    };
+    let dwc3 = Arc::new(Mutex::new(dwc3));
     Ok(UsbPort {
         dwc3,
         xhci,
@@ -4086,9 +4170,14 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let amcc_size = amcc.lock().size();
     place(amcc::M1.aperture_phys_addr, amcc_size, amcc.clone())?;
 
-    // The SEP's block (card #2723, Q14 = O1): the mailbox, and a boot ROM
-    // endpoint that answers the one request of the kernel's lockdown.
-    let sep = Arc::new(Mutex::new(Sep::new("apple/sep")));
+    // The SEP's block (card #2723, Q14 = O1; card #2814, EO2): the mailbox
+    // with its four interrupts, and the model of the boot conversation
+    // and the discovery behind it.
+    let mut sep = Sep::new("apple/sep");
+    sep.set_irqs(std::array::from_fn(|n| {
+        Aic::irq_line(&aic, map::SEP_IRQ + n)
+    }));
+    let sep = Arc::new(Mutex::new(sep));
     place(map::SEP, sep::SIZE, sep.clone())?;
 
     // The power manager with the CPU start block (H6), and its second block.
@@ -4153,7 +4242,10 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         if index == 0 {
             for (hpm, address) in map::HPM.iter().enumerate() {
                 let id = format!("apple/hpm{hpm}");
-                let mut device = if typec_occupied(desc, hpm) {
+                let mut device = if desc.apple_typec_host.map(usize::from) == Some(hpm) {
+                    // A USB host on the cable (MC6p, card #2813).
+                    Cd321x::facing_host(id)
+                } else if typec_occupied(desc, hpm) {
                     Cd321x::new(id)
                 } else {
                     Cd321x::empty(id)
@@ -4261,7 +4353,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             UsbInput::default()
         };
         let adapter = adapters.next();
-        let parts = usb_port(&ram, &aic, port, adapter, input, macos)?;
+        let host_link = (desc.apple_typec_host.map(usize::from) == Some(port))
+            .then(|| hpm.lock().device_link());
+        let parts = usb_port(&ram, &aic, port, adapter, input, macos, host_link)?;
         place(map::DWC3_DART[port], dart::SIZE, parts.darts[0].clone())?;
         place(map::DWC3_DART_1[port], dart::SIZE, parts.darts[1].clone())?;
         place(map::DWC3[port], map::DWC3_SIZE, parts.dwc3.clone())?;

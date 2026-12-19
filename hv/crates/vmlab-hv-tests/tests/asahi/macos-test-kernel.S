@@ -20,7 +20,8 @@
 // control, sends the boot ROM (endpoint 0xff) a request of type 0x1b,
 // prints the two controls as "sep_a2i" and "sep_i2a" and the low word of
 // the reply as "sep_reply", reads the reply's other three words, sends a
-// request of type 2, and prints the I2A control as "sep_silent". It
+// request of type 2, and prints the I2A control as "sep_silent" (the SEP
+// model answers the type since card #2814; the label is from before). It
 // prints its end. When
 // /chosen has `vmlab-p2-probe` it then
 // reads S3_7_C15_C3_0, an Apple encoding with no row, for the stop mode
@@ -210,7 +211,7 @@ _start:
     ldr w10, [x9, #0x838]
     ldr w10, [x9, #0x83c]             // the reply leaves I2A here
     movz w10, #0xff
-    movk w10, #0x2, lsl #16           // type 2: no answer of ours
+    movk w10, #0x2, lsl #16           // type 2: get status (answered since #2814)
     str w10, [x9, #0x800]
     str wzr, [x9, #0x804]
     str wzr, [x9, #0x808]

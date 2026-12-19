@@ -643,6 +643,11 @@ fn the_sep_block_is_in_the_map_and_answers_the_one_request_on_the_bus() {
         write(mailbox::A2I_SEND1, 0);
         write(mailbox::A2I_SEND1 + 4, 0);
     };
+    // The flags of a control, without the fill of its queue (card #2814,
+    // stop S19).
+    let flags = |control: u64| {
+        read(control) & (mailbox::CONTROL_ENABLE | mailbox::CONTROL_FULL | mailbox::CONTROL_EMPTY)
+    };
     assert_eq!(read(mailbox::A2I_CONTROL), mailbox::CONTROL_EMPTY);
     write(
         mailbox::A2I_CONTROL,
@@ -652,21 +657,21 @@ fn the_sep_block_is_in_the_map_and_answers_the_one_request_on_the_bus() {
         read(mailbox::A2I_CONTROL),
         mailbox::CONTROL_ENABLE | mailbox::CONTROL_EMPTY
     );
-    // A made-up request of the ROM's other types: no reply.
+    // A made-up request of a type of the ROM that no text names: no reply.
     send(SepMessage {
         endpoint: sep::ROM_ENDPOINT,
-        kind: 2,
+        kind: 0x1c,
         ..Default::default()
     });
-    assert_eq!(read(mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
-    // The one request: the reply, once.
+    assert_eq!(flags(mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
+    // The request of the kernel's lockdown: the reply, once.
     send(SepMessage {
         endpoint: sep::ROM_ENDPOINT,
         tag: 9,
         kind: sep::ROM_INVALIDATE_HMAC,
         ..Default::default()
     });
-    assert_eq!(read(mailbox::I2A_CONTROL), 0);
+    assert_eq!(flags(mailbox::I2A_CONTROL), 0);
     let reply = u64::from(read(mailbox::I2A_RECV0)) | u64::from(read(mailbox::I2A_RECV0 + 4)) << 32;
     assert_eq!(
         SepMessage::decode(reply),
@@ -679,8 +684,32 @@ fn the_sep_block_is_in_the_map_and_answers_the_one_request_on_the_bus() {
         }
     );
     assert_eq!(read(mailbox::I2A_RECV1), 0);
-    assert_eq!(read(mailbox::I2A_RECV1 + 4), 0);
-    assert_eq!(read(mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
+    // The high word has the fill of the queues, and its read takes the
+    // reply.
+    read(mailbox::I2A_RECV1 + 4);
+    assert_eq!(flags(mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
+    // Card #2814: the first request of the boot conversation is answered
+    // on the bus, with the stage as its data.
+    send(SepMessage {
+        endpoint: sep::ROM_ENDPOINT,
+        tag: 1,
+        kind: sep::ROM_GET_STATUS,
+        ..Default::default()
+    });
+    let reply = u64::from(read(mailbox::I2A_RECV0)) | u64::from(read(mailbox::I2A_RECV0 + 4)) << 32;
+    assert_eq!(
+        SepMessage::decode(reply),
+        SepMessage {
+            endpoint: sep::ROM_ENDPOINT,
+            tag: 1,
+            kind: sep::ROM_STATUS_OK,
+            param: 0,
+            data: sep::STATUS_ROM,
+        }
+    );
+    read(mailbox::I2A_RECV1);
+    read(mailbox::I2A_RECV1 + 4);
+    assert_eq!(flags(mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
     // The end of the block is the device's, and reads 0.
     let mut word = [0xffu8; 4];
     bus.read(map::SEP + sep::SIZE - 4, &mut word);
@@ -1769,6 +1798,7 @@ fn the_xhci_of_a_type_c_port_under_macos_walks_stream_1_of_its_second_dart() {
         None,
         UsbInput::default(),
         true,
+        None,
     )
     .unwrap();
     let write = |device: &Arc<Mutex<dyn BusDevice>>, offset: u64, value: u32| {
@@ -1871,8 +1901,9 @@ fn a_type_c_port_under_macos_holds_its_devices_in_usb2_root_port_1() {
         keyboard: true,
         tablet: true,
     };
-    let port =
-        |nic, input, macos| usb_port(&assembled.ram, &apple.aic, 0, nic, input, macos).unwrap();
+    let port = |nic, input, macos| {
+        usb_port(&assembled.ram, &apple.aic, 0, nic, input, macos, None).unwrap()
+    };
     let read = |parts: &UsbPort, offset: u64| {
         let mut word = [0u8; 4];
         parts.dwc3.lock().read(offset, &mut word);
@@ -1927,7 +1958,7 @@ fn a_root_port_under_macos_holds_its_reset_and_the_m1n1_path_does_not() {
         keyboard: true,
         tablet: true,
     };
-    let port = |macos| usb_port(&assembled.ram, &apple.aic, 0, None, both, macos).unwrap();
+    let port = |macos| usb_port(&assembled.ram, &apple.aic, 0, None, both, macos, None).unwrap();
     let reset = |parts: &UsbPort, root: u8| {
         let offset = 0x440 + 16 * (u64::from(root) - 1);
         // Port power (bit 9) and Port Reset.
@@ -4345,4 +4376,58 @@ fn the_aes_accelerator_encrypts_through_its_stream_of_dart_sio_and_raises_its_in
     // The DART is at power-on: the stream enabled, its TCR 0.
     assert_eq!(read32(dart_base + dart::reg::STREAMS_ENABLE), 1 << stream);
     assert_eq!(read32(dart_base + dart::reg::TCR + 4 * stream), 0);
+}
+
+/// Phase macos-m1 MC6p (card #2813): `apple_typec_host` names the type C
+/// port with a USB host on its cable. The description is checked, the
+/// tree gives m1n1 what it starts its USB gadget by on that port alone,
+/// and the port's DWC3 is the one with a device half.
+#[test]
+fn a_type_c_port_with_a_usb_host_on_its_cable_has_the_gadget_nodes_and_a_device_half() {
+    let dir = tempfile::tempdir().unwrap();
+    let with = |port: u8| {
+        let mut desc = description(dir.path());
+        desc.apple_typec_host = Some(port);
+        desc
+    };
+    validate(&with(0)).unwrap();
+    validate(&with(1)).unwrap();
+    crate::builder::validate(&with(1)).unwrap();
+    let error = validate(&with(2)).unwrap_err().to_string();
+    assert!(error.contains("apple_typec_host is 0 or 1"), "{error}");
+    // One USB network adapter is in port 0: the host is refused there and
+    // taken on port 1.
+    let mut adapter = with(0);
+    adapter.nics = serde_json::from_value(serde_json::json!([
+        {"model": "lan7800", "mac": "52:54:00:12:34:57",
+         "attachment": {"kind": "stream", "socket": dir.path().join("a.sock")}}
+    ]))
+    .unwrap();
+    let error = validate(&adapter).unwrap_err().to_string();
+    assert!(error.contains("holds no device"), "{error}");
+    adapter.apple_typec_host = Some(1);
+    validate(&adapter).unwrap();
+    let mut other = with(1);
+    other.machine = vmlab_hv_proto::machine::Machine::Virt;
+    let error = crate::builder::validate(&other).unwrap_err().to_string();
+    assert!(error.contains("of an apple machine only"), "{error}");
+
+    // The tree: the second DART and the mapper on port 1 alone.
+    let desc = with(1);
+    let back = adt::decode(&adt::encode(&tree(&desc)).unwrap()).unwrap();
+    assert!(back.at("/arm-io/dart-usb0/mapper-usb0").is_none());
+    assert!(back.at("/arm-io/dart-usb1/mapper-usb1").is_some());
+    let plain = adt::decode(&adt::encode(&tree(&description(dir.path()))).unwrap()).unwrap();
+    assert!(plain.at("/arm-io/dart-usb1/mapper-usb1").is_none());
+
+    // The machine: port 1's DWC3 is a DWC_usb31, port 0's is as before.
+    let assembled = assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let id = |port: usize| {
+        let mut word = [0u8; 4];
+        bus.read(map::DWC3[port] + 0xc120, &mut word);
+        u32::from_le_bytes(word)
+    };
+    assert_eq!(id(0), vmlab_hv_devices::usb::dwc3::SNPSID);
+    assert_eq!(id(1), vmlab_hv_devices::usb::dwc3::SNPSID_USB31);
 }

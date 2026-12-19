@@ -38,3 +38,19 @@ fn a_ramdisk_past_the_limit_is_refused() {
     assert!(error.contains("more than 0x1000"), "{error}");
     assert!(ramdisk_within(&file, 2 * RAMDISK_UNIT).is_ok());
 }
+
+/// Card MC12g, stops S17 and S18: the SEP firmware of a restore image, an
+/// Image4 payload, is held as a whole Image4 around it, in the region and
+/// on the disk alike. Other files are held as they are.
+#[test]
+fn the_sep_firmware_is_a_whole_image4_around_the_payload_file() {
+    let member = testing::im4p("sepi", &image(5000), None);
+    let held = sep_firmware(&member).unwrap();
+    assert_eq!(held, im4p::img4(&member).unwrap());
+    assert!(held.ends_with(&member));
+    assert_eq!(im4p::parse(&held).unwrap().kind, "sepi");
+    // A whole Image4 stays, and so do bytes that are no container.
+    assert_eq!(sep_firmware(&held).unwrap(), held);
+    assert_eq!(sep_firmware(b"made-up bytes").unwrap(), b"made-up bytes");
+    assert_eq!(sep_firmware(&[]).unwrap(), b"");
+}

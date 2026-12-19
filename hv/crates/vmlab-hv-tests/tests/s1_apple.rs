@@ -1033,6 +1033,106 @@ fn m1n1_prints_its_banner_and_runs_its_proxy_which_reads_and_writes_memory() {
     machine.quit();
 }
 
+/// Phase macos-m1 MC6p (card #2813): m1n1 v1.9.9 with our role patch
+/// (`hv/scripts/m1n1-usb-role`, `VMLAB_SCREEN=1 VMLAB_USB_ROLE=1`) on a
+/// machine whose second type C port has a USB host on its cable
+/// (`apple_typec_host`). m1n1 sends the port controller `SSPS` and then
+/// `SWUF`, the port becomes the data device, m1n1 starts its USB gadget
+/// there, and the host of the model enumerates the proxy's device.
+/// `hv/scripts/m1n1-usb-role/build.sh` builds the Mach-O that
+/// `VMLAB_HV_TEST_APPLE_M1N1_USB_ROLE` names. The host is a fake inside
+/// vmlab-hv: no USB device of the test machine is opened.
+#[test]
+#[cfg_attr(
+    vmlab_ci_no_host_assets,
+    ignore = "requires the role build of m1n1 (hv/scripts/m1n1-usb-role/build.sh)"
+)]
+fn m1n1_with_the_role_patch_asks_for_the_device_role_and_a_host_enumerates_its_proxy() {
+    let Some(m1n1) = input("VMLAB_HV_TEST_APPLE_M1N1_USB_ROLE") else {
+        eprintln!(
+            "skipping S1 apple m1n1 role: set VMLAB_HV_TEST_APPLE_M1N1_USB_ROLE \
+             (hv/scripts/m1n1-usb-role/build.sh)"
+        );
+        return;
+    };
+    let dir = tempfile::Builder::new()
+        .prefix("hv-s1-apple-m1n1-role-")
+        .tempdir()
+        .unwrap();
+    let console = dir.path().join("console.sock");
+    let none = serde_json::json!([]);
+    let mut machine = Running::start_logged(
+        dir.path(),
+        &m1n1,
+        &console,
+        1,
+        &none,
+        &none,
+        None,
+        &serde_json::json!({"apple_typec_host": 1}),
+        Some(
+            "warn,vmlab_hv_vmm::apple=info,vmlab_hv_devices::apple::cd321x=info,\
+             vmlab_hv_devices::usb::dwc3=info",
+        ),
+    );
+    let log = machine.wait_for("Running proxy...");
+    eprintln!("== m1n1 ==\n{log}");
+    // What m1n1 printed as it asked, and the lines of its page for the
+    // port with the host: the status and the data status of the model
+    // before and after the swap (`cd321x.rs`: a plug as the data host,
+    // then the data device with a USB 2.0 connection).
+    for line in [
+        "vmlab: hpm1 SWUF res 0",
+        "vmlab: usb1 PHY again, 0",
+        "USB1: initialized",
+        "vmlab MC6p role page, chip 8103",
+        "hpm1 role  : wait 00 st 0010006d ds 00000011 cmd SWUF res 0 st 0010002d ds 00000091 phy 0",
+        "end of page",
+    ] {
+        assert!(
+            log.contains(line),
+            "the log lacks {line:?}\n{}",
+            machine.diagnostics()
+        );
+    }
+    // The host of the model, which m1n1 serves from its proxy loop.
+    let enumerated = "apple/usb1: the host enumerated a USB 2.0 device 1209:316d at address 1, \
+                      configuration 1 with 4 interfaces";
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let hv = loop {
+        let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
+        if hv.contains(enumerated) {
+            break hv;
+        }
+        assert!(
+            Instant::now() < deadline && !hv.contains("the host gave the device up"),
+            "the host did not enumerate the proxy\n{}",
+            machine.diagnostics()
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    eprintln!("== vmlab-hv ==\n{hv}");
+    // The order on the port controller, and the link after it.
+    let at = |line: &str| {
+        hv.find(line)
+            .unwrap_or_else(|| panic!("the log of vmlab-hv lacks {line:?}\n{hv}"))
+    };
+    let ssps = at("apple/hpm1: the command SSPS");
+    let swuf = at("apple/hpm1: the command SWUF");
+    let role = at("apple/hpm1: SWUF, the port is the data device");
+    let link = at("apple/usb1: a host is on the USB 2.0 wires, it resets the bus");
+    assert!(
+        ssps < swuf && swuf < role && role < link && link < at(enumerated),
+        "the order of the commands\n{hv}"
+    );
+    assert_eq!(
+        hv.matches("apple/hpm1: the command ").count(),
+        2,
+        "two commands to the port controller with the host\n{hv}"
+    );
+    machine.quit();
+}
+
 /// The P4 command of `just asahi-z1` and `just asahi-z2`, with its inputs.
 fn p4_command() -> Option<(PathBuf, String)> {
     match (

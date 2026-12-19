@@ -185,6 +185,52 @@ pub fn parse(file: &[u8]) -> Result<Im4p<'_>, String> {
     })
 }
 
+/// One DER element of `tag` around `contents`, its length in the shortest
+/// form.
+fn write_element(tag: u8, contents: &[u8]) -> Vec<u8> {
+    let mut out = vec![tag];
+    match contents.len() {
+        n @ 0..=0x7f => out.push(n as u8),
+        n => {
+            let digits: Vec<u8> = (n as u64)
+                .to_be_bytes()
+                .into_iter()
+                .skip_while(|digit| *digit == 0)
+                .collect();
+            out.push(0x80 | digits.len() as u8);
+            out.extend(digits);
+        }
+    }
+    out.extend_from_slice(contents);
+    out
+}
+
+/// A whole Image4 (`IMG4`) around the payload file `im4p`, with no
+/// manifest and no restore info: the `SEQUENCE` of the `IA5String` `IMG4`
+/// and the payload's own bytes. `im4p` must be an `IM4P` by itself; bytes
+/// after its outer `SEQUENCE` are refused, since the container would not
+/// hold them.
+pub fn img4(im4p: &[u8]) -> Result<Vec<u8>, String> {
+    let (outer, after) = expect(im4p, SEQUENCE, "the outer SEQUENCE")?;
+    let (tag, _) = string(outer, "the first string")?;
+    if tag != "IM4P" {
+        return Err(format!(
+            "the file is an {tag}, and an IMG4 is made around an IM4P"
+        ));
+    }
+    if !after.is_empty() {
+        return Err(format!(
+            "the IM4P has {:#x} bytes after its outer SEQUENCE",
+            after.len()
+        ));
+    }
+    parse(im4p)?;
+    Ok(write_element(
+        SEQUENCE,
+        &[write_element(IA5_STRING, b"IMG4").as_slice(), im4p].concat(),
+    ))
+}
+
 /// What a file of the boot set holds for the boot, and how it was found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unwrapped {
