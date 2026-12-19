@@ -40,6 +40,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                 .into(),
         ));
     }
+    if desc.apple_typec_host.is_some() && !matches!(desc.machine, Machine::Apple(_)) {
+        return Err(VmmError::InvalidMachine(
+            "apple_typec_host names a type C port of an apple machine only".into(),
+        ));
+    }
     if matches!(desc.machine, Machine::Raspi(_)) {
         return crate::raspi::validate(desc);
     }
@@ -2432,6 +2437,7 @@ mod tests {
             floppy: None,
             balloon: None,
             apple_dcp_endpoints: Vec::new(),
+            apple_typec_host: None,
             serial_log_port: Default::default(),
             hyperv: vec![],
             display: None,

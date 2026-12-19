@@ -1172,10 +1172,23 @@ operator answers, except where the question itself gates a card.
   on our model. A trace of the real machine shows what a real coprocessor
   and the real SEP answer, which is the one source that could move ST1 and
   ST2 without a disassembly. Recommended: yes, under the rule of F4.
+  **Answered by the operator (2026-12-19): yes.** It is the operator's O1
+  to Q1 of MC12f.
 - **MQ10. The agent's transport (A5).** Recommended: AT1 if the user's tree
   has the node, else AT2, and no node of our own in the user's tree.
 - **MQ11. The m1n1 hypervisor as a tool (L1)?** Recommended: not built
   unless DP1 finds a fault that the loud log cannot place.
+  **Answered by the operator (2026-12-19): yes.** It is the operator's O1
+  to Q1 of MC12f.
+- **MQ-T. Which macOS does the trace of MQ9 and MQ11 run, and where is
+  it installed?** **Answered by the operator (2026-12-19): O2.** macOS
+  13.7.8 is installed on a new APFS volume of the Mac `m1`, at the same
+  Recovery visit as the m1n1 install, from a USB stick made with
+  `createinstallmedia` (16 GB or more). The installer is in
+  `/Applications` on m1, and it refuses to run on macOS 26.6 itself.
+  Apple no longer signs 13.5. The SEP trace of card #2815 runs 13.7.8
+  under the m1n1 hypervisor. The steps are in `M1N1-SETUP.md`, "The
+  install of macOS 13.7.8 (I)".
 - **MQ12. Apple's own virtual Mac as another route.** T3 has a platform
   configuration for it (factory memory, entry 644), and its kernel is built for a
   small set of virtual devices (*from memory*). It is another machine than
