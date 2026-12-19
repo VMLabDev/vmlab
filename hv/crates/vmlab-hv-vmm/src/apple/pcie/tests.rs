@@ -311,3 +311,32 @@ fn the_functions_bar_and_its_message_interrupt_reach_the_cpu() {
     );
     assert_eq!(aic_pending(&h), 0);
 }
+
+/// Card #2778 (MC6z): the debug tracer of a port's LTSSM block is done and
+/// holds no entry: the status at +0x30 has bit 12 and no other bit, so a
+/// guest that waits for the tracer before it reads it stops at once. Every
+/// other register reads 0 and a write changes nothing.
+#[test]
+fn the_ltssm_tracer_of_a_port_is_done_and_empty() {
+    let mut block = Ltssm;
+    assert_eq!(LTSSM_TRACER_STATUS, 0x30);
+    assert_eq!(read(&mut block, LTSSM_TRACER_STATUS), 1 << 12);
+    let mut turns = 0;
+    while read(&mut block, LTSSM_TRACER_STATUS) & LTSSM_TRACER_DONE == 0 && turns < 8 {
+        turns += 1;
+    }
+    assert_eq!(turns, 0);
+    // m1n1's four writes of the T602x, with made-up values, and one of the
+    // status: nothing changes.
+    for (offset, value) in [(0x10, 0x55), (0x14, 0x66), (0x1c, 0x77), (0x20, 0x88)] {
+        write(&mut block, offset, value);
+        assert_eq!(read(&mut block, offset), 0, "{offset:#x}");
+    }
+    write(&mut block, LTSSM_TRACER_STATUS, 0);
+    assert_eq!(read(&mut block, LTSSM_TRACER_STATUS), LTSSM_TRACER_DONE);
+    assert_eq!(read(&mut block, LTSSM_SIZE - 4), 0);
+    // One byte of the status.
+    let mut byte = [0u8; 1];
+    block.read(LTSSM_TRACER_STATUS + 1, &mut byte);
+    assert_eq!(byte[0], (LTSSM_TRACER_DONE >> 8) as u8);
+}
