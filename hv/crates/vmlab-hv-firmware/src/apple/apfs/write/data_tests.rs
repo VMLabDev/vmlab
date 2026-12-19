@@ -572,12 +572,10 @@ fn a_container_of_software_cryptography_names_the_placeholder_crypto_state() {
                     assert_eq!(u64_at(value, 16), id);
                     extents += 1;
                 }
-                APFS_TYPE_XATTR => {
-                    // An attribute in a stream: the identifier, then the
-                    // `j_dstream_t` (page 83).
-                    if u16_at(value, 0) == rvolume::XATTR_DATA_STREAM {
-                        assert_eq!(u64_at(value, 4 + 8 + 16), id);
-                    }
+                // An attribute in a stream: the identifier, then the
+                // `j_dstream_t` (page 83).
+                APFS_TYPE_XATTR if u16_at(value, 0) == rvolume::XATTR_DATA_STREAM => {
+                    assert_eq!(u64_at(value, 4 + 8 + 16), id);
                 }
                 _ => {}
             }
