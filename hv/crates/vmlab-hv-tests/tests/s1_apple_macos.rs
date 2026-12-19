@@ -649,12 +649,13 @@ fn the_test_kernel_reads_the_gpus_regions_of_the_user_tree() {
     machine.quit();
 }
 
-/// Seam of GPU YC2 (V4): with `gpu = "agx"` a user's tree that has the
-/// GPU at another address refuses the boot by the node's name, and the
-/// same tree boots on a machine without the GPU, which has no device
-/// there to disagree with.
+/// Seam of GPU YC2 (V4), and of GPU YC4b (card #2829, stop G7): a user's
+/// tree that has the GPU at another address refuses the boot by the
+/// node's name, with `gpu = "agx"` and without it. Under a kernel
+/// collection the machine has the GPU's `sgx` and its coprocessor whatever
+/// the description says, because the tree names them to Apple's driver.
 #[test]
-fn a_user_tree_with_the_gpu_moved_is_refused_where_the_machine_has_the_gpu() {
+fn a_user_tree_with_the_gpu_moved_is_refused_with_and_without_a_declared_gpu() {
     let dir = tempfile::Builder::new()
         .prefix("hv-s1-apple-macos-")
         .tempdir()
@@ -665,35 +666,35 @@ fn a_user_tree_with_the_gpu_moved_is_refused_where_the_machine_has_the_gpu() {
         .clone()
         .with(made_up::device("sgx", map::SGX + 0x10_0000, &[]));
     let boot = boot_with_tree(dir.path(), &tree, false);
-    let desc = serde_json::json!({
-        "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
-        "cpu_model": "apple-m1", "vcpus": 1, "memory_mib": MEMORY >> 20,
-        "boot": boot.clone(), "display": agx_display(),
-        "disks": [], "nics": [], "ports": [],
-        "serial_log": dir.path().join("serial.log"),
-    });
-    let machine = dir.path().join("machine.json");
-    std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
-    let output = Command::new(hv_binary())
-        .arg("--machine")
-        .arg(&machine)
-        .arg("--control")
-        .arg(dir.path().join("control.sock"))
-        .output()
-        .expect("run vmlab-hv");
-    assert!(!output.status.success());
-    let text = String::from_utf8_lossy(&output.stderr).into_owned()
-        + &String::from_utf8_lossy(&output.stdout);
-    assert!(
-        text.contains(&format!("/arm-io/sgx reg 0 is not at {:#x}", map::SGX)),
-        "{text}"
-    );
-    assert!(text.contains("macos-m1 V4"), "{text}");
-    // Without the GPU the same tree is not refused: the kernel runs.
-    let mut machine = Running::start(dir.path(), boot, "apple-m1");
-    let log = machine.wait_for_any(&["macos test kernel: end\n"]);
-    assert!(log.contains("macos test kernel: end\n"));
-    machine.quit();
+    for display in [Some(agx_display()), None] {
+        let mut desc = serde_json::json!({
+            "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"},
+            "cpu_model": "apple-m1", "vcpus": 1, "memory_mib": MEMORY >> 20,
+            "boot": boot.clone(),
+            "disks": [], "nics": [], "ports": [],
+            "serial_log": dir.path().join("serial.log"),
+        });
+        if let Some(display) = display {
+            desc["display"] = display;
+        }
+        let machine = dir.path().join("machine.json");
+        std::fs::write(&machine, serde_json::to_vec_pretty(&desc).unwrap()).unwrap();
+        let output = Command::new(hv_binary())
+            .arg("--machine")
+            .arg(&machine)
+            .arg("--control")
+            .arg(dir.path().join("control.sock"))
+            .output()
+            .expect("run vmlab-hv");
+        assert!(!output.status.success());
+        let text = String::from_utf8_lossy(&output.stderr).into_owned()
+            + &String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains(&format!("/arm-io/sgx reg 0 is not at {:#x}", map::SGX)),
+            "{text}"
+        );
+        assert!(text.contains("macos-m1 V4"), "{text}");
+    }
 }
 
 /// Seam of card MC4 (V4): a user's tree that disagrees with the machine's

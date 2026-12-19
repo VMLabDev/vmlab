@@ -890,6 +890,21 @@ pub fn has_agx(desc: &MachineDescription) -> bool {
         .is_some_and(|display| display.gpu == Some(GpuMode::Agx))
 }
 
+/// Whether the machine has the GPU's `sgx` and the coprocessor behind
+/// `gfx-asc`: with `gpu = "agx"`, and under every macOS kernel collection
+/// (GPU YC4b, card #2829, stop G7). The user's tree has both nodes
+/// whatever the description says, the fills of V3w and V3ae name the
+/// regions and write `pre-loaded` on the coprocessor's nub from the boot
+/// stage's own memory, and since the power manager's coprocessor answers
+/// (card #2802) Apple's GPU driver goes on to start the GPU's. Without a
+/// device there, RTBuddy of the 13.5 kernel waits 20 s for its first
+/// message and panics (measured, mark TR: MS7-REPORT.md, "GPU YC4b").
+/// Without `gpu = "agx"` the firmware has the renderer that draws
+/// nothing, and no host device is opened.
+pub fn has_gpu_coprocessor(desc: &MachineDescription) -> bool {
+    has_agx(desc) || matches!(desc.boot, Boot::AppleKernelCollection { .. })
+}
+
 /// The room of the three UAT regions of the GPU (GF2): a page each, the
 /// sizes of vmlab-hv's own (V3) that hold what the driver needs: the
 /// handoff structure, the first table of the kernel's half, and the
@@ -3035,7 +3050,7 @@ pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
         expects.push(ans);
         expects.push(node("/arm-io/sart-ans".into(), &[(0, map::SART)], &[]));
     }
-    if has_agx(desc) {
+    if has_gpu_coprocessor(desc) {
         // The GPU of card GZ2: its `sgx`, and its coprocessor's ASC with the
         // four interrupts of its mailbox.
         expects.push(node("/arm-io/sgx".into(), &[(0, map::SGX)], &[]));
@@ -4635,7 +4650,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // off takes the GPU's state.
     let mut gpu_asc = None;
     let mut gpu_watch = None;
-    if has_agx(desc) {
+    if has_gpu_coprocessor(desc) {
         // Under a macOS kernel collection the regions are the boot
         // stage's own for that kernel (GPU YC2, card #2765).
         let regions = agx_regions(desc, ram_size)
@@ -4644,21 +4659,25 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         // The host renderer of GZ5 on the render node of the host pick
         // (GF18); its device opens at the first fragment job.
         // Card GZ11b: or on the software Vulkan that `render_device` names.
-        let display = desc.display.as_ref();
-        let node = match (
-            display.and_then(|display| display.render_node.clone()),
-            display.and_then(|display| display.render_device),
-        ) {
-            (Some(node), _) => RenderNode::Render(node),
-            (None, Some(RenderDevice::Software)) => RenderNode::Software,
-            (None, None) => return Err(invalid("the agx GPU has no render_node")),
-        };
-        let renderer = VulkanRenderer::new(ram.device_mem.clone(), node);
-        // GZ10d: the texture cache arms its pages through the bus's watch,
-        // which exists once the bus does.
-        gpu_watch = Some(renderer.watch_slot());
-        let firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions)
-            .with_renderer(Box::new(renderer));
+        // Card #2829 (G7): a macOS machine without `gpu = "agx"` has the
+        // coprocessor with the renderer that draws nothing.
+        let mut firmware = Firmware::new(id.clone(), ram.device_mem.clone(), regions);
+        if has_agx(desc) {
+            let display = desc.display.as_ref();
+            let node = match (
+                display.and_then(|display| display.render_node.clone()),
+                display.and_then(|display| display.render_device),
+            ) {
+                (Some(node), _) => RenderNode::Render(node),
+                (None, Some(RenderDevice::Software)) => RenderNode::Software,
+                (None, None) => return Err(invalid("the agx GPU has no render_node")),
+            };
+            let renderer = VulkanRenderer::new(ram.device_mem.clone(), node);
+            // GZ10d: the texture cache arms its pages through the bus's
+            // watch, which exists once the bus does.
+            gpu_watch = Some(renderer.watch_slot());
+            firmware = firmware.with_renderer(Box::new(renderer));
+        }
         place(
             map::SGX,
             agx::SGX_SIZE,

@@ -59,7 +59,8 @@
 //! call that the whole table names and the model has no answer for gets
 //! zeros and one warning with its name. The getters that Apple's driver
 //! may read the display back with answer from the mode: `A442`, `A443`,
-//! `A444` and `A414` its size, `A413` its power. `A419` returns 2 with the
+//! `A444` and `A414` its size, `A413` its power (0 with no display
+//! connected, card #2828). `A419` returns 2 with the
 //! table as it came, and `A410` returns 0, as T2's experiment sees them on
 //! an external display.
 //!
@@ -86,7 +87,9 @@
 //! The model keeps the power of the last `A472`: while it is off the
 //! display shows black at the mode's size (mark D: no signal), and the
 //! scene comes back as it was when it is on again. `A467` drops the swaps
-//! still owed a `D589` (mark D: the driver waits for none of them). The
+//! still owed a `D589` (mark D: the driver waits for none of them). A
+//! client of Apple's driver that closes sends `A468` remove_gain_maps
+//! between `A467` and `A457` (card #2828): the scene stays. The
 //! power, the mode and the scene are the display's and outlive the
 //! conversation: when RTKit loses its context, as at the `HELLO` that a
 //! driver bound again gets ([`Iomfb::forget_conversation`]), the calls in
@@ -279,6 +282,7 @@ pub enum Call {
     SetDisplayRefreshProperties,
     FlushSupportsPower,
     AbortSwapsDcp,
+    RemoveGainMaps,
     SetPowerState,
     /// The getters that Linux does not call (card YC1 of macos-m1).
     GetDfbInfo,
@@ -413,6 +417,7 @@ pub const V13_5: Table = Table {
         ("A463", Call::SetDisplayRefreshProperties),
         ("A466", Call::FlushSupportsPower),
         ("A467", Call::AbortSwapsDcp),
+        ("A468", Call::RemoveGainMaps),
         ("A472", Call::SetPowerState),
         ("A473", Call::IsKeepOnScreen),
     ],
@@ -1397,6 +1402,18 @@ impl Iomfb {
                 let client = input.len().min(out_len).min(ABORT_CLIENT);
                 output[..client].copy_from_slice(&input[..client]);
             }
+            // The second call of a client that closes (card #2828, stop
+            // D17): the restore tool of 13.5 ends 12 s after its one swap,
+            // and its exit closes the framebuffer with `A467`, `A468` and
+            // `A457` within 10 ms. T2 types the call as `A467`: the client
+            // in and out, and a return. The model has no gain map, so the
+            // answer is the client as it came and a return of 0 (mark D),
+            // and the scene stays: the picture of the last swap is on the
+            // display after the client is gone.
+            Call::RemoveGainMaps => {
+                let client = input.len().min(out_len).min(ABORT_CLIENT);
+                output[..client].copy_from_slice(&input[..client]);
+            }
             // The getters of the display's size (card YC1, MC16 YD3): the
             // mode's active size, which is the scene's. `A442` and `A443`
             // return it, and `A444` writes the width and the height.
@@ -1423,8 +1440,12 @@ impl Iomfb {
             Call::GetDigitalOutState => {
                 // One number and a return of 0. Mark D: 1 while the
                 // display is on, 0 while the last `A472` has it off. No
-                // text gives the values.
-                put(&mut output, 0, &u32::from(self.powered()).to_le_bytes());
+                // text gives the values. With no display connected the
+                // digital out is off whatever the power is (card #2828):
+                // the restore tool of 13.5 reads this state of every
+                // display and takes the first that says 1.
+                let on = self.connected && self.powered();
+                put(&mut output, 0, &u32::from(on).to_le_bytes());
             }
             Call::GetGammaTable => {
                 // The table as it came, and the return that T2's
