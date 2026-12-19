@@ -50,6 +50,13 @@ pub const FIRMLINKS_PATH: &str = "usr/share/firmlinks";
 pub const AGENT_PATH: &str = "/Library/vmlab/vmlab-agent";
 /// The agent's launch daemon, as the booted system names it.
 pub const LAUNCH_PATH: &str = "/Library/LaunchDaemons/dev.vmlab.agent.plist";
+/// The directory of the launch description's `StandardErrorPath`, as the
+/// system volume holds it: `/var` is a symbolic link to `private/var`
+/// there (hier(7)). launchd makes the log file when it is missing
+/// (launchd.plist(5), `StandardErrorPath`) but no directory above it, and
+/// the composer's data volume has none of what an installer puts under
+/// `private/var` (FB2), so the composer writes this one (FB4, card MC14a).
+pub const LOG_DIR: &str = "/private/var/log";
 /// The user ID of root, the owner of everything the composer writes.
 pub const ROOT: u32 = 0;
 /// The group ID of wheel, the group of everything the composer writes.
@@ -88,19 +95,19 @@ pub const LAUNCH_DESCRIPTION: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// expects (B6b of the design). Each is open until a boot answers it.
 pub const FIRST_BOOT: &[&str] = &[
     "FB1 the firmlink list is read from `usr/share/firmlinks` of the user's system volume, one `system path<TAB>data path` a line (*from memory*); a compressed list (com.apple.decmpfs) is read as FB14 says",
-    "FB2 each firmlink target is an empty directory on the data volume, mode 0755, root:wheel; what Apple's installer puts in them (`private/var`, `private/tmp` of mode 1777, `Users/Shared`, the databases of `private/var/db`) is not written",
-    "FB3 the data volume is case-insensitive and normalization-insensitive, as a Mac's is by default (*from memory*); it has no encryption (AW10, BD6), and whether the kernel mounts it so is MU15",
-    "FB4 the agent and its launch description are at the Intel installer's paths, root:wheel, the agent 0755 and the description 0644, and `.AppleSetupDone` is not written: Setup Assistant does not stop a launch daemon, and the headless goal (MS5) asks for the agent only",
+    "FB2 each firmlink target is an empty directory on the data volume, mode 0755, root:wheel; what Apple's installer puts in them (`private/var`, `private/tmp` of mode 1777, `Users/Shared`, the databases of `private/var/db`) is not written, but for the directory of the agent's log (FB4)",
+    "FB3 the data volume is case-insensitive and carries that flag alone: the 13.5 driver refuses a volume that carries the case flag and the normalization flag together as one of unsupported features (card MC12d, #2787, stop S10, on the Preboot volume), and Apple's case-insensitive volumes of the restore image carry the case flag alone; it has no encryption (AW10, BD6), and whether the kernel mounts it so is MU15",
+    "FB4 the agent and its launch description are at the Intel installer's paths, root:wheel, the agent 0755 and the description 0644, as launchd asks of a daemon of `/Library/LaunchDaemons` (launchd.plist(5), launchctl(1): owned by root, not writable by group or others, the file named by its label); the directory of the description's log file, `/private/var/log`, is written 0755 root:wheel, because launchd makes the file and not the directory (card MC14a); and `.AppleSetupDone` is not written: Setup Assistant does not stop a launch daemon, and the headless goal (MS5) asks for the agent only",
     "FB5 the VM volume is empty, case-insensitive, with no group; whether a first boot needs it, or the second container of a real disk (MU22), is for MC12d's boot",
     "FB6 the composer writes no symbolic link, no extended attribute and no file flag on the data volume (no `com.apple.rootless`, no `UF_*`)",
-    "FB7 the Preboot volume is in no volume group, case-insensitive and normalization-insensitive (*from memory*), and its content for the group is under a directory named by the group's UUID in upper case with hyphens, the bytes of `apfs_volume_group_id` in order (*from memory*)",
+    "FB7 the Preboot volume is in no volume group, case-insensitive with that flag alone (FB3, stop S10), and its content for the group is under a directory named by the group's UUID in upper case with hyphens, the bytes of `apfs_volume_group_id` in order (*from memory*)",
     "FB8 the boot objects are the caller's list and go under `restore/` of the group's directory at their paths in the restore image, unchanged (RA1, *from memory*); the personalised `boot/<hash>/` tree, the `LocalPolicy` and the `.img4` files signed for one machine are not written (ST3), and whether a first boot looks under `restore/` at all is MU17",
-    "FB9 the composer's list is the four files of MC14's boot set (kernel file, device tree, static trust cache, SEP firmware); whether a first boot needs others (iBoot's stages, the firmware of the coprocessors, `BuildManifest.plist`, the system volume's root hash) is MU17",
+    "FB9 the composer's list is the four files of MC14's boot set (kernel file, device tree, static trust cache, SEP firmware); with them the caller's root hash file of the image that holds the system volume ([`super::disk::root_hash_member`]), whose header the boot stage hands the kernel with the root hash of the volume on the disk ([`super::disk::RootAuth`]; card MC12d, stop S9); whether a first boot needs others (iBoot's stages, the firmware of the coprocessors, `BuildManifest.plist`) is MU17",
     "FB10 the Preboot volume's directories are 0755 and its files 0644, root:wheel, with no extended attribute and no file flag",
-    "FB11 the system volume is kept as the user's image holds it ([`super::disk`], AW7), sealed or not and with the snapshots it brings or none: the composer neither seals it nor adds a snapshot, since either changes a kept block; the restore image's is not sealed and has no snapshot (MU18, `MC2-REPORT.md`), and whether a first boot needs the seal (MU14, MU19) or a snapshot to boot from (AW8, the guide's page 101) is open",
+    "FB11 the system volume is made again from the user's image ([`super::reseal`], card MC12d, #2787): its records and the blocks of its file data are the user's, at their addresses, and its tree, its file data hashes, its seal and its one snapshot (named `com.apple.os.update-` and the volume's identifier in hex) are the composer's; the 13.5 kernel mounts its root only from a snapshot of a sealed volume whose root hash the boot stage hands it (stop S9, measured), and the restore image's volume is not sealed and has no snapshot (MU18); the root hash is of the tree the composer built and not the value of the restore image's root hash file, which is of the tree Apple's installer builds",
     "FB12 the data volume joins only the group the kept system volume names (O53); when it names none, the Preboot volume's directory is named by a group UUID of the composer's own, which no volume names, and whether a first boot finds its Preboot directory so is MU17",
     "FB13 the disk is one GPT partition of the APFS type, named `Container`, with sectors of 4096 bytes as the ANS2's namespace has, the container filling it; no EFI system partition and no second container (MU22); the volumes are the system volume at its own index, then `<system name> - Data`, `Preboot` and `VM` in that order (*from memory*)",
-    "FB14 a compressed file (the firmlink list of the real system volume is one, of kind 8, card MC12-u): its attribute `com.apple.decmpfs` opens with the magic `fpmc`, its kind and its size as 32-, 32- and 64-bit little-endian words, then the data; kind 1 is stored, 3 zlib, 7 LZVN with no block header, 11 an LZFSE stream, all in the attribute; kinds 8 and 12 are LZVN and LZFSE in the attribute `com.apple.ResourceFork`, a table of 32-bit little-endian offsets (the first the table's length, one more than the chunks) and then chunks that each decode to 64 KiB, the last to the rest; a piece is stored after its first byte when that is 0x06 (LZVN) or 0xff (zlib, LZFSE); an LZVN piece is a bare stream with no block header, and bytes may follow its end opcode (the real list's one chunk has 44, card MC12-u); kind 4 is zlib in a resource fork of another layout (*from memory*, public descriptions of decmpfs; no open implementation was read); the composer reads the kinds 1, 3, 7, 8, 11 and 12 and refuses the others by number",
+    "FB14 a compressed file (the firmlink list of the real system volume is one, of kind 8, card MC12-u): its attribute `com.apple.decmpfs` opens with the magic `fpmc`, its kind and its size as 32-, 32- and 64-bit little-endian words, then the data; kind 1 is stored, 3 zlib, 7 LZVN with no block header, 11 an LZFSE stream, all in the attribute; kinds 8 and 12 are LZVN and LZFSE in the attribute `com.apple.ResourceFork`, a table of 32-bit little-endian offsets (the first the table's length, one more than the chunks) and then chunks that each decode to 64 KiB, the last to the rest; a piece is stored after its first byte when that is 0x06 (LZVN) or 0xff (zlib, LZFSE); an LZVN piece is a bare stream with no block header, and bytes may follow its end opcode (the real list's one chunk has 44, card MC12-u); kind 4 is zlib in a resource fork of another layout (*from memory*, public descriptions of decmpfs; no open implementation was read); kind 9 is stored data behind one marker byte (card MC12d: 17,112 files of the real system volume); the composer reads the kinds 1, 3, 7, 8, 9, 11 and 12 and refuses the others by number",
 ];
 
 /// One boot object of the Preboot volume: where it goes, under the
@@ -238,6 +245,7 @@ pub fn preboot_volume(
 ) -> Result<VolumeSpec, String> {
     Ok(VolumeSpec {
         case_insensitive: true,
+        normalization_insensitive: false,
         files: preboot_files(group, objects, read)?,
         ..VolumeSpec::new(name, APFS_VOL_ROLE_PREBOOT, uuid)
     })
@@ -334,8 +342,8 @@ pub const DECMPFS_MAGIC: u32 = u32::from_le_bytes(*b"fpmc");
 
 /// The bytes of a compressed file (FB14) from its `com.apple.decmpfs`
 /// attribute `attr` and its resource fork `fork`: the header (magic, kind,
-/// size), then, in the attribute, data stored (kind 1), zlib (3), LZVN (7)
-/// or LZFSE (11); or, in the resource fork, LZVN (8) or LZFSE (12) in
+/// size), then, in the attribute, data stored (kind 1, and kind 9 behind a
+/// marker byte), zlib (3), LZVN (7) or LZFSE (11); or, in the resource fork, LZVN (8) or LZFSE (12) in
 /// chunks of [`DECMPFS_CHUNK`] bytes after a table of their offsets. Each
 /// compressed piece is stored when its first byte says so. The resource
 /// fork of kind 4 and any other kind are refused by number; a size past
@@ -359,6 +367,14 @@ pub fn decompressed(attr: &[u8], fork: Option<&[u8]>, limit: u64) -> Result<Vec<
     let want = size as usize;
     let out = match kind {
         1 => data.to_vec(),
+        // Stored behind one marker byte (card MC12d: every file of this
+        // kind on the real system volume has one byte more than its size).
+        9 => match data.split_first() {
+            Some((&DECMPFS_STORED_9, rest)) => rest.to_vec(),
+            _ => {
+                return Err("a decmpfs attribute of kind 9 that is not stored".into());
+            }
+        },
         3 => piece(3, data, want)?,
         7 | 11 => piece(kind, data, want)?,
         8 | 12 => {
@@ -411,6 +427,11 @@ pub fn decompressed(attr: &[u8], fork: Option<&[u8]>, limit: u64) -> Result<Vec<
 
 /// The bytes of a decmpfs chunk (FB14).
 pub const DECMPFS_CHUNK: usize = 64 << 10;
+
+/// The byte that opens the data of a decmpfs attribute of kind 9, stored
+/// data (public descriptions of decmpfs; card MC12d measured that one byte
+/// stands there).
+pub const DECMPFS_STORED_9: u8 = 0xcc;
 
 /// The bytes of chunk `i` of the resource fork `fork`, from byte `from` to
 /// byte `to`, checked before the chunk is read: it ends inside the fork and
@@ -508,7 +529,8 @@ pub fn data_path(firmlinks: &[Firmlink], path: &str) -> Result<String, String> {
 
 /// The tree of the data volume (FB2, FB4): every firmlink target and the
 /// directories above it, then the agent and its launch description under
-/// the firmlinks that cover them. Directories come before what they hold.
+/// the firmlinks that cover them, and the directory of the description's
+/// log file ([`LOG_DIR`]). Directories come before what they hold.
 pub fn data_files(firmlinks: &[Firmlink], agent: &[u8]) -> Result<Vec<FileSpec>, String> {
     let agent_at = data_path(firmlinks, AGENT_PATH)?;
     let launch_at = data_path(firmlinks, LAUNCH_PATH)?;
@@ -525,6 +547,7 @@ pub fn data_files(firmlinks: &[Firmlink], agent: &[u8]) -> Result<Vec<FileSpec>,
     }
     add_dirs(&agent_at, false);
     add_dirs(&launch_at, false);
+    add_dirs(&data_path(firmlinks, LOG_DIR)?, true);
     if dirs.contains(&agent_at.split('/').map(str::to_string).collect::<Vec<_>>())
         || dirs.contains(&launch_at.split('/').map(str::to_string).collect::<Vec<_>>())
     {
@@ -560,6 +583,7 @@ pub fn data_volume(
 ) -> Result<VolumeSpec, String> {
     Ok(VolumeSpec {
         case_insensitive: true,
+        normalization_insensitive: false,
         group: Some(group),
         files: data_files(firmlinks, agent)?,
         ..VolumeSpec::new(name, APFS_VOL_ROLE_DATA, uuid)
@@ -570,6 +594,7 @@ pub fn data_volume(
 pub fn vm_volume(name: &str, uuid: [u8; 16]) -> VolumeSpec {
     VolumeSpec {
         case_insensitive: true,
+        normalization_insensitive: false,
         ..VolumeSpec::new(name, APFS_VOL_ROLE_VM, uuid)
     }
 }

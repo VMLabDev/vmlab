@@ -374,8 +374,9 @@ pub fn xattr_name(key: &[u8]) -> Result<&[u8], String> {
     Ok(&key[10..])
 }
 
-/// The order of file-system record keys (page 71): identifier, type, and
-/// for extended attributes and directory entries the name. A hashed
+/// The order of file-system record keys (page 71): identifier, type, for
+/// extended attributes and directory entries the name, and for file
+/// extents, sibling links and file data hashes the second word. A hashed
 /// directory entry key orders by its hash and then its name, as apfsck
 /// compares them (`keycmp`, MQ13; O5).
 fn fs_key_order_by(a: &[u8], b: &[u8], hashed: bool) -> Ordering {
@@ -389,8 +390,22 @@ fn fs_key_order_by(a: &[u8], b: &[u8], hashed: bool) -> Ordering {
             (Ok(x), Ok(y)) => x.hash.cmp(&y.hash).then_with(|| x.name.cmp(&y.name)),
             _ => Ordering::Equal,
         },
+        // A file extent and a file data hash by the logical address, a
+        // sibling link by its identifier: the second word as a number.
+        APFS_TYPE_FILE_EXTENT | APFS_TYPE_SIBLING_LINK | APFS_TYPE_FILE_INFO
+            if a.len() >= 16 && b.len() >= 16 =>
+        {
+            u64_at(a, 8).cmp(&u64_at(b, 8))
+        }
         _ => Ordering::Equal,
     })
+}
+
+/// The order of the keys of the file extent tree (page 154): the stream's
+/// identifier, then the logical address, each as a number.
+pub fn fext_key_order(a: &[u8], b: &[u8]) -> Ordering {
+    let words = |k: &[u8]| (k.len() >= 16).then(|| (u64_at(k, 0), u64_at(k, 8)));
+    words(a).cmp(&words(b))
 }
 
 /// The order of the records of a volume with plain directory entry keys.
@@ -563,6 +578,9 @@ pub struct Inode {
     pub private_id: u64,
     pub internal_flags: u64,
     pub nchildren_or_nlink: i32,
+    /// `j_inode_val_t.owner` and `group` (page 74).
+    pub owner: u32,
+    pub group: u32,
     pub mode: u16,
     /// `j_dstream_t.size` and `alloced_size` of INO_EXT_TYPE_DSTREAM.
     pub dstream: Option<(u64, u64)>,
@@ -613,6 +631,8 @@ impl Inode {
             private_id: u64_at(value, 8),
             internal_flags: u64_at(value, 48),
             nchildren_or_nlink: u32_at(value, 56) as i32,
+            owner: u32_at(value, 72),
+            group: u32_at(value, 76),
             mode: u16_at(value, 80),
             dstream,
             name,
@@ -759,6 +779,30 @@ impl Volume {
             }
         }
         Err(format!("no entry {name} in directory {dir}"))
+    }
+
+    /// The entries of the directory `dir`: each name, without its null
+    /// character, and the inode it points at, in the tree's order.
+    pub fn entries(&self, c: &Container<'_>, dir: u64) -> Result<Vec<(String, u64)>, String> {
+        let hashed = self.sb.hashed_names();
+        let mut out = Vec::new();
+        for r in self.records_of(c, dir, APFS_TYPE_DIR_REC)? {
+            let found = drec_name(&r.key, hashed)?.name;
+            let name = found
+                .strip_suffix(&[0])
+                .and_then(|n| std::str::from_utf8(n).ok())
+                .ok_or_else(|| {
+                    format!("an entry of directory {dir} with a name that is not text")
+                })?;
+            let id = r
+                .value
+                .as_ref()
+                .filter(|v| v.len() >= DREC_VAL_LEN)
+                .map(|v| u64_at(v, 0))
+                .ok_or_else(|| format!("the entry {name} has no value"))?;
+            out.push((name.to_string(), id));
+        }
+        Ok(out)
     }
 
     /// The inode at `path`, its parts separated by `/`, from the root.

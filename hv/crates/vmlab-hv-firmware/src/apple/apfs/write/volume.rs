@@ -41,23 +41,51 @@
 //! - Its directory entry keys are hashed when it is case-insensitive or
 //!   normalization-insensitive, and plain otherwise (O4); every key the
 //!   caller gives must have that form, and the records are ordered by it.
+//! - A sealed volume ([`VolumeSpec::seal`], [`Seal`]; pages 150 to 158,
+//!   card MC12d, #2787) has APFS_INCOMPAT_SEALED_VOLUME and four things an
+//!   unsealed one has not. Where the reference gives a layout and no rule
+//!   the writer does what the sealed volumes of the user's restore image
+//!   do, measured on helios in counts, sizes and offsets (MC12d of
+//!   `MC6-REPORT.md`):
+//!   - **The file-system tree is hashed and has no headers**
+//!     ([`btree::Hashed`]). Its nodes are virtual, each mapped by the
+//!     object map with OMAP_VAL_NOHEADER (page 47).
+//!   - **The file extents are in the file extent tree** (pages 154, 155),
+//!     a physical tree of fixed sizes, 16 and 16 bytes, and not in the
+//!     file-system tree: the records of type APFS_TYPE_FILE_EXTENT that a
+//!     caller gives or [`place`] makes move there.
+//!   - **The file data hashes** (pages 156, 157; O9, answered by MC12d):
+//!     one record of type APFS_TYPE_FILE_INFO for each
+//!     [`HASH_CHUNK_BLOCKS`] blocks of a stream's logical range from zero,
+//!     the last one shorter, its key the logical byte offset, its value the
+//!     count of blocks hashed and the hash over those whole blocks, the
+//!     bytes past the stream's size in the last block included. The writer
+//!     makes them for the streams it places; for a caller's file extents
+//!     the caller gives them ([`file_info`]), since only the caller has
+//!     the data.
+//!   - **The integrity metadata** (pages 150, 151): a virtual object of
+//!     version 2 whose root hash, at byte 128, is the hash of the root
+//!     node (O8).
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use super::super::check::{fail, rules};
+use super::super::container::OMAP_VAL_NOHEADER;
 use super::super::object::{
-    self, OBJ_PHYSICAL, OBJECT_TYPE_BLOCKREFTREE, OBJECT_TYPE_BTREE, OBJECT_TYPE_FS,
-    OBJECT_TYPE_FSTREE, OBJECT_TYPE_SNAPMETATREE, Storage,
+    self, OBJ_PHYSICAL, OBJECT_TYPE_BLOCKREFTREE, OBJECT_TYPE_BTREE, OBJECT_TYPE_FEXT_TREE,
+    OBJECT_TYPE_FS, OBJECT_TYPE_FSTREE, OBJECT_TYPE_INTEGRITY_META, OBJECT_TYPE_SNAPMETATREE,
+    Storage,
 };
 use super::super::snapshot::{NUM_SNAPSHOTS_AT, SNAP_META_VAL_LEN, SNAP_NAME_MAX, SNAP_NAME_OID};
 use super::super::volume::{
     APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE, APFS_FS_UNENCRYPTED, APFS_INCOMPAT_CASE_INSENSITIVE,
-    APFS_INCOMPAT_NORMALIZATION_INSENSITIVE, APFS_MAGIC, APFS_TYPE_DIR_REC, APFS_TYPE_FILE_EXTENT,
-    APFS_TYPE_INODE, APFS_TYPE_SIBLING_LINK, APFS_TYPE_SNAP_METADATA, APFS_TYPE_SNAP_NAME,
-    APFS_TYPE_XATTR, APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, APFS_VOLUME_ENUM_SHIFT,
-    INODE_VAL_LEN, J_FILE_EXTENT_LEN_MASK, MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, S_IFDIR,
-    S_IFLNK, S_IFMT, S_IFREG, drec_name,
+    APFS_INCOMPAT_NORMALIZATION_INSENSITIVE, APFS_INCOMPAT_SEALED_VOLUME, APFS_MAGIC,
+    APFS_TYPE_DIR_REC, APFS_TYPE_FILE_EXTENT, APFS_TYPE_FILE_INFO, APFS_TYPE_INODE,
+    APFS_TYPE_SIBLING_LINK, APFS_TYPE_SNAP_METADATA, APFS_TYPE_SNAP_NAME, APFS_TYPE_XATTR,
+    APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, APFS_VOLUME_ENUM_SHIFT, HashType, INODE_VAL_LEN,
+    J_FILE_EXTENT_LEN_MASK, MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, S_IFDIR, S_IFLNK,
+    S_IFMT, S_IFREG, drec_name,
 };
 use super::super::volume::{APFS_KIND_NEW, APFS_TYPE_EXTENT, PEXT_KIND_SHIFT, PEXT_LEN_MASK};
 use super::files::{self, FileSpec, Naming};
@@ -67,6 +95,85 @@ use super::{Alloc, XID, btree, header, put16, put32, put64};
 pub const APFS_VOLNAME_LEN: usize = 256;
 /// The name the writer puts in `apfs_formatted_by.id` (page 66).
 pub const FORMATTED_BY: &str = "vmlab apfs writer";
+
+/// The blocks one file data hash covers at most (page 157 gives the
+/// field, `hashed_len`, and no rule; O9): four, as every one of the
+/// records of the sealed volumes of the user's restore image that is not
+/// the last of its stream (MC12d, measured).
+pub const HASH_CHUNK_BLOCKS: u64 = 4;
+/// `APFS_FILE_INFO_DATA_HASH` (page 157), in the top byte of
+/// `info_and_lba`.
+pub const APFS_FILE_INFO_DATA_HASH: u64 = 1;
+/// `INTEGRITY_META_VERSION_2` (page 151), the version of every sealed
+/// volume of the user's restore image.
+pub const INTEGRITY_META_VERSION: u32 = 2;
+/// Where the root hash lies in the integrity metadata: after the fields
+/// of `integrity_meta_phys_t` (page 150), `im_root_hash_offset`.
+pub const ROOT_HASH_AT: usize = 128;
+/// The offsets of `apfs_integrity_meta_oid`, `apfs_fext_tree_oid` and
+/// `apfs_fext_tree_type` in the volume superblock (page 52).
+pub const INTEGRITY_META_OID_AT: usize = 1024;
+pub const FEXT_TREE_OID_AT: usize = 1032;
+pub const FEXT_TREE_TYPE_AT: usize = 1040;
+
+/// How a volume is sealed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Seal {
+    /// `im_hash_type` (page 152).
+    pub hash: HashType,
+}
+
+impl Seal {
+    /// SHA-256, the default of page 153 and the hash of every sealed
+    /// volume of the user's restore image.
+    pub fn sha256() -> Seal {
+        Seal {
+            hash: HashType::Sha256,
+        }
+    }
+}
+
+/// `im_hash_type` of `hash` (page 152).
+pub fn hash_type_value(hash: HashType) -> u32 {
+    match hash {
+        HashType::Sha256 => 1,
+        HashType::Sha512_256 => 2,
+        HashType::Sha384 => 3,
+        HashType::Sha512 => 4,
+    }
+}
+
+/// One file data hash record (pages 156, 157): of the stream `id`, for
+/// `blocks` blocks from the logical byte offset `logical`, whose hash over
+/// those whole blocks is `digest`.
+pub fn file_info(id: u64, logical: u64, blocks: u64, digest: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut k = jkey(id, APFS_TYPE_FILE_INFO);
+    k.extend(((APFS_FILE_INFO_DATA_HASH << 56) | (logical & J_FILE_EXTENT_LEN_MASK)).to_le_bytes());
+    let mut v = (blocks as u16).to_le_bytes().to_vec();
+    v.push(digest.len() as u8);
+    v.extend(digest);
+    (k, v)
+}
+
+/// The file data hash records of a stream whose data the writer holds:
+/// `data` from logical address zero, read as whole blocks of `bs` bytes
+/// with zeros past its end.
+pub fn file_infos(id: u64, data: &[u8], bs: u32, hash: HashType) -> files::Records {
+    let chunk = (HASH_CHUNK_BLOCKS * u64::from(bs)) as usize;
+    let mut out = Vec::new();
+    for (i, piece) in data.chunks(chunk).enumerate() {
+        let blocks = piece.len().div_ceil(bs as usize);
+        let mut whole = piece.to_vec();
+        whole.resize(blocks * bs as usize, 0);
+        out.push(file_info(
+            id,
+            (i * chunk) as u64,
+            blocks as u64,
+            &hash.digest(&whole),
+        ));
+    }
+    out
+}
 
 /// What a volume is.
 #[derive(Clone, Debug)]
@@ -95,6 +202,14 @@ pub struct VolumeSpec {
     /// The name of a snapshot of the volume as written, taken in
     /// transaction [`XID`] (AW8, O44); `None` for a volume with no snapshot.
     pub snapshot: Option<String>,
+    /// The seal (pages 150 to 158); `None` for an unsealed volume. With
+    /// `records`, the caller gives the file data hashes of its file
+    /// extents among them ([`file_info`]).
+    pub seal: Option<Seal>,
+    /// Flags of `apfs_features` (page 67) beside the group's
+    /// APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE: those of a volume whose
+    /// records the caller took from another volume.
+    pub features: u64,
 }
 
 impl VolumeSpec {
@@ -111,6 +226,8 @@ impl VolumeSpec {
             files: Vec::new(),
             extentref: None,
             snapshot: None,
+            seal: None,
+            features: 0,
         }
     }
 
@@ -244,7 +361,9 @@ fn u64_le(b: &[u8], at: usize) -> u64 {
 /// name (page 71), for a hashed directory entry the hash and then the name
 /// (O27, as apfsck compares them), for a file extent its logical address
 /// (O14), for a sibling link its sibling identifier as a number (apfsck
-/// `read_sibling_link_key`), and for any other type the rest of the key's
+/// `read_sibling_link_key`), for a file data hash its logical address as
+/// a number (card MC12d: as bytes, a hash at 64 KiB came before the one at
+/// 16 KiB, and the checker refused the real image's volume), and for any other type the rest of the key's
 /// bytes.
 pub fn record_order(hashed: bool, a: &[u8], b: &[u8]) -> Ordering {
     let ka = u64_le(a, 0);
@@ -257,7 +376,9 @@ pub fn record_order(hashed: bool, a: &[u8], b: &[u8]) -> Ordering {
             (u32_le(a, 8) >> 10, a.get(12..)).cmp(&(u32_le(b, 8) >> 10, b.get(12..)))
         }
         APFS_TYPE_DIR_REC => a.get(10..).cmp(&b.get(10..)),
-        APFS_TYPE_FILE_EXTENT | APFS_TYPE_SIBLING_LINK => u64_le(a, 8).cmp(&u64_le(b, 8)),
+        APFS_TYPE_FILE_EXTENT | APFS_TYPE_SIBLING_LINK | APFS_TYPE_FILE_INFO => {
+            u64_le(a, 8).cmp(&u64_le(b, 8))
+        }
         _ => a.get(8..).cmp(&b.get(8..)),
     })
 }
@@ -424,6 +545,39 @@ pub(crate) fn write(
         .sum();
     for s in &streams {
         place(a, s, &mut records).map_err(|e| format!("volume {}: {e}", v.name))?;
+        if let Some(seal) = v.seal {
+            records.extend(file_infos(s.id, &s.data, a.block_size, seal.hash));
+        }
+    }
+    // The extent-reference tree counts the file extents wherever they are
+    // kept, so its records are taken before a seal moves them.
+    let derived_refs = match &v.extentref {
+        Some(_) => None,
+        None => Some(
+            extent_refs(&records, a.block_size).map_err(|e| format!("volume {}: {e}", v.name))?,
+        ),
+    };
+    // A sealed volume keeps its file extents in the file extent tree
+    // (page 154): `fext_tree_key_t` is the stream and the logical address,
+    // `fext_tree_val_t` the length and the block.
+    let mut fext = Vec::new();
+    if v.seal.is_some() {
+        let is_extent = |k: &[u8]| {
+            k.len() >= 16 && u64_le(k, 0) >> OBJ_TYPE_SHIFT == u64::from(APFS_TYPE_FILE_EXTENT)
+        };
+        for (k, val) in records
+            .iter()
+            .filter(|(k, val)| is_extent(k) && val.len() >= 16)
+        {
+            let mut key = (u64_le(k, 0) & OBJ_ID_MASK).to_le_bytes().to_vec();
+            key.extend(&k[8..16]);
+            fext.push((key, val[..16].to_vec()));
+        }
+        records.retain(|(k, _)| !is_extent(k));
+        // By the stream and the address as numbers. As bytes, stream 256
+        // came before stream 17: the 13.5 driver then found no extent of
+        // a file (card MC12d, stop S12).
+        fext.sort_by_key(|(k, _)| (u64_le(k, 0), u64_le(k, 8)));
     }
     if let Some((k, _)) = records.iter().find(|(k, _)| {
         u64_le(k, 0) >> OBJ_TYPE_SHIFT == u64::from(APFS_TYPE_DIR_REC)
@@ -454,22 +608,62 @@ pub(crate) fn write(
 
     // The file-system tree, virtual: each node an identifier of its own
     // and a block, mapped in the volume's object map.
-    let mut maps = Vec::new();
+    // The nodes of a sealed volume's tree have no header, which the
+    // object map says of each (OMAP_VAL_NOHEADER); the root's identifier
+    // is taken before the others, which a parent names by their distance
+    // from it (O21), and the integrity metadata's before that.
+    let mut maps: Vec<(u64, u64, u64, u32)> = Vec::new();
+    let sealed_ids = v.seal.map(|seal| (seal, a.oid(), a.oid()));
+    let node_flags = if v.seal.is_some() {
+        OMAP_VAL_NOHEADER
+    } else {
+        0
+    };
     let spec = btree::TreeSpec {
         node_size: a.block_size as usize,
         storage: Storage::Virtual,
         subtype: OBJECT_TYPE_FSTREE,
         fixed: None,
         xid: XID,
+        hashed: sealed_ids.map(|(seal, _, root_oid)| btree::Hashed {
+            root_oid,
+            hash: seal.hash,
+        }),
     };
     let tree = btree::write(&spec, &records, &mut || {
         let oid = a.oid();
         let addr = a.block()?;
-        maps.push((oid, addr));
+        maps.push((oid, XID, addr, node_flags));
         Ok((oid, addr))
     })?;
+    if let Some(last) = maps.last_mut() {
+        // The root is placed last, under the identifier the tree was given.
+        last.0 = tree.root_oid;
+    }
     for n in &tree.nodes {
         a.put_block(n.addr, n.bytes.clone());
+    }
+    // The integrity metadata (page 150): its root hash is the hash of the
+    // root node (O8).
+    let mut sealed = None;
+    if let Some((seal, integrity_oid, _)) = sealed_ids {
+        let root = tree
+            .nodes
+            .last()
+            .ok_or_else(|| format!("volume {}: a tree with no root", v.name))?;
+        let digest = seal.hash.digest(&root.bytes);
+        let addr = a.block()?;
+        let mut b = a.zeroed();
+        header(&mut b, integrity_oid, OBJECT_TYPE_INTEGRITY_META, 0);
+        put32(&mut b, 32, INTEGRITY_META_VERSION);
+        put32(&mut b, 40, hash_type_value(seal.hash));
+        put32(&mut b, 44, ROOT_HASH_AT as u32);
+        b[ROOT_HASH_AT..ROOT_HASH_AT + digest.len()].copy_from_slice(&digest);
+        object::seal_checksum(&mut b);
+        a.put_block(addr, b);
+        maps.push((integrity_oid, XID, addr, 0));
+        let tree = a.physical_tree(OBJECT_TYPE_FEXT_TREE, Some((16, 16)), &fext)?;
+        sealed = Some((integrity_oid, tree.root_oid));
     }
     // A snapshot takes the extent-reference tree the volume had, and the
     // volume a new empty one (page 55, N3); the object map records it in
@@ -480,12 +674,11 @@ pub(crate) fn write(
         None => None,
     };
     let snap_xids: &[u64] = if v.snapshot.is_some() { &[XID] } else { &[] };
-    let omap = a.omap(&maps, 0, snap_xids)?;
-    let mut refs = match &v.extentref {
-        Some(r) => r.clone(),
-        None => {
-            extent_refs(&records, a.block_size).map_err(|e| format!("volume {}: {e}", v.name))?
-        }
+    let omap = a.omap_of(&maps, 0, snap_xids)?;
+    let mut refs = match (&v.extentref, derived_refs) {
+        (Some(r), _) => r.clone(),
+        (None, Some(r)) => r,
+        (None, None) => Vec::new(),
     };
     refs.sort_by(|x, y| record_order(false, &x.0, &y.0));
     let extentref = a.physical_tree(OBJECT_TYPE_BLOCKREFTREE, None, &refs)?;
@@ -540,10 +733,16 @@ pub(crate) fn write(
     header(&mut b, oid, OBJECT_TYPE_FS, 0);
     put32(&mut b, 32, APFS_MAGIC);
     put32(&mut b, 36, index);
-    if v.group.is_some() {
-        put64(&mut b, 40, APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE);
-    }
+    let group_feature = if v.group.is_some() {
+        APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE
+    } else {
+        0
+    };
+    put64(&mut b, 40, v.features | group_feature);
     let mut incompat = 0;
+    if v.seal.is_some() {
+        incompat |= APFS_INCOMPAT_SEALED_VOLUME;
+    }
     if v.case_insensitive {
         incompat |= APFS_INCOMPAT_CASE_INSENSITIVE;
     }
@@ -577,6 +776,11 @@ pub(crate) fn write(
     put16(&mut b, 964, v.role);
     if let Some(g) = v.group {
         b[1008..1024].copy_from_slice(&g);
+    }
+    if let Some((integrity_oid, fext_root)) = sealed {
+        put64(&mut b, INTEGRITY_META_OID_AT, integrity_oid);
+        put64(&mut b, FEXT_TREE_OID_AT, fext_root);
+        put32(&mut b, FEXT_TREE_TYPE_AT, OBJ_PHYSICAL | OBJECT_TYPE_BTREE);
     }
     // The snapshot's copy of the superblock, as of before the snapshot
     // (N1, N3): physical, its identifier its block, no object map,

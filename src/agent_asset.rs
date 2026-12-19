@@ -5,7 +5,9 @@
 //!
 //! Lookup order matches [`crate::guest_asset`]:
 //!  1. `$VMLAB_GUEST_ASSET_DIR/agent/<os>-<arch>/` — explicit override (dev
-//!     builds point it at `guest/dist/`).
+//!     builds point it at `guest/dist/`; on the build host the agents the
+//!     merge bar builds are under `$VMLAB_TARGET_ROOT/ci-agent-dist/`, in
+//!     the same layout).
 //!  2. `/usr/share/vmlab/guest/agent/<os>-<arch>/` — system-wide install.
 //!  3. `~/.local/share/vmlab/guest/agent/<os>-<arch>/` — the per-user data
 //!     dir ([`crate::paths::data_dir`]).
