@@ -911,6 +911,15 @@ pub const FILLS: &[Fill] = &[
     // the coprocessor's mailbox (stop Y16a of MC7c).
     row("V3aa", SMC_NUB, "pre-loaded", Always, Source::Running),
     row("V3aa", SMC_NUB, "running", Always, Source::Running),
+    // V3ab: the nub of the power manager's coprocessor as iBoot leaves
+    // a coprocessor whose firmware it loaded (card #2802, GPU YC3, stop
+    // G1). The file of the J274 has neither flag. Without `pre-loaded`
+    // RTBuddy never starts the PMP, and the power manager driver keeps its
+    // clients, the GPU's driver among them, waiting for the whole boot.
+    // With `pre-loaded` RTBuddy starts the CPU and boots RTKit; with
+    // `running` as well it waits for a message of the coprocessor that no
+    // text names, and panics. Ours, marked TR: the J293 was not read.
+    row("V3ab", PMP_NUB, "pre-loaded", Always, Source::Running),
     // V3y: the count of stream ids of the DARTs of the two PCIe
     // controllers that the machine does not have (MC6y, card #2776).
     // The 13.5 kernel's DART driver compares `sid-count` of the node with
@@ -1018,6 +1027,8 @@ pub fn segment_ranges(code: (u64, u64), data: (u64, u64)) -> Option<Vec<u8>> {
 
 /// The node of the SMC's nub (V3aa).
 pub const SMC_NUB: &str = "/arm-io/smc/iop-smc-nub";
+/// The nub of the power manager's coprocessor (V3ab, card #2802).
+pub const PMP_NUB: &str = "/arm-io/pmp/iop-pmp-nub";
 
 /// The node of the NVMe coprocessor's nub (V3z).
 pub const ANS_NUB: &str = "/arm-io/ans/iop-ans-nub";
@@ -2214,6 +2225,14 @@ pub mod testing {
         let arm_io = arm_io
             .with(apcie(map::APCIE_CONFIG))
             .with(device_regs("smc", &SMC_REGS, &smc_irqs))
+            // The power manager's coprocessor (card #2802): its mailbox's
+            // lines in the order of the J274's file, a second made-up
+            // `reg` entry.
+            .with(device_regs(
+                "pmp",
+                &[map::PMP, 0x2_3bc6_0000],
+                &[512, 511, 514, 513],
+            ))
             .with(device("made-up0", ABSENT, &[]).bytes("calibration-blob", &placeholder(12)));
         let memory_map = Node::new("memory-map")
             .bytes("DeviceTree", &placeholder(16))

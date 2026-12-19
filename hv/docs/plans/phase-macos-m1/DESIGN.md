@@ -60,6 +60,15 @@ and G10, is assumed from the order in which the card names them.
   copied. Traces of the unmodified guest on our model may be used. No
   disassembly of Apple binaries. A stage that is blocked on that goes back to
   the operator.
+  **The operator's decisions of 2026-12-19 on the questions YQ1 and YQ2 of
+  the section "MC17"** (recorded by card #2802, which needs neither):
+  - **YQ1.** A card may read the decoded instructions of shaders that
+    Apple's compiler made from Apple's shader source, only to find a fault
+    of our translator. This is an exception to MD2. Nothing of it goes into
+    any commit, into a log that leaves helios, or into a report beyond names
+    and counts.
+  - **YQ2.** The output of Apple's compiler for our own shaders may be read
+    as text on helios. It is never committed.
 - **MD3.** RA1: Apple files run unmodified. RA2: vmlab-hv holds and applies
   no patch for an Apple binary. RA3: the model does not run iBoot and enters
   at the kernel, and the vmlab build needs no Apple file.
@@ -364,6 +373,7 @@ DP1 may start it for its breakpoints (MQ11).
   | V3w | The GPU's regions on `/arm-io/sgx`: `-base` and `-size` of `gpu-region`, `gfx-shared-region`, `gfx-shared-l2-region`, `gfx-handoff` and `gfx-data`, of `gfx-data-shared-ro` and `gfx-data-shared-rw`, and of `rtkit-private-vm-region`, and `ttbat-phys-addr-base` | MC17's YA1 and YU2 (the 13.5 file has `sgx` with none of the 17 names), T2 (`hw/uat.py`, `agx/__init__.py`, `kboot_gpu.c`: what three of the regions and the firmware's address space are), T1 "AGX" | Ours, in the form **read on the J293** (card #2765): the five regions are the five `GUAT` entries of V3v in their order, 1, 16, 1, 1 and 69 pages, in RAM that the boot stage takes out of `mem_size`; the two `shared` regions a base and a size of 0; the firmware's address space T1's and T2's value (E), the same on the J293; `ttbat-phys-addr-base` the address of `gpu-region` in 16K pages. Not written: `gptbat-ready`, `perf-state-count`, `perf-state-table-count` and `perf-states` (MS7-REPORT.md "GPU YC2", G5). The GPU's model reads its three regions where the rows name them (`apple::IbootMemory::agx_regions`). |
   | V3x | The segments of the GPU coprocessor's firmware: `segment-names` and `segment-ranges` on `/arm-io/gfx-asc` | MC17's YA1 and YA2 (the 13.5 file has the node with neither), T2 (`src/adt.h`, `struct adt_segment_ranges`) | Ours, in the form **read on the J293** (card #2765): two segments of 19 and 69 pages, the second the region `gfx-data`, each at one physical and remapped address, one after the other from the start of the firmware's address space, the last word 1 and 0. The first is 19 pages of zeros that the boot stage takes out of `mem_size`, in no entry of `pmap-io-ranges`. No Apple firmware runs (KX2, ST6), so both name memory of ours (`macos_tree::segment_ranges`). |
   | V3y | The count and the list of stream ids of the DARTs of the two PCIe controllers that the machine does not have: `sid-count` and `sids` on `/arm-io/dart-apciec0` and `/arm-io/dart-apciec1` | MC6x's W3 and MC6y (a trace: the 13.5 kernel's DART driver compares the count of the node with a count that it takes from the DART and panics where they differ, and its panic names the hardware's count as 16; card #2775 found no register of the DART model that changes that count) | Ours, marked TR: 16 (`macos_tree::STREAM_ID_COUNT`), 4 bytes, written only where the node has the property. No reading of a real M1 stands behind it: the J293 reading (Q36) replaces or confirms it. `sids` of the two nodes becomes the node's own `sids-a0`, where the node has both: with the count alone the driver fails a check of its own on the list (stop Y5 of MC6y), and the file has the list in the form of this count there, beside a `sid-count-a0` that is this count. No byte of the list is in the repo. `sid-count-a0` and `sids-a0` stay as the file has them. It turns no check off (ST5): the kernel's comparison runs and passes. |
+  | V3ab | `pre-loaded` on `/arm-io/pmp/iop-pmp-nub`, the nub of the power manager's coprocessor (PMP) | GPU YC3 (card #2802, stop G1): a trace of blocked threads shows the GPU's driver, the JPEG and ANE drivers and the CLPC sleeping in the 13.5 power manager driver for the whole boot, and RTBuddy of the PMP started but never starting the coprocessor | Ours, marked TR: 1 as a 32-bit integer, where the tree has the nub; the file of the J274 has neither flag, and the J293 was not read. With it RTBuddy starts the PMP's CPU and boots RTKit; with `running` as well it waits for a message of the coprocessor that no text names and panics ("PMP not started"). The machine has the PMP under a kernel collection (`Asc::pmp`, `apple/pmp.rs`), at the first `reg` of the node on the AIC lines 511 to 514 in a row, which V4 checks; the tree lists them as 512, 511, 514, 513. No Apple firmware runs (KX2): the conversation on endpoint 0x20 is ours, from T2's `fw/pmp.py`. |
 
 - **V3q, the decision (Q8 of `MC6-REPORT.md`, answered O2).** On
   2026-12-17 the operator answered Q8 with O2, in the narrowed form that
@@ -2373,10 +2383,15 @@ model (MQ9). The Mac `m1` is not at 13.5 and its USB link does not work
   find a fault of the translator? Recommended: no, as MD2 says. The
   translator reports encodings, and a fault is searched with shaders of
   our own.
+  **Decided 2026-12-19:** yes, as an exception to MD2 and only to find a
+  fault of our translator, with nothing of it in a commit, a log that
+  leaves helios, or a report beyond names and counts (beside MD2).
 - **YQ2. The output of Apple's compiler for our own shaders** (YS2). May
   it be read as text, and may it be committed as test input?
   Recommended: read, yes, on helios, since the program is ours. Commit,
   no: CI writes the encodings from our table.
+  **Decided 2026-12-19:** read as text on helios, yes. Commit, never
+  (beside MD2).
 - **YQ3. File YC1 and YC2 now?** Both are S, YC1 may remove MS7 from the
   path (YU1), and YC2 needs no boot. Recommended: yes.
 

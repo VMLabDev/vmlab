@@ -466,6 +466,15 @@ pub mod map {
     pub const SMC: u64 = 0x2_3e40_0000;
     pub const SMC_IRQ: usize = 400;
     pub const SMC_SRAM: u64 = 0x2_3fe0_0000;
+    /// The power manager's coprocessor (card #2802, GPU YC3, stop G1):
+    /// its ASC at the first `reg` of `/arm-io/pmp` in the J274's tree of
+    /// 13.5, with its mailbox at +0x8000, on AIC IRQs 511 to 514. The tree
+    /// lists the four as 512, 511, 514, 513; the 13.5 kernel boots RTKit
+    /// with them in a row from the lowest, in the mailbox's order of
+    /// `mailbox.rs`, and polls the receive control without end with them
+    /// in the tree's order (mark TR). Only under a macOS kernel collection.
+    pub const PMP: u64 = 0x2_3bc0_0000;
+    pub const PMP_MBOX_IRQ: usize = 511;
     /// The ANS2 of card Z11 (K5): the ASC of its coprocessor
     /// (`nvme@27bcc0000`'s `ans`, with `mbox@277408000` at +0x8000), its
     /// NVMe block, and their interrupts: the four of the mailbox and the
@@ -2840,6 +2849,12 @@ pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
             &[],
         ));
     }
+    if matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
+        // The PMP's ASC and its mailbox's four interrupts (card #2802).
+        let mut pmp = node("/arm-io/pmp".into(), &[(0, map::PMP)], &[]);
+        pmp.among.extend(among(map::PMP_MBOX_IRQ, 4));
+        expects.push(pmp);
+    }
     if desc.disks.iter().any(|disk| disk.bus == DiskBus::AppleNvme) {
         // m1n1 reads the ASC at the first `reg` of `ans` and the NVMe
         // block at its fourth (`src/nvme.c`), and the SART at the first of
@@ -4435,6 +4450,23 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let smc = Arc::new(Mutex::new(smc));
     place(map::SMC, asc::SIZE, smc.clone())?;
     files.push(smc.clone());
+    // The power manager's coprocessor under a macOS kernel collection
+    // (card #2802, GPU YC3, stop G1): the 13.5 kernel's power manager
+    // driver waits for it before it serves the GPU's driver. RTKit's
+    // buffers sit behind `dart-pmp`, which the model does not walk, so
+    // the coprocessor writes none of them (its system log is lost).
+    if matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
+        let mut pmp = Asc::pmp(
+            format!("apple/pmp@{:x}", map::PMP),
+            Arc::new(|_, _: &[u8]| false),
+        );
+        pmp.mailbox().set_irqs(std::array::from_fn(|n| {
+            Aic::irq_line(&aic, map::PMP_MBOX_IRQ + n)
+        }));
+        let pmp = Arc::new(Mutex::new(pmp));
+        place(map::PMP, asc::SIZE, pmp.clone())?;
+        files.push(pmp);
+    }
     // The ANS2 with its SART (card Z11, K4 and K5), when a disk is its
     // namespace. The SART comes first among the files: the coprocessor's
     // DMA asks it.
