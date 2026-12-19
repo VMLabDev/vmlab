@@ -1094,10 +1094,10 @@ pub fn dart_remaps(tree: &Node) -> Vec<(u64, usize)> {
             .and_then(|bytes| bytes.first_chunk::<4>())
             .map(|word| u32::from_le_bytes(*word) as usize)
             .filter(|stream| *stream < dart::STREAMS);
-        if let Some(stream) = stream {
-            if !remaps.contains(&(base, stream)) {
-                remaps.push((base, stream));
-            }
+        if let Some(stream) = stream
+            && !remaps.contains(&(base, stream))
+        {
+            remaps.push((base, stream));
         }
     }
     remaps
