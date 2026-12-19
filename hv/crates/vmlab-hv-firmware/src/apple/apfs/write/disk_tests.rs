@@ -32,7 +32,6 @@ const TIME: u64 = 1_700_000_000_000_000_000;
 /// Two GiB and one MiB: the container has room for four volumes (page 32).
 const DISK: u64 = (2 << 30) + (1 << 20);
 const GROUP: [u8; 16] = *b"group-of-system!";
-const OWN_GROUP: [u8; 16] = *b"composers-group!";
 
 /// A made-up firmlink list of the form FB1 names.
 const FIRMLINKS: &[u8] = b"/Applications\tApplications\n/Library\tLibrary\n/Users\tUsers\n\
@@ -121,7 +120,6 @@ fn uuids() -> Uuids {
         data: [2; 16],
         preboot: [4; 16],
         vm: [3; 16],
-        group: OWN_GROUP,
     }
 }
 
@@ -347,9 +345,12 @@ fn a_disk_composed_from_the_os_images_form_is_accepted_and_reads_back() {
     let d = compose(&inputs(&user, &agent), &mut read).unwrap();
     assert_eq!(d.size(), DISK);
     // The system volume names no group: the data volume is in none, and the
-    // Preboot directory is named by the composer's own (FB12).
+    // Preboot directory is named by the system volume's identifier, which
+    // the boot stage names in `apfs-preboot-uuid` (FB12; card MC12e, stop
+    // S13a).
     assert_eq!(d.data_group, None);
-    assert_eq!(d.preboot_group, OWN_GROUP);
+    assert_eq!(d.preboot_group, [1; 16]);
+    assert_eq!(d.preboot_group, d.system.uuid);
     assert_eq!(d.firmlinks, parse_firmlinks(FIRMLINKS).unwrap());
     reads_back(&d, &d, &user, &agent);
 
@@ -569,7 +570,10 @@ fn a_container_without_one_system_volume_is_refused() {
 
 #[test]
 fn a_missing_input_is_refused_by_name() {
-    let src = testing::container();
+    let mut src = testing::container();
+    // The made-up volume has an identifier of zeros and names no group:
+    // it gets an identifier, which names the Preboot directory (S13a).
+    src.edit(testing::SYS_SB, |b| b[240..256].copy_from_slice(&[1; 16]));
     let user = user_container(&src).unwrap();
     let agent = agent();
     let files = files();

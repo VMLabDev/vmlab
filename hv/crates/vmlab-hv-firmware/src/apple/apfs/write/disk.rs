@@ -72,9 +72,6 @@ pub struct Uuids {
     pub data: [u8; 16],
     pub preboot: [u8; 16],
     pub vm: [u8; 16],
-    /// The group the Preboot volume's directory is named by when the system
-    /// volume names none (FB12).
-    pub group: [u8; 16],
 }
 
 /// What the disk is made of.
@@ -425,9 +422,11 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
 
     // The data volume joins the group the user's superblock names, and no
     // other (O53); the Preboot volume's directory is named by that group,
-    // or by the composer's own when there is none (FB12).
+    // or by the system volume's own identifier when there is none: that
+    // is the name the loader of the first process opens (FB12; card
+    // MC12e, stop S13a, measured by a boot).
     let data_group = remade.volume.group;
-    let preboot_group = data_group.unwrap_or(inputs.uuids.group);
+    let preboot_group = data_group.unwrap_or(remade.volume.uuid);
     let mut data = data_volume(
         &format!("{}{DATA_SUFFIX}", remade.volume.name),
         inputs.uuids.data,

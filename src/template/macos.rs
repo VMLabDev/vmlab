@@ -584,7 +584,6 @@ fn fresh_uuids() -> disk::Uuids {
         data: rand::random(),
         preboot: rand::random(),
         vm: rand::random(),
-        group: rand::random(),
     }
 }
 
