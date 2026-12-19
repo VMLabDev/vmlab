@@ -637,8 +637,8 @@ YC4 it runs, for each DCP:
 | D100 | 2 | 3 | the AP answers with A374 |
 | A374 vi_set_temperature_hint | 1 | 3 | acked |
 
-It then stops in `rpc_caller_gated` on a link failure of the callee
-(code 0x100010). That build does not count as a fix: a service that never
+It then stops in `rpc_caller_gated` on a link failure of the callee.
+That build does not count as a fix: a service that never
 announces itself is not the protocol.
 
 The mailbox of the scratch run with the full lists, by device, direction, endpoint and

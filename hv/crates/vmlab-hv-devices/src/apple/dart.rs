@@ -354,7 +354,7 @@ impl Dart {
     /// byte of `stream` of the REMAP registers at every power-on, from now
     /// on. The macOS 13.5 kernel compares the REMAP register of a DART
     /// whose node has `remap` with what that property names, and panics
-    /// when they differ ("Unexpected SID 7..4 remap", a trace; mark TR).
+    /// when they differ (a trace; mark TR).
     /// The model still translates each stream through its own registers.
     pub fn set_boot_remaps(&mut self, remaps: &[(usize, usize)]) {
         assert!(

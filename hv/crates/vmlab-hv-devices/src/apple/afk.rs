@@ -370,9 +370,9 @@ impl Afk {
             INIT => {
                 // The INIT of Apple's driver names its protocol version in
                 // the rest of the message, and the driver panics when the
-                // INIT_ACK names another ("Incompatible protocol version",
-                // a trace of the 13.5 kernel; card #2804, mark TR). The DCP
-                // names the AP's: Linux and m1n1 send 0, as before.
+                // INIT_ACK names another (a trace of the 13.5 kernel; card
+                // #2804, mark TR). The DCP names the AP's: Linux and m1n1
+                // send 0, as before.
                 let version = msg & INIT_VERSION;
                 log::debug!("{}: INIT, version {version:#x}", self.name);
                 self.state = AfkState::default();
