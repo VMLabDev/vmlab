@@ -795,6 +795,36 @@ fn surfaces(memory: &Memory) -> DmaRead {
     })
 }
 
+/// Card #2821, stop D16. The record of a completed swap says that the
+/// swap was shown, in the byte after its ID, and in nothing else: with a
+/// 0 there the 13.5 kernel unmaps the surfaces that the display reads.
+#[test]
+fn a_completed_swap_says_that_it_was_shown() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    let id = swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: scanout::SET_BACKGROUND,
+            background: 0xff00_0000,
+            layers: [None; scanout::SURFACES],
+            clear: false,
+        },
+    );
+    // The blank after the one that saw the swap.
+    ap.asc.tick(FRAME / 2);
+    ap.asc.tick(FRAME);
+    let got = poll(&mut ap.asc);
+    assert_eq!(got.len(), 1);
+    let (tag, input) = async_callback(&mut ap, got[0].1);
+    assert_eq!(tag, "D589");
+    assert_eq!(u32::from_le_bytes(input[..4].try_into().unwrap()), id);
+    assert_eq!(scanout::COMPLETE_SHOWN, 4, "the byte after the swap ID");
+    assert_eq!(input[scanout::COMPLETE_SHOWN], 1);
+    assert!(input[scanout::COMPLETE_SHOWN + 1..].iter().all(|b| *b == 0));
+}
+
 /// `A407` and `A408` as `dcp_swap_started` makes them: the swap ID that
 /// `A407` answers goes into the request, which `A408` acks with 0.
 fn swap(ap: &mut Ap, mut swap: scanout::Swap) -> u32 {
@@ -938,6 +968,7 @@ fn a_mode_set_and_two_swaps_change_the_frame_and_complete_at_the_blanks() {
     assert_eq!(tag, "D589");
     assert_eq!(input.len(), scanout::COMPLETE_SIZE);
     assert_eq!(u32::from_le_bytes(input[..4].try_into().unwrap()), first);
+    assert_eq!(input[scanout::COMPLETE_SHOWN], 1, "the swap was shown");
     ap.asc.tick(2 * FRAME + 1);
     assert_eq!(poll(&mut ap.asc), vec![], "one D589 waits for its ack");
     send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));

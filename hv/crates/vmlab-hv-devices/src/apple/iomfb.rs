@@ -1572,6 +1572,7 @@ impl Iomfb {
         self.state.blank = Some((now / frame + 1) * frame);
         let mut input = vec![0; scanout::COMPLETE_SIZE];
         input[..4].copy_from_slice(&id.to_le_bytes());
+        input[scanout::COMPLETE_SHOWN] = 1;
         let mut callback = Outgoing::new(Callback::SwapComplete, input, 0);
         if self.lead.given() {
             callback = lead::sized(callback);
