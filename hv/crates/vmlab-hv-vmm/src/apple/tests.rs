@@ -1769,6 +1769,7 @@ fn the_xhci_of_a_type_c_port_under_macos_walks_stream_1_of_its_second_dart() {
         None,
         UsbInput::default(),
         true,
+        None,
     )
     .unwrap();
     let write = |device: &Arc<Mutex<dyn BusDevice>>, offset: u64, value: u32| {
@@ -1872,7 +1873,7 @@ fn a_type_c_port_under_macos_holds_its_devices_in_usb2_root_port_1() {
         tablet: true,
     };
     let port =
-        |nic, input, macos| usb_port(&assembled.ram, &apple.aic, 0, nic, input, macos).unwrap();
+        |nic, input, macos| usb_port(&assembled.ram, &apple.aic, 0, nic, input, macos, None).unwrap();
     let read = |parts: &UsbPort, offset: u64| {
         let mut word = [0u8; 4];
         parts.dwc3.lock().read(offset, &mut word);
