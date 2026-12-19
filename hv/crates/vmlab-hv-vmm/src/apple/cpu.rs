@@ -359,7 +359,22 @@ pub const ICH_VTR: u16 = row(4, 12, 11, 1);
 /// and panicked on the page's frozen value (`MS1-REPORT.md`, MS1b); the
 /// operator's answer to Q4 (O1). The row of the page keeps its place in
 /// [`super::rows::M1_ROWS`], and its stored value is never read.
+///
+/// At EL0 it reads too, under the bit that opens `CNTVCT_EL0` to EL0:
+/// EL0VCTEN of `CNTKCTL_EL1`, or of `CNTHCTL_EL2` in the regime of EL2
+/// (phase macos-m1, card #2780, stop Y11). The published XNU says both
+/// halves: its `mach_absolute_time` for a program reads this encoding
+/// under the name `ACNTVCT_EL0` where the kernel's shared page says
+/// `USER_TIMEBASE_NOSPEC_APPLE` (`libsyscall/wrappers/mach_absolute_time.s`,
+/// `osfmk/arm64/machine_routines.c`: `user_timebase_type`, `HAS_ACNTVCT`),
+/// and the kernel opens the timebase to EL0 with the two counter bits of
+/// `CNTKCTL_EL1` (`fiq_context_init` there). That the alias follows the
+/// bit of the virtual counter is ours (D): no open text gives the alias a
+/// control of its own. With the bit clear the read is undefined, as before.
 pub const CNTVCT_ALIAS: u16 = row(4, 15, 10, 6);
+/// EL0VCTEN of `CNTKCTL_EL1`, and of `CNTHCTL_EL2` in the regime of EL2
+/// as `State::cntkctl` gives it.
+const CNTKCTL_EL0VCTEN: u64 = 1 << 1;
 const VM_TMR_FIQ_ENABLE_V: u64 = 1 << 0;
 const VM_TMR_FIQ_ENABLE_P: u64 = 1 << 1;
 
@@ -959,7 +974,12 @@ impl Cores {
                 "a vendor encoding with no row",
             );
         }
-        if state.context.el == 0 {
+        // EL0 has one of these names: the counter alias, where the kernel
+        // lets EL0 read the virtual counter (see `CNTVCT_ALIAS`).
+        let el0_counter = encoding == CNTVCT_ALIAS
+            && self.model == Model::AppleM1
+            && state.cntkctl() & CNTKCTL_EL0VCTEN != 0;
+        if state.context.el == 0 && !el0_counter {
             return None;
         }
         match encoding {

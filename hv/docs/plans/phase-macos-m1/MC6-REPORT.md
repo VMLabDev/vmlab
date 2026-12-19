@@ -7035,3 +7035,262 @@ on: the commit of this branch. Folders under
 - The J274 device tree of the boot set and the registry of the J293
   (`ioreg`), for the SPMI `interrupts` and `reg` and the `apcie` `reg`
   indexes.
+
+# MC7a: the first program of macOS runs (MS4): its loader switches its memory through SPRR from EL0, and the model had that undefined (Y10), with three more stops behind it (Y11 to Y13); the restore system of the RAM disk now waits for NVRAM and for its storage
+
+Card #2780. Base: `next` at `883650665` (with #2776). **Card #2778 was
+not in `next`** when this card ran, and its worker committed Y9, the
+barrier register of the AES model, on its own branch during this card
+(`5eecda778` of `card-2778`, its review finding F1). So this branch does
+not commit Y9 a second time. Every run of this section is of the tree of
+`card-2778` at `5eecda778` (taken with `git archive` into `b2780` on
+helios) plus this branch's diff: that sum is what `next` holds once both
+branches are merged, and "the real build" below means it, with no
+scratch hook. The four fixes of this branch are in the CPU model and
+need nothing of #2778 to build or to pass their tests.
+
+By V6 and MD10 this section holds names, sizes, counts, offsets, bit and
+field numbers, times and lines of the guest's own output. No Apple
+binary was disassembled or changed (MD2, MD3): the loader's functions
+are named from its own symbol table and from the published source of
+dyld, and what it did is read from our model's trace (addresses, loads,
+register accesses, call numbers). No setting turns a check of the guest
+off (ST5).
+
+## The result in short
+
+- **G1. Y9 passes on the real build.** Run `r1` (the tree of `card-2778`
+  with its Y9 commit, no hook): the wait behind the AES operation is
+  gone, pid 1 starts, and the run ends in the panic of Y10.
+- **G2. Y10 is a fault of our CPU model, not B4.** The RAM disk holds no
+  shared library cache (MU21 below), so the failure of
+  `shared_region_check_np` is the normal case of the first process: the
+  published loader takes it and goes on (`dyld/dyldMain.cpp`,
+  `handleDyldInCache`). The next step of the published `start` makes the
+  loader's allocator writable (`lsl/Allocator.h`, `makeWriteable`), and
+  it does so through TPRO when the kernel put `dyld_hw_tpro` into the
+  strings of the process (`bsd/kern/kern_exec.c`). The 13.5 loader finds
+  that string, loads one byte of the kernel's shared page three times
+  (+0x10c, a field that the published headers do not name), and then
+  reads `SPRR_PERM_EL0` at EL0. The model made every SPRR name undefined
+  at EL0, so pid 1 took an undefined instruction in `start` and the
+  kernel panicked. The trap word that MC6z names for Y10 is the kernel's
+  own panic trap (`TRAP_DEBUGGER` of `osfmk/kern/debug.c`), not a word
+  of the loader.
+- **G3. Four fixes, each with a test** (Y10 to Y13 below): EL0 reaches
+  `SPRR_PERM_EL0`; the counter alias reads at EL0; and under a lock bit
+  of `SPRR_CONFIG_EL1` the permission registers take the two writes that
+  the kernel makes from EL2.
+- **G4. MS4 is reached on the real build.** Runs `r2` (150 s) and `r3`
+  (300 s): the console has `load_init_program: attempting to load
+  /sbin/launchd`, pid 1 runs to the end of the run with no panic and no
+  reset, launchd logs its boot tasks, and it starts more programs:
+  `xpcproxy` and `syslogd` as pid 3 and the restore daemon of the RAM
+  disk as pid 4 (`restored_external`), which sets sysctls, runs two children that exit
+  with status 0 (`/sbin/mount_tmpfs`, a firewall helper) and opens two
+  listening sockets. `MS4-REPORT.md` has the pass line.
+- **G5. The last stop is a wait, Y14, open.** The restore daemon waits
+  for the IOKit resource `IONVRAM` (40 lines in 300 s) and then prints a
+  line that it waits for the NAND service (28 times). The machine of the
+  runs has no disk and no NVRAM. Nothing panics.
+
+## The stops
+
+Times are the last time of the kernel's log at the stop. Y10 is of the
+real build. Y11 to Y13 were found on the scratch build (the same code
+plus hooks that print our model's own events) and each fix was then run
+on the real build.
+
+| Stop | Time | What | Cause | Fix |
+|---|---|---|---|---|
+| Y10 | 11.3 s | pid 1 dies by a signal in the loader's `start`, the kernel panics "initproc failed to start" | The loader reads `SPRR_PERM_EL0` at EL0 for its TPRO switch. The model had the name undefined at EL0 | `2009af16e` |
+| Y11 | 9.2 s | pid 1 dies in `mach_absolute_time`, after the first `open` of the loader's `ignite` | The published `mach_absolute_time` of a program reads `ACNTVCT_EL0` (`S3_4_C15_C10_6`) where the kernel's shared page says `USER_TIMEBASE_NOSPEC_APPLE`. The model served that encoding at EL1 and EL2 only | `428b416a2` |
+| Y12 | 11.4 s | after `ignite` returns, a store of the loader takes a permission fault, pid 1 dies | After a wait of the thread the kernel's guarded code writes `SPRR_PERM_EL0` with the TPRO field read-only, then the kernel writes the thread's own value from EL2, not guarded, under the lock bit 4. The model dropped that write | `62a480722`, then `dab4642ba` |
+| Y13 | 11.5 s and on | pid 1 never leaves its loader: `getfsstat64` returns 2 without a buffer and EFAULT with one, 4 million times in 240 s (`FileManager::reloadFSInfos` retries for ever) | The buffer is in the loader's TPRO memory. Around its copy the kernel writes its own permission register from EL2, not guarded, with the field of index 9 read-write, under the lock bit 5: 451,863 writes in 40 s, all dropped by the model | `dab4642ba` |
+| Y14 | to 299 s | the restore daemon waits | `IONVRAM` is not published, and no NAND service: the machine has no NVRAM and no disk | open |
+
+## The design
+
+- **D1. EL0 and `SPRR_PERM_EL0`.** While SPRR is on, EL0 reads and
+  writes the permission register of its own level by that one name: of
+  the EL0 of EL2&0 under `HCR_EL2.TGE`, else of EL1&0. Every other name
+  stays undefined at EL0. Sources: Sven Peter's post "Apple Silicon
+  Hardware Secrets: SPRR and Guarded Exception Levels (GXF)" (a test
+  program writes and reads the register from a plain program on an M1,
+  and the system's JIT function writes it), and the trace of the 13.5
+  loader. Mark TR.
+- **D2. The locks have open fields.** A lock bit of `SPRR_CONFIG_EL1`
+  holds its permission registers against the normal level and EL0, but
+  for the field of index 9 in every register and the field of index 5
+  in those of EL0. The guarded level writes everything, as before.
+  Index 9 is the one that the published pmap calls the XO index used for
+  TPRO mappings (`osfmk/arm/pmap/pmap.c`), and both kernel writes of the
+  trace change that field alone. Index 5 is the field that the JIT
+  function of the post changes. Mark TR for the two writes of the trace,
+  D for the rest.
+- **D3. The counter alias at EL0** follows the bit that opens
+  `CNTVCT_EL0` to EL0 (EL0VCTEN of `CNTKCTL_EL1`, or of `CNTHCTL_EL2`
+  in the regime of EL2). The published kernel sets the two counter bits
+  when its timebase type is not "none" (`osfmk/arm64/machine_routines.c`).
+  That the alias follows the bit of the virtual counter is ours (D).
+- **D4. What the chip does instead of D2's two constants (found last,
+  not built).** m1n1's list names two more registers,
+  `SPRR_UMPRR_EL1` and `SPRR_PMPRR_EL1`, which the model stores without
+  a meaning (`apple/trace_rows.rs`). Scratch run `s12` shows what the
+  kernel writes to them: the first from its guarded code, 3,423 times in
+  60 s, either 0 or one bit among the bits 16 to 19, and the second 8
+  times from EL2, not guarded, with one bit among the same four. Two bits
+  for each SPRR index puts index 9 at the bits 18 and 19. So they read
+  as masks of what a locked permission register lets a write change: the
+  first for the registers of EL0, set for a thread that uses TPRO and
+  cleared for one that does not, the second for the kernel's own. That
+  fits the probe on the J293 (R2) too. Recommended for the next card:
+  move the two registers into the SPRR model (two more words of its
+  snapshot) and take the open bits from them. It replaces the constants
+  of D2 and closes R1.
+
+## What the RAM disk holds (MU21, *measured*: names, counts, sizes)
+
+The payload of the RAM disk is an APFS container that 7-Zip lists on
+helios: about 2,300 files, about 340 MB. `usr/lib/dyld` is about 1 MB
+and `sbin/launchd` about 0.6 MB. There is no shared library cache in
+it: the libraries are single files (`usr/lib/system/libdyld.dylib` and
+the like). Two files have "cryptex" in their names, both libraries
+(`usr/lib/libcryptex_interface.dylib`, `usr/lib/libcryptex_trampoline.dylib`).
+The loader's `ignite` runs, logs through the console and returns, and
+the loader goes on with the libraries of the root. **So MS4 on B6a does
+not measure B4 or MU17**, as BR1 of the design expected: nothing on this
+path attaches an image that is signed for one machine.
+
+## The tests
+
+- `gxf::tests::the_names_reach_the_registers_of_the_level_under_their_conditions`
+  (`vmlab-hv-tcg-aarch64`): EL0 reads and writes `SPRR_PERM_EL0` in both
+  regimes and no other name, not with SPRR off. Under a lock bit a write
+  of every bit from the normal level changes the open fields alone, in
+  the four permission registers, and so does one from EL0. The guarded
+  level still writes everything. All values are made up.
+- `apple::cpu::tests::the_counter_alias_reads_the_machine_counter_with_the_virtual_offset`
+  (`vmlab-hv-vmm`): at EL0 the alias is undefined with the counter bits
+  clear and with the bit of the physical counter alone, reads the count
+  less the offset under EL0VCTEN of `CNTKCTL_EL1`, the whole count in
+  the regime of EL2 under the bit of `CNTHCTL_EL2`, and takes no write.
+
+## The rows (HM4)
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| EL0 reads and writes `SPRR_PERM_EL0` | TR, and the post | none seen |
+| The open field of index 9 under a lock, both kinds of register | TR | a write of another field that the kernel needs: the model drops it silently (R1) |
+| The open field of index 5 of the EL0 registers | E (the post), not run by a guest of ours | a JIT in the guest that fails |
+| The counter alias at EL0 under EL0VCTEN | T3 for the two halves, D for the tie | a kernel that opens the alias another way: an undefined instruction in `mach_absolute_time` |
+
+## Risks
+
+- **R1. A dropped write is silent.** Under a lock the model drops a
+  change of any other field from the normal level. If a later step of
+  the kernel changes another field that way, the stop will look like
+  Y12 or Y13 did: a permission fault or an EFAULT far from the cause.
+  D4 is the way out.
+- **R2. EL0 can change more here than on the chip.** With the lock set
+  a program changes the whole fields of the indexes 5 and 9. On the
+  J293 (macOS 26, a probe of ours, a plain program without TPRO) one
+  bit of the field of index 5 changes and nothing else. The guest's
+  kernel still decides which pages have these indexes.
+- **R3. Speed.** Each write of a permission register makes the model
+  drop its translations. With Y13 fixed the kernel writes its own
+  register twice around every copy to or from the loader's memory. The
+  first process still starts within 12 s of kernel time.
+- **R4. The merge.** This section and MC6z of #2778 are both appended
+  at the end of this file: a merge has a conflict here, and both
+  sections stay, MC6z first.
+- **R5. Linux guests of `j274`** see D1 to D3 too: a Linux program can
+  read `S3_6_C15_C1_5` at EL0 once its kernel turns SPRR on (Linux does
+  not), and the counter alias under EL0VCTEN.
+
+## The runs
+
+All on helios, in `b2780`, the 13.5 boot set, 8 GiB, 8 vCPUs, no NIC,
+no disk, the RAM disk and its trust cache read in place from
+`b2756/set`.
+
+| Run | Build | Result |
+|---|---|---|
+| `r1` | real, the tree of `card-2778` | Y9 passes, the panic of Y10 at 11.3 s |
+| `s1`, `t1`, `s2` | scratch (the exceptions from EL0, the guest trace, the EL0 accesses of SPRR names) | the trap is in `start` behind `__simple_getenv`; three loads of +0x10c of the shared page; one read of `SPRR_PERM_EL0` at EL0 |
+| `s3` | scratch, EL0 access, a log of the writes of vendor registers | the loader goes on to `ignite`; Y11 |
+| `s4`, `s5` | scratch with `2009af16e` and `428b416a2` | Y12, and the order of the writes of the EL0 permission register |
+| `s6` to `s10` | scratch with `62a480722` | no panic to 150 s; Y13: the results of `getfsstat64`, the rights of the two registers at the kernel's faults, the dropped writes |
+| `s11` | scratch with `dab4642ba`, 240 s | launchd, `xpcproxy`, the restore daemon; 3,362 distinct call sites from EL0, with `fork`, `execve` and `posix_spawn` among them; Y14 |
+| `s12` | scratch, the mask registers, 60 s | D4 |
+| `r2` | real with `62a480722`, 150 s | pid 1 runs, no panic: MS4 by the card's line |
+| `r3` | real with `dab4642ba`, 300 s | the lines of G4 and G5, no panic to 299.6 s; 84 distinct AIC lines unmasked (68 at `r1`); vCPUs 0 to 3 run, 4 to 7 stay parked; about 10.5 billion instructions; the watchdog is written last at 8.7 s of host time and does not reset the machine |
+
+The J293 (connection `m1`, macOS 26) was read two times with programs
+of ours, as no public text gives the facts: the byte at +0x10c of the
+shared page (the same as on the model), and which bits of
+`S3_6_C15_C1_5` a plain program can change (R2).
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work, on `883650665`. Both are
+checked again after the last commit, with the result in the card's
+report. The files taken out of the RAM disk for this card (the payload,
+the listing, `usr/lib/dyld` and `sbin/launchd`, read for their symbol
+tables and load commands only) were in `b2780/rd` (mode 0700) and are
+removed after the runs, with the builds. No `vmlab-hv` of the work
+folder runs.
+
+What left helios: vmlab-hv's own log lines, counts, times, names of
+functions of the loader with offsets, call numbers, and lines of the
+guest's console through the filter of #2775. Slips, none in a commit:
+
+- **S1.** The probe on the J293 printed the rights of all sixteen fields
+  of its EL0 permission register into the session, and one scratch
+  summary printed the value that the kernel first wrote to the model's.
+- **S2.** A count of launchd's boot task lines printed those lines
+  whole, with the time stamps of the guest's clock.
+- **S3.** Lines of the restore daemon and of launchd (through the
+  filter) and one address of the first process were printed into the
+  session.
+- **S4.** A worklog entry of the card names the small value of the
+  byte at +0x10c.
+- **S5.** A first try to run `python3` on the J293 asked macOS for its
+  developer tools: a dialog may be open on that Mac's screen. Nothing
+  was installed.
+
+## Questions for the operator (MC7a)
+
+- **Q39. The next card.** Recommended: Y14 together with D4. For Y14:
+  what publishes `IONVRAM` on a real M1 (the NVRAM of the SPI flash and
+  the tree's `nvram-proxy-data`, to be read from the tree and the open
+  drivers), and a disk on the ANS2 model for the NAND service. Whether
+  the restore daemon needs more than those two before it waits for a
+  host is not known.
+- **Q40. How far on B6a.** The restore system expects a host on USB
+  that sends the images (B6c: ST3 by construction). MS4 is proven here.
+  Recommended: go on with B6a only as far as it proves devices that the
+  installed system needs too (NVRAM, the NVMe), and put the rest of the
+  effort on B6b.
+- **Q41. D2 as it stands.** The two constants of D2 are a rule of ours
+  from one trace. Recommended: accept them until the card of D4.
+
+## Sources read (MC7a)
+
+`DESIGN.md` and `MC6-REPORT.md` of this repo, the cards and worklogs of
+#2776 and #2778, `gxf.rs`, `mmu.rs`, `apple/cpu.rs` and
+`docs/guest-trace.md`. T3, the XNU source of `xnu-8796.141.3`, for facts
+only: `bsd/kern/kern_exec.c` (the `dyld_hw_tpro` string),
+`osfmk/arm/pmap/pmap.c` (the comment on the XO index and TPRO),
+`osfmk/arm64/machine_routines.c` and `osfmk/arm/cpu_capabilities.h` (the
+timebase types), `libsyscall/wrappers/mach_absolute_time.s` (the
+encoding of `ACNTVCT_EL0`), `libsyscall/mach/mach_init.c`,
+`libsyscall/custom/errno.c`, `osfmk/kern/debug.c` (the panic trap), and
+`osfmk/arm64/machine_routines_asm.s` (the copy routine). Apple's
+published dyld (`dyld-1066.8`): `dyld/dyldMain.cpp`,
+`dyld/DyldProcessConfig.cpp`, `dyld/DyldDelegates.cpp`,
+`lsl/Allocator.h`, `common/FileManager.cpp`. Apple's published
+libpthread (`src/pthread.c`, the set-up of the first thread). T2, m1n1
+v1.9.9: `src/cpu_regs.h`. T1, the Asahi page "SPRR and GXF". Sven
+Peter's post named in D1. Nothing was copied.
