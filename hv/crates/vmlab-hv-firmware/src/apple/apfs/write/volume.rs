@@ -84,8 +84,8 @@ use super::super::volume::{
     APFS_TYPE_DIR_REC, APFS_TYPE_FILE_EXTENT, APFS_TYPE_FILE_INFO, APFS_TYPE_INODE,
     APFS_TYPE_SIBLING_LINK, APFS_TYPE_SNAP_METADATA, APFS_TYPE_SNAP_NAME, APFS_TYPE_XATTR,
     APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_SYSTEM, APFS_VOLUME_ENUM_SHIFT, HashType, INODE_VAL_LEN,
-    J_FILE_EXTENT_LEN_MASK, MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, S_IFDIR, S_IFLNK,
-    S_IFMT, S_IFREG, drec_name,
+    J_FILE_EXTENT_LEN_MASK, MIN_DOC_ID, MIN_USER_INO_NUM, OBJ_ID_MASK, OBJ_TYPE_SHIFT, S_IFDIR,
+    S_IFLNK, S_IFMT, S_IFREG, drec_name,
 };
 use super::super::volume::{APFS_KIND_NEW, APFS_TYPE_EXTENT, PEXT_KIND_SHIFT, PEXT_LEN_MASK};
 use super::files::{self, FileSpec, Naming};
@@ -773,6 +773,9 @@ pub(crate) fn write(
     put64(&mut b, 304, time);
     put64(&mut b, 312, XID);
     b[704..704 + v.name.len()].copy_from_slice(v.name.as_bytes());
+    // apfs_next_doc_id (O26): no file of the writer has a document
+    // identifier, so the next one is the first.
+    put32(&mut b, 960, MIN_DOC_ID);
     put16(&mut b, 964, v.role);
     if let Some(g) = v.group {
         b[1008..1024].copy_from_slice(&g);

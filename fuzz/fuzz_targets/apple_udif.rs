@@ -13,6 +13,9 @@ mod apfs;
 #[path = "../../hv/crates/vmlab-hv-firmware/src/apple/im4p.rs"]
 mod im4p;
 #[allow(dead_code)]
+#[path = "../../hv/crates/vmlab-hv-firmware/src/apple/lzbitmap.rs"]
+mod lzbitmap;
+#[allow(dead_code)]
 #[path = "../../hv/crates/vmlab-hv-firmware/src/apple/lzfse.rs"]
 mod lzfse;
 #[allow(dead_code)]

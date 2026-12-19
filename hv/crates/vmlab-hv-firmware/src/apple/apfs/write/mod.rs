@@ -73,6 +73,7 @@
 //! Everything else reads as zeros: the writer's [`Image`] holds the
 //! written blocks only.
 
+pub mod added;
 pub mod btree;
 pub mod content;
 pub mod decmpfs_fuzzing;
