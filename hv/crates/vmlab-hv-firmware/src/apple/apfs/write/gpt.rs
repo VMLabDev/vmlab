@@ -41,6 +41,17 @@ pub const APFS_TYPE: [u8; 16] = guid(
     [0xaa, 0x11, 0x00, 0x30, 0x65, 0x43, 0xec, 0xac],
 );
 
+/// The partition type of the iSC container, the small APFS container at
+/// the side of the main one on the disk of an Apple silicon Mac (the
+/// Asahi Linux documentation of the partition layout, and the type's entry
+/// in the tables of gdisk), stored as [`APFS_TYPE`] is.
+pub const ISC_TYPE: [u8; 16] = guid(
+    0x6964_6961,
+    0x6700,
+    0x11aa,
+    [0xaa, 0x11, 0x00, 0x30, 0x65, 0x43, 0xec, 0xac],
+);
+
 pub const ENTRY_COUNT: u32 = 128;
 pub const ENTRY_LEN: u32 = 128;
 pub const HEADER_LEN: u32 = 92;
@@ -116,21 +127,50 @@ fn first_sector(sector: u32, block_size: u32) -> u64 {
     (first_usable * s).next_multiple_of(align) / s
 }
 
+/// A second partition, which [`compose_with`] puts at the end of the
+/// disk: its type, its identifier, its name and what it holds.
+pub struct Second<'a> {
+    pub type_guid: [u8; 16],
+    pub guid: [u8; 16],
+    /// At most 36 UTF-16 units.
+    pub name: &'a str,
+    /// Its size is the partition's: whole sectors and whole blocks.
+    pub content: &'a Image,
+}
+
 /// The room a disk of `size` bytes with sectors of `sector` bytes leaves
 /// for the container of [`compose`]: the bytes from the partition's start
 /// to the last usable sector, in whole blocks of `block_size`.
 pub fn room(sector: u32, size: u64, block_size: u32) -> Result<u64, String> {
+    Ok(layout(sector, size, block_size, 0)?.0)
+}
+
+/// [`room`] on a disk whose end holds a second partition of `second`
+/// bytes ([`compose_with`]).
+pub fn room_with(sector: u32, size: u64, block_size: u32, second: u64) -> Result<u64, String> {
+    Ok(layout(sector, size, block_size, second)?.0)
+}
+
+/// The room of the first partition in bytes, and the byte offset of a
+/// second partition of `second` bytes at the end of the disk: it starts
+/// on a block, and the first partition ends where it starts.
+fn layout(sector: u32, size: u64, block_size: u32, second: u64) -> Result<(u64, u64), String> {
     let s = u64::from(sector);
     let total = size / s;
     let last_usable = total
         .checked_sub(2 + entry_sectors(sector))
         .ok_or_else(|| format!("a disk of {total} sectors"))?;
-    let first = first_sector(sector, block_size);
-    let bytes = (last_usable + 1)
+    let first = first_sector(sector, block_size) * s;
+    let align = u64::from(block_size).max(s);
+    let end = ((last_usable + 1) * s)
+        .checked_sub(second)
+        .ok_or_else(|| format!("a disk of {total} sectors has no room for {second} bytes"))?
+        / align
+        * align;
+    let bytes = end
         .checked_sub(first)
-        .ok_or_else(|| format!("a disk of {total} sectors has no room for a partition"))?
-        * s;
-    Ok(bytes / u64::from(block_size) * u64::from(block_size))
+        .ok_or_else(|| format!("a disk of {total} sectors has no room for a partition"))?;
+    Ok((bytes / u64::from(block_size) * u64::from(block_size), end))
 }
 
 /// A disk with one APFS partition that holds `container`, whose block
@@ -140,6 +180,18 @@ pub fn compose(
     container: &Image,
     block_size: u32,
 ) -> Result<(Image, u64), String> {
+    Ok(compose_with(spec, container, block_size, None)?.0)
+}
+
+/// [`compose`] with a second partition at the end of the disk: the disk,
+/// the byte offset of the container, and that of the second partition's
+/// content (zero without one).
+pub fn compose_with(
+    spec: &DiskSpec,
+    container: &Image,
+    block_size: u32,
+    second: Option<&Second<'_>>,
+) -> Result<((Image, u64), u64), String> {
     let s = u64::from(spec.sector);
     if !(spec.sector == 512 || spec.sector == 4096) {
         return Err(format!("a sector of {} bytes", spec.sector));
@@ -162,7 +214,14 @@ pub fn compose(
         .ok_or_else(|| format!("a disk of {total} sectors"))?;
     let first = first_sector(spec.sector, block_size);
     let last = first + container.size / s - 1;
-    if container.size == 0 || last > last_usable {
+    let second_len = second.map_or(0, |p| p.content.size);
+    if !second_len.is_multiple_of(s) || !second_len.is_multiple_of(u64::from(block_size)) {
+        return Err(format!(
+            "a second partition of {second_len} bytes is not whole sectors and blocks"
+        ));
+    }
+    let (room, second_at) = layout(spec.sector, spec.size, block_size, second_len)?;
+    if container.size == 0 || last > last_usable || container.size > room {
         return Err(format!(
             "a container of {} bytes from sector {first} does not fit a disk of {total} sectors",
             container.size
@@ -176,6 +235,23 @@ pub fn compose(
     put64(&mut entries, 40, last);
     for (i, u) in name.iter().enumerate() {
         put16(&mut entries, 56 + 2 * i, *u);
+    }
+    if let Some(p) = second {
+        let name: Vec<u16> = p.name.encode_utf16().collect();
+        if name.len() > 36 || second_len == 0 {
+            return Err(format!(
+                "a second partition of {second_len} bytes with a name of {} UTF-16 units",
+                name.len()
+            ));
+        }
+        let e = ENTRY_LEN as usize;
+        entries[e..e + 16].copy_from_slice(&p.type_guid);
+        entries[e + 16..e + 32].copy_from_slice(&p.guid);
+        put64(&mut entries, e + 32, second_at / s);
+        put64(&mut entries, e + 40, (second_at + second_len) / s - 1);
+        for (i, u) in name.iter().enumerate() {
+            put16(&mut entries, e + 56 + 2 * i, *u);
+        }
     }
     let entries_crc = crc32(&entries);
     let header = |my: u64, alternate: u64, entries_lba: u64| {
@@ -220,7 +296,12 @@ pub fn compose(
     for (at, bytes) in &container.pieces {
         disk.put(offset + at, bytes.clone());
     }
-    Ok((disk, offset))
+    if let Some(p) = second {
+        for (at, bytes) in &p.content.pieces {
+            disk.put(second_at + at, bytes.clone());
+        }
+    }
+    Ok(((disk, offset), if second.is_some() { second_at } else { 0 }))
 }
 
 fn fail(rule: &str, detail: impl Into<String>) -> String {

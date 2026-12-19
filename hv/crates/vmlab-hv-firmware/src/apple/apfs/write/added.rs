@@ -638,6 +638,12 @@ impl Made for AddedData<'_> {
     }
 }
 
+/// What hashes the plain files of [`hashes`]: from each stream's extents
+/// in the container the files come from (stream to logical offset, block
+/// and count), the file data hash records.
+pub type HashPlain<'a> =
+    dyn FnMut(&BTreeMap<u64, Vec<(u64, u64, u64)>>) -> Result<Vec<Record>, String> + 'a;
+
 /// The file data hashes of the placed files, from their data in the
 /// container they come from: a plain file through `plain`, which hashes
 /// streams by their extents there, a compressed file from its decoded
@@ -645,7 +651,7 @@ impl Made for AddedData<'_> {
 pub fn hashes(
     added: &Added<'_, '_>,
     placed: &Placed,
-    plain: &mut dyn FnMut(&BTreeMap<u64, Vec<(u64, u64, u64)>>) -> Result<Vec<Record>, String>,
+    plain: &mut HashPlain<'_>,
     whole: &mut dyn FnMut(u64, &[u8]) -> Vec<Record>,
 ) -> Result<Vec<Record>, String> {
     let mut from = BTreeMap::new();

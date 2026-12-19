@@ -20,7 +20,9 @@ use super::content::{
     parse_firmlinks, restore_objects,
 };
 use super::disk::{
-    BLOB_HEADER, BLOB_SLOT, DATA_SUFFIX, Disk, Inputs, PREBOOT_NAME, SECTOR, Uuids, VM_NAME,
+    BLOB_HEADER, BLOB_SLOT, DATA_SUFFIX, Disk, ISC_HARDWARE_NAME, ISC_PARTITION_NAME,
+    ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs, IscUuids, PREBOOT_NAME, SECTOR, Uuids,
+    VM_NAME,
     auth_blob, boot_volume, compose, root_hash_member, user_container,
 };
 use super::files::{FileSpec, XattrSpec};
@@ -29,8 +31,9 @@ use super::{ContainerSpec, Image, VolumeSpec, added, reseal, write};
 
 const BS: u32 = 4096;
 const TIME: u64 = 1_700_000_000_000_000_000;
-/// Two GiB and one MiB: the container has room for four volumes (page 32).
-const DISK: u64 = (2 << 30) + (1 << 20);
+/// The iSC container, and two GiB and two MiB: the main container has
+/// room for four volumes (page 32).
+const DISK: u64 = ISC_SIZE + (2 << 30) + (2 << 20);
 const GROUP: [u8; 16] = *b"group-of-system!";
 
 /// A made-up firmlink list of the form FB1 names.
@@ -120,6 +123,13 @@ fn uuids() -> Uuids {
         data: [2; 16],
         preboot: [4; 16],
         vm: [3; 16],
+        isc: IscUuids {
+            partition: [0xa2; 16],
+            container: *b"made-up-isc-cont",
+            preboot: [5; 16],
+            xart: [6; 16],
+            hardware: [7; 16],
+        },
     }
 }
 
@@ -228,9 +238,11 @@ fn by_role(vols: &[Volume], role: u16) -> &Volume {
 /// The disk has one APFS partition, where the composer put the container.
 fn partition<'d>(disk: &'d dyn Source, offset: u64) -> Window<'d, dyn Source + 'd> {
     let parts = gpt::partitions(disk, SECTOR).unwrap();
-    assert_eq!(parts.len(), 1);
+    assert_eq!(parts.len(), 2);
     assert_eq!(parts[0].type_guid, APFS_TYPE);
     assert_eq!(parts[0].offset(SECTOR), offset);
+    assert_eq!(parts[1].type_guid, gpt::ISC_TYPE);
+    assert!(parts[1].first_lba > parts[0].last_lba);
     Window {
         inner: disk,
         offset,
@@ -391,6 +403,57 @@ fn a_disk_composed_from_the_os_images_form_is_accepted_and_reads_back() {
 /// A disk whose Preboot volume holds no root hash file gives a boot stage
 /// the root volume and no authentication, and says which part is missing;
 /// so does a payload too short for a header and a slot.
+/// Card MC12e, stop S15: the guest's mount task at its start mounts the
+/// xART volume of the iSC container and ends the start without it. The
+/// disk has the iSC partition after the main one, and the checker accepts
+/// its container of three empty volumes.
+#[test]
+fn the_disk_has_an_isc_container_with_its_three_volumes() {
+    let os = os_image();
+    let user = user_container(&os).unwrap();
+    let agent = agent();
+    let files = files();
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let d = compose(&inputs(&user, &agent), &mut read).unwrap();
+    let parts = gpt::partitions(&d, SECTOR).unwrap();
+    assert_eq!(parts.len(), 2);
+    let isc = &parts[1];
+    assert_eq!(isc.type_guid, gpt::ISC_TYPE);
+    assert_eq!(isc.guid, [0xa2; 16]);
+    assert_eq!(isc.name, ISC_PARTITION_NAME);
+    assert_eq!(isc.offset(SECTOR), d.isc_offset);
+    assert_eq!(isc.len(SECTOR), ISC_SIZE);
+    assert_eq!(isc.offset(SECTOR) % u64::from(BS), 0);
+    assert!(d.offset + d.container.image.size <= d.isc_offset);
+    let part = Window {
+        inner: &d as &dyn Source,
+        offset: d.isc_offset,
+        len: ISC_SIZE,
+    };
+    let report = check::check(&part);
+    assert!(report.accepted(), "{report}");
+    let c = Container::open(&part).unwrap();
+    assert_eq!(c.sb.uuid, *b"made-up-isc-cont");
+    let vols = volumes(&c);
+    let seen: Vec<(&str, u16)> = vols
+        .iter()
+        .map(|v| (v.sb.volname.as_str(), v.sb.role))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (ISC_PREBOOT_NAME, APFS_VOL_ROLE_PREBOOT),
+            (ISC_XART_NAME, rvolume::APFS_VOL_ROLE_XART),
+            (ISC_HARDWARE_NAME, rvolume::APFS_VOL_ROLE_HARDWARE),
+        ]
+    );
+    // The roles are those of the enumerated form the guest names.
+    assert_eq!(rvolume::APFS_VOL_ROLE_XART, 0x100);
+    assert_eq!(rvolume::APFS_VOL_ROLE_HARDWARE, 0x140);
+    // The boot stage still finds the one container it boots from.
+    boot_volume(&d).unwrap();
+}
+
 #[test]
 fn a_disk_without_a_root_hash_file_names_the_root_and_gives_no_authentication() {
     let os = os_image();
@@ -606,7 +669,7 @@ fn a_missing_input_is_refused_by_name() {
     // A disk too small for the volumes the container must name.
     let mut i = inputs(&user, &agent);
     i.firmlinks = Some(parse_firmlinks(FIRMLINKS).unwrap());
-    i.size = 600 << 20;
+    i.size = ISC_SIZE + (600 << 20);
     let err = compose(&i, &mut |n| Ok(files.get(n).cloned()))
         .err()
         .unwrap();

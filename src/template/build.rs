@@ -2887,7 +2887,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         let (set, bodies) = macos::tests::made_up_restore_image(&root.join("restore.ipsw"));
         let def = def(r#"import <vmlab.wcl>
             template "mac" { arch = "aarch64" version = "1" board = "j274" profile = "macos-m1"
-              disk = 2049MiB source "image" { path = "restore.ipsw" } }"#);
+              disk = 3074MiB source "image" { path = "restore.ipsw" } }"#);
         let store = TemplateStore::new(tmp.path().join("templates"));
         let profiles = crate::profiles::ProfileSet::shipped().unwrap();
         let control = super::BuildControl::default();
@@ -2923,7 +2923,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         .await
         .unwrap();
         assert_eq!(meta.agent_version.as_deref(), Some("made-up"));
-        assert_eq!(meta.disk, Some(2049 << 20));
+        assert_eq!(meta.disk, Some(3074 << 20));
 
         let installed = store.installed("aarch64", "mac", "1").unwrap().unwrap();
         assert!(installed.disk_path.exists());
@@ -2944,7 +2944,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
 
         let file = std::fs::File::open(work.join("macos-disk.img")).unwrap();
         let parts = gpt::partitions(&file, 4096).unwrap();
-        assert_eq!(parts.len(), 1);
+        assert_eq!(parts.len(), 2);
         let part = Window {
             inner: &file,
             offset: parts[0].offset(4096),

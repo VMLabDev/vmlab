@@ -613,6 +613,13 @@ fn fresh_uuids() -> disk::Uuids {
         data: rand::random(),
         preboot: rand::random(),
         vm: rand::random(),
+        isc: disk::IscUuids {
+            partition: rand::random(),
+            container: rand::random(),
+            preboot: rand::random(),
+            xart: rand::random(),
+            hardware: rand::random(),
+        },
     }
 }
 
@@ -1388,7 +1395,7 @@ pub(crate) mod tests {
             std::fs::write(&ipsw, made_up_ipsw(&bodies, &set, os, deflate)).unwrap();
             let work = dir.path().join("work");
             std::fs::create_dir_all(&work).unwrap();
-            let size = (2 << 30) + (1 << 20);
+            let size = (3 << 30) + (2 << 20);
             let prepared =
                 prepare_from(&ipsw, &set, OS_MEMBER, None, &agent, size, &work, &|_| {}).unwrap();
 
@@ -1403,7 +1410,7 @@ pub(crate) mod tests {
             let file = File::open(&prepared.disk).unwrap();
             assert_eq!(file.metadata().unwrap().len(), size);
             let parts = gpt::partitions(&file, 4096).unwrap();
-            assert_eq!(parts.len(), 1);
+            assert_eq!(parts.len(), 2);
             let part = Window {
                 inner: &file,
                 offset: parts[0].offset(4096),
@@ -1692,7 +1699,7 @@ pub(crate) mod tests {
         let disk = File::open(&prepared.disk).unwrap();
         println!("composed disk: {} bytes", disk.metadata().unwrap().len());
         let parts = gpt::partitions(&disk, 4096).unwrap();
-        assert_eq!(parts.len(), 1);
+        assert_eq!(parts.len(), 2);
         let part = Window {
             inner: &disk,
             offset: parts[0].offset(4096),

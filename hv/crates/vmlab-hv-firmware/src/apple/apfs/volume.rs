@@ -33,6 +33,11 @@ pub const APFS_VOL_ROLE_PREBOOT: u16 = 0x0010;
 pub const APFS_VOL_ROLE_INSTALLER: u16 = 0x0020;
 /// `APFS_VOL_ROLE_DATA`, the first role of the enumerated form (page 63).
 pub const APFS_VOL_ROLE_DATA: u16 = 1 << APFS_VOLUME_ENUM_SHIFT;
+/// `APFS_VOL_ROLE_XART` and `APFS_VOL_ROLE_HARDWARE` of the enumerated
+/// form (page 63): the two volumes of the iSC container that hold the
+/// secure storage of the machine and its hardware settings.
+pub const APFS_VOL_ROLE_XART: u16 = 4 << APFS_VOLUME_ENUM_SHIFT;
+pub const APFS_VOL_ROLE_HARDWARE: u16 = 5 << APFS_VOLUME_ENUM_SHIFT;
 /// `APFS_FS_UNENCRYPTED` (page 61).
 pub const APFS_FS_UNENCRYPTED: u64 = 0x1;
 pub const APFS_VOLUME_ENUM_SHIFT: u16 = 6;
