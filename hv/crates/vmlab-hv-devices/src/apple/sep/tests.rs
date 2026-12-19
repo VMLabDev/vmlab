@@ -1,14 +1,34 @@
-//! The SEP's block of card #2723 on made-up messages: the request of the
-//! trace (MC6g F2), and messages that no trace shows.
+//! The SEP's block on made-up messages (P3): the request of the trace of
+//! card #2723 (MC6g F2), the boot conversation and the discovery of the
+//! open texts (card #2814; the types and the order are those of T2's
+//! `SEP.boot` and T4's `start`, the pages are made up), and messages that
+//! no text names.
 
 use super::*;
+use std::sync::Mutex;
 
 const M: u64 = MAILBOX;
+
+#[derive(Default)]
+struct Line(Mutex<bool>);
+
+impl IrqLine for Line {
+    fn set_level(&self, high: bool) {
+        *self.0.lock().unwrap() = high;
+    }
+}
 
 fn read32(sep: &mut Sep, offset: u64) -> u32 {
     let mut data = [0; 4];
     sep.read(offset, &mut data);
     u32::from_le_bytes(data)
+}
+
+/// The flags of a control of the mailbox, without the fill of its queue
+/// (MC12c; card #2814, stop S19).
+fn flags(sep: &mut Sep, control: u64) -> u32 {
+    read32(sep, M + control)
+        & (mailbox::CONTROL_ENABLE | mailbox::CONTROL_FULL | mailbox::CONTROL_EMPTY)
 }
 
 fn read64(sep: &mut Sep, offset: u64) -> u64 {
@@ -38,8 +58,10 @@ fn receive_words(sep: &mut Sep) -> Option<(u64, u64)> {
     let low = u64::from(read32(sep, M + mailbox::I2A_RECV0));
     let high = u64::from(read32(sep, M + mailbox::I2A_RECV0 + 4));
     let low1 = u64::from(read32(sep, M + mailbox::I2A_RECV1));
-    let high1 = u64::from(read32(sep, M + mailbox::I2A_RECV1 + 4));
-    Some((low | high << 32, low1 | high1 << 32))
+    // The high word has the fill of the queues, and its read takes the
+    // message.
+    read32(sep, M + mailbox::I2A_RECV1 + 4);
+    Some((low | high << 32, low1))
 }
 
 fn message(endpoint: u8, tag: u8, kind: u8, param: u8, data: u32) -> SepMessage {
@@ -63,11 +85,11 @@ fn the_fields_of_a_message_are_those_of_the_open_format() {
 fn at_reset_both_queues_say_empty_and_the_enable_bit_is_clear() {
     let mut sep = Sep::new("apple/sep");
     assert_eq!(
-        read32(&mut sep, M + mailbox::A2I_CONTROL),
+        flags(&mut sep, mailbox::A2I_CONTROL),
         mailbox::CONTROL_EMPTY
     );
     assert_eq!(
-        read32(&mut sep, M + mailbox::I2A_CONTROL),
+        flags(&mut sep, mailbox::I2A_CONTROL),
         mailbox::CONTROL_EMPTY
     );
     assert_eq!(receive_words(&mut sep), None);
@@ -86,7 +108,7 @@ fn the_kernel_sets_bit_0_of_the_a2i_control_and_reads_it_back() {
         mailbox::CONTROL_ENABLE | mailbox::CONTROL_EMPTY,
     );
     assert_eq!(
-        read32(&mut sep, M + mailbox::A2I_CONTROL),
+        flags(&mut sep, mailbox::A2I_CONTROL),
         mailbox::CONTROL_ENABLE | mailbox::CONTROL_EMPTY
     );
     // The bit sends nothing and answers nothing.
@@ -95,7 +117,7 @@ fn the_kernel_sets_bit_0_of_the_a2i_control_and_reads_it_back() {
     // A write of the other bits changes nothing.
     write32(&mut sep, M + mailbox::A2I_CONTROL, mailbox::CONTROL_FULL);
     assert_eq!(
-        read32(&mut sep, M + mailbox::A2I_CONTROL),
+        flags(&mut sep, mailbox::A2I_CONTROL),
         mailbox::CONTROL_EMPTY
     );
 }
@@ -117,10 +139,10 @@ fn the_hmac_request_as_four_words_gets_the_one_reply_in_the_same_write() {
     write32(&mut sep, M + mailbox::A2I_SEND1 + 4, 0);
     // The SEP took it: A2I is empty again, and I2A is not.
     assert_eq!(
-        read32(&mut sep, M + mailbox::A2I_CONTROL),
+        flags(&mut sep, mailbox::A2I_CONTROL),
         mailbox::CONTROL_ENABLE | mailbox::CONTROL_EMPTY
     );
-    assert_eq!(read32(&mut sep, M + mailbox::I2A_CONTROL), 0);
+    assert_eq!(flags(&mut sep, mailbox::I2A_CONTROL), 0);
     let (msg0, msg1) = receive_words(&mut sep).unwrap();
     assert_eq!(
         SepMessage::decode(msg0),
@@ -155,52 +177,56 @@ fn the_request_as_two_registers_of_64_bits_gets_the_same_reply() {
     let request = message(ROM_ENDPOINT, 3, ROM_INVALIDATE_HMAC, 0, 0);
     sep.write(M + mailbox::A2I_SEND0, &request.encode().to_le_bytes());
     assert_eq!(
-        read32(&mut sep, M + mailbox::I2A_CONTROL),
+        flags(&mut sep, mailbox::I2A_CONTROL),
         mailbox::CONTROL_EMPTY
     );
     sep.write(M + mailbox::A2I_SEND1, &0u64.to_le_bytes());
-    assert_eq!(read32(&mut sep, M + mailbox::I2A_CONTROL), 0);
+    assert_eq!(flags(&mut sep, mailbox::I2A_CONTROL), 0);
     // And read as two registers: the second takes it.
     assert_eq!(
         SepMessage::decode(read64(&mut sep, M + mailbox::I2A_RECV0)),
         message(ROM_ENDPOINT, 3, ROM_INVALIDATE_HMAC_DONE, 0, 0)
     );
-    assert_eq!(read64(&mut sep, M + mailbox::I2A_RECV1), 0);
+    // The low word of the second half is 0. The high word has the fill.
+    assert_eq!(read64(&mut sep, M + mailbox::I2A_RECV1) as u32, 0);
     assert_eq!(
-        read32(&mut sep, M + mailbox::I2A_CONTROL),
+        flags(&mut sep, mailbox::I2A_CONTROL),
         mailbox::CONTROL_EMPTY
     );
 }
 
 #[test]
-fn every_other_message_is_logged_and_gets_no_reply() {
-    // The ROM's requests of the open texts (get status, boot TZ0, boot
-    // IMG4, get random), another type, the shared memory message, the
-    // discovery endpoint, a service endpoint, and the reply type sent as a
-    // request: none is answered (Q14 = O1).
+fn a_message_that_no_text_explains_is_logged_and_gets_no_reply() {
+    // In the boot ROM: boot IMG4 and the shared memory before boot TZ0,
+    // get random (m1n1 sends it, and the model has no answer to it: it
+    // is in the table for the log), another type, the reply type sent as
+    // a request, the discovery endpoint, service endpoints, and an
+    // endpoint outside the table.
     let others = [
-        message(ROM_ENDPOINT, 0, 2, 0, 0),
-        message(ROM_ENDPOINT, 1, 5, 0, 0),
-        message(ROM_ENDPOINT, 2, 6, 0, 0x8_0000),
+        message(ROM_ENDPOINT, 2, ROM_BOOT_IMG4, 0, 0x8_0000),
+        message(SHMEM_ENDPOINT, 0, SHMEM_SET, 0, 0x9_0000),
         message(ROM_ENDPOINT, 0, 16, 0, 0),
         message(ROM_ENDPOINT, 0, 0x1c, 0, 0),
         message(ROM_ENDPOINT, 0, ROM_INVALIDATE_HMAC_DONE, 0, 0),
-        message(0xfe, 0, 0x18, 0, 0),
-        message(0xfe, 0, ROM_INVALIDATE_HMAC, 0, 0),
-        message(0xfd, 0, 0, 0x10, 0),
+        message(SHMEM_ENDPOINT, 0, ROM_INVALIDATE_HMAC, 0, 0),
+        message(DISCOVERY_ENDPOINT, 0, DISCOVERY_ADVERTISE, 0x10, 0),
         message(0x10, 9, ROM_INVALIDATE_HMAC, 1, 2),
+        message(STAC_ENDPOINT, 0xfc, STAC_PING, 0, 0),
+        message(0x12, 1, 0, 0, 0),
+        message(0x40, 0, 0, 0, 0),
         message(0, 0, 0, 0, 0),
     ];
     let mut sep = Sep::new("apple/sep");
     for (index, other) in others.into_iter().enumerate() {
-        assert_eq!(answer(other), None, "{other:?}");
+        assert_eq!(answer(&mut Boot::default(), other), None, "{other:?}");
         send_words(&mut sep, other.encode(), 0);
         assert_eq!(receive_words(&mut sep), None, "{other:?}");
         assert_eq!(sep.counts(), (0, index as u64 + 1));
         assert_eq!(sep.last_unanswered(), Some(other));
+        assert_eq!(sep.boot(), Boot::default());
         // The SEP took it: A2I never fills with what it does not answer.
         assert_eq!(
-            read32(&mut sep, M + mailbox::A2I_CONTROL),
+            flags(&mut sep, mailbox::A2I_CONTROL),
             mailbox::CONTROL_EMPTY
         );
     }
@@ -212,6 +238,217 @@ fn every_other_message_is_logged_and_gets_no_reply() {
     );
     assert!(receive_words(&mut sep).is_some());
     assert_eq!(sep.counts(), (1, others.len() as u64));
+}
+
+/// Send `request` and read every reply that I2A then holds.
+fn exchange(sep: &mut Sep, request: SepMessage) -> Vec<SepMessage> {
+    send_words(sep, request.encode(), 0);
+    let mut replies = Vec::new();
+    while let Some((msg0, msg1)) = receive_words(sep) {
+        assert_eq!(msg1, 0);
+        replies.push(SepMessage::decode(msg0));
+    }
+    replies
+}
+
+/// The conversation of T2's `SEP.boot` up to the answer to boot IMG4, with
+/// made-up pages. Returns what followed the last request.
+fn boot(sep: &mut Sep) -> Vec<SepMessage> {
+    let rom = |kind, data| message(ROM_ENDPOINT, 0, kind, 0, data);
+    // The status has the stage as its data (stop S20).
+    assert_eq!(
+        exchange(sep, rom(ROM_GET_STATUS, 0)),
+        [rom(ROM_STATUS_OK, STATUS_ROM)]
+    );
+    assert_eq!(
+        exchange(sep, rom(ROM_BOOT_TZ0, 0)),
+        [rom(ROM_BOOT_TZ0_DONE, 0), rom(ROM_BOOT_TZ0_DONE_2, 0)]
+    );
+    assert_eq!(sep.boot().stage, Stage::Tz0);
+    assert_eq!(
+        exchange(sep, rom(ROM_GET_STATUS, 0)),
+        [rom(ROM_STATUS_OK, STATUS_TZ0)]
+    );
+    assert_eq!((STATUS_ROM, STATUS_TZ0), (1, 2));
+    // The firmware's page alone: taken, and nothing said yet.
+    assert_eq!(exchange(sep, rom(ROM_BOOT_IMG4, 0xd_ead0)), []);
+    assert_eq!(sep.boot().stage, Stage::Tz0);
+    exchange(sep, message(SHMEM_ENDPOINT, 0, SHMEM_SET, 0, 0xb_eef0))
+}
+
+#[test]
+fn the_boot_conversation_of_the_open_texts_ends_in_the_seps_system() {
+    let mut sep = Sep::new("apple/sep");
+    let replies = boot(&mut sep);
+    assert_eq!(
+        sep.boot(),
+        Boot {
+            stage: Stage::System,
+            firmware: Some(0xd_ead0),
+            shared_memory: Some(0xb_eef0),
+        }
+    );
+    // The answer to boot IMG4 first, then the discovery.
+    assert_eq!(
+        replies[0],
+        message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4_DONE, 0, 0)
+    );
+    assert_eq!(replies[1..], discovery());
+    // Five requests, each with an answer of ours; none without.
+    assert_eq!(sep.counts(), (5, 0));
+}
+
+#[test]
+fn the_shared_memory_may_come_before_the_firmware() {
+    let mut sep = Sep::new("apple/sep");
+    exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0));
+    assert_eq!(
+        exchange(&mut sep, message(SHMEM_ENDPOINT, 3, SHMEM_SET, 0, 7)),
+        []
+    );
+    let replies = exchange(&mut sep, message(ROM_ENDPOINT, 9, ROM_BOOT_IMG4, 0, 8));
+    // The answer has the tag of the request that completed the pair.
+    assert_eq!(
+        replies[0],
+        message(ROM_ENDPOINT, 9, ROM_BOOT_IMG4_DONE, 0, 0)
+    );
+    assert_eq!(sep.boot().stage, Stage::System);
+    assert_eq!(sep.boot().firmware, Some(8));
+    assert_eq!(sep.boot().shared_memory, Some(7));
+}
+
+/// Card #2814, stop S21: the conversation as the 13.5 kernel leads it on
+/// the model (a trace: the tags, the types and their order; the pages are
+/// those of the trace's form, made up). Get status, boot TZ0, get status,
+/// boot IMG4, then the type 0x14 on the shared memory endpoint, and the
+/// answer to boot IMG4 that the kernel waits for.
+#[test]
+fn the_conversation_of_the_13_5_kernel_ends_in_the_seps_system() {
+    let mut sep = Sep::new("apple/sep");
+    let rom = |kind, data| message(ROM_ENDPOINT, 1, kind, 0, data);
+    assert_eq!(
+        exchange(&mut sep, rom(ROM_GET_STATUS, 0)),
+        [rom(ROM_STATUS_OK, 1)]
+    );
+    assert_eq!(
+        exchange(&mut sep, rom(ROM_BOOT_TZ0, 0)),
+        [rom(ROM_BOOT_TZ0_DONE, 0), rom(ROM_BOOT_TZ0_DONE_2, 0)]
+    );
+    assert_eq!(
+        exchange(&mut sep, rom(ROM_GET_STATUS, 0)),
+        [rom(ROM_STATUS_OK, 2)]
+    );
+    assert_eq!(exchange(&mut sep, rom(ROM_BOOT_IMG4, 0x40)), []);
+    assert_eq!(SHMEM_SET_13, 0x14);
+    let replies = exchange(
+        &mut sep,
+        message(SHMEM_ENDPOINT, 1, SHMEM_SET_13, 0, 0x6000),
+    );
+    assert_eq!(replies[0], rom(ROM_BOOT_IMG4_DONE, 0));
+    assert_eq!(replies[1..], discovery());
+    assert_eq!(
+        sep.boot(),
+        Boot {
+            stage: Stage::System,
+            firmware: Some(0x40),
+            shared_memory: Some(0x6000),
+        }
+    );
+    assert_eq!(sep.counts(), (5, 0));
+}
+
+#[test]
+fn the_discovery_names_each_endpoint_that_has_four_characters() {
+    let named = discovery();
+    // T1's table has 15 endpoints. Seven have a name of four characters
+    // in it: sse, xars, xarm, hibe, pnon, skdl and stac.
+    assert_eq!(ENDPOINTS.len(), 15);
+    assert_eq!(named.len(), 7);
+    for (index, e) in ENDPOINTS.iter().enumerate() {
+        assert!(index == 0 || ENDPOINTS[index - 1].number < e.number);
+        assert_eq!(endpoint_of(e.number), Some(e));
+    }
+    for m in &named {
+        assert_eq!((m.endpoint, m.kind, m.tag), (DISCOVERY_ENDPOINT, 0, 0));
+        // The name as T2's reader takes it: first character in the high
+        // byte of the data.
+        let name: String = (0..4)
+            .rev()
+            .map(|i| char::from((m.data >> (i * 8)) as u8))
+            .collect();
+        let e = endpoint_of(m.param).unwrap();
+        assert_eq!(name.as_bytes(), &e.fourcc.unwrap()[..]);
+    }
+    assert_eq!(named[2].param, 0x13);
+    assert_eq!(named[2].data, u32::from_be_bytes(*b"xarm"));
+    // The boot endpoints and the endpoints T1 only describes are not
+    // named.
+    for number in [0x00, 0x08, 0x0a, 0x0e, 0x12, 0xfd, 0xfe, 0xff] {
+        assert!(named.iter().all(|m| m.param != number), "{number:#x}");
+    }
+}
+
+#[test]
+fn the_log_names_a_message_by_the_table() {
+    assert_eq!(
+        describe(message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0)),
+        "the boot ROM: boot TZ0"
+    );
+    assert_eq!(
+        describe(message(0x13, 1, 0, 0, 0)),
+        "the xART manager: a fetch request"
+    );
+    assert_eq!(
+        describe(message(0x12, 1, 0x40, 0, 0)),
+        "the key store: a type that no text names"
+    );
+    assert_eq!(
+        describe(message(0x33, 0, 0, 0, 0)),
+        "an endpoint that no text names"
+    );
+}
+
+#[test]
+fn in_the_seps_system_the_rom_is_gone_and_a_service_gets_a_log_line() {
+    let mut sep = Sep::new("apple/sep");
+    boot(&mut sep);
+    let (answered, _) = sep.counts();
+    // The requests of the boot ROM, a second firmware, a second shared
+    // memory, and a message to the key store and to the xART manager.
+    let others = [
+        message(ROM_ENDPOINT, 0, ROM_GET_STATUS, 0, 0),
+        message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0),
+        message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4, 0, 1),
+        message(SHMEM_ENDPOINT, 0, SHMEM_SET, 0, 2),
+        message(0x12, 1, 0, 0, 0),
+        message(0x13, 2, 0, 0, 0x100),
+        message(0x00, 1, 2, 0x13, 0),
+    ];
+    for (index, other) in others.into_iter().enumerate() {
+        assert_eq!(exchange(&mut sep, other), [], "{other:?}");
+        assert_eq!(sep.counts(), (answered, index as u64 + 1));
+        assert_eq!(sep.last_unanswered(), Some(other));
+    }
+    assert_eq!(sep.boot().firmware, Some(0xd_ead0));
+    // The ping of the trusted accessory endpoint comes back as it is.
+    let ping = message(STAC_ENDPOINT, 0xfc, STAC_PING, 0, 0);
+    assert_eq!(exchange(&mut sep, ping), [ping]);
+}
+
+#[test]
+fn boot_tz0_is_answered_once() {
+    let mut sep = Sep::new("apple/sep");
+    let tz0 = message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0);
+    assert_eq!(exchange(&mut sep, tz0).len(), 2);
+    assert_eq!(exchange(&mut sep, tz0), []);
+    // A second firmware page in the second stage is not taken either.
+    exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4, 0, 1));
+    assert_eq!(
+        exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4, 0, 2)),
+        []
+    );
+    assert_eq!(sep.boot().firmware, Some(1));
+    assert_eq!(sep.counts(), (2, 2));
 }
 
 #[test]
@@ -274,7 +511,7 @@ fn a_snapshot_keeps_a_reply_that_waits_and_a_half_sent_message() {
     assert_eq!(other.state_id(), "apple/sep");
     other.restore_state(&saved).unwrap();
     assert_eq!(
-        read32(&mut other, M + mailbox::A2I_CONTROL),
+        flags(&mut other, mailbox::A2I_CONTROL),
         mailbox::CONTROL_ENABLE | mailbox::CONTROL_EMPTY
     );
     let (msg0, _) = receive_words(&mut other).unwrap();
@@ -296,27 +533,168 @@ fn a_reset_empties_both_queues_and_clears_the_enable_bit() {
     );
     sep.reset().unwrap();
     assert_eq!(
-        read32(&mut sep, M + mailbox::A2I_CONTROL),
+        flags(&mut sep, mailbox::A2I_CONTROL),
         mailbox::CONTROL_EMPTY
     );
     assert_eq!(receive_words(&mut sep), None);
 }
 
 #[test]
-fn replies_that_the_guest_never_reads_fill_i2a_and_the_next_is_lost() {
+fn replies_that_find_i2a_full_wait_and_follow_as_the_guest_reads() {
     let mut sep = Sep::new("apple/sep");
-    let request = message(ROM_ENDPOINT, 0, ROM_INVALIDATE_HMAC, 0, 0).encode();
-    for _ in 0..mailbox::DEPTH + 1 {
-        send_words(&mut sep, request, 0);
+    let request = |tag| message(ROM_ENDPOINT, tag, ROM_INVALIDATE_HMAC, 0, 0).encode();
+    let sent = mailbox::DEPTH + WAITING + 3;
+    for tag in 0..sent {
+        send_words(&mut sep, request(tag as u8), 0);
     }
+    assert_eq!(flags(&mut sep, mailbox::I2A_CONTROL), mailbox::CONTROL_FULL);
+    assert_eq!(sep.counts(), (sent as u64, 0));
+    // The guest reads what I2A held and what waited, in order. The three
+    // replies past the waiting room are lost.
+    let mut tags = Vec::new();
+    while let Some((msg0, _)) = receive_words(&mut sep) {
+        tags.push(SepMessage::decode(msg0).tag);
+    }
+    let kept: Vec<u8> = (0..(mailbox::DEPTH + WAITING) as u8).collect();
+    assert_eq!(tags, kept);
+}
+
+#[test]
+fn a_snapshot_keeps_the_stage_and_the_replies_that_wait() {
+    let mut sep = Sep::new("apple/sep");
+    boot_unread(&mut sep);
+    // More replies than I2A holds: the ping, 20 times.
+    let ping = message(STAC_ENDPOINT, 0xfc, STAC_PING, 0, 0);
+    for _ in 0..20 {
+        send_words(&mut sep, ping.encode(), 0);
+    }
+    let saved = sep.save_state().unwrap();
+    let mut other = Sep::new("apple/sep");
+    other.restore_state(&saved).unwrap();
+    assert_eq!(other.boot(), sep.boot());
+    assert_eq!(other.boot().stage, Stage::System);
+    let read = |sep: &mut Sep| {
+        let mut all = Vec::new();
+        while let Some((msg0, _)) = receive_words(sep) {
+            all.push(msg0);
+        }
+        all
+    };
+    let all = read(&mut other);
+    // TZ0's two, the IMG4's one, the discovery, and the pings.
+    assert_eq!(all.len(), 3 + discovery().len() + 20);
+    assert_eq!(all, read(&mut sep));
+    // A snapshot from before card #2814 has the mailbox only: the model
+    // is in its boot ROM.
+    let old = br#"{"mailbox":{"a2i":{"messages":[],"msg0":0},"i2a":{"messages":[],"msg0":0}}}"#;
+    other.restore_state(old).unwrap();
+    assert_eq!(other.boot(), Boot::default());
+    assert_eq!(receive_words(&mut other), None);
+}
+
+/// The boot conversation with no read of I2A.
+fn boot_unread(sep: &mut Sep) {
+    for request in [
+        message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0),
+        message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4, 0, 1),
+        message(SHMEM_ENDPOINT, 0, SHMEM_SET, 0, 2),
+    ] {
+        send_words(sep, request.encode(), 0);
+    }
+}
+
+#[test]
+fn a_reset_puts_the_model_back_into_its_boot_rom() {
+    let mut sep = Sep::new("apple/sep");
+    boot(&mut sep);
+    sep.reset().unwrap();
+    assert_eq!(sep.boot(), Boot::default());
+    assert_eq!(receive_words(&mut sep), None);
+    // And it boots again.
+    assert_eq!(boot(&mut sep).len(), 1 + discovery().len());
+}
+
+/// Card #2814, stop S19 (a trace of the 13.5 kernel on the model): in
+/// the boot conversation the kernel sets bit 0 of the I2A control, then
+/// polls that control and takes the answer only when the control has the
+/// count of the queue. The SEP's mailbox has the fill of its queues, as
+/// the mailbox of every ASC has (MC12c, stop S3).
+#[test]
+fn the_i2a_control_keeps_bit_0_and_has_the_count_of_the_replies() {
+    let mut sep = Sep::new("apple/sep");
+    let empty = read32(&mut sep, M + mailbox::I2A_CONTROL);
+    assert_eq!(empty, mailbox::CONTROL_EMPTY);
+    write32(
+        &mut sep,
+        M + mailbox::I2A_CONTROL,
+        empty | mailbox::CONTROL_ENABLE,
+    );
     assert_eq!(
         read32(&mut sep, M + mailbox::I2A_CONTROL),
-        mailbox::CONTROL_FULL
+        mailbox::CONTROL_EMPTY | mailbox::CONTROL_ENABLE
     );
-    assert_eq!(sep.counts(), (mailbox::DEPTH as u64, 0));
-    let mut read = 0;
-    while receive_words(&mut sep).is_some() {
-        read += 1;
-    }
-    assert_eq!(read, mailbox::DEPTH);
+    send_words(
+        &mut sep,
+        message(ROM_ENDPOINT, 1, ROM_BOOT_TZ0, 0, 0).encode(),
+        0,
+    );
+    // Two replies wait: the count is 2, the write pointer 2, and bit 0
+    // stays.
+    let count = |control: u32| control >> mailbox::CONTROL_COUNT_SHIFT & 0xf;
+    let control = read32(&mut sep, M + mailbox::I2A_CONTROL);
+    assert_eq!(count(control), 2);
+    assert_eq!(control >> mailbox::CONTROL_WPTR_SHIFT & 0xf, 2);
+    assert_eq!(control & mailbox::CONTROL_ENABLE, mailbox::CONTROL_ENABLE);
+    assert_eq!(control & mailbox::CONTROL_EMPTY, 0);
+    // The high word of the second half has the count before the read.
+    read64(&mut sep, M + mailbox::I2A_RECV0);
+    let second = read64(&mut sep, M + mailbox::I2A_RECV1);
+    assert_eq!(second as u32, 0);
+    assert_eq!(
+        (second >> 32) as u32 >> mailbox::RECV1_OUTCNT_SHIFT & 0xf,
+        2
+    );
+    assert_eq!(count(read32(&mut sep, M + mailbox::I2A_CONTROL)), 1);
+}
+
+/// Card #2814: the node has four interrupts, and the model drives them as
+/// the mailbox's four. The line of "I2A not empty" is high while a reply
+/// waits for the guest, and the line of "I2A empty" is its opposite.
+#[test]
+fn a_reply_raises_the_line_of_i2a_not_empty_until_the_guest_reads_it() {
+    let mut sep = Sep::new("apple/sep");
+    let lines: [Arc<Line>; 4] = Default::default();
+    sep.set_irqs(lines.clone().map(|line| line as Arc<dyn IrqLine>));
+    let levels = || lines.each_ref().map(|line| *line.0.lock().unwrap());
+    // Both queues empty.
+    assert_eq!(levels(), [true, false, true, false]);
+    // A message with no answer raises nothing.
+    send_words(&mut sep, message(0x12, 0, 0, 0, 0).encode(), 0);
+    assert_eq!(levels(), [true, false, true, false]);
+    send_words(
+        &mut sep,
+        message(ROM_ENDPOINT, 1, ROM_GET_STATUS, 0, 0).encode(),
+        0,
+    );
+    assert_eq!(levels(), [true, false, false, true]);
+    assert!(receive_words(&mut sep).is_some());
+    assert_eq!(levels(), [true, false, true, false]);
+    // Two replies: the line stays high until the second is read.
+    send_words(
+        &mut sep,
+        message(ROM_ENDPOINT, 2, ROM_BOOT_TZ0, 0, 0).encode(),
+        0,
+    );
+    assert!(receive_words(&mut sep).is_some());
+    assert_eq!(levels(), [true, false, false, true]);
+    assert!(receive_words(&mut sep).is_some());
+    assert_eq!(levels(), [true, false, true, false]);
+    // A reset lowers it.
+    send_words(
+        &mut sep,
+        message(ROM_ENDPOINT, 3, ROM_GET_STATUS, 0, 0).encode(),
+        0,
+    );
+    sep.reset().unwrap();
+    assert_eq!(levels(), [true, false, true, false]);
 }

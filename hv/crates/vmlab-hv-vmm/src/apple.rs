@@ -200,6 +200,8 @@
 //! (`vmlab_hv_devices::apple::sep`) at the first range of `/arm-io/sep`:
 //! the mailbox and a boot ROM endpoint that answers one request. V4 checks
 //! the user's tree against its address. Our own tree does not name it.
+//! Card #2814 (MC12g) wires the node's four interrupts to the mailbox and
+//! loads the SEP firmware into the `SEPFW` region as a whole Image4.
 
 pub mod cpu;
 pub mod kernel_collection;
@@ -305,6 +307,10 @@ pub mod map {
     /// tree as MC6g measured it on the filled tree (mark TR), and V4
     /// refuses a user's tree that says another.
     pub const SEP: u64 = 0x2_4240_0000;
+    /// The first of the four interrupts of `/arm-io/sep`, 253 to 256 in
+    /// the J274's tree (MC6g, "The node in the filled tree"): the
+    /// mailbox's four (card #2814, mark D).
+    pub const SEP_IRQ: usize = 253;
     /// The two power manager blocks, `power-management@23b700000` (with
     /// the CPU start block at +0x54000) and `power-management@23d280000`.
     pub const PMGR: u64 = 0x2_3b70_0000;
@@ -3307,6 +3313,12 @@ fn user_tree(
         filled.pending.len(),
         filled.zeroed.len()
     );
+    for (node, reason) in &filled.removed {
+        log::info!(
+            "apple: the device tree's node {node} is taken out of the tree in memory, the file \
+             is not changed (MQ4): {reason}"
+        );
+    }
     for (node, name, card) in &filled.pending {
         log::info!("apple: the device tree's {node} {name} stays as the file has it: {card}");
     }
@@ -4158,9 +4170,14 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let amcc_size = amcc.lock().size();
     place(amcc::M1.aperture_phys_addr, amcc_size, amcc.clone())?;
 
-    // The SEP's block (card #2723, Q14 = O1): the mailbox, and a boot ROM
-    // endpoint that answers the one request of the kernel's lockdown.
-    let sep = Arc::new(Mutex::new(Sep::new("apple/sep")));
+    // The SEP's block (card #2723, Q14 = O1; card #2814, EO2): the mailbox
+    // with its four interrupts, and the model of the boot conversation
+    // and the discovery behind it.
+    let mut sep = Sep::new("apple/sep");
+    sep.set_irqs(std::array::from_fn(|n| {
+        Aic::irq_line(&aic, map::SEP_IRQ + n)
+    }));
+    let sep = Arc::new(Mutex::new(sep));
     place(map::SEP, sep::SIZE, sep.clone())?;
 
     // The power manager with the CPU start block (H6), and its second block.

@@ -1638,10 +1638,44 @@ impl Inputs<'_> {
     }
 }
 
+/// A node that the boot stage takes out of the tree in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Removal {
+    /// The path of the node's parent.
+    pub parent: &'static str,
+    /// The name of the node.
+    pub node: &'static str,
+    /// Why its device is outside the goal line. The boot log has it.
+    pub reason: &'static str,
+}
+
+/// The nodes that [`fill`] takes out of the tree in memory, each with its
+/// reason (the operator's answer MQ4 = O1 of 2026-12-19: a node whose
+/// device is outside the goal line, named here and in the boot log). The
+/// user's file on disk is not changed, and a tree that lacks a node of
+/// this table is left as it is.
+///
+/// The one row is form F-e of `MC6-REPORT.md`, section MC12f, measured
+/// there and in section MC12g by boots: with the node the guest's boot
+/// task of data protection asks the SEP for the storage of the xART
+/// volume, a service that this machine's SEP model does not have, and
+/// stops (S16). Without it the task says that the platform has no xART
+/// and goes on to the boot of the SEP.
+pub const REMOVALS: &[Removal] = &[Removal {
+    parent: "/arm-io/sep/iop-sep-nub",
+    node: "xART",
+    reason: "the SEP model has no xART service: the anti-replay storage of the SEP is no part \
+             of a stage up to the goal line (MS5, the login window), no open text gives the \
+             format of its requests, and the guest has a path of its own for a platform with \
+             no xART",
+}];
+
 /// The tree after the fills, and what they did.
 #[derive(Clone, Debug)]
 pub struct Filled {
     pub tree: Node,
+    /// Each node taken out by [`REMOVALS`]: its path and the reason.
+    pub removed: Vec<(String, &'static str)>,
     /// Each property written: its node, its name and its class.
     pub written: Vec<(String, String, &'static str)>,
     /// Each property that the tree has and a pending row leaves: its node,
@@ -1954,6 +1988,20 @@ pub fn fill(tree: &Foreign, inputs: &Inputs<'_>) -> Result<Filled, String> {
     if root.at("/chosen").is_none() {
         return Err("the device tree has no /chosen".into());
     }
+    // The removals come first, so that no row fills a node that goes.
+    let mut removed = Vec::new();
+    for removal in REMOVALS {
+        let Some(parent) = root.at_mut(removal.parent) else {
+            continue;
+        };
+        let before = parent.children.len();
+        parent
+            .children
+            .retain(|child| child.name() != Some(removal.node));
+        if parent.children.len() != before {
+            removed.push((join(removal.parent, removal.node), removal.reason));
+        }
+    }
     let boot = boot_cpu(&root);
     let mut claimed = BTreeSet::new();
     let mut written = Vec::new();
@@ -2010,6 +2058,7 @@ pub fn fill(tree: &Foreign, inputs: &Inputs<'_>) -> Result<Filled, String> {
     }
     Ok(Filled {
         tree: root,
+        removed,
         written,
         pending,
         zeroed,
