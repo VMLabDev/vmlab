@@ -1231,6 +1231,11 @@ impl Iomfb {
         };
         match call {
             Call::StartSignal => pending = self.boot_callbacks(),
+            // A bool (T2). The 13.5 driver stops its start on a false: its
+            // log says that late_init failed, and it leaves the display
+            // with no framebuffer service (card #2821, stop D12, mark TR).
+            // Linux reads no answer of it.
+            Call::LateInitSignal => put(&mut output, 0, &1u32.to_le_bytes()),
             Call::GetColorRemapMode => {
                 // The mode asked for, and a return of success.
                 let n = input.len().min(4).min(out_len);

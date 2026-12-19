@@ -608,6 +608,21 @@ fn the_0xd3_format_has_its_header_tags_and_alignment() {
     assert_eq!(long[2].input[CHUNK..], [0x00, 0x10, 0, 0, 0x88, 0x03, 0, 0]);
 }
 
+/// Stop D12 of card #2821: `A000` late_init_signal returns a bool (T2,
+/// m1n1 `ipc.py`), and the 13.5 driver ends its start when it is false
+/// (its log line of `start_hardware_boot`). The model answers true, inside
+/// `D120` as the driver calls it, with the argument that Linux sends.
+#[test]
+fn late_init_signal_answers_true() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    ap.push("A401", &[], 4);
+    let message = ap.answer();
+    let _d120 = ap.callback(message);
+    let answer = ap.call("A000", &1u32.to_le_bytes(), 4);
+    assert_eq!(answer, 1u32.to_le_bytes(), "late_init_signal: true");
+}
+
 /// Card #2812, stop D8. The ack of a call names its context and nothing
 /// else, also for a call made inside a callback: the 13.5 driver takes
 /// the bits above the context for the status of its call and fails on any
@@ -637,13 +652,13 @@ fn the_ack_of_a_call_names_its_context_and_nothing_else() {
     assert_eq!(message, ack(CONTEXT_CB));
     assert_eq!(message >> 16, 0, "no offset and no length");
     assert_eq!(ap.peek(0x10, 16), packet[..16], "the call as it was");
-    assert_eq!(ap.peek(0x20, 4), [0; 4], "the output after the input");
+    assert_eq!(ap.peek(0x20, 4), one, "the output after the input");
     assert_eq!(ap.peek(0x60000, 0x100), region, "nothing in the region");
     // The same from Linux's side, which aligns its packets.
     ap.push("A000", &one, 4);
     let message = ap.answer();
     assert_eq!(message, ack(CONTEXT_CB));
-    assert_eq!(ap.ack_of(message, "A000"), vec![0; 4]);
+    assert_eq!(ap.ack_of(message, "A000"), one);
     assert_eq!(ap.peek(0x60000, 0x100), region);
     assert_eq!(ap.asc.iomfb().unwrap().depth(), 1, "A401 stays open");
     // An ack with no callback waiting, and an unknown type, are dropped.
