@@ -2212,7 +2212,7 @@ pub fn assemble(
             vcpu.set_shootdown(shootdown.clone());
         }
         let counter = clock.clone();
-        vcpu.set_counter(Arc::new(move || counter.count()), frequency);
+        vcpu.set_counter(Arc::new(move || counter.anchor()), frequency);
         vcpu.set_timer_lines(timers);
         let cpu_lines = vcpu.lines();
         let _ = lines[0].0.set(cpu_lines.irq);

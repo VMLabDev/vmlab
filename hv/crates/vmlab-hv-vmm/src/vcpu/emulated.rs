@@ -184,8 +184,17 @@ pub trait InstructionWatch: Send + Sync {
     fn ran(&self, instructions: u64);
 }
 
-/// The count of the system counter of a machine now.
-pub type Counter = Arc<dyn Fn() -> u64 + Send + Sync>;
+/// The system counter of a machine as an anchor: its count at an instant
+/// of host time, from which it counts on at the machine's frequency.
+///
+/// Every vCPU of a machine gets the same anchor while the machine's clock
+/// runs, so that each reads the same function of host time. A count and a
+/// host time read one after the other on each vCPU's own thread would put
+/// a vCPU behind the others by as long as its thread was off the host CPU
+/// between the two reads, for the rest of its slice: the kernel of macOS
+/// compares times taken on two CPUs and panics when the later one is the
+/// smaller (phase macos-m1, MC7d, stop Y18).
+pub type Counter = Arc<dyn Fn() -> (u64, std::time::Instant) + Send + Sync>;
 
 impl EmulatedVcpu {
     /// The VM calls this after joining its vCPU workers.
@@ -319,7 +328,12 @@ impl EmulatedVcpu {
 
     fn sync_counter(&mut self) {
         if let Some((counter, frequency)) = &self.counter {
-            self.cpu.clock = Clock::host(counter(), *frequency);
+            let (base, origin) = counter();
+            self.cpu.clock = Clock::Host {
+                origin,
+                base,
+                frequency: *frequency,
+            };
         }
     }
 
