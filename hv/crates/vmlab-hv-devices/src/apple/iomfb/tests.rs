@@ -1253,6 +1253,17 @@ fn the_picture_stays_when_the_client_closes() {
     assert_eq!(ap.asc.iomfb().unwrap().owed(), 0);
     assert!(ap.asc.iomfb().unwrap().powered());
     assert!(shows_the_surface(&ap, &memory));
+
+    // YC9: a snapshot taken after the picture, with the client gone,
+    // restores the picture, and a reset takes it off the display.
+    let saved = ap.asc.save_state().unwrap();
+    let mut fresh = dcp(&ap.memory);
+    assert!(fresh.scanout().unwrap().lock().is_none());
+    fresh.restore_state(&saved).unwrap();
+    ap.asc = fresh;
+    assert!(shows_the_surface(&ap, &memory));
+    crate::Resettable::reset(&mut ap.asc).unwrap();
+    assert!(ap.asc.scanout().unwrap().lock().is_none());
 }
 
 /// DPMS off and on (card Z27, I7). `A472` with 0 makes the display black
