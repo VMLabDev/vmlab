@@ -27,10 +27,13 @@
 //! reversed, the input's length, the output's length), the input, then
 //! room for the output; the next packet of a channel starts at the end of
 //! the last one, aligned to 64 bytes. A call is answered by an ack on its
-//! context with the call's offset; the AP reads the output there. So the
-//! ack of a call that the AP made inside a callback, in the callback
-//! context, carries the packet into the callback region at the same offset
-//! (the AP's reader is `dcp_channel_offset`, its writer `dcp_tx_offset`).
+//! context, which names no offset and no length ([`ack`]): the AP knows
+//! which call it is, the innermost one, and reads the output where it
+//! wrote the call, after the input. That holds for a call that the AP made
+//! inside a callback, in the callback context, too: its packet is in the
+//! AP's region (`dcp_tx_offset`), not in the callback region. Linux aligns
+//! its packets to 64 bytes and the 13.5 driver packs them; the model
+//! takes a call wherever the message says it is.
 //! Calls nest: inside a call the DCP may call back, and inside a callback
 //! the AP may call, up to a depth of 8.
 //!
@@ -217,6 +220,17 @@ pub fn msg(context: u8, length: u32, offset: u16, ack: bool) -> u64 {
         | (u64::from(offset) << 16)
         | (u64::from(length) << 32)
         | if ack { MSG_ACK } else { 0 }
+}
+
+/// The ack of a call or a callback of `context`. It names no offset and no
+/// length: m1n1 acks so and asserts a length of 0 in every ack it traces
+/// (T2, `fw/dcp/dcpep.py` and `hv/trace_dcp.py`), Linux acks so
+/// (`dcpep_ack`), and the 13.5 driver takes the bits above the context of
+/// an ack of the DCP for the status of its call, which fails on any that
+/// is set (card #2812, stop D8; a trace: the code of the failure was the
+/// offset and the length that the model put there, mark TR).
+pub fn ack(context: u8) -> u64 {
+    msg(context, 0, 0, true)
 }
 
 /// `SET_SHMEM` with the bus address of the memory.
@@ -1094,6 +1108,15 @@ impl Iomfb {
                 let context = ((message >> 8) & 0xf) as u8;
                 let offset = ((message >> 16) & 0xffff) as u32;
                 let length = (message >> 32) as u32;
+                log::debug!(
+                    "{}: from the AP: {} on context {context} at {offset:#x}, {length:#x} bytes",
+                    self.name,
+                    if message & MSG_ACK != 0 {
+                        "ack"
+                    } else {
+                        "call"
+                    }
+                );
                 if message & MSG_ACK != 0 {
                     self.acked(rtkit, context);
                 } else {
@@ -1448,22 +1471,21 @@ impl Iomfb {
                 rtkit.send_app(ENDPOINT, message);
                 continue;
             }
+            // The output goes where the AP wrote the call, after its
+            // input, whichever context the call came in: m1n1 reads it
+            // there (`DCPCallChannel.call`), and an ack names no place.
             let frame = self.state.frames.pop().unwrap();
-            let read = channel_offset(frame.context).unwrap();
-            let written = tx_offset(frame.context).unwrap();
-            let at = read + u64::from(frame.offset);
-            if read == written {
-                self.write_at(at + HEADER + frame.input.len() as u64, &frame.output);
-            } else {
-                let mut packet = frame.tag.to_vec();
-                packet.extend_from_slice(&(frame.input.len() as u32).to_le_bytes());
-                packet.extend_from_slice(&(frame.output.len() as u32).to_le_bytes());
-                packet.extend_from_slice(&frame.input);
-                packet.extend_from_slice(&frame.output);
-                self.write_at(at, &packet);
-            }
+            let at = tx_offset(frame.context).unwrap() + u64::from(frame.offset);
+            self.write_at(at + HEADER + frame.input.len() as u64, &frame.output);
             let tag = tag_of(frame.tag);
-            log::debug!("{}: ack {tag} {}", self.name, table::name(&tag));
+            log::debug!(
+                "{}: ack {tag} {} on context {} at {:#x}, {:#x} bytes",
+                self.name,
+                table::name(&tag),
+                frame.context,
+                frame.offset,
+                frame.len()
+            );
             if tag == V13_5.call_tag(Call::StartSignal) {
                 if self.connected {
                     log::info!(
@@ -1475,16 +1497,14 @@ impl Iomfb {
                     log::info!("{}: booted, no display connected", self.name);
                 }
             }
-            rtkit.send_app(
-                ENDPOINT,
-                msg(frame.context, frame.len() as u32, frame.offset as u16, true),
-            );
+            rtkit.send_app(ENDPOINT, ack(frame.context));
         }
     }
 
     /// Where the next packet of the callback region starts: after every
-    /// packet that is open in it, the callbacks waiting for their ack and
-    /// the AP's calls made in the callback context, whose acks go there.
+    /// callback waiting for its ack, and after the end of every call that
+    /// the AP made in the callback context, because Linux counts both in
+    /// one channel (`dcp_push`, `dcpep_handle_cb`).
     fn callback_end(&self) -> u64 {
         self.state
             .frames

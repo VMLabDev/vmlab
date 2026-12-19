@@ -1270,6 +1270,37 @@ fn the_broadcom_function_is_behind_port_2_with_no_cable_when_no_nic_is_described
     assert_eq!(link_and_id(&desc), (true, tg3::VENDOR_DEVICE));
 }
 
+/// Card #2812 (YC7b of MC16, stop D10): PARAMS2 of the DART of each
+/// display subsystem says the lock of CONFIG, and PARAMS2 of the DART of
+/// each DCP does not, as the 13.5 kernel's DART driver wants both when it
+/// powers `dart-disp0` up. None of the four is locked at power-on.
+#[test]
+fn the_dart_of_each_display_subsystem_says_the_lock_of_config() {
+    use vmlab_hv_devices::apple::dart;
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    for (base, lock) in [
+        (map::DISP0_DART, dart::PARAMS2_LOCK),
+        (map::DISPEXT0_DART, dart::PARAMS2_LOCK),
+        (map::DCP_DART, 0),
+        (map::DCPEXT_DART, 0),
+    ] {
+        assert_eq!(
+            read32(base + dart::reg::PARAMS2),
+            dart::PARAMS2_BYPASS | lock,
+            "{base:#x}"
+        );
+        assert_eq!(read32(base + dart::reg::CONFIG) & dart::CONFIG_LOCK, 0);
+    }
+}
+
 /// Card #2804 (YC7 of MC16): the stream that `remap` of a display DART's
 /// node names is mapped to stream 0 in the REMAP registers of that DART
 /// from the power-on, as the 13.5 kernel checks it. The number comes from
