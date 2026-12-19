@@ -141,6 +141,7 @@ rules! {
     SNAP_COUNT = "snap-count", 56, "apfs_num_snapshots counts the snapshot metadata records (N6), and apfs_snap_meta_ext_oid is zero on a volume with none (N8)";
     OMAP_SNAPSHOT = "omap-snapshot", 45, "the container's object map has no snapshot (page 49); a volume's object map with snapshots names a physical snapshot tree of type OBJ_PHYSICAL | OBJECT_TYPE_BTREE and subtype OBJECT_TYPE_OMAP_SNAPSHOT with 8-byte keys and 16-byte values, om_snap_count its keys and om_most_recent_snap the largest; each key is a nonzero transaction not past the checkpoint's, each value's oms_flags defined and oms_pad and oms_oid zero (page 47, N4); each snapshot metadata record has its key there and each key its record (N6)";
     FILE_INFO = "file-info", 157, "a file-info record is of type APFS_FILE_INFO_DATA_HASH with the hash size of the volume's hash type";
+    FILE_DATA_HASH = "file-data-hash", 157, "on a sealed volume the file data hashes of a stream follow each other from logical address zero to the end of its file extents, each over whole blocks, and each holds the hash of the blocks of its range (O9)";
 }
 
 /// A reader's refusal that names the rule it breaks: `[name] detail`.
@@ -277,6 +278,12 @@ struct Checker<'c, 's> {
 /// identifier.
 type Drec = (u64, Vec<u8>, u64, u16, Option<u64>);
 
+/// A file data hash of a stream: its logical address, its length in
+/// bytes and the hash.
+type DataHash = (u64, u64, Vec<u8>);
+/// The file extents of each stream: (logical address, bytes, block).
+type StreamExtents = BTreeMap<u64, Vec<(u64, u64, u64)>>;
+
 /// The data streams of a volume as the checker gathers them from its
 /// records.
 #[derive(Default)]
@@ -287,6 +294,9 @@ struct Streams {
     ids: BTreeMap<u64, u32>,
     /// (inode, stream, size, alloced) of each attribute in a stream.
     xattr: Vec<(u64, u64, u64, u64)>,
+    /// stream -> its file data hashes (logical address, blocks, hash), in
+    /// the tree's order.
+    hashes: BTreeMap<u64, Vec<(u64, u64, Vec<u8>)>>,
     /// A file extent broke FILE_EXTENT: the streams are not judged.
     broken: bool,
 }
@@ -1212,7 +1222,13 @@ impl Checker<'_, '_> {
             .tree(&spec, root.0, root.1)
             .map(|leaves| self.records(v, &what, &leaves, hash));
         if sb.fext_tree_oid != 0 {
-            self.fext(v, &what);
+            // A file extent tree with a refused extent is not judged
+            // against the hashes.
+            if let (Some(extents), true, Some(t), Some(streams)) =
+                (self.fext(v, &what), sealed, hash, streams.as_ref())
+            {
+                self.data_hashes(&what, t, &extents, &streams.hashes);
+            }
         }
         self.extent_refs(v, &what, streams.as_ref());
         self.snapshots(v, &what, omap_snapshots.as_deref());
@@ -1250,7 +1266,85 @@ impl Checker<'_, '_> {
         }
     }
 
-    fn fext(&mut self, v: &Volume, what: &str) {
+    /// The file data hashes of a sealed volume against the data (pages 156
+    /// and 157; O9): of each stream of the file extent tree, the records
+    /// from logical address zero with no gap, to the end of its extents,
+    /// each the hash of the whole blocks of its range.
+    fn data_hashes(
+        &mut self,
+        what: &str,
+        hash: HashType,
+        extents: &BTreeMap<u64, Vec<(u64, u64, u64)>>,
+        hashes: &BTreeMap<u64, Vec<DataHash>>,
+    ) {
+        let c = self.c;
+        let bs = u64::from(c.block_size);
+        if let Some(id) = hashes.keys().find(|id| !extents.contains_key(id)) {
+            self.refuse(
+                &rules::FILE_DATA_HASH,
+                format!("{what}: stream {id} has file data hashes and no file extent"),
+            );
+        }
+        for (id, ext) in extents {
+            let end = ext.iter().map(|(logical, len, _)| logical + len).max();
+            let mut at = 0u64;
+            let mut bad = None;
+            for (logical, blocks, stored) in hashes.get(id).map_or(&[][..], Vec::as_slice) {
+                if *logical != at || *blocks == 0 {
+                    bad = Some(format!(
+                        "a hash of {blocks} blocks at {logical}, after the one that ends at {at}"
+                    ));
+                    break;
+                }
+                // The blocks of the range, through the extents.
+                let to = at + blocks * bs;
+                let mut data = Vec::with_capacity((blocks * bs) as usize);
+                while at < to {
+                    let Some((l, n, phys)) = ext.iter().find(|(l, n, _)| *l <= at && at < l + n)
+                    else {
+                        break;
+                    };
+                    let take = (l + n).min(to) - at;
+                    match c.bytes(phys + (at - l) / bs, take) {
+                        Ok(bytes) => data.extend(bytes),
+                        Err(_) => break,
+                    }
+                    at += take;
+                }
+                if at != to {
+                    bad = Some(format!(
+                        "a hash of {blocks} blocks at {logical} over blocks no extent holds"
+                    ));
+                    break;
+                }
+                if hash.digest(&data) != *stored {
+                    bad = Some(format!(
+                        "the hash of {blocks} blocks at {logical} is not the hash of the data"
+                    ));
+                    break;
+                }
+            }
+            if bad.is_none() && Some(at) != end {
+                bad = Some(format!(
+                    "its hashes end at {at}, its file extents at {}",
+                    end.unwrap_or(0)
+                ));
+            }
+            if let Some(why) = bad {
+                self.refuse(
+                    &rules::FILE_DATA_HASH,
+                    format!("{what}: stream {id}: {why}"),
+                );
+            }
+        }
+    }
+
+    /// The file extent tree: its extents by stream (logical address,
+    /// bytes, block), or `None` when the tree or one of its extents is
+    /// refused.
+    fn fext(&mut self, v: &Volume, what: &str) -> Option<StreamExtents> {
+        let mut found: BTreeMap<u64, Vec<(u64, u64, u64)>> = BTreeMap::new();
+        let mut whole = true;
         let c = self.c;
         let bs = u64::from(c.block_size);
         let storage = Storage::of(v.sb.fext_tree_type).unwrap_or(Storage::Physical);
@@ -1259,7 +1353,7 @@ impl Checker<'_, '_> {
             Ok(r) => r,
             Err(e) => {
                 self.error(&e);
-                return;
+                return None;
             }
         };
         let load = c.loader(storage, omap, Container::node_size(&bytes));
@@ -1273,10 +1367,10 @@ impl Checker<'_, '_> {
             hash: None,
             load: &*load,
         };
-        let Some(leaves) = self.tree(&spec, addr, bytes) else {
-            return;
-        };
+        let leaves = self.tree(&spec, addr, bytes)?;
         for e in leaves {
+            let stream = u64_at(&e.key, 0);
+            let logical = u64_at(&e.key, 8);
             let Some(val) = e.value.filter(|v| v.len() >= 16 && e.key.len() >= 16) else {
                 self.refuse(
                     &rules::FEXT_TREE,
@@ -1286,6 +1380,7 @@ impl Checker<'_, '_> {
                         None::<usize>
                     ),
                 );
+                whole = false;
                 continue;
             };
             let len = u64_at(&val, 0) & volume::J_FILE_EXTENT_LEN_MASK;
@@ -1299,10 +1394,13 @@ impl Checker<'_, '_> {
                     &rules::FEXT_TREE,
                     format!("{what}: an extent of {len} bytes at block {phys}"),
                 );
+                whole = false;
             } else if phys != 0 {
                 self.used.add(phys, len / bs);
+                found.entry(stream).or_default().push((logical, len, phys));
             }
         }
+        whole.then_some(found)
     }
 
     fn records(
@@ -1557,6 +1655,12 @@ impl Checker<'_, '_> {
                             &rules::FILE_INFO,
                             format!("{place}: type {info_type}, hash size {size}"),
                         );
+                    } else {
+                        streams.hashes.entry(id).or_default().push((
+                            u64_at(&e.key, 8) & volume::J_FILE_EXTENT_LEN_MASK,
+                            u64::from(u16_at(value, 0)),
+                            value[3..3 + size].to_vec(),
+                        ));
                     }
                 }
                 _ => {}

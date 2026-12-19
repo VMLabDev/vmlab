@@ -398,9 +398,24 @@ pub fn system_records() -> Vec<(Vec<u8>, Vec<u8>)> {
         drec(2, "link", 17, volume::S_IFLNK, true),
         drec(2, "private-dir", 3, volume::S_IFDIR, true),
         xattr(17, "com.apple.fs.symlink", b"hello.txt\0"),
+        file_data_hash(16, 0, HELLO),
     ];
     sort(&mut r, true);
     r
+}
+
+/// The file data hash of one block of the stream `id` at the logical
+/// byte offset `logical` (pages 156, 157; O9): SHA-256 over the whole
+/// block that holds `data` and zeros.
+pub fn file_data_hash(id: u64, logical: u64, data: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut block = vec![0u8; BS];
+    block[..data.len()].copy_from_slice(data);
+    let mut k = jkey(id, volume::APFS_TYPE_FILE_INFO);
+    k.extend(((1u64 << 56) | logical).to_le_bytes());
+    let mut v = 1u16.to_le_bytes().to_vec();
+    v.push(32);
+    v.extend(HashType::Sha256.digest(&block));
+    (k, v)
 }
 
 /// The records of the Preboot volume: the root, the private directory,
