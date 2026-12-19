@@ -741,6 +741,36 @@ fn a_snapshot_keeps_the_init_data_and_a_reset_stops_the_firmware() {
     );
 }
 
+/// Card YC4 (P3, a made-up ring): the message that Apple's driver of 13.5
+/// sends after `Initialize` is consumed, changes nothing, and is named as
+/// taken, not as a message that the driver does not send.
+#[test]
+fn the_message_after_initialize_is_taken_with_no_effect() {
+    let memory = memory();
+    let mut asc = gpu(&memory);
+    probe(&mut asc, &memory);
+    let before = asc.agx_function().unwrap().state().clone();
+    let wptr = put_device_control(&memory, device_control::AFTER_INITIALIZE);
+    send(
+        &mut asc,
+        EP_DOORBELL,
+        (MSG_TX_DOORBELL << MSG_SHIFT) | DOORBELL_DEVCTRL,
+    );
+    assert_eq!(
+        kread32(&memory, ring_state(DEVICE_CONTROL) + state::READ_PTR),
+        wptr
+    );
+    let firmware = asc.agx_function().unwrap();
+    assert_eq!(firmware.state(), &before);
+    assert!(
+        firmware
+            .logged
+            .iter()
+            .any(|line| line.starts_with("device control 0x1f is taken"))
+    );
+    assert!(!firmware.logged.iter().any(|line| line.contains("does not send")));
+}
+
 /// The table of offsets against the sizes the driver asserts and the
 /// fields whose names give their offset.
 #[test]

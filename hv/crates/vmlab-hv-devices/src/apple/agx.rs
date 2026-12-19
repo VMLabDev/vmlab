@@ -41,7 +41,8 @@
 //! control messages are consumed, so the driver that waits for its read
 //! pointer sees them taken: `Initialize`; `DestroyContext`, which drops
 //! the translations and the queues of the context it names; and
-//! `RecoverChannel`. `GrowTVBAck` is taken with no effect (GX3).
+//! `RecoverChannel`. `GrowTVBAck` is taken with no effect (GX3), and so is
+//! the message that Apple's driver sends after `Initialize` (YC4).
 //!
 //! Card GZ4 adds GP-a step 7, the error conversation (`agx/queue.rs`): the
 //! fault information register of `sgx` ([`FaultRegister`], shared by the
@@ -756,6 +757,9 @@ impl Firmware {
                 }
                 Ok(kind @ device_control::GROW_TVB_ACK) => self.once(format!(
                     "device control {kind:#x} is taken with no effect (GX3)"
+                )),
+                Ok(kind @ device_control::AFTER_INITIALIZE) => self.once(format!(
+                    "device control {kind:#x} is taken with no effect (YC4)"
                 )),
                 Ok(kind) => self.once(format!(
                     "device control {kind:#x}, which the driver does not send"
