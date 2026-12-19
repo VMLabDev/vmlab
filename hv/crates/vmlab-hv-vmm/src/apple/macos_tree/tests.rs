@@ -1746,7 +1746,11 @@ fn the_gpus_operating_points_replace_the_zeros_of_the_file() {
     let tree = with_gpu(made_up_tree());
     let filled = fill(&tree, &inputs()).unwrap();
     let word = |name: &str| {
-        u32::from_le_bytes(property(&filled.tree, SGX, name).try_into().expect("4 bytes"))
+        u32::from_le_bytes(
+            property(&filled.tree, SGX, name)
+                .try_into()
+                .expect("4 bytes"),
+        )
     };
     let points = crate::apple::GPU_PERF_STATES;
     let states = property(&filled.tree, SGX, "perf-states");
@@ -1757,7 +1761,11 @@ fn the_gpus_operating_points_replace_the_zeros_of_the_file() {
     }
     // The first point is the GPU off, and every other one is a state.
     assert_eq!(points[0].0, 0);
-    assert!(points[1..].iter().all(|(freq, volt)| *freq != 0 && *volt != 0));
+    assert!(
+        points[1..]
+            .iter()
+            .all(|(freq, volt)| *freq != 0 && *volt != 0)
+    );
     assert_eq!(word("perf-state-count") as usize, points.len());
     assert_eq!(word(GPU_STATE_COUNT_NAME) as usize, points.len() - 1);
     assert_eq!(word("perf-state-table-count"), 1);
@@ -1766,8 +1774,20 @@ fn the_gpus_operating_points_replace_the_zeros_of_the_file() {
     // G2 where it is past the count, and the fills write no such name.
     const BASE_STATE: u32 = 3;
     assert!(BASE_STATE <= word(GPU_STATE_COUNT_NAME));
-    assert!(filled.tree.at(SGX).unwrap().property("gpu-perf-base-pstate").is_none());
-    for name in ["perf-state-count", "perf-state-table-count", GPU_STATE_COUNT_NAME, "perf-states"] {
+    assert!(
+        filled
+            .tree
+            .at(SGX)
+            .unwrap()
+            .property("gpu-perf-base-pstate")
+            .is_none()
+    );
+    for name in [
+        "perf-state-count",
+        "perf-state-table-count",
+        GPU_STATE_COUNT_NAME,
+        "perf-states",
+    ] {
         assert!(
             filled
                 .written
@@ -1785,9 +1805,19 @@ fn the_gpus_operating_points_replace_the_zeros_of_the_file() {
     let filled = fill(&tree, &bare).unwrap();
     let before = tree.root.at(SGX).unwrap();
     for name in ["perf-state-count", GPU_STATE_COUNT_NAME, "perf-states"] {
-        assert_eq!(property(&filled.tree, SGX, name), before.property(name).unwrap());
+        assert_eq!(
+            property(&filled.tree, SGX, name),
+            before.property(name).unwrap()
+        );
     }
-    assert!(filled.tree.at(SGX).unwrap().property("perf-state-table-count").is_none());
+    assert!(
+        filled
+            .tree
+            .at(SGX)
+            .unwrap()
+            .property("perf-state-table-count")
+            .is_none()
+    );
     assert!(filled.written.iter().all(|(_, _, class)| *class != "V3ac"));
 }
 
