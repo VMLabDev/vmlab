@@ -29,6 +29,7 @@
 //! every block of its file data at its own address with its own bytes,
 //! but a compressed file written as plain data
 //! ([`super::reseal`]; card MC12d, #2787, stops S9 and S11); the data volume with
+//! the data template of the system volume (card MC12j, #2831, stop S25),
 //! the firmlink targets, the agent and its launch description, the Preboot
 //! volume with the boot objects, and the empty VM volume
 //! ([`super::content`]).
@@ -52,8 +53,8 @@ use super::super::volume::{
 use super::super::{Source, Window};
 use super::added::{Added, AddedData, Both, CACHE_DIR, files_of};
 use super::content::{
-    BootObject, Firmlink, RESTORE_DIR, ReadObject, data_volume, preboot_volume, read_firmlinks,
-    vm_volume,
+    BootObject, Firmlink, RESTORE_DIR, ReadObject, data_volume_from, preboot_volume,
+    read_firmlinks, read_template, vm_volume,
 };
 use super::files::FileSpec;
 use super::gpt::{self, APFS_TYPE, DiskSpec};
@@ -480,6 +481,9 @@ pub struct Disk<'s> {
     pub group: [u8; 16],
     /// The firmlinks the data volume was made from.
     pub firmlinks: Vec<Firmlink>,
+    /// How many entries of the system volume's data template the data
+    /// volume holds (FB16); zero for a system volume with none.
+    pub template_entries: usize,
 }
 
 /// The iSC container ([`ISC_SIZE`] bytes in blocks of `block_size`) with
@@ -519,6 +523,7 @@ pub fn isc_container(
             VolumeSpec::new(ISC_HARDWARE_NAME, APFS_VOL_ROLE_HARDWARE, uuids.hardware),
         ],
         time,
+        crypto_sw: false,
     })
 }
 
@@ -577,12 +582,17 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
     let mut remade = remade;
     let group = remade.volume.group.unwrap_or(remade.volume.uuid);
     remade.volume.group = Some(group);
-    let data = data_volume(
+    // The data volume starts as the data template of the system volume
+    // (FB16; card MC12j, stop S25).
+    let template = read_template(&c, system)?;
+    let template_entries = template.len();
+    let data = data_volume_from(
         &format!("{}{DATA_SUFFIX}", remade.volume.name),
         inputs.uuids.data,
         group,
         &firmlinks,
         inputs.agent,
+        template,
     )?;
     let preboot = preboot_volume(
         PREBOOT_NAME,
@@ -609,6 +619,13 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         uuid: inputs.uuids.container,
         volumes: vec![remade.volume, data, preboot, vm],
         time: inputs.time,
+        // The container uses software cryptography (NX_CRYPTO_SW, page
+        // 37): the composer writes no volume with hardware encryption, the
+        // kind the internal storage of a Mac has (page 135), whose keys a
+        // SEP holds (BD5). The 13.5 driver refuses the unencrypted data
+        // volume of a container without the flag (card MC12j, #2831, stop
+        // S23, measured by boots: with the flag alone it mounts it).
+        crypto_sw: true,
     };
     // The container, and the file data of the system volume read from the
     // user's container at the same addresses.
@@ -662,6 +679,7 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         system,
         group,
         firmlinks,
+        template_entries,
     })
 }
 

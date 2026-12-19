@@ -10459,3 +10459,287 @@ chain stops here: the formats wait for the trace of #2815.
 - FIPS 197 and IEEE 1619, for the scratch script's AES-XTS.
 - `MC6-REPORT.md` (MC12c to MC12g) and `DESIGN.md` of this repo.
 - Our model's logs and the guest's console, on helios.
+
+# MC12j: S23 is passed with a container of software cryptography, S25 (the data template) and S26 (room in the B-tree nodes) are fixed, the daemons start. The chain stops at S27, a failed pointer authentication in the kernel, and S24 stays open
+
+Card #2831, 2026-12-19. Base: `next` at `f47158d3b`. Work folder on
+helios: `b2831`. By V6 and MD10 this section holds names, counts,
+sizes, flags and offsets only. No Apple binary was read or patched. The
+scratch disks, the scratch tree edits and the scratch logs of the
+measurements were on helios and are in no commit.
+
+## The result in short
+
+- R1. **S23 is fixed and passed on the real disk** (runs c1, d1). The
+  composed container says that it uses software cryptography
+  (`NX_CRYPTO_SW`). The 13.5 driver then mounts the unencrypted data
+  volume. MU15 is answered. The operator is asked to confirm the
+  judgement that this is a description of our machine and no check
+  turned off (Q1).
+- R2. **S25 is fixed and passed** (run d1): the boot task of the time
+  zone ended the start, because the data volume had no
+  `/var/db/timezone`. The data volume now starts as the data template
+  of the user's system volume.
+- R3. **S26 is fixed and passed** (runs e1 to f1): the APFS driver
+  could not insert a directory entry into a full node of the composed
+  data volume. A B-tree node that the writer makes now keeps the room
+  that a driver inserts into.
+- R4. **The boot now passes the boot tasks, and launchd starts the
+  daemons.** MS5 is not reached.
+- R5. **The chain stops at S27**, in 7 of 8 runs between 40 s and 122 s
+  of host time: the kernel fails a pointer authentication, and the
+  panic that follows fails the same way until both stacks are used up.
+  No panic text is printed. This is a stop of the CPU model under the
+  kernel, not of the composer, the SEP model or a boot task. It is
+  measured (below) and not fixed.
+- R6. **S24 is measured and stays open.** In the one run that lived
+  long enough (e5) the kernel gave up on the SEP's system 65.0 s after
+  the boot conversation, as before. The kernel reads the discovery and
+  sends nothing. What ends its wait is in no open text read (Q2, Q3).
+- R7. The agent of the composed disk did not answer: no run reached a
+  state in which the agent's daemon could be asked.
+
+## The stops
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S23 | The driver refuses an unencrypted data volume | `mount-phase-2`, the APFS driver | 19.4 s (a1) | Fixed, `4565f8627`, passed in c1 and d1 |
+| S25 | The boot task of the time zone exits 2, launchd ends the start | pid 17, `/var/db/timezone` missing | 28.0 s (c1) | Fixed, `0d455d3d1`, passed in d1 |
+| S26 | The driver cannot insert a directory entry: no space in the node, error 28 | the data volume's file system tree, after the daemons start | before 78.4 s (d1) | Fixed, `e3566a857`, passed in e1 to f1 |
+| S27 | A failed pointer authentication in the kernel, then a hang with no text | one vCPU, kernel code, 18 to 57 s after the SEP's boot | 39.9 s to 122.1 s (d1, e1 to e4, e6 to f1) | Open, measured |
+| S24 | The kernel gives up on the SEP's system at stage 1 | 65.0 s after the boot conversation | 86.7 s (e5), 88.7 s (s0) | Open, measured |
+
+Kernel times are not given: the console of these boots carries no
+kernel time stamp on the lines of the stops.
+
+## S23: what demands encryption (task 1 and 2)
+
+- F1. The Apple File System Reference, page 135: hardware encryption is
+  used for the internal storage of a device that supports it, with
+  keys that the SEP holds, and software encryption for every other
+  storage. Page 37: the container flag `NX_CRYPTO_SW` (bit 2 of
+  `nx_flags`, offset 1264 of the container superblock) says that the
+  container uses software cryptography. Pages 107 and 144: in such a
+  container the crypto identifier of an unencrypted extent is the
+  placeholder `CRYPTO_SW_ID`, and no crypto state record stands for it.
+- F2. One property changed on a scratch copy of the composed disk of
+  `next`, the flag alone (run c1): the driver mounts the data volume
+  and the boot goes on to the next boot task. The baseline (a1) stops
+  at S23 at 19.4 s.
+- F3. The rule the form meets: the composer writes no volume with
+  hardware encryption (BD5), since the model has no SEP key store. So
+  the container is of the kind that page 135 calls software
+  encryption, and the flag says so. The volumes stay unencrypted
+  (`APFS_FS_UNENCRYPTED`), which the format allows in such a
+  container. The flag is a statement of the storage's kind, read by
+  the driver to choose the rule for its volumes. It names no check and
+  turns none off. That judgement is the author's (Q1).
+- F4. The k6 form of #2825 was not needed.
+- The design: `ContainerSpec::crypto_sw`. The composer sets it for the
+  main container. Every extent and every data stream it writes there
+  carries `CRYPTO_SW_ID`. A container that keeps a volume as the image
+  holds it refuses the flag by the rule's name, because the kept
+  extents carry their own identifiers. The iSC container stays without
+  the flag: the guest mounts its volumes so. FB15 of
+  `content::FIRST_BOOT` says it.
+
+## S25: the data template
+
+- F5. With S23 passed, the boot task of the time zone exits 2, and
+  launchd ends the start (c1, 28.0 s).
+- F6. Public descriptions of the data volume since macOS 10.15 say
+  that an installer fills a new data volume from the tree
+  `System/Library/Templates/Data` of the system volume. No text of
+  Apple was found for it. On the real system volume the tree has, by
+  counts: 13 entries at its root, 5114 directories, 10836 files (none
+  compressed, none hard-linked), 43 symbolic links, 698113946 bytes of
+  data, a depth of 16, and two names of extended attributes.
+- The design: `content::read_template` reads the tree, with modes,
+  owners, file flags, extended attributes and symbolic links, and the
+  data volume starts as that tree. The firmlink targets and the
+  agent's files come on top. A template entry in the way of the agent
+  is refused by its path. The writer gained symbolic links
+  (`FileSpec::symlink`, the attribute `com.apple.fs.symlink` of page
+  84) and file flags. FB16 says it, FB2, FB3 and FB6 are reworded.
+- Passed in d1: every boot task ends, and daemons start.
+
+## S26: room in the nodes
+
+- F7. Run d1: after the daemons start, the driver logs that it finds
+  no space in a node of the data volume where there should be some
+  (error 28), that the split failed, and that it could not insert a
+  directory entry.
+- F8. The reference, pages 125 to 134: the table of contents of a node
+  grows by `BTREE_TOC_ENTRY_INCREMENT` (8) entries, a node of fixed
+  size records has its whole table from the start, and a driver that
+  inserts on the way down expects a node to have room for one more
+  record of the largest size. The writer packed every node full, with a
+  table of the exact length.
+- The design (`btree.rs`): a tree with a hash of its nodes (a sealed
+  volume) stays packed, since nobody inserts there. A node of variable
+  records gets a table rounded up to 8 entries and keeps the room of
+  one largest key and value free. A node of fixed records has its
+  whole table and is filled to three quarters.
+- Passed: the composed disk of `e3566a857` (466 s, the checker accepts
+  it with 0 violations) shows none of the three lines in eight boots.
+- Seen and not addressed: the driver warns on both containers that the
+  checkpoint data block count is larger than it expects (4 against 2),
+  1 to 9 times a boot. It goes on.
+
+## S27: a failed pointer authentication in the kernel (open)
+
+Measured with a scratch log in the CPU core's exception entry (never
+committed), which names the class, the stack and the low bits of the
+address of the last exceptions of one vCPU. Runs e6 to f1, the same
+sequence in each:
+
+- F9. A user thread makes system calls, the vCPU takes interrupts in
+  kernel code, and then kernel code takes a breakpoint exception whose
+  immediate is 0xc472. XNU 8796.141.3 `osfmk/arm64/sleh.c` names the
+  immediates from 0xc470 as failed pointer authentications, one a key:
+  this one is the key DA.
+- F10. Next the kernel takes the debugger trap of a panic
+  (`osfmk/kern/debug.c`, `TRAP_DEBUGGER`). Then it takes instruction
+  aborts, at level 0 of the translation, on addresses whose low bits
+  are those of kernel functions and whose high bits are not an
+  address: branch targets whose authentication failed. Each abort's
+  handler takes the next one, 5 to 6 deep, until the thread's kernel
+  stack is used up (a write abort under the stack).
+- F11. The vector then goes on on the exception stack
+  (`osfmk/arm64/locore.s`, the check of the kernel stack), and the same
+  kind of read abort repeats there 10 times, 0x630 bytes of stack
+  apart, until that stack is used up too. The vector's check of the
+  exception stack then hangs, as the open source says it does. Seven
+  vCPUs stand at one address, the eighth in that loop.
+- F12. So from one moment on a vCPU runs kernel code in which
+  authentications of data and of code pointers fail, of pointers that
+  were good before. That is what keys that do not match look like. The
+  moment differs by run (18 to 57 s after the SEP's boot), and one run
+  of eight did not meet it in 87 s. The panic of S24 in that run, on
+  another vCPU, printed as it should.
+- F13. Not found: which change of the keys' state comes before the
+  first failure (a thread switch, a return from idle, a return from
+  user code). The next measurement is a log of the writes of the key
+  registers and of the registers that choose the kernel's keys, per
+  vCPU, with the last ones said at the first breakpoint of F9.
+- The DCP stop D12 of #2828 and the GPU wait of #2829 are not the
+  cause: S27 comes with both held off by scratch tree edits (e4, e6 to
+  f1) and with the DCP as `next` has it (e1 to e3).
+
+## S24: what the kernel does after the discovery (task 3, open)
+
+- F14. After the answer to boot IMG4 the kernel reads that answer and
+  the seven discovery messages, and it sends nothing more to the SEP
+  in 65 s. Then it panics: the SEP's system failed to boot at stage 1.
+  At the panic it reads offset 0x8000 of the block once.
+- F15. With added discovery messages of type 1 on a scratch model, the
+  kernel takes their data as four buffer sizes in pages and checks
+  them by assertions that name the limits. With one value for every
+  endpoint each of the four values of T1's list fails an assertion of
+  some endpoint. With 0x1010101 for `hibe` and 0x2020202 for the six
+  others no assertion fails. The kernel still sends nothing, also with
+  the control endpoint named and with an echo of a control message,
+  and S24 comes 65.0 s after the discovery (s8b, s9).
+- F16. T1 (the Asahi text on the SEP) gives the four values and says
+  that they are buffer sizes. It gives no type for that message. The
+  type 1 is named by a driver that is not on this phase's list of
+  sources (Q3). T1, T2 and T4 do not say what a SEP sends, unasked,
+  when its system is up, and the Black Hat 2016 slides name the
+  control endpoint's operations and no such message.
+- Nothing of F15 is committed: the type is from a source that the
+  operator has not allowed, the choice of a size per endpoint is from
+  the kernel's own assertions and from no text, and it does not move
+  the stop.
+
+## The tests
+
+- `data_tests.rs`: a container of software cryptography names the
+  placeholder crypto state. Symbolic links and file flags read back on
+  every volume.
+- `disk_tests.rs`: the composed disk has the flag, unencrypted volumes
+  and the placeholder in every extent. The data volume starts as the
+  data template of the system volume. A template entry in the way of
+  the agent is refused by its path.
+- `tests.rs`: a node keeps the room a driver inserts into (the table's
+  length, the free room, the fill of fixed nodes, packed sealed trees).
+- `src/template/macos.rs`, on the real restore image (helios only):
+  the flag, the template's entries on the data volume, and
+  `private/var/db/timezone`.
+- On helios the APFS tests of `vmlab-hv-firmware`: 175 passed, 0
+  failed, at `e3566a857`.
+
+## The runs
+
+| Run | Disk | Change | End |
+|---|---|---|---|
+| a1 | `next` | none | S23, 19.4 s |
+| c1 | `next`, scratch | the flag alone | S25, 28.0 s |
+| d1 | `0d455d3d1` | none | S26 lines, then S27, 78.4 s |
+| s0 to s9 | `next`, scratch | scratch SEP model, key bag forms of #2825 | S24 and its assertions (F15). s6: a spinlock timeout at 10.8 s, seen once |
+| e1, e2, e3 | `e3566a857` | GPU held off | S27 at 86.4 s, 43.7 s, 76.3 s. e3 ran 200 s: no line after the hang |
+| e4 | same | GPU and DCP held off | S27, 46.3 s |
+| e5 | same | same, scratch log | S24, 86.7 s |
+| e6 to e9, f1 | same | same, scratch log | S27 at 70.8 s, 43.3 s, 122.1 s, 41.3 s, 39.9 s |
+
+## Questions for the operator (MC12j)
+
+- **Q1 (S23).** Confirm that `NX_CRYPTO_SW` on the composed container
+  is a description of our machine (F3) and not a setting of kind ST5.
+  If it is not allowed, the fix `4565f8627` is to be reverted and S23
+  waits for an encrypted data volume (O1 of MC12i).
+- **Q2 (S24).** No open text read says what ends the kernel's wait for
+  the SEP's system. Options: O1, a card that measures it further on
+  the scratch model (which register or message the kernel polls in the
+  65 s, by a trace of the kernel's reads of the mailbox and the shared
+  memory). O2, wait for the trace of #2815 from a real machine.
+  Recommendation: O1 first, bounded to one day.
+- **Q3 (a new source).** The repository `omacom/linux-aurora`
+  (`drivers/soc/apple`, GPL-2.0-only OR MIT by its headers, dated
+  2026) holds a SEP driver for Linux that names the discovery's two
+  message types, the control endpoint's operations and buffer layouts
+  per endpoint. It is not on the list of sources, and how its author
+  learned the protocol is not known to me. It was read for this card
+  and nothing of it is in a commit. Decide whether it may be used.
+- **Q4 (S27).** S27 is in the CPU model (pointer authentication keys
+  of a vCPU). It needs a card of its own, with the measurement of F13
+  as its first step. MS5 waits for it and for S24.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `f47158d3b`.
+  After: see the card's result.
+- The composed disks, the boot sets, the scratch copies and the logs
+  stayed in `b2831` on helios. The disks were removed at the end, and
+  the scratch edits were taken off the scratch worktree. No VM and no
+  daemon of this card is left.
+- No byte, hash or value of an Apple file is in a commit. The tests
+  use made-up volumes. The numbers of this section are flags and
+  offsets of the published layouts, counts of the data template,
+  exception classes and stack distances.
+- Slips, none in a commit. (1) Console lines were printed into the
+  session more widely than a question needed: about 23 lines of run c1
+  (the time zone task and the APFS mount, with function names), about
+  28 of d1 (the APFS driver, one with a made file name, and unrelated
+  driver lines), about 22 of e1 and 14 of e4 (launchd, sensor and APFS
+  lines, some with the guest's date and a volume identifier in a
+  path), and the first line of the panic of several runs. (2) One
+  filter printed 14 lines of the kernel's SEP manager with function
+  names and a fragment of a build path (run s8b).
+
+## Sources read (MC12j)
+
+- The Apple File System Reference (published): pages 37, 62, 84, 107,
+  125 to 135 and 144.
+- XNU 8796.141.3 (APSL, published): `osfmk/arm64/locore.s`,
+  `osfmk/arm64/sleh.c`, `osfmk/kern/debug.c`, `osfmk/arm/trap.h`.
+- m1n1 (MIT): `proxyclient/m1n1/hv/__init__.py`, for the debugger
+  trap's instruction.
+- T1, the Asahi text on the SEP (`docs/hw/soc/sep.md`).
+- "Demystifying the Secure Enclave Processor" (Black Hat 2016, public
+  slides), for the control endpoint.
+- `omacom/linux-aurora`, `drivers/soc/apple` (see Q3): read, not used.
+- apfsprogs and linux-apfs-rw (GPL, read for the fields only, nothing
+  copied; MQ13).
+- Public forum texts on the data template of the system volume.
+- `MC6-REPORT.md` (MC12c to MC12i) and `DESIGN.md` of this repo.
+- Our model's logs and the guest's console, on helios.

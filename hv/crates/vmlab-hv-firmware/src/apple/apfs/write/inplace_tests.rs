@@ -36,6 +36,7 @@ fn spec(volumes: Vec<VolumeSpec>) -> ContainerSpec {
         uuid: *b"made-up-composed",
         volumes,
         time: TIME,
+        crypto_sw: false,
     }
 }
 

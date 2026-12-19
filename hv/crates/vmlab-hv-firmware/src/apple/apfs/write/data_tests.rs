@@ -54,6 +54,7 @@ fn spec(v: VolumeSpec) -> ContainerSpec {
         uuid: *b"made-up-by-tests",
         volumes: vec![v],
         time: TIME,
+        crypto_sw: false,
     }
 }
 
@@ -539,4 +540,127 @@ fn directory_stats_count_the_sizes_of_files() {
         true
     });
     refused_by(&img, &rules::DIR_STATS);
+}
+
+/// Card MC12j (#2831, stop S23): a container of software cryptography
+/// has NX_CRYPTO_SW, every file extent names CRYPTO_SW_ID (page 37) and
+/// every data stream names it as its default (page 107); the checker,
+/// which holds the rule of page 37, accepts it and the files read back.
+/// Without the flag the three are zero, and a container with no volume
+/// never has the flag.
+#[test]
+fn a_container_of_software_cryptography_names_the_placeholder_crypto_state() {
+    use super::super::container::NX_CRYPTO_SW;
+    for (crypto_sw, flags, id) in [(true, NX_CRYPTO_SW, rvolume::CRYPTO_SW_ID), (false, 0, 0)] {
+        let mut v = volume(NAMINGS[2]);
+        v.files = tree();
+        let img = write(&ContainerSpec {
+            crypto_sw,
+            ..spec(v)
+        })
+        .unwrap();
+        accepted(&img);
+        let (c, v) = open(&img);
+        assert_eq!(c.sb.flags, flags);
+        assert_eq!(c.zero.flags, flags);
+        assert_eq!(v.sb.fs_flags, rvolume::APFS_FS_UNENCRYPTED);
+        let mut extents = 0;
+        for r in v.records(&c, &|_| Ordering::Equal).unwrap() {
+            let value = r.value.as_ref().unwrap();
+            match r.id().1 {
+                APFS_TYPE_FILE_EXTENT => {
+                    assert_eq!(u64_at(value, 16), id);
+                    extents += 1;
+                }
+                // An attribute in a stream: the identifier, then the
+                // `j_dstream_t` (page 83).
+                APFS_TYPE_XATTR if u16_at(value, 0) == rvolume::XATTR_DATA_STREAM => {
+                    assert_eq!(u64_at(value, 4 + 8 + 16), id);
+                }
+                _ => {}
+            }
+        }
+        assert!(extents > 4);
+        for f in tree()
+            .iter()
+            .filter(|f| f.kind == super::files::FileKind::File)
+        {
+            let at = v.lookup(&c, &f.path).unwrap();
+            assert_eq!(v.read_file(&c, at).unwrap(), f.data, "{}", f.path);
+            let inode = v.inode(&c, at).unwrap();
+            assert_eq!(
+                inode.default_crypto_id,
+                inode.dstream.map(|_| id),
+                "{}",
+                f.path
+            );
+        }
+    }
+    let mut empty = spec(volume(NAMINGS[0]));
+    empty.volumes.clear();
+    empty.crypto_sw = true;
+    let img = write(&empty).unwrap();
+    accepted(&img);
+    assert_eq!(Container::open(&img).unwrap().sb.flags, 0);
+}
+
+/// Card MC12j (#2831, stop S25): a symbolic link is an inode of the type
+/// S_IFLNK with its target in the attribute of page 84, and an inode
+/// carries the file flags it is given. On each kind of volume the checker
+/// accepts both, the superblock counts the link, and the writer refuses a
+/// link with data or with no target.
+#[test]
+fn symbolic_links_and_file_flags_read_back_on_every_volume() {
+    use super::files::{FileKind, SYMLINK_EA_NAME};
+    for naming in NAMINGS {
+        let mut flagged = FileSpec::with_data("Docs/flagged", b"made-up");
+        flagged.bsd_flags = 0x8_0002;
+        let mut dir = FileSpec::dir("Docs");
+        dir.bsd_flags = 0x8000;
+        let img = written(
+            naming,
+            vec![
+                dir,
+                flagged,
+                FileSpec::symlink("Docs/link", "flagged"),
+                FileSpec::symlink("far", "/a/made-up/target that is not there"),
+            ],
+        );
+        accepted(&img);
+        let (c, v) = open(&img);
+        for (path, target) in [
+            ("Docs/link", "flagged"),
+            ("far", "/a/made-up/target that is not there"),
+        ] {
+            let id = v.lookup(&c, path).unwrap();
+            let inode = v.inode(&c, id).unwrap();
+            assert_eq!(inode.mode, rvolume::S_IFLNK | 0o755, "{path}");
+            assert_eq!(inode.dstream, None);
+            let mut want = target.as_bytes().to_vec();
+            want.push(0);
+            assert_eq!(
+                v.xattrs(&c, id).unwrap(),
+                vec![(SYMLINK_EA_NAME.as_bytes().to_vec(), want)]
+            );
+        }
+        let at = |p: &str| v.inode(&c, v.lookup(&c, p).unwrap()).unwrap();
+        assert_eq!(at("Docs/flagged").bsd_flags, 0x8_0002);
+        assert_eq!(at("Docs").bsd_flags, 0x8000);
+        assert_eq!(at("Docs/link").bsd_flags, 0);
+    }
+    let refused = |f: FileSpec| {
+        let mut v = volume(NAMINGS[1]);
+        v.files = vec![f];
+        write(&spec(v)).unwrap_err()
+    };
+    let e = refused(FileSpec {
+        data: b"x".to_vec(),
+        ..FileSpec::symlink("l", "t")
+    });
+    assert!(e.contains("data in a symbolic link"), "{e}");
+    let e = refused(FileSpec {
+        kind: FileKind::Symlink(String::new()),
+        ..FileSpec::file("l")
+    });
+    assert!(e.contains("empty"), "{e}");
 }
