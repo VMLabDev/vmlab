@@ -1929,7 +1929,7 @@ fn a_root_port_under_macos_holds_its_reset_and_the_m1n1_path_does_not() {
         keyboard: true,
         tablet: true,
     };
-    let port = |macos| usb_port(&assembled.ram, &apple.aic, 0, None, both, macos).unwrap();
+    let port = |macos| usb_port(&assembled.ram, &apple.aic, 0, None, both, macos, None).unwrap();
     let reset = |parts: &UsbPort, root: u8| {
         let offset = 0x440 + 16 * (u64::from(root) - 1);
         // Port power (bit 9) and Port Reset.
