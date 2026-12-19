@@ -62,6 +62,10 @@ pub const ROOT_DIR_INO_NUM: u64 = 2;
 pub const PRIV_DIR_INO_NUM: u64 = 3;
 pub const PURGEABLE_DIR_INO_NUM: u64 = 7;
 pub const MIN_USER_INO_NUM: u64 = 16;
+/// The least `apfs_next_doc_id` of a volume (the reference names the
+/// constant MIN_DOC_ID beside the inode numbers; the guest's own check of
+/// the file system refuses a volume below it, card MC12e stop S14).
+pub const MIN_DOC_ID: u32 = 3;
 pub const UNIFIED_ID_SPACE_MARK: u64 = 0x0800_0000_0000_0000;
 
 /// The size of `j_inode_val_t` up to its extended fields (page 74).
@@ -145,6 +149,7 @@ pub struct Superblock {
     pub next_obj_id: u64,
     pub fs_flags: u64,
     pub volname: String,
+    pub next_doc_id: u32,
     pub role: u16,
     pub volume_group_id: [u8; 16],
     pub integrity_meta_oid: u64,
@@ -181,6 +186,7 @@ impl Superblock {
             next_obj_id: u64_at(block, 176),
             fs_flags: u64_at(block, 264),
             volname: String::from_utf8_lossy(&name[..end]).into_owned(),
+            next_doc_id: u32_at(block, 960),
             role: u16_at(block, 964),
             volume_group_id,
             integrity_meta_oid: u64_at(block, 1024),

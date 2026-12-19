@@ -269,6 +269,11 @@ fn reads_back(disk: &dyn Source, d: &Disk<'_>, user: &dyn Source, agent: &[u8]) 
     let c = Container::open(&part).unwrap();
     let vols = volumes(&c);
     assert_eq!(vols.len(), 4);
+    // Stop S14 of MC12e: the guest's check of the file system refuses a
+    // volume whose next document identifier is below the first.
+    for v in &vols {
+        assert!(v.sb.next_doc_id >= rvolume::MIN_DOC_ID);
+    }
     let sys = by_role(&vols, APFS_VOL_ROLE_SYSTEM);
     assert_eq!(sys.sb.volname, d.system.name);
     // It is sealed, and has the one snapshot the composer names (S9).

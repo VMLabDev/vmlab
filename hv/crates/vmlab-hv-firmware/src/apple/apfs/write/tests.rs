@@ -130,6 +130,7 @@ fn an_empty_volume_is_accepted_and_reads_back() {
     assert_eq!(v.sb.role, APFS_VOL_ROLE_PREBOOT);
     assert_eq!(v.sb.fs_flags, rvolume::APFS_FS_UNENCRYPTED);
     assert_eq!(v.sb.next_obj_id, rvolume::MIN_USER_INO_NUM);
+    assert_eq!(v.sb.next_doc_id, rvolume::MIN_DOC_ID, "stop S14 of MC12e");
     let root = v.root_dir(&c);
     assert_eq!(root, 2);
     assert!(v.inode(&c, root).unwrap().is_dir());
