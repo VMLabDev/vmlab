@@ -9554,15 +9554,43 @@ v1.9.9, its patched tree and build, a cargo target folder, and the logs
 of the model runs. No `vmlab-hv` of the card runs. On the Mac the card
 read the names of three folders, the name of the startup volume, the
 size of one file of ours and the first 8 digits of its hash, and made
-and removed one empty file on the stub's Data volume. Nothing of macOS
-26.6 was written, and no identity value of the Mac is in the repo, the
-card or the session.
+and removed one empty file on the stub's Data volume. For the install
+of 13.7.8 it read the name and size of the installer app, the version
+that its asset list names, the free space and the list of volumes, and
+it made the empty APFS volume `vmlab-ventura` in the container of
+macOS (`disk4s8`, `diskutil apfs addVolume`, no root, no resize). No
+volume of macOS 26.6 was written, and no identity value of the Mac is
+in the repo, the card or the session.
+
+## The install of macOS 13.7.8 (the operator's answers of 2026-12-19)
+
+- **F8. The answers are recorded.** `DESIGN.md` has MQ9 = yes, MQ11 =
+  yes (the operator's O1 to Q1 of MC12f) and MQ-T = O2 beside MQ9 and
+  MQ11.
+- **F9. Prepared on m1 over ssh** (*measured*): the installer is there
+  and installs 13.7.8, 413 GB of the container are free, the volume
+  `vmlab-ventura` is made, FileVault is off. A USB stick of 31 GB is
+  in the Mac, and a `createinstallmedia` that this card did not start
+  was running onto it. The card left it alone and ran none of its own.
+- **F10. The steps are written:** `M1N1-SETUP.md`, "The install of
+  macOS 13.7.8 (I)", I1 to I9, with the order of the whole visit at
+  the top of "The steps of the visit (W)". Path 1 starts the installer
+  from the stick. Path 2 has no stick: `startosinstall` from the
+  stub's Recovery of 13.5 onto `vmlab-ventura`. Path 2 is *untested*,
+  and three things about it are not known (the end of that section).
+  The install comes before the readings of m1n1 in both paths, so the
+  visit ends with the Mac in m1n1.
+- **F11. Not known before the visit:** whether the installer of 13.7.8
+  takes a volume of a container that macOS 26.6 wrote (MR17), and that
+  the install writes a folder of its own in the shared `Preboot` and
+  `Recovery` volumes (MR16, *from memory*).
 
 ## Questions for the operator (MC6p, card #2813)
 
-None is open from this card. The decision of card #2815 on a second
-macOS volume is the leader's and the operator's. If it is yes, its
-install joins the visit after W7.
+None is open from this card. The operator's answers MQ9, MQ11 and MQ-T
+are in `DESIGN.md`. One thing for the leader to confirm with the
+operator: who started the `createinstallmedia` that F9 saw, and whether
+it ended well (I3 has the check).
 
 ## Sources read (MC6p, card #2813)
 

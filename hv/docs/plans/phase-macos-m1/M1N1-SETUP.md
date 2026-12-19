@@ -51,6 +51,10 @@ Mac, and no byte of an Apple file.
   made and tested in the model, and the next visit has the steps W1 to
   W9: "The device role of the USB-C ports, and the next visit". The Mac
   runs macOS 26.6 again and its startup disk is `Macintosh HD`.
+- **Prepared for the install of macOS 13.7.8 (card #2813, MQ-T = O2):**
+  the empty APFS volume `vmlab-ventura` is made in the container of
+  macOS, and the installer on m1 is checked. The install is the
+  operator's, at the same visit: "The install of macOS 13.7.8 (I)".
 
 ## What the Mac has (MP)
 
@@ -805,12 +809,28 @@ the stub's Data volume to see that it takes a write.
 
 ### The steps of the visit (W)
 
-One visit at the Mac, with the cable to zeus. Nothing here writes
-`Macintosh HD`, its `Data`, `Preboot`, `Recovery` or `VM`, or changes
-the policy of macOS 26.6: the commands name the stub's volume. The
-state now (*measured*): the Mac runs macOS 26.6, its startup disk is
-`Macintosh HD`, the volumes `m1n1 proxy` and `m1n1 proxy - Data` are
-mounted, and the page build of V2 is still at both places of V2.
+One visit at the Mac, with the cable to zeus. The steps W1 to W9
+write nothing of `Macintosh HD`, its `Data`, `Preboot`, `Recovery` or
+`VM`, and do not change the policy of macOS 26.6: the commands name the
+stub's volume. The state now (*measured*): the Mac runs macOS 26.6, its
+startup disk is `Macintosh HD`, the volumes `m1n1 proxy` and `m1n1
+proxy - Data` are mounted, and the page build of V2 is still at both
+places of V2.
+
+The same visit installs macOS 13.7.8 (the operator's answer MQ-T = O2):
+the steps I1 to I9 are after W9, in "The install of macOS 13.7.8 (I)".
+**The order of the whole visit,** which ends with the Mac in m1n1 and
+needs no step twice:
+
+1. With the USB stick (path 1): I4 to I6, then W3 to W9.
+2. With no stick (path 2, *untested*): W3 to W5, then I7 and I8 in the
+   same Terminal, I6, and then W6 to W9. W6 then starts with one more
+   step, which I8 names.
+
+The install comes before the readings of m1n1 in both orders, because
+an install makes its new volume the startup disk, and W3 to W6 make the
+stub the startup disk again. If the install fails at any step, go on
+with the W steps: they do not need it.
 
 - **W1. Copy the boot object** (the factory, before the visit, no hand
   at the Mac). `m1n1.bin` of B3 from helios to the root of the volume
@@ -872,10 +892,130 @@ mounted, and the page build of V2 is still at both places of V2.
   until a later card names another, and the command of V5 names the
   page build again. The undo of the stub is unchanged.
 
-If the operator decides the question of card #2815 for a second macOS
-volume (the leader's note of 2026-12-19 on the card), its install from
-a USB stick is a step of the same visit, after W7. The decision is not
-on the card yet, so the step is not written here.
+### The install of macOS 13.7.8 (I)
+
+The operator's answer of 2026-12-19 (MQ-T = O2, `DESIGN.md`): macOS
+13.7.8 goes on a new APFS volume of m1 at this visit, and the SEP
+trace of card #2815 runs it under the m1n1 hypervisor. Apple no longer
+signs 13.5. The installer refuses to run on macOS 26.6 itself, so it
+starts from a USB stick (path 1) or from a Recovery (path 2).
+
+**What the install touches.** The target is the volume
+`vmlab-ventura`, and nothing else is named in any command. The
+installer makes that volume a pair of its own (`vmlab-ventura` and
+`vmlab-ventura - Data`), and it adds a folder of its own to the
+volumes `Preboot` and `Recovery` of the container, which all the
+systems of one container share (*from memory*). It does not change,
+erase or resize `Macintosh HD` or `Data`. **Never choose `Macintosh
+HD` or `Data` as the target, and never use Disk Utility's `Erase` on
+anything inside the Mac at this visit.**
+
+- **I1. What the operator brings.** A USB stick of 16 GB or more
+  (everything on it is erased), the cable and the charger of W6, and
+  a network for the Mac (Wi-Fi or a cable): the installer asks Apple
+  to sign the install for this Mac (*from memory*). The password of a
+  user of macOS 26.6 is asked for in I5 and I7.
+- **I2. Prepared by the factory over ssh (done, *measured*
+  2026-12-19).** (a) `/Applications/Install macOS Ventura.app` is on
+  m1, about 11 GB, with `createinstallmedia` and `startosinstall` in
+  its `Contents/Resources`, and its list of assets names the version
+  13.7.8. (b) The container of macOS has 413 GB free of 457. (c) The
+  volume `vmlab-ventura` is made in that container (`disk4s8`), empty
+  and mounted, with:
+
+  ```
+  diskutil apfs addVolume disk4 APFS vmlab-ventura
+  ```
+
+  It needed no root. An APFS volume takes its space from the free
+  space of the container as it fills, so nothing was resized. The
+  volume `Ventura` beside it (`disk4s7`, empty) is not of this card
+  and was not touched. FileVault is off.
+- **I3. The stick** (before the visit, at the Mac or over ssh, with
+  the stick in a port of the Mac itself: through the hub the Mac
+  showed no disk, overseer mail 2005):
+
+  ```
+  ls /Volumes
+  sudo "/Applications/Install macOS Ventura.app/Contents/Resources/createinstallmedia" \
+      --volume "/Volumes/<the name of the stick>" --nointeraction
+  ```
+
+  It erases the stick, takes some tens of minutes, and names the
+  stick `Install macOS Ventura`. It is done when the command ends
+  and the stick holds `Install macOS Ventura.app`. *Measured
+  2026-12-19:* a stick of 31 GB is in the Mac and a
+  `createinstallmedia` runs onto it. This card did not start it and
+  left it alone. Whether it ended well is the first check of the
+  visit: `ls "/Volumes/Install macOS Ventura"` shows the app.
+- **I4. Path 1: start the installer of the stick.** Apple menu, Shut
+  Down. Wait 25 seconds after the screen goes dark. The stick in a
+  port of the Mac itself. Press the power button and hold it until
+  `Loading startup options`. Select `Install macOS Ventura` and
+  `Continue`. Choose the network in the menu bar if it asks.
+- **I5. The target.** `Install macOS Ventura`, `Continue`, agree to
+  the licence. In the list of disks choose **`vmlab-ventura`** (if
+  the list shows only one disk, click `Show All Disks`). Give the
+  password of a user of macOS 26.6 if it asks for an owner of the
+  disk. The install then runs by itself, with some restarts: 30 to 60
+  minutes (*from memory*). The charger stays in.
+- **I6. The first start of 13.7.8.** The Mac starts the new system
+  and its setup assistant. Make one local user (write its name and
+  password down for card #2815, and send them to nobody over the
+  factory), no Apple ID, no migration, and take the other pages as
+  they come. At the desktop: Apple menu, Shut Down. The startup disk
+  is now `vmlab-ventura` (MR15). Take the stick out.
+- **I7. Path 2, with no stick (*untested*, no source read says that
+  it works).** After W5, in the Terminal of the stub's Recovery (the
+  recoveryOS 13.5 that is paired with the stub):
+
+  ```
+  diskutil mount "Macintosh HD"
+  diskutil mount "Data"
+  diskutil mount "vmlab-ventura"
+  ls -d /Volumes/*/Applications/"Install macOS Ventura.app"
+  ```
+
+  The last line prints where the installer is. The card names
+  `/Volumes/Macintosh HD/Applications`, and from a Recovery it may
+  be `/Volumes/Data/Applications` instead, because the apps a user
+  installs are on the data volume (*from memory*). Then, with the
+  path that `ls` printed:
+
+  ```
+  "<that path>/Contents/Resources/startosinstall" \
+      --agreetolicense --volume /Volumes/vmlab-ventura
+  ```
+
+  If it asks for a user and a password, they are the ones of macOS
+  26.6. It needs the network (Wi-Fi in the menu bar of Recovery).
+  The mounts read the two volumes of macOS 26.6 and write nothing
+  there.
+- **I8. After I7.** If `startosinstall` ends with an error, write
+  its last line down (it holds no value of the Mac's identity that
+  the factory needs: do not send serial numbers), and go on with W6.
+  If it restarts the Mac and installs: I6 follows, and then W6 with
+  one step before it, because the startup disk is `vmlab-ventura`
+  now: shut down, hold the power button until `Loading startup
+  options`, select `m1n1 proxy`, hold Option, click `Always Use`.
+  The Mac then starts the role build that W5 named, and W6 goes on
+  at its cable.
+- **I9. What to tell the leader.** Which path ran, whether 13.7.8
+  reached its desktop, and the name of the volume it is on. The
+  check from macOS 26.6 or over ssh, when the Mac next runs it:
+  `diskutil list disk4` shows `vmlab-ventura` with a size of some
+  GB.
+
+What path 2 does not know (*untested*): whether a Recovery of 13.5
+mounts the container that macOS 26.6 wrote, whether `startosinstall`
+runs from a Recovery, and whether Apple signs an install that a 13.5
+Recovery starts. If one of them fails, path 1 remains, with the stick
+in a port of the Mac itself.
+
+**To undo the install:** from macOS 26.6, `diskutil apfs deleteVolume`
+of `vmlab-ventura - Data` and then of `vmlab-ventura`, by those names
+only. To undo the preparation alone: `diskutil apfs deleteVolume
+vmlab-ventura`.
 
 ### What each reading means
 
@@ -907,6 +1047,21 @@ on the card yet, so the step is not written here.
 - **MR14. The Mac's startup disk changes in W3.** S8 puts it back. A
   start of the Mac by itself between W3 and S8 runs m1n1 and not
   macOS.
+- **MR15. The install makes `vmlab-ventura` the startup disk**
+  (*from memory*). W3 (path 1) or I8 (path 2) makes the stub the
+  startup disk after it, and S8 makes it `Macintosh HD`. Neither
+  changes a volume of macOS 26.6.
+- **MR16. The install writes the shared `Preboot` and `Recovery`
+  volumes of the container,** a folder of its own in each (*from
+  memory*). A second container would avoid that and needs a resize
+  of the container of macOS 26.6, which the operator ruled out.
+- **MR17. An older macOS beside a newer one in one container.** The
+  container was last written by macOS 26.6. Whether the installer of
+  13.7.8 takes a volume of it is not known before I5. If it refuses,
+  nothing was written, and the W steps go on.
+- **MR18. A wrong target in I5 or I7 would destroy macOS 26.6.** The
+  name `vmlab-ventura` is ours and is in every command. The installer
+  does not erase a volume that it is not told to.
 
 ## Sources
 
