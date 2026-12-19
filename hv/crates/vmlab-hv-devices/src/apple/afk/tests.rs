@@ -1613,3 +1613,20 @@ fn an_idle_stop_of_the_cpu_keeps_the_conversation_for_the_restart() {
         "the rings of before"
     );
 }
+
+/// A reset of the machine forgets what an idle stop kept (card #2838):
+/// the boot after it is a first boot, and IOMFB has no shared memory.
+#[test]
+fn a_reset_forgets_what_an_idle_stop_kept() {
+    use crate::apple::iomfb;
+    let mut ap = Ap::new();
+    send(&mut ap.asc, iomfb::ENDPOINT, iomfb::set_shmem(0x2_0000));
+    poll(&mut ap.asc);
+    ap.asc.write(CPU_CTRL, &0u32.to_le_bytes());
+    assert!(ap.asc.rtkit().save().kept.is_some(), "the stop kept");
+    ap.asc.reset().unwrap();
+    assert_eq!(ap.asc.rtkit().save().kept, None);
+    boot_rtkit(&mut ap.asc);
+    assert_eq!(ap.asc.rtkit().resumed(), 0);
+    assert_eq!(ap.asc.iomfb().unwrap().shmem(), None);
+}
