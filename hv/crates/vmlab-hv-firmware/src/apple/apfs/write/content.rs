@@ -89,11 +89,11 @@ pub const LAUNCH_DESCRIPTION: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 pub const FIRST_BOOT: &[&str] = &[
     "FB1 the firmlink list is read from `usr/share/firmlinks` of the user's system volume, one `system path<TAB>data path` a line (*from memory*); a compressed list (com.apple.decmpfs) is read as FB14 says",
     "FB2 each firmlink target is an empty directory on the data volume, mode 0755, root:wheel; what Apple's installer puts in them (`private/var`, `private/tmp` of mode 1777, `Users/Shared`, the databases of `private/var/db`) is not written",
-    "FB3 the data volume is case-insensitive and normalization-insensitive, as a Mac's is by default (*from memory*); it has no encryption (AW10, BD6), and whether the kernel mounts it so is MU15",
+    "FB3 the data volume is case-insensitive and carries that flag alone: the 13.5 driver refuses a volume that carries the case flag and the normalization flag together as one of unsupported features (card MC12d, #2787, stop S10, on the Preboot volume), and Apple's case-insensitive volumes of the restore image carry the case flag alone; it has no encryption (AW10, BD6), and whether the kernel mounts it so is MU15",
     "FB4 the agent and its launch description are at the Intel installer's paths, root:wheel, the agent 0755 and the description 0644, and `.AppleSetupDone` is not written: Setup Assistant does not stop a launch daemon, and the headless goal (MS5) asks for the agent only",
     "FB5 the VM volume is empty, case-insensitive, with no group; whether a first boot needs it, or the second container of a real disk (MU22), is for MC12d's boot",
     "FB6 the composer writes no symbolic link, no extended attribute and no file flag on the data volume (no `com.apple.rootless`, no `UF_*`)",
-    "FB7 the Preboot volume is in no volume group, case-insensitive and normalization-insensitive (*from memory*), and its content for the group is under a directory named by the group's UUID in upper case with hyphens, the bytes of `apfs_volume_group_id` in order (*from memory*)",
+    "FB7 the Preboot volume is in no volume group, case-insensitive with that flag alone (FB3, stop S10), and its content for the group is under a directory named by the group's UUID in upper case with hyphens, the bytes of `apfs_volume_group_id` in order (*from memory*)",
     "FB8 the boot objects are the caller's list and go under `restore/` of the group's directory at their paths in the restore image, unchanged (RA1, *from memory*); the personalised `boot/<hash>/` tree, the `LocalPolicy` and the `.img4` files signed for one machine are not written (ST3), and whether a first boot looks under `restore/` at all is MU17",
     "FB9 the composer's list is the four files of MC14's boot set (kernel file, device tree, static trust cache, SEP firmware); with them the caller's root hash file of the image that holds the system volume ([`super::disk::root_hash_member`]), whose header the boot stage hands the kernel with the root hash of the volume on the disk ([`super::disk::RootAuth`]; card MC12d, stop S9); whether a first boot needs others (iBoot's stages, the firmware of the coprocessors, `BuildManifest.plist`) is MU17",
     "FB10 the Preboot volume's directories are 0755 and its files 0644, root:wheel, with no extended attribute and no file flag",
@@ -238,6 +238,7 @@ pub fn preboot_volume(
 ) -> Result<VolumeSpec, String> {
     Ok(VolumeSpec {
         case_insensitive: true,
+        normalization_insensitive: false,
         files: preboot_files(group, objects, read)?,
         ..VolumeSpec::new(name, APFS_VOL_ROLE_PREBOOT, uuid)
     })
@@ -560,6 +561,7 @@ pub fn data_volume(
 ) -> Result<VolumeSpec, String> {
     Ok(VolumeSpec {
         case_insensitive: true,
+        normalization_insensitive: false,
         group: Some(group),
         files: data_files(firmlinks, agent)?,
         ..VolumeSpec::new(name, APFS_VOL_ROLE_DATA, uuid)
@@ -570,6 +572,7 @@ pub fn data_volume(
 pub fn vm_volume(name: &str, uuid: [u8; 16]) -> VolumeSpec {
     VolumeSpec {
         case_insensitive: true,
+        normalization_insensitive: false,
         ..VolumeSpec::new(name, APFS_VOL_ROLE_VM, uuid)
     }
 }

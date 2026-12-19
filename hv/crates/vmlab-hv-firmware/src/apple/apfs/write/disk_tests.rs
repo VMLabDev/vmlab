@@ -243,6 +243,18 @@ fn reads_back(disk: &dyn Source, d: &Disk<'_>, user: &dyn Source, agent: &[u8]) 
     assert_eq!(snaps[0].name, d.system.snapshot);
     assert_eq!(d.system.snapshot, reseal::snapshot_name(d.system.uuid));
 
+    // A case-insensitive volume of the composer carries that flag alone:
+    // the 13.5 driver refuses the case flag with the normalization flag
+    // (card MC12d, stop S10).
+    for role in [APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_VM] {
+        let v = by_role(&vols, role);
+        assert_eq!(
+            v.sb.incompatible_features,
+            rvolume::APFS_INCOMPAT_CASE_INSENSITIVE,
+            "role {role:#x}"
+        );
+    }
+
     // The data volume: the firmlink targets, the agent and its launch
     // description.
     let data = by_role(&vols, APFS_VOL_ROLE_DATA);
