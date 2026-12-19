@@ -625,7 +625,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
         "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x", "V3y", "V3z", "V3aa", "V3ab",
-        "V3ac",
+        "V3ac", "V3ad", "V3ae",
     ]
     .into_iter()
     .collect();
@@ -1609,9 +1609,10 @@ fn the_gpus_nodes_get_their_regions_and_the_firmwares_segments() {
             before.property(name).unwrap()
         );
     }
+    // 17 names of V3w and `perf-state-table-count` of V3ad are new.
     assert_eq!(
         filled.tree.at(SGX).unwrap().properties.len(),
-        before.properties.len() + 17
+        before.properties.len() + 18
     );
 
     // The segments: 32 bytes each, the code and then the data.
@@ -1729,14 +1730,143 @@ fn the_table_names_the_gpus_regions_in_the_order_of_the_io_ranges() {
         assert_eq!(source("size"), Source::GpuRegionSize(index));
     }
     for fill in FILLS.iter().filter(|fill| fill.node == SGX) {
-        assert_eq!(fill.code, "V3w");
-        assert!(
-            !fill.property.starts_with("perf-state") && fill.property != "gptbat-ready",
-            "{fill:?}"
-        );
+        assert!(matches!(fill.code, "V3w" | "V3ad"), "{fill:?}");
+        assert_ne!(fill.property, "gptbat-ready", "{fill:?}");
     }
     // A size past 32 bits has no entry of `segment-ranges`.
     assert!(segment_ranges((0x8_0000_0000, 1 << 32), (0x8_1000_0000, 0x4000)).is_none());
+}
+
+/// V3ad (GPU YC4, stop G2): the GPU's operating points replace the zeros
+/// of the file, with the three counts that go with them. The base state
+/// of Apple's driver, 3 where the tree names none, is inside the count
+/// that the driver reads, and a machine without the GPU keeps the file's
+/// values.
+#[test]
+fn the_gpus_operating_points_replace_the_zeros_of_the_file() {
+    let tree = with_gpu(made_up_tree());
+    let filled = fill(&tree, &inputs()).unwrap();
+    let word = |name: &str| {
+        u32::from_le_bytes(
+            property(&filled.tree, SGX, name)
+                .try_into()
+                .expect("4 bytes"),
+        )
+    };
+    let points = crate::apple::GPU_PERF_STATES;
+    let states = property(&filled.tree, SGX, "perf-states");
+    assert_eq!(states.len(), 8 * points.len());
+    for (entry, (freq, volt)) in states.chunks(8).zip(points) {
+        assert_eq!(entry[..4], freq.to_le_bytes());
+        assert_eq!(entry[4..], volt.to_le_bytes());
+    }
+    // The first point is the GPU off, and every other one is a state.
+    assert_eq!(points[0].0, 0);
+    assert!(
+        points[1..]
+            .iter()
+            .all(|(freq, volt)| *freq != 0 && *volt != 0)
+    );
+    assert_eq!(word("perf-state-count") as usize, points.len());
+    assert_eq!(word(GPU_STATE_COUNT_NAME) as usize, points.len() - 1);
+    assert_eq!(word("perf-state-table-count"), 1);
+    // The driver's base state where the tree has no
+    // `gpu-perf-base-pstate`: the trace of card #2806 shows the panic of
+    // G2 where it is past the count, and the fills write no such name.
+    const BASE_STATE: u32 = 3;
+    assert!(BASE_STATE <= word(GPU_STATE_COUNT_NAME));
+    assert!(
+        filled
+            .tree
+            .at(SGX)
+            .unwrap()
+            .property("gpu-perf-base-pstate")
+            .is_none()
+    );
+    for name in [
+        "perf-state-count",
+        "perf-state-table-count",
+        GPU_STATE_COUNT_NAME,
+        "perf-states",
+    ] {
+        assert!(
+            filled
+                .written
+                .iter()
+                .any(|(node, written, code)| node == SGX && written == name && *code == "V3ad"),
+            "{name}"
+        );
+    }
+
+    // Without the GPU the node is as the file has it.
+    let bare = Inputs {
+        gpu_regions: &[],
+        ..inputs()
+    };
+    let filled = fill(&tree, &bare).unwrap();
+    let before = tree.root.at(SGX).unwrap();
+    for name in ["perf-state-count", GPU_STATE_COUNT_NAME, "perf-states"] {
+        assert_eq!(
+            property(&filled.tree, SGX, name),
+            before.property(name).unwrap()
+        );
+    }
+    assert!(
+        filled
+            .tree
+            .at(SGX)
+            .unwrap()
+            .property("perf-state-table-count")
+            .is_none()
+    );
+    assert!(filled.written.iter().all(|(_, _, class)| *class != "V3ad"));
+}
+
+/// V3ae (GPU YC4, stop G3): the nub of the GPU's coprocessor says that
+/// its firmware is loaded, with the segments of V3x, and never that it
+/// runs. A machine without the GPU leaves the nub as the file has it.
+#[test]
+fn the_nub_of_the_gpus_coprocessor_says_that_its_firmware_is_loaded() {
+    let tree = with_gpu(made_up_tree());
+    let filled = fill(&tree, &inputs()).unwrap();
+    let nub = filled.tree.at(GPU_NUB).unwrap();
+    assert_eq!(
+        property(&filled.tree, GPU_NUB, "pre-loaded"),
+        1u32.to_le_bytes()
+    );
+    assert!(nub.property("running").is_none());
+    for name in [SEGMENT_NAMES_NAME, SEGMENT_RANGES_NAME] {
+        assert_eq!(
+            property(&filled.tree, GPU_NUB, name),
+            property(&filled.tree, GPU_ASC, name),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        property(&filled.tree, GPU_NUB, SEGMENT_RANGES_NAME).len(),
+        2 * SEGMENT_RANGE_SIZE
+    );
+    assert_eq!(
+        property(&filled.tree, GPU_NUB, "made-up-flag"),
+        5u32.to_le_bytes()
+    );
+    let written = filled
+        .written
+        .iter()
+        .filter(|(node, _, class)| node == GPU_NUB && *class == "V3ae")
+        .count();
+    assert_eq!(written, 3);
+
+    let bare = Inputs {
+        gpu_regions: &[],
+        ..inputs()
+    };
+    let filled = fill(&tree, &bare).unwrap();
+    assert_eq!(
+        filled.tree.at(GPU_NUB).unwrap().properties.len(),
+        tree.root.at(GPU_NUB).unwrap().properties.len()
+    );
+    assert!(filled.written.iter().all(|(_, _, class)| *class != "V3ae"));
 }
 
 /// V4 on the macOS path with `gpu = "agx"`: the map holds the GPU's two
