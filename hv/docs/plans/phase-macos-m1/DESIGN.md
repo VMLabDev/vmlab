@@ -60,6 +60,15 @@ and G10, is assumed from the order in which the card names them.
   copied. Traces of the unmodified guest on our model may be used. No
   disassembly of Apple binaries. A stage that is blocked on that goes back to
   the operator.
+  **The operator's decisions of 2026-12-19 on the questions YQ1 and YQ2 of
+  the section "MC17"** (recorded by card #2802, which needs neither):
+  - **YQ1.** A card may read the decoded instructions of shaders that
+    Apple's compiler made from Apple's shader source, only to find a fault
+    of our translator. This is an exception to MD2. Nothing of it goes into
+    any commit, into a log that leaves helios, or into a report beyond names
+    and counts.
+  - **YQ2.** The output of Apple's compiler for our own shaders may be read
+    as text on helios. It is never committed.
 - **MD3.** RA1: Apple files run unmodified. RA2: vmlab-hv holds and applies
   no patch for an Apple binary. RA3: the model does not run iBoot and enters
   at the kernel, and the vmlab build needs no Apple file.
@@ -2373,10 +2382,15 @@ model (MQ9). The Mac `m1` is not at 13.5 and its USB link does not work
   find a fault of the translator? Recommended: no, as MD2 says. The
   translator reports encodings, and a fault is searched with shaders of
   our own.
+  **Decided 2026-12-19:** yes, as an exception to MD2 and only to find a
+  fault of our translator, with nothing of it in a commit, a log that
+  leaves helios, or a report beyond names and counts (beside MD2).
 - **YQ2. The output of Apple's compiler for our own shaders** (YS2). May
   it be read as text, and may it be committed as test input?
   Recommended: read, yes, on helios, since the program is ours. Commit,
   no: CI writes the encodings from our table.
+  **Decided 2026-12-19:** read as text on helios, yes. Commit, never
+  (beside MD2).
 - **YQ3. File YC1 and YC2 now?** Both are S, YC1 may remove MS7 from the
   path (YU1), and YC2 needs no boot. Recommended: yes.
 
