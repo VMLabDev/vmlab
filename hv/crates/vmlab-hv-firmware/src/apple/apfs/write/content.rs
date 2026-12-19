@@ -4,6 +4,9 @@
 //! volume, and the Preboot volume with the boot objects as the user's image
 //! holds them (RA1).
 //!
+//! - **The data template.** The data volume starts as the tree the user's
+//!   system volume holds under [`TEMPLATE_PATH`], read at build time
+//!   ([`read_template`], FB16; card MC12j, stop S25).
 //! - **The folders the system volume links to.** A booted macOS shows a
 //!   path of its sealed system volume from the data volume where the system
 //!   volume names it as a firmlink. The list is a file of the user's system
@@ -41,7 +44,7 @@
 
 use super::super::container::Container;
 use super::super::volume::{APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_VM, Volume};
-use super::files::FileSpec;
+use super::files::{FileSpec, SYMLINK_EA_NAME, XattrSpec};
 use super::volume::VolumeSpec;
 
 /// The firmlink list on the system volume, from its root (*from memory*).
@@ -95,11 +98,11 @@ pub const LAUNCH_DESCRIPTION: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 /// expects (B6b of the design). Each is open until a boot answers it.
 pub const FIRST_BOOT: &[&str] = &[
     "FB1 the firmlink list is read from `usr/share/firmlinks` of the user's system volume, one `system path<TAB>data path` a line (*from memory*); a compressed list (com.apple.decmpfs) is read as FB14 says",
-    "FB2 each firmlink target is an empty directory on the data volume, mode 0755, root:wheel; what Apple's installer puts in them (`private/var`, `private/tmp` of mode 1777, `Users/Shared`, the databases of `private/var/db`) is not written, but for the directory of the agent's log (FB4)",
+    "FB2 each firmlink target the data template lacks (FB16) is an empty directory on the data volume, mode 0755, root:wheel, and so is the directory of the agent's log where the template has none (FB4)",
     "FB3 the data volume is case-insensitive and carries that flag alone: the 13.5 driver refuses a volume that carries the case flag and the normalization flag together as one of unsupported features (card MC12d, #2787, stop S10, on the Preboot volume), and Apple's case-insensitive volumes of the restore image carry the case flag alone; it has no encryption (AW10, BD6), and the kernel mounts it so in a container of software cryptography (FB15)",
     "FB4 the agent and its launch description are at the Intel installer's paths, root:wheel, the agent 0755 and the description 0644, as launchd asks of a daemon of `/Library/LaunchDaemons` (launchd.plist(5), launchctl(1): owned by root, not writable by group or others, the file named by its label); the directory of the description's log file, `/private/var/log`, is written 0755 root:wheel, because launchd makes the file and not the directory (card MC14a); and `.AppleSetupDone` is not written: Setup Assistant does not stop a launch daemon, and the headless goal (MS5) asks for the agent only",
     "FB5 the VM volume is empty, case-insensitive, with no group; whether a first boot needs it, or the second container of a real disk (MU22), is for MC12d's boot",
-    "FB6 the composer writes no symbolic link, no extended attribute and no file flag on the data volume (no `com.apple.rootless`, no `UF_*`)",
+    "FB6 of its own the composer writes no symbolic link, no extended attribute and no file flag on the data volume; the data template's entries keep theirs (FB16)",
     "FB7 the Preboot volume is in no volume group, case-insensitive with that flag alone (FB3, stop S10), and its content for the group is under a directory named by the group's UUID in upper case with hyphens, the bytes of `apfs_volume_group_id` in order (*from memory*)",
     "FB8 the boot objects are the caller's list and go under `restore/` of the group's directory at their paths in the restore image, unchanged (RA1, *from memory*); the personalised `boot/<hash>/` tree, the `LocalPolicy` and the `.img4` files signed for one machine are not written (ST3), and whether a first boot looks under `restore/` at all is MU17",
     "FB9 the composer's list is the four files of MC14's boot set (kernel file, device tree, static trust cache, SEP firmware); with them the caller's root hash file of the image that holds the system volume ([`super::disk::root_hash_member`]), whose header the boot stage hands the kernel with the root hash of the volume on the disk ([`super::disk::RootAuth`]; card MC12d, stop S9); whether a first boot needs others (iBoot's stages, the firmware of the coprocessors, `BuildManifest.plist`) is MU17",
@@ -109,6 +112,7 @@ pub const FIRST_BOOT: &[&str] = &[
     "FB13 the disk has a GPT partition of the APFS type, named `Container`, with sectors of 4096 bytes as the ANS2's namespace has, the container filling it, and after it a partition of the iSC type named `iBootSystemContainer` with a container of three volumes, `iSCPreboot`, `xART` and `Hardware`, empty but for the SEP firmware of the boot set as `SFR/current/sep-firmware.img4` on `iSCPreboot`, a whole Image4 with no manifest (card MC12e, #2793, stop S15, measured by a boot: the guest's mount task at its start looks for the xART volume of the iSC container and ends the start without it; card MC12g, #2814, stop S17, measured by boots: the guest's boot task of data protection loads that file into the SEP); no EFI system partition; the volumes are the system volume at its own index, then `<system name> - Data`, `Preboot` and `VM` in that order (*from memory*)",
     "FB14 a compressed file (the firmlink list of the real system volume is one, of kind 8, card MC12-u): its attribute `com.apple.decmpfs` opens with the magic `fpmc`, its kind and its size as 32-, 32- and 64-bit little-endian words, then the data; kind 1 is stored, 3 zlib, 7 LZVN with no block header, 11 an LZFSE stream, all in the attribute; kinds 8 and 12 are LZVN and LZFSE in the attribute `com.apple.ResourceFork`, a table of 32-bit little-endian offsets (the first the table's length, one more than the chunks) and then chunks that each decode to 64 KiB, the last to the rest; a piece is stored after its first byte when that is 0x06 (LZVN) or 0xff (zlib, LZFSE); an LZVN piece is a bare stream with no block header, and bytes may follow its end opcode (the real list's one chunk has 44, card MC12-u); kind 4 is zlib in a resource fork of another layout (*from memory*, public descriptions of decmpfs; no open implementation was read); kind 9 is stored data behind one marker byte (card MC12d: 17,112 files of the real system volume); kinds 13 and 14 are LZBITMAP ([`super::super::super::lzbitmap`]) in the attribute and in the resource fork, with the table of kinds 8 and 12, a piece stored after its first byte when that byte's low four bits are set (card MC12e: every file of the dyld shared cache in the real OS cryptex is of kind 14; linux-apfs-rw `compress.c`, read for the framing); the composer reads the kinds 1, 3, 7, 8, 9, 11, 12, 13 and 14 and refuses the others by number",
     "FB15 the container says that it uses software cryptography (NX_CRYPTO_SW, page 37), with every volume unencrypted (APFS_FS_UNENCRYPTED, page 62) and CRYPTO_SW_ID as the crypto identifier of every file extent and the default of every data stream the composer makes (pages 37, 107 and 144): hardware encryption is the kind of the internal storage of a device that supports it, whose keys the SEP holds, and software cryptography the kind of every other storage (page 135); the composer writes no hardware-encrypted volume (BD5), so the container is of the second kind; the 13.5 driver refuses the unencrypted data volume of a container without the flag and mounts it with the flag (card MC12j, #2831, stop S23, measured by boots with the flag alone changed; MU15 is answered: yes, in a container of software cryptography); the iSC container is written without the flag, as before, and the guest mounts its volumes so",
+    "FB16 the data volume starts as the data template of the user's system volume, the tree under `System/Library/Templates/Data`: every directory, file and symbolic link of it at the same path from the data volume's root, with its permission bits, owner, group, file flags (chflags(2)) and extended attributes, a compressed file as plain data (FB14), every timestamp the build's; this is the tree an installer of macOS fills a new data volume from (public descriptions of the data volume since macOS 10.15, *no text of Apple*; measured on the restore image by counts: it holds what the boot task of the time zone asked for, card MC12j, #2831, stop S25, where the guest ended the start because `/var/db/timezone` was missing); a system volume with no such tree gives a data volume of FB2 and FB4 alone",
 ];
 
 /// One boot object of the Preboot volume: where it goes, under the
@@ -537,11 +541,144 @@ pub fn data_path(firmlinks: &[Firmlink], path: &str) -> Result<String, String> {
         })
 }
 
-/// The tree of the data volume (FB2, FB4): every firmlink target and the
-/// directories above it, then the agent and its launch description under
-/// the firmlinks that cover them, and the directory of the description's
-/// log file ([`LOG_DIR`]). Directories come before what they hold.
+/// The data template of the user's system volume (FB16), from its root:
+/// the tree an installer of macOS fills a new data volume from.
+pub const TEMPLATE_PATH: &str = "System/Library/Templates/Data";
+/// The most bytes of one file of the template, and of all of them.
+pub const MAX_TEMPLATE_FILE: u64 = 1 << 30;
+pub const MAX_TEMPLATE: u64 = 8 << 30;
+/// `UF_COMPRESSED` of chflags(2) (XNU `bsd/sys/stat.h`): the file's data
+/// is in its `com.apple.decmpfs` attribute. The composer writes the plain
+/// data and clears it.
+pub const UF_COMPRESSED: u32 = 0x20;
+
+/// The data template of the system volume `system` (FB16): every
+/// directory, regular file and symbolic link under [`TEMPLATE_PATH`], its
+/// path from the template's root, with its permission bits, owner, group,
+/// file flags and extended attributes, a directory before what it holds.
+/// A compressed file is read as plain data ([`decompressed`], FB14). A
+/// second name of a file is a hard link to the first. A system volume
+/// with no template gives an empty tree. A node of another type (a device,
+/// a socket, a pipe) is refused by its path, and so is a tree past
+/// [`MAX_TEMPLATE`] bytes.
+pub fn read_template(c: &Container<'_>, system: &Volume) -> Result<Vec<FileSpec>, String> {
+    use super::super::volume::{S_IFDIR, S_IFLNK, S_IFMT, S_IFREG};
+    let Ok(top) = system.lookup(c, TEMPLATE_PATH) else {
+        return Ok(Vec::new());
+    };
+    if !system.inode(c, top)?.is_dir() {
+        return Err(format!(
+            "the system volume's {TEMPLATE_PATH} is not a directory"
+        ));
+    }
+    let mut out = Vec::new();
+    // The first path of each file, for its hard links.
+    let mut seen: std::collections::HashMap<u64, String> = Default::default();
+    let mut total = 0u64;
+    // Depth first, each directory's entries in the tree's order.
+    let mut stack: Vec<(u64, String)> = vec![(top, String::new())];
+    while let Some((dir, prefix)) = stack.pop() {
+        let mut below = Vec::new();
+        for (name, id) in system.entries(c, dir)? {
+            let path = format!("{prefix}{name}");
+            let what = |e: String| format!("the data template's {path}: {e}");
+            if let Some(first) = seen.get(&id) {
+                out.push(FileSpec::link(&path, first));
+                continue;
+            }
+            let inode = system.inode(c, id).map_err(what)?;
+            let xattrs = system.xattrs(c, id).map_err(what)?;
+            let named = |n: &[u8]| xattrs.iter().find(|(name, _)| name == n).map(|x| &x.1[..]);
+            let packed = named(b"com.apple.decmpfs");
+            let mut spec = match inode.mode & S_IFMT {
+                S_IFDIR => {
+                    below.push((id, format!("{path}/")));
+                    FileSpec::dir(&path)
+                }
+                S_IFREG => {
+                    let data = match packed {
+                        Some(attr) => {
+                            decompressed(attr, named(b"com.apple.ResourceFork"), MAX_TEMPLATE_FILE)
+                                .map_err(what)?
+                        }
+                        None => {
+                            let size = inode.dstream.map_or(0, |d| d.0);
+                            if size > MAX_TEMPLATE_FILE {
+                                return Err(what(format!("a file of {size} bytes")));
+                            }
+                            system.read_file(c, id).map_err(what)?
+                        }
+                    };
+                    total += data.len() as u64;
+                    if total > MAX_TEMPLATE {
+                        return Err(format!(
+                            "the system volume's {TEMPLATE_PATH} holds more than {MAX_TEMPLATE} bytes"
+                        ));
+                    }
+                    seen.insert(id, path.clone());
+                    FileSpec::with_data(&path, &data)
+                }
+                S_IFLNK => {
+                    let target = named(SYMLINK_EA_NAME.as_bytes())
+                        .map(|t| t.strip_suffix(&[0]).unwrap_or(t))
+                        .and_then(|t| std::str::from_utf8(t).ok())
+                        .ok_or_else(|| {
+                            what("a symbolic link with no target that is text".into())
+                        })?;
+                    FileSpec::symlink(&path, target)
+                }
+                other => {
+                    return Err(what(format!(
+                        "a node of the type {other:#o}, which the composer does not write"
+                    )));
+                }
+            };
+            spec.mode = inode.mode & 0o7777;
+            spec.owner = inode.owner;
+            spec.group = inode.group;
+            spec.bsd_flags = inode.bsd_flags;
+            if packed.is_some() {
+                spec.bsd_flags &= !UF_COMPRESSED;
+            }
+            for (name, value) in &xattrs {
+                let name = std::str::from_utf8(name)
+                    .map_err(|_| what("an extended attribute whose name is not text".into()))?;
+                // The target of a symbolic link is the spec's kind, and a
+                // compressed file's two attributes are its data.
+                let own = name == SYMLINK_EA_NAME
+                    || (packed.is_some()
+                        && (name == "com.apple.decmpfs" || name == "com.apple.ResourceFork"));
+                if !own {
+                    spec.xattrs.push(XattrSpec::new(name, value));
+                }
+            }
+            out.push(spec);
+        }
+        // The stack gives the last first: push in reverse to keep the order.
+        stack.extend(below.into_iter().rev());
+    }
+    Ok(out)
+}
+
+/// The tree of the data volume with no data template ([`data_files_from`]).
 pub fn data_files(firmlinks: &[Firmlink], agent: &[u8]) -> Result<Vec<FileSpec>, String> {
+    data_files_from(firmlinks, agent, Vec::new())
+}
+
+/// The tree of the data volume (FB2, FB4, FB16): the data template
+/// `template` of the system volume as [`read_template`] gives it, then
+/// what it lacks of every firmlink target and the directories above it,
+/// of the directories of the agent, of its launch description and of the
+/// description's log file ([`LOG_DIR`]), and the agent and its launch
+/// description under the firmlinks that cover them. Directories come
+/// before what they hold. A template that holds a file where the composer
+/// needs a directory, or anything at the agent's two paths, is refused by
+/// the path.
+pub fn data_files_from(
+    firmlinks: &[Firmlink],
+    agent: &[u8],
+    template: Vec<FileSpec>,
+) -> Result<Vec<FileSpec>, String> {
     let agent_at = data_path(firmlinks, AGENT_PATH)?;
     let launch_at = data_path(firmlinks, LAUNCH_PATH)?;
     let mut dirs: std::collections::BTreeSet<Vec<String>> = Default::default();
@@ -571,10 +708,36 @@ pub fn data_files(firmlinks: &[Firmlink], agent: &[u8]) -> Result<Vec<FileSpec>,
         f.group = WHEEL;
         f
     };
-    let mut files: Vec<FileSpec> = dirs
+    // What the template holds, by path: a directory, or something else.
+    let held: std::collections::HashMap<Vec<String>, bool> = template
         .iter()
-        .map(|d| owned(FileSpec::dir(&d.join("/")), 0o755))
+        .map(|f| {
+            (
+                f.path.split('/').map(str::to_string).collect(),
+                f.kind == super::files::FileKind::Dir,
+            )
+        })
         .collect();
+    for at in [&agent_at, &launch_at] {
+        if held.contains_key(&at.split('/').map(str::to_string).collect::<Vec<_>>()) {
+            return Err(format!(
+                "the data template holds {at}, where the agent's files go"
+            ));
+        }
+    }
+    let mut files = template;
+    for d in &dirs {
+        match held.get(d) {
+            Some(true) => {}
+            Some(false) => {
+                return Err(format!(
+                    "the data template holds {} and it is no directory, where the composer needs one",
+                    d.join("/")
+                ));
+            }
+            None => files.push(owned(FileSpec::dir(&d.join("/")), 0o755)),
+        }
+    }
     files.push(owned(FileSpec::with_data(&agent_at, agent), 0o755));
     files.push(owned(
         FileSpec::with_data(&launch_at, LAUNCH_DESCRIPTION.as_bytes()),
@@ -591,11 +754,24 @@ pub fn data_volume(
     firmlinks: &[Firmlink],
     agent: &[u8],
 ) -> Result<VolumeSpec, String> {
+    data_volume_from(name, uuid, group, firmlinks, agent, Vec::new())
+}
+
+/// The data volume of the group `group` (FB3), holding
+/// [`data_files_from`] of the data template `template`.
+pub fn data_volume_from(
+    name: &str,
+    uuid: [u8; 16],
+    group: [u8; 16],
+    firmlinks: &[Firmlink],
+    agent: &[u8],
+    template: Vec<FileSpec>,
+) -> Result<VolumeSpec, String> {
     Ok(VolumeSpec {
         case_insensitive: true,
         normalization_insensitive: false,
         group: Some(group),
-        files: data_files(firmlinks, agent)?,
+        files: data_files_from(firmlinks, agent, template)?,
         ..VolumeSpec::new(name, APFS_VOL_ROLE_DATA, uuid)
     })
 }

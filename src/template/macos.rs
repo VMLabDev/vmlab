@@ -1879,6 +1879,22 @@ pub(crate) mod tests {
             "volume group: the system and the data volume name one group; features {:#x} and {:#x}",
             system.sb.features, data.sb.features
         );
+        // Card MC12j (stops S23 and S25): the container says that it uses
+        // software cryptography, and the data volume holds the system
+        // volume's data template, with the directory the guest's boot task
+        // of the time zone asks for. Flags and counts only.
+        assert_eq!(
+            c.sb.flags,
+            vmlab_hv_firmware::apple::apfs::container::NX_CRYPTO_SW
+        );
+        let template = system.lookup(&c, content::TEMPLATE_PATH).unwrap();
+        let in_template = system.entries(&c, template).unwrap().len();
+        let in_data = data.entries(&c, data.root_dir(&c)).unwrap().len();
+        println!(
+            "data template: {in_template} entries at its root, the data volume has {in_data} at its own"
+        );
+        assert!(in_data >= in_template);
+        assert!(data.lookup(&c, "private/var/db/timezone").is_ok());
         let at = |path: &str| data.lookup(&c, path.trim_start_matches('/')).unwrap();
         let on_disk = data.read_file(&c, at(content::AGENT_PATH)).unwrap();
         assert!(on_disk == agent, "the agent on the disk differs");

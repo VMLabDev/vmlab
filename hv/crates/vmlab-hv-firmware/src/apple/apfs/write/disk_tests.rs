@@ -318,7 +318,12 @@ fn reads_back(disk: &dyn Source, d: &Disk<'_>, user: &dyn Source, agent: &[u8]) 
     // field (page 154).
     assert_eq!(c.sb.flags, super::super::container::NX_CRYPTO_SW);
     for v in &vols {
-        assert_eq!(v.sb.fs_flags, rvolume::APFS_FS_UNENCRYPTED, "{}", v.sb.volname);
+        assert_eq!(
+            v.sb.fs_flags,
+            rvolume::APFS_FS_UNENCRYPTED,
+            "{}",
+            v.sb.volname
+        );
     }
     let mut extent_records = 0;
     for role in [APFS_VOL_ROLE_DATA, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_VM] {
@@ -907,6 +912,161 @@ fn a_compressed_file_of_the_users_volume_is_written_as_plain_data() {
     // plain files' alone, fewer than the fork has.
     let kept: u64 = d.system.kept.iter().map(|r| r.1).sum();
     assert!(kept < 150_000 / u64::from(BS), "{kept} blocks kept");
+}
+
+/// Card MC12j (#2831, stop S25): the data volume starts as the data
+/// template of the user's system volume. A made-up template with a
+/// directory of its own owner, mode, file flags and attribute, a file, an
+/// empty file, a compressed file, a symbolic link and a second name of a
+/// file: each is on the composed data volume at its path from the root,
+/// as the template has it, the compressed file as plain data; the
+/// firmlink targets and the agent's files are there beside them, a
+/// directory the template holds keeps the template's owner, and the
+/// checker accepts the disk.
+#[test]
+fn the_data_volume_starts_as_the_data_template_of_the_system_volume() {
+    use super::content::TEMPLATE_PATH;
+    use super::files::SYMLINK_EA_NAME;
+    let t = |p: &str| format!("{TEMPLATE_PATH}/{p}");
+    let zone = bytes("zone", 9000);
+    let big = bytes("template data", 70_000);
+    // SF_RESTRICTED of chflags(2), as a made-up value of a file flag.
+    let flags = 0x8_0000;
+    let mut db = FileSpec::dir(&t("private/var/db"));
+    db.mode = 0o750;
+    db.owner = 5;
+    db.group = 6;
+    db.bsd_flags = flags;
+    db.xattrs = vec![XattrSpec::new("com.example.rootless", b"made-up")];
+    let mut zone_file = FileSpec::with_data(&t("private/var/db/zone"), &zone);
+    zone_file.mode = 0o600;
+    zone_file.owner = 7;
+    // The firmlink target `Library` is in the template with an owner of
+    // its own, which the data volume keeps.
+    let mut library = FileSpec::dir(&t("Library"));
+    library.group = 80;
+    library.mode = 0o775;
+    let os = os_image_with(vec![
+        FileSpec::dir("System/Library/Templates"),
+        FileSpec::dir(TEMPLATE_PATH),
+        FileSpec::dir(&t("private")),
+        FileSpec::dir(&t("private/var")),
+        db,
+        zone_file,
+        FileSpec::symlink(&t("private/var/db/current"), "zone"),
+        FileSpec::link(&t("private/var/second-name"), &t("private/var/db/zone")),
+        library,
+        FileSpec::file(&t("Library/empty")),
+        FileSpec {
+            xattrs: vec![
+                XattrSpec::new("com.apple.decmpfX", &decmpfs(8, big.len())),
+                XattrSpec::new("com.apple.ResourceForX", &stored_fork(&big)),
+            ],
+            bsd_flags: super::content::UF_COMPRESSED,
+            ..FileSpec::file(&t("Library/packed.bin"))
+        },
+    ]);
+    let user = user_container(&os).unwrap();
+    let agent = agent();
+    let files = files();
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let d = compose(&inputs(&user, &agent), &mut read).unwrap();
+    assert_eq!(d.template_entries, 9);
+    let file = tempfile::tempfile().unwrap();
+    d.write_to(&file).unwrap();
+    reads_back(&file, &d, &user, &agent);
+
+    let part = partition(&file, d.offset);
+    let c = Container::open(&part).unwrap();
+    let vols = volumes(&c);
+    let data = by_role(&vols, APFS_VOL_ROLE_DATA);
+    let at = |path: &str| data.lookup(&c, path).unwrap();
+    let inode = |path: &str| data.inode(&c, at(path)).unwrap();
+
+    let db = inode("private/var/db");
+    assert_eq!(db.mode, S_IFDIR | 0o750);
+    assert_eq!((db.owner, db.group, db.bsd_flags), (5, 6, flags));
+    assert_eq!(
+        data.xattrs(&c, at("private/var/db")).unwrap(),
+        vec![(b"com.example.rootless".to_vec(), b"made-up".to_vec())]
+    );
+    let z = inode("private/var/db/zone");
+    assert_eq!((z.mode, z.owner), (rvolume::S_IFREG | 0o600, 7));
+    assert!(data.read_file(&c, at("private/var/db/zone")).unwrap() == zone);
+    // The second name is the same file.
+    assert_eq!(at("private/var/second-name"), at("private/var/db/zone"));
+    assert_eq!(z.nchildren_or_nlink, 2);
+    // The symbolic link: the type, and the target with its null character.
+    let link = inode("private/var/db/current");
+    assert_eq!(link.mode & S_IFMT, rvolume::S_IFLNK);
+    assert_eq!(link.dstream, None);
+    assert_eq!(
+        data.xattrs(&c, at("private/var/db/current")).unwrap(),
+        vec![(SYMLINK_EA_NAME.as_bytes().to_vec(), b"zone\0".to_vec())]
+    );
+    // The compressed file is plain data, with no attribute and no flag.
+    assert!(data.read_file(&c, at("Library/packed.bin")).unwrap() == big);
+    assert!(
+        data.xattrs(&c, at("Library/packed.bin"))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(inode("Library/packed.bin").bsd_flags, 0);
+    assert_eq!(inode("Library/empty").dstream, None);
+    // A firmlink target the template holds keeps the template's owner,
+    // and the agent is under it.
+    let library = inode("Library");
+    assert_eq!((library.mode, library.group), (S_IFDIR | 0o775, 80));
+    // A firmlink target the template lacks is the composer's (FB2).
+    let users = inode("Users");
+    assert_eq!(
+        (users.mode, users.owner, users.group),
+        (S_IFDIR | 0o755, 0, 0)
+    );
+    // The template itself stays on the system volume.
+    let sys = by_role(&vols, APFS_VOL_ROLE_SYSTEM);
+    assert!(sys.lookup(&c, &t("private/var/db/zone")).is_ok());
+    assert!(data.lookup(&c, "System").is_err());
+}
+
+/// A data template that holds something at one of the agent's paths, or a
+/// file where the composer needs a directory, is refused by the path.
+#[test]
+fn a_data_template_in_the_way_of_the_agent_is_refused_by_the_path() {
+    use super::content::{TEMPLATE_PATH, data_files_from};
+    let links = parse_firmlinks(FIRMLINKS).unwrap();
+    let e = data_files_from(
+        &links,
+        b"agent",
+        vec![
+            FileSpec::dir("Library"),
+            FileSpec::dir("Library/vmlab"),
+            FileSpec::file("Library/vmlab/vmlab-agent"),
+        ],
+    )
+    .unwrap_err();
+    assert!(e.contains("Library/vmlab/vmlab-agent"), "{e}");
+    let e = data_files_from(&links, b"agent", vec![FileSpec::file("Users")]).unwrap_err();
+    assert!(e.contains("Users") && e.contains("no directory"), "{e}");
+    // A template that is a file is refused, and a volume with none gives
+    // an empty tree.
+    let os = os_image_with(vec![
+        FileSpec::dir("System/Library/Templates"),
+        FileSpec::file(TEMPLATE_PATH),
+    ]);
+    let user = user_container(&os).unwrap();
+    let agent = agent();
+    let files = files();
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let e = compose(&inputs(&user, &agent), &mut read).err().unwrap();
+    assert!(
+        e.contains(TEMPLATE_PATH) && e.contains("not a directory"),
+        "{e}"
+    );
+    let os = os_image();
+    let user = user_container(&os).unwrap();
+    let d = compose(&inputs(&user, &agent), &mut read).unwrap();
+    assert_eq!(d.template_entries, 0);
 }
 
 /// A resource fork of kind 14 that holds `plain`: the table of offsets,

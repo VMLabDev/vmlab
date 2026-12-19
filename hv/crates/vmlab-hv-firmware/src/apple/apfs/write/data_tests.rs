@@ -583,11 +583,19 @@ fn a_container_of_software_cryptography_names_the_placeholder_crypto_state() {
             }
         }
         assert!(extents > 4);
-        for f in tree().iter().filter(|f| f.kind == super::files::FileKind::File) {
+        for f in tree()
+            .iter()
+            .filter(|f| f.kind == super::files::FileKind::File)
+        {
             let at = v.lookup(&c, &f.path).unwrap();
             assert_eq!(v.read_file(&c, at).unwrap(), f.data, "{}", f.path);
             let inode = v.inode(&c, at).unwrap();
-            assert_eq!(inode.default_crypto_id, inode.dstream.map(|_| id), "{}", f.path);
+            assert_eq!(
+                inode.default_crypto_id,
+                inode.dstream.map(|_| id),
+                "{}",
+                f.path
+            );
         }
     }
     let mut empty = spec(volume(NAMINGS[0]));
@@ -596,4 +604,65 @@ fn a_container_of_software_cryptography_names_the_placeholder_crypto_state() {
     let img = write(&empty).unwrap();
     accepted(&img);
     assert_eq!(Container::open(&img).unwrap().sb.flags, 0);
+}
+
+/// Card MC12j (#2831, stop S25): a symbolic link is an inode of the type
+/// S_IFLNK with its target in the attribute of page 84, and an inode
+/// carries the file flags it is given. On each kind of volume the checker
+/// accepts both, the superblock counts the link, and the writer refuses a
+/// link with data or with no target.
+#[test]
+fn symbolic_links_and_file_flags_read_back_on_every_volume() {
+    use super::files::{FileKind, SYMLINK_EA_NAME};
+    for naming in NAMINGS {
+        let mut flagged = FileSpec::with_data("Docs/flagged", b"made-up");
+        flagged.bsd_flags = 0x8_0002;
+        let mut dir = FileSpec::dir("Docs");
+        dir.bsd_flags = 0x8000;
+        let img = written(
+            naming,
+            vec![
+                dir,
+                flagged,
+                FileSpec::symlink("Docs/link", "flagged"),
+                FileSpec::symlink("far", "/a/made-up/target that is not there"),
+            ],
+        );
+        accepted(&img);
+        let (c, v) = open(&img);
+        for (path, target) in [
+            ("Docs/link", "flagged"),
+            ("far", "/a/made-up/target that is not there"),
+        ] {
+            let id = v.lookup(&c, path).unwrap();
+            let inode = v.inode(&c, id).unwrap();
+            assert_eq!(inode.mode, rvolume::S_IFLNK | 0o755, "{path}");
+            assert_eq!(inode.dstream, None);
+            let mut want = target.as_bytes().to_vec();
+            want.push(0);
+            assert_eq!(
+                v.xattrs(&c, id).unwrap(),
+                vec![(SYMLINK_EA_NAME.as_bytes().to_vec(), want)]
+            );
+        }
+        let at = |p: &str| v.inode(&c, v.lookup(&c, p).unwrap()).unwrap();
+        assert_eq!(at("Docs/flagged").bsd_flags, 0x8_0002);
+        assert_eq!(at("Docs").bsd_flags, 0x8000);
+        assert_eq!(at("Docs/link").bsd_flags, 0);
+    }
+    let refused = |f: FileSpec| {
+        let mut v = volume(NAMINGS[1]);
+        v.files = vec![f];
+        write(&spec(v)).unwrap_err()
+    };
+    let e = refused(FileSpec {
+        data: b"x".to_vec(),
+        ..FileSpec::symlink("l", "t")
+    });
+    assert!(e.contains("data in a symbolic link"), "{e}");
+    let e = refused(FileSpec {
+        kind: FileKind::Symlink(String::new()),
+        ..FileSpec::file("l")
+    });
+    assert!(e.contains("empty"), "{e}");
 }

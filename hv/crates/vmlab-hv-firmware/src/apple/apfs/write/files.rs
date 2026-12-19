@@ -42,7 +42,11 @@
 //!   [`XATTR_NAME_MAX`] bytes with its null character (apfsck
 //!   `read_xattr_key`); the names apfsck gives a meaning to are refused (O47);
 //! - `total_bytes_written` of a stream is its size and `total_bytes_read`
-//!   zero, as a stream written once and never read (O48).
+//!   zero, as a stream written once and never read (O48);
+//! - a symbolic link is an inode of the type S_IFLNK with no data stream,
+//!   its target in the attribute `com.apple.fs.symlink`, embedded, with
+//!   its null character (page 84; apfsck `parse_xattr_record`,
+//!   `check_inode_stats`; card MC12j, stop S25).
 //!
 //! A name is null-terminated UTF-8 of at most [`NAME_MAX`] bytes, not `.`
 //! or `..` and without `/`. On a volume whose keys are hashed, two names of
@@ -58,7 +62,7 @@ use super::super::volume::{
     DREC_EXT_TYPE_SIBLING_ID, DREC_VAL_LEN, INO_EXT_TYPE_DIR_STATS_KEY, INO_EXT_TYPE_NAME,
     INODE_DIR_STATS_ORIGIN, INODE_MAINTAIN_DIR_STATS, INODE_VAL_LEN, J_DREC_HASH_SHIFT,
     MIN_USER_INO_NUM, NAME_MAX, PRIV_DIR_INO_NUM, ROOT_DIR_INO_NUM, ROOT_DIR_PARENT, S_IFDIR,
-    S_IFMT, S_IFREG,
+    S_IFLNK, S_IFMT, S_IFREG,
 };
 use super::super::volume::{
     APFS_TYPE_DSTREAM_ID, APFS_TYPE_XATTR, DSTREAM_LEN, INO_EXT_TYPE_DSTREAM, XATTR_DATA_EMBEDDED,
@@ -90,7 +94,15 @@ pub enum FileKind {
     File,
     /// One more hard link to the file at this path, given earlier.
     Link(String),
+    /// A symbolic link to this target: an inode of the type S_IFLNK whose
+    /// attribute [`SYMLINK_EA_NAME`] holds the target with its null
+    /// character, embedded (page 84; apfsck `check_inode_stats` asks the
+    /// attribute of every such inode and of no other).
+    Symlink(String),
 }
+
+/// `SYMLINK_EA_NAME` (page 84): the attribute of a symbolic link's target.
+pub const SYMLINK_EA_NAME: &str = "com.apple.fs.symlink";
 
 /// One path of the tree, its parts separated by `/`, from the root.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,6 +122,8 @@ pub struct FileSpec {
     pub extent_blocks: Option<u64>,
     /// The extended attributes of a file or a directory, in any order.
     pub xattrs: Vec<XattrSpec>,
+    /// `bsd_flags` of the inode (page 74): the flags of chflags(2).
+    pub bsd_flags: u32,
 }
 
 /// The names apfsck gives a meaning of its own (`parse_xattr_record`):
@@ -172,6 +186,7 @@ impl FileSpec {
             data: Vec::new(),
             extent_blocks: None,
             xattrs: Vec::new(),
+            bsd_flags: 0,
         }
     }
 
@@ -194,6 +209,15 @@ impl FileSpec {
     pub fn link(path: &str, target: &str) -> FileSpec {
         FileSpec {
             kind: FileKind::Link(target.to_string()),
+            ..FileSpec::file(path)
+        }
+    }
+
+    /// A symbolic link to `target`, mode 0755 as symlink(2) makes one.
+    pub fn symlink(path: &str, target: &str) -> FileSpec {
+        FileSpec {
+            kind: FileKind::Symlink(target.to_string()),
+            mode: 0o755,
             ..FileSpec::file(path)
         }
     }
@@ -321,6 +345,22 @@ struct Node {
     data: Vec<u8>,
     extent_blocks: Option<u64>,
     xattrs: Vec<XattrSpec>,
+    bsd_flags: u32,
+    /// The target of a symbolic link.
+    symlink: Option<String>,
+}
+
+impl Node {
+    /// The file type of the inode's mode.
+    fn file_type(&self) -> u16 {
+        if self.dir {
+            S_IFDIR
+        } else if self.symlink.is_some() {
+            S_IFLNK
+        } else {
+            S_IFREG
+        }
+    }
 }
 
 /// Why a name cannot be a name of the volume, or `None`.
@@ -401,6 +441,8 @@ pub fn layout(
             data: Vec::new(),
             extent_blocks: None,
             xattrs: Vec::new(),
+            bsd_flags: 0,
+            symlink: None,
         });
     }
     let mut next = MIN_USER_INO_NUM;
@@ -488,6 +530,31 @@ pub fn layout(
                 if dir && !f.data.is_empty() {
                     return Err(format!("{:?}: data in a directory", f.path));
                 }
+                let symlink = match kind {
+                    FileKind::Symlink(target) => {
+                        if !f.data.is_empty() {
+                            return Err(format!("{:?}: data in a symbolic link", f.path));
+                        }
+                        if target.is_empty() || target.contains('\0') {
+                            return Err(format!(
+                                "{:?}: a symbolic link to {target:?}: empty, or with a null character",
+                                f.path
+                            ));
+                        }
+                        if target.len() + 1 > XATTR_MAX_EMBEDDED_SIZE {
+                            return Err(fail(
+                                &rules::XATTR,
+                                format!(
+                                    "{:?}: a symbolic link's target of {} bytes",
+                                    f.path,
+                                    target.len()
+                                ),
+                            ));
+                        }
+                        Some(target.clone())
+                    }
+                    _ => None,
+                };
                 // The stats of the parent, which a directory below it keeps
                 // too (apfsck `collect_dirstats`).
                 let inherited = nodes[index[&parent]].stats.map(|(s, _)| s);
@@ -515,6 +582,8 @@ pub fn layout(
                     data: f.data.clone(),
                     extent_blocks: f.extent_blocks,
                     xattrs: f.xattrs.clone(),
+                    bsd_flags: f.bsd_flags,
+                    symlink,
                 });
                 id
             }
@@ -580,9 +649,10 @@ pub fn layout(
             n.entries.len() as u64
         };
         put32(&mut v, 56, count as u32);
+        put32(&mut v, 68, n.bsd_flags);
         put32(&mut v, 72, n.owner);
         put32(&mut v, 76, n.group);
-        put16(&mut v, 80, if n.dir { S_IFDIR } else { S_IFREG } | n.mode);
+        put16(&mut v, 80, n.file_type() | n.mode);
         // The extended fields in the order of their types (O37).
         let mut fields = vec![(INO_EXT_TYPE_NAME, XF_DO_NOT_COPY, with_nul(name))];
         if !n.data.is_empty() {
@@ -611,6 +681,12 @@ pub fn layout(
         v.extend(xf_blob(&fields));
         out.push((jkey(n.id, super::super::volume::APFS_TYPE_INODE), v));
 
+        if let Some(target) = &n.symlink {
+            let mut v = XATTR_DATA_EMBEDDED.to_le_bytes().to_vec();
+            v.extend((target.len() as u16 + 1).to_le_bytes());
+            v.extend(with_nul(target));
+            out.push((xattr_key(n.id, SYMLINK_EA_NAME), v));
+        }
         for x in &n.xattrs {
             let mut v = Vec::new();
             if x.stream {
@@ -638,7 +714,7 @@ pub fn layout(
             let mut d = vec![0u8; DREC_VAL_LEN];
             put64(&mut d, 0, n.id);
             put64(&mut d, 8, time);
-            put16(&mut d, 16, if n.dir { S_IFDIR } else { S_IFREG } >> 12);
+            put16(&mut d, 16, n.file_type() >> 12);
             if let Some(ids) = sibs {
                 let sib = ids[i];
                 d.extend(xf_blob(&[(
