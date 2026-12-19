@@ -56,9 +56,9 @@ use super::xhci::{BAR_SIZE, XhciController};
 
 mod device;
 
-pub use device::{Enumerated, Enumeration, HOST_ADDRESS, SNPSID_USB31};
-use device::{DeviceSide, Globals};
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
+use device::{DeviceSide, Globals};
+pub use device::{Enumerated, Enumeration, HOST_ADDRESS, SNPSID_USB31};
 
 /// The size of each block in the device tree.
 pub const SIZE: u64 = 0x10_0000;
@@ -151,9 +151,7 @@ impl Dwc3 {
             GSNPSID if self.device.is_some() => SNPSID_USB31,
             device::DSTS if self.device.is_some() => {
                 let dctl = self.globals[((DCTL - GLOBALS) / 4) as usize];
-                self.device
-                    .as_ref()
-                    .map_or(0, |device| device.status(dctl))
+                self.device.as_ref().map_or(0, |device| device.status(dctl))
             }
             GSNPSID => SNPSID,
             GHWPARAMS0 => HWPARAMS0,
@@ -186,8 +184,7 @@ impl Dwc3 {
         };
         let mut globals = Globals(&mut self.globals);
         let at = |offset: u64| ((offset - GLOBALS) / 4) as usize;
-        let endpoint_registers =
-            device::DEPCMDPAR2..device::DEPCMDPAR2 + device::ENDPOINTS * 0x10;
+        let endpoint_registers = device::DEPCMDPAR2..device::DEPCMDPAR2 + device::ENDPOINTS * 0x10;
         match offset {
             device::DSTS => {}
             // The driver gives back the bytes that it has read.

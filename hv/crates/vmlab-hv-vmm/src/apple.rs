@@ -2546,11 +2546,7 @@ pub fn tree(desc: &MachineDescription) -> Node {
             .with(if desc.apple_typec_host.map(usize::from) == Some(port) {
                 usb_gadget_dart_node(port)
             } else {
-                usb_node(
-                    port,
-                    "dart-usb",
-                    &[(map::DWC3_DART[port], map::DART_SIZE)],
-                )
+                usb_node(port, "dart-usb", &[(map::DWC3_DART[port], map::DART_SIZE)])
             })
             .with(usb_node(
                 port,
