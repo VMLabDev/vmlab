@@ -2209,3 +2209,223 @@ fn a_keyboard_and_a_tablet_behind_a_hub_are_reached_by_their_route_strings() {
     })
     .unwrap();
 }
+
+/// A bus in front of the controller's memory for the test below: bus
+/// address `SHIFT + n` is address `n` of the memory, and an address below
+/// `SHIFT` does not translate.
+struct Shifted {
+    mem: GuestMemory,
+    accesses: std::sync::atomic::AtomicUsize,
+}
+
+const SHIFT: u64 = 0x40_0000;
+
+impl super::BusMemory for Shifted {
+    fn read(&self, address: u64, bytes: &mut [u8]) -> bool {
+        self.accesses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        address >= SHIFT
+            && self
+                .mem
+                .read_slice(bytes, GuestAddress(address - SHIFT))
+                .is_ok()
+    }
+
+    fn write(&self, address: u64, bytes: &[u8]) -> bool {
+        self.accesses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        address >= SHIFT
+            && self
+                .mem
+                .write_slice(bytes, GuestAddress(address - SHIFT))
+                .is_ok()
+    }
+}
+
+/// A controller that the machine gave a bus does every DMA on it (phase
+/// macos-m1, MC7d): the segment table of the event ring, the command ring
+/// and the event of a No Op command are found at bus addresses, which the
+/// memory the controller was made with does not hold, and an address that
+/// the bus does not translate is a host controller error, as a failed
+/// access of that memory is.
+#[test]
+fn a_controller_with_a_bus_does_its_dma_through_the_bus() {
+    let mut d = Driver::new();
+    let bus = Arc::new(Shifted {
+        mem: d.mem.clone(),
+        accesses: Default::default(),
+    });
+    d.hc.set_bus(bus.clone());
+    let start = |d: &mut Driver, commands: u64| {
+        d.hc.config_write(1, 0, &6u16.to_le_bytes());
+        d.write(0x40, 2);
+        d.mem64(0x2000, SHIFT + 0x3000);
+        d.mem32(0x2008, 256);
+        d.write(0x1028, 1);
+        d.write(0x1030, (SHIFT + 0x2000) as u32);
+        d.write(0x1038, (SHIFT + 0x3000) as u32);
+        d.write(0x58, commands as u32 | 1);
+        d.write(0x70, (SHIFT + 0x4000) as u32);
+        d.write(0x78, 64);
+        d.write(0x40, 1);
+        // A No Op command (type 23), then the doorbell of the command ring.
+        d.trb(0x1000, 0, 0, 23 << 10);
+        d.write(0x2000, 0);
+    };
+    start(&mut d, SHIFT + 0x1000);
+    let event = Trb::read(&d.mem, 0x3000).unwrap();
+    assert_eq!(event.kind(), 33, "the command completion");
+    assert_eq!(event.status >> 24, 1, "success");
+    assert_eq!(event.parameter, SHIFT + 0x1000, "the command's bus address");
+    assert!(bus.accesses.load(std::sync::atomic::Ordering::Relaxed) >= 3);
+    assert_eq!(d.read(0x44) & 0x1001, 0, "the controller runs");
+
+    // The command ring at an address that the bus does not translate.
+    start(&mut d, 0x1000);
+    assert_eq!(
+        d.read(0x44) & 0x1001,
+        0x1001,
+        "halted with a host controller error"
+    );
+}
+
+/// The host of one type C receptacle (phase macos-m1, MC7d): two root
+/// ports, the USB 2 one first, as the two port nodes below `usb-drd<n>` of
+/// the J293's tree number them (`port` = 1 for the high speed node and 2
+/// for the SuperSpeed node). The structural parameters and the two
+/// protocol capabilities (xHCI 5.3.3 and 7.2) say so, a USB 2 device goes
+/// into root port 1 alone, and a reset keeps the layout.
+#[test]
+fn a_type_c_host_has_one_usb2_root_port_and_one_usb3_root_port() {
+    use crate::Resettable;
+    let mut d = Driver::new();
+    assert_eq!(d.read(4) >> 24, 8, "qemu-xhci's eight");
+    assert!(
+        d.hc.as_type_c_host().is_err(),
+        "the tablet of root port 5 has no port in the layout"
+    );
+    let tablet = d.hc.detach(super::TABLET_PORT).unwrap();
+    d.hc.as_type_c_host().unwrap();
+    for pass in ["before a reset", "after a reset"] {
+        assert_eq!(d.read(4) >> 24, 2, "{pass}");
+        // Each capability: the major revision in the top byte of the
+        // first word, the first port and the count of ports in the third.
+        assert_eq!(d.read(0x20) >> 24, 2, "{pass}");
+        assert_eq!(d.read(0x28) & 0xffff, (1 << 8) | 1, "{pass}");
+        assert_eq!(d.read(0x30) >> 24, 3, "{pass}");
+        assert_eq!(d.read(0x38) & 0xffff, (1 << 8) | 2, "{pass}");
+        d.hc.reset().unwrap();
+    }
+    assert!(d.hc.attach(3, Box::new(super::Tablet::default())).is_err());
+    assert!(
+        d.hc.attach(2, Box::new(super::Tablet::default())).is_err(),
+        "a USB 2 device in the USB 3 root port"
+    );
+    assert_eq!(d.read(0x440) & 1, 0, "root port 1 is empty");
+    d.hc.attach(super::TYPE_C_USB2_PORT, tablet).unwrap();
+    let port = d.read(0x440);
+    assert_eq!(port & 1, 1, "connected");
+    assert_eq!((port >> 5) & 15, 0, "a USB 2 port with a device is in U0");
+    assert!(!d.hc.port_free(super::TYPE_C_USB2_PORT));
+    assert!(d.hc.port_free(2));
+}
+
+/// A level line that keeps what it was last set to.
+#[derive(Default)]
+struct Level(std::sync::atomic::AtomicBool);
+impl crate::IrqLine for Level {
+    fn set_level(&self, high: bool) {
+        self.0.store(high, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+impl Level {
+    fn high(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// A controller whose secondary interrupters have lines of their own
+/// (phase macos-m1, MC7d): the host of a DWC3 has one interrupt output
+/// for each interrupter, the four interrupts of `usb-drd<n>` in the
+/// J293's tree. The structural parameters report the interrupters with a
+/// line, the event of a TD whose interrupter target is 1 (xHCI 4.11.2:
+/// the target field of the TRB) raises the second line and not the first,
+/// the line falls when the driver has taken the event, and a reset of the
+/// controller lowers it.
+#[test]
+fn an_event_for_a_secondary_interrupter_raises_the_line_of_that_interrupter() {
+    use crate::Resettable;
+    let mem = GuestMemory::from_ranges(&[(GuestAddress(0), 0x100000)]).unwrap();
+    let lines: Vec<Arc<Level>> = (0..3).map(|_| Arc::new(Level::default())).collect();
+    let mut hc = XhciController::new(
+        "xhci0",
+        mem.clone(),
+        Arc::new(Interrupts::default()),
+        Some(lines[0].clone()),
+    );
+    hc.set_interrupter_lines(vec![lines[1].clone(), lines[2].clone()]);
+    let mut d = Driver::with_memory(mem);
+    d.hc = hc;
+    assert_eq!((d.read(4) >> 8) & 0x7ff, 3, "the interrupters with a line");
+    // The driver's start with no MSI-X: the event ring of interrupter 0
+    // at 0x3000 and the one of interrupter 1 at 0xb000.
+    d.hc.config_write(1, 0, &6u16.to_le_bytes());
+    d.write(0x40, 2);
+    d.mem64(0x2000, 0x3000);
+    d.mem32(0x2008, 256);
+    d.mem64(0x2100, 0xb000);
+    d.mem32(0x2108, 16);
+    for (bank, table, ring) in [(0x1020, 0x2000, 0x3000), (0x1040, 0x2100, 0xb000)] {
+        d.write(bank + 8, 1);
+        d.write(bank + 0x10, table);
+        d.write(bank + 0x18, ring);
+        d.write(bank, 2);
+    }
+    d.write(0x58, 0x1001);
+    d.write(0x70, 0x4000);
+    d.write(0x78, 64);
+    d.write(0x40, 5);
+    // The tablet of root port 5 gets a slot and an address, with every
+    // event on interrupter 0.
+    d.write(0x480, 0x210);
+    assert_eq!(d.event(34).parameter, 5 << 24);
+    let t = d.command(9, 0, 0);
+    d.slot = t.control >> 24;
+    d.mem64(0x4000 + u64::from(d.slot) * 8, 0x5000);
+    d.mem32(0x6004, 3);
+    d.mem32(0x6020, (3 << 20) | (1 << 27));
+    d.mem32(0x6024, 5 << 16);
+    d.mem32(0x6044, (4 << 3) | (64 << 16));
+    d.mem64(0x6048, 0x7001);
+    assert_eq!(d.command(11, 0x6000, d.slot << 24).status >> 24, 1);
+    assert!(!lines[0].high(), "interrupter 0 has no event left");
+    assert!(!lines[1].high());
+
+    // GET_DESCRIPTOR(device), the status stage with interrupter target 1.
+    let queue = |d: &mut Driver, at: u64| {
+        d.trb(
+            at,
+            u64::from_le_bytes([0x80, 6, 0, 1, 0, 0, 18, 0]),
+            8,
+            (2 << 10) | 64 | (3 << 16),
+        );
+        d.trb(at + 16, 0x9000, 18, (3 << 10) | (1 << 16));
+        d.trb(at + 32, 0, 1 << 22, (4 << 10) | 32);
+        d.write(0x2000 + u64::from(d.slot) * 4, 1);
+    };
+    queue(&mut d, 0x7000);
+    let event = Trb::read(&d.mem, 0xb000).unwrap();
+    assert_eq!(event.kind(), 32, "a transfer event in the second ring");
+    assert_eq!(event.status >> 24, 1);
+    assert!(lines[1].high(), "the line of interrupter 1");
+    assert!(!lines[0].high(), "not the one of interrupter 0");
+    assert!(!lines[2].high());
+    // The driver takes the event: the dequeue pointer with the busy bit.
+    d.write(0x1058, 0xb010 | 8);
+    assert!(!lines[1].high(), "taken");
+
+    queue(&mut d, 0x7030);
+    assert!(lines[1].high());
+    d.hc.reset().unwrap();
+    assert!(!lines[1].high(), "a reset lowers every line");
+}

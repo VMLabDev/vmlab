@@ -1694,7 +1694,7 @@ fn each_type_c_port_has_a_dwc3_whose_xhci_does_dma_through_its_first_dart() {
     invalidate();
     start_and_ring();
     let (status, control) = event(events);
-    assert_eq!(control >> 10 & 0x3f, 33, "{control:#x}");
+    assert_eq!((control >> 10) & 0x3f, 33, "{control:#x}");
     assert_eq!(status >> 24, 1, "{status:#x}");
     assert_eq!(control & 1, 1);
     // Translation through tables that map bus page 1 to a second segment
@@ -1745,6 +1745,171 @@ fn each_type_c_port_has_a_dwc3_whose_xhci_does_dma_through_its_first_dart() {
     assert_eq!(read32(dart0 + dart::reg::TCR), 0);
     assert_eq!(read32(base + 0x58), 0);
     assert_eq!(read32(base + 0x480) & 1, 1, "the NIC stays plugged in");
+}
+
+/// A type C port made for a macOS kernel collection (MC7d): its xHCI core
+/// does its DMA through stream 1 of the port's second DART, the stream of
+/// the tree's one mapper, and through the tables as they are at each
+/// access. The kernel's order is the one of MC6y's Y2: it sets translate
+/// in the TCR, writes a TTBR, maps, and neither writes STREAMS_ENABLE nor
+/// invalidates. The first DART and its stream 0, the m1n1 path's, take no
+/// part.
+#[test]
+fn the_xhci_of_a_type_c_port_under_macos_walks_stream_1_of_its_second_dart() {
+    use vm_memory::GuestAddress;
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let virt = assembled.shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let ram = &assembled.ram.mem;
+    let parts = usb_port(
+        &assembled.ram,
+        &apple.aic,
+        0,
+        None,
+        UsbInput::default(),
+        true,
+    )
+    .unwrap();
+    let write = |device: &Arc<Mutex<dyn BusDevice>>, offset: u64, value: u32| {
+        device.lock().write(offset, &value.to_le_bytes());
+    };
+    let read = |device: &Arc<Mutex<dyn BusDevice>>, offset: u64| {
+        let mut word = [0u8; 4];
+        device.lock().read(offset, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let dwc3: Arc<Mutex<dyn BusDevice>> = parts.dwc3.clone();
+    let second: Arc<Mutex<dyn BusDevice>> = parts.darts[1].clone();
+    let first: Arc<Mutex<dyn BusDevice>> = parts.darts[0].clone();
+    // Bus page 1 is a page of RAM: the segment table of the event ring at
+    // its start, the event ring and the command ring behind it.
+    let (l1, l2, page) = (
+        map::RAM + 0x20_0000,
+        map::RAM + 0x20_4000,
+        map::RAM + 0x10_4000,
+    );
+    let (erst, events, commands) = (0x4000u64, 0x4100u64, 0x4800u64);
+    ram.write_slice(&events.to_le_bytes(), GuestAddress(page))
+        .unwrap();
+    ram.write_slice(&16u32.to_le_bytes(), GuestAddress(page + 8))
+        .unwrap();
+    // A No Op command (type 23) with its cycle bit.
+    ram.write_slice(
+        &((23u32 << 10) | 1).to_le_bytes(),
+        GuestAddress(page + 0x800 + 12),
+    )
+    .unwrap();
+    let event = || {
+        let mut trb = [0u8; 16];
+        ram.read_slice(&mut trb, GuestAddress(page + 0x100))
+            .unwrap();
+        let word = |n: usize| u32::from_le_bytes(trb[n * 4..n * 4 + 4].try_into().unwrap());
+        (word(2), word(3))
+    };
+    let start_and_ring = || {
+        write(&dwc3, 0x40, 2);
+        write(&dwc3, 0x1028, 1);
+        write(&dwc3, 0x1030, erst as u32);
+        write(&dwc3, 0x1038, events as u32);
+        write(&dwc3, 0x58, commands as u32 | 1);
+        write(&dwc3, 0x78, 1);
+        write(&dwc3, 0x40, 1);
+        write(&dwc3, 0x2000, 0);
+    };
+    let stream = DWC3_MACOS_STREAM as u64;
+    assert_eq!(stream, 1, "the reg of the mapper below dart-usb<n>");
+    // Nothing translates yet: the controller halts on its first access.
+    start_and_ring();
+    assert_eq!(event(), (0, 0));
+    assert_eq!(read(&dwc3, 0x44) & 0x1001, 0x1001);
+    // The kernel's order: translate, a TTBR, then the mapping, with no
+    // write of STREAMS_ENABLE and no invalidation.
+    write(&second, dart::reg::TCR + 4 * stream, dart::TCR_TRANSLATE);
+    write(
+        &second,
+        dart::reg::TTBR + 16 * stream,
+        dart::TTBR_VALID | (l1 >> 12) as u32,
+    );
+    ram.write_slice(&(l2 | dart::PTE_VALID).to_le_bytes(), GuestAddress(l1))
+        .unwrap();
+    let pte = page | dart::PTE_VALID | (0xfff << 40);
+    ram.write_slice(&pte.to_le_bytes(), GuestAddress(l2 + 8))
+        .unwrap();
+    start_and_ring();
+    let (status, control) = event();
+    assert_eq!((control >> 10) & 0x3f, 33, "{control:#x}");
+    assert_eq!(status >> 24, 1, "{status:#x}");
+    assert_eq!(read(&dwc3, 0x44) & 0x1001, 0, "the controller runs");
+    // The first DART was not asked.
+    assert_eq!(read(&first, dart::reg::ERROR), 0);
+    assert_eq!(read(&first, dart::reg::TCR), 0);
+}
+
+/// A type C port made for a macOS kernel collection (MC7d, Y19): its xHCI
+/// core has the two root ports that the tree's port nodes below
+/// `usb-drd<n>` number (1 for the high speed node, 2 for the SuperSpeed
+/// node), and the hub of the keyboard and the tablet is in root port 1.
+/// A USB network adapter of the same port is behind that hub, and has a
+/// root port of its own, the same one, only on a port with no input
+/// device. The m1n1 path keeps qemu-xhci's eight root ports and the root
+/// ports of cards Z14 and Z17.
+#[test]
+fn a_type_c_port_under_macos_holds_its_devices_in_usb2_root_port_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.nics = serde_json::from_value(serde_json::json!([
+        {"model": "lan7800", "mac": "52:54:00:12:34:57",
+         "attachment": {"kind": "stream", "socket": dir.path().join("a.sock")}}
+    ]))
+    .unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let virt = assembled.shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let nic = desc.nics.first();
+    let both = UsbInput {
+        keyboard: true,
+        tablet: true,
+    };
+    let port =
+        |nic, input, macos| usb_port(&assembled.ram, &apple.aic, 0, nic, input, macos).unwrap();
+    let read = |parts: &UsbPort, offset: u64| {
+        let mut word = [0u8; 4];
+        parts.dwc3.lock().read(offset, &mut word);
+        u32::from_le_bytes(word)
+    };
+    // The port status registers start 0x400 above the operational ones,
+    // 16 bytes each (xHCI 5.4.8); bit 0 is the connect status.
+    let connected = |parts: &UsbPort, root: u8| read(parts, 0x440 + 16 * (u64::from(root) - 1)) & 1;
+
+    assert_eq!(RootPorts::of(true), RootPorts { adapter: 1, hub: 1 });
+    let macos = port(nic, both, true);
+    assert_eq!(read(&macos, 4) >> 24, 2, "two root ports");
+    assert_eq!(
+        (read(&macos, 4) >> 8) & 0x7ff,
+        map::DWC3_INTERRUPTERS as u32,
+        "an interrupter for each interrupt of the tree's node"
+    );
+    assert_eq!(connected(&macos, 1), 1, "the hub");
+    assert_eq!(connected(&macos, 2), 0, "no SuperSpeed device");
+    assert_eq!(
+        macos.adapter_root_port, None,
+        "the adapter is behind the hub"
+    );
+
+    let alone = port(nic, UsbInput::default(), true);
+    assert_eq!(connected(&alone, 1), 1, "the adapter");
+    assert_eq!(alone.adapter_root_port, Some(1));
+
+    let empty = port(None, UsbInput::default(), true);
+    assert_eq!(connected(&empty, 1) | connected(&empty, 2), 0);
+
+    let m1n1 = port(nic, both, false);
+    assert_eq!(read(&m1n1, 4) >> 24, 8);
+    assert_eq!(m1n1.adapter_root_port, Some(TABLET_PORT));
+    assert_eq!(connected(&m1n1, TABLET_PORT), 1);
+    assert_eq!(connected(&m1n1, INPUT_HUB_ROOT_PORT), 1);
+    assert_eq!(connected(&m1n1, 1), 0);
 }
 
 /// Card Z14: the USB NICs of an apple machine, one in each type C port.
@@ -2366,6 +2531,109 @@ fn the_nor_flash_behind_the_spi_controller_holds_the_nvram_store() {
     assembled.reset().unwrap();
     assert_eq!(read32(spi::PIN), spi::PIN_CS);
     assert_eq!(command(&read, 1), [changed]);
+}
+
+/// Which type C ports' controllers say that a device is in the port (MC7d,
+/// Y17). On the m1n1 path both do, as card Z13 made them. Under a macOS
+/// kernel collection a port's controller says so only for what the
+/// description puts into the port: a USB network adapter, the first into
+/// port 0 and the second into port 1, or the hub of the USB keyboard and
+/// the tablet in port 0. The assembled machine of the m1n1 path has a
+/// device in both.
+#[test]
+fn a_port_controller_under_macos_reports_a_device_only_for_an_occupied_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let linux = description(dir.path());
+    assert!(typec_occupied(&linux, 0) && typec_occupied(&linux, 1));
+    let assembled = assemble(&linux).unwrap();
+    let registry = assembled.shared.snapshot_registry().unwrap();
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    for name in ["apple/hpm0", "apple/hpm1"] {
+        let (_, bytes) = sections.iter().find(|(id, _)| id == name).unwrap();
+        let state: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(state["attached"], true, "{name}");
+    }
+
+    // The files of a kernel collection are the user's: the rule reads the
+    // description alone.
+    let mut macos = linux.clone();
+    macos.boot = serde_json::from_value(serde_json::json!({
+        "kind": "apple_kernel_collection",
+        "kernelcache": dir.path().join("kernel"),
+        "trust_cache": dir.path().join("trust"),
+        "sep_firmware": dir.path().join("sep"),
+    }))
+    .unwrap();
+    assert!(!typec_occupied(&macos, 0) && !typec_occupied(&macos, 1));
+    let nic = |mac: &str| -> vmlab_hv_proto::machine::Nic {
+        serde_json::from_value(serde_json::json!({
+            "model": "lan7800", "mac": mac,
+            "attachment": {"kind": "stream", "socket": dir.path().join("s.sock")},
+        }))
+        .unwrap()
+    };
+    let mut one = macos.clone();
+    one.nics = vec![nic("52:54:00:12:34:57")];
+    assert!(typec_occupied(&one, 0) && !typec_occupied(&one, 1));
+    one.nics.push(nic("52:54:00:12:34:58"));
+    assert!(typec_occupied(&one, 0) && typec_occupied(&one, 1));
+    let mut input = macos.clone();
+    input.usb_keyboard = true;
+    assert!(typec_occupied(&input, 0) && !typec_occupied(&input, 1));
+}
+
+/// A reset of the machine starts its counter at 0 again (MC7d, Q46): the
+/// system counter of an M1 counts from the reset of the SoC, and a kernel
+/// that boots after a restart takes its time from it. The watchdog's sets
+/// count from that 0, a CPU reads the count from it, and a fast IPI that
+/// was deferred to a count of the time before the reset is gone.
+#[test]
+fn a_reset_of_the_machine_starts_the_counter_at_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let bus = shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    // The clock of an assembled machine stands still until it runs: 100
+    // seconds after the power-on.
+    let before = 100 * COUNTER_FREQUENCY;
+    virt.clock.set_now_ns(100_000_000_000);
+    assert_eq!(virt.clock.count(), before);
+    assert_eq!(u64::from(read32(map::WDT + 0x10)), before);
+    // Core 0 defers a fast IPI to itself: it waits for a count after
+    // `before`.
+    let el2 = State::reset_at_el2(0, cpu::model(0));
+    apple
+        .cores
+        .register(0, &el2, cpu::IPI_CR, Some(0xffff))
+        .unwrap();
+    apple
+        .cores
+        .register(0, &el2, cpu::IPI_RR_LOCAL, Some(2 << 28))
+        .unwrap();
+
+    assembled.reset().unwrap();
+    assert_eq!(virt.clock.count(), 0);
+    assert_eq!(virt.clock.now_ns(), 0);
+    assert_eq!(read32(map::WDT + 0x10), 0, "the watchdog counts from 0");
+    assert_eq!(read32(map::WDT + 0x14), wdt::BOOT_TIMEOUT);
+    // The CPU's own clock is host time from the machine's count at its
+    // reset: seconds at most after 0, and far below the count before.
+    let count = assembled.vcpus[0].lock().cpu().clock.count();
+    assert!(count < 50 * COUNTER_FREQUENCY, "{count}");
+    // The deferred IPI does not arrive at the count it waited for.
+    virt.clock.set_now_ns(200_000_000_000);
+    apple.cores.poll();
+    assert_eq!(apple.cores.fiq(0).sources() & cpu::FIQ_FAST_IPI, 0);
 }
 
 /// Card Z12: the PMIC on the SPMI bus and the SMC behind its mailbox, where
