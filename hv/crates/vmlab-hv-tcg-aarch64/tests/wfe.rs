@@ -163,6 +163,61 @@ fn the_event_stream_of_the_timer_wakes_wfe_at_each_transition() {
     assert_eq!(cpu.event_stream_deadline(), None);
 }
 
+/// Phase macos-m1, card #2836 (S28): a waiter loads the lock word
+/// exclusive and takes an exception before its `WFE`. Another CPU stores
+/// to the word while the handler runs. The return from the handler ends
+/// the mark that would have told the waiter of the store, and it sets the
+/// event register, so the `WFE` after it goes on and the waiter sees the
+/// new word. Without the event the waiter slept on a word that had
+/// changed, until some interrupt.
+#[test]
+fn an_exception_return_sets_the_event_register_so_a_store_during_the_handler_is_not_lost() {
+    /// `SVC #0` and `ERET`, and where the vector of a synchronous
+    /// exception from the current level with SP_ELx is.
+    const SVC: u32 = 0xd400_0001;
+    const ERET: u32 = 0xd69f_03e0;
+    const VECTORS: u64 = BASE + 0x400;
+    const HANDLER: u64 = VECTORS + 0x200;
+    for jit in [false, true] {
+        let waiter = [LDAXR, SVC, WFE, LDAXR, SPIN];
+        let memory = SharedMemory::new(ram(&[
+            (BASE, &waiter),
+            (OTHER, &[STR, SPIN]),
+            (HANDLER, &[NOP, ERET]),
+        ]));
+        let shootdown = Arc::new(Shootdown::new(2));
+        let make = |at: u64, id: usize| {
+            let mut cpu = Cpu::new(memory.clone(), State::reset(at));
+            cpu.shootdown = Some((shootdown.clone(), id));
+            cpu.state.system.regs[reg::VBAR_EL1] = VECTORS;
+            cpu.state.set_x(2, DATA);
+            cpu.state.set_x(3, 1);
+            cpu.set_jit(jit).unwrap();
+            cpu
+        };
+        let (mut first, mut second) = (make(BASE, 0), make(OTHER, 1));
+        // The load, with the word clear, and the exception.
+        for _ in 0..3 {
+            assert_eq!(first.run(1), Stop::Budget, "jit {jit}");
+        }
+        assert_eq!(first.state.pc(), HANDLER + 4, "jit {jit}: in the handler");
+        assert_eq!(first.state.x(1), 0);
+        assert!(first.holds_mark());
+        // The store of the other CPU, while the handler runs.
+        assert_eq!(second.run(1), Stop::Budget);
+        // The return, the `WFE` and the second load: no wait.
+        assert_eq!(first.run(8), Stop::Budget, "jit {jit}: the WFE does not wait");
+        assert_eq!(first.state.pc(), BASE + 16, "jit {jit}");
+        assert_eq!(first.state.x(1), 1, "jit {jit}: the waiter saw the store");
+    }
+    // One event: a second `WFE` after the return waits.
+    let memory = ram(&[(BASE, &[SVC, WFE, WFE, NOP]), (HANDLER, &[ERET])]);
+    let mut cpu = Cpu::new(memory, State::reset(BASE));
+    cpu.state.system.regs[reg::VBAR_EL1] = VECTORS;
+    assert_eq!(cpu.run(10), Stop::WaitEvent);
+    assert_eq!(cpu.state.pc(), BASE + 12, "the second WFE waits");
+}
+
 #[test]
 fn a_store_of_another_cpu_ends_the_mark_and_wakes_the_waiter_once() {
     for jit in [false, true] {
