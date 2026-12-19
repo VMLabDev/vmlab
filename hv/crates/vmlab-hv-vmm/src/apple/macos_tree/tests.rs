@@ -198,6 +198,17 @@ fn the_fills_write_the_table_of_v3_into_the_tree() {
             .property("nvram-total-size")
             .is_none()
     );
+    // V3g, card #2784: the NVRAM part of the flash, its offset and its size in 8
+    // bytes. The other parts of the flash keep their empty `reg`.
+    assert_eq!(
+        property(out, "/arm-io/spi1/spinor/anvram", "reg"),
+        [
+            nvram::FLASH_OFFSET.to_le_bytes(),
+            u32::try_from(bank.len()).unwrap().to_le_bytes()
+        ]
+        .concat()
+    );
+    assert!(property(out, "/arm-io/spi1/spinor/syscfg", "reg").is_empty());
     // V3i: the boot CPU runs, the others wait.
     assert_eq!(property(out, "/cpus/cpu0", "state"), b"running\0");
     assert_eq!(property(out, "/cpus/cpu1", "state"), b"waiting\0");

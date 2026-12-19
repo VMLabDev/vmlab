@@ -178,6 +178,9 @@ pub enum Source {
     NvramCurrentBank,
     NvramTotalSize,
     NvramBank,
+    /// The NVRAM part of the NOR flash (V3g, card #2784): its offset in the flash and
+    /// its size (`nvram::flash_reg`).
+    NvramPartition,
     /// A value of the reading of a real M1 (V3p): a 32-bit integer.
     Reading32(u32),
     /// The same, a 64-bit integer.
@@ -430,6 +433,19 @@ pub const FILLS: &[Fill] = &[
         "nvram-total-size",
         IfPresent,
         Source::NvramTotalSize,
+    ),
+    // V3g too: where the NVRAM store is in the NOR flash (card #2784, MC7b).
+    // The file of a restore image has an empty `reg` on the node `anvram`
+    // of the flash, and a running M1 has 8 bytes there (a J293's registry:
+    // the length only). The kernel's driver of that node is the NVRAM
+    // controller, whose registration publishes `IONVRAM`. The offset and
+    // the size are ours: the flash is ours (`nvram::flash_image`).
+    row(
+        "V3g",
+        "/arm-io/spi1/spinor/anvram",
+        "reg",
+        IfPresent,
+        Source::NvramPartition,
     ),
     // V3i: the state of each CPU (M6, m1n1's `smp.c`).
     row("V3i", "/cpus/*", "state", Always, Source::CpuState),
@@ -1392,6 +1408,7 @@ fn value(
             .to_le_bytes()
             .to_vec(),
         Source::NvramBank => nvram::empty_bank(),
+        Source::NvramPartition => nvram::flash_reg(),
         Source::Reading32(value) => value.to_le_bytes().to_vec(),
         Source::Reading64(value) => value.to_le_bytes().to_vec(),
         Source::BootNonceHash => BOOT_NONCE_HASH.to_vec(),
@@ -1956,6 +1973,15 @@ pub mod testing {
             .with(device("dart-disp0", map::DISP0_DART, &[]))
             .with(device("dart-dcpext", map::DCPEXT_DART, &[]))
             .with(device("dart-dispext0", map::DISPEXT0_DART, &[]));
+        // The SPI controller of the NOR flash, whose NVRAM part has an
+        // empty `reg` in the file of a restore image (V3g).
+        arm_io = arm_io.with(
+            device("spi1", map::SPI1, &[map::SPI1_IRQ as u32]).with(
+                Node::new("spinor")
+                    .with(Node::new("anvram").bytes("reg", &[]))
+                    .with(Node::new("syscfg").bytes("reg", &[])),
+            ),
+        );
         for index in 0..map::I2C_COUNT {
             arm_io = arm_io.with(device(
                 &format!("i2c{index}"),

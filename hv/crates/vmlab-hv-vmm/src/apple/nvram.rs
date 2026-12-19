@@ -23,8 +23,19 @@
 //! Ours, not a reading of a real machine (mark TR): the size of the bank
 //! and of each partition, one bank, and the signature bytes, which the
 //! kernel's reader does not check (*from memory*: the CHRP values). The
-//! store is made new at each boot: keeping it with the machine's state,
-//! and the flash chip behind it, are H7 and MU10 (MC8).
+//! store is made new at each boot.
+//!
+//! The same image is the content of the NVRAM part of the machine's NOR
+//! flash (card #2784, MC7b; H7, MU10): [`flash_image`] at
+//! [`FLASH_OFFSET`], which the tree names in `reg` of the node `anvram`
+//! ([`flash_reg`]). The kernel publishes the IOKit resource `IONVRAM`
+//! only when a controller of the NVRAM registers (T3,
+//! `iokit/Kernel/IOPlatformExpert.cpp`, `registerNVRAMController`), and
+//! on the M1 that controller is a driver on that node, behind the flash
+//! and its SPI controller (`vmlab_hv_devices::apple::spi`). The tree's
+//! copy alone is not enough (MU10). What the guest writes into the flash
+//! stays in the machine's state until vmlab-hv ends: keeping it across
+//! starts needs a file of the machine and is not built.
 
 /// The size of the bank in bytes.
 pub const BANK_SIZE: u32 = 0x1_0000;
@@ -32,6 +43,24 @@ pub const BANK_SIZE: u32 = 0x1_0000;
 pub const BANK_COUNT: u32 = 1;
 /// The bank in use.
 pub const CURRENT_BANK: u32 = 0;
+
+/// The size of the machine's NOR flash in bytes, ours: a power of two
+/// that holds [`FLASH_OFFSET`] and the banks.
+pub const FLASH_SIZE: u32 = 0x80_0000;
+/// The three bytes that the flash names itself with: those of a serial
+/// NOR flash of 64 Mbit of a public data sheet (Winbond W25Q64FW: the
+/// maker 0xef, the type 0x60, and 0x17 for 2^23 bytes). Mark TR: the
+/// driver of macOS 13.5 reads the identification and sends no command
+/// after it for a part that it does not know. A short boot each tried
+/// eight identifications of data sheets and one made-up one: the driver
+/// went on with this one and one other (Macronix MX25U6435F) and stopped
+/// with the rest (card #2784, the report's MC7b).
+pub const FLASH_ID: [u8; 3] = [0xef, 0x60, 0x17];
+/// Where the NVRAM part starts in the flash: the unit address of the node
+/// `anvram` on a running M1 (a J293's registry, the name of the node
+/// only), which is also the offset of the `nvram` partition in the Linux
+/// tree of the T8103 (W4).
+pub const FLASH_OFFSET: u32 = 0x70_0000;
 
 /// The unit of a partition's length.
 const BLOCK: usize = 16;
@@ -104,6 +133,21 @@ pub fn empty_bank() -> Vec<u8> {
     let adler = adler32(&bank[ADLER_FROM..]);
     bank[ADLER_AT..ADLER_AT + 4].copy_from_slice(&adler.to_le_bytes());
     bank
+}
+
+/// The NVRAM part of the flash: every bank, each the empty one.
+pub fn flash_image() -> Vec<u8> {
+    let bank = empty_bank();
+    (0..BANK_COUNT).flat_map(|_| bank.iter().copied()).collect()
+}
+
+/// `reg` of the node `anvram`: the offset of the NVRAM part in the flash
+/// and its size, a 32-bit integer each, as the parent's cells say (8
+/// bytes, the length on a running J293).
+pub fn flash_reg() -> Vec<u8> {
+    let mut reg = FLASH_OFFSET.to_le_bytes().to_vec();
+    reg.extend((BANK_SIZE * BANK_COUNT).to_le_bytes());
+    reg
 }
 
 #[cfg(test)]

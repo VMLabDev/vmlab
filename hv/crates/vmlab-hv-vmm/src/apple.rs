@@ -236,6 +236,8 @@ use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::sart::{self, Sart};
 use vmlab_hv_devices::apple::sep::{self, Sep};
 use vmlab_hv_devices::apple::smc::{self, Smc, Sram, SramWindow};
+use vmlab_hv_devices::apple::spi::nor::Nor;
+use vmlab_hv_devices::apple::spi::{self, SpiController};
 use vmlab_hv_devices::apple::spmi::{self, SpmiController};
 use vmlab_hv_devices::apple::uart::{self, S5lUart};
 use vmlab_hv_devices::apple::wdt::{self, Watchdog};
@@ -390,6 +392,15 @@ pub mod map {
     pub const I2C_STRIDE: u64 = 0x4000;
     pub const I2C_COUNT: usize = 5;
     pub const I2C_IRQ: usize = 627;
+    /// The SPI controller of the NOR flash, `spi@235104000` of
+    /// `t8103.dtsi` and `spi1` of the ADT, and its interrupt (card #2784,
+    /// MC7b; W4 and HM2).
+    pub const SPI1: u64 = 0x2_3510_4000;
+    pub const SPI1_IRQ: usize = 615;
+    /// The pin of `pinctrl_ap` that is the chip select of the flash: the
+    /// pin that `function-spi_cs0` of the ADT's `spi1` names (HM2), which
+    /// the macOS 13.5 driver lowers around each transfer (TR).
+    pub const SPI1_CS_PIN: u32 = 45;
     /// The two pins of `pinctrl_ap` of each I2C bus (W4, `t8103.dtsi`,
     /// `i2c0_pins` to `i2c4_pins`): lines with a pull-up, which the macOS
     /// 13.5 driver reads as pins before its first transfer (card #2757, TR).
@@ -2725,6 +2736,12 @@ pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
             &[(0, map::I2C_IRQ + index)],
         )
     }));
+    // The SPI controller of the NOR flash (card #2784).
+    expects.push(node(
+        "/arm-io/spi1".into(),
+        &[(0, map::SPI1)],
+        &[(0, map::SPI1_IRQ)],
+    ));
     // Each type C port: the PHY's first `reg`, the DART's first, and the
     // DWC3's first and fourth (`usb.c`).
     for port in 0..map::USB2PHY.len() {
@@ -3732,6 +3749,28 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         place(base, i2c::SIZE, controller.clone())?;
         files.push(controller);
     }
+    // The SPI controller with the NOR flash on its bus (card #2784,
+    // MC7b). The flash is ours: erased, but for the NVRAM store at the
+    // offset that the tree's node `anvram` names (V3g), the same empty
+    // store as `/chosen` `nvram-proxy-data`.
+    let mut flash = Nor::new("apple/spinor", nvram::FLASH_SIZE, nvram::FLASH_ID);
+    flash.load(nvram::FLASH_OFFSET, &nvram::flash_image());
+    let flash = Arc::new(Mutex::new(flash));
+    let mut spi = SpiController::new("apple/spi1");
+    spi.set_irq(Aic::irq_line(&aic, map::SPI1_IRQ));
+    spi.attach(flash.clone());
+    spi.chip_select_by_pin();
+    let spi = Arc::new(Mutex::new(spi));
+    place(map::SPI1, spi::SIZE, spi.clone())?;
+    {
+        let spi = spi.clone();
+        pinctrl_ap.lock().output(
+            map::SPI1_CS_PIN,
+            Arc::new(move |high| spi.lock().chip_select(high)),
+        );
+    }
+    files.push(spi);
+    files.push(flash);
     // The type C PHY of each port (card Z13, N17, and card #1529): the
     // USB2 block, which m1n1 writes as it brings the PHY up, and the
     // `lpdptx` and `axi2af` blocks as register files; the pipe handler
