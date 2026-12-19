@@ -427,6 +427,75 @@ What is left:
 - **L13.** A 10-bit window under the compositor (F20).
 - L5 (F9 and F15) stays with GZ16c #1828 and GZ17c.
 
+## GZ11f: L5, compute kernels that sample a texture, and the checklist again
+
+Card #2790, on helios on 2026-12-19, the branch `card-2790` at 7527b12c9
+(`next` with no change of this card). Codes `F21` to `F24` are new. The host
+GPU was `renderD129` through RADV's ICD alone, under `win3d-gpu-AMD1.lock`,
+held for about 18 minutes (the test took 1062 s). The work folder is
+`b2790` on helios. No change to the renderer was needed.
+
+What closed L5: c38599780 of #1843 (merged as 65d7d44f5 on 2026-12-09, after
+the run of GZ11e at 88fa4b005, which did not have it) removed the refusal
+`samples the texture of state slot {ts}, which a kernel does not yet` from
+`agx/compute.rs`. A kernel now samples its textures as a draw's shader
+does: the texture words and state stores of its slots, bound as sampled
+images and samplers of the host (`draw::sampled`), with
+`vulkan_kernels.rs` running it on the host. The one refusal of that form
+left is a loaded image in sparse mode (`agx/image.rs`).
+
+The checklist, with `fedora-gpu.macho` of the gate's cache:
+
+| Item | Result |
+|---|---|
+| Fedora boots with the AGX on `renderD129` to agent ready | Yes, at 87.5 s, with the gate's `fedora-gpu.macho` (F16 is gone: the cache of 2026-12-18 has it). |
+| A compositor runs on the GPU | weston 15.0.2, `XRGB8888`, `GL renderer: Apple M1 (G13G B1)`. No job aborted. |
+| The shell draws | The background, the panel with its clock, the frame of `weston-terminal` and its prompt are on the screen (F22). |
+| The GLES 2 scene of GZ11 in a window | `gz11-scene --window 75`: 1723 frames in 75 s, drawn. |
+| A desktop screenshot through vmlab-hv | `measure/gz11c/desktop-gz11f.png` with the scene, and `desktop-gz11f-glmark2.png` after glmark2 (1024x768, 47 KB and 14 KB, no secret in them). |
+| A GLES 2 program | `glmark2-es2-wayland --size 400x300 -b build:duration=15`: FPS 159, score 158. No job aborted. |
+
+![The desktop of GZ11f with the scene](measure/gz11c/desktop-gz11f.png)
+
+![The desktop of GZ11f after glmark2](measure/gz11c/desktop-gz11f-glmark2.png)
+
+The aborted jobs by phase, from the lines of L6 in the log of vmlab-hv,
+counted after each phase, beside GZ11d and GZ11e:
+
+| Phase | Kernel samples a texture, GZ11d | GZ11e | GZ11f | All reasons, GZ11f |
+|---|---|---|---|---|
+| weston alone | 2 | 2 | 0 | 0 |
+| `weston-terminal` | not run | 2 | 0 | 0 |
+| the scene | 1350 | 1 | 0 | 0 |
+| glmark2 | 1 | 3 | 0 | 0 |
+
+The log has no `a channel error` line and no warning of the renderer in
+the whole run.
+
+Findings:
+
+- **F21. L5 is closed: 0 refusals of a kernel that samples a texture.**
+  F9 and F15 counted 9 channel errors on pipe type 2 at weston's start and
+  1350 aborted compute jobs for 1349 frames; this run has none of either
+  kind and no other aborted job. Which of Mesa's kernels it was is still
+  not named: the renderer logs a kernel only when it refuses it, and
+  this run refused none.
+- **F22. L12 is closed with it.** The shell's shared-memory surfaces (F18)
+  are on the screen: the panel, the terminal's frame, its prompt and the
+  scene's window over the background. GZ11e named the refused kernels as
+  the candidate cause, and they were the only aborts left then.
+- **F23. The package list changed.** `rpms.sh` resolved 60 packages, with
+  weston 15.0.2-1.fc44 and glmark2 2023.01^20250221gitcebbb63-3.fc44,
+  and glibc 2.43-10, which `rpm -Uvh` put over the image's 2.43-9. The
+  image's Mesa 26.2.7-1.fc44 stayed. The transient unit of weston was
+  started while systemd re-executed after that update, and it ran.
+- **F24. glmark2 is faster.** FPS 159 for the `build` scene, beside 78
+  in GZ11e run 1 and 36 in its run 2 (with `just ci::check` on the same
+  host). No `ci::check` ran beside it this time, so the numbers are not a
+  measure of the change.
+
+What is left: L13 (a 10-bit window under the compositor) stays.
+
 ## How to run it again
 
 `just asahi-gz11 <dir>` builds m1n1, Mesa with the program, the gz11
@@ -439,6 +508,6 @@ to `b1760/screenshot.ppm` (`VMLAB_HV_TEST_APPLE_GZ11_SCREENSHOT`).
 GZ11c and GZ11d: `measure/gz11c/rpms.sh`, then `run.sh` (it boots the
 gate's `fedora-gpu.macho`; give another Mach-O as its argument) from the
 checkout of the branch as vmlab on helios. `GZ11C_WORK` names the work
-folder (default `b1834`; GZ11e used `b1850`). Give the steps with `step.sh <n> sh '<script>'`,
+folder (default `b1834`; GZ11e used `b1850`, GZ11f `b2790`). Give the steps with `step.sh <n> sh '<script>'`,
 `step.sh <n> shot` and `step.sh <n> quit`, build the scene with the step
 `scene.sh`, and convert a screenshot with `topng.py`.
