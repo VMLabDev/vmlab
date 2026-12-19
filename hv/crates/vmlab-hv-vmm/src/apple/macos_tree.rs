@@ -62,6 +62,11 @@
 //! which region is which entry are read on the J293, and every address is
 //! our machine's. No Apple firmware runs (KX2): the segments name memory
 //! of zeros.
+//! The rows of V3ac (GPU YC4, card #2806, stop G2) are the GPU's operating
+//! points on `/arm-io/sgx`, which iBoot writes: the 13.5 file holds a
+//! table of zeros and a count that is too small for the driver's base
+//! state ([`GPU_STATE_COUNT_NAME`]). The points are the machine's own
+//! (`super::GPU_PERF_STATES`), in the form read on the J293.
 //! The rows of V3y (MC6y, card #2776) write the count of stream ids,
 //! `sid-count`, on the DARTs of the two PCIe controllers that the machine
 //! does not have (`dart-apciec0`, `dart-apciec1`) as [`STREAM_ID_COUNT`],
@@ -251,6 +256,16 @@ pub enum Source {
     SegmentRanges,
     /// V3y: [`STREAM_ID_COUNT`], a 32-bit integer.
     StreamIdCount,
+    /// V3ac: the GPU's operating points, [`gpu_perf_states`], where the
+    /// machine has the GPU.
+    GpuPerfStates,
+    /// V3ac: a count of those points, a 32-bit integer: all of them
+    /// (`false`), or those above the first, which is the GPU off
+    /// (`true`). Where the machine has the GPU.
+    GpuPerfStateCount(bool),
+    /// V3ac: 1 as a 32-bit integer, the count of tables of those points,
+    /// where the machine has the GPU.
+    GpuPerfStateTables,
     /// V3z: 1 as a 32-bit integer, where the machine has the coprocessor
     /// ([`Inputs::ans_firmware`]).
     Loaded,
@@ -841,6 +856,43 @@ pub const FILLS: &[Fill] = &[
     // address of `gpu-region` in 16K pages, 4 bytes; T1 "AGX" names the
     // property beside a register of the coprocessor).
     gpu(CONTEXT_TABLE_PAGE_NAME, Source::ContextTablePage),
+    // V3ac: the GPU's operating points on `/arm-io/sgx` (GPU YC4, card
+    // #2806, stop G2). A trace of the 13.5 kernel: Apple's GPU driver
+    // asks `sgx` for `gpu-num-perf-states`, `perf-state-table-count`,
+    // `perf-states` and `perf-states-sram`, in that order, loads one
+    // entry of `perf-states` more than the count says, and panics in its
+    // firmware's setup where its base state is past the count. The driver
+    // also asks for `gpu-perf-base-pstate`; the file has none, and the
+    // base state is then 3, as in T2 (`proxyclient/m1n1/agx/initdata.py`).
+    // The file's count is below that, and its table is zeros: iBoot
+    // writes both. **Read on the J293**: `perf-state-count` is the count
+    // of entries of `perf-states`, 8 bytes each (T2's `struct
+    // perf_state`, `src/kboot_gpu.c`), `gpu-num-perf-states` is one less,
+    // `perf-state-table-count` is 1, and there is neither
+    // `perf-states-sram` nor `gpu-perf-base-pstate`. The points are ours
+    // (`super::GPU_PERF_STATES`), measured on no chip.
+    row(
+        "V3ac",
+        SGX,
+        "perf-state-count",
+        Always,
+        Source::GpuPerfStateCount(false),
+    ),
+    row(
+        "V3ac",
+        SGX,
+        "perf-state-table-count",
+        Always,
+        Source::GpuPerfStateTables,
+    ),
+    row(
+        "V3ac",
+        SGX,
+        GPU_STATE_COUNT_NAME,
+        Always,
+        Source::GpuPerfStateCount(true),
+    ),
+    row("V3ac", SGX, "perf-states", Always, Source::GpuPerfStates),
     // V3x: the segments of the GPU coprocessor's firmware on
     // `/arm-io/gfx-asc` (GPU YC2, card #2765). The 13.5 file has the
     // node with neither name: iBoot adds them when it loads the firmware.
@@ -978,6 +1030,20 @@ pub const STREAM_ID_COUNT: u32 = 16;
 pub const SGX: &str = "/arm-io/sgx";
 /// The node of the GPU's coprocessor (V3x).
 pub const GPU_ASC: &str = "/arm-io/gfx-asc";
+
+/// The count of the GPU's operating points above the first, the GPU off
+/// (V3ac): what Apple's driver takes for the count of its states.
+pub const GPU_STATE_COUNT_NAME: &str = "gpu-num-perf-states";
+
+/// `perf-states` of `/arm-io/sgx` (V3ac): each point of the machine
+/// (`super::GPU_PERF_STATES`) as its frequency in Hz and its voltage in
+/// mV, two 32-bit integers (T2's `struct perf_state`).
+pub fn gpu_perf_states() -> Vec<u8> {
+    super::GPU_PERF_STATES
+        .iter()
+        .flat_map(|(freq, volt)| freq.to_le_bytes().into_iter().chain(volt.to_le_bytes()))
+        .collect()
+}
 
 /// A row of V3w on `/arm-io/sgx`.
 const fn gpu(property: &'static str, source: Source) -> Fill {
@@ -1690,6 +1756,19 @@ fn value(
             cstring(SEGMENT_NAMES)
         }
         Source::StreamIdCount => STREAM_ID_COUNT.to_le_bytes().to_vec(),
+        Source::GpuPerfStates => {
+            inputs.gpu_regions.first()?;
+            gpu_perf_states()
+        }
+        Source::GpuPerfStateCount(above_off) => {
+            inputs.gpu_regions.first()?;
+            let count = super::GPU_PERF_STATES.len() as u32 - u32::from(above_off);
+            count.to_le_bytes().to_vec()
+        }
+        Source::GpuPerfStateTables => {
+            inputs.gpu_regions.first()?;
+            1u32.to_le_bytes().to_vec()
+        }
         Source::BootUuid => cstring(&uuid_text(&inputs.boot_uuid?)),
         Source::RootSnapshot => cstring(inputs.root_auth?.snapshot),
         Source::RootHash => inputs.root_auth?.blob.to_vec(),
@@ -2140,7 +2219,13 @@ pub mod testing {
             .clone()
             .with(
                 device_regs("sgx", &[map::SGX, 0x2_04d0_0000], &[0x50, 0x51])
-                    .u32("gpu-made-up-gain", 7),
+                    .u32("gpu-made-up-gain", 7)
+                    // The form of a restore image's file (GPU YC4, stop
+                    // G2): a count below the driver's base state and a
+                    // table of zeros, with made-up sizes.
+                    .u32("gpu-num-perf-states", 1)
+                    .u32("perf-state-count", 0)
+                    .bytes("perf-states", &[0; 96]),
             )
             .with(device_regs(
                 "gfx-asc",
