@@ -259,6 +259,9 @@ pub enum Source {
     /// V3y: the bytes of another property of the same node, by its name.
     /// A node without that property gets nothing.
     Sibling(&'static str),
+    /// V3aa: 1 as a 32-bit integer, on a coprocessor that every machine
+    /// has and that runs when the boot hands over.
+    Running,
 }
 
 /// One row of the fills.
@@ -865,6 +868,14 @@ pub const FILLS: &[Fill] = &[
         IfPresent,
         Source::LoadedRegion(true),
     ),
+    // V3aa: the nub of the SMC as iBoot leaves it (MC7c, card #2789).
+    // The SMC runs its own firmware from before iBoot, so its nub has no
+    // segments. **Read on the J293**: `pre-loaded` and `running`, 4 bytes
+    // each with the value 1. The file of the J274 has `pre-loaded` as 0
+    // and no `running`, and RTBuddy of the 13.5 kernel then never starts
+    // the coprocessor's mailbox (stop Y16a of MC7c).
+    row("V3aa", SMC_NUB, "pre-loaded", Always, Source::Running),
+    row("V3aa", SMC_NUB, "running", Always, Source::Running),
     // V3y: the count of stream ids of the DARTs of the two PCIe
     // controllers that the machine does not have (MC6y, card #2776).
     // The 13.5 kernel's DART driver compares `sid-count` of the node with
@@ -969,6 +980,9 @@ pub const SEGMENT_RANGE_SIZE: usize = 32;
 pub fn segment_ranges(code: (u64, u64), data: (u64, u64)) -> Option<Vec<u8>> {
     segment_ranges_from(FIRMWARE_VM_BASE, code, data)
 }
+
+/// The node of the SMC's nub (V3aa).
+pub const SMC_NUB: &str = "/arm-io/smc/iop-smc-nub";
 
 /// The node of the NVMe coprocessor's nub (V3z).
 pub const ANS_NUB: &str = "/arm-io/ans/iop-ans-nub";
@@ -1627,6 +1641,7 @@ fn value(
             (if size { length } else { base }).to_le_bytes().to_vec()
         }
         Source::Sibling(name) => root.at(path)?.property(name)?.to_vec(),
+        Source::Running => 1u32.to_le_bytes().to_vec(),
         Source::SegmentRanges => segment_ranges(
             inputs.gpu_firmware,
             *inputs.gpu_regions.get(GPU_REGIONS.len() - 1)?,
