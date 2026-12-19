@@ -756,3 +756,118 @@ Asahi Linux: `drivers/gpu/drm/apple/afk.c`, `afk.h`, `iomfb.c`,
 `libkern/c++/OSSerializeBinary.cpp`. Read for facts, nothing copied. The
 parts marked TR come from the guest trace (`hv/docs/guest-trace.md`):
 which bytes the kernel loads, at which offset and of which size.
+
+## YC7c: stop D12, and the chain to stop D14 (card #2821)
+
+The 13.5 kernel on the RAM disk of MS4, 8 vCPUs, on helios, with all 36
+callbacks and all 11 endpoints listed and the GPU model on. Each fix has
+one commit with a test (P3, made-up values). Times are host time from the
+start of `vmlab-hv`. The kernel's own clock was not read. The order was
+found by tries and by the guest trace (YR2 = O2).
+
+### What D12 was
+
+The driver was not idle after `A500`. Its start had failed, and the
+kernel had taken the driver off `disp0` and `dispext0`:
+
+- `A500` (4 bytes in, none out) is the call that the driver makes when
+  its start fails, before it unmaps through the DART. It asks for no
+  answer of the display.
+- The AFK message 0xa4 (no payload) comes about 60 s later from a timer
+  of the DCP driver that runs when no client holds the coprocessor.
+- The unserved endpoints were not the cause. No driver was waiting on
+  one: the registry, read from the RAM of the stopped machine, showed
+  `disp0` and `dispext0` with no driver, and every EPIC service a nub
+  with no driver.
+
+The trace of the start showed three answers of the model that the driver
+reads as a failure. The registry reader and the trace print names,
+counts and offsets only.
+
+| Fix | What the driver read | Fix | Mark | Test |
+|-----|----------------------|-----|------|------|
+| 1 | `A000` late_init_signal answered false, and the kernel log named the failure | The answer is true. m1n1 `fw/dcp/ipc.py` types it as a bool | T2, TR for "required" | `late_init_signal_answers_true` |
+| 2 | `A463` setDisplayRefreshProperties answered false inside `D120` | The answer is true (a bool in m1n1) | T2, TR | `set_display_refresh_properties_answers_true` |
+| 3 | `A401` start_signal answered 0. The driver then calls `A500` and returns false from its start | The answer is 1. Linux's `dcp_started` reads no answer | TR | `start_signal_answers_that_the_start_worked`, and the three tests that read the answer of `A401` |
+
+With the three fixes the IOMFB driver stays on `disp0` and on `dispext0`
+(state 0x1e, 24 and 16 properties). The restore tool no longer reports
+that it has no display list and no framebuffer. It finds two displays,
+reads the state of each (`A413` on both at 37.5 s), asks for the power of
+the display port, and after 10 s reports that it waited for the AV
+controller service in vain. `A444` and `A410` follow on dcpext at 47.7 s.
+No swap comes.
+
+### Stop D13: the proxies of the AV services did not start
+
+Where: 10 s, at the announces of the EPIC services. The proxy drivers of
+the DP-AV family and of the DPTX port match a service by `EPICName`, then
+read the property `EPICLocation` of the service and end their start
+without it (guest trace of the start, mark TR). The model now names the
+property in every announce that has properties (`afk::EPIC_LOCATION`).
+The value is a word of ours (mark D): the proxies start with a made-up
+value too (run e1). Linux skips the key. Test:
+`an_announce_with_properties_names_the_location_of_its_service`.
+
+The first commit of this fix (06e71069d) carried another word as the
+value, one that the kernel's own match table uses. The next commit
+(263380f0f) replaces it. The operator decides if the first one must be
+squashed before the merge (Q35).
+
+With the fix each proxy sends a report (type 0, category 0, sub type
+0x12, 8 bytes). dpavctrl gets a service call of group 0, command 12 with
+0x20 bytes of zeros (buffers of 0x60 bytes). dpdev gets an entry of type
+7, category 0x30, sub type 0xc0 with a command of 0x1e bytes and buffers
+of 0x70 bytes, which the model does not answer.
+
+### Stop D14, open: the controller proxy is not in the power plane
+
+Where: 9 to 11 s, and again in each cycle. The kernel panics in the
+driver of the DP to HDMI converter of the J274, and the watchdog resets
+the machine under 4 s later (a cycle of about 14 s).
+
+What was measured:
+
+- The panic follows the service call 0/12 of dpavctrl in every cycle
+  (11.5 s and 26.5 s in run b11). It does not depend on the answer: a
+  refusal (run b8) and an echo with code 0 (run b9) end the same way.
+- The trace at the panic (run c4): the converter's driver calls a
+  function of the controller proxy through `callPlatformFunction`, and
+  then stops because the controller is not in the power plane.
+- The registry 2.5 s after the call (run d1): the controller proxy has
+  state 0x1e and 13 properties, and its only plane link is
+  `IOServiceParentLinks`. The device proxy on dpdev has
+  `IOPowerParentLinks` and is still in its start (state 0).
+
+So the controller proxy ends its start without joining the power plane.
+What makes it join is not in m1n1 or in Linux, because neither drives
+dpavctrl. The next card needs a trace of the start of the controller
+proxy (which property or which message of the DCP it reads before it
+would join), and then the answers of dpdev's type 7 command and of the
+sub type 0x12 reports. This is a stop of the display path itself. No
+display driver waited on the PMP, the PMGR, the GPU model or user space
+at D12, D13 or D14.
+
+The endpoints are opt-in (`apple_dcp_endpoints` is empty by default), so
+a boot that lists none does not reach D14. A boot that lists them now
+ends in the panic cycle of D14 where it ran on before D13 was fixed.
+
+YC7 is not done: the restore tool has a display list now but no AV
+controller service and no swap. YC8 was not started.
+
+### Other work found
+
+A boot of this kernel without the GPU model resets about every 38 s
+since #2437: the kernel panics in the power state code of the GFX
+coprocessor's RTBuddy. The runs of this card set the GPU model on. Not
+fixed here.
+
+### Sources read (YC7c)
+
+m1n1: `fw/afk/rbep.py`, `fw/afk/epic.py`, `fw/dcp/ipc.py`,
+`hv/trace_dcp.py`. Asahi Linux `drivers/gpu/drm/apple`: `afk.c`, `afk.h`,
+`av.c`, `dptxep.c`, `systemep.c`, `epic/dpavservep.c`,
+`iomfb_template.c`, `parser.c`. XNU: the layouts of `IORegistryEntry`,
+`OSDictionary`, `OSArray` and `OSString`, for the registry reader. Read
+for facts, nothing copied. The parts marked TR come from the guest trace
+(`hv/docs/guest-trace.md`) and from tries.
