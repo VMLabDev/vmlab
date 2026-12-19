@@ -761,6 +761,30 @@ impl Volume {
         Err(format!("no entry {name} in directory {dir}"))
     }
 
+    /// The entries of the directory `dir`: each name, without its null
+    /// character, and the inode it points at, in the tree's order.
+    pub fn entries(&self, c: &Container<'_>, dir: u64) -> Result<Vec<(String, u64)>, String> {
+        let hashed = self.sb.hashed_names();
+        let mut out = Vec::new();
+        for r in self.records_of(c, dir, APFS_TYPE_DIR_REC)? {
+            let found = drec_name(&r.key, hashed)?.name;
+            let name = found
+                .strip_suffix(&[0])
+                .and_then(|n| std::str::from_utf8(n).ok())
+                .ok_or_else(|| {
+                    format!("an entry of directory {dir} with a name that is not text")
+                })?;
+            let id = r
+                .value
+                .as_ref()
+                .filter(|v| v.len() >= DREC_VAL_LEN)
+                .map(|v| u64_at(v, 0))
+                .ok_or_else(|| format!("the entry {name} has no value"))?;
+            out.push((name.to_string(), id));
+        }
+        Ok(out)
+    }
+
     /// The inode at `path`, its parts separated by `/`, from the root.
     pub fn lookup(&self, c: &Container<'_>, path: &str) -> Result<u64, String> {
         let mut at = self.root_dir(c);

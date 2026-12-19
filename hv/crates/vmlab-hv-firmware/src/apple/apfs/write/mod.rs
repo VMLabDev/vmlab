@@ -39,6 +39,8 @@
 //! - [`inplace`]: a volume of the user's container kept at the same block
 //!   addresses byte for byte, with this writer's space manager and object
 //!   map around it (AW7's writer part, card MC12c-w4; O52, O53).
+//! - [`reseal`]: the user's system volume made again, sealed and with a
+//!   snapshot, its file data where the source has it (card MC12d, #2787).
 //! - [`disk`]: the disk composer of B6b (MN20; card MC12c-c), one call
 //!   from the user's container, the firmlinks, the boot objects and the
 //!   agent to the whole disk: the GPT, the container around the system
@@ -78,6 +80,7 @@ pub mod disk;
 pub mod files;
 pub mod gpt;
 pub mod inplace;
+pub mod reseal;
 pub mod spaceman;
 pub mod volume;
 

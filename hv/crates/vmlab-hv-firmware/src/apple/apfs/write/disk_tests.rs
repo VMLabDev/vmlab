@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use super::super::super::testing as apple_testing;
 use super::super::check;
 use super::super::container::Container;
 use super::super::testing::{self, HELLO};
@@ -19,12 +20,12 @@ use super::content::{
     parse_firmlinks, restore_objects,
 };
 use super::disk::{
-    BootVolume, DATA_SUFFIX, Disk, Inputs, PREBOOT_NAME, SECTOR, Uuids, VM_NAME, boot_volume,
-    compose, user_container,
+    BLOB_HEADER, BLOB_SLOT, DATA_SUFFIX, Disk, Inputs, PREBOOT_NAME, SECTOR, Uuids, VM_NAME,
+    auth_blob, boot_volume, compose, root_hash_member, user_container,
 };
 use super::files::FileSpec;
 use super::gpt::{self, APFS_TYPE, DiskSpec};
-use super::{ContainerSpec, Image, VolumeSpec, write};
+use super::{ContainerSpec, Image, VolumeSpec, reseal, write};
 
 const BS: u32 = 4096;
 const TIME: u64 = 1_700_000_000_000_000_000;
@@ -64,14 +65,52 @@ fn agent() -> Vec<u8> {
     bytes("agent", 90 * 1024 + 3)
 }
 
+/// The image that holds the system volume, by its name in the restore
+/// image, and the made-up payload of its root hash file: a header and
+/// three slots, the sizes card MC12d measured ([`disk::BLOB_HEADER`]).
+const OS_MEMBER: &str = "096-63007-081.dmg";
+fn root_hash_payload() -> Vec<u8> {
+    bytes("root hash", BLOB_HEADER + 3 * BLOB_SLOT)
+}
+
 fn files() -> HashMap<String, Vec<u8>> {
-    BOOT.iter()
+    let mut files: HashMap<String, Vec<u8>> = BOOT
+        .iter()
         .map(|(n, l)| (n.to_string(), bytes(n, *l)))
-        .collect()
+        .collect();
+    files.insert(
+        root_hash_member(OS_MEMBER),
+        apple_testing::im4p("isys", &root_hash_payload(), None),
+    );
+    files
 }
 
 fn objects() -> Vec<BootObject> {
-    restore_objects(BOOT.iter().map(|(n, _)| *n))
+    let root_hash = root_hash_member(OS_MEMBER);
+    restore_objects(
+        BOOT.iter()
+            .map(|(n, _)| *n)
+            .chain(std::iter::once(root_hash.as_str())),
+    )
+}
+
+/// What a boot stage hands the kernel for the root of the composed disk in
+/// `part`: the name of the system volume's snapshot, and the made-up
+/// file's header with the root hash of the volume on the disk in the first
+/// slot, zeros behind it.
+fn authenticates(part: &dyn Source, d: &Disk<'_>) {
+    let c = Container::open(part).unwrap();
+    let vols = volumes(&c);
+    let sys = by_role(&vols, APFS_VOL_ROLE_SYSTEM);
+    let hash = sys.integrity(&c).unwrap().root_hash.unwrap();
+    assert_eq!(hash.len(), 32);
+    let auth = boot_volume(part).unwrap().auth.unwrap();
+    assert_eq!(auth.snapshot, d.system.snapshot);
+    let payload = root_hash_payload();
+    assert_eq!(auth.blob.len(), payload.len());
+    assert_eq!(auth.blob[..BLOB_HEADER], payload[..BLOB_HEADER]);
+    assert_eq!(auth.blob[BLOB_HEADER..BLOB_HEADER + 32], hash);
+    assert!(auth.blob[BLOB_HEADER + 32..].iter().all(|b| *b == 0));
 }
 
 fn uuids() -> Uuids {
@@ -164,12 +203,12 @@ fn partition<'d>(disk: &'d dyn Source, offset: u64) -> Window<'d, dyn Source + '
     }
 }
 
-/// Every block of the kept volume is at its own address in `composed`,
-/// with the bytes of the user's container.
+/// Every block of the system volume's file data is at its own address in
+/// `composed`, with the bytes of the user's container.
 fn same_blocks(user: &dyn Source, composed: &dyn Source, d: &Disk<'_>) {
-    let mut blocks = d.system.blocks.clone();
     let bs = u64::from(BS);
-    for &(first, count) in blocks.ranges() {
+    assert!(!d.system.kept.is_empty());
+    for &(first, count) in &d.system.kept {
         for b in first..first + count {
             let mut want = vec![0; BS as usize];
             let mut got = vec![0; BS as usize];
@@ -196,7 +235,13 @@ fn reads_back(disk: &dyn Source, d: &Disk<'_>, user: &dyn Source, agent: &[u8]) 
     let vols = volumes(&c);
     assert_eq!(vols.len(), 4);
     let sys = by_role(&vols, APFS_VOL_ROLE_SYSTEM);
-    assert_eq!((sys.index, sys.addr), (d.system.index, d.system.addr));
+    assert_eq!(sys.sb.volname, d.system.name);
+    // It is sealed, and has the one snapshot the composer names (S9).
+    assert!(sys.sb.sealed());
+    let snaps = sys.snapshots(&c).unwrap();
+    assert_eq!(snaps.len(), 1);
+    assert_eq!(snaps[0].name, d.system.snapshot);
+    assert_eq!(d.system.snapshot, reseal::snapshot_name(d.system.uuid));
 
     // The data volume: the firmlink targets, the agent and its launch
     // description.
@@ -281,12 +326,35 @@ fn a_disk_composed_from_the_os_images_form_is_accepted_and_reads_back() {
     // The volume a boot stage names as the root: the user's system volume,
     // under the identifier it came with, in no group; the same from the
     // disk and from its container alone.
-    let boot = BootVolume {
-        uuid: [1; 16],
-        group: None,
-    };
-    assert_eq!(boot_volume(&file).unwrap(), boot);
+    let boot = boot_volume(&file).unwrap();
+    assert_eq!((boot.uuid, boot.group), ([1; 16], None));
     assert_eq!(boot_volume(&part).unwrap(), boot);
+    // And what the kernel authenticates that root with (S9).
+    authenticates(&part, &d);
+}
+
+/// A disk whose Preboot volume holds no root hash file gives a boot stage
+/// the root volume and no authentication, and says which part is missing;
+/// so does a payload too short for a header and a slot.
+#[test]
+fn a_disk_without_a_root_hash_file_names_the_root_and_gives_no_authentication() {
+    let os = os_image();
+    let user = user_container(&os).unwrap();
+    let agent = agent();
+    let files = files();
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let mut i = inputs(&user, &agent);
+    i.boot_objects = restore_objects(BOOT.iter().map(|(n, _)| *n));
+    let d = compose(&i, &mut read).unwrap();
+    let boot = boot_volume(&d).unwrap();
+    assert_eq!(boot.uuid, [1; 16]);
+    let err = boot.auth.unwrap_err();
+    assert!(err.contains("holds 0 root hash files"), "{err}");
+
+    let err = auth_blob(&[0; BLOB_HEADER + BLOB_SLOT - 1], &[1; 32]).unwrap_err();
+    assert!(err.contains("fewer than a header and one slot"), "{err}");
+    let err = auth_blob(&[0; BLOB_HEADER + BLOB_SLOT], &[1; 65]).unwrap_err();
+    assert!(err.contains("does not fit a slot"), "{err}");
 }
 
 /// A disk with no container, as a new empty disk, has no boot volume, and
@@ -301,7 +369,7 @@ fn a_disk_without_a_container_has_no_boot_volume() {
 }
 
 #[test]
-fn a_sealed_system_volume_in_a_group_keeps_its_seal_and_its_group() {
+fn a_sealed_system_volume_in_a_group_is_sealed_again_and_keeps_its_group() {
     let mut src = testing::container();
     src.edit(testing::SYS_SB, |b| {
         let features = u64_at(b, 40) | APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE;
@@ -328,10 +396,13 @@ fn a_sealed_system_volume_in_a_group_keeps_its_seal_and_its_group() {
     assert_eq!(sys.sb.volume_group_id, GROUP);
     let id = sys.lookup(&c, "hello.txt").unwrap();
     assert_eq!(sys.read_file(&c, id).unwrap(), HELLO);
-    assert_eq!(
+    // The seal is the composer's own: the hash of the tree it built, and
+    // not the source's (the shape of that tree is the source writer's).
+    assert_ne!(
         sys.integrity(&c).unwrap().root_hash.unwrap(),
         testing::root_hash(&src)
     );
+    authenticates(&part, &d);
     // The source's Preboot volume is not kept: the composer's is the one.
     let pre = by_role(&vols, APFS_VOL_ROLE_PREBOOT);
     assert!(pre.lookup(&c, testing::ROOT_HASH_FILE).is_err());
