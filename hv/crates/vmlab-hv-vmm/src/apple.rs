@@ -3886,10 +3886,16 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         place(base, size, block.clone())?;
         files.push(block);
     }
+    // Under a macOS kernel collection the boot stage stands in iBoot's
+    // place, and hands each pipe handler over on the dummy PHY (MC7d, Y17).
+    let macos = matches!(desc.boot, Boot::AppleKernelCollection { .. });
     for base in map::PIPEHANDLER {
-        let block = Arc::new(Mutex::new(Pipehandler::named(format!(
-            "apple/regs@{base:x}"
-        ))));
+        let id = format!("apple/regs@{base:x}");
+        let block = Arc::new(Mutex::new(if macos {
+            Pipehandler::on_dummy_phy(id)
+        } else {
+            Pipehandler::named(id)
+        }));
         place(base, atcphy::PIPEHANDLER_SIZE, block.clone())?;
         files.push(block);
     }
