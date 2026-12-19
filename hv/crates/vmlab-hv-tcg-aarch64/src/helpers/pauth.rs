@@ -513,6 +513,30 @@ pub fn controls(state: &State) -> Option<Controls> {
 
 /// EnIA, EnIB, EnDA and EnDB of SCTLR.
 const ENABLES: u64 = 1 << 31 | 1 << 30 | 1 << 27 | 1 << 13;
+/// EnIA, EnDA and EnDB: the three that are enables of EL0 alone while
+/// `State::pac_el0_enables` is set. EnIB is an enable of every level.
+const EL0_ENABLES: u64 = 1 << 31 | 1 << 27 | 1 << 13;
+
+/// The four enable bits as the level now has them: those of the SCTLR of
+/// its regime, and above EL0 with `State::pac_el0_enables` set EnIA, EnDA
+/// and EnDB on beside them (phase macos-m1, card #2836, S27). XNU
+/// 6153.141.1 says so for the chips with `APSTS_EL1` (`osfmk/arm64/
+/// start.s`, `locore.s`): the kernel clears the three bits for a user
+/// address space without them and does not set them again when it enters
+/// the kernel, which signs and checks on with the keys A and DB.
+pub fn enables(state: &State) -> u64 {
+    let sctlr = state.sctlr() & ENABLES;
+    if state.pac_el0_enables && state.context.el != 0 {
+        sctlr | EL0_ENABLES
+    } else {
+        sctlr
+    }
+}
+
+/// Whether `key` is on at the level now. The generic key always is.
+pub fn enabled(state: &State, key: Key) -> bool {
+    key.enable().is_none_or(|bit| enables(state) >> bit & 1 != 0)
+}
 
 /// What the register slots `slot::PAC_IA_LO` to `slot::PAC_IB_FIELD + 1`
 /// copy (card 1528), in their order: the low and the high half of APIAKey
@@ -529,12 +553,11 @@ pub fn instruction_copies(state: &State) -> [u64; 8] {
         return [0; 8];
     };
     let mut copies = [0; 8];
-    let sctlr = state.sctlr();
     for (n, key) in [Key::Ia, Key::Ib].into_iter().enumerate() {
         let (lo, hi) = key.rows();
         copies[2 * n] = state.system.regs[lo];
         copies[2 * n + 1] = state.system.regs[hi];
-        let enabled = key.enable().is_some_and(|bit| sctlr >> bit & 1 != 0);
+        let enabled = enabled(state, key);
         for upper in [false, true] {
             if !enabled {
                 continue;
@@ -584,15 +607,13 @@ pub fn run(
     // SCTLR of the regime enables none of the four keys, as QEMU's `max`
     // does (the lockstep of card Y13; we follow QEMU, 3d:P2, U1).
     if operation == Operation::Strip {
-        if state.sctlr() & ENABLES == 0 {
+        if enables(state) == 0 {
             return (pointer, true);
         }
         return (controls.strip(pointer, key.data()), true);
     }
-    // A key that SCTLR does not enable leaves the pointer as it is.
-    if let Some(bit) = key.enable()
-        && state.sctlr() >> bit & 1 == 0
-    {
+    // A key that is not on leaves the pointer as it is.
+    if !enabled(state, key) {
         return (pointer, true);
     }
     match operation {

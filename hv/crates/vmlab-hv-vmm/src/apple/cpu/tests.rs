@@ -312,6 +312,19 @@ mod p2 {
     /// to its end, with the register and instruction hooks of the machine.
     /// The results that it stored, one word each.
     fn run(f: &Arc<Cores>, id: usize, program: &[u32]) -> (Vec<u64>, Cpu<FlatMemory>) {
+        let (mut cpu, end) = start(f, id, program);
+        let mut budget = 1000 + 16 * program.len() as u64;
+        while cpu.state.pc() != end {
+            assert_eq!(cpu.run(1000), Stop::Budget);
+            budget = budget.checked_sub(1000).expect("the program ends");
+        }
+        (results(&cpu), cpu)
+    }
+
+    /// Core `id` of an `apple-m1` machine at the start of `program`, with
+    /// the register and instruction hooks of the machine, and the end of
+    /// the program.
+    fn start(f: &Arc<Cores>, id: usize, program: &[u32]) -> (Cpu<FlatMemory>, u64) {
         let (data, end) = image(program);
         let mut state = State::reset_as(CODE, model(id));
         state.system.regs[reg::VBAR_EL1] = BASE;
@@ -320,24 +333,23 @@ mod p2 {
         let mut cpu = Cpu::new(FlatMemory::new(BASE, data), state);
         let cores = f.clone();
         cpu.hooks.register = Some(Arc::new(move |state, encoding, write| {
-            cores.register(id, state, encoding, write)
+            cores.hook(id, state, encoding, write)
         }));
         cpu.hooks.instruction = Some(instruction);
-        let mut budget = 1000 + 16 * program.len() as u64;
-        while cpu.state.pc() != end {
-            assert_eq!(cpu.run(1000), Stop::Budget);
-            budget = budget.checked_sub(1000).expect("the program ends");
-        }
+        (cpu, end)
+    }
+
+    /// The results that the program of `cpu` stored, one word each.
+    fn results(cpu: &Cpu<FlatMemory>) -> Vec<u64> {
         let stored = (cpu.state.x(10) - RESULTS) as usize / 8;
         let bytes = cpu.memory.bytes();
         let at = (RESULTS - BASE) as usize;
-        let results = (0..stored)
+        (0..stored)
             .map(|n| {
                 let word = &bytes[at + n * 8..at + n * 8 + 8];
                 u64::from_le_bytes(word.try_into().unwrap())
             })
-            .collect();
-        (results, cpu)
+            .collect()
     }
 
     fn m1_cores() -> Arc<Cores> {
@@ -634,6 +646,172 @@ mod p2 {
         // Without TBI the error code is in bits 62:61, which no address of
         // the lower half has.
         assert_ne!(failed >> 61 & 3, 0, "the error code of a failed check");
+    }
+
+    /// `pacda x0, x1`, `autda x6, x1`, and the registers of the key DA.
+    const PACDA_X0_X1: u32 = 0xdac1_0820;
+    const AUTDA_X6_X1: u32 = 0xdac1_1826;
+    const APDAKEYLO: u32 = 0xc110;
+    const APDAKEYHI: u32 = 0xc111;
+    const SCTLR_EL1: u32 = 0xc080;
+    const TCR_EL1: u32 = 0xc102;
+    /// SCTLR with EnIA, EnIB, EnDA and EnDB, and with EnIB alone, in X4.
+    const SCTLR_ALL_KEYS: [u32; 2] = [
+        0xd284_0004, // movz x4, #0x2000
+        0xf2b9_0004, // movk x4, #0xc800, lsl #16
+    ];
+    const SCTLR_IB_ALONE: u32 = 0xd2a8_0004; // movz x4, #0x4000, lsl #16
+
+    /// The case of S27 (phase macos-m1, card #2836): kernel code sets the
+    /// Apple mode in `APCTL_EL1`, signs a pointer with the key DA, clears
+    /// EnIA, EnDA and EnDB in SCTLR as macOS does for a user address space
+    /// without them, and checks the pointer. With the mode the check gives
+    /// the pointer back. Without it, as m1n1 and Linux run, the cleared
+    /// bit turns the key off, as the architecture says, and the check
+    /// leaves the code in the pointer.
+    #[test]
+    fn the_apple_mode_keeps_the_key_da_on_in_the_kernel_with_its_sctlr_bit_clear() {
+        const POINTER: u64 = 0x4000_0000;
+        let program = |mode: bool| {
+            let mut words = Vec::new();
+            if mode {
+                // Bits 0, 3 and 4, as the 13.5 kernel writes it.
+                words.extend([0xd280_0324, msr(u32::from(APCTL), 4)]); // movz x4, #0x19
+            }
+            words.extend(SCTLR_ALL_KEYS);
+            words.extend([
+                msr(SCTLR_EL1, 4),
+                0xd280_0204, // movz x4, #16: TCR_EL1.T0SZ
+                msr(TCR_EL1, 4),
+                0xd297_dde4, // movz x4, #0xbeef
+                msr(APDAKEYLO, 4),
+                0xd503_3fdf, // isb
+                0xd2a8_0000, // movz x0, #0x4000, lsl #16
+                0xd280_0ee1, // movz x1, #0x77
+                PACDA_X0_X1,
+                0xf800_8540, // str x0, [x10], #8
+                SCTLR_IB_ALONE,
+                msr(SCTLR_EL1, 4),
+                0xd503_3fdf, // isb
+                0xaa00_03e6, // mov x6, x0
+                AUTDA_X6_X1,
+                0xf800_8546, // str x6, [x10], #8
+            ]);
+            words
+        };
+        let f = m1_cores();
+        for id in [0, 4] {
+            let (with, cpu) = run(&f, id, &program(true));
+            assert!(cpu.state.pac_el0_enables, "core {id}");
+            assert_ne!(with[0], POINTER, "core {id}: signed");
+            assert_eq!(with[1], POINTER, "core {id}: checked with EnDA clear");
+            assert_eq!(f.value(id, APCTL), Some(0x19), "the other bits are stored");
+        }
+        // Another core of the same machine never set the mode.
+        for id in [1, 5] {
+            let (without, cpu) = run(&f, id, &program(false));
+            assert!(!cpu.state.pac_el0_enables, "core {id}");
+            assert_ne!(without[0], POINTER, "core {id}: signed");
+            assert_eq!(without[1], without[0], "core {id}: the key is off");
+        }
+        // Clearing the mode gives SCTLR's bits back to every level.
+        let mut words = program(true);
+        words.extend([
+            0xd280_0184, // movz x4, #0xc
+            msr(u32::from(APCTL), 4),
+            0xaa00_03e6, // mov x6, x0
+            AUTDA_X6_X1,
+            0xf800_8546, // str x6, [x10], #8
+        ]);
+        let (cleared, cpu) = run(&f, 2, &words);
+        assert!(!cpu.state.pac_el0_enables);
+        assert_eq!(cleared[2], cleared[0], "the key is off again");
+    }
+
+    /// Card #2836, task 2: the keys and the mode are a core's own. Core 4
+    /// writes its key DA, its `APCTL_EL1` and signs in a loop, 200 times
+    /// with 200 keys, while core 0 checks one pointer that it signed with
+    /// its key, 200 times, the two cores a few instructions at a time in
+    /// turn. No check of core 0 fails, its key and its mode are what it
+    /// wrote, and core 4 signs the same pointer to another value.
+    #[test]
+    fn a_core_that_changes_its_keys_does_not_change_what_another_core_signs_and_checks() {
+        const POINTER: u64 = 0x4000_0000;
+        let mut signer = vec![0xd280_0324, msr(u32::from(APCTL), 4)]; // movz x4, #0x19
+        signer.extend(SCTLR_ALL_KEYS);
+        signer.extend([
+            msr(SCTLR_EL1, 4),
+            0xd280_0204, // movz x4, #16: TCR_EL1.T0SZ
+            msr(TCR_EL1, 4),
+            0xd297_dde4, // movz x4, #0xbeef
+            msr(APDAKEYLO, 4),
+            0xd503_3fdf, // isb
+            0xd2a8_0000, // movz x0, #0x4000, lsl #16
+            0xd2a8_0005, // movz x5, #0x4000, lsl #16
+            0xd280_0ee1, // movz x1, #0x77
+            PACDA_X0_X1,
+            0xd280_0007, // movz x7, #0: the failed checks
+            0xd280_1908, // movz x8, #200
+            // The loop: check a copy, count it when it is not the pointer.
+            0xaa00_03e6, // mov x6, x0
+            AUTDA_X6_X1,
+            0xca05_00c6, // eor x6, x6, x5
+            0xb400_0046, // cbz x6, +8
+            0x9100_04e7, // add x7, x7, #1
+            0xf100_0508, // subs x8, x8, #1
+            0x54ff_ff41, // b.ne -24
+            0xf800_8540, // str x0, [x10], #8
+            0xf800_8547, // str x7, [x10], #8
+        ]);
+        let mut changer = SCTLR_ALL_KEYS.to_vec();
+        changer.extend([
+            msr(SCTLR_EL1, 4),
+            0xd280_0204, // movz x4, #16: TCR_EL1.T0SZ
+            msr(TCR_EL1, 4),
+            0xd2a8_0000, // movz x0, #0x4000, lsl #16
+            0xd280_0ee1, // movz x1, #0x77
+            0xd280_1908, // movz x8, #200
+            // The loop: a new key, the mode on and off, a signature.
+            msr(APDAKEYLO, 8),
+            msr(APDAKEYHI, 8),
+            msr(u32::from(APCTL), 8),
+            0xaa00_03e6, // mov x6, x0
+            0xdac1_0826, // pacda x6, x1
+            0xf100_0508, // subs x8, x8, #1
+            0x54ff_ff41, // b.ne -24
+            0xf800_8546, // str x6, [x10], #8
+        ]);
+        let f = m1_cores();
+        let (mut a, a_end) = start(&f, 0, &signer);
+        let (mut b, b_end) = start(&f, 4, &changer);
+        let mut turns = 0;
+        while a.state.pc() != a_end || b.state.pc() != b_end {
+            for (cpu, end) in [(&mut a, a_end), (&mut b, b_end)] {
+                if cpu.state.pc() != end {
+                    assert_eq!(cpu.run(5), Stop::Budget);
+                }
+            }
+            turns += 1;
+            assert!(turns < 2000, "the programs end");
+        }
+        let [signed, failed] = results(&a)[..] else {
+            panic!("two results of core 0");
+        };
+        assert_ne!(signed, POINTER);
+        assert_eq!(failed, 0, "no check of core 0 failed");
+        let regs = &a.state.system.regs;
+        assert_eq!(regs[sysreg::index("APDAKeyLo_EL1")], 0xbeef);
+        assert_eq!(regs[sysreg::index("APDAKeyHi_EL1")], 0);
+        assert!(a.state.pac_el0_enables);
+        assert_eq!(f.value(0, APCTL), Some(0x19));
+        // Core 4 ends with the key 1 in both halves and the mode of the
+        // value 1.
+        let other = results(&b);
+        assert_ne!(other[0], POINTER);
+        assert_ne!(other[0], signed, "another key, another code");
+        assert_eq!(b.state.system.regs[sysreg::index("APDAKeyLo_EL1")], 1);
+        assert!(b.state.pac_el0_enables);
+        assert_eq!(f.value(4, APCTL), Some(1));
     }
 
     /// P2 for card Z6: a flat image enables counters 0 to 3 of the core
