@@ -309,7 +309,7 @@ impl Asc {
     /// macOS kernel collection iBoot leaves the DCP's firmware loaded and
     /// running, and the nub says so (V3ac); RTBuddy of the 13.5 kernel
     /// then starts no CPU, sends the wake and waits for the answer (a
-    /// trace: "not started?" after 20 s without it). For a DCP only.
+    /// trace: a panic after 20 s with no answer). For a DCP only.
     pub fn running_at_handover(mut self) -> Self {
         if matches!(self.function, Function::Dcp(_)) {
             self.handover = true;

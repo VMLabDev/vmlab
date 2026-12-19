@@ -611,7 +611,7 @@ are all in the first 10 to 40 s of host time of each boot.
 | D3 | `RTBuddy(DCPEXT)` managed state: no answer in 20 s | Both DCPs run, parked, at the handover of a kernel collection, and answer the wake with HELLO (`Asc::running_at_handover`) | `a_dcp_that_runs_at_the_handover_answers_the_wake_with_hello` |
 | D4 | `RTBuddy(DCPEXT)`: the DART gives a DVA of 0 | The boot tables of stream 0 of dart-dcp and dart-dcpext map the firmware's code and data pages from bus address 0 | `the_display_darts_hold_the_tables_that_the_tree_names` (extended) |
 | D5 | the DCP's syslog write misses: the 13.5 kernel maps pages without an invalidate, so the window of the model has no PTE; the DCP then sends crash_hard (0x22 on endpoint 1) and the kernel panics on a DART error | The DCP, its surfaces and dcpext reach memory by a walk of the DART tables at each access (`DisplayDma::Walk`), as the xHCI and AES already do | `the_dcp_runs_at_the_handover_and_writes_through_the_tables_as_they_are` |
-| D6 | the AFK endpoint of the driver panics: protocol version of the IOP 0, of the kext 8 | INIT_ACK echoes the version of the INIT (`afk::INIT_VERSION`) | `init_ack_names_the_protocol_version_of_the_init` |
+| D6 | the AFK endpoint of the driver panics: the IOP's INIT_ACK names version 0, the kext sends a non-zero version | INIT_ACK echoes the version of the INIT (`afk::INIT_VERSION`) | `init_ack_names_the_protocol_version_of_the_init` |
 | D7 | open, see below | none | none |
 
 ### D7: the first entry of the RX ring
