@@ -583,3 +583,101 @@ hold, and its DCP is the same code as in the seam of Z26.
 The gate ran on helios through `stc check card-2763` on the last pushed
 commit of the branch. The commit, the exit code and the pass counts are
 in the result of the card, since a commit cannot name itself.
+
+## YC7. The DCP under Apple's driver on the 13.5 kernel (card #2804)
+
+Unlike YC1 to YC4, this card boots the kernel collection of 13.5 on the
+model: the RAM disk of MS4, 8 vCPUs, with dcp and dcpext as YC1 to YC4
+built them. Every boot ran on helios under the work folder `b2804`. What
+follows holds names, tags, counts, kinds and offsets only.
+
+### The start, before any fix
+
+Apple's display drivers match and start: RTBuddy of DCP and of DCPEXT,
+AppleDCPExpert twice and the IOMobileFramebuffer driver of each DCP. No
+ASC of a DCP is touched. The framebuffer driver of DCP sleeps on a mutex
+in its family, waiting on RTBuddy. No thread sleeps in ApplePMGR or waits
+on PMP, so nothing here is for #2802.
+
+### The stops of the chain
+
+Each stop is one commit with its test, in this order. The kernel times
+are all in the first 10 to 40 s of host time of each boot.
+
+| Stop | What stopped, and where | Fix (commit subject) | Test |
+|---|---|---|---|
+| D1 | `RTBuddy(DCP)` firmware load: the nub does not say that iBoot loaded its firmware, a REQUIRE fails | V3ac: `iop-dcp-nub` and `iop-dcpext-nub` take pre-loaded, running, segment-names and segment-ranges of a firmware the boot stage keeps in IbootMemory (`DCP_FIRMWARE_PAGES`) | `the_nubs_of_the_display_coprocessors_say_that_their_firmware_is_loaded` |
+| D2 | dart-dcpext: a panic on an unexpected remap of the streams | The DART takes the remap that its node's `remap` names, at every power-on (`Dart::set_boot_remaps`, `apple::dart_remaps`) | `a_boot_remap_is_in_the_remap_registers_at_every_power_on`, `the_remap_of_a_display_dart_node_is_in_its_remap_registers` |
+| D3 | `RTBuddy(DCPEXT)` managed state: no answer in 20 s | Both DCPs run, parked, at the handover of a kernel collection, and answer the wake with HELLO (`Asc::running_at_handover`) | `a_dcp_that_runs_at_the_handover_answers_the_wake_with_hello` |
+| D4 | `RTBuddy(DCPEXT)`: the DART gives a DVA of 0 | The boot tables of stream 0 of dart-dcp and dart-dcpext map the firmware's code and data pages from bus address 0 | `the_display_darts_hold_the_tables_that_the_tree_names` (extended) |
+| D5 | the DCP's syslog write misses: the 13.5 kernel maps pages without an invalidate, so the window of the model has no PTE; the DCP then sends crash_hard (0x22 on endpoint 1) and the kernel panics on a DART error | The DCP, its surfaces and dcpext reach memory by a walk of the DART tables at each access (`DisplayDma::Walk`), as the xHCI and AES already do | `the_dcp_runs_at_the_handover_and_writes_through_the_tables_as_they_are` |
+| D6 | the AFK endpoint of the driver panics: the IOP's INIT_ACK names version 0, the kext sends a non-zero version | INIT_ACK echoes the version of the INIT (`afk::INIT_VERSION`) | `init_ack_names_the_protocol_version_of_the_init` |
+| D7 | open, see below | none | none |
+
+### D7: the first entry of the RX ring
+
+After D6, RTKit of both DCPs is ON, AFK starts on endpoints 0x20, 0x23
+and 0x28, and IOMFB on 0x37 gets its shared memory (offset 0x28000). The
+driver then reads the first entry the DCP writes to an RX ring (the
+announce of the service) and aborts on the ring buffer check of
+AppleDataQueue. Four layouts of the entry failed: the word at +4 of the
+header as the buffer size, as 8, as the ring size, and the size of the
+entry with its header counted.
+
+A scratch build with no announce at all (not committed) passes the
+abort. With the full callback list (36 tags) and all eleven endpoints of
+YC4 it runs, for each DCP:
+
+| Tag | Seen on dcp | Seen on dcpext | Answer |
+|---|---|---|---|
+| A401 start_signal | 4 | 4 | leads the callbacks |
+| D108 to D111 | 4 each | 4 each | acked with 1 |
+| D112 create_backlight_service | 4 | 4 | acked with 0 |
+| D113 | 3 | 4 | acked with 1 |
+| D100 | 2 | 3 | the AP answers with A374 |
+| A374 vi_set_temperature_hint | 1 | 3 | acked |
+
+It then stops in `rpc_caller_gated` on a link failure of the callee.
+That build does not count as a fix: a service that never
+announces itself is not the protocol.
+
+The mailbox of the scratch run with the full lists, by device, direction, endpoint and
+kind (RTKit type on the system endpoints, AFK type on 0x20 to 0x2d, the
+low nibble on 0x37), counts only:
+
+- system endpoints, dcpext: 0x0 from the AP 2/5/6/8/0xb (1, 7, 1, 2, 1),
+  to the AP 1/7/8/0xb (1, 1, 2, 1); 0x1, 0x2 and 0x4 one or two each way.
+- AFK, each of 0x20, 0x23, 0x28 on dcpext and 0x28 to 0x2d on dcp: from
+  the AP INIT 0x80, GETBUF_ACK 0xa1, START 0xa3 once each; to the AP
+  START_ACK 0x86, GETBUF 0x89, INIT_TX 0x8a, INIT_RX 0x8b, INIT_ACK 0xa0
+  once each.
+- IOMFB 0x37: dcp to the AP 1 and 7 of kind 2; dcpext from the AP 1 of
+  kind 0 and 8 of kind 2, to the AP 1 and 8 of kind 2.
+
+### The parts marked TR
+
+From traces of the running kernel, not from an open text: the four nub
+properties that RTBuddy needs (D1), that dart-dcpext checks the remap of
+its node (D2), that the DCP must answer a wake at the handover (D3), that
+the firmware must sit at bus address 0 of stream 0 (D4), and the
+protocol version the kext sends (D6). The firmware pages and their bus
+addresses are values of the model (D), chosen for it.
+
+### Open, for YC8
+
+- **D7.** The layout of a ring entry that Apple's reader takes is in no
+  open text (an ST2-kind stop). The operator question: record the real
+  firmware's first ring entry on the J293 (YR2 said no recording), go on
+  with tries of the fields, or take it from a protocol trace.
+- Management message type 0xf, which the DCP flooded at D5, is in no
+  open text either.
+- The second block of dart-disp0 at 0x231300000 is not modelled; the
+  kernel touched it at D5.
+- YU1 and YU4 have partial evidence only (the table above). YU2, YU3,
+  YU5 and YU6 wait on D7. dcpext gives no display.
+
+### Sources read
+
+T2 m1n1 (`fw/asc/crash.py`, `fw/asc/mgmt.py`, the DCP firmware
+reservation from the nub's segment-ranges), the Linux `apple-dcp` driver
+for the AFK types, and the YC2 and YC4 tables.

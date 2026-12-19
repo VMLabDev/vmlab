@@ -1094,6 +1094,30 @@ pub const TABLE_REGIONS: [(u64, &str, usize, u64); 6] = [
     (map::DISPEXT0_DART, "/arm-io/dart-dispext0", 4, 2),
 ];
 
+/// The streams that iBoot leaves mapped to stream 0 on the display's
+/// DARTs, as a macOS kernel finds them in `tree` (card #2804, YC7 of
+/// MC16): for each DART of [`TABLE_REGIONS`] whose node has `remap`, the
+/// DART and the stream that the property names, a 32-bit integer. The
+/// 13.5 kernel compares the REMAP register of the DART with it and panics
+/// when they differ (a trace, mark TR). The numbers are the user's tree's.
+pub fn dart_remaps(tree: &Node) -> Vec<(u64, usize)> {
+    let mut remaps = Vec::new();
+    for (base, path, ..) in TABLE_REGIONS {
+        let stream = tree
+            .at(path)
+            .and_then(|node| node.property("remap"))
+            .and_then(|bytes| bytes.first_chunk::<4>())
+            .map(|word| u32::from_le_bytes(*word) as usize)
+            .filter(|stream| *stream < dart::STREAMS);
+        if let Some(stream) = stream
+            && !remaps.contains(&(base, stream))
+        {
+            remaps.push((base, stream));
+        }
+    }
+    remaps
+}
+
 /// The pages of the entry `SMKD` of `pmap-io-ranges` (read on the J293).
 pub const SMKD_PAGES: u64 = 16;
 
@@ -1108,6 +1132,12 @@ pub const GPU_FIRMWARE_PAGES: u64 = 19;
 /// numbers of ours. No Apple firmware runs (KX2), so each is reserved and
 /// zeros, and the kernel of macOS 13.5 starts the coprocessor with them.
 pub const ANS_FIRMWARE_PAGES: [u64; 3] = [1, 2, 4];
+
+/// The pages of the code segment and the data segment of each display
+/// coprocessor's firmware that the fills of V3ac name (card #2804, YC7 of
+/// MC16): numbers of ours. The nubs have no region. No Apple firmware
+/// runs (KX2), so each is reserved and zeros.
+pub const DCP_FIRMWARE_PAGES: [u64; 2] = [1, 2];
 
 /// What the boot stage of a macOS kernel collection keeps below the panic
 /// region, outside `mem_size`, where iBoot keeps what it hands to the
@@ -1127,7 +1157,9 @@ pub const ANS_FIRMWARE_PAGES: [u64; 3] = [1, 2, 4];
 /// - the region of the first segment of the GPU coprocessor's firmware
 ///   (V3x), zeros and in no entry of `pmap-io-ranges`, as on the J293;
 /// - the two segments and the nub's region of the NVMe coprocessor (V3z),
-///   zeros and in no entry of `pmap-io-ranges`.
+///   zeros and in no entry of `pmap-io-ranges`;
+/// - the two segments of the DCP's firmware and then of the second DCP's
+///   (V3ac), zeros and in no entry of `pmap-io-ranges`.
 ///
 /// The sizes and the order of the entries are read on the J293. Every
 /// address is ours.
@@ -1147,6 +1179,9 @@ pub struct IbootMemory {
     pub gpu_firmware: (u64, u64),
     /// The memory of the NVMe coprocessor's firmware (V3z).
     pub ans_firmware: macos_tree::LoadedFirmware,
+    /// The memory of the firmware of the DCP and of the second DCP (V3ac):
+    /// two segments each, and no region.
+    pub dcp_firmware: [macos_tree::LoadedFirmware; 2],
 }
 
 impl IbootMemory {
@@ -1164,7 +1199,8 @@ impl IbootMemory {
             + table_pages
             + gpu_pages.clone().map(|(pages, _)| pages).sum::<u64>()
             + GPU_FIRMWARE_PAGES
-            + ANS_FIRMWARE_PAGES.iter().sum::<u64>();
+            + ANS_FIRMWARE_PAGES.iter().sum::<u64>()
+            + 2 * DCP_FIRMWARE_PAGES.iter().sum::<u64>();
         let base = panic_base(ram)?.checked_sub(pages * PAGE)?;
         if base < map::RAM {
             return None;
@@ -1186,6 +1222,14 @@ impl IbootMemory {
             .collect();
         let gpu_firmware = (take(GPU_FIRMWARE_PAGES), GPU_FIRMWARE_PAGES * PAGE);
         let [code, data, region] = ANS_FIRMWARE_PAGES.map(|pages| (take(pages), pages * PAGE));
+        let dcp_firmware = [(); 2].map(|()| {
+            let [code, data] = DCP_FIRMWARE_PAGES.map(|pages| (take(pages), pages * PAGE));
+            macos_tree::LoadedFirmware {
+                code,
+                data,
+                region: (0, 0),
+            }
+        });
         Some(Self {
             base,
             smkd,
@@ -1193,6 +1237,7 @@ impl IbootMemory {
             gpu,
             gpu_firmware,
             ans_firmware: macos_tree::LoadedFirmware { code, data, region },
+            dcp_firmware,
         })
     }
 
@@ -1299,7 +1344,8 @@ impl IbootMemory {
     /// The memory as the boot stage writes it at every power-on: zeros
     /// from the base to the panic region, and in the first table of each
     /// region the entry of bus address 0, which points at the region's
-    /// second table.
+    /// second table. In the second table of the stream of each DCP the
+    /// pages of its firmware ([`IbootMemory::dcp_mappings`]).
     pub fn loads(&self, ram: u64) -> Vec<(u64, Vec<u8>)> {
         let end = panic_base(ram).expect("the layout has a panic region");
         let mut bytes = vec![0u8; (end - self.base) as usize];
@@ -1307,7 +1353,44 @@ impl IbootMemory {
             let table = (start - self.base) as usize;
             bytes[table..table + 8].copy_from_slice(&dart::pte(start + PAGE).to_le_bytes());
         }
+        for (entry, page) in self.dcp_mappings() {
+            let at = (entry - self.base) as usize;
+            bytes[at..at + 8].copy_from_slice(&dart::pte(page).to_le_bytes());
+        }
         vec![(self.base, bytes)]
+    }
+
+    /// The entries of the second table of the stream 0 of `dart-dcp` and
+    /// of `dart-dcpext` that map the firmware of their DCP (card #2804,
+    /// YC7 of MC16): each page of the code segment and then of the data
+    /// segment from bus address 0 on, where `segment-ranges` of V3ac puts
+    /// them in the coprocessor's space. Each is the address of the entry
+    /// and the page that it maps. iBoot maps a firmware that it loaded in
+    /// the coprocessor's DART (T2: m1n1 gives the DCP's segments to Linux
+    /// at their bus addresses), and the 13.5 kernel allocates bus
+    /// addresses around what the tables map: with empty tables it hands
+    /// RTBuddy bus address 0, which RTBuddy refuses (a trace; mark TR).
+    pub fn dcp_mappings(&self) -> Vec<(u64, u64)> {
+        let mut entries = Vec::new();
+        for (dart, firmware) in [map::DCP_DART, map::DCPEXT_DART]
+            .into_iter()
+            .zip(self.dcp_firmware)
+        {
+            let Some(n) = TABLE_REGIONS
+                .iter()
+                .position(|(base, _, stream, _)| *base == dart && *stream == 0)
+            else {
+                continue;
+            };
+            let second = self.regions[n].0 + PAGE;
+            let pages = [firmware.code, firmware.data]
+                .into_iter()
+                .flat_map(|(address, size)| (0..size / PAGE).map(move |k| address + k * PAGE));
+            for (index, page) in pages.enumerate() {
+                entries.push((second + 8 * index as u64, page));
+            }
+        }
+        entries
     }
 }
 
@@ -2620,7 +2703,14 @@ fn read_boot_file(name: &str, path: &std::path::Path, limit: u64) -> Result<Vec<
 }
 
 /// Boot images, named ranges (HM2) and optional DockChannel AIC input (DI3).
-type Staged = (Images, Vec<(u64, u64, String)>, Option<usize>);
+/// The images, the address names of the tree, the dock channel's
+/// interrupt and the boot remaps of the display's DARTs ([`dart_remaps`]).
+type Staged = (
+    Images,
+    Vec<(u64, u64, String)>,
+    Option<usize>,
+    Vec<(u64, usize)>,
+);
 
 fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
     match &desc.boot {
@@ -2653,6 +2743,7 @@ fn images(desc: &MachineDescription) -> Result<Staged, VmmError> {
                 },
                 Vec::new(),
                 None,
+                Vec::new(),
             ))
         }
         Boot::AppleKernelCollection {
@@ -2969,6 +3060,7 @@ fn kernel_collection_images(
                 .ok_or_else(|| invalid("device_tree: invalid dockchannel-uart interrupt"))
         })
         .transpose()?;
+    let remaps = dart_remaps(&adt);
     let stage = kernel_collection::stage(
         &kc.image,
         &trust,
@@ -3010,6 +3102,7 @@ fn kernel_collection_images(
         },
         node_names,
         dock_irq,
+        remaps,
     ))
 }
 
@@ -3127,6 +3220,8 @@ fn user_tree(
             .iter()
             .any(|disk| disk.bus == DiskBus::AppleNvme)
             .then_some(iboot.ans_firmware),
+        // Both display coprocessors are on every machine of the path.
+        dcp_firmware: Some(iboot.dcp_firmware),
         boot_uuid: boot.as_ref().map(|volume| volume.uuid),
         root_auth,
         seed,
@@ -3176,6 +3271,47 @@ pub fn build(desc: &MachineDescription, paused: bool) -> Result<Vm, VmmError> {
     Ok(vm)
 }
 
+/// How a display coprocessor or the display reaches memory through stream
+/// 0 of its DART (card #2804): a window, which serves the TLB of the last
+/// invalidation, or a walk of the tables at each access.
+#[derive(Clone)]
+enum DisplayDma {
+    Window(vmlab_hv_devices::GuestMemory),
+    Walk(Arc<Mutex<Dart>>),
+}
+
+impl DisplayDma {
+    fn walk(dart: Arc<Mutex<Dart>>) -> Self {
+        Self::Walk(dart)
+    }
+
+    /// A write of the device behind the stream.
+    fn write(&self) -> vmlab_hv_devices::apple::rtkit::Dma {
+        match self.clone() {
+            Self::Window(window) => Arc::new(move |iova, bytes: &[u8]| {
+                use vm_memory::{Bytes, GuestAddress};
+                window.write_slice(bytes, GuestAddress(iova)).is_ok()
+            }),
+            Self::Walk(dart) => {
+                Arc::new(move |iova, bytes: &[u8]| dart.lock().dma_write(0, iova, bytes))
+            }
+        }
+    }
+
+    /// A read of the device behind the stream.
+    fn read(&self) -> vmlab_hv_devices::apple::iomfb::DmaRead {
+        match self.clone() {
+            Self::Window(window) => Arc::new(move |iova, bytes: &mut [u8]| {
+                use vm_memory::{Bytes, GuestAddress};
+                window.read_slice(bytes, GuestAddress(iova)).is_ok()
+            }),
+            Self::Walk(dart) => {
+                Arc::new(move |iova, bytes: &mut [u8]| dart.lock().dma_read(0, iova, bytes))
+            }
+        }
+    }
+}
+
 /// The display's two DARTs on their shared interrupt, each translating its
 /// streams of [`DISPLAY_STREAMS`] through the boot stage's tables from
 /// power-on, and the DCP behind its ASC mailbox, its DMA through stream 0
@@ -3195,6 +3331,7 @@ fn display_parts(
     aic: &Arc<Mutex<Aic>>,
     ram_size: u64,
     iboot: Option<&IbootMemory>,
+    remaps: &[(u64, usize)],
     lead: &Lead,
     unserved: &[vmlab_hv_proto::machine::AppleDcpEndpoint],
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
@@ -3234,52 +3371,56 @@ fn display_parts(
                     .collect(),
             };
             dart.set_boot_streams(&streams);
+            // What iBoot leaves in the REMAP registers (card #2804).
+            let remapped: Vec<(usize, usize)> = remaps
+                .iter()
+                .filter(|(dart, _)| *dart == base)
+                .map(|(_, stream)| (*stream, 0))
+                .collect();
+            if !remapped.is_empty() {
+                dart.set_boot_remaps(&remapped);
+            }
             dart
         })
         .collect::<Vec<_>>();
-    let window = darts[0]
-        .window(0)
-        .map_err(|e| VmmError::DeviceUnavailable {
-            device: "dart",
-            reason: format!("the DCP's DART: {e}"),
-        })?;
-    let surfaces = darts[1]
-        .window(0)
-        .map_err(|e| VmmError::DeviceUnavailable {
-            device: "dart",
-            reason: format!("the display's DART: {e}"),
-        })?;
-    // The DMA of the second DCP: stream 0 of `dart-dcpext` (card YC3).
-    let second = darts[2]
-        .window(0)
-        .map_err(|e| VmmError::DeviceUnavailable {
-            device: "dart",
-            reason: format!("the second DCP's DART: {e}"),
-        })?;
-    let surfaces: vmlab_hv_devices::apple::iomfb::DmaRead =
-        Arc::new(move |iova, bytes: &mut [u8]| {
-            use vm_memory::{Bytes, GuestAddress};
-            surfaces.read_slice(bytes, GuestAddress(iova)).is_ok()
-        });
-    for (base, dart) in DARTS.into_iter().zip(darts.drain(..)) {
-        let dart = Arc::new(Mutex::new(dart));
+    let darts: Vec<Arc<Mutex<Dart>>> = darts
+        .drain(..)
+        .map(|dart| Arc::new(Mutex::new(dart)))
+        .collect();
+    // Under a macOS kernel collection both DCPs and the display read and
+    // write through the tables as they are at each access: the 13.5
+    // kernel maps RTKit's buffers and invalidates nothing, so a window
+    // misses them (card #2804, a trace: the system log's entry did not
+    // translate). On the m1n1 path each is a window.
+    let [dcp, surfaces, second] = [0, 1, 2].map(|n| -> Result<DisplayDma, VmmError> {
+        if iboot.is_some() {
+            return Ok(DisplayDma::walk(darts[n].clone()));
+        }
+        let window = darts[n]
+            .lock()
+            .window(0)
+            .map_err(|e| VmmError::DeviceUnavailable {
+                device: "dart",
+                reason: format!("the display's DART at {:#x}: {e}", DARTS[n]),
+            })?;
+        Ok(DisplayDma::Window(window))
+    });
+    let (dcp, surfaces, second) = (dcp?, surfaces?, second?);
+    let surfaces = surfaces.read();
+    for (base, dart) in DARTS.into_iter().zip(darts) {
         place(base, dart::SIZE, dart.clone())?;
         files.push(dart);
     }
-    let reader = window.clone();
-    let dma: vmlab_hv_devices::apple::rtkit::Dma = Arc::new(move |iova, bytes: &[u8]| {
-        use vm_memory::{Bytes, GuestAddress};
-        window.write_slice(bytes, GuestAddress(iova)).is_ok()
-    });
-    // IOMFB reads its shared memory through the same stream (card Z25).
-    let read: vmlab_hv_devices::apple::iomfb::DmaRead = Arc::new(move |iova, bytes: &mut [u8]| {
-        use vm_memory::{Bytes, GuestAddress};
-        reader.read_slice(bytes, GuestAddress(iova)).is_ok()
-    });
+    let (dma, read) = (dcp.write(), dcp.read());
     // The endpoints that the description lists beside the four are in the
     // DCP's map and refuse every command (phase macos-m1, card YC4).
     let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved)
         .leading_with(lead.clone());
+    // Under a macOS kernel collection iBoot leaves both DCPs running
+    // (card #2804, V3ac).
+    if iboot.is_some() {
+        dcp = dcp.running_at_handover();
+    }
     if !unserved.is_empty() {
         let names: Vec<&str> = unserved.iter().map(|endpoint| endpoint.name()).collect();
         log::info!(
@@ -3303,35 +3444,31 @@ fn display_parts(
     );
     // The second display coprocessor (card YC3): the same model with no
     // display connected, after the first among the files.
-    second_dcp(aic, second, lead, place, files)?;
+    second_dcp(aic, second, lead, iboot.is_some(), place, files)?;
     Ok((dcp, surfaces))
 }
 
 /// The second display coprocessor (phase macos-m1, card YC3 of MC16, YD7):
 /// `dcpext` behind its ASC mailbox, a second instance of the DCP's model
-/// with no display connected, its DMA through `window`, stream 0 of
+/// with no display connected, its DMA through `bus`, stream 0 of
 /// `dart-dcpext`. Its two DARTs are placed with the first pair
 /// (`display_parts`, card #2757). Our own ADT of the m1n1 path does not
 /// name the coprocessor, so m1n1 and Linux find it only through a tree
 /// that does.
 fn second_dcp(
     aic: &Arc<Mutex<Aic>>,
-    window: vmlab_hv_devices::GuestMemory,
+    bus: DisplayDma,
     lead: &Lead,
+    handover: bool,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
 ) -> Result<(), VmmError> {
-    let reader = window.clone();
-    let dma: vmlab_hv_devices::apple::rtkit::Dma = Arc::new(move |iova, bytes: &[u8]| {
-        use vm_memory::{Bytes, GuestAddress};
-        window.write_slice(bytes, GuestAddress(iova)).is_ok()
-    });
-    let read: vmlab_hv_devices::apple::iomfb::DmaRead = Arc::new(move |iova, bytes: &mut [u8]| {
-        use vm_memory::{Bytes, GuestAddress};
-        reader.read_slice(bytes, GuestAddress(iova)).is_ok()
-    });
+    let (dma, read) = (bus.write(), bus.read());
     let mut dcpext = Asc::dcp_without_display(format!("apple/dcpext@{:x}", map::DCPEXT), dma, read)
         .leading_with(lead.clone());
+    if handover {
+        dcpext = dcpext.running_at_handover();
+    }
     dcpext.mailbox().set_irqs(std::array::from_fn(|n| {
         Aic::irq_line(aic, map::DCPEXT_IRQ + n)
     }));
@@ -3817,7 +3954,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             )
         };
     }
-    let (images, node_names, dock_irq) = images(desc)?;
+    let (images, node_names, dock_irq, remaps) = images(desc)?;
     let clock = Arc::new(MachineClock::new(COUNTER_FREQUENCY));
     let counter: Arc<dyn Fn() -> u64 + Send + Sync> = {
         let clock = clock.clone();
@@ -4164,6 +4301,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         &aic,
         ram_size,
         iboot.as_ref(),
+        &remaps,
         &Lead::parse(&desc.dcp_callbacks).map_err(|e| invalid(format!("dcp_callbacks: {e}")))?,
         &desc.apple_dcp_endpoints,
         &mut place,

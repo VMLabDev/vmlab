@@ -122,6 +122,13 @@ pub mod device_control {
     pub const INITIALIZE: u32 = 0x1a;
     /// The 27 types of 13.5: 0 to 0x1a.
     pub const TYPES: u32 = 0x1b;
+    /// What Apple's driver of 13.5 sends right after `Initialize` (card
+    /// YC4, measured on the model: one message, after the model took
+    /// `Initialize`). It is past the 27 types above. T2 has a message with
+    /// no name one below this number for the firmware before 13.3, where
+    /// `Initialize` is one lower too, and its client sends it with zeros
+    /// and waits for nothing but the read pointer.
+    pub const AFTER_INITIALIZE: u32 = 0x1f;
 }
 
 /// The messages of the event channel: a 32-bit type and 0x34 bytes, as

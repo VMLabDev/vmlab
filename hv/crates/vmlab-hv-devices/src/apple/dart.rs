@@ -248,6 +248,9 @@ pub struct Dart {
     boot: Vec<(usize, u32)>,
     /// The streams that STREAMS_ENABLE says at every power-on (card MC6y).
     boot_enabled: u32,
+    /// The streams that the boot stage leaves mapped to another stream in
+    /// the REMAP registers, each with that stream (card #2804).
+    boot_remaps: Vec<(usize, usize)>,
 }
 
 /// The registers in a snapshot.
@@ -292,6 +295,7 @@ impl Dart {
             windows: Vec::new(),
             boot: Vec::new(),
             boot_enabled: 0,
+            boot_remaps: Vec::new(),
         }
     }
 
@@ -342,6 +346,23 @@ impl Dart {
     pub fn set_boot_streams(&mut self, streams: &[(usize, u32)]) {
         assert!(streams.iter().all(|(sid, _)| *sid < STREAMS));
         self.boot = streams.to_vec();
+        self.power_on();
+    }
+
+    /// The streams that the boot stage leaves mapped to another stream
+    /// (card #2804, YC7 of MC16): each `(stream, to)` puts `to` in the
+    /// byte of `stream` of the REMAP registers at every power-on, from now
+    /// on. The macOS 13.5 kernel compares the REMAP register of a DART
+    /// whose node has `remap` with what that property names, and panics
+    /// when they differ (a trace; mark TR).
+    /// The model still translates each stream through its own registers.
+    pub fn set_boot_remaps(&mut self, remaps: &[(usize, usize)]) {
+        assert!(
+            remaps
+                .iter()
+                .all(|(sid, to)| *sid < STREAMS && *to < STREAMS)
+        );
+        self.boot_remaps = remaps.to_vec();
         self.power_on();
     }
 
@@ -641,6 +662,11 @@ impl Dart {
         self.enabled = self.boot_enabled;
         self.select = 0;
         self.remap = remap_at_reset();
+        for &(sid, to) in &self.boot_remaps {
+            let shift = 8 * (sid % 4);
+            let word = &mut self.remap[sid / 4];
+            *word = (*word & !(0xff << shift)) | (to as u32) << shift;
+        }
         self.streams = [Stream::default(); STREAMS];
         for (sid, ttbr) in self.boot.clone() {
             self.enabled |= 1 << sid;
