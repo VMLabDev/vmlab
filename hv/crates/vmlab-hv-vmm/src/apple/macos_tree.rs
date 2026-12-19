@@ -398,6 +398,21 @@ pub const FILLS: &[Fill] = &[
     // answers to it. Without it the kernel waits for an HFS volume (card
     // #2782, stop S6).
     row("V3f", "/chosen", "boot-uuid", Always, Source::BootUuid),
+    // The driver that publishes the root's media says on the console that
+    // it uses `apfs-preboot-uuid`, and it publishes the volume of that
+    // identifier (card #2782, stop S7, on our model): with the system
+    // volume's it publishes the system volume, with the Preboot volume's
+    // the Preboot volume, which is no root. So the property names the
+    // system volume, as `boot-uuid` does. The published kernel also has a
+    // getter for it (`IOGetApfsPrebootUUID`); whether the folder of the
+    // Preboot volume must carry this name is open (FB12).
+    row(
+        "V3f",
+        "/chosen",
+        "apfs-preboot-uuid",
+        Always,
+        Source::BootUuid,
+    ),
     row(
         "V3f",
         "/chosen",

@@ -2925,13 +2925,16 @@ impl vmlab_hv_firmware::apple::apfs::Source for ImageSource {
     }
 }
 
-/// The identifier of the system volume on the machine's `apple_nvme` disk,
-/// for `boot-uuid` of `/chosen` (card #2782, stop S6): read from the disk
+/// The system volume on the machine's `apple_nvme` disk, for `boot-uuid`
+/// and `apfs-preboot-uuid` of `/chosen` (card #2782, stops S6 and S7):
+/// read from the disk
 /// at this start through a read-only open that ends before the ANS2 opens
 /// the disk. A disk with no container or no single system volume, as a new
 /// empty one, gives none, and the line says why with no value of the disk
 /// (V6).
-fn boot_volume(desc: &MachineDescription) -> Option<[u8; 16]> {
+fn boot_volume(
+    desc: &MachineDescription,
+) -> Option<vmlab_hv_firmware::apple::apfs::write::disk::BootVolume> {
     let disk = desc
         .disks
         .iter()
@@ -2949,7 +2952,7 @@ fn boot_volume(desc: &MachineDescription) -> Option<[u8; 16]> {
                 "apple: the disk `{}` has a system volume, and `/chosen` names it as the root",
                 disk.id
             );
-            Some(volume.uuid)
+            Some(volume)
         }
         Err(e) => {
             log::info!(
@@ -3001,7 +3004,7 @@ fn user_tree(
             .iter()
             .any(|disk| disk.bus == DiskBus::AppleNvme)
             .then_some(iboot.ans_firmware),
-        boot_uuid: boot_volume(desc),
+        boot_uuid: boot_volume(desc).map(|volume| volume.uuid),
         seed,
     };
     let filled = macos_tree::fill(&foreign, &inputs).map_err(failed)?;

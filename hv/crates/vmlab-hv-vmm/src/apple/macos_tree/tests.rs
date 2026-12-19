@@ -1898,6 +1898,7 @@ fn chosen_names_the_system_volume_of_the_disk_as_the_root() {
     assert!(chosen.property("boot-uuid").is_none());
 
     let uuid: [u8; 16] = std::array::from_fn(|n| 0xa0 + n as u8);
+    assert!(chosen.property("apfs-preboot-uuid").is_none());
     let with = Inputs {
         boot_uuid: Some(uuid),
         ..inputs()
@@ -1906,6 +1907,12 @@ fn chosen_names_the_system_volume_of_the_disk_as_the_root() {
     assert_eq!(
         property(&filled.tree, "/chosen", "boot-uuid"),
         b"A0A1A2A3-A4A5-A6A7-A8A9-AAABACADAEAF\0"
+    );
+    // The driver that publishes the root's media takes the same volume
+    // from `apfs-preboot-uuid` (stop S7).
+    assert_eq!(
+        property(&filled.tree, "/chosen", "apfs-preboot-uuid"),
+        property(&filled.tree, "/chosen", "boot-uuid")
     );
     assert!(
         filled
