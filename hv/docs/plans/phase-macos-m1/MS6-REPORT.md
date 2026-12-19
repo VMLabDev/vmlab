@@ -756,3 +756,189 @@ Asahi Linux: `drivers/gpu/drm/apple/afk.c`, `afk.h`, `iomfb.c`,
 `libkern/c++/OSSerializeBinary.cpp`. Read for facts, nothing copied. The
 parts marked TR come from the guest trace (`hv/docs/guest-trace.md`):
 which bytes the kernel loads, at which offset and of which size.
+
+## YC7c: stop D12, and the chain to stop D17 (card #2821)
+
+The 13.5 kernel on the RAM disk of MS4, 8 vCPUs, on helios, with all 36
+callbacks and all 11 endpoints listed and the GPU model on. Each fix has
+one commit with a test (P3, made-up values). Times are host time from the
+start of `vmlab-hv`. The kernel's own clock was not read. The order was
+found by tries and by the guest trace (YR2 = O2).
+
+### What D12 was
+
+The driver was not idle after `A500`. Its start had failed, and the
+kernel had taken the driver off `disp0` and `dispext0`:
+
+- `A500` (4 bytes in, none out) is the call that the driver makes when
+  its start fails, before it unmaps through the DART. It asks for no
+  answer of the display.
+- The AFK message 0xa4 (no payload) comes about 60 s later from a timer
+  of the DCP driver that runs when no client holds the coprocessor.
+- The unserved endpoints were not the cause. No driver was waiting on
+  one: the registry, read from the RAM of the stopped machine, showed
+  `disp0` and `dispext0` with no driver, and every EPIC service a nub
+  with no driver.
+
+The trace of the start showed three answers of the model that the driver
+reads as a failure. The registry reader and the trace print names,
+counts and offsets only.
+
+| Fix | What the driver read | Fix | Mark | Test |
+|-----|----------------------|-----|------|------|
+| 1 | `A000` late_init_signal answered false, and the kernel log named the failure | The answer is true. m1n1 `fw/dcp/ipc.py` types it as a bool | T2, TR for "required" | `late_init_signal_answers_true` |
+| 2 | `A463` setDisplayRefreshProperties answered false inside `D120` | The answer is true (a bool in m1n1) | T2, TR | `set_display_refresh_properties_answers_true` |
+| 3 | `A401` start_signal answered 0. The driver then calls `A500` and returns false from its start | The answer is 1. Linux's `dcp_started` reads no answer | TR | `start_signal_answers_that_the_start_worked`, and the three tests that read the answer of `A401` |
+
+With the three fixes the IOMFB driver stays on `disp0` and on `dispext0`
+(state 0x1e, 24 and 16 properties). The restore tool no longer reports
+that it has no display list and no framebuffer. It finds two displays,
+reads the state of each (`A413` on both at 37.5 s), asks for the power of
+the display port, and after 10 s reports that it waited for the AV
+controller service in vain. `A444` and `A410` follow on dcpext at 47.7 s.
+No swap comes.
+
+### Stop D13: the proxies of the AV services did not start
+
+Where: 10 s, at the announces of the EPIC services. The proxy drivers of
+the DP-AV family and of the DPTX port match a service by `EPICName`, then
+read the property `EPICLocation` of the service and end their start
+without it (guest trace of the start, mark TR). The model now names the
+property in every announce that has properties (`afk::EPIC_LOCATION`).
+The value is a word of ours (mark D): the proxies start with a made-up
+value too (run e1). Linux skips the key. Test:
+`an_announce_with_properties_names_the_location_of_its_service`.
+
+The value decides more than the start of the proxies: see stop D15.
+
+With the fix each proxy sends a report (type 0, category 0, sub type
+0x12, 8 bytes). dpavctrl gets a service call of group 0, command 12 with
+0x20 bytes of zeros (buffers of 0x60 bytes). dpdev gets an entry of type
+7, category 0x30, sub type 0xc0 with a command of 0x1e bytes and buffers
+of 0x70 bytes, which the model does not answer.
+
+### Stop D14: the controller proxy was not in the power plane
+
+Where: 9 to 11 s, and again in each cycle. The kernel panicked in the
+driver of the DP to HDMI converter, and the watchdog reset the machine
+under 4 s later (a cycle of about 14 s). The boot set is the J274's, whose
+HDMI port is behind that converter, so the converter's node belongs to
+this machine and stays announced.
+
+What was measured:
+
+- The panic followed the service call 0/12 of dpavctrl in every cycle
+  (11.5 s and 26.5 s in run b11), with a refusal (run b8) and with the
+  zeros sent back (run b9).
+- The trace at the panic (run c4): the converter's driver calls
+  `IOService::registerInterestedDriver` on the controller, which returns
+  at once, and then stops the kernel. That function returns at once for a
+  service that never called `PMinit`.
+- m1n1's tracer names a call of this service
+  `getParticipatesPowerManagement` (`hv/trace_dcp.py`, group 0, command 14
+  on the firmware it traced). The first run of this card wrote that m1n1
+  does not drive dpavctrl. That was wrong: `fw/dcp/dcpav.py` and the
+  tracer do.
+
+The fix: the call 0/12 is that question on the 13.5 kernel, and the model
+answers the request back with a 1 after 16 bytes, where m1n1's `setPower`
+and `getPower` of the same service hold their value
+(`afk::unserved_call`, `PARTICIPATES_IN_POWER`, mark TR for the number 12
+and for the place, T2 for the name). With it the kernel runs 115 s with
+no panic (run h1), the controller proxy and the converter's driver stay,
+and a call 0/13 follows that the model refuses. Test:
+`the_av_controller_says_that_it_takes_part_in_power_management`.
+
+### Stop D15, open for a decision: the location of the AV services
+
+Where: 46 s (run h1, the tip). The restore tool waits 10 s for an IOKit
+service with `IOAVControllerUserInterfaceSupported`, one value of
+`Location` and `Unit` 0 (the dictionary it prints), and times out. With
+the word of ours in `EPICLocation` each proxy publishes another value of
+`Location` (registry read from RAM), so no service matches.
+
+A scratch build with the tool's word in `EPICLocation` passes the stop
+(runs i1 to p2). It is not committed, and this report does not print it:
+the hand-off of this card says to keep `vmlab-hv`, because the first run
+took the word from the kernel's match table. The word has an open source
+as well: DDC tools for macOS match `DCPAVServiceProxy` by that value of
+`Location`, and the tool prints it at run time. The worklog of the card
+names it. The decision is the leader's: `afk::EPIC_LOCATION` is the one
+line, and the test
+`an_announce_with_properties_names_the_location_of_its_service` reads the
+constant.
+
+Everything below this line was measured on that scratch build.
+
+### After D15: the first swap of Apple's driver (YC8 evidence)
+
+The tool finds the controller (calls 0/6 and 0/7 on dpavctrl, refused),
+then calls `A410`, `A412` (the mode 1280 wide at 60 Hz), `A456`, `A472`
+setPowerState, `A407` and `A408`. The swap request has the size of 13.5
+(0x1884 bytes) and names two surfaces of 1280 by 720, `ARGB`,
+premultiplied, at bus addresses 0 and 0x388000 of `dart-disp0`, with the
+mask 7. The kernel writes STREAMS_ENABLE of that DART (streams 0 and 4)
+at `D574`, so the display reads them through stream 0 as it does under
+Linux. The frame source then holds a frame of 1280 by 720 with 4722
+pixels that are not black, in 198 colours (counts only; the picture stays
+on helios). That is the first picture from Apple's driver.
+
+The tool takes the first display it finds. In 6 of 13 boots that was
+`dcp`, in the others `dcpext`, which has no display, and then no swap
+comes. What orders the two is not measured.
+
+### Stop D16: the kernel unmapped the surfaces after 2 s
+
+Where: 2.0 s after `D589` of swap 1 (33 to 35 s host). The kernel took
+the page entries of both surfaces out of `dart-disp0` while the display
+still read them. The model's read missed, the DART reported the fault,
+the kernel panicked on it and the watchdog reset the machine.
+
+The cause, by tries on the record of `D589`: its bool after the swap ID
+(`unkBool` in m1n1's `fw/dcp/ipc.py`, `unkbool` in Linux) was 0. With 1
+the surfaces stay mapped (runs n1, o1, p2). The model now sets it
+(`scanout::COMPLETE_SHOWN`, mark TR). Linux reads no field of the record
+but the ID. Tests: `a_completed_swap_says_that_it_was_shown`, and the two
+tests that read the record.
+
+With D14 and D16 fixed and the word of D15, a boot runs 107 s with no
+panic and no reset, and the picture of swap 1 stays in the frame source
+to the end (run p2).
+
+### Stop D17, open: the client closes after 12 s
+
+Where: 12.0 s after swap 1 (runs o1, p2). The client closes the
+framebuffer: `A467` abort_swaps, `A468` remove_gain_maps (no answer of
+ours, zeros) and `A457` last_client_close. No second swap comes. Not
+analysed in this card. No display driver waited on the PMP, the PMGR, the
+GPU model or user space at D12 to D16.
+
+### Where YC7 and YC8 stand
+
+At the tip (the word of ours) the chain stops at D15: the framebuffer
+service of `dcp` is started, the restore tool has a display list, and it
+does not get its AV controller. With the tool's word YC7 is done and
+YC8 has its first picture for as long as the client holds the
+framebuffer. Open after that: D17, the order of the two displays, the
+calls 0/6, 0/7 and 0/13 of dpavctrl, and the type 7 entries of dpdev.
+
+The endpoints are opt-in (`apple_dcp_endpoints` is empty by default), so
+a boot that lists none reaches none of these stops. A boot that lists
+them no longer ends in the panic cycle of D14.
+
+### Other work found
+
+A boot of this kernel without the GPU model resets about every 38 s
+since #2437: the kernel panics in the power state code of the GFX
+coprocessor's RTBuddy. The runs of this card set the GPU model on. Not
+fixed here.
+
+### Sources read (YC7c)
+
+m1n1: `fw/afk/rbep.py`, `fw/afk/epic.py`, `fw/dcp/ipc.py`,
+`fw/dcp/dcpav.py`, `hv/trace_dcp.py`. Asahi Linux `drivers/gpu/drm/apple`: `afk.c`, `afk.h`,
+`av.c`, `dptxep.c`, `systemep.c`, `epic/dpavservep.c`,
+`iomfb_template.c`, `parser.c`. XNU: the layouts of `IORegistryEntry`,
+`OSDictionary`, `OSArray` and `OSString`, for the registry reader. Read
+for facts, nothing copied. The parts marked TR come from the guest trace
+(`hv/docs/guest-trace.md`) and from tries.

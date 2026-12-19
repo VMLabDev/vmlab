@@ -493,7 +493,7 @@ fn linux_boots_iomfb_and_reads_the_modes_of_our_display() {
     boot_1(&mut ap, &d120);
     let message = ap.answer();
     let (dicts, message) = properties(&mut ap, message);
-    assert_eq!(ap.ack_of(message, "A401"), vec![0; 4]);
+    assert_eq!(ap.ack_of(message, "A401"), 1u32.to_le_bytes());
     // "DCP booted": `dcp_started`.
     assert_eq!(ap.depth(CONTEXT_CMD), 0);
     assert_eq!(ap.depth(CONTEXT_CB), 0);
@@ -608,6 +608,39 @@ fn the_0xd3_format_has_its_header_tags_and_alignment() {
     assert_eq!(long[2].input[CHUNK..], [0x00, 0x10, 0, 0, 0x88, 0x03, 0, 0]);
 }
 
+/// Stop D12 of card #2821: `A000` late_init_signal returns a bool (T2,
+/// m1n1 `ipc.py`), and the 13.5 driver ends its start when it is false
+/// (its log line of `start_hardware_boot`). The model answers true, inside
+/// `D120` as the driver calls it, with the argument that Linux sends.
+#[test]
+fn late_init_signal_answers_true() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    ap.push("A401", &[], 4);
+    let message = ap.answer();
+    let _d120 = ap.callback(message);
+    let answer = ap.call("A000", &1u32.to_le_bytes(), 4);
+    assert_eq!(answer, 1u32.to_le_bytes(), "late_init_signal: true");
+}
+
+/// Card #2821: `A463` setDisplayRefreshProperties returns a bool (T2), and
+/// the 13.5 driver answers `D120` start_hardware_boot false when it is
+/// false. The model answers true, inside `D120` as the driver calls it.
+#[test]
+fn set_display_refresh_properties_answers_true() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    ap.push("A401", &[], 4);
+    let message = ap.answer();
+    let _d120 = ap.callback(message);
+    let answer = ap.call("A463", &[], 4);
+    assert_eq!(
+        answer,
+        1u32.to_le_bytes(),
+        "setDisplayRefreshProperties: true"
+    );
+}
+
 /// Card #2812, stop D8. The ack of a call names its context and nothing
 /// else, also for a call made inside a callback: the 13.5 driver takes
 /// the bits above the context for the status of its call and fails on any
@@ -637,13 +670,13 @@ fn the_ack_of_a_call_names_its_context_and_nothing_else() {
     assert_eq!(message, ack(CONTEXT_CB));
     assert_eq!(message >> 16, 0, "no offset and no length");
     assert_eq!(ap.peek(0x10, 16), packet[..16], "the call as it was");
-    assert_eq!(ap.peek(0x20, 4), [0; 4], "the output after the input");
+    assert_eq!(ap.peek(0x20, 4), one, "the output after the input");
     assert_eq!(ap.peek(0x60000, 0x100), region, "nothing in the region");
     // The same from Linux's side, which aligns its packets.
     ap.push("A000", &one, 4);
     let message = ap.answer();
     assert_eq!(message, ack(CONTEXT_CB));
-    assert_eq!(ap.ack_of(message, "A000"), vec![0; 4]);
+    assert_eq!(ap.ack_of(message, "A000"), one);
     assert_eq!(ap.peek(0x60000, 0x100), region);
     assert_eq!(ap.asc.iomfb().unwrap().depth(), 1, "A401 stays open");
     // An ack with no callback waiting, and an unknown type, are dropped.
@@ -760,6 +793,36 @@ fn surfaces(memory: &Memory) -> DmaRead {
         bytes.copy_from_slice(slot);
         true
     })
+}
+
+/// Card #2821, stop D16. The record of a completed swap says that the
+/// swap was shown, in the byte after its ID, and in nothing else: with a
+/// 0 there the 13.5 kernel unmaps the surfaces that the display reads.
+#[test]
+fn a_completed_swap_says_that_it_was_shown() {
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    let id = swap(
+        &mut ap,
+        scanout::Swap {
+            id: 0,
+            mask: scanout::SET_BACKGROUND,
+            background: 0xff00_0000,
+            layers: [None; scanout::SURFACES],
+            clear: false,
+        },
+    );
+    // The blank after the one that saw the swap.
+    ap.asc.tick(FRAME / 2);
+    ap.asc.tick(FRAME);
+    let got = poll(&mut ap.asc);
+    assert_eq!(got.len(), 1);
+    let (tag, input) = async_callback(&mut ap, got[0].1);
+    assert_eq!(tag, "D589");
+    assert_eq!(u32::from_le_bytes(input[..4].try_into().unwrap()), id);
+    assert_eq!(scanout::COMPLETE_SHOWN, 4, "the byte after the swap ID");
+    assert_eq!(input[scanout::COMPLETE_SHOWN], 1);
+    assert!(input[scanout::COMPLETE_SHOWN + 1..].iter().all(|b| *b == 0));
 }
 
 /// `A407` and `A408` as `dcp_swap_started` makes them: the swap ID that
@@ -905,6 +968,7 @@ fn a_mode_set_and_two_swaps_change_the_frame_and_complete_at_the_blanks() {
     assert_eq!(tag, "D589");
     assert_eq!(input.len(), scanout::COMPLETE_SIZE);
     assert_eq!(u32::from_le_bytes(input[..4].try_into().unwrap()), first);
+    assert_eq!(input[scanout::COMPLETE_SHOWN], 1, "the swap was shown");
     ap.asc.tick(2 * FRAME + 1);
     assert_eq!(poll(&mut ap.asc), vec![], "one D589 waits for its ack");
     send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));
@@ -1769,7 +1833,7 @@ fn the_second_dcp_boots_iomfb_with_no_mode_and_no_hotplug() {
     boot_1(&mut ap, &d120);
     // The next message is the ack of `A401`: no transfer comes first.
     let message = ap.answer();
-    assert_eq!(ap.ack_of(message, "A401"), vec![0; 4]);
+    assert_eq!(ap.ack_of(message, "A401"), 1u32.to_le_bytes());
     assert_eq!(ap.depth(CONTEXT_CMD), 0);
     assert_eq!(ap.depth(CONTEXT_CB), 0);
     assert_eq!(ap.asc.iomfb().unwrap().depth(), 0);

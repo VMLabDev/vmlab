@@ -10,7 +10,8 @@
 //! eleven EPIC endpoints that m1n1's tracer names for a DCP (YD2 of that
 //! phase's design), each when the machine description lists it
 //! ([`Service::Unserved`]): AFK starts, the service is announced, and
-//! every command gets the EPIC error.
+//! every command gets the EPIC error, but for the service calls of
+//! [`unserved_call`] (card #2821).
 //!
 //! Sources: W5 at `asahi-7.3.4-2`, `drivers/gpu/drm/apple/afk.c` and
 //! `afk.h` (the message types in bits 63 to 48, `GETBUF` and the fields of
@@ -157,6 +158,18 @@ pub const SYSTEM_NAME: &str = "system";
 pub const DPAV_NAME: &str = "dcpav-service-epic";
 pub const DPAV_CLASS: &str = "vmlab-hv,dcpav";
 
+/// The `EPICLocation` of an announce with properties. The proxy drivers
+/// of the 13.5 kernel (the DP-AV family and the DPTX port) read this
+/// property of the service and end their start without it, so that the
+/// service stays a nub with no driver and no command ever comes (card
+/// #2821, stop D13; a guest trace of the start, mark TR). The value is a
+/// word of ours (mark D): the proxies start with it. The value decides
+/// the `Location` that a proxy publishes, and with this word it is not
+/// the one that the restore tool waits for (stop D15 of the same card,
+/// open for a decision: `MS6-REPORT.md`, section YC7c). Linux skips the
+/// key (`parse_epic_service_init`).
+pub const EPIC_LOCATION: &str = "vmlab-hv";
+
 fn kind(msg: u64) -> u64 {
     msg >> 48
 }
@@ -198,7 +211,7 @@ pub enum Service {
     Disp0,
     /// An endpoint the model has no service for (phase macos-m1, card
     /// YC4): it starts, announces its service, and answers every command
-    /// with [`UNSUPPORTED`].
+    /// with [`UNSUPPORTED`], but for the calls of [`unserved_call`].
     Unserved(AppleDcpEndpoint),
 }
 
@@ -227,6 +240,43 @@ pub fn unserved_class(endpoint: AppleDcpEndpoint) -> String {
     format!("vmlab-hv,{}", endpoint.name())
 }
 
+/// The call of the AV controller's service by which the AP asks whether
+/// the controller takes part in power management. m1n1's tracer names it
+/// (`getParticipatesPowerManagement`, group 0 and command 14 on the
+/// firmware it traced). The 13.5 kernel sends group 0 and command 12 with
+/// 32 bytes of zeros as the proxy's first call (found by tries, mark TR).
+pub const PARTICIPATES_IN_POWER: (u16, u32) = (0, 12);
+/// Where the answer of that call holds its value: after 16 bytes, as the
+/// value of `setPower` and `getPower` in m1n1's `fw/dcp/dcpav.py`.
+pub const CALL_VALUE_AT: usize = 16;
+
+/// The answer's data of a service call on an endpoint the model has no
+/// service for, for the calls the 13.5 kernel cannot go on without (card
+/// #2821). `None`: the call is not served.
+///
+/// Stop D14: with any other answer of [`PARTICIPATES_IN_POWER`] (a
+/// refusal, or the zeros sent back) the controller's proxy registers
+/// without a place in the power plane, and the driver of the J274's DP to
+/// HDMI converter, which waits for that controller, stops the kernel. The
+/// answer is the request with a 1 at [`CALL_VALUE_AT`].
+pub fn unserved_call(
+    endpoint: AppleDcpEndpoint,
+    group: u16,
+    command: u32,
+    data: &[u8],
+) -> Option<Vec<u8>> {
+    match endpoint {
+        AppleDcpEndpoint::Dpavctrl
+            if (group, command) == PARTICIPATES_IN_POWER && data.len() >= CALL_VALUE_AT + 4 =>
+        {
+            let mut answer = data.to_vec();
+            answer[CALL_VALUE_AT..CALL_VALUE_AT + 4].copy_from_slice(&1u32.to_le_bytes());
+            Some(answer)
+        }
+        _ => None,
+    }
+}
+
 impl Service {
     pub fn endpoint(self) -> u8 {
         match self {
@@ -252,7 +302,8 @@ impl Service {
     /// `disp0-service` by the name when no properties come (mark D: no
     /// properties). An endpoint the model does not serve (card YC4)
     /// announces the service m1n1's tracer looks for there, with the
-    /// properties it finds it by, at unit 0; where the tracer names no
+    /// properties it finds it by and [`EPIC_LOCATION`], at unit 0; where
+    /// the tracer names no
     /// service, the name is the endpoint's and no properties come (mark
     /// D: what the firmware announces there is in no text).
     pub fn announce(self) -> Vec<u8> {
@@ -271,6 +322,7 @@ impl Service {
             payload.extend(dict::serialize(&Value::dict([
                 ("EPICName", Value::String(name.to_owned())),
                 ("EPICProviderClass", Value::String(class)),
+                ("EPICLocation", Value::String(EPIC_LOCATION.to_owned())),
                 ("EPICUnit", Value::Int(0)),
             ])));
         }
@@ -600,9 +652,50 @@ impl Afk {
                 0
             }
             Service::Disp0 => UNSUPPORTED,
+            Service::Unserved(endpoint)
+                if subtype == SUBTYPE_STD_SERVICE
+                    && (SERVICE_CALL as u32..=MAX_TRANSFER).contains(&txlen)
+                    && rxlen <= MAX_TRANSFER =>
+            {
+                // A service call: the few that the 13.5 kernel cannot go
+                // on without have an answer ([`unserved_call`]).
+                let mut call = vec![0; txlen as usize];
+                if !(self.read)(txbuf, &mut call) {
+                    log::warn!("{}: the call at {txbuf:#x} reads nothing", self.name);
+                    return UNSUPPORTED;
+                }
+                let (group, number) = (u16_at(&call, 2), u32_at(&call, 4));
+                if u32_at(&call, 12) != SERVICE_CALL_MAGIC {
+                    log::warn!("{}: a service call without its magic", self.name);
+                    return UNSUPPORTED;
+                }
+                let Some(data) = unserved_call(endpoint, group, number, &call[SERVICE_CALL..])
+                else {
+                    log::info!(
+                        "{}: the service call {group}/{number} of {txlen:#x} bytes into {rxlen:#x} is not served",
+                        self.name
+                    );
+                    return UNSUPPORTED;
+                };
+                let mut answer = call[..SERVICE_CALL].to_vec();
+                answer[8..12].copy_from_slice(&(data.len() as u32).to_le_bytes());
+                answer.extend_from_slice(&data);
+                if answer.len() > rxlen as usize || !(self.write)(rxbuf, &answer) {
+                    log::warn!(
+                        "{}: the answer of the service call {group}/{number} is not written",
+                        self.name
+                    );
+                    return UNSUPPORTED;
+                }
+                log::info!(
+                    "{}: the service call {group}/{number} is answered",
+                    self.name
+                );
+                0
+            }
             Service::Unserved(_) => {
-                // No command of the endpoint is served (card YC4). Neither
-                // buffer of the AP's is read or written.
+                // No other command of the endpoint is served (card YC4).
+                // Neither buffer of the AP's is read or written.
                 log::info!(
                     "{}: command {subtype:#x} of {txlen:#x} bytes into {rxlen:#x} is not served",
                     self.name
