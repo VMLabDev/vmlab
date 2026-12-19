@@ -746,6 +746,15 @@ pub fn prepare(
     work: &Path,
     log: &dyn Fn(String),
 ) -> Result<(Prepared, String)> {
+    // The agent first: a build without it refuses before the hash of the
+    // restore image is taken (card MC14a).
+    let agent = agent_in(&crate::agent_asset::candidate_dirs(), &def.arch)?;
+    log(format!(
+        "macos-m1: the agent {} ({} bytes, {})\n",
+        agent.path.display(),
+        agent.bytes.len(),
+        agent.version
+    ));
     let image = restore_image_of(def, root)?;
     let asset = apple_assets::entry(apple_assets::RESTORE_IMAGE)?;
     log(format!(
@@ -754,19 +763,101 @@ pub fn prepare(
         asset.repo_path()
     ));
     check_restore_image(&image, &asset, true)?;
-    let agent =
-        crate::agent_asset::ensure_agent_asset(crate::agent_asset::AgentOs::Macos, &def.arch)?;
     let prepared = prepare_from(
         &image,
         &BOOT_SET,
         OS_MEMBER,
-        &agent.read()?,
+        &agent.bytes,
         def.disk.unwrap_or(DEFAULT_DISK),
         work,
         log,
     )
     .with_context(|| format!("template \"{}\"", def.name))?;
     Ok((prepared, agent.version))
+}
+
+/// The agent a macOS M1 build puts on the data volume: the file
+/// `guest/build-agent.sh` made, its bytes and the stamp of its `VERSION`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Agent {
+    pub path: PathBuf,
+    pub bytes: Vec<u8>,
+    pub version: String,
+}
+
+/// The agent of MC13 for a macOS template of `arch`, under the base
+/// directories `dirs` (the ones every guest's agent is looked up in,
+/// `agent_asset::candidate_dirs`), checked to be what the machine can run
+/// ([`check_agent`]). A build with no agent, or with a file that is not
+/// one, refuses and names the command that makes it: the disk never gets
+/// other bytes in the agent's place (card MC14a, Q4 of MC12d).
+pub fn agent_in(dirs: &[PathBuf], arch: &str) -> Result<Agent> {
+    use crate::agent_asset::AgentOs;
+    let asset = crate::agent_asset::ensure_agent_asset_in(dirs, AgentOs::Macos, arch)
+        .context("a macOS template needs the vmlab agent on its data volume")?;
+    let bytes = asset.read()?;
+    check_agent(&bytes).map_err(|why| {
+        anyhow::anyhow!(
+            "{} is not the agent of a macOS M1 machine: {why}. Build it again with \
+             `guest/build-agent.sh macos-{arch}`",
+            asset.path.display()
+        )
+    })?;
+    Ok(Agent {
+        path: asset.path,
+        bytes,
+        version: asset.version,
+    })
+}
+
+/// `MH_MAGIC_64`, `CPU_TYPE_ARM64`, `MH_EXECUTE` and `LC_CODE_SIGNATURE` of
+/// the published Mach-O format (`mach-o/loader.h`, `mach/machine.h`), as
+/// `scripts/macho_signature.py` names them.
+const MH_MAGIC_64: u32 = 0xfeed_facf;
+const CPU_TYPE_ARM64: u32 = 0x0100_000c;
+const MH_EXECUTE: u32 = 2;
+const LC_CODE_SIGNATURE: u32 = 0x1d;
+/// The size of `mach_header_64`.
+const MACH_HEADER_64: usize = 32;
+
+/// Whether `bytes` are a program the M1 machine can start: a thin 64-bit
+/// Mach-O executable for arm64 that names a code signature (the
+/// Apple-silicon kernel runs no unsigned arm64 code). The signature's
+/// hashes are the merge bar's to check (`scripts/macho_signature.py`,
+/// `just ci::guest-macos-cross-build`); this is the check that keeps a
+/// file of another kind off the disk.
+pub fn check_agent(bytes: &[u8]) -> std::result::Result<(), String> {
+    if bytes.len() < MACH_HEADER_64 {
+        return Err(format!(
+            "{} bytes, too short for a Mach-O header",
+            bytes.len()
+        ));
+    }
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    if word(0) != MH_MAGIC_64 {
+        return Err("not a thin 64-bit Mach-O".into());
+    }
+    if word(4) != CPU_TYPE_ARM64 {
+        return Err(format!("its CPU type {:#x} is not arm64", word(4)));
+    }
+    if word(12) != MH_EXECUTE {
+        return Err(format!("its file type {} is not an executable", word(12)));
+    }
+    let mut at = MACH_HEADER_64;
+    for _ in 0..word(16) {
+        if bytes.len() - at < 8 {
+            return Err("its load commands run past the end of the file".into());
+        }
+        let size = word(at + 4) as usize;
+        if size < 8 || size > bytes.len() - at {
+            return Err(format!("the load command at {at} has size {size}"));
+        }
+        if word(at) == LC_CODE_SIGNATURE {
+            return Ok(());
+        }
+        at += size;
+    }
+    Err("it has no code signature, and the machine runs no unsigned arm64 code".into())
 }
 
 #[cfg(test)]
@@ -1378,7 +1469,14 @@ pub(crate) mod tests {
     /// and the checker of MC12a judges the disk's container. It prints
     /// names, counts, sizes and the checker's result only (V6, MD10).
     /// Without either the test skips, naming what it lacks: it writes a
-    /// disk of 20 GiB.
+    /// disk of 20 GiB. The agent is the one the build takes ([`agent_in`]):
+    /// with the image and the work folder there and no agent the test
+    /// fails with the build's refusal, and never composes with bytes of
+    /// its own (card MC14a). On the build host the agent of the gate is
+    /// under `VMLAB_GUEST_ASSET_DIR=$VMLAB_TARGET_ROOT/ci-agent-dist`
+    /// (`just ci::guest-macos-cross-build`). The agent read back from the
+    /// composed disk is left in the work folder as `agent-on-disk`, for
+    /// `scripts/macho_signature.py`.
     #[test]
     fn the_users_restore_image_composes_a_disk_the_checker_accepts() {
         use vmlab_hv_firmware::apple::apfs::volume as rvolume;
@@ -1432,21 +1530,17 @@ pub(crate) mod tests {
         }
         println!("  chunks by kind: {:?}", udif.kinds());
 
-        let agent = match crate::agent_asset::ensure_agent_asset(
-            crate::agent_asset::AgentOs::Macos,
-            "aarch64",
-        )
-        .and_then(|a| a.read())
-        {
-            Ok(bytes) => {
-                println!("agent of MC13: {} bytes", bytes.len());
-                bytes
-            }
-            Err(e) => {
-                println!("agent of MC13 not found ({e:#}): a made-up agent");
-                b"made-up agent for aarch64-apple-darwin".repeat(100)
-            }
-        };
+        // The agent the build takes, or the build's refusal: no made-up
+        // bytes on the user's image (card MC14a).
+        let agent = agent_in(&crate::agent_asset::candidate_dirs(), "aarch64")
+            .unwrap_or_else(|e| panic!("{e:#}"));
+        println!(
+            "agent of MC13: {} bytes, stamp {}, from {}",
+            agent.bytes.len(),
+            agent.version,
+            agent.path.display()
+        );
+        let agent = agent.bytes;
         let started = std::time::Instant::now();
         let prepared = prepare_from(
             &image,
@@ -1483,10 +1577,170 @@ pub(crate) mod tests {
             println!("  violation: {} {}", v.rule, v.detail);
         }
         let c = Container::open(&part).unwrap();
-        for v in rvolume::volumes(&c).unwrap() {
-            let v = v.unwrap();
+        let vols: Vec<_> = rvolume::volumes(&c)
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        for v in &vols {
             println!("  volume {:?}: role {:#x}", v.sb.volname, v.sb.role);
         }
         assert!(report.accepted(), "{:?}", report.names());
+
+        // The agent on the disk is the built Mach-O, byte for byte, and it
+        // is left beside the disk for `scripts/macho_signature.py`.
+        let data = vols
+            .iter()
+            .find(|v| v.sb.role == rvolume::APFS_VOL_ROLE_DATA)
+            .unwrap();
+        let at = |path: &str| data.lookup(&c, path.trim_start_matches('/')).unwrap();
+        let on_disk = data.read_file(&c, at(content::AGENT_PATH)).unwrap();
+        assert!(on_disk == agent, "the agent on the disk differs");
+        check_agent(&on_disk).unwrap();
+        let inode = data.inode(&c, at(content::AGENT_PATH)).unwrap();
+        println!(
+            "agent on the disk: {} bytes, mode {:o}, owner {}:{}",
+            on_disk.len(),
+            inode.mode,
+            inode.owner,
+            inode.group
+        );
+        std::fs::write(work.join("agent-on-disk"), &on_disk).unwrap();
+        let launch = data.inode(&c, at(content::LAUNCH_PATH)).unwrap();
+        println!(
+            "launch description: {} bytes, mode {:o}, owner {}:{}",
+            data.read_file(&c, at(content::LAUNCH_PATH)).unwrap().len(),
+            launch.mode,
+            launch.owner,
+            launch.group
+        );
+        let log = data.inode(&c, at(content::LOG_DIR)).unwrap();
+        println!("log directory: mode {:o}", log.mode);
+    }
+
+    /// A made-up Mach-O of `cpu` and `kind`: the header and, when `signed`,
+    /// one command of the code signature. No Apple byte: the numbers are
+    /// the published format's ([`MH_MAGIC_64`] and the others).
+    fn made_up_macho(cpu: u32, kind: u32, signed: bool) -> Vec<u8> {
+        let mut b = Vec::new();
+        let cmds: &[(u32, u32)] = if signed {
+            &[(0x19, 24), (LC_CODE_SIGNATURE, 16)]
+        } else {
+            &[(0x19, 24)]
+        };
+        let size: u32 = cmds.iter().map(|c| c.1).sum();
+        for w in [MH_MAGIC_64, cpu, 0, kind, cmds.len() as u32, size, 0, 0] {
+            b.extend_from_slice(&w.to_le_bytes());
+        }
+        for (cmd, len) in cmds {
+            b.extend_from_slice(&cmd.to_le_bytes());
+            b.extend_from_slice(&len.to_le_bytes());
+            b.resize(b.len() + *len as usize - 8, 0);
+        }
+        b.extend_from_slice(b"the made-up body of a made-up agent");
+        b
+    }
+
+    /// A dist folder of the layout `guest/build-agent.sh` writes, holding
+    /// `binary` and, when given, a stamp.
+    fn agent_dist(base: &Path, binary: &[u8], stamp: Option<&str>) {
+        let dir = base.join("agent").join("macos-aarch64");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("vmlab-agent"), binary).unwrap();
+        if let Some(stamp) = stamp {
+            std::fs::write(dir.join("VERSION"), format!("{stamp}\n")).unwrap();
+        }
+    }
+
+    /// MC14a: the build takes the agent `guest/build-agent.sh` made, with
+    /// its stamp, from the first base directory that holds one.
+    #[test]
+    fn the_build_takes_the_built_agent_with_its_stamp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (hi, lo) = (tmp.path().join("hi"), tmp.path().join("lo"));
+        let built = made_up_macho(CPU_TYPE_ARM64, MH_EXECUTE, true);
+        agent_dist(&lo, &built, Some("agent=made-up"));
+        let agent = agent_in(&[hi.clone(), lo.clone()], "aarch64").unwrap();
+        assert_eq!(agent.bytes, built);
+        assert_eq!(agent.version, "agent=made-up");
+        assert_eq!(agent.path, lo.join("agent/macos-aarch64/vmlab-agent"));
+    }
+
+    /// MC14a: with no agent the build refuses, naming the command that
+    /// makes one and where it looked. It has no bytes of its own to put in
+    /// the agent's place.
+    #[test]
+    fn a_build_without_the_agent_refuses_and_names_the_build_command() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The Intel agent beside it is not taken for the M1 machine.
+        let intel = tmp.path().join("agent").join("macos-x86_64");
+        std::fs::create_dir_all(&intel).unwrap();
+        std::fs::write(intel.join("vmlab-agent"), b"intel").unwrap();
+        std::fs::write(intel.join("VERSION"), "agent=i\n").unwrap();
+        let e = agent_in(&[tmp.path().to_path_buf()], "aarch64").unwrap_err();
+        let msg = format!("{e:#}");
+        assert!(msg.contains("build-agent.sh macos-aarch64"), "{msg}");
+        assert!(
+            msg.contains(&tmp.path().join("agent/macos-aarch64").display().to_string()),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("a macOS template needs the vmlab agent"),
+            "{msg}"
+        );
+
+        // A binary without its stamp is refused too, by the stamp's name.
+        agent_dist(
+            tmp.path(),
+            &made_up_macho(CPU_TYPE_ARM64, MH_EXECUTE, true),
+            None,
+        );
+        let msg = format!(
+            "{:#}",
+            agent_in(&[tmp.path().to_path_buf()], "aarch64").unwrap_err()
+        );
+        assert!(msg.contains("VERSION"), "{msg}");
+        assert!(msg.contains("build-agent.sh macos-aarch64"), "{msg}");
+    }
+
+    /// MC14a: a file in the agent's place that the machine cannot run is
+    /// refused by what is wrong with it: bytes that are no Mach-O (what the
+    /// compose of MC12c put on the disk), another CPU, no executable, no
+    /// signature, a table of commands past the end.
+    #[test]
+    fn a_file_that_is_not_the_agent_is_refused() {
+        const X86_64: u32 = 0x0100_0007;
+        let cut = {
+            let mut b = made_up_macho(CPU_TYPE_ARM64, MH_EXECUTE, true);
+            b.truncate(MACH_HEADER_64 + 30);
+            b
+        };
+        let cases: [(Vec<u8>, &str); 6] = [
+            (
+                b"made-up agent for aarch64-apple-darwin".repeat(300),
+                "not a thin 64-bit Mach-O",
+            ),
+            (b"short".to_vec(), "too short"),
+            (made_up_macho(X86_64, MH_EXECUTE, true), "not arm64"),
+            (made_up_macho(CPU_TYPE_ARM64, 6, true), "not an executable"),
+            (
+                made_up_macho(CPU_TYPE_ARM64, MH_EXECUTE, false),
+                "no code signature",
+            ),
+            (cut, "load command"),
+        ];
+        for (bytes, why) in cases {
+            let e = check_agent(&bytes).unwrap_err();
+            assert!(e.contains(why), "{why}: {e}");
+            let tmp = tempfile::tempdir().unwrap();
+            agent_dist(tmp.path(), &bytes, Some("agent=made-up"));
+            let msg = format!(
+                "{:#}",
+                agent_in(&[tmp.path().to_path_buf()], "aarch64").unwrap_err()
+            );
+            assert!(msg.contains(why), "{msg}");
+            assert!(msg.contains("build-agent.sh macos-aarch64"), "{msg}");
+        }
+        check_agent(&made_up_macho(CPU_TYPE_ARM64, MH_EXECUTE, true)).unwrap();
     }
 }

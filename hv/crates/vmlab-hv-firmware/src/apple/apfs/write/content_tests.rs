@@ -16,7 +16,7 @@ use super::super::volume::{
 };
 use super::content::{
     AGENT_PATH, BootObject, DECMPFS_MAGIC, FIRMLINKS_PATH, FIRST_BOOT, Firmlink,
-    LAUNCH_DESCRIPTION, LAUNCH_PATH, MAX_FIRMLINKS, data_files, data_path, data_volume,
+    LAUNCH_DESCRIPTION, LAUNCH_PATH, LOG_DIR, MAX_FIRMLINKS, data_files, data_path, data_volume,
     decompressed, group_dir, parse_firmlinks, preboot_files, preboot_volume, read_firmlinks,
     restore_objects, vm_volume,
 };
@@ -202,6 +202,86 @@ fn the_launch_description_is_the_intel_installers() {
     assert!(LAUNCH_PATH.ends_with("dev.vmlab.agent.plist"));
 }
 
+/// The first `<string>` after the key `key` of the launch description.
+fn described(key: &str) -> &'static str {
+    let at = LAUNCH_DESCRIPTION
+        .find(&format!("<key>{key}</key>"))
+        .unwrap_or_else(|| panic!("the launch description has no {key}"));
+    let rest = &LAUNCH_DESCRIPTION[at..];
+    let from = rest.find("<string>").unwrap() + "<string>".len();
+    &rest[from..from + rest[from..].find("</string>").unwrap()]
+}
+
+/// What launchd asks of a daemon it loads at boot, from its open
+/// documentation (launchd.plist(5), launchctl(1), and Apple's "Creating
+/// Launch Daemons and Agents"), on the composed data volume (card MC14a):
+/// the description lies in `/Library/LaunchDaemons` under its label's
+/// name, is owned by root and is writable by nobody else, as is every
+/// directory above it; the program is an absolute path to a file root
+/// owns and can execute; and the directory of the log file is there,
+/// since launchd makes the file and no directory.
+#[test]
+fn the_composed_data_volume_holds_what_launchd_asks_of_a_daemon() {
+    let img = composed();
+    let c = Container::open(&img).unwrap();
+    let vols = volumes(&c);
+    let data = &vols[1];
+    let label = described("Label");
+    assert_eq!(
+        LAUNCH_PATH,
+        format!("/Library/LaunchDaemons/{label}.plist"),
+        "the file is named by its label"
+    );
+    let program = described("ProgramArguments");
+    assert_eq!(program, AGENT_PATH, "the program is the agent");
+    assert!(program.starts_with('/'), "an absolute path");
+
+    // Root owns the description, the program and every directory above
+    // them, and neither group nor others can write one.
+    let stat = |path: &str| {
+        let id = data
+            .lookup(&c, path.trim_start_matches('/'))
+            .unwrap_or_else(|e| panic!("{path}: {e}"));
+        data.inode(&c, id).unwrap()
+    };
+    let root = data.inode(&c, data.root_dir(&c)).unwrap();
+    assert_eq!((root.owner, root.group, root.mode & 0o022), (0, 0, 0));
+    for path in [LAUNCH_PATH, AGENT_PATH, LOG_DIR] {
+        let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
+        for n in 1..=parts.len() {
+            let at = parts[..n].join("/");
+            let inode = stat(&at);
+            assert_eq!((inode.owner, inode.group), (0, 0), "{at}: root:wheel");
+            assert_eq!(inode.mode & 0o022, 0, "{at}: writable by root alone");
+            if n < parts.len() {
+                assert_eq!(inode.mode, S_IFDIR | 0o755, "{at}");
+            }
+        }
+    }
+    assert_eq!(stat(LAUNCH_PATH).mode, S_IFREG | 0o644);
+    assert_eq!(stat(AGENT_PATH).mode, S_IFREG | 0o755);
+
+    // The log file: `/var` is the system volume's link to `private/var`.
+    let log = described("StandardErrorPath");
+    let (dir, file) = log.rsplit_once('/').unwrap();
+    assert_eq!(dir.replacen("/var", "/private/var", 1), LOG_DIR);
+    assert_eq!(stat(LOG_DIR).mode, S_IFDIR | 0o755);
+    assert!(
+        data.lookup(&c, &format!("{}/{file}", LOG_DIR.trim_start_matches('/')))
+            .is_err(),
+        "launchd makes the log file"
+    );
+}
+
+/// A firmlink list that covers the agent's files but not the directory of
+/// its log is refused by that directory's name.
+#[test]
+fn a_firmlink_list_without_the_log_directory_is_refused() {
+    let links = parse_firmlinks(b"/Library\tLibrary\n/Users\tUsers\n").unwrap();
+    let e = data_files(&links, b"agent").unwrap_err();
+    assert!(e.contains("no firmlink") && e.contains(LOG_DIR), "{e}");
+}
+
 #[test]
 fn a_firmlink_list_of_a_wrong_form_is_refused() {
     for (text, why) in [
@@ -234,15 +314,19 @@ fn a_system_path_goes_under_the_longest_firmlink_that_covers_it() {
 
 #[test]
 fn a_firmlink_onto_the_agents_file_is_refused() {
-    let links =
-        parse_firmlinks(b"/Library\tLibrary\n/Elsewhere\tLibrary/vmlab/vmlab-agent\n").unwrap();
+    let links = parse_firmlinks(
+        b"/Library\tLibrary\n/private\tprivate\n/Elsewhere\tLibrary/vmlab/vmlab-agent\n",
+    )
+    .unwrap();
     let e = data_files(&links, b"agent").unwrap_err();
     assert!(e.contains("where the agent's files go"), "{e}");
 }
 
 #[test]
 fn two_firmlink_targets_the_data_volume_takes_as_one_are_refused() {
-    let links = parse_firmlinks(b"/Library\tLibrary\n/Users\tUsers\n/users\tusers\n").unwrap();
+    let links =
+        parse_firmlinks(b"/Library\tLibrary\n/private\tprivate\n/Users\tUsers\n/users\tusers\n")
+            .unwrap();
     let v = data_volume("Data", [2; 16], GROUP, &links, b"agent").unwrap();
     let e = write(&spec(vec![
         VolumeSpec {
