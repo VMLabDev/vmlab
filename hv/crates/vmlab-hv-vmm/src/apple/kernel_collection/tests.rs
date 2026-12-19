@@ -829,6 +829,13 @@ fn the_display_darts_hold_the_tables_that_the_tree_names() {
     // read on the J293, and in no entry of `pmap-io-ranges`.
     assert_eq!(iboot.gpu_firmware, (at, 19 * PAGE));
     at += iboot.gpu_firmware.1;
+    // The two segments and the nub's region of the NVMe coprocessor (V3z,
+    // MC12c): 1, 2 and 4 pages of ours.
+    let ans = iboot.ans_firmware;
+    for ((address, size), pages) in [ans.code, ans.data, ans.region].into_iter().zip([1, 2, 4]) {
+        assert_eq!((address, size), (at, pages * PAGE));
+        at += size;
+    }
     assert!(
         iboot
             .io_ranges()

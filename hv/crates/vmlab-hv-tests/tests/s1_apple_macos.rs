@@ -258,12 +258,14 @@ fn the_test_kernel_finds_the_boot_arguments_the_level_and_the_memory_map_of_l2()
     assert_eq!(value("phys_base"), map::RAM);
     // The panic region is right below the framebuffer (V3o), and
     // `mem_size` ends at the regions that the boot stage keeps below it
-    // for the display's DARTs (V3u, V3v: 148 pages) and for the first
-    // segment of the GPU coprocessor's firmware (V3x: 19 pages).
+    // for the display's DARTs (V3u, V3v: 148 pages), for the first
+    // segment of the GPU coprocessor's firmware (V3x: 19 pages) and for
+    // the segments and the region of the NVMe coprocessor (V3z: 1, 2 and
+    // 4 pages).
     let panic = panic_base(MEMORY).unwrap();
     assert_eq!(panic + PANIC_SIZE, framebuffer_base(MEMORY).unwrap());
     let iboot = IbootMemory::of(MEMORY).unwrap();
-    assert_eq!(iboot.base, panic - (148 + 19) * PAGE);
+    assert_eq!(iboot.base, panic - (148 + 19 + 1 + 2 + 4) * PAGE);
     assert_eq!(value("mem_size"), iboot.base - map::RAM);
     assert_eq!(value("mem_size_actual"), MEMORY);
     let virt_base = value("virt_base");

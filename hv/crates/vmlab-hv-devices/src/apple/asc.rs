@@ -144,7 +144,7 @@ impl Asc {
     pub fn new(id: impl Into<String>, rtkit: Rtkit) -> Self {
         Self {
             cpu_ctrl: 0,
-            mailbox: Mailbox::new(),
+            mailbox: Mailbox::new().with_fill(),
             rtkit,
             function: Function::Test,
             afk: Vec::new(),
@@ -161,7 +161,7 @@ impl Asc {
             .with("the SMC", Buffers::Own(smc.service_buffers()));
         let mut asc = Self {
             cpu_ctrl: CPU_CTRL_START,
-            mailbox: Mailbox::new(),
+            mailbox: Mailbox::new().with_fill(),
             rtkit,
             function: Function::Smc(smc),
             afk: Vec::new(),
@@ -182,7 +182,7 @@ impl Asc {
             .labelled("the GPU firmware");
         Self {
             cpu_ctrl: 0,
-            mailbox: Mailbox::new(),
+            mailbox: Mailbox::new().with_fill(),
             rtkit,
             function: Function::Agx(Box::new(firmware)),
             afk: Vec::new(),

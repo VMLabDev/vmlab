@@ -25,6 +25,8 @@ fn asc() -> (Asc, [Arc<Line>; 4]) {
 }
 
 const M: u64 = MAILBOX;
+/// The flags of a control, without the fill of its queue (MC12c).
+const FLAGS: u32 = mailbox::CONTROL_ENABLE | mailbox::CONTROL_FULL | mailbox::CONTROL_EMPTY;
 
 fn send(asc: &mut Asc, ep: u8, msg: u64) {
     asc.write(M + mailbox::A2I_SEND0, &msg.to_le_bytes());
@@ -85,7 +87,7 @@ fn a_stopped_cpu_reads_nothing_and_a2i_fills() {
         send(&mut asc, EP_MGMT, n);
     }
     assert_eq!(
-        read32(&mut asc, M + mailbox::A2I_CONTROL),
+        read32(&mut asc, M + mailbox::A2I_CONTROL) & FLAGS,
         mailbox::CONTROL_FULL
     );
     assert!(!*lines[mailbox::IRQ_SEND_EMPTY].0.lock().unwrap());
@@ -94,7 +96,7 @@ fn a_stopped_cpu_reads_nothing_and_a2i_fills() {
     // answers, then its HELLO.
     asc.write(CPU_CTRL, &CPU_CTRL_START.to_le_bytes());
     assert_eq!(
-        read32(&mut asc, M + mailbox::A2I_CONTROL),
+        read32(&mut asc, M + mailbox::A2I_CONTROL) & FLAGS,
         mailbox::CONTROL_EMPTY
     );
     assert!(*lines[mailbox::IRQ_SEND_EMPTY].0.lock().unwrap());
@@ -196,7 +198,7 @@ fn more_answers_than_i2a_holds_wait_for_room() {
         );
     }
     assert_eq!(
-        read32(&mut asc, M + mailbox::I2A_CONTROL),
+        read32(&mut asc, M + mailbox::I2A_CONTROL) & FLAGS,
         mailbox::CONTROL_FULL
     );
     assert_eq!(
