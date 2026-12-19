@@ -10760,9 +10760,9 @@ core) were on helios for the measurements and are in no commit.
   the 13.5 kernel sleeps until the SEP sends, unasked, one message on
   the control endpoint 0x00 with the type 0xd. The model sends it
   (`sep::alive`, `CONTROL_ALIVE`, mark TR). With it the kernel's SEP
-  manager logs that the SEP's system is alive, in 13 of 13 boots, and
+  manager logs that the SEP's system is alive, in 12 of 12 boots, and
   the panic of S24 does not come in the four boots that lived 72 to
-  160 s past the SEP's boot.
+  184 s past the SEP's boot.
 - R2. **What the kernel polls in the 65 s: nothing.** It reads no
   register of the mailbox, the shared memory does not change, and it
   sends no message. It waits for the interrupt of a message (F1 to F4).
@@ -10772,9 +10772,9 @@ core) were on helios for the measurements and are in no commit.
   same order of events (F9). What the trace of #2815 must show is in
   "For the trace of #2815".
 - R4. **After the alive message the kernel asks the SEP nothing more**
-  in up to 160 s. No key store request was met.
+  in up to 184 s. No key store request was met.
 - R5. **The chain stops at S27** (#2835), which is in the CPU model and
-  not of this card. Every boot ends there, 21 to 160 s after the SEP's
+  not of this card. Every boot ends there, 21 to 184 s after the SEP's
   boot. Four traced boots end at the same place of the kernel (F11).
   MS5 is not reached: the agent's port had 0 bytes from the guest.
 
@@ -10783,7 +10783,7 @@ core) were on helios for the measurements and are in no commit.
 | Stop | What | Where | Host time | State |
 |---|---|---|---|---|
 | S24 | The kernel gives up on the SEP's system at stage 1 | 65.0 s after the boot conversation (MC12j) | 86.7 s (e5 of MC12j) | **Fixed**, `65d459b12`: passed in y1, z1, z2, z3 |
-| S27 | A breakpoint with the immediate 0xc472 in kernel code, then the debugger trap with no text | `__TEXT_EXEC+0x17d104`, one vCPU | 41.6 to 69.7 s without the trace, 152.1 to 246 s with it | Open, of #2835 |
+| S27 | A breakpoint with the immediate 0xc472 in kernel code, then the debugger trap with no text | `__TEXT_EXEC+0x17d104`, one vCPU | 41.6 to 69.7 s without the trace, 152.1 to 270.5 s with it | Open, of #2835 |
 
 Kernel times are not given: the console carries no kernel time stamp
 on these lines.
@@ -10797,7 +10797,7 @@ from the SEP's side at given times.
 - F1. **The mailbox.** After the answer to boot IMG4 the kernel reads
   the eight messages that wait (the answer and seven names) and then
   no register of the block until its panic (MC12j F14). In the runs of
-  this card it sent nothing in up to 160 s after the alive message.
+  this card it sent nothing in up to 184 s after the alive message.
 - F2. **The two pages of the boot.** Boot IMG4 carries the page 0x4 and
   the shared memory message the page 0x600, both bus addresses of the
   SEP's DART in units of 4096 bytes. The kernel sets stream 0 of
@@ -10892,14 +10892,14 @@ discovery, one a second or one every two seconds.
   immediate 0xc472, in kernel code at `__TEXT_EXEC+0x17d104`, from EL2
   to EL2.
 - F12. A scratch count in `helpers::pauth::Controls::auth` saw 0 failed
-  authentications in ten runs (w1 to w3, x1, y1, y2, z1 to z3). So the
+  authentications in nine runs (w1 to w3, x1, y1, y2, z1 to z3). So the
   breakpoint is the kernel's own check, and the helper of the data keys
   did not refuse a pointer before it. A scratch that passes a failed
   authentication therefore does not hold S27 off, and no other scratch
   was found that does.
 - F13. The time of S27 follows the guest's progress and not the host
   clock: 21 to 44 s after the SEP's boot without the trace (11 runs),
-  72 to 160 s with it, where the boot is about four times slower.
+  72 to 184 s with it, where the boot is about four times slower.
 - The CPU model was not changed.
 
 ## For the trace of #2815
@@ -10951,7 +10951,7 @@ the disk composed at `d40a0a197` (the checker accepts it).
 | x1 | the trace on, 110 s asked | no stop in 110 s |
 | y2 | no trace, 300 s asked | S27 at 49.0 s |
 | y1 | the trace on, 300 s asked | SEP at 80.2 s. S27 at 152.1 s, 71.9 s later |
-| z1, z2, z3 | the trace on, the agent's port wired, side by side | SEP at 88.1, 88.2, 86.2 s. S27 145 to 160 s later. 0 bytes on the agent's port |
+| z1, z2, z3 | the trace on, the agent's port wired, side by side | SEP at 88.1, 88.2, 86.2 s. S27 at 234.3, 233.5, 270.5 s, 145 to 184 s later. 0 bytes on the agent's port |
 
 ## Questions for the operator (MC12l)
 
