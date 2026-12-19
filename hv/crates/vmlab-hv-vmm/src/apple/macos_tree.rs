@@ -69,6 +69,17 @@
 //! the tree differs from the count that it takes from the DART. The list
 //! of stream ids beside it, `sids`, becomes the node's own `sids-a0`, the
 //! form of the file for that count.
+//! The rows of V3z (MC12c, card #2782) are what iBoot leaves on the nub of
+//! a coprocessor that it loaded, here the NVMe coprocessor's
+//! ([`ANS_NUB`]) where the machine has the ANS2: `pre-loaded` and
+//! `running`, the two segments of its firmware (`segment-names`,
+//! `segment-ranges`) and the region of the nub (`region-base`,
+//! `region-size`). The file of a restore image has the nub with none of
+//! the first four, and RTBuddy of the 13.5 kernel then waits for a
+//! firmware service of user space and never starts the coprocessor. The
+//! names and the sizes are read on the J293, and every address is our
+//! machine's. No Apple firmware runs (KX2): the segments and the region
+//! name memory of zeros, and the device model is the coprocessor.
 //!
 //! **The check (V4)** runs on the filled tree, so that a property that
 //! iBoot fills is checked as the fills leave it (MC2, D1). It compares
@@ -227,6 +238,18 @@ pub enum Source {
     SegmentRanges,
     /// V3y: [`STREAM_ID_COUNT`], a 32-bit integer.
     StreamIdCount,
+    /// V3z: 1 as a 32-bit integer, where the machine has the coprocessor
+    /// ([`Inputs::ans_firmware`]).
+    Loaded,
+    /// V3z: [`SEGMENT_NAMES`], where the machine has the coprocessor.
+    LoadedSegmentNames,
+    /// V3z: the two entries of `segment-ranges` of the coprocessor's
+    /// segments, from address 0 of its own space.
+    LoadedSegmentRanges,
+    /// V3z: the base (`false`) or the size (`true`) of the nub's region,
+    /// a 64-bit integer: 0 where the machine has no coprocessor, as a
+    /// template that no row names.
+    LoadedRegion(bool),
     /// V3y: the bytes of another property of the same node, by its name.
     /// A node without that property gets nothing.
     Sibling(&'static str),
@@ -769,6 +792,45 @@ pub const FILLS: &[Fill] = &[
         Always,
         Source::SegmentRanges,
     ),
+    // V3z: the nub of the NVMe coprocessor as iBoot leaves it (MC12c,
+    // card #2782). **Read on the J293**: the nub has `pre-loaded` and
+    // `running`, 4 bytes each with the value 1, `segment-names` with the
+    // names of V3x and `segment-ranges` of two entries, each at the same
+    // physical and remapped address, the last word 1 and 0, the address
+    // in the coprocessor's space below 4 GiB. The file of the J274 has
+    // `region-base` and `region-size` as templates. The trace of the
+    // 13.5 kernel shows RTBuddy asking the nub for these names at its
+    // start. The addresses and the sizes are ours ([`Inputs::ans_firmware`]).
+    row("V3z", ANS_NUB, "pre-loaded", Always, Source::Loaded),
+    row("V3z", ANS_NUB, "running", Always, Source::Loaded),
+    row(
+        "V3z",
+        ANS_NUB,
+        SEGMENT_NAMES_NAME,
+        Always,
+        Source::LoadedSegmentNames,
+    ),
+    row(
+        "V3z",
+        ANS_NUB,
+        SEGMENT_RANGES_NAME,
+        Always,
+        Source::LoadedSegmentRanges,
+    ),
+    row(
+        "V3z",
+        ANS_NUB,
+        "region-base",
+        IfPresent,
+        Source::LoadedRegion(false),
+    ),
+    row(
+        "V3z",
+        ANS_NUB,
+        "region-size",
+        IfPresent,
+        Source::LoadedRegion(true),
+    ),
     // V3y: the count of stream ids of the DARTs of the two PCIe
     // controllers that the machine does not have (MC6y, card #2776).
     // The 13.5 kernel's DART driver compares `sid-count` of the node with
@@ -871,8 +933,27 @@ pub const SEGMENT_RANGE_SIZE: usize = 32;
 /// from [`FIRMWARE_VM_BASE`] on, the last word 1 for the code and 0 for
 /// the data (read on the J293). `None`: a size past 32 bits.
 pub fn segment_ranges(code: (u64, u64), data: (u64, u64)) -> Option<Vec<u8>> {
+    segment_ranges_from(FIRMWARE_VM_BASE, code, data)
+}
+
+/// The node of the NVMe coprocessor's nub (V3z).
+pub const ANS_NUB: &str = "/arm-io/ans/iop-ans-nub";
+
+/// The memory that the boot stage keeps for a coprocessor that iBoot
+/// loads (V3z): the code segment, the data segment and the region of the
+/// nub, each an address and a size. Zeros: no Apple firmware runs (KX2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoadedFirmware {
+    pub code: (u64, u64),
+    pub data: (u64, u64),
+    pub region: (u64, u64),
+}
+
+/// `segment-ranges` of two segments whose addresses in the coprocessor's
+/// space start at `iova`: the form of [`segment_ranges`].
+pub fn segment_ranges_from(iova: u64, code: (u64, u64), data: (u64, u64)) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(2 * SEGMENT_RANGE_SIZE);
-    let mut iova = FIRMWARE_VM_BASE;
+    let mut iova = iova;
     for ((address, size), last) in [(code, 1u32), (data, 0)] {
         bytes.extend(address.to_le_bytes());
         bytes.extend(iova.to_le_bytes());
@@ -1231,6 +1312,9 @@ pub struct Inputs<'a> {
     /// The first segment of the GPU coprocessor's firmware: its address
     /// and its size (V3x).
     pub gpu_firmware: (u64, u64),
+    /// The memory of the NVMe coprocessor's firmware, where the machine
+    /// has the ANS2 (V3z).
+    pub ans_firmware: Option<LoadedFirmware>,
     /// Fills a buffer from the random source: the host's at a boot, a fixed
     /// pattern under test.
     pub seed: fn(&mut [u8]),
@@ -1471,6 +1555,22 @@ fn value(
             cstring(SEGMENT_NAMES)
         }
         Source::StreamIdCount => STREAM_ID_COUNT.to_le_bytes().to_vec(),
+        Source::Loaded => {
+            inputs.ans_firmware?;
+            1u32.to_le_bytes().to_vec()
+        }
+        Source::LoadedSegmentNames => {
+            inputs.ans_firmware?;
+            cstring(SEGMENT_NAMES)
+        }
+        Source::LoadedSegmentRanges => {
+            let firmware = inputs.ans_firmware?;
+            segment_ranges_from(0, firmware.code, firmware.data)?
+        }
+        Source::LoadedRegion(size) => {
+            let (base, length) = inputs.ans_firmware.map_or((0, 0), |f| f.region);
+            (if size { length } else { base }).to_le_bytes().to_vec()
+        }
         Source::Sibling(name) => root.at(path)?.property(name)?.to_vec(),
         Source::SegmentRanges => segment_ranges(
             inputs.gpu_firmware,

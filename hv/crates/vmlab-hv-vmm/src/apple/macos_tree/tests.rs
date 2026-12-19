@@ -36,6 +36,7 @@ fn inputs() -> Inputs<'static> {
         io_ranges: &IO_RANGES,
         gpu_regions: &GPU_MEMORY,
         gpu_firmware: GPU_FIRMWARE,
+        ans_firmware: None,
         seed,
     }
 }
@@ -602,7 +603,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     // V3h, V3k and V3m are the zeros of a template that no row names.
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
-        "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x", "V3y",
+        "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x", "V3y", "V3z",
     ]
     .into_iter()
     .collect();
@@ -1877,4 +1878,70 @@ fn the_darts_of_the_pcie_controllers_get_the_stream_id_count_of_the_kernel() {
     let rows: Vec<&Fill> = FILLS.iter().filter(|fill| fill.code == "V3y").collect();
     assert_eq!(rows.len(), 4);
     assert!(rows.iter().all(|fill| fill.presence == IfPresent));
+}
+
+/// MC12c (card #2782), V3z: where the machine has the ANS2, the nub of its
+/// coprocessor says what iBoot says of a coprocessor that it loaded, with
+/// the two segments and the region at the machine's addresses. Without the
+/// ANS2 the four names stay away and the region is zeros.
+#[test]
+fn the_nub_of_the_nvme_coprocessor_says_that_its_firmware_is_loaded() {
+    let mut tree = made_up_tree();
+    let nub = Node::new("iop-ans-nub")
+        .bytes("region-base", &[0xee; 8])
+        .bytes("region-size", &[0xee; 8])
+        .bytes("power-managed", &1u32.to_le_bytes());
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    arm_io.children.push(Node::new("ans").with(nub));
+    let firmware = LoadedFirmware {
+        code: (0x9_f000_0000, 0x4000),
+        data: (0x9_f000_4000, 0x8000),
+        region: (0x9_f000_c000, 0x1_0000),
+    };
+    let with = Inputs {
+        ans_firmware: Some(firmware),
+        ..inputs()
+    };
+    let filled = fill(&tree, &with).unwrap();
+    let get = |name: &str| property(&filled.tree, ANS_NUB, name).to_vec();
+    assert_eq!(get("pre-loaded"), 1u32.to_le_bytes());
+    assert_eq!(get("running"), 1u32.to_le_bytes());
+    assert_eq!(get(SEGMENT_NAMES_NAME), b"__TEXT;__DATA\0");
+    let ranges = get(SEGMENT_RANGES_NAME);
+    assert_eq!(ranges.len(), 2 * SEGMENT_RANGE_SIZE);
+    let word = |at: usize| u64::from_le_bytes(ranges[at..at + 8].try_into().unwrap());
+    // The code: physical, the coprocessor's address 0, remapped, size, 1.
+    assert_eq!(
+        (word(0), word(8), word(16), word(24)),
+        (firmware.code.0, 0, firmware.code.0, 0x4000 | 1 << 32)
+    );
+    // The data follows the code in the coprocessor's space, last word 0.
+    assert_eq!(
+        (word(32), word(40), word(48), word(56)),
+        (firmware.data.0, 0x4000, firmware.data.0, 0x8000)
+    );
+    assert_eq!(get("region-base"), firmware.region.0.to_le_bytes());
+    assert_eq!(get("region-size"), firmware.region.1.to_le_bytes());
+    // What the file has stays.
+    assert_eq!(get("power-managed"), 1u32.to_le_bytes());
+    let count = filled
+        .written
+        .iter()
+        .filter(|(_, _, class)| *class == "V3z")
+        .count();
+    assert_eq!(count, 6);
+
+    // A machine without the ANS2: none of the four names, and the region
+    // of the file is zeros.
+    let filled = fill(&tree, &inputs()).unwrap();
+    let nub = filled.tree.at(ANS_NUB).unwrap();
+    for name in ["pre-loaded", "running", SEGMENT_NAMES_NAME, SEGMENT_RANGES_NAME] {
+        assert!(nub.property(name).is_none(), "{name}");
+    }
+    assert_eq!(nub.property("region-base").unwrap(), [0; 8]);
+    assert_eq!(nub.property("region-size").unwrap(), [0; 8]);
+
+    // A tree without the nub gets no node.
+    let filled = fill(&made_up_tree(), &with).unwrap();
+    assert!(filled.tree.at(ANS_NUB).is_none());
 }
