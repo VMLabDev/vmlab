@@ -108,16 +108,19 @@ index 1ba859a..913d62f 100644
  void usb_hpm_restore_irqs(bool force);
  void usb_iodev_init(void);
 diff --git a/src/vmlab_screen.c b/src/vmlab_screen.c
-index bc8979b..deab759 100644
+index bc8979b..ce18738 100644
 --- a/src/vmlab_screen.c
 +++ b/src/vmlab_screen.c
-@@ -23,4 +23,5 @@
+@@ -22,5 +22,8 @@
+  */
  
++#include "../build/build_cfg.h"
++
  #include "vmlab_screen.h"
 +#include "vmlab_usb_role.h"
  #include "adt.h"
  #include "exception.h"
-@@ -236,4 +237,13 @@ void vmlab_screen_page(void)
+@@ -236,4 +239,13 @@ void vmlab_screen_page(void)
      u32 cols = fb_console_widen();
  
 +#ifdef VMLAB_USB_ROLE
@@ -131,7 +134,7 @@ index bc8979b..deab759 100644
 +#else
      printf("vmlab MC6o screen page, chip %x, %d columns. hpm: mode pwr status powerstatus "
             "datastatus\n",
-@@ -242,4 +252,5 @@ void vmlab_screen_page(void)
+@@ -242,4 +254,5 @@ void vmlab_screen_page(void)
      print_usb();
      print_mcc();
 +#endif
