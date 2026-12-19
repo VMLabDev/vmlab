@@ -178,25 +178,44 @@ fn the_usb2_phy_is_powered_for_the_device_role_after_linux_order_only() {
     let powered = phy.powered();
     // m1n1 v1.9.9.
     write(&mut phy, USB2PHY_SIG, 0x01c1_000f);
-    write(&mut phy, USB2PHY_CTL, USB2PHY_CTL_RESET | USB2PHY_CTL_PORT_RESET);
+    write(
+        &mut phy,
+        USB2PHY_CTL,
+        USB2PHY_CTL_RESET | USB2PHY_CTL_PORT_RESET,
+    );
     write(&mut phy, USB2PHY_CTL, USB2PHY_CTL_PORT_RESET);
     write(&mut phy, USB2PHY_CTL, 0);
     write(&mut phy, 0x1c, 0x008c_0813);
     write(&mut phy, USB2PHY_USBCTL, USB2PHY_USBCTL_RUN);
-    assert!(!powered.load(Ordering::SeqCst), "m1n1 leaves the APB reset asserted");
+    assert!(
+        !powered.load(Ordering::SeqCst),
+        "m1n1 leaves the APB reset asserted"
+    );
     // Linux: power off, then on, then the device role.
     write(&mut phy, USB2PHY_USBCTL, 4);
-    write(&mut phy, USB2PHY_CTL, USB2PHY_CTL_SIDDQ | USB2PHY_CTL_PORT_RESET | USB2PHY_CTL_RESET);
+    write(
+        &mut phy,
+        USB2PHY_CTL,
+        USB2PHY_CTL_SIDDQ | USB2PHY_CTL_PORT_RESET | USB2PHY_CTL_RESET,
+    );
     let sig = read(&mut phy, USB2PHY_SIG);
     write(&mut phy, USB2PHY_SIG, sig | USB2PHY_SIG_VBUS_FORCE);
-    write(&mut phy, USB2PHY_CTL, USB2PHY_CTL_PORT_RESET | USB2PHY_CTL_RESET);
+    write(
+        &mut phy,
+        USB2PHY_CTL,
+        USB2PHY_CTL_PORT_RESET | USB2PHY_CTL_RESET,
+    );
     write(&mut phy, USB2PHY_CTL, USB2PHY_CTL_PORT_RESET);
     write(&mut phy, USB2PHY_CTL, 0);
     write(&mut phy, USB2PHY_CTL, USB2PHY_CTL_APB_RESET_N);
     write(&mut phy, USB2PHY_USBCTL, USB2PHY_USBCTL_RUN);
     assert!(powered.load(Ordering::SeqCst), "Linux's order powers it on");
     // The host role is not the device role.
-    write(&mut phy, USB2PHY_SIG, sig | USB2PHY_SIG_VBUS_FORCE | USB2PHY_SIG_HOST);
+    write(
+        &mut phy,
+        USB2PHY_SIG,
+        sig | USB2PHY_SIG_VBUS_FORCE | USB2PHY_SIG_HOST,
+    );
     assert!(!powered.load(Ordering::SeqCst));
     write(&mut phy, USB2PHY_SIG, sig | USB2PHY_SIG_VBUS_FORCE);
     assert!(powered.load(Ordering::SeqCst));

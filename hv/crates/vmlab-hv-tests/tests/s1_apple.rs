@@ -1204,7 +1204,10 @@ fn m1n1_with_the_path_patch_finds_the_phy_bring_up_that_a_host_answers() {
     };
     assert!(attempt("usb1 A0 m1n1  :").ends_with(" none"), "{log}");
     assert!(attempt("usb1 A1 linux :").ends_with(" HOST"), "{log}");
-    assert!(!log.contains("usb1 A2 "), "no attempt after the one a host answers\n{log}");
+    assert!(
+        !log.contains("usb1 A2 "),
+        "no attempt after the one a host answers\n{log}"
+    );
     // The host of the model, which m1n1 serves from its proxy loop.
     let enumerated = "apple/usb1: the host enumerated a USB 2.0 device 1209:316d at address 1, \
                       configuration 1 with 4 interfaces";
