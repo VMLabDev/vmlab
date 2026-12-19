@@ -1099,7 +1099,10 @@ fn every_cpu_takes_the_same_anchor_of_the_counter_while_the_clock_runs() {
     let before = clock.count();
     let count = cpu(second).count();
     let after = clock.count();
-    assert!(before <= count + 1 && count <= after + 1, "{before} {count} {after}");
+    assert!(
+        before <= count + 1 && count <= after + 1,
+        "{before} {count} {after}"
+    );
     assert!(count >= 7 * FREQUENCY + 3 * FREQUENCY / 1000);
 
     // A pause and a start: the count goes on from where it stood.
@@ -1108,7 +1111,11 @@ fn every_cpu_takes_the_same_anchor_of_the_counter_while_the_clock_runs() {
     clock.set_running(true);
     let third = clock.anchor();
     assert_ne!(third.1, first.1);
-    assert!(third.0 == paused || third.0 + 1 == paused, "{} {paused}", third.0);
+    assert!(
+        third.0 == paused || third.0 + 1 == paused,
+        "{} {paused}",
+        third.0
+    );
     // A reset of an apple machine: the anchor is 0 at that instant.
     clock.set_now_ns(0);
     assert_eq!(clock.anchor().0, 0);
