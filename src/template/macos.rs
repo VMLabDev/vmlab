@@ -625,11 +625,11 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Stri
             m.compressed,
             m.size
         );
-        let at = data_offset(&mut file, &m)?;
+        let at = data_offset(&mut file, m)?;
         (&file, at, m.size)
     } else {
         let to = plan.work.join("os.img");
-        extract(&mut file, &m, &to)?;
+        extract(&mut file, m, &to)?;
         taken = File::open(&to).with_context(|| format!("reading {}", to.display()))?;
         (&taken, 0, m.size)
     };
@@ -1479,6 +1479,9 @@ pub(crate) mod tests {
             report.notes.len(),
             started.elapsed().as_secs()
         );
+        for v in report.violations.iter().take(8) {
+            println!("  violation: {} {}", v.rule, v.detail);
+        }
         let c = Container::open(&part).unwrap();
         for v in rvolume::volumes(&c).unwrap() {
             let v = v.unwrap();
