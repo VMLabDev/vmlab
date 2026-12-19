@@ -2429,3 +2429,56 @@ fn an_event_for_a_secondary_interrupter_raises_the_line_of_that_interrupter() {
     d.hc.reset().unwrap();
     assert!(!lines[1].high(), "a reset lowers every line");
 }
+
+/// A root port with a reset time (phase macos-m1, MC7e, Y22) holds its
+/// reset: the write of Port Reset leaves the bit at 1 and the port
+/// disabled with no change reported (xHCI 4.19.5: the bit is 1 until the
+/// reset has ended), a second write of the bit while the reset runs
+/// starts no second reset, and after the time the port is enabled with
+/// one reset change and one port status change event. The driver of
+/// macOS 13.5 writes the bit again when the change comes before the 50 ms
+/// of a root port's reset (USB 2.0 7.1.7.5): in run `b1`, 3796 resets
+/// and as many events in 45 ms against a port that completed each one
+/// inside the write. A reset of the controller ends a port's reset.
+#[test]
+fn a_root_port_with_a_reset_time_holds_its_reset_and_reports_one_change() {
+    use std::time::Duration;
+    const PORTSC: u64 = 0x480;
+    const PR: u32 = 1 << 4;
+    const PED: u32 = 1 << 1;
+    const PRC: u32 = 1 << 21;
+    let present = |d: &Driver| Trb::read(&d.mem, d.event).unwrap().control & 1 == 1;
+    let mut d = Driver::new();
+    d.hc.set_port_reset_time(Duration::from_millis(30));
+    d.start();
+    d.write(PORTSC, 0x200 | PR);
+    let port = d.read(PORTSC);
+    assert_eq!(port & (PR | PED | PRC), PR, "the reset runs");
+    d.write(PORTSC, 0x200 | PR);
+    d.hc.poll();
+    assert_eq!(d.read(PORTSC) & (PR | PED | PRC), PR, "still the first");
+    assert!(!present(&d), "no event while the reset runs");
+
+    std::thread::sleep(Duration::from_millis(40));
+    d.hc.poll();
+    assert_eq!(d.read(PORTSC) & (PR | PED | PRC), PED | PRC, "ended");
+    assert_eq!(d.event(34).parameter, 5 << 24);
+    d.hc.poll();
+    assert!(!present(&d), "one event for the two writes");
+
+    // The driver clears the change and resets the port once more: a
+    // whole reset again.
+    d.write(PORTSC, 0x200 | PRC);
+    d.write(PORTSC, 0x200 | PR);
+    assert_eq!(d.read(PORTSC) & (PR | PED | PRC), PR);
+    // A reset of the controller, in the middle of it.
+    d.write(0x40, 2);
+    assert_eq!(d.read(PORTSC) & PR, 0, "the controller's reset ends it");
+    std::thread::sleep(Duration::from_millis(40));
+    d.hc.poll();
+    assert_eq!(
+        d.read(PORTSC) & (PED | PRC),
+        0,
+        "and nothing completes later"
+    );
+}
