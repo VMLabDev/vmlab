@@ -37,6 +37,7 @@ fn inputs() -> Inputs<'static> {
         gpu_regions: &GPU_MEMORY,
         gpu_firmware: GPU_FIRMWARE,
         ans_firmware: None,
+        dcp_firmware: None,
         boot_uuid: None,
         root_auth: None,
         seed,
@@ -623,7 +624,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     // V3h, V3k and V3m are the zeros of a template that no row names.
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
-        "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x", "V3y", "V3z", "V3aa",
+        "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x", "V3y", "V3z", "V3aa", "V3ab",
     ]
     .into_iter()
     .collect();
@@ -2120,4 +2121,93 @@ fn the_nub_of_the_nvme_coprocessor_says_that_its_firmware_is_loaded() {
     // A tree without the nub gets no node.
     let filled = fill(&made_up_tree(), &with).unwrap();
     assert!(filled.tree.at(ANS_NUB).is_none());
+}
+
+/// V3ab (card #2804, YC7 of MC16): the nubs of the two display
+/// coprocessors say that iBoot loaded each one's firmware and that it
+/// runs, with its two segments, whatever the file says. The nubs of the
+/// J274's file have none of the four names. The addresses are made up.
+#[test]
+fn the_nubs_of_the_display_coprocessors_say_that_their_firmware_is_loaded() {
+    let mut tree = made_up_tree();
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    arm_io
+        .children
+        .push(Node::new("dcp").with(Node::new("iop-dcp-nub").bytes("coredump-enable", &[0x22; 4])));
+    arm_io
+        .children
+        .push(Node::new("dcpext").with(Node::new("iop-dcpext-nub")));
+    let dcp = LoadedFirmware {
+        code: (0x9_f100_0000, 0x4000),
+        data: (0x9_f100_4000, 0x8000),
+        region: (0, 0),
+    };
+    let dcpext = LoadedFirmware {
+        code: (0x9_f100_c000, 0x4000),
+        data: (0x9_f101_0000, 0x8000),
+        region: (0, 0),
+    };
+    let with = Inputs {
+        dcp_firmware: Some([dcp, dcpext]),
+        ..inputs()
+    };
+    let filled = fill(&tree, &with).unwrap();
+    for (nub, firmware) in [(DCP_NUB, dcp), (DCPEXT_NUB, dcpext)] {
+        let get = |name: &str| property(&filled.tree, nub, name).to_vec();
+        assert_eq!(get("pre-loaded"), 1u32.to_le_bytes(), "{nub}");
+        assert_eq!(get("running"), 1u32.to_le_bytes(), "{nub}");
+        assert_eq!(get(SEGMENT_NAMES_NAME), b"__TEXT;__DATA\0", "{nub}");
+        let ranges = get(SEGMENT_RANGES_NAME);
+        assert_eq!(ranges.len(), 2 * SEGMENT_RANGE_SIZE, "{nub}");
+        let word = |at: usize| u64::from_le_bytes(ranges[at..at + 8].try_into().unwrap());
+        assert_eq!(
+            (word(0), word(8), word(16), word(24)),
+            (firmware.code.0, 0, firmware.code.0, 0x4000 | 1 << 32),
+            "{nub}"
+        );
+        assert_eq!(
+            (word(32), word(40), word(48), word(56)),
+            (firmware.data.0, 0x4000, firmware.data.0, 0x8000),
+            "{nub}"
+        );
+        // No region: the nub has none to fill.
+        assert!(
+            filled
+                .tree
+                .at(nub)
+                .unwrap()
+                .property("region-base")
+                .is_none()
+        );
+    }
+    // What the file has stays.
+    assert_eq!(
+        property(&filled.tree, DCP_NUB, "coredump-enable"),
+        [0x22; 4]
+    );
+    let count = filled
+        .written
+        .iter()
+        .filter(|(_, _, class)| *class == "V3ab")
+        .count();
+    assert_eq!(count, 8);
+
+    // Without the memory none of the four names is written.
+    let filled = fill(&tree, &inputs()).unwrap();
+    for nub in [DCP_NUB, DCPEXT_NUB] {
+        let node = filled.tree.at(nub).unwrap();
+        for name in [
+            "pre-loaded",
+            "running",
+            SEGMENT_NAMES_NAME,
+            SEGMENT_RANGES_NAME,
+        ] {
+            assert!(node.property(name).is_none(), "{nub} {name}");
+        }
+    }
+
+    // A tree without the nubs gets no node.
+    let filled = fill(&made_up_tree(), &with).unwrap();
+    assert!(filled.tree.at(DCP_NUB).is_none());
+    assert!(filled.tree.at(DCPEXT_NUB).is_none());
 }

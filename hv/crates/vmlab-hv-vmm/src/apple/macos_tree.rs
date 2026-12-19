@@ -251,14 +251,14 @@ pub enum Source {
     SegmentRanges,
     /// V3y: [`STREAM_ID_COUNT`], a 32-bit integer.
     StreamIdCount,
-    /// V3z: 1 as a 32-bit integer, where the machine has the coprocessor
-    /// ([`Inputs::ans_firmware`]).
-    Loaded,
-    /// V3z: [`SEGMENT_NAMES`], where the machine has the coprocessor.
-    LoadedSegmentNames,
-    /// V3z: the two entries of `segment-ranges` of the coprocessor's
+    /// V3z, V3ab: 1 as a 32-bit integer, where the machine has the
+    /// coprocessor ([`Inputs::loaded`]).
+    Loaded(Iop),
+    /// V3z, V3ab: [`SEGMENT_NAMES`], where the machine has the coprocessor.
+    LoadedSegmentNames(Iop),
+    /// V3z, V3ab: the two entries of `segment-ranges` of the coprocessor's
     /// segments, from address 0 of its own space.
-    LoadedSegmentRanges,
+    LoadedSegmentRanges(Iop),
     /// V3z: the base (`false`) or the size (`true`) of the nub's region,
     /// a 64-bit integer: 0 where the machine has no coprocessor, as a
     /// template that no row names.
@@ -873,21 +873,27 @@ pub const FILLS: &[Fill] = &[
     // `region-base` and `region-size` as templates. The trace of the
     // 13.5 kernel shows RTBuddy asking the nub for these names at its
     // start. The addresses and the sizes are ours ([`Inputs::ans_firmware`]).
-    row("V3z", ANS_NUB, "pre-loaded", Always, Source::Loaded),
-    row("V3z", ANS_NUB, "running", Always, Source::Loaded),
+    row(
+        "V3z",
+        ANS_NUB,
+        "pre-loaded",
+        Always,
+        Source::Loaded(Iop::Ans),
+    ),
+    row("V3z", ANS_NUB, "running", Always, Source::Loaded(Iop::Ans)),
     row(
         "V3z",
         ANS_NUB,
         SEGMENT_NAMES_NAME,
         Always,
-        Source::LoadedSegmentNames,
+        Source::LoadedSegmentNames(Iop::Ans),
     ),
     row(
         "V3z",
         ANS_NUB,
         SEGMENT_RANGES_NAME,
         Always,
-        Source::LoadedSegmentRanges,
+        Source::LoadedSegmentRanges(Iop::Ans),
     ),
     row(
         "V3z",
@@ -911,6 +917,66 @@ pub const FILLS: &[Fill] = &[
     // the coprocessor's mailbox (stop Y16a of MC7c).
     row("V3aa", SMC_NUB, "pre-loaded", Always, Source::Running),
     row("V3aa", SMC_NUB, "running", Always, Source::Running),
+    // V3ab: the nubs of the two display coprocessors as iBoot leaves
+    // them (card #2804, YC7 of MC16). iBoot loads the DCP's firmware as it
+    // loads the NVMe coprocessor's (T2: m1n1 reserves the DCP's firmware
+    // from `segment-ranges` of the nub, YB6 of MS6-REPORT.md), so the nub
+    // says so with the names of V3z. The 13.5 file of the J274 has none of
+    // them, and RTBuddy of the 13.5 kernel then starts the coprocessor's
+    // driver and never its mailbox (a trace). With `pre-loaded` alone it
+    // panics where it takes the firmware over (a trace). Marked TR: the
+    // names rest on the J293's nub of the ANS2, the sizes and every
+    // address are ours ([`Inputs::dcp_firmware`]).
+    row(
+        "V3ab",
+        DCP_NUB,
+        "pre-loaded",
+        Always,
+        Source::Loaded(Iop::Dcp),
+    ),
+    row("V3ab", DCP_NUB, "running", Always, Source::Loaded(Iop::Dcp)),
+    row(
+        "V3ab",
+        DCP_NUB,
+        SEGMENT_NAMES_NAME,
+        Always,
+        Source::LoadedSegmentNames(Iop::Dcp),
+    ),
+    row(
+        "V3ab",
+        DCP_NUB,
+        SEGMENT_RANGES_NAME,
+        Always,
+        Source::LoadedSegmentRanges(Iop::Dcp),
+    ),
+    row(
+        "V3ab",
+        DCPEXT_NUB,
+        "pre-loaded",
+        Always,
+        Source::Loaded(Iop::Dcpext),
+    ),
+    row(
+        "V3ab",
+        DCPEXT_NUB,
+        "running",
+        Always,
+        Source::Loaded(Iop::Dcpext),
+    ),
+    row(
+        "V3ab",
+        DCPEXT_NUB,
+        SEGMENT_NAMES_NAME,
+        Always,
+        Source::LoadedSegmentNames(Iop::Dcpext),
+    ),
+    row(
+        "V3ab",
+        DCPEXT_NUB,
+        SEGMENT_RANGES_NAME,
+        Always,
+        Source::LoadedSegmentRanges(Iop::Dcpext),
+    ),
     // V3y: the count of stream ids of the DARTs of the two PCIe
     // controllers that the machine does not have (MC6y, card #2776).
     // The 13.5 kernel's DART driver compares `sid-count` of the node with
@@ -1019,8 +1085,26 @@ pub fn segment_ranges(code: (u64, u64), data: (u64, u64)) -> Option<Vec<u8>> {
 /// The node of the SMC's nub (V3aa).
 pub const SMC_NUB: &str = "/arm-io/smc/iop-smc-nub";
 
+/// The node of the DCP's nub (V3ab).
+pub const DCP_NUB: &str = "/arm-io/dcp/iop-dcp-nub";
+
+/// The node of the second DCP's nub (V3ab).
+pub const DCPEXT_NUB: &str = "/arm-io/dcpext/iop-dcpext-nub";
+
 /// The node of the NVMe coprocessor's nub (V3z).
 pub const ANS_NUB: &str = "/arm-io/ans/iop-ans-nub";
+
+/// A coprocessor whose nub says that iBoot loaded its firmware (V3z,
+/// V3ab).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Iop {
+    /// The NVMe coprocessor (V3z).
+    Ans,
+    /// The DCP (V3ab).
+    Dcp,
+    /// The second DCP, `dcpext` (V3ab).
+    Dcpext,
+}
 
 /// The memory that the boot stage keeps for a coprocessor that iBoot
 /// loads (V3z): the code segment, the data segment and the region of the
@@ -1415,6 +1499,9 @@ pub struct Inputs<'a> {
     /// The memory of the NVMe coprocessor's firmware, where the machine
     /// has the ANS2 (V3z).
     pub ans_firmware: Option<LoadedFirmware>,
+    /// The memory of the firmware of the DCP and of the second DCP, in
+    /// that order (V3ab); `None` where the machine has none.
+    pub dcp_firmware: Option<[LoadedFirmware; 2]>,
     /// The identifier of the system volume on the machine's `apple_nvme`
     /// disk, read from the disk at each start and kept nowhere; `None`
     /// where the machine has no such disk or the disk has no container
@@ -1427,6 +1514,17 @@ pub struct Inputs<'a> {
     /// Fills a buffer from the random source: the host's at a boot, a fixed
     /// pattern under test.
     pub seed: fn(&mut [u8]),
+}
+
+impl Inputs<'_> {
+    /// The memory of the firmware of `iop`, where the machine has it.
+    pub fn loaded(&self, iop: Iop) -> Option<LoadedFirmware> {
+        match iop {
+            Iop::Ans => self.ans_firmware,
+            Iop::Dcp => self.dcp_firmware.map(|[dcp, _]| dcp),
+            Iop::Dcpext => self.dcp_firmware.map(|[_, dcpext]| dcpext),
+        }
+    }
 }
 
 /// The tree after the fills, and what they did.
@@ -1682,16 +1780,16 @@ fn value(
         Source::BootUuid => cstring(&uuid_text(&inputs.boot_uuid?)),
         Source::RootSnapshot => cstring(inputs.root_auth?.snapshot),
         Source::RootHash => inputs.root_auth?.blob.to_vec(),
-        Source::Loaded => {
-            inputs.ans_firmware?;
+        Source::Loaded(iop) => {
+            inputs.loaded(iop)?;
             1u32.to_le_bytes().to_vec()
         }
-        Source::LoadedSegmentNames => {
-            inputs.ans_firmware?;
+        Source::LoadedSegmentNames(iop) => {
+            inputs.loaded(iop)?;
             cstring(SEGMENT_NAMES)
         }
-        Source::LoadedSegmentRanges => {
-            let firmware = inputs.ans_firmware?;
+        Source::LoadedSegmentRanges(iop) => {
+            let firmware = inputs.loaded(iop)?;
             segment_ranges_from(0, firmware.code, firmware.data)?
         }
         Source::LoadedRegion(size) => {

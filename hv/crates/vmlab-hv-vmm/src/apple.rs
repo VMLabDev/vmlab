@@ -1094,6 +1094,12 @@ pub const GPU_FIRMWARE_PAGES: u64 = 19;
 /// zeros, and the kernel of macOS 13.5 starts the coprocessor with them.
 pub const ANS_FIRMWARE_PAGES: [u64; 3] = [1, 2, 4];
 
+/// The pages of the code segment and the data segment of each display
+/// coprocessor's firmware that the fills of V3ab name (card #2804, YC7 of
+/// MC16): numbers of ours. The nubs have no region. No Apple firmware
+/// runs (KX2), so each is reserved and zeros.
+pub const DCP_FIRMWARE_PAGES: [u64; 2] = [1, 2];
+
 /// What the boot stage of a macOS kernel collection keeps below the panic
 /// region, outside `mem_size`, where iBoot keeps what it hands to the
 /// kernel by name (card #2757, MC6v): a value (ADR-0003). From its base
@@ -1112,7 +1118,9 @@ pub const ANS_FIRMWARE_PAGES: [u64; 3] = [1, 2, 4];
 /// - the region of the first segment of the GPU coprocessor's firmware
 ///   (V3x), zeros and in no entry of `pmap-io-ranges`, as on the J293;
 /// - the two segments and the nub's region of the NVMe coprocessor (V3z),
-///   zeros and in no entry of `pmap-io-ranges`.
+///   zeros and in no entry of `pmap-io-ranges`;
+/// - the two segments of the DCP's firmware and then of the second DCP's
+///   (V3ab), zeros and in no entry of `pmap-io-ranges`.
 ///
 /// The sizes and the order of the entries are read on the J293. Every
 /// address is ours.
@@ -1132,6 +1140,9 @@ pub struct IbootMemory {
     pub gpu_firmware: (u64, u64),
     /// The memory of the NVMe coprocessor's firmware (V3z).
     pub ans_firmware: macos_tree::LoadedFirmware,
+    /// The memory of the firmware of the DCP and of the second DCP (V3ab):
+    /// two segments each, and no region.
+    pub dcp_firmware: [macos_tree::LoadedFirmware; 2],
 }
 
 impl IbootMemory {
@@ -1149,7 +1160,8 @@ impl IbootMemory {
             + table_pages
             + gpu_pages.clone().map(|(pages, _)| pages).sum::<u64>()
             + GPU_FIRMWARE_PAGES
-            + ANS_FIRMWARE_PAGES.iter().sum::<u64>();
+            + ANS_FIRMWARE_PAGES.iter().sum::<u64>()
+            + 2 * DCP_FIRMWARE_PAGES.iter().sum::<u64>();
         let base = panic_base(ram)?.checked_sub(pages * PAGE)?;
         if base < map::RAM {
             return None;
@@ -1171,6 +1183,14 @@ impl IbootMemory {
             .collect();
         let gpu_firmware = (take(GPU_FIRMWARE_PAGES), GPU_FIRMWARE_PAGES * PAGE);
         let [code, data, region] = ANS_FIRMWARE_PAGES.map(|pages| (take(pages), pages * PAGE));
+        let dcp_firmware = [(); 2].map(|()| {
+            let [code, data] = DCP_FIRMWARE_PAGES.map(|pages| (take(pages), pages * PAGE));
+            macos_tree::LoadedFirmware {
+                code,
+                data,
+                region: (0, 0),
+            }
+        });
         Some(Self {
             base,
             smkd,
@@ -1178,6 +1198,7 @@ impl IbootMemory {
             gpu,
             gpu_firmware,
             ans_firmware: macos_tree::LoadedFirmware { code, data, region },
+            dcp_firmware,
         })
     }
 
@@ -3106,6 +3127,8 @@ fn user_tree(
             .iter()
             .any(|disk| disk.bus == DiskBus::AppleNvme)
             .then_some(iboot.ans_firmware),
+        // Both display coprocessors are on every machine of the path.
+        dcp_firmware: Some(iboot.dcp_firmware),
         boot_uuid: boot.as_ref().map(|volume| volume.uuid),
         root_auth,
         seed,

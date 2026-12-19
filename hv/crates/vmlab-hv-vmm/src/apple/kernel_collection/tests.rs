@@ -724,8 +724,7 @@ fn a_user_tree_is_checked_filled_and_laid_out() {
         .unwrap()
         .set("chip-id", vec![0; 4]);
     write(&blank);
-    let (images, _, _) =
-        super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
+    let (images, _, _) = super::super::kernel_collection_images(&desc, set, "-v", 0, zeros).unwrap();
     let (_, bytes) = images
         .loads
         .iter()
@@ -835,6 +834,15 @@ fn the_display_darts_hold_the_tables_that_the_tree_names() {
     for ((address, size), pages) in [ans.code, ans.data, ans.region].into_iter().zip([1, 2, 4]) {
         assert_eq!((address, size), (at, pages * PAGE));
         at += size;
+    }
+    // The two segments of the DCP's firmware and then of the second
+    // DCP's (V3ab, card #2804): 1 and 2 pages of ours each, and no region.
+    for dcp in iboot.dcp_firmware {
+        for ((address, size), pages) in [dcp.code, dcp.data].into_iter().zip([1, 2]) {
+            assert_eq!((address, size), (at, pages * PAGE));
+            at += size;
+        }
+        assert_eq!(dcp.region, (0, 0));
     }
     assert!(
         iboot
