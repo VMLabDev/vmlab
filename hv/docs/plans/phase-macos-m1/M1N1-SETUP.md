@@ -1064,6 +1064,356 @@ vmlab-ventura`.
   name `vmlab-ventura` is ours and is in every command. The installer
   does not erase a volume that it is not told to.
 
+## The USB 2.0 path after the port controller, and later builds without a visit (card #2840, MC6q)
+
+The pages of W7 and W8 (card #2840, overseer mail 2054 and the card's
+worklog) were read on 2026-12-19. With the USB-C cable to a USB-C port
+of zeus the data status of the port stayed clear after `SWUF`; with the
+USB-A cable of W8 (a) the controller of the same port reported a USB 2.0
+connection in the device role by itself, and zeus still saw no USB
+event. The register values of the pages are in the card and its
+worklog, not here (Q35 = O2): this section names bits. Its codes are `R`
+(a reading of the pages), `L` (a fact of the sources), `N` (a fact of
+the build), `X` (a fact of the test in the model), `J` (a one-time
+step), `G` (a step of a later build) and `MR` (a risk).
+
+### What the pages say (R)
+
+Bits by `tps6598x.h` of the Linux driver (the TI layout, which the
+driver uses for the CD321x) and `dwc3/core.h`.
+
+- **R1. The data role was never the fault.** Status (0x1a): on both
+  pages the port with the cable to zeus has the plug (bit 0), the
+  connection state 6 (bits 3:1, a connection without Ra), the port role
+  sink (bit 5 clear) and the data role clear (bit 6): the Mac's port is
+  the upstream facing port, the device, before any command. `SWUF` on
+  the first page had nothing to swap: it ended with 0 and changed
+  nothing (H2 of MC6p).
+- **R2. The first page: the controller made no data connection.** The
+  data status (0x5f) of that port is clear before and after `SWUF`:
+  no data connection (bit 0), no USB 2.0 (bit 4). The power status
+  (0x3f) has a connection (bit 0) and a Power Delivery contract (bits
+  3:2 = 3). So zeus's USB-C port was a Power Delivery source and gave
+  the controller no USB data connection.
+- **R3. W8 (a): the controller is satisfied.** The data status has a
+  data connection (bit 0), the plug upside down (bit 1), USB 2.0 (bit
+  4), USB 3 (bits 5 and 6) and the device role (bit 7), and the power
+  status the default USB current (bits 3:2 = 0, no Power Delivery, as a
+  USB-A port gives). That is what Linux's `cd321x_update_work` takes as
+  a USB connection in the device role. The role build sent no command
+  there (`cmd ---- res -`).
+- **R4. The charger port on W8** has a data connection in the device
+  role (bits 0 and 7) and neither USB 2.0 nor USB 3: a charger.
+- **R5. The other fields.** Mode (0x03) is `APP `, the application
+  firmware (`TPS_MODE_APP`). The system power state (0x20) is a value
+  outside TI's list before m1n1's `SSPS` and S0 after it. The bits 16
+  and up of the status (TI's power source, VBUS state, USB host present
+  and legacy fields) read clear with a USB-A host that supplies VBUS
+  (W8), so on this controller they do not have TI's meaning; bit 28 is
+  set on every reading and is not in any source read. The upper byte of
+  the power status is not in any source read.
+- **R6. The DWC3 never saw the bus.** `DSTS` on both pages and both
+  ports: the link state (bits 21:18) 3, which in high speed is the
+  suspend state; the start-of-frame number (bits 16:3) 0; the core idle
+  (bit 23) and the receive FIFO empty (bit 17); not halted (bit 22).
+  `DCTL` has the run bit (31), `GCTL` the port capability device (bits
+  13:12 = 2). A device whose pull-up a host sees is reset by that host
+  within about 100 ms and then gets a start of frame every 125 us; this
+  one sat in suspend with no frame and no event: no host reached its
+  wires.
+- **R7. The USB 2.0 PHY words.** `CTL` (+4) reads all clear: no reset
+  and no low power, and the APB reset of bit 2 asserted. `USBCTL` (+0)
+  and `SIG` (+8) read what m1n1 wrote plus one bit each that no source
+  names (bit 8 and bit 20).
+
+### The cause (L)
+
+- **L1. The `ds 00000000` of the first page is the partner,** not a
+  command that m1n1 lacks (R2, R3). The same port of the Mac makes a
+  USB 2.0 device connection by itself with a USB-A host (W8 (a)).
+  Linux sends the CD321x nothing but `SSPS` (`cd321x_switch_power_state`),
+  no source read has a data control register or a mux command for it
+  (`tipd/core.c` has none), and the commands `LOCK`, `DBMa` and `DVEn`
+  of m1n1's later debug USB (upstream commits `04bad8c990` and
+  `1a0e81f9dc`, after v1.9.9) route the DFU port to the SoC's debug USB,
+  which is not the proxy. So the type C host needs a USB-C port of zeus
+  that is a USB host on that cable, or the USB-A cable. The TI technical
+  reference of the TPS65987 was not read.
+- **L2. The fault is between the DWC3 and the connector** (R3, R6).
+  The USB 2.0 wires run from the DWC3 through the USB 2.0 PHY of the
+  type C PHY and an eUSB2 repeater that the port controller resets on
+  each connection of the CC wires (`dwc3-apple.c`, its header). m1n1
+  v1.9.9 and Linux bring that PHY up differently (`src/usb.c`,
+  `usb_phy_bringup`; `drivers/phy/apple/atc.c`):
+
+  | Step | m1n1 v1.9.9 | Linux |
+  |---|---|---|
+  | `SIG` | one constant, written over what was there | the four VBUS override bits set, read-modify-write; the host bits cleared for the device role (`atcphy_usb2_set_mode`) |
+  | `CTL` | the two resets set and cleared; the APB reset (bit 2) left asserted | out of low power, out of both resets, the APB reset released (`atcphy_usb2_power_on`) |
+  | `MISCTUNE` | one constant | the two clock gate bits cleared, read-modify-write |
+  | The ATC core | not touched | its reset released and its two power states woken, its clamp cleared (`atcphy_power_on`) |
+  | The DWC3's reset in the pipe handler | released | held and clamped while the PHY powers up, then released (`atcphy_dwc3_reset_assert` and `_deassert`) |
+  | `GUSB2PHYCFG` | the soft reset alone | `SUSPHY` set before the gadget starts (`dwc3_apple_init`) |
+  | When | at `usb_init`, before a connection | after the port controller reports one |
+
+  m1n1's sequence is the one of the Asahi tethered boot over USB on M1
+  machines (the Asahi pages of MC6o's sources), and the sources do not
+  say which of these differences the J293 with this firmware needs.
+  The two constants came from traces of iBoot (the commit `940439b9a4`
+  of m1n1 named their bits after Linux's driver without changing them).
+  The role build already repeated m1n1's bring-up after the connection
+  (`phy 0` on both pages), so the order alone is not it.
+- **L3. So the cause is named down to the PHY, not to one bit.** The
+  next build tries each difference of L2 on the Mac and reports which
+  one a host answers (N1).
+
+### The build (N)
+
+- **N1.** `hv/scripts/m1n1-usb-path/vmlab-usb-path.patch`, on top of
+  the screen page patch and the role patch, build option
+  `VMLAB_USB_PATH=1`. Before `usb_init()` it reads what iBoot left in
+  the USB 2.0 PHY, the ATC core and the pipe handler. After the role
+  step, for each port whose controller reports a USB 2.0 connection in
+  the device role (data status bits 0, 4 and 7), it tries, each one on
+  top of the one before, and stops at the first that a host answers:
+
+  | Attempt | What |
+  |---|---|
+  | A0 `m1n1` | nothing changed (the control) |
+  | A1 `linux` | the DWC3 held and clamped, the PHY powered off and on in Linux's order with the APB reset released, the device role, the DWC3 released |
+  | A2 `iboot` | A1 with iBoot's `SIG` and `MISCTUNE` in place of m1n1's constants |
+  | A3 `core` | A2 with the ATC core's power-up, each power state polled for at most 100 ms |
+  | A4 `susphy` | A3 with `SUSPHY` set before the DWC3 runs |
+
+  Each attempt starts the port's DWC3, watches it for 3 s for an event
+  (a bus reset or a connect done) or a moving start-of-frame number,
+  and stops it. `usb_iodev_init()` then starts the proxy on the state
+  that the last attempt left. The ATC core is 0x570000 above the USB
+  2.0 PHY block on both ports (`t8103.dtsi`); its words are read under
+  the exception guard. The patch writes no register of the port
+  controllers.
+- **N2. The page** of this build (`vmlab MC6q path page`) has the lines
+  of the role page and, for each port:
+
+  ```
+  usb0 iboot : usbctl ........ ctl ........ sig ........ tune same core pwr ........ st ........ misc ........ aon ........ mux ........
+  usb0 path  : ds ........ host at A1 linux
+  usb0 A0 m1n1  : ctl ........ sig ........ cfg ........ dsts ........ ev 0 sof still none
+  usb0 A1 linux : ctl ........ sig ........ cfg ........ dsts ........ ev 2 sof still HOST
+  ```
+
+  `tune` says only whether iBoot's `MISCTUNE` is m1n1's constant
+  (`same`, `differs`, `--fault-`), never its value. `cfg` is
+  `GUSB2PHYCFG` before the run bit, `ev` the count of events, `sof`
+  whether the frame number moved, `core` (A3 and A4) the result of the
+  core's power-up (0, or -1 and -2 for the state that did not come).
+  A port with no such connection reads `no USB 2.0 device connection,
+  no attempt`. 15 s at most for a port with no host.
+- **N3. `VMLAB_REBOOT_S=<n>`** (`M1N1_REBOOT_S=<n>` for `build.sh`):
+  with no host in any attempt, m1n1 restarts the Mac n seconds after
+  the page. With a host it stays in its proxy, which can restart the
+  Mac itself. For the setup without visits (J, G).
+- **N4. The build.** `hv/scripts/m1n1-usb-path/build.sh <directory>`
+  (the page build) and `build.sh <directory> stage1 <uuid>` (N5).
+  Built on helios in `/home/vmlab/src/stc/b2840/page/m1n1-1.9.9`:
+  `build/m1n1.bin`, 3,866,624 bytes. The SHA-256 of the build of the
+  last commit is in the card's result.
+- **N5. The stage 1** is m1n1 v1.9.9 as it is, built with
+  `CHAINLOADING=1`, with the line `chainload=<uuid>;m1n1/boot.bin` and
+  zero bytes after it. m1n1 reads such a line after its image
+  (`src/payload.c`) and loads the file from the FAT partition with that
+  partition UUID on the internal disk (`rust/src/chainload.rs`), which
+  is what the Asahi installer writes (`src/m1n1.py`, `src/osinstall.py`).
+  It starts no USB and no page of its own when the file loads; when it
+  does not, it runs its own proxy.
+
+### The test in the model (X)
+
+- **X1. The gate.** The M1 machine of vmlab-hv got
+  `apple_usb2_phy_gate`: with it, the USB 2.0 wires of the port of
+  `apple_typec_host` carry the host only while that port's USB 2.0 PHY
+  is in the state of Linux's power-on for the device role
+  (`apple/atcphy.rs`, `Usb2Phy`). That is a Mac on which m1n1's own
+  bring-up is not enough (mark D: whether the J293 is such a Mac is
+  what the visit measures). Without it the machine is as before.
+- **X2. The page build in the model** (`m1n1_with_the_path_patch_finds_
+  the_phy_bring_up_that_a_host_answers`, `s1_apple`): A0 gets no host,
+  A1 gets the bus reset and the connect done, the page says `host at
+  A1 linux`, m1n1 starts its proxy on that state, and the host of the
+  model enumerates 1209:316d. Port 0, whose controller is the data
+  host there, gets no attempt.
+- **X3. The stage 1 in the model** (`m1n1_stage_1_loads_the_path_
+  build_from_a_fat_partition_of_the_disk`): the stage 1 of N5 with a
+  partition UUID of ours finds the partition on the NVMe disk, reads
+  `m1n1/boot.bin` and starts it, and the page build then does X2.
+  `hv/scripts/m1n1-usb-path/chain-model.sh` makes its disk.
+- **X4. What the model does not show.** Whether the J293 needs any of
+  A1 to A4, and the eUSB2 repeater, which the model does not have. A
+  stop that the model showed was its own: after a stop and a start of
+  the gadget its DWC3 kept the write position of the event buffer
+  (fixed, a soft reset starts it over).
+
+### Does a new build need a visit?
+
+**Once more, and then not.** The boot object of the stub can only be
+changed by `kmutil configure-boot` from the stub's paired recoveryOS
+(V5, W5): a person at the Mac. So the MC6q build needs one visit. That
+visit also puts in a stage 1 (N5) as the boot object, and from then on
+every later build is the file `m1n1/boot.bin` of a FAT partition of
+the internal disk, which macOS (26.6 or 13.7.8) can replace over ssh
+as root without writing a volume of macOS 26.6.
+
+What is left for a person after that depends on one untested command
+(MR19): whether macOS can make the stub the startup disk for the next
+start alone (`bless ... --setBoot --nextonly`). If it can, a build runs
+with no hand at the Mac: the factory copies the file, starts the stub
+once, and either zeus sees the proxy, or the page stays for n seconds
+(N3) and the Mac comes back to macOS by itself. Only a failed build
+needs a photo of the page, from someone in front of the screen. If it
+cannot, each build needs the startup picker at the Mac (hold the power
+button, choose the stub, then later choose macOS): no Recovery and no
+Terminal, two choices.
+
+### The one-time steps, before and at the next visit (J)
+
+The disk has 884 MB free after the stub's container (`disk0s3`) and
+before the Apple recovery container (*measured*, `diskutil list
+internal`, from m1 read-only). J1 to J4 need root on m1 and write
+only that free space and the stub's Data volume.
+
+- **J1. The FAT partition** (factory, over ssh, as root on m1, before
+  the visit). Check that the identifier of the stub's container is
+  still `disk0s3` in `diskutil list internal`, then, as the Asahi
+  installer does:
+
+  ```
+  sudo diskutil addPartition disk0s3 %EFI% %noformat% 512M
+  diskutil list internal
+  sudo newfs_msdos -F 32 -v VMLABBOOT /dev/r<the new partition>
+  diskutil info <the new partition> | grep 'Partition UUID'
+  ```
+
+  The new partition is the one after `disk0s3` (`disk0s5` or the next
+  free number). Keep its partition UUID in lower case for J2, in the
+  factory's secrets or the card's worklog, not in the repo (it is a
+  value of the Mac). `diskutil addPartition` takes only the free space
+  after the partition named; it does not resize a container.
+- **J2. The builds** (factory, on helios):
+  `hv/scripts/m1n1-usb-path/build.sh <dir>` for the page build and
+  `hv/scripts/m1n1-usb-path/build.sh <dir> stage1 <uuid>` for the
+  stage 1 with the UUID of J1.
+- **J3. The files** (factory, over ssh, on m1): `stage1.bin` to the
+  root of `m1n1 proxy - Data` as `m1n1-stage1.bin`; then mount the FAT
+  partition (`sudo diskutil mount <the new partition>`), make the
+  folder `m1n1` on it and copy the page build's `m1n1.bin` there as
+  `boot.bin`. Check both with `shasum -a 256` against helios, and
+  unmount the FAT partition.
+- **J4. The test of the next start** (factory, before the visit, while
+  macOS 26.6 runs; *untested*, MR19). With the stub's system volume
+  from `diskutil list` (the volume `m1n1 proxy`):
+
+  ```
+  sudo bless --setBoot --nextonly --device /dev/<the stub's system volume> --user vmlab --stdinpass
+  ```
+
+  If `bless` takes it, the Mac starts the stub at its next start only,
+  and the visit ends with macOS as the startup disk (V4). Do not
+  restart for it now: the stub still holds the role build. If `bless`
+  refuses, write its last line into the worklog: each later build then
+  needs the startup picker (above).
+
+### The steps of the visit (V)
+
+The visit is short: one Recovery and one `kmutil`, then the page. The
+operator brings nothing new: the USB-A cable of W8 (a) and the charger.
+
+1. **The Mac into the stub's Recovery.** If macOS runs: Apple menu,
+   Shut Down, wait 25 seconds. Press the power button and hold it until
+   `Loading startup options`. If the stub is not the startup disk
+   (`Macintosh HD` or `vmlab-ventura` is): select `m1n1 proxy`, hold
+   Option, click `Always Use` (W3), let it start, then hold the power
+   button 10 seconds until it is off, wait 25 seconds, and press and
+   hold again until `Loading startup options`. Select `Options` and
+   `Continue`. Choose `Macintosh HD` and give the password if asked.
+   Utilities, Terminal.
+2. **The stage 1 as the boot object.** In Terminal:
+
+   ```
+   diskutil mount "m1n1 proxy - Data"
+   kmutil configure-boot -c "/Volumes/m1n1 proxy - Data/m1n1-stage1.bin" \
+       --raw --entry-point 2048 --lowest-virtual-address 0 \
+       -v "/Volumes/m1n1 proxy"
+   ```
+
+   The notes of W5 hold.
+3. **The cable, then the start.** The charger in the port away from
+   the hinge, the USB-A cable of W8 (a) from zeus port 3-7 in the port
+   nearest the hinge (`hpm0`). In Terminal: `reboot`. The screen shows
+   m1n1's logo, then the page `vmlab MC6q path page` with `end of page`
+   and `Running proxy...` last. It takes up to 20 s longer than the
+   page of W6.
+4. **The readings.** (1) One photo of the whole page. (2) On zeus:
+   `journalctl -k` since the start, and `ls /dev/ttyACM*`. What the
+   lines mean is in the table below. If the proxy works, leave the Mac
+   in m1n1. If it does not, and J4 worked: shut down, start macOS from
+   the startup picker, choose it with `Always Use`, so that macOS is the
+   startup disk and the next build runs by G1 to G4.
+5. **If the page does not come** within a minute of the logo: hold the
+   power button 10 seconds, start again with nothing chosen. A stage 1
+   that cannot read `m1n1/boot.bin` runs its own proxy and shows no
+   page (MR20); say which happened.
+
+### A later build, with no visit (G)
+
+When J4 worked and macOS is the startup disk:
+
+- **G1.** The factory builds the page build on helios and copies its
+  `m1n1.bin` over ssh to the FAT partition as `m1n1/boot.bin` (mount,
+  copy, `shasum -a 256`, unmount), with `M1N1_REBOOT_S=300` so that a
+  failed build comes back by itself.
+- **G2.** `sudo bless --setBoot --nextonly ...` as in J4, then `sudo
+  shutdown -r now`.
+- **G3.** The overseer reads zeus's kernel log. A proxy device there
+  is the result. Otherwise, if someone is at the Mac in the 5 minutes,
+  a photo of the page.
+- **G4.** After 5 minutes with no host the Mac restarts into macOS, and
+  m1 answers over ssh again.
+
+Without J4, G2 is the startup picker at the Mac, and G4 is the picker
+again.
+
+### What each line of the page means
+
+| Line of the port with the host | zeus | Meaning, next step |
+|---|---|---|
+| `host at A0 m1n1` | a device | The port works with m1n1's own bring-up now: the cable or the host was the fault before. |
+| `host at A1 linux` | a device | Linux's order with the APB reset released is the fix. Write it into m1n1's `usb_phy_bringup` for every later build. |
+| `host at A2 iboot` | a device | m1n1's constants were the fault. Keep iBoot's two registers. |
+| `host at A3 core` | a device | The ATC core's power was needed. |
+| `host at A4 susphy` | a device | `SUSPHY` was needed. |
+| `host at A<n>` | nothing | The DWC3 saw a host and zeus kept nothing: the enumeration failed (`dmesg` says why). |
+| `no host in A0 to A4` | nothing | None of L2's differences reaches the wires: the eUSB2 repeater or something no source names. A trace of macOS's own USB bring-up under the m1n1 hypervisor needs a working proxy, so the next step is a card of its own. |
+| `no USB 2.0 device connection` | nothing | The controller has no USB 2.0 device connection on that port (R2): a cable or a host port without USB data. |
+| `core -1` or `core -2` | | The ATC core did not wake; A3 and A4 ran without it. |
+
+### Risks of the MC6q build (MR)
+
+- **MR19. `bless --nextonly` for the stub is not tested** (J4). Without
+  it every later build needs the startup picker at the Mac.
+- **MR20. A broken `m1n1/boot.bin`** (a bad copy) makes the stage 1 run
+  its own proxy with no page; a build that hangs after the chainload
+  needs the power button and the picker. The checksum of G1 guards
+  the copy.
+- **MR21. The attempts write the PHY, its core and the pipe handler**
+  of a port with a USB 2.0 device connection only, in the order of
+  Linux's driver, with the DWC3 held. Polls end after 100 ms. If a
+  write were to hang the SoC, the page would not come (V5).
+- **MR22. The FAT partition takes 512 MB of the 884 MB free.** It is
+  outside every container; the undo is `sudo diskutil eraseVolume
+  free none <the partition>` (*from memory*) and nothing else.
+- **MR23. The partition UUID is a value of the Mac.** It goes into the
+  stage 1 on helios and on the Mac, and nowhere in the repo.
+
 ## Sources
 
 m1n1 v1.9.9 (T2, MIT), read and built: `Makefile`, `src/main.c`,
@@ -1105,3 +1455,19 @@ register numbers, bit positions and the order of the bring-up only). The
 USB 2.0 specification, chapter 9, for the host of the model. Nothing is
 copied. The patch holds the lines of m1n1 v1.9.9 (MIT) that its hunks
 need as context.
+
+For card #2840 (MC6q), read on 2026-12-19 and 20: m1n1 v1.9.9 (`src/usb.c`,
+`src/usb_dwc3.c`, `src/usb_dwc3_regs.h`, `src/tps6598x.c`,
+`src/kboot_atc.c`, `src/main.c`, `src/payload.c`, `src/chainload.c`,
+`src/exception.c`, `src/utils.c`, `rust/src/chainload.rs`, `Makefile`)
+and the m1n1 commits `940439b9a4`, `04bad8c990`, `1a0e81f9dc` and
+`7bd12d86c4` with the list of the issues of m1n1 that name USB; Linux at
+its main branch of that day (`drivers/usb/typec/tipd/core.c` and
+`tps6598x.h`, `drivers/phy/apple/atc.c`, `drivers/usb/dwc3/dwc3-apple.c`
+and `core.h`, `arch/arm64/boot/dts/apple/t8103.dtsi`, `t8103-jxxx.dtsi`
+and `t8103-j293.dts`, GPL-2.0: register numbers, bit positions and the
+order of the steps only); the Asahi installer at its main branch (MIT,
+`src/main.py`, `src/m1n1.py`, `src/osinstall.py`, `src/diskutil.py`)
+for the stage 1, its variables and the FAT partition. Nothing is copied
+but the command lines of J1 and J4, which are the installer's. The patch
+holds the lines of m1n1 v1.9.9 (MIT) that its hunks need as context.
