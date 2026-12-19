@@ -1097,3 +1097,109 @@ and MonitorControl (`Arm64DDC.swift`) for the word of D15. Read for facts,
 nothing copied. The parts marked TR come from tries and from the log of
 `vmlab-hv`'s own model. The guest console was read on helios with hex,
 numbers and paths masked.
+
+## Y9-2: the restart of the RAM disk system (card #2838)
+
+The 13.5 kernel on the RAM disk of MS4, 8 vCPUs, the GPU model on, all
+36 callbacks listed, on helios under the work folder `b2838`. Each fix
+has one commit with a test (P3, made-up values). Times are host time from
+the start of `vmlab-hv`. What follows holds names, counts, sizes, offsets
+and times only. The guest console was read on helios with hex, numbers
+and paths masked, and the call chains of the stopped machine were read
+from its RAM as the names of the kernel's entries with offsets (the tool
+`stk.py` of YC7c), no instruction read.
+
+### What the RAM disk system does with a disk
+
+The restart is the restore tool's own choice, and the disk form does not
+change it. In every boot the tool fails its USB step (`enable_usb`, no
+`AppleUSBDeviceMux`, as D17 of YC8) and exits with a reboot request.
+Its monitor then writes its exit status and waits for the NAND service.
+
+- Without a disk on the ANS2 the NAND service never comes, and the
+  monitor waits for it to the end of the run. That is why the RAM disk
+  "runs on" without a disk.
+- With a disk the monitor goes on: it syncs, unmounts and ejects the RAM
+  disk, and `launchd` calls `reboot(2)` for `restored_external`. Measured
+  with a blank raw disk of 1 GiB (runs c2 of #2833, a1, r2), a raw disk of
+  1 GiB with an empty GPT (gp1) and a reflink copy of the composed disk
+  of 40 GiB of MC12 (cd1): the reboot request comes at 78 to 95 s in all
+  of them.
+
+So no disk form keeps the RAM disk system up once a disk is there. The
+display and restore runs need a restart that works, and with the fixes
+below they have one: each boot draws the picture again.
+
+### The stops of the restart
+
+| Stop | What stopped, and where | Host time | Cause and fix | Mark | Test |
+|------|-------------------------|-----------|---------------|------|------|
+| Y2a | The kernel writes `MBSE` = `rest` and then nothing happens for 29 s; then the panic Halt/Restart Timed Out of `IOPlatformExpert` (c2, a1) | rest at 78 to 87 s | The shutdown notification waits for the gate of `AppleDCP`. A timer thread of `AppleDCP` holds it and sleeps in `AppleFirmwareKit` below `RTBuddy`: the idle timer of `dcpext`, which 60 s after the start calls `A500` and sends type 0xa4 to the AFK system endpoint, unanswered. The answer is type 0x87 (`afk::STOP_ACK`): after it the driver sends 0xa4 to the next endpoint (system, then disp0, then DP-AV). 0x84 and 0x88 are not taken | TR | `stop_is_acknowledged_and_start_takes_the_rings_up_again` |
+| Y2b | After the last endpoint the kernel polls `CPU_STATUS` of the ASC and panics that the DCP did not come to idle; the status read 0x2c (t87) | 26 ms after the last 0x87 | The model never set bit 0, which m1n1's `hw/asc.py` names `RUNNING` (bit 5 is its `IDLE`). With bit 0 set while the CPU runs the status reads 0x2d, and the kernel stops the CPU (`CPU_CTRL` 0) | T for the bit, TR for what the kernel tests | `the_cpu_is_stopped_until_cpu_start_and_its_status_says_so` |
+| Y2c | At the reboot the kernel starts the CPU of `dcpext` again, answers `HELLO` and the endpoint map, and then waits; 20 s later it panics that `RTBuddy` of `DCPEXT` got no response (t87 runs) | 0.1 s after rest | The kernel's replies to the endpoint map name the endpoints that it still counts as started (the map's bits are set in the reply), and it sends no `STARTEP` and no buffer. The coprocessor keeps its context across such a stop: RTKit keeps the started endpoints and their buffers (`Rtkit::stop_keeping`) and takes back those that the replies name, and the DCP keeps IOMFB's conversation and its AFK endpoints with them. The kernel then sends `START` to the three AFK endpoints, turns the display off (`A472`), calls `A500`, stops each endpoint and the CPU again, within 20 ms. Linux and m1n1 set no bit of the map in their replies and boot as before; a machine reset forgets what was kept | TR | `a_start_after_an_idle_stop_takes_back_the_endpoints_that_the_replies_name`, `a_start_whose_replies_name_no_endpoint_forgets_what_the_stop_kept`, `an_idle_stop_of_the_cpu_keeps_the_conversation_for_the_restart`, `a_reset_forgets_what_an_idle_stop_kept` |
+| Y2d | Halt/Restart Timed Out again, 28.8 s after rest (d1) | rest at 74 s | Open, see below. The shutdown handler of `DCPDPDeviceProxy` (`dcp`, endpoint `dpdev`) waits in `IOCommandPool::getCommand` of `AppleFirmwareKit` (d2). Its start never ended: its first call, a command of queue type 7 with service call 0/13 at 0.8 s of the boot, has no answer of the model. The registry read from the RAM of d2 shows the proxy unregistered and its nub busy | - | - |
+
+### Y2d, open for a decision
+
+Every answer of ours to that call (reply types 4, 5, 6, 7 and 8; the
+return code of the protocol, or the request sent back with return code
+0) ends the start of `DCPDPDeviceProxy`. Then `AppleDCPDPTXProxy` starts
+and the kernel panics with a data abort at a fault address below 64 KiB,
+11 to 16 s after the start (e4, e8, f1, g5 to g7), also with `dptxport`
+left out of the list (k1). So the call needs an answer with content that
+no open text gives, and the proxy behind it needs the DP link of `dcp`
+(`dptxport`, the build that YC7b sized at several services). That is no
+fault of the restart path, and it is larger than this card.
+
+What works today: without `dpdev` in `apple_dcp_endpoints` the reboot
+completes (h1, h2, h3, r2, gp1, cd1). The kernel wakes `dcpext`, turns
+both displays off, stops the CPUs of `dcpext`, the PMP and the GPU, and
+writes `MBSE` = `phra` 0.13 s after `rest`. The SMC resets the machine
+(`apple: the SMC restarts the machine`), and the next boot starts its CPUs
+9 s later.
+
+- O1: a card that serves `dpdev` and `dptxport` to the 13.5 driver, after
+  which `dpdev` goes back into the lists.
+- O2: the display and restore runs list the other ten endpoints and leave
+  `dpdev` out until O1. Recommended now: MS6's pass line does not use
+  `dpdev` (r2 below).
+
+### The reset, and the 13.5 kernel after it
+
+The SMC's `phra` is a reset of the machine in place: every vCPU parks,
+the machine's counter starts at 0, every device of the machine's reset
+lists takes its reset (the ASCs of the SMC, both DCPs, the PMP and the
+GPU, the ANS2 and its SART, every DART, the watchdog, the PMGR, the AIC),
+the boot images are written into RAM again and CPU 0 starts at the entry.
+What a DCP's idle stop kept is forgotten at that reset (fix of Y2c).
+
+Run r2 (blank disk of 1 GiB, `dpdev` left out, frames through the native
+frame protocol on `display.sock`, kept in `b2838/shots` on helios):
+
+| When | Frame | Pixels not black | Colours |
+|------|-------|------------------|---------|
+| 3 s after swap 1 of boot 1 (44 s) | 1280 by 720 | 4722 | 198 |
+| 3 s after the reset (90 s) | 1024 by 768, the boot framebuffer | 56185 | 2 |
+| 3 s after swap 1 of boot 2 (133 s) | 1280 by 720, the same box x 600 to 676, y 313 to 482 | 4722 | 198 |
+
+Run h3 (330 s) went through three reboots, and the DCP set the mode in
+each of the four boots. No panic came in r2, h3, gp1 and cd1 and no
+watchdog reset.
+
+### Other work found
+
+- `dcpext` calls `A500` before each idle stop, so `A500` is the driver's
+  call before it puts a DCP to idle, not only the call of a failed start
+  (D12 of YC7c).
+- The 13.5 kernel announces each AFK service again at each `START` after
+  an idle stop, and the kernel took the second announce without a
+  complaint in these runs.
+
+### Sources read (Y9-2)
+
+m1n1 v1.9.9: `proxyclient/m1n1/hw/asc.py` (the bits of `CPU_STATUS`),
+`proxyclient/m1n1/fw/afk/rbep.py` and `fw/afk/epic.py` (the AFK message
+types and the EPIC types, none of them 0xa4, 0x87 or 7). Asahi Linux
+`drivers/gpu/drm/apple/afk.h`. XNU: `IOPlatformExpert.cpp` for the
+timeout of a halt or a restart. Read for facts, nothing copied. The parts
+marked TR come from tries and from the log of `vmlab-hv`'s own model.
