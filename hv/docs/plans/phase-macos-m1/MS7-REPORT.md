@@ -405,7 +405,8 @@ vmlab-hv. The console has no time stamps, so no kernel time is given.
   model's. RTBuddy starts the coprocessor's CPU and waits for its first
   message, the `HELLO` of RTKit. In run r2 the kernel reads `sgx` at
   11.29 s, touches two offsets of `gfx-asc` at 11.32 s (0x44, the CPU
-  control, and 0x8114, in the mailbox), and panics at 31.33 s. Both
+  control, and 0x8114, the mailbox's control of the receive side), and
+  panics at 31.33 s. Both
   addresses are logged as "in the tree's node" (HM2), which is the line
   of an address with no device.
 - **Why the boots of #2806 did not meet it.** Not because of the root or
@@ -499,7 +500,6 @@ worker's session and in no file of the repo, no commit and no report:
 a result file of #2825 that the worker read for its run setup held three
 console lines of the guest, a counting tool of an earlier card printed
 one console line, and the panic line of S23 was printed with the name
-and line of a source file of the APFS driver. The tools of this card
-print the panic line only, with paths masked, since then. No VM of the
+and line of a source file of the APFS driver. No VM of the
 card runs after the report, and the disks and logs are removed from
 `b2829`.
