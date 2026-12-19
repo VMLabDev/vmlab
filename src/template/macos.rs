@@ -753,7 +753,7 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
         std::fs::remove_file(&cryptex_path).ok();
     }
     Ok(Composed {
-        preboot_dir: content::group_dir(composed.preboot_group),
+        preboot_dir: content::group_dir(composed.group),
         cache: composed.system.cache.clone(),
         cache_left_out: composed.system.cache_left_out.clone(),
     })
