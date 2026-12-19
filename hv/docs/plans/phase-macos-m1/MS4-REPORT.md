@@ -76,10 +76,18 @@ and no reset to 299.6 s of the kernel's time.
 
 ## The stop after MS4
 
-Y14, open: the restore daemon waits for the IOKit resource `IONVRAM`
+Y14: the restore daemon waits for the IOKit resource `IONVRAM`
 and for a NAND service. The machine of the run has no NVRAM and no
 disk. The restore system then expects a host on USB (B6c). The
 questions Q39 and Q40 of MC7a are about what to do with it.
+
+Card #2784 (MC7b of `MC6-REPORT.md`) fixed the first half: the machine
+has the NOR flash with the NVRAM store behind its SPI controller, the
+kernel's NVRAM controller registers, and the daemon no longer waits for
+`IONVRAM`. MS4 holds with the SPRR mask registers of that card. The
+NAND service is the ANS2 under Apple's driver (#2782). Behind both the
+restore system asks for a reboot, and the restart panics for want of a
+PMU driver (Y16, open).
 
 ## F5 steps 2 and 6
 

@@ -201,6 +201,17 @@ fn the_fills_write_the_table_of_v3_into_the_tree() {
             .property("nvram-total-size")
             .is_none()
     );
+    // V3g, card #2784: the NVRAM part of the flash, its offset and its size in 8
+    // bytes. The other parts of the flash keep their empty `reg`.
+    assert_eq!(
+        property(out, "/arm-io/spi1/spinor/anvram", "reg"),
+        [
+            nvram::FLASH_OFFSET.to_le_bytes(),
+            u32::try_from(bank.len()).unwrap().to_le_bytes()
+        ]
+        .concat()
+    );
+    assert!(property(out, "/arm-io/spi1/spinor/syscfg", "reg").is_empty());
     // V3i: the boot CPU runs, the others wait.
     assert_eq!(property(out, "/cpus/cpu0", "state"), b"running\0");
     assert_eq!(property(out, "/cpus/cpu1", "state"), b"waiting\0");
@@ -612,7 +623,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     // V3h, V3k and V3m are the zeros of a template that no row names.
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
-        "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x", "V3y", "V3z",
+        "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x", "V3y", "V3z", "V3aa",
     ]
     .into_iter()
     .collect();
@@ -2002,6 +2013,46 @@ fn chosen_hands_the_kernel_the_root_hash_and_the_snapshot_of_the_disk() {
     // no node.
     let filled = fill(&made_up_tree(), &with).unwrap();
     assert!(filled.tree.at(SECURE_BOOT_HASHES).is_none());
+}
+
+/// MC7c (card #2789), V3aa: the nub of the SMC says that the coprocessor
+/// is loaded and runs, as iBoot leaves it, whatever the file says, and it
+/// gets no segment: the SMC's firmware is its own. The sizes (4 bytes
+/// each) are the J293's.
+#[test]
+fn the_nub_of_the_smc_says_that_the_coprocessor_runs() {
+    let mut tree = made_up_tree();
+    let nub = Node::new("iop-smc-nub")
+        .bytes("pre-loaded", &0u32.to_le_bytes())
+        .bytes("region-size", &[0x11; 8]);
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    let smc = match arm_io.children.iter().position(|n| n.name() == Some("smc")) {
+        Some(at) => &mut arm_io.children[at],
+        None => {
+            arm_io.children.push(Node::new("smc"));
+            arm_io.children.last_mut().unwrap()
+        }
+    };
+    smc.children.push(nub);
+    let filled = fill(&tree, &inputs()).unwrap();
+    let get = |name: &str| property(&filled.tree, SMC_NUB, name).to_vec();
+    assert_eq!(get("pre-loaded"), 1u32.to_le_bytes());
+    assert_eq!(get("running"), 1u32.to_le_bytes());
+    // What the file has stays, and no segment is named.
+    assert_eq!(get("region-size"), [0x11; 8]);
+    let nub = filled.tree.at(SMC_NUB).unwrap();
+    assert!(nub.property(SEGMENT_NAMES_NAME).is_none());
+    assert!(nub.property(SEGMENT_RANGES_NAME).is_none());
+    let count = filled
+        .written
+        .iter()
+        .filter(|(_, _, class)| *class == "V3aa")
+        .count();
+    assert_eq!(count, 2);
+
+    // A tree without the nub gets no node.
+    let filled = fill(&made_up_tree(), &inputs()).unwrap();
+    assert!(filled.tree.at(SMC_NUB).is_none());
 }
 
 #[test]

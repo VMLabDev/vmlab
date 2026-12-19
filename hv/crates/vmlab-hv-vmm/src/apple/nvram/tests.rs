@@ -68,3 +68,21 @@ fn adler32_is_the_public_function() {
     assert_eq!(adler32(b"Wikipedia"), 0x11e6_0398);
     assert_eq!(adler32(b""), 1);
 }
+
+/// Card #2784: the NVRAM part of the flash is every bank, each the empty
+/// one, inside the flash, and `reg` of its node names its offset and its
+/// size in 8 bytes.
+#[test]
+fn the_flash_holds_every_bank_at_the_offset_that_the_tree_names() {
+    let image = flash_image();
+    assert_eq!(image.len(), (BANK_SIZE * BANK_COUNT) as usize);
+    for bank in image.chunks(BANK_SIZE as usize) {
+        assert_eq!(bank, empty_bank());
+    }
+    assert!(FLASH_SIZE.is_power_of_two());
+    assert!(FLASH_OFFSET as usize + image.len() <= FLASH_SIZE as usize);
+    assert_eq!(1u32 << FLASH_ID[2], FLASH_SIZE);
+    let reg = flash_reg();
+    assert_eq!(reg[..4], FLASH_OFFSET.to_le_bytes());
+    assert_eq!(reg[4..], (image.len() as u32).to_le_bytes());
+}

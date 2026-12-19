@@ -199,6 +199,9 @@ pub enum Source {
     NvramCurrentBank,
     NvramTotalSize,
     NvramBank,
+    /// The NVRAM part of the NOR flash (V3g, card #2784): its offset in the flash and
+    /// its size (`nvram::flash_reg`).
+    NvramPartition,
     /// A value of the reading of a real M1 (V3p): a 32-bit integer.
     Reading32(u32),
     /// The same, a 64-bit integer.
@@ -263,6 +266,9 @@ pub enum Source {
     /// V3y: the bytes of another property of the same node, by its name.
     /// A node without that property gets nothing.
     Sibling(&'static str),
+    /// V3aa: 1 as a 32-bit integer, on a coprocessor that every machine
+    /// has and that runs when the boot hands over.
+    Running,
 }
 
 /// One row of the fills.
@@ -506,6 +512,19 @@ pub const FILLS: &[Fill] = &[
         "nvram-total-size",
         IfPresent,
         Source::NvramTotalSize,
+    ),
+    // V3g too: where the NVRAM store is in the NOR flash (card #2784, MC7b).
+    // The file of a restore image has an empty `reg` on the node `anvram`
+    // of the flash, and a running M1 has 8 bytes there (a J293's registry:
+    // the length only). The kernel's driver of that node is the NVRAM
+    // controller, whose registration publishes `IONVRAM`. The offset and
+    // the size are ours: the flash is ours (`nvram::flash_image`).
+    row(
+        "V3g",
+        "/arm-io/spi1/spinor/anvram",
+        "reg",
+        IfPresent,
+        Source::NvramPartition,
     ),
     // V3i: the state of each CPU (M6, m1n1's `smp.c`).
     row("V3i", "/cpus/*", "state", Always, Source::CpuState),
@@ -884,6 +903,14 @@ pub const FILLS: &[Fill] = &[
         IfPresent,
         Source::LoadedRegion(true),
     ),
+    // V3aa: the nub of the SMC as iBoot leaves it (MC7c, card #2789).
+    // The SMC runs its own firmware from before iBoot, so its nub has no
+    // segments. **Read on the J293**: `pre-loaded` and `running`, 4 bytes
+    // each with the value 1. The file of the J274 has `pre-loaded` as 0
+    // and no `running`, and RTBuddy of the 13.5 kernel then never starts
+    // the coprocessor's mailbox (stop Y16a of MC7c).
+    row("V3aa", SMC_NUB, "pre-loaded", Always, Source::Running),
+    row("V3aa", SMC_NUB, "running", Always, Source::Running),
     // V3y: the count of stream ids of the DARTs of the two PCIe
     // controllers that the machine does not have (MC6y, card #2776).
     // The 13.5 kernel's DART driver compares `sid-count` of the node with
@@ -988,6 +1015,9 @@ pub const SEGMENT_RANGE_SIZE: usize = 32;
 pub fn segment_ranges(code: (u64, u64), data: (u64, u64)) -> Option<Vec<u8>> {
     segment_ranges_from(FIRMWARE_VM_BASE, code, data)
 }
+
+/// The node of the SMC's nub (V3aa).
+pub const SMC_NUB: &str = "/arm-io/smc/iop-smc-nub";
 
 /// The node of the NVMe coprocessor's nub (V3z).
 pub const ANS_NUB: &str = "/arm-io/ans/iop-ans-nub";
@@ -1569,6 +1599,7 @@ fn value(
             .to_le_bytes()
             .to_vec(),
         Source::NvramBank => nvram::empty_bank(),
+        Source::NvramPartition => nvram::flash_reg(),
         Source::Reading32(value) => value.to_le_bytes().to_vec(),
         Source::Reading64(value) => value.to_le_bytes().to_vec(),
         Source::BootNonceHash => BOOT_NONCE_HASH.to_vec(),
@@ -1668,6 +1699,7 @@ fn value(
             (if size { length } else { base }).to_le_bytes().to_vec()
         }
         Source::Sibling(name) => root.at(path)?.property(name)?.to_vec(),
+        Source::Running => 1u32.to_le_bytes().to_vec(),
         Source::SegmentRanges => segment_ranges(
             inputs.gpu_firmware,
             *inputs.gpu_regions.get(GPU_REGIONS.len() - 1)?,
@@ -2152,6 +2184,15 @@ pub mod testing {
             .with(device("dart-disp0", map::DISP0_DART, &[]))
             .with(device("dart-dcpext", map::DCPEXT_DART, &[]))
             .with(device("dart-dispext0", map::DISPEXT0_DART, &[]));
+        // The SPI controller of the NOR flash, whose NVRAM part has an
+        // empty `reg` in the file of a restore image (V3g).
+        arm_io = arm_io.with(
+            device("spi1", map::SPI1, &[map::SPI1_IRQ as u32]).with(
+                Node::new("spinor")
+                    .with(Node::new("anvram").bytes("reg", &[]))
+                    .with(Node::new("syscfg").bytes("reg", &[])),
+            ),
+        );
         for index in 0..map::I2C_COUNT {
             arm_io = arm_io.with(device(
                 &format!("i2c{index}"),

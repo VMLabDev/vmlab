@@ -7479,6 +7479,522 @@ the ANS2, no RAM disk root.
 - The registry of the J293 through `ioreg`: names and sizes.
 - Our model's logs and the guest's console.
 
+# MC7b: the SPRR mask registers (D4), IONVRAM for the restore daemon (Y14), and the stops behind it
+
+Card #2784. Base: `next` at `64fb7ba15` (with #2780). Card #2782 (MC12c,
+the ANS2 under Apple's NVMe driver) ran beside this card and was not in
+`next`. "The real build" below is this branch alone. "The merged scratch
+build" is this branch with `card-2782` merged into it in a clone on
+helios, never pushed: it shows what `next` does once both are merged.
+
+By V6 and MD10 this section holds names, sizes, counts, offsets, bit and
+field numbers and times. No Apple binary was disassembled or changed
+(MD2, MD3): what the drivers do is read from our models' own access
+logs. No setting turns a check of the guest off (ST5).
+
+## The result in short
+
+- **H1. D4 is built.** The two mask registers are in the SPRR model and
+  say which bits a locked permission register takes. The two constants
+  of MC7a's D2 are gone. MS4 holds on the real build (run `r1`).
+- **H2. Y14, `IONVRAM`, is fixed.** The kernel publishes that resource
+  only when a controller of the NVRAM registers, and on the M1 that
+  driver sits on the node `anvram` of the NOR flash behind the SPI
+  controller `spi1`. The machine now has that controller, a flash of
+  ours with the empty NVRAM store, and the fill of `reg` on `anvram`.
+  The wait lines of the restore daemon went from 38 to 0 (run `n6`).
+  MU10 is answered: the tree's copy alone is not enough.
+- **H3. Y15, the NAND service, is #2782's.** With a blank disk on the
+  ANS2 the real build still waits, and the kernel touches no block of
+  the ANS2: Apple's NVMe driver does not start. That is stop S1 of
+  #2782, fixed in its branch. On the merged scratch build the wait ends.
+- **H4. The last stop is Y16, open.** On the merged scratch build the
+  restore daemon goes on, asks for a reboot at about 83 s of kernel
+  time, launchd shuts the system down, and at 114.8 s the kernel panics
+  in its restart path: its watchdog driver expects the PMU driver to do
+  the restart, and no driver registered a restart routine. The kernel
+  never touches the SMC's block.
+
+## The stops
+
+| Stop | Time | What | Cause | Fix |
+|---|---|---|---|---|
+| Y14 | from the start of the restore daemon to the end of the run | the daemon waits for `IONVRAM`, 38 lines in 150 s, then gives that wait up | no controller of the NVRAM registers: no SPI controller, no flash | `6f731b4a5`, `e963e8da5` |
+| Y14a | 9.6 s of host time | the flash driver reads the status and the identification and sends nothing more, with no line on the console | chip select is pin 45 of `pinctrl_ap` as an output, which the model did not wire: the flash took the second command as bytes of the first | `6f731b4a5` (the output pin), `e963e8da5` (the wire) |
+| Y14b | the same | the same, with chip select wired | the driver does not know the made-up identification | `e963e8da5` (the identification of a public data sheet) |
+| Y14c | each transfer of more than 16 words | the driver fills the transmit FIFO, reads the status about ten times, gives the transfer up and waits 5 s | bit 1 of the status (a FIFO crossed its threshold) was never set | `6f731b4a5` |
+| Y15 | to 240 s | the daemon waits for the NAND service, 52 lines | Apple's NVMe driver does not start (S1 of #2782) | #2782 |
+| Y16 | 83 s the reboot request, 114.8 s the panic (merged scratch build) | the kernel panics in the restart | no PMU driver registered a restart routine; the SMC's block is never touched | open |
+
+## D4: the masks
+
+- **What was measured** (scratch run `d1`, 60 s, the constants of MC7a
+  still applied, each locked write logged with the bit numbers of its
+  mask and of its change). The kernel writes `SPRR_UMPRR_EL1` from its
+  guarded code only, 3,369 times, with bit 18 or with 0, and
+  `SPRR_PMPRR_EL1` 8 times from EL2, not guarded, with bit 18. 26,032
+  locked writes changed a permission register: 2,914 of the EL0
+  register of EL2 and 23,118 of EL2's own. Each changed bit 36 and no
+  other, and at each the mask of that register had bit 18.
+- **The rule.** A mask has two bits for each of the sixteen indexes.
+  Bit `2i + b` of the mask opens bit `4i + b` of the permission
+  register, `b` 0 or 1: the two bits of a field that the rights of the
+  normal level differ by. `SPRR_UMPRR_EL1` is the mask of the EL0
+  permissions and `SPRR_PMPRR_EL1` of the privileged ones. Under a lock
+  bit a write from the normal level or EL0 changes the open bits and no
+  other. The rule fits every one of the 26,032 writes exactly. A rule
+  that opens a whole field for a mask bit fits them too and is wider
+  than needed, so it was not taken.
+- **What changed against D2.** The field of index 5 of the EL0 registers
+  is not open any more: no mask of this kernel opens it. R2 of MC7a
+  (EL0 changes more here than on the chip) is closed for this kernel: a
+  program now changes one bit, and only while its thread's mask has it.
+- **Ours (D).** The names reach the masks of the current level, EL2's
+  at EL2 and EL1's at EL1, four words in all (the report's D4 said two:
+  the names of EL1 reach EL2's registers at EL2 in this model, as the
+  permission names do). The masks are stored with SPRR off, since the
+  kernel reads the first one before it turns SPRR on. No lock bit holds
+  a mask against EL1 or EL2: the 13.5 kernel writes the second mask
+  from EL2, not guarded, after it set the lock bits. They are undefined
+  at EL0.
+- **The snapshot.** The SPRR state has four more words. A state saved
+  without them restores with masks of 0. The two rows leave the trace
+  rows of the machine (`apple/trace_rows.rs`), so a snapshot of an
+  `apple-m1` machine taken before this card names two rows that the
+  machine no longer has.
+
+## Y14: what `IONVRAM` needs
+
+- **The source.** T3, `iokit/Kernel/IOPlatformExpert.cpp`:
+  `IOPlatformExpert::registerNVRAMController` is the only caller of
+  `publishResource("IONVRAM")`, and a controller of the NVRAM calls it
+  when it registers. The `/chosen` properties of V3g make the store in
+  the kernel (MC6b) and publish nothing.
+- **The tree.** `/arm-io/spi1` (`spi-1,spimc`, one `reg` of 0x4000 at
+  `0x2_3510_4000`, AIC line 615, `function-spi_cs0` of 16 bytes that
+  names pin 45 of `gpio`), its child `spinor` (`nor-flash,spi`) and
+  three parts: `firmware`, `anvram` (`nvram,chrp`) and `syscfg`. In the
+  file of the restore image each part has an empty `reg`. On a running
+  J293 (the registry, names and lengths only) `reg` of `anvram` has 8
+  bytes, of `syscfg` 16 and of `firmware` 24, the node is named
+  `anvram@700000`, and the drivers are a flash controller on `spinor`,
+  a flash device on each part and the NVRAM controller on `anvram`.
+- **The SPI controller** (`vmlab_hv_devices::apple::spi`): the registers
+  of Linux's `spi-apple.c` and m1n1's `spi.py`. What the 13.5 driver
+  does, from the model's access log: both counts the same (full
+  duplex), the threshold at one word, no interrupt enabled, the status
+  polled for bit 0 and bit 22 (m1n1's place for the end of the transmit
+  count; Linux does not use the status), the receive FIFO taken by its
+  level in `FIFOSTAT`. It never raises `PIN`.
+- **Chip select** is pin 45 of `pinctrl_ap`: the driver makes it an
+  output and lowers it around each transfer. The pin controller model
+  now tells a device the level of a pin that drives it
+  (`Pinctrl::output`).
+- **The flash** (`apple::spi::nor`): the command set that serial NOR
+  flashes share. Ours: 8 MiB, erased, with the empty store of
+  `apple::nvram` at `0x70_0000`, which is where the J293's node name
+  and the Linux tree of the T8103 put the NVRAM part. `reg` of `anvram`
+  gets that offset and the size of the store (fill class V3g). The
+  other two parts keep their empty `reg`: the driver starts without
+  them.
+- **The identification.** The driver sends nothing after the
+  identification for a part that it does not know. A short boot each
+  tried eight identifications of public data sheets and one made-up
+  one: the driver went on with two of the eight (Winbond W25Q64FW,
+  Macronix MX25U6435F). The flash names itself as the first.
+- **What the driver then does** (run `n6`): it reads 32 bytes of the
+  store, erases the 16 sectors of 4 KiB of the store, reads all 256
+  pages, programs 256 pages and reads them back, with the status
+  register unlocked before and locked after. So the kernel writes its
+  own store into the flash about 10 s after the start.
+- **Not built.** The flash lives with the machine's state and starts
+  new with each start of vmlab-hv: a store that survives needs a file
+  of the machine. The parts `firmware` and `syscfg` are erased flash.
+
+## The tests
+
+- `gxf::tests::the_names_reach_the_registers_of_the_level_under_their_conditions`,
+  `a_mask_bit_opens_the_bit_of_its_place_in_the_low_half_of_the_field`
+  and `the_state_goes_into_words_and_back` (`vmlab-hv-tcg-aarch64`):
+  the masks at EL2, EL1 and EL0, the open bits of a locked write, the
+  mask of the moment, the words of a state with and without masks.
+- `apple::cpu::tests::the_guarded_level_of_el2_writes_the_sprr_permissions_past_the_locks`
+  (`vmlab-hv-vmm`): an image at EL2 writes the mask and then the locked
+  register, on both core types.
+- `apple::spi::tests` (`vmlab-hv-devices`, 11 tests): the transfer of
+  Linux, the transfer of the 13.5 driver over more words than a FIFO
+  holds, the interrupts, the chip select by a pin, the flash commands,
+  the snapshots.
+- `apple::pinctrl::tests::an_output_pin_tells_the_device_that_it_drives_each_change_of_its_level`.
+- `apple::tests::the_nor_flash_behind_the_spi_controller_holds_the_nvram_store`
+  (`vmlab-hv-vmm`): on the machine's bus, with chip select on pin 45,
+  the store is read at the offset that `reg` names, a program changes
+  it, a reset keeps it, and both devices are sections of a snapshot.
+- `apple::macos_tree::tests` and `apple::nvram::tests`: the fill of
+  `reg`, and the flash image.
+
+## The rows (HM4)
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| The mask rule, bit `2i + b` to bit `4i + b` | TR, 26,032 writes of one boot, all of one bit | a kernel that opens another bit: the write is dropped silently, as before D4 |
+| The masks are not locked | D | a guest that relies on a locked mask: none known |
+| The SPI controller's registers | T4 (Linux), T2 (m1n1) | none seen |
+| Status bit 1, the receive half | TR | a driver that waits for the bit on the transmit side alone |
+| Chip select on pin 45 | TR, and the tree's `function-spi_cs0` | a tree of another board with another pin: the flash never answers |
+| The identification of the flash | TR, a data sheet value | another macOS version that does not know the part |
+| The offset of the store, 0x70_0000 | ours, as the J293's node name | none: the driver takes it from `reg` |
+
+## Risks
+
+- **R1. A dropped write is still silent** (R1 of MC7a, smaller now): a
+  locked write outside the mask changes nothing and logs nothing.
+- **R2. The merge with #2782.** `card-2782` holds the commits of #2780
+  one by one, where `next` holds them squashed. A merge of the two
+  branches conflicts in `gxf.rs`, in `apple/cpu/tests.rs` and in this
+  file. In all three this branch's side is the one to keep for the
+  SPRR parts.
+- **R3. The log.** vmlab-hv's log stops at 64 MiB. A run with the SPI
+  controller's trace lines reaches that in 11 s of host time.
+- **R4. Linux guests of `j274`.** The controller and the flash are in
+  the map on the m1n1 path too. Our own tree does not name them, so a
+  Linux guest does not see them.
+
+## The runs
+
+All on helios, in `b2784`, the 13.5 boot set read in place from
+`b2756/set`, 8 GiB, 8 vCPUs, no NIC, the RAM disk root.
+
+| Run | Build | Result |
+|---|---|---|
+| `d1` | scratch (the constants of MC7a, the log of the masks), 60 s | the fit of D4 |
+| `r1` | real, D4 (`ed918f5a3`), 150 s | MS4 holds: the load line of the first program, 119 launchd lines, the restore daemon and `syslogd`, no panic, 84 AIC lines unmasked, vCPUs 0 to 3 run, no reset. 38 `IONVRAM` wait lines |
+| `n1`, `n2` | work build with the controller and the flash, chip select by `PIN` | two transfers and no more (Y14a); the accesses of pin 45 |
+| `n3` | chip select wired, the made-up identification | status and identification, then nothing (Y14b) |
+| nine short runs | scratch, the identification from the environment | two of eight data sheet identifications go on |
+| `n4` | the accepted identification, 150 s | 0 `IONVRAM` lines; three erase cycles with a timeout of 5 s at each long transfer (Y14c) |
+| `n5`, `n6` | work build with status bit 1 (the tree of `e963e8da5`), 30 s and 200 s | the driver reads, erases, programs and reads back the store. 0 `IONVRAM` lines, 40 NAND wait lines, no panic, 84 AIC lines, vCPUs 0 to 3 run |
+| `k2` | real (`e963e8da5`), a blank disk of 16 GiB on the ANS2, 240 s | 52 NAND wait lines; no access of `/arm-io/ans` or `sart-ans` (Y15) |
+| `m1` | merged scratch build, the blank disk, 240 s | the NAND wait ends; 200 launchd lines; the reboot request at about 83 s, 36 shutdown lines, the panic of Y16 at 114.8 s. 86 AIC lines unmasked, vCPUs 0 to 3 run (about 15 billion instructions on the first), no reset by the watchdog, no access of `/arm-io/smc` |
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work, on `64fb7ba15`. Both are
+checked again after the last commit, with the result in the card's
+report. No file was taken out of the boot set. The work folder `b2784`
+holds scripts, logs of our models, the blank disk and the builds, which
+are removed after the runs. No `vmlab-hv` of the work folder runs.
+
+What left helios: vmlab-hv's own log lines, counts, times, bit numbers,
+offsets in our flash, and names of flash commands. Slips, none in a
+commit:
+
+- **S1.** A search of the kernel log through the filter of #2775 with a
+  pattern that was too wide printed twelve lines of a time sync driver
+  into the session.
+- **S2.** The older tool `panic.py` printed the head of the panic text
+  of run `m1` into the session without a filter: the panic line, the
+  build and version lines, identifiers of the boot and addresses. The
+  tool was not used again.
+
+## Questions for the operator (MC7b)
+
+- **Q42. Y16.** The restart of the restore system panics because no
+  PMU driver registered a restart routine, and the kernel never touches
+  the SMC. An installed system restarts and shuts down the same way.
+  Recommended: a card for the SMC under Apple's driver, starting from
+  what #2782 found for the NVMe coprocessor (its S1: the nub of a
+  coprocessor has to say what iBoot says of one that it loaded).
+- **Q43. Why the restore daemon reboots** was not read from its lines.
+  It expects a host on USB (Q40). Recommended: no more work on B6a
+  beyond Y16.
+- **Q44. A store that survives.** Recommended: a file of the machine
+  for the flash when a guest needs a variable to survive a start of
+  vmlab-hv. Not before.
+
+## Sources read (MC7b)
+
+`MC6-REPORT.md` (MC7a) and `DESIGN.md` (H7, MU10) of this repo, the
+card and worklog of #2782, `gxf.rs`, `apple/trace_rows.rs`,
+`apple/nvram.rs`, `apple/macos_tree.rs`, `apple/pinctrl.rs`,
+`apple/i2c.rs`. T3, `xnu-8796.141.3`: `iokit/Kernel/IOPlatformExpert.cpp`
+(`registerNVRAMController`, `publishNVRAM`). T4, Linux:
+`drivers/spi/spi-apple.c` (the registers, the transfer),
+`drivers/pinctrl/pinctrl-apple-gpio.c` as the pin controller model
+names it. T2, m1n1: `proxyclient/m1n1/hw/spi.py` (the registers by
+name, bit 22 of the status). The data sheets' command set of serial NOR
+flashes and the identifications of eight parts. The J293's registry
+(connection `m1`): names of nodes, drivers and properties, and lengths.
+Nothing was copied.
+
+# MC7c: the SMC under Apple's driver and the restart routine (Y16): the nub of the SMC said that the coprocessor was not loaded; with two fills the SMC starts, the PMU driver registers the restart routine, and the restore system restarts the machine. One restart in five then hangs in the shutdown of the USB host driver (Y17, open)
+
+Card #2789. Base: `next` at `7527b12c9` (with #2782 and #2784). Card
+#2787 (MC12d) ran beside this card: nothing of the composer or of the
+APFS code is touched.
+
+By V6 and MD10 this section holds names, sizes, counts, offsets, key
+names and times. No Apple binary was disassembled or changed (MD2, MD3):
+what the drivers do is read from our models' own logs and from the
+kernel's log, described in our own words. No setting turns a check of
+the guest off (ST5).
+
+## The result in short
+
+- **H1. Y16a: why the kernel never touched `/arm-io/smc`.** The nub
+  `iop-smc-nub` of the file of the restore image has `pre-loaded` as 0
+  and no `running`. RTBuddy then does not start the coprocessor. iBoot
+  leaves both as 1. Two fills (V3aa) fix it: the kernel starts the
+  mailbox at about 8.7 s.
+- **H2. The SMC starts under Apple's driver with no change of the
+  protocol.** RTKit boots in Apple's order, endpoints 1, 2, 4 and 0x20
+  start, `INITIALIZE` is answered, and the kernel uses the shared buffer
+  in SRAM at the address of that answer. The model now says why it
+  refuses a message.
+- **H3. Y16 passes.** The PMU driver on the node `smc-pmu` below the nub
+  starts once the keys endpoint is there, asks for the info of `MBSE`
+  and registers the restart routine. At the restart of the restore
+  system the kernel writes `MBSE` = `rest` and then `MBSE` = `phra`, the
+  machine resets, and the boot runs again to the same point. No panic.
+- **H4. The last stop is Y17, open.** In 10 of 48 restarts the action
+  `phra` never comes: the shutdown of the USB host driver of one or of
+  both USB controllers does not end, and 30 s after the warning the
+  kernel panics with a halt and restart timeout. Then the watchdog
+  resets the machine, so the loop goes on after a panic.
+
+## The stops
+
+Times are host times of vmlab-hv. The kernel's time is within a second
+of them.
+
+| Stop | Time | What | Cause | Fix |
+|---|---|---|---|---|
+| Y16a | 8.7 s | the kernel touches no register of `/arm-io/smc` | `pre-loaded` = 0 and no `running` on `iop-smc-nub` | `23e14e046` (V3aa) |
+| Y16 | 110 to 125 s (the restart), 30 s after launchd starts the shutdown | the panic of MC7b in the restart path | no restart routine: the PMU driver below the SMC never started | gone with Y16a |
+| Y17 | the same time, in 10 of 48 restarts; the panic 30 s later | after `rest` the action never comes; the kernel says that the restart still waits on the USB host driver (2 lines for one controller, 4 for both), then panics: halt and restart timed out | see "Y17" | open: Q45 |
+
+## Y16a: the nub of the SMC (V3aa)
+
+- **The chain of drivers on the J293** (the registry, names only): the
+  ASC wrapper on `smc`, the nub, RTBuddy, an endpoint service, the keys
+  endpoint, an interface on `smc-pmu`, and the PMU driver on it.
+- **The tree.** `/arm-io/smc` has three `reg` entries and four
+  interrupts (400 to 403), with empty `clock-gates` and `power-gates`.
+  The nub of the file has 15 properties, among them `pre-loaded` (4
+  bytes, 0), `region-base` and `region-size`. On the J293 the nub has
+  `pre-loaded` and `running`, 4 bytes each with 1, and no segment: the
+  SMC runs its own firmware from before iBoot.
+- **The fill.** `pre-loaded` and `running` are written as 1 where the
+  tree has the nub (`Source::Running`). `region-base` and `region-size`
+  stay as the file has them: the driver starts with them.
+
+## The SMC under Apple's driver (K2, KX1)
+
+- **RTKit** (run `a1`): the client sends the power state `INIT`, answers
+  the hello, starts endpoints 1, 2 and 4 before it answers the first
+  page of the endpoint map, sends the buffer request of the crash log
+  back as it got it (so it takes the SMC's place in SRAM), sets the AP
+  power state, acknowledges a system log entry and starts endpoint 0x20
+  about 0.5 s later. The model needed no change for this order.
+- **The keys** (run `a1`, 40 s: 446 messages on endpoint 0x20). The
+  kernel asks for the info of about 60 keys. Answered: `NTAP` (written
+  as 1), `MBSE` (info, twice), `gP09`, `gP0d`, `gP0f` (info). Not there
+  and answered with the error (K2): keys of a battery, a charger, a lid
+  and a button (names that start with `B0`, `BC`, `CH`, `AC-`, and
+  `bHLD`, `MBSW`, `MESS` and others), which Linux's `macsmc-power` and
+  `macsmc-hid` name for laptops, and thirteen sensor keys (`mTPL`,
+  `Te3z`, `Ts5z`, `Ta1z`, seven `Tp?z`, `tGAM`, and the write of
+  `tGMD`) that a sensor driver asks for once each second for the whole
+  run. No open text gives these sensor keys a meaning for the Mac mini.
+- **GPIO commands that no open driver sends.** A write of command 0 with
+  a field in bits 23:16 on `gP0d`, the read of the interrupt mode
+  (command 6) on `gP08` and on `gPfa`, and the interrupt enable
+  (command 4) on `gP08`. `gpio-macsmc.c` names the three commands and
+  uses the read of the interrupt mode only to tell an input from an
+  output, where a failure means an output. All GPIOs of the model are
+  outputs, so the read fails as that text expects. All are refused with
+  a warning (KX1's third answer). No stop follows from them.
+- **The log.** A key that the SMC lacks is one line at the debug level
+  with the key's name. Every other refusal is a warning with its reason
+  (`Access`, `Size`, `Command`, `Message`) and the bytes written. The
+  answer is the same code for each, as before (mark D).
+- **At a panic** the kernel writes `MBSE` = `panb` and `MBSE` = `pane`.
+  The model keeps them and does nothing, as for every code that is not
+  an action.
+
+## Y16: the restart
+
+- **Who registers the routine.** The PMU driver below the SMC's nub. The
+  watchdog driver is the kernel's halt and restart handler and calls
+  that routine (the panic text of MC7b said so). With the SMC started
+  the PMU driver asks for the info of `MBSE` twice at about 9 s.
+- **The restart** (run `a2`, and 37 more restarts). In the shutdown
+  notification the kernel writes `MBSE` = `rest`. Then the NVMe driver
+  flushes, deletes its I/O queues and shuts the controller down (three
+  commands and the shutdown bits of `CC`). 80 to 300 ms after the
+  warning the kernel writes `MBSE` = `phra` through the mailbox, which
+  it polls here, and the model resets the machine.
+- **The boot after it** runs as the first: the seven other CPUs start
+  8 s after the reset, the ANS2 9 s after it, the SMC conversation is
+  the same, and the restore system asks for the next restart after the
+  same time. The NOR flash keeps the NVRAM store over the reset.
+
+## Y17: the shutdown of the USB host driver (open)
+
+- **What is seen.** In 10 of 48 restarts (runs `a4`, `g2`, `g5`, `m6`,
+  `m8`, `p2`, `p4`, `q1`, `v1`, `v3`) the warning `rest` is written, the
+  NVMe shutdown completes as in a good restart, and then nothing: all 8
+  vCPUs idle, the kernel's periodic work goes on, the SMC is polled.
+  After 4 s the power management root says that the restart still waits
+  on the USB host driver of the T8103. It happens at the first restart
+  as well as at a later one.
+- **Where the two cases part: at 13 s, not at the restart.** Each USB
+  controller is brought up once at boot (PHY, DART, xHCI reset and
+  setup, run, save of the registers, stop, PHY down: 145 accesses of
+  `usb-drd`, the same sequence in every run) and is not touched again,
+  also not at a good restart. In a controller that later hangs, the PHY
+  comes up a second time 20 ms after the first power-down, the DART is
+  set up again and the xHCI is reset and set up again (58 more accesses
+  of `usb-drd`), and the sequence ends after the read of the pipe
+  handler's mux control (+0xc of the block at +0x804000 of the
+  controller), where the first bring-up went on 100 ms later. The
+  controller then stays up until the restart, whose shutdown does not
+  end.
+- **A lead for the trigger.** In run `v3`, between the first power-down
+  of controller 0 and its second bring-up, the kernel handled AIC lines
+  850 and 851 (`apciec1` and its DART). In the good run `v2` it handled
+  none of the two in that window. So the order of the start of the
+  Thunderbolt PCIe controller and of the idle power-down of the USB
+  controller may be the race. Not followed further.
+- **Not the cause:** the SMC (it answers during the hang), the NVMe
+  shutdown (the same in both cases), a lost interrupt of the mailbox.
+- **What it needs** is K4 of the design (USB under Apple's driver: the
+  PHY, the pipe handler, the port controllers), which is not built.
+
+## The tests
+
+- `apple::macos_tree::tests::the_nub_of_the_smc_says_that_the_coprocessor_runs`
+  (`vmlab-hv-vmm`): the two fills over a file that says 0, no segment,
+  what the file has stays, a tree without the nub gets no node.
+- `apple::smc::tests::the_client_of_macos_boots_the_smc_and_restarts_the_machine`
+  (`vmlab-hv-devices`): RTKit in the order of run `a1`, `INITIALIZE`,
+  the error with the id for keys that a Mac mini lacks, the GPIO
+  commands that the SMC refuses, the info of `MBSE`, and `rest` then
+  `phra` as the reset.
+- The reset of the machine by `MBSE` on the machine's bus was a test
+  before this card
+  (`apple::tests::the_smc_resets_or_powers_off_the_machine_by_the_pmic_flag_on_the_spmi_bus`).
+
+## The rows (HM4)
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| `pre-loaded` and `running` = 1 on `iop-smc-nub` | TR (the trace), and the J293's registry for the sizes and the values | another macOS version that wants a segment or a region for the SMC |
+| `rest` then `phra` restarts | E (Linux's `macsmc-reboot.c`), TR (the kernel writes the same) | none seen |
+| Keys of a battery and a lid get the error | E (Linux names them for laptops), D that a Mac mini's SMC lacks each | a driver of the installed system that needs one of them |
+| The thirteen sensor keys get the error | D | the sensor driver logs a failure each second; a thermal policy of the installed system may want values |
+| GPIO commands 0, 4 and 6 refused | D | a driver that needs a pin of the SMC as an interrupt |
+
+## What the RAM disk system does now
+
+One boot, from run `a2` and `a4`: 88 AIC lines unmasked, vCPUs 0 to 3
+run (10, 4.4, 3.5 and 1.3 billion instructions in 150 s) and 4 to 7
+stay near idle (about 14 million each), the watchdog is written at boot
+only and resets nothing in a good restart. launchd starts the shutdown
+about 30 s before the restart. The system restarts in a loop, about
+every 110 s of host time with one run on the host: it expects a host on
+USB (Q40, Q43).
+
+## Risks
+
+- **R1. Y17.** One restart in five ends in a panic and a watchdog reset
+  in place of a clean reset. The loop goes on either way.
+- **R2. The counter is not reset.** After a reset of the machine the
+  kernel's time goes on from the time before the reset: the model's
+  counter does not start at 0 again as a real M1's does. No stop
+  follows from it here.
+- **R3. The power-off path is not run.** The restore system only
+  restarts. Linux powers off with `MBSE` = `off1` after it set the
+  PMIC's shutdown flag. Whether Apple's PMU driver does the same is not
+  seen.
+- **R4. An early panic under load.** In 1 of about 60 boots (run `n1`,
+  ten runs side by side on the host) the kernel panicked at 16 s, wrote
+  `panb` and `pane`, and the watchdog reset the machine. The panic text
+  was gone after the reset. Not seen again.
+- **R5. The SMC never notifies.** The kernel writes `NTAP` = 1. No
+  event of the SMC (a button, a lid, a sensor limit) reaches it.
+
+## The runs
+
+All on helios, in `b2789`, the 13.5 boot set read in place from
+`b2756/set`, 8 GiB, 8 vCPUs, no NIC, the RAM disk root, a blank disk of
+16 GiB on the ANS2 for each run. "Scratch" is the branch with log lines
+that are in no commit.
+
+| Run | Build | Result |
+|---|---|---|
+| `a1` | V3aa, 40 s | the SMC starts: 446 messages on endpoint 0x20, 439 errors for keys |
+| `a2` | V3aa, 150 s | the restart at 114 s: `rest`, `phra`, the reset, the second boot |
+| `a3` | V3aa and the new log, 25 s | the refused GPIO commands with their bytes |
+| `a4` | the same, 285 s | the first restart good, the second hangs: Y17, the panic 29 s after the warning |
+| `a5`, `h1`, `g1` to `g6` | scratch (NVMe lines), 240 s, up to six side by side | 11 good restarts, 2 hung (`g2`, `g5`); the NVMe shutdown is the same in both cases |
+| `k1` to `k6`, `m1` to `m8`, `p1` to `p6`, `q1` to `q6` | scratch (every device access after the warning, or of the USB range), 128 to 150 s | 21 good, 5 hung; no access of a USB controller after 60 s in either case |
+| `n1` to `n10` | scratch, ten side by side, 130 s | too slow for a restart; R4 |
+| `u1`, `v1` to `v6` | scratch (the USB range from the start), 60 and 150 s | 4 good, 2 hung (`v1` controller 1, `v3` controller 0); the second bring-up at 13 s |
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work, on `7527b12c9`. Both
+are checked again after the last commit, with the result in the card's
+report. No file was taken out of the boot set. The work folder `b2789`
+holds scripts, logs of our models and the builds. The runs, the blank
+disks and the builds are removed after the last run. No `vmlab-hv` of
+the work folder runs.
+
+What left helios: vmlab-hv's own log lines, counts, times, key names of
+the SMC protocol, addresses of the public map, and kernel log lines
+through the masks of #2775. Slips, none in a commit:
+
+- **S1.** The summary file `g-m1.txt` of card #2784, read at the start
+  of this card for its run script, printed the panic line of run `m1`
+  into the session.
+- **S2.** The tool that prints masked lines of the serial log printed
+  two lines of the restore daemon with a time of day. The mask did not
+  know that form.
+
+## Questions for the operator (MC7c)
+
+- **Q45. Y17.** One restart in five hangs in the shutdown of the USB
+  host driver, because a USB controller was brought up a second time at
+  13 s and stays up. Recommended: a card for the USB controllers under
+  Apple's driver (K4), starting from the lead above: the order of the
+  Thunderbolt PCIe controller's start and the USB controller's idle
+  power-down, and what the pipe handler's mux control is read for.
+- **Q46. The counter at a reset (R2).** Recommended: start the counter
+  at 0 at a reset of an `apple` machine, in a card of its own, with a
+  test, since a snapshot and the timers hang on it.
+- **Q47. The thirteen sensor keys.** Recommended: leave the error
+  answer until a stop of the installed system needs a value. A value of
+  ours would be marked D.
+
+## Sources read (MC7c)
+
+`MC6-REPORT.md` (MC7b, MC12c) and `DESIGN.md` (KX1, K2, K4) of this
+repo, `apple/smc.rs`, `apple/rtkit.rs`, `apple/asc.rs`, `apple/ans.rs`,
+`nvme/mod.rs`, `apple/cpu.rs`, `apple/pmgr.rs`, `apple/macos_tree.rs`.
+T4, Linux: `drivers/gpio/gpio-macsmc.c` of the Asahi tree (the command
+numbers, the fields of the configuration command, `get_direction`), and
+the sources that `smc.rs` names. T3, `xnu-8796.141.3`:
+`iokit/Kernel/IOPlatformExpert.cpp` (`PEHaltRestartInternal`: the
+timeout thread and its panic) and `iokit/Kernel/IOPMrootDomain.cpp`
+(`handlePlatformHaltRestart`), from memory of the published source. The
+xHCI specification for the register offsets of the access log. The
+J293's registry (connection `m1`): names of nodes, drivers and
+properties, lengths, and the values of five flags of 4 bytes on
+`iop-smc-nub`. Nothing was copied.
+
 # MC12d: the root authentication (S9) measured, a seal writer, and the chain behind it (card #2787)
 
 ## The result in short
