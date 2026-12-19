@@ -1856,6 +1856,28 @@ fn ethernet_nic(desc: &MachineDescription) -> Option<&Nic> {
     desc.nics.iter().find(|nic| nic.model == NicModel::Bcm57762)
 }
 
+/// Whether the port controller of type C port `port` says at power-on that
+/// a device is in the port.
+///
+/// On the m1n1 path it does for both ports, with or without a device
+/// behind the port's xHCI core: the seam of card Z13 (Linux reports a
+/// partner in each port), mark D there.
+///
+/// Under a macOS kernel collection it says what the port holds (phase
+/// macos-m1, MC7d): the USB network adapter of the description or, on
+/// port 0, the hub of the USB keyboard and the tablet. The type C driver
+/// of macOS takes a connection that the controller reports as a USB
+/// device to wait for, and gives the wait up 10 seconds later when none
+/// arrives at a root port. A real controller reports no plug for an empty
+/// port.
+fn typec_occupied(desc: &MachineDescription, port: usize) -> bool {
+    if !matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
+        return true;
+    }
+    usb_nics(desc).nth(port).is_some()
+        || (port == 0 && (desc.usb_keyboard || desc.tablet.is_some()))
+}
+
 /// The USB network adapter in each type C port (card Z14): the first USB
 /// NIC of the description in port 0, the second in port 1.
 fn usb_nics(desc: &MachineDescription) -> impl Iterator<Item = &Nic> {
@@ -3819,7 +3841,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         controller.set_irq(Aic::irq_line(&aic, map::I2C_IRQ + index));
         if index == 0 {
             for (hpm, address) in map::HPM.iter().enumerate() {
-                let mut device = Cd321x::new(format!("apple/hpm{hpm}"));
+                let id = format!("apple/hpm{hpm}");
+                let mut device = if typec_occupied(desc, hpm) {
+                    Cd321x::new(id)
+                } else {
+                    Cd321x::empty(id)
+                };
                 device.set_irq(Pinctrl::open_drain(&pinctrl_ap, map::HPM_PIN, hpm as u32));
                 let port = Arc::new(Mutex::new(device));
                 controller.attach(*address, port.clone());

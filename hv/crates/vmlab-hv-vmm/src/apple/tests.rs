@@ -2368,6 +2368,58 @@ fn the_nor_flash_behind_the_spi_controller_holds_the_nvram_store() {
     assert_eq!(command(&read, 1), [changed]);
 }
 
+/// Which type C ports' controllers say that a device is in the port (MC7d,
+/// Y17). On the m1n1 path both do, as card Z13 made them. Under a macOS
+/// kernel collection a port's controller says so only for what the
+/// description puts into the port: a USB network adapter, the first into
+/// port 0 and the second into port 1, or the hub of the USB keyboard and
+/// the tablet in port 0. The assembled machine of the m1n1 path has a
+/// device in both.
+#[test]
+fn a_port_controller_under_macos_reports_a_device_only_for_an_occupied_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let linux = description(dir.path());
+    assert!(typec_occupied(&linux, 0) && typec_occupied(&linux, 1));
+    let assembled = assemble(&linux).unwrap();
+    let registry = assembled.shared.snapshot_registry().unwrap();
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    for name in ["apple/hpm0", "apple/hpm1"] {
+        let (_, bytes) = sections.iter().find(|(id, _)| id == name).unwrap();
+        let state: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(state["attached"], true, "{name}");
+    }
+
+    // The files of a kernel collection are the user's: the rule reads the
+    // description alone.
+    let mut macos = linux.clone();
+    macos.boot = serde_json::from_value(serde_json::json!({
+        "kind": "apple_kernel_collection",
+        "kernelcache": dir.path().join("kernel"),
+        "trust_cache": dir.path().join("trust"),
+        "sep_firmware": dir.path().join("sep"),
+    }))
+    .unwrap();
+    assert!(!typec_occupied(&macos, 0) && !typec_occupied(&macos, 1));
+    let nic = |mac: &str| -> vmlab_hv_proto::machine::Nic {
+        serde_json::from_value(serde_json::json!({
+            "model": "lan7800", "mac": mac,
+            "attachment": {"kind": "stream", "socket": dir.path().join("s.sock")},
+        }))
+        .unwrap()
+    };
+    let mut one = macos.clone();
+    one.nics = vec![nic("52:54:00:12:34:57")];
+    assert!(typec_occupied(&one, 0) && !typec_occupied(&one, 1));
+    one.nics.push(nic("52:54:00:12:34:58"));
+    assert!(typec_occupied(&one, 0) && typec_occupied(&one, 1));
+    let mut input = macos.clone();
+    input.usb_keyboard = true;
+    assert!(typec_occupied(&input, 0) && !typec_occupied(&input, 1));
+}
+
 /// A reset of the machine starts its counter at 0 again (MC7d, Q46): the
 /// system counter of an M1 counts from the reset of the SoC, and a kernel
 /// that boots after a restart takes its time from it. The watchdog's sets
