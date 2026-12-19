@@ -753,6 +753,7 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
 /// `image`: the boot set of `set` into `work`, then the disk composed into
 /// `work`. The build's own check of the image against the manifest comes
 /// before ([`prepare`]); the made-up machine of the tests starts here.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_from(
     image: &Path,
     set: &[BootFile],
