@@ -1175,9 +1175,9 @@ mod p2 {
         /// the permissions of EL2 written, the lock bits set from EL2, GXF
         /// on, and then the permissions written again in GL2. A flat image
         /// of our own at EL2 with the MMU off, on each core type, under the
-        /// stop mode. The write from EL2 after the locks is dropped, the
-        /// one from GL2 is kept, and GL2 and EL2 read it. The values are
-        /// made up.
+        /// stop mode. The write from EL2 after the locks changes the open
+        /// field alone (`config::OPEN_EL1`, card #2780), the one from GL2 is
+        /// kept whole, and GL2 and EL2 read it. The values are made up.
         #[test]
         fn the_guarded_level_of_el2_writes_the_sprr_permissions_past_the_locks() {
             use vmlab_hv_tcg_aarch64::gxf::{
@@ -1193,7 +1193,7 @@ mod p2 {
                 msr(SPRR_CONFIG_EL1.into(), 6),
                 msr(GXF_CONFIG_EL1.into(), 4),
                 msr(GXF_ENTER_EL1.into(), 5),
-                // Locked for EL2: this write is dropped.
+                // Locked for EL2: this write changes the open field only.
                 msr(SPRR_PERM_EL1.into(), 7),
                 CLEAR,
                 mrs(1, SPRR_PERM_EL1.into()),
@@ -1248,9 +1248,11 @@ mod p2 {
                         u64::from_le_bytes(bytes[at + n * 8..at + n * 8 + 8].try_into().unwrap())
                     })
                     .collect();
-                // The first value after the dropped write of EL2, the
+                // The first value after the locked write of EL2, the
                 // second in GL2 and again at EL2 after `gexit`.
-                assert_eq!(results, [PATTERN, SECOND, SECOND], "core {id}");
+                let locked = PATTERN & !config::OPEN_EL1 | SECOND & config::OPEN_EL1;
+                assert_ne!(locked, PATTERN);
+                assert_eq!(results, [locked, SECOND, SECOND], "core {id}");
                 assert_eq!((cpu.gxf_entries, cpu.gxf_exits), (1, 1), "core {id}");
                 assert_eq!(cpu.state.context.el, 2, "core {id}");
                 let seen = lines.lock().clone();
@@ -1629,9 +1631,30 @@ fn the_counter_alias_reads_the_machine_counter_with_the_virtual_offset() {
         m1.register(0, &el1, CNTVCT_ALIAS, None),
         Some(0x10u64.wrapping_sub(0x1000))
     );
-    // Read-only, and not at EL0.
+    // Read-only, and not at EL0 while the kernel has not opened the
+    // virtual counter to EL0.
     assert_eq!(m1.register(0, &el2, CNTVCT_ALIAS, Some(5)), None);
     assert_eq!(m1.register(0, &el0, CNTVCT_ALIAS, None), None);
+    // With EL0VCTEN (card #2780, stop Y11) a program reads it: with the
+    // offset behind under EL1's kernel (CNTKCTL_EL1), the whole count
+    // under a kernel at EL2 (TGE: CNTHCTL_EL2, which has the bit at
+    // the same place with E2H). The bit of the physical counter alone opens nothing, and
+    // nothing lets EL0 write.
+    let mut open = el0.clone();
+    open.system.regs[reg::CNTKCTL_EL1] = 1 << 0;
+    assert_eq!(m1.register(0, &open, CNTVCT_ALIAS, None), None);
+    open.system.regs[reg::CNTKCTL_EL1] = 1 << 1;
+    assert_eq!(
+        m1.register(0, &open, CNTVCT_ALIAS, None),
+        Some(0x10u64.wrapping_sub(0x1000))
+    );
+    assert_eq!(m1.register(0, &open, CNTVCT_ALIAS, Some(5)), None);
+    let mut host = el0.clone();
+    host.system.regs[reg::HCR_EL2] |=
+        vmlab_hv_tcg_aarch64::sysreg::HCR_TGE | vmlab_hv_tcg_aarch64::sysreg::HCR_E2H;
+    assert_eq!(m1.register(0, &host, CNTVCT_ALIAS, None), None);
+    host.system.regs[reg::CNTHCTL_EL2] = 1 << 1;
+    assert_eq!(m1.register(0, &host, CNTVCT_ALIAS, None), Some(0x10));
     // A read before any write is no stop: its value is not a reset value.
     assert!(lines.lock().is_empty(), "{:?}", lines.lock());
     // Not a register of the CPU of the bring-up.
