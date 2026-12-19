@@ -26,6 +26,8 @@
 //! controller that `/chosen/lock-regs` describes.
 //! Card #2723 (macos-m1 MC6i, Q14 = O1) brings the SEP's block: the mailbox
 //! and a boot ROM endpoint that answers one request.
+//! Card #2784 (macos-m1 MC7b) brings the SPI controller of the NOR flash
+//! and the flash, which holds the NVRAM store.
 //!
 //! Sources (DESIGN.md "Sources"): W2, m1n1 up to v1.9.9 (MIT), read for
 //! what the stage after our boot stage reads and writes; W4, the Linux
@@ -55,6 +57,7 @@ pub mod rtkit;
 pub mod sart;
 pub mod sep;
 pub mod smc;
+pub mod spi;
 pub mod spmi;
 pub mod uart;
 pub mod wdt;
