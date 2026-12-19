@@ -606,7 +606,7 @@ are all in the first 10 to 40 s of host time of each boot.
 
 | Stop | What stopped, and where | Fix (commit subject) | Test |
 |---|---|---|---|
-| D1 | `RTBuddy(DCP)` firmware load: the nub does not say that iBoot loaded its firmware, a REQUIRE fails | V3ab: `iop-dcp-nub` and `iop-dcpext-nub` take pre-loaded, running, segment-names and segment-ranges of a firmware the boot stage keeps in IbootMemory (`DCP_FIRMWARE_PAGES`) | `the_nubs_of_the_display_coprocessors_say_that_their_firmware_is_loaded` |
+| D1 | `RTBuddy(DCP)` firmware load: the nub does not say that iBoot loaded its firmware, a REQUIRE fails | V3ac: `iop-dcp-nub` and `iop-dcpext-nub` take pre-loaded, running, segment-names and segment-ranges of a firmware the boot stage keeps in IbootMemory (`DCP_FIRMWARE_PAGES`) | `the_nubs_of_the_display_coprocessors_say_that_their_firmware_is_loaded` |
 | D2 | dart-dcpext: a panic on an unexpected remap of the streams | The DART takes the remap that its node's `remap` names, at every power-on (`Dart::set_boot_remaps`, `apple::dart_remaps`) | `a_boot_remap_is_in_the_remap_registers_at_every_power_on`, `the_remap_of_a_display_dart_node_is_in_its_remap_registers` |
 | D3 | `RTBuddy(DCPEXT)` managed state: no answer in 20 s | Both DCPs run, parked, at the handover of a kernel collection, and answer the wake with HELLO (`Asc::running_at_handover`) | `a_dcp_that_runs_at_the_handover_answers_the_wake_with_hello` |
 | D4 | `RTBuddy(DCPEXT)`: the DART gives a DVA of 0 | The boot tables of stream 0 of dart-dcp and dart-dcpext map the firmware's code and data pages from bus address 0 | `the_display_darts_hold_the_tables_that_the_tree_names` (extended) |

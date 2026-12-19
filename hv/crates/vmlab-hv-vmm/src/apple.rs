@@ -466,6 +466,15 @@ pub mod map {
     pub const SMC: u64 = 0x2_3e40_0000;
     pub const SMC_IRQ: usize = 400;
     pub const SMC_SRAM: u64 = 0x2_3fe0_0000;
+    /// The power manager's coprocessor (card #2802, GPU YC3, stop G1):
+    /// its ASC at the first `reg` of `/arm-io/pmp` in the J274's tree of
+    /// 13.5, with its mailbox at +0x8000, on AIC IRQs 511 to 514. The tree
+    /// lists the four as 512, 511, 514, 513; the 13.5 kernel boots RTKit
+    /// with them in a row from the lowest, in the mailbox's order of
+    /// `mailbox.rs`, and polls the receive control without end with them
+    /// in the tree's order (mark TR). Only under a macOS kernel collection.
+    pub const PMP: u64 = 0x2_3bc0_0000;
+    pub const PMP_MBOX_IRQ: usize = 511;
     /// The ANS2 of card Z11 (K5): the ASC of its coprocessor
     /// (`nvme@27bcc0000`'s `ans`, with `mbox@277408000` at +0x8000), its
     /// NVMe block, and their interrupts: the four of the mailbox and the
@@ -1119,7 +1128,7 @@ pub const GPU_FIRMWARE_PAGES: u64 = 19;
 pub const ANS_FIRMWARE_PAGES: [u64; 3] = [1, 2, 4];
 
 /// The pages of the code segment and the data segment of each display
-/// coprocessor's firmware that the fills of V3ab name (card #2804, YC7 of
+/// coprocessor's firmware that the fills of V3ac name (card #2804, YC7 of
 /// MC16): numbers of ours. The nubs have no region. No Apple firmware
 /// runs (KX2), so each is reserved and zeros.
 pub const DCP_FIRMWARE_PAGES: [u64; 2] = [1, 2];
@@ -1144,7 +1153,7 @@ pub const DCP_FIRMWARE_PAGES: [u64; 2] = [1, 2];
 /// - the two segments and the nub's region of the NVMe coprocessor (V3z),
 ///   zeros and in no entry of `pmap-io-ranges`;
 /// - the two segments of the DCP's firmware and then of the second DCP's
-///   (V3ab), zeros and in no entry of `pmap-io-ranges`.
+///   (V3ac), zeros and in no entry of `pmap-io-ranges`.
 ///
 /// The sizes and the order of the entries are read on the J293. Every
 /// address is ours.
@@ -1164,7 +1173,7 @@ pub struct IbootMemory {
     pub gpu_firmware: (u64, u64),
     /// The memory of the NVMe coprocessor's firmware (V3z).
     pub ans_firmware: macos_tree::LoadedFirmware,
-    /// The memory of the firmware of the DCP and of the second DCP (V3ab):
+    /// The memory of the firmware of the DCP and of the second DCP (V3ac):
     /// two segments each, and no region.
     pub dcp_firmware: [macos_tree::LoadedFirmware; 2],
 }
@@ -1348,7 +1357,7 @@ impl IbootMemory {
     /// The entries of the second table of the stream 0 of `dart-dcp` and
     /// of `dart-dcpext` that map the firmware of their DCP (card #2804,
     /// YC7 of MC16): each page of the code segment and then of the data
-    /// segment from bus address 0 on, where `segment-ranges` of V3ab puts
+    /// segment from bus address 0 on, where `segment-ranges` of V3ac puts
     /// them in the coprocessor's space. Each is the address of the entry
     /// and the page that it maps. iBoot maps a firmware that it loaded in
     /// the coprocessor's DART (T2: m1n1 gives the DCP's segments to Linux
@@ -2931,6 +2940,12 @@ pub fn model_map(desc: &MachineDescription) -> Vec<macos_tree::Expect> {
             &[],
         ));
     }
+    if matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
+        // The PMP's ASC and its mailbox's four interrupts (card #2802).
+        let mut pmp = node("/arm-io/pmp".into(), &[(0, map::PMP)], &[]);
+        pmp.among.extend(among(map::PMP_MBOX_IRQ, 4));
+        expects.push(pmp);
+    }
     if desc.disks.iter().any(|disk| disk.bus == DiskBus::AppleNvme) {
         // m1n1 reads the ASC at the first `reg` of `ans` and the NVMe
         // block at its fourth (`src/nvme.c`), and the SART at the first of
@@ -3396,7 +3411,7 @@ fn display_parts(
     let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved)
         .leading_with(lead.clone());
     // Under a macOS kernel collection iBoot leaves both DCPs running
-    // (card #2804, V3ab).
+    // (card #2804, V3ac).
     if iboot.is_some() {
         dcp = dcp.running_at_handover();
     }
@@ -4573,6 +4588,23 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let smc = Arc::new(Mutex::new(smc));
     place(map::SMC, asc::SIZE, smc.clone())?;
     files.push(smc.clone());
+    // The power manager's coprocessor under a macOS kernel collection
+    // (card #2802, GPU YC3, stop G1): the 13.5 kernel's power manager
+    // driver waits for it before it serves the GPU's driver. RTKit's
+    // buffers sit behind `dart-pmp`, which the model does not walk, so
+    // the coprocessor writes none of them (its system log is lost).
+    if matches!(desc.boot, Boot::AppleKernelCollection { .. }) {
+        let mut pmp = Asc::pmp(
+            format!("apple/pmp@{:x}", map::PMP),
+            Arc::new(|_, _: &[u8]| false),
+        );
+        pmp.mailbox().set_irqs(std::array::from_fn(|n| {
+            Aic::irq_line(&aic, map::PMP_MBOX_IRQ + n)
+        }));
+        let pmp = Arc::new(Mutex::new(pmp));
+        place(map::PMP, asc::SIZE, pmp.clone())?;
+        files.push(pmp);
+    }
     // The ANS2 with its SART (card Z11, K4 and K5), when a disk is its
     // namespace. The SART comes first among the files: the coprocessor's
     // DMA asks it.

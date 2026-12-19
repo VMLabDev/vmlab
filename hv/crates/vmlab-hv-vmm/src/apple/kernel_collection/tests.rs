@@ -836,7 +836,7 @@ fn the_display_darts_hold_the_tables_that_the_tree_names() {
         at += size;
     }
     // The two segments of the DCP's firmware and then of the second
-    // DCP's (V3ab, card #2804): 1 and 2 pages of ours each, and no region.
+    // DCP's (V3ac, card #2804): 1 and 2 pages of ours each, and no region.
     for dcp in iboot.dcp_firmware {
         for ((address, size), pages) in [dcp.code, dcp.data].into_iter().zip([1, 2]) {
             assert_eq!((address, size), (at, pages * PAGE));
@@ -995,7 +995,7 @@ fn the_display_darts_hold_the_tables_that_the_tree_names() {
         assert_eq!(read32(base + dart::reg::CONFIG) & dart::CONFIG_LOCK, 0);
         // The first table points at the second for bus address 0. On the
         // stream of a DCP the second maps the three pages of its firmware
-        // from bus address 0 (V3ab, card #2804). Every other entry of the
+        // from bus address 0 (V3ac, card #2804). Every other entry of the
         // region is 0.
         assert_eq!(ram64(*start), dart::pte(start + PAGE));
         let firmware = match (*base, *stream) {
@@ -1440,4 +1440,53 @@ fn the_dcp_runs_at_the_handover_and_writes_through_the_tables_as_they_are() {
         "{entry:x?}"
     );
     assert_eq!(read32(map::DCP_DART + dart::reg::ERROR), 0, "no fault");
+}
+
+/// Card #2802 (GPU YC3, stop G1): under a kernel collection the power
+/// manager's coprocessor is at the first `reg` of `/arm-io/pmp`, V4 checks
+/// the node with the four lines of its mailbox, its CPU waits for the
+/// kernel's start and its HELLO raises the line of a received message,
+/// the fourth of the four from the lowest (`mailbox::IRQ_RECV_NOT_EMPTY`).
+/// The m1n1 path has no PMP.
+#[test]
+fn the_pmp_is_in_the_map_of_a_kernel_collection_and_starts_on_the_kernels_word() {
+    use vmlab_hv_devices::apple::{aic, asc, mailbox};
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let expect = super::super::model_map(&desc)
+        .into_iter()
+        .find(|expect| expect.path == "/arm-io/pmp")
+        .expect("V4 checks the node");
+    assert_eq!(expect.regs, [(0, map::PMP)]);
+    assert_eq!(expect.among, [511, 512, 513, 514]);
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let hw =
+        |irq: usize| read32(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64) >> (irq % 32) & 1;
+    assert_eq!(
+        read32(map::PMP + asc::CPU_CTRL),
+        0,
+        "stopped until the kernel starts it"
+    );
+    let recv = map::PMP_MBOX_IRQ + mailbox::IRQ_RECV_NOT_EMPTY;
+    assert_eq!(hw(recv), 0);
+    bus.write(map::PMP + asc::CPU_CTRL, &asc::CPU_CTRL_START.to_le_bytes());
+    assert_eq!(hw(recv), 1, "the HELLO waits in I2A");
+
+    // The m1n1 path: no PMP in the map.
+    let mut linux = desc.clone();
+    linux.boot = serde_json::from_value(serde_json::json!({
+        "kind": "kernel", "kernel": dir.path().join("kernelcache"), "initrd": null, "cmdline": ""
+    }))
+    .unwrap();
+    assert!(
+        super::super::model_map(&linux)
+            .iter()
+            .all(|expect| expect.path != "/arm-io/pmp")
+    );
 }

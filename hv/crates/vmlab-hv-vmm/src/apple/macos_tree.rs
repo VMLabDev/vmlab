@@ -251,12 +251,12 @@ pub enum Source {
     SegmentRanges,
     /// V3y: [`STREAM_ID_COUNT`], a 32-bit integer.
     StreamIdCount,
-    /// V3z, V3ab: 1 as a 32-bit integer, where the machine has the
+    /// V3z, V3ac: 1 as a 32-bit integer, where the machine has the
     /// coprocessor ([`Inputs::loaded`]).
     Loaded(Iop),
-    /// V3z, V3ab: [`SEGMENT_NAMES`], where the machine has the coprocessor.
+    /// V3z, V3ac: [`SEGMENT_NAMES`], where the machine has the coprocessor.
     LoadedSegmentNames(Iop),
-    /// V3z, V3ab: the two entries of `segment-ranges` of the coprocessor's
+    /// V3z, V3ac: the two entries of `segment-ranges` of the coprocessor's
     /// segments, from address 0 of its own space.
     LoadedSegmentRanges(Iop),
     /// V3z: the base (`false`) or the size (`true`) of the nub's region,
@@ -917,7 +917,16 @@ pub const FILLS: &[Fill] = &[
     // the coprocessor's mailbox (stop Y16a of MC7c).
     row("V3aa", SMC_NUB, "pre-loaded", Always, Source::Running),
     row("V3aa", SMC_NUB, "running", Always, Source::Running),
-    // V3ab: the nubs of the two display coprocessors as iBoot leaves
+    // V3ab: the nub of the power manager's coprocessor as iBoot leaves
+    // a coprocessor whose firmware it loaded (card #2802, GPU YC3, stop
+    // G1). The file of the J274 has neither flag. Without `pre-loaded`
+    // RTBuddy never starts the PMP, and the power manager driver keeps its
+    // clients, the GPU's driver among them, waiting for the whole boot.
+    // With `pre-loaded` RTBuddy starts the CPU and boots RTKit; with
+    // `running` as well it waits for a message of the coprocessor that no
+    // text names, and panics. Ours, marked TR: the J293 was not read.
+    row("V3ab", PMP_NUB, "pre-loaded", Always, Source::Running),
+    // V3ac: the nubs of the two display coprocessors as iBoot leaves
     // them (card #2804, YC7 of MC16). iBoot loads the DCP's firmware as it
     // loads the NVMe coprocessor's (T2: m1n1 reserves the DCP's firmware
     // from `segment-ranges` of the nub, YB6 of MS6-REPORT.md), so the nub
@@ -928,50 +937,50 @@ pub const FILLS: &[Fill] = &[
     // names rest on the J293's nub of the ANS2, the sizes and every
     // address are ours ([`Inputs::dcp_firmware`]).
     row(
-        "V3ab",
+        "V3ac",
         DCP_NUB,
         "pre-loaded",
         Always,
         Source::Loaded(Iop::Dcp),
     ),
-    row("V3ab", DCP_NUB, "running", Always, Source::Loaded(Iop::Dcp)),
+    row("V3ac", DCP_NUB, "running", Always, Source::Loaded(Iop::Dcp)),
     row(
-        "V3ab",
+        "V3ac",
         DCP_NUB,
         SEGMENT_NAMES_NAME,
         Always,
         Source::LoadedSegmentNames(Iop::Dcp),
     ),
     row(
-        "V3ab",
+        "V3ac",
         DCP_NUB,
         SEGMENT_RANGES_NAME,
         Always,
         Source::LoadedSegmentRanges(Iop::Dcp),
     ),
     row(
-        "V3ab",
+        "V3ac",
         DCPEXT_NUB,
         "pre-loaded",
         Always,
         Source::Loaded(Iop::Dcpext),
     ),
     row(
-        "V3ab",
+        "V3ac",
         DCPEXT_NUB,
         "running",
         Always,
         Source::Loaded(Iop::Dcpext),
     ),
     row(
-        "V3ab",
+        "V3ac",
         DCPEXT_NUB,
         SEGMENT_NAMES_NAME,
         Always,
         Source::LoadedSegmentNames(Iop::Dcpext),
     ),
     row(
-        "V3ab",
+        "V3ac",
         DCPEXT_NUB,
         SEGMENT_RANGES_NAME,
         Always,
@@ -1084,25 +1093,27 @@ pub fn segment_ranges(code: (u64, u64), data: (u64, u64)) -> Option<Vec<u8>> {
 
 /// The node of the SMC's nub (V3aa).
 pub const SMC_NUB: &str = "/arm-io/smc/iop-smc-nub";
+/// The nub of the power manager's coprocessor (V3ab, card #2802).
+pub const PMP_NUB: &str = "/arm-io/pmp/iop-pmp-nub";
 
-/// The node of the DCP's nub (V3ab).
+/// The node of the DCP's nub (V3ac).
 pub const DCP_NUB: &str = "/arm-io/dcp/iop-dcp-nub";
 
-/// The node of the second DCP's nub (V3ab).
+/// The node of the second DCP's nub (V3ac).
 pub const DCPEXT_NUB: &str = "/arm-io/dcpext/iop-dcpext-nub";
 
 /// The node of the NVMe coprocessor's nub (V3z).
 pub const ANS_NUB: &str = "/arm-io/ans/iop-ans-nub";
 
 /// A coprocessor whose nub says that iBoot loaded its firmware (V3z,
-/// V3ab).
+/// V3ac).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Iop {
     /// The NVMe coprocessor (V3z).
     Ans,
-    /// The DCP (V3ab).
+    /// The DCP (V3ac).
     Dcp,
-    /// The second DCP, `dcpext` (V3ab).
+    /// The second DCP, `dcpext` (V3ac).
     Dcpext,
 }
 
@@ -1500,7 +1511,7 @@ pub struct Inputs<'a> {
     /// has the ANS2 (V3z).
     pub ans_firmware: Option<LoadedFirmware>,
     /// The memory of the firmware of the DCP and of the second DCP, in
-    /// that order (V3ab); `None` where the machine has none.
+    /// that order (V3ac); `None` where the machine has none.
     pub dcp_firmware: Option<[LoadedFirmware; 2]>,
     /// The identifier of the system volume on the machine's `apple_nvme`
     /// disk, read from the disk at each start and kept nowhere; `None`
@@ -2312,6 +2323,14 @@ pub mod testing {
         let arm_io = arm_io
             .with(apcie(map::APCIE_CONFIG))
             .with(device_regs("smc", &SMC_REGS, &smc_irqs))
+            // The power manager's coprocessor (card #2802): its mailbox's
+            // lines in the order of the J274's file, a second made-up
+            // `reg` entry.
+            .with(device_regs(
+                "pmp",
+                &[map::PMP, 0x2_3bc6_0000],
+                &[512, 511, 514, 513],
+            ))
             .with(device("made-up0", ABSENT, &[]).bytes("calibration-blob", &placeholder(12)));
         let memory_map = Node::new("memory-map")
             .bytes("DeviceTree", &placeholder(16))

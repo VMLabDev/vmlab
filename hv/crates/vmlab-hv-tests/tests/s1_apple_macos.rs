@@ -262,7 +262,7 @@ fn the_test_kernel_finds_the_boot_arguments_the_level_and_the_memory_map_of_l2()
     // segment of the GPU coprocessor's firmware (V3x: 19 pages) and for
     // the segments and the region of the NVMe coprocessor (V3z: 1, 2 and
     // 4 pages) and for the two segments of each display coprocessor's
-    // firmware (V3ab: 1 and 2 pages, twice).
+    // firmware (V3ac: 1 and 2 pages, twice).
     let panic = panic_base(MEMORY).unwrap();
     assert_eq!(panic + PANIC_SIZE, framebuffer_base(MEMORY).unwrap());
     let iboot = IbootMemory::of(MEMORY).unwrap();

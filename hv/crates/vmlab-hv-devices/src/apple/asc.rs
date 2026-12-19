@@ -40,6 +40,12 @@
 //! coprocessor's; m1n1 puts the DCP to sleep and stops it again before it
 //! starts Linux.
 //!
+//! Card #2802 (phase macos-m1, GPU YC3) builds the PMP, the power
+//! manager's coprocessor (`pmp.rs`): its function is the conversation of
+//! its firmware on endpoint 0x20, which it opens with `Startup` when the
+//! AP starts the endpoint. Its CPU is stopped until the kernel's RTBuddy
+//! starts it, as iBoot leaves a coprocessor whose firmware it loaded.
+//!
 //! The coprocessor reads A2I as soon as the AP writes it, and puts its
 //! answers into I2A as room allows: so a message of the AP is answered in
 //! the write that sends it. While its CPU is stopped A2I fills up.
@@ -48,6 +54,7 @@ use crate::apple::afk::{Afk, AfkState, Service};
 use crate::apple::agx::{self, Firmware, FirmwareState};
 use crate::apple::iomfb::{self, DmaRead, Iomfb, IomfbState};
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
+use crate::apple::pmp::{self, Pmp, PmpState};
 use crate::apple::rtkit::{Buffers, Dma, Rtkit, RtkitState};
 use crate::apple::smc::{self, Smc, SmcState};
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
@@ -100,6 +107,9 @@ struct State {
     /// coprocessor, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     afk_endpoints: Vec<u8>,
+    /// The PMP's conversation, on the PMP (card #2802).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pmp: Option<PmpState>,
 }
 
 /// What the coprocessor does on its application endpoints.
@@ -113,6 +123,8 @@ enum Function {
     /// The DCP: IOMFB on its endpoint (card Z25), and nothing on the
     /// others yet.
     Dcp(Box<Iomfb>),
+    /// The PMP's firmware on endpoint 0x20 (card #2802).
+    Pmp(Pmp),
 }
 
 /// An ASC with its coprocessor.
@@ -177,6 +189,18 @@ impl Asc {
         asc.rtkit.park();
         asc.epoch = asc.rtkit.epoch();
         asc
+    }
+
+    /// The PMP (card #2802): its firmware on endpoint 0x20 (`pmp.rs`),
+    /// its RTKit's buffers through `dma`. Its CPU is stopped until the AP
+    /// starts it.
+    pub fn pmp(id: impl Into<String>, dma: Dma) -> Self {
+        let id = id.into();
+        let rtkit = Rtkit::new(id.clone(), &[pmp::ENDPOINT], dma).labelled("the PMP");
+        Self {
+            function: Function::Pmp(Pmp::new(id.clone())),
+            ..Self::new(id, rtkit)
+        }
     }
 
     /// The GPU's ASC (card GZ2): its firmware on the endpoints 0x20 and
@@ -283,7 +307,7 @@ impl Asc {
     /// MC16): its CPU is started and RTKit parked in `QUIESCED`, as the
     /// SMC's, at the start of the machine and after every reset. Under a
     /// macOS kernel collection iBoot leaves the DCP's firmware loaded and
-    /// running, and the nub says so (V3ab); RTBuddy of the 13.5 kernel
+    /// running, and the nub says so (V3ac); RTBuddy of the 13.5 kernel
     /// then starts no CPU, sends the wake and waits for the answer (a
     /// trace: "not started?" after 20 s without it). For a DCP only.
     pub fn running_at_handover(mut self) -> Self {
@@ -456,8 +480,12 @@ impl Asc {
                     Function::Dcp(_) => {
                         log::debug!("{}: endpoint {ep:#x}: {msg:#x}, no answer", self.id);
                     }
+                    Function::Pmp(pmp) => pmp.receive(&mut self.rtkit, msg),
                 }
             }
+        }
+        if let Function::Pmp(pmp) = &mut self.function {
+            pmp.poll(&mut self.rtkit);
         }
         while self.mailbox.i2a_room() {
             let Some((ep, msg0)) = self.rtkit.take() else {
@@ -545,8 +573,8 @@ impl BusDevice for Asc {
     }
 }
 
-/// The test coprocessor and the DCP stop, the DCP forgetting IOMFB and AFK. The SMC, and a DCP that runs when the
-/// boot hands over, start again, parked, as at the start of the machine.
+/// The test coprocessor, the DCP and the PMP stop, the DCP forgetting IOMFB and AFK. The SMC, and a DCP that runs
+/// when the boot hands over, start again, parked, as at the start of the machine.
 impl Resettable for Asc {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.mailbox.clear();
@@ -575,6 +603,11 @@ impl Resettable for Asc {
                 self.cpu_ctrl = CPU_CTRL_START;
                 smc.reset();
                 self.rtkit.park();
+            }
+            Function::Pmp(pmp) => {
+                self.cpu_ctrl = 0;
+                pmp.restore(PmpState::default());
+                self.rtkit.stop();
             }
         }
         Ok(())
@@ -609,6 +642,10 @@ impl Snapshot for Asc {
                 },
                 afk: self.afk.iter().map(Afk::save).collect(),
                 afk_endpoints: self.afk.iter().map(Afk::endpoint).collect(),
+                pmp: match &self.function {
+                    Function::Pmp(pmp) => Some(pmp.save()),
+                    _ => None,
+                },
             },
         )
     }
@@ -653,7 +690,22 @@ impl Snapshot for Asc {
         self.mailbox.restore(state.mailbox);
         self.rtkit.restore(state.rtkit);
         self.epoch = self.rtkit.epoch();
+        if let Function::Pmp(pmp) = &mut self.function {
+            if state.smc.is_some() || state.agx.is_some() || state.iomfb.is_some() {
+                return Err(DeviceError::State(format!(
+                    "{}: the section is of another coprocessor",
+                    self.id
+                )));
+            }
+            pmp.restore(state.pmp.unwrap_or_default());
+        } else if state.pmp.is_some() {
+            return Err(DeviceError::State(format!(
+                "{}: the section is of another coprocessor",
+                self.id
+            )));
+        }
         match (&mut self.function, state.smc, state.agx, state.iomfb) {
+            (Function::Pmp(_), None, None, None) => {}
             (Function::Smc(smc), Some(state), None, None) => smc.restore(state),
             (Function::Agx(firmware), None, Some(state), None) => firmware.restore(state),
             // A section of the DCP from before card Z25 has no IOMFB: it

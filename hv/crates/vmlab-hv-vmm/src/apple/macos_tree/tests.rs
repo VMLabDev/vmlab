@@ -625,6 +625,7 @@ fn every_row_of_the_table_is_a_class_of_v3() {
     let expected: BTreeSet<&str> = [
         "V3a", "V3b", "V3c", "V3d", "V3e", "V3f", "V3g", "V3i", "V3j", "V3l", "V3n", "V3o", "V3p",
         "V3q", "V3r", "V3s", "V3t", "V3u", "V3v", "V3w", "V3x", "V3y", "V3z", "V3aa", "V3ab",
+        "V3ac",
     ]
     .into_iter()
     .collect();
@@ -2056,6 +2057,36 @@ fn the_nub_of_the_smc_says_that_the_coprocessor_runs() {
     assert!(filled.tree.at(SMC_NUB).is_none());
 }
 
+/// Card #2802 (GPU YC3, stop G1), V3ab: the nub of the power manager's
+/// coprocessor says that its firmware is loaded, and not that it runs, so
+/// that RTBuddy starts its CPU. What the file has stays.
+#[test]
+fn the_nub_of_the_pmp_says_that_its_firmware_is_loaded() {
+    let mut tree = made_up_tree();
+    let nub = Node::new("iop-pmp-nub").bytes("region-size", &[0x22; 8]);
+    // The made-up tree has the PMP's node, without a nub.
+    let pmp = tree.root.at_mut("/arm-io/pmp").unwrap();
+    pmp.children.push(nub);
+    let filled = fill(&tree, &inputs()).unwrap();
+    let nub = filled.tree.at(PMP_NUB).unwrap();
+    assert_eq!(
+        property(&filled.tree, PMP_NUB, "pre-loaded"),
+        1u32.to_le_bytes()
+    );
+    assert!(nub.property("running").is_none());
+    assert_eq!(property(&filled.tree, PMP_NUB, "region-size"), [0x22; 8]);
+    let classes: Vec<_> = filled
+        .written
+        .iter()
+        .filter(|(_, _, class)| *class == "V3ab")
+        .collect();
+    assert_eq!(classes.len(), 1);
+
+    // A tree without the nub gets no node.
+    let filled = fill(&made_up_tree(), &inputs()).unwrap();
+    assert!(filled.tree.at(PMP_NUB).is_none());
+}
+
 #[test]
 fn the_nub_of_the_nvme_coprocessor_says_that_its_firmware_is_loaded() {
     let mut tree = made_up_tree();
@@ -2123,7 +2154,7 @@ fn the_nub_of_the_nvme_coprocessor_says_that_its_firmware_is_loaded() {
     assert!(filled.tree.at(ANS_NUB).is_none());
 }
 
-/// V3ab (card #2804, YC7 of MC16): the nubs of the two display
+/// V3ac (card #2804, YC7 of MC16): the nubs of the two display
 /// coprocessors say that iBoot loaded each one's firmware and that it
 /// runs, with its two segments, whatever the file says. The nubs of the
 /// J274's file have none of the four names. The addresses are made up.
@@ -2188,7 +2219,7 @@ fn the_nubs_of_the_display_coprocessors_say_that_their_firmware_is_loaded() {
     let count = filled
         .written
         .iter()
-        .filter(|(_, _, class)| *class == "V3ab")
+        .filter(|(_, _, class)| *class == "V3ac")
         .count();
     assert_eq!(count, 8);
 

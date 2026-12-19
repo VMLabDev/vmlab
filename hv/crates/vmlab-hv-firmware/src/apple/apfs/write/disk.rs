@@ -19,8 +19,10 @@
 //!   ([`super::content::LAUNCH_DESCRIPTION`]);
 //! - the size of the disk, its sector, the identifiers and the time.
 //!
-//! What [`compose`] writes ([`Disk`]): a GPT with one APFS partition
-//! ([`super::gpt`]) that the container fills; the container with its space
+//! What [`compose`] writes ([`Disk`]): a GPT with an APFS partition
+//! ([`super::gpt`]) that the container fills, and after it the partition
+//! of the iSC container with its three empty volumes (card MC12e, stop
+//! S15); the container with its space
 //! manager, object maps and reaper ([`super`]); the user's system volume
 //! made again, sealed and with one snapshot, its records the user's and
 //! every block of its file data at its own address with its own bytes,
@@ -42,26 +44,41 @@
 use super::super::super::im4p;
 use super::super::super::udif::{self, Udif};
 use super::super::container::{Container, NX_MAGIC};
-use super::super::volume::{self as rvolume, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_SYSTEM, Volume};
+use super::super::volume::{
+    self as rvolume, APFS_VOL_ROLE_HARDWARE, APFS_VOL_ROLE_PREBOOT, APFS_VOL_ROLE_SYSTEM,
+    APFS_VOL_ROLE_XART, Volume,
+};
 use super::super::{Source, Window};
+use super::added::{Added, AddedData, Both, CACHE_DIR, files_of};
 use super::content::{
     BootObject, Firmlink, RESTORE_DIR, ReadObject, data_volume, preboot_volume, read_firmlinks,
     vm_volume,
 };
 use super::gpt::{self, APFS_TYPE, DiskSpec};
-use super::inplace::Composed;
-use super::{ContainerSpec, Image, reseal};
+use super::inplace::{Composed, Made};
+use super::{ContainerSpec, Image, VolumeSpec, reseal};
 
 /// The sector of the composed disk: the ANS2's namespace has 4096 bytes
 /// (FB13).
 pub const SECTOR: u32 = 4096;
-/// The name of the disk's one partition (FB13).
+/// The name of the disk's APFS partition (FB13).
 pub const PARTITION_NAME: &str = "Container";
 /// The names of the volumes the composer writes (FB13, *from memory*): the
 /// data volume is named after the system volume.
 pub const DATA_SUFFIX: &str = " - Data";
 pub const PREBOOT_NAME: &str = "Preboot";
 pub const VM_NAME: &str = "VM";
+/// The second partition and its container (card MC12e, stop S15, design
+/// D4): the disk of an M1 Mac has an iSC container beside the main one,
+/// and the guest's mount task at its start mounts the xART volume of it
+/// and ends the start without it. The composer writes the container with
+/// its three volumes, each empty. Its size gives it room for three
+/// volumes by the rule of page 32.
+pub const ISC_PARTITION_NAME: &str = "iBootSystemContainer";
+pub const ISC_PREBOOT_NAME: &str = "iSCPreboot";
+pub const ISC_XART_NAME: &str = "xART";
+pub const ISC_HARDWARE_NAME: &str = "Hardware";
+pub const ISC_SIZE: u64 = (1 << 30) + (1 << 20);
 
 /// The identifiers of what the composer makes.
 #[derive(Clone, Copy, Debug)]
@@ -72,9 +89,17 @@ pub struct Uuids {
     pub data: [u8; 16],
     pub preboot: [u8; 16],
     pub vm: [u8; 16],
-    /// The group the Preboot volume's directory is named by when the system
-    /// volume names none (FB12).
-    pub group: [u8; 16],
+    pub isc: IscUuids,
+}
+
+/// The identifiers of the iSC partition, its container and its volumes.
+#[derive(Clone, Copy, Debug)]
+pub struct IscUuids {
+    pub partition: [u8; 16],
+    pub container: [u8; 16],
+    pub preboot: [u8; 16],
+    pub xart: [u8; 16],
+    pub hardware: [u8; 16],
 }
 
 /// What the disk is made of.
@@ -88,6 +113,10 @@ pub struct Inputs<'a> {
     pub boot_objects: Vec<BootObject>,
     /// The agent binary.
     pub agent: &'a [u8],
+    /// The container of the user's OS cryptex image, whose dyld shared
+    /// cache the system volume gains ([`super::added`]; card MC12e, stop
+    /// S13); `None` for a system volume that holds its own.
+    pub cryptex: Option<&'a dyn Source>,
     /// The disk's size in bytes.
     pub size: u64,
     pub uuids: Uuids,
@@ -361,6 +390,48 @@ pub fn boot_volume(src: &dyn Source) -> Result<BootVolume, String> {
     })
 }
 
+/// The files of the dyld shared cache in the cryptex's container `cc`:
+/// those of [`CACHE_DIR`] of its one volume, and the names of the files
+/// there that are left out. A container with no volume, or with several,
+/// is refused by their count.
+fn cache_of<'a, 's>(
+    cc: &'a Container<'s>,
+    time: u64,
+) -> Result<(Added<'a, 's>, Vec<String>), String> {
+    let mut volumes = Vec::new();
+    for v in rvolume::volumes(cc)? {
+        volumes.push(v.map_err(|e| format!("the OS cryptex: {e}"))?);
+    }
+    let [v] = volumes.as_slice() else {
+        return Err(format!(
+            "the container of the OS cryptex has {} volumes, and the composer reads the dyld shared cache of one",
+            volumes.len()
+        ));
+    };
+    let (files, left_out) =
+        files_of(cc, v, CACHE_DIR).map_err(|e| format!("the OS cryptex: {e}"))?;
+    if files.is_empty() {
+        return Err(format!(
+            "the OS cryptex: volume {} has no file in {CACHE_DIR} that the composer reads{}",
+            v.sb.volname,
+            if left_out.is_empty() {
+                String::new()
+            } else {
+                format!("; left out: {}", left_out.join(", "))
+            }
+        ));
+    }
+    Ok((
+        Added {
+            c: cc,
+            dir: CACHE_DIR.to_string(),
+            files,
+            time,
+        },
+        left_out,
+    ))
+}
+
 /// The system volume of a composed disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct System {
@@ -371,6 +442,12 @@ pub struct System {
     /// The blocks of its file data, at the addresses the user's container
     /// has them: (first block, count), sorted.
     pub kept: Vec<(u64, u64)>,
+    /// The files of the dyld shared cache it gained from the OS cryptex,
+    /// each by its name and its size in bytes; empty without a cryptex.
+    pub cache: Vec<(String, u64)>,
+    /// The files of the cryptex's cache directory that it did not gain,
+    /// each by its name and the reason ([`super::added::files_of`]).
+    pub cache_left_out: Vec<String>,
 }
 
 /// The composed disk: the GPT, and the container in its partition.
@@ -379,6 +456,8 @@ pub struct Disk<'s> {
     /// The byte offset of the container.
     pub offset: u64,
     pub container: Composed<'s>,
+    /// The byte offset of the iSC container ([`ISC_SIZE`] bytes).
+    pub isc_offset: u64,
     /// The system volume as it is made again.
     pub system: System,
     /// The group the data volume is in, `None` when the system volume names
@@ -420,14 +499,26 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
     // The system volume made again, sealed and with a snapshot (S9), its
     // compressed files as plain data (S11).
     let bs = c.block_size;
-    let room = gpt::room(SECTOR, inputs.size, bs)?;
-    let remade = reseal::remake(&c, system, room / u64::from(bs))?;
+    let room = gpt::room_with(SECTOR, inputs.size, bs, ISC_SIZE)?;
+    // The dyld shared cache of the OS cryptex, which the system volume
+    // gains (S13).
+    let cryptex = inputs.cryptex.map(Container::open).transpose()?;
+    let (gains, left_out) = match &cryptex {
+        Some(cc) => {
+            let (gains, left_out) = cache_of(cc, inputs.time)?;
+            (Some(gains), left_out)
+        }
+        None => (None, Vec::new()),
+    };
+    let remade = reseal::remake(&c, system, room / u64::from(bs), gains.as_ref())?;
 
     // The data volume joins the group the user's superblock names, and no
     // other (O53); the Preboot volume's directory is named by that group,
-    // or by the composer's own when there is none (FB12).
+    // or by the system volume's own identifier when there is none: that
+    // is the name the loader of the first process opens (FB12; card
+    // MC12e, stop S13a, measured by a boot).
     let data_group = remade.volume.group;
-    let preboot_group = data_group.unwrap_or(inputs.uuids.group);
+    let preboot_group = data_group.unwrap_or(remade.volume.uuid);
     let mut data = data_volume(
         &format!("{}{DATA_SUFFIX}", remade.volume.name),
         inputs.uuids.data,
@@ -450,6 +541,10 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         uuid: remade.volume.uuid,
         snapshot: remade.snapshot,
         kept: remade.kept,
+        cache: gains.as_ref().map_or(Vec::new(), |g| {
+            g.files.iter().map(|f| (f.name.clone(), f.size)).collect()
+        }),
+        cache_left_out: left_out,
     };
     let spec = ContainerSpec {
         block_size: bs,
@@ -460,17 +555,43 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
     };
     // The container, and the file data of the system volume read from the
     // user's container at the same addresses.
+    let decoded: Box<dyn Made + 's> =
+        Box::new(reseal::Decoded::new(inputs.container, remade.made)?);
+    let made = match (inputs.cryptex, &gains) {
+        (Some(source), Some(g)) => Box::new(Both::new(
+            decoded,
+            Box::new(AddedData::new(source, &g.files, &remade.added)?),
+        )?),
+        _ => decoded,
+    };
     let container = Composed {
         image: super::write(&spec)?,
         source: inputs.container,
         kept: system.kept.clone(),
         block_size: bs,
-        made: Some(Box::new(reseal::Decoded::new(
-            inputs.container,
-            remade.made,
-        )?)),
+        made: Some(made),
     };
-    let (gpt, offset) = gpt::compose(
+    // The iSC container and its three empty volumes (S15).
+    let isc = super::write(&ContainerSpec {
+        block_size: bs,
+        block_count: ISC_SIZE / u64::from(bs),
+        uuid: inputs.uuids.isc.container,
+        volumes: vec![
+            VolumeSpec::new(
+                ISC_PREBOOT_NAME,
+                APFS_VOL_ROLE_PREBOOT,
+                inputs.uuids.isc.preboot,
+            ),
+            VolumeSpec::new(ISC_XART_NAME, APFS_VOL_ROLE_XART, inputs.uuids.isc.xart),
+            VolumeSpec::new(
+                ISC_HARDWARE_NAME,
+                APFS_VOL_ROLE_HARDWARE,
+                inputs.uuids.isc.hardware,
+            ),
+        ],
+        time: inputs.time,
+    })?;
+    let ((gpt, offset), isc_offset) = gpt::compose_with(
         &DiskSpec {
             sector: SECTOR,
             size: inputs.size,
@@ -480,11 +601,18 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         },
         &Image::new(room),
         bs,
+        Some(&gpt::Second {
+            type_guid: gpt::ISC_TYPE,
+            guid: inputs.uuids.isc.partition,
+            name: ISC_PARTITION_NAME,
+            content: &isc,
+        }),
     )?;
     Ok(Disk {
         gpt,
         offset,
         container,
+        isc_offset,
         system,
         data_group,
         preboot_group,

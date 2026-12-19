@@ -159,3 +159,104 @@ interrupts of the model's map (`asahi:W4`).
   model writes the handoff when the driver starts the coprocessor, as on
   the m1n1 path. Whether Apple's driver expects tables that iBoot left in
   `gfx-shared-region` is a line of the trace of the GPU's YC3.
+
+## GPU YC3. Apple's GPU driver on the kernel that runs now (card #2802)
+
+YU11 and the start of YA2 of MC17, by the chain rule of the card: each
+stop of the GPU's driver fixed in the branch, one commit with a test,
+until the time ran out. All runs on helios in `b2802`, as the account
+vmlab: the 13.5 boot set with the RAM disk root of MS4, `gpu = "agx"` on
+the software Vulkan, 8 vCPUs, 8 GiB, the command line `-v serial=3`. The
+console of this kernel has no time stamps: times are host seconds from
+the start of vmlab-hv. Names, counts, offsets and host times only.
+
+### YU11: where the kernel meets the driver
+
+- **The boot collection holds the driver.** Its 352 entries include
+  `com.apple.AGXG13G`, `com.apple.AGXFirmwareKextG13GRTBuddy`,
+  `com.apple.AGXFirmwareKextRTBuddy64`, `com.apple.iokit.IOGPUFamily`
+  and `com.apple.driver.RTBuddy` (the names of the `LC_FILESET_ENTRY`
+  commands, read from guest RAM). **YU11 is settled: the driver comes from
+  the kernel collection, before the root.** No MS5 is needed to meet it.
+- **AGXG13G matches `/arm-io/sgx`** and `RTBuddy(GFX)` starts on
+  `iop-gfx-nub`. `gfx-asc`'s `iommu-parent` is `/arm-io/mapper-gfx-asc`
+  (`iommu-mapper,gfx`), a node with no `reg`.
+
+### The stops
+
+| Stop | What, where, when | Cause | Fix |
+|---|---|---|---|
+| G1 | Run r1, 300 s: no access to `sgx` or `gfx-asc` at all. `ps_gfx` goes off at 7.6 s. The threads of the RAM at 150 s (run d1, the names of the entries a return address is in): AGXG13G's probe, the start of the JPEG driver, of the ANE interface and of the CLPC sleep in `ApplePMGR` (`IOCommandGate` `sleepGate`) for the whole run | The power manager's coprocessor. `RTBuddy(PMP)` starts and never starts the PMP: the file's `iop-pmp-nub` has no `pre-loaded` and the machine had no PMP. With the flag and a PMP of RTKit alone, the power manager sleeps inside `ApplePMP` after it starts endpoint 0x20: it waits for the firmware's first word there | `apple/pmp.rs` and `Asc::pmp`: RTKit with endpoint 0x20, whose firmware sends `Startup` when the AP starts it and acknowledges `Configure`, `Init1`, `Init2` and 0x100 (T2, `fw/pmp.py`). The machine places it under a kernel collection at `/arm-io/pmp` `reg` 0 on AIC lines 511 to 514. V3ab writes `pre-loaded`. V4 checks the node |
+| G2 | Runs w2 to w4, at about 10.7 to 11.6 s: the panic `AGXFirmware::setupConfig(): !!! base_perf_state not valid (3)`, after the driver's first accesses to `sgx` | Open. Not the operating points of `sgx`: with `perf-state-count` 7, `perf-state-table-count` 1 and 56 bytes of our own points in `perf-states` (G5 of GPU YC2) the panic is the same, and with the power manager's `voltage-states9` (8 bytes of zeros in the file) filled the same way it is the same too. Both trials are not committed | Open for YC4: a trace of the loads of the driver's start (the names it reads, as MC6 traced other kexts), and the PMP's shared memory, which the model leaves as the AP wrote it |
+
+What G1 measured beside the fix:
+
+- **The mailbox lines of the PMP.** The tree's `interrupts` of
+  `/arm-io/pmp` are 512, 511, 514, 513. Wired in that order to the
+  mailbox's four lines (send empty, send not empty, receive empty,
+  receive not empty), the kernel reads the receive control without end
+  (about 379,000 reads in 90 s) and panics: `RTBuddy(PMP)` "No response
+  received ..., PMP not started?". Wired as 511 to 514 in a row, RTKit
+  boots in 0.04 s. Mark TR.
+- **`pre-loaded` alone, not `running`.** With both flags RTBuddy
+  resumes, leaves the CPU running, enables the receive side and waits
+  for a message of the coprocessor first; the model has none to send, and
+  the same panic follows. With `pre-loaded` alone RTBuddy starts the CPU,
+  takes the HELLO and boots RTKit to `ON`, with the service endpoints 1,
+  2 and 4.
+- **The PMP's conversation (run w1).** `STARTEP` of 0x20 at 0.09 s, the
+  model's `Startup`, the AP's `Configure` at 0.13 s, then nothing on 0x20
+  before the panic of G2. `ApplePMP: started` is on the console. At the
+  panic the AP sends one message of type 0x22 to the crash log endpoint,
+  which RTKit's model does not know (one warning).
+- **After G1** `ps_gfx` goes on at 10.5 s and AGXG13G reaches `sgx`.
+
+### The trace (TG1, run w3, to the panic of G2)
+
+The model logs the first access of each 16K page of a device, and each
+offset of `sgx` that it does not decode once, so the counts are distinct
+offsets, not accesses.
+
+| Kind | Distinct | What |
+|---|---|---|
+| `sgx` pages read first at | 4 | 0xd14000, 0xd04000 (`ID_VERSION`), 0xd01500 (`CORE_MASK_0`), 0xd08000 |
+| `sgx` offsets read that the model does not decode | 2 | 0xd14000 and 0xd08000 (read as 0) |
+| `sgx` offsets written | 11 | 0xd14000, and the ten words 0xd08000 to 0xd08024; none decoded |
+| `gfx-asc` registers | 0 | the driver panics before it starts the coprocessor |
+| GPU mailbox messages | 0 | |
+| `ps_gfx` | | off at 7.2 to 8.1 s, on at 10.5 to 11.2 s |
+
+The offsets that the open driver never touches (0xd14000, the block
+0xd08000 to 0xd08024) are registers that no text read for this card
+names (YU3, part).
+
+### The unknowns and the open items of GPU YC2
+
+- **YU3**: in part, the table above. The interrupts of `sgx` were not
+  taken (the driver did not reach them).
+- **YU4, YU5**: not reached: no device control, no statistics.
+- **G5** (the four properties): the operating points of `sgx` do not
+  remove G2, as far as tried. `gptbat-ready` was not tried.
+- **The V3l row of `carveout-memory-map`** and **what
+  `gfx-shared-region` must hold**: not reached. The driver panics in its
+  configuration before it starts the GPU's coprocessor.
+
+### What is open for YC4
+
+G2 first: the load trace of `AGXFirmware::setupConfig` by names (MD2
+allows a trace of the unmodified guest), and whether the value it checks
+comes from the tree, from `sgx` (the block at 0xd08000 reads 0) or from
+the power manager and so from the PMP's shared memory, whose three
+tables m1n1's client reads after `Configure_Ack`. Then the start of the
+coprocessor (YA2 to YA5) as the card planned.
+
+### F5 steps 2 and 6, and one slip
+
+`git status --porcelain` was empty and `just ci::apple-assets` passed
+before the work (checkout `7471a41aa`), and both are checked again on the
+last commit. **One slip (S1):** a summary of the console's driver lines
+printed one line into the worker's session with the start of a build path
+of an Apple kext; it went into no file of the repo, no log that left
+helios and no report. The tools of the card mask paths since then. No VM
+of the card runs after the report, and the RAM dumps are removed from
+`b2802`.

@@ -61,6 +61,7 @@ use super::super::volume::{
     FILE_EXTENT_VAL_LEN, INO_EXT_TYPE_DSTREAM, INODE_VAL_LEN, J_FILE_EXTENT_LEN_MASK, S_IFMT,
     S_IFREG, Volume, XATTR_DATA_EMBEDDED, XATTR_DATA_STREAM,
 };
+use super::added::{self, Added, Placed};
 use super::content::decompressed;
 use super::files::{XF_SYSTEM_FIELD, dstream, xf_blob};
 use super::inplace::Made;
@@ -83,12 +84,16 @@ pub struct Remade {
     pub snapshot: String,
     /// The compressed files written as plain data, by their first block.
     pub made: Vec<MadeFile>,
+    /// The files of another container the volume gained
+    /// ([`super::added`]): the stream and the blocks of each, past the
+    /// blocks of `made`.
+    pub added: Placed,
 }
 
 /// The names of the two attributes of a compressed file, each with its
 /// null character (public: `sys/decmpfs.h` and `sys/xattr.h` of XNU).
-const DECMPFS: &[u8] = b"com.apple.decmpfs\0";
-const RESOURCE_FORK: &[u8] = b"com.apple.ResourceFork\0";
+pub const DECMPFS: &[u8] = b"com.apple.decmpfs\0";
+pub const RESOURCE_FORK: &[u8] = b"com.apple.ResourceFork\0";
 /// `UF_COMPRESSED` of `sys/stat.h`, and where `bsd_flags`, `mode`,
 /// `internal_flags` and `uncompressed_size` lie in `j_inode_val_t` (pages
 /// 73 to 76).
@@ -211,7 +216,7 @@ impl Made for Decoded<'_> {
 }
 
 /// The value of an attribute record that holds its data: the data.
-fn embedded(value: &[u8]) -> Option<&[u8]> {
+pub fn embedded(value: &[u8]) -> Option<&[u8]> {
     let flags = u16::from_le_bytes(value.get(0..2)?.try_into().ok()?);
     let len = usize::from(u16::from_le_bytes(value.get(2..4)?.try_into().ok()?));
     (flags & XATTR_DATA_EMBEDDED != 0)
@@ -561,11 +566,18 @@ fn data_hashes(
 /// snapshot: its records, its file extents naming the blocks the source
 /// has them in, the hashes of its file data, and its compressed files as
 /// plain data in blocks below `limit`, the blocks of the container it is
-/// written into.
-pub fn remake(c: &Container<'_>, v: &Volume, limit: u64) -> Result<Remade, String> {
+/// written into. With `gains`, the volume gains those files of another
+/// container, their data in blocks past every other (card MC12e, stop
+/// S13).
+pub fn remake(
+    c: &Container<'_>,
+    v: &Volume,
+    limit: u64,
+    gains: Option<&Added<'_, '_>>,
+) -> Result<Remade, String> {
     let seal = Seal::sha256();
     let (mut records, mut extents, packed) = gather(c, v)?;
-    let (made, hashes, made_streams) = unpack(
+    let (made, hashes, mut made_streams) = unpack(
         c,
         &v.sb.volname,
         &mut records,
@@ -575,6 +587,40 @@ pub fn remake(c: &Container<'_>, v: &Volume, limit: u64) -> Result<Remade, Strin
         limit,
     )?;
     records.extend(hashes);
+    let mut placed = Placed::new();
+    if let Some(gains) = gains {
+        let bs = u64::from(c.block_size);
+        let next = extents
+            .values()
+            .flatten()
+            .map(|(_, len, phys)| phys + len / bs)
+            .max()
+            .unwrap_or(0);
+        let naming = super::files::Naming {
+            case_insensitive: v.sb.case_insensitive(),
+            hashed: v.sb.hashed_names(),
+        };
+        placed = added::add(
+            &mut records,
+            v.root_dir(c),
+            naming,
+            gains,
+            c.block_size,
+            next,
+            limit,
+        )
+        .map_err(|e| format!("volume {}: {e}", v.sb.volname))?;
+        // Hashed from the container the files come from: a plain file
+        // by its extents there, a compressed one from its decoded data.
+        records.extend(added::hashes(
+            gains,
+            &placed,
+            &mut |from| data_hashes(gains.c, from, seal),
+            &mut |id, data| file_infos(id, data, c.block_size, seal.hash),
+        )?);
+        made_streams.extend(placed.iter().map(|p| p.0));
+        extents.extend(added::extents_of(&placed, c.block_size));
+    }
     // The streams whose data the source holds: hashed from it, and kept.
     let mut held = extents.clone();
     held.retain(|id, _| !made_streams.contains(id));
@@ -624,5 +670,6 @@ pub fn remake(c: &Container<'_>, v: &Volume, limit: u64) -> Result<Remade, Strin
         kept,
         snapshot,
         made,
+        added: placed,
     })
 }
