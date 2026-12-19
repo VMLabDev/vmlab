@@ -218,7 +218,10 @@ fn the_enables_of_el0_alone_leave_the_keys_ia_da_and_db_on_above_el0() {
     let signs = |state: &State, key: Key| {
         let (signed, _) = pauth::run(state, Operation::Add, key, POINTER, MODIFIER);
         let (checked, _) = pauth::run(state, Operation::Auth, key, signed, MODIFIER);
-        assert_eq!(checked, POINTER, "{key:?}: the check gives the pointer back");
+        assert_eq!(
+            checked, POINTER,
+            "{key:?}: the check gives the pointer back"
+        );
         signed != POINTER
     };
     // Without it no key is on at EL1: SCTLR enables none.
@@ -239,7 +242,10 @@ fn the_enables_of_el0_alone_leave_the_keys_ia_da_and_db_on_above_el0() {
     assert_eq!(copy(&state, slot::PAC_IB_FIELD), 0);
     // A pointer with a code is stripped while a key is on.
     let (signed, _) = pauth::run(&state, Operation::Add, Key::Da, POINTER, MODIFIER);
-    assert_eq!(pauth::run(&state, Operation::Strip, Key::Da, signed, 0).0, POINTER);
+    assert_eq!(
+        pauth::run(&state, Operation::Strip, Key::Da, signed, 0).0,
+        POINTER
+    );
     // At EL0 the bits of SCTLR decide: no key is on.
     let mut el0 = state.clone();
     el0.context.el = 0;

@@ -535,7 +535,8 @@ pub fn enables(state: &State) -> u64 {
 
 /// Whether `key` is on at the level now. The generic key always is.
 pub fn enabled(state: &State, key: Key) -> bool {
-    key.enable().is_none_or(|bit| enables(state) >> bit & 1 != 0)
+    key.enable()
+        .is_none_or(|bit| enables(state) >> bit & 1 != 0)
 }
 
 /// What the register slots `slot::PAC_IA_LO` to `slot::PAC_IB_FIELD + 1`

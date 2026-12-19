@@ -206,7 +206,11 @@ fn an_exception_return_sets_the_event_register_so_a_store_during_the_handler_is_
         // The store of the other CPU, while the handler runs.
         assert_eq!(second.run(1), Stop::Budget);
         // The return, the `WFE` and the second load: no wait.
-        assert_eq!(first.run(8), Stop::Budget, "jit {jit}: the WFE does not wait");
+        assert_eq!(
+            first.run(8),
+            Stop::Budget,
+            "jit {jit}: the WFE does not wait"
+        );
         assert_eq!(first.state.pc(), BASE + 16, "jit {jit}");
         assert_eq!(first.state.x(1), 1, "jit {jit}: the waiter saw the store");
     }
