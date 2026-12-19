@@ -2110,10 +2110,13 @@ fn an_xhci_is_behind_port_1_of_the_pcie_host_and_an_idle_port_has_an_empty_trace
     );
 }
 
+/// What `apcie_host` places on the bus: the base, the size and the device.
+type Placed = (u64, u64, Arc<Mutex<dyn BusDevice>>);
+
 /// The PCIe host of MC7f's tests, made by `apcie_host` for a macOS kernel
 /// collection or for the m1n1 path, with what it placed on the bus.
 struct PcieParts {
-    placed: Vec<(u64, u64, Arc<Mutex<dyn BusDevice>>)>,
+    placed: Vec<Placed>,
     xhci: Arc<Mutex<XhciController>>,
 }
 
