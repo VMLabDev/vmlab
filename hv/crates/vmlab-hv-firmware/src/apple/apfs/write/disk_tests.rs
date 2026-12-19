@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use super::super::super::testing as apple_testing;
+use super::super::super::{boot_set, im4p};
 use super::super::check;
 use super::super::container::Container;
 use super::super::testing::{self, HELLO};
@@ -21,8 +22,9 @@ use super::content::{
 };
 use super::disk::{
     BLOB_HEADER, BLOB_SLOT, DATA_SUFFIX, Disk, ISC_HARDWARE_NAME, ISC_PARTITION_NAME,
-    ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs, IscUuids, PREBOOT_NAME, SECTOR, Uuids,
-    VM_NAME, auth_blob, boot_volume, compose, root_hash_member, user_container,
+    ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs, IscUuids, PREBOOT_NAME, SECTOR,
+    SEP_FIRMWARE_PATH, Uuids, VM_NAME, auth_blob, boot_volume, compose, root_hash_member,
+    user_container,
 };
 use super::files::{FileSpec, XattrSpec};
 use super::gpt::{self, APFS_TYPE, DiskSpec};
@@ -214,6 +216,7 @@ fn inputs<'a>(container: &'a dyn Source, agent: &'a [u8]) -> Inputs<'a> {
         boot_objects: objects(),
         agent,
         cryptex: None,
+        sep_firmware: None,
         size: DISK,
         uuids: uuids(),
         time: TIME,
@@ -448,6 +451,83 @@ fn the_disk_has_an_isc_container_with_its_three_volumes() {
     assert_eq!(rvolume::APFS_VOL_ROLE_HARDWARE, 0x140);
     // The boot stage still finds the one container it boots from.
     boot_volume(&d).unwrap();
+}
+
+/// Card MC12g, stop S17: the guest's boot task of data protection opens
+/// `SFR/current/sep-firmware.img4` on the `iSCPreboot` volume. The
+/// composer puts the SEP firmware member there as a whole Image4 around
+/// it, the form the boot stage puts into the `SEPFW` region, and the
+/// checker accepts the container. The member here is a made-up payload
+/// file.
+#[test]
+fn the_iscpreboot_volume_holds_the_sep_firmware_as_a_whole_image4() {
+    const MEMBER: &str = "Firmware/all_flash/sep-firmware.made-up.im4p";
+    let os = os_image();
+    let user = user_container(&os).unwrap();
+    let agent = agent();
+    let member = apple_testing::im4p("sepi", &bytes("sep", 70 * 1024 + 7), None);
+    let mut files = files();
+    files.insert(MEMBER.to_string(), member.clone());
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let mut i = inputs(&user, &agent);
+    i.sep_firmware = Some(MEMBER.to_string());
+    let d = compose(&i, &mut read).unwrap();
+    let part = Window {
+        inner: &d as &dyn Source,
+        offset: d.isc_offset,
+        len: ISC_SIZE,
+    };
+    let report = check::check(&part);
+    assert!(report.accepted(), "{report}");
+    let c = Container::open(&part).unwrap();
+    let vols = volumes(&c);
+    let pre = by_role(&vols, APFS_VOL_ROLE_PREBOOT);
+    assert_eq!(pre.sb.volname, ISC_PREBOOT_NAME);
+    assert_eq!(SEP_FIRMWARE_PATH, "SFR/current/sep-firmware.img4");
+    for dir in ["SFR", "SFR/current"] {
+        let id = pre.lookup(&c, dir).unwrap();
+        assert_eq!(pre.inode(&c, id).unwrap().mode & S_IFMT, S_IFDIR, "{dir}");
+    }
+    let id = pre.lookup(&c, SEP_FIRMWARE_PATH).unwrap();
+    let inode = pre.inode(&c, id).unwrap();
+    assert_eq!(inode.mode & 0o7777, 0o644);
+    assert_eq!((inode.owner, inode.group), (0, 0));
+    let on_disk = pre.read_file(&c, id).unwrap();
+    assert!(on_disk == boot_set::sep_firmware(&member).unwrap());
+    // The whole Image4: the tag, then the member's own bytes.
+    assert_eq!(im4p::parse(&on_disk).unwrap().kind, "sepi");
+    assert!(on_disk.ends_with(&member));
+    assert!(on_disk.len() > member.len());
+    // The two other volumes stay empty, and the boot stage finds its
+    // container as before.
+    for role in [rvolume::APFS_VOL_ROLE_XART, rvolume::APFS_VOL_ROLE_HARDWARE] {
+        assert!(by_role(&vols, role).lookup(&c, "SFR").is_err());
+    }
+    boot_volume(&d).unwrap();
+
+    // Without the input the volume has no such file.
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let d = compose(&inputs(&user, &agent), &mut read).unwrap();
+    let part = Window {
+        inner: &d as &dyn Source,
+        offset: d.isc_offset,
+        len: ISC_SIZE,
+    };
+    let c = Container::open(&part).unwrap();
+    let vols = volumes(&c);
+    assert!(
+        by_role(&vols, APFS_VOL_ROLE_PREBOOT)
+            .lookup(&c, "SFR")
+            .is_err()
+    );
+
+    // A member the user's image lacks is refused by name.
+    let mut read = |n: &str| Ok(files.get(n).filter(|_| n != MEMBER).cloned());
+    let err = compose(&i, &mut read).err().unwrap();
+    assert!(
+        err.contains(MEMBER) && err.contains("SEP firmware"),
+        "{err}"
+    );
 }
 
 /// A disk whose Preboot volume holds no root hash file gives a boot stage

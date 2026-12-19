@@ -65,6 +65,9 @@ pub struct BootFile {
     pub sha256: &'static str,
 }
 
+/// The key of the SEP firmware in a build identity and in [`BOOT_SET`].
+pub const SEP_KEY: &str = "SEP";
+
 /// The boot set of macOS 13.5 (22G74) for the J274 (`j274ap`), from the
 /// table "The boot set" of `MC2-REPORT.md` (card #1726): names, sizes and
 /// digests, facts of the user's file and none of its content.
@@ -91,7 +94,7 @@ pub const BOOT_SET: [BootFile; 4] = [
         sha256: "aa1e7c6c505c10656d0adfafed1b6cc6e298079b191857a75662151a5979cd9f",
     },
     BootFile {
-        key: "SEP",
+        key: SEP_KEY,
         member: "Firmware/all_flash/sep-firmware.j274.RELEASE.im4p",
         file: "macos-sep-firmware.im4p",
         size: 6_179_054,
@@ -712,6 +715,13 @@ pub fn compose_disk(ipsw: &Path, plan: &DiskPlan<'_>, out: &Path) -> Result<Comp
         cryptex: cryptex
             .as_ref()
             .map(|c| c as &dyn vmlab_hv_firmware::apple::apfs::Source),
+        // The SEP firmware of the boot set, which the guest loads from
+        // the iSCPreboot volume (card MC12g, stop S17).
+        sep_firmware: plan
+            .set
+            .iter()
+            .find(|f| f.key == SEP_KEY)
+            .map(|f| f.member.to_string()),
         size: plan.size,
         uuids: fresh_uuids(),
         time: std::time::SystemTime::now()
@@ -1535,6 +1545,31 @@ pub(crate) mod tests {
             }
             assert!(vols.iter().any(|v| v.sb.role == APFS_VOL_ROLE_VM));
 
+            // Card MC12g (stop S17): the SEP firmware of the boot set is
+            // on the iSCPreboot volume, in the form the boot stage puts
+            // into the SEPFW region. The made-up one is no Image4
+            // payload, so that form is the file as it is.
+            let isc = Window {
+                inner: &file,
+                offset: parts[1].offset(4096),
+                len: parts[1].len(4096),
+            };
+            let ic = Container::open(&isc).unwrap();
+            let ivols: Vec<_> = rvolume::volumes(&ic)
+                .unwrap()
+                .into_iter()
+                .map(Result::unwrap)
+                .collect();
+            let ipre = ivols
+                .iter()
+                .find(|v| v.sb.volname == disk::ISC_PREBOOT_NAME)
+                .unwrap();
+            let id = ipre.lookup(&ic, disk::SEP_FIRMWARE_PATH).unwrap();
+            assert_eq!(
+                ipre.read_file(&ic, id).unwrap(),
+                vmlab_hv_firmware::apple::boot_set::sep_firmware(&bodies[3]).unwrap()
+            );
+
             // Card MC12d (stop S9): the system volume is sealed and has a
             // snapshot, the root hash file is on the Preboot volume
             // unchanged, and the disk gives a boot stage the made-up
@@ -1853,6 +1888,41 @@ pub(crate) mod tests {
         );
         let log = data.inode(&c, at(content::LOG_DIR)).unwrap();
         println!("log directory: mode {:o}", log.mode);
+
+        // Card MC12g (stop S17): the SEP firmware on the iSCPreboot
+        // volume is the member of the boot set as a whole Image4, the
+        // form the boot stage puts into the SEPFW region. Sizes only.
+        let isc = Window {
+            inner: &disk,
+            offset: parts[1].offset(4096),
+            len: parts[1].len(4096),
+        };
+        let ic = Container::open(&isc).unwrap();
+        let ivols: Vec<_> = rvolume::volumes(&ic)
+            .unwrap()
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+        let ipre = ivols
+            .iter()
+            .find(|v| v.sb.volname == disk::ISC_PREBOOT_NAME)
+            .unwrap();
+        let id = ipre.lookup(&ic, disk::SEP_FIRMWARE_PATH).unwrap();
+        let on_disk = ipre.read_file(&ic, id).unwrap();
+        let member = std::fs::read(&prepared.boot.sep_firmware).unwrap();
+        let held = vmlab_hv_firmware::apple::boot_set::sep_firmware(&member).unwrap();
+        assert!(on_disk == held, "the SEP firmware on the disk differs");
+        assert!(on_disk.len() > member.len() && on_disk.ends_with(&member));
+        let inode = ipre.inode(&ic, id).unwrap();
+        println!(
+            "SEP firmware on iSCPreboot: {} bytes at {} (the member has {}), mode {:o}, owner {}:{}",
+            on_disk.len(),
+            disk::SEP_FIRMWARE_PATH,
+            member.len(),
+            inode.mode,
+            inode.owner,
+            inode.group
+        );
     }
 
     /// A made-up Mach-O of `cpu` and `kind`: the header and, when `signed`,

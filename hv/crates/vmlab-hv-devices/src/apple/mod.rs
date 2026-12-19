@@ -25,7 +25,9 @@
 //! Card #2684 (macos-m1 MS1 Q1 O1) brings the lock block of the memory
 //! controller that `/chosen/lock-regs` describes.
 //! Card #2723 (macos-m1 MC6i, Q14 = O1) brings the SEP's block: the mailbox
-//! and a boot ROM endpoint that answers one request.
+//! and a boot ROM endpoint that answers one request. Card #2814 (MC12g,
+//! EO2) makes it a model of the SEP's boot conversation and endpoint
+//! discovery, with a table of the endpoints the open texts name.
 //! Card #2784 (macos-m1 MC7b) brings the SPI controller of the NOR flash
 //! and the flash, which holds the NVRAM store.
 //!

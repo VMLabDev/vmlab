@@ -1,13 +1,16 @@
-//! The SEP's block of the Apple M1 (phase macos-m1, card #2723, MC6i): the
-//! first range of `/arm-io/sep`, with the ASC mailbox at +0x8000
-//! (`mailbox.rs`) and, behind it, a boot ROM endpoint that answers one
-//! request. It is a device of ours that speaks for a SEP, and it is no
-//! model of one: no SEP firmware runs (KX2), no boot conversation, no
-//! endpoint discovery, no service.
+//! The SEP's block of the Apple M1 (phase macos-m1): the first range of
+//! `/arm-io/sep`, with the ASC mailbox at +0x8000 (`mailbox.rs`) and,
+//! behind it, a model of the SEP as far as the open texts describe one
+//! (card #2814, MC12g, EO2 of `DESIGN.md`): the boot conversation of its
+//! boot ROM, the endpoint discovery, and a table of the endpoints that the
+//! texts name. No SEP firmware runs (KX2), and the model has no service
+//! yet: a message to a service gets a log line.
 //!
-//! **The decision.** Q14 of `MC6-REPORT.md`, answered O1 by the operator
-//! on 2026-12-17 (`DESIGN.md`, S5 "E5"): the mailbox, the one answer below,
-//! and a log line with no reply for every other message.
+//! **The decisions.** Q14 of `MC6-REPORT.md`, answered O1 by the operator
+//! on 2026-12-17 (`DESIGN.md`, S5 "E5"): the mailbox and the answer to the
+//! HMAC invalidation. Q1 of MC12f, answered O1 on 2026-12-19 (card #2814):
+//! build the SEP model. Each answer below is one of KX1: what an open
+//! driver also sends, answered from that driver's source.
 //!
 //! **Sources.** T1, the Asahi pages "SEP" and "ASC"; T2, m1n1 v1.9.9
 //! (`src/sep.c`, `src/asc.c`, `proxyclient/m1n1/hw/sep.py`); T4, the Asahi
@@ -27,8 +30,37 @@
 //!   trace, MC6g F8, marks D and TR in `mailbox.rs`).
 //! - The SEP takes a message in the write that sends it, since the kernel
 //!   polls for its answer at once (MC6g).
-//! - **The one answer (mark TR).** A message to the boot ROM's endpoint,
-//!   [`ROM_ENDPOINT`], of the type [`ROM_INVALIDATE_HMAC`] gets a reply
+//! - **The boot conversation (E: T2 `SEP.boot`, T4 `start` and its
+//!   replies).** The model has three stages ([`Stage`]). In the boot ROM,
+//!   [`ROM_GET_STATUS`] is answered with [`ROM_STATUS_OK`], and
+//!   [`ROM_BOOT_TZ0`] with [`ROM_BOOT_TZ0_DONE`] and then
+//!   [`ROM_BOOT_TZ0_DONE_2`]: the second stage. There the status is
+//!   answered the same way. The data of the status is the stage
+//!   ([`STATUS_ROM`], [`STATUS_TZ0`]; mark TR: the kernel reads it, and
+//!   no text has it). In the second stage the model takes [`ROM_BOOT_IMG4`], whose
+//!   data is the page of the firmware, and [`SHMEM_SET`] on
+//!   [`SHMEM_ENDPOINT`], whose data is the page of the shared memory, in
+//!   either order. The 13.5 kernel sends [`SHMEM_SET_13`] in its place
+//!   (mark TR). When it has both it answers [`ROM_BOOT_IMG4_DONE`]:
+//!   the third stage, the SEP's system.
+//! - **The answer to the IMG4 is the model's own statement (mark D).** A
+//!   SEP reads the firmware, checks its manifest and runs it (T1). The
+//!   model reads neither page and runs nothing (KX2): it says that its
+//!   system is up, which is true of the model and says nothing of the
+//!   file (MC12f, Q1 O1, item 3). The operator's answer MQ6 = O1 allows
+//!   this "firmware accepted" reply: the model may keep keys of its own
+//!   per machine in the machine folder and serve them. No key is built
+//!   yet, since the formats of key store requests are in no open text.
+//! - **The discovery (E: T2 `_handle_ep_discovery`, T4
+//!   `MSG_ADVERTISE_EP`).** After that answer the model sends one message
+//!   on [`DISCOVERY_ENDPOINT`] for each endpoint of [`ENDPOINTS`] that has
+//!   a four-character name: the type [`DISCOVERY_ADVERTISE`], the
+//!   endpoint's number as the parameter, the name as the data, first
+//!   character in the high byte. T1 says that the data of a discovery
+//!   message can also be the sizes of an endpoint's shared buffers. No
+//!   text gives that message's type, so the model sends none.
+//! - **The HMAC invalidation (mark TR).** A message to the boot ROM's
+//!   endpoint of the type [`ROM_INVALIDATE_HMAC`] gets a reply
 //!   from the same endpoint with the same tag, the type
 //!   [`ROM_INVALIDATE_HMAC_DONE`], and 0 as its parameter and data. The
 //!   request's type is in no text: it is what the 13.5 kernel sends at
@@ -38,21 +70,42 @@
 //!   100, and the kernel's own check accepted the value on a scratch
 //!   mailbox (MC6g F5, F6). The reply is true of this machine: it has no
 //!   hibernation image and no key of one.
-//! - **Every other message** gets a log line with its endpoint, tag,
-//!   type, parameter and data, and no reply (Q14 = O1): the model does
-//!   not guess what a SEP would say. The one measured case of a silent
-//!   ROM is a panic of the kernel after 3 s (MC6g, run v0).
-//! - No interrupt line: the kernel polls at this stop, and no trace shows
-//!   it waiting for one.
+//! - **The ping of the trusted accessory endpoint (T1: a trace with its
+//!   meaning).** In the third stage a message of the type [`STAC_PING`]
+//!   to the endpoint 0x18 comes back as it is.
+//! - **Every other message** gets a log line with its endpoint and the
+//!   endpoint's name of [`ENDPOINTS`], its type and the type's name where
+//!   T1 or T2 gives one, its tag, parameter and data, and no reply (KX1,
+//!   item 3; the SEP's protocol has no error answer in any text): the
+//!   model does not guess what a SEP would say. That holds for a request
+//!   of the boot conversation in a stage that no text shows it in.
+//! - Replies that find I2A full wait in the device and follow as the
+//!   guest reads.
+//! - **The fill of the queues (TR).** In the boot conversation the 13.5
+//!   kernel sets bit 0 of the I2A control and polls that control. It
+//!   takes an answer only when the control has the count of the queue:
+//!   without it the kernel reads no answer to its first get status and
+//!   panics on the timeout (card #2814, stop S19, a trace). So the
+//!   mailbox has the fill that the mailbox of every ASC has
+//!   (`Mailbox::with_fill`, MC12c). The node's `compatible` names the
+//!   same wrapper as theirs.
+//! - **The four interrupts of the mailbox (D).** The node has four
+//!   interrupts, and the model drives them as the mailbox's four in the
+//!   order of every other ASC ([`Sep::set_irqs`]). No trace shows the
+//!   kernel waiting for one: it polls at the HMAC invalidation and in
+//!   the boot conversation.
 //! - Every other offset of the block, the ASC's own registers among them,
 //!   reads 0 and drops a write, and its first access is logged: the trace
 //!   shows no access outside the mailbox.
-//! - Snapshot and reset: the mailbox, in one section.
+//! - Snapshot and reset: the mailbox, the stage and the two pages, and the
+//!   replies that wait, in one section. A reset puts the model back into
+//!   its boot ROM.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+use std::sync::Arc;
 
 use crate::apple::mailbox::{self, Mailbox, MailboxState, Message};
-use crate::{BusDevice, DeviceError, Resettable, Snapshot};
+use crate::{BusDevice, DeviceError, IrqLine, Resettable, Snapshot};
 
 /// The size of the block: the first `reg` range of `/arm-io/sep` in the
 /// tree of the J274 (MC6g, "The node in the filled tree").
@@ -62,14 +115,172 @@ pub const MAILBOX: u64 = 0x8000;
 
 /// The endpoint of the SEP's boot ROM (T1, T2, T4).
 pub const ROM_ENDPOINT: u8 = 0xff;
+/// The endpoint that takes the shared memory (T1 "Boot254", T2, T4).
+pub const SHMEM_ENDPOINT: u8 = 0xfe;
+/// The endpoint on which the SEP's system names its endpoints (T1, T2,
+/// T4).
+pub const DISCOVERY_ENDPOINT: u8 = 0xfd;
+
+/// The requests of the boot ROM (T2 `BootRomMsg`, T4).
+pub const ROM_GET_STATUS: u8 = 2;
+pub const ROM_BOOT_TZ0: u8 = 5;
+pub const ROM_BOOT_IMG4: u8 = 6;
+/// The request of [`SHMEM_ENDPOINT`] (T2, T4).
+pub const SHMEM_SET: u8 = 0x18;
+/// The request that the 13.5 kernel sends [`SHMEM_ENDPOINT`] in the place
+/// of [`SHMEM_SET`], right after boot IMG4 (mark TR, card #2814, stop
+/// S21: a trace, the type is in no text). Its data has the form of a
+/// page number, as that of [`SHMEM_SET`] has. The kernel then waits for
+/// the answer to boot IMG4 and panics without it after 60 s, so the
+/// model takes it as the shared memory message.
+pub const SHMEM_SET_13: u8 = 0x14;
+/// The replies of the boot ROM (T2 `BootRomStatus`, T4).
+pub const ROM_STATUS_OK: u8 = 0x66;
+pub const ROM_BOOT_TZ0_DONE: u8 = 0x69;
+pub const ROM_BOOT_TZ0_DONE_2: u8 = 0xd2;
+pub const ROM_BOOT_IMG4_DONE: u8 = 0x6a;
+/// The data of [`ROM_STATUS_OK`]: the stage that the boot ROM is in (mark
+/// TR, card #2814, stop S20). No text has them: T2 and T4 read the type
+/// only. The 13.5 kernel reads the data and panics on a value it does
+/// not expect. By boots with each value in turn, before boot TZ0 it
+/// takes 1 of the 12 values tried (0 to 8, 0x10, 0x20, 0x40), and after
+/// boot TZ0 it takes 2 of the 8 values tried (1 to 8).
+pub const STATUS_ROM: u32 = 1;
+pub const STATUS_TZ0: u32 = 2;
+/// The type of a discovery message that names an endpoint (T2, T4).
+pub const DISCOVERY_ADVERTISE: u8 = 0;
 /// The type of the request that the 13.5 kernel sends the ROM at its SIO
 /// HMAC invalidation (MC6g F2: a trace, in no text).
 pub const ROM_INVALIDATE_HMAC: u8 = 0x1b;
 /// The type of our reply to it (mark TR: an inference, MC6g F6).
 pub const ROM_INVALIDATE_HMAC_DONE: u8 = 0x7f;
+/// The trusted accessory endpoint and its ping, which comes back as it
+/// was sent (T1, "SEP Trusted Accessory notes").
+pub const STAC_ENDPOINT: u8 = 0x18;
+pub const STAC_PING: u8 = 0xf;
+
+/// One endpoint that an open text names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Endpoint {
+    pub number: u8,
+    /// What T1's table calls it.
+    pub name: &'static str,
+    /// The four characters the discovery names it by, where T1 gives
+    /// them: the names its table has in lower case, which it takes from
+    /// the tracer, and `xarm`, the name in the tracer's lines of the xART
+    /// manager. `None`: T1 has a description and no such name, and the
+    /// model does not make one up.
+    pub fourcc: Option<[u8; 4]>,
+    /// The messages the texts name, by type: for the log.
+    pub messages: &'static [(u8, &'static str)],
+}
+
+const fn endpoint(
+    number: u8,
+    name: &'static str,
+    fourcc: Option<&'static [u8; 4]>,
+    messages: &'static [(u8, &'static str)],
+) -> Endpoint {
+    Endpoint {
+        number,
+        name,
+        fourcc: match fourcc {
+            Some(name) => Some(*name),
+            None => None,
+        },
+        messages,
+    }
+}
+
+/// The 15 endpoints of T1's table, in its order, with the messages that
+/// T1 and T2 name for each. T1 marks most purposes as guesses. The types
+/// of the xART manager are those of T1's "xART init flow" and "xART fetch
+/// notes", which T1 calls incomplete: they name a message in the log and
+/// the model answers none of them.
+pub const ENDPOINTS: [Endpoint; 15] = [
+    endpoint(
+        0x00,
+        "the control endpoint",
+        None,
+        &[(0x1, "the acknowledgement of a request")],
+    ),
+    endpoint(0x08, "secure biometrics", None, &[]),
+    endpoint(0x0a, "the credential manager", None, &[]),
+    endpoint(0x0c, "sse", Some(b"sse "), &[]),
+    endpoint(0x0e, "HDCP", None, &[]),
+    endpoint(0x10, "xars, the xART setup", Some(b"xars"), &[]),
+    endpoint(0x12, "the key store", None, &[]),
+    endpoint(
+        0x13,
+        "the xART manager",
+        Some(b"xarm"),
+        &[
+            (0x0, "a fetch request"),
+            (0x5, "the answer to a fetch: done"),
+            (0x7, "the answer to a fetch: an error"),
+            (0x13, "in the trace of the gigalocker's start"),
+        ],
+    ),
+    endpoint(0x14, "hibe, hibernation", Some(b"hibe"), &[]),
+    endpoint(0x15, "pnon, the boot policy", Some(b"pnon"), &[]),
+    endpoint(0x17, "skdl, the kext deny list", Some(b"skdl"), &[]),
+    endpoint(
+        STAC_ENDPOINT,
+        "stac, the trusted accessory",
+        Some(b"stac"),
+        &[(STAC_PING, "a ping")],
+    ),
+    endpoint(
+        DISCOVERY_ENDPOINT,
+        "the discovery",
+        None,
+        &[(DISCOVERY_ADVERTISE, "an endpoint is named")],
+    ),
+    endpoint(
+        SHMEM_ENDPOINT,
+        "the shared memory of the boot",
+        None,
+        &[
+            (SHMEM_SET, "set the shared memory"),
+            (
+                SHMEM_SET_13,
+                "set the shared memory, as the 13.5 kernel does",
+            ),
+        ],
+    ),
+    endpoint(
+        ROM_ENDPOINT,
+        "the boot ROM",
+        None,
+        &[
+            (ROM_GET_STATUS, "get status"),
+            (ROM_BOOT_TZ0, "boot TZ0"),
+            (ROM_BOOT_IMG4, "boot IMG4"),
+            (16, "get random"),
+            (ROM_INVALIDATE_HMAC, "invalidate the HMAC"),
+        ],
+    ),
+];
+
+/// The endpoint `number` of [`ENDPOINTS`].
+pub fn endpoint_of(number: u8) -> Option<&'static Endpoint> {
+    ENDPOINTS.iter().find(|e| e.number == number)
+}
+
+/// How the log names a message: the endpoint's name and the type's, each
+/// "in no text" where the table has none.
+pub fn describe(message: SepMessage) -> String {
+    let Some(endpoint) = endpoint_of(message.endpoint) else {
+        return "an endpoint that no text names".to_string();
+    };
+    match endpoint.messages.iter().find(|m| m.0 == message.kind) {
+        Some((_, what)) => format!("{}: {what}", endpoint.name),
+        None => format!("{}: a type that no text names", endpoint.name),
+    }
+}
 
 /// The first half of a SEP message in the format of T2 and T4.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SepMessage {
     pub endpoint: u8,
     pub tag: u8,
@@ -98,17 +309,101 @@ impl SepMessage {
     }
 }
 
-/// What the device says to a message: the one reply, or nothing.
-pub fn answer(message: SepMessage) -> Option<SepMessage> {
-    (message.endpoint == ROM_ENDPOINT && message.kind == ROM_INVALIDATE_HMAC).then_some(
-        SepMessage {
-            endpoint: ROM_ENDPOINT,
-            tag: message.tag,
-            kind: ROM_INVALIDATE_HMAC_DONE,
-            param: 0,
-            data: 0,
-        },
-    )
+/// Where the model is in its boot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Stage {
+    /// The boot ROM, as at a reset.
+    #[default]
+    Rom,
+    /// After boot TZ0: the ROM's second stage, which takes the firmware.
+    Tz0,
+    /// After boot IMG4 and the shared memory: the SEP's system.
+    System,
+}
+
+/// The state of the boot conversation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Boot {
+    pub stage: Stage,
+    /// The data of boot IMG4: the firmware's address in pages of 4096
+    /// bytes, as the AP's DART maps it (T2, T4).
+    pub firmware: Option<u32>,
+    /// The data of the shared memory message, the same way.
+    pub shared_memory: Option<u32>,
+}
+
+/// The messages that name the endpoints (T2, T4): one for each endpoint
+/// of [`ENDPOINTS`] with a four-character name.
+pub fn discovery() -> Vec<SepMessage> {
+    ENDPOINTS
+        .iter()
+        .filter_map(|e| {
+            Some(SepMessage {
+                endpoint: DISCOVERY_ENDPOINT,
+                tag: 0,
+                kind: DISCOVERY_ADVERTISE,
+                param: e.number,
+                data: u32::from_be_bytes(e.fourcc?),
+            })
+        })
+        .collect()
+}
+
+/// What the model says to `message` in the state `boot`, which it moves
+/// on: the replies in their order, or `None` for a message it has no
+/// answer to.
+pub fn answer(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
+    let rom = |kind| SepMessage {
+        endpoint: ROM_ENDPOINT,
+        tag: message.tag,
+        kind,
+        param: 0,
+        data: 0,
+    };
+    match (message.endpoint, message.kind, boot.stage) {
+        (ROM_ENDPOINT, ROM_INVALIDATE_HMAC, _) => Some(vec![rom(ROM_INVALIDATE_HMAC_DONE)]),
+        (ROM_ENDPOINT, ROM_GET_STATUS, Stage::Rom) => Some(vec![SepMessage {
+            data: STATUS_ROM,
+            ..rom(ROM_STATUS_OK)
+        }]),
+        (ROM_ENDPOINT, ROM_GET_STATUS, Stage::Tz0) => Some(vec![SepMessage {
+            data: STATUS_TZ0,
+            ..rom(ROM_STATUS_OK)
+        }]),
+        (ROM_ENDPOINT, ROM_BOOT_TZ0, Stage::Rom) => {
+            boot.stage = Stage::Tz0;
+            Some(vec![rom(ROM_BOOT_TZ0_DONE), rom(ROM_BOOT_TZ0_DONE_2)])
+        }
+        (ROM_ENDPOINT, ROM_BOOT_IMG4, Stage::Tz0) if boot.firmware.is_none() => {
+            boot.firmware = Some(message.data);
+            Some(system(boot, message.tag))
+        }
+        (SHMEM_ENDPOINT, SHMEM_SET | SHMEM_SET_13, Stage::Tz0) if boot.shared_memory.is_none() => {
+            boot.shared_memory = Some(message.data);
+            Some(system(boot, message.tag))
+        }
+        (STAC_ENDPOINT, STAC_PING, Stage::System) => Some(vec![message]),
+        _ => None,
+    }
+}
+
+/// The step into the SEP's system, once the model has the firmware's page
+/// and the shared memory's: the answer to boot IMG4, then the discovery.
+/// With one of the two it says nothing yet.
+fn system(boot: &mut Boot, tag: u8) -> Vec<SepMessage> {
+    if boot.firmware.is_none() || boot.shared_memory.is_none() {
+        return Vec::new();
+    }
+    boot.stage = Stage::System;
+    let mut replies = vec![SepMessage {
+        endpoint: ROM_ENDPOINT,
+        tag,
+        kind: ROM_BOOT_IMG4_DONE,
+        param: 0,
+        data: 0,
+    }];
+    replies.extend(discovery());
+    replies
 }
 
 /// The words of the mailbox that the AP's side has: the two controls, the
@@ -124,14 +419,28 @@ fn ap_register(offset: u64) -> bool {
         .contains(&(offset & !4))
 }
 
+/// The most replies that wait in the device for room in I2A: more than
+/// one boot's discovery. A guest that reads nothing loses what comes
+/// after them.
+pub const WAITING: usize = 64;
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct State {
     mailbox: MailboxState,
+    /// Absent in a snapshot from before card #2814: the boot ROM, with
+    /// nothing waiting.
+    #[serde(default)]
+    boot: Boot,
+    #[serde(default)]
+    waiting: VecDeque<SepMessage>,
 }
 
 /// The SEP's block.
 pub struct Sep {
     mailbox: Mailbox,
+    boot: Boot,
+    /// The replies that found I2A full, oldest first.
+    waiting: VecDeque<SepMessage>,
     /// The offsets outside the mailbox's registers that were accessed:
     /// each is logged once.
     unknown: BTreeSet<u64>,
@@ -148,7 +457,9 @@ impl Sep {
     /// The block, with the key `id` for its snapshot section.
     pub fn new(id: impl Into<String>) -> Self {
         Self {
-            mailbox: Mailbox::new(),
+            mailbox: Mailbox::new().with_fill(),
+            boot: Boot::default(),
+            waiting: VecDeque::new(),
             unknown: BTreeSet::new(),
             answered: 0,
             unanswered: 0,
@@ -157,7 +468,13 @@ impl Sep {
         }
     }
 
-    /// How many messages of the AP got a reply, and how many got none.
+    /// Wire the mailbox's four interrupts, in the order of the node's
+    /// `interrupts` (mark D, the module's text).
+    pub fn set_irqs(&mut self, irqs: [Arc<dyn IrqLine>; 4]) {
+        self.mailbox.set_irqs(irqs);
+    }
+
+    /// How many messages of the AP got an answer, and how many got none.
     pub fn counts(&self) -> (u64, u64) {
         (self.answered, self.unanswered)
     }
@@ -165,6 +482,24 @@ impl Sep {
     /// The last message of the AP that got a log line and no reply.
     pub fn last_unanswered(&self) -> Option<SepMessage> {
         self.last_unanswered
+    }
+
+    /// Where the model is in its boot.
+    pub fn boot(&self) -> Boot {
+        self.boot
+    }
+
+    /// Move the replies that wait into I2A, as far as it has room.
+    fn flush(&mut self) {
+        while self.mailbox.i2a_room() {
+            let Some(reply) = self.waiting.pop_front() else {
+                break;
+            };
+            self.mailbox.iop_send(Message {
+                msg0: reply.encode(),
+                msg1: 0,
+            });
+        }
     }
 
     /// The SEP's side: it takes what A2I holds and answers into I2A.
@@ -178,33 +513,62 @@ impl Sep {
                 param,
                 data,
             } = message;
-            let Some(reply) = answer(message) else {
+            let what = describe(message);
+            let before = self.boot.stage;
+            let Some(replies) = answer(&mut self.boot, message) else {
                 self.unanswered += 1;
                 self.last_unanswered = Some(message);
                 log::info!(
-                    "{}: a message with no answer of ours (Q14 = O1): endpoint {endpoint:#x}, \
-                     tag {tag:#x}, type {kind:#x}, parameter {param:#x}, data {data:#x}, \
-                     second half {msg1:#x}",
+                    "{}: a message with no answer of ours ({what}; the stage is {before:?}): \
+                     endpoint {endpoint:#x}, tag {tag:#x}, type {kind:#x}, parameter \
+                     {param:#x}, data {data:#x}, second half {msg1:#x}",
                     self.id
                 );
                 continue;
             };
+            self.answered += 1;
+            let kinds: Vec<String> = replies
+                .iter()
+                .filter(|r| r.endpoint != DISCOVERY_ENDPOINT)
+                .map(|r| format!("{:#x}", r.kind))
+                .collect();
+            let named = replies.len() - kinds.len();
             log::info!(
-                "{}: the boot ROM is asked to invalidate the HMAC (endpoint {endpoint:#x}, tag \
-                 {tag:#x}, type {kind:#x}, parameter {param:#x}, data {data:#x}): answered with \
-                 type {:#x} (TR)",
+                "{}: {what} (endpoint {endpoint:#x}, tag {tag:#x}, type {kind:#x}, parameter \
+                 {param:#x}, data {data:#x}; the stage is {before:?}): {}{}",
                 self.id,
-                reply.kind
+                if kinds.is_empty() {
+                    "taken, no reply yet".to_string()
+                } else {
+                    format!("answered with the type {}", kinds.join(" and "))
+                },
+                if named == 0 {
+                    String::new()
+                } else {
+                    format!(", then {named} endpoints named on {DISCOVERY_ENDPOINT:#x}")
+                }
             );
-            let sent = self.mailbox.iop_send(Message {
-                msg0: reply.encode(),
-                msg1: 0,
-            });
-            if sent {
-                self.answered += 1;
-            } else {
-                log::warn!("{}: I2A is full, the reply is lost", self.id);
+            if self.boot.stage != before {
+                log::info!(
+                    "{}: the stage is {:?} now (the firmware's page {:x?}, the shared \
+                     memory's page {:x?}; the model reads neither, KX2)",
+                    self.id,
+                    self.boot.stage,
+                    self.boot.firmware,
+                    self.boot.shared_memory
+                );
             }
+            for reply in replies {
+                if self.waiting.len() < WAITING {
+                    self.waiting.push_back(reply);
+                } else {
+                    log::warn!(
+                        "{}: {WAITING} replies wait for the guest to read I2A, a reply is lost",
+                        self.id
+                    );
+                }
+            }
+            self.flush();
         }
     }
 
@@ -222,7 +586,13 @@ impl Sep {
     /// The 32-bit word at the aligned `offset` of the block.
     fn read_word(&mut self, offset: u64) -> u32 {
         match offset.checked_sub(MAILBOX) {
-            Some(register) if ap_register(register) => self.mailbox.read_word(register),
+            Some(register) if ap_register(register) => {
+                let word = self.mailbox.read_word(register);
+                log::debug!("{}: read of +{offset:#x}: {word:#x}", self.id);
+                // A read that took a message off I2A makes room.
+                self.flush();
+                word
+            }
             _ => {
                 self.unknown(offset, false);
                 0
@@ -233,6 +603,7 @@ impl Sep {
     fn write_word(&mut self, offset: u64, value: u32) {
         match offset.checked_sub(MAILBOX) {
             Some(register) if ap_register(register) => {
+                log::debug!("{}: write of +{offset:#x}: {value:#x}", self.id);
                 self.mailbox.write_word(register, value);
                 self.pump();
             }
@@ -272,10 +643,12 @@ impl BusDevice for Sep {
 }
 
 /// Both queues empty and the control's bit clear, as at the start of the
-/// machine.
+/// machine, and the model in its boot ROM.
 impl Resettable for Sep {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.mailbox.clear();
+        self.boot = Boot::default();
+        self.waiting.clear();
         Ok(())
     }
 }
@@ -290,6 +663,8 @@ impl Snapshot for Sep {
             &self.id,
             &State {
                 mailbox: self.mailbox.save(),
+                boot: self.boot,
+                waiting: self.waiting.clone(),
             },
         )
     }
@@ -297,6 +672,9 @@ impl Snapshot for Sep {
     fn restore_state(&mut self, state: &[u8]) -> Result<(), DeviceError> {
         let state: State = super::load_json(&self.id, state)?;
         self.mailbox.restore(state.mailbox);
+        self.boot = state.boot;
+        self.waiting = state.waiting;
+        self.waiting.truncate(WAITING);
         Ok(())
     }
 }

@@ -280,6 +280,48 @@ fn the_fills_write_the_table_of_v3_into_the_tree() {
     assert_eq!(&adt::decode(&bytes).unwrap(), out);
 }
 
+/// MQ4 = O1 (card #2814): the fill takes the nodes of [`REMOVALS`] out of
+/// the tree in memory and names each with its reason. The tree given to
+/// it is not changed, and a tree without the node has no removal. The
+/// nodes and properties here are made up.
+#[test]
+fn the_fill_takes_the_nodes_of_the_removal_table_out_and_names_them() {
+    let mut tree = made_up_tree();
+    let sep = tree.root.at_mut("/arm-io/sep").unwrap();
+    *sep = sep.clone().with(
+        Node::new("iop-sep-nub")
+            .u32("made-up", 7)
+            .with(Node::new("xART").u32("made-up", 1))
+            .with(Node::new("made-up-child").u32("made-up", 2)),
+    );
+    let filled = fill(&tree, &inputs()).unwrap();
+    let nub = filled.tree.at("/arm-io/sep/iop-sep-nub").unwrap();
+    assert!(nub.child("xART").is_none());
+    // The nub, its property and its other child stay.
+    assert_eq!(nub.property("made-up"), Some(&7u32.to_le_bytes()[..]));
+    assert!(nub.child("made-up-child").is_some());
+    assert_eq!(
+        filled.removed,
+        [(
+            "/arm-io/sep/iop-sep-nub/xART".to_string(),
+            REMOVALS[0].reason
+        )]
+    );
+    // The tree that the fill was given still has the node.
+    assert!(tree.root.at("/arm-io/sep/iop-sep-nub/xART").is_some());
+
+    // A tree that lacks the node: nothing is removed and nothing fails.
+    let bare = fill(&made_up_tree(), &inputs()).unwrap();
+    assert!(bare.removed.is_empty());
+
+    // Every row has a parent, a node and a reason.
+    for removal in REMOVALS {
+        assert!(removal.parent.starts_with('/'), "{removal:?}");
+        assert!(!removal.node.is_empty() && !removal.node.contains('/'));
+        assert!(!removal.reason.is_empty());
+    }
+}
+
 #[test]
 fn the_network_function_gives_ethernet0_and_a_tree_without_chosen_is_refused() {
     let mut tree = made_up_tree();
