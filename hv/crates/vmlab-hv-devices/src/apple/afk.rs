@@ -262,7 +262,8 @@ impl Service {
     /// `disp0-service` by the name when no properties come (mark D: no
     /// properties). An endpoint the model does not serve (card YC4)
     /// announces the service m1n1's tracer looks for there, with the
-    /// properties it finds it by and [`EPIC_LOCATION`], at unit 0; where the tracer names no
+    /// properties it finds it by and [`EPIC_LOCATION`], at unit 0; where
+    /// the tracer names no
     /// service, the name is the endpoint's and no properties come (mark
     /// D: what the firmware announces there is in no text).
     pub fn announce(self) -> Vec<u8> {
