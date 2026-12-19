@@ -3326,6 +3326,11 @@ fn display_parts(
     // DCP's map and refuse every command (phase macos-m1, card YC4).
     let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved)
         .leading_with(lead.clone());
+    // Under a macOS kernel collection iBoot leaves both DCPs running
+    // (card #2804, V3ab).
+    if iboot.is_some() {
+        dcp = dcp.running_at_handover();
+    }
     if !unserved.is_empty() {
         let names: Vec<&str> = unserved.iter().map(|endpoint| endpoint.name()).collect();
         log::info!(
@@ -3349,7 +3354,7 @@ fn display_parts(
     );
     // The second display coprocessor (card YC3): the same model with no
     // display connected, after the first among the files.
-    second_dcp(aic, second, lead, place, files)?;
+    second_dcp(aic, second, lead, iboot.is_some(), place, files)?;
     Ok((dcp, surfaces))
 }
 
@@ -3364,6 +3369,7 @@ fn second_dcp(
     aic: &Arc<Mutex<Aic>>,
     window: vmlab_hv_devices::GuestMemory,
     lead: &Lead,
+    handover: bool,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
 ) -> Result<(), VmmError> {
@@ -3378,6 +3384,9 @@ fn second_dcp(
     });
     let mut dcpext = Asc::dcp_without_display(format!("apple/dcpext@{:x}", map::DCPEXT), dma, read)
         .leading_with(lead.clone());
+    if handover {
+        dcpext = dcpext.running_at_handover();
+    }
     dcpext.mailbox().set_irqs(std::array::from_fn(|n| {
         Aic::irq_line(aic, map::DCPEXT_IRQ + n)
     }));
