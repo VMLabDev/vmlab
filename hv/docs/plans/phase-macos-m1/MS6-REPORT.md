@@ -966,17 +966,18 @@ there by a swap, and vmlab's frame protocol delivers it.
 
 ### D15b: which display the tool takes
 
-Measured in 11 boots before the fix (runs a1, b1 to b6, c1 to c5 with a
-first try): the display that gets `A410` is the one whose `A413` was
-answered first with 1. The two `A413` calls come 10 to 30 ms apart, in
+Measured in 7 boots before the fix (runs a1, b1 to b6): the display
+that gets `A410` is the one whose `A413` was answered first, 6 times
+`dcp` and once `dcpext`. The two `A413` calls come 10 to 30 ms apart, in
 either order, which is why the choice looked random (6 of 13 boots in
-YC7c). No open text says what a real J274 answers with nothing on its
+YC7c). With the fix, 5 of 5 boots of a scratch build took `dcp` (runs c1
+to c5), 3 of them with the `A413` of `dcpext` first. No open text says what a real J274 answers with nothing on its
 second port. The value 0 for a DCP with no display is ours (mark D), and
 it agrees with what the model already says of that DCP: no mode, no
 hotplug, a mode set refused.
 
-The test of the card, 10 boots in a row at the pushed tip (runs d1 to
-d10): 10 of 10 take `dcp`, set the mode with `A412` and complete swap 1
+The test of the card, 10 boots in a row of the pushed commit of that fix
+(runs d1 to d10): 10 of 10 take `dcp`, set the mode with `A412` and complete swap 1
 between 31 and 46 s. None takes `dcpext`. In 4 of the 10 the `A413` of
 `dcpext` came first, the case that went wrong before.
 
@@ -1012,7 +1013,8 @@ above.
 
 ### The MS6 pass line (YR3)
 
-Run f2, a build of the tip, 80 s, no panic, no failed read of a surface
+Run f2, a build of the commit of the D17 fix (the commits after it change
+a test and this report only), 80 s, no panic, no failed read of a surface
 and no watchdog reset. The frames were taken on helios through the native
 frame protocol of `vmlab-hv` on the machine's `display.sock`, with a
 client of `vmlab_hv_display` (the work tool `shot` in `b2828/tools`).
@@ -1089,8 +1091,9 @@ need the GPU coprocessor to answer RTBuddy.
 ### Sources read (YC8)
 
 m1n1: `fw/dcp/ipc.py` (the types of `A413`, `A467`, `A468`, `D589`),
-`hv/trace_dcp.py`. Asahi Linux `drivers/gpu/drm/apple`: no use of `A413`
-or `A468`. m1ddc and MonitorControl for the word of D15. Read for facts,
+`hv/trace_dcp.py`. Asahi Linux `drivers/gpu/drm/apple`: its 13.5 table
+uses neither `A413` nor remove_gain_maps. m1ddc (`sources/ioregistry.m`)
+and MonitorControl (`Arm64DDC.swift`) for the word of D15. Read for facts,
 nothing copied. The parts marked TR come from tries and from the log of
 `vmlab-hv`'s own model. The guest console was read on helios with hex,
 numbers and paths masked.
