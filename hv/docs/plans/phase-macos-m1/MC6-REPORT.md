@@ -9170,3 +9170,284 @@ composer are as on `next`.
 - `DESIGN.md` (E1 to E5, ST1 to ST6, MQ4 to MQ6) and `MC6-REPORT.md`
   (MC6g, MC12e) of this repo.
 - Our model's logs and the guest's console, on helios.
+
+# MC7e: Y21 measured again with the PMP model and named: the kernel defers the match of the two USB HID interfaces until the IOKit daemon of user space reports in, and no root that boots today starts that daemon. Found on the way and fixed: the root port reset that the driver repeated thousands of times (Y22)
+
+Card #2810, 2026-12-19. Base: `next` at `b0926fda8` (with the PMP model
+of #2802, the composed disk of MC12e and MC12f, and the USB fixes of
+MC7d). Work folder on helios: `b2810`. The composer, the APFS writer,
+the boot tasks, the GPU, PMGR and PMP models and the display models are
+not touched.
+
+By V6 and MD10 this section holds names, counts, sizes, offsets and
+times. No Apple binary was disassembled or changed (MD2, MD3). What the
+drivers do is read from our models' own logs and from the kernel's
+console, and described in our own words. No setting turns a check of
+the guest off (ST5). No real USB device of helios was claimed: the
+devices are the model's hub, keyboard and tablet.
+
+## The result in short
+
+- **H1. Y21 stands, and the PMP was not its cause.** With the PMP model
+  the kernel still sends no HID class request and opens no endpoint of
+  the keyboard or of the tablet (run `a1`).
+- **H2. The cause of Y21 is named.** The kernel prints, for each of
+  the two interfaces of class HID, that the match of
+  `IOUSBHostInterface` is deferred by `AppleUserHIDDevice`. By the open
+  kernel source a deferred match starts when the IOKit daemon of user
+  space has reported that it loaded its drivers' descriptions. That
+  daemon runs on no root that boots today. See "Y21".
+- **H3. Q48 of MC7d is answered.** The kernel collection of the 13.5
+  boot set has 352 entries, and the kernel drivers for USB HID are
+  among them by name: `com.apple.driver.usb.IOUSBHostHIDDevice`,
+  `com.apple.iokit.IOHIDFamily`,
+  `com.apple.driver.usb.AppleUSBHostCompositeDevice`. They are not
+  chosen: the description that wins the match is the one of the
+  DriverKit driver.
+- **H4. Y22, found while measuring, is fixed.** The xHCI model
+  completed a root port reset inside the write. The driver then reset
+  the port again and again for about 45 ms: 2146 to 3963 resets and as
+  many port events in a boot. In 3 of 10 boots with the IOKit log on,
+  the driver restarted the controller in a loop after that and
+  enumerated nothing. A root port of a type C port under a macOS kernel
+  now holds its reset for 50 ms. After: 1 reset in each of 18 boots,
+  and all 18 enumerate. Commit `67faa990c`.
+- **H5. The chain ends at Y21 for an operator decision** (Q51). A key
+  press cannot reach the HID event system before user space starts the
+  IOKit daemon, and that is behind S16 and S17 of MC12f (#2808).
+- **H6. Seen beside the task, not changed here:** each restart of the
+  RAM disk system now ends in a panic of the PMP's driver (F1 below).
+  It is on `next` without this card's commit too.
+
+## The stops
+
+Times are host times of vmlab-hv with one to eight runs on the host.
+The console of these runs has no kernel time on the lines in question.
+
+| Stop | Time | What | Cause | Fix |
+|---|---|---|---|---|
+| Y21 | 12.4 s onward (RAM disk), 16.4 s onward (composed disk) | no HID class request, no endpoint of the input devices opened | the match of both interfaces is deferred until the IOKit daemon of user space reports in. No root starts it | open: Q51 |
+| Y22 | 11.6 s, for 45 ms | 2146 to 3963 resets of root port 1 and as many port status change events. In 3 of 10 boots with the IOKit log on, no enumeration at all | the model completed a port reset inside the write. The driver repeats the reset until the time of a root port's reset has passed | `67faa990c` |
+
+## Y21: the match of the HID interfaces is deferred
+
+- **Measured again (task 1).** Run `a1`, the RAM disk root, 95 s, the
+  PMP model in the machine: the hub, the keyboard and the tablet take
+  `SET_CONFIGURATION` and the remote wakeup feature by 12.45 s. After
+  that: no `Configure Endpoint` for slots 2 and 3, no `SET_IDLE`, no
+  read of a report descriptor, no `SET_PROTOCOL`, no doorbell of an
+  interrupt endpoint of the two devices. The same as runs `s1` and
+  `t1` of MC7d.
+- **The threads (task 2).** RAM of run `a2` at 80 s, read as #2802
+  read it for G1: 370 pages hold a chain of four or more frames. One
+  chain has frames in the hub driver and in `IOUSBHostFamily`. No
+  chain has a frame in `IOUSBHostHIDDevice`, `IOHIDFamily` or the
+  composite driver. Nothing sleeps in a USB or HID driver, and nothing
+  of the USB path sleeps in `ApplePMGR`.
+- **The kernel's own lines.** The console of run `a1` has three lines
+  of the form that `IOService.cpp` of the open kernel source prints
+  ("matching deferred by"): `IOUSBHostInterface` deferred by
+  `AppleUserHIDDevice`, twice, and `IOHIDInterface` deferred by
+  `AppleUserHIDEventService`, once. The first two are the interface of
+  the keyboard and the interface of the tablet. The third does not
+  come from the USB devices: run `h1`, which stopped before the USB
+  host started, has it too.
+- **What the open source says** (XNU 8796.141.3, `IOService.cpp` and
+  `OSKext.cpp`). A driver description with `IOMatchDefer` is not
+  started while the kernel waits for the IOKit daemon. The provider is
+  put on a list, and `iokitDaemonLaunched` starts the deferred matches
+  when the daemon of user space has loaded its descriptions. The
+  kernel expects no daemon only when the boot argument `-restore` is
+  given.
+- **The RAM disk root has no such daemon.** In run `b1`, to its
+  restart at 113.8 s, no console line names `kernelmanagerd` or a
+  DriverKit daemon.
+- **The RAM disk root with `-restore`** (runs `g1`, `g2`). The kernel
+  defers nothing, and the restore system then takes the type C ports
+  as a USB device, the role a restore has: the device controller
+  driver of the port appears in the console, the xHCI of port 0 is
+  stopped 64 ms after its start, and nothing enumerates. A restore
+  system has no USB keyboard by design.
+- **The composed disk** (run `h2`, a copy-on-write copy of the disk
+  and boot set of `b2793/compose-d`, with the input devices). The USB
+  host starts at 14.3 s, the three devices are configured by 16.4 s
+  with one port reset, the kernel prints the same two deferral lines,
+  and the machine stops at S16 (17.7 s alone in run `h1`, 29.7 s with
+  four runs on the host). 21 console lines name launchd, none names
+  the IOKit daemon. The RAM disk root lives longer (113 s against 18
+  s), and neither starts the daemon.
+- **What that means.** The USB path of the model is done up to the
+  point where the kernel hands the interface to a driver. The driver
+  that the kernel chose runs in user space. Y21 is passed when a root
+  boots far enough to start the IOKit daemon. Nothing in the USB
+  model, the hub, the HID devices, their DART or their interrupts can
+  bring that forward.
+
+## Y22: a root port holds its reset (design)
+
+- **The trace.** A scratch log of each write of a port status
+  register. After the connect change the driver writes Port Reset to
+  root port 1. The model set the port enabled and the reset change in
+  the same write. The driver cleared the change and wrote Port Reset
+  again, 3796 times in 45 ms in run `b1` (3963, 2165, 3204 and 2146 in
+  runs `b2` and `c1` to `c3`), each with a port status change event
+  and a reset of the hub model. Up to 4096 events waited for the event
+  ring at one time.
+- **The failure.** With the IOKit log on (the boot argument `io=0x7`
+  or `io=0x3f`, a log only) the kernel is slower, and in runs `a3`,
+  `a5` and `d3` the driver then stopped and reset the controller again
+  and again (19 `No Op` commands in 6 to 8 s, one after each start),
+  and gave up with no device enumerated. In run
+  `d1` the enumeration came 6 s late. 3 of 10 such boots failed.
+  Without the log no boot failed (MC7d's 33 restarts, and this card's
+  runs), so the fault was hidden by timing.
+- **The texts.** USB 2.0, 7.1.7.5: a root port drives a reset for at
+  least 50 ms (TDRSTR). xHCI 4.19.5 and 5.4.8: Port Reset reads 1
+  until the reset has ended, then the port is enabled and the reset
+  change is set. 4.19.1.1: the port is not enabled while it resets.
+  The loop of the driver ends after about the time of TDRSTR: it takes
+  a change that comes earlier as a reset cut short.
+- **The design.** `XhciController::set_port_reset_time`: the write of
+  Port Reset resets the device, leaves the bit at 1 and the port
+  disabled, and a poll after the time enables the port, sets the reset
+  change (the warm reset change for a warm reset) and sends one event.
+  A second write of the bit while the reset runs starts nothing. A
+  reset of the controller ends the port's reset. The time is not in
+  the snapshot: a port restored with the bit set completes at the next
+  poll. The type C ports of a machine that boots a macOS kernel
+  collection take 50 ms (`apple::ROOT_PORT_RESET`). Every other
+  machine, the m1n1 path among them, keeps the reset that completes
+  inside the write, as qemu-xhci's does.
+- **The result.** 1 reset and 2 port events (the connect and the
+  reset) in each of 18 boots: 13 with `io=0x7` (`e1` to `e3`, `e5`,
+  `e6`, `f1` to `f8`), 4 on the RAM disk without it (`e7`, `e8`, `j3`,
+  `j4`) and 1 on the composed disk (`h2`). All 18 enumerate the three
+  devices.
+
+## The tests
+
+- `usb::tests::a_root_port_with_a_reset_time_holds_its_reset_and_reports_one_change`
+  (`vmlab-hv-devices`): the bit held, no event while the reset runs,
+  no second reset for a second write, one change and one event after
+  the time, a whole reset again after it, and the end by a reset of
+  the controller. The count 3796 in its comment is this section's, of
+  run `b1`.
+- `apple::tests::a_root_port_under_macos_holds_its_reset_and_the_m1n1_path_does_not`
+  (`vmlab-hv-vmm`): the type C port of a macOS machine and the one of
+  the m1n1 path.
+- Y21 has no test: nothing was changed for it.
+
+## The rows (HM4)
+
+| Part | Mark | What may show it wrong |
+|---|---|---|
+| A root port reset of 50 ms under a macOS kernel | E (USB 2.0 7.1.7.5, xHCI 4.19.5), TR (runs `b1` to `f8`) | a driver that waits less than 50 ms for the change. A warm reset of the USB 3 root port: the model gives it the same time, and no SuperSpeed device was in a run |
+| The reset ends at a poll of the machine | D | a machine loop that polls rarely: the reset then lasts longer than 50 ms, which the texts allow |
+
+## Seen beside the task
+
+- **F1. The restart of the RAM disk system panics in the PMP's
+  driver.** Runs `b1`, `j1` to `j4`: at 113 to 122 s, when the restore
+  system asks for the restart, the kernel panics because the PMP did
+  not become idle in the 10 ms its driver gives it, and the watchdog
+  resets the machine 0.1 s later. 5 of 5, on `next` without this
+  card's commit too (`j1`, `j2`). MC7d's 68 restarts, before the PMP
+  model, were clean. The PMP model belongs to #2806: not changed here.
+- **F2. An early stop in 2 of 24 boots with `io=0x7`.** Runs `a4`
+  (10.4 s) and `e4` (18.3 s, eight runs on the host): the kernel takes
+  the trap of a panic before the USB host starts. The text was not
+  caught: the runs stopped 0.3 s after the trap, and eight more runs
+  with a longer wait did not show it. One was before the fix of Y22
+  and one after. Not seen without the IOKit log.
+
+## Risks
+
+- **R1. Y21.** The keyboard and the tablet are usable under macOS only
+  once user space starts the IOKit daemon and the DriverKit HID
+  driver. What that driver then asks of the model's devices is not
+  measured: the stops after Y21 are unknown.
+- **R2. F1** makes each restart of the RAM disk system a watchdog
+  reset in place of a clean one.
+- **R3. The reset time is host time.** A snapshot taken inside the 50
+  ms completes the reset at once on restore.
+
+## The runs
+
+All on helios, in `b2810`, the 13.5 boot set read in place from
+`b2756/set`, 8 GiB, 8 vCPUs, no NIC, a blank disk of 16 GiB on the
+ANS2, the display, the USB keyboard and the tablet in the description.
+"Scratch" is a build with log lines that are in no commit: one line
+for each xHCI command, control request (by the names of the USB 2.0
+and HID 1.11 specifications, no payload), doorbell and port write.
+
+| Run | Build and root | Result |
+|---|---|---|
+| `a1` | `next`, scratch, RAM disk, 95 s | Y21 as in MC7d. The three deferral lines |
+| `a2` | the same, 80 s, the RAM kept for the read | 352 entries, 370 chains, none in a HID driver |
+| `a3`, `a5` | the same with `io=0x3f` and `io=0x7` | 19 `No Op` commands in 6 to 8 s, no enumeration |
+| `a4` | the same with `io=0x7` | F2 |
+| `b1` | scratch with the port writes, 300 s asked | 3796 resets in 45 ms. F1 at 113.8 s |
+| `b2`, `c1` to `c3` | the same with `io=0x7`, 40 s | 3963, 2165, 3204, 2146 resets, all enumerate |
+| `d1` to `d4` | the same, the port lines sampled | `d3` never enumerates, `d1` 6 s late, `d2` and `d4` good |
+| `e1` to `e6`, `f1` to `f8` | the fix, scratch, `io=0x7` | 13 of 13 that reach USB: 1 reset, enumerated. `e4`: F2 |
+| `e7`, `e8` | the fix, scratch, 60 s | 1 reset, enumerated |
+| `g1`, `g2` | `next` and the fix, with `-restore` | the ports in device mode, no enumeration |
+| `h1`, `h2` | `next` and the fix, the composed disk of `b2793/compose-d` | S16 at 17.7 s and 29.7 s. `h2`: enumerated, the two deferral lines |
+| `j1`, `j2` | `next`, 135 s | F1 at 113 s |
+| `j3`, `j4` | the fix, scratch, 135 s | 1 reset, enumerated, F1 at 121 and 122 s |
+
+## Questions for the operator (MC7e)
+
+- **Q51. Y21 (the end of this chain).** The HID path needs a root
+  whose user space starts the IOKit daemon. O1: leave USB input until
+  MS5 is reached (Q1 of MC12f, the SEP decision), then a card that
+  measures what the DriverKit HID driver asks of the model. O2: stop
+  USB input under macOS with the chain of MC12f (its O3).
+  Recommended: O1. `DESIGN.md` already places MN23 after MS5, and the
+  model is ready up to the hand-over of the interface.
+- **Q52. F1.** Recommended: a card for the PMP model's owner (#2806):
+  the PMP's answer to the request that its driver sends before a
+  restart.
+- **Q53. The reset time on other machines.** Recommended: leave every
+  other machine on the reset that completes inside the write. Linux,
+  Windows and EDK2 enumerate with it, and a change there needs the
+  gates of those machines.
+
+## F5 step 2, and the handling of the files
+
+`git status --porcelain` of the card's checkout on helios was empty and
+`just ci::apple-assets` passed before the work, on `b0926fda8`. Both
+are checked again after the last commit, with the result in the card's
+report. No file was taken out of the boot set. The composed disk was a
+copy-on-write copy of the one of `b2793`, removed after its run. The
+work folder `b2810` holds scripts, logs of our models and the builds.
+The runs, the blank disks, the RAM file of run `a2` and the builds are
+removed after the last run. No `vmlab-hv` of the work folder runs.
+
+What left helios: vmlab-hv's own log lines, counts, times, the names
+of USB requests with their lengths, the names of the entries of the
+kernel collection (about 70 names with USB, HID or display in them, where
+three were wanted), IOKit class names, and the open source words
+"matching deferred by". Slips, none in a commit:
+
+- **S1.** A filter for the word "panic" on run `a4` printed six
+  console lines of drivers into the session (addresses masked): four
+  of a display port adapter class, one of an error handler and one of
+  the watchdog.
+- **S2.** The read of the three deferral lines of run `a1` printed a
+  fourth line, of a temperature sensor class, with them.
+- **S3.** The first line of the panic of run `b1` was printed with the
+  name and line number of a source file of the driver. The later reads
+  print the count of panic lines only.
+
+## Sources read (MC7e)
+
+`MC6-REPORT.md` (MC7d, MC12e, MC12f) and `MS7-REPORT.md` (G1) of this
+repo, `usb/xhci.rs`, `usb/hub.rs`, `usb/tests.rs`, `apple.rs`. XNU
+8796.141.3 (open source): `iokit/Kernel/IOService.cpp` (the deferred
+match, `iokitDaemonLaunched`, `startDeferredMatches`) and
+`libkern/c++/OSKext.cpp` (`iokitDaemonAvailable`). The USB 2.0
+specification (7.1.7.5, chapters 9 and 11), the HID 1.11 specification
+(the class requests by name), the xHCI specification (4.19.1.1, 4.19.5,
+5.4.8). Our model's logs and the guest's console, on helios. Nothing
+was copied.
