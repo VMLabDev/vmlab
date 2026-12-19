@@ -1935,7 +1935,12 @@ fn the_nub_of_the_nvme_coprocessor_says_that_its_firmware_is_loaded() {
     // of the file is zeros.
     let filled = fill(&tree, &inputs()).unwrap();
     let nub = filled.tree.at(ANS_NUB).unwrap();
-    for name in ["pre-loaded", "running", SEGMENT_NAMES_NAME, SEGMENT_RANGES_NAME] {
+    for name in [
+        "pre-loaded",
+        "running",
+        SEGMENT_NAMES_NAME,
+        SEGMENT_RANGES_NAME,
+    ] {
         assert!(nub.property(name).is_none(), "{name}");
     }
     assert_eq!(nub.property("region-base").unwrap(), [0; 8]);

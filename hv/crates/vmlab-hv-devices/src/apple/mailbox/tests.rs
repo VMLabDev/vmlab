@@ -256,7 +256,10 @@ fn with_the_fill_the_controls_and_a_received_second_half_count_the_messages() {
     assert_eq!(mailbox.read_word(I2A_CONTROL), CONTROL_EMPTY);
     // Bit 0 of the I2A control is kept, and nothing else of a write.
     mailbox.write_word(I2A_CONTROL, CONTROL_ENABLE | CONTROL_EMPTY | 0x8000);
-    assert_eq!(mailbox.read_word(I2A_CONTROL), CONTROL_ENABLE | CONTROL_EMPTY);
+    assert_eq!(
+        mailbox.read_word(I2A_CONTROL),
+        CONTROL_ENABLE | CONTROL_EMPTY
+    );
     for n in 0..3u64 {
         assert!(mailbox.iop_send(Message {
             msg0: n,
@@ -266,7 +269,10 @@ fn with_the_fill_the_controls_and_a_received_second_half_count_the_messages() {
     mailbox.write(A2I_SEND0, 7);
     mailbox.write(A2I_SEND1, 0);
     let i2a = mailbox.read_word(I2A_CONTROL);
-    assert_eq!(i2a & (CONTROL_ENABLE | CONTROL_EMPTY | CONTROL_FULL), CONTROL_ENABLE);
+    assert_eq!(
+        i2a & (CONTROL_ENABLE | CONTROL_EMPTY | CONTROL_FULL),
+        CONTROL_ENABLE
+    );
     assert_eq!(field(i2a, CONTROL_COUNT_SHIFT), 3);
     assert_eq!(field(i2a, CONTROL_WPTR_SHIFT), 3);
     assert_eq!(field(i2a, CONTROL_RPTR_SHIFT), 0);
