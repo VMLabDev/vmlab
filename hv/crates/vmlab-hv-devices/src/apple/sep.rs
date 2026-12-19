@@ -128,8 +128,8 @@ pub const SHMEM_SET: u8 = 0x18;
 /// of [`SHMEM_SET`], right after boot IMG4 (mark TR, card #2814, stop
 /// S21: a trace, the type is in no text). Its data has the form of a
 /// page number, as that of [`SHMEM_SET`] has. The kernel then waits for
-/// the answer to boot IMG4 and panics without it ("ROM failed to ack
-/// Boot"), so the model takes it as the shared memory message.
+/// the answer to boot IMG4 and panics without it after 60 s, so the
+/// model takes it as the shared memory message.
 pub const SHMEM_SET_13: u8 = 0x14;
 /// The replies of the boot ROM (T2 `BootRomStatus`, T4).
 pub const ROM_STATUS_OK: u8 = 0x66;

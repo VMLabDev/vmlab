@@ -630,6 +630,34 @@ With macOS the other side is Apple's driver.
   shows and no text explains (item 3), answered by the operator's
   decision and not by the model's guess.
 
+- **E6. The SEP model, the decision (Q1 of MC12f in `MC6-REPORT.md`,
+  answered O1).** On 2026-12-19 the operator answered Q1 of MC12f with O1
+  (overseer mail 1998; card #2814, MC12g): build the SEP model, EO2. E5's
+  device is the place. What card #2814 built, and its limits:
+  - The boot conversation of the open drivers (T2 `hw/sep.py`, T4
+    `sep.rs`): get status, boot TZ0, boot IMG4 with the shared memory
+    message, each answered by KX1 item 1. Three parts are marked TR,
+    from traces of the 13.5 kernel on the model and in no text: the
+    status value in the answer to get status (1 in the boot ROM, 2 after
+    boot TZ0), the type 0x14 that the kernel sends the shared memory
+    endpoint where the open drivers send 0x18, and the fill of the
+    mailbox's queues in its controls.
+  - The answer to boot IMG4 is the model's own statement that its system
+    is up. The model reads neither the firmware nor the shared memory,
+    checks no manifest and runs no firmware (KX2).
+  - The endpoint discovery on 0xfd for the seven endpoints that T1 names
+    by four characters, and a table of T1's 15 endpoints with the
+    messages the texts name. A message with no answer gets a log line
+    that names it by the table. No service is built: no key store, no
+    xART, no anti-replay state. MQ6 stays open.
+  - The SEP firmware of the boot set is on the `iSCPreboot` volume of a
+    composed disk and in the `SEPFW` region as one whole Image4 with no
+    manifest (`boot_set::sep_firmware`).
+  - Nothing is removed from the tree: MQ4 is open. With the tree as it
+    is, the guest's boot task of data protection still stops at the
+    gigalocker of the xART volume (S16), before it reaches the mailbox.
+    `MC6-REPORT.md`, section MC12g.
+
 ## S6. Trust caches (G6) and the disk (G7)
 
 - **B1. The static trust cache.** The restore image has a trust cache file
@@ -891,7 +919,7 @@ stage decides.
 | MN15 | The SMC's keys (K2) | MS3 | M | E, TR | MN14 |
 | MN16 | The disk under Apple's driver (K3) | MS3 | M | E, TR | MN14 |
 | MN17 | The quiet coprocessors (K5) | MS3 | S to M | TR | MN14 |
-| MN18 | The SEP mailbox for EM1 to EM4 (E2). The mailbox and the one answer of E5 are built (card #2723) | MS3 | S | TR | |
+| MN18 | The SEP mailbox for EM1 to EM4 (E2). The mailbox and the one answer of E5 are built (card #2723), and the boot conversation and the discovery of E6 (card #2814) | MS3 | S | TR | |
 | MN19 | The trust cache region and the RAM disk root (B1, B6a) | MS4 | M | E | MN2 |
 | MN20 | The disk composer (B6b) | MS5 | L to XL | E | MC10 |
 | MN21 | The agent for `aarch64-apple-darwin` and its transport (A4, A5) | MS5 | M | E | |

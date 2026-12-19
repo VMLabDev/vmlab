@@ -9170,3 +9170,278 @@ composer are as on `next`.
 - `DESIGN.md` (E1 to E5, ST1 to ST6, MQ4 to MQ6) and `MC6-REPORT.md`
   (MC6g, MC12e) of this repo.
 - Our model's logs and the guest's console, on helios.
+
+# MC12g: the SEP model without a trace: the firmware file on `iSCPreboot` (S17), the boot conversation, the discovery and the endpoint table (EO2). The SEP path of the boot task passes in form F-e, and stays at S16 on the tree as it is (card #2814)
+
+Card #2814, 2026-12-19 and 20. Base: `next` at `726f6263a`. Work folder
+on helios: `b2814`. Source of the task: the operator's answer O1 to Q1 of
+MC12f (overseer mail 1998). By V6 and MD10 this section holds names,
+counts, sizes, offsets and message types only. The console has no kernel
+time on these lines, so the times are host seconds from the start of a
+run. No Apple binary was read or patched, and no setting turns a check
+of the guest off (ST5). Every tree edit named here was a scratch change
+for one boot and is in no commit.
+
+## The result in short
+
+- R1. **The firmware file is on the composed disk** (S17): the composer
+  writes the SEP firmware member of the restore image to `iSCPreboot`
+  as `SFR/current/sep-firmware.img4`, as a whole Image4 with no
+  manifest around the member. The guest's loader takes that form and
+  refuses the member by itself.
+- R2. **The SEP model's boot conversation and discovery are built**, by
+  the open texts, and the 13.5 kernel leads the conversation to its end
+  on the model: get status, boot TZ0, get status, boot IMG4, the shared
+  memory message, the answer to boot IMG4. Five stops on the way are
+  fixed, one commit and a test each (S17 and S18 share a commit, since
+  one function gives both forms).
+- R3. **The endpoint table is built**: T1's 15 endpoints, the messages
+  the texts name, a log line for each message with no answer.
+- R4. **In form F-e the boot task of data protection ends without an
+  error** (run i2). launchd goes on through four more boot tasks. After
+  the discovery the kernel sends the SEP nothing. The chain did not
+  meet a key store request.
+- R5. **On the tree as it is the chain still stops at S16** (run j1):
+  the task looks for the gigalocker before it loads the firmware, and
+  nothing but the HMAC invalidation reaches the mailbox. F-e needs the
+  operator's answer to MQ4. The worklog of the card has none, so no
+  node is removed in any commit.
+- R6. **The next stop in form F-e is S22, and it is not of the SEP**:
+  the boot task `mount-phase-2` fails to remount the root for writing.
+  Its cause by the published source is the missing volume group of the
+  composed disk. Open, Q2 below.
+- R7. **`next` does not reach launchd any more with the composed
+  disk** (F1 below). Two stops of other cards come first: D7 of the
+  DCP (#2804, #2812) at 9.9 s, and behind it the 20 s wait of the GPU's
+  coprocessor (#2806). Every boot of this card past them had scratch
+  tree edits that put the tree back to before those cards.
+
+## Findings about `next` (not of this card)
+
+- F1. Run r0, `next` as it is, the disk of MC12e: the kernel panics at
+  9.9 s on the ring buffer check of AppleDataQueue. That is stop D7 of
+  YC7 (`MS6-REPORT.md`). Before YC7 the same disk reached the boot
+  tasks at about 17 s.
+- F2. Runs r1 and g2, with the eight nub properties of YC7's D1 removed
+  for the boot (scratch): the boot tasks start, and at 30.6 s and
+  41.5 s the kernel panics because the GPU's coprocessor did not start
+  in 20 s (RTBuddy of GFX). That is the open stop of GPU YC4.
+- F3. With `pre-loaded` of the PMP's nub removed as well (the tree of
+  before GPU YC3) neither stop is met. All runs from g3 on used both
+  scratch edits (called BASE below). The models of #2806, #2810 and
+  #2812 were not touched.
+
+## Measured for S17: what the task checks of the file
+
+- The open texts say where the firmware is kept (T1) and nothing of
+  the file's form. The task prints two assertion lines with a source
+  line each and no text.
+- MC12f's F-f: the member by itself (an Image4 payload, `IM4P`): an
+  assertion three source lines after the open fails, exit 1.
+- Run g3: the same bytes as a whole Image4 (`IMG4`: the tag, then the
+  member, no manifest, 11 bytes more than the member): the task passes
+  its checks and hands the file to the kernel. So what the task checks
+  is the container's form. It does not ask for a manifest.
+- The file is 6,179,065 bytes on the disk, mode 0644, owner root. The
+  member has 6,179,054.
+
+## The stops
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S16 | the gigalocker of the xART volume | boot task data-protection (seputil, pid 5) | 38.1 s (run j1, a loaded host) | **stands on the tree as it is.** Skipped in F-e only |
+| S17 | the task cannot load `SFR/current/sep-firmware.img4` | the same task | 17.7 s (MC12f) | **fixed**: the composer writes the file as a whole Image4 (run g3) |
+| S18 | the kernel panics in AppleSEPFirmware: the file is larger than the `SEPFW` region of the memory map (0x5e48f9 against 0x5e48ee bytes) | the kernel, called by seputil | 16.9 s (g3) | **fixed**: the boot stage puts the same whole Image4 into the region (run g4) |
+| S19 | the kernel sends get status, reads no answer and panics in AppleSEPBooter after 50 s with the IOKit timeout code | the kernel | request 19.3 s, panic 69.4 s (g4) | **fixed**: the mailbox has the fill of its queues (run g7) |
+| S20 | the kernel panics in AppleSEPBooter on the status it reads out of the answer | the kernel | 42.2 s (g7, loud log) | **fixed**: the data of the answer is 1 in the boot ROM and 2 after boot TZ0 (sweeps sa, sb) |
+| S21 | after boot IMG4 the kernel sends type 0x14 to endpoint 0xfe, waits 60 s for the ROM's answer and panics in AppleSEPBooter | the kernel | message 17.4 s, panic 77.4 s (i1) | **fixed**: the model takes the type as the shared memory message and answers boot IMG4 (run i2) |
+| S22 | `mount` (pid 7) exits 69: the root, a snapshot mount, cannot be remounted for writing | boot task mount-phase-2 | 19.4 s (i2) | **open**, not of the SEP: Q2 |
+
+- **S19, measured.** A trace of the mailbox's accesses (run g6, a debug
+  line for each): after the reply is in I2A the kernel reads the I2A
+  control again and again and never the message. Earlier it wrote bit 0
+  of that control. With the count and the pointers of the queue in the
+  control, which the mailbox of every other ASC has had since MC12c, it
+  reads the reply at once. Four interrupt lines alone (run g5) changed
+  nothing: the kernel polls here. The lines are wired all the same
+  (mark D), since the node has four.
+- **S20, measured.** Run h1 with a distinct value in the parameter and
+  in the data of the answer: the kernel's panic line names the data. A
+  boot for each value: before boot TZ0 the kernel goes on with 1 and
+  panics with 0, 2 to 8, 0x10, 0x20 and 0x40. After boot TZ0 it sends a
+  second get status, goes on with 2 and panics with 1 and 3 to 8. No
+  text has these values (T2 and T4 read the type only). Marked TR.
+- **S21, measured.** The open drivers send type 0x18 to 0xfe. The 13.5
+  kernel sends 0x14, with data in the form of a page number, right
+  after boot IMG4, and then waits for the ROM's answer. T1 says that
+  its tracer assumes an older SEP firmware. The meaning of 0x14 is an
+  inference (TR): it stands where the shared memory message stands.
+- **After the answer to boot IMG4** the model names seven endpoints on
+  0xfd. The kernel reads them. In the 0.7 s to S22 it sends nothing
+  more, on no endpoint. So this boot asks the key store nothing before
+  mount-phase-2, and the card's stop rule (a key store request, or a
+  reply that only a firmware would give) was not met.
+- **S22, measured.** The console: the APFS driver refuses to
+  write-upgrade a snapshot mount, `mount_apfs` reports "Operation not
+  supported", `mount` exits 69. The published `mount.c` (diskdev_cmds):
+  in phase 2 on macOS, `mount` asks the sysctl `vfs.generic.apfs.rosp`.
+  When it is set, it hands over to `apfs_boot_util 2`. When it is not,
+  it remounts `/` for writing. So the kernel does not see the composed
+  disk as a read-only system volume with its data volume. The composer
+  gives the data volume no group when the system volume names none
+  (O53 of MC12d), and the restore image's system volume names none.
+
+## The designs
+
+- **D1 (S17, S18).** `boot_set::sep_firmware` gives the form the
+  machine holds the SEP firmware in: an Image4 payload becomes a whole
+  Image4 around it (`im4p::img4`), any other file stays. The composer
+  writes that to `iSCPreboot` (`disk::isc_container`,
+  `disk::SEP_FIRMWARE_PATH`, `disk::Inputs::sep_firmware`), and the
+  boot stage loads it into the `SEPFW` region. The template build names
+  the member of the boot set (`template::macos::SEP_KEY`). No manifest
+  is made: who reads one is the SEP, and no firmware runs (KX2).
+- **D2 (the model).** `vmlab_hv_devices::apple::sep`: three stages
+  (boot ROM, after boot TZ0, the SEP's system), `answer` as a pure
+  function of the stage and the message, `ENDPOINTS` with T1's 15
+  endpoints, `discovery` for the seven that T1 names by four characters
+  (sse, xars, xarm, hibe, pnon, skdl, stac). T1 gives the key store,
+  the control endpoint, the biometrics, the credential manager and HDCP
+  a description and no such name, so the model names none of them. The
+  ping of the trusted accessory endpoint comes back (T1). Replies that
+  find I2A full wait in the device, up to 64. The stage, the two page
+  numbers and the waiting replies are in the snapshot.
+- **D3 (the answer to boot IMG4).** It is the model's own statement
+  that its system is up (mark D). The model reads neither page.
+
+## Marks
+
+| Part | Mark | From |
+|---|---|---|
+| get status, boot TZ0, boot IMG4, type 0x18 on 0xfe, their answers, the discovery message | E | T2 `hw/sep.py`, T4 `sep.rs` |
+| the endpoint table, the ping of 0x18 | E, and T1 calls most purposes guesses | T1 "SEP" |
+| the fill of the mailbox's queues | TR | run g6 |
+| the status values 1 and 2 | TR | sweeps sa, sb |
+| type 0x14 on 0xfe as the shared memory message | TR | runs i1, i2 |
+| the four interrupts in the order of the other ASCs | D | the node has four; no trace shows a wait |
+| the answer to boot IMG4 with no firmware read | D | MC12f Q1 O1, item 3 |
+| the whole Image4 with no manifest | TR | runs g3, g4, MC12f F-f |
+
+## The tests (made-up bytes and messages only)
+
+- `im4p::tests`: the whole Image4 around a payload file, and what it is
+  not made around.
+- `boot_set::tests`: the SEP firmware is the whole Image4 of a payload
+  file, and any other file stays.
+- `disk_tests`: the `iSCPreboot` volume holds the file at its path with
+  its mode and owner, the checker accepts the container, the two other
+  volumes stay empty, no input leaves the volume empty, and a missing
+  member is refused by name.
+- `template::macos::tests`: the build puts the boot set's SEP firmware
+  on the volume.
+- `kernel_collection::tests`: the boot stage loads the whole Image4 of
+  a payload file.
+- `sep::tests` (23): the conversation of the open texts and of the 13.5
+  kernel's order, the status values, the discovery against the table,
+  the log's names, messages with no answer in each stage, the fill of
+  the control, the interrupt lines, replies that wait, the snapshot (an
+  old one too) and the reset.
+- On the real image (helios, `VMLAB_MACOS_COMPOSE_WORK`): the result of
+  the card names the run.
+
+## The runs
+
+BASE is the scratch tree edit of F3. FE is form F-e of MC12f (the SEP's
+nub without its `xART` child). "File" is the firmware file on
+`iSCPreboot`, put into a copy of MC12e's disk by a scratch test that
+calls the composer's `isc_container`.
+
+| Run | Build and form | End |
+|---|---|---|
+| r0 | `next` | D7 of the DCP, 9.9 s |
+| g1 | `next`, file | D7, 9.9 s |
+| r1 | the DCP nubs as before YC7 | the GPU's 20 s wait, 30.6 s |
+| g2 | the same, FE, file | the same, 41.5 s |
+| g3 | BASE, FE, file, the model | S17 passed, S18 at 16.9 s |
+| g4 | g3 with the region's form | S18 passed, S19 at 69.4 s |
+| g5 | g4 with interrupt lines | S19 unchanged |
+| g6 | g5 with the access log | the kernel polls the I2A control |
+| g7 | g6 with the fill | S19 passed, S20 |
+| h1 | g7, scratch values in the answer | the status is the data field |
+| sa1 to sa12 | the first status value in turn | 1 passes |
+| sb1 to sb8 | the second status value in turn | 2 passes, then S21 |
+| i1 | the status values in the model | S21, panic at 77.4 s |
+| i2 | i1 with type 0x14 taken | the task data-protection ends, S22 at 19.4 s |
+| j1 | i2 without FE (the tree as it is, BASE) | S16, exit 2, 38.1 s |
+
+## Questions for the operator (MC12g)
+
+- **Q1 (MQ4, S16).** The SEP path of the boot task passes only in form
+  F-e. The options:
+  - O1. Answer MQ4 with yes for the `xART` child of the SEP's nub. The
+    model has no xART service, so the tree then says what the machine
+    is. One row in the tree filler, named in the boot log.
+  - O2. Keep the node and build the xART service and a gigalocker. T1
+    has message types of the fetch and calls them incomplete, and the
+    name of the gigalocker file is derived by the guest (MC12e). This
+    needs the trace card.
+  - Recommendation: O1.
+- **Q2 (S22).** The composed disk has no volume group, so `mount`
+  phase 2 tries to remount the sealed root for writing. The options:
+  - O1. The composer puts the system and the data volume into one
+    group of its own when the user's system volume names none, and
+    names the Preboot directory by it. This reverses O53 of MC12d for
+    that case. A card of the composer, size S to M, measured by a boot.
+  - O2. Leave it until MQ4 is answered, since S22 is behind S16.
+  - Recommendation: O1 after Q1.
+- **Q3 (F1 to F3).** `next` stops at D7 with the composed disk, before
+  launchd. Until D7 and the GPU's start are passed, every card that
+  measures the boot tasks needs the scratch edit BASE. Should the two
+  nub fills of YC7 and YC3 wait behind a switch of the machine
+  description until their coprocessors answer?
+- **Q4 (the TR values).** The status values 1 and 2 and the type 0x14
+  are in the model by this card's reading of the chain rule (fix each
+  next stop of the SEP path). They are found by tries against the
+  kernel, as the reply 0x7f of E5 was, which the operator decided
+  (Q14). Confirm, or name the ones to take out.
+- **Q5 (a source).** A web search shows forks of the Asahi kernel
+  whose SEP driver boots the SEP of an M1 and talks to its key store.
+  They were not read: their origin is not known to this card. Whether a
+  card may read them for facts is the operator's decision, as MQ8 is.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `726f6263a`. After:
+  see the card's result.
+- The disk and the boot set were copy-on-write copies of those of
+  `b2793`. The copies with the firmware file, the composed disk of the
+  real-image test and the logs stayed in `b2814` on helios. The disks
+  were removed at the end. No VM and no daemon of this card is left.
+- No byte, hash or value of an Apple file is in a commit. The tests use
+  made-up payload files and messages. The two sizes of S18 are sizes of
+  the member, which `template::macos::BOOT_SET` already names.
+- Slips, none in a commit. (1) A window of nine console lines before
+  S22 held the name of the system volume's update snapshot, which has a
+  volume identifier in it. (2) Panic lines of the kernel were read with
+  addresses masked: they name the driver's source file and line and
+  hold a short message. This section gives the file names and
+  paraphrases the messages. (3) Lines of launchd's boot tasks were
+  printed with the guest clock's time, which is the model's own.
+
+## Sources read (MC12g)
+
+- T1, the Asahi Linux documentation: "SEP" (the endpoint table, the
+  message format, the boot flow, the xART notes, the trusted accessory
+  ping).
+- T2, m1n1 v1.9.9: `src/sep.c`, `proxyclient/m1n1/hw/sep.py` (the boot
+  conversation, the status and reply types, the discovery, the shared
+  memory's layout). m1n1's tree on GitHub has no SEP tracer in
+  `proxyclient/hv`.
+- T4, the Asahi kernel: `drivers/soc/apple/sep.rs` (the same
+  conversation, the acknowledgements, the shared memory).
+- diskdev_cmds (APSL, published): `mount.tproj/mount.c` (the two mount
+  phases and the sysctl that decides phase 2).
+- `DESIGN.md` (E1 to E5, KX1 to KX3, MQ4, MQ6) and `MC6-REPORT.md`
+  (MC6g, MC6i, MC12c, MC12e, MC12f), `MS6-REPORT.md` (YC7) and
+  `MS7-REPORT.md` (GPU YC4) of this repo.
+- Our model's logs and the guest's console, on helios.
