@@ -713,7 +713,7 @@ fn a_snapshot_inside_the_lead_finishes_it_after_a_restore() {
         linux(&mut ap, &got);
         callbacks.push(got);
     };
-    assert_eq!(out, vec![0; 4]);
+    assert_eq!(out, 1u32.to_le_bytes());
     assert_eq!(tags(&callbacks), full_boot());
     has_t2s_lengths(&callbacks);
     assert_eq!(ap.asc.iomfb().unwrap().depth(), 0);
