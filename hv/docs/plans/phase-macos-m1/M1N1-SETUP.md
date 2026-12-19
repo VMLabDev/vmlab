@@ -46,6 +46,11 @@ Mac, and no byte of an Apple file.
   reading goes over the Mac's screen: "The USB fault, and the reading on
   the screen", with the steps V1 to V9. V1 and V2 are done: the page
   build is on the Mac (Q21 = O1). V3 to V9 are the operator's.
+- **After the page was read (card #2813):** the data status of both port
+  controllers read 0. A build of m1n1 that asks for the device role is
+  made and tested in the model, and the next visit has the steps W1 to
+  W9: "The device role of the USB-C ports, and the next visit". The Mac
+  runs macOS 26.6 again and its startup disk is `Macintosh HD`.
 
 ## What the Mac has (MP)
 
@@ -654,6 +659,255 @@ stays it. The photo of V7 goes into card #2730.
   #2730 reads each word twice, and a word that cannot be read is asked
   for again and not guessed.
 
+## The device role of the USB-C ports, and the next visit (card #2813, MC6p)
+
+The page of card #2737 was read on 2026-12-18: the data status of both
+port controllers is `00000000` after `usb_init()`, so no controller has a
+data connection (the card of this section gives that reading; the other
+values of the photo are not in the repo). The reading of #2730 came from
+the screen. A trace of the SEP (card #2815) needs the proxy itself, so
+this section builds the fix that "The fix" above left open. Its codes
+are `H` (a fact of the sources), `B` (a fact of the patch and its build),
+`T` (a fact of the test in the model), `W` (a step of the visit) and `MR`
+(a risk). The facts of the Mac are *measured* on 2026-12-19 over the
+connection `m1`, read-only, apart from one empty file made and removed on
+the stub's Data volume to see that it takes a write.
+
+### What the sources say (H)
+
+- **H1. No driver asks the port controller for a data role on a plain
+  cable.** The Linux driver reads the status, the power status and the
+  data status, and follows them: a USB 2.0 or USB 3 connection in the
+  data status with bit 7 set is the device role, without bit 7 the host
+  role (*read*, `drivers/usb/typec/tipd/core.c`, `cd321x_update_work`,
+  and `tps6598x.h`). The role is the controller's own, from the CC
+  wire. On a USB-C to USB-A cable the Mac can only be the device.
+- **H2. The commands that change a role are swaps of USB Power
+  Delivery.** `SWUF` makes the port the upstream facing port (the
+  device), `SWDF` the downstream facing port (the host), `SWSk` and
+  `SWSr` the power sink and source (*read*, `tipd/core.c`,
+  `tps6598x_dr_set` and `tps6598x_pr_set`). The driver sends the 4
+  bytes to register 0x08, polls it for 0 for at most 1 s, and reads the
+  result in the low four bits of the first byte of register 0x09: 0
+  done, 1 timeout, 3 rejected (`tps6598x_exec_cmd_tmo`). m1n1 has the
+  same pair for the host direction in an experiment script
+  (`proxyclient/experiments/i2c.py`: `SSPS`, then `SWDF` and `SWSr` on
+  both controllers). A swap needs a partner that speaks Power Delivery:
+  a USB-C port of a computer does, a USB-A port does not.
+- **H3. The power state command is the only other one.** m1n1 and Linux
+  both send `SSPS` with the state 0 when register 0x20 does not read 0
+  (`src/tps6598x.c`, `tps6598x_powerup`. `tipd/core.c`,
+  `cd321x_switch_power_state`). The Linux driver of the Apple
+  controller sends nothing else at its start: its `init` and `reset`
+  are empty.
+- **H4. Linux brings the PHY and the USB controller up after the port
+  controller reports a connection, m1n1 before.** The header of
+  `drivers/usb/dwc3/dwc3-apple.c` gives the reason: the USB 2.0 wires
+  go through a repeater that the port controller resets each time the
+  CC wires connect or disconnect, and the PHY must then be reset to be
+  in step with it. With the PHY and the controller left running, only
+  the first connection is ever seen. m1n1 runs `usb_phy_bringup()` for
+  every port inside `usb_init()`, right after the `SSPS` of the
+  controllers, with no wait for a connection (`src/usb.c`).
+- **H5. The device side of the PHY is what m1n1 writes.** Linux's
+  `phy-apple-atc` forces the two VBUS signals of the USB 2.0 PHY on,
+  takes it out of its resets and its power-down, sets the run value,
+  and clears the three host bits of the signal register for the device
+  mode (`drivers/phy/apple/atc.c`, `atcphy_usb2_power_on` and
+  `atcphy_usb2_set_mode`). m1n1 writes that register with the VBUS
+  bits set and the host bits clear. No mux register of the SoC is
+  written for USB 2.0 by either: the Linux tree joins the connector's
+  high-speed endpoint to the DWC3 directly (`t8103-jxxx.dtsi`).
+- **H6. The ports of the J293.** `hpm0` at I2C address 0x38 is the
+  port of `usb-drd0` and `atc-phy0`, `hpm1` at 0x3f that of `usb-drd1`
+  and `atc-phy1` (`t8103-jxxx.dtsi`). `hpm0` is the DFU port, the one
+  nearest the hinge (U3). m1n1 offers its proxy on both (MC1).
+- **H7. So two things are left that m1n1 can do, and the texts cannot
+  say which the Mac needs.** Ask for the device role with `SWUF` where
+  a plug has no USB 2.0 connection in the device role (H2), and reset
+  the PHY after the controller had time to connect (H4). A port with
+  no plug at all (status bit 0 clear) has no command in any source.
+
+### The patch (B)
+
+- **B1.** `hv/scripts/m1n1-usb-role/vmlab-usb-role.patch`, on top of
+  the screen page patch: one new file, `src/vmlab_usb_role.c`, with its
+  header, and 31 lines in six files. Build option `VMLAB_USB_ROLE=1`,
+  with `VMLAB_SCREEN=1`. Between `usb_init()` and `usb_iodev_init()`,
+  for each port controller:
+  1. wait up to 2 s, in steps of 100 ms, for the plug (H4: time for
+     the controller after `SSPS`);
+  2. with a plug, and a data status that does not have the bits 0, 4
+     and 7 (H1), send `SWUF` with the limit of 1 s (H2) and wait up to
+     2 s for those bits;
+  3. after both controllers, run `usb_phy_bringup()` again for each
+     port with a plug (H4), before its USB controller is started.
+  A port with no plug gets no command and no second PHY bring-up.
+- **B2. The page of this build** has 10 lines and m1n1's `Running
+  proxy...`. The words of the memory controller are left out:
+
+  ```
+  vmlab MC6p role page, chip 8103, 152 columns. hpm: mode pwr status powerstatus datastatus
+  hpm0 before: mode ........ pwr .. st ........ ps .... ds ........
+  hpm0 after : (the same)
+  hpm1 before: (the same)
+  hpm1 after : (the same)
+  hpm0 role  : wait .. st ........ ds ........ cmd SWUF res . st ........ ds ........ phy .
+  hpm1 role  : (the same)
+  usb0 dsts,dctl,gctl: ........ ........ ........  phy +0,+4,+8: ........ ........ ........
+  usb1 dsts,dctl,gctl: (the same)
+  end of page
+  ```
+
+  `before` is before `usb_init()`, `role` is step 1 and 2 (the wait in
+  steps, the status and the data status before the command, the
+  command and its result, both after it, and the return value of the
+  second PHY bring-up), and `after` and the `usb` lines are 3 s after
+  the USB controllers started. A role line of a port with no plug ends
+  with `no plug, no command`. `cmd ---- res -` is a port that was a USB
+  2.0 device already. `res` is 0 done, 1 timeout, 3 rejected (H2), -2 a
+  failed register access, -3 no end within 1 s, -4 a command that the
+  controller does not know.
+- **B3. The build.** `hv/scripts/m1n1-usb-role/build.sh <directory>`
+  takes the pinned source archive of `hv/scripts/asahi-m1n1.sh`,
+  applies both patches and runs `make RELEASE=1 VMLAB_SCREEN=1
+  VMLAB_USB_ROLE=1 USE_CLANG=1 BUILDSTD=1 ARCH=aarch64-linux-gnu-`.
+  Built on helios in `/home/vmlab/src/stc/b2813/m1n1-1.9.9`, with the
+  toolchain of P5: `build/m1n1.bin`, 3,866,624 bytes, SHA-256
+  `1ce3620cb8567c1d5b89bc39a90273d7e39c4ca2f3685866359b3cff8d2cccfa`.
+  zeus was not needed.
+
+### The test in the model (T)
+
+- **T1. What the model got.** The port controller of vmlab-hv's M1
+  machine knows a port with a USB host on its cable: a plug, the port
+  as the data host, and `SWUF` and `SWDF` (`apple/cd321x.rs`). The
+  DWC3 of such a port has a device half: the device and endpoint
+  commands, the event buffer, and a host inside the model that resets
+  the bus and enumerates the device (`usb/dwc3/device.rs`). The
+  machine description names the port (`apple_typec_host`), and the
+  tree then has what m1n1 starts its gadget by. The host is a fake in
+  the process of vmlab-hv: no USB device of helios is opened.
+- **T2. The result.** The test
+  `m1n1_with_the_role_patch_asks_for_the_device_role_and_a_host_enumerates_its_proxy`
+  of `s1_apple` runs the build of B3 with the host on port 1 (1
+  passed, on helios). The controller of port 1 gets `SSPS` and then
+  `SWUF`, in that order and nothing else. Its role line reads `wait 00
+  st 0010006d ds 00000011 cmd SWUF res 0 st 0010002d ds 00000091 phy
+  0`: the values of the model. m1n1 prints `USB1: initialized`, and
+  the host enumerates the device 1209:316d at address 1, configuration
+  1 with 4 interfaces, from m1n1's own descriptors.
+- **T3. What the test does not show.** The model's controller does what
+  H1 and H2 say. Whether the controller of the Mac takes `SWUF`,
+  and whether its data status then changes, is not known before W7.
+  The model has no repeater and no PHY state, so step 3 of B1 is
+  shown to run and not to be needed.
+
+### The steps of the visit (W)
+
+One visit at the Mac, with the cable to zeus. Nothing here writes
+`Macintosh HD`, its `Data`, `Preboot`, `Recovery` or `VM`, or changes
+the policy of macOS 26.6: the commands name the stub's volume. The
+state now (*measured*): the Mac runs macOS 26.6, its startup disk is
+`Macintosh HD`, the volumes `m1n1 proxy` and `m1n1 proxy - Data` are
+mounted, and the page build of V2 is still at both places of V2.
+
+- **W1. Copy the boot object** (the factory, before the visit, no hand
+  at the Mac). `m1n1.bin` of B3 from helios to the root of the volume
+  `m1n1 proxy - Data` on the Mac, as `m1n1-role.bin`, and check its
+  SHA-256 there (`shasum -a 256`): it begins `1ce3620c`. That volume
+  takes a write as `vmlab` from macOS. It is not a volume of macOS
+  26.6. **Not done by this card.**
+- **W2. On zeus, before the visit:** `sudo dmesg -w` in one terminal,
+  left open, so that a connect shows by itself. S6's `setfacl` line is
+  for when the ports show.
+- **W3. Make the stub the startup disk.** At the Mac: Apple menu, Shut
+  Down. Wait 25 seconds after the screen goes dark. Press the power
+  button and hold it until `Loading startup options`. Select `m1n1
+  proxy`, hold Option, and click `Always Use`. The Mac starts the page
+  build of V2 (the page of MC6o). That page shows that the stub is the
+  startup disk. Needed because the Recovery of W4 is the one of the
+  startup disk.
+- **W4. Into the stub's Recovery.** Hold the power button 10 seconds
+  until the Mac is off. Wait 25 seconds. Press the power button and
+  hold it until `Loading startup options`. Select `Options` and
+  `Continue`. If it asks for a volume or a user, choose `Macintosh HD`
+  and give the password. Open Utilities, Terminal.
+- **W5. Name the new boot object.** In Terminal:
+
+  ```
+  diskutil mount "m1n1 proxy - Data"
+  kmutil configure-boot -c "/Volumes/m1n1 proxy - Data/m1n1-role.bin" \
+      --raw --entry-point 2048 --lowest-virtual-address 0 \
+      -v "/Volumes/m1n1 proxy"
+  ```
+
+  It is the command of V5 with the new file. The notes of V5 hold: `ls
+  /Volumes` shows the names, `diskutil mount "m1n1 proxy"` if that
+  volume is not there, and if `kmutil` says that this is not the
+  paired recoveryOS or not 1TR, shut down and do W4 again in one long
+  press.
+- **W6. The cable, then the start.** The charger in the port away from
+  the hinge. The cable to zeus in the port nearest the hinge (`hpm0`,
+  H6), its other end in a USB-C port of zeus (the swap of H2 needs a
+  partner that speaks Power Delivery). In Terminal: `reboot`. Some
+  seconds after m1n1's logo the screen clears and shows the page of
+  B2, with `end of page` and `Running proxy...` as its last lines. It
+  comes some seconds later than the page of V6 did (MR13).
+- **W7. The readings.** (1) One photo of the whole screen, as V7. The
+  page holds register values of the port controllers and the USB
+  blocks only, so it may go into a message to the overseer. (2) On
+  zeus: whether `dmesg` showed a new USB device, and `ls
+  /dev/ttyACM*`. Two ports there mean that the proxy works: run S6's
+  `setfacl` line and tell the leader.
+- **W8. If zeus shows nothing: the other cable and the other port,**
+  one change at a time, each with a restart (hold the power button 10
+  seconds, press it again, choose nothing) and a photo: (a) the same
+  port with the USB-C to USB-A cable of S6 in a USB-A port of zeus,
+  (b) the USB-C cable in the other port of the Mac, the charger in the
+  first. Say which photo is which.
+- **W9. Leave the Mac in m1n1 when the proxy works** (card #2815 reads
+  from zeus). **To go back:** S8, which makes `Macintosh HD` the
+  startup disk again. The boot object of the stub stays the role build
+  until a later card names another, and the command of V5 names the
+  page build again. The undo of the stub is unchanged.
+
+If the operator decides the question of card #2815 for a second macOS
+volume (the leader's note of 2026-12-19 on the card), its install from
+a USB stick is a step of the same visit, after W7. The decision is not
+on the card yet, so the step is not written here.
+
+### What each reading means
+
+| The role line of the port with the cable | `dmesg` on zeus | Meaning |
+|---|---|---|
+| `no plug, no command` | nothing | The controller sees no cable (K2). No source has a command for that (H7). |
+| `cmd SWUF res 0`, and the second `ds` has the bits 0, 4 and 7 | a device | The role was the fault, and the proxy works. |
+| `cmd SWUF res 0` and that `ds` | nothing | The controller connects and the wires carry nothing (K4): the PHY or the repeater. `dsts` of the `usb` line says whether the controller saw a reset. |
+| `cmd SWUF res 3` or `res 1` | nothing | The partner refused the swap, or is no Power Delivery partner: W8 (a). |
+| `cmd SWUF res -4` | nothing | The controller of the Mac does not know the command. |
+| `cmd ---- res -` | a device | The wait and the second PHY bring-up were enough (H4). |
+
+### Risks of the role build (MR)
+
+- **MR10. The build has not run on a Mac.** As MR6: if the Mac shows no
+  page, S8 brings macOS 26.6 back, and the command of V5 names the
+  page build again.
+- **MR11. `SWUF` goes to every port with a plug and no USB 2.0 device
+  connection,** so also to the port of the charger. A charger answers
+  a data role swap with a refusal, and the page shows `res 3`. If the
+  Mac lost its charge contract by it, the screen of the Mac would say
+  so only by its battery: start the visit with a charged battery.
+- **MR12. The second PHY bring-up repeats writes** that m1n1 made some
+  seconds before, with the USB controller not yet started. It is the
+  order of Linux (H4). If it were the cause of a new fault, the page
+  would still print: it needs no USB.
+- **MR13. The start takes longer:** up to 2 s for each port without a
+  plug, and up to 3 s for a port whose `SWUF` changes nothing.
+- **MR14. The Mac's startup disk changes in W3.** S8 puts it back. A
+  start of the Mac by itself between W3 and S8 runs m1n1 and not
+  macOS.
+
 ## Sources
 
 m1n1 v1.9.9 (T2, MIT), read and built: `Makefile`, `src/main.c`,
@@ -684,3 +938,14 @@ in the Asahi tree (`drivers/usb/typec/tipd/core.c` and `tps6598x.h`,
 GPL-2.0: register numbers, bit positions and command names only).
 Nothing is copied but the command line of V5. The patch holds the lines
 of m1n1 v1.9.9 (MIT) that its hunks need as context.
+
+For card #2813 (MC6p), read on 2026-12-19: m1n1 at the tag v1.9.9
+(`src/tps6598x.c`, `src/usb.c`, `src/usb_dwc3.c`, `src/usb_dwc3_regs.h`,
+`src/dart.c`, `src/main.c`, `proxyclient/experiments/i2c.py`), and Linux
+at its main branch of that day (`drivers/usb/typec/tipd/core.c` and
+`tps6598x.h`, `drivers/phy/apple/atc.c`, `drivers/usb/dwc3/dwc3-apple.c`,
+`arch/arm64/boot/dts/apple/t8103-jxxx.dtsi`, GPL-2.0: command names,
+register numbers, bit positions and the order of the bring-up only). The
+USB 2.0 specification, chapter 9, for the host of the model. Nothing is
+copied. The patch holds the lines of m1n1 v1.9.9 (MIT) that its hunks
+need as context.

@@ -202,6 +202,24 @@ fn pit_ticks_defaults_to_replay_and_names_discard() {
     assert!(serde_json::from_value::<MachineDescription>(json).is_err());
 }
 
+/// The type C port with a USB host on its cable (phase macos-m1 MC6p, card
+/// #2813): off the wire when absent, so a description written before the
+/// field means what it meant.
+#[test]
+fn apple_typec_host_stays_off_the_wire_when_absent() {
+    let mut machine = sample_machine();
+    let json = serde_json::to_value(&machine).unwrap();
+    assert!(json.get("apple_typec_host").is_none());
+    let parsed: MachineDescription = serde_json::from_value(json).unwrap();
+    assert_eq!(parsed.apple_typec_host, None);
+
+    machine.apple_typec_host = Some(1);
+    let json = serde_json::to_value(&machine).unwrap();
+    assert_eq!(json["apple_typec_host"], serde_json::json!(1));
+    let parsed: MachineDescription = serde_json::from_value(json).unwrap();
+    assert_eq!(parsed, machine);
+}
+
 /// The EPIC endpoints of the display coprocessor (phase macos-m1, card
 /// YC4): off the wire when empty, so a description written before the field
 /// means what it meant, and each endpoint by the name of m1n1's tracer.

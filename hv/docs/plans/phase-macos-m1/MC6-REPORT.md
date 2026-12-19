@@ -9170,3 +9170,124 @@ composer are as on `next`.
 - `DESIGN.md` (E1 to E5, ST1 to ST6, MQ4 to MQ6) and `MC6-REPORT.md`
   (MC6g, MC12e) of this repo.
 - Our model's logs and the guest's console, on helios.
+
+# MC6p (card #2813): m1n1 asks the port controller for the device role, the model has a USB host on a type C port that enumerates m1n1's proxy, and one visit to the Mac is written
+
+The report of card #2813. The card's name is MC6p, which card #2738
+used before for the SPMI controllers (above): this section is the one
+of the USB proxy. The source is the operator's answer O1 to Q1 of MC12f:
+the SEP model learns from a trace of the real SEP under the m1n1
+hypervisor (card #2815), and that needs m1n1's USB proxy on the J293
+Mac, which MC6o left with no fix. The method, the sources and the
+operator's steps are in `M1N1-SETUP.md`, section "The device role of the
+USB-C ports, and the next visit", and its codes (`H`, `B`, `T`, `W`,
+`MR`) are used here. Every *measured* fact is from helios on
+2026-12-19, as the account vmlab, in the work folder `b2813`, and from
+the Mac `m1` over its connection, read-only.
+
+## The result in short
+
+- **F1. The sources have no command that sets a data role on a plain
+  cable** (H1 to H3). The Linux driver and m1n1 read what the
+  controller decided. The only commands that change a role are the
+  swaps of USB Power Delivery: `SWUF` for the device, `SWDF` for the
+  host (`tps6598x_dr_set`). So the card's assumption, that m1n1 lacks
+  one command that the HPM waits for, is not exact: what m1n1 can ask
+  is a swap, and a swap needs a partner that speaks Power Delivery.
+- **F2. m1n1 differs from Linux in a second point: the order** (H4).
+  Linux brings the PHY and the USB controller up after the port
+  controller reports a connection, because a connection resets what is
+  between the PHY and the connector. m1n1 brings the PHY up right
+  after `SSPS`, with no wait.
+- **F3. The patch does both** (B1): a wait for the plug, `SWUF` where a
+  plug has no USB 2.0 connection in the device role, and a second PHY
+  bring-up before the USB controller starts. It is
+  `hv/scripts/m1n1-usb-role/vmlab-usb-role.patch`, on top of the
+  screen page patch, with the build option `VMLAB_USB_ROLE=1`, and its
+  page shows the state before and after and the result of the command
+  (B2).
+- **F4. Built on helios** (B3): `m1n1.bin`, 3,866,624 bytes, SHA-256
+  `1ce3620c`, in `/home/vmlab/src/stc/b2813/m1n1-1.9.9/build`, by
+  `hv/scripts/m1n1-usb-role/build.sh`. zeus was not needed.
+- **F5. Tested in the model with a fake host** (T1, T2). The M1 machine
+  of vmlab-hv got a type C port with a USB host on its cable
+  (`apple_typec_host`): the port controller takes the swap, the DWC3
+  has a device half, and a host inside the model enumerates the
+  gadget. With the build of F4 the controller of that port gets `SSPS`
+  and then `SWUF` and nothing else, the port becomes the data device,
+  m1n1 starts its gadget, and the host enumerates the device 1209:316d
+  with 4 interfaces at address 1. No USB device of helios was opened.
+- **F6. Whether it works on the Mac is not known** (T3, H7). The model
+  does what the texts say a controller does. If the controller of the
+  Mac reports no plug at all, no source has a command for it, and the
+  page of the visit says so.
+- **F7. The visit is W1 to W9.** The factory copies the boot object to
+  the stub's Data volume. At the Mac: make the stub the startup disk
+  (it is `Macintosh HD` now, *measured*), one `kmutil configure-boot`
+  in the stub's Recovery, the cable in the port nearest the hinge, one
+  photo, and `dmesg` on zeus. S8 goes back.
+
+## What was built
+
+| Part | Where | What |
+|---|---|---|
+| The patch | `hv/scripts/m1n1-usb-role/vmlab-usb-role.patch`, `build.sh` | B1 to B3 |
+| The port controller | `vmlab-hv-devices`, `apple/cd321x.rs` | A port that faces a host (`Cd321x::facing_host`), `SWUF` and `SWDF` on it, the status and data status of each role, the link flag, the log of the commands |
+| The device half of the DWC3 | `vmlab-hv-devices`, `usb/dwc3/device.rs` | The id of a DWC_usb31, device and endpoint commands, the event buffer, the link by the run bit and the flag, and the host that enumerates |
+| The machine | `vmlab-hv-vmm`, `apple.rs`; `vmlab-hv-proto`, `machine.rs` | `apple_typec_host`: its checks, the controller and the DWC3 of that port, and in the tree the second DART and `mapper-usb<n>` that m1n1 starts its gadget by |
+
+A machine without `apple_typec_host` is as before: the swap commands
+stay unknown on its controllers, its DWC3 reads the id it read, and its
+tree has no mapper.
+
+The marks (HM4): the status of a port that faces a host, the role at
+power-on, and the lower half of the DWC3's id are D. `SWUF`, the bits
+and the result byte are E (the Linux driver). The events and the phases
+of a control transfer are E (m1n1's driver, which is the guest).
+
+## The tests
+
+| Test | Crate | What it shows |
+|---|---|---|
+| `a_port_that_faces_a_host_becomes_the_data_device_by_swuf_and_logs_its_commands` | `vmlab-hv-devices` | The status and data status of each role, the events, the link flag, the command log, a snapshot, a reset and an unplug |
+| `the_host_on_the_cable_enumerates_the_gadget_once_the_port_is_the_data_device` | `vmlab-hv-devices` | A gadget driver of the test, written after m1n1's, is reset and enumerated in six requests, and an unplug ends the link |
+| `the_host_gives_up_a_gadget_that_stalls_or_takes_no_address` | `vmlab-hv-devices` | The two ways the host ends early |
+| `a_front_end_without_a_device_half_stores_the_device_registers` | `vmlab-hv-devices` | Every other DWC3 is as before |
+| `a_type_c_port_with_a_usb_host_on_its_cable_has_the_gadget_nodes_and_a_device_half` | `vmlab-hv-vmm` | The checks of the description, the tree, the id of the two DWC3 |
+| `apple_typec_host_stays_off_the_wire_when_absent` | `vmlab-hv-proto` | An older description means what it meant |
+| `m1n1_with_the_role_patch_asks_for_the_device_role_and_a_host_enumerates_its_proxy` | `vmlab-hv-tests`, `s1_apple` | F5, with the Mach-O of F4 in `VMLAB_HV_TEST_APPLE_M1N1_USB_ROLE`. Not in the merge bar: it needs the build. 1 passed on helios |
+
+## Risks
+
+MR10 to MR14 of `M1N1-SETUP.md`. The largest is F6: the visit may show
+that the controller of the Mac sees no plug, or refuses the swap. The
+table "What each reading means" names the next step for each line.
+
+## The handling of the files
+
+No Apple file was downloaded, opened or handled, and no Apple binary
+was disassembled. `just ci::apple-assets` was green before the work at
+`0536b0f3c`, and after it: see the card's result. The folder
+`/home/vmlab/src/stc/b2813` on helios holds the source archive of m1n1
+v1.9.9, its patched tree and build, a cargo target folder, and the logs
+of the model runs. No `vmlab-hv` of the card runs. On the Mac the card
+read the names of three folders, the name of the startup volume, the
+size of one file of ours and the first 8 digits of its hash, and made
+and removed one empty file on the stub's Data volume. Nothing of macOS
+26.6 was written, and no identity value of the Mac is in the repo, the
+card or the session.
+
+## Questions for the operator (MC6p, card #2813)
+
+None is open from this card. The decision of card #2815 on a second
+macOS volume is the leader's and the operator's. If it is yes, its
+install joins the visit after W7.
+
+## Sources read (MC6p, card #2813)
+
+The list of `M1N1-SETUP.md`, "Sources", for card #2813: m1n1 v1.9.9,
+four files of Linux for command names, register numbers, bit positions
+and the order of the bring-up, the Linux tree of the J293, and chapter
+9 of the USB 2.0 specification. Nothing was copied, and the patch holds
+the context lines of m1n1 that its hunks need.
+
