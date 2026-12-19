@@ -1684,7 +1684,10 @@ pub(crate) mod tests {
             msg.contains(&tmp.path().join("agent/macos-aarch64").display().to_string()),
             "{msg}"
         );
-        assert!(msg.contains("a macOS template needs the vmlab agent"), "{msg}");
+        assert!(
+            msg.contains("a macOS template needs the vmlab agent"),
+            "{msg}"
+        );
 
         // A binary without its stamp is refused too, by the stamp's name.
         agent_dist(

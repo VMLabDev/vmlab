@@ -314,9 +314,10 @@ fn a_system_path_goes_under_the_longest_firmlink_that_covers_it() {
 
 #[test]
 fn a_firmlink_onto_the_agents_file_is_refused() {
-    let links =
-        parse_firmlinks(b"/Library\tLibrary\n/private\tprivate\n/Elsewhere\tLibrary/vmlab/vmlab-agent\n")
-            .unwrap();
+    let links = parse_firmlinks(
+        b"/Library\tLibrary\n/private\tprivate\n/Elsewhere\tLibrary/vmlab/vmlab-agent\n",
+    )
+    .unwrap();
     let e = data_files(&links, b"agent").unwrap_err();
     assert!(e.contains("where the agent's files go"), "{e}");
 }
