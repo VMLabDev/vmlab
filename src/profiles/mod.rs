@@ -644,8 +644,8 @@ mod tests {
     }
 
     /// Phase macos-m1, A6: `macos-m1` is eight vCPUs, the 8 GiB of the base
-    /// Mac mini, no display and no machine or firmware of its own (the board
-    /// gives them), the agent on the board's second serial port (A5, AT1).
+    /// Mac mini, no display device and no machine or firmware of its own
+    /// (the board gives them, its boot framebuffer among them), the agent on the board's second serial port (A5, AT1).
     #[test]
     fn the_macos_m1_profile_is_the_m1_mac_without_a_display() {
         let set = ProfileSet::shipped().unwrap();
