@@ -578,6 +578,9 @@ pub struct Inode {
     pub private_id: u64,
     pub internal_flags: u64,
     pub nchildren_or_nlink: i32,
+    /// `j_inode_val_t.owner` and `group` (page 74).
+    pub owner: u32,
+    pub group: u32,
     pub mode: u16,
     /// `j_dstream_t.size` and `alloced_size` of INO_EXT_TYPE_DSTREAM.
     pub dstream: Option<(u64, u64)>,
@@ -628,6 +631,8 @@ impl Inode {
             private_id: u64_at(value, 8),
             internal_flags: u64_at(value, 48),
             nchildren_or_nlink: u32_at(value, 56) as i32,
+            owner: u32_at(value, 72),
+            group: u32_at(value, 76),
             mode: u16_at(value, 80),
             dstream,
             name,

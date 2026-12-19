@@ -286,7 +286,11 @@ agent_target := if _target_root == '' { 'guest/agent/target' } else { _target_ro
 agent_target_env := if _target_root == '' { '' } else { 'CARGO_TARGET_DIR=' + quote(agent_target) + ' ' }
 # Where guest-macos-cross-build puts the agent it builds: out of guest/dist,
 # which holds what a developer built, and out of the checkout under VMLAB_TARGET_ROOT.
-agent_dist := if _target_root == '' { 'target/ci-agent-dist' } else { _target_root / 'ci-agent-dist' }
+# agent_assets has the layout of guest/dist (agent/<os>-<arch>/), so
+# VMLAB_GUEST_ASSET_DIR can name it: a macOS M1 build on the build host takes
+# the agent of the gate from there (card MC14a).
+agent_assets := if _target_root == '' { 'target/ci-agent-dist' } else { _target_root / 'ci-agent-dist' }
+agent_dist := agent_assets / 'agent'
 # The zig and cargo-zigbuild of scripts/guest-toolchains.sh, as PyPI packages.
 zig_version := `sed -n 's/^ZIG_VERSION="\(.*\)"/\1/p' scripts/guest-toolchains.sh`
 cargo_zigbuild_version := `sed -n 's/^CARGO_ZIGBUILD_VERSION="\(.*\)"/\1/p' scripts/guest-toolchains.sh`

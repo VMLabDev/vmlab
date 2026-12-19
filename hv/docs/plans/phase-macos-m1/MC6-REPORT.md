@@ -8275,3 +8275,152 @@ properties, lengths, and the values of five flags of 4 bytes on
   extents of an attribute stream on a sealed volume.
 - The registry of the J293 through `ioreg`: names and sizes.
 - Our model's logs and the guest's console.
+
+# MC14a: the composed disk holds the built `macos-aarch64` agent or the build refuses, and the directory of the agent's log is written (card #2795, Q4 of MC12d)
+
+Card #2795, 2026-12-19. Base: `next` at `0ac4cc512`. Work folder on
+helios: `b2795`. By V6 and MD10 this section holds names, counts, sizes
+and modes only. Nothing of an Apple file was printed or read here but the
+names of the four volumes and the table names of the `OS` member, which
+MC12c printed before. No Apple binary was read, and no setting turns a
+check of the guest off.
+
+## The result in short
+
+- **A1. The made-up bytes came from a test, not from the build.** The
+  build (`template::macos::prepare`) asked
+  `agent_asset::ensure_agent_asset` and refused without an agent. The
+  compose on helios in MC12c and MC12d was the test
+  `the_users_restore_image_composes_a_disk_the_checker_accepts`, which
+  caught that refusal and put bytes of its own. It no longer does.
+- **A2. Why no agent was found on helios.** The lookup reads
+  `$VMLAB_GUEST_ASSET_DIR/agent/macos-aarch64/`, then
+  `/usr/share/vmlab/guest/agent/…`, then
+  `~/.local/share/vmlab/guest/agent/…`. On helios the variable was
+  unset and neither folder exists. The merge bar builds the agent
+  (`just ci::guest-macos-cross-build`), but into
+  `$VMLAB_TARGET_ROOT/ci-agent-dist/macos-aarch64/`: a layout with no
+  `agent/` level, which no value of the variable can name.
+- **A3. The fix of the lookup.** The gate's dist folder has the layout of
+  `guest/dist` now (`ci-agent-dist/agent/macos-aarch64/`), so
+  `VMLAB_GUEST_ASSET_DIR=$VMLAB_TARGET_ROOT/ci-agent-dist` gives a macOS
+  M1 build the agent of the gate with its `VERSION` stamp, the way
+  `VMLAB_GUEST_ASSET_DIR=guest/dist` gives a developer's.
+- **A4. The build refuses what is not the agent.** `template::macos::agent_in`
+  is the one place the build takes the agent from. It refuses a missing
+  agent and a missing stamp with the words of `agent_asset` (the folders
+  searched and `guest/build-agent.sh macos-aarch64`), and it refuses a
+  file that the machine cannot run (`check_agent`: a thin 64-bit Mach-O
+  executable for arm64 that names a code signature), naming what is wrong
+  and the same command. The build asks for the agent before it hashes the
+  restore image, so the refusal comes at once.
+- **A5. One fault in the launch description's surroundings, fixed.** The
+  description names `/var/log/vmlab-agent.log` as the daemon's standard
+  error. launchd makes that file when it is missing, and no directory
+  above it. The composed data volume had `private/var` and nothing in it
+  (FB2). The composer writes `private/var/log` now, mode 0755,
+  root:wheel. The rest of the description is as launchd asks (table
+  below).
+- **A6. The real disk holds the built Mach-O.** On helios the composed
+  disk's data volume gives back the agent with 704,272 bytes, equal to
+  the built file byte for byte, and `scripts/macho_signature.py` accepts
+  the file read back (arm64, ad hoc signed).
+
+## The launch description against launchd's open documentation
+
+Sources: launchd.plist(5) and launchctl(1) as published with macOS, and
+Apple's "Creating Launch Daemons and Agents" (Daemons and Services
+Programming Guide). Not measured on a boot: the composed disk stops at
+S13 (#2793) before launchd reads `/Library/LaunchDaemons`.
+
+| # | What launchd asks | The composed data volume | Result |
+|---|---|---|---|
+| L1 | A third-party daemon's description is in `/Library/LaunchDaemons` | `Library/LaunchDaemons/dev.vmlab.agent.plist`, under the firmlink that covers `/Library` | as asked |
+| L2 | The description is owned by root and not writable by group or others | 0644, root:wheel, and each directory above it 0755, root:wheel | as asked. The guide's text also says "600 or 400" in brackets, which is narrower than its own sentence. 0644 is what the Intel installer writes, and that one is verified live on macOS 26 |
+| L3 | `Label` is there and unique. By convention the file has the label's name | `dev.vmlab.agent` in `dev.vmlab.agent.plist` | as asked |
+| L4 | `ProgramArguments` starts with the program's path | `/Library/vmlab/vmlab-agent`, absolute. The file is at `Library/vmlab/vmlab-agent`, 0755, root:wheel | as asked |
+| L5 | `StandardErrorPath`: launchd creates the file when it is missing. The text names no directory | `/var/log/vmlab-agent.log`. `/var` is the system volume's link to `private/var`, and `private/var/log` was not on the data volume | **fixed**: the directory is written |
+| L6 | `RunAtLoad`, `KeepAlive`, `EnvironmentVariables` | as the Intel installer's text, byte for byte (a test compares the two) | as asked |
+
+What the open texts do not say, and stays open until a boot: whether
+launchd of 13.5 starts a daemon whose log directory is missing (the fix
+makes the question moot), and whether the background task management of
+13 holds back a description that no installer registered.
+
+## The change
+
+- `src/template/macos.rs`: `agent_in` and `check_agent`, and `prepare`
+  takes the agent through them, before the check of the restore image.
+  The helios compose test takes the agent the same way and fails with the
+  build's refusal when there is none. It reads the agent back from the
+  composed disk, compares it, prints its size, mode and owner, and leaves
+  it in the work folder as `agent-on-disk`.
+- `.just/ci/mod.just`: `agent_assets` and `agent_dist` (A3).
+- `hv/crates/vmlab-hv-firmware/src/apple/apfs/write/content.rs`:
+  `LOG_DIR`, written by `data_files`. A firmlink list that covers no
+  `/private/var/log` is refused by that name, as one that covers no
+  `/Library` was. FB2 and FB4 say it.
+- `…/apfs/volume.rs`: the reader's `Inode` gives `owner` and `group`
+  (`j_inode_val_t`, page 74), for the tests.
+
+## The tests (made-up bytes only)
+
+- `template::macos::tests`: the build takes the built agent with its
+  stamp from the first folder that holds one. A build without the agent,
+  or without its stamp, refuses and names the build command and the
+  folder. A file that is not the agent is refused in six forms: the
+  made-up bytes that MC12c put on the disk, a short file, another CPU, a
+  file that is no executable, an unsigned one, and a table of load
+  commands past the end. The Mach-O of the tests is a header and two
+  commands that the test writes from the published format's numbers.
+- `content_tests`: on a made-up composed volume, L1 to L5 hold: the
+  label's file name, the program path, the owner and mode of the
+  description, of the agent and of every directory above them, and the
+  log directory with no log file in it. A firmlink list without the log
+  directory is refused.
+
+## The runs on helios (`b2795`, commit `0745e307a`)
+
+| Run | Agent in reach | End |
+|---|---|---|
+| r0 | none (`VMLAB_GUEST_ASSET_DIR` unset) | the test fails in 0.01 s with the build's refusal: the folders searched and `guest/build-agent.sh macos-aarch64`. The work folder stays empty |
+| r1 | `VMLAB_GUEST_ASSET_DIR=$VMLAB_TARGET_ROOT/ci-agent-dist`, built by `just ci::guest-macos-cross-build` (704,272 bytes, stamp `agent=0745e307a`) | disk of 21,474,836,480 bytes, four volumes, the checker of MC12a: accepted, 0 violations, 1 note. Agent on the disk: 704,272 bytes, 0755, owner 0:0. `cmp` with the built file: exit 0. `scripts/macho_signature.py --arch arm64` on the file read back: exit 0, ad hoc. Launch description 631 bytes, 0644, owner 0:0. Log directory 0755 |
+
+Run r1 took 1307 s to compose and 256 s to check: a debug build on a
+host with a load of 19. MC12d measured 201 s.
+
+## Open
+
+- **O1.** The checker gave 1 note in r1 and 0 in MC12c. The test prints
+  the count only, and MC12d changed the system volume between the two
+  (the seal). Which change brings the note was not measured.
+- **O2.** A real `vmlab template build` of a macOS M1 template on helios
+  was not run: it ends at the seal, in the template store. The steps up
+  to the seal ran (r1). Whoever runs the full build on helios sets
+  `VMLAB_GUEST_ASSET_DIR` as in A3, or installs the agent into
+  `~/.local/share/vmlab/guest/agent/macos-aarch64/`.
+- **O3.** L5 and the two open points under the table wait for a boot
+  that reaches launchd's scan (behind S13, #2793).
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0, `git status
+  --porcelain` empty. After: see the card's result.
+- The composed disk, the boot set and `agent-on-disk` stayed in `b2795`
+  on helios and are removed at the end of the card. No VM and no daemon
+  was started.
+- Slips: none with an Apple file. The session ran one `git fetch
+  --dry-run` in the workspace against the card's rule. It printed nothing
+  and changed nothing.
+
+## Sources read (MC14a)
+
+- launchd.plist(5), launchctl(1) (published man pages): the keys, where
+  descriptions lie, the ownership rule, `StandardErrorPath`.
+- Apple, "Creating Launch Daemons and Agents" (published guide): the
+  folders and the ownership rule.
+- hier(7): `/var` on macOS.
+- `mach-o/loader.h`, `mach/machine.h` (published): the four numbers of
+  `check_agent`, the same that `scripts/macho_signature.py` uses.
+- Our own code: `src/agent_asset.rs`, `guest/build-agent.sh`,
+  `src/template/bootstrap/macos-install.sh`.
