@@ -1846,6 +1846,67 @@ fn the_xhci_of_a_type_c_port_under_macos_walks_stream_1_of_its_second_dart() {
     assert_eq!(read(&first, dart::reg::TCR), 0);
 }
 
+/// A type C port made for a macOS kernel collection (MC7d, Y19): its xHCI
+/// core has the two root ports that the tree's port nodes below
+/// `usb-drd<n>` number (1 for the high speed node, 2 for the SuperSpeed
+/// node), and the hub of the keyboard and the tablet is in root port 1.
+/// A USB network adapter of the same port is behind that hub, and has a
+/// root port of its own, the same one, only on a port with no input
+/// device. The m1n1 path keeps qemu-xhci's eight root ports and the root
+/// ports of cards Z14 and Z17.
+#[test]
+fn a_type_c_port_under_macos_holds_its_devices_in_usb2_root_port_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.nics = serde_json::from_value(serde_json::json!([
+        {"model": "lan7800", "mac": "52:54:00:12:34:57",
+         "attachment": {"kind": "stream", "socket": dir.path().join("a.sock")}}
+    ]))
+    .unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let virt = assembled.shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let nic = desc.nics.first();
+    let both = UsbInput {
+        keyboard: true,
+        tablet: true,
+    };
+    let port =
+        |nic, input, macos| usb_port(&assembled.ram, &apple.aic, 0, nic, input, macos).unwrap();
+    let read = |parts: &UsbPort, offset: u64| {
+        let mut word = [0u8; 4];
+        parts.dwc3.lock().read(offset, &mut word);
+        u32::from_le_bytes(word)
+    };
+    // The port status registers start 0x400 above the operational ones,
+    // 16 bytes each (xHCI 5.4.8); bit 0 is the connect status.
+    let connected = |parts: &UsbPort, root: u8| read(parts, 0x440 + 16 * (u64::from(root) - 1)) & 1;
+
+    assert_eq!(RootPorts::of(true), RootPorts { adapter: 1, hub: 1 });
+    let macos = port(nic, both, true);
+    assert_eq!(read(&macos, 4) >> 24, 2, "two root ports");
+    assert_eq!(connected(&macos, 1), 1, "the hub");
+    assert_eq!(connected(&macos, 2), 0, "no SuperSpeed device");
+    assert_eq!(
+        macos.adapter_root_port, None,
+        "the adapter is behind the hub"
+    );
+
+    let alone = port(nic, UsbInput::default(), true);
+    assert_eq!(connected(&alone, 1), 1, "the adapter");
+    assert_eq!(alone.adapter_root_port, Some(1));
+
+    let empty = port(None, UsbInput::default(), true);
+    assert_eq!(connected(&empty, 1) | connected(&empty, 2), 0);
+
+    let m1n1 = port(nic, both, false);
+    assert_eq!(read(&m1n1, 4) >> 24, 8);
+    assert_eq!(m1n1.adapter_root_port, Some(TABLET_PORT));
+    assert_eq!(connected(&m1n1, TABLET_PORT), 1);
+    assert_eq!(connected(&m1n1, INPUT_HUB_ROOT_PORT), 1);
+    assert_eq!(connected(&m1n1, 1), 0);
+}
+
 /// Card Z14: the USB NICs of an apple machine, one in each type C port.
 #[test]
 fn a_usb_nic_is_an_adapter_in_a_type_c_port_and_three_are_refused() {

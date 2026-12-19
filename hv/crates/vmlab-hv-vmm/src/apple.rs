@@ -246,7 +246,7 @@ use vmlab_hv_devices::serial::{HostSocket, SerialOut};
 use vmlab_hv_devices::usb::dwc3::Dwc3;
 use vmlab_hv_devices::usb::net::{Connection, lan78xx::Lan78xx, smsc95xx::Smsc95xx};
 use vmlab_hv_devices::usb::{
-    Hub, Keyboard, PciIdentity, TABLET_PORT, Tablet, UsbDevice, XhciController,
+    Hub, Keyboard, PciIdentity, TABLET_PORT, TYPE_C_USB2_PORT, Tablet, UsbDevice, XhciController,
 };
 use vmlab_hv_devices::virtio::block::Block;
 use vmlab_hv_devices::virtio::mmio::{self, VirtioMmio};
@@ -1301,6 +1301,10 @@ impl IbootMemory {
 pub const INPUT_HUB_ROOT_PORT: u8 = TABLET_PORT + 1;
 pub const KEYBOARD_HUB_PORT: u8 = 1;
 pub const TABLET_HUB_PORT: u8 = 2;
+/// The hub's port of a USB network adapter that shares the one USB 2 root
+/// port of a type C port under a macOS kernel with the input devices
+/// (MC7d, Y19). Such an adapter stays in: `device_del` does not find it.
+pub const ADAPTER_HUB_PORT: u8 = 3;
 
 /// The largest Mach-O file that the boot stage reads: m1n1 and its
 /// payloads.
@@ -1413,8 +1417,9 @@ pub struct Peripherals {
 pub(crate) struct TypecPort {
     hpm: Arc<Mutex<Cd321x>>,
     xhci: Arc<Mutex<XhciController>>,
-    /// Whether the description put an adapter into this port.
-    adapter: bool,
+    /// The root port of the adapter that the description put into this
+    /// port, when it has a root port of its own.
+    adapter: Option<u8>,
     /// The adapter while it is out of the port.
     parked: Mutex<Option<Box<dyn UsbDevice>>>,
 }
@@ -1446,11 +1451,12 @@ impl Peripherals {
     /// raises its interrupt, so that the guest's type C driver follows. A
     /// reset of the machine keeps the adapter where it is.
     pub(crate) fn typec_plug(&self, id: &str, plugged: bool) -> Result<(), (ErrorCode, String)> {
-        let Some((index, port)) = self
+        let Some((index, port, root)) = self
             .typec
             .iter()
             .enumerate()
-            .find(|(index, port)| port.adapter && typec_id(*index) == id)
+            .filter(|(index, _)| typec_id(*index) == id)
+            .find_map(|(index, port)| Some((index, port, port.adapter?)))
         else {
             return Err((
                 ErrorCode::DeviceNotFound,
@@ -1477,12 +1483,12 @@ impl Peripherals {
             let mut xhci = port.xhci.lock();
             if plugged {
                 let device = parked.take().expect("a parked adapter");
-                if let Err(e) = xhci.attach(TABLET_PORT, device) {
+                if let Err(e) = xhci.attach(root, device) {
                     return Err((ErrorCode::Internal, format!("type C port {index}: {e}")));
                 }
             } else {
                 let device = xhci
-                    .detach(TABLET_PORT)
+                    .detach(root)
                     .map_err(|e| (ErrorCode::Internal, format!("type C port {index}: {e}")))?;
                 *parked = Some(device);
             }
@@ -3302,6 +3308,38 @@ struct UsbPort {
     dwc3: Arc<Mutex<Dwc3>>,
     xhci: Arc<Mutex<XhciController>>,
     darts: [Arc<Mutex<Dart>>; 2],
+    /// The root port of the USB network adapter, when the port has one in
+    /// a root port of its own.
+    adapter_root_port: Option<u8>,
+}
+
+/// The root ports of a type C port's xHCI core that hold the devices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RootPorts {
+    /// The USB network adapter's.
+    pub adapter: u8,
+    /// The one of the hub of the keyboard and the tablet.
+    pub hub: u8,
+}
+
+impl RootPorts {
+    /// On the m1n1 path the core has qemu-xhci's eight root ports, and
+    /// the adapter and the hub each take a USB 2 one (cards Z14, Z17).
+    /// Under a macOS kernel the core has the two root ports of the tree
+    /// (MC7d, Y19), and one USB 2 root port holds what the port has.
+    pub const fn of(macos: bool) -> Self {
+        if macos {
+            Self {
+                adapter: TYPE_C_USB2_PORT,
+                hub: TYPE_C_USB2_PORT,
+            }
+        } else {
+            Self {
+                adapter: TABLET_PORT,
+                hub: INPUT_HUB_ROOT_PORT,
+            }
+        }
+    }
 }
 
 /// The MAC address of the Broadcom function that a kernel collection gets
@@ -3603,11 +3641,21 @@ fn usb_port(
     );
     xhci.detach(TABLET_PORT).map_err(unavailable("xhci"))?;
     if macos {
+        // The tree's two port nodes under `usb-drd<n>` are root port 1,
+        // the USB 2 port, and root port 2, the USB 3 port, and the 13.5
+        // kernel looks at these two alone (MC7d, Y19).
+        xhci.as_type_c_host().map_err(unavailable("xhci"))?;
         xhci.set_bus(Arc::new(DartBus {
             dart: darts[1].clone(),
             stream: DWC3_MACOS_STREAM,
         }));
     }
+    let roots = RootPorts::of(macos);
+    // Under a macOS kernel the controller has one USB 2 root port: an
+    // adapter beside the input devices is behind their hub.
+    let behind_hub = roots.adapter == roots.hub && (input.keyboard || input.tablet);
+    let mut hub_adapter: Option<Box<dyn UsbDevice>> = None;
+    let mut adapter_root_port = None;
     if let Some(nic) = adapter {
         let NicAttachment::Stream { socket } = &nic.attachment else {
             return Err(invalid(
@@ -3624,8 +3672,14 @@ fn usb_port(
             NicModel::Lan9514 => Box::new(Smsc95xx::new(mac, connection)),
             _ => Box::new(Lan78xx::new(mac, connection)),
         };
-        xhci.attach(TABLET_PORT, function)
-            .map_err(unavailable("xhci"))?;
+        if behind_hub {
+            // Stays with the hub, which goes into the one USB 2 root port.
+            hub_adapter = Some(function);
+        } else {
+            xhci.attach(roots.adapter, function)
+                .map_err(unavailable("xhci"))?;
+            adapter_root_port = Some(roots.adapter);
+        }
         log::info!(
             "apple: the USB network function of nic {} in type C port {port}",
             nic.mac
@@ -3651,12 +3705,21 @@ fn usb_port(
             .map_err(unavailable("xhci"))?;
             log::info!("apple: the USB tablet behind the hub in type C port {port}");
         }
-        xhci.attach(INPUT_HUB_ROOT_PORT, Box::new(hub))
+        if let Some(function) = hub_adapter.take() {
+            hub.attach(ADAPTER_HUB_PORT, function)
+                .map_err(unavailable("xhci"))?;
+        }
+        xhci.attach(roots.hub, Box::new(hub))
             .map_err(unavailable("xhci"))?;
     }
     let xhci = Arc::new(Mutex::new(xhci));
     let dwc3 = Arc::new(Mutex::new(Dwc3::named(xhci.clone(), "apple")));
-    Ok(UsbPort { dwc3, xhci, darts })
+    Ok(UsbPort {
+        dwc3,
+        xhci,
+        darts,
+        adapter_root_port,
+    })
 }
 
 /// The USB input devices of a type C port (card Z17, N19).
@@ -4001,7 +4064,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         typec.push(TypecPort {
             hpm: hpm.clone(),
             xhci: parts.xhci.clone(),
-            adapter: adapter.is_some(),
+            adapter: parts.adapter_root_port,
             parked: Mutex::new(None),
         });
         usb.push(parts);

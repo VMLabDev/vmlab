@@ -14,6 +14,10 @@ use super::{
 pub const BAR_SIZE: u64 = 0x4000;
 /// Ports 1..4 are USB3; ports 5..8 are USB2, as on qemu-xhci.
 pub const TABLET_PORT: u8 = 5;
+/// The USB 2 root port of a controller with the two root ports of a type C
+/// receptacle ([`XhciController::as_type_c_host`]); its USB 3 root port is
+/// the next one.
+pub const TYPE_C_USB2_PORT: u8 = 1;
 const SLOTS: usize = 64;
 const INTERRUPTERS: usize = 16;
 const PORTS: usize = 8;
@@ -168,6 +172,9 @@ pub struct XhciController {
     /// that a guest reaches (the CM4's xHCI of the SoC, phase raspi RG4):
     /// memory decoding and bus mastering stay on, across a reset too.
     platform: bool,
+    /// The two root ports of a type C receptacle in place of qemu-xhci's
+    /// eight ([`XhciController::as_type_c_host`]), kept across a reset.
+    type_c: bool,
 }
 
 /// A PCI identity that an xHCI presents in place of qemu-xhci's: the VL805
@@ -212,6 +219,7 @@ impl XhciController {
             first: 0,
             identity: None,
             platform: false,
+            type_c: false,
         };
         this.reset_ports();
         this
@@ -222,6 +230,40 @@ impl XhciController {
     /// happens ([`BusMemory`]).
     pub fn set_bus(&mut self, bus: Arc<dyn BusMemory>) {
         self.mem.bus = Some(bus);
+    }
+
+    /// Have the two root ports of the host of one type C receptacle from
+    /// now on, a reset included: root port 1 is the USB 2 port and root
+    /// port 2 the USB 3 port, as the two protocol capabilities then say,
+    /// in place of qemu-xhci's four USB 3 ports and four USB 2 ports. The
+    /// two port nodes of the J293's tree under `usb-drd<n>` carry these
+    /// numbers, and a driver that takes its ports from such a tree looks
+    /// at no other port (phase macos-m1, MC7d). A device in a port that
+    /// the layout does not have is refused.
+    pub fn as_type_c_host(&mut self) -> Result<(), DeviceError> {
+        if let Some(p) = (0..PORTS).find(|&p| {
+            self.devices[p]
+                .as_ref()
+                .is_some_and(|d| p >= 2 || (p == 1) != (d.speed() == UsbSpeed::Super))
+        }) {
+            return Err(DeviceError::Other(format!(
+                "USB port {} holds a device that the type C layout has no port for",
+                p + 1
+            )));
+        }
+        self.type_c = true;
+        self.reset_ports();
+        Ok(())
+    }
+
+    /// The count of root ports.
+    fn ports(&self) -> usize {
+        if self.type_c { 2 } else { PORTS }
+    }
+
+    /// Whether the root port of index `p` is a USB 3 port.
+    fn usb3(&self, p: usize) -> bool {
+        if self.type_c { p == 1 } else { p < 4 }
     }
 
     /// Present `identity` in config space from now on, a reset included.
@@ -386,24 +428,25 @@ impl XhciController {
         self.store_context(base, context)
     }
     /// Attach to a 1-based root port. USB2 devices belong on ports 5..8,
-    /// SuperSpeed devices on ports 1..4. Occupied ports are never replaced.
+    /// SuperSpeed devices on ports 1..4, and on port 1 and port 2 of the
+    /// type C layout. Occupied ports are never replaced.
     pub fn attach(&mut self, port: u8, device: Box<dyn UsbDevice>) -> Result<(), DeviceError> {
-        let p = Self::port_index(port)?;
+        let p = self.port_index(port)?;
         if self.devices[p].is_some() {
             return Err(DeviceError::Other("USB port occupied".into()));
         }
-        if (p < 4) != (device.speed() == UsbSpeed::Super) {
+        if self.usb3(p) != (device.speed() == UsbSpeed::Super) {
             return Err(DeviceError::Other("USB port protocol mismatch".into()));
         }
         let speed = device.speed();
         self.devices[p] = Some(device);
-        let value = 0x20201 | ((speed as u32) << 10) | if p < 4 { 2 } else { 0 };
+        let value = 0x20201 | ((speed as u32) << 10) | if self.usb3(p) { 2 } else { 0 };
         self.set(PORT + p * 16, value);
         self.port_event(p);
         Ok(())
     }
     pub fn detach(&mut self, port: u8) -> Result<Box<dyn UsbDevice>, DeviceError> {
-        let p = Self::port_index(port)?;
+        let p = self.port_index(port)?;
         let d = self.devices[p]
             .take()
             .ok_or_else(|| DeviceError::Other("USB port empty".into()))?;
@@ -418,15 +461,15 @@ impl XhciController {
         self.port_event(p);
         Ok(d)
     }
-    fn port_index(port: u8) -> Result<usize, DeviceError> {
-        if !(1..=PORTS as u8).contains(&port) {
+    fn port_index(&self, port: u8) -> Result<usize, DeviceError> {
+        if !(1..=self.ports() as u8).contains(&port) {
             return Err(DeviceError::Other("invalid USB port".into()));
         }
         Ok(port as usize - 1)
     }
     /// Whether root port `port` carries no device.
     pub fn port_free(&self, port: u8) -> bool {
-        Self::port_index(port)
+        self.port_index(port)
             .map(|p| self.devices[p].is_none())
             .unwrap_or(false)
     }
@@ -1437,7 +1480,7 @@ impl XhciController {
     fn read_reg(&self, off: usize) -> u32 {
         match off {
             0 => 0x01000040,
-            4 => (8 << 24) | ((INTERRUPTERS as u32) << 8) | SLOTS as u32,
+            4 => ((self.ports() as u32) << 24) | ((INTERRUPTERS as u32) << 8) | SLOTS as u32,
             8 => 0x4f,
             // Streams are optional and are not advertised by this controller.
             0x10 => 0x00080001,
@@ -1445,8 +1488,11 @@ impl XhciController {
             0x18 => 0x1000,
             0x20 => 0x02000402,
             0x24 | 0x34 => 0x20425355,
+            // The USB 2 ports: their count above the first one's number.
+            0x28 if self.type_c => 0x101,
             0x28 => 0x405,
             0x30 => 0x03000002,
+            0x38 if self.type_c => 0x102,
             0x38 => 0x401,
             0x48 => 1,
             CRCR => (self.get(CRCR) & !0xe) | if self.state.command_running { 8 } else { 0 },

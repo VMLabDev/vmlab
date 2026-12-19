@@ -2288,3 +2288,44 @@ fn a_controller_with_a_bus_does_its_dma_through_the_bus() {
         "halted with a host controller error"
     );
 }
+
+/// The host of one type C receptacle (phase macos-m1, MC7d): two root
+/// ports, the USB 2 one first, as the two port nodes below `usb-drd<n>` of
+/// the J293's tree number them (`port` = 1 for the high speed node and 2
+/// for the SuperSpeed node). The structural parameters and the two
+/// protocol capabilities (xHCI 5.3.3 and 7.2) say so, a USB 2 device goes
+/// into root port 1 alone, and a reset keeps the layout.
+#[test]
+fn a_type_c_host_has_one_usb2_root_port_and_one_usb3_root_port() {
+    use crate::Resettable;
+    let mut d = Driver::new();
+    assert_eq!(d.read(4) >> 24, 8, "qemu-xhci's eight");
+    assert!(
+        d.hc.as_type_c_host().is_err(),
+        "the tablet of root port 5 has no port in the layout"
+    );
+    let tablet = d.hc.detach(super::TABLET_PORT).unwrap();
+    d.hc.as_type_c_host().unwrap();
+    for pass in ["before a reset", "after a reset"] {
+        assert_eq!(d.read(4) >> 24, 2, "{pass}");
+        // Each capability: the major revision in the top byte of the
+        // first word, the first port and the count of ports in the third.
+        assert_eq!(d.read(0x20) >> 24, 2, "{pass}");
+        assert_eq!(d.read(0x28) & 0xffff, (1 << 8) | 1, "{pass}");
+        assert_eq!(d.read(0x30) >> 24, 3, "{pass}");
+        assert_eq!(d.read(0x38) & 0xffff, (1 << 8) | 2, "{pass}");
+        d.hc.reset().unwrap();
+    }
+    assert!(d.hc.attach(3, Box::new(super::Tablet::default())).is_err());
+    assert!(
+        d.hc.attach(2, Box::new(super::Tablet::default())).is_err(),
+        "a USB 2 device in the USB 3 root port"
+    );
+    assert_eq!(d.read(0x440) & 1, 0, "root port 1 is empty");
+    d.hc.attach(super::TYPE_C_USB2_PORT, tablet).unwrap();
+    let port = d.read(0x440);
+    assert_eq!(port & 1, 1, "connected");
+    assert_eq!((port >> 5) & 15, 0, "a USB 2 port with a device is in U0");
+    assert!(!d.hc.port_free(super::TYPE_C_USB2_PORT));
+    assert!(d.hc.port_free(2));
+}
