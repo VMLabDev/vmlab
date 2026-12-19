@@ -1425,9 +1425,13 @@ fn each_ring_header_names_the_format_of_its_entries() {
 
 /// Stop D13 of card #2821: an announce with properties names the location
 /// of its service, which the proxy drivers of the 13.5 kernel read before
-/// they start. An announce without properties has none.
+/// they start. An announce without properties has none. Stop D15 (card
+/// #2828): the location is that of a display outside the machine, which a
+/// J274 has behind its HDMI port. The word is the one that the open DDC
+/// tools m1ddc and MonitorControl match the proxy of the DP-AV service by.
 #[test]
 fn an_announce_with_properties_names_the_location_of_its_service() {
+    assert_eq!(EPIC_LOCATION, "External");
     let mut services = vec![Service::System, Service::DpAv, Service::Disp0];
     services.extend(AppleDcpEndpoint::ALL.map(Service::Unserved));
     let mut with = 0;

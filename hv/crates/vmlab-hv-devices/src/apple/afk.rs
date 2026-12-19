@@ -162,13 +162,19 @@ pub const DPAV_CLASS: &str = "vmlab-hv,dcpav";
 /// of the 13.5 kernel (the DP-AV family and the DPTX port) read this
 /// property of the service and end their start without it, so that the
 /// service stays a nub with no driver and no command ever comes (card
-/// #2821, stop D13; a guest trace of the start, mark TR). The value is a
-/// word of ours (mark D): the proxies start with it. The value decides
-/// the `Location` that a proxy publishes, and with this word it is not
-/// the one that the restore tool waits for (stop D15 of the same card,
-/// open for a decision: `MS6-REPORT.md`, section YC7c). Linux skips the
+/// #2821, stop D13; a guest trace of the start, mark TR). Linux skips the
 /// key (`parse_epic_service_init`).
-pub const EPIC_LOCATION: &str = "vmlab-hv";
+///
+/// The value decides the `Location` that a proxy publishes. The machine
+/// is a J274, a Mac mini: its display is behind the HDMI port and so
+/// outside the machine, and the word says that (card #2828, stop D15:
+/// the restore tool of 13.5 waits for an AV controller at this location
+/// and unit 0, and gives up after 10 s where the proxies publish another).
+/// The word is the one that open DDC tools for macOS match the proxy of
+/// the DP-AV service by (m1ddc and MonitorControl's `Arm64DDC.swift`
+/// compare its `Location` with it), mark T for the word, D for giving it
+/// to every service of the display.
+pub const EPIC_LOCATION: &str = "External";
 
 fn kind(msg: u64) -> u64 {
     msg >> 48
