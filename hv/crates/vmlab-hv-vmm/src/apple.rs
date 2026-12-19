@@ -4298,14 +4298,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // or without a NIC of the description (card #2778, MC6z), and the
     // xHCI has the larger BAR (MC7f).
     let macos = matches!(desc.boot, Boot::AppleKernelCollection { .. });
-    let pcie_xhci = apcie_host(
-        &ram,
-        &aic,
-        ethernet,
-        macos,
-        &mut place,
-        &mut pcie_files,
-    )?;
+    let pcie_xhci = apcie_host(&ram, &aic, ethernet, macos, &mut place, &mut pcie_files)?;
 
     // The display's two DARTs and its coprocessor (card Z24, I9): the
     // DARTs translate the streams of the boot stage's tables from power-on,

@@ -2522,7 +2522,11 @@ fn a_controller_with_a_larger_bar_decodes_all_of_it_and_keeps_nothing_past_its_r
     let mut tail = [0xa5u8; 8];
     d.hc.bar_read(0, BAR_SIZE - 4, &mut tail);
     assert_eq!(tail[4..], [0; 4]);
-    assert_eq!(d.hc.save_state().unwrap(), before, "no state past the registers");
+    assert_eq!(
+        d.hc.save_state().unwrap(),
+        before,
+        "no state past the registers"
+    );
     // The size is the machine's choice, not state: a reset keeps it.
     d.write(0x40, 2);
     assert_eq!(d.hc.bars()[0].size, SIZE);

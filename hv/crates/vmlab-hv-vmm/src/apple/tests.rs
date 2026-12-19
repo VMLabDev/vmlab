@@ -2130,9 +2130,12 @@ fn the_bar_of_the_pcie_xhci_under_macos_holds_the_words_its_driver_touches() {
     const BAR_CPU: u64 = map::APCIE_MMIO32 + 0x10_0000;
     const VENDOR: [u64; 3] = [0x8094, 0x80c0, 0x80ec];
     assert!(VENDOR.iter().all(|&at| at + 4 <= PCIE_XHCI_VENDOR_END));
-    assert!(PCIE_XHCI_VENDOR_END <= PCIE_XHCI_BAR, "inside the BAR");
-    assert_eq!(PCIE_XHCI_BAR % PAGE, 0, "whole pages of the kernel");
-    assert!(PCIE_XHCI_VENDOR_END > vmlab_hv_devices::usb::BAR_SIZE);
+    // Inside the larger BAR, past qemu-xhci's, in whole pages of the kernel.
+    const {
+        assert!(PCIE_XHCI_VENDOR_END <= PCIE_XHCI_BAR);
+        assert!(PCIE_XHCI_VENDOR_END > vmlab_hv_devices::usb::BAR_SIZE);
+        assert!(PCIE_XHCI_BAR.is_multiple_of(PAGE));
+    }
 
     let dir = tempfile::tempdir().unwrap();
     let assembled = assemble(&description(dir.path())).unwrap();
