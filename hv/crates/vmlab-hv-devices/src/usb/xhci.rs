@@ -7,7 +7,7 @@ use crate::{
 
 use super::{
     PointerEvent, SetupPacket, Tablet, UsbDevice, UsbSpeed, UsbTransfer,
-    ring::{Pop, Ring, Trb, read, write},
+    ring::{BusMemory, Dma, DmaMemory, Pop, Ring, Trb, read, write},
     state::{Reader, Writer, invalid},
 };
 
@@ -148,7 +148,7 @@ struct ControllerState {
 /// are serialized with MMIO and snapshots by the VMM's device lock.
 pub struct XhciController {
     id: String,
-    mem: GuestMemory,
+    mem: Dma,
     msi: Arc<dyn MsiSink>,
     intx: Option<Arc<dyn IrqLine>>,
     devices: Vec<Option<Box<dyn UsbDevice>>>,
@@ -198,7 +198,10 @@ impl XhciController {
         devices[TABLET_PORT as usize - 1] = Some(Box::new(Tablet::default()));
         let mut this = Self {
             id: id.into(),
-            mem,
+            mem: Dma {
+                memory: mem,
+                bus: None,
+            },
             msi,
             intx,
             devices,
@@ -212,6 +215,13 @@ impl XhciController {
         };
         this.reset_ports();
         this
+    }
+
+    /// Do the controller's DMA on `bus` from now on, in place of the
+    /// memory it was made with: a bus that translates each access as it
+    /// happens ([`BusMemory`]).
+    pub fn set_bus(&mut self, bus: Arc<dyn BusMemory>) {
+        self.mem.bus = Some(bus);
     }
 
     /// Present `identity` in config space from now on, a reset included.
@@ -1246,10 +1256,7 @@ impl XhciController {
                         t.parameter
                             .checked_add(t.length() as u64)
                             .ok_or_else(invalid)?;
-                        use vm_memory::Bytes;
-                        self.mem
-                            .read_slice(&mut data[start..], vm_memory::GuestAddress(t.parameter))
-                            .map_err(|e| DeviceError::Memory(e.to_string()))?;
+                        self.mem.dma_read(t.parameter, &mut data[start..])?;
                     }
                 }
             }

@@ -24,6 +24,7 @@ pub use host::HostUsbDevice;
 pub use hub::{Hub, HubIdentity, LAN7515_HUB, LAN9514_HUB};
 pub use keyboard::{KEYBOARD_PORT, KEYBOARD_REPORT_DESCRIPTOR, Keyboard};
 
+pub use ring::BusMemory;
 pub use tablet::{PointerEvent, TABLET_REPORT_DESCRIPTOR, Tablet};
 pub use uhci::{UHCI_BAR_SIZE, UHCI_PORTS, UhciController};
 pub use xhci::{BAR_SIZE, PciIdentity, TABLET_PORT, XhciController};

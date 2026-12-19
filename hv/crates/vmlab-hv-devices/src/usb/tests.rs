@@ -2209,3 +2209,82 @@ fn a_keyboard_and_a_tablet_behind_a_hub_are_reached_by_their_route_strings() {
     })
     .unwrap();
 }
+
+/// A bus in front of the controller's memory for the test below: bus
+/// address `SHIFT + n` is address `n` of the memory, and an address below
+/// `SHIFT` does not translate.
+struct Shifted {
+    mem: GuestMemory,
+    accesses: std::sync::atomic::AtomicUsize,
+}
+
+const SHIFT: u64 = 0x40_0000;
+
+impl super::BusMemory for Shifted {
+    fn read(&self, address: u64, bytes: &mut [u8]) -> bool {
+        self.accesses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        address >= SHIFT
+            && self
+                .mem
+                .read_slice(bytes, GuestAddress(address - SHIFT))
+                .is_ok()
+    }
+
+    fn write(&self, address: u64, bytes: &[u8]) -> bool {
+        self.accesses
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        address >= SHIFT
+            && self
+                .mem
+                .write_slice(bytes, GuestAddress(address - SHIFT))
+                .is_ok()
+    }
+}
+
+/// A controller that the machine gave a bus does every DMA on it (phase
+/// macos-m1, MC7d): the segment table of the event ring, the command ring
+/// and the event of a No Op command are found at bus addresses, which the
+/// memory the controller was made with does not hold, and an address that
+/// the bus does not translate is a host controller error, as a failed
+/// access of that memory is.
+#[test]
+fn a_controller_with_a_bus_does_its_dma_through_the_bus() {
+    let mut d = Driver::new();
+    let bus = Arc::new(Shifted {
+        mem: d.mem.clone(),
+        accesses: Default::default(),
+    });
+    d.hc.set_bus(bus.clone());
+    let start = |d: &mut Driver, commands: u64| {
+        d.hc.config_write(1, 0, &6u16.to_le_bytes());
+        d.write(0x40, 2);
+        d.mem64(0x2000, SHIFT + 0x3000);
+        d.mem32(0x2008, 256);
+        d.write(0x1028, 1);
+        d.write(0x1030, (SHIFT + 0x2000) as u32);
+        d.write(0x1038, (SHIFT + 0x3000) as u32);
+        d.write(0x58, commands as u32 | 1);
+        d.write(0x70, (SHIFT + 0x4000) as u32);
+        d.write(0x78, 64);
+        d.write(0x40, 1);
+        // A No Op command (type 23), then the doorbell of the command ring.
+        d.trb(0x1000, 0, 0, 23 << 10);
+        d.write(0x2000, 0);
+    };
+    start(&mut d, SHIFT + 0x1000);
+    let event = Trb::read(&d.mem, 0x3000).unwrap();
+    assert_eq!(event.kind(), 33, "the command completion");
+    assert_eq!(event.status >> 24, 1, "success");
+    assert_eq!(event.parameter, SHIFT + 0x1000, "the command's bus address");
+    assert!(bus.accesses.load(std::sync::atomic::Ordering::Relaxed) >= 3);
+    assert_eq!(d.read(0x44) & 0x1001, 0, "the controller runs");
+
+    // The command ring at an address that the bus does not translate.
+    start(&mut d, 0x1000);
+    assert_eq!(
+        d.read(0x44) & 0x1001,
+        0x1001,
+        "halted with a host controller error"
+    );
+}

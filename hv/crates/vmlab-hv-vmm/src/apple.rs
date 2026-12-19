@@ -665,6 +665,34 @@ pub const TEST_STREAM: usize = 0;
 /// tree. The second DART's stream 1 has no device behind it (mark D: no
 /// open text says what reaches RAM through it).
 pub const DWC3_STREAM: usize = 0;
+/// The stream of a DWC3's second DART that its xHCI core does DMA through
+/// under a macOS kernel collection (phase macos-m1, MC7d): the `reg` of
+/// the one mapper below the tree's `dart-usb<n>`, which `usb-drd<n>` names
+/// as its `iommu-parent` (a structural number of the user's tree, the
+/// same that m1n1's `src/usb.c` reads there, W2), on the second of the
+/// node's two DARTs, which m1n1 takes for its own USB (`dart_init_adt`
+/// with instance 1). Linux programs stream 0 of the first DART and stream
+/// 1 of the second alike, so the m1n1 path's [`DWC3_STREAM`] holds there.
+pub const DWC3_MACOS_STREAM: usize = 1;
+
+/// The DMA of an xHCI core through a DART that the macOS kernel sets up:
+/// the tables are walked at each access, because that kernel maps a
+/// buffer and invalidates nothing (MC6y, Y2). A page that does not
+/// translate is in the DART's error register.
+struct DartBus {
+    dart: Arc<Mutex<Dart>>,
+    stream: usize,
+}
+
+impl vmlab_hv_devices::usb::BusMemory for DartBus {
+    fn read(&self, address: u64, bytes: &mut [u8]) -> bool {
+        self.dart.lock().dma_read(self.stream, address, bytes)
+    }
+
+    fn write(&self, address: u64, bytes: &[u8]) -> bool {
+        self.dart.lock().dma_write(self.stream, address, bytes)
+    }
+}
 /// The size of the test device's disk.
 pub const TEST_DISK_SIZE: usize = 1 << 20;
 
@@ -3529,6 +3557,7 @@ fn usb_port(
     port: usize,
     adapter: Option<&Nic>,
     input: UsbInput,
+    macos: bool,
 ) -> Result<UsbPort, VmmError> {
     let unavailable = |device: &'static str| {
         move |e: vmlab_hv_devices::DeviceError| VmmError::DeviceUnavailable {
@@ -3557,6 +3586,15 @@ fn usb_port(
         dart
     });
     let window = darts[0].window(DWC3_STREAM).map_err(unavailable("dart"))?;
+    if macos {
+        // The 13.5 kernel never writes STREAMS_ENABLE (MC6y, Y2): the
+        // stream of the tree's mapper is enabled from power-on, and the
+        // TCR that the kernel writes decides.
+        for dart in &mut darts {
+            dart.set_streams_enabled_at_power_on(1 << DWC3_MACOS_STREAM);
+        }
+    }
+    let darts = darts.map(|dart| Arc::new(Mutex::new(dart)));
     let mut xhci = XhciController::new(
         format!("apple/xhci{port}"),
         window,
@@ -3564,6 +3602,12 @@ fn usb_port(
         Some(Aic::irq_line(aic, map::DWC3_IRQ[port])),
     );
     xhci.detach(TABLET_PORT).map_err(unavailable("xhci"))?;
+    if macos {
+        xhci.set_bus(Arc::new(DartBus {
+            dart: darts[1].clone(),
+            stream: DWC3_MACOS_STREAM,
+        }));
+    }
     if let Some(nic) = adapter {
         let NicAttachment::Stream { socket } = &nic.attachment else {
             return Err(invalid(
@@ -3612,11 +3656,7 @@ fn usb_port(
     }
     let xhci = Arc::new(Mutex::new(xhci));
     let dwc3 = Arc::new(Mutex::new(Dwc3::named(xhci.clone(), "apple")));
-    Ok(UsbPort {
-        dwc3,
-        xhci,
-        darts: darts.map(|dart| Arc::new(Mutex::new(dart))),
-    })
+    Ok(UsbPort { dwc3, xhci, darts })
 }
 
 /// The USB input devices of a type C port (card Z17, N19).
@@ -3950,7 +3990,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             UsbInput::default()
         };
         let adapter = adapters.next();
-        let parts = usb_port(&ram, &aic, port, adapter, input)?;
+        let parts = usb_port(&ram, &aic, port, adapter, input, macos)?;
         place(map::DWC3_DART[port], dart::SIZE, parts.darts[0].clone())?;
         place(map::DWC3_DART_1[port], dart::SIZE, parts.darts[1].clone())?;
         place(map::DWC3[port], map::DWC3_SIZE, parts.dwc3.clone())?;

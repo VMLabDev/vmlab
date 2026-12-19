@@ -1694,7 +1694,7 @@ fn each_type_c_port_has_a_dwc3_whose_xhci_does_dma_through_its_first_dart() {
     invalidate();
     start_and_ring();
     let (status, control) = event(events);
-    assert_eq!(control >> 10 & 0x3f, 33, "{control:#x}");
+    assert_eq!((control >> 10) & 0x3f, 33, "{control:#x}");
     assert_eq!(status >> 24, 1, "{status:#x}");
     assert_eq!(control & 1, 1);
     // Translation through tables that map bus page 1 to a second segment
@@ -1745,6 +1745,105 @@ fn each_type_c_port_has_a_dwc3_whose_xhci_does_dma_through_its_first_dart() {
     assert_eq!(read32(dart0 + dart::reg::TCR), 0);
     assert_eq!(read32(base + 0x58), 0);
     assert_eq!(read32(base + 0x480) & 1, 1, "the NIC stays plugged in");
+}
+
+/// A type C port made for a macOS kernel collection (MC7d): its xHCI core
+/// does its DMA through stream 1 of the port's second DART, the stream of
+/// the tree's one mapper, and through the tables as they are at each
+/// access. The kernel's order is the one of MC6y's Y2: it sets translate
+/// in the TCR, writes a TTBR, maps, and neither writes STREAMS_ENABLE nor
+/// invalidates. The first DART and its stream 0, the m1n1 path's, take no
+/// part.
+#[test]
+fn the_xhci_of_a_type_c_port_under_macos_walks_stream_1_of_its_second_dart() {
+    use vm_memory::GuestAddress;
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let virt = assembled.shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let ram = &assembled.ram.mem;
+    let parts = usb_port(
+        &assembled.ram,
+        &apple.aic,
+        0,
+        None,
+        UsbInput::default(),
+        true,
+    )
+    .unwrap();
+    let write = |device: &Arc<Mutex<dyn BusDevice>>, offset: u64, value: u32| {
+        device.lock().write(offset, &value.to_le_bytes());
+    };
+    let read = |device: &Arc<Mutex<dyn BusDevice>>, offset: u64| {
+        let mut word = [0u8; 4];
+        device.lock().read(offset, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let dwc3: Arc<Mutex<dyn BusDevice>> = parts.dwc3.clone();
+    let second: Arc<Mutex<dyn BusDevice>> = parts.darts[1].clone();
+    let first: Arc<Mutex<dyn BusDevice>> = parts.darts[0].clone();
+    // Bus page 1 is a page of RAM: the segment table of the event ring at
+    // its start, the event ring and the command ring behind it.
+    let (l1, l2, page) = (
+        map::RAM + 0x20_0000,
+        map::RAM + 0x20_4000,
+        map::RAM + 0x10_4000,
+    );
+    let (erst, events, commands) = (0x4000u64, 0x4100u64, 0x4800u64);
+    ram.write_slice(&events.to_le_bytes(), GuestAddress(page))
+        .unwrap();
+    ram.write_slice(&16u32.to_le_bytes(), GuestAddress(page + 8))
+        .unwrap();
+    // A No Op command (type 23) with its cycle bit.
+    ram.write_slice(
+        &((23u32 << 10) | 1).to_le_bytes(),
+        GuestAddress(page + 0x800 + 12),
+    )
+    .unwrap();
+    let event = || {
+        let mut trb = [0u8; 16];
+        ram.read_slice(&mut trb, GuestAddress(page + 0x100))
+            .unwrap();
+        let word = |n: usize| u32::from_le_bytes(trb[n * 4..n * 4 + 4].try_into().unwrap());
+        (word(2), word(3))
+    };
+    let start_and_ring = || {
+        write(&dwc3, 0x40, 2);
+        write(&dwc3, 0x1028, 1);
+        write(&dwc3, 0x1030, erst as u32);
+        write(&dwc3, 0x1038, events as u32);
+        write(&dwc3, 0x58, commands as u32 | 1);
+        write(&dwc3, 0x78, 1);
+        write(&dwc3, 0x40, 1);
+        write(&dwc3, 0x2000, 0);
+    };
+    let stream = DWC3_MACOS_STREAM as u64;
+    assert_eq!(stream, 1, "the reg of the mapper below dart-usb<n>");
+    // Nothing translates yet: the controller halts on its first access.
+    start_and_ring();
+    assert_eq!(event(), (0, 0));
+    assert_eq!(read(&dwc3, 0x44) & 0x1001, 0x1001);
+    // The kernel's order: translate, a TTBR, then the mapping, with no
+    // write of STREAMS_ENABLE and no invalidation.
+    write(&second, dart::reg::TCR + 4 * stream, dart::TCR_TRANSLATE);
+    write(
+        &second,
+        dart::reg::TTBR + 16 * stream,
+        dart::TTBR_VALID | (l1 >> 12) as u32,
+    );
+    ram.write_slice(&(l2 | dart::PTE_VALID).to_le_bytes(), GuestAddress(l1))
+        .unwrap();
+    let pte = page | dart::PTE_VALID | (0xfff << 40);
+    ram.write_slice(&pte.to_le_bytes(), GuestAddress(l2 + 8))
+        .unwrap();
+    start_and_ring();
+    let (status, control) = event();
+    assert_eq!((control >> 10) & 0x3f, 33, "{control:#x}");
+    assert_eq!(status >> 24, 1, "{status:#x}");
+    assert_eq!(read(&dwc3, 0x44) & 0x1001, 0, "the controller runs");
+    // The first DART was not asked.
+    assert_eq!(read(&first, dart::reg::ERROR), 0);
+    assert_eq!(read(&first, dart::reg::TCR), 0);
 }
 
 /// Card Z14: the USB NICs of an apple machine, one in each type C port.
