@@ -41,7 +41,8 @@
 //! control messages are consumed, so the driver that waits for its read
 //! pointer sees them taken: `Initialize`; `DestroyContext`, which drops
 //! the translations and the queues of the context it names; and
-//! `RecoverChannel`. `GrowTVBAck` is taken with no effect (GX3), and so is
+//! `RecoverChannel`. The channel is read on its doorbell and once when the
+//! init message comes, for what the driver put there before (YC4). `GrowTVBAck` is taken with no effect (GX3), and so is
 //! the message that Apple's driver sends after `Initialize` (YC4).
 //!
 //! Card GZ4 adds GP-a step 7, the error conversation (`agx/queue.rs`): the
@@ -614,7 +615,16 @@ impl Firmware {
     fn take(&mut self, rtkit: &mut Rtkit, ep: u8, msg: u64) {
         let mut ring = self.look();
         match (ep, msg_type(msg)) {
-            (EP_FIRMWARE, MSG_INIT) => self.init(msg),
+            (EP_FIRMWARE, MSG_INIT) => {
+                // Card YC4, stop G5: Apple's driver of 13.5 puts
+                // `Initialize` into the ring before this message and rings
+                // no doorbell for it (measured on the model: the write
+                // pointer is 1 here, and no doorbell follows for 60 s). So
+                // the firmware looks at the device control channel when
+                // it has the init data.
+                self.init(msg);
+                ring |= self.device_control();
+            }
             (EP_DOORBELL, MSG_TX_DOORBELL) => ring |= self.doorbell(msg & 0xffff_ffff_ffff),
             (EP_DOORBELL, MSG_FWCTL) => {
                 ring |= self.with_engine(|engine, _, init| engine.fwctl(&init.fwctl))

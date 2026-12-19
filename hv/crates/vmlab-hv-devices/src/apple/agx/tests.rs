@@ -606,13 +606,14 @@ fn rtkit_shutdown_and_restart_and_a_stop_of_the_cpu_bring_the_firmware_back() {
             with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
         );
     }
-    let wptr = put_device_control(&memory, device_control::INITIALIZE);
     send(
         &mut asc,
         EP_FIRMWARE,
         (MSG_INIT << MSG_SHIFT) | (INIT & ((1 << INIT_DATA_BITS) - 1)),
     );
+    // The order of T2's client: the ring is empty at the init message.
     assert!(!asc.agx_function().unwrap().state().initialized);
+    let wptr = put_device_control(&memory, device_control::INITIALIZE);
     send(
         &mut asc,
         EP_DOORBELL,
@@ -738,6 +739,38 @@ fn a_snapshot_keeps_the_init_data_and_a_reset_stops_the_firmware() {
     assert_eq!(
         asc.agx_function().unwrap().state(),
         &FirmwareState::default()
+    );
+}
+
+/// Card YC4, stop G5 (P3, a made-up ring): Apple's driver of 13.5 puts
+/// `Initialize` into the ring before the init message and rings no
+/// doorbell. The firmware takes it with the init message.
+#[test]
+fn initialize_in_the_ring_before_the_init_message_is_taken_without_a_doorbell() {
+    let memory = memory();
+    let mut asc = gpu(&memory);
+    start_cpu(&mut asc);
+    map_kernel(&memory);
+    write_init_data(&memory, initdata::VER_INFO);
+    boot_rtkit(&mut asc);
+    for ep in [EP_FIRMWARE, EP_DOORBELL] {
+        send(
+            &mut asc,
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+    }
+    let wptr = put_device_control(&memory, device_control::INITIALIZE);
+    assert!(!asc.agx_function().unwrap().state().initialized);
+    send(
+        &mut asc,
+        EP_FIRMWARE,
+        (MSG_INIT << MSG_SHIFT) | (INIT & ((1 << INIT_DATA_BITS) - 1)),
+    );
+    assert!(asc.agx_function().unwrap().state().initialized);
+    assert_eq!(
+        kread32(&memory, ring_state(DEVICE_CONTROL) + state::READ_PTR),
+        wptr
     );
 }
 
