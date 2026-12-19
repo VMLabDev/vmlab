@@ -795,7 +795,10 @@ mod tests {
             at(&mut state, 2, SPRR_PERM_EL02, Some(!0)),
             Some(five | nine)
         );
-        assert_eq!(at(&mut state, 2, SPRR_PERM_EL1, Some(3 << 36)), Some(3 << 36));
+        assert_eq!(
+            at(&mut state, 2, SPRR_PERM_EL1, Some(3 << 36)),
+            Some(3 << 36)
+        );
         state.gxf.perm = [0; 4];
         // The locks hold against the normal level only: the guarded level
         // writes the permissions and the configuration, and the normal
