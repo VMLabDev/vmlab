@@ -469,6 +469,11 @@ run above. No client opens the GPU before the boot ends:
   A user's tree with `sgx` at another address was refused only with
   `gpu = "agx"`. It is refused in both cases now, because the device is
   there in both.
+- Three tests of `macos_tree/tests.rs` held the old rule and change
+  with it: the made-up tree agrees with the machine with the GPU's two
+  nodes, the map of a machine without a declared GPU has `sgx` and
+  `gfx-asc`, and the V4 test of GPU YC2 is now
+  `the_gpus_nodes_are_checked_against_the_map_with_and_without_a_declared_gpu`.
 - The row V3ae of `DESIGN.md` says so.
 - `pmp.rs` and `agx.rs` are not changed. The card named them as the place
   of the fix, but G7 is in neither conversation: the coprocessor was
