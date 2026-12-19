@@ -46,8 +46,8 @@ Mac, and no byte of an Apple file.
   reading goes over the Mac's screen: "The USB fault, and the reading on
   the screen", with the steps V1 to V9. V1 and V2 are done: the page
   build is on the Mac (Q21 = O1). V3 to V9 are the operator's.
-- **After the page was read (card #2813):** the data status of both port
-  controllers read 0. A build of m1n1 that asks for the device role is
+- **After the page was read (card #2813):** neither port controller
+  reported a data connection. A build of m1n1 that asks for the device role is
   made and tested in the model, and the next visit has the steps W1 to
   W9: "The device role of the USB-C ports, and the next visit". The Mac
   runs macOS 26.6 again and its startup disk is `Macintosh HD`.
@@ -661,10 +661,10 @@ stays it. The photo of V7 goes into card #2730.
 
 ## The device role of the USB-C ports, and the next visit (card #2813, MC6p)
 
-The page of card #2737 was read on 2026-12-18: the data status of both
-port controllers is `00000000` after `usb_init()`, so no controller has a
-data connection (the card of this section gives that reading; the other
-values of the photo are not in the repo). The reading of #2730 came from
+The page of card #2737 was read on 2026-12-18: after `usb_init()` the
+data status of neither port controller shows a data connection (the card
+of this section gives that reading; the values of the photo are not in
+the repo). The reading of #2730 came from
 the screen. A trace of the SEP (card #2815) needs the proxy itself, so
 this section builds the fix that "The fix" above left open. Its codes
 are `H` (a fact of the sources), `B` (a fact of the patch and its build),

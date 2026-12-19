@@ -4,8 +4,8 @@ A patch of ours to m1n1 at the tag v1.9.9 (commit 809541515659, MIT), on top
 of hv/scripts/m1n1-screen/vmlab-screen-page.patch. It is not sent upstream.
 
 Reason. m1n1 v1.9.9 runs on the J293 Mac and its proxy's USB device does not
-show on a host. The screen page of card #2737 read the data status 0 on both
-USB-C port controllers (HPM): no data connection. m1n1 asks a controller for
+show on a host. On the screen page of card #2737 neither USB-C port
+controller (HPM) reported a data connection. m1n1 asks a controller for
 the power state 0 and for nothing else, and brings the USB 2.0 PHY up before
 the controller has a connection. With `VMLAB_USB_ROLE=1` m1n1 does three
 steps for each controller, between `usb_init()` and `usb_iodev_init()`:
@@ -142,7 +142,7 @@ index bc8979b..ce18738 100644
  }
 diff --git a/src/vmlab_usb_role.c b/src/vmlab_usb_role.c
 new file mode 100644
-index 0000000..7aa5016
+index 0000000..b178ffe
 --- /dev/null
 +++ b/src/vmlab_usb_role.c
 @@ -0,0 +1,223 @@
@@ -152,9 +152,9 @@ index 0000000..7aa5016
 + *
 + * m1n1 asks each USB-C port controller (HPM) for the power state 0 and for
 + * nothing else, and brings the USB 2.0 PHY up before the controller has a
-+ * connection. On the J293 Mac the data status of both controllers then
-+ * reads 0 and no host sees the proxy's USB device. This file asks for the
-+ * device role, between usb_init() and usb_iodev_init():
++ * connection. On the J293 Mac neither controller then reports a data
++ * connection, and no host sees the proxy's USB device. This file asks for
++ * the device role, between usb_init() and usb_iodev_init():
 + *
 + *  1. wait up to 2 s for the plug (status bit 0): the controller needs time
 + *     after the power state command of usb_init() to see the cable;
