@@ -225,11 +225,15 @@ profile "asahi" {
 // VM or template on this profile boots the macOS boot set its template
 // carries, from the user's restore image, and no m1n1 (A1). Eight vCPUs and
 // the 8 GiB of the base Mac mini; one disk, the ANS2's namespace, which the
-// board gives. No display: Apple's display driver has no model yet (MS6),
-// and a gpu block is refused (A7). The agent rides the second serial port
-// (AT1 of A5, MQ10), as Linux's does on the `asahi` profile.
+// board gives. No display device of its own: the machine shows the board's
+// boot framebuffer, on which the kernel writes its console. Apple's display
+// driver reaches a picture only on the RAM disk of a restore image with
+// vmlab-hv's two opt-in lists and its GPU model (MS6, MS6-REPORT.md), none
+// of which this profile sets, so a `display` is refused, and so is a gpu
+// block (A7). The agent rides the second serial port (AT1 of A5, MQ10), as
+// Linux's does on the `asahi` profile.
 profile "macos-m1" {
-  description = "macOS 13.5 on the Apple M1 machine (board j274), from the user's restore image: the boot set of the template and no m1n1, no display, the agent on the second serial port"
+  description = "macOS 13.5 on the Apple M1 machine (board j274), from the user's restore image: the boot set of the template and no m1n1, the board's boot framebuffer and no display device, the agent on the second serial port"
   agent_transport = "board-uart"
   cpus   = 8
   memory = 8GiB

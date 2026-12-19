@@ -70,7 +70,7 @@ DOC
       | "`raspios`" | "the board's" | "none" | "no" | "Raspberry Pi OS (64-bit) on a `board` machine: the agent on the board's UART (`board-uart`), stop through the agent, 4 CPUs and 2 GiB" | "`/src`" |
       | "`ubuntu-raspi`" | "the board's" | "none" | "no" | "Ubuntu for Raspberry Pi (arm64) on a `board` machine, as `raspios`" | "`/src`" |
       | "`asahi`" | "the machine's" | "none" | "no" | "Linux booted by m1n1 on the Apple M1 machine (`board = \"j274\"`): the agent on its second serial port (`board-uart`), stop through the agent, 4 CPUs and 8 GiB" | "`/src`" |
-      | "`macos-m1`" | "the machine's" | "the boot set of the template" | "no" | "macOS 13.5 on the Apple M1 machine (`board = \"j274\"`) from the user's restore image: no display, no GPU, the agent on its second serial port (`board-uart`), stop through the agent, 8 CPUs and 8 GiB" | "floor" |
+      | "`macos-m1`" | "the machine's" | "the boot set of the template" | "no" | "macOS 13.5 on the Apple M1 machine (`board = \"j274\"`) from the user's restore image: the board's boot framebuffer as its screen, no display device, no GPU, the agent on its second serial port (`board-uart`), stop through the agent, 8 CPUs and 8 GiB" | "floor" |
       | "`macos`" | "q35" | "OVMF, no secure boot" | "no" | "Intel macOS through OpenCore: SATA (AHCI) disk, virtio-net, VMware SVGA, USB keyboard and tablet, Apple SMC, pinned invariant TSC, 4 CPUs and 8 GiB" | "`/Users/Shared/src`" |
       | "`container`" | "" | "" | "" | "size only: 1 CPU and 256 MiB, the micro-VM floor" | "`/src`" |
       | "`custom`" | "" | "" | "" | "nothing assumed; supply everything on the VM or template and through `qemu_args`" | "floor" |
@@ -111,8 +111,11 @@ DOC
   p <<'DOC'
 `macos-m1` is macOS on the same machine (phase macos-m1). The machine boots
 the macOS boot set that its template carries, not an m1n1 Mach-O: an `m1n1`
-beside the profile is refused, and so is a `gpu {}`, because Apple's
-display and GPU drivers have no model yet. The agent rides the second
+beside the profile is refused, and so are a `gpu {}` and a `display`. The
+machine's screen is the board's boot framebuffer, on which the kernel
+writes its console: `vmlab vm screenshot` and a viewer show that. Apple's
+display driver puts no picture on it on this profile, and Apple's GPU
+driver has no model yet (see [Templates](guide_templates)). The agent rides the second
 serial port as Linux's does; on the guest it serves on the callout node
 Apple's serial driver gives that port. A template on this profile is built
 from the user's restore image (see [Templates](guide_templates)), and a
