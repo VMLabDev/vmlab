@@ -499,28 +499,8 @@ impl Asc {
     }
 }
 
-/// An access of at most 4 bytes inside the mailbox is to the 32-bit word
-/// that holds it ([`Mailbox::read_word`], [`Mailbox::write_word`]): the
-/// kernel of macOS 13.5 reads and writes each half of a message as a low
-/// and a high word (card #2723 for the SEP; phase macos-m1 MC12c, stop S2,
-/// for an ASC, where the high words were lost and RTKit's `HELLO` reached
-/// the kernel without its type). m1n1 and Linux access a half as 64 bits,
-/// and the controls as 32, as before.
 impl BusDevice for Asc {
     fn read(&mut self, offset: u64, data: &mut [u8]) {
-        if (MAILBOX..SIZE).contains(&offset) && data.len() <= 4 {
-            let aligned = offset & !3;
-            let word = self.mailbox.read_word(aligned - MAILBOX).to_le_bytes();
-            self.pump();
-            let within = (offset - aligned) as usize;
-            for (byte, value) in data
-                .iter_mut()
-                .zip(word[within..].iter().chain(std::iter::repeat(&0)))
-            {
-                *byte = *value;
-            }
-            return;
-        }
         let aligned = offset & !(data.len() as u64 - 1).max(3);
         let value = self.read_register(aligned).to_le_bytes();
         let within = (offset - aligned) as usize;
@@ -533,15 +513,6 @@ impl BusDevice for Asc {
     }
 
     fn write(&mut self, offset: u64, data: &[u8]) {
-        if (MAILBOX..SIZE).contains(&offset)
-            && offset.is_multiple_of(4)
-            && let Ok(word) = <[u8; 4]>::try_from(data)
-        {
-            self.mailbox
-                .write_word(offset - MAILBOX, u32::from_le_bytes(word));
-            self.pump();
-            return;
-        }
         let mut value = [0; 8];
         for (value, byte) in value.iter_mut().zip(data) {
             *value = *byte;
