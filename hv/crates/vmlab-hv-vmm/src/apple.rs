@@ -3250,6 +3250,47 @@ pub fn build(desc: &MachineDescription, paused: bool) -> Result<Vm, VmmError> {
     Ok(vm)
 }
 
+/// How a display coprocessor or the display reaches memory through stream
+/// 0 of its DART (card #2804): a window, which serves the TLB of the last
+/// invalidation, or a walk of the tables at each access.
+#[derive(Clone)]
+enum DisplayDma {
+    Window(vmlab_hv_devices::GuestMemory),
+    Walk(Arc<Mutex<Dart>>),
+}
+
+impl DisplayDma {
+    fn walk(dart: Arc<Mutex<Dart>>) -> Self {
+        Self::Walk(dart)
+    }
+
+    /// A write of the device behind the stream.
+    fn write(&self) -> vmlab_hv_devices::apple::rtkit::Dma {
+        match self.clone() {
+            Self::Window(window) => Arc::new(move |iova, bytes: &[u8]| {
+                use vm_memory::{Bytes, GuestAddress};
+                window.write_slice(bytes, GuestAddress(iova)).is_ok()
+            }),
+            Self::Walk(dart) => {
+                Arc::new(move |iova, bytes: &[u8]| dart.lock().dma_write(0, iova, bytes))
+            }
+        }
+    }
+
+    /// A read of the device behind the stream.
+    fn read(&self) -> vmlab_hv_devices::apple::iomfb::DmaRead {
+        match self.clone() {
+            Self::Window(window) => Arc::new(move |iova, bytes: &mut [u8]| {
+                use vm_memory::{Bytes, GuestAddress};
+                window.read_slice(bytes, GuestAddress(iova)).is_ok()
+            }),
+            Self::Walk(dart) => {
+                Arc::new(move |iova, bytes: &mut [u8]| dart.lock().dma_read(0, iova, bytes))
+            }
+        }
+    }
+}
+
 /// The display's two DARTs on their shared interrupt, each translating its
 /// streams of [`DISPLAY_STREAMS`] through the boot stage's tables from
 /// power-on, and the DCP behind its ASC mailbox, its DMA through stream 0
@@ -3321,45 +3362,35 @@ fn display_parts(
             dart
         })
         .collect::<Vec<_>>();
-    let window = darts[0]
-        .window(0)
-        .map_err(|e| VmmError::DeviceUnavailable {
-            device: "dart",
-            reason: format!("the DCP's DART: {e}"),
-        })?;
-    let surfaces = darts[1]
-        .window(0)
-        .map_err(|e| VmmError::DeviceUnavailable {
-            device: "dart",
-            reason: format!("the display's DART: {e}"),
-        })?;
-    // The DMA of the second DCP: stream 0 of `dart-dcpext` (card YC3).
-    let second = darts[2]
-        .window(0)
-        .map_err(|e| VmmError::DeviceUnavailable {
-            device: "dart",
-            reason: format!("the second DCP's DART: {e}"),
-        })?;
-    let surfaces: vmlab_hv_devices::apple::iomfb::DmaRead =
-        Arc::new(move |iova, bytes: &mut [u8]| {
-            use vm_memory::{Bytes, GuestAddress};
-            surfaces.read_slice(bytes, GuestAddress(iova)).is_ok()
-        });
-    for (base, dart) in DARTS.into_iter().zip(darts.drain(..)) {
-        let dart = Arc::new(Mutex::new(dart));
+    let darts: Vec<Arc<Mutex<Dart>>> = darts
+        .drain(..)
+        .map(|dart| Arc::new(Mutex::new(dart)))
+        .collect();
+    // Under a macOS kernel collection both DCPs and the display read and
+    // write through the tables as they are at each access: the 13.5
+    // kernel maps RTKit's buffers and invalidates nothing, so a window
+    // misses them (card #2804, a trace: the system log's entry did not
+    // translate). On the m1n1 path each is a window.
+    let [dcp, surfaces, second] = [0, 1, 2].map(|n| -> Result<DisplayDma, VmmError> {
+        if iboot.is_some() {
+            return Ok(DisplayDma::walk(darts[n].clone()));
+        }
+        let window = darts[n]
+            .lock()
+            .window(0)
+            .map_err(|e| VmmError::DeviceUnavailable {
+                device: "dart",
+                reason: format!("the display's DART at {:#x}: {e}", DARTS[n]),
+            })?;
+        Ok(DisplayDma::Window(window))
+    });
+    let (dcp, surfaces, second) = (dcp?, surfaces?, second?);
+    let surfaces = surfaces.read();
+    for (base, dart) in DARTS.into_iter().zip(darts) {
         place(base, dart::SIZE, dart.clone())?;
         files.push(dart);
     }
-    let reader = window.clone();
-    let dma: vmlab_hv_devices::apple::rtkit::Dma = Arc::new(move |iova, bytes: &[u8]| {
-        use vm_memory::{Bytes, GuestAddress};
-        window.write_slice(bytes, GuestAddress(iova)).is_ok()
-    });
-    // IOMFB reads its shared memory through the same stream (card Z25).
-    let read: vmlab_hv_devices::apple::iomfb::DmaRead = Arc::new(move |iova, bytes: &mut [u8]| {
-        use vm_memory::{Bytes, GuestAddress};
-        reader.read_slice(bytes, GuestAddress(iova)).is_ok()
-    });
+    let (dma, read) = (dcp.write(), dcp.read());
     // The endpoints that the description lists beside the four are in the
     // DCP's map and refuse every command (phase macos-m1, card YC4).
     let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved)
@@ -3398,28 +3429,20 @@ fn display_parts(
 
 /// The second display coprocessor (phase macos-m1, card YC3 of MC16, YD7):
 /// `dcpext` behind its ASC mailbox, a second instance of the DCP's model
-/// with no display connected, its DMA through `window`, stream 0 of
+/// with no display connected, its DMA through `bus`, stream 0 of
 /// `dart-dcpext`. Its two DARTs are placed with the first pair
 /// (`display_parts`, card #2757). Our own ADT of the m1n1 path does not
 /// name the coprocessor, so m1n1 and Linux find it only through a tree
 /// that does.
 fn second_dcp(
     aic: &Arc<Mutex<Aic>>,
-    window: vmlab_hv_devices::GuestMemory,
+    bus: DisplayDma,
     lead: &Lead,
     handover: bool,
     place: &mut impl FnMut(u64, u64, Arc<Mutex<dyn BusDevice>>) -> Result<(), VmmError>,
     files: &mut Vec<Arc<Mutex<dyn ResetSnapshot>>>,
 ) -> Result<(), VmmError> {
-    let reader = window.clone();
-    let dma: vmlab_hv_devices::apple::rtkit::Dma = Arc::new(move |iova, bytes: &[u8]| {
-        use vm_memory::{Bytes, GuestAddress};
-        window.write_slice(bytes, GuestAddress(iova)).is_ok()
-    });
-    let read: vmlab_hv_devices::apple::iomfb::DmaRead = Arc::new(move |iova, bytes: &mut [u8]| {
-        use vm_memory::{Bytes, GuestAddress};
-        reader.read_slice(bytes, GuestAddress(iova)).is_ok()
-    });
+    let (dma, read) = (bus.write(), bus.read());
     let mut dcpext = Asc::dcp_without_display(format!("apple/dcpext@{:x}", map::DCPEXT), dma, read)
         .leading_with(lead.clone());
     if handover {

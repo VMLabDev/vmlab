@@ -1335,3 +1335,109 @@ fn the_remap_of_a_display_dart_node_is_in_its_remap_registers() {
     assembled.reset().unwrap();
     assert_eq!(remap(map::DCP_DART, 1), 0x0700_0504, "after a reset");
 }
+
+/// Card #2804 (YC7 of MC16): under a macOS kernel collection the DCP runs
+/// when the boot hands over, and it reaches memory through the tables of
+/// its DART as they are at each access. The 13.5 kernel maps RTKit's
+/// buffers and invalidates nothing: here a page is mapped in the boot
+/// table of the DCP's stream after the machine is built, with no
+/// invalidation, and the DCP's system log entry lands in it.
+#[test]
+fn the_dcp_runs_at_the_handover_and_writes_through_the_tables_as_they_are() {
+    use super::super::{IbootMemory, TABLE_REGIONS};
+    use vm_memory::{Bytes, GuestAddress};
+    use vmlab_hv_devices::apple::asc::{self, CPU_CTRL, CPU_CTRL_START};
+    use vmlab_hv_devices::apple::rtkit::*;
+    use vmlab_hv_devices::apple::{dart, mailbox};
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path(), "apple-m1");
+    let assembled = super::super::assemble(&desc).unwrap();
+    let bus = assembled.shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let read64 = |address: u64| {
+        let mut word = [0u8; 8];
+        bus.read(address, &mut word);
+        u64::from_le_bytes(word)
+    };
+    let base = map::DCP + asc::MAILBOX;
+    let send = |ep: u8, msg: u64| {
+        bus.write(base + mailbox::A2I_SEND0, &msg.to_le_bytes());
+        bus.write(base + mailbox::A2I_SEND1, &u64::from(ep).to_le_bytes());
+    };
+    let poll = || {
+        let mut got = Vec::new();
+        while read32(base + mailbox::I2A_CONTROL) & mailbox::CONTROL_EMPTY == 0 {
+            let msg0 = read64(base + mailbox::I2A_RECV0);
+            let msg1 = read64(base + mailbox::I2A_RECV1);
+            got.push((msg1 as u8, msg0));
+        }
+        got
+    };
+    assert_eq!(read32(map::DCP + CPU_CTRL), CPU_CTRL_START);
+    assert_eq!(read32(map::DCPEXT + CPU_CTRL), CPU_CTRL_START);
+    assert!(poll().is_empty(), "parked until the wake");
+
+    // A page of RAM mapped at bus address 3 pages, after the firmware's
+    // three, in the second table of `dart-dcp`'s stream 0.
+    let iboot = IbootMemory::of(RAM).unwrap();
+    let n = TABLE_REGIONS
+        .iter()
+        .position(|(dart, _, stream, _)| *dart == map::DCP_DART && *stream == 0)
+        .unwrap();
+    let second = iboot.regions[n].0 + PAGE;
+    let page = map::RAM + 0x100_0000;
+    assembled
+        .ram
+        .device_mem
+        .write_obj(dart::pte(page), GuestAddress(second + 3 * 8))
+        .unwrap();
+
+    // RTBuddy's resume, as a trace of the 13.5 kernel shows it.
+    send(
+        EP_MGMT,
+        with_kind(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_INIT)),
+    );
+    assert_eq!(
+        poll(),
+        vec![(EP_MGMT, with_kind(MGMT_HELLO, 11 | (12 << 16)))]
+    );
+    send(EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
+    assert_eq!(poll().len(), 1);
+    send(EP_MGMT, with_kind(MGMT_EPMAP, EPMAP_MORE));
+    assert_eq!(poll().len(), 1);
+    send(EP_MGMT, with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST));
+    for ep in SERVICES {
+        send(
+            EP_MGMT,
+            with_kind(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG),
+        );
+    }
+    poll();
+    for ep in SERVICES {
+        // The crash log and the I/O report in pages of the firmware.
+        let iova = match ep {
+            EP_SYSLOG => 3 * PAGE,
+            EP_CRASHLOG => PAGE,
+            _ => 2 * PAGE,
+        };
+        send(ep, with_kind(BUFFER_REQUEST, (1 << 44) | iova));
+    }
+    poll();
+    send(EP_MGMT, with_kind(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON)));
+    poll();
+    let mut entry = [0u8; 0x40];
+    assembled
+        .ram
+        .device_mem
+        .read_slice(&mut entry, GuestAddress(page))
+        .unwrap();
+    assert!(
+        entry[0x20..].starts_with(b"the DCP is on (1)"),
+        "{entry:x?}"
+    );
+    assert_eq!(read32(map::DCP_DART + dart::reg::ERROR), 0, "no fault");
+}
