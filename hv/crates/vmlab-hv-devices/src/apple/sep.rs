@@ -40,7 +40,8 @@
 //!   no text has it). In the second stage the model takes [`ROM_BOOT_IMG4`], whose
 //!   data is the page of the firmware, and [`SHMEM_SET`] on
 //!   [`SHMEM_ENDPOINT`], whose data is the page of the shared memory, in
-//!   either order. When it has both it answers [`ROM_BOOT_IMG4_DONE`]:
+//!   either order. The 13.5 kernel sends [`SHMEM_SET_13`] in its place
+//!   (mark TR). When it has both it answers [`ROM_BOOT_IMG4_DONE`]:
 //!   the third stage, the SEP's system.
 //! - **The answer to the IMG4 is the model's own statement (mark D).** A
 //!   SEP reads the firmware, checks its manifest and runs it (T1). The
@@ -123,6 +124,13 @@ pub const ROM_BOOT_TZ0: u8 = 5;
 pub const ROM_BOOT_IMG4: u8 = 6;
 /// The request of [`SHMEM_ENDPOINT`] (T2, T4).
 pub const SHMEM_SET: u8 = 0x18;
+/// The request that the 13.5 kernel sends [`SHMEM_ENDPOINT`] in the place
+/// of [`SHMEM_SET`], right after boot IMG4 (mark TR, card #2814, stop
+/// S21: a trace, the type is in no text). Its data has the form of a
+/// page number, as that of [`SHMEM_SET`] has. The kernel then waits for
+/// the answer to boot IMG4 and panics without it ("ROM failed to ack
+/// Boot"), so the model takes it as the shared memory message.
+pub const SHMEM_SET_13: u8 = 0x14;
 /// The replies of the boot ROM (T2 `BootRomStatus`, T4).
 pub const ROM_STATUS_OK: u8 = 0x66;
 pub const ROM_BOOT_TZ0_DONE: u8 = 0x69;
@@ -229,7 +237,13 @@ pub const ENDPOINTS: [Endpoint; 15] = [
         SHMEM_ENDPOINT,
         "the shared memory of the boot",
         None,
-        &[(SHMEM_SET, "set the shared memory")],
+        &[
+            (SHMEM_SET, "set the shared memory"),
+            (
+                SHMEM_SET_13,
+                "set the shared memory, as the 13.5 kernel does",
+            ),
+        ],
     ),
     endpoint(
         ROM_ENDPOINT,
@@ -361,7 +375,7 @@ pub fn answer(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
             boot.firmware = Some(message.data);
             Some(system(boot, message.tag))
         }
-        (SHMEM_ENDPOINT, SHMEM_SET, Stage::Tz0) if boot.shared_memory.is_none() => {
+        (SHMEM_ENDPOINT, SHMEM_SET | SHMEM_SET_13, Stage::Tz0) if boot.shared_memory.is_none() => {
             boot.shared_memory = Some(message.data);
             Some(system(boot, message.tag))
         }

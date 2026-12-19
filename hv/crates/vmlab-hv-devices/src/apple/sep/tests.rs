@@ -317,6 +317,46 @@ fn the_shared_memory_may_come_before_the_firmware() {
     assert_eq!(sep.boot().shared_memory, Some(7));
 }
 
+/// Card #2814, stop S21: the conversation as the 13.5 kernel leads it on
+/// the model (a trace: the tags, the types and their order; the pages are
+/// those of the trace's form, made up). Get status, boot TZ0, get status,
+/// boot IMG4, then the type 0x14 on the shared memory endpoint, and the
+/// answer to boot IMG4 that the kernel waits for.
+#[test]
+fn the_conversation_of_the_13_5_kernel_ends_in_the_seps_system() {
+    let mut sep = Sep::new("apple/sep");
+    let rom = |kind, data| message(ROM_ENDPOINT, 1, kind, 0, data);
+    assert_eq!(
+        exchange(&mut sep, rom(ROM_GET_STATUS, 0)),
+        [rom(ROM_STATUS_OK, 1)]
+    );
+    assert_eq!(
+        exchange(&mut sep, rom(ROM_BOOT_TZ0, 0)),
+        [rom(ROM_BOOT_TZ0_DONE, 0), rom(ROM_BOOT_TZ0_DONE_2, 0)]
+    );
+    assert_eq!(
+        exchange(&mut sep, rom(ROM_GET_STATUS, 0)),
+        [rom(ROM_STATUS_OK, 2)]
+    );
+    assert_eq!(exchange(&mut sep, rom(ROM_BOOT_IMG4, 0x40)), []);
+    assert_eq!(SHMEM_SET_13, 0x14);
+    let replies = exchange(
+        &mut sep,
+        message(SHMEM_ENDPOINT, 1, SHMEM_SET_13, 0, 0x6000),
+    );
+    assert_eq!(replies[0], rom(ROM_BOOT_IMG4_DONE, 0));
+    assert_eq!(replies[1..], discovery());
+    assert_eq!(
+        sep.boot(),
+        Boot {
+            stage: Stage::System,
+            firmware: Some(0x40),
+            shared_memory: Some(0x6000),
+        }
+    );
+    assert_eq!(sep.counts(), (5, 0));
+}
+
 #[test]
 fn the_discovery_names_each_endpoint_that_has_four_characters() {
     let named = discovery();
