@@ -643,21 +643,33 @@ With macOS the other side is Apple's driver.
     boot TZ0), the type 0x14 that the kernel sends the shared memory
     endpoint where the open drivers send 0x18, and the fill of the
     mailbox's queues in its controls.
-  - The answer to boot IMG4 is the model's own statement that its system
-    is up. The model reads neither the firmware nor the shared memory,
-    checks no manifest and runs no firmware (KX2).
+  - The answer to boot IMG4 is the "firmware accepted" reply. MQ6 = O1
+    allows the model to give it: a SEP model with keys of its own per
+    machine is its own authority for it. The model reads neither the
+    firmware nor the shared memory, checks no manifest and runs no
+    firmware (KX2).
   - The endpoint discovery on 0xfd for the seven endpoints that T1 names
     by four characters, and a table of T1's 15 endpoints with the
     messages the texts name. A message with no answer gets a log line
-    that names it by the table. No service is built: no key store, no
-    xART, no anti-replay state. MQ6 stays open.
+    that names it by the table. No service is built yet: no key store, no
+    xART, no anti-replay state. By MQ6 = O1 the model may keep keys of
+    its own per machine in the machine folder, like the swtpm state,
+    and serve them. The formats of key store requests come from the
+    trace of #2815, and the boot of card #2814 sent the key store no
+    request, so no key and no file in the machine folder exists yet.
   - The SEP firmware of the boot set is on the `iSCPreboot` volume of a
     composed disk and in the `SEPFW` region as one whole Image4 with no
     manifest (`boot_set::sep_firmware`).
-  - Nothing is removed from the tree: MQ4 is open. With the tree as it
-    is, the guest's boot task of data protection still stops at the
-    gigalocker of the xART volume (S16), before it reaches the mailbox.
-    `MC6-REPORT.md`, section MC12g.
+  - By MQ4 = O1 the boot stage takes the `xART` child of the SEP's nub
+    out of the tree in memory (`macos_tree::REMOVALS`, one row with its
+    reason, one line in the boot log, the file on disk unchanged). The
+    model has no xART service, the anti-replay storage of the SEP is no
+    part of a stage up to the goal line (MD5), and no open text gives
+    the format of its requests. With the node the guest's boot task of
+    data protection stopped at the gigalocker of the xART volume (S16),
+    before it reached the mailbox. Without it the task boots the SEP on
+    the model and ends without an error. `MC6-REPORT.md`, section
+    MC12g.
 
 ## S6. Trust caches (G6) and the disk (G7)
 

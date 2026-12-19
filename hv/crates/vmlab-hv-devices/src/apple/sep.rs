@@ -47,7 +47,10 @@
 //!   SEP reads the firmware, checks its manifest and runs it (T1). The
 //!   model reads neither page and runs nothing (KX2): it says that its
 //!   system is up, which is true of the model and says nothing of the
-//!   file (MC12f, Q1 O1, item 3).
+//!   file (MC12f, Q1 O1, item 3). The operator's answer MQ6 = O1 allows
+//!   this "firmware accepted" reply: the model may keep keys of its own
+//!   per machine in the machine folder and serve them. No key is built
+//!   yet, since the formats of key store requests are in no open text.
 //! - **The discovery (E: T2 `_handle_ep_discovery`, T4
 //!   `MSG_ADVERTISE_EP`).** After that answer the model sends one message
 //!   on [`DISCOVERY_ENDPOINT`] for each endpoint of [`ENDPOINTS`] that has
