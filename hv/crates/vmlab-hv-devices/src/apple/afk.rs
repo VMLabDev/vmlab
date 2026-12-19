@@ -161,11 +161,11 @@ pub const DPAV_CLASS: &str = "vmlab-hv,dcpav";
 /// of the 13.5 kernel (the DP-AV family and the DPTX port) read this
 /// property of the service and end their start without it, so that the
 /// service stays a nub with no driver and no command ever comes (card
-/// #2821, stop D13; a guest trace of the start, mark TR). The value is the
-/// one that the kernel's own personality of an AV service names for its
-/// location: the display of ours is an external one. Linux skips the key
+/// #2821, stop D13; a guest trace of the start, mark TR). The value is a
+/// word of ours (mark D): the proxies start with it, so the 13.5 kernel
+/// asks for the key and not for one value. Linux skips the key
 /// (`parse_epic_service_init`).
-pub const EPIC_LOCATION: &str = "External";
+pub const EPIC_LOCATION: &str = "vmlab-hv";
 
 fn kind(msg: u64) -> u64 {
     msg >> 48
