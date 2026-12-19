@@ -59,6 +59,22 @@
 //!   character in the high byte. T1 says that the data of a discovery
 //!   message can also be the sizes of an endpoint's shared buffers. No
 //!   text gives that message's type, so the model sends none.
+//! - **The control endpoint says that the system is up (mark TR, card
+//!   #2837, stop S24).** After the discovery the model sends one message
+//!   that nobody asked for, on [`CONTROL_ENDPOINT`] with the type
+//!   [`CONTROL_ALIVE`]. The 13.5 kernel sleeps after the answer to boot
+//!   IMG4 until it has this message: it reads no register of the mailbox
+//!   and sends nothing, and after 65 s it panics, because the SEP's
+//!   system failed to boot. With the message its SEP manager logs that
+//!   the system is alive. The type is in no text read (T1, T2, T4): it
+//!   was found by sending the kernel each type from 0 to 0x13 on this
+//!   endpoint from the SEP's side, one boot for the sweep and one for
+//!   each of three types alone. The kernel logs every other type as a
+//!   message that it did not ask for, except 0x11, which it answers with
+//!   a control message of the type 0x12. The model sends neither. A
+//!   public console log of a real T8103 has the same order: the answer to
+//!   boot IMG4, the endpoints, then the manager's line that the system
+//!   is alive.
 //! - **The HMAC invalidation (mark TR).** A message to the boot ROM's
 //!   endpoint of the type [`ROM_INVALIDATE_HMAC`] gets a reply
 //!   from the same endpoint with the same tag, the type
@@ -147,6 +163,13 @@ pub const ROM_BOOT_IMG4_DONE: u8 = 0x6a;
 /// boot TZ0 it takes 2 of the 8 values tried (1 to 8).
 pub const STATUS_ROM: u32 = 1;
 pub const STATUS_TZ0: u32 = 2;
+/// The control endpoint (T1's table).
+pub const CONTROL_ENDPOINT: u8 = 0x00;
+/// The type of the message with which the SEP's system says, unasked,
+/// that it is up (mark TR, card #2837, stop S24: a sweep of the types 0
+/// to 0x13 against the 13.5 kernel, in no text). Its tag, parameter and
+/// data are 0: the sweep sent it so, and the kernel took it.
+pub const CONTROL_ALIVE: u8 = 0xd;
 /// The type of a discovery message that names an endpoint (T2, T4).
 pub const DISCOVERY_ADVERTISE: u8 = 0;
 /// The type of the request that the 13.5 kernel sends the ROM at its SIO
@@ -199,10 +222,13 @@ const fn endpoint(
 /// the model answers none of them.
 pub const ENDPOINTS: [Endpoint; 15] = [
     endpoint(
-        0x00,
+        CONTROL_ENDPOINT,
         "the control endpoint",
         None,
-        &[(0x1, "the acknowledgement of a request")],
+        &[
+            (0x1, "the acknowledgement of a request"),
+            (CONTROL_ALIVE, "the SEP's system is up"),
+        ],
     ),
     endpoint(0x08, "secure biometrics", None, &[]),
     endpoint(0x0a, "the credential manager", None, &[]),
@@ -387,9 +413,22 @@ pub fn answer(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
     }
 }
 
+/// The message with which the SEP's system says that it is up (stop
+/// S24).
+pub fn alive() -> SepMessage {
+    SepMessage {
+        endpoint: CONTROL_ENDPOINT,
+        tag: 0,
+        kind: CONTROL_ALIVE,
+        param: 0,
+        data: 0,
+    }
+}
+
 /// The step into the SEP's system, once the model has the firmware's page
-/// and the shared memory's: the answer to boot IMG4, then the discovery.
-/// With one of the two it says nothing yet.
+/// and the shared memory's: the answer to boot IMG4, then the discovery,
+/// then the message that the system is up. With one of the two pages it
+/// says nothing yet.
 fn system(boot: &mut Boot, tag: u8) -> Vec<SepMessage> {
     if boot.firmware.is_none() || boot.shared_memory.is_none() {
         return Vec::new();
@@ -403,6 +442,7 @@ fn system(boot: &mut Boot, tag: u8) -> Vec<SepMessage> {
         data: 0,
     }];
     replies.extend(discovery());
+    replies.push(alive());
     replies
 }
 
@@ -527,12 +567,13 @@ impl Sep {
                 continue;
             };
             self.answered += 1;
+            let up = replies.contains(&alive());
             let kinds: Vec<String> = replies
                 .iter()
-                .filter(|r| r.endpoint != DISCOVERY_ENDPOINT)
+                .filter(|r| r.endpoint != DISCOVERY_ENDPOINT && **r != alive())
                 .map(|r| format!("{:#x}", r.kind))
                 .collect();
-            let named = replies.len() - kinds.len();
+            let named = replies.len() - kinds.len() - usize::from(up);
             log::info!(
                 "{}: {what} (endpoint {endpoint:#x}, tag {tag:#x}, type {kind:#x}, parameter \
                  {param:#x}, data {data:#x}; the stage is {before:?}): {}{}",
@@ -545,7 +586,14 @@ impl Sep {
                 if named == 0 {
                     String::new()
                 } else {
-                    format!(", then {named} endpoints named on {DISCOVERY_ENDPOINT:#x}")
+                    format!(
+                        ", then {named} endpoints named on {DISCOVERY_ENDPOINT:#x}{}",
+                        if up {
+                            ", then the control endpoint says that the system is up"
+                        } else {
+                            ""
+                        }
+                    )
                 }
             );
             if self.boot.stage != before {

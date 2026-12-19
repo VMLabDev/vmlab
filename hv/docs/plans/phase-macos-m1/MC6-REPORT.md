@@ -10743,3 +10743,265 @@ sequence in each:
 - Public forum texts on the data template of the system volume.
 - `MC6-REPORT.md` (MC12c to MC12i) and `DESIGN.md` of this repo.
 - Our model's logs and the guest's console, on helios.
+
+# MC12l: S24 is fixed. What ends the kernel's wait is one message of the SEP on the control endpoint, which the model now sends. The chain stops at S27, in the CPU model
+
+Card #2837, 2026-12-19 and 20. Base: `next` at `d40a0a197`. Work folder
+on helios: `b2837`. By V6 and MD10 this section holds names, counts,
+sizes, offsets and message types only. No Apple binary was read or
+patched, and no setting turns a check of the guest off (ST5). The
+scratch edits named here (a SEP model that reads its shared memory and
+sends timed messages, a count of failed authentications in the CPU
+core) were on helios for the measurements and are in no commit.
+
+## The result in short
+
+- R1. **S24 is fixed.** After the answer to boot IMG4 and the discovery
+  the 13.5 kernel sleeps until the SEP sends, unasked, one message on
+  the control endpoint 0x00 with the type 0xd. The model sends it
+  (`sep::alive`, `CONTROL_ALIVE`, mark TR). With it the kernel's SEP
+  manager logs that the SEP's system is alive, in 12 of 12 boots, and
+  the panic of S24 does not come in the four boots that lived 72 to
+  184 s past the SEP's boot.
+- R2. **What the kernel polls in the 65 s: nothing.** It reads no
+  register of the mailbox, the shared memory does not change, and it
+  sends no message. It waits for the interrupt of a message (F1 to F4).
+- R3. **The type is in no open text read** (T1, T2, T4). It was found
+  by sending the kernel each type from 0 to 0x13 on that endpoint from
+  the SEP's side (F7). A public console log of a real T8103 has the
+  same order of events (F9). What the trace of #2815 must show is in
+  "For the trace of #2815".
+- R4. **After the alive message the kernel asks the SEP nothing more**
+  in up to 184 s. No key store request was met.
+- R5. **The chain stops at S27** (#2835), which is in the CPU model and
+  not of this card. Every boot ends there, 21 to 184 s after the SEP's
+  boot. Four traced boots end at the same place of the kernel (F11).
+  MS5 is not reached: the agent's port had 0 bytes from the guest.
+
+## The stops
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S24 | The kernel gives up on the SEP's system at stage 1 | 65.0 s after the boot conversation (MC12j) | 86.7 s (e5 of MC12j) | **Fixed**, `65d459b12`: passed in y1, z1, z2, z3 |
+| S27 | A breakpoint with the immediate 0xc472 in kernel code, then the debugger trap with no text | `__TEXT_EXEC+0x17d104`, one vCPU | 41.6 to 69.7 s without the trace, 152.1 to 270.5 s with it | Open, of #2835 |
+
+Kernel times are not given: the console carries no kernel time stamp
+on these lines.
+
+## Measured for S24 (task 1)
+
+The scratch SEP model reads the shared memory through `dart-sep` twice
+a second and logs its structure and each change, and it sends messages
+from the SEP's side at given times.
+
+- F1. **The mailbox.** After the answer to boot IMG4 the kernel reads
+  the eight messages that wait (the answer and seven names) and then
+  no register of the block until its panic (MC12j F14). In the runs of
+  this card it sent nothing in up to 184 s after the alive message.
+- F2. **The two pages of the boot.** Boot IMG4 and the shared memory
+  message each carry a page number, both bus addresses of the SEP's
+  DART below 8 MiB, in units of 4096 bytes. The kernel sets stream 0 of
+  `dart-sep` to translate, gives it a table, sets stream 15 to bypass,
+  and never writes the register that enables streams. The model's DART
+  therefore translates nothing for the SEP. With stream 0 enabled from
+  power-on (scratch), both pages translate. The AES accelerator's
+  stream behaves the same way (stop Y2 of MC6y).
+- F3. **The shared memory.** Six pages of 16 KiB are mapped (0x18000
+  bytes, the size that the public log of F9 names too). It holds a
+  table in the form that T2 gives: entries of 16 bytes with a name, a
+  size and an offset, and an end mark. Three items: `CINP`, 0x8000
+  bytes at 0x4000 (T2: the panic buffer). `GALF`, 0x4000 bytes at
+  0xc000. `TOCS`, 0x4000 bytes at 0x10000. T2 names two other items
+  for its own boot of a SEP (`OPLA`, `IPIS`), which the 13.5 kernel
+  does not write. Each item starts with its length in 4 bytes: 1 for
+  the first, 0x20 for the two others.
+- F4. **No change in the wait.** No byte of the six pages changed in
+  the 20 to 30 s that the first runs lived after the discovery. T1's
+  note that a low byte of the buffer goes from 0x02 to 0x1f during the
+  endpoint setup was not seen: the first word is the name of the first
+  item.
+- F5. **The interrupts.** The model raises the line "I2A not empty"
+  with each message. The kernel takes a message sent from the SEP's
+  side within the same half second at any time of the wait (F7), so
+  the line is served and the kernel does not poll.
+- F6. **The tree.** The kernel reads no register of the SEP in the
+  wait, and its console has no line of a SEP driver between the answer
+  to boot IMG4 and the panic. A trace of the property reads in the
+  wait was not taken: nothing runs for the SEP in that time.
+
+## The sweeps (task 1 and 2)
+
+Each row is one boot, with messages sent from the SEP's side after the
+discovery, one a second or one every two seconds.
+
+- F7. **The control endpoint.** Types 0 to 0x13 on endpoint 0x00 with
+  tag, parameter and data 0 (run u4): the kernel logs 15 of them as a
+  message that it did not ask for. After the type 0xd its SEP manager
+  logs that the SEP's system is alive. After the type 0x11 the kernel
+  sends a control message of the type 0x12 (the only message it sent
+  in the run). Alone, one boot each: 0xc is logged as not asked for
+  (u7), 0xd gives the alive line 3.5 s after the discovery (u9), and
+  0x11 before the alive message makes the kernel say that it will not
+  send to a SEP in the state 5 (u8).
+- F8. **The discovery.** Types 2 to 16 on 0xfd (u1): the kernel's
+  discovery handler logs each as an unknown opcode. So the discovery
+  has the opcodes 0 and 1 only. Names for the control endpoint, the
+  credential manager and HDCP (`cntl`, `scrd`, `hdcp`, from the log of
+  F9) and sizes of type 1 for ten endpoints (u2) do not end the wait.
+  The HDCP endpoint asserts on the size word 0x2020202. Types 0 to 4
+  and 0x10 to 0x1c on 0xfe (u5) and the data 2 in the second answer to
+  boot TZ0 (u3) change nothing.
+- F9. **A public console log of a real T8103** (a Mac mini, a gist of
+  2021 named `tried_to_bring_up_sep.txt`, and a second one of the same
+  author): after the line of the accepted IMG4 the SEP manager
+  registers eight endpoints (`xars`, `hibe`, `stac`, `cntl`, `xarm`,
+  `pnon`, `hdcp`, `scrd`), then logs that the SEP's system is alive,
+  then enables endpoints. It also logs the status 2 twice where our
+  boot logs 0 and then 2: on the real machine the second answer to
+  boot TZ0 seems to carry the status. The log gives the order of the
+  events and no message. It is a console log, not a source.
+- F10. T1 gives the control endpoint the reply type 1 and no other. T2
+  and T4 do not use the endpoint. XNU has no SEP driver.
+
+## The design (S24)
+
+- `sep::CONTROL_ENDPOINT`, `sep::CONTROL_ALIVE` (0xd) and `sep::alive()`.
+  The step into the SEP's system now gives the answer to boot IMG4,
+  the discovery, and then the alive message, as the last message of
+  the boot. The model sends it once. A message of the kernel on the
+  control endpoint still gets a log line and no reply.
+- Mark TR: the type by the sweep, the place after the discovery by the
+  order of F9. Tag, parameter and data are 0 because the sweep sent
+  them so and the kernel took the message.
+- Not built, each for a reason:
+  - The stream of `dart-sep` (F2): the model reads neither page (KX2),
+    so nothing uses it yet. A card that serves the shared memory needs
+    it.
+  - The names `cntl`, `scrd` and `hdcp` and the sizes of type 1 (F8):
+    they do not move a stop, and the sizes are in no open text for an
+    endpoint. The type 1 is from the source of Q3 of MC12j, which the
+    operator allowed (O1, MQ8a of `DESIGN.md`) after this card measured
+    it. That source was not used.
+  - The answer to the type 0x11 and the status in the second answer
+    to boot TZ0 (F7, F9): no stop asks for them.
+
+## S27, as this card met it (not fixed, of #2835)
+
+- F11. With the alive message every boot ends in the debugger trap
+  with no panic text. A trace of the first breakpoint exception (four
+  runs: y1, z1, z2, z3) gives the same line each time: class 0x3c, the
+  immediate 0xc472, in kernel code at `__TEXT_EXEC+0x17d104`, from EL2
+  to EL2.
+- F12. A scratch count in `helpers::pauth::Controls::auth` saw 0 failed
+  authentications in nine runs (w1 to w3, x1, y1, y2, z1 to z3). So the
+  breakpoint is the kernel's own check, and the helper of the data keys
+  did not refuse a pointer before it. A scratch that passes a failed
+  authentication therefore does not hold S27 off, and no other scratch
+  was found that does.
+- F13. The time of S27 follows the guest's progress and not the host
+  clock: 21 to 44 s after the SEP's boot without the trace (11 runs),
+  72 to 184 s with it, where the boot is about four times slower.
+- The CPU model was not changed.
+
+## For the trace of #2815
+
+What a trace of a real SEP must show to replace the marks TR of this
+card and to carry the chain past the SEP's boot:
+
+- T1. The message on endpoint 0x00 that comes before the kernel's alive
+  line: its type (0xd here), tag, parameter and data, and whether one
+  message or more come.
+- T2. The discovery in its order: which endpoints get a name, which
+  get a message of type 1, and the data of each (the sizes).
+- T3. The control messages of the types 0x11 and 0x12: who sends which
+  first, and with what data.
+- T4. The data of the second answer to boot TZ0 (F9).
+- T5. What changes in the shared memory after the boot, by item and
+  offset (F4).
+- T6. The first request to the key store and to the xART endpoints, by
+  endpoint, type and length.
+
+## The tests
+
+- `sep::tests` (24, one new):
+  `after_the_discovery_the_control_endpoint_says_that_the_system_is_up`
+  (made-up pages): no stage before the SEP's system says so, the
+  message comes once, as the last of the boot and after every name,
+  the log names it, and a control message of the kernel gets no reply.
+  The two conversation tests, the snapshot test and the reset test
+  count the message.
+- On helios, `cargo test -p vmlab-hv-devices --lib apple::sep`: 24
+  passed, 0 failed.
+
+## The runs
+
+"SEP" is the host time at which the SEP's system came up. All runs use
+the disk composed at `d40a0a197` (the checker accepts it).
+
+| Run | Change | End |
+|---|---|---|
+| t1, t2 | scratch log | S27 at 44.3 s and 51.0 s. The DART's registers (F2) |
+| t3 | stream 0 enabled | S27 at 41.6 s. The shared memory (F3) |
+| u1 | types 2 to 16 on 0xfd | unknown opcode, 15 times |
+| u2 | three names, ten sizes | no alive line. An assertion of the HDCP endpoint at 47.8 s |
+| u3, u5 | status 2 in the second TZ0 answer. Types on 0xfe | no alive line |
+| u4 | types 0 to 0x13 on 0x00 | the alive line after 0xd, a message of type 0x12 after 0x11 |
+| u7, u8, u9 | 0xc, 0x11, 0xd alone | not asked for. Refused in the state 5. The alive line |
+| v1, v2, v3 | the model with the alive message, side by side | the alive line. S27 at 67.4, 67.0, 69.7 s (SEP at 25.3 to 25.5 s) |
+| w1, w2, w3 | the count of failed authentications, w2 and w3 passing them | 0 counted. S27 at 60.0, 63.8, 63.6 s |
+| x1 | the trace on, 110 s asked | no stop in 110 s |
+| y2 | no trace, 300 s asked | S27 at 49.0 s |
+| y1 | the trace on, 300 s asked | SEP at 80.2 s. S27 at 152.1 s, 71.9 s later |
+| z1, z2, z3 | the trace on, the agent's port wired, side by side | SEP at 88.1, 88.2, 86.2 s. S27 at 234.3, 233.5, 270.5 s, 145 to 184 s later. 0 bytes on the agent's port |
+
+## Questions for the operator (MC12l)
+
+- **Q1 (the type 0xd).** The alive message is in the model by a sweep
+  against the kernel, as the status values of S20 and the type 0x14
+  of S21 are (Q4 of MC12g). Confirm, or name it for removal until the
+  trace of #2815.
+- **Q2 (the public console logs, F9).** Two public console logs of a
+  real T8103 were read for the order of the SEP manager's lines. They
+  are logs of a booted machine, not sources, and nothing of them is in
+  a commit but the order. Decide whether such logs may be used as a
+  source of facts in later cards.
+- **Q3 (MS5).** MS5 now waits for S27 alone, as far as this card can
+  see. When #2835 lands, one boot of the tip tells whether the agent
+  answers. No card of the SEP is needed before that boot.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `d40a0a197`.
+  After: see the card's result.
+- The composed disk, the boot set, the scratch worktree and the logs
+  stayed in `b2837` on helios. The disk and the build folders were
+  removed at the end. No VM and no daemon of this card is left.
+- No byte, hash or value of an Apple file is in a commit. The test
+  uses made-up pages. The numbers of this section are message types,
+  endpoint numbers, sizes and offsets of the shared memory's table,
+  register offsets of the DART, and one offset of the kernel's text.
+- Slips, none in a commit. (1) While the scripts of `b2831` were
+  copied, one saved line of that card was printed: the first words of
+  a panic of the kernel with a source file name and line. (2) The
+  first eight words of each page of the shared memory were printed in
+  hex. Those of the item `TOCS` are 28 bytes of a text that the kernel
+  wrote there. (3) Console lines of the SEP drivers were printed with
+  function names, addresses masked: 11 lines of the boot conversation
+  (t3), the lines of the sweeps (15 of the discovery handler, 16 of
+  the control endpoint, one of the refused send, the alive line), one
+  panic line of the HDCP endpoint with a source file name and line
+  (u2), and 12 lines of a temperature sensor at the end of v1.
+
+## Sources read (MC12l)
+
+- T1, the Asahi text on the SEP (`docs/hw/soc/sep.md`).
+- T2, m1n1 v1.9.9: `proxyclient/m1n1/hw/sep.py` (the shared memory's
+  table, the boot conversation).
+- T4, the Asahi kernel: `drivers/soc/apple/sep.rs`.
+- Two public console logs of a real T8103 (gists, see Q2): the order
+  of the SEP manager's lines after the accepted IMG4.
+- A web search for the panic's text: one public thread of an emulator
+  project names the same panic. It was not opened (MQ8).
+- `hv/docs/guest-trace.md`, `MC6-REPORT.md` (MC12g, MC12j) and
+  `DESIGN.md` of this repo.
+- Our model's logs and the guest's console, on helios.
