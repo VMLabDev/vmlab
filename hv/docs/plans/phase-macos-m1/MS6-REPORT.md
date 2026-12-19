@@ -681,3 +681,78 @@ addresses are values of the model (D), chosen for it.
 T2 m1n1 (`fw/asc/crash.py`, `fw/asc/mgmt.py`, the DCP firmware
 reservation from the nub's segment-ranges), the Linux `apple-dcp` driver
 for the AFK types, and the YC2 and YC4 tables.
+
+## YC7b: the chain from stop D7 toward the framebuffer service (card #2812)
+
+The 13.5 kernel on the RAM disk of MS4, 8 vCPUs, on helios. Each stop
+below has one commit with a test (P3, made-up values). Times are host
+time from the start of `vmlab-hv` to the stop. The kernel's own clock was
+below 10 s at D7 and was not read at the later stops. The order of the
+callbacks was found by tries (YR2 = O2), and the answers follow KX1.
+
+| Stop | What stopped, and where | Host time | Cause and fix | Mark | Test |
+|------|-------------------------|-----------|---------------|------|------|
+| D7 | The kernel aborts the ring to the AP at the first announce. Its reader loads the 8 bytes at header +0, the write pointer at +0x80 and 4 bytes of the entry, then aborts before it loads the entry's size | 10 to 20 s | The word at header +4 was 0. m1n1 `fw/afk/rbep.py` shows two halves there, 6 and 7. The upper half must be 7 (1 to 6, 8 and 0xf abort). The lower half 0, 1 or 6 passes. `afk::RING_FORMAT` at `RING_FORMAT_AT` | TR for "required", the values from m1n1 | `each_ring_header_names_the_format_of_its_entries` |
+| D8 | The IOMFB driver fails its first call inside `D120` (`A373`, context 0, offset 0x10) with a link failure of the callee | 10 s | The model's ack carried the offset and the length above the context, and the driver's code in the panic was that number. An ack names its context and nothing else, as m1n1 and Linux ack. The output is written where the AP wrote the call. `iomfb::ack` | TR | `the_ack_of_a_call_names_its_context_and_nothing_else` |
+| D9 | RTBuddy's NMI watchdog on DCPEXT, after 10 warnings of a ping timeout | 37 s | RTBuddy sends management type 3 with a value about 2 s after the start. The model had no answer. Type 3 (PING) is answered with type 4 (PONG) and the same value (types from m1n1 `fw/asc/mgmt.py`) | D for the echo of the value | `a_ping_is_answered_with_a_pong_of_the_same_value` |
+| D10 | At `D574` (powerUpDART) the DART driver stops on dart-disp0: the lock configuration is not valid. It reads PARAMS1 once and PARAMS2 twice before | 10 s | PARAMS2 bit 1, the lock of CONFIG (#2775), on dart-disp0 and dart-dispext0. With the bit on the DARTs of the two DCPs as well, the driver stops on dart-dcpext (instance not locked), so those two stay without it. `apple::DISPLAY_DARTS_WITH_LOCK` | TR | `the_dart_of_each_display_subsystem_says_the_lock_of_config` |
+| D11 | `D552`, `D561` and `D413` (a dictionary argument) stop the kernel: the dictionary does not deserialize | 11 s | The driver reads the null byte after the 0x1000 bytes and then one byte at the start of the dictionary, and gives up with no call into the kernel, on the same path for the first bytes 0xd3, 0xd4, 0 and `<`. m1n1 `fw/common.py`, class `OSObject`, names a second format for these arguments: one letter for each value, no header word. `dict::letters`, used for the three callbacks | TR for the read, the format from m1n1 | `the_format_of_letters_has_a_letter_a_count_and_no_header`, `the_dictionary_of_a_property_callback_is_in_letters` |
+
+### Where the chain stands: stop D12, open
+
+With D7 to D11 fixed the kernel runs 95 s of host time with no panic,
+with the default lists and with the full lists (the 36 callbacks of YC2
+and the 11 endpoints of YC4). The kernel's log holds, once for each DCP,
+the IOMFB driver's line that it starts and its line of the commit. With
+the full lists every callback is answered: `D110` and `D120` false, the
+others true or void. `D111` (create_iomfb_service) is answered true.
+Inside `D120` the driver calls `A373`, `A445`, `A103`, `A444`, `A104`,
+`A105`, `A029`, `A466`, `A036` and `A000`, inside `D100` `A374`, and
+inside `D206` `A131`.
+
+D12 is what comes next and is not fixed:
+
+- After the ack of `A401` each driver calls `A500` (4 bytes in, 0 out)
+  and makes no further call. `A500` is in no open source that we read.
+  The model acks it with nothing.
+- The restore tool still reports that it gets no framebuffer. So the
+  pass line of YC7 (the framebuffer service of `dcp` started) is not
+  shown: the driver's start line is in the log, a service that a client
+  can open is not.
+- About 60 s after the AFK start the AP sends a message of type 0xa4 on
+  the system endpoint of each DCP. The type is in no open source that we
+  read. The model logs it as unknown and does not answer.
+- Of the 11 endpoints of `dcp`, 9 are started and unserved, among them
+  dcpexpert, dptxport, dpdev, dpsac, av and cb-ap-to-dcp-service.
+
+The design that D12 needs, short: the 13.5 driver most likely waits on
+the display link, which on the J274 is the DP link of `dcp` behind the
+unserved endpoints, and the 0xa4 message is probably the driver's own
+timeout on the system endpoint. The next card should serve dcpexpert and
+dptxport to the 13.5 driver (their calls are in m1n1 and in Linux's
+`dptxep.c`), find by tries what the driver expects of 0xa4, and add
+`A500` to the table with a name of ours. This is a build of several
+services and was not started in this card.
+
+No display driver waited on the PMP, the PMGR or the GPU model in these
+runs, so nothing here touches #2806.
+
+### What changed in the model
+
+- The D8 ack and the D11 format change what Linux sees too. Linux's
+  `apple-dcp` reads neither the upper bits of an ack nor the dictionary
+  of a property callback (its handlers answer true without a parse), and
+  the script `linux_answers_every_callback_of_the_full_list` passes with
+  both. The Linux desktop tests of S1 (Z30) were not run in this card.
+- D7 closes the open point "D7" of section YC7. Management type 0xf and
+  the second block of dart-disp0 stay open as written there.
+
+### Sources read (YC7b)
+
+m1n1: `fw/afk/rbep.py`, `fw/afk/epic.py`, `fw/common.py`,
+`fw/dcp/dcpep.py`, `fw/dcp/ipc.py`, `fw/asc/mgmt.py`, `hv/trace_dcp.py`.
+Asahi Linux: `drivers/gpu/drm/apple/afk.c`, `afk.h`, `iomfb.c`,
+`parser.c`, `drivers/soc/apple/aop.rs`. XNU xnu-8796.141.3:
+`libkern/c++/OSSerializeBinary.cpp`. Read for facts, nothing copied. The
+parts marked TR come from the guest trace (`hv/docs/guest-trace.md`):
+which bytes the kernel loads, at which offset and of which size.
