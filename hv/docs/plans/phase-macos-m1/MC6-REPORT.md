@@ -9146,7 +9146,7 @@ composer are as on `next`.
   file system, among them the name of the update snapshot of the image.
   (2) A window of 14 lines of run fb held three lines of coprocessor
   drivers with the time of day of a build stamp (the date was masked).
-  (3) The names of the entries under `/osenvironments` (39 lines, names
+  (3) The names of the entries under `/osenvironments` (about 40 lines, names
   only) were printed where two were wanted. Narrower filters were used
   after each.
 
