@@ -280,7 +280,8 @@ pub fn decode(input: &[u8], limit: usize) -> Result<Vec<u8>, String> {
     }
 }
 
+#[path = "lzbitmap/testing.rs"]
+pub mod testing;
 #[cfg(test)]
-pub(crate) mod testing;
-#[cfg(test)]
+#[path = "lzbitmap/tests.rs"]
 mod tests;

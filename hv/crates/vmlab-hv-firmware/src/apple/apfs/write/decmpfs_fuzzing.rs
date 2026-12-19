@@ -1,7 +1,9 @@
 //! The body of the fuzz target `apple_decmpfs` (card #2237, N1 of #2223):
 //! the reader of a compressed file ([`decompressed`], FB14) and the bare
 //! LZVN decoder under it ([`lzfse::lzvn`]) parse the firmlink list of the
-//! user's system volume, a file from outside the repository. [`one`] runs
+//! user's system volume, a file from outside the repository, and the
+//! LZBITMAP decoder under it (kinds 13 and 14, card MC12e) the files of the
+//! dyld shared cache in the user's OS cryptex. [`one`] runs
 //! one input through them and must neither panic nor hang on any input.
 //! `fuzz/fuzz_targets/apple_decmpfs.rs` compiles this module by its path
 //! and calls [`one`]; the tests run it for a fixed number of iterations over
@@ -18,6 +20,7 @@
 
 use std::sync::OnceLock;
 
+use super::super::super::lzbitmap::testing::encode as lzbitmap;
 use super::super::super::lzfse;
 use super::super::super::testing::lzfse_raw;
 use super::content::{DECMPFS_CHUNK, DECMPFS_MAGIC, MAX_FIRMLINKS, decompressed};
@@ -116,6 +119,11 @@ pub fn seeds() -> &'static [Seed] {
             forked(8, &[stored(0x06, head), stored(0x06, tail)], &big),
             forked(12, &[lzfse_raw(LIST)], LIST),
             forked(12, &[stored(0xff, head), lzfse_raw(tail)], &big),
+            inline(13, &lzbitmap(LIST), LIST),
+            inline(13, &stored(0x0f, LIST), LIST),
+            forked(14, &[lzbitmap(LIST)], LIST),
+            forked(14, &[lzbitmap(head), stored(0x0f, tail)], &big),
+            forked(14, &[stored(0x0f, head), lzbitmap(tail)], &big),
         ]
     })
 }
