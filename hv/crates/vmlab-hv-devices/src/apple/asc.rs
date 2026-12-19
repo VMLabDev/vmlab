@@ -71,6 +71,12 @@ pub const MAILBOX: u64 = 0x8000;
 pub const CPU_CTRL: u64 = 0x44;
 pub const CPU_CTRL_START: u32 = 1 << 4;
 pub const CPU_STATUS: u64 = 0x48;
+/// The CPU runs (card #2838, Y9-2: m1n1's `hw/asc.py` names bit 0
+/// `RUNNING` and bit 5 `IDLE`). The 13.5 kernel polls for both after it
+/// stopped every AFK endpoint of a DCP, before it stops its CPU, and
+/// panics when the coprocessor does not come to idle (a trace, mark TR
+/// for what it tests).
+pub const CPU_STATUS_RUNNING: u32 = 1 << 0;
 pub const CPU_STATUS_STOPPED: u32 = 1 << 1;
 pub const CPU_STATUS_IRQ_NOT_PENDING: u32 = 1 << 2;
 pub const CPU_STATUS_FIQ_NOT_PENDING: u32 = 1 << 3;
@@ -504,7 +510,9 @@ impl Asc {
             CPU_CTRL => u64::from(self.cpu_ctrl),
             CPU_STATUS => {
                 let mut status = CPU_STATUS_IRQ_NOT_PENDING | CPU_STATUS_FIQ_NOT_PENDING;
-                if !self.running() {
+                if self.running() {
+                    status |= CPU_STATUS_RUNNING;
+                } else {
                     status |= CPU_STATUS_STOPPED;
                 }
                 if self.mailbox.i2a_empty() {
