@@ -1704,6 +1704,25 @@ fn the_digital_out_state_follows_the_power() {
     assert_eq!(state(&mut ap), 1);
 }
 
+/// Card #2828 (macos-m1 YC8): with no display connected the digital out is
+/// off, before any `A472` and after one with 1. The restore tool of 13.5
+/// reads `A413` of both displays and takes the first that says 1: with 1
+/// from the second DCP it took that one in about half of the boots (the
+/// one whose answer came first), and then sent no swap.
+#[test]
+fn the_digital_out_of_a_dcp_with_no_display_is_off() {
+    let mut ap = Ap::without_display();
+    ap.set_shmem();
+    let state = |ap: &mut Ap| {
+        let out = t2_call(ap, "A413", &[0; 8]);
+        assert_eq!(le32(&out, 4), 0, "A413's return");
+        le32(&out, 0)
+    };
+    assert_eq!(state(&mut ap), 0);
+    set_power_state(&mut ap, true);
+    assert_eq!(state(&mut ap), 0);
+}
+
 /// The return codes of T2's experiment for an external display: `A410`
 /// returns 0 for the device it names, and `A419` returns 2 after the gamma
 /// table, which comes back as it went.

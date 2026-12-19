@@ -59,7 +59,8 @@
 //! call that the whole table names and the model has no answer for gets
 //! zeros and one warning with its name. The getters that Apple's driver
 //! may read the display back with answer from the mode: `A442`, `A443`,
-//! `A444` and `A414` its size, `A413` its power. `A419` returns 2 with the
+//! `A444` and `A414` its size, `A413` its power (0 with no display
+//! connected, card #2828). `A419` returns 2 with the
 //! table as it came, and `A410` returns 0, as T2's experiment sees them on
 //! an external display.
 //!
@@ -1423,8 +1424,12 @@ impl Iomfb {
             Call::GetDigitalOutState => {
                 // One number and a return of 0. Mark D: 1 while the
                 // display is on, 0 while the last `A472` has it off. No
-                // text gives the values.
-                put(&mut output, 0, &u32::from(self.powered()).to_le_bytes());
+                // text gives the values. With no display connected the
+                // digital out is off whatever the power is (card #2828):
+                // the restore tool of 13.5 reads this state of every
+                // display and takes the first that says 1.
+                let on = self.connected && self.powered();
+                put(&mut output, 0, &u32::from(on).to_le_bytes());
             }
             Call::GetGammaTable => {
                 // The table as it came, and the return that T2's
