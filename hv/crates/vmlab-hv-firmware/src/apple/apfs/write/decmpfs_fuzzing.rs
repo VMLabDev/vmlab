@@ -93,8 +93,14 @@ pub fn seeds() -> &'static [Seed] {
         let lzvn_bytes = lzfse::lzvn(lzvn, raw).unwrap();
         let big = big();
         let (head, tail) = big.split_at(DECMPFS_CHUNK);
-        // A file of two chunks that LZBITMAP packs smaller than stored.
-        let repeated: Vec<u8> = LIST.iter().copied().cycle().take(big.len()).collect();
+        // A file of two chunks that LZBITMAP packs smaller than stored: a
+        // pattern of 16 bytes, a period the encoder tries.
+        let repeated: Vec<u8> = b"made-up pattern!"
+            .iter()
+            .copied()
+            .cycle()
+            .take(big.len())
+            .collect();
         let (r_head, r_tail) = repeated.split_at(DECMPFS_CHUNK);
         let stored = |marker: u8, bytes: &[u8]| [&[marker][..], bytes].concat();
         let inline = |kind: u32, data: &[u8], bytes: &[u8]| Seed {
