@@ -286,8 +286,10 @@ fn with_the_fill_the_controls_and_a_received_second_half_count_the_messages() {
     assert_eq!(field(i2a, CONTROL_COUNT_SHIFT), 0);
     assert_eq!(field(i2a, CONTROL_RPTR_SHIFT), 3);
     assert_ne!(i2a & CONTROL_EMPTY, 0);
-    // An empty queue reads a second half of zeros.
-    assert_eq!(mailbox.read(I2A_RECV1), 0);
+    // An empty queue reads no endpoint and a count of 0.
+    let second = mailbox.read(I2A_RECV1);
+    assert_eq!(second as u32, 0);
+    assert_eq!(field((second >> 32) as u32, RECV1_OUTCNT_SHIFT), 0);
     // The count stops at 15 where the queue holds DEPTH, and the pointers
     // wrap at 16.
     for n in 0..DEPTH as u64 {
