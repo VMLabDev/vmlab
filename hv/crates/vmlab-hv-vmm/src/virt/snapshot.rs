@@ -77,6 +77,15 @@ pub(crate) struct SavedCpu {
     /// snapshot from before it existed has none, and it is 0 there.
     #[serde(default)]
     btype: u8,
+    /// PSTATE.PAN and PSTATE.UAO (N1, N6), each on a model that has it
+    /// (phase macos-m1, card #2833, stop Y9-1). A snapshot from before the
+    /// card has neither, and both are clear there, as every restore left
+    /// them until then: a kernel that checks PAN at a switch of stacks
+    /// stopped within 30 ms of the resume.
+    #[serde(default)]
+    pan: bool,
+    #[serde(default)]
+    uao: bool,
     /// The system registers as (row name, value), in the order of the table.
     regs: Vec<(String, u64)>,
     /// The physical and the virtual timer: control and compare value.
@@ -125,6 +134,8 @@ impl SavedCpu {
             dit: state.dit,
             ssbs: state.ssbs,
             btype: state.btype,
+            pan: state.pan,
+            uao: state.uao,
             regs: sysreg::ROWS
                 .iter()
                 .zip(state.system.regs)
@@ -242,6 +253,8 @@ impl SavedCpu {
         }
         state.take_dit_ssbs(u64::from(self.dit) << 24 | u64::from(self.ssbs) << 12);
         state.take_btype(u64::from(self.btype) << 10);
+        // The refresh below copies UAO into the context.
+        state.set_pan_uao(u32::from(self.pan) << 22 | u32::from(self.uao) << 23);
         for (timer, (control, compare)) in state
             .system
             .timers

@@ -401,6 +401,20 @@ SRC
   DOC
 
   p <<DOC
+    The screen of a macOS machine is the boot framebuffer of the board,
+    1024 by 768, on which the kernel writes its console. `vmlab vm
+    screenshot`, a recording and a viewer show it. A `display` on the VM or
+    the template is refused: the board has no display device to choose.
+    Apple's display driver does start on vmlab-hv's model of the display
+    coprocessor and puts a first picture on the display, 1280 by 720, but
+    only where the restore system of the restore image runs from a RAM
+    disk, with two lists of the machine description that vmlab does not set
+    for this profile and with the model of the GPU's coprocessor. A machine
+    on `macos-m1` does not get there, so its screen stays the boot
+    framebuffer. A reset of the machine brings the boot framebuffer back.
+  DOC
+
+  p <<DOC
     `just apple-assets::fetch` downloads the restore image from Apple to
     that path, on the user's own machine. It checks the free space first
     (about 13 GB), downloads to `restore.ipsw.part` and resumes it when run
