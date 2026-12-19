@@ -643,6 +643,11 @@ fn the_sep_block_is_in_the_map_and_answers_the_one_request_on_the_bus() {
         write(mailbox::A2I_SEND1, 0);
         write(mailbox::A2I_SEND1 + 4, 0);
     };
+    // The flags of a control, without the fill of its queue (card #2814,
+    // stop S19).
+    let flags = |control: u64| {
+        read(control) & (mailbox::CONTROL_ENABLE | mailbox::CONTROL_FULL | mailbox::CONTROL_EMPTY)
+    };
     assert_eq!(read(mailbox::A2I_CONTROL), mailbox::CONTROL_EMPTY);
     write(
         mailbox::A2I_CONTROL,
@@ -652,21 +657,21 @@ fn the_sep_block_is_in_the_map_and_answers_the_one_request_on_the_bus() {
         read(mailbox::A2I_CONTROL),
         mailbox::CONTROL_ENABLE | mailbox::CONTROL_EMPTY
     );
-    // A made-up request of the ROM's other types: no reply.
+    // A made-up request of a type of the ROM that no text names: no reply.
     send(SepMessage {
         endpoint: sep::ROM_ENDPOINT,
-        kind: 2,
+        kind: 0x1c,
         ..Default::default()
     });
-    assert_eq!(read(mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
-    // The one request: the reply, once.
+    assert_eq!(flags(mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
+    // The request of the kernel's lockdown: the reply, once.
     send(SepMessage {
         endpoint: sep::ROM_ENDPOINT,
         tag: 9,
         kind: sep::ROM_INVALIDATE_HMAC,
         ..Default::default()
     });
-    assert_eq!(read(mailbox::I2A_CONTROL), 0);
+    assert_eq!(flags(mailbox::I2A_CONTROL), 0);
     let reply = u64::from(read(mailbox::I2A_RECV0)) | u64::from(read(mailbox::I2A_RECV0 + 4)) << 32;
     assert_eq!(
         SepMessage::decode(reply),
@@ -679,8 +684,32 @@ fn the_sep_block_is_in_the_map_and_answers_the_one_request_on_the_bus() {
         }
     );
     assert_eq!(read(mailbox::I2A_RECV1), 0);
-    assert_eq!(read(mailbox::I2A_RECV1 + 4), 0);
-    assert_eq!(read(mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
+    // The high word has the fill of the queues, and its read takes the
+    // reply.
+    read(mailbox::I2A_RECV1 + 4);
+    assert_eq!(flags(mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
+    // Card #2814: the first request of the boot conversation is answered
+    // on the bus, with the stage as its data.
+    send(SepMessage {
+        endpoint: sep::ROM_ENDPOINT,
+        tag: 1,
+        kind: sep::ROM_GET_STATUS,
+        ..Default::default()
+    });
+    let reply = u64::from(read(mailbox::I2A_RECV0)) | u64::from(read(mailbox::I2A_RECV0 + 4)) << 32;
+    assert_eq!(
+        SepMessage::decode(reply),
+        SepMessage {
+            endpoint: sep::ROM_ENDPOINT,
+            tag: 1,
+            kind: sep::ROM_STATUS_OK,
+            param: 0,
+            data: sep::STATUS_ROM,
+        }
+    );
+    read(mailbox::I2A_RECV1);
+    read(mailbox::I2A_RECV1 + 4);
+    assert_eq!(flags(mailbox::I2A_CONTROL), mailbox::CONTROL_EMPTY);
     // The end of the block is the device's, and reads 0.
     let mut word = [0xffu8; 4];
     bus.read(map::SEP + sep::SIZE - 4, &mut word);

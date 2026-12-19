@@ -409,7 +409,8 @@ DP1 may start it for its breakpoints (MQ11).
   logs), or the node removed from the tree in memory. The m1n1 hypervisor
   removes nodes for its own needs (M8). Whether a removal is inside RA2 is
   MQ4. Until the answer the design prefers `asahi:T2` and `asahi:T3`, and
-  removes nothing.
+  removes nothing. Answered on 2026-12-19, MQ4 = O1: a node of a device
+  outside the goal line may go, by the table `macos_tree::REMOVALS`.
 - **V6. What is written about the tree, and where.** Node and property names
   are an interface (`asahi:V3`) and may stand in code and reports. Counts
   may. A value of the user's tree may not be in git or in a report. A fact
@@ -629,6 +630,46 @@ With macOS the other side is Apple's driver.
   By KX1 the one answer is a case of its own: a message that a trace
   shows and no text explains (item 3), answered by the operator's
   decision and not by the model's guess.
+
+- **E6. The SEP model, the decision (Q1 of MC12f in `MC6-REPORT.md`,
+  answered O1).** On 2026-12-19 the operator answered Q1 of MC12f with O1
+  (overseer mail 1998; card #2814, MC12g): build the SEP model, EO2. E5's
+  device is the place. What card #2814 built, and its limits:
+  - The boot conversation of the open drivers (T2 `hw/sep.py`, T4
+    `sep.rs`): get status, boot TZ0, boot IMG4 with the shared memory
+    message, each answered by KX1 item 1. Three parts are marked TR,
+    from traces of the 13.5 kernel on the model and in no text: the
+    status value in the answer to get status (1 in the boot ROM, 2 after
+    boot TZ0), the type 0x14 that the kernel sends the shared memory
+    endpoint where the open drivers send 0x18, and the fill of the
+    mailbox's queues in its controls.
+  - The answer to boot IMG4 is the "firmware accepted" reply. MQ6 = O1
+    allows the model to give it: a SEP model with keys of its own per
+    machine is its own authority for it. The model reads neither the
+    firmware nor the shared memory, checks no manifest and runs no
+    firmware (KX2).
+  - The endpoint discovery on 0xfd for the seven endpoints that T1 names
+    by four characters, and a table of T1's 15 endpoints with the
+    messages the texts name. A message with no answer gets a log line
+    that names it by the table. No service is built yet: no key store, no
+    xART, no anti-replay state. By MQ6 = O1 the model may keep keys of
+    its own per machine in the machine folder, like the swtpm state,
+    and serve them. The formats of key store requests come from the
+    trace of #2815, and the boot of card #2814 sent the key store no
+    request, so no key and no file in the machine folder exists yet.
+  - The SEP firmware of the boot set is on the `iSCPreboot` volume of a
+    composed disk and in the `SEPFW` region as one whole Image4 with no
+    manifest (`boot_set::sep_firmware`).
+  - By MQ4 = O1 the boot stage takes the `xART` child of the SEP's nub
+    out of the tree in memory (`macos_tree::REMOVALS`, one row with its
+    reason, one line in the boot log, the file on disk unchanged). The
+    model has no xART service, the anti-replay storage of the SEP is no
+    part of a stage up to the goal line (MD5), and no open text gives
+    the format of its requests. With the node the guest's boot task of
+    data protection stopped at the gigalocker of the xART volume (S16),
+    before it reached the mailbox. Without it the task boots the SEP on
+    the model and ends without an error. `MC6-REPORT.md`, section
+    MC12g.
 
 ## S6. Trust caches (G6) and the disk (G7)
 
@@ -891,7 +932,7 @@ stage decides.
 | MN15 | The SMC's keys (K2) | MS3 | M | E, TR | MN14 |
 | MN16 | The disk under Apple's driver (K3) | MS3 | M | E, TR | MN14 |
 | MN17 | The quiet coprocessors (K5) | MS3 | S to M | TR | MN14 |
-| MN18 | The SEP mailbox for EM1 to EM4 (E2). The mailbox and the one answer of E5 are built (card #2723) | MS3 | S | TR | |
+| MN18 | The SEP mailbox for EM1 to EM4 (E2). The mailbox and the one answer of E5 are built (card #2723), and the boot conversation and the discovery of E6 (card #2814) | MS3 | S | TR | |
 | MN19 | The trust cache region and the RAM disk root (B1, B6a) | MS4 | M | E | MN2 |
 | MN20 | The disk composer (B6b) | MS5 | L to XL | E | MC10 |
 | MN21 | The agent for `aarch64-apple-darwin` and its transport (A4, A5) | MS5 | M | E | |
@@ -1091,6 +1132,13 @@ operator answers, except where the question itself gates a card.
   Still it is a change of what an Apple file says. Recommended: yes, for
   devices outside the goal line only, each named in a table in the code and
   in the boot log. Until the answer nothing is removed (V5).
+  **The operator's answer of 2026-12-19, MQ4 = O1** (overseer mail 2001,
+  card #2814): the boot stage may remove from the tree in memory a node
+  whose device is outside the goal line. Each one is named in a table in
+  the code and in the boot log. The file on disk is not changed. Form F-e
+  of MC12f (the SEP node without its xART child) may be built this way, if
+  xART is outside the goal line, and the table says why. The table is
+  `macos_tree::REMOVALS` (E6).
 - **MQ5. The rule of ST5.** The tree states the security of a production
   machine, and no value, command line word or variable is used to turn a
   check off. Recommended: confirm. One case to decide now: a command line
@@ -1101,6 +1149,13 @@ operator answers, except where the question itself gates a card.
   `swtpm` is. It is also the part of the machine that the guest trusts to
   check things. Recommended: acceptable in principle, decided for real at
   DP2 with the measurement.
+  **The operator's answer of 2026-12-19, MQ6 = O1** (overseer mail 2001,
+  card #2814): the SEP model keeps its own keys per machine in the machine
+  folder, like the swtpm state. So the model may give the "firmware
+  accepted" reply and serve keys of its own. The formats of key store
+  requests still come from the trace of #2815. A card builds what the open
+  texts name, and stops at the first request whose format no open text
+  gives.
 - **MQ7. If the guest demands a signature for one machine (ST3)?** Nothing
   is built for it. The options then: stop at the stage reached, or the
   operator supplies the identity and the signed files of a Mac the operator
