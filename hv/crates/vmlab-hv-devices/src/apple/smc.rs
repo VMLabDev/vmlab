@@ -514,9 +514,7 @@ impl Smc {
                 (id << 12) | u64::from(RESULT_ERROR)
             }
             Err(refusal) => {
-                log::warn!(
-                    "smc: message {msg:#x} of {name} refused ({refusal:?}): {written:x?}"
-                );
+                log::warn!("smc: message {msg:#x} of {name} refused ({refusal:?}): {written:x?}");
                 (id << 12) | u64::from(RESULT_ERROR)
             }
         };
@@ -623,12 +621,7 @@ impl Smc {
     }
 
     /// A write and a read in one message: the GPIOs' commands.
-    fn rw_key(
-        &mut self,
-        number: u32,
-        bytes: &[u8],
-        size: usize,
-    ) -> Result<(usize, u32), Refusal> {
+    fn rw_key(&mut self, number: u32, bytes: &[u8], size: usize) -> Result<(usize, u32), Refusal> {
         let def = self.find(number).ok_or(Refusal::NoKey)?;
         let Value::Gpio(n) = def.value else {
             return Err(Refusal::Command);
