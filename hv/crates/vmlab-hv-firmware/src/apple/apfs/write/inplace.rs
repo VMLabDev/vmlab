@@ -249,6 +249,20 @@ pub struct Composed<'s> {
     /// The kept blocks: (first block, count), sorted.
     pub kept: Vec<(u64, u64)>,
     pub block_size: u32,
+    /// File data made when it is read ([`Made`]), none for a container
+    /// that only keeps.
+    pub made: Option<Box<dyn Made + 's>>,
+}
+
+/// File data the composer makes when it is read, and holds nowhere: the
+/// plain data of the compressed files of a volume made again
+/// ([`super::reseal`], card MC12d).
+pub trait Made {
+    /// The blocks of each piece: (first block, count), sorted, apart.
+    fn ranges(&self) -> &[(u64, u64)];
+    /// The bytes of piece `index`, no more than its blocks hold; the rest
+    /// of its last block is zeros.
+    fn bytes(&self, index: usize) -> Result<std::rc::Rc<Vec<u8>>, String>;
 }
 
 /// Write the container of `spec` around the volume `kept` of the
@@ -282,6 +296,7 @@ pub fn compose<'s>(
         source,
         kept: kept_ranges,
         block_size: spec.block_size,
+        made: None,
     })
 }
 
@@ -290,14 +305,31 @@ impl Composed<'_> {
     /// source a run at a time.
     pub fn write_to(&self, file: &std::fs::File) -> Result<(), String> {
         self.image.write_to(file)?;
-        self.write_kept(file, 0)
+        self.write_kept(file, 0)?;
+        self.write_made(file, 0)
     }
 
     /// Write the container into `file` from `base` bytes in, as a
     /// partition of a disk ([`super::disk`]); the file is not resized.
     pub fn write_at(&self, file: &std::fs::File, base: u64) -> Result<(), String> {
         self.image.write_pieces(file, base)?;
-        self.write_kept(file, base)
+        self.write_kept(file, base)?;
+        self.write_made(file, base)
+    }
+
+    /// Write the made pieces into `file`, `base` bytes in, each made once.
+    fn write_made(&self, file: &std::fs::File, base: u64) -> Result<(), String> {
+        use std::os::unix::fs::FileExt;
+        let Some(made) = &self.made else {
+            return Ok(());
+        };
+        let bs = u64::from(self.block_size);
+        for (i, &(first, _)) in made.ranges().iter().enumerate() {
+            let data = made.bytes(i)?;
+            file.write_all_at(&data, base + first * bs)
+                .map_err(|e| format!("writing {} made bytes at block {first}: {e}", data.len()))?;
+        }
+        Ok(())
     }
 
     /// Copy the kept blocks from the source into `file`, `base` bytes in.
@@ -339,6 +371,26 @@ impl Source for Composed<'_> {
             let (a, b) = (from.max(offset), to.min(end));
             self.source
                 .read_at(a, &mut buf[(a - offset) as usize..(b - offset) as usize])?;
+        }
+        let Some(made) = &self.made else {
+            return Ok(());
+        };
+        let ranges = made.ranges();
+        let at = ranges.partition_point(|(s, n)| (s + n) * bs <= offset);
+        for (i, &(s, n)) in ranges.iter().enumerate().skip(at) {
+            let (from, to) = (s * bs, (s + n) * bs);
+            if from >= end {
+                break;
+            }
+            let data = made.bytes(i)?;
+            let (a, b) = (from.max(offset), to.min(end));
+            let dst = &mut buf[(a - offset) as usize..(b - offset) as usize];
+            dst.fill(0);
+            let lo = (a - from) as usize;
+            if lo < data.len() {
+                let hi = ((b - from) as usize).min(data.len());
+                dst[..hi - lo].copy_from_slice(&data[lo..hi]);
+            }
         }
         Ok(())
     }

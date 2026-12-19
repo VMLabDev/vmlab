@@ -338,6 +338,7 @@ fn rewrite_snap_tree(img: &mut Image, addr: u64, records: &[(Vec<u8>, Vec<u8>)])
         subtype: OBJECT_TYPE_SNAPMETATREE,
         fixed: None,
         xid: XID,
+        hashed: None,
     };
     let mut given = false;
     let tree = btree::write(&spec, records, &mut || {

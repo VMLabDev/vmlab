@@ -7994,3 +7994,284 @@ xHCI specification for the register offsets of the access log. The
 J293's registry (connection `m1`): names of nodes, drivers and
 properties, lengths, and the values of five flags of 4 bytes on
 `iop-smc-nub`. Nothing was copied.
+
+# MC12d: the root authentication (S9) measured, a seal writer, and the chain behind it (card #2787)
+
+## The result in short
+
+- **S9 is passed on the committed build.** The 13.5 kernel roots from the
+  snapshot of a system volume that our composer sealed, and its APFS
+  driver says that it validated the on-disk root hash (run n1, no scratch
+  hook). No ST3 at S9: the driver checks no signature of Apple in the
+  blob. It compares the blob with the seal of the volume.
+- The composer now makes the system volume again: sealed, with one
+  snapshot, its file data at the addresses of the user's image. The boot
+  stage reads the root hash and the snapshot's name from the disk at each
+  start and writes two properties.
+- S10 (the Preboot volume refused for its feature flags) is fixed.
+- **S11 and S12** (the exec of the first process fails) had one cause:
+  the seal writer ordered the file extent tree as bytes. Fixed. The
+  design D2 (a compressed file becomes plain data, as on Apple's sealed
+  volumes) is built too.
+- **The first process of the composed OS root starts** (run n3). **The
+  chain stops at S13**: its dynamic loader finds no system library. That
+  is the cryptex stop (B4, MU17). It is not built: see "S13" below.
+- Q1 of MC12c is answered: O2 was done, then O1 was built.
+
+## Measured for S9 (names, counts, sizes, offsets only)
+
+- **F1. The root hash file.** An IM4P of 229 bytes with a payload of 208
+  bytes: a header of 16 bytes, the same in all 5 root hash files of the
+  restore image, then 3 slots of 64 bytes, each a SHA-256 in its first 32
+  bytes. The files of the volumes that the image ships sealed (the
+  BaseSystem and the two cryptexes) fill slot 0 only. The file of the OS
+  image fills 3 slots. Slot 0 of the BaseSystem's file equals the root
+  hash in the integrity object of the BaseSystem's volume (answers O20).
+  A slot is not the digest of an `mtree` file.
+- **F2. Where the driver reads.** `system-volume-auth-blob` is a property
+  of `/chosen/secure-boot-hashes`, not of `/chosen` (a trace of names:
+  the driver walks the children of `/chosen`). `root-snapshot-name` is a
+  property of `/chosen`. The two names lie at `__PRELINK_TEXT+0x8e4792`
+  and `+0x8e47af` of the kernel collection.
+- **F3. The OS volume as the image has it (not sealed), runs a0 to a3.**
+  Without the properties: S9 as MC12c saw it. With the payload of the OS
+  image's root hash file in the right node the driver takes the blob
+  without complaint, then finds no snapshot to root from, mounts the live
+  volume, and the kernel panics as before.
+- **F4. The Apple-sealed BaseSystem volume with its own blob, no
+  snapshot (run b1):** the driver itself panics: no root snapshot.
+- **F5. The same with one scratch snapshot and its name (run b2):** the
+  driver roots from the snapshot, validates the root hash, and the first
+  process of a composed root starts.
+- **F6. What is compared.** One bit of slot 0 changed (run b3): panic,
+  root hash not validated. Either half of the header zeroed (runs xh0 to
+  xh2): authentication error. Snapshot present and no name (run b4):
+  panic, no root snapshot. So the header, slot 0 and both properties are
+  required, and slot 0 is compared with the seal of the snapshot.
+- **F7. The layout of an Apple-sealed volume (the BaseSystem).** The
+  file-system tree is hashed and headerless (tree flags 0x1c2, node flags
+  0x1a leaf, 0x18 index, 0x19 root), its 5557 nodes are named by object
+  map entries with the no-header flag, an index value is 40 bytes (the
+  child's identifier less the root's, then the hash of the child). The
+  integrity object is version 2, hash type 1, root hash at offset 128.
+  The file extent tree is physical with keys and values of 16 bytes. 89
+  nodes carry free lists, so the shape of Apple's tree cannot be made
+  again from the records.
+- **F8. File data hashes (O9, answered).** 130,582 of 130,582 records
+  hold: the key is the logical byte offset, a multiple of 4 blocks, each
+  record covers at most 4 blocks, they follow each other from zero to the
+  size rounded up to a block, a record may span two extents, and the hash
+  is SHA-256 over whole blocks. The checker now holds a sealed volume to
+  this (rule `file-data-hash`).
+- **F9. The OS volume.** 1,415,435 records in 35,813 nodes, 241,171 file
+  extents over 185,677 streams (94,315 of inodes, 91,362 of attributes),
+  no hole, no flag bit, no crypto identifier, no shared block.
+
+## The design
+
+- **D1. Our own seal (O1).** The root hash of the restore image's file
+  is the hash of the tree that Apple's installer builds, and F7 says that
+  tree cannot be made again. So the composer seals the volume with its
+  own tree and the boot stage hands the kernel the hash of that tree.
+  The header of the blob is not in the repository: the build puts the
+  user's root hash file on the Preboot volume, and the boot stage takes
+  the 16 bytes from there at each start (C2). ST5 holds: no check is
+  off. The driver compares the blob with the volume as on a Mac, and a
+  changed volume fails (the driver's own check, F6).
+- **What stands in for what.** On a Mac iBoot writes the blob after it
+  checked the root hash file against the machine's manifest (B3). Here
+  nothing checks the user's image against Apple: the composer made the
+  volume from it. That is the same position as MC14's boot set.
+- **The table rule of Q8 = O2.** The fills wrote one property of a
+  manifest node, `BNCH`. `system-volume-auth-blob` is a second row under
+  the nodes that the table test guards (`secure-boot-hashes`). The card
+  asks for it. The test now holds the table to these two rows. See Q1.
+- **D2 (built).** The remake writes each compressed file as plain data:
+  it decodes the file, places the data in blocks past the last file
+  extent of the source, gives the inode a data stream, clears the
+  compressed flag, and drops the two attributes and the resource fork's
+  stream. The data is decoded again when the disk is written and is held
+  nowhere (`inplace::Made`, `reseal::Decoded`). Size: 108,474 files,
+  91,362 of them with the data in a resource fork stream (9.56 GB decoded
+  from 4.44 GB), 17,112 of kind 9 (stored data behind one marker byte)
+  with 1.5 MB in all. The compose of the real image takes 201 s with it,
+  74 s without.
+  **What D2 rests on:** the Apple-sealed volume of the restore image has
+  0 compressed files and 0 attribute streams, and the same file is plain
+  data there. **What it does not rest on:** a boot that fails without
+  it. The failure that led to it (S11) had the cause of S12. Whether the
+  13.5 driver reads a resource fork stream of a sealed volume was not
+  tested after the fix of S12.
+
+## What was built
+
+- `apfs::write::btree`: `TreeSpec::hashed` (`Hashed`), the hashed
+  headerless tree.
+- `apfs::write::volume`: `VolumeSpec::seal` (`Seal`), `VolumeSpec::
+  features`, `file_info`, `file_infos`: the file extent tree, the file
+  data hashes, the integrity object, the superblock's fields.
+- `apfs::write`: a volume of the caller's records may keep file data at
+  blocks the caller names (`omap_of`, `write_around` places its objects
+  around them).
+- `apfs::write::reseal`: `remake`, the user's volume as a sealed
+  `VolumeSpec` with a snapshot, the kept ranges and the made files
+  (`MadeFile`, `Fork`, `Decoded`). `apfs::write::inplace`: `Made`,
+  `Composed::made`. `content::decompressed` reads decmpfs kind 9.
+- `apfs::write::disk`: `compose` uses it (`Disk::system` is now
+  `System`). `boot_volume` gives `RootAuth` (the snapshot's name and the
+  blob), `auth_blob`, `root_hash_member`.
+- `apfs::volume`: `Volume::entries`. The key order of file extents,
+  sibling links and file data hashes is by number.
+- `apfs::check`: the rule `file-data-hash`, and the key order of the
+  file extent tree (`volume::fext_key_order`).
+- `vmm::apple::macos_tree`: `Inputs::root_auth` (`RootAuth`), two rows
+  V3f. `vmm::apple`: `user_tree` fills them from the disk.
+- `template::macos`: `boot_objects` takes the OS member and adds its
+  root hash file. `compose_disk` reads it from the restore image.
+- No change of `vmlab-hv-proto`.
+
+## The stops
+
+| Stop | What | Where | Kernel time | State |
+|---|---|---|---|---|
+| S9 | the root is not authenticated | the kernel's mount of the root, after the APFS driver found no blob and no snapshot | 43.958 s | **passed** (D1) |
+| S10 | the Preboot volume is refused: unsupported incompatible features | the APFS driver's mount of the second volume, after the first process started (run b2) | not read | **fixed**: a case-insensitive volume carries the case flag alone, as Apple's do |
+| S11 | the exec of the first process fails with errno 8, after a read of an attribute of the file fails with errno 2 | `kern_exec.c`, the load of the init program | not read (the console of run n1 gave no time) | **fixed** with S12 (the same lookup, on the resource fork's stream) |
+| S12 | with D2: the exec of the first process fails with errno 2, after the driver's block map of the file fails with error 2 at offset 0 | the same place (run n2) | not read | **fixed**: the file extent tree is ordered by the stream and the address as numbers |
+| S13 | the first process starts and its dynamic loader ends it: the system library is not loaded | user space, then the kernel's panic that the init process failed to start (run n3) | not read | **open**: the OS cryptex (B4, MU17), not measured |
+
+- **S11, the cause (measured).** The first process's file on the OS
+  volume is a compressed file: the compressed flag, a `com.apple.decmpfs`
+  attribute of 16 bytes, and the data in `com.apple.ResourceFork`, a
+  stream of 1 extent. On the Apple-sealed BaseSystem volume the same
+  file is a plain data stream with no attribute, and that volume has 0
+  attribute streams. An open driver (linux-apfs-rw) reads an attribute
+  stream of a sealed volume through the file extent tree, as our volume
+  has it, so the layout is the documented one.
+- **S12, the cause (measured: structural numbers of the file extent
+  tree, Apple's and ours).** Apple's keys rise as two numbers, the
+  stream and the logical address. Ours were sorted as bytes, so stream
+  256 came before stream 17, and a lookup by number found nothing. The
+  checker had no order rule for this tree. It has one now, and the seal
+  tests fail on the old order.
+- **S13 (open).** The kernel loads the first process and its dynamic
+  loader from the composed root, and the loader ends the process: the
+  system library is not loaded. The kernel panics: the init process
+  failed to start, exit reason namespace 6 (the loader's). Measured on
+  the composed root (names and modes only): the volume has no system
+  library file and no `System/Library/dyld`, and `System/Cryptexes/OS`
+  and `System/Cryptexes/App` are symbolic links (the first with the
+  attribute `com.apple.fs.altlink`). So on 13.5 the shared cache with
+  the system library is only in the OS cryptex, one of the two cryptex
+  images of the restore image, each with a root hash file (F1) and a
+  trust cache. What is not known: who makes the cryptex reachable before
+  the first process runs (the kernel, from which volume and by which
+  properties), and whether that step checks a manifest that Apple signs
+  for one machine (ST3). This card did not measure it. The next step is
+  the measurement of O2's kind: a trace of names of what the kernel asks
+  for between the root mount and the load of the first process, then a
+  design. No design is written here, because the measurement decides
+  between a graft of the image (the Mac's way) and files on a volume.
+- Two more differences seen and left, with no stop tied to them: the
+  integrity object's identifier is the root's less 2 on Apple's volume
+  and less 1 on ours, and Apple's tree info has the flag 0x2 (sequential
+  insert) that ours has not. The 12 bytes after `apfs_fext_tree_type` of
+  Apple's superblock are not zero, and ours are (the reserved type and
+  identifier of the reference).
+- The machine restarts after the panic and repeats (run n1 saw 3
+  rounds). The console of the runs n1 to n3 carried no kernel time, so
+  the table has none for S11 to S13.
+
+## The tests
+
+- `seal_tests` (5): a sealed volume with a snapshot is accepted and
+  reads back, the unsealed form is unchanged, a changed byte is refused
+  by name (`file-data-hash` twice, `node-hash`), a sealed volume of the
+  caller's records and blocks, the index value of a hashed tree.
+- `disk_tests`: the composed disk's system volume is sealed with the one
+  snapshot, the file data blocks are the user's, the boot volume gives
+  the made-up header with the volume's root hash, a disk without a root
+  hash file gives the root and no authentication, the three volumes of
+  the composer carry the case flag alone, a sealed source is sealed
+  again, and a compressed file (data in a resource fork stream of three
+  chunks, a stored one, an empty one) reads back as plain data.
+- `macos_tree::tests`: the two properties are written from the inputs
+  and stay away without them, and the table test of the manifest nodes.
+- `template::macos::tests`: the build of a made-up machine puts the root
+  hash file on the Preboot volume, and the boot objects are the boot set
+  and that file.
+- The reader and the checker are the ones of MC12a, written apart from
+  the writer (AW12).
+- On the real image (helios, `VMLAB_MACOS_COMPOSE_WORK`): the disk
+  composes in 74 s and the checker accepts it in 7 s. A first run was
+  refused for 7356 streams by `file-data-hash`: the writer ordered the
+  keys of file data hashes as bytes. Fixed, with a made-up file past 64
+  KiB.
+
+## The runs
+
+| Run | Disk | Blob | Snapshot name | End |
+|---|---|---|---|---|
+| a0 | OS volume kept, not sealed | none | none | S9 |
+| a1 to a3 | the same | payload of the OS image's file, variants | none, or a name | blob taken, no snapshot, S9 |
+| b1 | Apple-sealed BaseSystem volume kept | its payload | none | the driver's panic: no root snapshot |
+| b2 | the same with a scratch snapshot | its payload | the snapshot's | rooted, hash validated, first process, then S10 |
+| b3 | the same | one bit of slot 0 changed | the snapshot's | panic: root hash not validated |
+| b4 | the same | its payload | none | panic: no root snapshot |
+| xh0 to xh2 | the same | half of the header zeroed | the snapshot's | authentication error |
+| t1, f1 | OS volume | payload | none | name trace and the offsets of F2 |
+| n1 | composed by the committed build | filled by the boot stage (208 bytes) | filled by the boot stage | S9 passed, S11 |
+| n2 | the same with D2 | the same | the same | S9 passed, S12 |
+| n3 | the same with the file extent tree in order | the same | the same | S9 passed, the first process starts, S13 |
+
+## Questions for the operator (MC12d)
+
+- **Q1.** The rule Q8 = O2 let the fills write one property of a
+  manifest node. This card adds `system-volume-auth-blob` under
+  `/chosen/secure-boot-hashes` by its own text. Confirm that the rule
+  now reads "`BNCH` and the root hash of the volume on the disk", or
+  name another place for the decision.
+- **Q2.** D2 changes how the disk holds the user's files: a compressed
+  file becomes plain data, as Apple's sealed volumes hold them. The
+  bytes a program reads are the same, the system volume takes 9.56 GB
+  more, and the compose takes 201 s. It is not proven needed (see D2).
+  Keep it, or take it out and test a boot without it.
+- **Q3.** S13 is where this card ends, by the size of the run and not
+  by an ST3 stop: nothing measured so far says that the cryptex needs
+  Apple's signature. A next card should measure it first.
+- **Q4.** The made-up agent: the compose on helios found no agent of
+  MC13 for `macos-aarch64` and used made-up bytes. MS5 needs the real
+  one installed there.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0, `git status
+  --porcelain` empty. After: see the card's result.
+- The root hash files, the composed disks and every file taken from the
+  restore image stayed in `b2787` on helios and are removed at the end
+  of the card. No hash, header byte or other value of them is in a
+  commit: the tests use made-up payloads.
+- Slips, none in a commit: (a) console lines of the APFS driver with its
+  function names were printed into the session more widely than a
+  question needed, several times (the first baseline printed more than
+  40 lines over repeated boots, runs n1 and n2 printed 16 each, and a
+  window of run n2 printed 23 lines of an audio driver's errors and one
+  line of the APFS driver with a file's two sizes). (b) Lines of the
+  kernel log about power management came with a summary tool's tail.
+  (c) A loose pattern let one unrelated driver line a run through in the
+  header test. (d) The names and sizes of the properties of
+  `secure-boot-hashes` of the J293 were read with `ioreg`.
+
+## Sources read (MC12d)
+
+- Apple File System Reference (published): sealed volumes, the
+  integrity metadata, the hashed tree, the file extent tree, file info
+  records, snapshots.
+- XNU (APSL, published): `bsd/kern/bsd_init.c` and `kern_exec.c` for the
+  panics' places, `bsd/kern/decmpfs.c` and `bsd/vfs/vfs_xattr.c` for the
+  attribute read.
+- linux-apfs-rw `xattr.c`, `extents.c`, `compress.c` (GPL, read for
+  behaviour only, nothing copied): where an open driver finds the
+  extents of an attribute stream on a sealed volume.
+- The registry of the J293 through `ioreg`: names and sizes.
+- Our model's logs and the guest's console.
