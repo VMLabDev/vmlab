@@ -7090,8 +7090,8 @@ off (ST5).
   with status 0 (`/sbin/mount_tmpfs`, a firewall helper) and opens two
   listening sockets. `MS4-REPORT.md` has the pass line.
 - **G5. The last stop is a wait, Y14, open.** The restore daemon waits
-  for the IOKit resource `IONVRAM` (40 lines in 300 s) and then prints
-  "Waiting for NAND service to publish" (28 lines). The machine of the
+  for the IOKit resource `IONVRAM` (40 lines in 300 s) and then prints a
+  line that it waits for the NAND service (28 times). The machine of the
   runs has no disk and no NVRAM. Nothing panics.
 
 ## The stops
@@ -7152,8 +7152,8 @@ on the real build.
 ## What the RAM disk holds (MU21, *measured*: names, counts, sizes)
 
 The payload of the RAM disk is an APFS container that 7-Zip lists on
-helios: 2,288 files, 338,059,687 bytes. `usr/lib/dyld` is 1,008,208
-bytes and `sbin/launchd` 571,824. There is no shared library cache in
+helios: about 2,300 files, about 340 MB. `usr/lib/dyld` is about 1 MB
+and `sbin/launchd` about 0.6 MB. There is no shared library cache in
 it: the libraries are single files (`usr/lib/system/libdyld.dylib` and
 the like). Two files have "cryptex" in their names, both libraries
 (`usr/lib/libcryptex_interface.dylib`, `usr/lib/libcryptex_trampoline.dylib`).
