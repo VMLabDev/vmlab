@@ -92,6 +92,15 @@ pub const EP_APP: u8 = 0x20;
 /// The management messages: the type in bits 59 to 52.
 pub const MGMT_HELLO: u64 = 1;
 pub const MGMT_HELLO_REPLY: u64 = 2;
+/// The AP's ping and the coprocessor's answer (phase macos-m1, card #2812,
+/// stop D9): m1n1's `fw/asc/mgmt.py` names both and sends the ping with
+/// nothing below the type. RTBuddy of the 13.5 kernel pings a DCP about
+/// two seconds after its start with a value below the type, warns ten
+/// times that no answer came, and then panics on its watchdog (a trace,
+/// mark TR). The answer carries what the ping carried (mark D: no text
+/// says what a firmware puts there).
+pub const MGMT_PING: u64 = 3;
+pub const MGMT_PONG: u64 = 4;
 pub const MGMT_STARTEP: u64 = 5;
 pub const MGMT_SET_IOP_PWR_STATE: u64 = 6;
 pub const MGMT_SET_IOP_PWR_STATE_ACK: u64 = 7;
@@ -464,6 +473,7 @@ impl Rtkit {
                 }
                 self.ready();
             }
+            MGMT_PING => self.mgmt(MGMT_PONG, msg),
             MGMT_SET_IOP_PWR_STATE => self.iop_power_state(power(msg)),
             MGMT_SET_AP_PWR_STATE => {
                 let state = power(msg);

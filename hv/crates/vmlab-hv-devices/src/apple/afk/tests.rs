@@ -1401,3 +1401,24 @@ fn init_ack_names_the_protocol_version_of_the_init() {
         assert_eq!(answers.get(1).map(|(_, msg)| msg >> 48), Some(GETBUF));
     }
 }
+
+/// Card #2812, stop D7. Each ring header the DCP writes names the format
+/// of its entries in the word after the size: the halves 6 and 7 that
+/// m1n1's `fw/afk/rbep.py` shows in a header (T2), without which the
+/// reader of the 13.5 kernel takes an entry's magic for a length. The
+/// rest of the header is as Linux reads it, and the announce that follows
+/// `START` starts with the magic.
+#[test]
+fn each_ring_header_names_the_format_of_its_entries() {
+    let mut ap = Ap::new();
+    let e = ap.start(SYSTEM_ENDPOINT);
+    for ring in [e.tx, e.rx] {
+        assert_eq!(rd32(&ap.memory, ring.header), RING_DATA);
+        let format = rd32(&ap.memory, ring.header + RING_FORMAT_AT as u64);
+        assert_eq!((format & 0xffff, format >> 16), (6, 7));
+        // Nothing else is in the first block of the header.
+        assert!(rd(&ap.memory, ring.header + 8, 56).iter().all(|b| *b == 0));
+    }
+    assert_eq!(rd32(&ap.memory, e.rx.data()), QE_MAGIC);
+    assert_ne!(rd32(&ap.memory, e.rx.header + RING_WPTR), 0);
+}
