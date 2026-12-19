@@ -3260,6 +3260,12 @@ fn user_tree(
         filled.pending.len(),
         filled.zeroed.len()
     );
+    for (node, reason) in &filled.removed {
+        log::info!(
+            "apple: the device tree's node {node} is taken out of the tree in memory, the file \
+             is not changed (MQ4): {reason}"
+        );
+    }
     for (node, name, card) in &filled.pending {
         log::info!("apple: the device tree's {node} {name} stays as the file has it: {card}");
     }

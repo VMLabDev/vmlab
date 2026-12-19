@@ -403,6 +403,12 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
     );
     let chosen = tree.root.at_mut("/chosen").unwrap();
     *chosen = chosen.clone().with(lock_regs);
+    // The SEP's nub with the child of the removal table (MQ4 = O1, card
+    // #2814): a made-up property and nothing else.
+    let sep = tree.root.at_mut("/arm-io/sep").unwrap();
+    *sep = sep.clone().with(
+        adt::Node::new("iop-sep-nub").with(adt::Node::new("xART").u32("made-up", 1)),
+    );
     let boot = boot_with_tree(dir.path(), &tree, false);
     let mut machine = Running::start(dir.path(), boot, "apple-m1");
     let log = machine.wait_for_any(&[
@@ -512,6 +518,14 @@ fn the_test_kernel_reads_the_filled_properties_of_the_user_tree() {
         "{hv_log}"
     );
     assert!(hv_log.contains("written by V3"), "{hv_log}");
+    // The removal of MQ4 is in the boot log, by its node.
+    assert!(
+        hv_log.contains(
+            "the device tree's node /arm-io/sep/iop-sep-nub/xART is taken out of the tree in \
+             memory, the file is not changed (MQ4): the SEP model has no xART service"
+        ),
+        "{hv_log}"
+    );
     assert!(
         hv_log.contains(
             "apple/sep: the boot ROM: invalidate the HMAC (endpoint 0xff, tag 0x0, type 0x1b"
