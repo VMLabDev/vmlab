@@ -255,9 +255,11 @@ fn key(name: &str) -> Vec<u8> {
     bytes
 }
 
-/// A dictionary of 0x1000 bytes in the `0xd3` format.
+/// A dictionary of 0x1000 bytes in the format of letters
+/// ([`dict::letters`]), which the 13.5 driver reads in a property callback
+/// (stop D11 of YC7b).
 fn dictionary(value: &dict::Value) -> Vec<u8> {
-    let mut bytes = dict::serialize(value);
+    let mut bytes = dict::letters(value).expect("a dictionary of the model has only types with a letter");
     debug_assert!(bytes.len() <= DICTIONARY);
     bytes.resize(DICTIONARY, 0);
     bytes

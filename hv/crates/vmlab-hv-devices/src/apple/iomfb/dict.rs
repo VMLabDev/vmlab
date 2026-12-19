@@ -96,3 +96,51 @@ fn write(out: &mut Vec<u8>, value: &Value, last: bool) {
         Value::Bool(b) => tag(out, TYPE_BOOL, usize::from(*b), last),
     }
 }
+
+/// The letters of the second format, the one a dictionary argument of an
+/// IOMFB callback is in (stop D11 of YC7b). Source: m1n1, `proxyclient/
+/// m1n1/fw/common.py`, class `OSObject` (read for facts): one letter per
+/// value and no header word, no alignment and no last bit. A dictionary is
+/// its letter, a 32-bit count of pairs and the pairs, each a key and a
+/// value. A number is its letter and 64 bits. A string is its letter, a
+/// 32-bit length, the bytes and one zero byte. The 13.5 driver reads the
+/// first byte of the argument and refuses the header word of the first
+/// format there (mark TR).
+pub const LETTER_DICTIONARY: u8 = b'd';
+pub const LETTER_NUMBER: u8 = b'n';
+pub const LETTER_STRING: u8 = b's';
+
+/// `value` in the format of letters. `None` when it holds a type the
+/// source names no letter for: an array, a blob or a bool.
+pub fn letters(value: &Value) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    write_letters(&mut out, value)?;
+    Some(out)
+}
+
+fn letter_string(out: &mut Vec<u8>, s: &str) {
+    out.push(LETTER_STRING);
+    out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+    out.extend_from_slice(s.as_bytes());
+    out.push(0);
+}
+
+fn write_letters(out: &mut Vec<u8>, value: &Value) -> Option<()> {
+    match value {
+        Value::Dictionary(pairs) => {
+            out.push(LETTER_DICTIONARY);
+            out.extend_from_slice(&(pairs.len() as u32).to_le_bytes());
+            for (key, value) in pairs {
+                letter_string(out, key);
+                write_letters(out, value)?;
+            }
+        }
+        Value::Int(v) => {
+            out.push(LETTER_NUMBER);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        Value::String(s) => letter_string(out, s),
+        Value::Array(_) | Value::Blob(_) | Value::Bool(_) => return None,
+    }
+    Some(())
+}

@@ -301,7 +301,61 @@ fn the_packets_of_the_card_have_t2s_layouts() {
         assert!(lead::packet(callback, facts).is_none());
     }
     // Both dictionaries fit the 0x1000 bytes of a property callback.
-    assert!(dict::serialize(&display_attributes()).len() <= lead::DICTIONARY);
+    assert!(dict::letters(&display_attributes()).unwrap().len() <= lead::DICTIONARY);
+}
+
+/// Stop D11 of YC7b, with made-up values: the format of letters has no
+/// header word and no alignment. A dictionary is its letter, a count of
+/// pairs of four bytes and the pairs, a number its letter and eight bytes,
+/// a string its letter, a length of four bytes, the bytes and one zero.
+/// It has no letter for an array, a blob or a bool (m1n1, `fw/common.py`).
+#[test]
+fn the_format_of_letters_has_a_letter_a_count_and_no_header() {
+    let value = dict::Value::dict([
+        ("ab", dict::Value::Int(-2)),
+        ("c", dict::Value::String("xyz".into())),
+    ]);
+    let bytes = dict::letters(&value).unwrap();
+    let mut want = vec![b'd', 2, 0, 0, 0];
+    want.extend_from_slice(&[b's', 2, 0, 0, 0, b'a', b'b', 0, b'n']);
+    want.extend_from_slice(&(-2i64).to_le_bytes());
+    want.extend_from_slice(&[b's', 1, 0, 0, 0, b'c', 0]);
+    want.extend_from_slice(&[b's', 3, 0, 0, 0, b'x', b'y', b'z', 0]);
+    assert_eq!(bytes, want);
+    for value in [
+        dict::Value::Bool(true),
+        dict::Value::Blob(vec![1]),
+        dict::Value::Array(Vec::new()),
+    ] {
+        assert_eq!(dict::letters(&dict::Value::dict([("k", value)])), None);
+    }
+}
+
+/// Stop D11 of YC7b: the dictionary of each property callback is in the
+/// format of letters, after the key (and the object of a relay), and the
+/// byte after its 0x1000 bytes says that the pointer is given. The 13.5
+/// driver reads that byte and then the first byte of the dictionary, and
+/// stops the kernel on the header word of the other format (mark TR).
+#[test]
+fn the_dictionary_of_a_property_callback_is_in_letters() {
+    let facts = lead::Facts {
+        on: true,
+        mode: 2,
+        modes: 3,
+    };
+    let letters = dict::letters(&display_attributes()).unwrap();
+    for (callback, at) in [
+        (Callback::SetPropertyDict0, KEY),
+        (Callback::SetPropertyDict, KEY),
+        (Callback::SrSetPropertyDict, 4 + KEY),
+    ] {
+        let packet = lead::packet(callback, facts).unwrap();
+        let dictionary = &packet.input[at..at + lead::DICTIONARY];
+        assert_eq!(dictionary[0], dict::LETTER_DICTIONARY, "{}", packet.tag);
+        assert_eq!(&dictionary[..letters.len()], letters, "{}", packet.tag);
+        assert!(dictionary[letters.len()..].iter().all(|b| *b == 0));
+        assert_eq!(packet.input[at + lead::DICTIONARY], 0, "the pointer is given");
+    }
 }
 
 /// The full list under Linux's answers. `A401` makes every callback of the
@@ -391,9 +445,10 @@ fn linux_answers_every_callback_of_the_full_list() {
     for tag in ["D552", "D561"] {
         let got = one(&boot, tag);
         assert_eq!(key_at(&got.input, 0), "DisplayAttributes", "{tag}");
-        let value = parse(&got.input[KEY..KEY + lead::DICTIONARY]);
-        assert_eq!(value.int("MaxHorizontalImageSize"), 53);
-        assert_eq!(value.int("MaxVerticalImageSize"), 30);
+        // In the format of letters (stop D11 of YC7b). Linux reads none
+        // of it.
+        let letters = dict::letters(&display_attributes()).unwrap();
+        assert_eq!(got.input[KEY..KEY + letters.len()], letters, "{tag}");
         assert_eq!(got.input[KEY + lead::DICTIONARY], 0, "the pointer is given");
     }
     let timing = one(&boot, "D563");
@@ -432,8 +487,11 @@ fn linux_answers_every_callback_of_the_full_list() {
         assert_eq!(&got.input[..4], b"FMOI", "{tag}");
         assert_eq!(key_at(&got.input, 4), key, "{tag}");
     }
-    let value = parse(&one(&boot, "D413").input[4 + KEY..4 + KEY + lead::DICTIONARY]);
-    assert_eq!(value.int("MaxHorizontalImageSize"), 53);
+    let letters = dict::letters(&display_attributes()).unwrap();
+    assert_eq!(
+        one(&boot, "D413").input[4 + KEY..4 + KEY + letters.len()],
+        letters
+    );
     let modes = one(&boot, "D414");
     assert_eq!(
         u64::from_le_bytes(modes.input[4 + KEY..4 + KEY + 8].try_into().unwrap()),
