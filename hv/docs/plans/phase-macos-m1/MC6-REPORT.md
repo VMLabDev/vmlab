@@ -7938,7 +7938,7 @@ that are in no commit.
 | `a2` | V3aa, 150 s | the restart at 114 s: `rest`, `phra`, the reset, the second boot |
 | `a3` | V3aa and the new log, 25 s | the refused GPIO commands with their bytes |
 | `a4` | the same, 285 s | the first restart good, the second hangs: Y17, the panic 29 s after the warning |
-| `a5`, `h1`, `g1` to `g6` | scratch (NVMe lines), 240 s, up to six side by side | 12 good restarts, 2 hung (`g2`, `g5`); the NVMe shutdown is the same in both cases |
+| `a5`, `h1`, `g1` to `g6` | scratch (NVMe lines), 240 s, up to six side by side | 11 good restarts, 2 hung (`g2`, `g5`); the NVMe shutdown is the same in both cases |
 | `k1` to `k6`, `m1` to `m8`, `p1` to `p6`, `q1` to `q6` | scratch (every device access after the warning, or of the USB range), 128 to 150 s | 21 good, 5 hung; no access of a USB controller after 60 s in either case |
 | `n1` to `n10` | scratch, ten side by side, 130 s | too slow for a restart; R4 |
 | `u1`, `v1` to `v6` | scratch (the USB range from the start), 60 and 150 s | 4 good, 2 hung (`v1` controller 1, `v3` controller 0); the second bring-up at 13 s |

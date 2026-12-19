@@ -268,11 +268,12 @@ fn the_client_of_macos_boots_the_smc_and_restarts_the_machine() {
     // The commands of a GPIO key that the client sends and the SMC does
     // not act on. The read of the interrupt mode fails on an output, as
     // gpio-macsmc's get_direction reads a failure. The write of command 0
-    // (`CMD_ACTION`, which no open driver sends) and the interrupt enable
-    // of an output are refused (KX1's third answer).
+    // (`CMD_ACTION`, which no open driver sends) with a field in bits
+    // 23:16 (a value of ours here) and the interrupt enable of an output
+    // are refused (KX1's third answer).
     assert_eq!(rig.rw_key(b"gP08", 6 << 24), Err(RESULT_ERROR));
     assert_eq!(
-        rig.write_key(b"gP0d", &((0x50 << 16) | 1u32).to_le_bytes()),
+        rig.write_key(b"gP0d", &((1 << 16) | 1u32).to_le_bytes()),
         RESULT_ERROR
     );
     assert_eq!(
