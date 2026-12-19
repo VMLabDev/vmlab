@@ -2368,6 +2368,57 @@ fn the_nor_flash_behind_the_spi_controller_holds_the_nvram_store() {
     assert_eq!(command(&read, 1), [changed]);
 }
 
+/// A reset of the machine starts its counter at 0 again (MC7d, Q46): the
+/// system counter of an M1 counts from the reset of the SoC, and a kernel
+/// that boots after a restart takes its time from it. The watchdog's sets
+/// count from that 0, a CPU reads the count from it, and a fast IPI that
+/// was deferred to a count of the time before the reset is gone.
+#[test]
+fn a_reset_of_the_machine_starts_the_counter_at_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let assembled = assemble(&description(dir.path())).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let apple = virt.apple.as_ref().unwrap();
+    let bus = shared.mmio_bus();
+    let read32 = |address: u64| {
+        let mut word = [0u8; 4];
+        bus.read(address, &mut word);
+        u32::from_le_bytes(word)
+    };
+    // The clock of an assembled machine stands still until it runs: 100
+    // seconds after the power-on.
+    let before = 100 * COUNTER_FREQUENCY;
+    virt.clock.set_now_ns(100_000_000_000);
+    assert_eq!(virt.clock.count(), before);
+    assert_eq!(u64::from(read32(map::WDT + 0x10)), before);
+    // Core 0 defers a fast IPI to itself: it waits for a count after
+    // `before`.
+    let el2 = State::reset_at_el2(0, cpu::model(0));
+    apple
+        .cores
+        .register(0, &el2, cpu::IPI_CR, Some(0xffff))
+        .unwrap();
+    apple
+        .cores
+        .register(0, &el2, cpu::IPI_RR_LOCAL, Some(2 << 28))
+        .unwrap();
+
+    assembled.reset().unwrap();
+    assert_eq!(virt.clock.count(), 0);
+    assert_eq!(virt.clock.now_ns(), 0);
+    assert_eq!(read32(map::WDT + 0x10), 0, "the watchdog counts from 0");
+    assert_eq!(read32(map::WDT + 0x14), wdt::BOOT_TIMEOUT);
+    // The CPU's own clock is host time from the machine's count at its
+    // reset: seconds at most after 0, and far below the count before.
+    let count = assembled.vcpus[0].lock().cpu().clock.count();
+    assert!(count < 50 * COUNTER_FREQUENCY, "{count}");
+    // The deferred IPI does not arrive at the count it waited for.
+    virt.clock.set_now_ns(200_000_000_000);
+    apple.cores.poll();
+    assert_eq!(apple.cores.fiq(0).sources() & cpu::FIQ_FAST_IPI, 0);
+}
+
 /// Card Z12: the PMIC on the SPMI bus and the SMC behind its mailbox, where
 /// the Linux tree has them. Linux's commands for a PMIC cell reach the
 /// PMIC; the SMC wakes on AIC IRQs 400 to 403, answers `INITIALIZE` with

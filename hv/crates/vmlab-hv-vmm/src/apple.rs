@@ -1473,6 +1473,12 @@ impl Peripherals {
 
     pub(crate) fn reset(&self) -> Result<(), String> {
         let device = |e: vmlab_hv_devices::DeviceError| e.to_string();
+        // The machine's counter starts at 0 again, as the system counter of
+        // an M1 does at a reset of the SoC (MC7d, Q46), before each device
+        // that counts on it takes its reset: the watchdog's three sets
+        // count from this 0, and the CPUs take the count when the machine
+        // powers them on after the devices.
+        self.clock.set_now_ns(0);
         self.uart.lock().reset().map_err(device)?;
         if let Some((uart, _)) = &self.agent {
             uart.lock().reset().map_err(device)?;
