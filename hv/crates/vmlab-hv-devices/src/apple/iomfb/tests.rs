@@ -493,7 +493,7 @@ fn linux_boots_iomfb_and_reads_the_modes_of_our_display() {
     boot_1(&mut ap, &d120);
     let message = ap.answer();
     let (dicts, message) = properties(&mut ap, message);
-    assert_eq!(ap.ack_of(message, "A401"), vec![0; 4]);
+    assert_eq!(ap.ack_of(message, "A401"), 1u32.to_le_bytes());
     // "DCP booted": `dcp_started`.
     assert_eq!(ap.depth(CONTEXT_CMD), 0);
     assert_eq!(ap.depth(CONTEXT_CB), 0);
@@ -1798,7 +1798,7 @@ fn the_second_dcp_boots_iomfb_with_no_mode_and_no_hotplug() {
     boot_1(&mut ap, &d120);
     // The next message is the ack of `A401`: no transfer comes first.
     let message = ap.answer();
-    assert_eq!(ap.ack_of(message, "A401"), vec![0; 4]);
+    assert_eq!(ap.ack_of(message, "A401"), 1u32.to_le_bytes());
     assert_eq!(ap.depth(CONTEXT_CMD), 0);
     assert_eq!(ap.depth(CONTEXT_CB), 0);
     assert_eq!(ap.asc.iomfb().unwrap().depth(), 0);

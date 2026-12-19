@@ -1230,7 +1230,15 @@ impl Iomfb {
             return (output, pending);
         };
         match call {
-            Call::StartSignal => pending = self.boot_callbacks(),
+            Call::StartSignal => {
+                pending = self.boot_callbacks();
+                // Not zero: the 13.5 driver takes a zero for a start that
+                // failed, makes one more call and takes its driver off the
+                // display, so that no framebuffer service is left (card
+                // #2821, stop D12, mark TR). No text gives the value of a
+                // real firmware. Linux's `dcp_started` reads none.
+                put(&mut output, 0, &1u32.to_le_bytes());
+            }
             // A bool (T2). The 13.5 driver stops its start on a false: its
             // log says that late_init failed, and it leaves the display
             // with no framebuffer service (card #2821, stop D12, mark TR).

@@ -374,7 +374,7 @@ fn linux_answers_every_callback_of_the_full_list() {
     let mut ap = Ap::leading(true, &FULL);
     ap.set_shmem();
     let (boot, out) = run(&mut ap, "A401", &[], 4);
-    assert_eq!(out, vec![0; 4]);
+    assert_eq!(out, 1u32.to_le_bytes());
     assert_eq!(tags(&boot), full_boot());
     has_t2s_lengths(&boot);
     assert_eq!(ap.depth(CONTEXT_CMD), 0);
@@ -629,7 +629,7 @@ fn the_second_dcp_leads_with_the_services_and_the_boot_alone() {
     let mut ap = Ap::leading(false, &FULL);
     ap.set_shmem();
     let (boot, out) = run(&mut ap, "A401", &[], 4);
-    assert_eq!(out, vec![0; 4]);
+    assert_eq!(out, 1u32.to_le_bytes());
     assert_eq!(
         tags(&boot),
         [
@@ -798,4 +798,26 @@ fn the_callbacks_of_an_event_follow_the_ack_one_at_a_time() {
     assert_eq!(poll(&mut ap.asc), vec![]);
     ap.asc.tick(10 * FRAME);
     assert_eq!(poll(&mut ap.asc), vec![]);
+}
+
+/// Stop D12 of card #2821: the 13.5 driver takes a zero from `A401`
+/// start_signal for a start that failed. It then makes one more call,
+/// takes its driver off the display, and no framebuffer service is left
+/// for a client (the kernel's registry, read on helios). T2 gives the
+/// output as a number of four bytes and no text gives its value, so the 1
+/// is ours (mark TR for "not zero"). On the DCP with a display and on the
+/// one without, after every callback of the list.
+#[test]
+fn start_signal_answers_that_the_start_worked() {
+    for display in [true, false] {
+        let mut ap = Ap::leading(display, &FULL);
+        ap.set_shmem();
+        let (_, out) = run(&mut ap, "A401", &[], 4);
+        assert_eq!(out, 1u32.to_le_bytes(), "display {display}");
+    }
+    // The default list, as Linux boots it.
+    let mut ap = Ap::new();
+    ap.set_shmem();
+    let (_, out) = run(&mut ap, "A401", &[], 4);
+    assert_eq!(out, 1u32.to_le_bytes());
 }
