@@ -25,7 +25,7 @@ use super::disk::{
 };
 use super::files::{FileSpec, XattrSpec};
 use super::gpt::{self, APFS_TYPE, DiskSpec};
-use super::{ContainerSpec, Image, VolumeSpec, reseal, write};
+use super::{ContainerSpec, Image, VolumeSpec, added, reseal, write};
 
 const BS: u32 = 4096;
 const TIME: u64 = 1_700_000_000_000_000_000;
@@ -137,6 +137,27 @@ const STAND_INS: [(&[u8], &[u8]); 2] = [
     (b"com.apple.ResourceForX", b"com.apple.ResourceFork"),
 ];
 
+/// The writer writes no attribute of a compressed file (O47): a test
+/// writes them under stand-in names of the same length and order, and
+/// this gives the records of `container` their names, each changed block
+/// with its checksum made again.
+fn name_attributes(container: &mut Image) {
+    for piece in container.pieces.values_mut() {
+        for block in piece.chunks_mut(BS as usize) {
+            let mut changed = false;
+            for (stand_in, name) in STAND_INS {
+                while let Some(at) = block.windows(stand_in.len()).position(|w| w == stand_in) {
+                    block[at..at + name.len()].copy_from_slice(name);
+                    changed = true;
+                }
+            }
+            if changed {
+                super::super::object::seal_checksum(block);
+            }
+        }
+    }
+}
+
 /// [`os_image`] with the files `extra` on its system volume.
 fn os_image_with(extra: Vec<FileSpec>) -> Image {
     let mut files = vec![
@@ -161,24 +182,7 @@ fn os_image_with(extra: Vec<FileSpec>) -> Image {
         time: TIME,
     })
     .unwrap();
-    // The writer writes no attribute of a compressed file (O47): the test
-    // writes them under stand-in names of the same length and order, and
-    // gives the records their names here, each changed block with its
-    // checksum made again.
-    for piece in container.pieces.values_mut() {
-        for block in piece.chunks_mut(BS as usize) {
-            let mut changed = false;
-            for (stand_in, name) in STAND_INS {
-                while let Some(at) = block.windows(stand_in.len()).position(|w| w == stand_in) {
-                    block[at..at + name.len()].copy_from_slice(name);
-                    changed = true;
-                }
-            }
-            if changed {
-                super::super::object::seal_checksum(block);
-            }
-        }
-    }
+    name_attributes(&mut container);
     let (disk, _) = gpt::compose(
         &DiskSpec {
             sector: 512,
@@ -200,6 +204,7 @@ fn inputs<'a>(container: &'a dyn Source, agent: &'a [u8]) -> Inputs<'a> {
         firmlinks: None,
         boot_objects: objects(),
         agent,
+        cryptex: None,
         size: DISK,
         uuids: uuids(),
         time: TIME,
@@ -714,4 +719,265 @@ fn a_compressed_file_of_the_users_volume_is_written_as_plain_data() {
     // plain files' alone, fewer than the fork has.
     let kept: u64 = d.system.kept.iter().map(|r| r.1).sum();
     assert!(kept < 150_000 / u64::from(BS), "{kept} blocks kept");
+}
+
+/// A resource fork of kind 14 that holds `plain`: the table of offsets,
+/// then each chunk of 64 KiB as an LZBITMAP stream, but the second, which
+/// is stored behind a byte whose low four bits are set (FB14).
+fn lzbitmap_fork(plain: &[u8]) -> Vec<u8> {
+    use super::super::super::lzbitmap::testing::encode;
+    let chunks: Vec<Vec<u8>> = plain
+        .chunks(64 << 10)
+        .enumerate()
+        .map(|(i, c)| {
+            if i == 1 {
+                let mut stored = vec![0x0f];
+                stored.extend(c);
+                stored
+            } else {
+                encode(c)
+            }
+        })
+        .collect();
+    let mut at = 4 * (chunks.len() as u32 + 1);
+    let mut fork = Vec::new();
+    for c in &chunks {
+        fork.extend(at.to_le_bytes());
+        at += c.len() as u32;
+    }
+    fork.extend(at.to_le_bytes());
+    for c in &chunks {
+        fork.extend(c);
+    }
+    fork
+}
+
+/// A made-up OS cryptex (card MC12e, stop S13): a container of one sealed
+/// volume whose `System/Library/dyld` holds `files`, and a file beside the
+/// directory that the composer leaves.
+fn cryptex_image(files: &[(&str, Vec<u8>)]) -> Image {
+    cryptex_image_with(files, &[])
+}
+
+/// [`cryptex_image`] with the files `packed` in the cache directory too,
+/// each compressed as the real cryptex holds its cache (card MC12e,
+/// measured: the decmpfs attribute of kind 14, the data in the resource
+/// fork as LZBITMAP chunks).
+fn cryptex_image_with(files: &[(&str, Vec<u8>)], packed: &[(&str, Vec<u8>)]) -> Image {
+    let mut specs = vec![
+        FileSpec::dir("System"),
+        FileSpec::dir("System/Library"),
+        FileSpec::dir("System/Library/dyld"),
+        FileSpec::with_data("System/Library/other.bin", b"not a file of the cache"),
+    ];
+    for (name, data) in files {
+        specs.push(FileSpec {
+            mode: 0o444,
+            owner: 0,
+            group: 80,
+            ..FileSpec::with_data(&format!("{}/{name}", added::CACHE_DIR), data)
+        });
+    }
+    // A directory in the cache directory, which is no file of the cache,
+    // and a file of no data, which is left out by name.
+    specs.push(FileSpec::dir("System/Library/dyld/a-directory"));
+    specs.push(FileSpec::file("System/Library/dyld/made-up_cache.empty"));
+    // A file compressed in a kind the composer does not read, which is
+    // left out by name and kind.
+    specs.push(FileSpec {
+        xattrs: vec![XattrSpec::new("com.apple.decmpfX", &decmpfs(99, 9))],
+        ..FileSpec::file("System/Library/dyld/made-up_cache.unread")
+    });
+    for (name, data) in packed {
+        specs.push(FileSpec {
+            mode: 0o444,
+            group: 80,
+            xattrs: vec![
+                XattrSpec::new("com.apple.decmpfX", &decmpfs(14, data.len())),
+                XattrSpec::new("com.apple.ResourceForX", &lzbitmap_fork(data)),
+            ],
+            ..FileSpec::file(&format!("{}/{name}", added::CACHE_DIR))
+        });
+    }
+    let mut container = write(&ContainerSpec {
+        block_size: BS,
+        block_count: (48 << 20) / u64::from(BS),
+        uuid: *b"made-up-cryptex!",
+        volumes: vec![VolumeSpec {
+            files: specs,
+            seal: Some(super::volume::Seal::sha256()),
+            ..VolumeSpec::new("made-up cryptex", 0, [9; 16])
+        }],
+        time: TIME,
+    })
+    .unwrap();
+    name_attributes(&mut container);
+    container
+}
+
+/// The dyld shared cache of the OS cryptex on the system volume (card
+/// MC12e, stop S13): the system volume of the composed disk gains each
+/// regular file of the cryptex's `System/Library/dyld` in its own
+/// `System/Library/dyld`, a directory it did not have, with the bytes, the
+/// permission bits, the owner and the group of the cryptex's file; the
+/// seal covers them (the checker judges their file data hashes), through
+/// the composer and from the written file alike. One file is compressed
+/// in the cryptex and plain on the system volume, one is longer than a
+/// piece the composer reads at once, one ends inside a block.
+#[test]
+fn the_system_volume_gains_the_shared_cache_of_the_cryptex() {
+    let cache = [
+        // 150,000 bytes that repeat every 300: its LZBITMAP chunks are
+        // shorter than the plain data.
+        ("made-up_cache_arm64e", bytes("cache", 300).repeat(500)),
+        (
+            "made-up_cache_arm64e.01",
+            bytes("subcache", (added::PIECE + 3 * u64::from(BS)) as usize),
+        ),
+        ("made-up_cache_arm64e.symbols", bytes("symbols", 5_000)),
+    ];
+    // The first is compressed in the cryptex, as the real cache files
+    // are; the others are plain data there.
+    let cryptex = cryptex_image_with(&cache[1..], &cache[..1]);
+    let os = os_image();
+    let user = user_container(&os).unwrap();
+    let agent = agent();
+    let files = files();
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let mut i = inputs(&user, &agent);
+    i.cryptex = Some(&cryptex);
+    let d = compose(&i, &mut read).unwrap();
+    let names: Vec<(String, u64)> = cache
+        .iter()
+        .map(|(n, data)| (n.to_string(), data.len() as u64))
+        .collect();
+    assert_eq!(d.system.cache, names);
+    assert_eq!(
+        d.system.cache_left_out,
+        [
+            "made-up_cache.empty (no data)",
+            "made-up_cache.unread (decmpfs kind 99)"
+        ]
+    );
+    let file = tempfile::tempfile().unwrap();
+    d.write_to(&file).unwrap();
+    reads_back(&d, &d, &user, &agent);
+    reads_back(&file, &d, &user, &agent);
+
+    for disk in [&d as &dyn Source, &file] {
+        let part = partition(disk, d.offset);
+        let c = Container::open(&part).unwrap();
+        let vols = volumes(&c);
+        let sys = by_role(&vols, APFS_VOL_ROLE_SYSTEM);
+        let dir = sys.lookup(&c, added::CACHE_DIR).unwrap();
+        let listed: Vec<String> = sys
+            .entries(&c, dir)
+            .unwrap()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        let mut want: Vec<String> = cache.iter().map(|(n, _)| n.to_string()).collect();
+        want.sort();
+        let mut got = listed.clone();
+        got.sort();
+        assert_eq!(got, want, "the files of the cache and nothing else");
+        let inode = sys.inode(&c, dir).unwrap();
+        assert_eq!(inode.mode & S_IFMT, S_IFDIR);
+        assert_eq!(inode.nchildren_or_nlink, cache.len() as i32);
+        for (name, data) in &cache {
+            let id = sys.child(&c, dir, name).unwrap();
+            assert!(sys.read_file(&c, id).unwrap() == *data, "{name} differs");
+            let inode = sys.inode(&c, id).unwrap();
+            assert_eq!(inode.mode, rvolume::S_IFREG | 0o444, "{name}");
+            assert_eq!(inode.nchildren_or_nlink, 1, "{name}");
+            let value = &sys.records_of(&c, id, rvolume::APFS_TYPE_INODE).unwrap()[0];
+            let value = value.value.as_ref().unwrap();
+            // The owner and the group of the cryptex's file (page 75).
+            assert_eq!(&value[72..80], [0, 0, 0, 0, 80, 0, 0, 0], "{name}");
+        }
+        // The directory above counts the new one, and its own file stays.
+        let lib = sys.lookup(&c, "System/Library").unwrap();
+        assert_eq!(sys.inode(&c, lib).unwrap().nchildren_or_nlink, 2);
+        let id = sys.lookup(&c, SYSTEM_FILE).unwrap();
+        assert_eq!(sys.read_file(&c, id).unwrap(), SYSTEM_TEXT);
+    }
+    authenticates(&partition(&d, d.offset), &d);
+
+    // A changed byte of a cache file on the written disk is refused by
+    // the seal: the composer hashed the data it wrote.
+    let part = partition(&file, d.offset);
+    let c = Container::open(&part).unwrap();
+    let vols = volumes(&c);
+    let sys = by_role(&vols, APFS_VOL_ROLE_SYSTEM);
+    let id = sys
+        .lookup(&c, &format!("{}/{}", added::CACHE_DIR, cache[1].0))
+        .unwrap();
+    let private = sys.inode(&c, id).unwrap().private_id;
+    let block = sys.extents(&c, private).unwrap()[0].2;
+    use std::os::unix::fs::FileExt;
+    let at = d.offset + block * u64::from(BS) + 17;
+    let mut b = [0u8; 1];
+    file.read_exact_at(&mut b, at).unwrap();
+    file.write_all_at(&[b[0] ^ 1], at).unwrap();
+    let report = check::check(&partition(&file, d.offset));
+    assert!(report.names().contains(&"file-data-hash"), "{report}");
+}
+
+/// What the composer refuses of a cryptex, each by name: a container whose
+/// volume has no cache directory or no file in it, one with two volumes,
+/// and a cache file that the system volume holds already.
+#[test]
+fn a_cryptex_the_composer_cannot_take_the_cache_from_is_refused_by_name() {
+    let os = os_image();
+    let user = user_container(&os).unwrap();
+    let agent = agent();
+    let files = files();
+    let try_with = |os: &dyn Source, cryptex: &dyn Source| {
+        let mut read = |n: &str| Ok(files.get(n).cloned());
+        let mut i = inputs(os, &agent);
+        i.cryptex = Some(cryptex);
+        compose(&i, &mut read).err().unwrap()
+    };
+
+    // No file in the directory.
+    let err = try_with(&user, &cryptex_image(&[]));
+    assert!(
+        err.contains("no file in System/Library/dyld that the composer reads")
+            && err.contains("made-up_cache.unread (decmpfs kind 99)"),
+        "{err}"
+    );
+
+    // No such directory: the made-up system image is a container too.
+    let err = try_with(&user, &user);
+    assert!(err.contains("no directory System/Library/dyld"), "{err}");
+
+    // Two volumes.
+    let two = write(&ContainerSpec {
+        block_size: BS,
+        block_count: ((1 << 30) + (1 << 20)) / u64::from(BS),
+        uuid: *b"made-up-cryptex2",
+        volumes: vec![
+            VolumeSpec::new("one", 0, [9; 16]),
+            VolumeSpec::new("two", 0, [10; 16]),
+        ],
+        time: TIME,
+    })
+    .unwrap();
+    let err = try_with(&user, &two);
+    assert!(err.contains("has 2 volumes"), "{err}");
+
+    // The system volume holds a file of that name already.
+    let os = os_image_with(vec![
+        FileSpec::dir("System/Library/dyld"),
+        FileSpec::with_data("System/Library/dyld/made-up_cache", b"the volume's own"),
+    ]);
+    let user = user_container(&os).unwrap();
+    let err = try_with(
+        &user,
+        &cryptex_image(&[("made-up_cache", bytes("c", 9_000))]),
+    );
+    assert!(
+        err.contains("System/Library/dyld/made-up_cache is on the volume already"),
+        "{err}"
+    );
 }

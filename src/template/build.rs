@@ -2899,6 +2899,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
                 &image,
                 &set,
                 OS_MEMBER,
+                None,
                 &agent,
                 def.disk.unwrap(),
                 work,
