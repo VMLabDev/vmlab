@@ -363,7 +363,8 @@ fn the_conversation_of_the_13_5_kernel_ends_in_the_seps_system() {
 /// control endpoint that it is up, unasked and once. The type is the one
 /// that the sweep against the 13.5 kernel found (0xd, with tag, parameter
 /// and data 0), and it is the last message of the boot. A message of the
-/// kernel on the control endpoint gets no second one.
+/// kernel on the control endpoint gets no second one. The two pages are
+/// made up.
 #[test]
 fn after_the_discovery_the_control_endpoint_says_that_the_system_is_up() {
     assert_eq!((CONTROL_ENDPOINT, CONTROL_ALIVE), (0x00, 0xd));
@@ -374,10 +375,10 @@ fn after_the_discovery_the_control_endpoint_says_that_the_system_is_up() {
     let before = [
         exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_GET_STATUS, 0, 0)),
         exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_BOOT_TZ0, 0, 0)),
-        exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4, 0, 4)),
+        exchange(&mut sep, message(ROM_ENDPOINT, 0, ROM_BOOT_IMG4, 0, 7)),
     ];
     assert!(before.iter().flatten().all(|m| *m != alive()));
-    let replies = exchange(&mut sep, message(SHMEM_ENDPOINT, 1, SHMEM_SET_13, 0, 0x600));
+    let replies = exchange(&mut sep, message(SHMEM_ENDPOINT, 1, SHMEM_SET_13, 0, 0x123));
     assert_eq!(sep.boot().stage, Stage::System);
     assert_eq!(replies.iter().filter(|m| **m == alive()).count(), 1);
     assert_eq!(replies.last(), Some(&alive()));

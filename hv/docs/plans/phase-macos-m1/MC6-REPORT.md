@@ -10798,9 +10798,9 @@ from the SEP's side at given times.
   the eight messages that wait (the answer and seven names) and then
   no register of the block until its panic (MC12j F14). In the runs of
   this card it sent nothing in up to 184 s after the alive message.
-- F2. **The two pages of the boot.** Boot IMG4 carries the page 0x4 and
-  the shared memory message the page 0x600, both bus addresses of the
-  SEP's DART in units of 4096 bytes. The kernel sets stream 0 of
+- F2. **The two pages of the boot.** Boot IMG4 and the shared memory
+  message each carry a page number, both bus addresses of the SEP's
+  DART below 8 MiB, in units of 4096 bytes. The kernel sets stream 0 of
   `dart-sep` to translate, gives it a table, sets stream 15 to bypass,
   and never writes the register that enables streams. The model's DART
   therefore translates nothing for the SEP. With stream 0 enabled from
