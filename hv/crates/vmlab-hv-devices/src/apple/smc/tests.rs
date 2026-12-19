@@ -196,6 +196,109 @@ fn linux_boots_the_smc_from_its_wake_and_reads_the_key_count() {
     assert_eq!(rig.read_key(b"NTAP", 1).unwrap(), vec![1]);
 }
 
+/// MC7c (card #2789): the SMC under the client of the 13.5 kernel, in the
+/// order of the trace of that kernel on this model (run `a1`: kinds,
+/// endpoints and key names, each number a number of the protocol as
+/// Linux names it). The client starts the system endpoints before it
+/// answers the first page of the endpoint map, sends a buffer request of
+/// the SMC back as it got it, acknowledges the system log, and starts
+/// endpoint 0x20 last. Then the keys: the info of a key that the SMC of a
+/// Mac mini lacks gets the error with the id (K2), the info of `MBSE` is
+/// there, and the restart is `rest` and then `phra`.
+#[test]
+fn the_client_of_macos_boots_the_smc_and_restarts_the_machine() {
+    let mut rig = rig();
+    let hello = rig.mgmt(MGMT_SET_IOP_PWR_STATE, u64::from(PWR_INIT));
+    assert_eq!(kind(hello[0].1), MGMT_HELLO);
+    let page = rig.mgmt(MGMT_HELLO_REPLY, 12 | (12 << 16));
+    assert_eq!(
+        page,
+        vec![(EP_MGMT, with_kind(MGMT_EPMAP, 0x16))],
+        "the first page: endpoints 1, 2 and 4, and more to come"
+    );
+    // The system endpoints start before the page is answered.
+    let mut crashlog = Vec::new();
+    for ep in [EP_CRASHLOG, EP_SYSLOG, EP_IOREPORT] {
+        let got = rig.mgmt(MGMT_STARTEP, (u64::from(ep) << 32) | STARTEP_FLAG);
+        assert_eq!(got[0].0, ep, "a buffer request on the endpoint");
+        assert_eq!(kind(got[0].1), BUFFER_REQUEST);
+        if ep == EP_CRASHLOG {
+            crashlog = got;
+        }
+    }
+    let page = rig.mgmt(MGMT_EPMAP, EPMAP_MORE);
+    assert_eq!(
+        page,
+        vec![(EP_MGMT, with_kind(MGMT_EPMAP, (1 << 32) | EPMAP_LAST | 1))],
+        "the second page: endpoint 0x20, the last"
+    );
+    let on = rig.mgmt(MGMT_EPMAP, (1 << 32) | EPMAP_LAST);
+    assert_eq!(
+        on,
+        vec![(
+            EP_MGMT,
+            with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON))
+        )]
+    );
+    // The buffer request comes back as it was sent: the SMC's own place
+    // in SRAM is taken.
+    rig.send(EP_CRASHLOG, crashlog[0].1);
+    assert!(rig.poll().is_empty());
+    let on = rig.mgmt(MGMT_SET_AP_PWR_STATE, u64::from(PWR_ON));
+    assert_eq!(on.len(), 2, "a system log entry and the acknowledgement");
+    let entry = on.iter().find(|(ep, _)| *ep == EP_SYSLOG).unwrap().1;
+    rig.send(EP_SYSLOG, entry);
+    assert!(rig.poll().is_empty());
+    assert!(
+        rig.mgmt(MGMT_STARTEP, (u64::from(ENDPOINT) << 32) | STARTEP_FLAG)
+            .is_empty()
+    );
+    rig.send(ENDPOINT, u64::from(MSG_INITIALIZE));
+    assert_eq!(rig.poll(), vec![(ENDPOINT, SRAM + SHMEM)]);
+
+    // Keys of a battery and of a lid, which a Mac mini has not: the error,
+    // with the id of the message (`command` checks it).
+    for name in [b"B0AV", b"CHCC", b"bHLD", b"mTPL"] {
+        let (result, size, data) = rig.command(MSG_GET_KEY_INFO, key(name), 0, 0);
+        assert_eq!((result, size, data), (RESULT_ERROR, 0, 0), "{name:?}");
+    }
+    assert_eq!(rig.read_key(b"Tp2z", 8), Err(RESULT_ERROR));
+    assert_eq!(rig.write_key(b"tGMD", &[0; 4]), RESULT_ERROR);
+    assert_eq!(rig.write_key(b"NTAP", &[1]), 0);
+    // The commands of a GPIO key that the client sends and the SMC does
+    // not act on. The read of the interrupt mode fails on an output, as
+    // gpio-macsmc's get_direction reads a failure. The write of command 0
+    // (`CMD_ACTION`, which no open driver sends) with a field in bits
+    // 23:16 (a value of ours here) and the interrupt enable of an output
+    // are refused (KX1's third answer).
+    assert_eq!(rig.rw_key(b"gP08", 6 << 24), Err(RESULT_ERROR));
+    assert_eq!(
+        rig.write_key(b"gP0d", &((1 << 16) | 1u32).to_le_bytes()),
+        RESULT_ERROR
+    );
+    assert_eq!(
+        rig.write_key(b"gP08", &((4 << 24) | 1u32).to_le_bytes()),
+        RESULT_ERROR
+    );
+    assert_eq!(rig.rw_key(b"gPfa", 6 << 24), Err(RESULT_ERROR));
+
+    // The PMU driver of the SMC asks for the info of `MBSE` when it
+    // starts, and the restart routine that it registers writes the
+    // warning and then the action.
+    let (result, ..) = rig.command(MSG_GET_KEY_INFO, key(b"MBSE"), 0, 0);
+    assert_eq!(result, 0);
+    let info = rig.sram.read(SHMEM, 6);
+    assert_eq!(info[0], 4);
+    assert_eq!(info[5] & WRITABLE, WRITABLE);
+    assert_eq!(rig.mbse(b"rest"), 0);
+    assert_eq!(rig.asc.smc_function().unwrap().take_action(), None);
+    assert_eq!(rig.mbse(b"phra"), 0);
+    assert_eq!(
+        rig.asc.smc_function().unwrap().take_action(),
+        Some(Action::Reset)
+    );
+}
+
 #[test]
 fn the_keys_come_by_index_in_the_order_of_their_numbers() {
     let mut rig = rig();
