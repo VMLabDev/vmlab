@@ -8424,3 +8424,209 @@ host with a load of 19. MC12d measured 201 s.
   `check_agent`, the same that `scripts/macho_signature.py` uses.
 - Our own code: `src/agent_asset.rs`, `guest/build-agent.sh`,
   `src/template/bootstrap/macos-install.sh`.
+
+# MC12e: the OS cryptex (S13) passed by the shared cache on the sealed system volume (O3), launchd runs from the composed root, and the chain to S16: the data protection of the SEP (card #2793)
+
+Card #2793, 2026-12-19. Base: `next` at `b05f2dcae` (MC12d and MC14a
+merged). Work folder on helios: `b2793`. Two workers: the first measured
+S13, built S13a, D3 and S14 and found S15; the second built D4 (S15),
+measured S16 and wrote this section. By V6 and MD10 this section holds
+names, counts, sizes, roles and offsets only. The console has no kernel
+time on these lines, so the times are host seconds from the start of a
+run. No Apple binary was read or patched, and no setting turns a check
+of the guest off (ST5).
+
+## The result in short
+
+- **S13 is passed on the real build, by O3** (run c0): the composer puts
+  the dyld shared cache files of the OS cryptex into
+  `System/Library/dyld` of the system volume it seals again (design D3).
+  The loader of the first process finds them there, and **launchd runs
+  from the composed root**. No ST3: on this path nothing asks for a
+  manifest signed for the machine.
+- S13a (the Preboot directory not found), S14 (the boot task fsck fails)
+  and S15 (no xART volume) are fixed, one commit and a test each.
+- **The chain stops at S16**: the boot task of data protection fails
+  because the SEP holds the state it needs. That is the SEP (B5, EM4,
+  DP2), not an Apple signature. The model has no SEP service (Q14 = O1),
+  and E4 leaves EO1 and EO2 to the operator. Q1 below.
+- The agent (MS5) was not reached: launchd panics at S16 before the
+  launch daemons.
+
+## Measured for S13
+
+- **The open sources (T3: XNU 8796.141.3, dyld 1066.10).** The open
+  kernel grafts no cryptex at boot. The dynamic loader of the first
+  process asks for it: in pid 1 it calls `ignite()` of libignition
+  (closed, linked into dyld), which returns a cache directory and the
+  cryptex root. The kernel side is the `graftdmg` call, then
+  `FSIOC_GRAFT_FS` of the APFS driver with a manifest and a payload file
+  (`vfs_syscalls.c`). When `ignite()` returns no cache and an error that
+  does not halt, dyld goes on to the system cache directory
+  `/System/Library/dyld/` (`DyldProcessConfig.cpp`). The kernel maps a
+  cache file there when its code directory hash is in a trust cache of
+  the static or boot cryptex kind, or else when root owns it and it has
+  the restricted flag (`vm_unix.c`).
+- **The boot (run m0, the build of MC12d).** libignition mounts the
+  Preboot volume itself and fails to open the directory of the group
+  with error 2. The name it asks for is the identifier of the system
+  volume (equality only). That was S13a. With S13a (run g0) the next
+  stage of libignition looks for the cryptex files in that directory,
+  ends with error 8, and dyld disables ignition and goes on to the
+  system cache directory: the non-halting path of the source.
+- **The OS cryptex member (names, sizes, flags).** A raw APFS container
+  of 4,431,282,176 bytes (no UDIF, no GPT), with one sealed volume,
+  case-insensitive. Its cache directory holds 14 files, 10,832,939,686
+  bytes decoded. Each is compressed (decmpfs kind 14, LZBITMAP, its data
+  in the resource fork), owner 0, group 80, with the restricted flag.
+  So an Apple-sealed volume holds compressed files, which D2 of MC12d
+  had assumed it did not.
+
+## The options weighed (S13)
+
+| Code | Option | What was measured | Outcome |
+|---|---|---|---|
+| O1 | the cryptex composed by us with its own root hash and trust cache | the graft is asked for from user space, by a closed library, with a manifest whose check is not in the open source | not built: O3 needs neither the graft nor a manifest |
+| O2 | a Permissive policy signed by the SEP stand-in (Q38 = O1) | the graft is never reached: libignition stops on the missing files before any policy is read | not built |
+| O3 | the cache where dyld also looks | the path exists in dyld 1066.10 and the kernel maps a root-owned, restricted file there | **built (D3), S13 passed** |
+
+## The designs
+
+- **D3 (S13).** The composer reads the cache directory of the OS cryptex
+  (`disk::Inputs::cryptex`), decodes each file through our LZBITMAP
+  decoder (`apple::lzbitmap`, decmpfs kinds 13 and 14), and writes it as
+  plain data into `System/Library/dyld` of the system volume it seals,
+  with the owner, group, mode and flags of the cryptex's file less the
+  compressed flag. The seal covers the new files. The template build
+  takes the cryptex member out of the restore image into the work
+  directory and removes it after the compose. The disk's default size is
+  40 GiB (`template::macos::DEFAULT_DISK`).
+- **D4 (S15).** The composer adds a second GPT partition after the main
+  one, of the iSC type, named `iBootSystemContainer`, 1 GiB and 1 MiB,
+  with an APFS container of three empty volumes: `iSCPreboot` (Preboot
+  role), `xART` (role 0x100) and `Hardware` (role 0x140), as on the disk
+  of an Apple silicon Mac (the Asahi Linux documentation of the
+  partition layout). The boot stage still takes the one partition of
+  the APFS type.
+
+## The stops
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S13a | libignition does not find the Preboot directory of the group | user space, the loader of pid 1 (run m0) | not read | **fixed**: with no group, the directory is named by the system volume's identifier |
+| S13 | the system library is not loaded, the init process fails | the loader of pid 1 (runs m0, g0) | about 14 s | **passed** by D3 (run c0) |
+| S14 | the boot task fsck (pid 2) exits 3, the kernel panics | launchd's first boot task (run c0) | 16.7 s | **fixed**: every volume gets the first document identifier as its next one (run c1) |
+| S15 | the boot task mount-phase-1 exits 74: no iSC container with an xART volume | launchd (run c1) | 51.5 s | **fixed** by D4 (run d0) |
+| S16 | the boot task data-protection (`seputil`, pid 5) exits 2: no gigalocker file on the xART volume | launchd (runs d0, d1) | 17.7 s | **open**: Q1 |
+
+- **S16, measured.** After D4 the mount task mounts the three volumes of
+  the iSC container, `xART` at `/System/Volumes/xarts`. Then the boot
+  task of data protection looks for a gigalocker file there, named by a
+  UUID with the suffix `.gl`, does not find it, and exits 2. The kernel
+  panics on the failed boot task.
+- The UUID (equality and structure only): the same in two boots (d0,
+  d1); a version-5 UUID (name-based); equal to no partition GUID,
+  container UUID, volume UUID or group UUID of the disk; absent from the
+  disk in every form (text, raw, UTF-16) and from every file of the boot
+  set and the run. So the guest derives it from inputs that do not
+  change between boots, and the composer cannot take it from the image.
+- **A scratch run (e1, not committed).** The iSC container with a file
+  of that name, 4096 zero bytes, put into a copy of the disk: the task
+  finds the file, an assertion in it fails, and it exits 17. In both
+  cases the SEP device logged no message but the boot ROM's one (the
+  HMAC invalidation): the task fails before it reaches the mailbox. The
+  console shows the SEP key store driver started, the SEP manager
+  registered, and the class of the SEP's anti-replay service not found.
+  The gigalocker is the SEP's own state for anti-replay. A real Mac's
+  installer makes it with the SEP. The model runs no SEP firmware (KX2),
+  so nothing can make it or read it.
+- Seen and left, not fatal: the kernel notes that the allocation count
+  of the empty volumes (the VM volume and the three of the iSC
+  container) differs from its own count, and that a checkpoint of the
+  iSC container and of the main one has more data blocks than it
+  expects (4 against 2).
+
+## The tests
+
+- `lzbitmap` tests: a stream written by hand decodes, the encoder's
+  streams decode to their input, a new period is read from the first
+  area, and a broken stream never panics.
+- `disk_tests`: the system volume gains the shared cache of the cryptex
+  (D3), a cryptex the composer cannot take the cache from is refused by
+  name, the Preboot directory is named by the system volume's identifier
+  with no group (S13a), every volume's next document identifier is at
+  least the first one (S14), and the disk has the iSC container with its
+  three volumes of the right roles, which the checker accepts (S15).
+- `tests` (the writer): the next document identifier of a written
+  volume is the first one (S14).
+- `template::macos::tests`: the build puts the shared cache of the
+  cryptex member on the system volume, and a missing member is refused
+  by name.
+- On the real image (helios, `VMLAB_MACOS_COMPOSE_WORK`, the agent built
+  by `guest/build-agent.sh macos-aarch64`): the disk with D3 and D4
+  composes in 368 s, 14 cache files, and the checker accepts it with 0
+  violations. The agent on the disk is 704,272 bytes, mode 0755,
+  root:wheel.
+
+## The runs
+
+| Run | Disk | End |
+|---|---|---|
+| m0 | the committed build of MC12d | S13a, then S13 |
+| g0 | m0 with S13a | ignition disabled (error 8), S13 |
+| c0 | S13a and D3 | **launchd runs from the composed root**, S14 |
+| c1 | c0 with S14 | the boot tasks fsck and the first mounts pass, S15 |
+| d0, d1 | c1 with D4 and the built agent (compose-d) | the iSC volumes mount, S16 at 17.7 s |
+| e0 | scratch: d0 with a gigalocker file | invalid: the scratch container was written at a wrong offset |
+| e1 | scratch: the same, at the right offset | the file is found, the task exits 17, S16 |
+
+## Questions for the operator (MC12e)
+
+- **Q1 (S16, the SEP, DP2).** The boot task of data protection needs
+  the SEP's anti-replay state, a gigalocker that the SEP makes and
+  reads. The model has the SEP device of Q14 = O1, which answers one
+  boot ROM request and nothing else. The options:
+  - **O1.** EO2 of the design: a SEP model that serves the key store and
+    the anti-replay service. Its protocol is in no open text. It could
+    be learned only from a trace of a real SEP (MQ9, MD4) or a
+    disassembly (MD3: no). Size XL, and the outcome is uncertain.
+  - **O2.** Decide that the model is a machine with no SEP (EO1) and say
+    what changes in the tree for it (E5 keeps the node today). Whether
+    13.5 then skips data protection or fails earlier is not measured.
+  - **O3.** Stop the macOS M1 chain at S16, with launchd running from
+    the composed root as its result.
+
+  Recommendation: O2 as a measurement first, one card, because it is
+  cheap and tells whether 13.5 has a path with no SEP at all. O1 only
+  if O2 fails and a trace of a real SEP is allowed.
+- **Q2.** The disk is 40 GiB by default now (the cache needs about 11
+  GB more on the system volume). Confirm the size, or name another.
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 (run by the first
+  worker). After: see the card's result.
+- The composed disks, the OS cryptex image, the boot set and the runs
+  stayed in `b2793` on helios. The cryptex image is removed after each
+  compose. No byte, hash or value of an Apple file is in a commit: the
+  tests use made-up containers and caches, and the UUID that names the
+  gigalocker file was compared on helios and never printed.
+- Slips, none in a commit: the second worker printed into the session a
+  window of the panic log of run d0 (about 120 lines) that held the
+  kernel's version lines and the list of loaded kernel extensions with
+  their versions, and one line of the SEP key store driver with its
+  build date. Narrower windows were used after.
+
+## Sources read (MC12e)
+
+- XNU 8796.141.3 (APSL, published): `bsd/vfs/vfs_syscalls.c` (the graft
+  call), `bsd/vm/vm_unix.c` (the shared region's check of a cache file).
+- dyld 1066.10 (APSL, published): `DyldProcessConfig.cpp` (the cache
+  directory, the handling of the `ignite()` errors).
+- linux-apfs-rw `compress.c` (GPL, read for the framing of decmpfs kinds
+  13 and 14 only, nothing copied).
+- The Asahi Linux documentation: the partition layout of an Apple
+  silicon disk (the iSC container, its volumes and its type).
+- Apple File System Reference (published): volume roles, the document
+  identifier.
+- Our model's logs and the guest's console.
