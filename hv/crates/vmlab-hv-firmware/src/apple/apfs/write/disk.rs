@@ -23,8 +23,9 @@
 //! ([`super::gpt`]) that the container fills; the container with its space
 //! manager, object maps and reaper ([`super`]); the user's system volume
 //! made again, sealed and with one snapshot, its records the user's and
-//! every block of its file data at its own address with its own bytes
-//! ([`super::reseal`]; card MC12d, #2787, stop S9); the data volume with
+//! every block of its file data at its own address with its own bytes,
+//! but a compressed file written as plain data
+//! ([`super::reseal`]; card MC12d, #2787, stops S9 and S11); the data volume with
 //! the firmlink targets, the agent and its launch description, the Preboot
 //! volume with the boot objects, and the empty VM volume
 //! ([`super::content`]).
@@ -416,8 +417,11 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         Some(list) => list.clone(),
         None => read_firmlinks(&c, system)?,
     };
-    // The system volume made again, sealed and with a snapshot (S9).
-    let remade = reseal::remake(&c, system)?;
+    // The system volume made again, sealed and with a snapshot (S9), its
+    // compressed files as plain data (S11).
+    let bs = c.block_size;
+    let room = gpt::room(SECTOR, inputs.size, bs)?;
+    let remade = reseal::remake(&c, system, room / u64::from(bs))?;
 
     // The data volume joins the group the user's superblock names, and no
     // other (O53); the Preboot volume's directory is named by that group,
@@ -441,8 +445,6 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
     )?;
     let vm = vm_volume(VM_NAME, inputs.uuids.vm);
 
-    let bs = c.block_size;
-    let room = gpt::room(SECTOR, inputs.size, bs)?;
     let system = System {
         name: remade.volume.name.clone(),
         uuid: remade.volume.uuid,
@@ -463,6 +465,10 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
         source: inputs.container,
         kept: system.kept.clone(),
         block_size: bs,
+        made: Some(Box::new(reseal::Decoded::new(
+            inputs.container,
+            remade.made,
+        )?)),
     };
     let (gpt, offset) = gpt::compose(
         &DiskSpec {

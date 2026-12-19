@@ -23,7 +23,7 @@ use super::disk::{
     BLOB_HEADER, BLOB_SLOT, DATA_SUFFIX, Disk, Inputs, PREBOOT_NAME, SECTOR, Uuids, VM_NAME,
     auth_blob, boot_volume, compose, root_hash_member, user_container,
 };
-use super::files::FileSpec;
+use super::files::{FileSpec, XattrSpec};
 use super::gpt::{self, APFS_TYPE, DiskSpec};
 use super::{ContainerSpec, Image, VolumeSpec, reseal, write};
 
@@ -129,19 +129,33 @@ fn uuids() -> Uuids {
 /// disk of 512-byte sectors whose one APFS partition holds a container of
 /// the system volume alone, not sealed, in no group, with its firmlinks.
 fn os_image() -> Image {
+    os_image_with(Vec::new())
+}
+
+/// The stand-in names of the two attributes of a compressed file, and
+/// their names.
+const STAND_INS: [(&[u8], &[u8]); 2] = [
+    (b"com.apple.decmpfX", b"com.apple.decmpfs"),
+    (b"com.apple.ResourceForX", b"com.apple.ResourceFork"),
+];
+
+/// [`os_image`] with the files `extra` on its system volume.
+fn os_image_with(extra: Vec<FileSpec>) -> Image {
+    let mut files = vec![
+        FileSpec::dir("System"),
+        FileSpec::dir("System/Library"),
+        FileSpec::with_data(SYSTEM_FILE, SYSTEM_TEXT),
+        FileSpec::dir("usr"),
+        FileSpec::dir("usr/share"),
+        FileSpec::with_data(FIRMLINKS_PATH, FIRMLINKS),
+    ];
+    files.extend(extra);
     let system = VolumeSpec {
         case_insensitive: true,
-        files: vec![
-            FileSpec::dir("System"),
-            FileSpec::dir("System/Library"),
-            FileSpec::with_data(SYSTEM_FILE, SYSTEM_TEXT),
-            FileSpec::dir("usr"),
-            FileSpec::dir("usr/share"),
-            FileSpec::with_data(FIRMLINKS_PATH, FIRMLINKS),
-        ],
+        files,
         ..VolumeSpec::new("Macintosh HD", APFS_VOL_ROLE_SYSTEM, [1; 16])
     };
-    let container = write(&ContainerSpec {
+    let mut container = write(&ContainerSpec {
         block_size: BS,
         block_count: (64 << 20) / u64::from(BS),
         uuid: *b"made-up-users-os",
@@ -149,6 +163,24 @@ fn os_image() -> Image {
         time: TIME,
     })
     .unwrap();
+    // The writer writes no attribute of a compressed file (O47): the test
+    // writes them under stand-in names of the same length and order, and
+    // gives the records their names here, each changed block with its
+    // checksum made again.
+    for piece in container.pieces.values_mut() {
+        for block in piece.chunks_mut(BS as usize) {
+            let mut changed = false;
+            for (stand_in, name) in STAND_INS {
+                while let Some(at) = block.windows(stand_in.len()).position(|w| w == stand_in) {
+                    block[at..at + name.len()].copy_from_slice(name);
+                    changed = true;
+                }
+            }
+            if changed {
+                super::super::object::seal_checksum(block);
+            }
+        }
+    }
     let (disk, _) = gpt::compose(
         &DiskSpec {
             sector: 512,
@@ -568,4 +600,114 @@ fn a_missing_input_is_refused_by_name() {
         err.contains("[nx-max-file-systems]") || err.contains("volumes"),
         "{err}"
     );
+}
+
+/// The header of a `com.apple.decmpfs` attribute (FB14).
+fn decmpfs(kind: u32, size: usize) -> Vec<u8> {
+    let mut h = b"fpmc".to_vec();
+    h.extend(kind.to_le_bytes());
+    h.extend((size as u64).to_le_bytes());
+    h
+}
+
+/// A resource fork of kind 8 that holds `plain` in stored chunks: the
+/// table of offsets, then each chunk behind the marker of a stored LZVN
+/// piece (FB14).
+fn stored_fork(plain: &[u8]) -> Vec<u8> {
+    let chunks: Vec<&[u8]> = plain.chunks(64 << 10).collect();
+    let mut at = 4 * (chunks.len() as u32 + 1);
+    let mut fork = Vec::new();
+    for c in &chunks {
+        fork.extend(at.to_le_bytes());
+        at += c.len() as u32 + 1;
+    }
+    fork.extend(at.to_le_bytes());
+    for c in &chunks {
+        fork.push(0x06);
+        fork.extend(*c);
+    }
+    fork
+}
+
+/// Card MC12d, stop S11: a sealed volume of Apple holds no compressed
+/// file, and the 13.5 driver does not read one there. So a compressed file
+/// of the user's volume is on the composed disk as plain data: the same
+/// bytes in a data stream of its own, no attribute, and an inode that
+/// says so; the checker accepts the disk, hashes of the new data
+/// included, read through the composer and from the written file alike.
+/// A file with its data in a resource fork stream of three chunks, a
+/// stored one of kind 9, and an empty one.
+#[test]
+fn a_compressed_file_of_the_users_volume_is_written_as_plain_data() {
+    let big = bytes("plain data", 150_000);
+    let small = b"twenty made-up bytes".to_vec();
+    let mut stored = decmpfs(9, small.len());
+    stored.push(0xcc);
+    stored.extend(&small);
+    let mut empty = decmpfs(9, 0);
+    empty.push(0xcc);
+    let packed = |path: &str, attrs: Vec<XattrSpec>| FileSpec {
+        xattrs: attrs,
+        ..FileSpec::file(path)
+    };
+    let os = os_image_with(vec![
+        packed(
+            "System/big.bin",
+            vec![
+                XattrSpec::new("com.apple.decmpfX", &decmpfs(8, big.len())),
+                XattrSpec::new("com.apple.ResourceForX", &stored_fork(&big)),
+                XattrSpec::new("made.up", b"an attribute that stays"),
+            ],
+        ),
+        packed(
+            "System/small.txt",
+            vec![XattrSpec::new("com.apple.decmpfX", &stored)],
+        ),
+        packed(
+            "System/empty",
+            vec![XattrSpec::new("com.apple.decmpfX", &empty)],
+        ),
+    ]);
+    let user = user_container(&os).unwrap();
+    let agent = agent();
+    let files = files();
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let d = compose(&inputs(&user, &agent), &mut read).unwrap();
+    let file = tempfile::tempfile().unwrap();
+    d.write_to(&file).unwrap();
+    reads_back(&d, &d, &user, &agent);
+    reads_back(&file, &d, &user, &agent);
+
+    for disk in [&d as &dyn Source, &file] {
+        let part = partition(disk, d.offset);
+        let c = Container::open(&part).unwrap();
+        let vols = volumes(&c);
+        let sys = by_role(&vols, APFS_VOL_ROLE_SYSTEM);
+        for (path, want, attrs) in [
+            ("System/big.bin", &big, 1),
+            ("System/small.txt", &small, 0),
+            ("System/empty", &Vec::new(), 0),
+        ] {
+            let id = sys.lookup(&c, path).unwrap();
+            assert!(sys.read_file(&c, id).unwrap() == *want, "{path}");
+            let inode = sys.inode(&c, id).unwrap();
+            assert_eq!(
+                inode.dstream.map(|d| d.0),
+                (!want.is_empty()).then_some(want.len() as u64),
+                "{path}"
+            );
+            // INODE_NO_RSRC_FORK and not INODE_HAS_RSRC_FORK (page 78).
+            assert_eq!(inode.internal_flags & 0xc000, 0x8000, "{path}");
+            let left = sys.xattrs(&c, id).unwrap();
+            assert_eq!(left.len(), attrs, "{path}");
+            assert!(left.iter().all(|(name, _)| name == b"made.up"), "{path}");
+        }
+        // A file that was not compressed is as it was.
+        let id = sys.lookup(&c, SYSTEM_FILE).unwrap();
+        assert_eq!(sys.read_file(&c, id).unwrap(), SYSTEM_TEXT);
+    }
+    // The resource fork's blocks are not kept: the kept blocks are the
+    // plain files' alone, fewer than the fork has.
+    let kept: u64 = d.system.kept.iter().map(|r| r.1).sum();
+    assert!(kept < 150_000 / u64::from(BS), "{kept} blocks kept");
 }

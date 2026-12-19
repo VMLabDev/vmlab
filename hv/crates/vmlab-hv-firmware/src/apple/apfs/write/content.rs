@@ -100,7 +100,7 @@ pub const FIRST_BOOT: &[&str] = &[
     "FB11 the system volume is made again from the user's image ([`super::reseal`], card MC12d, #2787): its records and the blocks of its file data are the user's, at their addresses, and its tree, its file data hashes, its seal and its one snapshot (named `com.apple.os.update-` and the volume's identifier in hex) are the composer's; the 13.5 kernel mounts its root only from a snapshot of a sealed volume whose root hash the boot stage hands it (stop S9, measured), and the restore image's volume is not sealed and has no snapshot (MU18); the root hash is of the tree the composer built and not the value of the restore image's root hash file, which is of the tree Apple's installer builds",
     "FB12 the data volume joins only the group the kept system volume names (O53); when it names none, the Preboot volume's directory is named by a group UUID of the composer's own, which no volume names, and whether a first boot finds its Preboot directory so is MU17",
     "FB13 the disk is one GPT partition of the APFS type, named `Container`, with sectors of 4096 bytes as the ANS2's namespace has, the container filling it; no EFI system partition and no second container (MU22); the volumes are the system volume at its own index, then `<system name> - Data`, `Preboot` and `VM` in that order (*from memory*)",
-    "FB14 a compressed file (the firmlink list of the real system volume is one, of kind 8, card MC12-u): its attribute `com.apple.decmpfs` opens with the magic `fpmc`, its kind and its size as 32-, 32- and 64-bit little-endian words, then the data; kind 1 is stored, 3 zlib, 7 LZVN with no block header, 11 an LZFSE stream, all in the attribute; kinds 8 and 12 are LZVN and LZFSE in the attribute `com.apple.ResourceFork`, a table of 32-bit little-endian offsets (the first the table's length, one more than the chunks) and then chunks that each decode to 64 KiB, the last to the rest; a piece is stored after its first byte when that is 0x06 (LZVN) or 0xff (zlib, LZFSE); an LZVN piece is a bare stream with no block header, and bytes may follow its end opcode (the real list's one chunk has 44, card MC12-u); kind 4 is zlib in a resource fork of another layout (*from memory*, public descriptions of decmpfs; no open implementation was read); the composer reads the kinds 1, 3, 7, 8, 11 and 12 and refuses the others by number",
+    "FB14 a compressed file (the firmlink list of the real system volume is one, of kind 8, card MC12-u): its attribute `com.apple.decmpfs` opens with the magic `fpmc`, its kind and its size as 32-, 32- and 64-bit little-endian words, then the data; kind 1 is stored, 3 zlib, 7 LZVN with no block header, 11 an LZFSE stream, all in the attribute; kinds 8 and 12 are LZVN and LZFSE in the attribute `com.apple.ResourceFork`, a table of 32-bit little-endian offsets (the first the table's length, one more than the chunks) and then chunks that each decode to 64 KiB, the last to the rest; a piece is stored after its first byte when that is 0x06 (LZVN) or 0xff (zlib, LZFSE); an LZVN piece is a bare stream with no block header, and bytes may follow its end opcode (the real list's one chunk has 44, card MC12-u); kind 4 is zlib in a resource fork of another layout (*from memory*, public descriptions of decmpfs; no open implementation was read); kind 9 is stored data behind one marker byte (card MC12d: 17,112 files of the real system volume); the composer reads the kinds 1, 3, 7, 8, 9, 11 and 12 and refuses the others by number",
 ];
 
 /// One boot object of the Preboot volume: where it goes, under the
@@ -335,8 +335,8 @@ pub const DECMPFS_MAGIC: u32 = u32::from_le_bytes(*b"fpmc");
 
 /// The bytes of a compressed file (FB14) from its `com.apple.decmpfs`
 /// attribute `attr` and its resource fork `fork`: the header (magic, kind,
-/// size), then, in the attribute, data stored (kind 1), zlib (3), LZVN (7)
-/// or LZFSE (11); or, in the resource fork, LZVN (8) or LZFSE (12) in
+/// size), then, in the attribute, data stored (kind 1, and kind 9 behind a
+/// marker byte), zlib (3), LZVN (7) or LZFSE (11); or, in the resource fork, LZVN (8) or LZFSE (12) in
 /// chunks of [`DECMPFS_CHUNK`] bytes after a table of their offsets. Each
 /// compressed piece is stored when its first byte says so. The resource
 /// fork of kind 4 and any other kind are refused by number; a size past
@@ -360,6 +360,14 @@ pub fn decompressed(attr: &[u8], fork: Option<&[u8]>, limit: u64) -> Result<Vec<
     let want = size as usize;
     let out = match kind {
         1 => data.to_vec(),
+        // Stored behind one marker byte (card MC12d: every file of this
+        // kind on the real system volume has one byte more than its size).
+        9 => match data.split_first() {
+            Some((&DECMPFS_STORED_9, rest)) => rest.to_vec(),
+            _ => {
+                return Err("a decmpfs attribute of kind 9 that is not stored".into());
+            }
+        },
         3 => piece(3, data, want)?,
         7 | 11 => piece(kind, data, want)?,
         8 | 12 => {
@@ -412,6 +420,11 @@ pub fn decompressed(attr: &[u8], fork: Option<&[u8]>, limit: u64) -> Result<Vec<
 
 /// The bytes of a decmpfs chunk (FB14).
 pub const DECMPFS_CHUNK: usize = 64 << 10;
+
+/// The byte that opens the data of a decmpfs attribute of kind 9, stored
+/// data (public descriptions of decmpfs; card MC12d measured that one byte
+/// stands there).
+pub const DECMPFS_STORED_9: u8 = 0xcc;
 
 /// The bytes of chunk `i` of the resource fork `fork`, from byte `from` to
 /// byte `to`, checked before the chunk is read: it ends inside the fork and
