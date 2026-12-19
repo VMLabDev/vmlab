@@ -942,3 +942,155 @@ m1n1: `fw/afk/rbep.py`, `fw/afk/epic.py`, `fw/dcp/ipc.py`,
 `OSDictionary`, `OSArray` and `OSString`, for the registry reader. Read
 for facts, nothing copied. The parts marked TR come from the guest trace
 (`hv/docs/guest-trace.md`) and from tries.
+
+## YC8: the first picture at the tip, and the MS6 pass line (card #2828)
+
+The 13.5 kernel on the RAM disk of MS4, 8 vCPUs, on helios under the work
+folder `b2828`, with all 36 callbacks and all 11 endpoints listed and the
+GPU model on. Each fix has one commit with a test (P3, made-up values).
+Times are host time from the start of `vmlab-hv`. The kernel's own clock
+was not read. What follows holds names, tags, counts, sizes and offsets
+only. The picture itself stays on helios (C2).
+
+**MS6 is reached by the pass line of YR3**: after Apple's driver has
+started the DCP, the model's display shows a frame that this driver put
+there by a swap, and vmlab's frame protocol delivers it.
+
+### The stops
+
+| Stop | What stopped, and where | Host time | Cause and fix | Mark | Test |
+|------|-------------------------|-----------|---------------|------|------|
+| D15 | The restore tool waits 10 s for an AV controller at one `Location` and unit 0, and gives up | 46 s (YC7c) | `afk::EPIC_LOCATION` is `External`. The boot set is the J274's, a Mac mini: its display is behind the HDMI port, outside the machine (leader decision on Q35). The word is the one that the open DDC tools m1ddc and MonitorControl (`Arm64DDC.swift`) match the proxy of the DP-AV service by. Taken from no Apple file | T for the word, D for giving it to every service | `an_announce_with_properties_names_the_location_of_its_service` |
+| D15b | In about half of the boots the tool takes `dcpext`, which has no display, and sends no swap | 30 to 34 s | The tool calls `A413` get_digital_out_state on both DCPs within 30 ms and takes the display whose answer says 1 first. `dcpext` answered 1, the power of the model, with nothing connected. `A413` now answers 0 with no display connected | D, TR for what the tool reads | `the_digital_out_of_a_dcp_with_no_display_is_off` |
+| D17 | 12 s after swap 1 the client closes the framebuffer: `A467`, `A468`, `A457`. No second swap | swap 1 at 35.1 s, the close at 47.4 s (run e1) | Not a stop of the display. See below. `A468` remove_gain_maps now has an answer of ours, the client as it came and a return of 0, as `A467` (T2 types both alike), and the scene stays | D | `the_picture_stays_when_the_client_closes` |
+
+### D15b: which display the tool takes
+
+Measured in 11 boots before the fix (runs a1, b1 to b6, c1 to c5 with a
+first try): the display that gets `A410` is the one whose `A413` was
+answered first with 1. The two `A413` calls come 10 to 30 ms apart, in
+either order, which is why the choice looked random (6 of 13 boots in
+YC7c). No open text says what a real J274 answers with nothing on its
+second port. The value 0 for a DCP with no display is ours (mark D), and
+it agrees with what the model already says of that DCP: no mode, no
+hotplug, a mode set refused.
+
+The test of the card, 10 boots in a row at the pushed tip (runs d1 to
+d10): 10 of 10 take `dcp`, set the mode with `A412` and complete swap 1
+between 31 and 46 s. None takes `dcpext`. In 4 of the 10 the `A413` of
+`dcpext` came first, the case that went wrong before.
+
+### D17: why the client closes, and what `A468` waits for
+
+Between `D589` of swap 1 and `A467` the AP makes no call on IOMFB and
+sends no entry on any EPIC endpoint, for 12.3 s (run e1, the debug log of
+every display device). So the display owes the driver nothing in that
+time.
+
+The guest console names the cause, in user space. The restore tool draws
+the logo and the progress bar once (swap 1). Its next step is the USB
+side of a restore: it waits four times for the IOKit service
+`AppleUSBDeviceMux`, reports that it cannot find it, fails the step
+`enable_usb`, and exits. The exit of the process closes its framebuffer
+client, and that close is `A467` abort_swaps, `A468` remove_gain_maps and
+`A457` last_client_close within 10 ms.
+
+- `A468` waits for nothing. It is the second call of a client that
+  closes. The model answered it with zeros and a warning, and the close
+  went on all the same.
+- No second swap is owed. The tool draws when its progress changes, and
+  its progress ends at the USB step. A second swap of this tool needs the
+  machine's USB port in device mode with a restore host on the cable,
+  which is B6c of `DESIGN.md` (XL, ST3 by construction). That is an
+  operator decision and not a part of the display path.
+- The picture stays. The scene of the last swap is on the display after
+  the client is gone, to the end of the run.
+
+No display driver waited on the PMP, the PMGR, the GPU model or user
+space before swap 1. After swap 1 the display waits on user space, as
+above.
+
+### The MS6 pass line (YR3)
+
+Run f2, a build of the tip, 80 s, no panic, no failed read of a surface
+and no watchdog reset. The frames were taken on helios through the native
+frame protocol of `vmlab-hv` on the machine's `display.sock`, with a
+client of `vmlab_hv_display` (the work tool `shot` in `b2828/tools`).
+
+| When | Frame | Pixels not black | Colours |
+|------|-------|------------------|---------|
+| 15 s, before the swap | 1024 by 768, the boot framebuffer with the kernel's console | 56248 | 2 |
+| 36 s, 3 s after swap 1 (swap 1 completes at 32.7 s) | 1280 by 720 | 4722 | 198 |
+| 50 s, 5 s after the close of the client | 1280 by 720, the same bytes | 4722 | 198 |
+| 77 s, the end of the run | 1280 by 720, the same bytes | 4722 | 198 |
+
+The pixels that are not black lie in the box x 600 to 676, y 313 to 482,
+about the middle of the screen: by the tool's own log, a logo and a
+progress bar. The files are PPM images in `b2828/shots` on helios (mode
+700) and go nowhere else (C2).
+
+This answers two open points of the design:
+
+- **YU7.** Apple's swap path needs `D589` alone to complete a swap, with
+  its bool after the swap ID set (D16). `D576` is in the list that these
+  boots lead with.
+- **YU8.** Between its start and the first client the driver draws
+  nothing: the frame protocol shows the boot framebuffer until swap 1.
+  The first picture is a swap of a user client, not the default
+  framebuffer path of group g.
+
+### YC9, as far as the run went
+
+- **A snapshot after the picture.** At the model, the test
+  `the_picture_stays_when_the_client_closes` saves the DCP after the
+  close, restores it into a new one and finds the picture, then resets it
+  and finds none. Live (runs g1 to g3, a blank qcow2 as the namespace of
+  the ANS2, marked `vmstate`): `snapshot_save` 5 s after the close
+  answers ok in 2.5 to 4.2 s, `snapshot_load` in a new paused process
+  answers ok, and the frame through the frame protocol is the picture
+  again, byte for byte.
+- **Stop Y9-1, open, not of the display.** Within 30 ms of the resume
+  after the load the AP sends 0x22 on endpoint 1 of a coprocessor
+  (`dcpext` in g2, the GPU's in g3), a core takes an Undefined
+  Instruction exception, the AP then sends management type 0xf to the
+  GPU's coprocessor, the PMP and both DCPs, and the watchdog resets the
+  machine within 10 s. The panic region is empty 0.4, 1.5 and 2.5 s after
+  the resume. A snapshot taken at 20 s, before any swap, fails the same
+  way (g3). So the cause is the restore of the 13.5 machine as a whole,
+  not the state of the display. PRD §22.9 refuses an online snapshot of a
+  macOS machine today (A7), and that refusal stays right.
+- **The reset.** After the watchdog reset of run g2 the frame protocol
+  shows the boot framebuffer at 1024 by 768 again: a reset takes the
+  scene off the display, as the model's test says.
+- **Not done: the manual, PRD §22.9 and the profile.** The picture
+  needs the two opt-in lists of the machine description (`dcp_callbacks`,
+  `apple_dcp_endpoints`), the GPU model and the RAM disk of a restore
+  image. vmlab's `macos-m1` profile sets none of them and declares no
+  display, so it reaches no display today and its texts stay true. To
+  give the profile a display is a decision of its own (which lists become
+  the default of a macOS machine, and Y9-1 first).
+
+### Where MS6 stands
+
+YC7 and YC8 are done at the tip: the framebuffer service of `dcp` starts,
+the restore tool takes `dcp` in every boot, sets the mode, swaps once, and
+the frame is in the frame source and in the frame protocol. Open after
+this card: stop Y9-1 for YC9, the calls 0/6, 0/7 and 0/13 of dpavctrl and
+the type 7 entries of dpdev (unanswered, and the tool goes on without
+them), and what a second swap needs (B6c).
+
+### Other work found
+
+The kernel still resets about every 38 s without the GPU model (YC7c).
+Swap 1 comes at 31 to 46 s, so the runs of this card set the GPU model
+on. MS6's pass line needs no GPU work of the display, but today's boots
+need the GPU coprocessor to answer RTBuddy.
+
+### Sources read (YC8)
+
+m1n1: `fw/dcp/ipc.py` (the types of `A413`, `A467`, `A468`, `D589`),
+`hv/trace_dcp.py`. Asahi Linux `drivers/gpu/drm/apple`: no use of `A413`
+or `A468`. m1ddc and MonitorControl for the word of D15. Read for facts,
+nothing copied. The parts marked TR come from tries and from the log of
+`vmlab-hv`'s own model. The guest console was read on helios with hex,
+numbers and paths masked.
