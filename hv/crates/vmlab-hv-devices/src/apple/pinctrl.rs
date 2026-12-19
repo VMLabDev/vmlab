@@ -32,6 +32,12 @@
 //!   reads its lines as pins before its first transfer (TR).
 //! - The levels of the pins are of the devices that drive them: a reset
 //!   clears the registers and keeps the levels.
+//! - A pin that drives a device ([`Pinctrl::output`], card #2784) tells
+//!   it its level at each change: the data bit while the pin's mode is
+//!   output, else high, as a line with a pull-up that nothing drives
+//!   (mark D for the pull-up). The chip select of the NOR flash is such a
+//!   pin: the macOS 13.5 driver of the SPI controller makes it an output
+//!   and lowers it around each transfer (TR).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -100,10 +106,17 @@ struct Saved {
     wires: Wires,
 }
 
+/// What a pin of the controller drives: called with the level of the pin
+/// at each change.
+pub type Output = Arc<dyn Fn(bool) + Send + Sync>;
+
 /// A pin controller with the interrupts of its driven pins.
 pub struct Pinctrl {
     file: RegisterFile,
     wires: Wires,
+    /// Each pin that drives a device, what it drives, and the level that
+    /// the device was last told.
+    outputs: Vec<(u32, Output, bool)>,
     /// The parent interrupt of each group.
     lines: Vec<Arc<dyn IrqLine>>,
     id: String,
@@ -117,6 +130,7 @@ impl Pinctrl {
         Self {
             file: RegisterFile::named(size, id.clone()),
             wires: Wires::default(),
+            outputs: Vec::new(),
             lines,
             id,
         }
@@ -143,6 +157,27 @@ impl Pinctrl {
     pub fn pull_up(&mut self, pin: u32) {
         self.wires.low.entry(pin).or_insert(0);
         self.wires.level.entry(pin).or_insert(true);
+    }
+
+    /// Wire `pin` to a device that it drives: `sink` gets the level of
+    /// the pin at each change, from high, the level of a pin that is no
+    /// output.
+    pub fn output(&mut self, pin: u32, sink: Output) {
+        self.outputs.push((pin, sink, true));
+        self.tell_outputs();
+    }
+
+    /// Tell each driven device the level of its pin where it changed.
+    fn tell_outputs(&mut self) {
+        for at in 0..self.outputs.len() {
+            let register = self.word(pin_register(self.outputs[at].0));
+            let level = (register & MODE_MASK) >> MODE_SHIFT != MODE_OUT || register & DATA != 0;
+            let (_, sink, told) = &mut self.outputs[at];
+            if *told != level {
+                *told = level;
+                sink(level);
+            }
+        }
     }
 
     /// The level of `pin`: low while a source pulls it.
@@ -248,6 +283,7 @@ impl BusDevice for Pinctrl {
             self.file.write(offset, data);
         }
         self.update();
+        self.tell_outputs();
     }
 }
 
@@ -255,6 +291,7 @@ impl Resettable for Pinctrl {
     fn reset(&mut self) -> Result<(), DeviceError> {
         self.file.reset()?;
         self.update();
+        self.tell_outputs();
         Ok(())
     }
 }
@@ -294,6 +331,7 @@ impl Snapshot for Pinctrl {
         for (group, line) in self.lines.iter().enumerate() {
             line.set_level(self.group_pending(group));
         }
+        self.tell_outputs();
         Ok(())
     }
 }

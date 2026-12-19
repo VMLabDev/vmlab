@@ -64,13 +64,10 @@
 //!   `makeWriteable`, under the kernel's `dyld_hw_tpro`). With the name
 //!   undefined the first program died there. A write from EL0 is held
 //!   by the lock bit of the EL0 permissions as one from the normal level
-//!   is ("The locks" below): with the bit set it changes two fields.
-//!   Ours (D): on the chip what EL0 changes is narrower and differs by
-//!   program. W3 found "almost all bits are locked to their initial
-//!   value", and a probe of ours on a J293 changed one bit of the field
-//!   of index 5 in a program without the loader's switch. No open text
-//!   names the control. So a program of the guest can change the whole
-//!   of the two fields here.
+//!   is ("The locks" below): with the bit set it changes the bits that
+//!   the mask register of the EL0 permissions opens ("The masks" below)
+//!   and no other. W3 found "almost all bits are locked to their initial
+//!   value".
 //! - **The locks.** A lock bit of `SPRR_CONFIG_EL1` stops a write from the
 //!   normal level and not one from the guarded level. The kernel of macOS
 //!   13.5 shows the half that matters (phase macos-m1, card MC6f): it sets
@@ -78,25 +75,51 @@
 //!   its PPL entry reads the register there and refuses the call when the
 //!   value is not the one written. That the guarded level also writes past
 //!   the lock of the configuration is ours (D).
-//!   A lock of the permissions does not hold every field against the
-//!   normal level. The same kernel shows two writes from EL2, not
-//!   guarded, with the bits 1, 4 and 5 set, that have to take (phase
-//!   macos-m1, card #2780, mark TR), both in the field of the index 9,
-//!   which the published pmap calls the XO index that TPRO mappings use
+//!   A lock of the permissions does not hold every bit against the
+//!   normal level: its mask register says which bits a write still
+//!   changes ("The masks" below).
+//! - **The masks.** m1n1's list names two more registers,
+//!   `SPRR_UMPRR_EL1` and `SPRR_PMPRR_EL1`, and no open text gives their
+//!   rule. Here each is the mask of a permission register, the first of
+//!   the EL0 permissions and the second of the privileged ones, with two
+//!   bits for each of the sixteen indexes: the bit `2 * i + b` of the
+//!   mask opens the bit `4 * i + b` of the permission register, `b` 0 or
+//!   1, which are the two bits of a field that the normal level's rights
+//!   differ by ([`open`]). Under a lock bit a write from the normal
+//!   level, or from EL0, changes the open bits and no other. Without the
+//!   lock bit, and from the guarded level, a write changes every bit, as
+//!   before. The rule is read from the kernel of macOS 13.5 (phase
+//!   macos-m1, cards #2780 and #2784, mark TR). That kernel sets the lock
+//!   bits 1, 4 and 5 and then needs two kinds of write from EL2, not
+//!   guarded, to take, both in the field of the index 9, which the
+//!   published pmap calls the XO index that TPRO mappings use
 //!   (`osfmk/arm/pmap/pmap.c`). One: when a thread that made that field
 //!   of `SPRR_PERM_EL0` read-write at EL0 comes back from a wait, the
 //!   guarded code has written the register with the field read-only, and
 //!   the kernel writes the thread's value back. Two: around a copy into
 //!   such a page of a program the kernel writes its own register with
-//!   that field read-write and then read-only again. Before the card the
-//!   model dropped both (D): the thread's next store took a permission
-//!   fault, and the copy failed with a bad address for ever. So under a
-//!   lock bit a write from the normal level, or from EL0, changes these
-//!   fields and no other: of the index 9 in every permission register,
-//!   and of the index 5 in those of EL0, the field that W3 saw the
-//!   system's JIT function change from a program. Which fields the chip
-//!   leaves open, and by what control, no open text says (D for all but
-//!   the two writes of the trace).
+//!   that field read-write and then read-only again. With every locked
+//!   write dropped the thread's next store took a permission fault and
+//!   the copy failed with a bad address for ever. The kernel writes the
+//!   mask of the EL0 permissions from its guarded code at each change of
+//!   thread, with one bit of the pair of the index 9 or with 0, and the
+//!   mask of its own permissions a few times from EL2, with the same one
+//!   bit. In one boot of 60 s each of 26,032 locked writes that changed a
+//!   permission register changed one bit, the one that this rule gives
+//!   from the mask of the moment (#2784, the report's MC7b). A rule that
+//!   opens the whole field for a mask bit fits the same writes and is
+//!   wider than needed. The first form of the model had the open fields
+//!   as two constants fitted to the same trace (#2780, D2), the fields 5
+//!   and 9. The field 5 was W3's JIT field, which no mask of this kernel
+//!   opens, so a write of it under the lock is now dropped (D). Ours (D):
+//!   the names reach the masks of the current level as the permission
+//!   names do, EL2's at EL2 and EL1's at EL1, with no name from EL2 for
+//!   those of EL1. They are stored with SPRR off, since the kernel reads
+//!   the first before it turns SPRR on. Every level but EL0 writes them
+//!   under every lock bit, so here a lock does not hold a kernel that
+//!   writes the mask first; whether the chip locks the masks no open text
+//!   says, and the 13.5 kernel writes the second one from EL2, not
+//!   guarded, after it set the lock bits.
 //! - **The return while guarded.** An `ERET` that runs at a guarded level
 //!   returns to ELR of the guarded bank with the PSTATE of its SPSR, and
 //!   the level stays guarded: ASPSR is not read. The kernel of macOS 13.5
@@ -118,8 +141,8 @@
 //! levels and the `_EL12` and `_GL12` forms. D for what no guest of the
 //! card does: the lock bits of `SPRR_CONFIG_EL1` (bit 1 makes the register
 //! keep its value; bit 4 does so for the EL0 permissions, bit 5 for those
-//! of EL1 and EL2, each but for the open fields; each holds against a
-//! write from the normal level only, see "The locks" above), exceptions taken while guarded, `at_as1elx`, and the
+//! of EL1 and EL2, each but for the bits that the masks open; each holds
+//! against a write from the normal level only, see "The locks" above), exceptions taken while guarded, `at_as1elx`, and the
 //! levels at which `TPIDR_GL2` is defined, that `TPIDR_GL1` at EL2 reaches
 //! the same word (the list has no `TPIDR_GL12`, and m1n1's hypervisor
 //! redirects no thread pointer, so on the chip the two may be apart; no
@@ -156,20 +179,13 @@ pub mod config {
     /// The register keeps its value against the normal level (D).
     pub const LOCK_CONFIG: u64 = 1 << 1;
     /// The EL0 permission registers keep their values against the normal
-    /// level and EL0, but for the fields of [`OPEN_EL0`] (the module
-    /// text, "The locks").
+    /// level and EL0, but for the bits that their mask register opens
+    /// ([`super::open`], the module text, "The masks").
     pub const LOCK_PERM_EL0: u64 = 1 << 4;
     /// The EL1 and EL2 permission registers keep their values against the
-    /// normal level: a write from the guarded level is kept (macos-m1
-    /// MC6f).
+    /// normal level, but for the bits that their mask register opens: a
+    /// write from the guarded level is kept (macos-m1 MC6f).
     pub const LOCK_PERM_EL1: u64 = 1 << 5;
-    /// The fields of an EL0 permission register that a write changes
-    /// under its lock: those of the indexes 5 and 9 (the module text,
-    /// "The locks").
-    pub const OPEN_EL0: u64 = 0xf << (4 * 5) | 0xf << (4 * 9);
-    /// The field of a permission register of EL1 or EL2 that a write
-    /// changes under its lock: that of the index 9.
-    pub const OPEN_EL1: u64 = 0xf << (4 * 9);
     /// The bits that the register has.
     pub const MASK: u64 = EN | LOCK_CONFIG | LOCK_PERM_EL0 | LOCK_PERM_EL1;
 }
@@ -206,6 +222,19 @@ pub fn index(read_only: bool, user: bool, uxn: bool, pxn: bool) -> usize {
 #[inline]
 pub fn field(register: u64, index: usize) -> usize {
     (register >> (4 * index)) as usize & 15
+}
+
+/// The bits of a permission register that a write changes under its lock,
+/// from its mask register (the module text, "The masks"): the bit `b` of
+/// the mask pair of the index `i`, bit `2 * i + b` of the mask, opens the
+/// bit `b` of the field `i`, bit `4 * i + b` of the permission register.
+#[inline]
+pub fn open(mask: u64) -> u64 {
+    let mut bits = 0;
+    for index in 0..16 {
+        bits |= (mask >> (2 * index) & 3) << (4 * index);
+    }
+    bits
 }
 
 /// The permission registers that a regime uses while SPRR is on: what the
@@ -270,6 +299,9 @@ pub struct Gxf {
     pub gxf_config: u64,
     /// The permission registers (`perm`).
     pub perm: [u64; 4],
+    /// The mask register of each permission register, at the same place
+    /// (`perm`): what a write changes under the lock ([`open`]).
+    pub mask: [u64; 4],
     /// `GXF_ENTER` and `GXF_ABORT` of each level.
     pub enter: [u64; 2],
     pub abort: [u64; 2],
@@ -281,7 +313,12 @@ pub struct Gxf {
 }
 
 /// The count of words of `Gxf::words`.
-pub const WORDS: usize = 1 + 2 + 4 + 2 + 2 + 2 * 7 + 2;
+pub const WORDS: usize = 1 + 2 + 4 + 2 + 2 + 2 * 7 + 2 + 4;
+
+/// The count of words of a state saved before the mask registers were part
+/// of it (phase macos-m1, card #2784): `Gxf::of_words` takes it with the
+/// masks 0.
+pub const WORDS_BEFORE_MASKS: usize = WORDS - 4;
 
 impl Gxf {
     /// SPRR is on.
@@ -308,17 +345,19 @@ impl Gxf {
             ]);
         }
         words.extend(self.sp_aside);
+        words.extend(self.mask);
         words
     }
 
     /// The state of `words`. `None`: another count, or a value outside
-    /// what the state can hold.
+    /// what the state can hold. The words of a state saved before the mask
+    /// registers were here ([`WORDS_BEFORE_MASKS`]) give masks of 0.
     pub fn of_words(words: &[u64]) -> Option<Self> {
-        if words.len() != WORDS || words[0] > 1 {
+        if !matches!(words.len(), WORDS | WORDS_BEFORE_MASKS) || words[0] > 1 {
             return None;
         }
         let mut at = words.iter().copied();
-        let mut next = || at.next().expect("the count is checked");
+        let mut next = || at.next().unwrap_or(0);
         let guarded = next() == 1;
         let sprr_config = next();
         let gxf_config = next();
@@ -336,11 +375,13 @@ impl Gxf {
         };
         let banks = [bank(), bank()];
         let sp_aside = [next(), next()];
+        let mask = [next(), next(), next(), next()];
         Some(Self {
             guarded,
             sprr_config,
             gxf_config,
             perm,
+            mask,
             enter,
             abort,
             banks,
@@ -388,6 +429,11 @@ pub const SPRR_PERM_EL0: u16 = apple(6, 1, 5);
 pub const SPRR_PERM_EL1: u16 = apple(6, 1, 6);
 pub const SPRR_PERM_EL02: u16 = apple(4, 5, 2);
 pub const SPRR_PERM_EL12: u16 = apple(6, 15, 7);
+/// The mask of the EL0 permission register of the current level (m1n1's
+/// `apple_regs.json`).
+pub const SPRR_UMPRR_EL1: u16 = apple(6, 3, 0);
+/// The mask of the permission register of the current level.
+pub const SPRR_PMPRR_EL1: u16 = apple(6, 3, 1);
 pub const GXF_STATUS_EL1: u16 = apple(6, 8, 0);
 pub const GXF_ENTER_EL1: u16 = apple(6, 8, 1);
 pub const GXF_ABORT_EL1: u16 = apple(6, 8, 2);
@@ -410,13 +456,15 @@ pub const SP_GL12: u16 = apple(6, 10, 0);
 pub const TPIDR_GL2: u16 = apple(6, 11, 1);
 
 /// Every register of SPRR and GXF, with its name, for a machine and a log.
-pub const REGISTERS: [(&str, u16); 25] = [
+pub const REGISTERS: [(&str, u16); 27] = [
     ("SPRR_CONFIG_EL1", SPRR_CONFIG_EL1),
     ("GXF_CONFIG_EL1", GXF_CONFIG_EL1),
     ("SPRR_PERM_EL0", SPRR_PERM_EL0),
     ("SPRR_PERM_EL1", SPRR_PERM_EL1),
     ("SPRR_PERM_EL02", SPRR_PERM_EL02),
     ("SPRR_PERM_EL12", SPRR_PERM_EL12),
+    ("SPRR_UMPRR_EL1", SPRR_UMPRR_EL1),
+    ("SPRR_PMPRR_EL1", SPRR_PMPRR_EL1),
     ("GXF_STATUS_EL1", GXF_STATUS_EL1),
     ("GXF_ENTER_EL1", GXF_ENTER_EL1),
     ("GXF_ABORT_EL1", GXF_ABORT_EL1),
@@ -467,6 +515,10 @@ enum Name {
     Perm {
         el0: bool,
     },
+    /// The mask register of a permission register: of EL0's when `el0`.
+    Mask {
+        el0: bool,
+    },
     Enter,
     Abort,
     Bank(Field),
@@ -494,6 +546,8 @@ fn name(encoding: u16) -> Option<(Name, Reach)> {
         SPRR_PERM_EL1 => (Name::Perm { el0: false }, Current),
         SPRR_PERM_EL02 => (Name::Perm { el0: true }, Lower),
         SPRR_PERM_EL12 => (Name::Perm { el0: false }, Lower),
+        SPRR_UMPRR_EL1 => (Name::Mask { el0: true }, Current),
+        SPRR_PMPRR_EL1 => (Name::Mask { el0: false }, Current),
         GXF_ENTER_EL1 => (Name::Enter, Current),
         GXF_ABORT_EL1 => (Name::Abort, Current),
         GXF_ENTER_EL12 => (Name::Enter, Lower),
@@ -536,7 +590,7 @@ pub fn access(state: &mut State, encoding: u16, write: Option<u64>) -> Option<Op
             let gxf = &mut state.gxf;
             if let Some(value) = write {
                 let keep = if gxf.sprr_config & config::LOCK_PERM_EL0 != 0 {
-                    !config::OPEN_EL0
+                    !open(gxf.mask[at])
                 } else {
                     0
                 };
@@ -573,21 +627,21 @@ pub fn access(state: &mut State, encoding: u16, write: Option<u64>) -> Option<Op
             Some(_) => None,
             None => Some(u64::from(gxf.guarded)),
         },
+        Name::Mask { el0 } => Some(*store(&mut gxf.mask[place(el0, level)], write)),
         Name::Perm { .. } if !gxf.sprr_on() => None,
         Name::Perm { el0 } => {
-            let at = match (el0, level) {
-                (true, 0) => perm::EL0,
-                (false, 0) => perm::EL1,
-                (true, _) => perm::EL20,
-                (false, _) => perm::EL2,
-            };
-            let (lock, open) = if el0 {
-                (config::LOCK_PERM_EL0, config::OPEN_EL0)
+            let at = place(el0, level);
+            let lock = if el0 {
+                config::LOCK_PERM_EL0
             } else {
-                (config::LOCK_PERM_EL1, config::OPEN_EL1)
+                config::LOCK_PERM_EL1
             };
             if let Some(value) = write {
-                let keep = if locked(gxf, lock) { !open } else { 0 };
+                let keep = if locked(gxf, lock) {
+                    !open(gxf.mask[at])
+                } else {
+                    0
+                };
                 gxf.perm[at] = gxf.perm[at] & keep | value & !keep;
             }
             Some(gxf.perm[at])
@@ -615,6 +669,18 @@ pub fn access(state: &mut State, encoding: u16, write: Option<u64>) -> Option<Op
             Some(*store(word, write))
         }
     })
+}
+
+/// The place in `Gxf::perm` and `Gxf::mask` of the register of EL0
+/// (`el0`) or of the privileged level, of the level at `level`: 0 for
+/// EL1, 1 for EL2.
+fn place(el0: bool, level: usize) -> usize {
+    match (el0, level) {
+        (true, 0) => perm::EL0,
+        (false, 0) => perm::EL1,
+        (true, _) => perm::EL20,
+        (false, _) => perm::EL2,
+    }
 }
 
 fn store(word: &mut u64, write: Option<u64>) -> &mut u64 {
@@ -781,24 +847,49 @@ mod tests {
         assert_eq!(at(&mut state, 2, SPRR_PERM_EL1, Some(5)), Some(0));
         assert_eq!(at(&mut state, 2, SPRR_PERM_EL0, Some(5)), Some(0));
         assert_eq!(at(&mut state, 2, SPRR_PERM_EL12, Some(5)), Some(0));
-        // But for the open fields (card #2780): of the index 9 in each
-        // register, and of the index 5 in those of EL0. A write of every
-        // bit changes them and nothing else. The values are made up.
-        let (five, nine) = (0xf << 20, 0xf << 36);
-        assert_eq!(at(&mut state, 2, SPRR_PERM_EL1, Some(!0)), Some(nine));
-        assert_eq!(at(&mut state, 2, SPRR_PERM_EL12, Some(!0)), Some(nine));
+        // But for the bits that a mask register opens (card #2784). With
+        // the masks 0 nothing changed above. The mask names are stored at
+        // EL2 and EL1 with the lock bits set and are undefined at EL0.
+        // The values are made up: the pair of the index 9 for the EL0
+        // permissions, one bit of the pair of the index 3 for EL2's.
+        assert_eq!(at(&mut state, 0, SPRR_UMPRR_EL1, None), None, "EL0");
+        assert_eq!(at(&mut state, 0, SPRR_PMPRR_EL1, Some(1)), None, "EL0");
+        assert_eq!(at(&mut state, 2, SPRR_UMPRR_EL1, None), Some(0), "reset");
         assert_eq!(
-            at(&mut state, 2, SPRR_PERM_EL0, Some(!0)),
-            Some(five | nine)
+            at(&mut state, 2, SPRR_UMPRR_EL1, Some(3 << 18)),
+            Some(3 << 18)
         );
         assert_eq!(
-            at(&mut state, 2, SPRR_PERM_EL02, Some(!0)),
-            Some(five | nine)
+            at(&mut state, 2, SPRR_PMPRR_EL1, Some(2 << 6)),
+            Some(2 << 6)
         );
+        assert_eq!(state.gxf.mask, [0, 0, 3 << 18, 2 << 6]);
+        // A write of every bit changes the open bits and nothing else:
+        // the two low bits of the field 9 of EL0's register, the bit 1
+        // of the field 3 of EL2's. The registers of EL1, whose masks are
+        // 0, keep their values.
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL0, Some(!0)), Some(3 << 36));
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL1, Some(!0)), Some(2 << 12));
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL12, Some(!0)), Some(0));
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL02, Some(!0)), Some(0));
+        // A write clears an open bit too, and the mask of the moment
+        // counts: with the mask 0 again the register keeps its value.
         assert_eq!(
-            at(&mut state, 2, SPRR_PERM_EL1, Some(3 << 36)),
-            Some(3 << 36)
+            at(&mut state, 2, SPRR_PERM_EL0, Some(1 << 36)),
+            Some(1 << 36)
         );
+        at(&mut state, 2, SPRR_UMPRR_EL1, Some(0));
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL0, Some(!0)), Some(1 << 36));
+        // At EL1 the names reach the masks of EL1.
+        assert_eq!(at(&mut state, 1, SPRR_PMPRR_EL1, Some(1)), Some(1));
+        assert_eq!(
+            at(&mut state, 1, SPRR_UMPRR_EL1, Some(1 << 1)),
+            Some(1 << 1)
+        );
+        assert_eq!(state.gxf.mask, [1 << 1, 1, 0, 2 << 6]);
+        assert_eq!(at(&mut state, 1, SPRR_PERM_EL1, Some(!0)), Some(1));
+        assert_eq!(at(&mut state, 1, SPRR_PERM_EL0, Some(!0)), Some(1 << 1));
+        state.gxf.mask = [0; 4];
         state.gxf.perm = [0; 4];
         // The locks hold against the normal level only: the guarded level
         // writes the permissions and the configuration, and the normal
@@ -830,8 +921,8 @@ mod tests {
         // EL0 reaches the permission register of its own level by the one
         // name, read and write: of EL1&0 without TGE, of EL2&0 with it.
         // No other name, and none with SPRR off. Under the lock bit of the
-        // EL0 permissions its write changes the open fields only, as one
-        // from the normal level does. The values are made up.
+        // EL0 permissions its write changes the bits that the mask opens
+        // only, as one from the normal level does. The values are made up.
         assert_eq!(at(&mut state, 0, SPRR_PERM_EL0, None), Some(10));
         assert_eq!(at(&mut state, 0, SPRR_PERM_EL0, Some(11)), Some(11));
         state.system.regs[crate::sysreg::reg::HCR_EL2] |= crate::sysreg::HCR_TGE;
@@ -839,15 +930,18 @@ mod tests {
         assert_eq!(at(&mut state, 0, SPRR_PERM_EL0, Some(21)), Some(21));
         state.gxf.sprr_config |= config::LOCK_PERM_EL0;
         assert_eq!(
-            at(&mut state, 0, SPRR_PERM_EL0, Some(22 | 3 << 36 | 1 << 20)),
-            Some(21 | 3 << 36 | 1 << 20)
+            at(&mut state, 0, SPRR_PERM_EL0, Some(22 | 3 << 36)),
+            Some(21)
         );
+        state.gxf.mask[perm::EL20] = 1 << 18;
         assert_eq!(
-            at(&mut state, 2, SPRR_PERM_EL0, Some(2 << 36)),
-            Some(21 | 2 << 36)
+            at(&mut state, 0, SPRR_PERM_EL0, Some(22 | 3 << 36 | 1 << 20)),
+            Some(21 | 1 << 36)
         );
+        assert_eq!(at(&mut state, 2, SPRR_PERM_EL0, Some(2 << 36)), Some(21));
+        state.gxf.mask[perm::EL20] = 0;
         state.system.regs[crate::sysreg::reg::HCR_EL2] &= !crate::sysreg::HCR_TGE;
-        assert_eq!(state.gxf.perm, [11, 1, 21 | 2 << 36, 2]);
+        assert_eq!(state.gxf.perm, [11, 1, 21, 2]);
         for other in [
             SPRR_PERM_EL1,
             SPRR_PERM_EL02,
@@ -991,6 +1085,20 @@ mod tests {
         }
     }
 
+    /// The rule of the masks (card #2784): two mask bits for each index,
+    /// each opening the bit of the same place in the low half of the
+    /// field.
+    #[test]
+    fn a_mask_bit_opens_the_bit_of_its_place_in_the_low_half_of_the_field() {
+        assert_eq!(open(0), 0);
+        for index in 0..16 {
+            assert_eq!(open(1 << (2 * index)), 1 << (4 * index));
+            assert_eq!(open(2 << (2 * index)), 2 << (4 * index));
+        }
+        assert_eq!(open(0xffff_ffff), 0x3333_3333_3333_3333);
+        assert_eq!(open(!0 << 32), 0, "the mask has 32 bits");
+    }
+
     #[test]
     fn the_state_goes_into_words_and_back() {
         let mut gxf = Gxf {
@@ -1002,9 +1110,13 @@ mod tests {
         gxf.perm = [1, 2, 3, 4];
         gxf.banks[1].far = 0xfa;
         gxf.sp_aside = [7, 8];
+        gxf.mask = [9, 10, 11, 12];
         let words = gxf.words();
         assert_eq!(words.len(), WORDS);
         assert_eq!(Gxf::of_words(&words), Some(gxf));
         assert_eq!(Gxf::of_words(&words[1..]), None);
+        // A state saved before the masks were part of it: masks of 0.
+        gxf.mask = [0; 4];
+        assert_eq!(Gxf::of_words(&words[..WORDS_BEFORE_MASKS]), Some(gxf));
     }
 }

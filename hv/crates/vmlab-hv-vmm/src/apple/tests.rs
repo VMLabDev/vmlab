@@ -2258,6 +2258,116 @@ fn the_three_spmi_controllers_are_in_the_map_and_drive_their_aic_lines() {
     assert_eq!(read32(map::NUB_SPMI1 + controller_mask), 0);
 }
 
+/// Card #2784 (MC7b): the SPI controller of the NOR flash is in the map
+/// where the tree's `spi1` names it, on its AIC line, and the flash on its
+/// bus holds the empty NVRAM store at the offset that the fills write into
+/// `reg` of the node `anvram` (V3g). Its chip select is pin 45 of
+/// `pinctrl_ap` as an output, as the macOS driver drives it, and not the
+/// controller's own pin register. A program through the bus changes the
+/// flash, a reset of the machine keeps it, and both are sections of a
+/// snapshot.
+#[test]
+fn the_nor_flash_behind_the_spi_controller_holds_the_nvram_store() {
+    use vmlab_hv_devices::apple::spi::{self, nor};
+    let dir = tempfile::tempdir().unwrap();
+    let desc = description(dir.path());
+    let expects = model_map(&desc);
+    let expect = expects
+        .iter()
+        .find(|expect| expect.path == "/arm-io/spi1")
+        .expect("V4 checks the node");
+    assert_eq!(expect.regs, [(0, map::SPI1)]);
+    assert_eq!(expect.interrupts, [(0, map::SPI1_IRQ as u32)]);
+    let assembled = assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let bus = shared.mmio_bus();
+    let read32 = |offset: u64| {
+        let mut word = [0u8; 4];
+        bus.read(map::SPI1 + offset, &mut word);
+        u32::from_le_bytes(word)
+    };
+    let write32 = |offset: u64, value: u32| bus.write(map::SPI1 + offset, &value.to_le_bytes());
+    let hw = || {
+        let mut word = [0u8; 4];
+        let irq = map::SPI1_IRQ;
+        bus.read(map::AIC + aic::HW_STATE + (irq / 32 * 4) as u64, &mut word);
+        u32::from_le_bytes(word) >> (irq % 32) & 1
+    };
+    let select = |low: bool| {
+        let value = pinctrl::MODE_OUT << pinctrl::MODE_SHIFT | u32::from(!low);
+        bus.write(
+            map::PINCTRL[0].0 + pinctrl::pin_register(map::SPI1_CS_PIN),
+            &value.to_le_bytes(),
+        );
+    };
+    // The controller's own pin register selects nothing on this board.
+    write32(spi::PIN, 0);
+    write32(spi::RXCNT, 1);
+    write32(spi::CTRL, spi::CTRL_RUN);
+    assert_eq!(read32(spi::RXDATA), 0xff);
+    // One selection: the bytes out, then `count` bytes back.
+    let command = |out: &[u8], count: u32| -> Vec<u8> {
+        select(true);
+        write32(spi::CTRL, spi::CTRL_TX_RESET | spi::CTRL_RX_RESET);
+        write32(spi::TXCNT, out.len() as u32);
+        for byte in out {
+            write32(spi::TXDATA, u32::from(*byte));
+        }
+        write32(spi::CTRL, spi::CTRL_RUN);
+        write32(spi::RXCNT, count);
+        let mut back = Vec::new();
+        while back.len() < count as usize {
+            back.push(read32(spi::RXDATA) as u8);
+        }
+        write32(spi::CTRL, 0);
+        select(false);
+        back
+    };
+    let at = nvram::FLASH_OFFSET.to_be_bytes();
+    let read = [nor::READ, at[1], at[2], at[3]];
+    assert_eq!(command(&[nor::READ_ID], 3), nvram::FLASH_ID);
+    // The store: more than the receive FIFO holds in one transfer.
+    let bank = nvram::empty_bank();
+    assert_eq!(command(&read, 40), bank[..40]);
+    assert_eq!(nvram::flash_reg().len(), 8);
+    // Below the store the flash is erased.
+    assert_eq!(
+        command(&[nor::READ, at[1] - 1, 0xff, 0xff], 2),
+        [0xff, bank[0]]
+    );
+    // The interrupt of a finished count reaches the AIC.
+    assert_eq!(hw(), 0);
+    write32(spi::IF_XFER, !0);
+    write32(spi::IE_XFER, spi::XFER_TXCOMPLETE);
+    command(&[nor::WRITE_ENABLE], 0);
+    assert_eq!(hw(), 1);
+    write32(spi::IF_XFER, !0);
+    assert_eq!(hw(), 0);
+    write32(spi::IE_XFER, 0);
+    // A program of a made-up byte over the first byte of the store.
+    let changed = bank[0] & 0x0f;
+    command(&[nor::PROGRAM, at[1], at[2], at[3], changed], 0);
+    assert_eq!(command(&read, 1), [changed]);
+    let registry = shared.snapshot_registry().unwrap();
+    let mut sections = Vec::new();
+    for node in &registry.nodes {
+        sections.extend(node.save().unwrap());
+    }
+    let names: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    for name in ["apple/spi1", "apple/spinor"] {
+        assert!(names.contains(&name), "{name} in {names:?}");
+    }
+    // A reset of the machine releases the flash, in the middle of a
+    // command here, and keeps its content.
+    select(true);
+    write32(spi::TXCNT, 1);
+    write32(spi::TXDATA, u32::from(nor::READ));
+    write32(spi::CTRL, spi::CTRL_RUN);
+    assembled.reset().unwrap();
+    assert_eq!(read32(spi::PIN), spi::PIN_CS);
+    assert_eq!(command(&read, 1), [changed]);
+}
+
 /// Card Z12: the PMIC on the SPMI bus and the SMC behind its mailbox, where
 /// the Linux tree has them. Linux's commands for a PMIC cell reach the
 /// PMIC; the SMC wakes on AIC IRQs 400 to 403, answers `INITIALIZE` with

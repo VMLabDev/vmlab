@@ -220,3 +220,47 @@ fn a_pulled_up_pin_reads_high_as_an_input_and_its_register_as_an_output() {
     // No interrupt comes of it.
     assert!(rig.groups.iter().all(|line| !line.0.load(Ordering::SeqCst)));
 }
+
+/// Card #2784: a pin that drives a device tells it the level at each
+/// change: the data bit while the pin is an output, else high. A reset
+/// and a restore tell the level that they leave.
+#[test]
+fn an_output_pin_tells_the_device_that_it_drives_each_change_of_its_level() {
+    const OUT: u32 = 45;
+    let rig = Rig::new();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    {
+        let seen = seen.clone();
+        rig.pinctrl
+            .lock()
+            .output(OUT, Arc::new(move |high| seen.lock().push(high)));
+    }
+    let write = |value: u32| {
+        rig.pinctrl
+            .lock()
+            .write(pin_register(OUT), &value.to_le_bytes());
+    };
+    let out = MODE_OUT << MODE_SHIFT;
+    // Not an output: the data bit means nothing, the line stays high.
+    write(0);
+    write(INPUT_ENABLE);
+    assert!(seen.lock().is_empty());
+    // An output: low, the same again, high, low.
+    write(out);
+    write(out | INPUT_ENABLE);
+    write(out | DATA);
+    write(out);
+    assert_eq!(*seen.lock(), [false, true, false]);
+    // A write of another pin tells nothing.
+    rig.pinctrl
+        .lock()
+        .write(pin_register(OUT + 1), &out.to_le_bytes());
+    assert_eq!(seen.lock().len(), 3);
+    // A snapshot taken with the pin low, a reset (high), and the restore
+    // (low again).
+    let saved = rig.pinctrl.lock().save_state().unwrap();
+    rig.pinctrl.lock().reset().unwrap();
+    assert_eq!(*seen.lock(), [false, true, false, true]);
+    rig.pinctrl.lock().restore_state(&saved).unwrap();
+    assert_eq!(*seen.lock(), [false, true, false, true, false]);
+}
