@@ -573,3 +573,69 @@ fn a_ping_is_answered_with_a_pong_of_the_same_value() {
     assert_eq!((rtkit.iop_power(), rtkit.ap_power()), (PWR_ON, PWR_ON));
     started_and_echoes(&mut rtkit);
 }
+
+/// Y9-2 of card #2838: the 13.5 kernel stops the CPU of a coprocessor
+/// that it put to idle, and at the next start its replies to the endpoint
+/// map name the endpoints that it still counts as started (a trace of that
+/// kernel, mark TR). The coprocessor takes them back with the buffers that
+/// it kept and is on with no `STARTEP`.
+#[test]
+fn a_start_after_an_idle_stop_takes_back_the_endpoints_that_the_replies_name() {
+    let (mut rtkit, _) = coprocessor();
+    rtkit.start();
+    let mut script = vec![hello()];
+    script.extend(boot_after_hello(0));
+    script.push(startep(EP_APP));
+    run(&mut rtkit, &script);
+    rtkit.stop_keeping();
+    assert_eq!(rtkit.phase(), Phase::Stopped);
+    assert_eq!(
+        rtkit.receive(EP_APP, 0x1234),
+        None,
+        "a stopped CPU answers nothing"
+    );
+    rtkit.start();
+    run(
+        &mut rtkit,
+        &[
+            hello(),
+            mgmt(MGMT_HELLO_REPLY, 12 | (12 << 16)),
+            mgmt_out(MGMT_EPMAP, 0b1_0110),
+            mgmt(MGMT_EPMAP, 0b1_0110 | EPMAP_MORE),
+            mgmt_out(MGMT_EPMAP, 1 | (1 << 32) | EPMAP_LAST),
+            mgmt(MGMT_EPMAP, 1 | (1 << 32) | EPMAP_LAST),
+            mgmt_out(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON)),
+        ],
+    );
+    assert_eq!(rtkit.phase(), Phase::Running);
+    assert_eq!(rtkit.resumed(), 1);
+    let buffers = rtkit.save().buffers;
+    assert_eq!(buffers[&EP_CRASHLOG].iova, CRASHLOG_IOVA);
+    assert_eq!(buffers[&EP_SYSLOG].iova, SYSLOG_IOVA);
+    assert_eq!(buffers[&EP_IOREPORT].iova, IOREPORT_IOVA);
+    assert_eq!(rtkit.receive(EP_APP, 0x1234), Some((EP_APP, 0x1234)));
+}
+
+/// The same stop, then a start whose replies name no endpoint, as Linux's
+/// and m1n1's: the coprocessor forgets what it kept and boots as from a
+/// stop that kept nothing. A machine reset forgets it too.
+#[test]
+fn a_start_whose_replies_name_no_endpoint_forgets_what_the_stop_kept() {
+    let (mut rtkit, _) = coprocessor();
+    rtkit.start();
+    let mut script = vec![hello()];
+    script.extend(boot_after_hello(0));
+    script.push(startep(EP_APP));
+    run(&mut rtkit, &script);
+    rtkit.stop_keeping();
+    rtkit.start();
+    let mut script = vec![hello()];
+    script.extend(boot_after_hello(1));
+    run(&mut rtkit, &script);
+    assert_eq!(rtkit.resumed(), 0);
+    started_and_echoes(&mut rtkit);
+
+    rtkit.stop_keeping();
+    rtkit.stop();
+    assert_eq!(rtkit.save().kept, None, "a plain stop forgets it");
+}

@@ -1520,3 +1520,96 @@ fn stop_is_acknowledged_and_start_takes_the_rings_up_again() {
     assert!(dpav.started, "START_ACK");
     assert_eq!(ap.copy_edid(&mut dpav), Ok(edid::edid()));
 }
+
+/// Y9-2 of card #2838, as the 13.5 kernel holds it (a trace, mark TR):
+/// 60 s after a DCP has no client the driver sends `STOP` to each AFK
+/// endpoint, one after the other as each is acknowledged, polls the CPU
+/// status until the CPU runs idle, and stops the CPU. At the restart, the
+/// kernel's replies to the endpoint map name the endpoints that it still
+/// counts as started, and it sends no `STARTEP` and no buffer: the
+/// coprocessor is on again with what it kept, IOMFB keeps its shared
+/// memory, and `START` takes the rings up again with the buffer of before.
+#[test]
+fn an_idle_stop_of_the_cpu_keeps_the_conversation_for_the_restart() {
+    use crate::apple::asc::{
+        CPU_CTRL, CPU_STATUS, CPU_STATUS_MBOXES_TO_AP_EMPTY, CPU_STATUS_RUNNING, CPU_STATUS_STOPPED,
+    };
+    use crate::apple::iomfb;
+    use crate::apple::rtkit::{MGMT_HELLO, MGMT_SET_IOP_PWR_STATE_ACK, kind};
+    let mut ap = Ap::new();
+    let mut dpav = ap.start(DPAV_ENDPOINT);
+    assert_eq!(ap.copy_edid(&mut dpav), Ok(edid::edid()));
+    // IOMFB's shared memory, at a made-up bus address.
+    let shmem = 0x2_0000;
+    send(&mut ap.asc, iomfb::ENDPOINT, iomfb::set_shmem(shmem));
+    poll(&mut ap.asc);
+    assert_eq!(ap.asc.iomfb().unwrap().shmem(), Some(shmem));
+
+    send(&mut ap.asc, DPAV_ENDPOINT, STOP << 48);
+    assert_eq!(poll(&mut ap.asc), vec![(DPAV_ENDPOINT, STOP_ACK << 48)]);
+    assert!(!ap.asc.afk(Service::DpAv).unwrap().started());
+    let idle = CPU_STATUS_RUNNING | CPU_STATUS_MBOXES_TO_AP_EMPTY;
+    assert_eq!(read64(&mut ap.asc, CPU_STATUS) as u32 & idle, idle);
+    ap.asc.write(CPU_CTRL, &0u32.to_le_bytes());
+    let status = read64(&mut ap.asc, CPU_STATUS) as u32;
+    assert_eq!(
+        status & (CPU_STATUS_RUNNING | CPU_STATUS_STOPPED),
+        CPU_STATUS_STOPPED
+    );
+    assert_eq!(
+        ap.asc.iomfb().unwrap().shmem(),
+        None,
+        "the conversation ends"
+    );
+
+    ap.asc.write(CPU_CTRL, &CPU_CTRL_START.to_le_bytes());
+    let hello = poll(&mut ap.asc);
+    assert_eq!(hello.len(), 1);
+    assert_eq!(kind(hello[0].1), MGMT_HELLO);
+    send(
+        &mut ap.asc,
+        EP_MGMT,
+        with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)),
+    );
+    // Each reply names the bits of the map's group.
+    let group0 = poll(&mut ap.asc);
+    assert_eq!(group0.len(), 1);
+    let bits0 = group0[0].1 & 0xffff_ffff;
+    send(
+        &mut ap.asc,
+        EP_MGMT,
+        with_kind(MGMT_EPMAP, bits0 | EPMAP_MORE),
+    );
+    let group1 = poll(&mut ap.asc);
+    assert_eq!(group1.len(), 1);
+    assert_ne!(group1[0].1 & EPMAP_LAST, 0);
+    let bits1 = group1[0].1 & 0xffff_ffff;
+    send(
+        &mut ap.asc,
+        EP_MGMT,
+        with_kind(MGMT_EPMAP, bits1 | (1 << 32) | EPMAP_LAST),
+    );
+    assert_eq!(
+        poll(&mut ap.asc),
+        vec![(
+            EP_MGMT,
+            with_kind(MGMT_SET_IOP_PWR_STATE_ACK, u64::from(PWR_ON))
+        )],
+        "on, with no STARTEP and no buffer"
+    );
+    assert_eq!(ap.asc.rtkit().resumed(), 1);
+    assert_eq!(
+        ap.asc.iomfb().unwrap().shmem(),
+        Some(shmem),
+        "IOMFB goes on"
+    );
+
+    send(&mut ap.asc, DPAV_ENDPOINT, START << 48);
+    ap.work(&mut dpav);
+    assert!(dpav.started, "START_ACK");
+    assert_eq!(
+        ap.copy_edid(&mut dpav),
+        Ok(edid::edid()),
+        "the rings of before"
+    );
+}
