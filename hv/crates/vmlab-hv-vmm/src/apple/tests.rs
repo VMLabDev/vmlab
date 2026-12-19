@@ -1872,8 +1872,9 @@ fn a_type_c_port_under_macos_holds_its_devices_in_usb2_root_port_1() {
         keyboard: true,
         tablet: true,
     };
-    let port =
-        |nic, input, macos| usb_port(&assembled.ram, &apple.aic, 0, nic, input, macos, None).unwrap();
+    let port = |nic, input, macos| {
+        usb_port(&assembled.ram, &apple.aic, 0, nic, input, macos, None).unwrap()
+    };
     let read = |parts: &UsbPort, offset: u64| {
         let mut word = [0u8; 4];
         parts.dwc3.lock().read(offset, &mut word);
