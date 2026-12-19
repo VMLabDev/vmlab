@@ -9917,3 +9917,249 @@ calls the composer's `isc_container`.
   (MC6g, MC6i, MC12c, MC12e, MC12f), `MS6-REPORT.md` (YC7) and
   `MS7-REPORT.md` (GPU YC4) of this repo.
 - Our model's logs and the guest's console, on helios.
+
+# MC12i: S22 is passed: the composer makes the volume group of the system and the data volume. The next stop S23 is the kernel's refusal of an unencrypted data volume, and it is measured as far as the open texts reach
+
+Card #2825, 2026-12-19. Base: `next` at `7479c577c`. Work folder on
+helios: `b2825`. By V6 and MD10 this section holds names, counts,
+sizes, flags and offsets only. No Apple binary was read or patched, and
+no setting turns a check of the guest off (ST5). The scratch disks of
+the measurements were copies of the composed disk on helios and are in
+no commit.
+
+## The result in short
+
+- R1. **S22 is fixed and passed on the real disk** (runs a1, a2). The
+  composer puts the system and the data volume into one volume group.
+  The 13.5 kernel then says that the root is the read-only system
+  volume of a volume group, and the boot task `mount-phase-2` no longer
+  remounts the root for writing.
+- R2. **The next stop is S23, open**: in `mount-phase-2` the kernel
+  panics in the APFS driver, because an unencrypted data volume is not
+  allowed. Host time 20.9 s.
+- R3. **S23 is measured by scratch boots** (b1, k1 to k7): what the
+  kernel asks of an encrypted data volume, step by step, as far as
+  made-up bytes in the published layouts go (F1 to F7 below). No key
+  store request reached the SEP model in any run.
+- R4. **MS5 is not reached.** Two more stops stand between S23 and the
+  daemons, both seen in the scratch runs: the SEP model does not reach
+  what the kernel calls stage 1 of the SEP's system (S24, a panic 65 s
+  after the boot conversation), and the GPU coprocessor's 20 s wait of
+  GPU YC4 (#2806, not of this card) at about 29 s of host time, which
+  every boot that lives that long meets on `next` as it is.
+
+## Measured for S22 (task 1)
+
+From the open texts:
+
+- T-a. diskdev_cmds, `mount.tproj/mount.c`: phase 2 on macOS hands the
+  work to `apfs_boot_util 2` when the sysctl `vfs.generic.apfs.rosp` is
+  set, and remounts `/` for writing when it is not.
+- T-b. XNU 8796.141.3, `bsd/sys/attr.h`: the capability
+  `VOL_CAP_FMT_VOL_GROUPS` says that a volume is part of a volume
+  group, "a read-only system volume and a writable data volume".
+  `bsd/kern/bsd_init.c` reads it of the root.
+  `bsd/vfs/vfs_syscalls.c`: the data volume is mounted by its role
+  (`VFS_DATA_ROLE`) from the root's mount, at
+  `/System/Volumes/Data` (`bsd/vfs/vfs_subr.c`).
+- T-c. The Apple File System Reference, page 59, and linux-apfs-rw
+  `apfs_raw.h`: a group is `apfs_volume_group_id` in both superblocks,
+  the roles system (0x1) and data (0x40), and the flag
+  APFS_FEATURE_VOLGRP_SYSTEM_INO_SPACE (0x10). The system volume's
+  inode numbers carry UNIFIED_ID_SPACE_MARK. No open text has the
+  firmlinks' on-disk form. The APFS driver, which decides the sysctl,
+  is closed.
+
+On the composed disk (a scratch test with the reader, flags and counts
+only; the system volume's records are the restore image's):
+
+- The system volume has `apfs_features` 0x12 before and after: the
+  group flag was set already, with a zero group (O23). Its next object
+  identifier carries the mark.
+- The firmlink list has 18 lines. 17 of the system paths are on the
+  system volume, all 17 are directories with the flag `SF_FIRMLINK`
+  (XNU `bsd/sys/stat.h`), the attribute `com.apple.fs.firmlink` and a
+  marked inode number. All 18 data targets are on the composed data
+  volume.
+- The mount points `Data`, `VM`, `Preboot`, `Update`, `xarts`,
+  `iSCPreboot` and `Hardware` are under `System/Volumes`, and
+  `apfs_boot_util` is at the path of T-a.
+
+So the restore image's system volume is made for a group in every
+field but the group identifier, which an installer writes when it
+makes the data volume.
+
+## The design (S22)
+
+- **D1.** `disk::compose` gives the system volume it makes again and
+  the data volume one group: the one the user's superblock names, and
+  where it names none, the system volume's own identifier. The writer
+  already sets the flag on both members and refuses a group that is
+  not one system and one data volume (`volume::check_groups`).
+  `Disk::group` replaces `data_group` and `preboot_group`.
+- **Why the system volume's identifier** (mark D): the Preboot
+  volume's directory is named by the group, and the loader of the
+  first process opens the directory named by the system volume's
+  identifier (S13a of MC12e). With this choice the directory, and
+  `apfs-preboot-uuid` of the boot stage, stay as they are. The
+  reference asks of the group identifier only that it is not zero.
+- This reverses O53 of MC12c-w4 for the composer, which keeps no
+  superblock since MC12d (it makes the system volume again). `inplace`
+  is unchanged.
+
+## The stops
+
+| Stop | What | Where | Host time | State |
+|---|---|---|---|---|
+| S22 | `mount` (pid 7) exits 69: the root cannot be remounted for writing | boot task mount-phase-2 | 22.8 s (m1 of MC12g) | **fixed and passed**: the group of D1 (runs a1, a2) |
+| S23 | the kernel panics: an unencrypted data volume is not allowed | the APFS driver's mount of the data volume, called by `apfs_boot_util` in boot task mount-phase-2 | 20.9 s (a2); kernel time not read | **open**: Q1 |
+| S24 | the kernel panics: the SEP's system failed to boot at stage 1 | the kernel's SEP driver, 65 s after the answer to boot IMG4 | 82.8 s (k7, a scratch form) | **open**, seen only when a boot lives that long: Q2 |
+| (YC4) | the GPU coprocessor does not start in 20 s | the kernel, RTBuddy of GFX | 29.0 s (k6) | not of this card (#2806): Q3 |
+
+## Measured for S23 (scratch boots, nothing committed)
+
+Each run is a copy of the composed disk with fields changed by a
+script on helios: the data volume's `apfs_fs_flags`, and keybags
+written by the published layouts (the reference's chapter
+"Encryption": `kb_locker_t`, `keybag_entry_t`, `nx_keylocker`,
+`nx_mkb_locker`, AES-XTS with the identifier as both keys). Every key
+blob was 40 made-up bytes.
+
+- F1 (b1). The data volume with APFS_FS_ONEKEY in place of
+  APFS_FS_UNENCRYPTED and no keybag: the panic of S23 is gone. The
+  mount fails: no volume key (error 2), no metadata crypto state.
+  `mount-phase-2` exits 74. Before the mount the task tries to migrate
+  media keys, the step `APFSContainerMigrateMediaKeys` of T-a, and
+  finds none.
+- F2 (k2, k3). With a container keybag (`nx_keylocker`), empty or
+  with an entry of the volume key (tag 2, the data volume's
+  identifier): the kernel asks for a wrapped media key under the
+  **container's** identifier with tag 1 (equality checked), the tag
+  the reference calls reserved, and does not find it. The mount fails
+  as in F1.
+- F3 (k4). That entry in the container keybag is not found either.
+- F4 (k5). With a media keybag (`nx_mkb_locker`, object type `mkey`)
+  encrypted as the container keybag is: the kernel calls it
+  malformed.
+- F5 (k6). The media keybag **not encrypted**, with the entry of F2:
+  no key error is printed any more. The task goes on to the effaceable
+  storage (four lines) and then waits. No message reaches the SEP
+  model. The run ends at 29.0 s in the GPU's 20 s wait.
+- F6 (k7, k6 with the PMP nub's `pre-loaded` removed for the boot, the
+  scratch edit NOGPU of MC12g): the task still waits. At 82.8 s the
+  kernel panics because the SEP's system failed to boot at stage 1
+  (S24), 65.0 s after the model answered boot IMG4. One access of the
+  SEP's block past the model's registers is logged at the panic. The
+  model logged no message after the discovery.
+- F7 (k1). A container keybag with an entry of unlock records (tag 3)
+  that names a volume keybag: the kernel takes a data abort at 9.1 s,
+  right after the APFS driver loads and before the root mount. The
+  cause was not found, and the entry was left out of the later runs.
+
+What this says: on this machine the data volume must be encrypted,
+its keys are media keys wrapped in the unencrypted media keybag of
+the container, and the step after the keybag goes through the
+effaceable storage and then waits on a service that our machine does
+not give. That the wait is for the SEP's key store is an inference:
+the kernel's own SEP driver gives up on the SEP's system 65 s after
+its boot, and the model serves no endpoint past the discovery. The
+format of a wrapped media key and of a key store request is in no
+open text (T1 calls its SEP notes incomplete). By the card's rule the
+chain stops here: the formats wait for the trace of #2815.
+
+## The tests
+
+- `disk_tests` (made-up volumes, the reader and the checker of MC12a,
+  written apart from the writer): a disk composed from a lone system
+  volume has the system and the data volume in one group, named by the
+  system volume's identifier, each with the flag of page 59, the
+  Preboot and the VM volume in none, and the checker accepts it. The
+  boot stage's `boot_volume` reads the group. A system volume that
+  names a group keeps it.
+- `template::macos::tests`, on the real image (helios,
+  `VMLAB_MACOS_COMPOSE_WORK`): the system and the data volume of the
+  composed disk name one group that is not zero.
+- The writer's own tests of a group (`volume::check_groups`, the
+  space tests) are of MC12b and unchanged.
+
+## The runs
+
+| Run | Disk | End |
+|---|---|---|
+| a1, a2 | composed at `5a62eb99b` (331 s, the checker: accepted, 0 violations) | S22 passed, S23 at 20.9 s |
+| b1 | a2's with the data volume flagged one-key encrypted | F1, exit 74 |
+| k1 | b1's with a container keybag (volume key, unlock records) and a volume keybag | F7, data abort at 9.1 s |
+| k2 | b1's with an empty container keybag | F2 |
+| k3 | b1's with the volume key entry alone | F2 |
+| k4 | k3's with the media key entry in the container keybag | F3 |
+| k5 | k3's with an encrypted media keybag | F4 |
+| k6 | k3's with an unencrypted media keybag | F5, the GPU's wait at 29.0 s |
+| k7 | k6's, the scratch tree edit NOGPU | F6, S24 at 82.8 s |
+
+## Questions for the operator (MC12i)
+
+- **Q1 (S23).** The kernel refuses an unencrypted data volume. The
+  options:
+  - O1. The composer writes an encrypted data volume: the one-key
+    flag, the metadata crypto state, the media keybag and its wrapped
+    media keys, and the SEP model (with keys of its own, MQ6 = O1)
+    serves the key store and what the effaceable storage needs. The
+    formats of the wrapped keys and of the key store requests are in
+    no open text, so this waits for the trace of #2815. Size L.
+  - O2. Find what makes the driver demand encryption (it does not on
+    every Mac: a macOS on an external disk of an Apple silicon Mac
+    has an unencrypted data volume, *from memory*), by boots with one
+    property of the storage path changed at a time. That is a
+    measurement card. Whether the form it finds is a description of
+    our machine or a check turned off (ST5) is the operator's to
+    judge when it is known.
+  - Recommendation: O2 first, since it is cheap and needs no trace,
+    and O1 when the trace is there.
+- **Q2 (S24).** The SEP model answers boot IMG4 and names seven
+  endpoints, and the kernel still gives up on the SEP's system after
+  65 s. No boot lived that long before this card. What the kernel
+  waits for is in no text read so far. A card of the SEP model should
+  measure it (which endpoint the kernel listens on after the
+  discovery).
+- **Q3 (GPU YC4, #2806).** On `next` as it is, a boot that lives 29 s
+  of host time panics in the GPU coprocessor's 20 s wait. MS5 cannot
+  be reached on `next` until that stop is fixed or the GPU's nub is
+  described as before YC3.
+- **Q4 (D1).** The group's identifier is the system volume's. Confirm,
+  or name another rule (it would move the Preboot directory, S13a).
+
+## F5 step 2, and the handling of the files
+
+- `just ci::apple-assets` before the work: exit 0 at `7479c577c`.
+  After: see the card's result.
+- The composed disk, the boot set, the scratch copies and the logs
+  stayed in `b2825` on helios. The disks were removed at the end, and
+  the scratch tree edit was taken off the scratch worktree. No VM and
+  no daemon of this card is left.
+- No byte, hash or value of an Apple file is in a commit. The tests
+  use made-up volumes. The numbers of this section are flags and
+  offsets of the published layouts and counts of the firmlink list.
+- Slips, none in a commit. (1) Console lines of the APFS driver and of
+  the mount tool, with their function names, were printed into the
+  session more widely than a question needed, several times (about 30
+  lines of run a1, 13 each of k2, k3 and k4, 9 of k5). (2) One filter
+  printed 14 lines of the kernel's SEP drivers with their function
+  names (run k6). (3) One line of the APFS driver's load carried its
+  version and build date. (4) Two filters printed bundle names of
+  loaded drivers from a panic's list, some with a version.
+
+## Sources read (MC12i)
+
+- diskdev_cmds (APSL, published): `mount.tproj/mount.c`.
+- XNU 8796.141.3 (APSL, published): `bsd/kern/bsd_init.c`,
+  `bsd/vfs/vfs_subr.c`, `bsd/vfs/vfs_syscalls.c`,
+  `bsd/sys/mount_internal.h`, `bsd/sys/attr.h`, `bsd/sys/stat.h`,
+  `bsd/sys/fsctl.h`.
+- linux-apfs-rw `apfs_raw.h` (GPL, read for the fields only, nothing
+  copied; MQ13).
+- The Apple File System Reference (published): page 59 (volume
+  groups), the chapter "Encryption" (the keybags, *from memory* of its
+  layouts).
+- FIPS 197 and IEEE 1619, for the scratch script's AES-XTS.
+- `MC6-REPORT.md` (MC12c to MC12g) and `DESIGN.md` of this repo.
+- Our model's logs and the guest's console, on helios.

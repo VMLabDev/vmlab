@@ -1865,6 +1865,18 @@ pub(crate) mod tests {
             .iter()
             .find(|v| v.sb.role == rvolume::APFS_VOL_ROLE_DATA)
             .unwrap();
+        // Card MC12i (stop S22): the system and the data volume are one
+        // volume group. Flags and equality only.
+        let system = vols
+            .iter()
+            .find(|v| v.sb.role == rvolume::APFS_VOL_ROLE_SYSTEM)
+            .unwrap();
+        assert_ne!(system.sb.volume_group_id, [0; 16]);
+        assert_eq!(system.sb.volume_group_id, data.sb.volume_group_id);
+        println!(
+            "volume group: the system and the data volume name one group; features {:#x} and {:#x}",
+            system.sb.features, data.sb.features
+        );
         let at = |path: &str| data.lookup(&c, path.trim_start_matches('/')).unwrap();
         let on_disk = data.read_file(&c, at(content::AGENT_PATH)).unwrap();
         assert!(on_disk == agent, "the agent on the disk differs");
